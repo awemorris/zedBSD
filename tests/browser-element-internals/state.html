@@ -1,0 +1,37 @@
+<!DOCTYPE html><meta charset=utf-8><title>states</title><script src=lib.js></script>
+<style>body{margin:0;line-height:20px}x-s{display:block;width:10px}x-s:state(on){width:33px}x-s:state(on):state(big){width:44px}x-s:not(:state(on)) + p{width:55px}x-s:state(on) + p{width:66px}div:has(x-s:state(on)){height:77px}x-s:state(ON){width:1px}x-s:--on{width:2px}</style>
+<body><div id=d><x-s id=x></x-s><p id=p></p></div>
+<script>
+class S extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host{color:rgb(1,1,1)}:host(:state(on)){color:rgb(3,3,3)}b{color:rgb(4,4,4)}:host(:state(on)) b{color:rgb(5,5,5)}</style><b part=b>b</b>'; } }
+customElements.define('x-s', S);
+var s = x.i.states;
+function look() { return [getComputedStyle(x).width, getComputedStyle(p).width, getComputedStyle(d).height, getComputedStyle(x).color, getComputedStyle(x.shadowRoot.querySelector('b')).color, x.matches(':state(on)')].join(); }
+t('new', () => new CustomStateSet());
+t('states', () => { var e = new S(); return String(e.i.states) + e.i.states.size; });
+t('same states', () => x.i.states === s);
+t('attribute', () => { var d = Object.getOwnPropertyDescriptor(ElementInternals.prototype, 'states'); return d.enumerable + ',' + typeof d.set; });
+t('names', () => Object.getOwnPropertyNames(CustomStateSet.prototype).sort().join());
+t('is set', () => s instanceof Set);
+t('start', look);
+t('add', () => { var r = s.add('on'); return (r === s) + ' ' + look(); });
+t('add twice', () => { s.add('on'); s.add('big'); return s.size + ' ' + look(); });
+t('iterate', () => [Array.from(s), Array.from(s.values()), Array.from(s.keys()), Array.from(s.entries()).join('/')].join(' '));
+t('forEach', () => { var a = []; s.forEach(function (v, k, o) { a.push(v, k, o === s, this === 5 || typeof this); }, 5); return a.join(); });
+t('while iterating', () => { var a = []; for (var v of s) { a.push(v); if (v === 'on') { s.delete('big'); s.add('late'); } } return a.join(); });
+t('delete', () => [s.delete('late'), s.delete('late'), s.has('on'), s.has('late')].join());
+t('case', () => [x.matches(':state(ON)'), x.matches(':state( on )')].join());
+t('clear', () => { var r = s.clear(); return r + ' ' + s.size + ' ' + look(); });
+t('odd names', () => { s.add(''); s.add('a b'); s.add('--x'); s.add('1'); s.add(5); return s.size + ' ' + x.matches(':state(--x)') + x.matches(':state(\\31)') + x.matches(':state(a\\ b)'); });
+t('bad selector', () => x.matches(':state()'));
+t('bad selector 2', () => x.matches(':state("a")'));
+t('bad selector 3', () => x.matches(':state(a b)'));
+t('dashes', () => x.matches(':--x'));
+t('add none', () => s.add());
+t('ordinary', () => p.matches(':state(on)'));
+t('illegal', () => CustomStateSet.prototype.add.call(new Set(), 'a'));
+t('has selector', () => { s.clear(); s.add('on'); return [document.querySelectorAll(':state(on)').length, d.matches(':has(:state(on))'), x.closest(':state(on)') === x, document.querySelectorAll('x-s:not(:state(off))').length].join(); });
+t('specificity', () => { var e = document.createElement('style'); e.textContent = '#x{width:7px}x-s.a:state(on){width:8px}'; document.head.append(e); var r = getComputedStyle(x).width; e.remove(); return r; });
+t('clone', () => x.cloneNode().i.states.size);
+t('moved', () => { var w = document.createElement('div'); w.style.width = '99px'; w.append(x); d.append(w); return look().split(',').filter((v, i) => i !== 1).join(); });
+t('supports', () => [CSS.supports('selector(:state(a))'), CSS.supports('selector(:--a)')].join());
+</script>

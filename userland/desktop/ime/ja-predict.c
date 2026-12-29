@@ -6,7 +6,7 @@
  */
 
 /*
- * Predictions (ws166-p002): while a reading is typed, the words whose
+ * Predictions: while a reading is typed, the words whose
  * readings start with it, as smartphones and Windows's input method offer
  * them.
  *
@@ -15,7 +15,7 @@
  * the first candidate of each reading before its others).  A word whose
  * reading is exactly what is typed comes last, after the longer ones, since
  * the ordinary conversion offers it anyway.  For the on-screen keyboard
- * (ja_predict_keyboard, ws166-p002), which has no conversion of its own,
+ * (ja_predict_keyboard), which has no conversion of its own,
  * the words of the reading itself come first instead.  Each word is
  * offered once.  Only readings without okurigana are predicted.
  *

@@ -2263,6 +2263,14 @@ page_focus_host(
 
 	/* That can be focused (not a details only for the summary it shows, which is no element), and is drawn (a document without a layout yet is taken as drawing it). */
 	focusable = input_focusable(page, element, &order);
+	if (!focusable && (element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		/* A form-associated custom element disabled while it had the focus loses it here (Chromium drops it at this focus()). */
+		control = input_focused(page);
+		if (control == element) {
+			error = input_set_focus(page, NULL, 0);
+			return error;
+		}
+	}
 	if (!focusable || input_made_summary_only(page, element))
 		return 0;
 	laid_out = page_layout_current(page);
@@ -3020,7 +3028,7 @@ page_needs_paint(
 	const struct page *page)
 {
 	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes changed. */
-	if (!page->painted || page->paint_frames_stale || page_paint_moves(page))
+	if (!page->painted || page->paint_frames_stale || page_paint_moves(page) || page->paint_pixels_dropped)
 		return 1;
 
 	/* A change of the focus since. */
@@ -3065,7 +3073,8 @@ page_paint_pixels_only(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames and boxes stand, and whose PDF items serve. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page) || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page) || page->painted_pdf != page->pdf_generation ||
+	    page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since. */
@@ -3092,7 +3101,7 @@ page_paint_pixels_follow(
 	const struct page *page)
 {
 	/* Only a list painted and not taken into a scene, whose PDF items serve. */
-	if (!page->painted || page->paint_taken || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || page->paint_taken || page->painted_pdf != page->pdf_generation || page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since (a video's picture may change the item that shows it). */
@@ -3117,7 +3126,8 @@ page_paint_reframable(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames or boxes moved on, and whose PDF items serve. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)) || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)) || page->painted_pdf != page->pdf_generation ||
+	    page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */
@@ -5108,6 +5118,13 @@ input_focusable_kind(
 	*order = 0;
 	if (input_delegates_focus(element))
 		return 0;
+
+	/* A disabled form-associated custom element takes no focus, whatever its tabindex says. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		present = bind_element_disabled((struct dom_element *)element);
+		if (present)
+			return 0;
+	}
 
 	/* A tabindex that is a number decides. */
 	tabindex = input_tabindex(page, element, &value);

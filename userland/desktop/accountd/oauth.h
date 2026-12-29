@@ -21,6 +21,7 @@
 
 #include "https.h"
 #include "provider.h"
+#include "userland/desktop/mediastorage/json.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -70,11 +71,29 @@ struct ac_failure {
 	int forget;
 };
 
+/* Reads one JSON object whose names do not repeat; ac_json_free wipes and frees it.  0, EINVAL or ENOMEM. */
+int ac_json_read(const char *body, size_t length, struct mj_value **root);
+
+/* Wipes every string of a tree read by ac_json_read and frees it; NULL is fine. */
+void ac_json_free(struct mj_value *root);
+
+/* Copies one member that is text: 0; ENOENT when absent, null or empty; EINVAL when not plain text or too long. */
+int ac_json_text(struct mj_value *root, const char *key, char *text, size_t size);
+
+/* Compares two ASCII texts without case: 1 or 0. */
+int ac_text_equal_ci(const char *left, const char *right);
+
 /* Appends one percent-encoded name=value field to a form body; 0 or errno. */
 int ac_form_add(struct ac_form *form, const char *name, const char *value);
 
 /* Wipes and frees a form body. */
 void ac_form_free(struct ac_form *form);
+
+/* 1 with "AADSTS" and its digits from description, 0 when there is none. */
+int ac_aadsts_read(const char *description, char out[129]);
+
+/* 1 for 1 to 64 letters, digits or '_', 0 otherwise. */
+int ac_error_word_valid(const char *text, size_t length);
 
 /* Parses an OAuth 2.0 JSON token reply into grant; 0 or EINVAL/ENOMEM. */
 int ac_grant_parse(const char *body, size_t length, struct ac_grant *grant);
@@ -84,6 +103,9 @@ void ac_refresh_classify(int transport, const struct ac_response *response, stru
 
 /* Performs one OAuth 2.0 refresh_token exchange, filling grant (0) or failure (non-zero). */
 int ac_refresh_exchange(const struct ac_provider *provider, const struct ac_client *client, const char *refresh_token, const char *scopes, struct ac_grant *grant, struct ac_failure *failure);
+
+/* Exchanges the code of one sign-in for tokens: 0 with grant, or an errno value with failure. */
+int ac_code_exchange(const struct ac_provider *provider, const struct ac_client *client, const char *code, const char *verifier, const char *redirect_uri, struct ac_grant *grant, struct ac_failure *failure);
 
 #ifdef __cplusplus
 }

@@ -35,9 +35,6 @@
  */
 static const char *providers_conf_path;
 
-/* Optional Microsoft Graph URI prefix ignored when comparing scope names. */
-#define AC_MS_GRAPH_PREFIX	"https://graph.microsoft.com/"
-
 static int ascii_lower(int ch);
 static void strip_graph_prefix(const char **text, size_t *length);
 static int scope_token_equal(const char *left, size_t left_length, const char *right, size_t right_length);

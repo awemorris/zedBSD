@@ -127,6 +127,9 @@
 #define BUF_DIRTY_SMALL		(UINT64_C(32) * 1024U * 1024U)
 #define BUF_WRITEBACK_SCAN	1024U
 #define BUF_GATHER_HOLD		64U
+
+/* The lines of the largest block of a volume, and one more for a block that begins inside a line. */
+#define BUF_PINNED_LINES	17U
 #define BUF_FLUSH_LEAVES	8U
 #define BUF_FLUSH_PASS_MAX	65536U
 
@@ -664,6 +667,7 @@ static void put_reference_locked(struct buf *buffer, struct buf **returned);
 static void release_returned(struct buf *returned);
 static int busy_acquire(struct buf *buffer);
 static void drop_caller_reference(struct buf *buffer);
+static int pinned_lines_hold(struct disk *disk, uint64_t block, uint32_t count, struct buf **lines, unsigned *held);
 static int read_buffer(struct buf *buffer);
 static int read_skipped(struct buf *buffer, uint64_t offset, uint64_t count);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
@@ -2493,14 +2497,32 @@ buf_write_pinned(
 	const void *data,
 	uint64_t pin)
 {
+	struct buf *lines[BUF_PINNED_LINES];
+	unsigned held;
+	unsigned index;
 	int error;
 
 	/* A pin of zero would mean no pin at all. */
 	if (pin == 0)
 		return EINVAL;
 
+	/*
+	 * Brings every line in before the first one changes: a line refused
+	 * after that would leave the ones before it pinned with bytes the
+	 * caller takes for not written.
+	 */
+	held = 0;
+	error = pinned_lines_hold(disk, block, count, lines, &held);
+
 	/* Writes the lines, pinned and dirty, without writing them back. */
-	error = write_lines(disk, block, count, data, pin);
+	if (error == 0)
+		error = write_lines(disk, block, count, data, pin);
+
+	/* Lets the lines go; the pin keeps them from here on. */
+	for (index = 0; index < held; index++)
+		drop_caller_reference(lines[index]);
+
+	/* Reports a write that changed nothing. */
 	if (error != 0)
 		return error;
 
@@ -4493,6 +4515,64 @@ busy_acquire(
 			hal_compiler_barrier();
 		}
 	}
+}
+
+/*
+ * Brings in the lines of a range that is to be written pinned, and holds a
+ * reference to each, so that none leaves the cache before the write.  A
+ * line the range does not cover whole is read.  A range in one line, or in
+ * more than BUF_PINNED_LINES, is left to the write itself.  The caller
+ * drops the *held references whatever this answers.
+ */
+static int
+pinned_lines_hold(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	struct buf **lines,
+	unsigned *held)
+{
+	struct disk *leaf;
+	struct buf *buffer;
+	uint64_t mapped;
+	uint64_t end;
+	uint64_t line_blocks;
+	uint64_t line_start;
+	int full;
+	int error;
+
+	/* Resolves the range to the leaf disk. */
+	error = disk_resolve_range(disk, block, count, &leaf, &mapped);
+	if (error != 0)
+		return error;
+
+	/* Measures a line in blocks: a page, or one block larger than a page. */
+	line_blocks = KERN_PAGE_SIZE / leaf->d_block_size;
+	if (leaf->d_block_size > KERN_PAGE_SIZE)
+		line_blocks = 1;
+	line_start = mapped - mapped % line_blocks;
+	end = mapped + count;
+
+	/* One line is written whole or not at all; too many are not held. */
+	if (end - line_start <= line_blocks || end - line_start > BUF_PINNED_LINES * line_blocks)
+		return 0;
+
+	/* Holds each line, read first unless the range covers all of it. */
+	for (; line_start < end; line_start += line_blocks) {
+		full = 0;
+		if (line_start >= mapped && line_start + line_blocks <= end)
+			full = 1;
+		error = acquire_line(leaf, line_start, !full, &buffer);
+		if (error != 0)
+			return error;
+		refcount_get(&buffer->b_refs);
+		buf_release(buffer);
+		lines[*held] = buffer;
+		*held += 1U;
+	}
+
+	/* Succeeded: the write finds every line. */
+	return 0;
 }
 
 /* Drops a caller reference without touching the busy flag. */

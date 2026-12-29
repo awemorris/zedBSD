@@ -1,0 +1,54 @@
+<!DOCTYPE html><meta charset=utf-8><title>setFormValue</title><script src=lib.js></script><body>
+<form id=f><input name=a value=1><x-f id=x name=x></x-f><input name=b value=2><fieldset id=fs><x-f id=y name=y></x-f></fieldset><x-p name=p></x-p></form>
+<x-f id=z name=z form=f></x-f><x-f id=o name=o></x-f>
+<form id=g></form>
+<script>
+class P extends HTMLElement { } customElements.define('x-p', P);
+class F extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } }
+customElements.define('x-f', F);
+function p() { return pairs(f); }
+t('none', p);
+t('elements', () => Array.from(f.elements).map(e => e.localName + '#' + e.id).join());
+t('named', () => [f.x === x, f.elements.x === x, f.elements.namedItem('z') === z, f[1] === x].join());
+t('string', () => { x.i.setFormValue('s'); return p(); });
+t('outside', () => { z.i.setFormValue('zz'); o.i.setFormValue('oo'); return p(); });
+t('number', () => { x.i.setFormValue(5); return p(); });
+t('object', () => { x.i.setFormValue({ toString() { return 'obj'; } }); return p(); });
+t('null', () => { x.i.setFormValue(null); return p(); });
+t('undefined', () => { x.i.setFormValue(undefined); return p(); });
+t('no args', () => x.i.setFormValue());
+t('empty', () => { x.i.setFormValue(''); return p(); });
+t('file', () => { x.i.setFormValue(new File(['abc'], 'n.txt')); return p(); });
+t('blob', () => { x.i.setFormValue(new Blob(['abc'])); return p(); });
+t('formdata', () => { var d = new FormData(); d.append('k', 'v'); d.append('k', 'w'); d.append('x', new File(['q'], 'q.bin')); x.i.setFormValue(d); d.append('late', '1'); return p(); });
+t('formdata no name', () => { x.removeAttribute('name'); return p(); });
+t('empty formdata', () => { x.i.setFormValue(new FormData()); return p(); });
+t('string no name', () => { x.i.setFormValue('nn'); return p(); });
+t('string empty name', () => { x.setAttribute('name', ''); return p(); });
+t('state', () => { x.setAttribute('name', 'x'); x.i.setFormValue('v', 'st'); return p(); });
+t('state only', () => { x.i.setFormValue(null, 'st'); return p(); });
+t('bad state', () => { x.i.setFormValue('v', Symbol()); });
+t('symbol', () => { x.i.setFormValue(Symbol()); });
+t('surrogate', () => { x.i.setFormValue('a\ud800b'); return p() === 'a=1&x=a\ufffdb&b=2&z=zz'; });
+t('newline', () => { x.i.setFormValue('a\nb'); return JSON.stringify(new FormData(f).get('x')); });
+t('disabled', () => { x.setAttribute('disabled', ''); return p(); });
+t('enabled', () => { x.removeAttribute('disabled'); return p(); });
+t('fieldset off', () => { y.i.setFormValue('yy'); fs.disabled = true; var r = p(); fs.disabled = false; return r + ' / ' + p(); });
+t('fieldset elements', () => fs.elements.length + ',' + (fs.elements[0] === y));
+t('datalist', () => { var d = document.createElement('datalist'); f.append(d); d.append(x); var r = p(); f.prepend(x); d.remove(); return r + ' / ' + p(); });
+t('form attr', () => { x.setAttribute('form', 'g'); var r = [x.i.form === g, p(), pairs(g)].join(' / '); x.removeAttribute('form'); return r + ' / ' + (x.i.form === f); });
+t('form missing', () => { x.setAttribute('form', 'none'); var r = String(x.i.form); x.removeAttribute('form'); return r; });
+t('detached', () => { var h = document.createElement('form'), e = new F(); e.setAttribute('name', 'd'); e.i.setFormValue('dv'); h.append(e); return pairs(h); });
+t('dirname', () => { x.setAttribute('dirname', 'dir'); var r = p(); x.removeAttribute('dirname'); return r; });
+t('form prop', () => ['form', 'name', 'type', 'value', 'disabled', 'labels', 'validity'].map(n => n in x).join());
+t('match', () => [x.matches(':disabled'), x.matches(':enabled'), (x.setAttribute('disabled', ''), x.matches(':disabled')), x.matches(':enabled'), document.querySelector('x-p').matches(':enabled')].join());
+t('css', () => { var s = document.createElement('style'); s.textContent = 'x-f:disabled{width:33px;display:block}x-f:enabled{width:44px;display:block}'; document.head.append(s); var a = getComputedStyle(x).width; x.removeAttribute('disabled'); var b = getComputedStyle(x).width; fs.disabled = true; var c = getComputedStyle(y).width; fs.disabled = false; return [a, b, c, getComputedStyle(y).width].join(); });
+t('read-only', () => [x.matches(':read-only'), x.matches(':read-write')].join());
+t('formdata event', () => { var n = []; f.addEventListener('formdata', e => n.push(Array.from(e.formData).length)); p(); return n.join(); });
+g.action = 'echo'; g.method = 'get'; g.target = 'fr';
+</script>
+<iframe name=fr id=fr></iframe>
+<script>
+var fr = document.getElementById('fr'); fr.onload = () => { try { if (fr.contentWindow.location.search) out('submitted', fr.contentWindow.location.search); } catch (e) { } };
+x.setAttribute('form', 'g'); x.i.setFormValue('sent & x'); g.requestSubmit();
+</script>

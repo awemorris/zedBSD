@@ -53,6 +53,9 @@ struct img_bitmap;
 /* A parser-created style element in a policy-governed document awaiting initial judgment when closed (cleared when judged or removed from the document). */
 #define DOM_NODE_STYLE_PENDING 0x1000000U
 
+/* A custom element whose definition has a static formAssociated of true: a control of its form, listed, labelable and able to be disabled. */
+#define DOM_NODE_FORM_CUSTOM 0x2000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -465,6 +468,8 @@ struct dom_control {
 	int user_edited;
 	/* Whether setCustomValidity gave the control a message that is not empty. */
 	int custom_error;
+	/* The flags (DOM_VALIDITY_*) a form-associated custom element gave itself with ElementInternals.setValidity (0: it is valid). */
+	unsigned internals_flags;
 	/* What the page's validity check keeps of the control (its compiled pattern and its last answers), and how to free it (NULL: nothing). */
 	void *check_cache;
 	void (*check_cache_free)(void *cache);
@@ -664,6 +669,11 @@ struct dom_element {
 	int resetting;
 	/* An output's default value once a script set its value (the form's reset gives it back), or NULL: its text is its default value. */
 	struct vm_string *output_default;
+	/*
+	 * The states of a custom element's CustomStateSet, which :state() matches: the names joined with U+0000 before, between
+	 * and after them, or NULL for none.  Replaced whole by the main thread outside styling, so a style thread reads one string.
+	 */
+	struct vm_string *custom_states;
 	/* The text of a script element that needs no judgement as a trusted value (a trusted value's, or the parser's), kept in a document whose window requires them; NULL is none. */
 	struct vm_string *script_text;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
@@ -1905,6 +1915,7 @@ int dom_input_file_shown(const struct dom_element *element, int none, struct wb_
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);
+int dom_control_set_internals(struct dom_element *element, unsigned flags);
 void dom_control_select(struct dom_control *control, size_t start, size_t end, int backward);
 void dom_control_collapse(struct dom_control *control, size_t offset);
 void dom_control_clamp(struct dom_control *control, size_t length);
@@ -1955,6 +1966,7 @@ const char *dom_tag_name(int tag);
 int dom_custom_name(const struct vm_string *name);
 int dom_element_defined(const struct dom_element *element);
 void dom_element_set_custom_state(struct dom_element *element, int state);
+int dom_element_has_custom_state(const struct dom_element *element, const struct vm_string *name);
 void dom_custom_count(struct dom_element *element, struct dom_document *document, int add);
 int dom_custom_waiting(const struct dom_document *document, struct vm_string *name);
 

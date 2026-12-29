@@ -6,6 +6,8 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import argparse
+import base64
+import hashlib
 import http.server
 import json
 import os
@@ -52,12 +54,224 @@ def make_server_context(cert_file, key_file):
     return ctx
 
 
+def base64url(data):
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def id_claims(service, port, client_id, nonce, mode_cfg):
+    """The claims of one sign-in's id_token; mode "id_claims" overrides, null removes."""
+    now = int(time.time())
+    host = f"https://127.0.0.1:{port}"
+    claims = {"aud": client_id, "nonce": nonce, "iat": now, "exp": now + 3600}
+    if service == "ms-work":
+        tid = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+        claims.update(
+            iss=f"{host}/{tid}/v2.0",
+            tid=tid,
+            oid="0a1b2c3d-0000-4000-8000-000000000001",
+            preferred_username="adele@contoso.example",
+            name="Adele Vance",
+        )
+    elif service == "ms-personal":
+        tid = "9188040d-6c67-4c5b-b112-36a304b66dad"
+        claims.update(
+            iss=f"{host}/{tid}/v2.0",
+            tid=tid,
+            oid="00000000-0000-0000-1111-222233334444",
+            preferred_username="taro@outlook.example",
+            name="Taro",
+        )
+    else:
+        claims.update(iss=host, sub="110169484474386276334", email="hanako@example.com", name="Hanako")
+    for key, value in mode_cfg.get("id_claims", {}).items():
+        if value is None:
+            claims.pop(key, None)
+        else:
+            claims[key] = value
+    return claims
+
+
+def id_token(claims):
+    header = {"typ": "JWT", "alg": "RS256"}
+    return ".".join([
+        base64url(json.dumps(header).encode("utf-8")),
+        base64url(json.dumps(claims, ensure_ascii=False).encode("utf-8")),
+        base64url(b"sig"),
+    ])
+
+
+def granted_scope(service, asked, mode_cfg):
+    """The scope the token reply names, or None when it names none."""
+    if "granted_scope" in mode_cfg:
+        return mode_cfg["granted_scope"]
+    words = asked.split()
+    if service == "google":
+        names = {
+            "email": "https://www.googleapis.com/auth/userinfo.email",
+            "profile": "https://www.googleapis.com/auth/userinfo.profile",
+        }
+        return " ".join(names.get(word, word) for word in words)
+    plain = ("openid", "profile", "email")
+    return " ".join(
+        word if word in plain else "https://graph.microsoft.com/" + word
+        for word in words if word != "offline_access"
+    )
+
+
 class OAuthHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         # Suppress default stderr logging so no query or header leaks accidentally.
         return
+
+    def reply(self, status, headers, body):
+        headers = dict(headers)
+        headers["Connection"] = "close"
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+        self.wfile.flush()
+        self.close_connection = True
+
+    def reply_json(self, status, body_obj):
+        body = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+        self.reply(status, {"Content-Type": "application/json; charset=utf-8"}, body)
+
+    def do_GET(self):
+        cfg = self.server.stub_config
+        lock = self.server.stub_lock
+        parts = urllib.parse.urlsplit(self.path)
+        service = parts.path.split("/")[1] if parts.path.count("/") >= 2 else ""
+        mode_cfg = read_mode(cfg["mode_file"])
+        log_line(cfg["log_file"], lock, f"GET {parts.path}")
+        if parts.path.endswith("/authorize") and service in ("ms-work", "ms-personal", "google"):
+            self.authorize(service, parts.query, mode_cfg)
+        elif parts.path.endswith("/me") and service in ("ms-work", "ms-personal"):
+            self.profile(service, mode_cfg)
+        else:
+            self.reply(404, {}, b"")
+
+    def authorize(self, service, query, mode_cfg):
+        """The page of a sign-in: sends the browser back with a code or an error."""
+        cfg = self.server.stub_config
+        lock = self.server.stub_lock
+        stats = self.server.stub_stats
+        asked = {key: values[0] for key, values in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
+        with lock:
+            stats["authorize_count"] += 1
+            seen = {}
+            for key, value in asked.items():
+                if key in ("state", "nonce", "code_challenge"):
+                    seen[key + "_len"] = len(value)
+                else:
+                    seen[key] = value
+            stats["authorize"] = seen
+        write_stats(cfg["stats_file"], lock, stats)
+        required = ("client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge")
+        if (any(not asked.get(name) for name in required)
+                or asked.get("response_type") != "code"
+                or asked.get("code_challenge_method") != "S256"):
+            self.reply(400, {}, b"")
+            return
+        how = mode_cfg.get("authorize", "ok")
+        if how == "silent":
+            self.reply(200, {"Content-Type": "text/html"}, b"<html>waiting</html>")
+            return
+        redirect = asked["redirect_uri"]
+        if not urllib.parse.urlsplit(redirect).path:
+            redirect += "/"
+        if isinstance(how, dict):
+            answer = {"error": how["error"]}
+            if "description" in how:
+                answer["error_description"] = how["description"]
+            answer["state"] = asked["state"]
+        else:
+            code = "stub-code-" + asked["state"]
+            with lock:
+                self.server.stub_codes[code] = {
+                    "client_id": asked["client_id"],
+                    "redirect_uri": asked["redirect_uri"],
+                    "scope": asked["scope"],
+                    "nonce": asked["nonce"],
+                    "challenge": asked["code_challenge"],
+                    "used": False,
+                }
+            answer = {"code": code, "state": asked["state"]}
+        self.reply(302, {"Location": redirect + "?" + urllib.parse.urlencode(answer)}, b"")
+
+    def profile(self, service, mode_cfg):
+        """Microsoft Graph's /me: the address and the name of the signed-in user."""
+        cfg = self.server.stub_config
+        lock = self.server.stub_lock
+        stats = self.server.stub_stats
+        with lock:
+            stats["me_count"] += 1
+        write_stats(cfg["stats_file"], lock, stats)
+        if not self.headers.get("Authorization", "").startswith("Bearer stub-access-"):
+            self.reply(401, {}, b"")
+            return
+        how = mode_cfg.get("me", "ok")
+        if how == "fail":
+            self.reply(500, {}, b"")
+        elif how == "html":
+            self.reply(200, {"Content-Type": "text/html"}, b"<html>me</html>")
+        elif isinstance(how, dict):
+            self.reply_json(200, how)
+        elif service == "ms-work":
+            self.reply_json(200, {"displayName": "Adele Vance", "mail": "adele.vance@contoso.example",
+                                  "userPrincipalName": "adele@contoso.example"})
+        else:
+            self.reply_json(200, {"displayName": "Taro", "mail": None, "userPrincipalName": "taro@outlook.example"})
+
+    def exchange(self, form, seq, mode_cfg, has_secret):
+        """Exchanges a sign-in's code for tokens (grant_type=authorization_code)."""
+        cfg = self.server.stub_config
+        lock = self.server.stub_lock
+        stats = self.server.stub_stats
+        service = self.path.split("/")[1]
+
+        def field(name):
+            return form.get(name, [""])[0]
+
+        with lock:
+            stats["exchange_count"] += 1
+            record = self.server.stub_codes.get(field("code"))
+            challenge = base64url(hashlib.sha256(field("code_verifier").encode("utf-8")).digest())
+            good = (record is not None and not record["used"]
+                    and record["client_id"] == field("client_id")
+                    and record["redirect_uri"] == field("redirect_uri")
+                    and record["challenge"] == challenge)
+            if good:
+                record["used"] = True
+        write_stats(cfg["stats_file"], lock, stats)
+        if service.startswith("ms-") and has_secret:
+            status, body_obj = 400, {"error": "invalid_request",
+                                     "error_description": "SENSITIVE_DESC_DO_NOT_LOG secret forbidden"}
+        elif not good:
+            status, body_obj = 400, {"error": "invalid_grant",
+                                     "error_description": "AADSTS70008: SENSITIVE_DESC_DO_NOT_LOG"}
+        else:
+            status = 200
+            body_obj = {
+                "access_token": f"stub-access-{seq}",
+                "token_type": "Bearer",
+                "expires_in": int(mode_cfg.get("expires_in", 3599)),
+                "refresh_token": f"rt-signin-{seq}",
+                "id_token": id_token(id_claims(service, self.server.server_address[1], record["client_id"],
+                                               record["nonce"], mode_cfg)),
+            }
+            scope = granted_scope(service, record["scope"], mode_cfg)
+            if scope is not None:
+                body_obj["scope"] = scope
+            for name in mode_cfg.get("omit", []):
+                body_obj.pop(name, None)
+        log_line(cfg["log_file"], lock, f"POST {self.path} seq={seq} grant=authorization_code status={status}")
+        self.reply_json(status, body_obj)
 
     def do_POST(self):
         cfg = self.server.stub_config
@@ -94,6 +308,10 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
 
         if delay_ms > 0:
             time.sleep(delay_ms / 1000.0)
+
+        if form.get("grant_type", [""])[0] == "authorization_code" and mode == "ok":
+            self.exchange(form, seq, mode_cfg, has_secret)
+            return
 
         status = 200
         headers = {"Content-Type": "application/json; charset=utf-8", "Connection": "close"}
@@ -387,7 +605,12 @@ def run_oauth_server(cert_file, key_file, port_file, mode_file, stats_file, log_
         "issued_refresh_seq": 0,
         "seen_rt_len": 0,
         "seen_rt_tag": "",
+        "authorize_count": 0,
+        "exchange_count": 0,
+        "me_count": 0,
+        "authorize": {},
     }
+    server.stub_codes = {}
     write_stats(stats_file, server.stub_lock, server.stub_stats)
 
     port = server.server_address[1]

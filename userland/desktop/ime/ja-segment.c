@@ -6,8 +6,7 @@
  */
 
 /*
- * Splitting a reading into segments, and each segment's candidates
- * (plan/ws095/design.md section 7.2).
+ * Splitting a reading into segments, and each segment's candidates.
  *
  * A segment is a word and the particles after it: a noun from a
  * dictionary, a verb or an adjective with its okurigana (ja-inflect.c),
