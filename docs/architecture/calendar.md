@@ -1,0 +1,145 @@
+# Calendar
+
+This document describes the architecture of Calendar: its standalone core
+library (`userland/desktop/calendar/core/`, prefix `ce_`), its local and
+synchronized event models, and the boundaries between the desktop application
+and its background synchronization daemon.
+
+## Scope
+
+Calendar manages local iCalendar files under `~/Documents/Calendar`,
+repeating events, time zones, alarms, and bidirectional synchronization with
+external calendar services.  The core modules under
+`userland/desktop/calendar/core/` carry no dependency on `libkeiland`,
+graphics, TLS, networking, or threads beyond standard C library primitives,
+so the desktop application, the synchronization daemon, and host tests share
+the same time-zone, iCalendar, recurrence, and event logic.
+
+Preserving user data is the primary invariant: unrecognized iCalendar
+properties and components remain byte-identical across edits, and events or
+time zones outside supported limits are never silently rewritten.
+
+## Files
+
+`userland/desktop/calendar/core/sources.mk` defines `CALENDAR_CORE_SOURCES`
+for direct inclusion by programs that use the core; the core is not installed
+as a public system library.
+
+- `userland/desktop/calendar/core/zone.h`, `zone.c`: time-zone lookup,
+  wall-clock and UTC conversions, system time-zone tracking, custom
+  `VTIMEZONE` observance expansion, and `VTIMEZONE` component generation.
+- `userland/desktop/calendar/core/zone-table.h`, `zone-data.c`: private copy
+  of the C library's generated time-zone tables (`src/libc/timezone-data.c`)
+  with its eight table symbols renamed from `__libc_tz_*` to `ce_tz_*`.
+- `userland/desktop/calendar/core/windows-zones.h`, `windows-zones.c`,
+  `gen-windows-zones.py`: generated bidirectional lookup tables between
+  Windows time-zone names and IANA names from Unicode CLDR 48
+  `common/supplemental/windowsZones.xml`.
+
+## Time zones
+
+### Built-in table and symbol isolation
+
+The C library exposes `TZ`-based `localtime_r` and `mktime`, but does not
+provide per-zone handles (`tzalloc` / `localtime_rz`).  Rather than widening
+the C library's public ABI, `zone-data.c` includes `zone-table.h` (which
+remaps the eight `__libc_tz_*` identifiers to `ce_tz_*` before including
+`src/libc/timezone-internal.h`) and then includes `src/libc/timezone-data.c`
+directly.  This duplicates roughly 8 KiB of read-only table data into each
+program that links the core, keeping the C library interface unchanged while
+guaranteeing identical transition data.
+
+For instants before 1970-01-01T00:00:00Z, a table zone uses its `first_kind`
+offset.  Between 1970 and `rule_from`, transitions are resolved by binary
+search over `ce_tz_instant`.  From `rule_from` onward, the zone's POSIX TZ
+rule string is evaluated, supporting `<...>` quoted abbreviations, `Mm.w.d`,
+`Jn`, and `n` date forms, and transition times from `-167` to `+167` hours
+(including `24:00` rules such as `Africa/Cairo`'s `M10.5.4/24`).
+
+### Name lookup and Windows mappings
+
+Lookup follows a fixed order:
+
+1. Built-in IANA names (`ce_zone_named`), matched ASCII case-insensitively.
+   `UTC`, `Etc/UTC`, `GMT`, and `Z` resolve directly to the static UTC handle.
+   A `TZID` beginning with `/` (such as `/example.org/2020/Asia/Tokyo`) is
+   matched by checking its trailing three slash-separated segments and then
+   its trailing two segments against the built-in table.
+2. Windows time-zone names (`ce_zone_of_windows`), mapped through the
+   territory `001` rows of `windows-zones.c` to a primary IANA name and then
+   resolved through `ce_zone_named`.  Rows whose IANA target is not yet in
+   the C library table are kept in `windows-zones.c` so `ce_zone_windows`
+   works for all CLDR zones and future table additions take effect
+   automatically.
+3. Reverse mapping (`ce_zone_windows`) looks up the IANA name across all
+   CLDR territories first; if absent (for example `Asia/Kolkata`, `UTC`,
+   `Japan`, or `US/Pacific`), it resolves the name in the built-in table and
+   retries every sibling alias sharing the same zone index (such as
+   `Asia/Calcutta` for `Asia/Kolkata`).
+
+`windows-zones.c` is generated solely by `gen-windows-zones.py` from CLDR 48
+`windowsZones.xml` (Unicode License V3) and must not be edited by hand.  The
+source XML is not committed to the repository.
+
+### Wall-clock conversion rules
+
+`ce_zone_instant` samples the offsets active two days before, at, and two
+days after the wall-clock reading (yielding at most three distinct offsets),
+computes candidate UTC instants, and verifies each with `ce_zone_clock`:
+
+- One verified candidate returns that instant with `CE_CLOCK_ONCE`.
+- Zero verified candidates (a spring-forward gap) returns the instant computed
+  with the pre-change offset and `CE_CLOCK_SKIPPED`, following RFC 5545
+  section 3.3.5.
+- Two verified candidates (a fall-back overlap) returns the earlier instant
+  and `CE_CLOCK_TWICE`, also following RFC 5545 section 3.3.5.
+
+`ce_time_valid` enforces Gregorian calendar dates in years 1 through 9999 and
+rejects leap second 60.
+
+### System time zone
+
+`ce_zone_system` resolves the host time zone in the same order as the C
+library's `tzset`: `TZ` when set (empty `TZ` means UTC; a leading `:` selects
+a zone name; a string beginning with a POSIX zone abbreviation and offset is
+a POSIX rule), and otherwise the validated first line of `/etc/timezone` (UTC
+when missing or invalid).  When the resolved value is a POSIX rule or a name
+not present in the built-in table, `ce_zone_system` returns an unnamed handle
+(`ce_zone_name` returns `""`) whose conversions delegate to `localtime_r`.
+`ce_zone_system_again` re-checks `TZ` and `/etc/timezone` and reports when
+the active selection has changed.
+
+### Custom `VTIMEZONE` zones and generation
+
+`ce_zone_new` builds a caller-owned zone from at most 64 `STANDARD`/`DAYLIGHT`
+observances with at most 512 explicit `RDATE` entries per observance,
+expanding transitions across 1970 through 2100.  Accepted `RRULE` values are
+limited to `FREQ=YEARLY` with optional `INTERVAL=1`, optional `COUNT` or UTC
+`UNTIL` (mutually exclusive), one `BYMONTH`, and one of three day forms: a
+single numbered `BYDAY`, a single `BYMONTHDAY`, or seven consecutive same-sign
+`BYMONTHDAY` values paired with an unnumbered `BYDAY`.  Unsupported rules
+return `EINVAL`; count ceilings return `EMSGSIZE`.
+
+The initial offset at `1970-01-01T00:00:00Z` is the `to` offset of the latest
+onset strictly before 1970 across all observances (including `DTSTART`,
+`RDATE`, and yearly rule recurrences starting from historical dates such as
+1601).  If no onset precedes 1970, the `to` offset of the first `STANDARD`
+observance is used, or the `from` offset of the first observance when no
+`STANDARD` exists.
+
+`ce_zone_component` serializes any named zone into a CRLF-terminated
+`VTIMEZONE` component folded at 75 octets (without splitting UTF-8
+sequences):
+
+1. A baseline observance at `DTSTART:19700101T000000` carrying the offset in
+   effect at `from`.
+2. Table transitions strictly after `from`, grouped by
+   `(STANDARD/DAYLIGHT, from_offset, to_offset)` into one observance per
+   tuple (`DTSTART` for the first onset, folded `RDATE` for the rest, each
+   written in the `from_offset` clock).
+3. Past `rule_from`, two `RRULE` observances when both POSIX rules use the
+   `Mm.w.d` form with `0 <= time < 24:00:00`.  Any other POSIX DST rule
+   (`Jn`, `n`, negative times, or times at or past `24:00:00` such as
+   `Africa/Cairo`'s `M10.5.4/24`, which crosses month boundaries on five-Thursday
+   Octobers) is expanded into `RDATE` transitions through the end of 2100 in
+   the same tuple groups instead of emitting an approximate `RRULE`.
