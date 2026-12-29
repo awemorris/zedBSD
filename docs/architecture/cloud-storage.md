@@ -47,20 +47,38 @@ write record until the upload queue entry and updated copy record are committed.
 ## The tree a user sees
 
 The visible hierarchy overlays pending `q/` edits and active `k/w/` writes on
-top of `i/` metadata.  `names.[ch]` validates service naming restrictions
-(`CL_NAMES_ANY`, `CL_NAMES_ONEDRIVE`), suggests acceptable uploads, sanitizes
-control characters and broken UTF-8 for local presentation, appends FNV-1a
-64-bit `cl_id_mark` tags when truncating overlong names or disambiguating
-collisions, appends `.url` to non-file link items, and formats sibling recovery
-and conflict names (`cl_name_beside`) while preserving extensions under 17 bytes
-and cutting only on UTF-8 character boundaries.
+top of `i/` metadata through `tree.[ch]`, which tracks stable runtime 64-bit
+node numbers (`(start << 32) | seq`, with node `1` reserved for the top root),
+resolves temporary `new-` identifiers through `cl_tree_became` without erasing
+persistent conflict branches (`cl_tree_forked`), breaks local move cycles by
+suppressing the highest-sequence local `CL_MOVE`, hides service-only rings and
+locally removed subtrees while promoting reachable local content edits to the
+root, hides replacement targets while a `replaces` edit or write is active, and
+lazily builds and caches disambiguated per-folder name tables.  `names.[ch]`
+validates service naming restrictions (`CL_NAMES_ANY`, `CL_NAMES_ONEDRIVE`),
+suggests acceptable uploads, sanitizes control characters and broken UTF-8 for
+local presentation, appends FNV-1a 64-bit `cl_id_mark` tags when truncating
+overlong names or disambiguating collisions, appends `.url` to non-file link
+items, and formats sibling recovery and conflict names (`cl_name_beside`) while
+preserving extensions under 17 bytes and cutting only on UTF-8 character
+boundaries.
 
 ## Sending changes
 
-Queued operations are structured so retries are idempotent.  `cl_quickxor`
-implements the 160-bit QuickXorHash algorithm; because 160-byte strides fold
-onto identical bit positions, `cl_quickxor` is used strictly as proof of
-inequality, and local byte-equality checks always use SHA-256.
+Queued operations are structured so retries are idempotent.  `order.[ch]`
+indexes unsettled changes by sequence number, object, resolved `(parent,
+folded name)`, replacement target, and uncertain prior `sent` names against the
+service-only view exposed by `tree.[ch]`: `cl_order_waits` orders parent folder
+creations, slot-vacating removals or moves (across both service holders and
+queued creations, skipping permanently blocked `held == 2` holders), folder
+removals against inside operations, and replacement targets; `cl_order_early`
+guards coalescing against intervening dependencies; and `cl_order_join` merges
+compatible queued edits (including blocked edits when `CL_JOIN_STUCK` is set
+while preserving up to `CL_SENT_MAX` prior `sent` snapshots under
+`CL_JOIN_SENT`).  `cl_quickxor` implements the 160-bit QuickXorHash algorithm;
+because 160-byte strides fold onto identical bit positions, `cl_quickxor` is
+used strictly as proof of inequality, and local byte-equality checks always use
+SHA-256.
 
 ## Conflicts
 
@@ -101,3 +119,11 @@ download, free, retry, and discard operations over the daemon's command channel.
   twin pairs; filename validation, suggestion, UTF-8 sanitization, and random
   fuzzing; range-set modeling, 256-run capping, and invalid JSON rejection; and
   item/copy/write/edit serialization, validation limits, and truncation safety.
+- `tests/cloud-tree-host-test.{c,sh}` and
+  `tests/cloud-tree-host-test-mutations.sh`: test tree visibility rules,
+  collision disambiguation, `cl_tree_became`, `cl_tree_forked`, cycle and
+  service-ring handling, 200-seed randomized equivalence against a slow
+  rebuild-from-scratch model, `cl_order_join` truth-table and `sent` eviction
+  rules, `cl_order_waits` and `cl_order_early` edge cases, 3-wide parallel queue
+  simulation against a conflict-checking fake service, and 300,000-item /
+  100,000-change scale performance.

@@ -199,7 +199,11 @@ struct tree_obj {
 	int in_ring_list;
 	int reachable_from_root;
 	int subtree_removed_locally;
+	int was_removed;
+	int was_stopped;
 	uint64_t visit_gen;
+	uint64_t work_gen;
+	uint64_t bfs_gen;
 	uint64_t walk_pos;
 
 	/* Visible placement and per-folder lazy disambiguated name cache. */
@@ -225,6 +229,8 @@ struct cl_tree {
 	uint64_t start;
 	uint32_t next_seq;
 	uint64_t visit_gen;
+	uint64_t bfs_gen;
+	uint64_t work_gen;
 	uint64_t again_gen;
 	int in_again;
 	size_t service_item_count;
@@ -300,8 +306,9 @@ static void tree_mark_folder_dirty(struct tree_obj *folder, int bump_changed);
 static void tree_compute_overlay(struct cl_tree *tree, struct tree_obj *obj, struct tree_obj **old_eff_parent_out, struct tree_obj **old_repl_out, int *repl_changed_out);
 static int tree_add_suppressed(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_add_ring(struct cl_tree *tree, struct tree_obj *obj);
-static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap);
+static int tree_resolve_cycles_from(struct cl_tree *tree, struct tree_obj *start_obj, struct tree_obj ***touched, size_t *touched_count, size_t *touched_cap, uint64_t wgen);
 static int tree_push_work(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj);
+static int tree_push_unique(struct tree_obj ***list, size_t *count, size_t *cap, struct tree_obj *obj, uint64_t wgen);
 static void tree_recompute_placement(struct cl_tree *tree, struct tree_obj *obj);
 static int tree_propagate_subtree(struct cl_tree *tree, struct tree_obj *root_sub);
 static int tree_cache_work_cmp(const void *a, const void *b);
@@ -2907,6 +2914,21 @@ tree_push_work(
 	return 0;
 }
 
+/* Appends obj to a dynamic worklist array only once per wgen pass. */
+static int
+tree_push_unique(
+	struct tree_obj ***list,
+	size_t *count,
+	size_t *cap,
+	struct tree_obj *obj,
+	uint64_t wgen)
+{
+	if (obj == NULL || obj->work_gen == wgen)
+		return 0;
+	obj->work_gen = wgen;
+	return tree_push_work(list, count, cap, obj);
+}
+
 /* Breaks any parent cycle reachable from start_obj by suppressing the latest local MOVE. */
 static int
 tree_resolve_cycles_from(
@@ -2914,7 +2936,8 @@ tree_resolve_cycles_from(
 	struct tree_obj *start_obj,
 	struct tree_obj ***touched,
 	size_t *touched_count,
-	size_t *touched_cap)
+	size_t *touched_cap,
+	uint64_t wgen)
 {
 	struct tree_obj **path;
 	size_t path_cap;
@@ -2940,9 +2963,10 @@ tree_resolve_cycles_from(
 		cycle_start = 0U;
 		found_move = 0;
 
-		/* Walks active parent links until root, gap, or a repeated object. */
+		/* Walks active parent links until root, gap, ring, or a repeated object. */
 		while (cur != NULL && cur != tree->root &&
-		       cur->exists != 0 && cur->replaced_by_count == 0U) {
+		       cur->exists != 0 && cur->replaced_by_count == 0U &&
+		       cur->in_service_ring == 0) {
 			if (cur->visit_gen == gen) {
 				cycle_start = cur->walk_pos;
 				found_move = 1;
@@ -2985,22 +3009,34 @@ tree_resolve_cycles_from(
 
 		/* Suppresses the latest local MOVE, or marks a service-only ring. */
 		if (found_move != 0) {
+			struct tree_obj *old_rep;
+
+			old_rep = NULL;
 			best_owner->edits[best_edit_idx].suppressed = 1;
 			error = tree_add_suppressed(tree, best_owner);
 			if (error == 0)
-				error = tree_push_work(touched, touched_count, touched_cap, best_owner);
+				error = tree_push_unique(touched, touched_count, touched_cap, best_owner, wgen);
 			if (error != 0) {
 				free(path);
 				return error;
 			}
-			tree_compute_overlay(tree, best_owner, NULL, NULL, NULL);
+			tree_compute_overlay(tree, best_owner, NULL, &old_rep, NULL);
+			if (best_owner->shown_parent != NULL)
+				tree_mark_folder_dirty(best_owner->shown_parent, 1);
+			error = tree_push_unique(touched, touched_count, touched_cap, old_rep, wgen);
+			if (error == 0)
+				error = tree_push_unique(touched, touched_count, touched_cap, best_owner->replaces_obj, wgen);
+			if (error != 0) {
+				free(path);
+				return error;
+			}
 			continue;
 		}
 		for (idx = cycle_start; idx < path_len; idx++) {
 			path[idx]->in_service_ring = 1;
 			error = tree_add_ring(tree, path[idx]);
 			if (error == 0)
-				error = tree_push_work(touched, touched_count, touched_cap, path[idx]);
+				error = tree_push_unique(touched, touched_count, touched_cap, path[idx], wgen);
 			if (error != 0) {
 				free(path);
 				return error;
@@ -3109,13 +3145,13 @@ tree_propagate_subtree(
 	head = 0U;
 	tail = 0U;
 	cap = 0U;
-	bfs_gen = tree->visit_gen + 1ULL;
-	tree->visit_gen = bfs_gen;
+	tree->bfs_gen++;
+	bfs_gen = tree->bfs_gen;
 
 	error = tree_push_work(&queue, &tail, &cap, root_sub);
 	if (error != 0)
 		return error;
-	root_sub->walk_pos = bfs_gen;
+	root_sub->bfs_gen = bfs_gen;
 
 	/* Traverses descendants via eff_children using walk_pos to guard against cycles. */
 	while (head < tail) {
@@ -3123,11 +3159,19 @@ tree_propagate_subtree(
 		struct tree_obj *child;
 		int old_reach;
 		int old_rem;
+		int old_self_rem;
+		int old_stopped;
+		int new_stopped;
 
 		cur = queue[head++];
 		old_reach = cur->reachable_from_root;
 		old_rem = cur->subtree_removed_locally;
+		old_self_rem = cur->was_removed;
+		old_stopped = cur->was_stopped;
 		tree_recompute_placement(tree, cur);
+		new_stopped = (cur->exists == 0 || cur->replaced_by_count > 0U || cur->in_service_ring != 0) ? 1 : 0;
+		cur->was_removed = cur->removed_locally;
+		cur->was_stopped = new_stopped;
 		if (cur->shown_parent != NULL && cur->node == 0ULL) {
 			error = tree_alloc_node(tree, cur);
 			if (error != 0) {
@@ -3137,10 +3181,12 @@ tree_propagate_subtree(
 		}
 		if (cur == root_sub ||
 		    cur->reachable_from_root != old_reach ||
-		    cur->subtree_removed_locally != old_rem) {
+		    cur->subtree_removed_locally != old_rem ||
+		    cur->was_removed != old_self_rem ||
+		    cur->was_stopped != old_stopped) {
 			for (child = cur->eff_children_head; child != NULL; child = child->eff_next) {
-				if (child->walk_pos != bfs_gen) {
-					child->walk_pos = bfs_gen;
+				if (child->bfs_gen != bfs_gen) {
+					child->bfs_gen = bfs_gen;
 					error = tree_push_work(&queue, &tail, &cap, child);
 					if (error != 0) {
 						free(queue);
@@ -3165,24 +3211,35 @@ tree_update_after_mutation(
 	struct tree_obj **work;
 	size_t work_count;
 	size_t work_cap;
+	uint64_t wgen;
 	size_t idx;
 	int error;
 
 	work = NULL;
 	work_count = 0U;
 	work_cap = 0U;
+	tree->work_gen++;
+	wgen = tree->work_gen;
 
 	/* Re-evaluates any previously suppressed MOVE objects whose cycle may have opened. */
 	for (idx = 0U; idx < tree->suppressed_count; idx++) {
 		struct tree_obj *obj;
+		struct tree_obj *old_rep;
 		size_t eidx;
 
 		obj = tree->suppressed_objs[idx];
 		obj->in_suppressed_list = 0;
 		for (eidx = 0U; eidx < obj->edit_count; eidx++)
 			obj->edits[eidx].suppressed = 0;
-		tree_compute_overlay(tree, obj, NULL, NULL, NULL);
-		error = tree_push_work(&work, &work_count, &work_cap, obj);
+		old_rep = NULL;
+		tree_compute_overlay(tree, obj, NULL, &old_rep, NULL);
+		if (obj->shown_parent != NULL)
+			tree_mark_folder_dirty(obj->shown_parent, 1);
+		error = tree_push_unique(&work, &work_count, &work_cap, obj, wgen);
+		if (error == 0)
+			error = tree_push_unique(&work, &work_count, &work_cap, old_rep, wgen);
+		if (error == 0)
+			error = tree_push_unique(&work, &work_count, &work_cap, obj->replaces_obj, wgen);
 		if (error != 0) {
 			free(work);
 			return error;
@@ -3197,7 +3254,7 @@ tree_update_after_mutation(
 		obj = tree->ring_objs[idx];
 		obj->in_service_ring = 0;
 		obj->in_ring_list = 0;
-		error = tree_push_work(&work, &work_count, &work_cap, obj);
+		error = tree_push_unique(&work, &work_count, &work_cap, obj, wgen);
 		if (error != 0) {
 			free(work);
 			return error;
@@ -3207,7 +3264,7 @@ tree_update_after_mutation(
 
 	for (idx = 0U; idx < seed_count; idx++) {
 		if (seeds[idx] != NULL) {
-			error = tree_push_work(&work, &work_count, &work_cap, seeds[idx]);
+			error = tree_push_unique(&work, &work_count, &work_cap, seeds[idx], wgen);
 			if (error != 0) {
 				free(work);
 				return error;
@@ -3217,7 +3274,7 @@ tree_update_after_mutation(
 
 	/* Breaks cycles reachable from every affected seed. */
 	for (idx = 0U; idx < work_count; idx++) {
-		error = tree_resolve_cycles_from(tree, work[idx], &work, &work_count, &work_cap);
+		error = tree_resolve_cycles_from(tree, work[idx], &work, &work_count, &work_cap, wgen);
 		if (error != 0) {
 			free(work);
 			return error;
@@ -3229,11 +3286,19 @@ tree_update_after_mutation(
 		struct tree_obj *obj;
 		int old_reach;
 		int old_rem;
+		int old_self_rem;
+		int old_stopped;
+		int new_stopped;
 
 		obj = work[idx];
 		old_reach = obj->reachable_from_root;
 		old_rem = obj->subtree_removed_locally;
+		old_self_rem = obj->was_removed;
+		old_stopped = obj->was_stopped;
 		tree_recompute_placement(tree, obj);
+		new_stopped = (obj->exists == 0 || obj->replaced_by_count > 0U || obj->in_service_ring != 0) ? 1 : 0;
+		obj->was_removed = obj->removed_locally;
+		obj->was_stopped = new_stopped;
 		if (obj->shown_parent != NULL && obj->node == 0ULL && obj != tree->root) {
 			error = tree_alloc_node(tree, obj);
 			if (error != 0) {
@@ -3244,6 +3309,8 @@ tree_update_after_mutation(
 		if (obj->eff_children_head != NULL &&
 		    (obj->reachable_from_root != old_reach ||
 		     obj->subtree_removed_locally != old_rem ||
+		     obj->was_removed != old_self_rem ||
+		     obj->was_stopped != old_stopped ||
 		     obj->in_service_ring != 0)) {
 			struct tree_obj *child;
 
