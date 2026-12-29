@@ -640,8 +640,7 @@ which would say that the person had refused or closed the question.
   functions (`put`, `pull`, `write`); an element whose attributes would change
   is replaced by a changed copy, so that one undo takes one formatting back.
 - **Where.** `bind/prelude/editing-format.js` holds the edit and the held
-  format;
-  `page/editing.c` turns the keys into it.
+  format; `page/editing.c` turns the keys into it.
 
 #### The clipboard in the title bar's field
 

@@ -332,6 +332,7 @@
       wrap(host, list, f, on);
       return list;
     }
+
     // ---- The format held for the text typed next.
 
     // The values held for the host's caret where it is now; null for none.

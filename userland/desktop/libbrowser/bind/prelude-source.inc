@@ -21804,6 +21804,7 @@ static const char prelude_source_73[] =
 	"      wrap(host, list, f, on);\n"
 	"      return list;\n"
 	"    }\n"
+	"\n"
 	"    // ---- The format held for the text typed next.\n"
 	"\n"
 	"    // The values held for the host's caret where it is now; null for none.\n"
