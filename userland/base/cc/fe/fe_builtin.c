@@ -386,6 +386,27 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
 	{ "__builtin_sub_overflow", FE_BUILTIN_SUB_OVERFLOW, 3 },
 	{ "__builtin_mul_overflow", FE_BUILTIN_MUL_OVERFLOW, 3 },
+	{ "__builtin_sadd_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_saddl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_saddll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssub_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssubl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssubll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smul_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smull_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smulll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uadd_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uaddl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uaddll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usub_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usubl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usubll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umul_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umull_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umulll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_add_overflow_p", FE_BUILTIN_ADD_OVERFLOW_P, 3 },
+	{ "__builtin_sub_overflow_p", FE_BUILTIN_SUB_OVERFLOW_P, 3 },
+	{ "__builtin_mul_overflow_p", FE_BUILTIN_MUL_OVERFLOW_P, 3 },
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__builtin_trap", FE_BUILTIN_TRAP, 0 },
@@ -494,6 +515,46 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_copysignf", FE_BUILTIN_COPYSIGNF, 2 },
 	{ "__builtin_copysignl", FE_BUILTIN_COPYSIGNL, 2 },
 	{ "__builtin_choose_expr", FE_BUILTIN_CHOOSE_EXPR, 3 }
+};
+
+/*
+ * One typed overflow builtin: its name, the generic overflow operation it
+ * turns into, and the integer type of its operands and result pointer.
+ */
+struct typed_overflow_entry {
+	const char *name;
+	enum fe_builtin operation;
+	enum fe_type_kind type_kind;
+};
+
+/*
+ * The eighteen typed overflow builtins: signed and unsigned add, sub and mul
+ * in int, long and long long widths.
+ *
+ * The table is read-only and lives for the whole run.
+ *
+ * Values referenced: the GCC manual "Built-in Functions to Perform
+ * Arithmetic with Overflow Checking".
+ */
+static const struct typed_overflow_entry typed_overflow_table[] = {
+	{ "__builtin_sadd_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_INT },
+	{ "__builtin_saddl_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_saddll_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_ssub_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_INT },
+	{ "__builtin_ssubl_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_ssubll_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_smul_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_INT },
+	{ "__builtin_smull_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_smulll_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_uadd_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_uaddl_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_uaddll_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_ULLONG },
+	{ "__builtin_usub_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_usubl_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_usubll_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_ULLONG },
+	{ "__builtin_umul_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_umull_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_umulll_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_ULLONG }
 };
 
 /*
@@ -795,9 +856,13 @@ static struct fe_expr *builtin_unwind_init(struct fe_ctx *ctx, struct fe_expr *c
 static struct fe_expr *builtin_clear_cache(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_clear_cache(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct fe_expr *builtin_overflow(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_typed_overflow(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_overflow_p(struct fe_ctx *ctx, struct fe_expr *call);
+static int overflow_fold_p(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
 static int irgen_frame_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_return_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_overflow(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_overflow_core(struct fe_irgen *gen, const struct fe_expr *call, const struct fe_type *target, unsigned bits, int store, struct fe_value *value);
 static struct ir_operand overflow_cut(struct fe_irgen *gen, struct ir_operand operand, enum ir_type type);
 static struct ir_operand overflow_widen(struct fe_irgen *gen, struct fe_value *operand, int is_signed);
 static struct ir_operand overflow_binary(struct fe_irgen *gen, enum ir_op op, struct ir_operand left, struct ir_operand right);
@@ -1666,6 +1731,16 @@ fe_builtin_sema(
 		node = builtin_overflow(ctx, call);
 		break;
 
+	case FE_BUILTIN_TYPED_OVERFLOW:
+		node = builtin_typed_overflow(ctx, call);
+		break;
+
+	case FE_BUILTIN_ADD_OVERFLOW_P:
+	case FE_BUILTIN_SUB_OVERFLOW_P:
+	case FE_BUILTIN_MUL_OVERFLOW_P:
+		node = builtin_overflow_p(ctx, call);
+		break;
+
 	case FE_BUILTIN_CLZ:
 	case FE_BUILTIN_CLZL:
 	case FE_BUILTIN_CLZLL:
@@ -1909,6 +1984,9 @@ fe_builtin_irgen(
 	case FE_BUILTIN_ADD_OVERFLOW:
 	case FE_BUILTIN_SUB_OVERFLOW:
 	case FE_BUILTIN_MUL_OVERFLOW:
+	case FE_BUILTIN_ADD_OVERFLOW_P:
+	case FE_BUILTIN_SUB_OVERFLOW_P:
+	case FE_BUILTIN_MUL_OVERFLOW_P:
 		/* The result and whether it overflowed are computed on 64-bit numbers. */
 		status = irgen_overflow(gen, call, value);
 		break;
@@ -4926,6 +5004,296 @@ builtin_overflow(
 }
 
 /*
+ * Types the eighteen typed overflow builtins: both numeric arguments convert
+ * to the named type by the rules of assignment, and the third points to that
+ * type (without const) so the generic checker and generator finish the rest.
+ */
+static struct fe_expr *
+builtin_typed_overflow(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct typed_overflow_entry *entry;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	const struct fe_type *expected;
+	const struct fe_type *pointee;
+	size_t count;
+	size_t index;
+	int different;
+	int failed;
+	int compatible;
+
+	/* Finds the generic operation and the integer type for the spelling. */
+	entry = NULL;
+	count = sizeof(typed_overflow_table) / sizeof(typed_overflow_table[0]);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		different = strcmp(call->name, typed_overflow_table[index].name);
+		if (different == 0) {
+			entry = &typed_overflow_table[index];
+			break;
+		}
+	}
+
+	if (entry == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Converts the two value arguments to the fixed type by the assignment rules. */
+	expected = ctx->basic[entry->type_kind];
+	failed = 0;
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		converted = fe_sema_assign_convert(ctx, call->args[index], expected, "argument");
+		if (is_failed_operand(ctx, converted) != 0)
+			failed = 1;
+
+		call->args[index] = converted;
+	}
+
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The third argument must point to a non-const object of the exact integer type. */
+	if (call->args[2]->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	pointee = call->args[2]->type->base;
+	if ((pointee->quals & FE_QUAL_CONST) != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' points to a const object", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	compatible = 0;
+	if (pointee->kind != FE_TY_ENUM)
+		compatible = fe_type_compatible_unqualified(pointee, expected);
+
+	if (compatible == 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' has an incompatible pointer type", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Hands off to the generic overflow typing; IR generation stays shared. */
+	call->builtin = entry->operation;
+	node = builtin_overflow(ctx, call);
+
+	/* Succeeded: the typed generic overflow call. */
+	return node;
+}
+
+/*
+ * Types __builtin_{add,sub,mul}_overflow_p(a, b, c): c is an integer or
+ * bit-field whose value is not evaluated, and constant a and b fold to a
+ * _Bool constant expression.
+ */
+static struct fe_expr *
+builtin_overflow_p(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	const struct fe_type *target;
+	uint64_t folded;
+	unsigned index;
+	int is_integer;
+	int is_int128;
+	int is_folded;
+
+	/* The first two operands are integers that fit 64 bits. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		is_int128 = fe_type_is_int128(call->args[index]->type);
+		if (is_int128 != 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "'%s' does not support 128-bit integers", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		is_integer = fe_type_is_integer(call->args[index]->type);
+		if (is_integer == 0 || call->args[index]->type->kind == FE_TY_BITINT || call->args[index]->type->kind == FE_TY_UBITINT) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The third argument supplies only the target integer type or bit-field width. */
+	target = call->args[2]->type->unqualified;
+	is_int128 = fe_type_is_int128(target);
+	if (is_int128 != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "'%s' does not support 128-bit integers", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	is_integer = fe_type_is_integer(target);
+	if (is_integer == 0 || target->kind == FE_TY_BOOL || target->kind == FE_TY_ENUM || target->kind == FE_TY_BITINT || target->kind == FE_TY_UBITINT) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The answer is a _Bool and not an lvalue. */
+	call->type = ctx->basic[FE_TY_BOOL];
+	call->is_lvalue = 0;
+
+	/* Constant operands fold to an integral constant expression; c is not evaluated. */
+	is_folded = overflow_fold_p(ctx, call, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = FE_ICT_BOOL;
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded _Bool constant. */
+	return call;
+}
+
+/*
+ * Folds __builtin_{add,sub,mul}_overflow_p when its two operand arguments are
+ * integer constants: 1 with *folded holding 0 or 1, else 0.
+ */
+static int
+overflow_fold_p(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	uint64_t *folded)
+{
+	struct fe_const first_const;
+	struct fe_const second_const;
+	const struct fe_type *target;
+	uint64_t val_a;
+	uint64_t val_b;
+	uint64_t mag_a;
+	uint64_t mag_b;
+	uint64_t mag;
+	uint64_t positive_limit;
+	uint64_t limit;
+	uint64_t unsigned_max;
+	unsigned neg_a;
+	unsigned neg_b;
+	unsigned neg;
+	unsigned carry;
+	unsigned bits;
+	int a_signed;
+	int b_signed;
+	int target_signed;
+	int is_constant;
+	int status;
+
+	/* Only constant operands fold; c is never evaluated. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	is_constant = fe_const_probe(ctx, call->args[1]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &first_const);
+	if (status != 1 || first_const.kind != FE_CONST_INT)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[1], FE_CONST_INTEGRAL, &second_const);
+	if (status != 1 || second_const.kind != FE_CONST_INT)
+		return 0;
+
+	/* Splits each 64-bit operand into sign and unsigned magnitude without UB. */
+	a_signed = fe_type_is_signed(ctx, call->args[0]->type);
+	b_signed = fe_type_is_signed(ctx, call->args[1]->type);
+	val_a = first_const.bits;
+	val_b = second_const.bits;
+	neg_a = 0;
+	mag_a = val_a;
+	if (a_signed != 0 && (val_a >> 63) != 0) {
+		neg_a = 1;
+		mag_a = (uint64_t)0 - val_a;
+	}
+
+	neg_b = 0;
+	mag_b = val_b;
+	if (b_signed != 0 && (val_b >> 63) != 0) {
+		neg_b = 1;
+		mag_b = (uint64_t)0 - val_b;
+	}
+
+	/* Computes the exact sign, magnitude and 64-bit carry of the operation. */
+	carry = 0;
+	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW_P) {
+		neg = neg_a ^ neg_b;
+		mag = mag_a * mag_b;
+		if (mag_a != 0 && mag_b > (~(uint64_t)0) / mag_a)
+			carry = 1;
+	} else {
+		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW_P)
+			neg_b ^= 1U;
+
+		if (neg_a == neg_b) {
+			neg = neg_a;
+			mag = mag_a + mag_b;
+			if (mag < mag_a)
+				carry = 1;
+		} else if (mag_a >= mag_b) {
+			neg = neg_a;
+			mag = mag_a - mag_b;
+		} else {
+			neg = neg_b;
+			mag = mag_b - mag_a;
+		}
+	}
+
+	/* Finds the bit width and signedness of the target type or bit-field. */
+	target = call->args[2]->type->unqualified;
+	target_signed = fe_type_is_signed(ctx, target);
+	if (call->args[2]->is_bitfield != 0 && call->args[2]->member != NULL)
+		bits = call->args[2]->member->bit_width;
+	else
+		bits = (unsigned)(fe_type_size(ctx, target, &call->loc) * 8);
+
+	/* Checks whether the mathematical result fits in that range. */
+	*folded = 0;
+	if (carry != 0) {
+		*folded = 1;
+		return 1;
+	}
+
+	if (target_signed != 0) {
+		if (bits == 64)
+			positive_limit = ((uint64_t)1 << 63) - 1;
+		else
+			positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+
+		limit = positive_limit + neg;
+		if (mag > limit)
+			*folded = 1;
+	} else {
+		unsigned_max = ~(uint64_t)0;
+		if (bits < 64)
+			unsigned_max = ((uint64_t)1 << bits) - 1;
+
+		if (mag > unsigned_max || (neg != 0 && mag != 0))
+			*folded = 1;
+	}
+
+	/* Succeeded: whether the operation overflows. */
+	return 1;
+}
+
+/*
  * Generates __builtin_frame_address(0): the frame pointer of the function.
  */
 static int
@@ -5325,6 +5693,50 @@ irgen_overflow(
 	const struct fe_expr *call,
 	struct fe_value *value)
 {
+	const struct fe_type *target;
+	uint64_t size;
+	unsigned bits;
+	int store;
+	int status;
+
+	/* The pointer forms evaluate the destination and store the cut result; the _p forms inspect only the target's range. */
+	if (call->builtin == FE_BUILTIN_ADD_OVERFLOW ||
+	    call->builtin == FE_BUILTIN_SUB_OVERFLOW ||
+	    call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
+		store = 1;
+		target = call->args[2]->type->base->unqualified;
+		size = fe_type_size(gen->ctx, target, &call->loc);
+		bits = (unsigned)(size * 8);
+	} else {
+		store = 0;
+		target = call->args[2]->type->unqualified;
+		if (call->args[2]->is_bitfield != 0 && call->args[2]->member != NULL) {
+			bits = call->args[2]->member->bit_width;
+		} else {
+			size = fe_type_size(gen->ctx, target, &call->loc);
+			bits = (unsigned)(size * 8);
+		}
+	}
+
+	status = irgen_overflow_core(gen, call, target, bits, store, value);
+
+	/* Succeeded or failed in generating the overflow check. */
+	return status;
+}
+
+/*
+ * Emits the 64-bit arithmetic and range check for target of width bits,
+ * storing the cut result through the third argument when store is nonzero.
+ */
+static int
+irgen_overflow_core(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	const struct fe_type *target,
+	unsigned bits,
+	int store,
+	struct fe_value *value)
+{
 	struct fe_value first;
 	struct fe_value second;
 	struct fe_value pointer;
@@ -5351,22 +5763,24 @@ irgen_overflow(
 	struct ir_operand quotient;
 	struct ir_operand unsigned_max;
 	struct ir_operand overflowed;
-	const struct fe_type *target;
 	enum ir_type target_type;
-	uint64_t size;
 	uint64_t size_a;
 	uint64_t size_b;
 	uint64_t positive_limit;
-	unsigned bits;
 	unsigned align;
 	unsigned store_flags;
 	int a_signed;
 	int b_signed;
 	int target_signed;
+	int is_sub;
+	int is_mul;
 	struct ir_operand flag;
 	int status;
 
-	/* The two numbers, then the place the result goes to. */
+	is_sub = (call->builtin == FE_BUILTIN_SUB_OVERFLOW || call->builtin == FE_BUILTIN_SUB_OVERFLOW_P);
+	is_mul = (call->builtin == FE_BUILTIN_MUL_OVERFLOW || call->builtin == FE_BUILTIN_MUL_OVERFLOW_P);
+
+	/* The two numbers, then the place the result goes to when storing. */
 	status = fe_irgen_rvalue(gen, call->args[0], &first);
 	if (status != 0)
 		return -1;
@@ -5375,15 +5789,15 @@ irgen_overflow(
 	if (status != 0)
 		return -1;
 
-	status = fe_irgen_rvalue(gen, call->args[2], &pointer);
-	if (status != 0)
-		return -1;
+	memset(&pointer, 0, sizeof(pointer));
+	if (store != 0) {
+		status = fe_irgen_rvalue(gen, call->args[2], &pointer);
+		if (status != 0)
+			return -1;
+	}
 
 	atomic_open_block(gen);
-	target = call->args[2]->type->base->unqualified;
 	target_type = fe_type_ir(gen->ctx, target);
-	size = fe_type_size(gen->ctx, target, &call->loc);
-	bits = (unsigned)(size * 8);
 	align = fe_type_align(gen->ctx, target);
 	a_signed = fe_type_is_signed(gen->ctx, call->args[0]->type);
 	b_signed = fe_type_is_signed(gen->ctx, call->args[1]->type);
@@ -5392,18 +5806,21 @@ irgen_overflow(
 	b = overflow_widen(gen, &second, b_signed);
 
 	/* The 64-bit result that is stored after it is cut to the type. */
-	if (call->builtin == FE_BUILTIN_ADD_OVERFLOW)
-		wrapped = overflow_binary(gen, IR_ADD, a, b);
-	else if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
-		wrapped = overflow_binary(gen, IR_SUB, a, b);
-	else
-		wrapped = overflow_binary(gen, IR_MUL, a, b);
+	wrapped = ir_opd_imm(0);
+	if (store != 0) {
+		if (is_mul != 0)
+			wrapped = overflow_binary(gen, IR_MUL, a, b);
+		else if (is_sub != 0)
+			wrapped = overflow_binary(gen, IR_SUB, a, b);
+		else
+			wrapped = overflow_binary(gen, IR_ADD, a, b);
+	}
 
 	/* The sign and the size of each number; the second of a subtraction is negated. */
 	overflow_split(gen, a, a_signed, &negative_a, &magnitude_a);
 	overflow_split(gen, b, b_signed, &negative_b, &magnitude_b);
 	carry = ir_opd_imm(0);
-	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
+	if (is_mul != 0) {
 		/* The sign is the difference of the signs; the size is the product. */
 		negative = overflow_binary(gen, IR_XOR, negative_a, negative_b);
 		magnitude = overflow_binary(gen, IR_MUL, magnitude_a, magnitude_b);
@@ -5422,7 +5839,7 @@ irgen_overflow(
 			carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
 		}
 	} else {
-		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
+		if (is_sub != 0)
 			negative_b = overflow_binary(gen, IR_XOR, negative_b, ir_opd_imm(1));
 
 		/* Equal signs add the sizes, and a carry out of 64 bits is an overflow. */
@@ -5445,7 +5862,11 @@ irgen_overflow(
 
 	/* The range of the type: a signed one reaches 2^(N-1) below zero and 2^(N-1)-1 above, an unsigned one 2^N-1 above and nothing below. */
 	if (target_signed != 0) {
-		positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+		if (bits == 64)
+			positive_limit = ((uint64_t)1 << 63) - 1;
+		else
+			positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+
 		limit = overflow_binary(gen, IR_ADD, ir_opd_imm(positive_limit), negative);
 		fits = overflow_compare(gen, IR_ULE, magnitude, limit);
 	} else {
@@ -5464,13 +5885,15 @@ irgen_overflow(
 	overflowed = overflow_binary(gen, IR_XOR, fits, ir_opd_imm(1));
 	overflowed = overflow_binary(gen, IR_OR, overflowed, carry);
 
-	/* The cut result is stored, whatever the answer is; a store to a volatile object is kept as it is. */
-	store_flags = 0;
-	if ((call->args[2]->type->base->quals & FE_QUAL_VOLATILE) != 0)
-		store_flags = IR_FLAG_VOLATILE;
+	/* The cut result is stored when requested; a store to a volatile object is kept as it is. */
+	if (store != 0) {
+		store_flags = 0;
+		if ((call->args[2]->type->base->quals & FE_QUAL_VOLATILE) != 0)
+			store_flags = IR_FLAG_VOLATILE;
 
-	wrapped = overflow_cut(gen, wrapped, target_type);
-	ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, store_flags);
+		wrapped = overflow_cut(gen, wrapped, target_type);
+		ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, store_flags);
+	}
 
 	/* The answer is a _Bool: one byte holding 0 or 1. */
 	flag = overflow_cut(gen, overflowed, IR_I8);

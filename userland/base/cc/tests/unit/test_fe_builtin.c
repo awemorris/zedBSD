@@ -1501,6 +1501,128 @@ test_builtin_gnu_extensions(void)
 		CHECK_I64(exit_status, 0);
 	}
 
+	/* The eighteen typed overflow builtins convert their first two arguments and check the pointer type, allowing volatile. */
+	check_expression_type("x86_64", "int r;", "__builtin_sadd_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "long r;", "__builtin_saddl_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "long long r;", "__builtin_saddll_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "unsigned r;", "__builtin_uadd_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "unsigned long r;", "__builtin_uaddl_overflow(1, 2, &r)", "_Bool");
+	check_expression_type("x86_64", "unsigned long long r;", "__builtin_uaddll_overflow(1, 2, &r)", "_Bool");
+	CHECK_U64(errors_of("x86_64", "void f(volatile int *p) { __builtin_sadd_overflow(1, 2, p); }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_sadd_overflow(1.5, 2, p); }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "void f(const int *p) { __builtin_sadd_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(long *p) { __builtin_sadd_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(unsigned *p) { __builtin_sadd_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void *p) { __builtin_sadd_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_uadd_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_saddl_overflow(1, 2, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_sadd_overflow(1, 2); }\n", 0), 1);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  int si; long sl; long long sll;\n"
+	                     "  if (!__builtin_sadd_overflow(2147483647, 1, &si) || si != -2147483647 - 1) return 1;\n"
+	                     "  if (__builtin_ssubl_overflow(10L, 3L, &sl) || sl != 7L) return 2;\n"
+	                     "  if (!__builtin_smulll_overflow(1LL << 40, 1LL << 30, &sll)) return 3;\n"
+	                     "  if (__builtin_ssub_overflow(5, 2, &si) || si != 3) return 4;\n"
+	                     "  if (__builtin_smul_overflow(-3, 4, &si) || si != -12) return 5;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  long sl; long long sll;\n"
+	                     "  if (!__builtin_saddl_overflow(9223372036854775807L, 1L, &sl)) return 1;\n"
+	                     "  if (!__builtin_smull_overflow(1L << 40, 1L << 30, &sl)) return 2;\n"
+	                     "  if (!__builtin_saddll_overflow(9223372036854775807LL, 1LL, &sll)) return 3;\n"
+	                     "  if (__builtin_ssubll_overflow(-5LL, -2LL, &sll) || sll != -3LL) return 4;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  unsigned ui; unsigned long ul; unsigned long long ull;\n"
+	                     "  if (!__builtin_uadd_overflow(4294967295u, 1u, &ui) || ui != 0u) return 1;\n"
+	                     "  if (!__builtin_usubl_overflow(0ul, 1ul, &ul) || ul != ~0ul) return 2;\n"
+	                     "  if (!__builtin_umulll_overflow(1ULL << 40, 1ULL << 30, &ull)) return 3;\n"
+	                     "  if (!__builtin_usub_overflow(1u, 2u, &ui) || ui != ~0u) return 4;\n"
+	                     "  if (!__builtin_umul_overflow(65536u, 65536u, &ui) || ui != 0u) return 5;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  unsigned long ul; unsigned long long ull;\n"
+	                     "  if (__builtin_uaddl_overflow(1ul, 2ul, &ul) || ul != 3ul) return 1;\n"
+	                     "  if (__builtin_umull_overflow(3ul, 4ul, &ul) || ul != 12ul) return 2;\n"
+	                     "  if (!__builtin_uaddll_overflow(~0ULL, 1ULL, &ull) || ull != 0ULL) return 3;\n"
+	                     "  if (!__builtin_usubll_overflow(0ULL, 1ULL, &ull) || ull != ~0ULL) return 4;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* The _overflow_p builtins take an integer or bit-field without evaluating it and fold constants. */
+	check_expression_type("x86_64", "char c;", "__builtin_add_overflow_p(1, 2, c)", "_Bool");
+	CHECK_U64(errors_of("x86_64", "void f(double d) { __builtin_add_overflow_p(1, 2, d); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(_Bool b) { __builtin_add_overflow_p(1, 2, b); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "enum E { A }; void f(enum E e) { __builtin_add_overflow_p(1, 2, e); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(int x) { __builtin_add_overflow_p(1, 2); }\n", 0), 1);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "struct B { int s : 5; unsigned u : 5; } b;\n"
+	                        "_Static_assert(__builtin_add_overflow_p(15, 1, b.s) == 1, \"s5 over\");\n"
+	                        "_Static_assert(__builtin_add_overflow_p(15, 0, b.s) == 0, \"s5 fit\");\n"
+	                        "_Static_assert(__builtin_sub_overflow_p(-16, 1, b.s) == 1, \"s5 neg over\");\n"
+	                        "_Static_assert(__builtin_add_overflow_p(31, 1, b.u) == 1, \"u5 over\");\n"
+	                        "_Static_assert(__builtin_sub_overflow_p(0, 1, b.u) == 1, \"u5 neg\");\n"),
+	          0);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "struct B { int one : 1; unsigned uone : 1; } b;\n"
+	                        "_Static_assert(__builtin_mul_overflow_p(-1, 1, b.one) == 0, \"s1 min\");\n"
+	                        "_Static_assert(__builtin_add_overflow_p(0, 1, b.one) == 1, \"s1 over\");\n"
+	                        "_Static_assert(__builtin_add_overflow_p(1, 0, b.uone) == 0, \"u1 fit\");\n"
+	                        "int arr[__builtin_mul_overflow_p(200, 2, (signed char)0) ? 4 : 1];\n"
+	                        "typedef char chk[sizeof(arr) == 4 * sizeof(int) ? 1 : -1];\n"),
+	          0);
+	status = fe_test_run("x86_64",
+	                     "struct B { int s : 5; unsigned u : 4; };\n"
+	                     "volatile int x = 100, y = 200, z = 0;\n"
+	                     "int bump(void) { z++; return 0; }\n"
+	                     "int main(void) {\n"
+	                     "  struct B b = { 0, 0 }; int side = 0;\n"
+	                     "  if (!__builtin_add_overflow_p(x, y, (signed char)0)) return 1;\n"
+	                     "  if (__builtin_add_overflow_p(x, 27, (signed char)0)) return 2;\n"
+	                     "  if (!__builtin_add_overflow_p(x, 28, (signed char)0)) return 3;\n"
+	                     "  if (!__builtin_sub_overflow_p(z, 1, b.u)) return 4;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("x86_64",
+	                     "struct B { int s : 5; };\n"
+	                     "volatile int x = 100, z = 0;\n"
+	                     "int bump(void) { z++; return 0; }\n"
+	                     "int main(void) {\n"
+	                     "  struct B b = { 0 }; int side = 0;\n"
+	                     "  if (__builtin_add_overflow_p(x, 28, (side++, (char)0)) == 0) return 1;\n"
+	                     "  if (side != 0) return 2;\n"
+	                     "  if (__builtin_mul_overflow_p(x, 0, bump())) return 3;\n"
+	                     "  if (z != 0) return 4;\n"
+	                     "  if (!__builtin_add_overflow_p(15, x - 99, b.s)) return 5;\n"
+	                     "  if (__builtin_add_overflow_p(15, x - 100, b.s)) return 6;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
 	/* The alignment operators: a type and an expression, with the GNU spellings, a size_t constant. */
 	check_expression_type("x86_64", "long x;", "__alignof__(double)", "unsigned long");
 	check_expression_type("x86_64", "long x;", "__alignof__ x", "unsigned long");

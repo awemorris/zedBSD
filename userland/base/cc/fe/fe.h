@@ -1287,6 +1287,8 @@ enum fe_builtin {
 	/* __builtin_extract_return_addr(p) and __builtin_frob_return_addr(p): the pointer p as a void pointer, since the return address of every target is the address as it is */
 	FE_BUILTIN_EXTRACT_RETURN_ADDR, FE_BUILTIN_FROB_RETURN_ADDR,
 	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
+	FE_BUILTIN_TYPED_OVERFLOW,
+	FE_BUILTIN_ADD_OVERFLOW_P, FE_BUILTIN_SUB_OVERFLOW_P, FE_BUILTIN_MUL_OVERFLOW_P,
 	/* C11 atomics for <stdatomic.h> */
 	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,
 	FE_BUILTIN_ATOMIC_CMPXCHG_STRONG, FE_BUILTIN_ATOMIC_CMPXCHG_WEAK,
