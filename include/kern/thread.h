@@ -275,6 +275,14 @@ struct thread {
 	uintptr_t fault_address;
 
 	/*
+	 * Nonzero while the thread holds something a user program may need to
+	 * answer it, such as the lease of an image: a filesystem made by a
+	 * program then refuses at once instead of waiting.  Only the thread
+	 * itself uses it.
+	 */
+	unsigned external_wait_refused;
+
+	/*
 	 * What the memory books keep for the thread.
 	 *
 	 * vm_io_commit_depth counts the journal commits the thread is inside
