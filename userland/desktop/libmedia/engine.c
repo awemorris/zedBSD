@@ -138,10 +138,16 @@
 /*
  * How late a picture the CPU decoded may be and still be shown whenever no
  * other waits in the ring (seconds): dropping it would not make a decoder
- * slower than the pictures any faster.  Also how far ahead of the clock
+ * slower than the pictures any faster.  Also the most ahead of the clock
  * engine_late_skip passes packets over.
  */
 #define ENGINE_LATE_MAX		0.3
+
+/* Extra margin added to the measured decoder reorder depth for engine_late_skip (seconds). */
+#define ENGINE_SKIP_MARGIN	0.05
+
+/* How many decoded pictures the largest measured skip_ahead is held over to smooth B-frame reorder swings. */
+#define ENGINE_SKIP_HOLD	8U
 
 /* How little before its time a picture comes when the decoding is falling behind (seconds; engine_late_skip). */
 #define ENGINE_LATE_NEAR	0.02
@@ -208,7 +214,11 @@ struct engine_queued {
  * decoder has said it has no choice.  placed_us is when a picture last went
  * into the ring (the monotonic clock's microseconds, 0 before the first).
  * came_late is 1 when the latest picture decoded came late or nearly so,
- * and unseen_told 1 when the decoder saves work on pictures not looked at.
+ * unseen_told 1 when the decoder saves work on pictures not looked at,
+ * sent_time the largest packet time sent to the current video decoder
+ * (seconds, negative before any), and skip_ahead how far ahead of the clock
+ * engine_late_skip passes packets over (seconds, smoothed over the last
+ * ENGINE_SKIP_HOLD pictures in skip_recent).
  *
  * A feed's engine also keeps, on the thread, the generation each kind's
  * decoder was opened for, whether the last read of a kind found its next
@@ -302,6 +312,11 @@ struct media_engine {
 	unsigned deblock;
 	int came_late;
 	int unseen_told;
+	double sent_time;
+	double skip_ahead;
+	double skip_recent[ENGINE_SKIP_HOLD];
+	unsigned skip_slot;
+	unsigned skip_count;
 	double late_time;
 	double judged_at;
 	double calm_since;
@@ -475,6 +490,7 @@ static int engine_kept_put(struct media_engine *engine);
 static int engine_late_due(struct media_engine *engine, unsigned quiet_ms);
 static void engine_unseen_tell(struct media_engine *engine);
 static unsigned engine_nal_length(const struct media_track *track);
+static void engine_skip_reset(struct media_engine *engine);
 static int engine_late_skip(struct media_engine *engine, const struct media_packet *packet);
 static int engine_disposable(const struct media_packet *packet, unsigned nal_length);
 static int engine_video_pump(struct media_engine *engine);
@@ -1607,6 +1623,7 @@ engine_create(
 	made->calm_since = -1.0;
 	made->calm_needed = ENGINE_CALM_SECONDS;
 	made->stepped_back = -1.0;
+	engine_skip_reset(made);
 	(void)media_os_mutex_init(&made->lock);
 
 	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write a line for each and one a second of how late they were. */
@@ -1730,6 +1747,7 @@ engine_open_track(
 		engine->gpu_readback = 0;
 		media_os_mutex_unlock(&engine->lock);
 		engine->nal_length = engine_nal_length(track);
+		engine_skip_reset(engine);
 		if (managed)
 			media_log("MEDIA gpu on=%u hold=%u", options.gpu_hold != 0U ? 1U : 0U, options.gpu_hold);
 	}
@@ -3191,7 +3209,10 @@ engine_picture_put(
 	int sought)
 {
 	double length;
+	double ahead;
+	double peak;
 	double clock;
+	unsigned index;
 	unsigned quiet_ms;
 	int playing;
 	int status;
@@ -3200,6 +3221,29 @@ engine_picture_put(
 	length = (double)engine_frame_us(engine) / 1000000.0;
 	if (time + length > engine->last_picture_end)
 		engine->last_picture_end = time + length;
+
+	/* Updates the skip-ahead window from the decoder's reorder depth (clamped, NaN falling to the upper bound). */
+	if (engine->sent_time >= 0.0 && !sought) {
+		ahead = engine->sent_time - time + ENGINE_SKIP_MARGIN;
+		if (ahead < 0.0)
+			ahead = 0.0;
+		if (!(ahead <= ENGINE_LATE_MAX))
+			ahead = ENGINE_LATE_MAX;
+
+		/* Records this sample and holds the largest over the last ENGINE_SKIP_HOLD pictures. */
+		engine->skip_recent[engine->skip_slot] = ahead;
+		engine->skip_slot = (engine->skip_slot + 1U) % ENGINE_SKIP_HOLD;
+		if (engine->skip_count < ENGINE_SKIP_HOLD)
+			engine->skip_count++;
+
+		/* Picks the largest reorder depth seen in the window. */
+		peak = engine->skip_recent[0];
+		for (index = 1U; index < engine->skip_count; index++) {
+			if (engine->skip_recent[index] > peak)
+				peak = engine->skip_recent[index];
+		}
+		engine->skip_ahead = peak;
+	}
 
 	/* The picture is counted, and the clock it is judged against is read. */
 	media_os_mutex_lock(&engine->lock);
@@ -3397,6 +3441,7 @@ engine_video_pump_run(
 {
 	struct engine_queued *head;
 	const struct media_packet *packet;
+	double sent;
 	int tries;
 	int status;
 	int room;
@@ -3495,6 +3540,13 @@ engine_video_pump_run(
 		if (status != 0)
 			return -status;
 
+		/* Tracks the latest packet time sent to this decoder to measure its reorder depth. */
+		if (packet != NULL) {
+			sent = (double)packet->pts_us / 1000000.0;
+			if (sent >= 0.0 && sent > engine->sent_time)
+				engine->sent_time = sent;
+		}
+
 		/* Taken: its output is drained at the next turn of the loop. */
 		tries = 0;
 		head->sent = 1;
@@ -3525,6 +3577,18 @@ engine_nal_length(
 
 	/* Succeeded: the bytes of each length. */
 	return length;
+}
+
+/* Resets the reorder-depth window used by engine_late_skip to its initial upper bound. */
+static void
+engine_skip_reset(
+	struct media_engine *engine)
+{
+	/* Clears the sent-time watermark and recent reorder samples so skipping starts from ENGINE_LATE_MAX. */
+	engine->sent_time = -1.0;
+	engine->skip_ahead = ENGINE_LATE_MAX;
+	engine->skip_slot = 0U;
+	engine->skip_count = 0U;
 }
 
 /*
@@ -3558,7 +3622,7 @@ engine_late_skip(
 	media_os_mutex_lock(&engine->lock);
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
 		clock = engine_clock(engine);
-		if (time < clock + ENGINE_LATE_MAX)
+		if (time < clock + engine->skip_ahead)
 			late = 1;
 	}
 	media_os_mutex_unlock(&engine->lock);
@@ -4288,6 +4352,7 @@ engine_seek(
 	engine->judged_at = start;
 	engine->calm_since = -1.0;
 	engine->came_late = 0;
+	engine_skip_reset(engine);
 
 	/*
 	 * The sink emptied and the clock anchored at the time sought, with
