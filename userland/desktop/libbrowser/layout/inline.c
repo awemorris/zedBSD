@@ -46,6 +46,9 @@
 #define INLINE_USES_FALLBACK	1
 #define INLINE_USES_EMOJI	2
 
+/* The most web fonts, outside its own face, a word remembers for its line's height (the files of one family mostly reach as far). */
+#define INLINE_WEB_FACES	4
+
 /*
  * The most bytes the words kept of one block, and of all the blocks of a tree, hold for the length of a layout: a long
  * text must not cost memory in proportion to it.  Past either, a block is cut again each time, which costs only time.
@@ -83,6 +86,8 @@ struct inline_piece {
 	int uses_fallback;
 	/* The scripts' and signs' faces the word draws from (bit face - TEXT_FACE_SCRIPT). */
 	unsigned script_faces;
+	/* The web fonts outside its own face the word draws from (0: no more). */
+	uint16_t web_faces[INLINE_WEB_FACES];
 	int edge;
 	int wrap_before;
 	struct text_font font;
@@ -257,6 +262,7 @@ struct inline_cutter {
 	layout_unit word_width;
 	int word_fallback;
 	unsigned word_script_faces;
+	uint16_t word_web_faces[INLINE_WEB_FACES];
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
 	int word_tab;
@@ -497,6 +503,7 @@ static void inline_add_piece(struct inline_cutter *cutter, const uint16_t *text,
 static void inline_piece_source(struct inline_cutter *cutter, size_t source, size_t length);
 static void inline_piece_units(struct inline_cutter *cutter, const struct layout_box *box, size_t unit, size_t length);
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
+static void inline_note_web_face(struct inline_cutter *cutter, int face);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
@@ -2713,6 +2720,7 @@ inline_cut_text(
 			cutter->word_width = 0;
 			cutter->word_fallback = 0;
 			cutter->word_script_faces = 0;
+			memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 			cutter->word_blank = 1;
 		}
 
@@ -3177,6 +3185,7 @@ inline_flush_word(
 	cutter->word_width = 0;
 	cutter->word_fallback = 0;
 	cutter->word_script_faces = 0;
+	memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 	cutter->word_tab = 0;
 }
 
@@ -3208,10 +3217,11 @@ inline_add_piece(
 		cutter->after_arabic = 0;
 	}
 
-	/* A word drawn partly in the fallback or a script's face remembers it for the line's height. */
+	/* A word drawn partly in the fallback, a script's face or another web font remembers it for the line's height. */
 	if (text != NULL && !space) {
 		piece.uses_fallback = cutter->word_fallback;
 		piece.script_faces = cutter->word_script_faces;
+		memcpy(piece.web_faces, cutter->word_web_faces, sizeof(piece.web_faces));
 	}
 
 	/* Appends it. */
@@ -3268,6 +3278,24 @@ inline_piece_extend(
 	piece->source_length += length;
 }
 
+/* Remembers a web font the word draws from outside its own face, once each, up to the most a word holds. */
+static void
+inline_note_web_face(
+	struct inline_cutter *cutter,
+	int face)
+{
+	size_t index;
+
+	for (index = 0; index < INLINE_WEB_FACES; index++) {
+		if (cutter->word_web_faces[index] == (uint16_t)face)
+			return;
+		if (cutter->word_web_faces[index] == 0) {
+			cutter->word_web_faces[index] = (uint16_t)face;
+			return;
+		}
+	}
+}
+
 /* Measures a code point's advance in the current font, in layout units. */
 static layout_unit
 inline_advance(
@@ -3286,8 +3314,8 @@ inline_advance(
 
 	/*
 	 * A glyph the font's own face lacks came from the colour emoji face, from
-	 * a script's face (each remembered by itself) or from the fallback face (a
-	 * member of the font's composite is not a fallback).
+	 * a script's face, from another web font of the font-family list (each
+	 * remembered by itself) or from the fallback face.
 	 */
 	if (glyph.face == TEXT_FACE_EMOJI) {
 		cutter->word_fallback |= INLINE_USES_EMOJI;
@@ -3295,6 +3323,8 @@ inline_advance(
 		cutter->word_script_faces |= 1U << (glyph.face - TEXT_FACE_SCRIPT);
 	} else if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB) {
 		cutter->word_fallback |= INLINE_USES_FALLBACK;
+	} else if (glyph.face != cutter->font.face) {
+		inline_note_web_face(cutter, glyph.face);
 	}
 
 	/* Reports the advance in layout units. */
@@ -8056,9 +8086,9 @@ layout_empty_line_height(
  * Measures how far a piece's line reaches above and below the baseline.
  *
  * With line-height: normal, a word drawn partly in the fallback face, the
- * colour emoji face or a script's face also reaches as far as that face's own
- * line does, as in
- * Chromium, where every font a run uses counts toward a normal line's height.
+ * colour emoji face, a script's face or another web font of its font-family
+ * list also reaches as far as that face's own line does, as in Chromium,
+ * where every font a run uses counts toward a normal line's height.
  */
 static void
 inline_piece_extent(
@@ -8069,6 +8099,7 @@ inline_piece_extent(
 {
 	int face;
 	int script;
+	size_t index;
 
 	/* The line of the piece's own style. */
 	inline_line_height(tree, piece->box->style, above, below);
@@ -8094,6 +8125,10 @@ inline_piece_extent(
 		if ((piece->script_faces & (1U << script)) != 0)
 			inline_raise_extent(tree, piece, TEXT_FACE_SCRIPT + script, above, below);
 	}
+
+	/* And each web font of the list it draws from. */
+	for (index = 0; index < INLINE_WEB_FACES && piece->web_faces[index] != 0; index++)
+		inline_raise_extent(tree, piece, (int)piece->web_faces[index], above, below);
 }
 
 /* Raises a piece's reach above and below the baseline to the line of a face at the piece's size, where that goes further. */

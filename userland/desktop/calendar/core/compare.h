@@ -27,7 +27,8 @@
 
 /*
  * The value of one field as a change carries it.  rules are the lines of the
- * series, as in struct ce_item.  The value is the caller's.
+ * series, as in struct ce_item; only the RRULE lines are part of the value.
+ * The value is the caller's.
  */
 int ce_field_value(const struct ce_event *event, const char *const *rules, size_t rule_count, const char *field, struct mj_value **value);	/* EINVAL: no such field; ENOMEM */
 

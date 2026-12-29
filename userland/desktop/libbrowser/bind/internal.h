@@ -367,6 +367,7 @@ struct bind_shared_sheet {
 struct html_parser;
 
 struct bind_request_pending;
+struct bind_socket_pending;
 struct bind_webauthn_pending;
 struct bind_clipboard_pending;
 
@@ -715,6 +716,8 @@ struct bind_window {
 	/* The event whose listener runs now, which window.event reads (NULL: none). */
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
+	/* The WebSockets of its scripts that are not over (websocket.c). */
+	struct bind_socket_pending *sockets;
 	unsigned long next_request;
 	/* How many EventSource objects of the window are not closed. */
 	size_t event_sources;
@@ -2299,6 +2302,10 @@ int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *funct
 int bind_prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
+/* The WebSockets of a window (websocket.c): the natives of the prelude's, and the sockets let go as the window goes. */
+int bind_socket_natives(struct vm_realm *realm, struct vm_object *natives);
+void bind_sockets_release(struct bind_window *window);
+void bind_sockets_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);

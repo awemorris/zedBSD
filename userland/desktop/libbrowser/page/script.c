@@ -445,11 +445,9 @@ static int script_preflight_check(struct page *page, const struct script_access 
 static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
-static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
 static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
-static int script_connect_refused(struct bind_window *window, const char *location, const char *reached);
 static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
 static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
@@ -515,6 +513,7 @@ page_scripts_init(
 {
 	wb_vector_init(&page->scripts, sizeof(struct page_script *));
 	wb_vector_init(&page->fetches, sizeof(struct page_fetch_request *));
+	wb_vector_init(&page->sockets, sizeof(void *));
 	wb_vector_init(&page->prefetched, sizeof(struct page_prefetched *));
 	wb_vector_init(&page->prefetch_coming, sizeof(char *));
 }
@@ -600,6 +599,9 @@ page_scripts_release(
 		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
 		script_fetch_leave(fetch);
 	}
+
+	/* The WebSockets are dropped (no callback runs). */
+	page_sockets_release(page);
 
 	/* The scripts fetched ahead own their location and bytes; one still on its way is cancelled, and the view told it is gone. */
 	for (index = 0; index < page->prefetched.count; index++) {
@@ -2139,6 +2141,10 @@ page_start_scripts(
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
 	host.request_leave = script_request_leave;
+	host.socket_open = page_socket_open;
+	host.socket_drop = page_socket_drop;
+	host.socket_send = page_socket_send;
+	host.socket_close = page_socket_close;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
 	host.import_script = script_import;
@@ -3379,15 +3385,15 @@ script_cors_send(
 	int error;
 
 	/* The origin the request is made from. */
-	error = script_request_origin(page, window, origin);
+	error = page_request_origin(page, window, origin);
 	if (error != 0)
 		return error;
 	return page_script_cors_fill(wb_buffer_string(origin), cors, location, header, send);
 }
 
 /* Serializes the origin a script's request is made from: the window's own when it names one, else the document's. */
-static int
-script_request_origin(
+int
+page_request_origin(
 	struct page *page,
 	struct bind_window *window,
 	struct wb_buffer *origin)
@@ -3533,7 +3539,7 @@ page_script_integrity(
 		readable = 0;
 		if (origin_changes == 0) {
 			wb_buffer_init(&origin);
-			error = script_request_origin(page, window, &origin);
+			error = page_request_origin(page, window, &origin);
 			if (error == 0)
 				readable = page_origin_owns(wb_buffer_string(&origin), url);
 			wb_buffer_release(&origin);
@@ -3742,8 +3748,8 @@ script_hop_release(
  * policies report it; a check that cannot be made refuses.  1 when the
  * request is refused.
  */
-static int
-script_connect_refused(
+int
+page_connect_refused(
 	struct bind_window *window,
 	const char *location,
 	const char *reached)
@@ -3830,14 +3836,14 @@ script_hop_tell(
 
 	/* A redirect stopped before it was followed. */
 	if (hop->stopped != NULL) {
-		(void)script_connect_refused(window, hop->first, hop->stopped);
+		(void)page_connect_refused(window, hop->first, hop->stopped);
 		return 1;
 	}
 
 	/* A request that was not redirected, or whose redirect is its response, was asked about at its start. */
 	if (hop->redirects == 0 || hop->opaque_redirect)
 		return 0;
-	return script_connect_refused(window, hop->first, hop->location);
+	return page_connect_refused(window, hop->first, hop->location);
 }
 
 /* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
@@ -4525,7 +4531,7 @@ script_request_sync(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4636,7 +4642,7 @@ script_request(
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -6967,7 +6973,7 @@ script_prepare_external(
 		ahead = page_prefetched_find(page, entry->location);
 	if (ahead == NULL && !blank && window == page->window) {
 		wb_buffer_init(&origin);
-		status = cors != PAGE_CORS_NONE ? script_request_origin(page, window, &origin) : 0;
+		status = cors != PAGE_CORS_NONE ? page_request_origin(page, window, &origin) : 0;
 		if (status == 0)
 			taken = page_preload_take(page, entry->location, NET_FETCH_SCRIPT, cors, cors != PAGE_CORS_NONE ? wb_buffer_string(&origin) : NULL, 1);
 		wb_buffer_release(&origin);
@@ -9193,6 +9199,10 @@ script_requests_waiting(
 
 	/* A request of the Fetch API or of an XMLHttpRequest. */
 	if (page->fetches.count != 0)
+		return 1;
+
+	/* A WebSocket that is not over. */
+	if (page->sockets.count != 0)
 		return 1;
 
 	/* An inserted script that came and is being prepared. */

@@ -254,6 +254,9 @@ static void *thread_argument;
 /* Set while a shutdown's measurement starts, whose thread is refused. */
 static int limit_beginning;
 
+/* Called with each line of the log, by a scenario that reads it. */
+static void (*during_log)(const char *line);
+
 /* The flusher's thread, and where one pass of it is left from. */
 static void (*flusher_entry)(void *);
 static void *flusher_leave[5];
@@ -1391,10 +1394,19 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+	char said[512];
 
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Hands the line to a scenario that reads the log. */
+	if (during_log != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(said, sizeof(said), format, arguments);
+		__builtin_va_end(arguments);
+		during_log(said);
+	}
 
 	/* Counts the lines about a volume left writing through. */
 	if (strstr(format, "writing through") != NULL)

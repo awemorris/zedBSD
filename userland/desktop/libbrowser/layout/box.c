@@ -171,9 +171,14 @@ static struct layout_box *box_unskip_stub(struct layout_tree *tree, const struct
 static int box_unskip_apart(const struct layout_box *box, int depth);
 static int box_unskip_above(struct css_engine *css, struct dom_element *element, struct css_style **out, int *depth);
 static int box_unskip_within(struct layout_tree *tree, struct css_engine *css, const struct layout_box *holder, int *made);
+static int box_document_passed(const struct layout_tree *tree);
+static int box_passes(const struct layout_box *box, layout_unit bottom);
 static void box_document_measure(struct layout_tree *tree);
 static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
+
+/* How many of the outermost boxes are looked at for one that reaches below the document. */
+#define BOX_PASSED_LOOKED	256
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
@@ -238,8 +243,68 @@ box_tree_open(
 }
 
 /*
- * Makes the document as tall as what can be scrolled to when a box left out of its height, for lying before the side
- * scrolled from, reaches further down: what is inside it, or its transform, may still be in view.
+ * Tells whether one of the outermost boxes, or the last child of one, reaches below the document as tall as its root's
+ * box and the boxes out of the flow: measuring what the root scrolls over goes through every box, and most documents
+ * hold all of theirs.
+ */
+static int
+box_document_passed(
+	const struct layout_tree *tree)
+{
+	const struct layout_box *looked[BOX_PASSED_LOOKED];
+	const struct layout_box *box;
+	const struct layout_box *child;
+	size_t count;
+	size_t index;
+
+	/* The root first, then level by level what the boxes that cut nothing hold. */
+	looked[0] = tree->root;
+	count = 1;
+	for (index = 0; index < count; index++) {
+		box = looked[index];
+		if (box_passes(box, tree->document_base))
+			return 1;
+		if (index != 0 && layout_clips(box))
+			continue;
+		if (box->last_child != NULL && box_passes(box->last_child, tree->document_base))
+			return 1;
+		for (child = box->first_child; child != NULL && count < BOX_PASSED_LOOKED; child = child->next)
+			looked[count++] = child;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/* Tells whether a block or a replaced box, or the last of its lines, ends below bottom. */
+static int
+box_passes(
+	const struct layout_box *box,
+	layout_unit bottom)
+{
+	const struct layout_line *line;
+	layout_unit end;
+
+	/* The pieces of a line are in the lines of their block. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* Its border box. */
+	end = box->abs_y + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	if (end > bottom)
+		return 1;
+
+	/* Its last line. */
+	if (box->line_count == 0)
+		return 0;
+	line = &box->lines[box->line_count - 1];
+	return box->abs_y + line->y + line->height > bottom;
+}
+
+/*
+ * Makes the document as tall as what can be scrolled to: content reaches below a root or a body whose height is
+ * written (height: 100%), and a box left out of the document's height, for lying before the side scrolled from, may
+ * hold something still in view.
  */
 static void
 box_document_measure(
@@ -249,8 +314,9 @@ box_document_measure(
 	struct layout_scroll_extent extent;
 	layout_unit bottom;
 
-	/* Nothing left out reaches past the document. */
-	if (tree->before_start_bottom <= tree->document_height)
+	/* At least what the boxes of the flow and those out of it take, which holds everything in most documents. */
+	tree->document_height = tree->document_base;
+	if (tree->before_start_bottom <= tree->document_base && !box_document_passed(tree))
 		return;
 
 	/* What the root scrolls over, which cuts and maps each box as it is painted, from the root's padding box down. */
@@ -438,7 +504,8 @@ box_build_tree(
 	if (error != 0)
 		return error;
 
-	/* A box left out of the document's height may still hold or paint something in view. */
+	/* The document holds what reaches below its root's box too. */
+	tree->document_base = tree->document_height;
 	box_document_measure(tree);
 
 	/* How the time went by stage, and how much memory the tree took. */
@@ -6239,7 +6306,7 @@ box_transform_patchable(
 			return 0;
 
 		/* One that stays before it is held against what was remembered of the boxes left out. */
-		height = tree->document_height;
+		height = tree->document_base;
 		if (before)
 			height = tree->before_start_bottom;
 		reach = box_transform_reach(box);
@@ -6640,8 +6707,9 @@ layout_box_patch_paint(
 			up->memo->current = 0;
 	}
 
-	/* What a box left out of the document's height holds may have come into view. */
-	box_document_measure(tree);
+	/* What a box left out of the document's height holds may have come into view, and what reached below the root's box may have moved. */
+	if (tree->before_start_bottom > tree->document_base || (moved_y != 0 && tree->document_height > tree->document_base))
+		box_document_measure(tree);
 
 	/* Succeeded: the box paints the style's values where its transform puts it. */
 	return 0;

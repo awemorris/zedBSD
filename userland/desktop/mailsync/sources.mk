@@ -1,0 +1,9 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# Compiled by both Mail and mailsync; LIBONLINE_CORE_SOURCES are needed too.
+MAILSYNC_SHARED_SOURCES := \
+	userland/desktop/mailsync/mailbox.c \
+	userland/desktop/mailsync/waiting.c

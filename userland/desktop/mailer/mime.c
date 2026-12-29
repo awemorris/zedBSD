@@ -21,6 +21,7 @@
  */
 
 #include "mail.h"
+#include "mime-internal.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -34,43 +35,6 @@
 /* The longest header field value kept, with its NUL. */
 #define MIME_FIELD_MAX		2048U
 
-/* The ways a part's bytes are encoded (Content-Transfer-Encoding). */
-enum mime_encoding {
-	MIME_ENCODING_PLAIN,
-	MIME_ENCODING_QUOTED,
-	MIME_ENCODING_BASE64
-};
-
-/*
- * A text being built: its bytes (allocated, NUL ended once anything is
- * appended), how many there are, and the room.
- */
-struct mime_text {
-	char *bytes;
-	size_t length;
-	size_t capacity;
-};
-
-/*
- * One part of a message as far as the body search needs it: where its
- * header fields and its body are in the raw message, its type
- * ("text/plain", lower case), its character set and boundary, how its
- * body is encoded, and the file name it gives (empty for none) and
- * whether it is an attachment by its disposition.
- */
-struct mime_part {
-	const char *header;
-	size_t header_length;
-	const char *body;
-	size_t body_length;
-	char type[64];
-	char charset[32];
-	char boundary[128];
-	enum mime_encoding encoding;
-	char file_name[ML_TEXT_MAX];
-	int attachment;
-};
-
 /* The month names of the date, in order. */
 static const char *const mime_months[12] = {
 	"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
@@ -79,18 +43,13 @@ static const char *const mime_months[12] = {
 /* Base64's alphabet. */
 static const char mime_base64_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-static int mime_split(const char *raw, size_t length, struct mime_part *part);
-static int mime_field(const char *header, size_t length, const char *name, char *value, size_t size);
-static void mime_part_describe(struct mime_part *part);
 static int mime_parameter(const char *value, const char *name, char *found, size_t size);
 static int mime_find_body(const struct mime_part *part, int depth, struct ml_parsed *parsed, struct mime_text *plain, struct mime_text *html);
 static int mime_decode_part(const struct mime_part *part, struct mime_text *text);
-static int mime_to_utf8(const char *bytes, size_t length, const char *charset, struct mime_text *text);
 static int mime_html_to_text(const char *html, size_t length, struct mime_text *text);
 static int mime_html_breaks(const char *tag);
 static int mime_html_hidden(const char *tag);
 static size_t mime_html_entity(const char *html, size_t length, struct mime_text *text, int *error);
-static int mime_words(const char *value, char *decoded, size_t size);
 static const char *mime_word_end(const char *at);
 static int mime_word(const char *word, size_t length, struct mime_text *text);
 static void mime_address(const char *value, char *name, size_t name_size, char *address, size_t address_size);
@@ -130,40 +89,40 @@ ml_mime_parse(
 	memset(&html, 0, sizeof(html));
 
 	/* The header fields and the body of the whole message. */
-	(void)mime_split(raw, length, &part);
+	(void)ml_mime_split(raw, length, &part);
 
 	/* The sender: its name and address. */
-	found = mime_field(part.header, part.header_length, "from", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "from", value, sizeof(value));
 	if (found)
 		mime_address(value, parsed->from_name, sizeof(parsed->from_name), parsed->from_address, sizeof(parsed->from_address));
 
 	/* The receivers. */
-	found = mime_field(part.header, part.header_length, "to", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "to", value, sizeof(value));
 	if (found)
-		(void)mime_words(value, parsed->to, sizeof(parsed->to));
+		(void)ml_mime_words(value, parsed->to, sizeof(parsed->to));
 
 	/* Those in copy. */
-	found = mime_field(part.header, part.header_length, "cc", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "cc", value, sizeof(value));
 	if (found)
-		(void)mime_words(value, parsed->cc, sizeof(parsed->cc));
+		(void)ml_mime_words(value, parsed->cc, sizeof(parsed->cc));
 
 	/* The subject. */
-	found = mime_field(part.header, part.header_length, "subject", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "subject", value, sizeof(value));
 	if (found)
-		(void)mime_words(value, parsed->subject, sizeof(parsed->subject));
+		(void)ml_mime_words(value, parsed->subject, sizeof(parsed->subject));
 
 	/* The message's ID, for a reply. */
-	found = mime_field(part.header, part.header_length, "message-id", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "message-id", value, sizeof(value));
 	if (found)
 		mime_copy(parsed->message_id, sizeof(parsed->message_id), value, strlen(value));
 
 	/* The date. */
-	found = mime_field(part.header, part.header_length, "date", value, sizeof(value));
+	found = ml_mime_field(part.header, part.header_length, "date", value, sizeof(value));
 	if (found)
 		parsed->date = mime_date(value);
 
 	/* The words: a text/plain part, else a text/html part as text. */
-	mime_part_describe(&part);
+	ml_mime_part_describe(&part);
 	error = mime_find_body(&part, 0, parsed, &plain, &html);
 	if (error == 0 && plain.length == 0U && html.length != 0U)
 		error = mime_html_to_text(html.bytes, html.length, &plain);
@@ -214,7 +173,7 @@ ml_mime_parse_large(
 
 	/* The file it carries, with its real size. */
 	if (structure->file_name[0] != '\0') {
-		(void)mime_words(structure->file_name, parsed->file_name, sizeof(parsed->file_name));
+		(void)ml_mime_words(structure->file_name, parsed->file_name, sizeof(parsed->file_name));
 		parsed->file_size = structure->file_size;
 	}
 
@@ -378,56 +337,12 @@ ml_base64_encode(
 }
 
 /*
- * Finishes the words of a message: CR LF made line feeds, an empty text
- * when there are none, given to the message (plain is freed), and the
- * sign-in code found in them.  Returns 0 or ENOMEM.
+ * Splits a message or a part at the empty line between its header fields
+ * and its body.  Returns 0, or ENOENT when there is no empty line and all
+ * of it is header.
  */
-static int
-mime_finish(
-	struct mime_text *plain,
-	struct ml_parsed *parsed)
-{
-	struct mime_text crlf_free;
-	size_t index;
-	int error;
-
-	/* The line ends made line feeds. */
-	memset(&crlf_free, 0, sizeof(crlf_free));
-	error = 0;
-	for (index = 0; index < plain->length; index++) {
-		/* A CR before a line feed goes. */
-		if (plain->bytes[index] == '\r' && index + 1U < plain->length && plain->bytes[index + 1U] == '\n')
-			continue;
-
-		/* Every other byte stays. */
-		error = mime_append(&crlf_free, plain->bytes + index, 1U);
-		if (error != 0)
-			break;
-	}
-
-	/* The text with its CRs is not needed after. */
-	free(plain->bytes);
-	plain->bytes = NULL;
-
-	/* An empty body is an empty text. */
-	if (error == 0 && crlf_free.bytes == NULL)
-		error = mime_append(&crlf_free, "", 0U);
-	if (error != 0) {
-		free(crlf_free.bytes);
-		return error;
-	}
-
-	/* The sign-in code in it. */
-	parsed->body = crlf_free.bytes;
-	(void)ml_code_find(parsed->subject, parsed->body, parsed->code, sizeof(parsed->code));
-
-	/* Succeeded: the words are the message's. */
-	return 0;
-}
-
-/* Splits a message or a part at the empty line between its header fields and its body. */
-static int
-mime_split(
+int
+ml_mime_split(
 	const char *raw,
 	size_t length,
 	struct mime_part *part)
@@ -488,8 +403,8 @@ mime_split(
  * Finds a header field by its name (any case) and gives its value,
  * unfolded and trimmed.  Returns 1 when found, 0 when not.
  */
-static int
-mime_field(
+int
+ml_mime_field(
 	const char *header,
 	size_t length,
 	const char *name,
@@ -561,9 +476,12 @@ mime_field(
 	return 0;
 }
 
-/* Reads a part's type, character set, boundary, encoding, file name and disposition from its header fields. */
-static void
-mime_part_describe(
+/*
+ * Reads a part's type, character set, boundary, encoding, file name and
+ * disposition from its header fields.
+ */
+void
+ml_mime_part_describe(
 	struct mime_part *part)
 {
 	char value[MIME_FIELD_MAX];
@@ -575,7 +493,7 @@ mime_part_describe(
 	/* The type, by default text/plain in US-ASCII. */
 	mime_copy(part->type, sizeof(part->type), "text/plain", 10U);
 	mime_copy(part->charset, sizeof(part->charset), "us-ascii", 8U);
-	found = mime_field(part->header, part->header_length, "content-type", value, sizeof(value));
+	found = ml_mime_field(part->header, part->header_length, "content-type", value, sizeof(value));
 	if (found) {
 		/* The type before its parameters, in lower case. */
 		index = strcspn(value, "; \t");
@@ -588,12 +506,12 @@ mime_part_describe(
 		(void)mime_parameter(value, "boundary", part->boundary, sizeof(part->boundary));
 		found = mime_parameter(value, "name", name, sizeof(name));
 		if (found)
-			(void)mime_words(name, part->file_name, sizeof(part->file_name));
+			(void)ml_mime_words(name, part->file_name, sizeof(part->file_name));
 	}
 
 	/* The transfer encoding. */
 	part->encoding = MIME_ENCODING_PLAIN;
-	found = mime_field(part->header, part->header_length, "content-transfer-encoding", value, sizeof(value));
+	found = ml_mime_field(part->header, part->header_length, "content-transfer-encoding", value, sizeof(value));
 	if (found) {
 		/* Quoted-printable. */
 		same = mime_same(value, "quoted-printable", 16U);
@@ -607,7 +525,7 @@ mime_part_describe(
 	}
 
 	/* The disposition: an attachment, and its file name. */
-	found = mime_field(part->header, part->header_length, "content-disposition", value, sizeof(value));
+	found = ml_mime_field(part->header, part->header_length, "content-disposition", value, sizeof(value));
 	if (found) {
 		/* An attachment by its disposition. */
 		same = mime_same(value, "attachment", 10U);
@@ -617,8 +535,187 @@ mime_part_describe(
 		/* Its file name. */
 		found = mime_parameter(value, "filename", name, sizeof(name));
 		if (found)
-			(void)mime_words(name, part->file_name, sizeof(part->file_name));
+			(void)ml_mime_words(name, part->file_name, sizeof(part->file_name));
 	}
+}
+
+/*
+ * Decodes a field's value with its encoded words ("=?UTF-8?B?...?=") into
+ * UTF-8 in a room.  Returns 0 or ENOMEM.
+ */
+int
+ml_mime_words(
+	const char *value,
+	char *decoded,
+	size_t size)
+{
+	struct mime_text text;
+	const char *at;
+	const char *end;
+	const char *gap;
+	int last_was_word;
+	int error;
+
+	/* Each encoded word decoded, the text between them as it is (only spaces between two words go). */
+	memset(&text, 0, sizeof(text));
+	at = value;
+	last_was_word = 0;
+	error = 0;
+	while (*at != '\0' && error == 0) {
+		/* An encoded word. */
+		end = mime_word_end(at);
+		if (end != NULL) {
+			error = mime_word(at, (size_t)(end + 2 - at), &text);
+			at = end + 2;
+			last_was_word = 1;
+			continue;
+		}
+
+		/* Spaces between two words go. */
+		if (last_was_word && (*at == ' ' || *at == '\t')) {
+			gap = at;
+			while (*gap == ' ' || *gap == '\t')
+				gap++;
+			end = mime_word_end(gap);
+			if (end != NULL) {
+				at = gap;
+				continue;
+			}
+		}
+
+		/* A byte of text. */
+		error = mime_append(&text, at, 1U);
+		at++;
+		last_was_word = 0;
+	}
+
+	/* The text into the room. */
+	decoded[0] = '\0';
+	if (text.bytes != NULL)
+		mime_copy(decoded, size, text.bytes, text.length);
+	free(text.bytes);
+
+	/* A failure to grow the text. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is decoded. */
+	return 0;
+}
+
+/*
+ * Appends bytes of a character set as UTF-8: UTF-8 and US-ASCII as they
+ * are, ISO-8859-1 by its code points, the Japanese sets by jis.c, others
+ * as they are.
+ */
+int
+ml_mime_to_utf8(
+	const char *bytes,
+	size_t length,
+	const char *charset,
+	struct mime_text *text)
+{
+	unsigned long code_point;
+	size_t index;
+	int japanese;
+	int state;
+	int latin;
+	int read;
+	int error;
+
+	/* A Japanese set: each character read, as its code point. */
+	japanese = ml_jis_charset(charset);
+	if (japanese != ML_JIS_NONE) {
+		index = 0;
+		state = 0;
+		for (;;) {
+			read = ml_jis_next(japanese, (const unsigned char *)bytes, length, &index, &state, &code_point);
+			if (!read)
+				break;
+			error = mime_append_code_point(text, code_point);
+			if (error != 0)
+				return error;
+		}
+
+		/* An empty text is still a text. */
+		error = mime_append(text, "", 0U);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* ISO-8859-1 and its kin (Windows-1252 is near enough for the letters). */
+	latin = mime_same(charset, "iso-8859-1", 10U);
+	if (!latin)
+		latin = mime_same(charset, "latin1", 6U);
+	if (!latin)
+		latin = mime_same(charset, "windows-1252", 12U);
+
+	/* Not Latin-1: the bytes as they are. */
+	if (!latin) {
+		error = mime_append(text, bytes, length);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Each byte its code point. */
+	for (index = 0; index < length; index++) {
+		error = mime_append_code_point(text, (unsigned char)bytes[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is UTF-8. */
+	return 0;
+}
+
+/*
+ * Finishes the words of a message: CR LF made line feeds, an empty text
+ * when there are none, given to the message (plain is freed), and the
+ * sign-in code found in them.  Returns 0 or ENOMEM.
+ */
+static int
+mime_finish(
+	struct mime_text *plain,
+	struct ml_parsed *parsed)
+{
+	struct mime_text crlf_free;
+	size_t index;
+	int error;
+
+	/* The line ends made line feeds. */
+	memset(&crlf_free, 0, sizeof(crlf_free));
+	error = 0;
+	for (index = 0; index < plain->length; index++) {
+		/* A CR before a line feed goes. */
+		if (plain->bytes[index] == '\r' && index + 1U < plain->length && plain->bytes[index + 1U] == '\n')
+			continue;
+
+		/* Every other byte stays. */
+		error = mime_append(&crlf_free, plain->bytes + index, 1U);
+		if (error != 0)
+			break;
+	}
+
+	/* The text with its CRs is not needed after. */
+	free(plain->bytes);
+	plain->bytes = NULL;
+
+	/* An empty body is an empty text. */
+	if (error == 0 && crlf_free.bytes == NULL)
+		error = mime_append(&crlf_free, "", 0U);
+	if (error != 0) {
+		free(crlf_free.bytes);
+		return error;
+	}
+
+	/* The sign-in code in it. */
+	parsed->body = crlf_free.bytes;
+	(void)ml_code_find(parsed->subject, parsed->body, parsed->code, sizeof(parsed->code));
+
+	/* Succeeded: the words are the message's. */
+	return 0;
 }
 
 /*
@@ -754,8 +851,8 @@ mime_find_body(
 				end = part->body + part->body_length;
 
 			/* The part, without the line end before the delimiter. */
-			(void)mime_split(at, (size_t)(end - at), &inner);
-			mime_part_describe(&inner);
+			(void)ml_mime_split(at, (size_t)(end - at), &inner);
+			ml_mime_part_describe(&inner);
 			error = mime_find_body(&inner, depth + 1, parsed, plain, html);
 			if (error != 0)
 				return error;
@@ -836,77 +933,10 @@ mime_decode_part(
 	}
 
 	/* The character set. */
-	error = mime_to_utf8(decoded.bytes, decoded.length, part->charset, text);
+	error = ml_mime_to_utf8(decoded.bytes, decoded.length, part->charset, text);
 	free(decoded.bytes);
 	if (error != 0)
 		return error;
-
-	/* Succeeded: the text is UTF-8. */
-	return 0;
-}
-
-/*
- * Appends bytes of a character set as UTF-8: UTF-8 and US-ASCII as they
- * are, ISO-8859-1 by its code points, the Japanese sets by jis.c, others
- * as they are.
- */
-static int
-mime_to_utf8(
-	const char *bytes,
-	size_t length,
-	const char *charset,
-	struct mime_text *text)
-{
-	unsigned long code_point;
-	size_t index;
-	int japanese;
-	int state;
-	int latin;
-	int read;
-	int error;
-
-	/* A Japanese set: each character read, as its code point. */
-	japanese = ml_jis_charset(charset);
-	if (japanese != ML_JIS_NONE) {
-		index = 0;
-		state = 0;
-		for (;;) {
-			read = ml_jis_next(japanese, (const unsigned char *)bytes, length, &index, &state, &code_point);
-			if (!read)
-				break;
-			error = mime_append_code_point(text, code_point);
-			if (error != 0)
-				return error;
-		}
-
-		/* An empty text is still a text. */
-		error = mime_append(text, "", 0U);
-		if (error != 0)
-			return error;
-		return 0;
-	}
-
-	/* ISO-8859-1 and its kin (Windows-1252 is near enough for the letters). */
-	latin = mime_same(charset, "iso-8859-1", 10U);
-	if (!latin)
-		latin = mime_same(charset, "latin1", 6U);
-	if (!latin)
-		latin = mime_same(charset, "windows-1252", 12U);
-
-	/* Not Latin-1: the bytes as they are. */
-	if (!latin) {
-		error = mime_append(text, bytes, length);
-		if (error != 0)
-			return error;
-		return 0;
-	}
-
-	/* Each byte its code point. */
-	for (index = 0; index < length; index++) {
-		error = mime_append_code_point(text, (unsigned char)bytes[index]);
-		if (error != 0)
-			return error;
-	}
 
 	/* Succeeded: the text is UTF-8. */
 	return 0;
@@ -1129,67 +1159,6 @@ mime_html_entity(
 	return end + 1U;
 }
 
-/* Decodes a field's value with its encoded words ("=?UTF-8?B?...?=") into UTF-8 in a room. */
-static int
-mime_words(
-	const char *value,
-	char *decoded,
-	size_t size)
-{
-	struct mime_text text;
-	const char *at;
-	const char *end;
-	const char *gap;
-	int last_was_word;
-	int error;
-
-	/* Each encoded word decoded, the text between them as it is (only spaces between two words go). */
-	memset(&text, 0, sizeof(text));
-	at = value;
-	last_was_word = 0;
-	error = 0;
-	while (*at != '\0' && error == 0) {
-		/* An encoded word. */
-		end = mime_word_end(at);
-		if (end != NULL) {
-			error = mime_word(at, (size_t)(end + 2 - at), &text);
-			at = end + 2;
-			last_was_word = 1;
-			continue;
-		}
-
-		/* Spaces between two words go. */
-		if (last_was_word && (*at == ' ' || *at == '\t')) {
-			gap = at;
-			while (*gap == ' ' || *gap == '\t')
-				gap++;
-			end = mime_word_end(gap);
-			if (end != NULL) {
-				at = gap;
-				continue;
-			}
-		}
-
-		/* A byte of text. */
-		error = mime_append(&text, at, 1U);
-		at++;
-		last_was_word = 0;
-	}
-
-	/* The text into the room. */
-	decoded[0] = '\0';
-	if (text.bytes != NULL)
-		mime_copy(decoded, size, text.bytes, text.length);
-	free(text.bytes);
-
-	/* A failure to grow the text. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the value is decoded. */
-	return 0;
-}
-
 /*
  * Finds where an encoded word "=?charset?E?text?=" starting at a text
  * ends: the "?=" after its text, or NULL when the text does not start
@@ -1247,7 +1216,7 @@ mime_word(
 	else
 		error = mime_quoted_decode(second + 1, (size_t)(word + length - 2 - (second + 1)), &bytes, 1);
 	if (error == 0)
-		error = mime_to_utf8(bytes.bytes, bytes.length, charset, text);
+		error = ml_mime_to_utf8(bytes.bytes, bytes.length, charset, text);
 	free(bytes.bytes);
 	if (error != 0)
 		return error;
@@ -1300,7 +1269,7 @@ mime_address(
 	}
 
 	/* Its encoded words. */
-	(void)mime_words(decoded, name, name_size);
+	(void)ml_mime_words(decoded, name, name_size);
 
 	/* No name: the address stands for it. */
 	if (name[0] == '\0')

@@ -3,6 +3,9 @@
 # Supports files/root, about, changes/startPageToken, paginated files.list
 # (including q queries and incompleteSearch), changes.list, files.get
 # (metadata and alt=media Range), and /change control mutations.
+# The writes: files/generateIds, metadata create and update, trash through
+# update, resumable uploads with 308 answers, and the previous contents of an
+# updated file kept as revisions.  A DELETE is counted; no client sends one.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import base64
@@ -123,6 +126,28 @@ class GDriveStore:
         self.saw_acknowledge_abuse = 0
         self.created = 0
         self.duplicate_creates = 0
+        self._reset_writes_locked()
+
+    def _reset_writes_locked(self):
+        self.sessions = {}
+        self.next_session = 1
+        self.next_generated = 1
+        self.deletes = 0
+        self.upload_bytes = 0
+        self.sessions_opened = 0
+        self.auth_on_upload = 0
+
+    def _is_trashed_locked(self, rec):
+        # An item is trashed itself or lies under a trashed folder.
+        seen = set()
+        while rec is not None and rec["id"] not in seen:
+            if rec["trashed"]:
+                return True
+            seen.add(rec["id"])
+            if not rec["parents"]:
+                return False
+            rec = self.items.get(rec["parents"][0])
+        return False
 
     def _make_item_from_spec(self, raw):
         item_id = str(raw["id"])
@@ -202,7 +227,7 @@ class GDriveStore:
             "id": rec["id"],
             "name": rec["name"],
             "mimeType": rec["mimeType"],
-            "trashed": rec["trashed"],
+            "trashed": self._is_trashed_locked(rec),
             "createdTime": rec["createdTime"],
             "modifiedTime": rec["modifiedTime"],
             "ownedByMe": rec["ownedByMe"],
@@ -251,6 +276,7 @@ class GDriveStore:
             self.saw_acknowledge_abuse = 0
             self.created = 0
             self.duplicate_creates = 0
+            self._reset_writes_locked()
 
             for raw in data.get("items", []):
                 rec = self._make_item_from_spec(raw)
@@ -279,6 +305,7 @@ class GDriveStore:
             self.saw_acknowledge_abuse = 0
             self.created = 0
             self.duplicate_creates = 0
+            self._reset_writes_locked()
             return
         if op == "expire_marks":
             self.min_valid_token = self.base_token + len(self.changes)
@@ -334,6 +361,8 @@ class GDriveStore:
             if rec is None:
                 return
             self.quota_usage = max(0, self.quota_usage - len(rec["content"]))
+            if "content_b64" in payload or "content" in payload:
+                rec.setdefault("revisions", []).append(rec["content"])
             if "content_b64" in payload:
                 rec["content"] = base64.b64decode(payload["content_b64"])
             elif "content" in payload:
@@ -415,6 +444,10 @@ class GDriveStore:
                     "sha256Checksum": v["sha256Checksum"],
                     "headRevisionId": v["headRevisionId"],
                     "content_length": len(v["content"]),
+                    "content_sha256": hashlib.sha256(v["content"]).hexdigest(),
+                    "effective_trashed": self._is_trashed_locked(v),
+                    "modifiedTime": v["modifiedTime"],
+                    "revisions": [hashlib.sha256(c).hexdigest() for c in v.get("revisions", [])],
                 }
             return {
                 "root_id": self.root_id,
@@ -422,6 +455,10 @@ class GDriveStore:
                 "change_count": len(self.changes),
                 "min_valid_token": self.min_valid_token,
                 "saw_acknowledge_abuse": self.saw_acknowledge_abuse,
+                "deletes": self.deletes,
+                "upload_bytes": self.upload_bytes,
+                "sessions_opened": self.sessions_opened,
+                "auth_on_upload": self.auth_on_upload,
             }
 
     def handle(self, req):
@@ -442,12 +479,259 @@ class GDriveStore:
         if method == "GET" and path == "/drive/v3/changes":
             return self._handle_changes_list(query, do_obj)
 
+        if method == "GET" and path == "/drive/v3/files/generateIds":
+            return self._handle_generate_ids(query)
+        if method == "POST" and path == "/drive/v3/files":
+            return self._handle_create(req, do_obj)
+        if path == "/upload/drive/v3/files" and method == "POST":
+            return self._handle_session_open(req, None, do_obj)
+        if path == "/upload/drive/v3/files" and method == "PUT":
+            return self._handle_session_put(req, do_obj)
+
+        m = re.match(r"^/upload/drive/v3/files/([^/]+)$", path)
+        if m and method == "PATCH":
+            return self._handle_session_open(req, urllib.parse.unquote(m.group(1)), do_obj)
+
         m = re.match(r"^/drive/v3/files/([^/]+)$", path)
+        if m and method == "PATCH":
+            return self._handle_update(req, urllib.parse.unquote(m.group(1)), do_obj)
+        if m and method == "DELETE":
+            return self._handle_delete(urllib.parse.unquote(m.group(1)))
         if m and method == "GET":
             file_id = urllib.parse.unquote(m.group(1))
             return self._handle_files_get(file_id, query, headers, do_obj)
 
         return None
+
+    def _json_reply(self, status, obj, extra=None):
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        if extra:
+            headers.update(extra)
+        return (status, headers, json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+
+    def _mid_change_locked(self, do_obj):
+        mc = do_obj.get("mid_change")
+        if isinstance(mc, dict):
+            mc = [mc]
+        for entry in mc or []:
+            self._apply_change_locked(entry)
+
+    def _folder_locked(self, folder_id):
+        if folder_id == self.root_id:
+            return True
+        rec = self.items.get(folder_id)
+        return (
+            rec is not None
+            and not rec["removed"]
+            and rec["mimeType"] == "application/vnd.google-apps.folder"
+        )
+
+    def _add_item_locked(self, meta, content):
+        mime = str(meta.get("mimeType", "application/octet-stream"))
+        folder = mime == "application/vnd.google-apps.folder"
+        item_id = str(meta.get("id") or f"N{self.next_id}")
+        if meta.get("id") is None:
+            self.next_id += 1
+        spec = {
+            "id": item_id,
+            "name": str(meta.get("name", "")),
+            "mimeType": mime,
+            "parents": meta.get("parents") or [self.root_id],
+            "content_b64": base64.b64encode(content).decode("ascii"),
+            "omit_hash": folder,
+            "omit_size": folder,
+        }
+        if "modifiedTime" in meta:
+            spec["modifiedTime"] = str(meta["modifiedTime"])
+        rec = self._make_item_from_spec(spec)
+        self.items[item_id] = rec
+        self.item_order.append(item_id)
+        self.quota_usage += len(content)
+        self.created += 1
+        self.changes.append({"changeType": "file", "removed": False, "fileId": item_id})
+        return rec
+
+    def _handle_generate_ids(self, query):
+        try:
+            count = int(query.get("count", ["10"])[0])
+        except ValueError:
+            return google_error(400, "badRequest", "bad count")
+        count = max(1, min(1000, count))
+        with self.lock:
+            first = self.next_generated
+            self.next_generated += count
+        ids = [f"gen-{n}" for n in range(first, first + count)]
+        return self._json_reply(200, {"kind": "drive#generatedIds", "space": "drive", "ids": ids})
+
+    def _handle_create(self, req, do_obj):
+        try:
+            meta = json.loads(req["body"].decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return google_error(400, "badRequest", "bad body")
+        with self.lock:
+            self._mid_change_locked(do_obj)
+            if meta.get("id") is not None and str(meta["id"]) in self.items:
+                self.duplicate_creates += 1
+                return google_error(409, "fileIdInUse", "A file already exists with the provided ID")
+            parents = meta.get("parents") or [self.root_id]
+            if not self._folder_locked(str(parents[0])):
+                return google_error(404, "notFound", "Parent not found")
+            rec = self._add_item_locked(meta, b"")
+            return self._json_reply(200, self._format_file(rec))
+
+    def _handle_update(self, req, file_id, do_obj):
+        try:
+            meta = json.loads(req["body"].decode("utf-8")) if req["body"] else {}
+        except (ValueError, UnicodeDecodeError):
+            return google_error(400, "badRequest", "bad body")
+        query = req["query"]
+        add = query.get("addParents", [""])[0]
+        remove = query.get("removeParents", [""])[0]
+        with self.lock:
+            self._mid_change_locked(do_obj)
+            rec = self.items.get(file_id)
+            if rec is None or rec["removed"]:
+                return google_error(404, "notFound", "File not found")
+            caps = rec["capabilities"]
+            if meta.get("trashed") and not caps.get("canTrash", True):
+                return google_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions")
+            if (add or "name" in meta) and not caps.get("canRename", True):
+                return google_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions")
+            if add:
+                if not self._folder_locked(add):
+                    return google_error(404, "notFound", "Parent not found")
+                parents = [p for p in rec["parents"] or [] if p != remove]
+                parents.insert(0, add)
+                rec["parents"] = parents
+            if "name" in meta:
+                rec["name"] = str(meta["name"])
+            if "modifiedTime" in meta:
+                rec["modifiedTime"] = str(meta["modifiedTime"])
+            if "trashed" in meta:
+                rec["trashed"] = bool(meta["trashed"])
+            self.changes.append({"changeType": "file", "removed": False, "fileId": file_id})
+            return self._json_reply(200, self._format_file(rec))
+
+    def _handle_delete(self, file_id):
+        with self.lock:
+            self.deletes += 1
+            self._apply_change_locked({"op": "remove", "id": file_id})
+        return (204, {}, b"")
+
+    def _handle_session_open(self, req, file_id, do_obj):
+        if "authorization" not in req["headers"]:
+            return google_error(401, "authError", "missing authorization")
+        try:
+            meta = json.loads(req["body"].decode("utf-8")) if req["body"] else {}
+            total = int(req["headers"].get("x-upload-content-length", ""))
+        except (ValueError, UnicodeDecodeError):
+            return google_error(400, "badRequest", "bad session request")
+        with self.lock:
+            self._mid_change_locked(do_obj)
+            if file_id is None:
+                if meta.get("id") is not None and str(meta["id"]) in self.items:
+                    self.duplicate_creates += 1
+                    return google_error(409, "fileIdInUse", "A file already exists with the provided ID")
+                parents = meta.get("parents") or [self.root_id]
+                if not self._folder_locked(str(parents[0])):
+                    return google_error(404, "notFound", "Parent not found")
+            else:
+                rec = self.items.get(file_id)
+                if rec is None or rec["removed"]:
+                    return google_error(404, "notFound", "File not found")
+                if not rec["capabilities"].get("canEdit", True):
+                    return google_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions")
+            if self.quota_limit is not None and self.quota_usage + total > int(self.quota_limit):
+                return google_error(403, "storageQuotaExceeded", "The user's Drive storage quota has been exceeded")
+            sid = f"U{self.next_session}"
+            self.next_session += 1
+            self.sessions_opened += 1
+            self.sessions[sid] = {"file_id": file_id, "meta": meta, "total": total, "data": bytearray(), "done": None}
+        base = do_obj.get("session_base") or f"https://127.0.0.1:{req['port']}"
+        location = f"{base}/upload/drive/v3/files?uploadType=resumable&upload_id={sid}"
+        return (200, {"Location": location}, b"")
+
+    def _session_status_locked(self, session, with_range=True):
+        headers = {}
+        if with_range and len(session["data"]) > 0:
+            headers["Range"] = f"bytes=0-{len(session['data']) - 1}"
+        return (308, headers, b"")
+
+    def _finish_session_locked(self, session):
+        content = bytes(session["data"])
+        file_id = session["file_id"]
+        meta = session["meta"]
+        if file_id is None:
+            if meta.get("id") is not None and str(meta["id"]) in self.items:
+                self.duplicate_creates += 1
+                return google_error(409, "fileIdInUse", "A file already exists with the provided ID")
+            parents = meta.get("parents") or [self.root_id]
+            if not self._folder_locked(str(parents[0])):
+                return google_error(404, "notFound", "Parent not found")
+            rec = self._add_item_locked(meta, content)
+        else:
+            rec = self.items.get(file_id)
+            if rec is None or rec["removed"]:
+                return google_error(404, "notFound", "File not found")
+            self.quota_usage = max(0, self.quota_usage - len(rec["content"])) + len(content)
+            rec.setdefault("revisions", []).append(rec["content"])
+            rec["content"] = content
+            rec["sha256Checksum"] = hashlib.sha256(content).hexdigest()
+            rec["headRevisionId"] = f"0Bx{self.next_rev}"
+            rec["omit_hash"] = False
+            rec["omit_size"] = False
+            self.next_rev += 1
+            rec["modifiedTime"] = str(meta.get("modifiedTime", "2026-12-27T09:00:00.000Z"))
+            self.changes.append({"changeType": "file", "removed": False, "fileId": file_id})
+        session["done"] = rec["id"]
+        return self._json_reply(200, self._format_file(rec))
+
+    def _handle_session_put(self, req, do_obj):
+        sid = req["query"].get("upload_id", [""])[0]
+        body = req["body"]
+        content_range = req["headers"].get("content-range", "")
+        with self.lock:
+            if "authorization" in req["headers"]:
+                self.auth_on_upload += 1
+                return google_error(401, "authError", "a session URL takes no credential")
+            self._mid_change_locked(do_obj)
+            if do_obj.get("expire_session"):
+                self.sessions.pop(sid, None)
+            session = self.sessions.get(sid)
+            if session is None:
+                return google_error(404, "notFound", "No such upload session")
+            total = session["total"]
+            self.upload_bytes += len(body)
+
+            if content_range == f"bytes */{total}" and not body:
+                if session["done"] is not None:
+                    return self._json_reply(200, self._format_file(self.items[session["done"]]))
+                return self._session_status_locked(session, not do_obj.get("drop_range"))
+            if session["done"] is not None:
+                return self._json_reply(200, self._format_file(self.items[session["done"]]))
+
+            if content_range:
+                m = re.match(r"^bytes (\d+)-(\d+)/(\d+)$", content_range)
+                if not m:
+                    return google_error(400, "badRequest", "bad Content-Range")
+                first, last, stated = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                if stated != total or len(body) != last - first + 1 or first > len(session["data"]):
+                    return google_error(400, "badRequest", "Content-Range does not fit")
+                if last + 1 < total and len(body) % 262144 != 0:
+                    return google_error(400, "badRequest", "piece is not a multiple of 256 KiB")
+            else:
+                first = 0
+                if len(body) != total:
+                    return google_error(400, "badRequest", "short upload")
+
+            kept = body
+            if "ack_bytes" in do_obj:
+                kept = body[: int(do_obj["ack_bytes"])]
+            del session["data"][first:]
+            session["data"].extend(kept)
+            if len(session["data"]) == total and (total > 0 or not content_range):
+                return self._finish_session_locked(session)
+            return self._session_status_locked(session, not do_obj.get("drop_range"))
 
     def _handle_root(self):
         with self.lock:
@@ -523,7 +807,7 @@ class GDriveStore:
                     ok = True
                     for kind, val in clauses:
                         if kind == "trashed":
-                            if rec["trashed"] != val:
+                            if self._is_trashed_locked(rec) != val:
                                 ok = False
                                 break
                         elif kind == "parent":
@@ -655,7 +939,7 @@ class GDriveStore:
                 if "acknowledgeAbuse" in query:
                     self.saw_acknowledge_abuse += 1
                 rec = self.items.get(file_id)
-                if rec is None or rec["removed"] or rec["trashed"]:
+                if rec is None or rec["removed"] or self._is_trashed_locked(rec):
                     return google_error(404, "notFound", "File not found")
                 if (
                     rec["mimeType"] == "application/vnd.google-apps.folder"
@@ -702,6 +986,14 @@ class GDriveStore:
 
         with self.lock:
             rec = self.items.get(file_id)
+            if rec is None and file_id == self.root_id:
+                # The top folder has metadata but no parents.
+                return self._json_reply(200, {
+                    "id": self.root_id,
+                    "name": "My Drive",
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "trashed": False,
+                })
             if rec is None or rec["removed"]:
                 return google_error(404, "notFound", "File not found")
             out = self._format_file(rec)

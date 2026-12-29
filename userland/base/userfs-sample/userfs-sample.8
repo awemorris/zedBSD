@@ -1,0 +1,64 @@
+.TH USERFS-SAMPLE 8
+.SH NAME
+userfs-sample \- show a directory tree through userfs
+.SH SYNOPSIS
+\fBuserfs-sample\fR [\fB\-r\fR] [\fB\-d\fR \fImicroseconds\fR] [\fB\-f\fR \fIfailures\fR] [\fB\-t\fR \fIthreads\fR] \fIsource\fR \fIdirectory\fR
+.SH DESCRIPTION
+.B userfs-sample
+is an example daemon of
+.BR userfs (4).
+It mounts on
+.I directory
+a read-only view of the regular files and directories under
+.IR source ,
+which it treats as if they were far away: names and attributes are answered
+from the source, and the bytes of a file are copied into a local file only when
+they are read.
+Symbolic links and special files are not shown, and nothing outside
+.I source
+is reached.
+.PP
+.I directory
+must be empty; it is given mode 0500.
+A mount left by an earlier daemon that no longer answers is taken over.
+The program stays in the foreground, and unmounts and ends on
+.B SIGINT
+or
+.BR SIGTERM ,
+or when the file system is unmounted.
+.SH OPTIONS
+.TP
+\fB\-r\fR
+Mount read-only, which is the only way so far.
+.TP
+\fB\-d\fR \fImicroseconds\fR
+Wait this long before each 64 KiB unit that is fetched, like a slow network.
+.TP
+\fB\-f\fR \fIfailures\fR
+Fail this many of every 100 units with
+.BR ENETUNREACH ,
+like a network that is down.
+.TP
+\fB\-t\fR \fIthreads\fR
+The threads that serve requests; 4 by default, at most 64.
+.SH ENVIRONMENT
+.TP
+.B TMPDIR
+Where the local files and the directory lists are made,
+.B /tmp
+by default.
+It must be on UFS or tmpfs.
+On live media, where the root is an overlay, set it to a directory on tmpfs.
+.SH EXIT STATUS
+.TP
+0
+The daemon ended after being told to, or after the mount was removed.
+.TP
+1
+It could not start.
+.TP
+2
+The command line was wrong.
+.SH SEE ALSO
+.BR userfs (4),
+.BR umount (8)

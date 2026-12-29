@@ -1,6 +1,7 @@
 # Calendar's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The menu (main.c cal_menu_set).
 msg	File
+msg	Add Online Account
 msg	Quit Calendar
 msg	View
 msg	Today

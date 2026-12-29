@@ -2816,6 +2816,15 @@ static void (*mock_dispatch_fn)(void);
 /* The error ml_sync_queue gives once (0 none). */
 static int mock_queue_error;
 
+/* What was launched: how many times, the arguments joined with a space, the window it was from, and the error to give. */
+static unsigned mock_launch_calls;
+static char mock_launched[256];
+static struct kl_window *mock_launch_from;
+static int mock_launch_error;
+
+/* The last action given to the view. */
+static unsigned mock_view_action;
+
 /* main.c's window state, included below. */
 struct ml_window;
 
@@ -2838,6 +2847,7 @@ static void scenario_main_status_retry(const char *dir);
 static void scenario_main_status_words(const char *dir);
 static void scenario_main_status_form(const char *dir);
 static void scenario_main_status_failed(const char *dir);
+static void scenario_main_online_account(void);
 static void main_lacking_start(struct ml_window *mailer, const char *dir, int empty, int selected);
 static void main_refreshed(struct ml_window *mailer, int account);
 static void main_failed(struct ml_window *mailer, int account, int smtp, const char *words);
@@ -2852,6 +2862,26 @@ static unsigned main_erases_of(const char *label);
 static int main_notice_is(const struct ml_window *mailer, const char *words);
 
 /* Minimal libkeiland stubs needed to link and drive userland/desktop/mailer/main.c. */
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	size_t length;
+	size_t index;
+
+	/* Remembers the arguments, joined. */
+	UNUSED_PARAMETER(app);
+	mock_launch_calls++;
+	mock_launch_from = options->from;
+	mock_launched[0] = '\0';
+	for (index = 0U; options->argv[index] != NULL; index++) {
+		length = strlen(mock_launched);
+		(void)snprintf(mock_launched + length, sizeof(mock_launched) - length, "%s%s", index == 0U ? "" : " ", options->argv[index]);
+	}
+	return mock_launch_error;
+}
+
 uint64_t
 kl_clock_us(void)
 {
@@ -3532,6 +3562,7 @@ ml_view_action(
 	uint64_t now_us)
 {
 	UNUSED_PARAMETER(now_us);
+	mock_view_action = action;
 	if (action == ML_ACTION_CANCEL) {
 		view->composing = 0;
 		view->adding = 0;
@@ -4804,6 +4835,51 @@ scenario_main_status_failed(
 	ml_store_release();
 }
 
+/* The menu's Add Online Account opens Settings on the accounts' page; Add Account beside it stays the view's form. */
+static void
+scenario_main_online_account(void)
+{
+	static struct ml_window mailer;
+	const struct kl_menu_entry *online;
+	const struct kl_menu_entry *manual;
+	size_t index;
+
+	mock_main_reset();
+	memset(&mailer, 0, sizeof(mailer));
+	mailer.app = &mock_app_handle;
+	mailer.window = &mock_window_handle;
+
+	/* Both entries are in the menu, under the same head. */
+	online = NULL;
+	manual = NULL;
+	for (index = 0U; index < sizeof(ml_menu) / sizeof(ml_menu[0]); index++) {
+		if (strcmp(ml_menu[index].label, "Add Online Account") == 0)
+			online = &ml_menu[index];
+		if (strcmp(ml_menu[index].label, "Add Account") == 0)
+			manual = &ml_menu[index];
+	}
+	test_check(online != NULL && manual != NULL, "online: both entries are in the menu");
+	if (online == NULL || manual == NULL)
+		return;
+	test_check(online->parent == manual->parent, "online: the entries are side by side");
+
+	/* The online one launches Settings from this window, and the view hears nothing. */
+	ml_action(&mailer, online->action);
+	test_check(mock_launch_calls == 1U && strcmp(mock_launched, "/usr/bin/settings cloud") == 0, "online: Settings opens on the accounts' page");
+	test_check(mock_launch_from == &mock_window_handle, "online: the launch is from the window");
+	test_check(mock_view_action == 0U && mailer.view.notice[0] == '\0', "online: the view hears nothing");
+
+	/* A launch that fails is told. */
+	mock_launch_error = ENOENT;
+	ml_action(&mailer, online->action);
+	test_check(main_notice_is(&mailer, "Settings could not be opened."), "online: a failure is told");
+
+	/* The other one goes to the view as before. */
+	ml_action(&mailer, manual->action);
+	test_check(mock_view_action == ML_ACTION_ADD_ACCOUNT && mock_launch_calls == 2U, "online: Add Account stays the view's");
+	ml_store_release();
+}
+
 /* Dispatches one main.c scenario by name. */
 int
 main(
@@ -4855,6 +4931,8 @@ main(
 		scenario_main_status_form(dir);
 	else if (strcmp(name, "main-status-failed") == 0)
 		scenario_main_status_failed(dir);
+	else if (strcmp(name, "main-online-account") == 0)
+		scenario_main_online_account();
 	else {
 		fprintf(stderr, "unknown main scenario: %s\n", name);
 		return 2;

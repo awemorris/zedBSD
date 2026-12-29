@@ -726,8 +726,10 @@ bind_window_detach(
 	bind_worker_forget(window);
 
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
-	if (window->realm->managed)
+	if (window->realm->managed) {
 		bind_requests_cancel(window);
+		bind_sockets_cancel(window);
+	}
 	bind_webauthn_end(window, 1);
 	bind_clipboard_end(window);
 	bind_timers_drop(window);
