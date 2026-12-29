@@ -671,6 +671,11 @@ i915_reset_device(
 	/* Frees the quarantined objects and address spaces, which the GPU can no longer touch. */
 	i915_quarantine_release(device);
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Reopens native compute once the checked reset has succeeded. */
+	drv_i915_worker_native_reset(device);
+#endif
+
 	/* Clearing the failed mark lets fresh sessions open. */
 	device->failed = 0U;
 	kern_logf("i915: checked reset complete\n");
