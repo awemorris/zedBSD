@@ -298,12 +298,10 @@ ce_when_from_json(
 		return 0;
 	}
 
-	/* A zone nobody knows leaves only the told moment. */
-	error = ol_json_integer(json, "u", &moment);
-	if (error == ENOENT)
-		return 0;
+	/* A zone nobody knows leaves only the told moment, a number. */
+	error = ce_json_number(json, "u", INT64_MIN, INT64_MAX, CE_NO_INSTANT, &moment);
 	if (error != 0)
-		return EINVAL;
+		return error;
 	when->instant = moment;
 
 	/* Succeeded: the time is read. */
