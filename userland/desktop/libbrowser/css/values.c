@@ -9049,6 +9049,7 @@ values_single(
 	int is_last;
 	int is_safe;
 	int is_unsafe;
+	int is_gradient;
 	float flex_factor;
 	struct values_fixed fixed;
 	struct css_token number_token;
@@ -9505,7 +9506,8 @@ values_single(
 	/* An image: url(...), a gradient or none. */
 	if (property == CSS_PROP_BACKGROUND_IMAGE) {
 		/* A gradient. */
-		if (count > 0 && css_gradient_function(&tokens[0])) {
+		is_gradient = css_gradient_image(tokens, count);
+		if (is_gradient) {
 			memset(value, 0, sizeof(*value));
 			error = css_gradient_parse(parse, tokens, count, &value->gradient);
 			if (error != 0)
@@ -11612,6 +11614,49 @@ values_components(
 	return made;
 }
 
+/*
+ * Reads the share of -webkit-cross-fade()'s second image: one percentage or number, held within 0 and 1.  The tokens
+ * are the whole last argument; EINVAL when it is not one of those alone.
+ */
+int
+css_cross_fade_share(
+	const struct css_token *tokens,
+	size_t count,
+	double *share)
+{
+	const struct css_token *number;
+	double value;
+	size_t first;
+	size_t end;
+
+	/* One token between the whitespace. */
+	first = 0;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = count;
+	while (end > first && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+
+	/* A percentage or a number. */
+	number = &tokens[first];
+	if (number->type == CSS_TOKEN_PERCENTAGE)
+		value = number->number / 100.0;
+	else if (number->type == CSS_TOKEN_NUMBER)
+		value = number->number;
+	else
+		return EINVAL;
+	if (!(value > 0.0))
+		value = 0.0;
+	if (value > 1.0)
+		value = 1.0;
+
+	/* Succeeded: the share. */
+	*share = value;
+	return 0;
+}
+
 /* Whether a token opens -webkit-cross-fade(). */
 static int
 values_cross_fade_function(
@@ -11640,7 +11685,6 @@ values_cross_fade(
 {
 	struct css_value images[2];
 	const struct css_token *inner;
-	const struct css_token *number;
 	struct wb_units text;
 	char fraction[32];
 	double share;
@@ -11683,26 +11727,10 @@ values_cross_fade(
 		start = comma + 1U;
 	}
 
-	/* The share of the second image: one percentage or number, held within 0 and 1. */
-	first = start;
-	while (first < length && inner[first].type == CSS_TOKEN_WHITESPACE)
-		first++;
-	end = length;
-	while (end > first && inner[end - 1U].type == CSS_TOKEN_WHITESPACE)
-		end--;
-	if (end != first + 1U)
-		return EINVAL;
-	number = &inner[first];
-	if (number->type == CSS_TOKEN_PERCENTAGE)
-		share = number->number / 100.0;
-	else if (number->type == CSS_TOKEN_NUMBER)
-		share = number->number;
-	else
-		return EINVAL;
-	if (!(share > 0.0))
-		share = 0.0;
-	if (share > 1.0)
-		share = 1.0;
+	/* The share of the second image. */
+	error = css_cross_fade_share(inner + start, length - start, &share);
+	if (error != 0)
+		return error;
 
 	/* The text that stands for the whole. */
 	snprintf(fraction, sizeof(fraction), "%.6g", share);
@@ -13538,6 +13566,7 @@ values_layer_of(
 	int composite_seen;
 	int mode_seen;
 	int is_url;
+	int is_gradient;
 	int named;
 	int keyword;
 	int found;
@@ -13649,7 +13678,8 @@ values_layer_of(
 		}
 
 		/* A gradient is an image. */
-		if (css_gradient_function(&tokens[index])) {
+		is_gradient = css_gradient_image(&tokens[index], rest);
+		if (is_gradient) {
 			if (image_seen)
 				return EINVAL;
 			memset(&layer->image, 0, sizeof(layer->image));
@@ -15054,7 +15084,7 @@ values_image_set_option(
 	} else {
 		is_url = tokens[0].type == CSS_TOKEN_URL ||
 		    (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"));
-		is_gradient = css_gradient_function(&tokens[0]);
+		is_gradient = css_gradient_image(tokens, used);
 		if (is_url) {
 			error = values_url(parse, tokens, used, &url);
 			if (error != 0)
@@ -19232,6 +19262,7 @@ values_content_component(
 	struct css_value url;
 	size_t name;
 	int is_image;
+	int faded;
 	int error;
 
 	memset(item, 0, sizeof(*item));
@@ -19313,8 +19344,16 @@ values_content_component(
 		return 0;
 	}
 
-	/* A cross-fade of two images is a picture, as a url() is. */
-	if (!alt && values_cross_fade_function(&tokens[0])) {
+	/* A cross-fade of two images is a picture, as a url() is; one of gradients falls to the image functions below. */
+	faded = 0;
+	if (!alt)
+		faded = values_cross_fade_function(&tokens[0]);
+	if (faded) {
+		is_image = css_gradient_image(tokens, used);
+		if (is_image)
+			faded = 0;
+	}
+	if (faded) {
 		error = values_cross_fade(parse, tokens, used, &url);
 		if (error != 0)
 			return error;
@@ -21700,6 +21739,7 @@ values_shape_outside(
 	size_t components;
 	size_t index;
 	int have_box;
+	int is_gradient;
 	int error;
 
 	/* None is the keyword 0. */
@@ -21741,7 +21781,8 @@ values_shape_outside(
 		/* A gradient, or a basic shape. */
 		if (token->type != CSS_TOKEN_FUNCTION || shape->kind != 0)
 			return EINVAL;
-		if (css_gradient_function(token)) {
+		is_gradient = css_gradient_image(token, lengths[index]);
+		if (is_gradient) {
 			shape->kind = CSS_SHAPE_GRADIENT;
 			error = css_gradient_parse(parse, token, lengths[index], &shape->gradient);
 		} else {

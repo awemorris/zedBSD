@@ -311,6 +311,9 @@ struct css_value;
 #define CSS_GRADIENT_BOTTOM	4
 #define CSS_GRADIENT_LEFT	8
 
+/* How deep cross-fades of gradients are nested at most: one of two plain gradients is 1 deep. */
+#define CSS_GRADIENT_FADES	8
+
 /*
  * Where a color stop is: not given, in pixels, a percentage of the gradient
  * line, in ems (until the font size is known), an angle in degrees (a conic
@@ -327,11 +330,12 @@ enum css_gradient_unit {
 	CSS_GRADIENT_AT_LENGTH
 };
 
-/* The kinds of gradient. */
+/* The kinds of gradient: the three gradient functions, and a cross-fade of two gradients. */
 enum css_gradient_kind {
 	CSS_GRADIENT_LINEAR,
 	CSS_GRADIENT_RADIAL,
-	CSS_GRADIENT_CONIC
+	CSS_GRADIENT_CONIC,
+	CSS_GRADIENT_CROSS_FADE
 };
 
 /*
@@ -420,6 +424,8 @@ enum css_gradient_legacy_flag {
  * and top edges.
  * The stops of a conic gradient are in degrees (CSS_GRADIENT_AT_DEGREES) or
  * percentages of a turn; the others' are lengths or percentages.
+ * Cross-fade: it has no stops (count is 0) and points to the two gradients it
+ * mixes.
  */
 struct css_gradient {
 	int kind;
@@ -453,6 +459,11 @@ struct css_gradient {
 	float scale;
 	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
 	unsigned legacy_flags;
+	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
+	const struct css_gradient *fade_from;
+	const struct css_gradient *fade_to;
+	float fade_share;
+	unsigned fade_depth;
 };
 
 /*
