@@ -156,6 +156,81 @@ page_clipboard_wants_paste(
 	return 0;
 }
 
+/*
+ * Tells what can be done now with the text of the document with the focus, as
+ * the sum of BROWSER_EDIT_* a menu offers: select all always, copy with
+ * something selected (a password is neither copied nor cut), cut also where
+ * that takes typing, and paste where a paste would reach somebody.  Returns 0,
+ * or an errno value.
+ */
+int
+page_menu_edits(
+	struct page *page,
+	unsigned *edits)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_control *control;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+	int kind;
+	int selected;
+	int typed;
+	int wanted;
+	int error;
+
+	/* Select All can always be asked for. */
+	*edits = BROWSER_EDIT_SELECT_ALL;
+
+	/* The focused document, and the text control with the focus in it. */
+	document = page_focused_document(page);
+	element = clipboard_control(page, document);
+
+	/* What is selected, and whether typing reaches it: a control's own selection, else the document's. */
+	selected = 0;
+	typed = 0;
+	if (element != NULL) {
+		control = dom_control_of(element);
+		if (control == NULL)
+			return ENOMEM;
+		kind = dom_control_kind(element);
+		if (control->caret != control->anchor && kind != DOM_CONTROL_PASSWORD)
+			selected = 1;
+		typed = page_control_types(element);
+	} else {
+		/* A document without a window has no selection to act on. */
+		if (document->view == NULL)
+			return 0;
+		found = bind_selection_points(document->view, &start, &start_offset, &end, &end_offset, &backward);
+		if (found && (start != end || start_offset != end_offset))
+			selected = 1;
+		host = clipboard_editing_host(page, document);
+		if (host != NULL)
+			typed = 1;
+	}
+
+	/* Copy takes what is selected, and Cut takes it out too. */
+	if (selected)
+		*edits |= BROWSER_EDIT_COPY;
+	if (selected && typed)
+		*edits |= BROWSER_EDIT_CUT;
+
+	/* Paste needs somebody to take it. */
+	error = page_clipboard_wants_paste(page, &wanted);
+	if (error != 0)
+		return error;
+	if (wanted != PAGE_CLIPBOARD_WANTS_NOTHING)
+		*edits |= BROWSER_EDIT_PASTE;
+
+	/* Succeeded: *edits says what can be done. */
+	return 0;
+}
+
 /* Notes the document with the focus: the one a paste the person asked for is for. */
 int
 page_clipboard_expect(

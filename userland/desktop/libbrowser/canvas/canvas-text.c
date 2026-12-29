@@ -74,7 +74,8 @@ static int canvas_cursive_script(uint32_t code_point);
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
 static size_t canvas_text_room(const uint32_t *code_points, size_t count);
 static int canvas_invisible(uint32_t code_point);
-static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double width, double *shift, double *offset);
+static void canvas_text_baselines(struct text_system *system, const struct text_font *font, double ascent, double descent, double *hanging, double *ideographic);
+static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double hanging, double ideographic, double width, double *shift, double *offset);
 static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
 static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, size_t *glyphs, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int *handled, int *note);
@@ -360,12 +361,40 @@ canvas_invisible(
 	    (code_point >= 0x2060U && code_point <= 0x2064U) || code_point == 0xfeffU;
 }
 
+/* Resolves hanging and ideographic baselines from the font's BASE table, falling back to ascent/descent heuristics. */
+static void
+canvas_text_baselines(
+	struct text_system *system,
+	const struct text_font *font,
+	double ascent,
+	double descent,
+	double *hanging,
+	double *ideographic)
+{
+	float base_hanging;
+	float base_ideographic;
+	int has_hanging;
+	int has_ideographic;
+	int error;
+
+	/* Defaults match historical fallback when the font lacks BASE entries. */
+	*hanging = ascent * CANVAS_HANGING_PART;
+	*ideographic = -descent;
+	error = text_font_baselines(system, font, &base_hanging, &base_ideographic, &has_hanging, &has_ideographic);
+	if (error == 0) {
+		if (has_hanging)
+			*hanging = (double)base_hanging;
+		if (has_ideographic)
+			*ideographic = (double)base_ideographic;
+	}
+}
+
 /*
  * Where a text of a width starts against the point it is drawn at (shift,
  * to add to the point's x: the start of the text at the point, its end, or
  * its middle, by the alignment and the direction) and how far the baseline
  * the text sits on (the state's textBaseline) lies above the alphabetic
- * one (offset).  ascent and descent are the font's, in pixels.
+ * one (offset).  ascent, descent, hanging, and ideographic are in pixels.
  */
 static void
 canvas_text_anchor(
@@ -373,6 +402,8 @@ canvas_text_anchor(
 	int rtl,
 	double ascent,
 	double descent,
+	double hanging,
+	double ideographic,
 	double width,
 	double *shift,
 	double *offset)
@@ -395,12 +426,14 @@ canvas_text_anchor(
 		*offset = ascent;
 		break;
 	case CANVAS_BASELINE_HANGING:
-		*offset = ascent * CANVAS_HANGING_PART;
+		*offset = hanging;
 		break;
 	case CANVAS_BASELINE_MIDDLE:
 		*offset = (ascent - descent) / 2.0;
 		break;
 	case CANVAS_BASELINE_IDEOGRAPHIC:
+		*offset = ideographic;
+		break;
 	case CANVAS_BASELINE_BOTTOM:
 		*offset = -descent;
 		break;
@@ -445,6 +478,8 @@ canvas_measure(
 	double shift;
 	double ascent;
 	double descent;
+	double hanging;
+	double ideographic;
 	double offset;
 	int columns;
 	int has_ink;
@@ -504,7 +539,8 @@ canvas_measure(
 	free(placed);
 
 	/* Where the text starts against the point it is drawn at, and the baseline it sits on. */
-	canvas_text_anchor(state, rtl, ascent, descent, width, &shift, &offset);
+	canvas_text_baselines(system, font, ascent, descent, &hanging, &ideographic);
+	canvas_text_anchor(state, rtl, ascent, descent, hanging, ideographic, width, &shift, &offset);
 
 	/*
 	 * The twelve numbers; the vertical ones are measured from the baseline the text sits on, up positive, so a
@@ -519,9 +555,9 @@ canvas_measure(
 	metrics[6] = has_ink ? ink_descent + offset : 0.0;
 	metrics[7] = ascent - offset;
 	metrics[8] = descent + offset;
-	metrics[9] = ascent * CANVAS_HANGING_PART - offset;
+	metrics[9] = hanging - offset;
 	metrics[10] = -offset;
-	metrics[11] = -descent - offset;
+	metrics[11] = ideographic - offset;
 
 	/* Succeeded: the metrics. */
 	return 0;
@@ -730,6 +766,8 @@ canvas_text_run(
 	double width;
 	double squeeze;
 	double shift;
+	double hanging;
+	double ideographic;
 	double offset;
 	double baseline;
 	int handled;
@@ -772,7 +810,8 @@ canvas_text_run(
 		squeeze = max_width / pen;
 		width = max_width;
 	}
-	canvas_text_anchor(&surface->state, rtl, (double)vertical.ascent, (double)vertical.descent, width, &shift, &offset);
+	canvas_text_baselines(system, font, (double)vertical.ascent, (double)vertical.descent, &hanging, &ideographic);
+	canvas_text_anchor(&surface->state, rtl, (double)vertical.ascent, (double)vertical.descent, hanging, ideographic, width, &shift, &offset);
 
 	/* A squeezed text is the text drawn through a transform that narrows it about where it starts (the stroke's width narrows too). */
 	matrix = surface->state.matrix;

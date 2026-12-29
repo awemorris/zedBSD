@@ -108,7 +108,9 @@
 #define SHELL_KEY_W		17U
 #define SHELL_KEY_L		38U
 
-/* The evdev codes of C and V, which the menu's Copy and Paste give the page with Control. */
+/* The evdev codes of A, X, C and V, which the menus' edits give the page with Control. */
+#define SHELL_KEY_A		30U
+#define SHELL_KEY_X		45U
 #define SHELL_KEY_C		46U
 #define SHELL_KEY_V		47U
 
@@ -271,6 +273,10 @@ struct shell_tab {
  * (bit N for the DOM's button N), and composing says an input method
  * composes text in it.
  *
+ * menu_asked says a view asked for the menu over its page and it is not yet
+ * shown: menu_tab is that view's tab, menu_edits what can be done there
+ * (BROWSER_EDIT_*), and menu_x and menu_y the page's point.
+ *
  * open_width and open_height are the size a popup window was asked for at
  * (0: the options' size), in the window's units.
  *
@@ -321,6 +327,13 @@ struct shell_state {
 	struct shell_tab *drag_tab;
 	int drag_own;
 	int drag_on_page;
+
+	/* The menu over the page asked for, shown once the views have run. */
+	int menu_asked;
+	struct shell_tab *menu_tab;
+	unsigned menu_edits;
+	float menu_x;
+	float menu_y;
 
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
@@ -455,6 +468,7 @@ static void shell_drag_input(struct shell_state *state, const struct shell_event
 static int shell_drag_over_page(const struct shell_state *state, const struct shell_event *event);
 static void shell_drag_off_page(struct shell_state *state);
 static void shell_drag_answer(void *context, struct browser_view *view, unsigned action);
+static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -463,6 +477,7 @@ static int shell_shortcut(struct shell_state *state, const struct shell_event *e
 static void shell_titlebar_input(struct shell_state *state, const struct shell_titlebar_event *event);
 static void shell_menu_input(struct shell_state *state, uint32_t item);
 static void shell_menu_key(struct shell_state *state, uint32_t key);
+static void shell_menu_ask(struct shell_state *state);
 static void shell_go(struct shell_state *state, int steps);
 static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
@@ -862,6 +877,7 @@ shell_tab_create(
 	callbacks.focus_left = shell_focus_left;
 	callbacks.drag_text = shell_drag_text;
 	callbacks.drag_answer = shell_drag_answer;
+	callbacks.context_menu = shell_context_menu;
 	callbacks.context = tab;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -946,6 +962,12 @@ shell_tab_destroy(
 	if (state->drag_tab == tab) {
 		state->drag_tab = NULL;
 		state->drag_on_page = 0;
+	}
+
+	/* A menu asked for over it is shown over no other page. */
+	if (state->menu_tab == tab) {
+		state->menu_asked = 0;
+		state->menu_tab = NULL;
 	}
 
 	/* The titlebar forgets it: an editing that began on it gives its text to no other tab; what was typed on it goes. */
@@ -2316,6 +2338,9 @@ shell_window_after(
 	/* What the views published since: their state and their callbacks (which change no list of tabs); then how far the front load has come, in the location's box. */
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		browser_view_process(tab->view);
+
+	/* The menu over the page a view asked for in that. */
+	shell_menu_ask(state);
 
 	/* The row as the tabs now stand. */
 	shell_row_sync(state);
@@ -4039,8 +4064,9 @@ shell_titlebar_input(
 }
 
 /*
- * Carries out an item of the menu's own, on the view the window shows now
- * (Back, Forward and Reload come as the titlebar's).
+ * Carries out an item of the menu's own, the window's or the one over the
+ * page, on the view the window shows now (Back, Forward and Reload come as
+ * the titlebar's).
  */
 static void
 shell_menu_input(
@@ -4062,10 +4088,18 @@ shell_menu_input(
 		state->program->quitting = 1;
 		break;
 	case SHELL_MENU_COPY:
+	case SHELL_MENU_CONTEXT_COPY:
 		shell_menu_key(state, SHELL_KEY_C);
 		break;
 	case SHELL_MENU_PASTE:
+	case SHELL_MENU_CONTEXT_PASTE:
 		shell_menu_key(state, SHELL_KEY_V);
+		break;
+	case SHELL_MENU_CONTEXT_CUT:
+		shell_menu_key(state, SHELL_KEY_X);
+		break;
+	case SHELL_MENU_CONTEXT_ALL:
+		shell_menu_key(state, SHELL_KEY_A);
 		break;
 	case SHELL_MENU_FULLSCREEN:
 		/* The page's full screen is left; otherwise the window's is turned over. */
@@ -4113,6 +4147,50 @@ shell_menu_key(
 	/* And its release. */
 	event.pressed = 0;
 	shell_key(state, &event);
+}
+
+/*
+ * Shows the menu over the page a view asked for, at the place pressed, when
+ * that view's tab is still in front and no card covers its page; only the
+ * last one asked since the last time is shown.  A right button still held is
+ * given up, since the menu takes the pointer and its release never comes.
+ */
+static void
+shell_menu_ask(
+	struct shell_state *state)
+{
+	int x;
+	int y;
+	int error;
+
+	/* Nothing was asked for. */
+	if (!state->menu_asked)
+		return;
+	state->menu_asked = 0;
+
+	/* Only over the page that was pressed, with no card over it. */
+	if (state->menu_tab != state->tab || state->prompt.shown)
+		return;
+
+	/* At the page's point in the window, which is below the row of tabs. */
+	x = (int)state->menu_x;
+	y = (int)state->menu_y + (int)state->top;
+	error = shell_menu_context(&state->menu, state->menu_edits, x, y);
+	if (error != 0) {
+		printf("ZBROWSER MENU context none errno=%d\n", error);
+		fflush(stdout);
+		return;
+	}
+
+	/* A right press still held is given up with no click, so the page does not wait for its release. */
+	if ((state->held_buttons & (1U << BROWSER_BUTTON_SECONDARY)) != 0U) {
+		(void)browser_view_cancel_press(state->tab->view);
+		state->held_buttons &= ~(1U << BROWSER_BUTTON_SECONDARY);
+	}
+
+	/* The line that tells what was offered, and where. */
+	printf("ZBROWSER MENU context edits=%u x=%d y=%d\n", state->menu_edits, x, y);
+	fflush(stdout);
 }
 
 /* Shows the page some steps back or forward, or the same page again (0, a reload). */
@@ -5676,6 +5754,40 @@ shell_drag_answer(
 		kl_window_answer_drop(state->window.kui, 0U, 0U);
 	else
 		kl_window_answer_drop(state->window.kui, KL_DND_COPY, KL_DND_COPY);
+}
+
+/*
+ * The view's callback: a press for a menu that the page left alone.  It is
+ * only noted here and shown once the views have run (shell_menu_ask), since a
+ * system may not return from showing a menu until it closes; a later one
+ * replaces it.
+ */
+static void
+shell_context_menu(
+	void *context,
+	struct browser_view *view,
+	float x,
+	float y,
+	unsigned edits)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int front;
+
+	/* Only for the page in front. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front)
+		return;
+
+	/* What to show, over which tab, and where. */
+	state->menu_asked = 1;
+	state->menu_tab = tab;
+	state->menu_edits = edits;
+	state->menu_x = x;
+	state->menu_y = y;
 }
 
 /*

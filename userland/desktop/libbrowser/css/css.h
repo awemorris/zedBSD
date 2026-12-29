@@ -872,6 +872,16 @@ enum css_line_break {
 	CSS_LINE_BREAK_ANYWHERE
 };
 
+/*
+ * The computed keywords of hyphens.  There is no hyphenation dictionary, so
+ * auto breaks a word only where manual does: at its soft hyphens.
+ */
+enum css_hyphens {
+	CSS_HYPHENS_NONE,
+	CSS_HYPHENS_MANUAL,
+	CSS_HYPHENS_AUTO
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -1117,19 +1127,24 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
 	CSS_CALC_KEPT_CLAMP,
-	CSS_CALC_KEPT_MIX
+	CSS_CALC_KEPT_MIX,
+	CSS_CALC_KEPT_ROUND,
+	CSS_CALC_KEPT_MOD,
+	CSS_CALC_KEPT_REM
 };
 
 /*
- * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * A min(), max(), clamp(), round(), mod() or rem() with a percentage, kept for the layout to measure against the containing block (calckept.c).
  * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
  * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * round_strategy chooses nearest/up/down/to-zero when operation is CSS_CALC_KEPT_ROUND.
  * nested is the number of an entry kept before this one, or 0 for none.
  */
 struct css_calc_kept {
 	int operation;
 	int count;
 	int nonnegative;
+	int round_strategy;
 	float px[CSS_CALC_ARGUMENTS];
 	float percent[CSS_CALC_ARGUMENTS];
 	uint32_t nested[CSS_CALC_ARGUMENTS];
@@ -1558,6 +1573,16 @@ struct css_grid_areas {
 	int rows;
 	int columns;
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+};
+
+/*
+ * An explicit grid area's edges inherited by a subgrid along one axis,
+ * clamped to the subgrid's lines (1 to track count + 1).
+ */
+struct css_grid_area_edge {
+	struct vm_string *name;
+	int start;
+	int end;
 };
 
 /* The kinds of a generated content item. */
@@ -2450,6 +2475,7 @@ struct css_style {
 	int native_look;
 	int word_break;
 	int line_break;
+	int hyphens;
 	int overflow_wrap;
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
@@ -2485,6 +2511,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
@@ -2549,10 +2576,11 @@ struct css_style {
 	const char *column_declared;
 	const char *row_declared;
 	const struct css_grid_areas *areas;
-	/* A subgrid: the areas of the grid it sits in (named lines it inherits), and how many lines each axis's first is below theirs. */
-	const struct css_grid_areas *outer_areas;
-	int outer_area_columns;
-	int outer_area_rows;
+	/* A subgrid: area edges inherited from ancestor grids on each axis (in the layout tree's arena). */
+	const struct css_grid_area_edge *column_outer_areas;
+	int column_outer_area_count;
+	const struct css_grid_area_edge *row_outer_areas;
+	int row_outer_area_count;
 	const struct css_track *auto_columns;
 	int auto_column_count;
 	const struct css_track *auto_rows;
