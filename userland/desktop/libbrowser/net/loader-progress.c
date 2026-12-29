@@ -117,9 +117,9 @@ loader_progress(
 
 	/* What came waits on the request for its client's thread, which is put on the client's progressed list unless it is there. */
 	loader = request->loader;
-	client = request->client;
 	wb_mutex_lock(&loader->lock);
 
+	client = request->client;
 	error = 0;
 	if (!client->closing) {
 		if (new_head) {
@@ -201,8 +201,8 @@ loader_progress_sent(
 
 	/* What went waits on the request, which is put on the client's progressed list. */
 	loader = request->loader;
-	client = request->client;
 	wb_mutex_lock(&loader->lock);
+	client = request->client;
 	if (!client->closing) {
 		request->given_sent = sent;
 		request->given_sent_moved = 1;

@@ -312,6 +312,16 @@ struct shell_state {
 	int drag_press_x;
 	int drag_press_y;
 	int drag_asked;
+
+	/*
+	 * The drag of the page's selection the window carries: the tab it was
+	 * taken from (NULL: none), whether the drag over the window is that
+	 * one, and whether the tab's page was told it is over it.
+	 */
+	struct shell_tab *drag_tab;
+	int drag_own;
+	int drag_on_page;
+
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
 	int fullscreen_leaving;
@@ -441,6 +451,10 @@ static void shell_button(struct shell_state *state, const struct shell_event *ev
 static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
 static void shell_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
+static void shell_drag_input(struct shell_state *state, const struct shell_event *event, const struct shell_event *page, uint32_t modifiers);
+static int shell_drag_over_page(const struct shell_state *state, const struct shell_event *event);
+static void shell_drag_off_page(struct shell_state *state);
+static void shell_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -847,6 +861,7 @@ shell_tab_create(
 	callbacks.clipboard = shell_clipboard;
 	callbacks.focus_left = shell_focus_left;
 	callbacks.drag_text = shell_drag_text;
+	callbacks.drag_answer = shell_drag_answer;
 	callbacks.context = tab;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -926,6 +941,12 @@ shell_tab_destroy(
 	/* The view, with its page, its history, its threads and its network. */
 	state = tab->window;
 	browser_view_destroy(tab->view);
+
+	/* A drag taken from it has no tab to tell. */
+	if (state->drag_tab == tab) {
+		state->drag_tab = NULL;
+		state->drag_on_page = 0;
+	}
 
 	/* The titlebar forgets it: an editing that began on it gives its text to no other tab; what was typed on it goes. */
 	shell_titlebar_tab_gone(&state->titlebar, tab);
@@ -3328,6 +3349,13 @@ shell_input(
 	case SHELL_EVENT_KEY:
 		shell_key(state, event);
 		break;
+	case SHELL_EVENT_DRAG_ENTER:
+	case SHELL_EVENT_DRAG_MOTION:
+	case SHELL_EVENT_DRAG_LEAVE:
+	case SHELL_EVENT_DRAG_DROP:
+	case SHELL_EVENT_DRAG_DONE:
+		shell_drag_input(state, event, &page, modifiers);
+		break;
 	case SHELL_EVENT_FOCUS:
 		/* The releases of the keys held do not come to a window without the keyboard. */
 		state->focused = event->pressed;
@@ -5459,7 +5487,7 @@ shell_image(
  * The pointer drags the page's selected text out: the window drags its text,
  * and its HTML when it has one, as a copy, from the press still held on the
  * page in front (the view's drag_text callback).  What is dragged is kept out
- * of the log.
+ * of the log.  A drag that does not start is told to the view as over.
  */
 static void
 shell_drag_text(
@@ -5480,12 +5508,13 @@ shell_drag_text(
 	int error;
 
 	/* Only the page in front, with the left button still held on it. */
-	UNUSED_PARAMETER(view);
 	tab = context;
 	state = tab->window;
 	front = shell_tab_shown(tab);
-	if (!front || (state->held_buttons & 1U) == 0U)
+	if (!front || (state->held_buttons & 1U) == 0U) {
+		(void)browser_view_drag_end(view, BROWSER_DRAG_NONE);
 		return;
+	}
 
 	/* A press on the text drags no image under it. */
 	state->drag_armed = 0;
@@ -5511,8 +5540,10 @@ shell_drag_text(
 			types = 3;
 		}
 	}
-	if (types == 0U)
+	if (types == 0U) {
+		(void)browser_view_drag_end(view, BROWSER_DRAG_NONE);
 		return;
+	}
 
 	/* The drag from the press, a copy. */
 	serial = kl_window_press_serial(state->window.kui);
@@ -5520,8 +5551,13 @@ shell_drag_text(
 	if (error != 0) {
 		printf("ZBROWSER DND drag text failed errno=%d\n", error);
 		fflush(stdout);
+		(void)browser_view_drag_end(view, BROWSER_DRAG_NONE);
 		return;
 	}
+
+	/* What comes over the window from now on is dropped into this tab's page. */
+	state->drag_tab = tab;
+	state->drag_on_page = 0;
 
 	/* The drag has the pointer now: the release of its button does not come to the window. */
 	shell_held_forget(state, SHELL_FORGET_PAGE_BUTTONS | SHELL_FORGET_ROW_BUTTONS);
@@ -5529,6 +5565,117 @@ shell_drag_text(
 	/* The log line the tests read: neither what the text says nor how long it is. */
 	printf("ZBROWSER DND drag text types=%lu\n", (unsigned long)types);
 	fflush(stdout);
+}
+
+/*
+ * A drag over the window, its drop, or the end of the window's own drag.
+ * The window's own drag of the selection goes to the page of its tab; any
+ * other is refused.
+ */
+static void
+shell_drag_input(
+	struct shell_state *state,
+	const struct shell_event *event,
+	const struct shell_event *page,
+	uint32_t modifiers)
+{
+	int over;
+
+	/* The window's own drag ended: the tab it was taken from hears of it. */
+	if (event->type == SHELL_EVENT_DRAG_DONE) {
+		if (state->drag_tab != NULL)
+			(void)browser_view_drag_end(state->drag_tab->view, event->pressed ? BROWSER_DRAG_COPY : BROWSER_DRAG_NONE);
+		state->drag_tab = NULL;
+		state->drag_own = 0;
+		state->drag_on_page = 0;
+		return;
+	}
+
+	/* The drag left the window. */
+	if (event->type == SHELL_EVENT_DRAG_LEAVE) {
+		shell_drag_off_page(state);
+		return;
+	}
+
+	/* A drag that comes is the window's own when the window started one of the selection. */
+	if (event->type == SHELL_EVENT_DRAG_ENTER)
+		state->drag_own = event->pressed && state->drag_tab != NULL;
+	over = shell_drag_over_page(state, event);
+
+	/* A drop: the page takes it, and the drag is finished as a copy (the page decides what a move is). */
+	if (event->type == SHELL_EVENT_DRAG_DROP) {
+		if (over) {
+			(void)browser_view_drag_drop(state->drag_tab->view, (float)page->x, (float)page->y, modifiers, BROWSER_DRAG_OWN);
+			kl_window_finish_drop(state->window.kui, KL_DND_COPY);
+			state->drag_on_page = 0;
+		} else {
+			shell_drag_off_page(state);
+			kl_window_finish_drop(state->window.kui, 0U);
+		}
+		return;
+	}
+
+	/* Off the page nothing takes it. */
+	if (!over) {
+		shell_drag_off_page(state);
+		kl_window_answer_drop(state->window.kui, 0U, 0U);
+		return;
+	}
+
+	/* The page answers what a drop there would do (shell_drag_answer). */
+	state->drag_on_page = 1;
+	(void)browser_view_drag_over(state->drag_tab->view, (float)page->x, (float)page->y, modifiers, BROWSER_DRAG_OWN);
+}
+
+/* Tells whether the window's own drag is over the page of the tab it was taken from, in front and with no question over it. */
+static int
+shell_drag_over_page(
+	const struct shell_state *state,
+	const struct shell_event *event)
+{
+	/* The window's own, on its tab. */
+	if (!state->drag_own || state->drag_tab == NULL || state->drag_tab != state->tab)
+		return 0;
+
+	/* Below the row of tabs, with no card over the page. */
+	return !state->prompt.shown && !shell_row_at(state, event->y);
+}
+
+/* Tells the page the drag was over that it left. */
+static void
+shell_drag_off_page(
+	struct shell_state *state)
+{
+	/* Only a page that was told of it. */
+	if (state->drag_on_page && state->drag_tab != NULL)
+		(void)browser_view_drag_leave(state->drag_tab->view);
+	state->drag_on_page = 0;
+}
+
+/* The view's callback: what a drop of the drag over its page would do, which the system is answered with. */
+static void
+shell_drag_answer(
+	void *context,
+	struct browser_view *view,
+	unsigned action)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int front;
+
+	/* Only the drag still over the page in front. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front || state->drag_tab != tab || !state->drag_on_page)
+		return;
+
+	/* A move is the page's own affair: the system is told of a copy. */
+	if (action == BROWSER_DRAG_NONE)
+		kl_window_answer_drop(state->window.kui, 0U, 0U);
+	else
+		kl_window_answer_drop(state->window.kui, KL_DND_COPY, KL_DND_COPY);
 }
 
 /*
@@ -5555,6 +5702,9 @@ shell_drag_image(
 	int error;
 	char url_room[SHELL_LOG_URL_ROOM];
 	const char *url_said;
+
+	/* A new drag, which the page's drops do not take. */
+	state->drag_tab = NULL;
 
 	/* The picture, filled in later, and the source's URL as both text types when it has one. */
 	data[0].type = "image/png";

@@ -12,4 +12,12 @@ CALENDAR_CORE_SOURCES := \
 	userland/desktop/calendar/core/recur.c \
 	userland/desktop/calendar/core/event.c \
 	userland/desktop/calendar/core/event-ics.c \
+	userland/desktop/calendar/core/alarm.c \
 	userland/desktop/calendar/core/folder.c
+
+# Core sources that also need LIBONLINE_CORE_SOURCES, for the events of accounts.
+CALENDAR_CORE_JSON_SOURCES := \
+	userland/desktop/calendar/core/record.c \
+	userland/desktop/calendar/core/item.c \
+	userland/desktop/calendar/core/item-group.c \
+	userland/desktop/calendar/core/compare.c

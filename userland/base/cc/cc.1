@@ -1099,6 +1099,7 @@ The names are
 .BR place ,
 .BR address ,
 .BR fold\-load ,
+.BR test\-branch ,
 .BR loop\-test ,
 .BR schedule
 and
@@ -1108,7 +1109,8 @@ runs
 .B short\-branch
 (the short forms of x86_64 jumps to a label),
 .B push\-saves
-(x86_64 saves of the preserved registers by push and pop),
+(x86_64 saves of the preserved registers by push and pop, and arm64
+adjacent same-class callee-saved pairs combined into stp and ldp),
 .B slot\-share
 (the local objects and temporaries of scopes that are not inside each other
 share their part of the stack frame),
@@ -1124,6 +1126,16 @@ known, and extensions after loads folded into the load instruction),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
 that the block is reached by falling through),
+.B address
+(constant address offsets folded into accesses on all targets, and
+base-plus-scaled-index and arm64 extended-index addressing),
+.B fold\-load
+(on x86_64, non-volatile single-use loads folded into their consumers and
+zero comparisons lowered with test; on arm64, shifted and extended ALU
+second operands and small constant multiplications),
+.B test\-branch
+(on arm64, comparisons against zero, sign-bit tests and single-bit tests
+lowered with cbz, cbnz, tbz and tbnz),
 .B place\-order
 (basic blocks are reordered to turn branches into fallthroughs and put loop
 tests at the bottom of loops),

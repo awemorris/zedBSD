@@ -693,6 +693,38 @@ struct page_snap {
 };
 
 /*
+ * What a snapping scroller rests on (page/snap.c), so that it stays there when
+ * the layout changes: the scroller, the scroll position chosen (the layout's
+ * pixels) and, for each axis (across, down), the areas aligned there.  The
+ * nodes are roots of the heap; the records form a list, the newest first, of
+ * at most PAGE_SNAP_RECORDS.
+ */
+#define PAGE_SNAP_RECORDS	64
+struct page_snap_record {
+	struct page_snap_record *next;
+	struct dom_node *scroller;
+	double x;
+	double y;
+	struct layout_snap_target targets[2][LAYOUT_SNAP_TARGETS];
+	size_t counts[2];
+};
+
+/*
+ * A layout of a document lent to a search for snap positions, with where its viewport is scrolled, its size (the
+ * layout's pixels) and the zoom its CSS pixels are under; record is the frame's lent tree (NULL for the page's own
+ * layout).  Given back with page_snap_return.
+ */
+struct page_snap_view {
+	const struct layout_tree *tree;
+	struct page_child_tree *record;
+	double scroll_x;
+	double scroll_y;
+	double width;
+	double height;
+	double zoom;
+};
+
+/*
  * The one scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
  * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
  * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
@@ -778,6 +810,30 @@ struct page_selecting {
 	int last_y;
 };
 
+/*
+ * A drag of this page's own over the pages of its view (drag.c): whether one
+ * is under way; the editing host its selection was taken from (NULL: not from
+ * an editing host of this page); the node dragstart and dragend are fired at
+ * (NULL: the drag is not of this page, one of a frame of another agent); the
+ * data its events give (NULL: it fires none); the operations the source
+ * allows (BROWSER_DRAG_* together); a number that changes with each session
+ * and is never cleared; and the place of the pointer the drag saw last, in
+ * struct page_pointer's units.  source, node and store are roots of the heap.
+ */
+struct page_drag {
+	int active;
+	struct dom_element *source;
+	struct dom_node *node;
+	struct vm_cell *store;
+	unsigned allowed;
+	uint32_t generation;
+	int x;
+	int y;
+	int client_x;
+	int client_y;
+	unsigned modifiers;
+};
+
 /* What a drag in a text control takes at a time. */
 enum page_text_unit {
 	PAGE_TEXT_CHARACTER,
@@ -831,6 +887,12 @@ struct page_text_drag {
 /* What a picker is open for. */
 #define PAGE_PICKER_SELECT	1
 #define PAGE_PICKER_CALENDAR	2
+#define PAGE_PICKER_SUGGEST	3
+
+/* The most rows a list of suggestions keeps and shows, and the most units of a value or a label it draws. */
+#define PAGE_SUGGEST_ROWS_MAX	512
+#define PAGE_SUGGEST_SHOWN_MAX	10
+#define PAGE_SUGGEST_TEXT_MAX	1024
 
 /* What a calendar shows: the days of a month, the months of a year, some years, or a time alone. */
 #define PAGE_CALENDAR_DAYS	0
@@ -860,6 +922,30 @@ struct page_calendar_hit {
 	int part;
 	int index;
 	int direction;
+};
+
+/*
+ * One row of a list of suggestions: copies of an option's value and label (the
+ * label is empty when it says nothing more than the value), the colour its
+ * swatch shows (a color input's), and whether it is the row that opens a date
+ * input's calendar instead.
+ */
+struct page_suggest_row {
+	struct wb_units value;
+	struct wb_units label;
+	uint32_t swatch;
+	int has_swatch;
+	int other;
+	layout_unit value_width;	/* measured when the list is placed */
+	layout_unit label_width;
+};
+
+/* The list of suggestions of an input's datalist (page/suggest.c), which an open picker of that kind points to. */
+struct page_suggest {
+	struct page_suggest_row *rows;
+	size_t count;
+	size_t room;
+	long active;		/* the highlighted row; -1: none */
 };
 
 /*
@@ -928,8 +1014,9 @@ struct page_picker_row {
  */
 struct page_picker {
 	struct dom_element *owner;		/* traced; NULL: closed */
-	int kind;				/* PAGE_PICKER_SELECT or PAGE_PICKER_CALENDAR */
+	int kind;				/* PAGE_PICKER_SELECT, PAGE_PICKER_CALENDAR or PAGE_PICKER_SUGGEST */
 	struct page_calendar *calendar;		/* a calendar picker's state */
+	struct page_suggest *suggest;		/* a list of suggestions */
 	struct dom_element *highlight;		/* traced; NULL: no row can be */
 	struct dom_element *pending;		/* traced; the keys' choice (the hover does not change it) */
 
@@ -1233,6 +1320,8 @@ struct page {
 	uint32_t images_svg_note;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
+	/* The pictures composed for -webkit-cross-fade() values (struct images_cross_fade *, images.c). */
+	struct wb_vector cross_fades;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
 	/*
@@ -1472,9 +1561,13 @@ struct page {
 	/* The program's clipboard (NULL: the page has none), with its context. */
 	const struct page_clipboard_host *clipboard;
 	void *clipboard_context;
-	/* The program's drag of the selected text (page_set_drag_text; NULL: the text is not dragged), with its context. */
+	/* The program's drag of the selected text of a page that fires no event of it (page_set_drag_text; NULL: none), with its context. */
 	int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data);
 	void *drag_context;
+	/* The program's drag of a page that fires its events (page_set_drag_start; NULL: none), whether draggable elements are dragged, and its context. */
+	int (*drag_start)(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
+	int drag_elements;
+	void *drag_start_context;
 	/* The document a paste under way is for, and the control or editing host a cut under way is of (NULL: none), roots of the heap while they are set. */
 	struct dom_document *clipboard_document;
 	struct dom_element *clipboard_cut;
@@ -1509,6 +1602,7 @@ struct page {
 	/* What the pointer selects now. */
 	struct page_selecting selecting;
 	struct page_text_drag text_drag;
+	struct page_drag drag;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1518,6 +1612,8 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* What the snapping scrollers rest on, the newest first (snap.c). */
+	struct page_snap_record *snap_records;
 	/* The person's run on a scroller that snaps (snap.c). */
 	struct page_snap snap;
 	/* The scroll that moves by itself (scroll-motion.c). */
@@ -1561,6 +1657,17 @@ struct page {
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
 	struct page_picker picker;
+	/*
+	 * The input whose suggestions are wanted (NULL: none; a root of the
+	 * heap), which a picker of them is open for while there is a row to show,
+	 * and what its rows were made from: the value, and the document at a
+	 * generation.
+	 */
+	struct dom_element *suggest_for;
+	struct wb_units suggest_filter;
+	uint32_t suggest_generation;
+	int suggest_built;
+	int suggest_toggled;		/* the indicator's press closed the list, so its click opens none */
 	/* Which calendar is open: one more for each that opens, so that one a listener replaced is told apart. */
 	unsigned long calendar_serial;
 	/* The bubble of an invalid control's message (page/bubble.c). */
@@ -1928,6 +2035,8 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin show it (frame-policy.c). */
+int page_policy_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
@@ -1965,6 +2074,8 @@ void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
 void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
+/* Tells each <object> and <embed> that shows an SVG document the size the document gives it now, and marks one whose size changed for a new layout. */
+void page_frame_shapes_sync(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
 void page_set_frame_calls(struct page *page, const struct page_frame_calls *calls, void *context);
 int page_frame_attach(void *context, struct dom_element *element);
@@ -1983,6 +2094,7 @@ void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);
+void page_script_left_move(struct script_left *from, struct script_left *to, struct net_loader_client *client);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
@@ -2167,6 +2279,7 @@ size_t page_fonts_mark_changed(struct page *page, const struct layout_tree *tree
 void page_fonts_changed_consume(struct page *page, size_t count);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
+void page_fonts_check(struct page *page);
 void page_fonts_release_held(struct page *page);
 void page_fonts_periods(struct page *page);
 int page_fonts_next_period(const struct page *page, double *due);
@@ -2305,6 +2418,7 @@ void page_picker_place(struct page *page);
 int page_picker_paint(struct page *page);
 int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
 void page_picker_release(struct page *page);
+void page_picker_clear(struct page *page);
 int page_picker_busy(const struct page *page);
 int page_picker_hit(const struct page *page, int x, int y);
 int page_picker_button(struct page *page, const struct page_pointer *pointer, int pressed, int *taken);
@@ -2312,6 +2426,30 @@ int page_picker_move(struct page *page, const struct page_pointer *pointer, int 
 int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
 int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
 int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
+
+/* The suggestions of an input's datalist (suggest.c), shown by the picker. */
+void page_suggest_edited(struct page *page, struct dom_element *element);
+int page_suggest_click(struct page *page, struct dom_element *element);
+int page_suggest_arrow(struct page *page, struct dom_element *element, int *handled);
+int page_suggest_date(struct page *page, struct dom_element *element);
+int page_suggest_sync(struct page *page);
+void page_suggest_forget(struct page *page, const struct dom_element *element);
+void page_suggest_dismiss(struct page *page);
+void page_suggest_free(struct page_suggest *suggest);
+void page_suggest_release(struct page *page);
+int page_suggest_key(struct page *page, const char *key, unsigned modifiers, int pressed, int *taken);
+long page_suggest_row_at(const struct page *page, int x, int y);
+void page_suggest_highlight(struct page *page, long row);
+int page_suggest_accept(struct page *page, long row);
+int page_suggest_layout(struct page *page, struct layout_tree *tree, const struct css_style *style, float zoom, layout_unit view_width,
+    layout_unit below, layout_unit above, layout_unit field, layout_unit *width, layout_unit *height, int *upward);
+void page_suggest_view(struct page *page);
+
+/* The text control's value replaced whole by a choice of the person's, as one edit undo takes back (form.c). */
+int page_control_replace_value(struct page *page, struct dom_element *element, const uint16_t *units, size_t length);
+
+/* The calendar of a date or time input, which suggestions do not come before (calendar.c). */
+int page_calendar_show(struct page *page, struct dom_element *element);
 
 /* The calendar of a date or time input (calendar.c), drawn and placed by the picker. */
 int page_calendar_open(struct page *page, struct dom_element *element);
@@ -2356,6 +2494,7 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_focus_control(struct page *page, struct dom_element *element);
+int page_focus_drag(struct page *page, struct dom_element *element);
 int page_window_focus(struct page *page, int focused);
 
 /* What the keys type in kana input (BROWSER_TEXT_MODE_KANA), and telling the page of it. */
@@ -2402,7 +2541,7 @@ int page_paint_focus(struct page *page);
 /* Forms (form.c). */
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *code, const char *text, unsigned modifiers, int *handled);
-int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_editing_key(struct page *page, const char *key, int letter, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_text_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
 int page_text_drag(struct page *page, const struct page_pointer *pointer);
@@ -2460,8 +2599,10 @@ struct dom_element *page_editing_host_of_node(const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
 int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
+int page_editing_drop(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
+int page_editing_drag_out(struct page *page, struct dom_element *host);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
-int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
+int page_editing_exec_edit(struct page *page, struct dom_element *host, int edit, int *done);
 int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
 int page_editing_exec_insert_html(struct page *page, struct dom_element *host, const struct wb_units *html, int *done);
 
@@ -2471,6 +2612,43 @@ int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
+
+/*
+ * Dragging over the page and dropping into it (drag.c).  forms are those of
+ * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
+ * pointer would carry out.
+ */
+int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+void page_drag_leave(struct page *page);
+int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+
+/*
+ * Sets where a drag of the page's goes when the pointer begins it (NULL: the
+ * page begins none): the program's drag, with the data as other programs are
+ * given it and the operations the source allows (BROWSER_DRAG_* together).
+ * It reports an errno value when no drag began.  elements says whether
+ * draggable elements are dragged too, not the selected text alone.  A page
+ * set with this fires the events of its drags; page_set_drag_text is for the
+ * page of a frame of another agent, which fires none.
+ */
+void page_set_drag_start(struct page *page, int (*drag_start)(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed), int elements, void *context);
+
+/*
+ * The session of a drag (drag.c).  page_drag_start starts one from node at
+ * the press, with the selection's forms (NULL: a draggable element's):
+ * dragstart, pointercancel, then the program's drag; *started says whether
+ * the press became a drag.  page_drag_take keeps the data of the selection a
+ * frame of another agent drags out, which fires no event.  page_drag_end ends
+ * the drag with the operation done (a BROWSER_DRAG_*) and fires dragend;
+ * page_drag_forget lets the session go without an event.
+ * page_pointer_give_up (pointer.c) gives up the mouse's press for a drag,
+ * with pointercancel.
+ */
+int page_drag_start(struct page *page, struct dom_node *node, const struct bind_clipboard_data *forms, const struct page_pointer *press, const struct page_pointer *pointer, int *started);
+int page_drag_take(struct page *page, const struct bind_clipboard_data *forms);
+int page_drag_end(struct page *page, unsigned action);
+void page_drag_forget(struct page *page);
+int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -2733,13 +2911,18 @@ struct page_scroll_state {
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
-/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
+/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
+int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
+void page_snap_forget(struct page *page);
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
 int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
 int page_snap_release(struct page *page, struct dom_node *scroller, double vx, double vy);
 int page_snap_key(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, int way);
 int page_snap_rest(void *context, struct dom_node *target);
 int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+int page_snap_borrow(struct page *page, struct dom_document *document, struct page_snap_view *view);
+void page_snap_return(struct page *page, struct page_snap_view *view);
+void page_scroll_snapped(struct page *page, double x, double y);
 /* A scroll that moves by itself (scroll-motion.c): started, taken over by a script or the person's input, and stepped each frame. */
 void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
 void page_scroll_motion_velocity(struct page *page, double vx, double vy);
@@ -2837,8 +3020,12 @@ int page_control_select_all(struct page *page, struct dom_element *element);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
 int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
 int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
+int page_control_break(struct page *page, struct dom_element *element, const char *input_type, int *done);
 int page_control_insert_html(struct page *page, struct dom_element *element, const struct wb_units *html, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
+int page_control_drops(const struct dom_element *element);
+int page_control_place(struct page *page, struct dom_element *element, int x, int y, size_t *offset, int *found);
+int page_control_drop(struct page *page, struct dom_element *element, size_t offset, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
 struct dom_element *page_control_editable(struct page *page);
 int page_control_history_before(struct page *page, struct dom_element *element, const char *input_type, int *canceled);
@@ -3080,6 +3267,8 @@ struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_no
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
+/* The size an SVG document's root gives it, styled as an image of it is, with no pixels (svg.c). */
+int page_svg_measure_document(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
 /* The same from the text, and the first svg element of a document (NULL when none). */
 int page_svg_parse_units(struct page *page, const uint16_t *units, size_t length, struct vm_cell **root);

@@ -829,9 +829,11 @@ page_trace(
 {
 	struct page_pointer_state *pointer;
 	struct page_link_event *events;
+	struct page_snap_record *record;
 	struct page *page;
 	size_t index;
 	size_t chain;
+	int axis;
 
 	/* The document, its realm in a shared heap, and the focus. */
 	page = context;
@@ -846,10 +848,20 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
+	for (record = page->snap_records; record != NULL; record = record->next) {
+		page_trace_slot(heap, (struct vm_cell **)&record->scroller);
+		for (axis = 0; axis < 2; axis++) {
+			for (index = 0; index < record->counts[axis]; index++)
+				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
+		}
+	}
 	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
@@ -861,6 +873,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
+	page_trace_slot(heap, (struct vm_cell **)&page->suggest_for);
 
 	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
@@ -949,8 +962,9 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
-	/* The document a paste was for is no root of a heap that lasts. */
+	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
+	page_snap_forget(page);
 
 	/* An open select picker's table and text, and a validation bubble's. */
 	page_picker_release(page);
@@ -3619,10 +3633,15 @@ page_layout(
 {
 	int64_t started;
 	int error;
+	int seen;
+	int moved;
 
 	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
 	if (page->laying_out)
 		return 0;
+
+	/* The boxes of objects and embeds that show SVG documents are sized by what the documents tell now. */
+	page_frame_shapes_sync(page);
 
 	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
 	page_turn_measure_check(page);
@@ -3632,13 +3651,27 @@ page_layout(
 	error = page_layout_run(page, width, height);
 	page->turn_cost_us += wb_stats_now_us() - started;
 
-	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
-	if (error == 0 && !page->layout_gated)
-		page_images_sweep(page);
-
 	/* The scrolls the new layout held at an end are the elements' now. */
 	if (error == 0 && !page->layout_gated && page->laid_out)
 		page_scroll_settle(page, &page->layout);
+
+	/*
+	 * A scroller that rests on a snap position stays with it through a new
+	 * layout; one that moved for it is laid out once more (and not moved again).
+	 */
+	seen = css_snap_seen();
+	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
+		moved = page_snap_settle(page, page->document, &page->layout, (double)page->viewport_width, (double)page->viewport_height, 1.0);
+		if (moved) {
+			error = page_layout_run(page, width, height);
+			if (error == 0 && !page->layout_gated && page->laid_out)
+				page_scroll_settle(page, &page->layout);
+		}
+	}
+
+	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
+	if (error == 0 && !page->layout_gated)
+		page_images_sweep(page);
 	page->laying_out = 0;
 	return error;
 }
@@ -3789,8 +3822,7 @@ page_layout_run(
 	}
 	if (gated) {
 		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-			page->fonts_ready_due = 1;
+		page_fonts_check(page);
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
@@ -3930,8 +3962,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-		page->fonts_ready_due = 1;
+	page_fonts_check(page);
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {
@@ -4017,6 +4048,9 @@ cleanup:
 
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
+
+	/* So may the boxes of the page's index of boxes (a pass made again frees the tree it was made of), which is made again when next asked for. */
+	page_box_index_release(page);
 
 	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
@@ -10751,8 +10785,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10768,16 +10803,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */

@@ -240,4 +240,7 @@ VkExternalFenceHandleTypeFlagBits kl_backend_gpu_frame_fence_type(void);
  */
 int kl_backend_gpu_unavailable_reason(char *text, size_t size);
 
+/* Reports whether vkQueuePresentKHR on a queue another thread uses serializes itself (1), or needs the queue's lock held (0). */
+int kl_backend_gpu_present_serialized(void);
+
 #endif

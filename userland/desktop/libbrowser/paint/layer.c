@@ -1710,8 +1710,11 @@ build_temp(
 
 	/* Another picture, and a note of it. */
 	error = layer_take_temp(build->gpu, width, height, index);
-	if (error != 0)
+	if (error != 0) {
+		if (error == ENOMEM && build->layers->temps >= LAYER_TEMPS_FRAME)
+			build->job->over_count = 1;
 		return error;
+	}
 	if (build->share) {
 		layer = wb_vector_at(&build->layers->table, *index);
 		layer->shared = 1;
@@ -1787,8 +1790,10 @@ build_block(
 
 	/* The frame has so many. */
 	layers = build->layers;
-	if (layers->blocks >= layers->blocks_max)
+	if (layers->blocks >= layers->blocks_max) {
+		build->job->over_count = 1;
 		return ENOMEM;
+	}
 	*offset = (uint32_t)(layers->blocks * LAYER_BLOCK_BYTES);
 	*data = layers->uniform_map + (size_t)*offset / sizeof(float);
 	memset(*data, 0, LAYER_BLOCK_BYTES);
@@ -1813,8 +1818,10 @@ build_stage(
 	quads = 1U;
 	if (stage->kind == LAYER_STAGE_SHADOW)
 		quads = 2U;
-	if (layers->quads + quads > layers->stage_quads_max)
+	if (layers->quads + quads > layers->stage_quads_max) {
+		build->job->over_count = 1;
 		return ENOMEM;
+	}
 
 	/* The pass. */
 	error = wb_vector_push(&build->job->stages, stage);

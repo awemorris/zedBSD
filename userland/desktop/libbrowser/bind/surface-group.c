@@ -118,7 +118,15 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "TypeError", JS_PRIMORDIAL_TYPE_ERROR },
 	{ "RangeError", JS_PRIMORDIAL_RANGE_ERROR },
 	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR },
-	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG }
+	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG },
+	{ "Proxy", JS_PRIMORDIAL_PROXY },
+	{ "reflectGet", JS_PRIMORDIAL_REFLECT_GET },
+	{ "reflectSet", JS_PRIMORDIAL_REFLECT_SET },
+	{ "reflectHas", JS_PRIMORDIAL_REFLECT_HAS },
+	{ "reflectOwnKeys", JS_PRIMORDIAL_REFLECT_OWN_KEYS },
+	{ "reflectDeleteProperty", JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY },
+	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY },
+	{ "toPrecision", JS_PRIMORDIAL_NUMBER_TO_PRECISION }
 };
 
 /* The groups and their natives.  Constant for the life of the program. */
@@ -126,7 +134,8 @@ static const struct surface_group_natives surface_group_lists[] = {
 	{ "geometry", bind_geometry_natives },
 	{ "svg-values", bind_svg_values_natives },
 	{ "locks", bind_lock_group_natives },
-	{ "streams-bytes", bind_streams_group_natives }
+	{ "streams-bytes", bind_streams_group_natives },
+	{ "trusted-types", bind_trusted_natives }
 };
 
 /*
@@ -420,8 +429,8 @@ bind_surface_script_construct(
 /*
  * Calls a function of the group that implements an interface of the table (by
  * the interface's name), in the running realm's window, with arguments that are
- * no cells (numbers).  For a member written in C that gives an object of a
- * script group.
+ * no cells (numbers) or that the caller has pinned.  For a member written in C
+ * that gives an object of a script group.
  */
 int
 bind_surface_group_call(

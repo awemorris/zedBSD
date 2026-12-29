@@ -1124,6 +1124,48 @@ test_shebang_handoff_and_failures(void)
 	CHECK(target.content == NULL);
 	CHECK(target.lease.active == 0U);
 	check_clean_end();
+
+	/*
+	 * Shebang at_eof compares against target->lease.size rather than outer
+	 * status.st_size when the backing size changed before leasing.
+	 */
+	reset_world();
+	setup_delegated_pair(0U, 1U, &test_mount_external, &mount_plain,
+			     "#!/ext/interp");
+	setup_delegated_pair(2U, 3U, &test_mount_external, &mount_plain,
+			     "\x7f""ELFinterp");
+	test_inodes[0].i_size = 4096;
+	register_path("/ext/script", 0U, 0, 1);
+	register_path("/ext/interp", 2U, 0, 1);
+	error = exec_target_resolve(&test_cwdi, &test_cred, "/ext/script", NULL,
+				    1, argv, &target);
+	CHECK(error == 0);
+	CHECK(target.script_depth == 1U);
+	exec_target_release(&target);
+	check_clean_end();
+
+	/* Larger lease.size than read count keeps at_eof == 0 even if outer st_size <= count. */
+	reset_world();
+	setup_delegated_pair(0U, 1U, &test_mount_external, &mount_plain,
+			     "#!/ext/interp");
+	test_inodes[0].i_size = 4;
+	test_inodes[1].i_size = 4096;
+	register_path("/ext/script", 0U, 0, 1);
+	error = exec_target_resolve(&test_cwdi, &test_cred, "/ext/script", NULL,
+				    1, argv, &target);
+	CHECK(error == E2BIG);
+	check_clean_end();
+
+	/* prepare returning EAGAIN is normalized to EIO. */
+	reset_world();
+	setup_delegated_pair(0U, 1U, &test_mount_external, &mount_plain,
+			     "\x7f""ELFbin");
+	register_path("/ext/eagain", 0U, 0, 1);
+	test_prepare_err[0] = EAGAIN;
+	error = exec_target_resolve(&test_cwdi, &test_cred, "/ext/eagain", NULL,
+				    1, argv, &target);
+	CHECK(error == EIO);
+	check_clean_end();
 }
 
 /*

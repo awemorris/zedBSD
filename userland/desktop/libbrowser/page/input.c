@@ -1477,6 +1477,31 @@ page_focus_field(
 }
 
 /*
+ * Moves the focus to what a drag is dropped into (a text control or an
+ * editing host), as a press there would but without beginning a selection.
+ */
+int
+page_focus_drag(
+	struct page *page,
+	struct dom_element *element)
+{
+	int visible;
+	int error;
+
+	/* A drop is the mouse's doing. */
+	page->focus_by_mouse = 1;
+	page->focus_from_mouse = 1;
+	visible = input_ring_always(element);
+	error = input_set_focus_in(page, element->node.document, element, visible);
+	if (error != 0)
+		return error;
+
+	/* What takes text shows its caret anew. */
+	page->focus_generation++;
+	return 0;
+}
+
+/*
  * Moves the focus to a control of the page, with its ring.
  */
 int
@@ -2496,11 +2521,13 @@ input_click_activate(
 			control = element;
 	}
 
-	/* Its activation. */
+	/* Its activation, and the suggestions of the input clicked. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
 	error = page_activate_control(page, control, 0, href, found, activated);
+	if (error == 0)
+		error = page_suggest_click(page, control);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
@@ -3623,8 +3650,10 @@ input_activate_control(
 	if (handled)
 		return 0;
 
-	/* What the control does. */
+	/* What the control does; a color input shows its suggestions. */
 	error = page_activate_control(page, element, 0, href, found, &handled);
+	if (error == 0 && picker)
+		error = page_suggest_click(page, element);
 	if (error != 0)
 		return error;
 
@@ -4687,6 +4716,9 @@ input_move_focus(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* Suggestions are for the input that has the focus. */
+	page_suggest_forget(page, old);
 
 	/* An open picker closes when its select or input loses the focus; a calendar's change may move the focus. */
 	if (old != NULL && old == page->picker.owner) {

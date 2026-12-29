@@ -2498,6 +2498,25 @@ page_fonts_pending(
 }
 
 /*
+ * Marks the page's document.fonts.ready due once every sheet and font is in
+ * (it is settled at the page's next turn, which may run a script).  A layout
+ * looks, and so does a worker's loop, which lays nothing out.
+ */
+void
+page_fonts_check(
+	struct page *page)
+{
+	/* Settled once. */
+	if (page->document->fonts_settled)
+		return;
+	if (page_sheets_pending(page))
+		return;
+	if (page_fonts_pending(page))
+		return;
+	page->fonts_ready_due = 1;
+}
+
+/*
  * Lets the next layout have the fonts read while a script ran: what came
  * for them is the page's next turn's, as a fetch that ends later is, so the
  * queries of the script that met them keep the layout they had.  The fonts

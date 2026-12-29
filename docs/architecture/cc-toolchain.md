@@ -161,7 +161,8 @@ excludes it. The inliner follows the caller's set and the back ends read the
 set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 `.S` files), `push-saves` (x86_64 saves of the preserved registers by push
-and pop, at the places the moves used), `slot-share` (below), `const-arith`
+and pop, at the places the moves used, and arm64 pairing of adjacent
+same-class callee-saved registers into `stp` and `ldp`), `slot-share` (below), `const-arith`
 (multiplication and division by constants), `wide-copy` (full-width register
 moves for narrow copies and truncations so allocation can drop same-register
 moves), `drop-extend` (value bit-width tracking to drop redundant extensions
@@ -169,7 +170,14 @@ and fold extending loads into single instructions), `place` (on riscv64, after t
 frame is laid out, a conditional branch to the following block is inverted so
 that the block is reached by falling through), `schedule` (on riscv64, when
 `-mtune=` or `-mcpu=` names a CPU whose issue rules `cc` knows, instructions
-inside a basic block are reordered), `place-order` (after the other
+inside a basic block are reordered), `address` (constant address
+offsets folded into accesses on all targets, and base-plus-scaled-index /
+arm64 extended-index addressing via `cg_address_find`), `fold-load` (on x86_64,
+non-volatile single-use loads folded into their consumer instructions and
+comparisons against zero lowered with `test`; on arm64, shifted and extended ALU
+second operands and small constant multiplications), `test-branch` (on arm64,
+zero comparisons, sign-bit tests and single-bit tests lowered with `cbz`/`cbnz`
+and `tbz`/`tbnz`), `place-order` (after the other
 passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
 keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the

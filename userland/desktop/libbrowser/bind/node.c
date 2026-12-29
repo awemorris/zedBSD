@@ -1004,6 +1004,71 @@ bind_insert(
 }
 
 /*
+ * Moves a node inside its tree before reference (NULL for the end), keeping
+ * what it holds (moveBefore): no frame is unloaded, nothing is adopted, and the
+ * host hears of no new node.  The observers get a removal and an insertion
+ * record; the custom elements' observer gets one record of the move instead.
+ */
+int
+bind_move(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *reference)
+{
+	struct bind_window *window;
+	struct dom_document *document;
+	struct dom_node *old_parent;
+	struct dom_node *old_previous;
+	struct dom_node *old_next;
+	int status;
+
+	/* The whole move is checked before the tree changes. */
+	status = bind_validate_move(realm, parent, node, reference);
+	if (status != 0)
+		return status;
+
+	/* The actual parent Document's host observes even borrowed-method insertions. */
+	window = bind_window_of(realm);
+	if (parent->document->view != NULL)
+		window = parent->document->view;
+
+	/* The node has a parent: it shares the parent's root and is not the parent's ancestor. */
+	document = parent->document;
+	old_parent = node->parent;
+	old_previous = node->previous;
+	old_next = node->next;
+
+	/* The mark stays until both records are made, so the custom elements' observer passes over them. */
+	document->moving = 1;
+	dom_move_before(parent, node, reference);
+	status = bind_environment_children_mutation(window, old_parent, NULL, 0, &node, 1, old_previous, old_next);
+	if (status == 0)
+		status = bind_environment_children_mutation(window, parent, &node, 1, NULL, 0, node->previous, node->next);
+	document->moving = 0;
+	if (status != 0)
+		return status;
+
+	/* The custom elements hear that the tree moved. */
+	status = bind_mutation_moved(node);
+	if (status != 0)
+		return status;
+
+	/* A style element either parent is has a new text. */
+	status = bind_notify_style_parent(old_parent);
+	if (status != 0)
+		return status;
+	if (parent != old_parent) {
+		status = bind_notify_style_parent(parent);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the node is in its new place. */
+	return 0;
+}
+
+/*
  * Makes an empty array for a list of nodes.
  */
 int
@@ -2389,6 +2454,7 @@ node_clone(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct dom_node *clone;
+	struct dom_shadow_root *shadow;
 	struct vm_cell *source_root;
 	struct vm_cell *copy_root;
 	int deep;
@@ -2416,6 +2482,15 @@ node_clone(
 	/* Document cloning remains outside the existing supported node kinds. */
 	if (node->type == DOM_DOCUMENT) {
 		status = bind_throw_dom(realm, "NotSupportedError", "Cloning a document is not supported.");
+		vm_heap_remove_root(realm->heap, &copy_root);
+		vm_heap_remove_root(realm->heap, &source_root);
+		return status;
+	}
+
+	/* A shadow root is not copied by itself. */
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL) {
+		status = bind_throw_dom(realm, "NotSupportedError", "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.");
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
 		return status;

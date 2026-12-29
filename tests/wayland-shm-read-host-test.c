@@ -34,6 +34,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef TEST_SHM_HUGE_CHECK
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
+
 static int test_fstat(int descriptor, struct stat *status);
 static void *test_mmap(void *address, size_t length, int prot, int flags, int descriptor, off_t offset);
 
@@ -67,6 +72,14 @@ static volatile size_t replaced_length;
 /* When short_asked, the file is short_to bytes by the time the rows of the next copy are read. */
 static uint64_t short_to;
 static int short_asked;
+
+#ifdef TEST_SHM_HUGE_CHECK
+/* When huge_asked, the next fstatfs reports HUGETLBFS_MAGIC for the descriptor. */
+static int huge_asked;
+
+int __real_fstatfs(int descriptor, struct statfs *filesystem);
+int __wrap_fstatfs(int descriptor, struct statfs *filesystem);
+#endif
 
 static void need(int holds, const char *what);
 static unsigned char file_byte(uint64_t offset);
@@ -334,6 +347,29 @@ test_mmap(
 	mapped = mmap(address, length, prot, flags, descriptor, offset);
 	return mapped;
 }
+
+#ifdef TEST_SHM_HUGE_CHECK
+/* Replaces fstatfs so a case can simulate a huge-page filesystem without hugetlbfs privileges. */
+int
+__wrap_fstatfs(
+	int descriptor,
+	struct statfs *filesystem)
+{
+	int result;
+
+	/* Returns a real filesystem status first. */
+	result = __real_fstatfs(descriptor, filesystem);
+	if (huge_asked) {
+		huge_asked = 0;
+		memset(filesystem, 0, sizeof(*filesystem));
+		filesystem->f_type = HUGETLBFS_MAGIC;
+		return 0;
+	}
+
+	/* Returns the real result for ordinary files. */
+	return result;
+}
+#endif
 
 /* The byte a pool's file holds at an offset. */
 static unsigned char
@@ -980,15 +1016,15 @@ check_case(
 	close(ends[0]);
 	close(ends[1]);
 
-	/* A file of huge pages, where the host can make one. */
-	descriptor = memfd_create("huge", MFD_HUGETLB);
-	if (descriptor < 0) {
-		printf("     a file of huge pages: skipped (errno %d)\n", errno);
-		return;
-	}
+#ifdef TEST_SHM_HUGE_CHECK
+	/* A file of huge pages, reported by fstatfs. */
+	descriptor = file_make(16U);
+	need(descriptor >= 0, "huge pages stand-in file");
+	huge_asked = 1;
 	result = pool_file_check(descriptor);
 	need(result == EPROTO, "huge pages refused");
 	close(descriptor);
+#endif
 }
 
 /*

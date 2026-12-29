@@ -53,8 +53,37 @@
     utcLong: 'Coordinated Universal Time',
     zeroShort: 'GMT',
     zeroLong: 'Greenwich Mean Time',
-    short: {},
-    long: { 'Asia/Tokyo': 'Japan Standard Time' }
+    // The names of the metazones: [standard, daylight saving].  A zone without a short name is written as its offset.
+    short: {
+      'eastern': ['EST', 'EDT'], 'central': ['CST', 'CDT'], 'mountain': ['MST', 'MDT'], 'pacific': ['PST', 'PDT'],
+      'alaska': ['AKST', 'AKDT'], 'hawaii': ['HST', 'HDT']
+    },
+    long: {
+      'alaska': ['Alaska Standard Time', 'Alaska Daylight Time'],
+      'australian-eastern': ['Australian Eastern Standard Time', 'Australian Eastern Daylight Time'],
+      'australian-western': ['Australian Western Standard Time', 'Australian Western Daylight Time'],
+      'brasilia': ['Brasilia Standard Time', 'Brasilia Summer Time'],
+      'central': ['Central Standard Time', 'Central Daylight Time'],
+      'central-european': ['Central European Standard Time', 'Central European Summer Time'],
+      'china': ['China Standard Time', 'China Daylight Time'],
+      'eastern': ['Eastern Standard Time', 'Eastern Daylight Time'],
+      'eastern-european': ['Eastern European Standard Time', 'Eastern European Summer Time'],
+      'gulf': ['Gulf Standard Time', 'Gulf Daylight Time'],
+      'hawaii': ['Hawaii-Aleutian Standard Time', 'Hawaii-Aleutian Daylight Time'],
+      'hong-kong': ['Hong Kong Standard Time', 'Hong Kong Summer Time'],
+      'india': ['India Standard Time', 'India Daylight Time'],
+      'indochina': ['Indochina Time', 'Indochina Time'],
+      'japan': ['Japan Standard Time', 'Japan Daylight Time'],
+      'korea': ['Korean Standard Time', 'Korean Daylight Time'],
+      'london': ['Greenwich Mean Time', 'British Summer Time'],
+      'moscow': ['Moscow Standard Time', 'Moscow Summer Time'],
+      'mountain': ['Mountain Standard Time', 'Mountain Daylight Time'],
+      'new-zealand': ['New Zealand Standard Time', 'New Zealand Daylight Time'],
+      'pacific': ['Pacific Standard Time', 'Pacific Daylight Time'],
+      'singapore': ['Singapore Standard Time', 'Singapore Daylight Time'],
+      'south-africa': ['South Africa Standard Time', 'South Africa Daylight Time'],
+      'taipei': ['Taiwan Standard Time', 'Taiwan Daylight Time']
+    }
   },
   numbers: {
     decimal: '.',
@@ -166,6 +195,71 @@
       if (m10 === 2 && m100 !== 12) return 'two';
       if (m10 === 3 && m100 !== 13) return 'few';
       return 'other';
+    }
+  },
+  // The words of a list: [of two, of a middle join, of the last join] by the type and the style.
+  list: {
+    conjunction: { long: ['{0} and {1}', '{0}, {1}', '{0}, and {1}'], short: ['{0} & {1}', '{0}, {1}', '{0}, & {1}'], narrow: ['{0}, {1}', '{0}, {1}', '{0}, {1}'] },
+    disjunction: { long: ['{0} or {1}', '{0}, {1}', '{0}, or {1}'], short: ['{0} or {1}', '{0}, {1}', '{0}, or {1}'], narrow: ['{0} or {1}', '{0}, {1}', '{0}, or {1}'] },
+    unit: { long: ['{0}, {1}', '{0}, {1}', '{0}, {1}'], short: ['{0}, {1}', '{0}, {1}', '{0}, {1}'], narrow: ['{0} {1}', '{0} {1}', '{0} {1}'] }
+  },
+  // The units: each [long, short, narrow], a pattern ({0} the number) or the patterns of one and of the others; per: how a compound without a name of its own is written.
+  units: {
+    per: ['{0} per {1}', '{0}/{1}', '{0}/{1}'],
+    // How some units stand under a numerator: {0} the numerator with its own unit.
+    perUnit: {
+      'second': ['{0} per second', '{0}/s', '{0}/s'], 'minute': ['{0} per minute', '{0}/min', '{0}/min'], 'hour': ['{0} per hour', '{0}/h', '{0}/h'],
+      'day': ['{0} per day', '{0}/d', '{0}/d'], 'week': ['{0} per week', '{0}/w', '{0}/w'], 'month': ['{0} per month', '{0}/m', '{0}/m'],
+      'year': ['{0} per year', '{0}/y', '{0}/y']
+    },
+    names: {
+      'acre': [['{0} acre', '{0} acres'], '{0} ac', '{0}ac'],
+      'bit': [['{0} bit', '{0} bits'], '{0} bit', '{0}bit'],
+      'byte': [['{0} byte', '{0} bytes'], '{0} byte', '{0}B'],
+      'celsius': [['{0} degree Celsius', '{0} degrees Celsius'], '{0}°C', '{0}°C'],
+      'centimeter': [['{0} centimeter', '{0} centimeters'], '{0} cm', '{0}cm'],
+      'day': [['{0} day', '{0} days'], ['{0} day', '{0} days'], '{0}d'],
+      'degree': [['{0} degree', '{0} degrees'], '{0} deg', '{0}°'],
+      'fahrenheit': [['{0} degree Fahrenheit', '{0} degrees Fahrenheit'], '{0}°F', '{0}°'],
+      'fluid-ounce': [['{0} fluid ounce', '{0} fluid ounces'], '{0} fl oz', '{0}fl oz'],
+      'foot': [['{0} foot', '{0} feet'], '{0} ft', '{0}′'],
+      'gallon': [['{0} gallon', '{0} gallons'], '{0} gal', '{0}gal'],
+      'gigabit': [['{0} gigabit', '{0} gigabits'], '{0} Gb', '{0}Gb'],
+      'gigabyte': [['{0} gigabyte', '{0} gigabytes'], '{0} GB', '{0}GB'],
+      'gram': [['{0} gram', '{0} grams'], '{0} g', '{0}g'],
+      'hectare': [['{0} hectare', '{0} hectares'], '{0} ha', '{0}ha'],
+      'hour': [['{0} hour', '{0} hours'], '{0} hr', '{0}h'],
+      'inch': [['{0} inch', '{0} inches'], '{0} in', '{0}″'],
+      'kilobit': [['{0} kilobit', '{0} kilobits'], '{0} kb', '{0}kb'],
+      'kilobyte': [['{0} kilobyte', '{0} kilobytes'], '{0} kB', '{0}kB'],
+      'kilogram': [['{0} kilogram', '{0} kilograms'], '{0} kg', '{0}kg'],
+      'kilometer': [['{0} kilometer', '{0} kilometers'], '{0} km', '{0}km'],
+      'kilometer-per-hour': [['{0} kilometer per hour', '{0} kilometers per hour'], '{0} km/h', '{0}km/h'],
+      'liter': [['{0} liter', '{0} liters'], '{0} L', '{0}L'],
+      'megabit': [['{0} megabit', '{0} megabits'], '{0} Mb', '{0}Mb'],
+      'megabyte': [['{0} megabyte', '{0} megabytes'], '{0} MB', '{0}MB'],
+      'meter': [['{0} meter', '{0} meters'], '{0} m', '{0}m'],
+      'microsecond': [['{0} microsecond', '{0} microseconds'], '{0} μs', '{0}μs'],
+      'mile': [['{0} mile', '{0} miles'], '{0} mi', '{0}mi'],
+      'mile-per-hour': [['{0} mile per hour', '{0} miles per hour'], '{0} mph', '{0}mph'],
+      'mile-scandinavian': [['{0} mile-scandinavian', '{0} miles-scandinavian'], '{0} smi', '{0}smi'],
+      'milliliter': [['{0} milliliter', '{0} milliliters'], '{0} mL', '{0}mL'],
+      'millimeter': [['{0} millimeter', '{0} millimeters'], '{0} mm', '{0}mm'],
+      'millisecond': [['{0} millisecond', '{0} milliseconds'], '{0} ms', '{0}ms'],
+      'minute': [['{0} minute', '{0} minutes'], '{0} min', '{0}m'],
+      'month': [['{0} month', '{0} months'], ['{0} mth', '{0} mths'], '{0}m'],
+      'nanosecond': [['{0} nanosecond', '{0} nanoseconds'], '{0} ns', '{0}ns'],
+      'ounce': [['{0} ounce', '{0} ounces'], '{0} oz', '{0}oz'],
+      'percent': ['{0} percent', '{0}%', '{0}%'],
+      'petabyte': [['{0} petabyte', '{0} petabytes'], '{0} PB', '{0}PB'],
+      'pound': [['{0} pound', '{0} pounds'], '{0} lb', '{0}#'],
+      'second': [['{0} second', '{0} seconds'], '{0} sec', '{0}s'],
+      'stone': [['{0} stone', '{0} stones'], '{0} st', '{0}st'],
+      'terabit': [['{0} terabit', '{0} terabits'], '{0} Tb', '{0}Tb'],
+      'terabyte': [['{0} terabyte', '{0} terabytes'], '{0} TB', '{0}TB'],
+      'week': [['{0} week', '{0} weeks'], ['{0} wk', '{0} wks'], '{0}w'],
+      'yard': [['{0} yard', '{0} yards'], '{0} yd', '{0}yd'],
+      'year': [['{0} year', '{0} years'], ['{0} yr', '{0} yrs'], '{0}y']
     }
   },
   // The text of a time relative to now, by unit and style: [the future of one, the future of the others, the past of one, the past of the others, what the words stand for at -1, 0, 1]; {0} is the number.

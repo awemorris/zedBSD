@@ -850,6 +850,12 @@ struct paint_picker_row {
 	int bold;		/* an optgroup's label */
 	int disabled;
 	int active;		/* the highlighted row */
+	const uint16_t *aside;	/* a suggestion's label, at the right in grey (NULL: none) */
+	size_t aside_length;
+	layout_unit aside_width;
+	layout_unit text_width;	/* the text's, which the aside keeps clear of */
+	int has_swatch;		/* a colour's row has a swatch of it before the text */
+	uint32_t swatch;
 };
 
 /*

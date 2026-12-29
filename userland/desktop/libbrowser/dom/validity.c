@@ -53,7 +53,7 @@ static int validity_read_only_type(int type);
 static int validity_in_datalist(const struct dom_element *element);
 static int validity_mutable(const struct dom_element *element);
 static struct dom_node *validity_next(struct dom_node *node, const struct dom_node *root);
-static int validity_field(const struct dom_element *element, const struct wb_units *value, unsigned *flags, unsigned *unknown);
+static int validity_field(const struct dom_element *element, const struct wb_units *value, int edited, unsigned *flags, unsigned *unknown);
 static int validity_radio_missing(const struct dom_element *element);
 static int validity_select_missing(const struct dom_element *element);
 static int validity_option_empty(const struct dom_element *option);
@@ -662,13 +662,17 @@ dom_control_validation_value(
 	int dirty;
 	int error;
 
-	/* A file input holds no file of the user's: its value is empty. */
+	/* A file input's value is made of its chosen files, and is empty when it holds none. */
 	wb_units_clear(out);
 	type = -1;
 	if (element->tag == DOM_TAG_INPUT)
 		type = dom_input_type(element);
-	if (type == DOM_INPUT_FILE)
+	if (type == DOM_INPUT_FILE) {
+		error = dom_input_file_value(element, out);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The value the control shows (a clean one came sanitized; a value of its own is sanitized as a script reads it). */
 	error = dom_control_value((struct dom_element *)element, out);
@@ -775,6 +779,7 @@ dom_control_validity(
 {
 	struct wb_units value;
 	int missing;
+	int edited;
 	int error;
 
 	/* The message setCustomValidity gave. */
@@ -798,9 +803,33 @@ dom_control_validity(
 		return 0;
 	wb_units_init(&value);
 	error = dom_control_validation_value(element, &value);
+	edited = element->control != NULL && element->control->user_edited;
 	if (error == 0)
-		error = validity_field(element, &value, flags, unknown);
+		error = validity_field(element, &value, edited, flags, unknown);
 	wb_units_release(&value);
+
+	/* Succeeded or ran out of memory: the flags found are written. */
+	return error;
+}
+
+/*
+ * Finds the flags an input or a textarea would have with a value the person
+ * gave it, whatever value it holds now (the candidates of a datalist), with
+ * the same parts left in *unknown as dom_control_validity.  Returns 0 or
+ * ENOMEM.
+ */
+int
+dom_control_value_validity(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	unsigned *flags,
+	unsigned *unknown)
+{
+	int error;
+
+	*flags = 0U;
+	*unknown = 0U;
+	error = validity_field(element, value, 1, flags, unknown);
 
 	/* Succeeded or ran out of memory: the flags found are written. */
 	return error;
@@ -954,6 +983,7 @@ static int
 validity_field(
 	const struct dom_element *element,
 	const struct wb_units *value,
+	int edited,
 	unsigned *flags,
 	unsigned *unknown)
 {
@@ -993,7 +1023,7 @@ validity_field(
 	textual = textarea || type == DOM_INPUT_TEXT || type == DOM_INPUT_SEARCH || type == DOM_INPUT_URL ||
 	    type == DOM_INPUT_TEL || type == DOM_INPUT_EMAIL || type == DOM_INPUT_PASSWORD;
 	if (textual) {
-		if (element->control != NULL && element->control->user_edited && value->length != 0) {
+		if (edited && value->length != 0) {
 			limit = validity_length_limit(element, "maxlength");
 			if (limit >= 0 && value->length > (size_t)limit)
 				*flags |= DOM_VALIDITY_TOO_LONG;

@@ -1,0 +1,67 @@
+# Calendar's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menu (main.c cal_menu_set).
+msg	File
+msg	Quit Calendar
+msg	View
+msg	Today
+msg	Previous Month
+msg	Next Month
+msg	Reduce Motion
+# The sidebar's places and the views (view.c).
+msg	Month View
+msg	Month
+msg	Week
+msg	Day
+# The months and the days of the week (labels.c).
+msg	January
+msg	February
+msg	March
+msg	April
+msg	May
+msg	June
+msg	July
+msg	August
+msg	September
+msg	October
+msg	November
+msg	December
+msg	Sunday
+msg	Monday
+msg	Tuesday
+msg	Wednesday
+msg	Thursday
+msg	Friday
+msg	Saturday
+msg	Sun
+msg	Mon
+msg	Tue
+msg	Wed
+msg	Thu
+msg	Fri
+msg	Sat
+# The calendars (labels.c).
+msg	Work
+msg	Personal
+msg	Family
+msg	Study
+# What the panel's kinds hold (view.c).
+msg	Meeting, Task, Deadline
+msg	Health, Hobby, Errand
+msg	Class, Exam, Reading
+msg	Birthday, School, Trip
+# The titles of a new event (editor.c).
+msg	New Work Event
+msg	New Personal Event
+msg	New Family Event
+msg	New Study Event
+# The repeat's page and question (editor.c).
+msg	days
+msg	weeks
+msg	months
+msg	years
+msg	Never ends
+msg	Ends on a date
+msg	Ends after some times
+msg	This Event
+msg	This and Later Events
+msg	All Events

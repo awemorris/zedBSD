@@ -18,6 +18,8 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/editor.c \
 	userland/desktop/calendar/store.c \
 	userland/desktop/calendar/model.c \
+	userland/desktop/calendar/words.c \
+	userland/desktop/calendar/labels.c \
 	userland/desktop/calendar/date.c \
 	userland/desktop/calendar/event-text.c \
 	userland/desktop/calendar/scene.c \

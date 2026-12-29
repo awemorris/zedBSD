@@ -42,11 +42,17 @@ enum cg_fake_op {
 	FAKE_BR,	/* BLOCK: terminator */
 	FAKE_CBR,	/* a(use), BLOCK, BLOCK: terminator */
 	FAKE_RET,	/* terminator; uses 1 */
-	FAKE_OUT	/* a(use): appends the value to the run's outputs */
+	FAKE_OUT,	/* a(use): appends the value to the run's outputs */
+	FAKE_LEA	/* dst(def), MEM: computes the effective address of MEM */
 };
 
 /* The code generator of the test machine. */
 extern const struct cg_target_ops cg_fake_ops;
+
+/*
+ * Appends a FAKE_LEA instruction computing memory's effective address into reg.
+ */
+void cg_fake_address_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
 
 /*
  * Runs a machine function before or after allocation with args in

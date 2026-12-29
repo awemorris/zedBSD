@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -436,6 +440,12 @@ How each system carries them out:
   application's own.
 - **Android**: the copy the Java side told the process of answers at the next
   dispatch.
+- A window hears a drag of any type when it accepts `KL_DROP_ANY`
+  (`KL_VERSION` 136); it then answers for the ones it does not take.
+  The names of every type the drag offers are told
+  (`kl_window_drop_offer_types`, `KL_VERSION` 137), and what was dropped is
+  read by one of them (`kl_window_receive_drop_type`), several in turn; all the
+  reads of one drop wait five seconds together for the source.
 
 #### The clipboard in the browser engine
 
@@ -547,16 +557,15 @@ which would say that the person had refused or closed the question.
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
-  `DataTransfer`, `navigator.clipboard` and `execCommand`.
+  `DataTransfer`, `navigator.clipboard`, `execCommand` and `DragEvent`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
   `paste` event, which is emptied when the dispatch ends, and through the
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
-  the user's edits of the document's text controls, whatever has the focus,
-  and fire `input` but no `beforeinput`. An editing host's edits are not in
-  that history, so they do nothing while the newest edit of the document was
-  in a host (the keys, while a host has the focus).
+  the user's edits of the document's text controls and editing hosts, whatever
+  has the focus, and fire `input` but no `beforeinput`. The edits of both go
+  into one list, so the newest is taken back first.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -616,6 +625,36 @@ which would say that the person had refused or closed the question.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### Formatting in the browser engine
+
+- **The keys.** In a rich editing host, Ctrl+B, Ctrl+I and Ctrl+U (the Latin
+  letter at the key's place, without Shift) put bold, italic and underline on
+  what is selected, with `beforeinput` and `input` of `formatBold`,
+  `formatItalic` and `formatUnderline`. A host of plain text, a `<textarea>`
+  and an `<input>` are left alone. At a caret the key changes nothing in the
+  DOM: the format is held for what is typed next.
+- **The held format.** It goes on the text typed next, an input method's
+  composition from its first character, and follows the caret onto a new
+  line. Text that is deleted, cut or typed over holds the format of its first
+  shown character (bold, italic, underline, strike-through; no color, class or
+  link). It is forgotten when anything else moves or sets the selection, and by
+  the next edit that does not carry it on.
+- **On or off.** The format is taken off when all the selected text already
+  shows it, and put on otherwise; the elements are those of Chromium (`<b>`,
+  `<i>`, `<u>`, `<strike>`), and a style that makes text bold or italic from a
+  block is countered by a `<span>` that says `normal`.
+- **One edit, one step.** The DOM is changed only by the three recorded
+  functions (`put`, `pull`, `write`); an element whose attributes would change
+  is replaced by a changed copy, so that one undo takes one formatting back.
+- **For scripts.** `execCommand` of `bold`, `italic`, `underline`,
+  `strikeThrough`, `insertParagraph` and `insertLineBreak` fires no
+  `beforeinput`, only `input`, and that only when the DOM changed.
+  `queryCommandState` answers for all of the selected text (`queryCommandIndeterm`
+  says that only a part has the format); at a caret it answers with the held
+  format, or with the one around the caret.
+- **Where.** `bind/prelude/editing-format.js` holds the edit, the held format
+  and what the queries ask; `page/editing.c` turns the keys into it.
+
 #### The clipboard in the title bar's field
 
 A title bar's text field (a search field, a breadcrumb's path such as the
@@ -668,6 +707,12 @@ protocol is involved.
   the primary selection, whoever holds them (a drag's data still goes where it
   is dropped). No paste happens while the lock screen, the login screen or App
   Home takes the keys.
+- **A reader that closes early**: when the program that receives the
+  compositor's text closes its pipe before reading it all, only that write
+  ends and the compositor goes on. At start the compositor gives SIGPIPE a
+  handler that does nothing, so the write fails with EPIPE; it does not ignore
+  the signal, which the programs it starts would inherit, and leaves a signal
+  already ignored as it is.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
@@ -710,9 +755,20 @@ it, canceling `mousemove` does not.
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
-  The page sees no drag and drop of its own (no `dragstart`, no drop on the
-  page). A click handler that
-  selects something else keeps what it selected.
+  A click handler that selects something else keeps what it selected.
+- **A drop of the dragged selection** over the same tab's page goes into an
+  input of a text type, a text area or an editing host (a plain-text one takes
+  the plain text), at the point under the pointer and never inside the dragged
+  selection; the editing is a paste's, told as `insertFromDrop`, and it
+  focuses its target and selects what it put there. Text dragged from an
+  editing host moves (`deleteByDrag` first) unless Ctrl is held at the drop,
+  when it is copied; other text is copied. The program brings the drag back
+  to the view with `browser_view_drag_over`, `_leave`, `_drop` and `_end`,
+  and hears what a drop would do from the `drag_answer` callback; the system
+  is told of a copy either way. The window accepts dropped text for this
+  only: another program's drag, a dragged picture and another tab's page are
+  refused. The page hears `dragstart` (canceled, a new selection begins) and
+  `dragend`, but no event of the drag's way yet.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
@@ -843,7 +899,7 @@ compositor is a complete, maintainable desktop on Linux and on a non-Linux
 POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 
 The backend covers every area where the systems differ: the network, sound,
-power, the seat and session, input devices, the display and the GPU buffers.
+power, the seat and session, input devices, the display, shared memory and the GPU buffers.
 
 ## Where libkeiland runs
 
@@ -1095,6 +1151,16 @@ only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
 
+## libbrowser: line breaks in Thai and Lao
+
+Thai and Lao write no spaces between words. The browser holds no dictionary:
+`text/linebreak.c` lets a line break between the clusters of their writing (a
+leading vowel with its consonant, the vowels and tone marks with theirs, the
+vowels written after and the repetition and abbreviation signs with what is
+before them), also under `word-break: keep-all`. So a line may break inside a
+word, where Chromium, which has a dictionary, breaks between words. Khmer and
+Myanmar are not broken this way.
+
 ## libbrowser: ruby in the line layout
 
 The Browser App's engine, `libbrowser`, lays out ruby
@@ -1178,6 +1244,27 @@ A password is typed into a field of the viewer. The browser wipes its copy once
 it is written to the reader and does not remember it, so it is asked for again
 when a new reader opens the document. It is not written to the log (see
 [Typed text in logs](#typed-text-in-logs)).
+
+## libbrowser: transform lists of SVG elements
+
+The text of the `transform` (`patternTransform`, `gradientTransform`)
+attribute is the truth. The lists and their `SVGTransform` objects are kept by
+the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
+the attribute again only when its text changed. A change of a list, of a
+transform in it or of its matrix writes the whole attribute, so it goes the
+ordinary way of a DOM change. An `animVal` list is read-only.
+
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
 
 ## libbrowser: canvas 2D
 
@@ -1469,7 +1556,8 @@ one piece over process separation, so that the keyboard, the windows and the
 gestures share one notion of where a finger is.
 
 The input method is one program (`keiland-ime`) that the compositor starts
-and supervises. It speaks the standard `zwp_input_method_v2` and virtual
+and supervises. What it set and had not committed is thrown away when its
+connection or its input method object goes. It speaks the standard `zwp_input_method_v2` and virtual
 keyboard protocols, and applications receive text through the standard
 `zwp_text_input_v3`. Standard Wayland input methods are built around a
 hardware keyboard. They make touch input hard to do well, in particular
@@ -1499,6 +1587,11 @@ does not know it. libkeiland's widgets tell the field's text, Text Editor the
 cursor's line, the browser the page's field and the compositor its own fields.
 The terminal tells the commits made in a row, and only while nothing was typed
 or pasted after them, because it does not know the shell's line.
+
+When part of a spelling is deleted (the small ya of *kya*), F9 and F10 write
+the characters left of it as their kana, not with letters that stood for the
+deleted part too. A note a learned SKK candidate carries (`word;note`) stays
+in the file; the candidate shows and commits the word alone.
 
 A commit or a deletion from the input method is answered: after its field has
 taken it, the application tells the text once more, even when it did not change

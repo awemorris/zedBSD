@@ -55,14 +55,15 @@
 #define WEBAUTHN_TIMEOUT_MIN		10000U
 #define WEBAUTHN_TIMEOUT_MAX		600000U
 
-/* The features of the permissions policy WebAuthn and the clipboard's reads ask, and their names. */
+/* The features of the permissions policy WebAuthn, the clipboard's reads and full screen ask, and their names. */
 static const struct {
 	unsigned permission;
 	const char *feature;
 } webauthn_features[] = {
 	{ BIND_PERMISSION_CREDENTIALS_GET, "publickey-credentials-get" },
 	{ BIND_PERMISSION_CREDENTIALS_CREATE, "publickey-credentials-create" },
-	{ BIND_PERMISSION_CLIPBOARD_READ, "clipboard-read" }
+	{ BIND_PERMISSION_CLIPBOARD_READ, "clipboard-read" },
+	{ BIND_PERMISSION_FULLSCREEN, "fullscreen" }
 };
 
 /* The items of a request. */
@@ -701,6 +702,11 @@ bind_frame_permissions(
 		}
 		permitted = webauthn_allow_permits(wb_buffer_string(&allow), allow.length, webauthn_features[index].feature, origin->text,
 		    wb_buffer_string(&source), parent_origin->text);
+
+		/* allowfullscreen gives full screen to any origin, where allow does not name it. */
+		if (permitted < 0 && webauthn_features[index].permission == BIND_PERMISSION_FULLSCREEN &&
+		    dom_attribute_ascii(frame, "allowfullscreen") != NULL)
+			permitted = 1;
 		if (permitted == 1 || (permitted < 0 && same))
 			*permissions |= webauthn_features[index].permission;
 	}

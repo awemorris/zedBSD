@@ -118,7 +118,11 @@ enum front_kind {
 	FRONT_OPEN,
 	FRONT_FULLSCREEN,
 	FRONT_CLIPBOARD,
-	FRONT_VISIBLE
+	FRONT_VISIBLE,
+	FRONT_DRAG_OVER,
+	FRONT_DRAG_LEAVE,
+	FRONT_DRAG_DROP,
+	FRONT_DRAG_END
 };
 
 /* What a notification tells the program. */
@@ -136,7 +140,8 @@ enum front_note_kind {
 	FRONT_NOTE_FULLSCREEN,
 	FRONT_NOTE_CLIPBOARD,
 	FRONT_NOTE_FOCUS_LEFT,
-	FRONT_NOTE_DRAG_TEXT
+	FRONT_NOTE_DRAG_TEXT,
+	FRONT_NOTE_DRAG_ANSWER
 };
 
 /*
@@ -331,6 +336,8 @@ struct view_front {
 	double place_last_y;
 	double place_last_held;
 	double scale_queued;
+	/* The last answer about a drag told to the program (~0: none since the drag last left), the script thread's. */
+	unsigned drag_answered;
 	struct view_draw draw;
 	uint64_t taken_serial;
 	uint64_t picture_serial;
@@ -416,6 +423,7 @@ static int front_open_window(void *context, struct browser_view *view, const str
 static int front_fullscreen(void *context, struct browser_view *view, int on);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
+static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -452,6 +460,7 @@ view_front_create(
 	wb_vector_init(&front->notes, sizeof(struct front_note));
 	vm_agent_init(&front->agent);
 	front->scale_queued = 1.0;
+	front->drag_answered = ~0U;
 	front->published.range_error = ENOENT;
 	front->published.progress = -1;
 	front->shown.range_error = ENOENT;
@@ -478,6 +487,8 @@ view_front_create(
 		front->inner.focus_left = front_focus_left;
 	if (front->program.drag_text != NULL)
 		front->inner.drag_text = front_drag_text;
+	if (front->program.drag_answer != NULL)
+		front->inner.drag_answer = front_drag_answer;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -1035,6 +1046,100 @@ view_front_cancel_press(
 		return error;
 
 	/* Succeeded: the cancel is queued. */
+	return 0;
+}
+
+/* Queues a move of the view's own drag (browser_view_drag_over), with its flags. */
+int
+view_front_drag_over(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_OVER;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	item.number = (int)flags;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the drag's leaving the view. */
+int
+view_front_drag_leave(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_LEAVE;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the leave is queued. */
+	return 0;
+}
+
+/* Queues the drag's drop on the view. */
+int
+view_front_drag_drop(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_DROP;
+	item.x = x;
+	item.y = y;
+	item.modifiers = modifiers;
+	item.number = (int)flags;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drop is queued. */
+	return 0;
+}
+
+/* Queues the drag's end, with what was done with it. */
+int
+view_front_drag_end(
+	struct browser_view *view,
+	unsigned action)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_END;
+	item.number = (int)action;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
 	return 0;
 }
 
@@ -2771,6 +2876,22 @@ front_execute(
 	case FRONT_CANCEL_PRESS:
 		error = browser_view_cancel_press(view);
 		break;
+	case FRONT_DRAG_OVER:
+		error = browser_view_drag_over(view, (float)item->x, (float)item->y, item->modifiers, (unsigned)item->number);
+		break;
+	case FRONT_DRAG_LEAVE:
+		/* The next answer is told again: the program's drag asks anew when it comes back. */
+		front->drag_answered = ~0U;
+		error = browser_view_drag_leave(view);
+		break;
+	case FRONT_DRAG_DROP:
+		front->drag_answered = ~0U;
+		error = browser_view_drag_drop(view, (float)item->x, (float)item->y, item->modifiers, (unsigned)item->number);
+		break;
+	case FRONT_DRAG_END:
+		front->drag_answered = ~0U;
+		error = browser_view_drag_end(view, (unsigned)item->number);
+		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
 		break;
@@ -3615,6 +3736,14 @@ front_push(
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;
 			merged = 1;
+		} else if (item->kind == FRONT_DRAG_OVER && last->number == item->number) {
+			/* The newer place of the drag stands for both, with the older times. */
+			older_pushed_us = last->pushed_us;
+			older_stamp_us = last->stamp_us;
+			*last = *item;
+			last->pushed_us = older_pushed_us;
+			last->stamp_us = older_stamp_us;
+			merged = 1;
 		} else if (item->kind == FRONT_TOUCH && item->number == BROWSER_TOUCH_MOVE && last->number == BROWSER_TOUCH_MOVE && last->sequence == item->sequence) {
 			/* The newer move of the same finger stands for both, with the older times. */
 			older_pushed_us = last->pushed_us;
@@ -3731,6 +3860,9 @@ front_input_kind(
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
 	case FRONT_CANCEL_PRESS:
+	case FRONT_DRAG_OVER:
+	case FRONT_DRAG_LEAVE:
+	case FRONT_DRAG_DROP:
 	case FRONT_WHEEL:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
@@ -4533,6 +4665,31 @@ front_drag_text(
 	(void)front_note(context, &note);
 }
 
+/* The answer about a drag (on the script thread): the program is told on its thread when it changed. */
+static void
+front_drag_answer(
+	void *context,
+	struct browser_view *view,
+	unsigned action)
+{
+	struct view_front *front;
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The same answer as the last one tells nothing. */
+	front = context;
+	if (front->drag_answered == action)
+		return;
+
+	/* The notification (a lack of memory is told again at the next move). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_ANSWER;
+	note.state = (int)action;
+	if (front_note(front, &note) == 0)
+		front->drag_answered = action;
+}
+
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
 static void
 front_clipboard_tell(
@@ -4743,6 +4900,10 @@ front_tell(
 	case FRONT_NOTE_DRAG_TEXT:
 		if (calls->drag_text != NULL)
 			calls->drag_text(calls->context, view, note->clipboard->items, note->clipboard->item_count);
+		break;
+	case FRONT_NOTE_DRAG_ANSWER:
+		if (calls->drag_answer != NULL)
+			calls->drag_answer(calls->context, view, (unsigned)note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

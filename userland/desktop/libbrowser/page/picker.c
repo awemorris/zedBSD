@@ -32,6 +32,10 @@
  * The calendar of a date or time input (page/calendar.c) is the other kind of
  * picker: it is placed, framed, closed by a press outside and given the keys,
  * the pointer and the finger the same way, and what is in it is its own.
+ *
+ * The suggestions of an input's datalist (page/suggest.c) are the third kind.
+ * The focus stays in the field, so only a few keys are the list's, the field
+ * takes its presses, and a press outside closes the list and goes to the page.
  */
 
 #include "page/page.h"
@@ -52,6 +56,9 @@
 /* The scroll thumb's width and the frame's thickness (CSS pixels). */
 #define PICKER_THUMB		4
 #define PICKER_BORDER		1
+
+/* How far from a field's right edge its suggestions' indicator is pressed (CSS pixels). */
+#define PICKER_INDICATOR	20
 
 /* The weight of an optgroup's label. */
 #define PICKER_GROUP_WEIGHT	700
@@ -74,7 +81,8 @@ static int picker_accept(struct page *page, struct dom_element *option, int how)
 static int picker_measure(struct page *page, struct layout_tree *tree, const struct css_style *style);
 static int picker_view_rows(struct page *page, const struct css_style *style);
 static int picker_label(const struct page_picker_row *row, struct wb_units *label);
-static void picker_clear(struct page *page);
+static void picker_drop(struct page *page);
+static int picker_suggest_outside(struct page *page, const struct page_pointer *pointer);
 
 /*
  * Tells whether a picker is open.
@@ -101,9 +109,13 @@ page_picker_open(
 	long index;
 	int error;
 
-	/* An input's picker is its calendar. */
-	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT))
-		return page_calendar_open(page, select);
+	/* An input's picker is its calendar, or the list of its suggestions. */
+	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT)) {
+		error = page_calendar_open(page, select);
+		if (error != 0)
+			return error;
+		return page_suggest_click(page, select);
+	}
 
 	/* It is open already, or another is (which is closed first). */
 	if (page->picker.owner == select)
@@ -127,7 +139,7 @@ page_picker_open(
 	page->picker.kind = PAGE_PICKER_SELECT;
 	error = picker_rows_build(page);
 	if (error != 0 || page->picker.row_count == 0U) {
-		picker_clear(page);
+		page_picker_clear(page);
 		return 0;
 	}
 
@@ -164,10 +176,19 @@ page_picker_close(
 	int error;
 	int choose;
 
+	/* A list of suggestions is forgotten, open or not yet. */
+	page->suggest_for = NULL;
+	page->suggest_built = 0;
+
 	/* Nothing is open. */
 	select = page->picker.owner;
 	if (select == NULL)
 		return 0;
+	if (page->picker.kind == PAGE_PICKER_SUGGEST) {
+		page_picker_clear(page);
+		page->focus_generation++;
+		return 0;
+	}
 	if (page->picker.kind == PAGE_PICKER_CALENDAR)
 		return picker_close_calendar(page);
 	pending = page->picker.pending;
@@ -175,16 +196,16 @@ page_picker_close(
 	/* The select and the choice stay while the picker is cleared and the page hears of the change. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&select);
 	if (error != 0) {
-		picker_clear(page);
+		page_picker_clear(page);
 		return error;
 	}
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&pending);
 	if (error != 0) {
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
-		picker_clear(page);
+		page_picker_clear(page);
 		return error;
 	}
-	picker_clear(page);
+	page_picker_clear(page);
 	page->focus_generation++;
 
 	/* The keys' choice is taken only while it is still an option of this select a person can choose. */
@@ -225,8 +246,12 @@ page_picker_key(
 	int plain_alt;
 	int vertical;
 
-	/* The key is for the picker as it is now; a release says nothing to it. */
+	/* A list of suggestions takes only its own keys. */
 	open = picker_sync(page);
+	if (open && page->picker.kind == PAGE_PICKER_SUGGEST)
+		return page_suggest_key(page, key, modifiers, pressed, taken);
+
+	/* The key is for the picker as it is now; a release says nothing to it. */
 	*taken = open;
 	if (!open || !pressed)
 		return 0;
@@ -345,7 +370,14 @@ page_picker_button(
 		open = picker_sync(page);
 		if (!open && !own)
 			return 0;
-		if (open) {
+		if (open && page->picker.kind == PAGE_PICKER_SUGGEST) {
+			inside = page_picker_hit(page, pointer->x, pointer->y);
+			if (!inside) {
+				page->picker_press = -1;
+				return picker_suggest_outside(page, pointer);
+			}
+			page_suggest_highlight(page, page_suggest_row_at(page, pointer->x, pointer->y));
+		} else if (open) {
 			inside = page_picker_hit(page, pointer->x, pointer->y);
 			if (inside && page->picker.kind == PAGE_PICKER_CALENDAR) {
 				page_calendar_press(page, pointer);
@@ -379,6 +411,11 @@ page_picker_button(
 			return 0;
 		if (page->picker.kind == PAGE_PICKER_CALENDAR)
 			return page_calendar_release(page, pointer);
+		if (page->picker.kind == PAGE_PICKER_SUGGEST) {
+			if (pointer->button != BROWSER_BUTTON_PRIMARY)
+				return 0;
+			return page_suggest_accept(page, page_suggest_row_at(page, pointer->x, pointer->y));
+		}
 		row = picker_row_at(page, pointer->x, pointer->y);
 		if (row == NULL)
 			return 0;
@@ -419,6 +456,14 @@ page_picker_move(
 	open = picker_sync(page);
 	if (!open)
 		return 0;
+
+	/* A list of suggestions has the pointer only over it; elsewhere the page does. */
+	if (page->picker.kind == PAGE_PICKER_SUGGEST) {
+		*taken = page_picker_hit(page, pointer->x, pointer->y);
+		if (*taken)
+			page_suggest_highlight(page, page_suggest_row_at(page, pointer->x, pointer->y));
+		return 0;
+	}
 	*taken = 1;
 	if (page->picker.kind == PAGE_PICKER_CALENDAR) {
 		page_calendar_hover(page, pointer);
@@ -516,9 +561,13 @@ page_picker_touch(
 			page->picker_touch = 0;
 			return 0;
 		}
+		inside = page_picker_hit(page, pointer->x, pointer->y);
+		if (!inside && page->picker.kind == PAGE_PICKER_SUGGEST) {
+			page->picker_touch = 0;
+			return picker_suggest_outside(page, pointer);
+		}
 		page->picker_touch = contact;
 		*taken = 1;
-		inside = page_picker_hit(page, pointer->x, pointer->y);
 		if (!inside)
 			return page_picker_close(page, 1);
 		if (page->picker.kind == PAGE_PICKER_CALENDAR)
@@ -613,13 +662,17 @@ page_picker_place(
 	int upward;
 	int error;
 
+	/* A list of suggestions that is wanted opens or changes with what the field and the document hold now. */
+	if (page->suggest_for != NULL)
+		(void)page_suggest_sync(page);
+
 	/* Only an open picker is placed, and only while its element still has one (a calendar's change waits for the blur then). */
 	picker = &page->picker;
 	calendar = picker->owner != NULL && picker->kind == PAGE_PICKER_CALENDAR;
 	if (calendar) {
 		open = page_calendar_ready(page);
 		if (!open)
-			picker_clear(page);
+			page_picker_clear(page);
 	} else {
 		open = picker_sync(page);
 	}
@@ -629,14 +682,14 @@ page_picker_place(
 	found = page_frame_tree(page, select->node.document, &tree, &left, &top);
 	box = found ? layout_box_of(tree, &select->node) : NULL;
 	if (box == NULL || box->style == NULL || !layout_node_bounds(tree, &select->node, &rect)) {
-		picker_clear(page);
+		picker_drop(page);
 		return;
 	}
 	style = box->style;
 
 	/* A view of another size closes it. */
 	if (picker->placed && (page->viewport_width != picker->viewport_width || page->viewport_height != picker->viewport_height)) {
-		picker_clear(page);
+		picker_drop(page);
 		return;
 	}
 
@@ -651,7 +704,7 @@ page_picker_place(
 	/* An element wholly out of the view has no picker. */
 	if (rect.x + rect.width <= view_x || rect.x >= view_x + view_width ||
 	    rect.y + rect.height <= view_y || rect.y >= view_y + view_height) {
-		picker_clear(page);
+		picker_drop(page);
 		return;
 	}
 	zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
@@ -667,7 +720,7 @@ page_picker_place(
 	if (calendar) {
 		error = page_calendar_layout(page, tree, style, zoom, view_height, &width, &height);
 		if (error != 0) {
-			picker_clear(page);
+			page_picker_clear(page);
 			return;
 		}
 		picker->zoom = zoom;
@@ -679,10 +732,22 @@ page_picker_place(
 		return;
 	}
 
+	/* A list of suggestions, sized by its own rows. */
+	if (picker->kind == PAGE_PICKER_SUGGEST) {
+		error = page_suggest_layout(page, tree, style, zoom, view_width, below, above, rect.width, &width, &height, &upward);
+		if (error != 0) {
+			picker_drop(page);
+			return;
+		}
+		picker_position(page, tree, box, &rect, width, height, upward);
+		page_suggest_view(page);
+		return;
+	}
+
 	/* A select's rows: up to 20, below the select, or above it where there is more room. */
 	error = layout_control_list_row(tree, style, &row);
 	if (error != 0 || row <= 0) {
-		picker_clear(page);
+		page_picker_clear(page);
 		return;
 	}
 	total = (long)picker->row_count;
@@ -742,7 +807,7 @@ page_picker_place(
 	/* The rows that show, for the painting; without them it cannot be drawn. */
 	error = picker_view_rows(page, style);
 	if (error != 0)
-		picker_clear(page);
+		page_picker_clear(page);
 }
 
 /*
@@ -801,7 +866,8 @@ void
 page_picker_release(
 	struct page *page)
 {
-	picker_clear(page);
+	page_picker_clear(page);
+	page_suggest_release(page);
 }
 
 /*
@@ -820,6 +886,10 @@ picker_sync(
 	select = page->picker.owner;
 	if (select == NULL)
 		return 0;
+
+	/* A list of suggestions follows its field. */
+	if (page->picker.kind == PAGE_PICKER_SUGGEST)
+		return page_suggest_sync(page);
 
 	/* A calendar closes when its input can no longer have it. */
 	if (page->picker.kind == PAGE_PICKER_CALENDAR) {
@@ -850,6 +920,52 @@ picker_sync(
 	}
 	picker_fix(page);
 	return 1;
+}
+
+/* Closes a picker whose element cannot be shown with it now: a list of suggestions is forgotten too. */
+static void
+picker_drop(
+	struct page *page)
+{
+	if (page->picker.kind == PAGE_PICKER_SUGGEST) {
+		page_suggest_dismiss(page);
+		return;
+	}
+	page_picker_clear(page);
+}
+
+/*
+ * A press or a finger outside an open list of suggestions: on its field the
+ * page has it and the list stays; elsewhere the list closes and the page has
+ * it too.  Returns 0.
+ */
+static int
+picker_suggest_outside(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	const struct layout_rect *anchor;
+	layout_unit at_x;
+	layout_unit at_y;
+	int on_field;
+
+	anchor = &page->picker.anchor;
+	at_x = (layout_unit)pointer->x * LAYOUT_UNIT;
+	at_y = (layout_unit)pointer->y * LAYOUT_UNIT;
+	on_field = page->picker.placed && at_x >= anchor->x && at_x < anchor->x + anchor->width &&
+	    at_y >= anchor->y && at_y < anchor->y + anchor->height;
+	if (!on_field) {
+		page_suggest_dismiss(page);
+		return 0;
+	}
+
+	/* The indicator closes the open list; the click that follows does not open it again. */
+	if (at_x >= anchor->x + anchor->width - layout_from_px((float)PICKER_INDICATOR * page->picker.zoom) &&
+	    dom_input_suggests(page->picker.owner)) {
+		page_suggest_dismiss(page);
+		page->suggest_toggled = 1;
+	}
+	return 0;
 }
 
 /* Makes the table of the select's shown rows (options and optgroup labels), as many as a picker keeps. */
@@ -1315,9 +1431,9 @@ picker_label(
 	return dom_option_text(row->element, label);
 }
 
-/* Closes the picker's state and frees what it keeps. */
-static void
-picker_clear(
+/* Closes the picker's state and frees what it keeps, without telling the page anything. */
+void
+page_picker_clear(
 	struct page *page)
 {
 	struct page_picker *picker;
@@ -1328,6 +1444,7 @@ picker_clear(
 	for (index = 0; index < PAGE_PICKER_SHOWN_MAX; index++)
 		layout_shown_release(&picker->view_text[index]);
 	page_calendar_free(picker->calendar);
+	page_suggest_free(picker->suggest);
 	memset(picker, 0, sizeof(*picker));
 }
 
@@ -1346,10 +1463,10 @@ picker_close_calendar(
 	element = page->picker.owner;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0) {
-		picker_clear(page);
+		page_picker_clear(page);
 		return error;
 	}
-	picker_clear(page);
+	page_picker_clear(page);
 	page->focus_generation++;
 	connected = dom_is_connected(&element->node);
 	if (connected)

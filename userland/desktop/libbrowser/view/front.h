@@ -63,6 +63,7 @@ struct page;
 struct view_front;
 struct view_stats;
 struct net_loader;
+struct script_left;
 
 /*
  * A committed frame of the page: the scene of its display list (shared by
@@ -226,6 +227,10 @@ int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
 int view_front_cancel_press(struct browser_view *view);
+int view_front_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int view_front_drag_leave(struct browser_view *view);
+int view_front_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int view_front_drag_end(struct browser_view *view, unsigned action);
 int view_front_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers, int notify);
 int view_front_touch(struct browser_view *view, int kind, uint32_t contact, float x, float y, uint32_t modifiers);
 int view_front_touch_tap(struct browser_view *view, uint32_t contact, float x, float y, int button, uint32_t modifiers);
@@ -301,6 +306,8 @@ int view_idle_collect(struct browser_view *view, int wait_ms);
 /* Finalizes the dead cells the last collection of the page's heap left, for about budget_us microseconds (vm_heap_idle_sweep); how many blocks wait still. */
 size_t view_idle_sweep(struct browser_view *view, uint64_t budget_us);
 struct net_loader *view_loader(const struct browser_view *view);
+/* Takes the requests a thread that is over left behind (script_left) onto the view's loader's own client. */
+void view_take_left(struct browser_view *view, struct script_left *left);
 struct view_stats *view_stats_of(struct browser_view *view);
 struct page *view_page_shown(struct browser_view *view);
 int view_page_loading(const struct browser_view *view, uint32_t *serial);

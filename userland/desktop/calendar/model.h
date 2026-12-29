@@ -22,6 +22,7 @@
 
 #include "date.h"
 
+#include "userland/desktop/calendar/core/alarm.h"
 #include "userland/desktop/calendar/core/event.h"
 
 #include <keiland/keiland.h>
@@ -112,5 +113,17 @@ void cal_model_show(const char *key, int shown);
 
 /* Makes a new picture from the store now. */
 int cal_model_changed(void);
+
+/* Tells whether the store holds what was read from the files. */
+int cal_model_loaded(void);
+
+/*
+ * The alarms of the kept events whose moment lies after after and up to
+ * until, of the calendars not hidden (a bit each), with the item of the
+ * store each is of; cal_model_ring_next gives the moment of the first one
+ * after until, or INT64_MAX.
+ */
+int cal_model_rings(int64_t after, int64_t until, unsigned hidden, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
+int64_t cal_model_ring_next(int64_t until, unsigned hidden);
 
 #endif

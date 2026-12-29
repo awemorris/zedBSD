@@ -1051,9 +1051,6 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
-static int environment_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Marks observer state retained by a window rather than by permanent roots.
@@ -1686,12 +1683,14 @@ bind_location_part(
  *
  * The fragment is UTF-8 text with or without its leading number sign; *found
  * says whether an element has the fragment, or else the decoded fragment, as
- * its id, or an a element as its name.
+ * its id, or an a element as its name.  With stay, a frame's document is
+ * scrolled and the documents above it are left where they are.
  */
 int
 bind_scroll_to_fragment(
 	struct bind_window *window,
 	const struct wb_buffer *fragment,
+	int stay,
 	int *found)
 {
 	struct dom_node *target;
@@ -1736,8 +1735,9 @@ bind_scroll_to_fragment(
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&
-	    window->host.node_box(window->host.context, target, &box))
-		bind_window_scroll_move(window, 0.0, box.y);
+	    window->host.node_box(window->host.context, target, &box) &&
+	    target->type == DOM_ELEMENT)
+		bind_scroll_target_into_view(window, (struct dom_element *)target, stay);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
@@ -1794,7 +1794,7 @@ bind_scroll_to_url_fragment(
 
 	/* The element it names becomes the target and is scrolled to. */
 	found = 0;
-	error = bind_scroll_to_fragment(window, &fragment, &found);
+	error = bind_scroll_to_fragment(window, &fragment, 1, &found);
 	if (error != 0) {
 		wb_buffer_release(&fragment);
 		return error;
@@ -2280,8 +2280,8 @@ environment_clone_detached(
 }
 
 /* transferKind(value): what transferable platform object a value is, as environment_structured_clone's comment numbers them. */
-static int
-environment_clone_transfer_kind(
+int
+bind_clone_transfer_kind(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2321,8 +2321,8 @@ environment_clone_transfer_kind(
 }
 
 /* transferCopy(value): the clone of an ImageBitmap (its picture again) or of an OffscreenCanvas (a new one of its size). */
-static int
-environment_clone_transfer_copy(
+int
+bind_clone_transfer_copy(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2364,8 +2364,8 @@ environment_clone_transfer_copy(
 }
 
 /* transferDetach(value): a transferred ImageBitmap has no picture and a transferred OffscreenCanvas no size. */
-static int
-environment_clone_transfer_detach(
+int
+bind_clone_transfer_detach(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2500,9 +2500,9 @@ environment_install_structured_clone(
 	} natives[] = {
 		{ "detach", 1, environment_clone_detach },
 		{ "detached", 1, environment_clone_detached },
-		{ "transferKind", 1, environment_clone_transfer_kind },
-		{ "transferCopy", 1, environment_clone_transfer_copy },
-		{ "transferDetach", 1, environment_clone_transfer_detach },
+		{ "transferKind", 1, bind_clone_transfer_kind },
+		{ "transferCopy", 1, bind_clone_transfer_copy },
+		{ "transferDetach", 1, bind_clone_transfer_detach },
 		{ "brand", 1, bind_clone_brand },
 		{ "platform", 1, bind_clone_platform },
 		{ "readRect", 1, bind_clone_read_rect },

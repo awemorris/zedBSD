@@ -523,7 +523,7 @@ struct bind_window;
 /*
  * A message's value written out of its heap (bind/remote.c), for a window
  * of another agent: a list of plain items (undefined, null, booleans,
- * numbers and strings), which that window's heap reads back.
+ * numbers, strings and pictures), which that window's heap reads back.
  */
 enum bind_tape_type {
 	BIND_TAPE_UNDEFINED,
@@ -531,13 +531,22 @@ enum bind_tape_type {
 	BIND_TAPE_FALSE,
 	BIND_TAPE_TRUE,
 	BIND_TAPE_NUMBER,
-	BIND_TAPE_STRING
+	BIND_TAPE_STRING,
+	/* An ImageBitmap: its picture, held by the item, and whether it may be read. */
+	BIND_TAPE_BITMAP,
+	/* An OffscreenCanvas without a context: its size. */
+	BIND_TAPE_OFFSCREEN
 };
+struct img_bitmap;
 struct bind_tape_item {
 	int type;
 	double number;
 	uint16_t *units;
 	size_t length;
+	struct img_bitmap *bitmap;
+	int origin_clean;
+	uint64_t width;
+	uint64_t height;
 };
 struct bind_tape {
 	struct wb_vector items;
@@ -712,6 +721,8 @@ struct bind_remote_calls {
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 	/* The registry of locks of the window's views (NULL: none, and navigator.locks is not given). */
 	int (*locks)(void *context, const struct bind_lock_calls **calls, void **calls_context);
+	/* Tells the frame of another agent the iframe element shows the state of the full screen (an enum browser_fullscreen). */
+	void (*fullscreen)(void *context, struct dom_element *element, int state);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -734,7 +745,7 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
-/* The commands of the clipboard, document editing and the history of edits, as keys, menus and execCommand give them. */
+/* The commands of the clipboard, document editing, formatting and breaks, and the history of edits, as keys, menus and execCommand give them. */
 #define BIND_CLIPBOARD_COPY		0
 #define BIND_CLIPBOARD_CUT		1
 #define BIND_CLIPBOARD_PASTE		2
@@ -745,6 +756,12 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_INSERT_HTML	7
 #define BIND_CLIPBOARD_UNDO		8
 #define BIND_CLIPBOARD_REDO		9
+#define BIND_CLIPBOARD_BOLD		10
+#define BIND_CLIPBOARD_ITALIC		11
+#define BIND_CLIPBOARD_UNDERLINE	12
+#define BIND_CLIPBOARD_STRIKE		13
+#define BIND_CLIPBOARD_PARAGRAPH	14
+#define BIND_CLIPBOARD_LINE_BREAK	15
 
 /* The longest form of what goes to the clipboard or comes from it, in bytes (and so, for a text, in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
@@ -1549,7 +1566,9 @@ enum bind_csp_kind {
 	BIND_CSP_FRAME,
 	BIND_CSP_BASE,
 	BIND_CSP_FORM,
-	BIND_CSP_JAVASCRIPT_URL
+	BIND_CSP_JAVASCRIPT_URL,
+	/* The making of a Trusted Types policy: the text is its name. */
+	BIND_CSP_TRUSTED_POLICY
 };
 
 /*
@@ -1579,6 +1598,8 @@ struct bind_csp_request {
 	/* When has_nonce is nonzero, use nonce (NULL for empty) instead of reading element's live nonce. */
 	int has_nonce;
 	const char *nonce;
+	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
+	int duplicate;
 };
 
 struct net_url;
@@ -1730,6 +1751,8 @@ int bind_media_notify(struct bind_window *window, struct dom_element *element, i
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
+/* The same from the tree of the window top (top's own table first), asking only the windows that viewer may reach. */
+int bind_object_url_bytes_within(struct bind_window *viewer, struct bind_window *top, const char *url, struct wb_buffer *out);
 /* Appends the type of the Blob an object URL names to *out, as bind_object_url_bytes does its bytes. */
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /*
@@ -1836,6 +1859,14 @@ int bind_take_fullscreen(struct bind_window *window, int *enter);
 int bind_window_fullscreen_pending(const struct bind_window *window);
 void bind_window_set_fullscreen(struct bind_window *window, int state);
 int bind_window_fullscreen_left(struct bind_window *window);
+/*
+ * A frame of another agent shown by element, an iframe of a document of this agent, asked to enter full screen (enter 1)
+ * or left it (0); permissions are the features its document was given (BIND_PERMISSION_*).  The embedder has already
+ * checked that the person pressed it.  Returns 0, or 1 when the request is refused.
+ */
+int bind_window_fullscreen_frame(struct dom_element *element, unsigned permissions, int enter);
+/* Tells whether the window's request that waits for the program's answer is one of its frames'. */
+int bind_window_fullscreen_relayed(const struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);
 int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
 /* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
@@ -1946,6 +1977,43 @@ int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_d
 /* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
 int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
 
+/* What a listener of a drag's event may do with its data: only see the types, read it, or read and write it. */
+#define BIND_DRAG_PROTECTED	4
+#define BIND_DRAG_READ		2
+#define BIND_DRAG_WRITE		1
+
+/*
+ * One event of a drag, for bind_drag_fire: its type, what its listeners may
+ * do with the data (a BIND_DRAG_*), the operation its dropEffect starts with
+ * (one bit: 1 copy, 2 move, 4 link, or 0 for none), whether it goes to what
+ * the pointer is over (an effectAllowed nobody set then reads "all"), the
+ * pointer, and the relatedTarget (NULL for none).
+ */
+struct bind_drag_event {
+	const char *type;
+	int mode;
+	unsigned effect;
+	int over;
+	const struct bind_mouse *mouse;
+	struct dom_node *related;
+};
+
+/*
+ * The data of a drag and its events (clipboard.c).  bind_drag_begin makes
+ * the data, with the forms given (NULL: none), in the window the drag starts
+ * in; *store is the caller's to keep alive, and NULL where the window has no
+ * hook.  bind_drag_fire fires one event at a node of any window of the
+ * agent: *effect is the operation its listeners left in dropEffect, *allowed
+ * the operations the source allows (the bits 1, 2 and 4 together), and
+ * *canceled whether a listener canceled it.  A window with no hook fires
+ * nothing, and leaves *effect as it was given and *allowed at 7.
+ * bind_drag_forms takes the data as the forms another program is given, into
+ * forms, which the caller releases.
+ */
+int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
+int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
+int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
@@ -1964,6 +2032,21 @@ int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipbo
 #define BIND_EDIT_AROUND	11
 /* A paste of the clipboard's HTML into a rich editing host; data is the HTML. */
 #define BIND_EDIT_PASTE_HTML	12
+
+/*
+ * The text of a drag dropped into a host, and the dragged selection taken out
+ * of its host for a move.  They name the events' inputType; the prelude's DOM
+ * edits them as BIND_EDIT_PASTE and BIND_EDIT_CUT.
+ */
+#define BIND_EDIT_DROP		13
+#define BIND_EDIT_DRAG		14
+
+/* The formatting of what is selected in a rich editing host, each put on or taken off. */
+#define BIND_EDIT_BOLD		15
+#define BIND_EDIT_ITALIC	16
+#define BIND_EDIT_UNDERLINE	17
+#define BIND_EDIT_STRIKE	18
+
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -2050,6 +2133,11 @@ void bind_composition_clear(struct bind_window *window);
  * in an editing host the caret there) or BIND_SELECT_INSIDE (changes nothing:
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
+ * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
+ * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
+ * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
+ * put in) and forgets it.
  */
 #define BIND_SELECT_EXTEND	0x1
 #define BIND_SELECT_WORD	0x2
@@ -2058,6 +2146,9 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_KEEP	0x10
 #define BIND_SELECT_DROP	0x20
 #define BIND_SELECT_INSIDE	0x40
+#define BIND_SELECT_DRAG_POINT	0x80
+#define BIND_SELECT_DRAG_PUT	0x100
+#define BIND_SELECT_DRAG_SPAN	0x200
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1
@@ -2154,6 +2245,7 @@ int bind_input_sanitize(const struct dom_element *element, struct wb_units *unit
 int bind_text_selection_tell(struct bind_window *window, struct dom_element *element, unsigned what);
 /* Judges the pattern and the URL of a control for the style engine's :valid and :invalid (control-check.c; css_engine_set_control_check). */
 int bind_control_check(void *context, struct dom_element *element, unsigned *flags);
+int bind_control_check_value(struct dom_element *element, const struct wb_units *value, unsigned *flags);
 int bind_reset_form(struct bind_window *window, struct dom_element *form, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 

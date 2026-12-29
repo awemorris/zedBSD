@@ -82,6 +82,13 @@ struct model_walk {
 	int error;
 };
 
+/* What the walk of one item's alarms holds. */
+struct model_ringing {
+	long item;
+	int (*each)(void *context, long item, const struct ce_ring *ring);
+	void *context;
+};
+
 /* What the thread gives the window thread. */
 struct model_result {
 	struct cal_data *data;
@@ -108,6 +115,7 @@ static struct {
 	struct cal_picture *picture;
 	struct model_span want;
 	int ranged;
+	int loaded;
 } model = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER };
 
 static void *model_work(void *unused);
@@ -135,6 +143,7 @@ static int64_t model_midnight(const struct cal_date *date);
 static int64_t model_date_day(const struct cal_date *date);
 static void model_clock_date(int64_t instant, struct cal_date *date, int *minute);
 static void model_rebuild(void);
+static int model_ring(void *context, const struct ce_ring *ring);
 
 /*
  * Starts the model's thread and asks it to read the store's root.
@@ -185,6 +194,7 @@ cal_model_close(void)
 	model_picture_free(model.picture);
 	model.picture = NULL;
 	model.ranged = 0;
+	model.loaded = 0;
 	model.want.hidden = 0;
 }
 
@@ -382,6 +392,98 @@ cal_model_changed(void)
 	return 0;
 }
 
+/*
+ * Tells whether the store holds what was read from the files.
+ */
+int
+cal_model_loaded(void)
+{
+	return model.loaded;
+}
+
+/*
+ * Gives the alarms of the kept events of the calendars shown.
+ */
+int
+cal_model_rings(
+	int64_t after,
+	int64_t until,
+	unsigned hidden,
+	int (*each)(void *context, long item, const struct ce_ring *ring),
+	void *context)
+{
+	const struct cal_data *data;
+	const struct cal_item *item;
+	struct model_ringing ringing;
+	size_t count;
+	size_t index;
+	int error;
+
+	if (each == NULL)
+		return EINVAL;
+	data = cal_store_data();
+	count = cal_data_count(data);
+
+	/* Each event of a calendar not hidden. */
+	ringing.each = each;
+	ringing.context = context;
+	for (index = 0; index < count; index++) {
+		item = cal_data_item(data, index);
+		if (item->memo || (hidden & (1U << item->list)) != 0U)
+			continue;
+		ringing.item = (long)index;
+		error = ce_rings(cal_data_group(data, index), after, until, ce_zone_system(), NULL, 0, model_ring, &ringing);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every alarm was given. */
+	return 0;
+}
+
+/*
+ * Reports the moment of the first alarm after until of the calendars shown.
+ */
+int64_t
+cal_model_ring_next(
+	int64_t until,
+	unsigned hidden)
+{
+	const struct cal_data *data;
+	const struct cal_item *item;
+	int64_t first;
+	int64_t next;
+	size_t count;
+	size_t index;
+
+	data = cal_store_data();
+	count = cal_data_count(data);
+	first = INT64_MAX;
+	for (index = 0; index < count; index++) {
+		item = cal_data_item(data, index);
+		if (item->memo || (hidden & (1U << item->list)) != 0U)
+			continue;
+		next = ce_ring_next(cal_data_group(data, index), until, ce_zone_system(), NULL, 0);
+		if (next < first)
+			first = next;
+	}
+
+	return first;
+}
+
+/* Passes one alarm on with the item it is of. */
+static int
+model_ring(
+	void *context,
+	const struct ce_ring *ring)
+{
+	struct model_ringing *ringing;
+
+	ringing = context;
+
+	return ringing->each(ringing->context, ringing->item, ring);
+}
+
 /* The thread: reads and makes a picture as asked, until the model closes. */
 static void *
 model_work(
@@ -471,6 +573,7 @@ model_install(
 	error = cal_store_adopt(result->data);
 	result->data = NULL;
 	if (error == 0) {
+		model.loaded = 1;
 		model_number(result->picture);
 		result->picture->revision = cal_store_revision();
 		model_picture_free(model.picture);
@@ -619,7 +722,7 @@ model_expand(
 		}
 
 		group = cal_data_group(data, index);
-		if (group->rule_count != 0 || group->date_count != 0 || group->turn_count != 0 || group->change_count != 0 || group->master->original[0] != '\0')
+		if (group->rule_count != 0 || group->date_count != 0 || group->spread != 0 || group->change_count != 0 || group->master->original[0] != '\0')
 			walk.marks = CAL_TURN_REPEATS;
 		if (group->partly != 0)
 			walk.marks |= CAL_TURN_PARTLY;

@@ -361,7 +361,8 @@ static const struct {
 	{ "fold-load", IR_PASS_FOLD_LOAD },
 	{ "loop-test", IR_PASS_LOOP_TEST },
 	{ "schedule", IR_PASS_SCHEDULE },
-	{ "place-order", IR_PASS_PLACE_ORDER }
+	{ "place-order", IR_PASS_PLACE_ORDER },
+	{ "test-branch", IR_PASS_TEST_BRANCH }
 };
 
 /*
@@ -381,7 +382,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes both -O2 and -Os run. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH;
 
 	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
 	if (size == 0)
@@ -482,6 +483,9 @@ ir_opt_run(
 			/* A test now reached only from the entry of its loop joins the block before it. */
 			ir_opt_simplify_cfg(symbol->func);
 		}
+
+		/* Folds constant address additions into loads, stores, and chained adds before block placement. */
+		(void)ir_fold_offsets(module, symbol->func);
 
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 			avoid_float_registers(module, symbol->func);

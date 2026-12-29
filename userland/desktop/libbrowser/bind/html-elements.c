@@ -70,8 +70,14 @@ const struct bind_interface bind_html_dlist_element_interface = {
 	"HTMLDListElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
 };
 
+/* An embed tells the SVG document it shows, as an object does. */
+static const struct bind_operation embed_operations[] = {
+	{ "getSVGDocument", 0, bind_embed_svg_document },
+	{ NULL, 0, NULL }
+};
+
 const struct bind_interface bind_html_embed_element_interface = {
-	"HTMLEmbedElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL
+	"HTMLEmbedElement", BIND_HTML_ELEMENT, 0, NULL, NULL, embed_operations, NULL
 };
 
 static const struct bind_attribute field_set_attributes[] = {

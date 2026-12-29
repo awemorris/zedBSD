@@ -193,10 +193,8 @@ R	SVGAnimatedBoolean	object
 R	SVGAnimatedAngle	object
 R	SVGAngle	object
 
-# Miscellaneous: interfaces only; nothing in the page creates an object of them.
-X	FileList	lazy	illegal	none
+# Miscellaneous: an interface only; nothing in the page creates an object of it.
 X	DOMStringList	lazy	illegal	none
-R	FileList	object
 R	DOMStringList	object
 
 # Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
@@ -460,7 +458,7 @@ M	SVGPolygonElement	points	absent
 M	SVGPolygonElement	animatedPoints	absent
 M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
-M	SVGPatternElement	patternTransform	absent
+M	SVGPatternElement	patternTransform	native:bind_svg_reflect_transforms
 M	SVGPatternElement	x	native:bind_svg_reflect_length
 M	SVGPatternElement	y	native:bind_svg_reflect_length
 M	SVGPatternElement	width	native:bind_svg_reflect_length
@@ -499,7 +497,7 @@ M	SVGLineElement	y1	native:bind_svg_reflect_length
 M	SVGLineElement	x2	native:bind_svg_reflect_length
 M	SVGLineElement	y2	native:bind_svg_reflect_length
 M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	gradientTransform	absent
+M	SVGGradientElement	gradientTransform	native:bind_svg_reflect_transforms
 M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	href	absent
 M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
@@ -692,7 +690,7 @@ M	SVGComponentTransferFunctionElement	amplitude	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	exponent	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	offset	native:bind_svg_reflect_number
 M	SVGClipPathElement	clipPathUnits	native:bind_svg_reflect_enumeration
-M	SVGClipPathElement	transform	absent
+M	SVGClipPathElement	transform	native:bind_svg_reflect_transforms
 M	SVGCircleElement	cx	native:bind_svg_reflect_length
 M	SVGCircleElement	cy	native:bind_svg_reflect_length
 M	SVGCircleElement	r	native:bind_svg_reflect_length
@@ -858,18 +856,18 @@ M	SVGRect	width	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	height	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGPreserveAspectRatio	align	native:bind_svg_aspect_get,bind_svg_aspect_set
 M	SVGPreserveAspectRatio	meetOrSlice	native:bind_svg_aspect_get,bind_svg_aspect_set
-M	SVGTransformList	length	native:bind_svg_transform_count
-M	SVGTransformList	numberOfItems	native:bind_svg_transform_count
-M	SVGTransformList	appendItem	absent
-M	SVGTransformList	clear	absent
-M	SVGTransformList	consolidate	absent
-M	SVGTransformList	createSVGTransformFromMatrix	absent
-M	SVGTransformList	getItem	absent
-M	SVGTransformList	initialize	absent
-M	SVGTransformList	insertItemBefore	absent
-M	SVGTransformList	removeItem	absent
-M	SVGTransformList	replaceItem	absent
-M	SVGTransformList	@@iterator	absent
+M	SVGTransformList	length	script:svg-values
+M	SVGTransformList	numberOfItems	script:svg-values
+M	SVGTransformList	appendItem	script:svg-values
+M	SVGTransformList	clear	script:svg-values
+M	SVGTransformList	consolidate	script:svg-values
+M	SVGTransformList	createSVGTransformFromMatrix	script:svg-values
+M	SVGTransformList	getItem	script:svg-values
+M	SVGTransformList	initialize	script:svg-values
+M	SVGTransformList	insertItemBefore	script:svg-values
+M	SVGTransformList	removeItem	script:svg-values
+M	SVGTransformList	replaceItem	script:svg-values
+M	SVGTransformList	@@iterator	script:svg-values
 
 # Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
 X	DOMPointReadOnly	lazy	script:geometry	wrap
@@ -1015,3 +1013,36 @@ R	ReadableStreamBYOBRequest	object
 M	ReadableStreamBYOBRequest	view	script:streams-bytes
 M	ReadableStreamBYOBRequest	respond	script:streams-bytes
 M	ReadableStreamBYOBRequest	respondWithNewView	script:streams-bytes
+
+# Trusted Types: the factory, the policies and the values' members are the script group "trusted-types" (bind/surface-js/trusted-types.js);
+# window.trustedTypes and the values themselves are the engine's (bind/trusted-types.c).
+X	TrustedTypePolicyFactory	lazy	illegal	wrap
+R	TrustedTypePolicyFactory	object
+M	TrustedTypePolicyFactory	emptyHTML	script:trusted-types
+M	TrustedTypePolicyFactory	emptyScript	script:trusted-types
+M	TrustedTypePolicyFactory	defaultPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	createPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	getAttributeType	script:trusted-types
+M	TrustedTypePolicyFactory	getPropertyType	script:trusted-types
+M	TrustedTypePolicyFactory	getTypeMapping	script:trusted-types
+M	TrustedTypePolicyFactory	isHTML	script:trusted-types
+M	TrustedTypePolicyFactory	isScript	script:trusted-types
+M	TrustedTypePolicyFactory	isScriptURL	script:trusted-types
+X	TrustedTypePolicy	lazy	illegal	wrap
+R	TrustedTypePolicy	object
+M	TrustedTypePolicy	name	script:trusted-types
+M	TrustedTypePolicy	createHTML	script:trusted-types
+M	TrustedTypePolicy	createScript	script:trusted-types
+M	TrustedTypePolicy	createScriptURL	script:trusted-types
+X	TrustedScriptURL	lazy	illegal	wrap
+R	TrustedScriptURL	object
+M	TrustedScriptURL	toJSON	script:trusted-types
+M	TrustedScriptURL	toString	script:trusted-types
+X	TrustedScript	lazy	illegal	wrap
+R	TrustedScript	object
+M	TrustedScript	toJSON	script:trusted-types
+M	TrustedScript	toString	script:trusted-types
+X	TrustedHTML	lazy	illegal	wrap
+R	TrustedHTML	object
+M	TrustedHTML	toJSON	script:trusted-types
+M	TrustedHTML	toString	script:trusted-types

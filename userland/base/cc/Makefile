@@ -65,6 +65,7 @@ cc_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -85,6 +86,7 @@ cc_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -210,6 +212,7 @@ c89_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -230,6 +233,7 @@ c89_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -355,6 +359,7 @@ c99_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -375,6 +380,7 @@ c99_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -500,6 +506,7 @@ c17_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -520,6 +527,7 @@ c17_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -645,6 +653,7 @@ c11_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -665,6 +674,7 @@ c11_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -790,6 +800,7 @@ c23_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
@@ -810,6 +821,7 @@ c23_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \

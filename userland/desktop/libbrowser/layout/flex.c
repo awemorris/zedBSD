@@ -2843,6 +2843,7 @@ flex_base_size(
 	int scrolls;
 	int given;
 	int error;
+	const struct img_bitmap *shown;
 
 	/* The item's box model against the container's width. */
 	child = item->box;
@@ -3206,10 +3207,11 @@ flex_base_size(
 			error = flex_ratio_cross_size(tree, box, child, row, &cross);
 			if (error != 0)
 				return error;
-			if (child->image != NULL && child->image->width > 0 && child->image->height > 0 && cross >= 0) {
+			shown = layout_replaced_picture(child);
+			if (shown != NULL && shown->width > 0 && shown->height > 0 && cross >= 0) {
 				if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 					cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
-				content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * child->image->height / child->image->width);
+				content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * shown->height / shown->width);
 			}
 		} else {
 			error = flex_content_height(tree, box, child, &content_height);
@@ -3958,17 +3960,19 @@ flex_picture_main(
 	layout_unit cross;
 	float ratio;
 	int error;
+	const struct img_bitmap *picture;
 
 	/* The picture's own ratio, or none. */
 	*size = -1;
 	if (!child->replaced)
 		return 0;
 	ratio = 0.0f;
-	if (child->image != NULL && child->image->view_ratio > 0.0f)
-		ratio = child->image->view_ratio;
-	else if (child->image != NULL && child->image->width > 0 && child->image->height > 0 && (row || !child->image->no_ratio))
-		ratio = (float)child->image->width / (float)child->image->height;
-	else if (child->image == NULL && !layout_replaced_ratio(child, &ratio))
+	picture = layout_replaced_picture(child);
+	if (picture != NULL && picture->view_ratio > 0.0f)
+		ratio = picture->view_ratio;
+	else if (picture != NULL && picture->width > 0 && picture->height > 0 && (row || !picture->no_ratio))
+		ratio = (float)picture->width / (float)picture->height;
+	else if (picture == NULL && !layout_replaced_ratio(child, &ratio))
 		ratio = 0.0f;
 	if (ratio <= 0.0f && child->style->aspect_ratio <= 0.0f)
 		return 0;

@@ -720,6 +720,12 @@ main_loop(
 			te_app_event(&main_app, &event);
 		}
 
+		/* Composed text the editor took into the document: the input method's composition ends. */
+		if (main_app.compose_ended != 0) {
+			main_app.compose_ended = 0;
+			kl_window_text_input(main_window.kui, 0);
+		}
+
 		/* The text input is asked for where the body's text is edited: not while the chooser is open (a dialog's fields ask after its frame). */
 		if (main_app.dialog == TE_DIALOG_NONE)
 			kl_window_text_input(main_window.kui, !main_app.choosing);

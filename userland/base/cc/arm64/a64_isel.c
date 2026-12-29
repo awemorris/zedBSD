@@ -213,7 +213,8 @@ const struct cg_target_ops a64_cg_target_ops = {
 	a64_finish_frame,
 	a64_emit_body,
 	a64_register_name,
-	NULL
+	NULL,
+	a64_address_code
 };
 
 static void a64_init_call_tables(void);
@@ -228,6 +229,9 @@ static void a64_lower_binary(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_division(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_shift(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
+static int a64_lower_test_branch_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
+static int a64_test_branch_and_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next, const struct ir_inst *third, const struct ir_operand **val_op_out, unsigned *bit_out, uint32_t *opcode_out);
+static void a64_lower_test_branch_and(struct a64_isel *isel, const struct ir_operand *val_op, enum ir_type type, unsigned bit, uint32_t opcode, const struct ir_inst *branch);
 static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
 static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
@@ -269,7 +273,12 @@ static void a64_call_runtime(struct a64_isel *isel, const char *name, const stru
 static int64_t a64_pack_call(unsigned gpr_mask, unsigned fpr_mask, unsigned uses_x8, uint64_t stack_bytes);
 static int32_t a64_entry_args_slot(struct a64_isel *isel);
 static int a64_foldable_slot_address(const struct ir_inst *inst);
+static int a64_address_allows(enum ir_type access_type, unsigned scale, unsigned extend, int64_t disp, void *ctx);
+static int a64_alu_has_redef(const struct ir_block *block, uint32_t start_pos, uint32_t end_pos, ir_vreg vreg);
+static int a64_match_alu_mod(const struct a64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos, uint32_t block_number, uint32_t use_pos, const struct ir_inst *use_inst, ir_vreg cand_rhs, unsigned *mod_kind_out, unsigned *mod_shift_out, ir_vreg *rhs_vreg_out, uint32_t *src_id_out);
+static void a64_find_folded_alu(struct a64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos);
 static void a64_lower_copy(struct a64_isel *isel, const struct ir_inst *inst);
+static int a64_lower_mul_const(struct a64_isel *isel, cg_reg result, cg_reg left, enum ir_type type, unsigned size, uint64_t imm);
 static void a64_lower_constant(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_unary(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_emit_compare_constant(struct a64_isel *isel, cg_reg reg, int64_t value, unsigned size);
@@ -522,7 +531,10 @@ a64_operand_info(
 	case A64_STLR:
 	case A64_SUB_SP:
 	case A64_MOV_TO_SP:
+	case A64_CBZ:
 	case A64_CBNZ:
+	case A64_TBZ:
+	case A64_TBNZ:
 	case A64_JMP_TABLE:
 		info->flags[0] = CG_USE;
 		break;
@@ -616,7 +628,10 @@ a64_operand_info(
 	switch (inst->opcode) {
 	case A64_B:
 	case A64_BCOND:
+	case A64_CBZ:
 	case A64_CBNZ:
+	case A64_TBZ:
+	case A64_TBNZ:
 	case A64_RET:
 	case A64_JMP_TABLE:
 	case A64_JT_TARGET:
@@ -647,8 +662,14 @@ a64_successors(
 		break;
 
 	case A64_BCOND:
+	case A64_CBZ:
 	case A64_CBNZ:
 		position = 1;
+		break;
+
+	case A64_TBZ:
+	case A64_TBNZ:
+		position = 2;
 		break;
 
 	case A64_JMP_TABLE:
@@ -747,11 +768,13 @@ a64_count_uses(
 	unsigned *definition_count;
 	const struct ir_inst **definition;
 	uint32_t *definition_block;
+	uint32_t *definition_pos;
 	size_t register_total;
 	uint32_t block_count;
 	uint32_t block_number;
 	uint32_t inst_count;
 	uint32_t inst_number;
+	uint32_t total_insts;
 	unsigned number;
 	unsigned operand_number;
 	ir_vreg address;
@@ -759,19 +782,47 @@ a64_count_uses(
 
 	func = isel->func;
 	register_total = (size_t)func->vreg_count + 1;
+	block_count = ir_block_count(func);
 
-	/* Makes the tables indexed by IR register. */
+	/* Computes flat instruction indices for per-instruction analysis tables. */
+	isel->block_inst_base = zc_arena_alloc(isel->arena, ((size_t)block_count + 1) * sizeof(uint32_t), sizeof(uint32_t));
+	total_insts = 0;
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		isel->block_inst_base[block_number] = total_insts;
+		total_insts += ir_inst_count(ir_block_at(func, block_number));
+	}
+	isel->block_inst_base[block_count] = total_insts;
+
+	/* Makes the tables indexed by IR register and flat instruction index. */
 	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->def_count = definition_count;
 	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
+	definition_pos = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	memset(isel->use_count, 0, register_total * sizeof(unsigned));
 	memset(isel->folded_address, 0, register_total * sizeof(const struct ir_inst *));
 	memset(definition_count, 0, register_total * sizeof(unsigned));
 	memset(definition, 0, register_total * sizeof(const struct ir_inst *));
 	memset(definition_block, 0, register_total * sizeof(uint32_t));
+	memset(definition_pos, 0, register_total * sizeof(uint32_t));
+	if (total_insts != 0) {
+		isel->mem_form = zc_arena_alloc(isel->arena, total_insts * sizeof(struct cg_mem_form), sizeof(int64_t));
+		isel->folded_inst = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
+		isel->alu_mod_kind = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
+		isel->alu_mod_shift = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
+		isel->alu_mod_rhs = zc_arena_alloc(isel->arena, total_insts * sizeof(ir_vreg), sizeof(ir_vreg));
+		isel->alu_swap = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
+		memset(isel->mem_form, 0, total_insts * sizeof(struct cg_mem_form));
+		memset(isel->folded_inst, 0, total_insts * sizeof(unsigned char));
+		memset(isel->alu_mod_kind, 0, total_insts * sizeof(unsigned char));
+		memset(isel->alu_mod_shift, 0, total_insts * sizeof(unsigned char));
+		memset(isel->alu_mod_rhs, 0, total_insts * sizeof(ir_vreg));
+		memset(isel->alu_swap, 0, total_insts * sizeof(unsigned char));
+	}
 
 	/* A scalar parameter is defined at the entry. */
 	for (number = 0;
@@ -823,6 +874,7 @@ a64_count_uses(
 				definition_count[inst->result]++;
 				definition[inst->result] = inst;
 				definition_block[inst->result] = block_number;
+				definition_pos[inst->result] = inst_number;
 			}
 		}
 	}
@@ -856,6 +908,226 @@ a64_count_uses(
 			foldable = a64_foldable_slot_address(definition[address]);
 			if (foldable)
 				isel->folded_address[address] = definition[address];
+		}
+	}
+
+	/* Recognizes indexed and extended memory addressing forms when the address pass is active. */
+	if ((func->passes & IR_PASS_ADDRESS) != 0 && total_insts != 0)
+		cg_address_find(func, isel->block_inst_base, definition_count, definition, definition_block, definition_pos, isel->use_count, isel->mem_form, isel->folded_inst, a64_address_allows, NULL);
+
+	/* Folds single-use shifts and extensions into ALU second operands when fold-load is active. */
+	if ((func->passes & IR_PASS_FOLD_LOAD) != 0 && total_insts != 0)
+		a64_find_folded_alu(isel, definition_count, definition, definition_block, definition_pos);
+}
+
+/*
+ * Reports whether arm64 accepts (access_type, scale, extend, disp) in one register-offset memory operand.
+ *
+ * Values referenced: [ARMARM] "LDR (register)" and "STR (register)" (offset 0 only; index shift is 0 or log2(access size); optional 32-bit uxtw or sxtw).
+ */
+static int
+a64_address_allows(
+	enum ir_type access_type,
+	unsigned scale,
+	unsigned extend,
+	int64_t disp,
+	void *ctx)
+{
+	unsigned size;
+
+	ZC_UNUSED_PARAMETER(ctx);
+
+	if (disp != 0)
+		return 0;
+
+	if (access_type == IR_F80 || access_type == IR_F128)
+		return 0;
+
+	size = ir_type_size(access_type);
+	if (scale != 1 && scale != size)
+		return 0;
+
+	if (extend != CG_MEM_EXT_NONE && extend != CG_MEM_EXT_SXTW && extend != CG_MEM_EXT_UXTW)
+		return 0;
+
+	return 1;
+}
+
+/* Tells whether any instruction in block from start_pos up to (not including) end_pos defines vreg. */
+static int
+a64_alu_has_redef(
+	const struct ir_block *block,
+	uint32_t start_pos,
+	uint32_t end_pos,
+	ir_vreg vreg)
+{
+	uint32_t pos;
+
+	for (pos = start_pos;
+	     pos < end_pos;
+	     pos++) {
+		if (ir_inst_at(block, pos)->result == vreg)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Matches cand_rhs as a single-use SHL or I64 SEXT/ZEXT I32 eligible to fold into use_inst's second operand. */
+static int
+a64_match_alu_mod(
+	const struct a64_isel *isel,
+	const unsigned *definition_count,
+	const struct ir_inst *const *definition,
+	const uint32_t *definition_block,
+	const uint32_t *definition_pos,
+	uint32_t block_number,
+	uint32_t use_pos,
+	const struct ir_inst *use_inst,
+	ir_vreg cand_rhs,
+	unsigned *mod_kind_out,
+	unsigned *mod_shift_out,
+	ir_vreg *rhs_vreg_out,
+	uint32_t *src_id_out)
+{
+	const struct ir_block *block;
+	const struct ir_inst *def_inst;
+	uint32_t def_pos;
+	uint32_t def_id;
+	ir_vreg src_vreg;
+	unsigned bits;
+	uint64_t shift_amt;
+
+	if (definition_count[cand_rhs] != 1 || isel->use_count[cand_rhs] != 1)
+		return 0;
+
+	if (definition_block[cand_rhs] != block_number)
+		return 0;
+
+	def_pos = definition_pos[cand_rhs];
+	if (def_pos >= use_pos)
+		return 0;
+
+	def_id = isel->block_inst_base[block_number] + def_pos;
+	if (isel->folded_inst[def_id] != 0)
+		return 0;
+
+	def_inst = definition[cand_rhs];
+	if (def_inst == NULL)
+		return 0;
+
+	block = ir_block_at(isel->func, block_number);
+	bits = (a64_reg_size(use_inst->type) == 8) ? 64U : 32U;
+
+	/* Matches ADD/SUB/AND/ORR/EOR x, y, z, lsl #n for a single-use constant SHL. */
+	if (def_inst->op == IR_SHL &&
+	    def_inst->type == use_inst->type &&
+	    def_inst->a[0].kind == IR_OPD_VREG &&
+	    def_inst->a[1].kind == IR_OPD_IMM) {
+		shift_amt = def_inst->a[1].u.imm;
+		src_vreg = def_inst->a[0].u.vreg;
+		if (shift_amt > 0 && shift_amt < bits && src_vreg != cand_rhs &&
+		    !a64_alu_has_redef(block, def_pos + 1, use_pos, src_vreg)) {
+			*mod_kind_out = 1;
+			*mod_shift_out = (unsigned)shift_amt;
+			*rhs_vreg_out = src_vreg;
+			*src_id_out = def_id;
+			return 1;
+		}
+	}
+
+	/* Matches ADD/SUB x, y, w, sxtw|uxtw for a single-use I64 SEXT/ZEXT of an I32 register. */
+	if ((use_inst->op == IR_ADD || use_inst->op == IR_SUB) &&
+	    use_inst->type == IR_I64 &&
+	    (def_inst->op == IR_SEXT || def_inst->op == IR_ZEXT) &&
+	    def_inst->type == IR_I64 &&
+	    def_inst->from_type == IR_I32 &&
+	    def_inst->a[0].kind == IR_OPD_VREG) {
+		src_vreg = def_inst->a[0].u.vreg;
+		if (src_vreg != cand_rhs &&
+		    !a64_alu_has_redef(block, def_pos + 1, use_pos, src_vreg)) {
+			*mod_kind_out = (def_inst->op == IR_SEXT) ? 2U : 3U;
+			*mod_shift_out = 0;
+			*rhs_vreg_out = src_vreg;
+			*src_id_out = def_id;
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Finds single-use SHL and SEXT/ZEXT operands that fold into ADD/SUB/AND/ORR/EOR within a block. */
+static void
+a64_find_folded_alu(
+	struct a64_isel *isel,
+	const unsigned *definition_count,
+	const struct ir_inst *const *definition,
+	const uint32_t *definition_block,
+	const uint32_t *definition_pos)
+{
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t pos;
+	uint32_t inst_id;
+	uint32_t src_id;
+	ir_vreg cand_rhs;
+	ir_vreg rhs_vreg;
+	unsigned mod_kind;
+	unsigned mod_shift;
+	unsigned char swap;
+	int matched;
+
+	func = isel->func;
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (pos = 0;
+		     pos < inst_count;
+		     pos++) {
+			inst_id = isel->block_inst_base[block_number] + pos;
+			if (isel->folded_inst[inst_id] != 0)
+				continue;
+
+			inst = ir_inst_at(block, pos);
+			if (inst->op != IR_ADD && inst->op != IR_SUB &&
+			    inst->op != IR_AND && inst->op != IR_OR && inst->op != IR_XOR)
+				continue;
+
+			if (inst->a[0].kind != IR_OPD_VREG || inst->a[1].kind != IR_OPD_VREG)
+				continue;
+
+			mod_kind = 0;
+			mod_shift = 0;
+			rhs_vreg = 0;
+			src_id = 0;
+			swap = 0;
+			cand_rhs = inst->a[1].u.vreg;
+			matched = a64_match_alu_mod(isel, definition_count, definition, definition_block, definition_pos, block_number, pos, inst, cand_rhs, &mod_kind, &mod_shift, &rhs_vreg, &src_id);
+			if (!matched && inst->op != IR_SUB) {
+				cand_rhs = inst->a[0].u.vreg;
+				matched = a64_match_alu_mod(isel, definition_count, definition, definition_block, definition_pos, block_number, pos, inst, cand_rhs, &mod_kind, &mod_shift, &rhs_vreg, &src_id);
+				if (matched)
+					swap = 1;
+			}
+
+			if (!matched)
+				continue;
+
+			isel->folded_inst[src_id] = 1;
+			isel->alu_mod_kind[inst_id] = (unsigned char)mod_kind;
+			isel->alu_mod_shift[inst_id] = (unsigned char)mod_shift;
+			isel->alu_mod_rhs[inst_id] = rhs_vreg;
+			isel->alu_swap[inst_id] = swap;
+			isel->use_count[cand_rhs]--;
+			isel->use_count[rhs_vreg]++;
 		}
 	}
 }
@@ -1122,6 +1394,10 @@ a64_lower_block(
 {
 	const struct ir_inst *inst;
 	const struct ir_inst *next;
+	const struct ir_inst *third;
+	const struct ir_operand *tb_val;
+	unsigned tb_bit;
+	uint32_t tb_opcode;
 	uint32_t inst_count;
 	uint32_t inst_number;
 	int fused;
@@ -1134,10 +1410,25 @@ a64_lower_block(
 	for (inst_number = 0;
 	     inst_number < inst_count;
 	     inst_number++) {
+		isel->current_inst_id = isel->block_inst_base[block->index] + inst_number;
+		if (isel->folded_inst != NULL && isel->folded_inst[isel->current_inst_id] != 0)
+			continue;
+
 		inst = ir_inst_at(block, inst_number);
 		next = NULL;
 		if (inst_number + 1 < inst_count)
 			next = ir_inst_at(block, inst_number + 1);
+
+		third = NULL;
+		if (inst_number + 2 < inst_count)
+			third = ir_inst_at(block, inst_number + 2);
+
+		/* Fuses (x & 2^k) == 0 / != 0 immediately before a conditional branch into TBZ / TBNZ. */
+		if (a64_test_branch_and_fused(isel, inst, next, third, &tb_val, &tb_bit, &tb_opcode)) {
+			a64_lower_test_branch_and(isel, tb_val, inst->type, tb_bit, tb_opcode, third);
+			inst_number += 2;
+			continue;
+		}
 
 		a64_lower_inst(isel, inst, next);
 
@@ -2078,6 +2369,11 @@ a64_lower_binary(
 	uint32_t opcode;
 	uint32_t other_opcode;
 	int encodable;
+	unsigned mod_kind;
+	unsigned mod_shift;
+	unsigned rhs_size;
+	unsigned ext_mode;
+	struct cg_inst *alu_inst;
 
 	result = isel->vreg_map[inst->result];
 	size = a64_reg_size(inst->type);
@@ -2094,8 +2390,14 @@ a64_lower_binary(
 
 	left = a64_value(isel, first, inst->type);
 
-	/* A product has no immediate form. */
+	/* A product has no immediate form; small constant factors strength-reduce under fold-load. */
 	if (inst->op == IR_MUL || inst->op == IR_MULHU || inst->op == IR_MULHS) {
+		if (inst->op == IR_MUL &&
+		    (isel->func->passes & IR_PASS_FOLD_LOAD) != 0 &&
+		    second->kind == IR_OPD_IMM &&
+		    a64_lower_mul_const(isel, result, left, inst->type, size, second->u.imm))
+			return;
+
 		right = a64_value(isel, second, inst->type);
 		opcode = A64_MUL;
 		if (inst->op == IR_MULHU)
@@ -2104,6 +2406,41 @@ a64_lower_binary(
 			opcode = A64_SMULH;
 
 		a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
+		return;
+	}
+
+	/* Folded shifted or extended second register operand (ADD/SUB/AND/ORR/EOR). */
+	if (isel->alu_mod_kind != NULL && isel->alu_mod_kind[isel->current_inst_id] != 0) {
+		mod_kind = isel->alu_mod_kind[isel->current_inst_id];
+		mod_shift = isel->alu_mod_shift[isel->current_inst_id];
+		if (isel->alu_swap[isel->current_inst_id] != 0)
+			left = a64_value(isel, &inst->a[1], inst->type);
+		else
+			left = a64_value(isel, &inst->a[0], inst->type);
+
+		right = isel->vreg_map[isel->alu_mod_rhs[isel->current_inst_id]];
+		opcode = A64_ADD;
+		if (inst->op == IR_SUB)
+			opcode = A64_SUB;
+		else if (inst->op == IR_AND)
+			opcode = A64_AND;
+		else if (inst->op == IR_OR)
+			opcode = A64_ORR;
+		else if (inst->op == IR_XOR)
+			opcode = A64_EOR;
+
+		rhs_size = (mod_kind >= 2U) ? 4U : size;
+		ext_mode = CG_MEM_EXT_NONE;
+		if (mod_kind == 2U)
+			ext_mode = CG_MEM_EXT_SXTW;
+		else if (mod_kind == 3U)
+			ext_mode = CG_MEM_EXT_UXTW;
+
+		alu_inst = a64_append(isel, opcode, 4);
+		alu_inst->op[0] = cg_opd_reg(result, size);
+		alu_inst->op[1] = cg_opd_reg(left, size);
+		alu_inst->op[2] = cg_opd_reg(right, rhs_size);
+		alu_inst->op[3] = cg_opd_imm((int64_t)mod_shift, ext_mode);
 		return;
 	}
 
@@ -2167,6 +2504,83 @@ a64_lower_binary(
 		opcode = A64_EOR;
 
 	a64_emit3(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_reg(right, size));
+}
+
+/* Lowers constant multiplication by 0, 1, -1, 2^n, 2^n + 1 (3, 5, 9, ...) or 2^n - 1 in at most two instructions. */
+static int
+a64_lower_mul_const(
+	struct a64_isel *isel,
+	cg_reg result,
+	cg_reg left,
+	enum ir_type type,
+	unsigned size,
+	uint64_t imm)
+{
+	uint64_t c;
+	uint64_t type_mask;
+	unsigned bit_width;
+	unsigned shift_n;
+	struct cg_inst *add_inst;
+	cg_reg tmp;
+
+	bit_width = (size == 8) ? 64U : 32U;
+	type_mask = a64_type_mask(type);
+	c = imm & type_mask;
+
+	if (c == 0) {
+		a64_move_constant(isel, result, 0, size);
+		return 1;
+	}
+
+	if (c == 1) {
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(left, size));
+		return 1;
+	}
+
+	if (c == type_mask) {
+		a64_emit2(isel, A64_NEG, cg_opd_reg(result, size), cg_opd_reg(left, size));
+		return 1;
+	}
+
+	if ((c & (c - 1U)) == 0) {
+		shift_n = 0;
+		while ((c >> shift_n) > 1U)
+			shift_n++;
+		if (shift_n < bit_width) {
+			a64_emit3(isel, A64_LSL, cg_opd_reg(result, size), cg_opd_reg(left, size), cg_opd_imm((int64_t)shift_n, size));
+			return 1;
+		}
+	}
+
+	/* Constant 3, 5, 9 (and any 2^n + 1): add r, a, a, lsl #n (1 instruction). */
+	if (c > 2 && ((c - 1U) & (c - 2U)) == 0) {
+		shift_n = 0;
+		while (((c - 1U) >> shift_n) > 1U)
+			shift_n++;
+		if (shift_n >= 1 && shift_n < bit_width) {
+			add_inst = a64_append(isel, A64_ADD, 4);
+			add_inst->op[0] = cg_opd_reg(result, size);
+			add_inst->op[1] = cg_opd_reg(left, size);
+			add_inst->op[2] = cg_opd_reg(left, size);
+			add_inst->op[3] = cg_opd_imm((int64_t)shift_n, CG_MEM_EXT_NONE);
+			return 1;
+		}
+	}
+
+	/* Constant 2^n - 1 (3 <= n < bit_width): lsl + sub (2 instructions, never more than movz + mul). */
+	if (c >= 7 && c < type_mask && ((c + 1U) & c) == 0) {
+		shift_n = 0;
+		while (((c + 1U) >> shift_n) > 1U)
+			shift_n++;
+		if (shift_n >= 3 && shift_n < bit_width) {
+			tmp = a64_new_register(isel, A64_CLASS_GPR);
+			a64_emit3(isel, A64_LSL, cg_opd_reg(tmp, size), cg_opd_reg(left, size), cg_opd_imm((int64_t)shift_n, size));
+			a64_emit3(isel, A64_SUB, cg_opd_reg(result, size), cg_opd_reg(tmp, size), cg_opd_reg(left, size));
+			return 1;
+		}
+	}
+
+	return 0;
 }
 
 /* Lowers a negation or a bitwise complement. */
@@ -2413,6 +2827,177 @@ a64_extend_for_compare(
 	}
 }
 
+/*
+ * Tells whether an IR_AND, the following IR_ICMP against zero, and the
+ * following IR_CBR fuse into a single TBZ or TBNZ instruction.
+ *
+ * Values referenced: [ARMARM] "TBZ" and "TBNZ" (single-bit test and branch).
+ */
+static int
+a64_test_branch_and_fused(
+	const struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next,
+	const struct ir_inst *third,
+	const struct ir_operand **val_op_out,
+	unsigned *bit_out,
+	uint32_t *opcode_out)
+{
+	const struct ir_operand *val_op;
+	uint64_t mask;
+	uint64_t bits;
+	unsigned bit;
+	int has_zero;
+
+	if ((isel->func->passes & IR_PASS_TEST_BRANCH) == 0)
+		return 0;
+
+	if (inst->op != IR_AND || (inst->type != IR_I32 && inst->type != IR_I64) || inst->result == 0)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	if (next == NULL || next->op != IR_ICMP || next->type != inst->type)
+		return 0;
+
+	if (next->cond != IR_EQ && next->cond != IR_NE)
+		return 0;
+
+	if (!a64_branch_fused(isel, next, third))
+		return 0;
+
+	/* Finds the power-of-two mask operand in the AND. */
+	mask = a64_type_mask(inst->type);
+	bits = 0;
+	val_op = NULL;
+	if (inst->a[1].kind == IR_OPD_IMM) {
+		bits = inst->a[1].u.imm & mask;
+		val_op = &inst->a[0];
+	} else if (inst->a[0].kind == IR_OPD_IMM) {
+		bits = inst->a[0].u.imm & mask;
+		val_op = &inst->a[1];
+	}
+
+	if (bits == 0 || (bits & (bits - 1)) != 0 || val_op == NULL)
+		return 0;
+
+	/* Verifies the comparison tests the AND result against zero. */
+	has_zero = 0;
+	if (next->a[0].kind == IR_OPD_VREG && next->a[0].u.vreg == inst->result &&
+	    next->a[1].kind == IR_OPD_IMM && (next->a[1].u.imm & mask) == 0)
+		has_zero = 1;
+	else if (next->a[1].kind == IR_OPD_VREG && next->a[1].u.vreg == inst->result &&
+		 next->a[0].kind == IR_OPD_IMM && (next->a[0].u.imm & mask) == 0)
+		has_zero = 1;
+
+	if (!has_zero)
+		return 0;
+
+	bit = 0;
+	while ((bits >> bit) > 1)
+		bit++;
+
+	*val_op_out = val_op;
+	*bit_out = bit;
+	*opcode_out = (next->cond == IR_EQ) ? A64_TBZ : A64_TBNZ;
+	return 1;
+}
+
+/* Lowers a fused (x & 2^k) == 0 / != 0 branch using TBZ or TBNZ. */
+static void
+a64_lower_test_branch_and(
+	struct a64_isel *isel,
+	const struct ir_operand *val_op,
+	enum ir_type type,
+	unsigned bit,
+	uint32_t opcode,
+	const struct ir_inst *branch)
+{
+	cg_reg reg;
+	unsigned reg_size;
+
+	reg = a64_value(isel, val_op, type);
+	reg_size = (bit >= 32) ? 8U : 4U;
+	a64_emit3(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_imm((int64_t)bit, 4), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+	a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+}
+
+/*
+ * Tries lowering a fused comparison against zero directly to CBZ/CBNZ or sign-bit TBZ/TBNZ.
+ *
+ * Values referenced: [ARMARM] "CBZ", "CBNZ", "TBZ" and "TBNZ".
+ */
+static int
+a64_lower_test_branch_icmp(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *branch)
+{
+	const struct ir_operand *val_op;
+	enum ir_cond cond;
+	uint64_t mask;
+	cg_reg reg;
+	uint32_t opcode;
+	unsigned reg_size;
+	unsigned bit;
+
+	if (branch == NULL || (isel->func->passes & IR_PASS_TEST_BRANCH) == 0)
+		return 0;
+
+	mask = a64_type_mask(inst->type);
+	val_op = NULL;
+	cond = inst->cond;
+	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & mask) == 0) {
+		val_op = &inst->a[0];
+	} else if (inst->a[0].kind == IR_OPD_IMM && (inst->a[0].u.imm & mask) == 0 && inst->a[1].kind == IR_OPD_VREG) {
+		val_op = &inst->a[1];
+		if (cond == IR_SLT)
+			cond = IR_SGT;
+		else if (cond == IR_SGE)
+			cond = IR_SLE;
+		else if (cond == IR_SGT)
+			cond = IR_SLT;
+		else if (cond == IR_SLE)
+			cond = IR_SGE;
+	}
+
+	if (val_op == NULL)
+		return 0;
+
+	/* x == 0 / x != 0 uses CBZ/CBNZ for I32/I64, and for I8/I16 only when upper bits are known zero. */
+	if (cond == IR_EQ || cond == IR_NE) {
+		if (inst->type == IR_I32 || inst->type == IR_I64) {
+			reg_size = a64_reg_size(inst->type);
+		} else if (isel->vreg_widths != NULL &&
+			   val_op->kind == IR_OPD_VREG &&
+			   isel->vreg_widths[val_op->u.vreg] <= ir_type_size(inst->type) * 8U) {
+			reg_size = 4U;
+		} else {
+			return 0;
+		}
+
+		reg = a64_value(isel, val_op, inst->type);
+		opcode = (cond == IR_EQ) ? A64_CBZ : A64_CBNZ;
+		a64_emit2(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+		return 1;
+	}
+
+	/* Signed x < 0 / x >= 0 on I32/I64 tests the sign bit directly with TBNZ/TBZ. */
+	if ((cond == IR_SLT || cond == IR_SGE) && (inst->type == IR_I32 || inst->type == IR_I64)) {
+		bit = (inst->type == IR_I64) ? 63U : 31U;
+		reg_size = (inst->type == IR_I64) ? 8U : 4U;
+		reg = a64_value(isel, val_op, inst->type);
+		opcode = (cond == IR_SLT) ? A64_TBNZ : A64_TBZ;
+		a64_emit3(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_imm((int64_t)bit, 4), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+		return 1;
+	}
+
+	return 0;
+}
+
 /* Lowers an integer comparison, fused with its branch when it is next. */
 static void
 a64_lower_icmp(
@@ -2427,6 +3012,9 @@ a64_lower_icmp(
 	unsigned cond;
 	int is_signed;
 	int64_t value;
+
+	if (a64_lower_test_branch_icmp(isel, inst, branch))
+		return;
 
 	size = a64_reg_size(inst->type);
 	cond = a64_icmp_condition[inst->cond - IR_EQ];
@@ -2541,6 +3129,34 @@ a64_lower_int_conversion(
 	a64_emit2(isel, opcode, cg_opd_reg(result, size), cg_opd_reg(source, 4));
 }
 
+/*
+ * Returns the MIR memory operand for a LOAD or STORE at inst_id, using its
+ * folded base + index * scale + extend form when present.
+ */
+struct cg_operand
+a64_load_store_address(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	uint32_t inst_id,
+	unsigned size)
+{
+	const struct cg_mem_form *form;
+	struct cg_operand memory;
+
+	if (isel->mem_form != NULL && isel->mem_form[inst_id].scale != 0) {
+		form = &isel->mem_form[inst_id];
+		memory = cg_opd_mem(isel->vreg_map[form->base],
+				    isel->vreg_map[form->index],
+				    form->scale,
+				    form->disp,
+				    size);
+		memory.u.mem.extend = form->extend;
+		return memory;
+	}
+
+	return a64_address(isel, &inst->a[0], inst->offset, size);
+}
+
 /* Lowers a load of each size. */
 static void
 a64_lower_load(
@@ -2555,7 +3171,7 @@ a64_lower_load(
 	access = ir_type_size(inst->type);
 
 	/* The loaded byte, halfword or word fills the low bits of the register and clears the rest. */
-	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+	memory = a64_load_store_address(isel, inst, isel->current_inst_id, access);
 	a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
 }
 
@@ -2570,6 +3186,9 @@ a64_load_extend_fused(
 		return 0;
 
 	if (next == NULL || inst->op != IR_LOAD || ir_type_is_float(inst->type) || inst->result == 0)
+		return 0;
+
+	if (isel->folded_inst != NULL && isel->folded_inst[isel->current_inst_id + 1] != 0)
 		return 0;
 
 	if (next->op != IR_ZEXT && next->op != IR_SEXT)
@@ -2599,7 +3218,7 @@ a64_lower_load_extend(
 
 	result = isel->vreg_map[next->result];
 	access = ir_type_size(inst->type);
-	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+	memory = a64_load_store_address(isel, inst, isel->current_inst_id, access);
 
 	/* Zero-extending loads always target a w register, clearing bits 32..63 as well. */
 	if (next->op == IR_ZEXT) {
@@ -2626,7 +3245,7 @@ a64_lower_store(
 
 	access = ir_type_size(inst->type);
 	size = a64_reg_size(inst->type);
-	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+	memory = a64_load_store_address(isel, inst, isel->current_inst_id, access);
 
 	/* A zero is stored from the zero register. */
 	mask = a64_type_mask(inst->type);

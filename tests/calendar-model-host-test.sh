@@ -22,7 +22,7 @@ C=$ROOT/userland/desktop/calendar
 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror \
 	-I"$WORK/inc" -I"$ROOT" -I"$C" -I"$ROOT/userland/desktop/libkeiland/ui" \
 	"$ROOT/tests/calendar-model-host-test.c" "$C/model.c" "$C/store.c" "$C/date.c" \
-	"$C/core/event.c" "$C/core/event-ics.c" "$C/core/folder.c" "$C/core/ical.c" "$C/core/recur.c" \
+	"$C/core/event.c" "$C/core/event-ics.c" "$C/core/folder.c" "$C/core/alarm.c" "$C/core/ical.c" "$C/core/recur.c" \
 	"$C/core/zone.c" "$C/core/zone-data.c" "$C/core/windows-zones.c" -pthread -o "$WORK/calendar-model-host-test" || exit 2
 
 folder=$(mktemp -d "$WORK/data.XXXXXX") || exit 2

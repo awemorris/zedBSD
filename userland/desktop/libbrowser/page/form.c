@@ -63,14 +63,19 @@
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
 
+/* How near a slider's thumb is held by a tick (CSS pixels), and the most ticks looked at. */
+#define FORM_RANGE_SNAP		5
+#define FORM_RANGE_TICKS	1000
+
 /* How far a finger on a slider goes before its way is known and the value follows it (pixels of the view, the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
 #define FORM_RANGE_SLOP 8
 #define FORM_RANGE_PROBE 64
 
-/* How a text goes into a control: typed or pasted. */
+/* How a text goes into a control: typed, pasted or dropped. */
 enum form_text {
 	FORM_TEXT_TYPED,
-	FORM_TEXT_PASTED
+	FORM_TEXT_PASTED,
+	FORM_TEXT_DROPPED
 };
 
 /* The editing a key asks of a text control. */
@@ -199,12 +204,13 @@ static int form_number_step(struct page *page, struct dom_element *element, int 
 static int form_edit_of(const char *key, unsigned modifiers);
 static const char *form_removal(int edit);
 static int form_type(struct page *page, struct dom_element *element, const struct wb_units *text);
+static int form_paste(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_fit(struct dom_element *element, const struct wb_units *value, size_t start, size_t end, struct wb_units *typed);
 static int form_splice(struct dom_element *element, struct wb_units *value, size_t start, size_t end, const uint16_t *data, size_t length);
-static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
+static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, const char *break_type);
 static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
 static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
@@ -281,6 +287,7 @@ static int form_range_upright(struct page *page, const struct dom_element *eleme
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
 static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
+static int form_range_snap(struct dom_element *element, const struct layout_box *box, const struct layout_range *range_box, double along, double *ratio);
 
 /*
  * What is selected in a text control, as UTF-16 into units, which it
@@ -597,7 +604,7 @@ page_control_insert_text(
 
 	/* Handles an empty string: deletes any active selection and fires input with empty string data. */
 	if (text == NULL || text->length == 0) {
-		error = form_exec_insert_chunk(page, element, NULL, 0, 0);
+		error = form_exec_insert_chunk(page, element, NULL, 0, NULL);
 		return error;
 	}
 
@@ -614,7 +621,7 @@ page_control_insert_text(
 			error = wb_units_append(&normalized, &unit, 1);
 		}
 		if (error == 0)
-			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, 0);
+			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, NULL);
 		wb_units_release(&normalized);
 		return error;
 	}
@@ -635,7 +642,7 @@ page_control_insert_text(
 			index++;
 		segment_length = index - segment_start;
 		if (segment_length > 0) {
-			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, 0);
+			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, NULL);
 			if (error != 0)
 				return error;
 			continue;
@@ -646,12 +653,67 @@ page_control_insert_text(
 			index += 2U;
 		else
 			index++;
-		error = form_exec_insert_chunk(page, element, &line_feed, 1, 1);
+		error = form_exec_insert_chunk(page, element, &line_feed, 1, "insertText");
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the control text insertion completed. */
+	return 0;
+}
+
+/*
+ * Breaks the line in a text control for execCommand('insertParagraph') and
+ * ('insertLineBreak'), input_type being the one its input event tells.
+ *
+ * Finishes any active composition first and skips beforeinput.  A textarea
+ * takes a line break in place of what is selected; a field of one line takes
+ * nothing, yet the command is handled.
+ */
+int
+page_control_break(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type,
+	int *done)
+{
+	static const uint16_t line_feed = 0x0aU;
+	int types;
+	int keeps;
+	int kind;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before inserting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Only a textarea has lines. */
+	*done = 1;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA)
+		return 0;
+
+	/* The line break, in place of what is selected. */
+	error = form_exec_insert_chunk(page, element, &line_feed, 1, input_type);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the textarea holds the line break. */
 	return 0;
 }
 
@@ -737,6 +799,145 @@ page_control_paste(
 	const struct wb_units *text)
 {
 	struct dom_element *element;
+	int error;
+
+	/* The control with the focus now (a paste listener may have moved it), in the document the paste was for. */
+	element = form_editable(page);
+	if (element == NULL || element->node.document != document)
+		return 0;
+
+	/* The text goes in. */
+	error = form_paste(page, element, text, FORM_TEXT_PASTED);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is pasted, or the page refused it. */
+	return 0;
+}
+
+/* Tells whether a drag of text can be dropped into an element: a text control that takes typing. */
+int
+page_control_drops(
+	const struct dom_element *element)
+{
+	return form_types(element);
+}
+
+/*
+ * Gives the offset of a text control's value nearest a point of the document,
+ * where a drop there would land; *found is 0 for a control with no place
+ * (not drawn).
+ */
+int
+page_control_place(
+	struct page *page,
+	struct dom_element *element,
+	int x,
+	int y,
+	size_t *offset,
+	int *found)
+{
+	struct form_place place;
+	int error;
+
+	/* The boundary under the point. */
+	*offset = 0;
+	error = form_place_of(page, element, x, y, &place, found);
+	if (error != 0)
+		return error;
+	if (*found)
+		*offset = place.offset;
+
+	/* Succeeded: the place is told. */
+	return 0;
+}
+
+/*
+ * Puts the text of a drag into the focused text control at an offset of its
+ * value (nothing when the control is not the focused one that takes typing),
+ * as a paste goes in but with insertFromDrop, and selects what went in.
+ */
+int
+page_control_drop(
+	struct page *page,
+	struct dom_element *element,
+	size_t offset,
+	const struct wb_units *text)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t length_before;
+	size_t length_after;
+	size_t start;
+	size_t end;
+	int backward;
+	int keeps;
+	int error;
+
+	/* Only the control that has the focus and takes typing. */
+	if (element != form_editable(page))
+		return 0;
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+
+	/* What an input method was composing goes into the value first. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	error = form_compose_finish(page, element);
+
+	/* The caret where the drop landed. */
+	wb_units_init(&value);
+	if (error == 0)
+		error = dom_control_value(element, &value);
+	length_before = value.length;
+	if (offset > length_before)
+		offset = length_before;
+	if (error == 0)
+		dom_control_collapse(control, offset);
+
+	/* The text goes in there. */
+	if (error == 0)
+		error = form_paste(page, element, text, FORM_TEXT_DROPPED);
+
+	/* What went in is selected, when the listeners left the value and the caret as the insert made them. */
+	keeps = 0;
+	if (error == 0)
+		keeps = form_keeps_focus(page, element);
+	if (keeps)
+		error = dom_control_value(element, &value);
+	if (keeps && error == 0) {
+		length_after = value.length;
+		dom_control_selection(control, length_after, &start, &end, &backward);
+		if (length_after > length_before && start == end && end == offset + (length_after - length_before)) {
+			dom_control_select(control, offset, end, 0);
+			page->focus_generation++;
+			error = bind_text_selection_tell(page_input_window(page, &element->node), element, BIND_TEXT_TELL_SELECT | BIND_TEXT_TELL_CHANGED);
+		}
+	}
+	wb_units_release(&value);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is dropped, or the page refused it. */
+	return 0;
+}
+
+/*
+ * Puts copied or dragged text into a text control (FORM_TEXT_PASTED or
+ * FORM_TEXT_DROPPED): beforeinput and textInput offer the text as it is, and
+ * a field gets a space for each line break.
+ */
+static int
+form_paste(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text,
+	int how)
+{
+	const char *input_type;
 	struct wb_units line;
 	size_t index;
 	uint16_t unit;
@@ -745,10 +946,10 @@ page_control_paste(
 	int kind;
 	int error;
 
-	/* The control with the focus now (a paste listener may have moved it), in the document the paste was for. */
-	element = form_editable(page);
-	if (element == NULL || element->node.document != document)
-		return 0;
+	/* The name the events give the edit. */
+	input_type = "insertFromPaste";
+	if (how == FORM_TEXT_DROPPED)
+		input_type = "insertFromDrop";
 
 	/* What an input method was composing goes into the value first. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -759,7 +960,7 @@ page_control_paste(
 	/* beforeinput, then textInput. */
 	canceled = 0;
 	if (error == 0)
-		error = form_before(page, element, "insertFromPaste", text, 0, &canceled);
+		error = form_before(page, element, input_type, text, 0, &canceled);
 	keeps = form_keeps_focus(page, element);
 	if (error == 0 && !canceled && keeps)
 		error = form_offer(page, element, text, &canceled);
@@ -781,14 +982,14 @@ page_control_paste(
 
 		/* The text goes in. */
 		if (error == 0)
-			error = form_insert(page, element, &line, FORM_TEXT_PASTED);
+			error = form_insert(page, element, &line, how);
 	}
 	wb_units_release(&line);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is pasted, or the page refused it. */
+	/* Succeeded: the text is in, or the page refused it. */
 	return 0;
 }
 
@@ -1050,10 +1251,19 @@ page_edit_key(
 	if (*handled)
 		return 0;
 
+	/* The arrows open the list of a field's (or a color input's) suggestions, when it has a row to show. */
+	if (key != NULL && held == 0U && (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0)) {
+		error = page_suggest_arrow(page, page_focused_element(page), handled);
+		if (error != 0)
+			return error;
+		if (*handled)
+			return 0;
+	}
+
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
-		error = page_editing_key(page, key, text, modifiers, handled);
+		error = page_editing_key(page, key, letter, text, modifiers, handled);
 		if (error != 0)
 			return error;
 
@@ -1841,7 +2051,10 @@ page_compose_context(
 			error = wb_units_to_utf8(value.data, before, text);
 			if (error == 0) {
 				*caret = text->length;
-				error = wb_units_to_utf8(value.data + before, value.length - before, text);
+
+				/* An empty value has no storage to point into. */
+				if (value.length > before)
+					error = wb_units_to_utf8(value.data + before, value.length - before, text);
 			}
 		}
 
@@ -2177,6 +2390,36 @@ page_edit_commit(
 		return error;
 
 	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/*
+ * Replaces a text control's whole value with a choice of the person's (a
+ * suggestion), as one edit undo takes back; no event is fired.  Returns 0 or
+ * an error number.
+ */
+int
+page_control_replace_value(
+	struct page *page,
+	struct dom_element *element,
+	const uint16_t *units,
+	size_t length)
+{
+	struct wb_units value;
+	int error;
+
+	/* The value it has, which goes. */
+	if (dom_control_of(element) == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = form_replace(page, element, BIND_EDIT_PASTE, &value, 0, value.length, units, length);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the control holds the new value. */
 	return 0;
 }
 
@@ -4135,7 +4378,7 @@ form_insert(
 
 	/* How the undo keeps the edit: pasted text apart, a lone line break as one. */
 	edit = BIND_EDIT_INSERT;
-	if (how == FORM_TEXT_PASTED) {
+	if (how != FORM_TEXT_TYPED) {
 		edit = BIND_EDIT_PASTE;
 	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
 		edit = BIND_EDIT_LINE_BREAK;
@@ -4156,6 +4399,8 @@ form_insert(
 	/* The page hears of the change: a line break, the text put in, or only what was selected taken away. */
 	if (how == FORM_TEXT_PASTED) {
 		error = form_changed(page, element, "insertFromPaste", typed.data, typed.length, 0, &stood);
+	} else if (how == FORM_TEXT_DROPPED) {
+		error = form_changed(page, element, "insertFromDrop", typed.data, typed.length, 0, &stood);
 	} else if (typed.length == 0) {
 		error = form_changed(page, element, "deleteContentBackward", NULL, 0, 0, &stood);
 	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
@@ -4282,16 +4527,18 @@ form_splice(
 	return 0;
 }
 
-/* Inserts one text chunk into a text control for execCommand('insertText'). */
+/* Inserts one text chunk into a text control for a script's command; break_type is NULL for text, else the inputType a line break tells. */
 static int
 form_exec_insert_chunk(
 	struct page *page,
 	struct dom_element *element,
 	const uint16_t *data,
 	size_t length,
-	int is_newline)
+	const char *break_type)
 {
 	static const uint16_t empty_unit[1] = { 0 };
+	const char *input_type;
+	int edit;
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
@@ -4344,7 +4591,13 @@ form_exec_insert_chunk(
 	/* Writes the new value and collapses the caret after the inserted text. */
 	form_selection_note(element, &stood);
 	inserted = typed.length;
-	error = form_replace(page, element, is_newline ? BIND_EDIT_LINE_BREAK : BIND_EDIT_INSERT, &value, caret, end, typed.data, typed.length);
+	edit = BIND_EDIT_INSERT;
+	input_type = "insertText";
+	if (break_type != NULL) {
+		edit = BIND_EDIT_LINE_BREAK;
+		input_type = break_type;
+	}
+	error = form_replace(page, element, edit, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
 		wb_units_release(&typed);
@@ -4353,7 +4606,7 @@ form_exec_insert_chunk(
 
 	/* Reveals the caret in a textarea and fires input. */
 	form_textarea_reveal(page, element);
-	if (is_newline) {
+	if (break_type != NULL) {
 		event_data = NULL;
 		inserted = 0;
 	} else if (inserted > 0) {
@@ -4361,7 +4614,7 @@ form_exec_insert_chunk(
 	} else {
 		event_data = empty_unit;
 	}
-	error = form_changed(page, element, "insertText", event_data, inserted, 0, &stood);
+	error = form_changed(page, element, input_type, event_data, inserted, 0, &stood);
 	wb_units_release(&typed);
 	if (error != 0)
 		return error;
@@ -5250,8 +5503,10 @@ form_changed(
 
 	/* input is told when somebody hears it. */
 	skipped = bind_event_skip(window, &element->node, "input");
-	if (skipped)
+	if (skipped) {
+		page_suggest_edited(page, element);
 		return 0;
+	}
 
 	/* input, which bubbles, is composed and cannot be canceled. */
 	memset(&input, 0, sizeof(input));
@@ -5263,6 +5518,9 @@ form_changed(
 	error = bind_fire_input_event(window, &element->node, &input, &canceled);
 	if (error != 0)
 		return error;
+
+	/* The field's suggestions follow what it holds now. */
+	page_suggest_edited(page, element);
 
 	/* Succeeded: the page heard of it. */
 	return 0;
@@ -8346,6 +8604,11 @@ form_range_point(
 	if (range_box.reversed)
 		ratio = 1.0 - ratio;
 
+	/* A tick close by holds the thumb. */
+	error = form_range_snap(element, box, &range_box, along, &ratio);
+	if (error != 0)
+		return error;
+
 	/* The value there (the ends weighed apart, as two ends far apart have no finite distance), rounded to a step, and input. */
 	error = dom_input_range(element, &range);
 	if (error != 0)
@@ -8355,6 +8618,42 @@ form_range_point(
 		return error;
 
 	/* Succeeded: the slider has the value under the point. */
+	return 0;
+}
+
+/*
+ * Takes a slider's ratio to the nearest tick of its datalist within 5 CSS
+ * pixels of where the thumb's middle goes (along, in layout units from the
+ * start of its way); ratio is left alone with none that near.
+ */
+static int
+form_range_snap(
+	struct dom_element *element,
+	const struct layout_box *box,
+	const struct layout_range *range_box,
+	double along,
+	double *ratio)
+{
+	double ratios[FORM_RANGE_TICKS];
+	double nearest;
+	double distance;
+	double place;
+	size_t count;
+	size_t index;
+	int error;
+
+	error = dom_range_ticks(element, ratios, FORM_RANGE_TICKS, &count);
+	if (error != 0 || count == 0U)
+		return error;
+	nearest = (double)layout_from_px((float)FORM_RANGE_SNAP * box->style->zoom_eff);
+	for (index = 0; index < count; index++) {
+		place = (range_box->reversed ? 1.0 - ratios[index] : ratios[index]) * (double)range_box->travel;
+		distance = fabs(place - along);
+		if (distance <= nearest) {
+			nearest = distance;
+			*ratio = ratios[index];
+		}
+	}
 	return 0;
 }
 

@@ -2632,6 +2632,19 @@ kl_system_machine_filesystems(
 }
 
 /* Not on Android. */
+int
+kl_system_machine_install(
+	const struct kl_system *system,
+	struct kl_machine_install *install)
+{
+	(void)system;
+	(void)install;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
 unsigned
 kl_system_machine_known(
 	const struct kl_system *system)
@@ -2698,6 +2711,21 @@ kl_system_machine_serial(
 
 	/* Not on Android. */
 	return 0;
+}
+
+/* Not on Android. */
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	(void)system;
+	(void)name;
+	(void)size;
+
+	/* Not on Android. */
+	return ENOTSUP;
 }
 
 /* Not on Android. */
@@ -4320,6 +4348,19 @@ kl_window_edit_state(
 }
 
 /* Not on Android. */
+const char *const *
+kl_window_drop_offer_types(
+	struct kl_window *window,
+	size_t *count)
+{
+	(void)window;
+
+	/* Not on Android. */
+	*count = 0U;
+	return NULL;
+}
+
+/* Not on Android. */
 void
 kl_window_finish_drop(
 	struct kl_window *window,
@@ -4510,6 +4551,27 @@ kl_window_receive_drop(
 	(void)data;
 	(void)length;
 	(void)type;
+
+	/* Not on Android. */
+	return ENOTSUP;
+}
+
+/* Not on Android. */
+int
+kl_window_receive_drop_type(
+	struct kl_window *window,
+	const char *type,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	(void)window;
+	(void)type;
+	(void)limit;
+
+	/* Nothing is given. */
+	*data = NULL;
+	*length = 0U;
 
 	/* Not on Android. */
 	return ENOTSUP;

@@ -1670,6 +1670,9 @@ ja_engine_remove_unit(
 	struct ja_core *core,
 	size_t at)
 {
+	/* A spelling the character was part of no longer stands for what is left. */
+	ja_engine_forget_letters(core, at, 1U);
+
 	memmove(core->units + at, core->units + at + 1U, (core->unit_count - at - 1U) * sizeof(core->units[0]));
 	core->unit_count--;
 
@@ -1677,6 +1680,42 @@ ja_engine_remove_unit(
 	if (core->unit_count == 0U) {
 		core->literal_latch = false;
 		memset(&core->left, 0, sizeof(core->left));
+	}
+}
+
+/*
+ * Forgets the letters typed of every character that shares a spelling with a
+ * character about to go, so that F9 and F10 write it as its kana rather than
+ * with letters that stood for the deleted part too.  A character that shares
+ * no spelling keeps its letters.
+ */
+void
+ja_engine_forget_letters(
+	struct ja_core *core,
+	size_t start,
+	size_t count)
+{
+	struct ja_unit *gone;
+	struct ja_unit *left;
+	size_t i;
+	size_t j;
+
+	/* Each character about to go, against each one that stays. */
+	for (i = start; i < start + count; i++) {
+		gone = &core->units[i];
+		for (j = 0U; j < core->unit_count; j++) {
+			if (j >= start && j < start + count)
+				continue;
+
+			/* The same spelling, and one of the two is a later character of it. */
+			left = &core->units[j];
+			if (left->spelling != gone->spelling)
+				continue;
+			if (!left->joined && !gone->joined)
+				continue;
+
+			memset(left->raw, 0, sizeof(left->raw));
+		}
 	}
 }
 

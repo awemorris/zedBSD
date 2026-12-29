@@ -18,6 +18,11 @@
  * with their neighbors.  Other pairs are classified from Unicode 15.1.0
  * LineBreak.txt and EastAsianWidth.txt tables and decided by adjacent
  * two-character UAX #14 rules.
+ *
+ * Thai and Lao write no spaces between words (UAX #14 class SA).  No
+ * dictionary is held: their letters break between the clusters of their
+ * writing (a leading vowel with its consonant, the vowels and tone marks with
+ * theirs), so a line may break inside a word at such a boundary.
  */
 
 #include "text/linebreak.h"
@@ -55,6 +60,8 @@ static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
 static int linebreak_is_quote(uint32_t c);
+static int linebreak_is_unspaced(uint32_t c);
+static int linebreak_cluster_break(uint32_t before, uint32_t after);
 
 /*
  * Tells whether a code point is collapsible whitespace (space, tab or line
@@ -87,6 +94,8 @@ text_break_between(
 	int space;
 	int quote_before;
 	int quote_after;
+	int unspaced_before;
+	int unspaced_after;
 	int allowed;
 
 	/* line-break: anywhere permits a soft wrap opportunity around every typographic character unit. */
@@ -122,6 +131,16 @@ text_break_between(
 	quote_after = linebreak_is_quote(after);
 	if (quote_before || quote_after)
 		return 0;
+
+	/* Two Thai or Lao letters break between the clusters of their writing (the range is tested first, so other text pays no more). */
+	if (after >= 0x0e00U && after <= 0x0effU) {
+		unspaced_before = linebreak_is_unspaced(raw_before);
+		unspaced_after = linebreak_is_unspaced(after);
+		if (unspaced_before && unspaced_after) {
+			allowed = linebreak_cluster_break(raw_before, after);
+			return allowed;
+		}
+	}
 
 	/* Evaluates the two-character UAX #14 rules for all remaining pairs. */
 	allowed = linebreak_pair_breaks(raw_before, after, nu_ctx, flags);
@@ -208,6 +227,8 @@ text_break_keep_all(
 	int cjk_after;
 	int letter_before;
 	int letter_after;
+	int unspaced_before;
+	int unspaced_after;
 
 	/* Only where a line may break anyway. */
 	may_break = text_break_between(before, after, flags);
@@ -220,6 +241,12 @@ text_break_keep_all(
 	/* After a space, a zero width space or a soft hyphen. */
 	space = text_is_space(raw_before);
 	if (space || raw_before == 0x200bU || raw_before == 0x00adU)
+		return 1;
+
+	/* Between the clusters of Thai or Lao, whose words no space keeps apart. */
+	unspaced_before = linebreak_is_unspaced(raw_before);
+	unspaced_after = linebreak_is_unspaced(after);
+	if (unspaced_before && unspaced_after)
 		return 1;
 
 	/* Beside a dash or CJK punctuation; the letters of a word stay together. */
@@ -929,6 +956,52 @@ linebreak_no_break_after(
 
 	/* Breaking after other classes is permitted under break-all. */
 	return 0;
+}
+
+/*
+ * Tells whether a code point is a letter or sign of a script that writes no
+ * spaces between words and breaks between its clusters: Thai or Lao (their
+ * digits and punctuation break as elsewhere).
+ */
+static int
+linebreak_is_unspaced(
+	uint32_t c)
+{
+	/* The Thai consonants, vowels and marks. */
+	if ((c >= 0x0e01U && c <= 0x0e3aU) || (c >= 0x0e40U && c <= 0x0e4eU))
+		return 1;
+
+	/* The Lao consonants, vowels and marks. */
+	if ((c >= 0x0e81U && c <= 0x0ec4U) || c == 0x0ec6U || (c >= 0x0ec8U && c <= 0x0eceU) || (c >= 0x0edcU && c <= 0x0edfU))
+		return 1;
+
+	/* Anything else has spaces or its own rules. */
+	return 0;
+}
+
+/*
+ * Tells whether a line may break between two Thai or Lao letters: between two
+ * clusters, never inside one.
+ */
+static int
+linebreak_cluster_break(
+	uint32_t before,
+	uint32_t after)
+{
+	/* A leading vowel stays with the consonant written after it. */
+	if ((before >= 0x0e40U && before <= 0x0e44U) || (before >= 0x0ec0U && before <= 0x0ec4U))
+		return 0;
+
+	/* Thai: the abbreviation sign, the vowels written after, above and below, the repetition sign and the tone marks stay with what is before. */
+	if (after == 0x0e2fU || (after >= 0x0e30U && after <= 0x0e3aU) || (after >= 0x0e45U && after <= 0x0e4eU))
+		return 0;
+
+	/* Lao: the same signs. */
+	if (after == 0x0eafU || (after >= 0x0eb0U && after <= 0x0ebdU) || after == 0x0ec6U || (after >= 0x0ec8U && after <= 0x0eceU))
+		return 0;
+
+	/* Anything else starts a cluster. */
+	return 1;
 }
 
 /* Tells whether a code point glues its neighbors together (UAX #14 LB8a, LB11, LB12). */

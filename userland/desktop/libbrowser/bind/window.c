@@ -475,6 +475,7 @@ bind_window_create(
 
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
+	realm->code_like = bind_trusted_code;
 	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
@@ -687,6 +688,9 @@ bind_window_detach(
 	/* Repeated retirement must not free state twice. */
 	if (window == NULL || window->detached)
 		return;
+
+	/* A document that held or asked for full screen gives it up in the documents around it. */
+	bind_window_fullscreen_gone(window);
 
 	/* Detached contexts no longer deliver tasks, jobs or observer callbacks. */
 	window->detached = 1;
@@ -4092,6 +4096,11 @@ window_define_globals(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
+	/* trustedTypes. */
+	error = bind_trusted_install(window);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
 	/* The callback-interface namespace supplies unsigned traversal constants. */
 	error = bind_traversal_install(window);
 	if (error != 0)
@@ -5105,6 +5114,7 @@ window_trace(
 	vm_heap_visit(heap, &window->validate_form);
 	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
+	vm_heap_visit(heap, &window->trusted_default);
 	vm_heap_visit(heap, &window->refresh_hook);
 	vm_heap_visit(heap, &window->storage_hook);
 	vm_heap_visit(heap, &window->nonce_reader);
@@ -5116,6 +5126,8 @@ window_trace(
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
+	vm_heap_visit(heap, &window->fullscreen_asker);
+	vm_heap_visit(heap, &window->fullscreen_leaver);
 	vm_heap_visit(heap, &window->close_hook);
 	for (held = 0; held < window->fullscreen_elements.count; held++)
 		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));

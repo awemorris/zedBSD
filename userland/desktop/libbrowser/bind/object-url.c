@@ -16,8 +16,9 @@
  * it and copies the bytes out.  The tables are per realm; the host asks the
  * window it gives, then the in-process frames below it whose origin that
  * window may reach (an object URL names its Blob for the documents of its own
- * origin only), and objectUrlRecord also searches the page's top window and
- * its reachable frames.
+ * origin only), or, with bind_object_url_bytes_within, the whole tree of a
+ * window above the one asking; objectUrlRecord also searches the page's top
+ * window and its reachable frames.
  *
  * A URL a script points something at is read as the script does it, not as it
  * is carried out: before one that names a Blob is revoked (native
@@ -157,6 +158,37 @@ bind_object_url_bytes(
 	question.url = url;
 	question.out = out;
 	return bind_frames_ask(window, object_url_bytes_ask, &question);
+}
+
+/*
+ * Copies the bytes of the Blob an object URL names, as bind_object_url_bytes does, looking in the tables of the tree of
+ * top (top's own first) as the window viewer asks: only the windows viewer may reach, those of its origin, are asked,
+ * also the ones beside or above it.  Returns what bind_object_url_bytes returns.
+ */
+int
+bind_object_url_bytes_within(
+	struct bind_window *viewer,
+	struct bind_window *top,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct object_url_question question;
+	int reachable;
+	int status;
+
+	/* The top window's own table first, when the asking one may reach it. */
+	reachable = bind_window_reachable(viewer, top);
+	if (reachable) {
+		status = object_url_bytes_of(top, url, out);
+		if (status != ENOENT)
+			return status;
+	}
+
+	/* Then the tables of the frames below the top that are of the asking window's origin. */
+	question.window = viewer;
+	question.url = url;
+	question.out = out;
+	return bind_frames_ask(top, object_url_bytes_ask, &question);
 }
 
 /* Asks one frame's window for the bytes (bind_frames_ask's question); a frame of another origin has none for the asking one. */

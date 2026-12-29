@@ -159,6 +159,7 @@ static int token_list_read(struct vm_realm *realm, struct dom_element *element, 
 static int token_list_write(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object *tokens);
 static int token_list_make(struct vm_realm *realm, vm_value this_value, unsigned kind, vm_value *result);
 static int token_list_element_this(struct vm_realm *realm, vm_value this_value, unsigned kind, struct dom_element **element);
+static unsigned token_list_slot(unsigned kind);
 static int token_list_assign(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, const vm_value *args, unsigned count);
 static int token_list_supported(const struct vm_string *token, const char *name);
 static int token_list_index(const struct vm_object *tokens, const struct vm_string *token, uint32_t *index);
@@ -433,9 +434,26 @@ token_list_element_this(
 	return 0;
 }
 
+/* Names the element's place that keeps the list of a kind: rel, sandbox and for share one, which no element has two of. */
+static unsigned
+token_list_slot(
+	unsigned kind)
+{
+	if (kind == TOKEN_LIST_CLASS)
+		return 0U;
+	if (kind == TOKEN_LIST_PART)
+		return 1U;
+	if (kind == TOKEN_LIST_BLOCKING)
+		return 3U;
+
+	/* Succeeded: one of rel, sandbox and for. */
+	return 2U;
+}
+
 /*
- * Makes the DOMTokenList of a kind over an element: it keeps the element's
- * object and the number of the kind.
+ * Gives the DOMTokenList of a kind over an element, the same object each time:
+ * the element keeps it once made, and it keeps the element's object and the
+ * number of the kind.
  */
 static int
 token_list_make(
@@ -447,6 +465,7 @@ token_list_make(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct vm_object *list;
+	unsigned slot;
 	size_t mark;
 	int status;
 
@@ -460,6 +479,13 @@ token_list_make(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* The element gives the same list every time. */
+	slot = token_list_slot(kind);
+	if (element->token_lists[slot] != NULL) {
+		*result = vm_value_cell(element->token_lists[slot]);
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+
 	/* The list, which keeps the element's object. */
 	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_TOKEN_LIST]);
 	if (list == NULL)
@@ -468,6 +494,10 @@ token_list_make(
 	list->reserved = kind;
 	list->internal = this_value;
 	list->native_operations = &token_list_native;
+
+	/* The element keeps it. */
+	element->token_lists[slot] = list;
+	dom_node_barrier(&element->node, list);
 
 	/* Succeeded: the list. */
 	*result = vm_value_cell(list);
@@ -531,26 +561,11 @@ bind_part_list_get(
 	unsigned count,
 	vm_value *result)
 {
-	struct dom_element *element;
-	int status;
-
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = token_list_element_this(realm, this_value, TOKEN_LIST_PART, &element);
-	if (status != 0)
-		return status;
-	if (element->part_list != NULL) {
-		*result = vm_value_cell(element->part_list);
-		return 0;
-	}
-	status = token_list_make(realm, this_value, TOKEN_LIST_PART, result);
-	if (status != 0)
-		return status;
-	element->part_list = vm_object_of(*result);
-	dom_node_barrier(&element->node, element->part_list);
 
-	/* Succeeded: the list, kept by the element. */
-	return 0;
+	/* The list of the part attribute. */
+	return token_list_make(realm, this_value, TOKEN_LIST_PART, result);
 }
 
 /* Sets an element's part attribute to a value's string (part is PutForwards=value). */

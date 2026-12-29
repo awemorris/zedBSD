@@ -30,6 +30,7 @@ cg/cg_main.c
 cg/cg_mir.c
 cg/cg_pair.c
 cg/cg_ra.c
+cg/cg_address.c
 cg/cg_width.c
 cpp.1
 cpp/pp.h
@@ -82,6 +83,7 @@ i386/i386_pair.c
 i386/i386_reloc.c
 i386/i386_x87.c
 ir/ir.h
+ir/ir_address.c
 ir/ir_align.c
 ir/ir_asm.c
 ir/ir_core.c
@@ -482,6 +484,7 @@ tests/unit/test_ccd_c11.c
 tests/unit/test_ccd_c17.c
 tests/unit/test_ccd_c23.c
 tests/unit/test_ccd_c99.c
+tests/unit/test_cg_address.c
 tests/unit/test_cg_emit.c
 tests/unit/test_cg_frame.c
 tests/unit/test_cg_live.c
@@ -549,6 +552,7 @@ tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_inline_chain.c
 tests/unit/test_interp_omp.c
+tests/unit/test_ir_address.c
 tests/unit/test_ir_align.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_divide.c

@@ -7,8 +7,8 @@
 
 /*
  * The system's time zone as Settings knows it: the list of zones it offers,
- * the rule of a zone's name, and the reading of /etc/timezone.  Nothing here
- * draws or asks the desktop, so the host tests build timezone.c alone.
+ * and the rule of a zone's name.  Nothing here draws or asks the desktop,
+ * so the host tests build timezone.c alone.
  */
 
 #ifndef SETTINGS_TIMEZONE_H
@@ -18,11 +18,6 @@
 
 /* The longest zone name taken, without its NUL (account-admin takes the same). */
 #define SE_TIMEZONE_NAME_MAX	64
-
-/* The file the system keeps its time zone in. */
-#ifndef SE_TIMEZONE_FILE
-#define SE_TIMEZONE_FILE	"/etc/timezone"
-#endif
 
 /*
  * The regions the offered zones are grouped in, in the order of the
@@ -58,7 +53,6 @@ struct se_timezone_zone {
 extern const struct se_timezone_zone se_timezone_zones[SE_TIMEZONES];
 
 int se_timezone_valid(const char *name);
-int se_timezone_read(char *name, size_t size);
 const char *se_timezone_guess(int language);
 int se_timezone_find(const char *name);
 void se_timezone_offset_text(int offset, char *text, size_t size);
