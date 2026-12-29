@@ -441,6 +441,7 @@ test_area_write_refused(
 
 		/* The areas, the page and the records go. */
 		page_storage_release(&test_instance.storage_areas);
+		wb_vector_release(&test_instance.storage_areas);
 		free(page);
 		fake_release(&queue);
 	}
@@ -482,6 +483,7 @@ test_area_still_unread(
 
 	/* The area, the page and the records go. */
 	page_storage_release(&test_instance.storage_areas);
+	wb_vector_release(&test_instance.storage_areas);
 	free(page);
 	fake_release(&queue);
 }
