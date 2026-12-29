@@ -487,6 +487,7 @@ bind_window_create(
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->tasks, sizeof(struct bind_task));
 	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->shared_sheets, sizeof(struct bind_shared_sheet));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
@@ -718,6 +719,7 @@ bind_window_detach(
 	bind_webauthn_end(window, 1);
 	bind_clipboard_end(window);
 	bind_timers_drop(window);
+	bind_scheduler_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
 
@@ -5253,6 +5255,7 @@ window_release(
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
 	free(window->timer_buckets);
+	wb_vector_release(&window->tasks);
 	wb_vector_release(&window->port_carried);
 	for (index = 0; index < window->bytes_carried.count; index++)
 		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
@@ -5279,7 +5282,7 @@ window_release(
 	return;
 }
 
-/* Marks the cells the window holds: the prototypes, the console, its listeners and the timers. */
+/* Marks the cells the window holds: the prototypes, the console, its listeners, the timers and the scheduled tasks. */
 static void
 window_trace(
 	struct vm_heap *heap,
@@ -5364,6 +5367,7 @@ window_trace(
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
+	bind_scheduler_trace(heap, window);
 
 	/* The lists kept for the named properties. */
 	VM_HEAP_VISIT_FIELD(heap, window->named_lists);

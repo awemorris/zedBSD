@@ -499,6 +499,7 @@ worker_closing(
 	window->scope_closed = 1;
 	bind_requests_cancel(window);
 	bind_timers_drop(window);
+	bind_scheduler_drop(window);
 	if (window->host.worker != NULL && window->host.worker->closing != NULL)
 		window->host.worker->closing(window->host.worker_context);
 	return 0;

@@ -278,6 +278,31 @@ struct bind_timer {
 	int style_violation;
 };
 
+/*
+ * A task of window.scheduler waiting in the window's queue (bind/scheduler.c).
+ * run is the function the script group made to carry it out, due the time
+ * it was queued at and sequence its place in the count the timers share;
+ * rank is its priority (the BIND_TASK_RANK_ values, the odd ones for the
+ * continuations) and group names the tasks that change priority together (0
+ * for none).
+ */
+struct bind_task {
+	vm_value run;
+	double due;
+	uint64_t sequence;
+	uint32_t rank;
+	uint32_t group;
+};
+
+/*
+ * The ranks of a scheduled task: the higher runs first.  A user-visible task
+ * shares the timers' order, a rank above it runs ahead of every timer, and a
+ * background one runs only when nothing else does.
+ */
+#define BIND_TASK_RANK_BACKGROUND	0U
+#define BIND_TASK_RANK_VISIBLE		2U
+#define BIND_TASK_RANK_BLOCKING		4U
+
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
 #define BIND_TIMER_OWN		0x1U
 #define BIND_TIMER_REPEAT	0x2U
@@ -492,6 +517,10 @@ struct bind_window {
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
 	size_t timer_bucket_count;
+	/* The tasks of window.scheduler (struct bind_task, traced), a heap by the order they run in: only scheduler.c changes it. */
+	struct wb_vector tasks;
+	/* The built-ins the prelude gives the script group "scheduler" (scheduler.c), traced; NULL until it gives them. */
+	struct vm_cell *scheduler_support;
 	/* The animation frame callbacks of the rendering update now running (struct bind_timer, traced); a cancelled one is emptied. */
 	struct wb_vector frame_callbacks;
 	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
@@ -1961,6 +1990,20 @@ int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
 /* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
 int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
 void bind_locks_leave(struct bind_window *window);
+
+/*
+ * Prioritized task scheduling (scheduler.c): the natives of the script group
+ * "scheduler" and of the prelude, window.scheduler, and the window's queue of
+ * tasks that the timers' round runs from.
+ */
+extern const struct bind_group_native bind_scheduler_group_natives[];
+int bind_scheduler_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_scheduler_install(struct bind_window *window);
+int bind_scheduler_waits(const struct bind_window *window);
+const struct bind_task *bind_scheduler_first(const struct bind_window *window);
+int bind_scheduler_run_covered(struct vm_cover cover, struct bind_window *window);
+void bind_scheduler_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_scheduler_drop(struct bind_window *window);
 
 /* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
 extern const struct bind_group_native bind_streams_group_natives[];
