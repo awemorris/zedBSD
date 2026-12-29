@@ -4746,10 +4746,8 @@ prelude_frame_attribute_navigate(
 		element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
 		source = dom_embedder_source(element);
 		unchanged = source != NULL && vm_same_object(kept, vm_value_cell(source));
-		if (unchanged) {
-			element->child_attribute = source;
-			dom_node_barrier(&element->node, source);
-		}
+		if (unchanged)
+			dom_embedder_source_take(element, source);
 		*result = VM_VALUE_FALSE;
 	}
 

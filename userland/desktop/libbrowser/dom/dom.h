@@ -732,6 +732,8 @@ struct dom_element {
 	int child_load_seen;
 	/* The next load of the source is a whole one: the frame could not go to the fragment in place. */
 	int child_whole;
+	/* The source attribute was given a value since a load last took it (the same value too, which loads again). */
+	int child_set;
 	/* The window proxy a frame element gives for a document its parent cannot reach, kept until the element leaves its document. */
 	struct vm_cell *frame_proxy;
 	/*
@@ -1361,6 +1363,10 @@ void dom_removal_release(struct dom_document *document);
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
 struct vm_string *dom_embedder_source(const struct dom_element *element);
+/* Whether an attribute of that name is the one dom_embedder_source reads now, and is there. */
+int dom_embedder_source_named(const struct dom_element *element, const struct vm_string *name);
+/* Notes that source, the element's source attribute, is taken: nothing is left to load from it. */
+void dom_embedder_source_take(struct dom_element *element, struct vm_string *source);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **first, unsigned *count);
 /* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
