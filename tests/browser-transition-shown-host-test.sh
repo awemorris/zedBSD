@@ -378,9 +378,9 @@ onload = async () => {
   // ::before transitions across hidden/shown parent (value checks).
   await sample('before-read', bp, '::before', () => { opOf(bp, '::before'); bw.className = 'wrap on'; bp.className = 'b on'; }, 'stay1', null, 5);
   await sample('before-close', bp, '::before', () => { bw.className = 'wrap'; bp.className = 'b'; }, 'stay0', null, 5);
-  await sample('before-show-read', bp, '::before', () => { bw.className = 'wrap on'; opOf(bp, '::before'); bp.className = 'b on'; }, 'up', null, 5);
-  await sample('before-off', bp, '::before', () => { bp.className = 'b'; }, 'down', null, 5);
-  await sample('before-hide-mid', bp, '::before', () => { bp.className = 'b on'; setTimeout(() => { bw.className = 'wrap'; }, 150); }, 'cancel1', null, 5);
+  await sample('before-show-read', bp, '::before', () => { bw.className = 'wrap on'; opOf(bp, '::before'); bp.className = 'b on'; }, 'up', null, 6);
+  await sample('before-off', bp, '::before', () => { bp.className = 'b'; }, 'down', null, 6);
+  await sample('before-hide-mid', bp, '::before', () => { bp.className = 'b on'; setTimeout(() => { bw.className = 'wrap'; }, 150); }, 'cancel1', null, 6);
 
   console.log('DONE');
 };
