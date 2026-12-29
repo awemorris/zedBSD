@@ -781,10 +781,13 @@ page_image_of(
 	if (mask_named)
 		return images_svg_mask(page, css, element, style, mask_layer);
 
-	/* An element whose style's content is a picture shows that one. */
+	/* An element whose style's content is a picture shows that one at its selected density. */
 	url = layout_content_url(element, style);
-	if (url != NULL)
+	if (url != NULL) {
+		if (style->content != NULL && style->content->count > 0U && style->content->items[0].density > 0.0f)
+			*density = style->content->items[0].density;
 		return page_image_by_url(page, element->node.document, url);
+	}
 
 	/* An HTML <iframe> shows its child browsing context, not an image of its src. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
