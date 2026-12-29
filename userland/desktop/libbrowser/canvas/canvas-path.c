@@ -729,7 +729,9 @@ canvas_path_fill(
 
 /*
  * Strokes the path with the stroke color and the line's style (stroke): the
- * outline of the stroke, composited under the nonzero rule.
+ * outline of the stroke, composited under the nonzero rule.  Lines along the
+ * canvas's axes are drawn as the rectangles they are where that gives the
+ * same.
  */
 void
 canvas_path_stroke(
@@ -737,10 +739,16 @@ canvas_path_stroke(
 	const struct vec_path *path,
 	int *note)
 {
+	int drawn;
 	int usable;
 
-	/* A path with no length, or one that cannot be drawn, paints nothing. */
+	/* Straight lines along the canvas's axes, as rectangles. */
 	*note = CANVAS_NOTE_NONE;
+	drawn = canvas_stroke_segments(surface, path, note);
+	if (drawn)
+		return;
+
+	/* A path with no length, or one that cannot be drawn, paints nothing. */
 	usable = canvas_flatten(surface, path);
 	if (!usable)
 		return;

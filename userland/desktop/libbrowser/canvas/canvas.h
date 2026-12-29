@@ -430,6 +430,7 @@ void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t i
 void canvas_fill_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_clear_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_stroke_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+int canvas_stroke_segments(struct canvas_surface *surface, const struct vec_path *path, int *note);
 uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned coverage);
 uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 uint32_t canvas_fade(uint32_t color, double alpha);
