@@ -738,6 +738,19 @@ it, canceling `mousemove` does not.
   looked at first, then those of what holds it, then the whole document. A
   point above a line goes to its start and one below it to its end. A drag
   outside the view is taken to the view's edge.
+- **Scrolling while dragging**: a drag held in the belt at an edge (20px
+  inside it, a quarter of a small box), or beyond the edge, scrolls about
+  every 16ms by as many pixels as the pointer is past the belt's inner edge,
+  and the selection reaches the text now under the pointer. The innermost
+  scroller around the press (an element the person may scroll, then a frame's
+  page) that can move that way and that the pointer is past moves first, then
+  the ones around it, the page last; an axis whose overflow is hidden does not
+  move, and the page scrolls only up and down. A press near an edge that has
+  not moved, or one waiting inside the selection, scrolls nothing. It stops at
+  the release, when the pointer leaves the belts, when nothing can move, or
+  when the page changes or empties the selection. The page hears `scroll` and
+  `scrollend` as for the person's scroll. A frame of another agent scrolls
+  only its own page.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
   before or after a host or a shadow host it would end in; one that began in a

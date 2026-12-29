@@ -8664,7 +8664,7 @@ page_set_time(
 	if (error != 0)
 		return error;
 
-	/* The timers due by then, and the steps of a list box's scroll and of a text control's selection under a drag. */
+	/* The timers due by then, and the steps of a list box's scroll, of a text control's selection and of the page's under a drag. */
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_run_timers_covered(cover, page->window);
 	vm_cover_task_end(page->heap, cover);
@@ -8672,6 +8672,8 @@ page_set_time(
 		error = page_list_box_scroll(page);
 	if (error == 0 && page->text_drag.due != 0.0 && page->text_drag.due <= page->now)
 		error = page_text_scroll(page);
+	if (error == 0 && page->selecting.scroll_due != 0.0 && page->selecting.scroll_due <= page->now)
+		error = page_selecting_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
 	if (error == 0 && page->bubble.due != 0.0 && page->bubble.due <= page->now)
@@ -8777,6 +8779,12 @@ page_next_timer(
 	/* The next step of a text control's selection under a drag held outside it. */
 	if (page->text_drag.due != 0.0 && (!found || page->text_drag.due < *due)) {
 		*due = page->text_drag.due;
+		found = 1;
+	}
+
+	/* The next step of the scroll of a selection's drag held at an edge. */
+	if (page->selecting.scroll_due != 0.0 && (!found || page->selecting.scroll_due < *due)) {
+		*due = page->selecting.scroll_due;
 		found = 1;
 	}
 
