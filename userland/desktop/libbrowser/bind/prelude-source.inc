@@ -21549,7 +21549,7 @@ static const char prelude_source_72[] =
 	"    });\n"
 	"\n"
 	"    // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.  The path's methods are the context's and Path2D's alike.\n"
-	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26, reset: 27 };\n"
+	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26, reset: 27, effectGet: 28, effectSet: 29 };\n"
 	"    function argumentsRequired(method, required, given, owner) {\n"
 	"      return new TypeError(\"Failed to execute '\" + method + \"' on '\" + (owner || O) + \"': \" + required + (required === 1 ? ' argument' : ' arguments') + \" required, but only \" + given + \" present.\");\n"
 	"    }\n"
@@ -21851,6 +21851,20 @@ static const char prelude_source_73[] =
 	"      contextMember(name, d);\n"
 	"    });\n"
 	"\n"
+	"    // The compositing of a drawing on what the canvas holds (globalCompositeOperation): the names in the order of the numbers the canvas keeps.  normal is source-over, and another value is ignored.\n"
+	"    var EFFECT = { composite: 0 };\n"
+	"    var COMPOSITES = ['source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'clear'];\n"
+	"    var compositeAttributes = {\n"
+	"      get globalCompositeOperation() { native.canvasAttributes(this); return COMPOSITES[native.canvasOp(this, OP.effectGet, EFFECT.composite)]; },\n"
+	"      set globalCompositeOperation(value) { value = String(value); var i = value === 'normal' ? 0 : COMPOSITES.indexOf(value); native.canvasAttributes(this); if (i >= 0) call(this, OP.effectSet, [EFFECT.composite, i]); }\n"
+	"    };\n"
+	"    Object.keys(compositeAttributes).forEach(function (name) {\n"
+	"      var d = Object.getOwnPropertyDescriptor(compositeAttributes, name);\n"
+	"      d.enumerable = true;\n"
+	"      d.configurable = true;\n"
+	"      contextMember(name, d);\n"
+	"    });\n"
+	"\n"
 	"    // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.\n"
 	"    var QUALITIES = ['low', 'medium', 'high'];\n"
 	"    var smoothingAttributes = {\n"
@@ -22079,7 +22093,8 @@ static const char prelude_source_74[] =
 	"    function inDocument(element) { return NODE_CONNECTED(element) && NODE_DOCUMENT(element) === g.document; }\n"
 	"    // Whether an element of the stack is fullscreen still: one taken out of the document is not, though it was put back since.\n"
 	"    function held(element) { return inDocument(element) && ELEMENT_MATCHES(element, ':fullscreen'); }\n"
-	"    // Takes the fullscreen state from an element that has it.  One that lost it on its way out of the document is left as it is:\n"
+	"    // Takes the fullscreen state from an element that has it.  One that lost it on its way out of the document is left as it is:\n";
+static const char prelude_source_74[] =
 	"    // it may have been opened as a popover since, which this would close.\n"
 	"    function release(element) { if (ELEMENT_MATCHES(element, ':fullscreen')) native.setFullscreen(element, false); }\n"
 	"    // Why element cannot go fullscreen any more when its turn comes, or null.\n"
@@ -22349,7 +22364,8 @@ static const char prelude_source_75[] =
 	"      s.shown = s.entries.length;\n"
 	"    }\n"
 	"    function put(s, type, text) {\n"
-	"      var i = find(s, type);\n"
+	"      var i = find(s, type);\n";
+static const char prelude_source_75[] =
 	"      if (i >= 0) SPLICE(s.entries, i, 1);\n"
 	"      push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null });\n"
 	"      changed(s);\n"
@@ -22616,7 +22632,8 @@ static const char prelude_source_76[] =
 	"      for (i = 0; i < value.length && text.length < 11; i++) if (value[i] > ' ') text += value[i];\n"
 	"      return STRING_TO_LOWER_CASE(text);\n"
 	"    }\n"
-	"    function scriptUrl(value) { return packed(value) === 'javascript:'; }\n"
+	"    function scriptUrl(value) { return packed(value) === 'javascript:'; }\n";
+static const char prelude_source_76[] =
 	"    // Whether an element of SETTERS sets a link's URL.\n"
 	"    function setsLink(element) {\n"
 	"      var names = ATTRIBUTE_NAMES(element), target, i;\n"
@@ -22914,7 +22931,8 @@ static const char prelude_source_77[] =
 	"      },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"\n"
+	"\n";
+static const char prelude_source_77[] =
 	"    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).\n"
 	"    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO }, running = false;\n"
 	"    function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }\n"
@@ -23216,7 +23234,8 @@ static const char prelude_source_78[] =
 	"    def(g, 'CountQueuingStrategy', CountQueuingStrategy);\n"
 	"    class ByteLengthQueuingStrategy {\n"
 	"      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'ByteLengthQueuingStrategy')); brand(this, B_BYTES); }\n"
-	"      get highWaterMark() { checkBrand(this, B_BYTES); return this._hwm; }\n"
+	"      get highWaterMark() { checkBrand(this, B_BYTES); return this._hwm; }\n";
+static const char prelude_source_78[] =
 	"      get size() { checkBrand(this, B_BYTES); return byteLengthSize; }\n"
 	"    }\n"
 	"    tag(ByteLengthQueuingStrategy, 'ByteLengthQueuingStrategy');\n"
@@ -23538,7 +23557,8 @@ static const char prelude_source_79[] =
 	"        return wsAbort(this, reason);\n"
 	"      }\n"
 	"      close() {\n"
-	"        if (!isBrand(this, B_WS)) return brandReject();\n"
+	"        if (!isBrand(this, B_WS)) return brandReject();\n";
+static const char prelude_source_79[] =
 	"        if (this._writer !== null) return rsReject(new TypeError(\"Failed to execute 'close' on 'WritableStream': Cannot close a locked stream\"));\n"
 	"        if (wsCloseQueuedOrInFlight(this)) return rsReject(new TypeError(\"Failed to execute 'close' on 'WritableStream': Cannot close a closing or closed stream\"));\n"
 	"        return wsClose(this);\n"
@@ -23847,7 +23867,8 @@ static const char prelude_source_80[] =
 	"          if (r.done) {\n"
 	"            reading = false;\n"
 	"            if (!canceled[0]) rcClose(rcs[0]);\n"
-	"            if (!canceled[1]) rcClose(rcs[1]);\n"
+	"            if (!canceled[1]) rcClose(rcs[1]);\n";
+static const char prelude_source_80[] =
 	"            settleCancel();\n"
 	"            return;\n"
 	"          }\n"
@@ -24183,7 +24204,8 @@ static const char prelude_source_81[] =
 	"  var mediaErrorToken = {};\n"
 	"  var mediaTracksToken = {};\n"
 	"  var mediaQualityToken = {};\n"
-	"  var mediaCapabilitiesToken = {};\n"
+	"  var mediaCapabilitiesToken = {};\n";
+static const char prelude_source_81[] =
 	"  var mediaStart = Date.now();\n"
 	"  var mediaSettleMessages = {\n"
 	"    AbortError: 'The play() request was interrupted.',\n"
@@ -24474,7 +24496,8 @@ static const char prelude_source_82[] =
 	"    var audio = mediaCapDictionary(config, 'audio'), copy = {};\n"
 	"    copy.contentType = String(mediaCapRequired(audio, 'contentType', 'AudioConfiguration'));\n"
 	"    if (audio.channels !== undefined) copy.channels = String(audio.channels);\n"
-	"    if (audio.bitrate !== undefined) copy.bitrate = mediaCapUnsigned(audio.bitrate, 64);\n"
+	"    if (audio.bitrate !== undefined) copy.bitrate = mediaCapUnsigned(audio.bitrate, 64);\n";
+static const char prelude_source_82[] =
 	"    if (audio.samplerate !== undefined) copy.samplerate = mediaCapUnsigned(audio.samplerate, 32);\n"
 	"    mediaCapType(copy.contentType, ['audio', 'application'], 'audio');\n"
 	"    return copy;\n"
@@ -24775,7 +24798,8 @@ static const char prelude_source_83[] =
 	"    }\n"
 	"    changeType(type) {\n"
 	"      var ms = this._parent, text;\n"
-	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
+	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n";
+static const char prelude_source_83[] =
 	"      text = String(type);\n"
 	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n"
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
@@ -25070,7 +25094,8 @@ static const char prelude_source_84[] =
 	"      }\n"
 	"      waItem(out, 1, waUtf8(waText(d.rpId)));\n"
 	"      waItem(out, 2, []);\n"
-	"      answer = waRead(native.webauthnBegin(2, new Uint8Array(out), function () {}));\n"
+	"      answer = waRead(native.webauthnBegin(2, new Uint8Array(out), function () {}));\n";
+static const char prelude_source_84[] =
 	"      return answer[10] ? PROMISE_REJECT(waError(waString(answer[10]), waString(answer[11]))) : PROMISE_RESOLVE();\n"
 	"    } catch (e) {\n"
 	"      return PROMISE_REJECT(e);\n"
@@ -25370,7 +25395,8 @@ static const char prelude_source_85[] =
 	"    hidden(c, '_rk', extras.credProps && items[28] ? items[28][0] === 2 : null);\n"
 	"    return c;\n"
 	"  }\n"
-	"\n"
+	"\n";
+static const char prelude_source_85[] =
 	"  // Runs one request: the options' record, then the answer.\n"
 	"  function waRun(create, pk, signal, extras) {\n"
 	"    return new SAFE_PROMISE(function (resolve, reject) {\n"

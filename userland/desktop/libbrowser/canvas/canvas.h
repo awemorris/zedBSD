@@ -31,6 +31,9 @@
  * compositing (globalCompositeOperation), its shadow and its filter.  A
  * filter is shared by the states that have it and counted, as a clip is.
  *
+ * A drawing with a compositing other than source-over is made into a picture
+ * of its own and laid on the canvas by the mode (canvas-mode.c).
+ *
  * A text's glyphs are drawn from masks kept for the next drawing
  * (canvas-glyph.c) when the state puts them on the canvas as they are.
  */
@@ -297,6 +300,27 @@ struct canvas_spares {
 	const unsigned *record_edge;
 };
 
+/*
+ * A drawing apart (canvas-mode.c): the picture drawn into and its place on
+ * the canvas, what of the state was put away to draw the shape itself (the
+ * compositing, the clip, the global alpha, the paint and the canvas's
+ * opacity) and the alpha the whole picture is laid with.  active is 0 for a
+ * drawing made on the canvas as it is (source-over).
+ */
+struct canvas_apart {
+	struct img_bitmap picture;
+	int left;
+	int top;
+	int composite;
+	struct canvas_clip *clip;
+	double global_alpha;
+	struct canvas_paint *paint;
+	struct canvas_paint saved;
+	int opaque;
+	double alpha;
+	int active;
+};
+
 struct canvas_surface {
 	struct img_bitmap bitmap;
 	/* Where the drawing writes: the bitmap's pixels, set by canvas_touch for the drawing that follows it. */
@@ -336,6 +360,8 @@ struct canvas_surface {
 	int opaque;
 	/* Cleared when something of another origin was drawn on the canvas: its pixels may then not be read out of the page. */
 	int origin_clean;
+	/* The drawing apart being made (NULL for none), which canvas_begin draws into. */
+	struct canvas_apart *apart;
 	struct canvas_state state;
 	/* The states save has put away, the deepest last, and the saves past the limit that were not kept. */
 	struct canvas_state *stack;
@@ -438,6 +464,12 @@ int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
 void canvas_composite_tiles(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *shape);
 void canvas_output_clip(struct canvas_surface *surface);
+
+/* The compositing other than source-over (canvas-mode.c). */
+int canvas_apart_begin(struct canvas_surface *surface, struct canvas_apart *apart, struct canvas_paint *paint);
+int canvas_apart_window(struct canvas_surface *surface, int left, int top, int right, int bottom, int *note);
+void canvas_apart_end(struct canvas_surface *surface, struct canvas_apart *apart, int *note);
+void canvas_draw_nothing(struct canvas_surface *surface, int *note);
 
 /*
  * The drawing's ways out (canvas-emit.c), each taken after canvas_begin:

@@ -1,0 +1,601 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The canvas's compositing (globalCompositeOperation) other than
+ * source-over.
+ *
+ * Such a drawing is made source-over into a transparent picture of its own,
+ * without the clip, the global alpha or the compositing, and that picture is
+ * then laid on the canvas by the mode's formula (Compositing and Blending
+ * Level 1), cut by the clip.  The drawing functions know nothing of the
+ * modes: each is begun by canvas_apart_begin and ended by canvas_apart_end,
+ * and canvas_begin (canvas-surface.c) gives them the picture to draw into.
+ * A drawing is one shape: the paint's alpha and the global alpha are applied
+ * to the picture as a whole, so what overlaps within a drawing is not
+ * darkened twice.
+ *
+ * The modes source-in, source-out, destination-in, destination-atop and
+ * copy change every pixel of the clip, also where the shape is not; the
+ * others only where it is.  The clip's coverage mixes the result with what
+ * was there.  An opaque canvas is worked on with a backdrop of alpha 1 and
+ * stays opaque.
+ */
+
+#include "canvas/canvas.h"
+
+#include "paint/blend.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The parts of the source and the backdrop a mode that does not blend adds up. */
+struct canvas_factors {
+	float source;
+	float backdrop;
+};
+
+static int canvas_apart_clip_empty(const struct canvas_clip *clip);
+static int canvas_apart_whole(int mode);
+static void canvas_apart_restore(struct canvas_surface *surface, const struct canvas_apart *apart);
+static unsigned char *canvas_apart_cover(const struct canvas_clip *clip, const int area[4]);
+static void canvas_apart_tile(unsigned char *cover, const int area[4], int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
+static void canvas_apart_lay(struct canvas_surface *surface, const struct canvas_apart *apart, const int area[4], const unsigned char *cover);
+static uint32_t canvas_apart_pixel(uint32_t backdrop, uint32_t source, float alpha, int mode, int opaque, float cover);
+static struct canvas_factors canvas_apart_factors(int mode, float source_alpha, float backdrop_alpha);
+static float canvas_apart_unit(float value);
+
+/*
+ * Begins a drawing with the surface's compositing: paint is the fill or the
+ * stroke the drawing uses (NULL for a picture).  Returns 0 when nothing is
+ * to be drawn, 1 when the drawing is to be made, followed by
+ * canvas_apart_end: under source-over apart does nothing, and under another
+ * mode the drawing goes into a picture apart.
+ */
+int
+canvas_apart_begin(
+	struct canvas_surface *surface,
+	struct canvas_apart *apart,
+	struct canvas_paint *paint)
+{
+	struct canvas_inverse inverse;
+	struct canvas_state *state;
+	unsigned alpha;
+	int empty;
+	int error;
+
+	/* Source-over draws on the canvas as it is. */
+	memset(apart, 0, sizeof(*apart));
+	state = &surface->state;
+	if (state->composite == CANVAS_COMPOSITE_SOURCE_OVER)
+		return 1;
+
+	/* A canvas without a size, a transform that flattens it or a clip of nothing takes no drawing of any mode. */
+	if (surface->width <= 0 || surface->height <= 0 || surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return 0;
+	error = canvas_matrix_invert(&inverse, &state->matrix);
+	if (error != 0)
+		return 0;
+	empty = canvas_apart_clip_empty(state->clip);
+	if (empty)
+		return 0;
+
+	/* The mode reads the canvas's pixels. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return 0;
+
+	/* What the drawing is made with is put away, and set to draw the shape itself. */
+	apart->active = 1;
+	apart->composite = state->composite;
+	apart->clip = state->clip;
+	apart->global_alpha = state->global_alpha;
+	apart->opaque = surface->opaque;
+	apart->alpha = state->global_alpha;
+	apart->paint = paint;
+	if (paint != NULL) {
+		apart->saved = *paint;
+
+		/* A color is drawn opaque, its alpha given to the whole picture; clear takes where the shape is, whatever its paint. */
+		if (state->composite == CANVAS_COMPOSITE_CLEAR) {
+			paint->color = 0xff000000U;
+			paint->source = NULL;
+		} else if (paint->source == NULL) {
+			alpha = (paint->color >> 24) & 0xffU;
+			apart->alpha = (double)alpha / 255.0 * state->global_alpha;
+			paint->color |= 0xff000000U;
+		}
+	}
+	if (state->composite == CANVAS_COMPOSITE_CLEAR)
+		apart->alpha = 1.0;
+	state->clip = NULL;
+	state->composite = CANVAS_COMPOSITE_SOURCE_OVER;
+	state->global_alpha = 1.0;
+	surface->opaque = 0;
+	surface->apart = apart;
+
+	/* Succeeded: the drawing goes apart. */
+	return 1;
+}
+
+/*
+ * Gives a drawing apart the picture to draw into, over the rectangle
+ * left..right, top..bottom (cut to the canvas) and what was asked before, as
+ * canvas_begin does for a drawing on the canvas.  Returns 0 with *note
+ * CANVAS_NOTE_NONE, or ENOENT when there is nothing to draw on.
+ */
+int
+canvas_apart_window(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int *note)
+{
+	struct canvas_apart *apart;
+	struct img_bitmap grown;
+	int width;
+	int height;
+	int row;
+	int error;
+
+	/* The part of the rectangle on the canvas. */
+	apart = surface->apart;
+	*note = CANVAS_NOTE_NONE;
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > surface->width)
+		right = surface->width;
+	if (bottom > surface->height)
+		bottom = surface->height;
+	if (right <= left || bottom <= top)
+		return ENOENT;
+
+	/* With what was asked before, when there is a picture already. */
+	if (apart->picture.pixels != NULL) {
+		if (left > apart->left)
+			left = apart->left;
+		if (top > apart->top)
+			top = apart->top;
+		if (right < apart->left + apart->picture.width)
+			right = apart->left + apart->picture.width;
+		if (bottom < apart->top + apart->picture.height)
+			bottom = apart->top + apart->picture.height;
+	}
+	width = right - left;
+	height = bottom - top;
+
+	/* A picture that large, with what was drawn before in its place. */
+	if (apart->picture.pixels == NULL || width != apart->picture.width || height != apart->picture.height) {
+		error = img_bitmap_create(&grown, width, height);
+		if (error != 0)
+			return ENOENT;
+		if (apart->picture.pixels != NULL) {
+			for (row = 0; row < apart->picture.height; row++)
+				memcpy(grown.pixels + (size_t)(apart->top - top + row) * (size_t)width + (size_t)(apart->left - left), apart->picture.pixels + (size_t)row * (size_t)apart->picture.width, (size_t)apart->picture.width * sizeof(*grown.pixels));
+			img_bitmap_release(&apart->picture);
+		}
+		apart->picture = grown;
+		apart->left = left;
+		apart->top = top;
+	}
+
+	/* The drawing goes into it. */
+	surface->out.pixels = apart->picture.pixels;
+	surface->out.stride = apart->picture.width;
+	surface->out.left = apart->left;
+	surface->out.top = apart->top;
+	surface->out.right = apart->left + apart->picture.width;
+	surface->out.bottom = apart->top + apart->picture.height;
+	return 0;
+}
+
+/*
+ * Ends a drawing canvas_apart_begin started: the state is given back, and the
+ * picture drawn apart is laid on the canvas by the mode, within the clip.
+ * *note says what the page must be told.
+ */
+void
+canvas_apart_end(
+	struct canvas_surface *surface,
+	struct canvas_apart *apart,
+	int *note)
+{
+	const struct canvas_clip *clip;
+	unsigned char *cover;
+	int area[4];
+	int whole;
+	int error;
+
+	/* Source-over drew on the canvas already. */
+	if (!apart->active)
+		return;
+	canvas_apart_restore(surface, apart);
+	*note = CANVAS_NOTE_NONE;
+
+	/* The pixels the mode may change: the clip's, or those of the shape within it. */
+	area[0] = 0;
+	area[1] = 0;
+	area[2] = surface->width;
+	area[3] = surface->height;
+	clip = surface->state.clip;
+	if (clip != NULL) {
+		if (clip->plain) {
+			area[0] = clip->box[0];
+			area[1] = clip->box[1];
+			area[2] = clip->box[2];
+			area[3] = clip->box[3];
+		} else {
+			area[0] = clip->cover.bounds.left;
+			area[1] = clip->cover.bounds.top;
+			area[2] = clip->cover.bounds.right;
+			area[3] = clip->cover.bounds.bottom;
+		}
+	}
+	whole = canvas_apart_whole(apart->composite);
+	if (!whole && apart->picture.pixels == NULL)
+		return;
+	if (!whole) {
+		if (area[0] < apart->left)
+			area[0] = apart->left;
+		if (area[1] < apart->top)
+			area[1] = apart->top;
+		if (area[2] > apart->left + apart->picture.width)
+			area[2] = apart->left + apart->picture.width;
+		if (area[3] > apart->top + apart->picture.height)
+			area[3] = apart->top + apart->picture.height;
+	}
+	if (area[0] < 0)
+		area[0] = 0;
+	if (area[1] < 0)
+		area[1] = 0;
+	if (area[2] > surface->width)
+		area[2] = surface->width;
+	if (area[3] > surface->height)
+		area[3] = surface->height;
+
+	/* A clip of another shape mixes by its coverage; without the memory for it the drawing is dropped. */
+	cover = NULL;
+	if (area[2] > area[0] && area[3] > area[1] && clip != NULL && !clip->plain) {
+		cover = canvas_apart_cover(clip, area);
+		if (cover == NULL)
+			area[2] = area[0];
+	}
+
+	/* Laid on the canvas's pixels. */
+	if (area[2] > area[0] && area[3] > area[1]) {
+		error = canvas_touch(surface, area[0], area[1], area[2], area[3], 0, note);
+		if (error == 0)
+			canvas_apart_lay(surface, apart, area, cover);
+		else
+			*note = CANVAS_NOTE_NONE;
+	}
+	free(cover);
+	img_bitmap_release(&apart->picture);
+}
+
+/*
+ * Draws nothing: what a drawing of nothing is to the surface's compositing
+ * (drawImage of a canvas never drawn on), which under the modes that change
+ * every pixel of the clip clears it.
+ */
+void
+canvas_draw_nothing(
+	struct canvas_surface *surface,
+	int *note)
+{
+	struct canvas_apart apart;
+	int drawn;
+
+	/* Begun and ended with nothing between. */
+	*note = CANVAS_NOTE_NONE;
+	drawn = canvas_apart_begin(surface, &apart, NULL);
+	if (drawn)
+		canvas_apart_end(surface, &apart, note);
+}
+
+/* Tells whether a clip holds no pixel. */
+static int
+canvas_apart_clip_empty(
+	const struct canvas_clip *clip)
+{
+	/* No clip holds every pixel. */
+	if (clip == NULL)
+		return 0;
+
+	/* A box of no area, or a coverage of no extent. */
+	if (clip->plain)
+		return clip->box[2] <= clip->box[0] || clip->box[3] <= clip->box[1];
+	return clip->cover.bounds.right <= clip->cover.bounds.left || clip->cover.bounds.bottom <= clip->cover.bounds.top;
+}
+
+/* Tells whether a mode changes pixels where the shape is not. */
+static int
+canvas_apart_whole(
+	int mode)
+{
+	return mode == CANVAS_COMPOSITE_SOURCE_IN || mode == CANVAS_COMPOSITE_SOURCE_OUT || mode == CANVAS_COMPOSITE_DESTINATION_IN ||
+	    mode == CANVAS_COMPOSITE_DESTINATION_ATOP || mode == CANVAS_COMPOSITE_COPY;
+}
+
+/* Gives the state and the surface back what canvas_apart_begin put away. */
+static void
+canvas_apart_restore(
+	struct canvas_surface *surface,
+	const struct canvas_apart *apart)
+{
+	/* The state, the paint and the canvas's opacity. */
+	surface->state.clip = apart->clip;
+	surface->state.composite = apart->composite;
+	surface->state.global_alpha = apart->global_alpha;
+	if (apart->paint != NULL)
+		*apart->paint = apart->saved;
+	surface->opaque = apart->opaque;
+	surface->apart = NULL;
+}
+
+/* Makes the coverage of a clip over an area, a byte to a pixel; NULL without the memory. */
+static unsigned char *
+canvas_apart_cover(
+	const struct canvas_clip *clip,
+	const int area[4])
+{
+	const struct vec_coverage *shape;
+	unsigned char *cover;
+	size_t index;
+	int width;
+	int height;
+	int left;
+	int top;
+
+	/* Nothing covered to start with. */
+	width = area[2] - area[0];
+	height = area[3] - area[1];
+	cover = calloc((size_t)width * (size_t)height, 1);
+	if (cover == NULL)
+		return NULL;
+
+	/* The full tiles, then those partly covered. */
+	shape = &clip->cover;
+	for (index = 0; index < shape->run_count; index++) {
+		left = shape->runs[index].tx * VEC_TILE_SIZE;
+		top = shape->runs[index].ty * VEC_TILE_SIZE;
+		canvas_apart_tile(cover, area, left, top, (shape->runs[index].tx + shape->runs[index].count) * VEC_TILE_SIZE, top + VEC_TILE_SIZE, NULL, 0);
+	}
+	for (index = 0; index < shape->tile_count; index++) {
+		left = shape->tiles[index].tx * VEC_TILE_SIZE;
+		top = shape->tiles[index].ty * VEC_TILE_SIZE;
+		canvas_apart_tile(cover, area, left, top, left + VEC_TILE_SIZE, top + VEC_TILE_SIZE, shape->tiles[index].alpha, VEC_TILE_SIZE);
+	}
+
+	/* Succeeded: the coverage. */
+	return cover;
+}
+
+/* Writes a tile's coverage (all of it when alpha is NULL) into the part of it in the area. */
+static void
+canvas_apart_tile(
+	unsigned char *cover,
+	const int area[4],
+	int left,
+	int top,
+	int right,
+	int bottom,
+	const unsigned char *alpha,
+	int stride)
+{
+	int origin_left;
+	int origin_top;
+	int width;
+	int row;
+	int column;
+
+	/* The tile cut to the area; its alphas are indexed from its own corner. */
+	origin_left = left;
+	origin_top = top;
+	if (left < area[0])
+		left = area[0];
+	if (top < area[1])
+		top = area[1];
+	if (right > area[2])
+		right = area[2];
+	if (bottom > area[3])
+		bottom = area[3];
+
+	/* Each pixel of what is left. */
+	width = area[2] - area[0];
+	for (row = top; row < bottom; row++) {
+		for (column = left; column < right; column++) {
+			cover[(size_t)(row - area[1]) * (size_t)width + (size_t)(column - area[0])] =
+			    alpha == NULL ? 255U : alpha[(row - origin_top) * stride + (column - origin_left)];
+		}
+	}
+}
+
+/* Lays the picture drawn apart on the canvas's pixels over an area, by the mode and the clip's coverage (NULL for all of it). */
+static void
+canvas_apart_lay(
+	struct canvas_surface *surface,
+	const struct canvas_apart *apart,
+	const int area[4],
+	const unsigned char *cover)
+{
+	const struct canvas_output *out;
+	uint32_t *pixels;
+	uint32_t source;
+	float part;
+	int width;
+	int row;
+	int column;
+
+	/* Each pixel of the area: the picture's, or nothing outside it. */
+	out = &surface->out;
+	width = area[2] - area[0];
+	for (row = area[1]; row < area[3]; row++) {
+		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+		for (column = area[0]; column < area[2]; column++) {
+			source = 0;
+			if (apart->picture.pixels != NULL && column >= apart->left && row >= apart->top &&
+			    column < apart->left + apart->picture.width && row < apart->top + apart->picture.height)
+				source = apart->picture.pixels[(size_t)(row - apart->top) * (size_t)apart->picture.width + (size_t)(column - apart->left)];
+			part = 1.0f;
+			if (cover != NULL)
+				part = (float)cover[(size_t)(row - area[1]) * (size_t)width + (size_t)(column - area[0])] / 255.0f;
+			if (part <= 0.0f)
+				continue;
+			pixels[column - out->left] = canvas_apart_pixel(pixels[column - out->left], source, (float)apart->alpha, apart->composite, surface->opaque, part);
+		}
+	}
+}
+
+/*
+ * Lays one pixel of the source (straight alpha, scaled by alpha) on one of
+ * the backdrop by a mode, and mixes the result with the backdrop by the
+ * clip's coverage, in premultiplied colors.  An opaque canvas's backdrop has
+ * an alpha of 1, and so has its result.
+ */
+static uint32_t
+canvas_apart_pixel(
+	uint32_t backdrop,
+	uint32_t source,
+	float alpha,
+	int mode,
+	int opaque,
+	float cover)
+{
+	struct canvas_factors factors;
+	float cb[3];
+	float cs[3];
+	float mixed[3];
+	float result[3];
+	float before[3];
+	float source_alpha;
+	float backdrop_alpha;
+	float result_alpha;
+	float scale;
+	unsigned index;
+	unsigned level[4];
+
+	/* The colors, straight, from 0 to 1; a shape that is not there changes nothing under the modes that only change where it is. */
+	source_alpha = (float)((source >> 24) & 0xffU) / 255.0f * canvas_apart_unit(alpha);
+	if (source_alpha <= 0.0f && !canvas_apart_whole(mode))
+		return backdrop;
+	backdrop_alpha = opaque ? 1.0f : (float)((backdrop >> 24) & 0xffU) / 255.0f;
+	for (index = 0; index < 3U; index++) {
+		cs[index] = (float)((source >> (16U - index * 8U)) & 0xffU) / 255.0f;
+		cb[index] = (float)((backdrop >> (16U - index * 8U)) & 0xffU) / 255.0f;
+		before[index] = cb[index] * backdrop_alpha;
+	}
+
+	/* The result, premultiplied: a blend of the two colors, or the parts of each the mode adds. */
+	if (mode >= CANVAS_COMPOSITE_MULTIPLY && mode <= CANVAS_COMPOSITE_LUMINOSITY) {
+		paint_mix_color(mode - CANVAS_COMPOSITE_MULTIPLY + PAINT_BLEND_MULTIPLY, cb, cs, mixed);
+		result_alpha = source_alpha + backdrop_alpha - source_alpha * backdrop_alpha;
+		for (index = 0; index < 3U; index++)
+			result[index] = source_alpha * (1.0f - backdrop_alpha) * cs[index] + source_alpha * backdrop_alpha * mixed[index] +
+			    (1.0f - source_alpha) * backdrop_alpha * cb[index];
+	} else {
+		factors = canvas_apart_factors(mode, source_alpha, backdrop_alpha);
+		result_alpha = source_alpha * factors.source + backdrop_alpha * factors.backdrop;
+		for (index = 0; index < 3U; index++)
+			result[index] = source_alpha * factors.source * cs[index] + before[index] * factors.backdrop;
+	}
+	result_alpha = canvas_apart_unit(result_alpha);
+
+	/* Mixed with what was there by the clip. */
+	if (cover < 1.0f) {
+		result_alpha = backdrop_alpha + (result_alpha - backdrop_alpha) * cover;
+		for (index = 0; index < 3U; index++)
+			result[index] = before[index] + (result[index] - before[index]) * cover;
+	}
+	if (opaque)
+		result_alpha = 1.0f;
+
+	/* Straight again, in 8 bits. */
+	level[3] = (unsigned)(result_alpha * 255.0f + 0.5f);
+	if (level[3] == 0U)
+		return 0;
+	scale = 1.0f / result_alpha;
+	for (index = 0; index < 3U; index++)
+		level[index] = (unsigned)(canvas_apart_unit(result[index] * scale) * 255.0f + 0.5f);
+	return (level[3] << 24) | (level[0] << 16) | (level[1] << 8) | level[2];
+}
+
+/* Gives the parts of the source and the backdrop a mode that does not blend adds up (Porter and Duff's, and lighter). */
+static struct canvas_factors
+canvas_apart_factors(
+	int mode,
+	float source_alpha,
+	float backdrop_alpha)
+{
+	struct canvas_factors factors;
+
+	/* Source-over's, unless the mode names others. */
+	factors.source = 1.0f;
+	factors.backdrop = 1.0f - source_alpha;
+	switch (mode) {
+	case CANVAS_COMPOSITE_SOURCE_IN:
+		factors.source = backdrop_alpha;
+		factors.backdrop = 0.0f;
+		break;
+	case CANVAS_COMPOSITE_SOURCE_OUT:
+		factors.source = 1.0f - backdrop_alpha;
+		factors.backdrop = 0.0f;
+		break;
+	case CANVAS_COMPOSITE_SOURCE_ATOP:
+		factors.source = backdrop_alpha;
+		break;
+	case CANVAS_COMPOSITE_DESTINATION_OVER:
+		factors.source = 1.0f - backdrop_alpha;
+		factors.backdrop = 1.0f;
+		break;
+	case CANVAS_COMPOSITE_DESTINATION_IN:
+		factors.source = 0.0f;
+		factors.backdrop = source_alpha;
+		break;
+	case CANVAS_COMPOSITE_DESTINATION_OUT:
+	case CANVAS_COMPOSITE_CLEAR:
+		factors.source = 0.0f;
+		break;
+	case CANVAS_COMPOSITE_DESTINATION_ATOP:
+		factors.source = 1.0f - backdrop_alpha;
+		factors.backdrop = source_alpha;
+		break;
+	case CANVAS_COMPOSITE_LIGHTER:
+		factors.backdrop = 1.0f;
+		break;
+	case CANVAS_COMPOSITE_COPY:
+		factors.backdrop = 0.0f;
+		break;
+	case CANVAS_COMPOSITE_XOR:
+		factors.source = 1.0f - backdrop_alpha;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: the parts. */
+	return factors;
+}
+
+/* Holds a value between 0 and 1 (a number that is none becomes 0). */
+static float
+canvas_apart_unit(
+	float value)
+{
+	if (!(value > 0.0f))
+		return 0.0f;
+	if (value > 1.0f)
+		return 1.0f;
+	return value;
+}

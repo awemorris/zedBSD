@@ -25,6 +25,7 @@
 #define KEILAND_BROWSER_PAINT_H
 
 #include "layout/layout.h"
+#include "paint/blend.h"
 
 struct layout_pin;
 struct vec_rrect;
@@ -69,24 +70,6 @@ enum paint_kind {
  * LAYOUT_PIN_* (0x1 to 0x4) and this one.
  */
 #define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
-
-/* The blend of a group with what is under it (paint_item.blend): 0 is normal, and the others are a style's mix_blend_mode numbers. */
-#define PAINT_BLEND_PLUS_LIGHTER	1
-#define PAINT_BLEND_MULTIPLY		2
-#define PAINT_BLEND_SCREEN		3
-#define PAINT_BLEND_OVERLAY		4
-#define PAINT_BLEND_DARKEN		5
-#define PAINT_BLEND_LIGHTEN		6
-#define PAINT_BLEND_COLOR_DODGE		7
-#define PAINT_BLEND_COLOR_BURN		8
-#define PAINT_BLEND_HARD_LIGHT		9
-#define PAINT_BLEND_SOFT_LIGHT		10
-#define PAINT_BLEND_DIFFERENCE		11
-#define PAINT_BLEND_EXCLUSION		12
-#define PAINT_BLEND_HUE			13
-#define PAINT_BLEND_SATURATION		14
-#define PAINT_BLEND_COLOR		15
-#define PAINT_BLEND_LUMINOSITY		16
 
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
