@@ -1168,7 +1168,7 @@ opener_document_set(
 	if (arrival->origin == NULL)
 		return;
 
-	/* An origin too long to keep is not cut short: a cut one could equal another. */
+	/* An origin too long to keep whole is left empty. */
 	length = strlen(arrival->origin);
 	if (length >= OPENER_ORIGIN_MAX)
 		return;
