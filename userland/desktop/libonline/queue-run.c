@@ -67,7 +67,8 @@ static int run_read_stream_gen(struct ol_db *db, const char *item_key, uint64_t 
 static int run_apply_settle_to_batch(struct ol_db *db, struct ol_queue *queue, struct ol_batch *batch, const struct ol_settle *settle, uint64_t serial_before, const char *resolved_obj, int *again);
 static int run_check_after_state(struct ol_db *db, const struct ol_change *ch, int *waiting_out, int *broken_out);
 static int run_is_op_apart_blocked_locked(struct ol_queue *queue, unsigned op, int64_t mono_now, int64_t *until_out);
-static void run_set_apart_locked(struct ol_queue *queue, unsigned op, int64_t mono_now, int64_t retry_at);
+static void run_set_apart_locked(struct ol_queue *queue, unsigned op, int64_t mono_now, int64_t retry_at, const char *word);
+static void run_clear_apart_locked(struct ol_queue *queue, unsigned op);
 static int run_pick_candidate(struct ol_queue *queue, struct run_state *rs, int64_t wall_now, int64_t mono_now, int64_t *next_time, struct ol_change *cand_out, char **resolved_out, int *again);
 static int run_commit_or_save_pending(struct ol_queue *queue, const struct ol_change *ch, const char *resolved_obj, const struct ol_settle *settle, int has_settle, int is_done, int write_item, uint64_t serial_before, const char *old_payload, int64_t mono_now, int64_t *next_time, int *again);
 static int run_try_u11_join(struct ol_queue *queue, struct ol_change *ch, const char *resolved_obj, const char *prospective_word, int64_t wall_now, int *joined_out);
@@ -968,7 +969,8 @@ run_set_apart_locked(
 	struct ol_queue *queue,
 	unsigned op,
 	int64_t mono_now,
-	int64_t retry_at)
+	int64_t retry_at,
+	const char *word)
 {
 	int64_t until;
 	size_t i;
@@ -986,6 +988,8 @@ run_set_apart_locked(
 		if (queue->apart_waits[i].op == op) {
 			if (until > queue->apart_waits[i].until_mono)
 				queue->apart_waits[i].until_mono = until;
+			if (word != NULL && word[0] != '\0')
+				(void)snprintf(queue->apart_waits[i].word, sizeof(queue->apart_waits[i].word), "%s", word);
 			return;
 		}
 	}
@@ -1000,7 +1004,27 @@ run_set_apart_locked(
 	}
 	queue->apart_waits[queue->apart_count].op = op;
 	queue->apart_waits[queue->apart_count].until_mono = until;
+	(void)snprintf(queue->apart_waits[queue->apart_count].word,
+		       sizeof(queue->apart_waits[queue->apart_count].word),
+		       "%s",
+		       (word != NULL && word[0] != '\0') ? word : "service");
 	queue->apart_count++;
+}
+
+static void
+run_clear_apart_locked(
+	struct ol_queue *queue,
+	unsigned op)
+{
+	size_t i;
+
+	for (i = 0U; i < queue->apart_count; i++) {
+		if (queue->apart_waits[i].op == op) {
+			queue->apart_waits[i] = queue->apart_waits[queue->apart_count - 1U];
+			queue->apart_count--;
+			return;
+		}
+	}
 }
 
 static int
@@ -1660,8 +1684,12 @@ run_handle_outcome(
 	how_mode = raw_how & 3U;
 
 	/* R1: DONE. */
-	if (eff_kind == OL_DONE)
+	if (eff_kind == OL_DONE) {
+		ol_queue_lock(queue);
+		run_clear_apart_locked(queue, ch->op);
+		ol_queue_unlock(queue);
 		return run_handle_r1_done(queue, ch, resolved_obj, settle, serial_before, old_payload, mono_now, next_time, again);
+	}
 
 	/* R11: CANCELLED before any byte left (S11) vs after sending started (S12). */
 	if (eff_kind == OL_CANCELLED) {
@@ -1680,8 +1708,27 @@ run_handle_outcome(
 		ch->next_time = 0;
 
 		if (outcome->apart != 0) {
+			const char *apart_word;
+			const struct ol_word *found_w;
+
+			apart_word = NULL;
+			if (outcome->word[0] != '\0') {
+				found_w = ol_word_find(outcome->word);
+				if (strcmp(found_w->word, outcome->word) == 0)
+					apart_word = found_w->word;
+			}
+			if (apart_word == NULL) {
+				if (eff_kind == OL_SIGN_IN)
+					apart_word = "sign_in";
+				else if (eff_kind == OL_OFFLINE)
+					apart_word = "offline";
+				else if (eff_kind == OL_DENIED)
+					apart_word = "denied";
+				else
+					apart_word = "service";
+			}
 			ol_queue_lock(queue);
-			run_set_apart_locked(queue, ch->op, mono_now, outcome->retry_at);
+			run_set_apart_locked(queue, ch->op, mono_now, outcome->retry_at, apart_word);
 			run_update_next_time(next_time, mono_now + OL_APART_MIN_MS);
 			ol_queue_unlock(queue);
 			return run_commit_or_save_pending(queue, ch, resolved_obj, NULL, 0, 0, 0, serial_before, old_payload, mono_now, next_time, again);

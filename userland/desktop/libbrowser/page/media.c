@@ -936,7 +936,7 @@ page_load_media(
 	int frames;
 	int error;
 
-	/* No element went in or out since a walk that met no iframe: none is new, and the empty ones are the table's. */
+	/* No element went in or out since a walk that met no iframe, object or embed: none is new, and the empty ones are the table's. */
 	shape = page->document->shape_generation;
 	if (page->media_walked && page->media_walked_shape == shape) {
 		media_resume_known(page);
@@ -950,7 +950,7 @@ page_load_media(
 	if (error != 0)
 		return error;
 
-	/* The walk holds for the next layout too, unless an iframe's document may hold media or starting them changed the tree. */
+	/* The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting them changed the tree. */
 	if (!frames && shape == page->document->shape_generation) {
 		page->media_walked_shape = shape;
 		page->media_walked = 1;
@@ -2067,7 +2067,7 @@ page_media_text(
 	return wb_buffer_append_string(text, chosen);
 }
 
-/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe is met. */
+/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe, object or embed is met. */
 static int
 media_walk(
 	struct page *page,
@@ -2080,6 +2080,7 @@ media_walk(
 	struct page_media *added;
 	struct dom_element *element;
 	struct dom_node *child;
+	int embeds;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
@@ -2103,10 +2104,11 @@ media_walk(
 			}
 		}
 
-		/* The document of an iframe of this agent has its media played by this page too (one of another agent plays its own). */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
+		embeds = page_frame_embeds(element);
+		if (embeds)
 			*frames = 1;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+		if (embeds && element->child_context != NULL) {
 			window = ((const struct vm_realm *)element->child_context)->host;
 			if (window != NULL && !window->detached && window->document != NULL) {
 				error = media_walk(page, &window->document->node, depth + 1, frames);

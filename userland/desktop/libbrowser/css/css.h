@@ -572,6 +572,21 @@ enum css_display {
  */
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
+/*
+ * The flags a parsed display value carries with table-row-group when it is
+ * table-header-group or table-footer-group; the cascade gives the rest as
+ * the display and sets the style's table_group.
+ */
+#define CSS_DISPLAY_HEADER_GROUP 0x2000
+#define CSS_DISPLAY_FOOTER_GROUP 0x4000
+
+/* What a style's table_group says: which group of rows a table-row-group display is. */
+enum css_table_group {
+	CSS_TABLE_GROUP_BODY,
+	CSS_TABLE_GROUP_HEADER,
+	CSS_TABLE_GROUP_FOOTER
+};
+
 /* What a style's legacy_box says: whether the display was -webkit-box, and whether its -webkit-line-clamp applies. */
 enum css_legacy_box {
 	CSS_LEGACY_BOX_NONE,
@@ -872,6 +887,16 @@ enum css_line_break {
 	CSS_LINE_BREAK_ANYWHERE
 };
 
+/*
+ * The computed keywords of hyphens.  There is no hyphenation dictionary, so
+ * auto breaks a word only where manual does: at its soft hyphens.
+ */
+enum css_hyphens {
+	CSS_HYPHENS_NONE,
+	CSS_HYPHENS_MANUAL,
+	CSS_HYPHENS_AUTO
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -904,15 +929,58 @@ enum css_decoration_skip_ink {
 	CSS_DECORATION_SKIP_ALL
 };
 
-/* The values of white-space. */
+/*
+ * The values of white-space: how white space collapses (white-space-collapse, the low two bits) and whether lines
+ * are kept from wrapping (text-wrap-mode: nowrap, the bit above them).
+ */
 enum css_white_space {
-	CSS_WHITE_SPACE_NORMAL,
-	CSS_WHITE_SPACE_PRE,
-	CSS_WHITE_SPACE_NOWRAP,
-	CSS_WHITE_SPACE_PRE_WRAP,
-	CSS_WHITE_SPACE_PRE_LINE,
-	CSS_WHITE_SPACE_BREAK_SPACES
+	CSS_WHITE_SPACE_NORMAL = 0,
+	CSS_WHITE_SPACE_PRE_WRAP = 1,
+	CSS_WHITE_SPACE_PRE_LINE = 2,
+	CSS_WHITE_SPACE_BREAK_SPACES = 3,
+	CSS_WHITE_SPACE_NOWRAP = 4,
+	CSS_WHITE_SPACE_PRE = 5,
+	CSS_WHITE_SPACE_PRE_LINE_NOWRAP = 6,
+	CSS_WHITE_SPACE_BREAK_SPACES_NOWRAP = 7
 };
+
+/* The two parts of a white-space value. */
+#define CSS_WHITE_SPACE_COLLAPSE_MASK	3
+
+/* The values of text-wrap-style. */
+enum css_text_wrap_style {
+	CSS_TEXT_WRAP_STYLE_AUTO,
+	CSS_TEXT_WRAP_STYLE_BALANCE,
+	CSS_TEXT_WRAP_STYLE_STABLE,
+	CSS_TEXT_WRAP_STYLE_PRETTY
+};
+
+/* Tells whether a white-space value keeps white space as written. */
+static inline int
+css_white_space_preserves(
+	int white_space)
+{
+	int collapse;
+
+	collapse = white_space & CSS_WHITE_SPACE_COLLAPSE_MASK;
+	return collapse == CSS_WHITE_SPACE_PRE_WRAP || collapse == CSS_WHITE_SPACE_BREAK_SPACES;
+}
+
+/* Tells whether a white-space value breaks lines at line feeds. */
+static inline int
+css_white_space_breaks(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_COLLAPSE_MASK) != 0;
+}
+
+/* Tells whether a white-space value lets lines wrap. */
+static inline int
+css_white_space_wraps(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_NOWRAP) == 0;
+}
 
 /*
  * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
@@ -1117,19 +1185,24 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
 	CSS_CALC_KEPT_CLAMP,
-	CSS_CALC_KEPT_MIX
+	CSS_CALC_KEPT_MIX,
+	CSS_CALC_KEPT_ROUND,
+	CSS_CALC_KEPT_MOD,
+	CSS_CALC_KEPT_REM
 };
 
 /*
- * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * A min(), max(), clamp(), round(), mod() or rem() with a percentage, kept for the layout to measure against the containing block (calckept.c).
  * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
  * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * round_strategy chooses nearest/up/down/to-zero when operation is CSS_CALC_KEPT_ROUND.
  * nested is the number of an entry kept before this one, or 0 for none.
  */
 struct css_calc_kept {
 	int operation;
 	int count;
 	int nonnegative;
+	int round_strategy;
 	float px[CSS_CALC_ARGUMENTS];
 	float percent[CSS_CALC_ARGUMENTS];
 	uint32_t nested[CSS_CALC_ARGUMENTS];
@@ -1419,7 +1492,9 @@ enum css_font_display {
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).
+ * local() sources are not kept).  local_only tells a src of local() alone,
+ * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
+ * in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1438,9 +1513,11 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
+	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
+	const struct css_media *media;
 };
 
 /* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
@@ -1558,6 +1635,16 @@ struct css_grid_areas {
 	int rows;
 	int columns;
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+};
+
+/*
+ * An explicit grid area's edges inherited by a subgrid along one axis,
+ * clamped to the subgrid's lines (1 to track count + 1).
+ */
+struct css_grid_area_edge {
+	struct vm_string *name;
+	int start;
+	int end;
 };
 
 /* The kinds of a generated content item. */
@@ -1957,6 +2044,8 @@ struct css_style {
 	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
+	/* Whether a table-row-group display is a header or a footer group (enum css_table_group). */
+	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
 	int position;
@@ -2440,6 +2529,7 @@ struct css_style {
 	int orphans_target;
 	int widows_target;
 	int white_space;
+	int text_wrap_style;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
@@ -2450,6 +2540,7 @@ struct css_style {
 	int native_look;
 	int word_break;
 	int line_break;
+	int hyphens;
 	int overflow_wrap;
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
@@ -2485,6 +2576,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
@@ -2549,10 +2641,11 @@ struct css_style {
 	const char *column_declared;
 	const char *row_declared;
 	const struct css_grid_areas *areas;
-	/* A subgrid: the areas of the grid it sits in (named lines it inherits), and how many lines each axis's first is below theirs. */
-	const struct css_grid_areas *outer_areas;
-	int outer_area_columns;
-	int outer_area_rows;
+	/* A subgrid: area edges inherited from ancestor grids on each axis (in the layout tree's arena). */
+	const struct css_grid_area_edge *column_outer_areas;
+	int column_outer_area_count;
+	const struct css_grid_area_edge *row_outer_areas;
+	int row_outer_area_count;
 	const struct css_track *auto_columns;
 	int auto_column_count;
 	const struct css_track *auto_rows;
@@ -2867,8 +2960,10 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
-/* Tells whether one of the engine's sheets belongs to a shadow tree rather than the document tree. */
-int css_engine_sheet_in_shadow(const struct css_engine *engine, size_t index);
+/* Tells whether the @font-face rules of one of the engine's sheets are the document's: a sheet of the document tree whose media hold. */
+int css_engine_sheet_fonts(const struct css_engine *engine, size_t index);
+/* A mark of what the media of the document tree's sheets with @font-face rules answer now (0: no media decides any). */
+uint64_t css_engine_font_media(const struct css_engine *engine);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);

@@ -649,9 +649,26 @@ test_v08_operand_types(void)
 	fixture_open_default(&f);
 	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
 	ir_emit_binary(&f.builder, IR_SHL, IR_I32, ir_opd_vreg(1), ir_opd_vreg(1));
+	ir_emit_binary(&f.builder, IR_ROTL, IR_I32, ir_opd_vreg(1), ir_opd_imm(7));
+	ir_emit_binary(&f.builder, IR_ROTL, IR_I64, ir_opd_vreg(wide), ir_opd_vreg(wide));
 	ir_emit_compare(&f.builder, IR_ICMP, IR_ULT, IR_I64, ir_opd_vreg(wide), ir_opd_vreg(wide));
 	finish(&f);
 	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* ROTL rejects non-I32/I64 types and mismatched operand types. */
+	fixture_open_default(&f);
+	narrow = ir_emit_const(&f.builder, IR_I16, 5, 0);
+	ir_emit_binary(&f.builder, IR_ROTL, IR_I16, ir_opd_vreg(narrow), ir_opd_imm(3));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	wide = ir_emit_const(&f.builder, IR_I64, 5, 0);
+	ir_emit_binary(&f.builder, IR_ROTL, IR_I64, ir_opd_vreg(wide), ir_opd_vreg(1));
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
 	fixture_close(&f);
 
 	/* An integer operation with an operand of another type breaks V8. */

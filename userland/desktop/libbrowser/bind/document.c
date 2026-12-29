@@ -26,6 +26,7 @@ static int document_this(struct vm_realm *realm, vm_value this_value, struct dom
 static int document_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_writeln(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_write_text(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
+static int document_write_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, struct wb_units *text);
 static int document_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void document_erase_listeners(struct bind_window *window);
@@ -114,6 +115,14 @@ static int document_current_script(struct vm_realm *realm, vm_value this_value, 
 static int document_character_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_constant_string(struct vm_realm *realm, vm_value this_value, const char *text, vm_value *result);
 static int document_create_character_data(struct vm_realm *realm, vm_value this_value, int type, const vm_value *args, unsigned count, vm_value *result);
+
+/* The two places of a write that take HTML, so a document may ask them for TrustedHTML. */
+static const struct bind_trusted_sink document_write_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'write' on 'Document'", "Document write", 0
+};
+static const struct bind_trusted_sink document_writeln_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'writeln' on 'Document'", "Document writeln", 0
+};
 
 /*
  * The attributes of Document, with ParentNode's.  The table is constant
@@ -815,10 +824,16 @@ document_write_text(
 {
 	struct bind_window *window;
 	struct dom_document *document;
+	const struct bind_trusted_sink *sink;
 	struct vm_string *string;
 	struct vm_cell *owner;
 	struct wb_units text;
+	vm_value kept;
 	unsigned index;
+	int judged;
+	int trusted;
+	int given;
+	int kind;
 	int replace;
 	int stream;
 	int pointless;
@@ -851,13 +866,26 @@ document_write_text(
 		return status;
 	wb_units_init(&text);
 
+	/* A document that requires TrustedHTML takes values the engine made of it as they are, and judges any other text. */
+	judged = window->trusted_required && count > 0U;
+	trusted = 1;
+
 	/* Converts all arguments before any partial string enters the parser. */
 	for (index = 0; index < count; index++) {
-		status = vm_to_string(realm, args[index], &string);
-		if (status != 0) {
-			wb_units_release(&text);
-			vm_heap_remove_root(realm->heap, &owner);
-			return status;
+		given = 0;
+		kind = 0;
+		if (judged)
+			given = bind_trusted_value(args[index], &kind, &kept);
+		if (given && kind == BIND_TRUSTED_HTML) {
+			string = (struct vm_string *)vm_value_as_cell(kept);
+		} else {
+			trusted = 0;
+			status = vm_to_string(realm, args[index], &string);
+			if (status != 0) {
+				wb_units_release(&text);
+				vm_heap_remove_root(realm->heap, &owner);
+				return status;
+			}
 		}
 
 		/* Copy conversion output before another argument may invoke script or GC. */
@@ -866,6 +894,26 @@ document_write_text(
 			wb_units_release(&text);
 			vm_heap_remove_root(realm->heap, &owner);
 			return status;
+		}
+	}
+
+	/* The joined text is judged once, before the newline of writeln. */
+	if (judged && !trusted) {
+		sink = &document_write_html;
+		if (newline)
+			sink = &document_writeln_html;
+		status = document_write_judge(realm, document, sink, &text);
+		if (status != 0) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return status;
+		}
+
+		/* The default policy's script removed the frame: nothing is written. */
+		if (document->view != window || window->detached) {
+			wb_units_release(&text);
+			vm_heap_remove_root(realm->heap, &owner);
+			return 0;
 		}
 	}
 
@@ -992,6 +1040,33 @@ document_write_text(
 
 	/* Succeeded: all converted arguments entered the receiver's own parser. */
 	return 0;
+}
+
+/* Judges the joined text of a write as one string, and puts what may be written in its place. */
+static int
+document_write_judge(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const struct bind_trusted_sink *sink,
+	struct wb_units *text)
+{
+	vm_value value;
+	size_t mark;
+	int status;
+
+	/* The text as a string, which the document judges; the default policy's script may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+	status = bind_units(realm, text->data, text->length, &value);
+	if (status == 0)
+		status = bind_trusted_apply(realm, document, sink, &value);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* What may be written takes the place of the text. */
+	wb_units_clear(text);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), text);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*

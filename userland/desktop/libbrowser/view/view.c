@@ -595,6 +595,8 @@ struct browser_view {
 	int pointer_inside;
 	int press_button;
 	unsigned buttons_down;
+	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
+	unsigned buttons_given_up;
 	/*
 	 * The view's own drag (browser_view_drag_*): the page it was taken from
 	 * (NULL: no drag, or another page is shown since) and the forms dragged.
@@ -623,6 +625,9 @@ struct browser_view {
 	float scroll_begin_dy;
 	float press_x;
 	float press_y;
+	/* The view's place of the last press of the secondary button, which the program is told for its menu. */
+	float menu_x;
+	float menu_y;
 	/* The mouse's last press (its button, modifiers, place and time), the count of the clicks in a row it made, and the count the press or release under way tells the page. */
 	int clicks_button;
 	uint32_t clicks_modifiers;
@@ -874,6 +879,7 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static void view_menu_tell(struct browser_view *view, unsigned edits);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -939,6 +945,7 @@ static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
 static unsigned view_button_bit(int button);
+static void view_press_give_up(struct browser_view *view);
 static void view_pointer_at(const struct browser_view *view, float x, float y, int button, uint32_t modifiers, struct page_pointer *pointer);
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
@@ -2708,8 +2715,19 @@ browser_view_pointer_move(
 		error = page_list_box_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
+
+	/* A press on a draggable element is dragged, else a selection's drag goes on; a canceled mousemove stops neither. */
+	taken = 0;
 	if (error == 0)
+		error = page_drag_press(view->page, &pointer, &taken);
+	if (error == 0 && !taken)
 		error = page_selecting_drag(view->page, &pointer);
+
+	/* A press the page gave up for a drag is no more the page's, whether or not the program took the drag. */
+	if (view->page->pointers[0].given_up) {
+		view->page->pointers[0].given_up = 0;
+		view_press_give_up(view);
+	}
 	if (error != 0)
 		return error;
 
@@ -2907,9 +2925,16 @@ view_pointer_button_run(
 	int held;
 	int menu;
 	int taken;
+	unsigned edits;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
+
+	/* The place of a press that may ask for a menu, kept before the press is routed to a frame. */
+	if (pressed && button == BROWSER_BUTTON_SECONDARY) {
+		view->menu_x = x;
+		view->menu_y = y;
+	}
 
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
@@ -2918,6 +2943,16 @@ view_pointer_button_run(
 		view->buttons_down |= bit;
 	else
 		view->buttons_down &= ~bit;
+
+	/* The release of a press given up for a drag reaches no page and clicks nothing; a new press of the button is its own. */
+	if (contact == 0U && pressed)
+		view->buttons_given_up &= ~bit;
+	if (contact == 0U && !pressed && (view->buttons_given_up & bit) != 0U) {
+		view->buttons_given_up &= ~bit;
+		if (view->buttons_down == 0U)
+			view->press_frame = 0;
+		return 0;
+	}
 
 	/*
 	 * Over a frame of another agent, the frame's press or release (a press there sends it the keys too); while a
@@ -3056,6 +3091,24 @@ view_pointer_button_run(
 			return error;
 	}
 
+	/* The press of the secondary button places the focus and the selection for a menu, unless mousedown was canceled. */
+	if (pressed &&
+	    !canceled &&
+	    button == BROWSER_BUTTON_SECONDARY &&
+	    view->page != NULL) {
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
+		error = page_menu_press(view->page, &pointer);
+
+		/* The keys go where the press left the focus, whatever a frame says of a press before. */
+		if (view->front != NULL)
+			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
+		view_focus_chosen(view, 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* The main button's release after a press that changed a list box's selection fires input and change, unless mouseup was canceled. */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
 		error = page_list_box_release(view->page, canceled);
@@ -3072,7 +3125,7 @@ view_pointer_button_run(
 
 	/*
 	 * The press of the secondary button is followed by contextmenu, even when mousedown was canceled (as on the
-	 * desktops that show their menu on the press); the program shows no menu of its own, so its cancel changes nothing.
+	 * desktops that show their menu on the press); a contextmenu the page did not cancel lets the program show its menu.
 	 */
 	if (pressed && button == BROWSER_BUTTON_SECONDARY && view->page != NULL) {
 		error = view_update(view);
@@ -3083,6 +3136,14 @@ view_pointer_button_run(
 		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
 		if (error != 0)
 			return error;
+
+		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
+		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
+			error = page_menu_edits(view->page, &edits);
+			if (error != 0)
+				return error;
+			view_menu_tell(view, edits);
+		}
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
@@ -8083,8 +8144,8 @@ view_make_page(
 	if (view->callbacks.choose_file != NULL)
 		page_set_file_chooser(made, &view_file_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
-	if (view->callbacks.drag_text != NULL)
-		page_set_drag_start(made, view_drag_start, 0, view);
+	if (view->callbacks.drag_text != NULL || view->callbacks.drag_start != NULL)
+		page_set_drag_start(made, view_drag_start, view->callbacks.drag_start != NULL, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -12176,6 +12237,18 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+static void
+view_menu_tell(
+	struct browser_view *view,
+	unsigned edits)
+{
+	/* A program without the callback shows no menu. */
+	if (view->callbacks.context_menu == NULL)
+		return;
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+}
+
 /* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
 static int
 view_drag_keep(
@@ -12200,15 +12273,28 @@ view_drag_keep(
 	}
 	view->drag_page = page;
 
-	/* The drag has the pointer from now on: a frame of another agent lets its press go, no button of the page's is held, and no release is a click. */
-	if (view->press_frame != 0)
-		view_route_cancel(view);
-	view->press_button = -1;
-	view->buttons_down = 0U;
-	view->press_frame = 0;
+	/* The drag has the pointer from now on. */
+	view_press_give_up(view);
 
 	/* Succeeded: the view has the forms. */
 	return 0;
+}
+
+/*
+ * Gives up the mouse's press for a drag: a frame of another agent lets its
+ * press go, no button of the page's is held (moves come with none), and the
+ * releases of the buttons held now reach nothing and click nothing.
+ */
+static void
+view_press_give_up(
+	struct browser_view *view)
+{
+	if (view->press_frame != 0)
+		view_route_cancel(view);
+	view->buttons_given_up |= view->buttons_down;
+	view->press_button = -1;
+	view->buttons_down = 0U;
+	view->press_frame = 0;
 }
 
 /* Gives the program a drag the page's pointer began (page_set_drag_start). */
@@ -12221,14 +12307,31 @@ view_drag_start(
 {
 	struct browser_view *view;
 	const struct browser_clipboard_item *plain;
+	struct browser_drag drag;
 	int error;
-
-	/* The program's drag is of text, and is not told what may be done with it. */
-	UNUSED_PARAMETER(allowed);
 
 	/* Only the page shown has a person dragging. */
 	view = context;
-	if (page != view->page || view->callbacks.drag_text == NULL)
+	if (page != view->page)
+		return ENOTSUP;
+
+	/* A program that takes any drag gets the data and what may be done with it; the page has no picture. */
+	if (view->callbacks.drag_start != NULL) {
+		error = view_drag_keep(view, page, data);
+		if (error != 0)
+			return error;
+		memset(&drag, 0, sizeof(drag));
+		drag.items = data->items;
+		drag.count = data->count;
+		drag.actions = allowed;
+		error = view->callbacks.drag_start(view->callbacks.context, view, &drag);
+		if (error != 0)
+			view_drag_forget(view);
+		return error;
+	}
+
+	/* Else the program's drag is of text, and is not told what may be done with it. */
+	if (view->callbacks.drag_text == NULL)
 		return ENOTSUP;
 	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
 	if (plain == NULL)
@@ -12244,6 +12347,22 @@ view_drag_start(
 	return 0;
 }
 
+/*
+ * Tells the program of a menu asked for in a frame of another agent.
+ *
+ * Called on the page's own thread when the frame's word of it is delivered.
+ */
+void
+view_remote_menu(
+	struct browser_view *view,
+	struct page *page,
+	unsigned edits)
+{
+	/* A frame of a page the view shows no more asks for no menu. */
+	if (page == view->page)
+		view_menu_tell(view, edits);
+}
+
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */
 void
 view_remote_drag_text(
@@ -12251,10 +12370,13 @@ view_remote_drag_text(
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
+	struct browser_drag drag;
 	int error;
 
 	/* A frame of a page the view shows no more drags nothing. */
-	if (page != view->page || view->callbacks.drag_text == NULL)
+	if (page != view->page)
+		return;
+	if (view->callbacks.drag_text == NULL && view->callbacks.drag_start == NULL)
 		return;
 
 	/* The page's drag is of no editing host of its own, and fires no event. */
@@ -12266,7 +12388,21 @@ view_remote_drag_text(
 		view_drag_forget(view);
 		return;
 	}
-	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+	if (view->callbacks.drag_start == NULL) {
+		view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+		return;
+	}
+
+	/* The selection of another agent's frame is copied, and has no picture. */
+	memset(&drag, 0, sizeof(drag));
+	drag.items = data->items;
+	drag.count = data->count;
+	drag.actions = BROWSER_DRAG_COPY;
+	error = view->callbacks.drag_start(view->callbacks.context, view, &drag);
+	if (error != 0) {
+		page_drag_forget(page);
+		view_drag_forget(view);
+	}
 }
 
 /* Lets the view's own drag go. */

@@ -864,6 +864,12 @@ struct shell_tab_row {
 #define SHELL_MENU_FULLSCREEN	5U
 #define SHELL_MENU_ABOUT	6U
 
+/* The items of the menu over the page (menu.c), whose states are apart from the window menu's. */
+#define SHELL_MENU_CONTEXT_CUT		7U
+#define SHELL_MENU_CONTEXT_COPY		8U
+#define SHELL_MENU_CONTEXT_PASTE	9U
+#define SHELL_MENU_CONTEXT_ALL		10U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 
@@ -972,6 +978,20 @@ struct shell_keys {
 	struct shell_key_request requests[SHELL_KEYS_MAX];
 };
 
+/*
+ * A page's request for the person's files while the file chooser is open
+ * over the window (files.c): the chooser (NULL: none), the view that asked
+ * and its request's number, and the chooser's answer, taken in the main
+ * loop: whether it came, and the path (NULL: cancelled).
+ */
+struct shell_files {
+	struct kl_file_chooser *chooser;
+	struct browser_view *view;
+	uint64_t id;
+	int answered;
+	char *path;
+};
+
 /* Where the paste of one type of a read is (clipboard.c). */
 enum shell_clipboard_state {
 	SHELL_CLIPBOARD_NONE,		/* not asked for, or it could not be started */
@@ -1072,6 +1092,7 @@ void shell_titlebar_close(struct shell_titlebar *titlebar);
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
 void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
+int shell_menu_context(struct shell_menu *menu, unsigned edits, int x, int y);	/* 0 or errno; x and y are the window's pixels */
 void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);
 int shell_menu_take(struct shell_menu *menu, uint32_t *item);
 void shell_menu_close(struct shell_menu *menu);
@@ -1093,6 +1114,13 @@ void shell_keys_close(struct shell_keys *keys);
 void shell_keys_abort(struct shell_keys *keys, const struct browser_view *view);
 void shell_keys_drop(struct shell_keys *keys, const struct browser_view *view);
 enum browser_authenticator_status shell_keys_status(unsigned error);
+
+/* The page's requests for files (files.c). */
+void shell_files_start(struct shell_files *files, struct wl_display *display, struct xdg_toplevel *parent, struct browser_view *view, const struct browser_file_request *request);
+void shell_files_round(struct shell_files *files);
+void shell_files_abort(struct shell_files *files, const struct browser_view *view);
+void shell_files_drop(struct shell_files *files, const struct browser_view *view);
+int shell_files_open(const struct shell_files *files);
 
 /* The view's clipboard requests (clipboard.c). */
 int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);

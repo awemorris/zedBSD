@@ -75,6 +75,7 @@ opcode_name(
 	case A64_MUL: return "MUL";
 	case A64_UMULH: return "UMULH";
 	case A64_SMULH: return "SMULH";
+	case A64_ROR: return "ROR";
 	case A64_SDIV: return "SDIV";
 	case A64_UDIV: return "UDIV";
 	case A64_LSL: return "LSL";
@@ -3963,6 +3964,7 @@ static const struct info_row info_rows[] = {
 	{ A64_MUL, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_UMULH, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_SMULH, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
+	{ A64_ROR, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_SDIV, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_UDIV, "RRR", CG_DEF, CG_USE, CG_USE, 0, 0 },
 	{ A64_LSL, "RRI", CG_DEF, CG_USE, 0, 0, 0 },
@@ -6105,6 +6107,37 @@ main(void)
 	test_a64_lower_load_extend_fusion();
 	test_a64_lower_test_branch();
 	test_a64_lower_address_and_alu();
+	{
+		static const char *const rotl_ir[] = {
+			"func $rot global (i32 v1, i32 v2, i64 v3) -> i64 {",
+			"b0:",
+			"  v4 = rotl.i32 v1, 7",
+			"  v5 = rotl.i32 v4, v2",
+			"  v6 = zext.i64.i32 v5",
+			"  v7 = rotl.i64 v3, 25",
+			"  v8 = add.i64 v6, v7",
+			"  ret v8",
+			"}",
+			NULL
+		};
+		static const char *const rotl_expected[] = {
+			"0: MOV v0.4, %x0.4",
+			"0: MOV v1.4, %x1.4",
+			"0: MOV v2.8, %x2.8",
+			"0: B b1",
+			"1: ROR v3.4, v0.4, $25",
+			"1: NEG v8.4, v1.4",
+			"1: ROR v4.4, v3.4, v8.4",
+			"1: UXTW v5.8, v4.4",
+			"1: ROR v6.8, v2.8, $39",
+			"1: ADD v7.8, v5.8, v6.8",
+			"1: MOV %x0.8, v7.8",
+			"1: RET mask=1",
+			NULL
+		};
+
+		expect_function("rotate left", rotl_ir, "rot", rotl_expected);
+	}
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

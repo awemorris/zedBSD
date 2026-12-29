@@ -447,6 +447,31 @@ How each system carries them out:
   read by one of them (`kl_window_receive_drop_type`), several in turn; all the
   reads of one drop wait five seconds together for the source.
 
+#### Files chosen for a page
+
+A page asks for the person's files through an `<input type=file>`.  Its
+activation (a click, a key or a script's `click()` after an action of the
+person's) reaches `page/file.c`, which asks the program with the
+`choose_file` callback; the program answers with absolute paths through
+`browser_view_files_answer`.  `page/file.c` reads the files on a parse
+thread and makes a `File` of each in the page, which then hears `input` and
+`change`, or `cancel` when nothing was chosen or the files are the ones it
+had.
+
+Only regular files are read, at most 1000 of them and 256 MiB together;
+when one cannot be read, nothing is put into the input and the console says
+so.  A page never learns a path: it gets each file's name, size, time, type
+and bytes.  What an input holds is kept in its `struct dom_control`, and a
+`FileList` never changes once it is made.
+
+The browser's shell (`shell/files.c`) opens libkeiland's file chooser over
+the window for the front tab's page, one chooser a window at a time, and
+takes no input of the page's meanwhile.  Leaving the tab cancels the
+request.
+
+For now one file is chosen at a time, folders are not offered, and a file
+input in a frame of another agent opens nothing.
+
 #### The clipboard in the browser engine
 
 `libbrowser` reaches the clipboard only through its program: the `clipboard`
@@ -762,13 +787,25 @@ it, canceling `mousemove` does not.
 - **A press inside the selection** waits: a release without moving empties it,
   or puts the caret there in an editing host, and a move from it of the mouse's
   main button alone, without Shift, drags the selected text out of the window
-  when the program takes it (the `drag_text` callback of
-  [browser.h](../../include/libc/browser/browser.h); the Browser App offers
-  `text/plain` and `text/html` as a copy, without a picture). Its forms are
+  when the program takes it (the `drag_start` or else the `drag_text` callback
+  of [browser.h](../../include/libc/browser/browser.h); the Browser App takes
+  `drag_text` and offers `text/plain` and `text/html` as a copy, without a
+  picture). Its forms are
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
   A click handler that selects something else keeps what it selected.
+- **Dragging an element**: for a program with `drag_start`, the main button
+  moved past the same 4 px from a press on an element with `draggable="true"`
+  (the first one outward from the node pressed; `draggable="false"` is passed
+  over) fires `dragstart` there, gives up the press with `pointercancel` and
+  gives the program the data and the operations `effectAllowed` allows, with
+  no data too and without a picture. An image or a link with no attribute on
+  the way starts nothing of the page's, a field, a list box or a slider keeps
+  its press, and a selection under the press is dragged instead. A press
+  given up for a drag is the page's no more, whether or not the program took
+  the drag: moves come with no button held, and the release fires nothing and
+  clicks nothing. An element in a frame of another agent is not dragged.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged
@@ -799,6 +836,21 @@ it, canceling `mousemove` does not.
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
+- **A press that asks for a menu** (the secondary button's, or a finger's long
+  press told as a tap with it) moves the focus and places the caret as a press
+  of the main button does, unless `mousedown` was canceled; inside the
+  selection (the document's or a field's) it keeps it, a finger elsewhere takes
+  the word, and nothing is dragged after it. Then `contextmenu` fires, and
+  unless the page canceled it the program hears the `context_menu` callback of
+  [browser.h](../../include/libc/browser/browser.h) with the view's point of the
+  press and what can be done now (copy, cut, paste, select all). A frame of
+  another agent tells the view, which calls it. The program gives what the
+  person chooses to the page as Control with C, X, V or A, so the page's events
+  and the clipboard's permissions are those of the keys.
+  The Browser App's menu is Cut, Copy, Paste and, below a separator, Select
+  All, over the tab in front, with what cannot be done now greyed. A menu takes
+  the pointer, so the release of a right button still held never comes; the
+  program gives that press up without a click.
 - **Shadow trees**: a document has one selection, whose two ends are always in
   one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
   copy and painting work in a shadow tree as in the document. What a script
@@ -1267,6 +1319,20 @@ the attribute again only when its text changed. A change of a list, of a
 transform in it or of its matrix writes the whole attribute, so it goes the
 ordinary way of a DOM change. An `animVal` list is read-only.
 
+## libbrowser: a fragment put into a frame's source
+
+A source of an `<iframe>`, an `<object>` or an `<embed>` that names the address
+of the document it shows but for what follows `#` keeps that document and goes
+to the fragment in place, with the events and the history of a navigation of
+the document's own. The address compared is the one the document has now, not
+the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
+An iframe's `src` set by a script goes at once; another change goes from the
+page's next scan of its frames.
+
+A document of another thread is loaded again, as is one whose base is inherited
+(an `about:blank` document), and every source that differs in more than the
+fragment.
+
 ## libbrowser: documents inside an object or an embed
 
 - An `<object>` or `<embed>` shows a document by the same load as an
@@ -1282,6 +1348,12 @@ ordinary way of a DOM change. An `animVal` list is read-only.
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
   `src` keeps an empty box of 300 by 150.
+- A document an `<object>` or `<embed>` has loaded takes the pointer, the wheel,
+  touches, the keys and the focus, and is painted again as it changes, as an
+  iframe's does. `page_frame_holds` tells where the user's input goes (an element
+  that shows a picture, its fallback or nothing takes it itself), and
+  `page_frame_embeds` where the page's own walks go down into documents. Even one
+  of another origin runs on the page's thread.
 
 ## libbrowser: canvas 2D
 

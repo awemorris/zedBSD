@@ -598,6 +598,12 @@ a64_mnemonic(
 	case A64_ASR:
 		return "asr";
 
+	case A64_ROR:
+		if (inst->op[2].kind == CG_OPD_REG)
+			return "rorv";
+
+		return "ror";
+
 	case A64_SXTB:
 		return "sxtb";
 

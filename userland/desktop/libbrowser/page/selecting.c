@@ -38,9 +38,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How far the pointer may move, in pixels of the view, from a press inside the selection before a new selection begins. */
-#define SELECTING_SLOP	4
-
 /* How many pixels inside an edge a drag held there begins to scroll from (a quarter of a small box at most). */
 #define SELECTING_BELT	20
 
@@ -56,6 +53,7 @@ static int selecting_none(struct page *page, struct dom_node *hit, int *none);
 static int selecting_begin(struct page *page, int how);
 static int selecting_extend(struct page *page, int x, int y);
 static int selecting_at(struct page *page, int x, int y, int how, int *answer);
+static int selecting_point(struct page *page, struct dom_node *pressed, int x, int y, int how, int *answer);
 static int selecting_shown(struct page *page);
 static int selecting_drag_out(struct page *page, const struct page_pointer *pointer, int *dragged);
 static void selecting_clamp(const struct page *page, const struct page_pointer *pointer, int *x, int *y);
@@ -145,14 +143,52 @@ page_selecting_press(
 			how |= BIND_SELECT_PARAGRAPH;
 	}
 
-	/* The selection begins where the press landed; a plain press inside it keeps it. */
-	if (how == BIND_SELECT_START)
+	/* The selection begins where the press landed; a plain press inside it keeps it, and so does one that asks for a menu. */
+	if (how == BIND_SELECT_START || pointer->button == BROWSER_BUTTON_SECONDARY)
 		how |= BIND_SELECT_KEEP;
 	error = selecting_begin(page, how);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the press is carried out. */
+	return 0;
+}
+
+/*
+ * Places the focus and the selection for a press of the secondary button, or
+ * a finger's long press, before the program shows a menu: as the main
+ * button's press does, but a press inside the selection keeps it and no drag
+ * follows.  A finger takes the word at the point.  Returns 0, or an errno
+ * value.
+ */
+int
+page_menu_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct page_pointer placed;
+	int error;
+
+	/* One plain press of its own: no finger, no key, one click; a finger takes the word as a second click does. */
+	placed = *pointer;
+	placed.contact = 0U;
+	placed.modifiers = 0U;
+	placed.clicks = 1;
+	if (pointer->contact != 0U)
+		placed.clicks = 2;
+
+	/* The focus and the selection go where a press of the main button would put them. */
+	if (pointer->contact == 0U)
+		error = page_focus_pressed(page, &placed);
+	else
+		error = page_focus_at(page, &placed);
+
+	/* No drag follows the press, whatever came of it: the selection stays as the press left it. */
+	page_selecting_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is placed. */
 	return 0;
 }
 
@@ -213,7 +249,7 @@ page_selecting_drag(
 	if (page->selecting.pending) {
 		moved_x = abs(pointer->client_x - page->selecting.press_client_x);
 		moved_y = abs(pointer->client_y - page->selecting.press_client_y);
-		if (moved_x <= SELECTING_SLOP && moved_y <= SELECTING_SLOP)
+		if (moved_x <= PAGE_DRAG_SLOP && moved_y <= PAGE_DRAG_SLOP)
 			return 0;
 		error = selecting_drag_out(page, pointer, &dragged);
 		if (error != 0)
@@ -382,6 +418,60 @@ page_selecting_forget(
 	page_text_forget(page);
 }
 
+/* The text and HTML of the selection of node's document (page.h). */
+int
+page_selection_forms(
+	struct page *page,
+	struct dom_node *node,
+	struct bind_clipboard_data *data,
+	int *some)
+{
+	const struct browser_clipboard_item *plain;
+	int error;
+
+	/* The forms a copy would give. */
+	*some = 0;
+	error = bind_clipboard_selection(page_input_window(page, node), data);
+	if (error != 0) {
+		bind_clipboard_data_release(data);
+		return error;
+	}
+
+	/* Text too long for the clipboard is none. */
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL || plain->length == 0U) {
+		bind_clipboard_data_release(data);
+		return 0;
+	}
+
+	/* Succeeded: the caller releases them. */
+	*some = 1;
+	return 0;
+}
+
+/* Tells whether a point of the page is in the selection of node's document (page.h). */
+int
+page_selection_holds(
+	struct page *page,
+	struct dom_node *node,
+	int x,
+	int y,
+	int *holds)
+{
+	int answer;
+	int error;
+
+	/* The boundary point nearest it, and whether the selection covers it. */
+	*holds = 0;
+	error = selecting_point(page, node, x, y, BIND_SELECT_HOLDS, &answer);
+	if (error != 0)
+		return error;
+	*holds = answer == BIND_SELECT_KEPT;
+
+	/* Succeeded: the answer is told. */
+	return 0;
+}
+
 /* Sets where the selected text goes when the pointer drags it out (NULL: it is not dragged). */
 void
 page_set_drag_text(
@@ -408,9 +498,9 @@ selecting_drag_out(
 	int *dragged)
 {
 	struct bind_clipboard_data data;
-	const struct browser_clipboard_item *plain;
 	struct page_pointer press;
 	int answer;
+	int some;
 	int error;
 
 	/* Only a program that takes drags, and only the mouse's main button alone. */
@@ -428,16 +518,9 @@ selecting_drag_out(
 		return 0;
 
 	/* Its text and HTML; text too long for the clipboard is none, and then nothing is dragged. */
-	error = bind_clipboard_selection(page_input_window(page, page->selecting.node), &data);
-	if (error != 0) {
-		bind_clipboard_data_release(&data);
+	error = page_selection_forms(page, page->selecting.node, &data, &some);
+	if (error != 0 || !some)
 		return error;
-	}
-	plain = bind_clipboard_data_find(&data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
-	if (plain == NULL || plain->length == 0U) {
-		bind_clipboard_data_release(&data);
-		return 0;
-	}
 
 	/* A page that fires the events of its drags starts one at the node pressed, from the press. */
 	if (page->drag_start != NULL) {
@@ -654,11 +737,7 @@ selecting_extend(
 	return 0;
 }
 
-/*
- * Selects (BIND_SELECT_*) at a place of the document, in the pressed node's
- * document: inside the host pressed when the press was in one.  *answer is
- * what came of it, refused when there is no place there.
- */
+/* Selects (BIND_SELECT_*) at a place of the document, in the pressed node's document (selecting_point). */
 static int
 selecting_at(
 	struct page *page,
@@ -667,7 +746,31 @@ selecting_at(
 	int how,
 	int *answer)
 {
-	struct dom_node *pressed;
+	int error;
+
+	/* The node the press landed on. */
+	error = selecting_point(page, page->selecting.node, x, y, how, answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is told. */
+	return 0;
+}
+
+/*
+ * Selects (BIND_SELECT_*) at a place of the document of the node pressed:
+ * inside the host pressed when the press was in one.  *answer is what came of
+ * it, refused when there is no place there.
+ */
+static int
+selecting_point(
+	struct page *page,
+	struct dom_node *pressed,
+	int x,
+	int y,
+	int how,
+	int *answer)
+{
 	struct dom_node *node;
 	struct dom_element *host;
 	const struct dom_node *root;
@@ -682,7 +785,6 @@ selecting_at(
 
 	/* The layout of the document pressed (an iframe's is placed on the page apart), as it is now. */
 	*answer = BIND_SELECT_REFUSED;
-	pressed = page->selecting.node;
 	found = page_layout_current(page);
 	if (!found)
 		return 0;
@@ -788,7 +890,7 @@ selecting_arm(
 	/* Away from where it was pressed. */
 	moved_x = abs(page->selecting.client_x - page->selecting.press_client_x);
 	moved_y = abs(page->selecting.client_y - page->selecting.press_client_y);
-	if (moved_x <= SELECTING_SLOP && moved_y <= SELECTING_SLOP)
+	if (moved_x <= PAGE_DRAG_SLOP && moved_y <= PAGE_DRAG_SLOP)
 		return;
 	page->selecting.scroll_due = page->now + PAGE_LIST_SCROLL_MS;
 }

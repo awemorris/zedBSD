@@ -185,7 +185,7 @@ layout_replaced_size(
 	}
 
 	/* In a vertical domain's logical coordinates the picture's width is the block size. */
-	sideways = box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	sideways = layout_replaced_sideways(box);
 	if (sideways) {
 		limit = natural_width;
 		natural_width = natural_height;
@@ -903,9 +903,11 @@ replaced_svg_sides(
 	int horizontal;
 	int leading;
 	int numbered;
+	int mode;
 
 	/* The side whose number lets the other be auto where its var() gave nothing: the width in horizontal writing, else the height. */
-	horizontal = box->physical_style == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	mode = layout_physical_mode(box);
+	horizontal = mode == CSS_WRITING_HORIZONTAL_TB;
 	leading = horizontal ? 0 : 1;
 	numbered = replaced_svg_side(box, leading) > 0.0f;
 
@@ -1072,6 +1074,30 @@ replaced_is_audio(
 	return 0;
 }
 
+/*
+ * Tells whether a replaced box is laid out with its picture's width along the block axis: in the logical coordinates of
+ * a vertical domain, as a box of it or as a horizontal item turned for it.
+ */
+int
+layout_replaced_sideways(
+	const struct layout_box *box)
+{
+	/* Physical coordinates. */
+	if (box->physical_style == NULL)
+		return 0;
+
+	/* A turned horizontal item. */
+	if (box->turned)
+		return 1;
+
+	/* A box of the domain whose own writing mode is vertical. */
+	if (box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 1;
+
+	/* Succeeded: the picture stands as it is. */
+	return 0;
+}
+
 /* Finds the width over height of a replaced box's picture or canvas (the ratio its height gives its width by). */
 int
 layout_replaced_ratio(
@@ -1082,6 +1108,7 @@ layout_replaced_ratio(
 	int64_t canvas_width;
 	int64_t canvas_height;
 	const struct img_bitmap *picture;
+	int sideways;
 
 	/* A picture's own size (a width attribute sizes it by itself). */
 	picture = layout_replaced_picture(box);
@@ -1090,7 +1117,8 @@ layout_replaced_ratio(
 		if (replaced_attribute(box, "width", &width) || picture->no_ratio)
 			return 0;
 		*ratio = (float)picture->width / (float)picture->height;
-		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		sideways = layout_replaced_sideways(box);
+		if (sideways)
 			*ratio = 1.0f / *ratio;
 		return 1;
 	}
@@ -1101,7 +1129,8 @@ layout_replaced_ratio(
 		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;
 		*ratio = (float)canvas_width / (float)canvas_height;
-		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		sideways = layout_replaced_sideways(box);
+		if (sideways)
 			*ratio = 1.0f / *ratio;
 		return 1;
 	}

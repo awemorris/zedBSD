@@ -472,6 +472,7 @@ cg_inst_width(
 	case IR_NOT:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 		if (inst->type == IR_I8 || inst->type == IR_I16)
 			return cg_subword_bits(rules);
 

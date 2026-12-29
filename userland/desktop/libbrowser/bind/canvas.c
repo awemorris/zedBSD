@@ -169,7 +169,8 @@ struct canvas_native {
 enum canvas_word_kind {
 	CANVAS_WORD_ALIGN,
 	CANVAS_WORD_BASELINE,
-	CANVAS_WORD_DIRECTION
+	CANVAS_WORD_DIRECTION,
+	CANVAS_WORD_RENDERING
 };
 
 /* The operations of the canvasOp native: the prelude uses the same numbers. */
@@ -320,6 +321,8 @@ static int canvas_text_baseline_get(struct vm_realm *realm, vm_value this_value,
 static int canvas_text_baseline_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_rendering_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_text_rendering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -453,6 +456,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
 	{ "direction", canvas_direction_get, canvas_direction_set },
+	{ "textRendering", canvas_text_rendering_get, canvas_text_rendering_set },
 	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
 	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
@@ -2705,6 +2709,7 @@ canvas_integer_argument(
 static const char *const canvas_align_names[] = { "start", "end", "left", "right", "center", NULL };
 static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
 static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
+static const char *const canvas_rendering_names[] = { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision", NULL };
 
 /* Reports the font as the text it was set from, normalized (font). */
 static int
@@ -2903,6 +2908,34 @@ canvas_direction_set(
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_DIRECTION);
 }
 
+/* Reports the text rendering hint (textRendering). */
+static int
+canvas_text_rendering_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_RENDERING, result);
+}
+
+/* Sets the text rendering hint; a word that is not one changes nothing (textRendering). */
+static int
+canvas_text_rendering_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_RENDERING);
+}
+
 /* Reports the space after each letter (letterSpacing). */
 static int
 canvas_letter_spacing_get(
@@ -3065,6 +3098,9 @@ canvas_word_get(
 	} else if (kind == CANVAS_WORD_DIRECTION) {
 		names = canvas_direction_names;
 		value = context->surface.state.direction;
+	} else if (kind == CANVAS_WORD_RENDERING) {
+		names = canvas_rendering_names;
+		value = context->surface.state.text_rendering;
 	}
 
 	/* Its name. */
@@ -3106,6 +3142,8 @@ canvas_word_set(
 		names = canvas_baseline_names;
 	else if (kind == CANVAS_WORD_DIRECTION)
 		names = canvas_direction_names;
+	else if (kind == CANVAS_WORD_RENDERING)
+		names = canvas_rendering_names;
 	for (index = 0; names[index] != NULL; index++) {
 		if (vm_string_equal_ascii(string, names[index]))
 			break;
@@ -3120,8 +3158,10 @@ canvas_word_set(
 		context->surface.state.align = index;
 	else if (kind == CANVAS_WORD_BASELINE)
 		context->surface.state.baseline = index;
-	else
+	else if (kind == CANVAS_WORD_DIRECTION)
 		context->surface.state.direction = index;
+	else
+		context->surface.state.text_rendering = index;
 	return 0;
 }
 
@@ -3145,8 +3185,11 @@ canvas_draw_image_method(
 	const struct img_bitmap *bitmap;
 	char message[200];
 	double numbers[8];
+	double scale;
 	unsigned index;
 	unsigned flags;
+	int natural_width;
+	int natural_height;
 	int known;
 	int skip;
 	int note;
@@ -3196,10 +3239,16 @@ canvas_draw_image_method(
 		return 0;
 	}
 
+	/* Zero-sized sources (such as SVG images with a zero dimension) draw nothing and do not taint. */
+	natural_width = img_natural_width(bitmap);
+	natural_height = img_natural_height(bitmap);
+	if (natural_width <= 0 || natural_height <= 0)
+		return 0;
+
 	/* The rectangles: the whole picture at (dx, dy), at a size, or a part of it. */
 	if (count == 3U) {
-		numbers[2] = (double)bitmap->width;
-		numbers[3] = (double)bitmap->height;
+		numbers[2] = (double)natural_width;
+		numbers[3] = (double)natural_height;
 		numbers[4] = numbers[0];
 		numbers[5] = numbers[1];
 		numbers[6] = numbers[2];
@@ -3213,8 +3262,8 @@ canvas_draw_image_method(
 		numbers[7] = numbers[3];
 		numbers[0] = 0.0;
 		numbers[1] = 0.0;
-		numbers[2] = (double)bitmap->width;
-		numbers[3] = (double)bitmap->height;
+		numbers[2] = (double)natural_width;
+		numbers[3] = (double)natural_height;
 	}
 
 	/* A value that is not a number, or an empty source rectangle, draws nothing. */
@@ -3224,6 +3273,20 @@ canvas_draw_image_method(
 	}
 	if (numbers[2] == 0.0 || numbers[3] == 0.0)
 		return 0;
+
+	/* Scales natural source coordinates to the rasterized bitmap when a vector image was capped. */
+	if (bitmap->has_natural) {
+		if (bitmap->width != natural_width) {
+			scale = (double)bitmap->width / (double)natural_width;
+			numbers[0] *= scale;
+			numbers[2] *= scale;
+		}
+		if (bitmap->height != natural_height) {
+			scale = (double)bitmap->height / (double)natural_height;
+			numbers[1] *= scale;
+			numbers[3] *= scale;
+		}
+	}
 
 	/* A picture of another origin makes the canvas unreadable. */
 	if ((flags & BIND_PICTURE_TAINTED) != 0U)
@@ -3741,6 +3804,12 @@ canvas_create_pattern(
 			status = canvas_source_set_blank(&made->source, blank_width, blank_height, repeat_x, repeat_y);
 			bind_reclaim_retried(window->host.canvas_reclaim, status);
 		}
+	} else if (img_natural_width(bitmap) <= 0 || img_natural_height(bitmap) <= 0) {
+		/* A zero-sized picture makes a pattern with no pixels, which draws nothing. */
+		made->source.repeat_x = repeat_x;
+		made->source.repeat_y = repeat_y;
+		made->source.origin_clean = (flags & BIND_PICTURE_TAINTED) == 0U;
+		status = 0;
 	} else {
 		status = canvas_source_set_image(&made->source, bitmap, repeat_x, repeat_y, (flags & BIND_PICTURE_TAINTED) == 0U);
 		retry = bind_reclaim_retry(window->host.canvas_reclaim, status);

@@ -528,6 +528,15 @@ struct page_pointer_state {
 	int click_captured;
 	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
 	int down_drags;
+	/* Where the main button went down (as struct page_pointer has it), and whether a move from there tried to begin a drag. */
+	int down_x;
+	int down_y;
+	int down_client_x;
+	int down_client_y;
+	unsigned down_modifiers;
+	int down_tried;
+	/* Whether the press was given up for a drag (page_pointer_give_up), which the view reads and clears. */
+	int given_up;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
 	/* The slider a finger went down on, which its moves take along (NULL for none; the mouse's is the page's range_pressed), where it went down, and which way it went (PAGE_SLIDE_*). */
@@ -1100,13 +1109,22 @@ struct page_file_calls {
 	void (*cancel)(void *context, uint64_t id);
 };
 
-/* The request for files of a page: the input that asked (rooted; NULL: none), its number, and whether the answer came. */
+/* The reading of the files of an answer (file.c). */
+struct page_file_job;
+
+/*
+ * The request for files of a page: the input that asked (rooted; NULL:
+ * none), its number, whether the answer came, the reading of its paths (NULL:
+ * none) and why they are not read at all (0 when they are).
+ */
 struct page_files {
 	const struct page_file_calls *calls;
 	void *context;
 	struct dom_element *element;
 	uint64_t id;
 	int answered;
+	struct page_file_job *job;
+	int error;
 };
 
 struct page {
@@ -1571,8 +1589,6 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
-	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
-	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -2297,9 +2313,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-void page_fonts_gather_begin(struct page *page);
-int page_fonts_gather_end(struct page *page, struct dom_document *document);
-int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
+int page_fonts_gather_sheets(struct page *page);
+int page_fonts_media_update(struct page *page);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 void page_fonts_collect(struct page *page);
 int page_fonts_install(struct page *page);
@@ -2642,8 +2657,13 @@ int page_editing_exec_insert_html(struct page *page, struct dom_element *host, c
 int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
+/* The text and HTML of the document node is of, as a copy would give them: *some is 1 when there is text, and the caller releases data then. */
+int page_selection_forms(struct page *page, struct dom_node *node, struct bind_clipboard_data *data, int *some);
+/* Tells whether the point of the page is in the selection of node's document, whoever made it. */
+int page_selection_holds(struct page *page, struct dom_node *node, int x, int y, int *holds);
 void page_selecting_forget(struct page *page);
 int page_selecting_scroll(struct page *page);	/* Takes the due step of a drag's scroll: 0, or an errno. */
+int page_menu_press(struct page *page, const struct page_pointer *pointer);
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
 
 /*
@@ -2682,6 +2702,10 @@ int page_drag_take(struct page *page, const struct bind_clipboard_data *forms);
 int page_drag_end(struct page *page, unsigned action);
 void page_drag_forget(struct page *page);
 int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
+/* How far the pointer may move, in pixels of the view, from a press before it drags what it is on. */
+#define PAGE_DRAG_SLOP	4
+/* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
+int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -2795,6 +2819,7 @@ int page_node_size(void *context, struct dom_node *node, unsigned axes, struct b
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_local_point(void *context, struct dom_node *node, double *x, double *y);
 int page_node_svg_matrix(void *context, struct dom_node *node, double near[6], double screen[6], double box[4]);
+int page_node_svg_text(void *context, struct dom_node *node, struct bind_svg_chars *chars);
 int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
 /* What of an iframe's content the top-level viewport shows, in the frame's viewport (left, top, right, bottom; *any 0: none of it). */
 void page_frame_seen(struct page *page, const struct dom_element *element, double edges[4], int *any);
@@ -2843,6 +2868,7 @@ struct dom_node *page_hit_made_summary(struct page *page, int x, int y);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_holds(const struct dom_element *element);
+int page_frame_embeds(const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_frame_tree_at(struct page *page, const struct dom_document *document, layout_unit x, layout_unit y, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);
@@ -3033,13 +3059,15 @@ int page_media_type_at(size_t index, const char **extension, const char **type);
  * The clipboard (clipboard.c).  page_clipboard_command carries out a BIND_CLIPBOARD_* of the person's (not a paste) in
  * the document with the focus.  A paste takes two calls: page_clipboard_expect notes the document with the focus, and
  * page_clipboard_paste gives it the forms the program read (NULL: none), unless the focus has left it;
- * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*).  A cut is two as well: the command writes the
+ * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*), and page_menu_edits which BROWSER_EDIT_* a menu
+ * can offer now.  A cut is two as well: the command writes the
  * text, and page_clipboard_cut_finish, once the program has it, takes it out of the control when it is the text (UTF-8)
  * that is selected there still.  page_clipboard_drop forgets either (page_destroy does too).
  */
 void page_set_clipboard(struct page *page, const struct page_clipboard_host *host, void *context);
 int page_clipboard_command(struct page *page, int command);
 int page_clipboard_wants_paste(struct page *page, int *wanted);
+int page_menu_edits(struct page *page, unsigned *edits);
 int page_clipboard_expect(struct page *page);
 int page_clipboard_paste(struct page *page, const struct bind_clipboard_data *data);
 int page_clipboard_cut_finish(struct page *page, const char *text, size_t length);
@@ -3300,9 +3328,9 @@ struct page_svg_place {
 };
 
 int page_svg_place(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
-int page_svg_geometry(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
+int page_svg_geometry(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place, struct bind_svg_chars *chars);
 int page_svg_element_place(const struct layout_tree *tree, const struct dom_element *element, struct layout_rect *rect, const struct layout_box **svg_box, struct page_svg_place *place);
-int page_svg_element_geometry(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **svg_box, layout_unit *left, layout_unit *top, struct page_svg_place *place);
+int page_svg_element_geometry(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **svg_box, layout_unit *left, layout_unit *top, struct page_svg_place *place, struct bind_svg_chars *chars);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);

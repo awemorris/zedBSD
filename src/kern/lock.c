@@ -13,6 +13,14 @@
  * ownership flag whose waiters sleep on a wait queue; mutex_wait() lets the
  * holder sleep on a condition while temporarily yielding the mutex.
  *
+ * A release wakes a waiter but does not give it the mutex, so a thread that
+ * takes the mutex again at once can beat the woken one without limit.  A
+ * mutex marked with mutex_set_fair() guards against that: once a woken
+ * waiter finds it taken again after waiting 10 ms or more, each release
+ * hands the mutex to the waiter at the head (the heir), which no other
+ * thread can take, until an heir had waited less than that or nobody else
+ * waits.  Otherwise a mutex behaves as if the mark did not exist.
+ *
  * Until a second CPU starts (lock_cpus_start()), no other CPU can touch a
  * lock, and the words are read and written with plain accesses: a spinlock
  * is only ever taken with interrupts disabled, which alone excludes the
@@ -28,6 +36,7 @@
  */
 
 #include <kern/lock.h>
+#include <kern/clock.h>
 #include <kern/sched.h>
 #include <kern/waitq.h>
 #include <kern/signal.h>
@@ -52,6 +61,12 @@
 #define SPIN_LOCKUP_LOOK 65536U
 
 /*
+ * How long, in milliseconds, a waiter for a fair mutex must have waited, and
+ * lost it again after a wakeup, before releases hand the mutex over.
+ */
+#define MUTEX_FAIR_WAIT_MS 10U
+
+/*
  * The states of a mutex's locked word: free, held, and held with a
  * thread that may be asleep for it (whose release must wake one).
  *
@@ -60,6 +75,9 @@
  * take it, so nobody takes it until the yielding thread is asleep on its
  * condition and has dropped the guard.  The compare-and-swap of the fast
  * path does not see it as free.
+ *
+ * A release that hands a fair mutex over leaves it in this state as well,
+ * with the heir recorded; then only the heir may take it.
  */
 #define MUTEX_FREE      0U
 #define MUTEX_HELD      1U
@@ -84,6 +102,10 @@ static void mutex_set_owner(struct mutex *mutex, struct thread *owner);
 static int mutex_spin_take(struct mutex *mutex);
 static void mutex_sleep_take(struct mutex *mutex, unsigned flags, int *error);
 static void mutex_sleep_give_up(struct mutex *mutex);
+static void mutex_hand_over(struct mutex *mutex);
+static int mutex_waited_long(uint64_t start);
+static int mutex_starved(struct mutex *mutex);
+static void mutex_set_starved(struct mutex *mutex, unsigned starved);
 static void mutex_check_owner(struct mutex *mutex, struct thread *thread);
 static int mutex_take_handoff(struct mutex *mutex);
 
@@ -340,10 +362,31 @@ mutex_init(
 	spin_init(&mutex->guard, rank, name);
 	mutex->owner = NULL;
 	mutex->locked = MUTEX_FREE;
+	mutex->fair = 0U;
+	mutex->starved = 0U;
+	mutex->heir = NULL;
 	waitq_init(&mutex->waiters, name);
 
 	/* Reports the initialized mutex. */
 	return 0;
+}
+
+/*
+ * Marks a mutex as one that hands itself over to a starved waiter.
+ *
+ * Called after mutex_init() and before any thread uses the mutex, so the
+ * mark is read without the guard.
+ */
+void
+mutex_set_fair(
+	struct mutex *mutex)
+{
+	/* Ignores a missing mutex. */
+	if (mutex == NULL)
+		return;
+
+	/* Lets a waiter that keeps losing be handed the mutex. */
+	mutex->fair = 1U;
 }
 
 /*
@@ -571,6 +614,19 @@ mutex_unlock(
 	thread = thread_current();
 	mutex_check_owner(mutex, thread);
 
+	/* A starved mutex is handed to the waiter at the head, under the guard. */
+	if (mutex_starved(mutex)) {
+		mutex_set_owner(mutex, NULL);
+		irq = spin_lock_irqsave(&mutex->guard);
+
+		/* Gives the mutex to a waiter, or frees it when none is left. */
+		mutex_hand_over(mutex);
+
+		/* Leaves the guard; the heir takes the mutex under it. */
+		spin_unlock_irqrestore(&mutex->guard, irq);
+		return;
+	}
+
 	/*
 	 * Releases ownership.  The exchange tells whether a thread may be
 	 * asleep for the mutex (MUTEX_CONTENDED).
@@ -640,9 +696,14 @@ mutex_wait(
 	 */
 	irq = spin_lock_irqsave(&mutex->guard);
 	mutex_set_owner(mutex, NULL);
-	previous = mutex_exchange(mutex, MUTEX_HANDOFF, 1);
-	if (previous == MUTEX_CONTENDED)
-		waitq_wake_one(&mutex->waiters);
+	if (mutex_starved(mutex) && mutex->waiters.head != NULL) {
+		/* A starved mutex goes to the waiter at the head instead. */
+		mutex_hand_over(mutex);
+	} else {
+		previous = mutex_exchange(mutex, MUTEX_HANDOFF, 1);
+		if (previous == MUTEX_CONTENDED)
+			waitq_wake_one(&mutex->waiters);
+	}
 
 	/*
 	 * Sleeps on the condition; the scheduler publishes the sleep before
@@ -774,9 +835,10 @@ mutex_spin_take(
  * Takes a mutex under its guard, sleeping on its waiters until a release
  * lets it: the locked word is exchanged for MUTEX_CONTENDED, which makes
  * the next release wake a sleeper, and an exchange that finds it free
- * takes it.  With WAITQ_INTERRUPTIBLE in flags, an interruption gives up
- * with *error set to EINTR and the mutex not taken; otherwise *error is
- * 0.  The caller holds the guard.
+ * takes it.  A mutex with an heir is left alone by every other thread.  With
+ * WAITQ_INTERRUPTIBLE in flags, an interruption gives up with *error set to
+ * EINTR and the mutex not taken, unless the mutex was handed to this thread;
+ * otherwise *error is 0.  The caller holds the guard.
  */
 static void
 mutex_sleep_take(
@@ -784,28 +846,74 @@ mutex_sleep_take(
 	unsigned flags,
 	int *error)
 {
+	struct thread *thread;
 	uint64_t sequence;
+	uint64_t start;
 	unsigned previous;
 	int slept;
+	int started;
+	int woken;
 
-	/* Sleeps until an exchange finds the mutex free. */
+	thread = thread_current();
+
+	/* Sleeps until the mutex is taken. */
 	*error = 0;
+	start = 0;
+	started = 0;
+	woken = 0;
 	for (;;) {
 		sequence = waitq_sequence(&mutex->waiters);
-		previous = mutex_exchange(mutex, MUTEX_CONTENDED, 0);
-		if (previous == MUTEX_FREE)
+
+		/* Takes the mutex that a release handed to this thread. */
+		if (mutex->heir == thread) {
+			mutex->heir = NULL;
+			(void)mutex_exchange(mutex, MUTEX_CONTENDED, 0);
+
+			/* Ends the hand-overs when nobody waits or this wait was short. */
+			if (mutex->waiters.head == NULL || !mutex_waited_long(start))
+				mutex_set_starved(mutex, 0U);
 			break;
+		}
 
 		/*
-		 * A mutex that a condition sleeper let go of is free to the
-		 * guard holder.  It stays contended: the sleeper may have left
-		 * other threads asleep for it.
+		 * Without an heir, a free mutex is taken by the exchange.  With
+		 * one, the word is the heir's and is not touched.
 		 */
-		if (previous == MUTEX_HANDOFF)
-			break;
+		if (mutex->heir == NULL) {
+			previous = mutex_exchange(mutex, MUTEX_CONTENDED, 0);
+			if (previous == MUTEX_FREE)
+				break;
+
+			/*
+			 * A mutex that a condition sleeper let go of is free to
+			 * the guard holder.  It stays contended: the sleeper may
+			 * have left other threads asleep for it.
+			 */
+			if (previous == MUTEX_HANDOFF)
+				break;
+		}
+
+		/* A waiter woken to find the mutex gone, after 10 ms, is starved. */
+		if (woken && mutex->fair && mutex_waited_long(start))
+			mutex_set_starved(mutex, 1U);
+
+		/* Stamps the start of the wait before the first sleep. */
+		if (mutex->fair && !started) {
+			start = clock_ticks();
+			started = 1;
+		}
 
 		/* Sleeps until a release wakes this thread, or an interruption ends the wait. */
 		slept = waitq_sleep(&mutex->waiters, &mutex->guard, sequence, 0, flags);
+
+		/* Notes a sleep that a wakeup ended, not one that was refused. */
+		woken = 0;
+		if (slept == 0 && waitq_sequence(&mutex->waiters) != sequence)
+			woken = 1;
+
+		/* A thread handed the mutex takes it even when it was interrupted. */
+		if (mutex->heir == thread)
+			continue;
 
 		/* Gives up the wait on an interruption, when it may be interrupted. */
 		if (slept == EINTR && (flags & WAITQ_INTERRUPTIBLE) != 0) {
@@ -814,6 +922,30 @@ mutex_sleep_take(
 			return;
 		}
 	}
+}
+
+/*
+ * Releases a starved mutex under its guard: the waiter at the head becomes
+ * the heir and is woken, or, when nobody waits any more, the mutex is free.
+ * The owner is already cleared.  The caller holds the guard.
+ */
+static void
+mutex_hand_over(
+	struct mutex *mutex)
+{
+	/* Nobody waits any more: the mutex is free again. */
+	if (mutex->waiters.head == NULL) {
+		mutex_set_starved(mutex, 0U);
+		(void)mutex_exchange(mutex, MUTEX_FREE, 1);
+		return;
+	}
+
+	/*
+	 * The heir looks at the mutex only once it has the guard, so the wakeup
+	 * and the word may be written in either order.
+	 */
+	mutex->heir = waitq_wake_head(&mutex->waiters);
+	(void)mutex_exchange(mutex, MUTEX_HANDOFF, 1);
 }
 
 /*
@@ -831,6 +963,10 @@ static void
 mutex_sleep_give_up(
 	struct mutex *mutex)
 {
+	/* An heir takes the mutex and wakes the next sleeper when it lets go. */
+	if (mutex->heir != NULL)
+		return;
+
 	/* Leaves the mutex alone when nobody else is asleep for it. */
 	if (mutex->waiters.head == NULL)
 		return;
@@ -850,6 +986,10 @@ mutex_take_handoff(
 {
 	unsigned locked;
 
+	/* A mutex handed to an heir is not for the taking. */
+	if (mutex->heir != NULL)
+		return 0;
+
 	/* Leaves a mutex in any other state alone. */
 	if (lock_one_cpu)
 		locked = *(volatile unsigned *)&mutex->locked;
@@ -863,6 +1003,68 @@ mutex_take_handoff(
 
 	/* Succeeded: the caller now holds the mutex. */
 	return 1;
+}
+
+/*
+ * Tests whether a waiter that began waiting at start has waited long enough
+ * to be starved.
+ */
+static int
+mutex_waited_long(
+	uint64_t start)
+{
+	uint64_t now;
+	uint64_t waited;
+
+	/* Measures the wait on the clock the start was read from. */
+	now = clock_ticks();
+	waited = 0;
+	if (now > start)
+		waited = kern_ticks_to_ms(now - start);
+
+	/* Reports whether the wait reached the limit. */
+	if (waited >= MUTEX_FAIR_WAIT_MS)
+		return 1;
+	return 0;
+}
+
+/*
+ * Reads whether releases of a mutex hand it over.  The holder reads this
+ * without the guard; a change it misses is seen by its next release.
+ */
+static int
+mutex_starved(
+	struct mutex *mutex)
+{
+	unsigned starved;
+
+	/* With one CPU, one aligned load sees a whole value. */
+	if (lock_one_cpu)
+		starved = *(volatile unsigned *)&mutex->starved;
+	else
+		starved = __atomic_load_n(&mutex->starved, __ATOMIC_RELAXED);
+
+	/* Reports the mark. */
+	return starved != 0U;
+}
+
+/*
+ * Writes whether releases of a mutex hand it over.  The caller holds the
+ * guard.
+ */
+static void
+mutex_set_starved(
+	struct mutex *mutex,
+	unsigned starved)
+{
+	/* With one CPU, one aligned store writes a whole value. */
+	if (lock_one_cpu) {
+		*(volatile unsigned *)&mutex->starved = starved;
+		return;
+	}
+
+	/* Writes the mark atomically. */
+	__atomic_store_n(&mutex->starved, starved, __ATOMIC_RELAXED);
 }
 
 /*

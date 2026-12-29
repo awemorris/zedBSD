@@ -5393,11 +5393,15 @@ box_transition_pseudo(
 	if (*error != 0)
 		return NULL;
 
-	/* The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while their animation runs. */
+	/*
+	 * The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while the UA's
+	 * own animation of them runs (an author's animation-name takes the blending away with it).
+	 */
 	if (name != NULL && !(name->has_old && name->has_new) && pseudo == CSS_PSEUDO_ELEMENT_VT_PAIR)
 		style->isolation = 0;
 	if (name != NULL && name->has_old && name->has_new && style->animation_name != NULL && style->mix_blend_mode == 0 &&
-	    (pseudo == CSS_PSEUDO_ELEMENT_VT_OLD || pseudo == CSS_PSEUDO_ELEMENT_VT_NEW))
+	    ((pseudo == CSS_PSEUDO_ELEMENT_VT_OLD && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out")) ||
+	     (pseudo == CSS_PSEUDO_ELEMENT_VT_NEW && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in"))))
 		style->mix_blend_mode = 1;
 
 	/* A script's animation of the pseudo-element has the last word. */
@@ -7177,16 +7181,15 @@ box_is_whitespace(
 	/* Only text can be whitespace, and only where whitespace collapses. */
 	if (box->kind != LAYOUT_TEXT)
 		return 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
+	if (css_white_space_preserves(box->style->white_space))
 		return 0;
 
-	/* Every character must be a space, tab or line feed; under pre-line a line feed is a forced break that stays. */
+	/* Every character must be a space, tab or line feed; where line feeds break lines, one is a forced break that stays. */
 	for (index = 0; index < box->text_length; index++) {
 		space = text_is_space(box->text[index]);
 		if (!space)
 			return 0;
-		if (box->text[index] == 0x0aU && box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)
+		if (box->text[index] == 0x0aU && css_white_space_breaks(box->style->white_space))
 			return 0;
 	}
 
@@ -8025,9 +8028,11 @@ box_anonymous_style(
 	style->text_emphasis_under = parent->text_emphasis_under;
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
+	style->text_wrap_style = parent->text_wrap_style;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;
+	style->hyphens = parent->hyphens;
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;
@@ -9193,8 +9198,7 @@ box_static_line(
 	 * line has no room left on that line and begins on the next line.
 	 */
 	if (found != SIZE_MAX && !broke && inline_level &&
-	    block->style->white_space != CSS_WHITE_SPACE_PRE &&
-	    block->style->white_space != CSS_WHITE_SPACE_NOWRAP) {
+	    css_white_space_wraps(block->style->white_space)) {
 		line = &block->lines[found];
 		limit = block->vertical_inline == 0 ? block->width : block->height;
 		if (!rtl && line->left - line->column_x + along > limit)

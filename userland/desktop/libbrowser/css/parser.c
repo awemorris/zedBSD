@@ -355,7 +355,7 @@ static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
-static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
+static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
@@ -380,6 +380,7 @@ static int parser_font_style(const struct css_token *tokens, size_t count, int *
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_font_tech_list(const struct css_token *tokens, size_t count);
+static int parser_font_local(const struct css_token *tokens, size_t count);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
@@ -423,6 +424,8 @@ static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const st
 static int parser_substitutes_late(struct token_range value);
 static int parser_takes_color(const struct css_token *name);
 static int parser_scheme_value(const struct css_token *name, struct token_range value);
+static int parser_current_value(struct token_range value);
+static int parser_current_color(struct css_parse *parse, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made, int *taken);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
 static int parser_if_condition_valid(const struct css_token *tokens, size_t count);
 static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
@@ -2298,9 +2301,9 @@ parser_at_rule(
 	if (body_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 		body_count--;
 
-	/* An @font-face block's descriptors (under an @media list too: the face is kept whatever the medium). */
+	/* An @font-face block's descriptors (kept with the media list it is nested in, which its users test). */
 	if (is_font_face) {
-		error = parser_font_face(state, tokens + open + 1U, body_count);
+		error = parser_font_face(state, tokens + open + 1U, body_count, media);
 		if (error == ENOMEM)
 			return error;
 		return 0;
@@ -5459,6 +5462,7 @@ parser_declarations(
 	size_t start;
 	size_t end;
 	size_t made;
+	int taken;
 	size_t item;
 	int important;
 	int last_important;
@@ -5562,8 +5566,13 @@ parser_declarations(
 			return error;
 		}
 
-		/* Otherwise parses the value into one or more declarations (an invalid one is dropped). */
+		/* One whose color functions compute with the element's color (currentcolor) waits for the element. */
+		taken = 0;
 		if (made == 0 && error == 0)
+			error = parser_current_color(&parse, arena, name, value, expanded, &made, &taken);
+
+		/* Otherwise parses the value into one or more declarations (an invalid one is dropped). */
+		if (made == 0 && error == 0 && !taken)
 			error = css_parse_value(&parse, value.tokens, value.count, name, expanded, &made, PARSER_EXPANSION_MAX);
 
 		/* One with light-dark() or a system color, which the element's color scheme decides, waits for the element too. */
@@ -5738,6 +5747,78 @@ parser_scheme_value(
 			candidate = 1;
 	}
 	return candidate && parser_takes_color(name);
+}
+
+/* Tells whether a value may have currentcolor inside a function: the identifier and some function are in it. */
+static int
+parser_current_value(
+	struct token_range value)
+{
+	size_t index;
+	int current;
+	int function;
+	int named;
+
+	current = 0;
+	function = 0;
+	for (index = 0; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION) {
+			function = 1;
+		} else if (value.tokens[index].type == CSS_TOKEN_IDENT) {
+			named = css_ident_equal(&value.tokens[index], "currentcolor");
+			if (named)
+				current = 1;
+		}
+	}
+	return current && function;
+}
+
+/*
+ * Keeps a declaration whose color functions compute with currentcolor (color-mix(), contrast-color() and the relative
+ * colors): it is checked with black in currentcolor's place and, if it reads, its tokens wait for the element's color.
+ * *taken is 1 for such a value, read or not (one that does not read is not read again); out holds PARSER_EXPANSION_MAX.
+ * Returns 0, ENOMEM, or EINVAL for one that does not read.
+ */
+static int
+parser_current_color(
+	struct css_parse *parse,
+	struct wb_arena *arena,
+	const struct css_token *name,
+	struct token_range value,
+	struct css_declaration *out,
+	size_t *made,
+	int *taken)
+{
+	struct css_token *copy;
+	int current;
+	int found;
+	int error;
+
+	/* Nearly every value has no currentcolor in a function. */
+	*taken = 0;
+	current = parser_current_value(value);
+	if (!current)
+		return 0;
+
+	/* A copy with black where the element's color will be. */
+	copy = wb_arena_alloc(arena, value.count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, value.tokens, value.count * sizeof(*copy));
+	error = css_current_color_tokens(arena, copy, value.count, 0xff000000U, &found);
+	if (error != 0 || !found)
+		return error;
+
+	/* What reads so waits as it was written. */
+	*taken = 1;
+	error = css_parse_value(parse, copy, value.count, name, out, made, PARSER_EXPANSION_MAX);
+	if (error != 0) {
+		*made = 0;
+		return error;
+	}
+	if (*made == 0)
+		return 0;
+	return parser_keep_pending(arena, name, value, out, made);
 }
 
 /*
@@ -6025,7 +6106,8 @@ static int
 parser_font_face(
 	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	const struct css_media *media)
 {
 	struct css_font_face face;
 	struct wb_units descriptors;
@@ -6055,6 +6137,9 @@ parser_font_face(
 	face.descent_override = -1.0f;
 	face.line_gap_override = -1.0f;
 	face.size_adjust = 1.0f;
+
+	/* The @media around the rule. */
+	face.media = media;
 
 	/* Gathers non-src descriptors as written so FontFace objects can expose them. */
 	wb_units_init(&descriptors);
@@ -6151,7 +6236,7 @@ parser_font_face(
 	}
 
 	/* A face without a family or a source names nothing to load. */
-	if (face.family == NULL || face.source_count == 0) {
+	if (face.family == NULL || (face.source_count == 0 && !face.local_only)) {
 		wb_units_release(&descriptors);
 		return 0;
 	}
@@ -6557,7 +6642,8 @@ parser_font_family(
  * followed by format(); local() sources are passed by, and so are those
  * whose format this browser does not read.  A src with a source that is
  * kept replaces the sources of an earlier one (a rule may give a plain
- * url() first for old browsers and the full list after it).
+ * url() first for old browsers and the full list after it), and so does a
+ * src of local() sources alone, which leaves the face none to fetch.
  */
 static int
 parser_font_sources(
@@ -6582,6 +6668,8 @@ parser_font_sources(
 	int format_kind;
 	int seen_format;
 	int seen_tech;
+	int seen_local;
+	int named_local;
 	int invalid;
 
 	/* Walks the list, one source up to each comma. */
@@ -6591,6 +6679,8 @@ parser_font_sources(
 	format_kind = CSS_FONT_FORMAT_UNKNOWN;
 	seen_format = 0;
 	seen_tech = 0;
+	seen_local = 0;
+	named_local = 0;
 	invalid = 0;
 	while (index <= count) {
 		/* A comma, or the end, ends the source: a valid URL is kept with its format. */
@@ -6601,11 +6691,16 @@ parser_font_sources(
 				used++;
 			}
 
+			/* A local() source on its own names a face, though no font of the system is looked up by name. */
+			if (!invalid && seen_local)
+				named_local = 1;
+
 			/* The next source starts empty. */
 			url = NULL;
 			format_kind = CSS_FONT_FORMAT_UNKNOWN;
 			seen_format = 0;
 			seen_tech = 0;
+			seen_local = 0;
 			invalid = 0;
 			index++;
 			continue;
@@ -6619,7 +6714,7 @@ parser_font_sources(
 
 		/* An unquoted url(...). */
 		if (tokens[index].type == CSS_TOKEN_URL) {
-			if (url != NULL || seen_format || seen_tech) {
+			if (url != NULL || seen_format || seen_tech || seen_local) {
 				invalid = 1;
 			} else {
 				url = css_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
@@ -6649,7 +6744,7 @@ parser_font_sources(
 		is_tech = css_ident_equal(&tokens[index], "tech");
 
 		if (is_url) {
-			if (url != NULL || seen_format || seen_tech) {
+			if (url != NULL || seen_format || seen_tech || seen_local) {
 				invalid = 1;
 			} else {
 				inner = index + 1U;
@@ -6667,9 +6762,14 @@ parser_font_sources(
 				}
 			}
 		} else if (is_local) {
-			/* local() sources are skipped without error. */
-			if (url != NULL || seen_format || seen_tech)
+			/* local() sources are not looked up; one is noted when it names a font as it must. */
+			if (url != NULL || seen_format || seen_tech || seen_local) {
 				invalid = 1;
+			} else {
+				seen_local = parser_font_local(tokens + index + 1U, close - (index + 1U));
+				if (!seen_local)
+					invalid = 1;
+			}
 		} else if (is_format) {
 			if (url == NULL || seen_format || seen_tech) {
 				invalid = 1;
@@ -6705,16 +6805,52 @@ parser_font_sources(
 		index = close < count ? close + 1U : count;
 	}
 
-	/* A list without a url() source leaves what an earlier src gave. */
-	if (used == 0)
+	/* A list without a url() source leaves what an earlier src gave, except that one of local() sources takes its place. */
+	if (used == 0) {
+		if (named_local) {
+			face->source_count = 0;
+			face->local_only = 1;
+		}
 		return 0;
+	}
 
 	/* This src's sources are the face's. */
 	memcpy(face->sources, sources, used * sizeof(sources[0]));
 	memcpy(face->formats, formats, used * sizeof(formats[0]));
 	face->source_count = used;
+	face->local_only = 0;
 
 	/* Succeeded: the sources are read. */
+	return 0;
+}
+
+/* Tells whether local()'s argument names a font: one string, or identifiers. */
+static int
+parser_font_local(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t strings;
+	size_t identifiers;
+
+	/* Counts the strings and identifiers; anything else names no font. */
+	strings = 0;
+	identifiers = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_STRING)
+			strings++;
+		else if (tokens[index].type == CSS_TOKEN_IDENT)
+			identifiers++;
+		else if (tokens[index].type != CSS_TOKEN_WHITESPACE)
+			return 0;
+	}
+
+	/* One string alone, or identifiers alone. */
+	if (strings == 1U && identifiers == 0U)
+		return 1;
+	if (strings == 0U && identifiers != 0U)
+		return 1;
 	return 0;
 }
 
@@ -7798,6 +7934,63 @@ parser_syntax_parse(
 	}
 	wb_vector_release(&list);
 	return error;
+}
+
+/*
+ * Parses a token slice inside attr(... type(...)) into syntax components using parser_syntax_parse.
+ * Accepts only whitespace, identifier, and delimiter tokens. Returns 0, EINVAL, or ENOMEM.
+ */
+int
+css_syntax_parse_tokens(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	int *kind_out,
+	const struct css_syntax_component **components_out,
+	size_t *count_out)
+{
+	uint16_t inline_buf[256];
+	uint16_t *buf;
+	size_t total;
+	size_t pos;
+	size_t index;
+
+	*kind_out = -1;
+	*components_out = NULL;
+	*count_out = 0U;
+
+	/* Computes UTF-16 length and rejects tokens outside the CSS syntax grammar. */
+	total = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_DELIM)
+			total += 1U;
+		else if (tokens[index].type == CSS_TOKEN_IDENT)
+			total += tokens[index].length;
+		else
+			return EINVAL;
+	}
+	if (total == 0U)
+		return EINVAL;
+
+	/* Reconstructs syntax string and delegates to the @property syntax parser. */
+	buf = inline_buf;
+	if (total > sizeof(inline_buf) / sizeof(inline_buf[0])) {
+		buf = wb_arena_alloc(arena, total * sizeof(uint16_t));
+		if (buf == NULL)
+			return ENOMEM;
+	}
+	pos = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			buf[pos++] = ' ';
+		} else if (tokens[index].type == CSS_TOKEN_DELIM) {
+			buf[pos++] = (uint16_t)tokens[index].delim;
+		} else if (tokens[index].length != 0U) {
+			memcpy(buf + pos, tokens[index].text, tokens[index].length * sizeof(uint16_t));
+			pos += tokens[index].length;
+		}
+	}
+	return parser_syntax_parse(arena, buf, total, kind_out, components_out, count_out);
 }
 
 /* Tells whether a value is computationally independent: no var(), env(), attr(), anchor(), and (for non-universal syntax) no relative dimensions. */

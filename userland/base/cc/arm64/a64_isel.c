@@ -480,6 +480,7 @@ a64_operand_info(
 	case A64_LSL:
 	case A64_LSR:
 	case A64_ASR:
+	case A64_ROR:
 	case A64_ADD_LO12:
 	case A64_LDR_GOT:
 	case A64_FADD:
@@ -1538,6 +1539,7 @@ a64_lower_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_ROTL:
 		a64_lower_shift(isel, inst);
 		break;
 
@@ -2720,6 +2722,7 @@ a64_lower_shift(
 	cg_reg result;
 	cg_reg value;
 	cg_reg amount;
+	cg_reg neg_amount;
 	unsigned size;
 	unsigned bits;
 	uint32_t opcode;
@@ -2731,11 +2734,26 @@ a64_lower_shift(
 	if (size == 8)
 		bits = 64;
 
-	/* A left shift keeps the low bits whatever the upper ones are; a right shift needs them defined. */
-	if (inst->op == IR_SHL)
+	/* Left shifts and rotations keep the low bits whatever the upper ones are; right shifts need them defined. */
+	if (inst->op == IR_SHL || inst->op == IR_ROTL)
 		value = a64_value(isel, &inst->a[0], inst->type);
 	else
 		value = a64_extended(isel, &inst->a[0], inst->type, inst->op == IR_ASHR);
+
+	/* Left rotation lowers to ROR by (bits - n) mod bits for constants, or NEG + RORV for registers. */
+	if (inst->op == IR_ROTL) {
+		if (inst->a[1].kind == IR_OPD_IMM) {
+			count = (int64_t)((bits - (unsigned)(inst->a[1].u.imm & (uint64_t)(bits - 1))) & (bits - 1));
+			a64_emit3(isel, A64_ROR, cg_opd_reg(result, size), cg_opd_reg(value, size), cg_opd_imm(count, size));
+			return;
+		}
+
+		amount = a64_value(isel, &inst->a[1], inst->type);
+		neg_amount = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit2(isel, A64_NEG, cg_opd_reg(neg_amount, size), cg_opd_reg(amount, size));
+		a64_emit3(isel, A64_ROR, cg_opd_reg(result, size), cg_opd_reg(value, size), cg_opd_reg(neg_amount, size));
+		return;
+	}
 
 	opcode = A64_LSL;
 	if (inst->op == IR_LSHR)

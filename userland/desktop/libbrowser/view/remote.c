@@ -246,7 +246,8 @@ enum remote_up_kind {
 	REMOTE_UP_SCROLL,
 	REMOTE_UP_GESTURE,
 	REMOTE_UP_CLIPBOARD,
-	REMOTE_UP_FULLSCREEN
+	REMOTE_UP_FULLSCREEN,
+	REMOTE_UP_MENU
 };
 
 /* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
@@ -288,7 +289,9 @@ enum remote_focus_op {
  * a VIEW_HISTORY_), that nothing in the frame could scroll by a wheel or a
  * key (op, a PAGE_SCROLL_; the wheel's distance as the view gave it, delta_x and
  * delta_y), and whether something in it scrolls for the program's scroll gesture
- * (op; the gesture's number, a).  They say nothing of the key or of what has the focus in the
+ * (op; the gesture's number, a).  One more asks for the program's menu after a
+ * secondary press the frame's page did not cancel (op: the BROWSER_EDIT_*).
+ * They say nothing of the key or of what has the focus in the
  * frame, which the parent's page may not know.  cluster is the number of the one
  * whose document said so (one the frame has left is not heard), serial the
  * press answered, and navigation the count of the view's navigations when it
@@ -968,7 +971,7 @@ view_remotes_set_view(
 		callbacks = view_clipboard_callbacks(view);
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
-		if (callbacks->drag_text != NULL)
+		if (callbacks->drag_text != NULL || callbacks->drag_start != NULL)
 			remotes->has_drag_text = 1;
 	}
 
@@ -2044,6 +2047,10 @@ view_remotes_deliver(
 			break;
 		case REMOTE_UP_FULLSCREEN:
 			remote_deliver_fullscreen(remotes, remote, element, up);
+			break;
+		case REMOTE_UP_MENU:
+			if (up->cluster == remote->cluster->number)
+				view_remote_menu(remotes->view, remote->page, (unsigned)up->op);
 			break;
 		case REMOTE_UP_CLIPBOARD:
 			if (up->cluster != remote->cluster->number)
@@ -6895,6 +6902,12 @@ remote_input(
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 				(void)page_picker_press_default(page, &pointer);
+			} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
+				/* A menu's press places the focus and the selection, with no slider or list box. */
+				(void)page_layout_current(page);
+				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+				(void)page_layout_current(page);
+				(void)page_menu_press(page, &pointer);
 			} else {
 				remote_focus_decline(remote, entry->serial);
 			}
@@ -6998,6 +7011,12 @@ remote_input(
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
+		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
+			/* A menu's press places the focus and the selection, with no slider or list box. */
+			(void)page_layout_current(page);
+			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+			(void)page_layout_current(page);
+			(void)page_menu_press(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);
 		}
@@ -7701,18 +7720,30 @@ remote_say(
 	return error;
 }
 
-/* The contextmenu that follows the press of the secondary button, even a canceled one (the program shows no menu of its own). */
+/*
+ * The contextmenu that follows the press of the secondary button, even a
+ * canceled one; one the page did not cancel lets the program show its menu.
+ */
 static void
 remote_menu(
 	struct view_remote *remote,
 	struct page_pointer *pointer)
 {
+	unsigned edits;
 	int canceled;
+	int error;
 
 	if (pointer->button == BROWSER_BUTTON_SECONDARY) {
 		/* The page as the listeners of the press left it. */
 		remote_pointer_place(remote->own, pointer);
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+
+		/* The view is told what can be done now, after the listeners; a lack of memory shows no menu. */
+		if (!canceled) {
+			error = page_menu_edits(remote->own, &edits);
+			if (error == 0)
+				(void)remote_say(remote, REMOTE_UP_MENU, (int)edits, 0, 0);
+		}
 	}
 }
 

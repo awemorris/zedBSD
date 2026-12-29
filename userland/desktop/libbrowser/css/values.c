@@ -83,6 +83,8 @@ enum values_shorthand {
 	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
 	SHORT_TEXT_EMPHASIS,
+	SHORT_WHITE_SPACE,
+	SHORT_TEXT_WRAP,
 	SHORT_LIST_STYLE,
 	SHORT_MARGIN_INLINE,
 	SHORT_MARGIN_BLOCK,
@@ -291,7 +293,11 @@ static const struct values_name values_names[] = {
 	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
 	{ "perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
 	{ "-webkit-perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
-	{ "white-space", CSS_PROP_WHITE_SPACE },
+	{ "white-space", SHORT_WHITE_SPACE },
+	{ "white-space-collapse", CSS_PROP_WHITE_SPACE_COLLAPSE },
+	{ "text-wrap", SHORT_TEXT_WRAP },
+	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
+	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
@@ -457,6 +463,7 @@ static const struct values_name values_names[] = {
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "line-break", CSS_PROP_LINE_BREAK },
 	{ "-webkit-line-break", CSS_PROP_WEBKIT_LINE_BREAK },
+	{ "hyphens", CSS_PROP_HYPHENS },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
@@ -868,8 +875,8 @@ static const struct values_keyword values_display[] = {
 	{ "table-row", CSS_DISPLAY_TABLE_ROW },
 	{ "table-cell", CSS_DISPLAY_TABLE_CELL },
 	{ "table-row-group", CSS_DISPLAY_TABLE_ROW_GROUP },
-	{ "table-header-group", CSS_DISPLAY_TABLE_ROW_GROUP },
-	{ "table-footer-group", CSS_DISPLAY_TABLE_ROW_GROUP },
+	{ "table-header-group", CSS_DISPLAY_TABLE_ROW_GROUP | CSS_DISPLAY_HEADER_GROUP },
+	{ "table-footer-group", CSS_DISPLAY_TABLE_ROW_GROUP | CSS_DISPLAY_FOOTER_GROUP },
 	{ "table-caption", CSS_DISPLAY_TABLE_CAPTION },
 	{ "table-column", CSS_DISPLAY_TABLE_COLUMN },
 	{ "table-column-group", CSS_DISPLAY_TABLE_COLUMN },
@@ -1461,6 +1468,14 @@ static const struct values_keyword values_webkit_line_break[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of hyphens. */
+static const struct values_keyword values_hyphens[] = {
+	{ "none", CSS_HYPHENS_NONE },
+	{ "manual", CSS_HYPHENS_MANUAL },
+	{ "auto", CSS_HYPHENS_AUTO },
+	{ NULL, 0 }
+};
+
 /* The keywords of ruby-position, ruby-align and ruby-overhang. */
 static const struct values_keyword values_ruby_position[] = {
 	{ "over", CSS_RUBY_POSITION_OVER },
@@ -1507,6 +1522,31 @@ static const struct values_keyword values_white_space[] = {
 	{ "pre-wrap", CSS_WHITE_SPACE_PRE_WRAP },
 	{ "pre-line", CSS_WHITE_SPACE_PRE_LINE },
 	{ "break-spaces", CSS_WHITE_SPACE_BREAK_SPACES },
+	{ NULL, 0 }
+};
+
+/* The keywords of white-space-collapse: white-space's collapse part. */
+static const struct values_keyword values_white_space_collapse[] = {
+	{ "collapse", CSS_WHITE_SPACE_NORMAL },
+	{ "preserve", CSS_WHITE_SPACE_PRE_WRAP },
+	{ "preserve-breaks", CSS_WHITE_SPACE_PRE_LINE },
+	{ "break-spaces", CSS_WHITE_SPACE_BREAK_SPACES },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-wrap-mode: white-space's wrapping bit. */
+static const struct values_keyword values_text_wrap_mode[] = {
+	{ "wrap", CSS_WHITE_SPACE_NORMAL },
+	{ "nowrap", CSS_WHITE_SPACE_NOWRAP },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-wrap-style. */
+static const struct values_keyword values_text_wrap_style[] = {
+	{ "auto", CSS_TEXT_WRAP_STYLE_AUTO },
+	{ "balance", CSS_TEXT_WRAP_STYLE_BALANCE },
+	{ "stable", CSS_TEXT_WRAP_STYLE_STABLE },
+	{ "pretty", CSS_TEXT_WRAP_STYLE_PRETTY },
 	{ NULL, 0 }
 };
 
@@ -2012,12 +2052,17 @@ static int values_border_image_component(struct css_parse *parse, int property, 
 static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
 static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
+static int values_word_pair(const struct css_token *tokens, size_t count, const struct values_keyword *first_table, const struct values_keyword *second_table, int *first, int *second);
+static int values_text_wrap(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_white_space_shorthand(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_color_mix_function(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_contrast_color(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_color_computes(const struct css_token *tokens, size_t count);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -2121,6 +2166,15 @@ struct values_fixed {
 	int type;
 	double value;
 };
+/* The rounding strategies of round(). */
+#define VALUES_ROUND_NEAREST 0
+#define VALUES_ROUND_UP 1
+#define VALUES_ROUND_DOWN 2
+#define VALUES_ROUND_TO_ZERO 3
+
+static int values_calc_operation(const struct css_token *token);
+static int values_argument_none(const struct css_token *tokens, size_t count, size_t *index);
+static int values_round_strategy(const struct css_token *token, int *strategy);
 static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
 static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
@@ -2128,12 +2182,12 @@ static int values_fixed_product(const struct css_token *tokens, size_t count, si
 static int values_fixed_value(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_evaluate(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_math(const struct css_token *tokens, size_t count, struct values_fixed *out);
-static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
-static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
+static int values_math_fold_impl(struct wb_arena *arena, const struct css_token *tokens, size_t count, int fold_all, const struct css_token **folded, size_t *folded_count);
+static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, int fold_all, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
 static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
@@ -2685,6 +2739,10 @@ css_parse_property(
 		return values_text_decoration(parse, tokens, count, out, out_count);
 	case SHORT_TEXT_EMPHASIS:
 		return values_text_emphasis(parse, tokens, count, out, out_count);
+	case SHORT_WHITE_SPACE:
+		return values_white_space_shorthand(tokens, count, out, out_count);
+	case SHORT_TEXT_WRAP:
+		return values_text_wrap(tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
@@ -3789,6 +3847,7 @@ static const struct values_color_function values_color_functions[] = {
 	{ "color", VALUES_COLOR_SPACED, CSS_COLOR_SPACE_SRGB },
 	{ "light-dark", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ "color-mix", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
+	{ "contrast-color", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ NULL, 0, 0 }
 };
 
@@ -4059,6 +4118,30 @@ values_color_relative(
 }
 
 /*
+ * Whether a function, at the start of the tokens, computes a color from the
+ * colors in it: color-mix(), contrast-color() and the relative colors.
+ */
+static int
+values_color_computes(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct values_color_function *function;
+	int relative;
+
+	/* The two that are computed whatever their arguments are. */
+	if (css_ident_equal(&tokens[0], "color-mix") || css_ident_equal(&tokens[0], "contrast-color"))
+		return 1;
+
+	/* A color function of a space, from another color. */
+	function = values_color_function_find(&tokens[0]);
+	if (function == NULL || function->kind == VALUES_COLOR_OTHER)
+		return 0;
+	relative = values_color_relative(tokens, count);
+	return relative;
+}
+
+/*
  * Reads a relative color's arguments after its origin (and color()'s space)
  * up to its closing parenthesis: each name of the space's channels, and
  * alpha, stands for the origin's value of it, and the arguments are then read
@@ -4185,6 +4268,64 @@ values_relative_color(
 }
 
 /*
+ * Parses contrast-color(<color>): black or white, whichever is read better on
+ * the color (the one of the greater WCAG contrast ratio, white when they tie),
+ * opaque.  The color's alpha does not count, and currentcolor stands for no
+ * color here (the cascade puts the element's in its place before).
+ */
+static int
+values_contrast_color(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	struct css_color of;
+	double linear[3];
+	double component;
+	double luminance;
+	double on_white;
+	double on_black;
+	size_t first;
+	int channel;
+	int error;
+
+	/* The one color between the name and the closing parenthesis. */
+	first = values_skip_space(tokens, count, 1);
+	if (first + 1U >= count)
+		return EINVAL;
+	error = css_parse_color_value(tokens + first, count - 1U - first, &of);
+	if (error != 0)
+		return error;
+	if (of.current)
+		return EINVAL;
+
+	/* Its relative luminance, from linear sRGB. */
+	for (channel = 0; channel < 3; channel++) {
+		component = fmin(fmax(of.c[channel], 0.0), 1.0);
+		if (component <= 0.04045)
+			linear[channel] = component / 12.92;
+		else
+			linear[channel] = pow((component + 0.055) / 1.055, 2.4);
+	}
+	luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+
+	/* The one of white and black that stands out more on it. */
+	on_white = 1.05 / (luminance + 0.05);
+	on_black = (luminance + 0.05) / 0.05;
+	component = 0.0;
+	if (on_white >= on_black)
+		component = 1.0;
+	memset(color, 0, sizeof(*color));
+	color->c[0] = component;
+	color->c[1] = component;
+	color->c[2] = component;
+	color->alpha = 1.0;
+
+	/* Succeeded: the color to read on it. */
+	return 0;
+}
+
+/*
  * Parses a color into its channels: every form css_parse_color() reads, and
  * lab(), lch(), oklab(), oklch(), hwb(), color() and the relative colors of
  * them (rgb(from red r g b)), whose origin must not be currentcolor.
@@ -4227,6 +4368,8 @@ css_parse_color_value(
 		}
 		if (css_ident_equal(&tokens[0], "color-mix"))
 			return values_color_mix_function(tokens, count, color);
+		if (css_ident_equal(&tokens[0], "contrast-color"))
+			return values_contrast_color(tokens, count, color);
 	}
 
 	/* The forms packed as they are read. */
@@ -4263,6 +4406,118 @@ css_parse_color(
 	if (error != 0)
 		return error;
 	*color = css_color_pack(&value);
+	return 0;
+}
+
+/*
+ * Makes *out the #rrggbbaa token of a color (0xAARRGGBB) that stands where the
+ * token was; its text is taken from the arena.  *out may be *was.  Returns 0
+ * or ENOMEM.
+ */
+int
+css_color_hash_token(
+	struct wb_arena *arena,
+	uint32_t argb,
+	const struct css_token *was,
+	struct css_token *out)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct css_token hash;
+	uint16_t *text;
+	uint32_t channels[4];
+	int pair;
+
+	/* The eight digits, red first and alpha last. */
+	text = wb_arena_alloc(arena, 8U * sizeof(*text));
+	if (text == NULL)
+		return ENOMEM;
+	channels[0] = (argb >> 16) & 0xffU;
+	channels[1] = (argb >> 8) & 0xffU;
+	channels[2] = argb & 0xffU;
+	channels[3] = argb >> 24;
+	for (pair = 0; pair < 4; pair++) {
+		text[pair * 2] = (uint16_t)digits[channels[pair] >> 4];
+		text[pair * 2 + 1] = (uint16_t)digits[channels[pair] & 0xfU];
+	}
+
+	/* A token of the same place in the source. */
+	memset(&hash, 0, sizeof(hash));
+	hash.type = CSS_TOKEN_HASH;
+	hash.text = text;
+	hash.length = 8U;
+	hash.source_start = was->source_start;
+	hash.source_end = was->source_end;
+	*out = hash;
+
+	/* Succeeded: the token is made. */
+	return 0;
+}
+
+/*
+ * Puts a color (0xAARRGGBB) in the place of each currentcolor inside the color
+ * functions of a value that compute with it (color-mix(), contrast-color() and
+ * the relative colors, and everything nested in them); currentcolor outside them
+ * stays.  *found (which may be NULL) tells whether there was any.  Returns 0 or
+ * ENOMEM.
+ */
+int
+css_current_color_tokens(
+	struct wb_arena *arena,
+	struct css_token *tokens,
+	size_t count,
+	uint32_t color,
+	int *found)
+{
+	size_t index;
+	size_t depth;
+	size_t computing;
+	int computes;
+	int current;
+	int type;
+	int error;
+
+	/* The color of an element that is itself the marker reads as black. */
+	if (color == CSS_CURRENT_COLOR)
+		color = 0xff000000U;
+	if (found != NULL)
+		*found = 0;
+
+	/* computing is the depth of the outermost function that computes with its colors (0: in none). */
+	depth = 0;
+	computing = 0;
+	for (index = 0; index < count; index++) {
+		type = tokens[index].type;
+		if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+			if (computing == 0 && type == CSS_TOKEN_FUNCTION) {
+				computes = values_color_computes(tokens + index, count - index);
+				if (computes)
+					computing = depth;
+			}
+			continue;
+		}
+		if (type == CSS_TOKEN_CLOSE_PAREN) {
+			if (depth == computing)
+				computing = 0;
+			if (depth > 0)
+				depth--;
+			continue;
+		}
+		if (computing == 0 || type != CSS_TOKEN_IDENT)
+			continue;
+
+		/* currentcolor becomes the color. */
+		current = css_ident_equal(&tokens[index], "currentcolor");
+		if (!current)
+			continue;
+		error = css_color_hash_token(arena, color, &tokens[index], &tokens[index]);
+		if (error != 0)
+			return error;
+		if (found != NULL)
+			*found = 1;
+	}
+
+	/* Succeeded: each one inside is replaced. */
 	return 0;
 }
 
@@ -7997,7 +8252,7 @@ css_case_serialize(
 				    (policy->kind == VALUES_CASE_PROPERTIES && values_case_property(token)) ||
 				    (policy->kind == VALUES_CASE_STYLES && values_case_word(token, values_case_counter_styles));
 			}
-			if (lower)
+			if (lower && !css_ident_equal(token, "nan"))
 				values_case_lower(text + token->source_start, token->length);
 			break;
 		default:
@@ -10676,8 +10931,14 @@ values_single(
 		/* Use the exact four native computed transform keywords. */
 		table = values_text_transform;
 		break;
-	case CSS_PROP_WHITE_SPACE:
-		table = values_white_space;
+	case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		table = values_white_space_collapse;
+		break;
+	case CSS_PROP_TEXT_WRAP_MODE:
+		table = values_text_wrap_mode;
+		break;
+	case CSS_PROP_TEXT_WRAP_STYLE:
+		table = values_text_wrap_style;
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
@@ -10696,6 +10957,9 @@ values_single(
 		break;
 	case CSS_PROP_WEBKIT_LINE_BREAK:
 		table = values_webkit_line_break;
+		break;
+	case CSS_PROP_HYPHENS:
+		table = values_hyphens;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
@@ -12349,7 +12613,11 @@ values_hex_digit(
 	return -1;
 }
 
-/* Parses the arguments of rgb() or rgba(): three numbers or percentages and an optional alpha. */
+/*
+ * Parses the arguments of rgb() or rgba(): legacy comma-separated numbers or
+ * percentages with optional alpha, or modern space-separated components with
+ * optional slash-separated alpha.
+ */
 static int
 values_rgb_function(
 	const struct css_token *tokens,
@@ -12363,17 +12631,40 @@ values_rgb_function(
 	size_t commas;
 	size_t slashes;
 	int made;
+	int awaiting;
+	int percents;
 	int type;
 	int has_none;
 	double value;
 
-	/* Reads up to four numeric arguments, separated by commas, spaces or a slash. */
+	/* Reads up to four numeric arguments, tracking legacy commas, modern slash, and RGB percentages. */
 	made = 0;
-	commas = 0;
-	slashes = 0;
+	commas = 0U;
+	slashes = 0U;
+	awaiting = 0;
+	percents = 0;
 	has_none = 0;
 	channels[3] = 1.0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+
+		/* Enforces separator rules: no leading, consecutive, mixed, or misplaced separators. */
+		if (tokens[index].type == CSS_TOKEN_COMMA ||
+		    (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')) {
+			if (made == 0 || awaiting)
+				return EINVAL;
+			if (tokens[index].type == CSS_TOKEN_COMMA) {
+				commas++;
+			} else {
+				if (slashes != 0U || made != 3)
+					return EINVAL;
+				slashes++;
+			}
+			awaiting = 1;
+			continue;
+		}
+
 		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
 		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
 			if (made >= 4)
@@ -12381,6 +12672,7 @@ values_rgb_function(
 			channels[made] = 0.0;
 			made++;
 			has_none = 1;
+			awaiting = 0;
 			continue;
 		}
 
@@ -12403,6 +12695,8 @@ values_rgb_function(
 		if (type == CSS_TOKEN_NUMBER || type == CSS_TOKEN_PERCENTAGE) {
 			if (made >= 4)
 				return EINVAL;
+			if (type == CSS_TOKEN_PERCENTAGE && made < 3)
+				percents++;
 			if (type == CSS_TOKEN_PERCENTAGE && made == 3) {
 				/* An alpha percentage is a fraction of one. */
 				value = value / 100.0;
@@ -12414,28 +12708,23 @@ values_rgb_function(
 			/* The channel is kept. */
 			channels[made] = value;
 			made++;
-			continue;
-		}
-
-		/* Separators are skipped. */
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (tokens[index].type == CSS_TOKEN_COMMA) {
-			commas++;
-			continue;
-		}
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
-			slashes++;
+			awaiting = 0;
 			continue;
 		}
 		return EINVAL;
 	}
 
-	/* Three channels are needed; none is valid only in modern space-separated syntax. */
-	if (made < 3)
+	/* Validates argument count, trailing separators, none usage, and legacy/modern separator consistency. */
+	if (made < 3 || awaiting)
 		return EINVAL;
-	if (has_none && (commas != 0U || slashes != (made == 4 ? 1U : 0U)))
+	if (has_none && commas != 0U)
 		return EINVAL;
+	if (commas != 0U) {
+		if (slashes != 0U || commas != (size_t)(made - 1) || (percents != 0 && percents != 3))
+			return EINVAL;
+	} else if (made == 4 && slashes == 0U) {
+		return EINVAL;
+	}
 
 	/* Clamps and packs the channels. */
 	for (index = 0; index < 3; index++) {
@@ -12976,6 +13265,14 @@ values_wide_keyword(
 	case SHORT_TEXT_EMPHASIS:
 		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, value);
 		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, value);
+		return;
+	case SHORT_WHITE_SPACE:
+		values_add(out, made, CSS_PROP_WHITE_SPACE_COLLAPSE, value);
+		values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, value);
+		return;
+	case SHORT_TEXT_WRAP:
+		values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, value);
+		values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, value);
 		return;
 	case SHORT_BORDER_RADIUS:
 		/* The eight radii. */
@@ -14745,9 +15042,11 @@ values_image_set_option(
 	memset(option, 0, sizeof(*option));
 	option->resolution = 1.0f;
 
-	/* The first component must be a string, url, or gradient. */
+	/* The first component must be a string, url, or gradient (never an attr()-origin URL). */
 	used = values_function_length(tokens, count);
 	if (tokens[0].type == CSS_TOKEN_STRING) {
+		if (tokens[0].from_attr)
+			return EINVAL;
 		option->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (option->url == NULL)
 			return ENOMEM;
@@ -14919,8 +15218,10 @@ values_url(
 		return 0;
 	}
 
-	/* A URL token carries its text. */
+	/* A URL token carries its text (attr()-origin URLs are refused). */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_URL) {
+		if (tokens[0].from_attr)
+			return EINVAL;
 		value->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (value->url == NULL)
 			return ENOMEM;
@@ -14936,6 +15237,8 @@ values_url(
 	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
 	if (index >= count || tokens[index].type != CSS_TOKEN_STRING)
+		return EINVAL;
+	if (tokens[0].from_attr || tokens[index].from_attr)
 		return EINVAL;
 
 	/* The string is the whole argument: only whitespace and the closing parenthesis follow it, and nothing follows that. */
@@ -15861,12 +16164,20 @@ values_mask_unread_image(
 		return 0;
 	}
 
-	/* An address: a URL token, a string or url(). */
+	/* An address: a URL token, a string or url() (never attr()-origin). */
 	is_url = 0;
-	if (tokens[at].type == CSS_TOKEN_URL || tokens[at].type == CSS_TOKEN_STRING)
+	if (tokens[at].type == CSS_TOKEN_URL || tokens[at].type == CSS_TOKEN_STRING) {
+		if (tokens[at].from_attr)
+			return EINVAL;
 		is_url = 1;
-	else if (tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "url"))
+	} else if (tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "url")) {
+		rest = values_function_length(tokens + at, count - at);
+		for (name = 0U; name < rest; name++) {
+			if (tokens[at + name].from_attr)
+				return EINVAL;
+		}
 		is_url = 1;
+	}
 	if (is_url)
 		return 0;
 
@@ -16270,10 +16581,54 @@ values_takes_length(
 	}
 }
 
+/* Returns the CSS_CALC_* operation named by a math function token, or -1. */
+static int
+values_calc_operation(
+	const struct css_token *token)
+{
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return -1;
+	if (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc"))
+		return CSS_CALC_SUM;
+	if (css_ident_equal(token, "min"))
+		return CSS_CALC_MIN;
+	if (css_ident_equal(token, "max"))
+		return CSS_CALC_MAX;
+	if (css_ident_equal(token, "clamp"))
+		return CSS_CALC_CLAMP;
+	if (css_ident_equal(token, "round"))
+		return CSS_CALC_ROUND;
+	if (css_ident_equal(token, "mod"))
+		return CSS_CALC_MOD;
+	if (css_ident_equal(token, "rem"))
+		return CSS_CALC_REM;
+	return -1;
+}
+
+/* Reads a bare none argument for clamp(), advancing *index when matched. */
+static int
+values_argument_none(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index)
+{
+	size_t at;
+	size_t after;
+
+	at = values_skip_space(tokens, count, *index);
+	if (at >= count || tokens[at].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[at], "none"))
+		return 0;
+	after = values_skip_space(tokens, count, at + 1U);
+	if (after < count && tokens[after].type != CSS_TOKEN_COMMA)
+		return 0;
+	*index = after;
+	return 1;
+}
+
 /*
- * Parses calc(), min(), max() or clamp() (the whole value) into a
- * calculation in the parse's arena: a length whose unit is
- * CSS_DUNIT_CALC, or for line-height a plain number.
+ * Parses calc(), min(), max(), clamp(), round(), mod() or rem() (the whole value)
+ * into a calculation in the parse's arena: a length whose unit is CSS_DUNIT_CALC,
+ * or for number properties a plain number.
  */
 static int
 values_calc(
@@ -16289,25 +16644,10 @@ values_calc(
 	size_t used;
 	size_t after;
 	int operation;
-	int same;
 	int error;
 
 	/* The function's name picks what it does. */
-	operation = -1;
-	same = css_ident_equal(&tokens[0], "calc");
-	if (!same)
-		same = css_ident_equal(&tokens[0], "-webkit-calc");
-	if (same)
-		operation = CSS_CALC_SUM;
-	same = css_ident_equal(&tokens[0], "min");
-	if (same)
-		operation = CSS_CALC_MIN;
-	same = css_ident_equal(&tokens[0], "max");
-	if (same)
-		operation = CSS_CALC_MAX;
-	same = css_ident_equal(&tokens[0], "clamp");
-	if (same)
-		operation = CSS_CALC_CLAMP;
+	operation = values_calc_operation(&tokens[0]);
 	if (operation < 0 || count < 2 || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
 
@@ -16367,6 +16707,10 @@ values_calc(
 	if (calc.count == 1 && calc.sums[0].is_ratio && property != CSS_PROP_ZOOM)
 		return EINVAL;
 
+	/* A single-argument min() or max() is a calc() sum. */
+	if (calc.count == 1U && (operation == CSS_CALC_MIN || operation == CSS_CALC_MAX))
+		calc.operation = CSS_CALC_SUM;
+
 	/* The calculation is kept in the arena. */
 	kept = wb_arena_alloc(parse->arena, sizeof(*kept));
 	if (kept == NULL)
@@ -16384,8 +16728,10 @@ values_calc(
 /*
  * Reads a calculation's arguments (the tokens inside its parentheses):
  * one sum for calc(), one to three separated by commas for min() and
- * max(), three for clamp().  A calculation of plain numbers leaves count
- * zero with the number in the first sum's px.
+ * max(), three for clamp() (with optional none bounds), and two for
+ * mod(), rem() or round() (with an optional leading rounding strategy).
+ * A calculation of plain numbers leaves count zero with the number in
+ * the first sum's px.
  */
 static int
 values_calc_arguments(
@@ -16399,19 +16745,54 @@ values_calc_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
+	size_t non_none;
+	int is_none[CSS_CALC_ARGUMENTS];
+	int strategy;
 	int numbers;
 	int any_nan;
 	int error;
 
-	/* Each argument in turn. */
+	/* round() may name a rounding strategy before its value and step. */
 	calc->operation = operation;
+	calc->round_strategy = VALUES_ROUND_NEAREST;
 	index = 0;
+	strategy = -1;
+	if (operation == CSS_CALC_ROUND) {
+		index = values_skip_space(tokens, count, index);
+		if (index < count && tokens[index].type == CSS_TOKEN_IDENT &&
+		    values_round_strategy(&tokens[index], &strategy)) {
+			index = values_skip_space(tokens, count, index + 1U);
+			if (index >= count || tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			calc->round_strategy = strategy;
+		}
+	}
+
+	/* Each argument in turn. */
 	made = 0;
+	non_none = 0;
 	numbers = 0;
+	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
 		if (made >= CSS_CALC_ARGUMENTS)
 			return EINVAL;
+
+		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
+		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
+		    values_argument_none(tokens, count, &index)) {
+			is_none[made] = 1;
+			memset(&calc->sums[made], 0, sizeof(calc->sums[made]));
+			made++;
+			index = values_skip_space(tokens, count, index);
+			if (index >= count)
+				break;
+			if (tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			continue;
+		}
 
 		/* The argument's sum. */
 		error = values_calc_sum(arena, tokens, count, &index, &term);
@@ -16430,7 +16811,8 @@ values_calc_arguments(
 			calc->sums[made] = term.sum;
 		}
 
-		/* One more argument. */
+		/* One more non-none argument. */
+		non_none++;
 		made++;
 
 		/* A comma before the next argument, or the end. */
@@ -16442,31 +16824,79 @@ values_calc_arguments(
 		index++;
 	}
 
-	/* clamp() takes three; numbers and lengths are not mixed. */
-	if (operation == CSS_CALC_CLAMP && made != 3)
+	/* Argument counts per function; numbers and lengths cannot mix. */
+	if (operation == CSS_CALC_CLAMP && (made != 3U || is_none[1]))
 		return EINVAL;
-	if (numbers != 0 && numbers != (int)made)
+	if ((operation == CSS_CALC_MOD || operation == CSS_CALC_REM) && made != 2U)
+		return EINVAL;
+	if (operation == CSS_CALC_ROUND) {
+		if (made == 1U && numbers != 1)
+			return EINVAL;
+		if (made != 1U && made != 2U)
+			return EINVAL;
+	}
+	if (numbers != 0 && numbers != (int)non_none)
 		return EINVAL;
 
-	/* A calculation of numbers alone is reported as its number: the one min(), max() or clamp() picks. */
+	/* A calculation of numbers alone is evaluated directly into the first sum's px. */
 	calc->count = made;
 	if (numbers != 0) {
-		/* A NaN in any argument makes the result NaN: noted before the choice overwrites the first. */
+		if (operation == CSS_CALC_ROUND) {
+			calc->sums[0].px = (float)css_math_round(calc->round_strategy,
+			    calc->sums[0].px, made == 1U ? 1.0 : calc->sums[1].px);
+			calc->count = 0;
+			return 0;
+		}
+		if (operation == CSS_CALC_MOD || operation == CSS_CALC_REM) {
+			calc->sums[0].px = (float)css_math_modulo(operation == CSS_CALC_MOD,
+			    calc->sums[0].px, calc->sums[1].px);
+			calc->count = 0;
+			return 0;
+		}
+
+		/* A NaN in any non-none argument makes the result NaN. */
 		any_nan = 0;
 		for (each = 0; each < made; each++) {
-			if (isnan(calc->sums[each].px))
+			if (!is_none[each] && isnan(calc->sums[each].px))
 				any_nan = 1;
 		}
-		for (each = 1; each < made; each++) {
-			if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
-			    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
-				calc->sums[0].px = calc->sums[each].px;
+		if (operation == CSS_CALC_MIN || operation == CSS_CALC_MAX) {
+			for (each = 1; each < made; each++) {
+				if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
+				    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
+					calc->sums[0].px = calc->sums[each].px;
+			}
+		} else if (operation == CSS_CALC_CLAMP) {
+			if (is_none[0] && is_none[2])
+				calc->sums[0].px = calc->sums[1].px;
+			else if (is_none[0])
+				calc->sums[0].px = fminf(calc->sums[1].px, calc->sums[2].px);
+			else if (is_none[2])
+				calc->sums[0].px = fmaxf(calc->sums[0].px, calc->sums[1].px);
+			else
+				calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
 		}
-		if (operation == CSS_CALC_CLAMP)
-			calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
 		if (any_nan)
 			calc->sums[0].px = NAN;
 		calc->count = 0;
+		return 0;
+	}
+
+	/* clamp() with none bounds normalizes to sum(), min() or max() over the active arguments. */
+	if (operation == CSS_CALC_CLAMP) {
+		if (is_none[0] && is_none[2]) {
+			calc->sums[0] = calc->sums[1];
+			calc->operation = CSS_CALC_SUM;
+			calc->count = 1U;
+		} else if (is_none[0]) {
+			calc->sums[0] = calc->sums[1];
+			calc->sums[1] = calc->sums[2];
+			calc->operation = CSS_CALC_MIN;
+			calc->count = 2U;
+		} else if (is_none[2]) {
+			calc->operation = CSS_CALC_MAX;
+			calc->count = 2U;
+		}
 	}
 
 	/* Succeeded: the arguments are read. */
@@ -16694,26 +17124,9 @@ values_calc_value(
 		return 0;
 	}
 
-	/* A min(), max() or clamp() inside the sum: its arguments, kept in the arena, times one. */
-	operation = -1;
-	if (token->type == CSS_TOKEN_FUNCTION) {
-		is_calc = css_ident_equal(token, "min");
-		if (is_calc)
-			operation = CSS_CALC_MIN;
-
-		/* Recognizes a maximum expression independently of the preceding name. */
-		is_calc = css_ident_equal(token, "max");
-		if (is_calc)
-			operation = CSS_CALC_MAX;
-
-		/* Recognizes a three-argument range expression. */
-		is_calc = css_ident_equal(token, "clamp");
-		if (is_calc)
-			operation = CSS_CALC_CLAMP;
-	}
-
-	/* The function's arguments, as a calculation of its own. */
-	if (operation >= 0) {
+	/* A min(), max(), clamp(), round(), mod() or rem() inside the sum: its arguments, kept in the arena, times one. */
+	operation = values_calc_operation(token);
+	if (operation > CSS_CALC_SUM) {
 		used = values_function_length(tokens + *index, count - *index);
 		if (used < 2U || tokens[*index + used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
@@ -17225,21 +17638,47 @@ values_fixed_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
+	int is_none[CSS_CALC_ARGUMENTS];
+	int have_type;
+	int first_type;
 	double result;
 
 	/* Each argument in turn. */
 	index = 0;
 	made = 0;
+	have_type = 0;
+	first_type = 0;
+	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
 		if (made >= CSS_CALC_ARGUMENTS)
 			return EINVAL;
+
+		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
+		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
+		    values_argument_none(tokens, count, &index)) {
+			is_none[made] = 1;
+			memset(&argument[made], 0, sizeof(argument[made]));
+			made++;
+			index = values_skip_space(tokens, count, index);
+			if (index >= count)
+				break;
+			if (tokens[index].type != CSS_TOKEN_COMMA)
+				return EINVAL;
+			index++;
+			continue;
+		}
+
 		if (values_fixed_sum(tokens, count, &index, &argument[made]) != 0)
 			return EINVAL;
 
-		/* They all have the type of the first. */
-		if (argument[made].type != argument[0].type)
+		/* Non-none arguments all share one type. */
+		if (!have_type) {
+			first_type = argument[made].type;
+			have_type = 1;
+		} else if (argument[made].type != first_type) {
 			return EINVAL;
+		}
 		made++;
 
 		/* A comma before the next argument, or the end. */
@@ -17251,8 +17690,10 @@ values_fixed_arguments(
 		index++;
 	}
 
-	/* clamp() takes three. */
-	if (operation == CSS_CALC_CLAMP && made != 3U)
+	/* clamp() takes three, with a non-none preferred value. */
+	if (operation == CSS_CALC_CLAMP && (made != 3U || is_none[1]))
+		return EINVAL;
+	if (!have_type)
 		return EINVAL;
 
 	/* The value the function picks. */
@@ -17268,22 +17709,21 @@ values_fixed_arguments(
 				result = argument[each].value;
 		}
 	} else if (operation == CSS_CALC_CLAMP) {
-		/* The middle one, held between the least and the greatest. */
 		result = argument[1].value;
-		if (result > argument[2].value)
+		if (!is_none[2] && result > argument[2].value)
 			result = argument[2].value;
-		if (result < argument[0].value)
+		if (!is_none[0] && result < argument[0].value)
 			result = argument[0].value;
 	}
 
-	/* A NaN in any argument makes the result NaN. */
+	/* A NaN in any non-none argument makes the result NaN. */
 	for (each = 0; each < made; each++) {
-		if (isnan(argument[each].value))
+		if (!is_none[each] && isnan(argument[each].value))
 			result = argument[each].value;
 	}
 
 	/* Succeeded: the arguments are read. */
-	out->type = argument[0].type;
+	out->type = first_type;
 	out->value = result;
 	return 0;
 }
@@ -17667,12 +18107,6 @@ css_is_math_function(
 	return 0;
 }
 
-/* The rounding strategies of round(). */
-#define VALUES_ROUND_NEAREST 0
-#define VALUES_ROUND_UP 1
-#define VALUES_ROUND_DOWN 2
-#define VALUES_ROUND_TO_ZERO 3
-
 /* The value of pi, for the trigonometric functions. */
 #define VALUES_PI 3.14159265358979323846
 
@@ -17686,9 +18120,34 @@ values_signed_zero(
 	return 0.0;
 }
 
+/* Parses a round() strategy keyword (nearest, up, down or to-zero); returns 1 if matched. */
+static int
+values_round_strategy(
+	const struct css_token *token,
+	int *strategy)
+{
+	if (css_ident_equal(token, "nearest")) {
+		*strategy = VALUES_ROUND_NEAREST;
+		return 1;
+	}
+	if (css_ident_equal(token, "up")) {
+		*strategy = VALUES_ROUND_UP;
+		return 1;
+	}
+	if (css_ident_equal(token, "down")) {
+		*strategy = VALUES_ROUND_DOWN;
+		return 1;
+	}
+	if (css_ident_equal(token, "to-zero")) {
+		*strategy = VALUES_ROUND_TO_ZERO;
+		return 1;
+	}
+	return 0;
+}
+
 /* Rounds a value to a multiple of a step as round() does, with its rules for zero, infinities and NaN. */
-static double
-values_fixed_round(
+double
+css_math_round(
 	int strategy,
 	double value,
 	double step)
@@ -17728,6 +18187,29 @@ values_fixed_round(
 	return upper;
 }
 
+/* Evaluates CSS mod() (is_mod nonzero) or rem() (is_mod zero) over two scalars. */
+double
+css_math_modulo(
+	int is_mod,
+	double first,
+	double second)
+{
+	double result;
+
+	if (second == 0.0 || isinf(first) || isnan(first) || isnan(second))
+		return NAN;
+	if (isinf(second)) {
+		/* An infinite divisor leaves the dividend, except that mod() needs the signs to agree. */
+		if (is_mod && (signbit(first) != 0) != (signbit(second) != 0))
+			return NAN;
+		return first;
+	}
+	result = fmod(first, second);
+	if (is_mod && result != 0.0 && (result < 0.0) != (second < 0.0))
+		result += second;
+	return result;
+}
+
 /*
  * Reads what round() may name first (its strategy and a comma) and the arguments of a math function, separated by
  * commas, from after its name to its closing parenthesis.  Returns the number of arguments in made.
@@ -17747,21 +18229,12 @@ values_fixed_math_arguments(
 	end = count - 1U;
 	index = values_skip_space(tokens, end, 1);
 	*strategy = -1;
-	if (css_ident_equal(&tokens[0], "round") && index < end && tokens[index].type == CSS_TOKEN_IDENT) {
-		if (css_ident_equal(&tokens[index], "nearest"))
-			*strategy = VALUES_ROUND_NEAREST;
-		else if (css_ident_equal(&tokens[index], "up"))
-			*strategy = VALUES_ROUND_UP;
-		else if (css_ident_equal(&tokens[index], "down"))
-			*strategy = VALUES_ROUND_DOWN;
-		else if (css_ident_equal(&tokens[index], "to-zero"))
-			*strategy = VALUES_ROUND_TO_ZERO;
-		if (*strategy >= 0) {
-			index = values_skip_space(tokens, end, index + 1U);
-			if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
-				return EINVAL;
-			index++;
-		}
+	if (css_ident_equal(&tokens[0], "round") && index < end && tokens[index].type == CSS_TOKEN_IDENT &&
+	    values_round_strategy(&tokens[index], strategy)) {
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index++;
 	}
 	if (*strategy < 0)
 		*strategy = VALUES_ROUND_NEAREST;
@@ -17792,28 +18265,10 @@ values_fixed_modulo(
 	size_t made,
 	struct values_fixed *out)
 {
-	double first;
-	double second;
-	int modulo;
-
 	if (made != 2U || argument[1].type != argument[0].type)
 		return EINVAL;
-	first = argument[0].value;
-	second = argument[1].value;
-	modulo = css_ident_equal(name, "mod");
 	out->type = argument[0].type;
-	if (second == 0.0 || isinf(first) || isnan(first) || isnan(second)) {
-		out->value = NAN;
-	} else if (isinf(second)) {
-		/* An infinite divisor leaves the dividend, except that mod() needs the signs to agree. */
-		out->value = first;
-		if (modulo && (signbit(first) != 0) != (signbit(second) != 0))
-			out->value = NAN;
-	} else {
-		out->value = fmod(first, second);
-		if (modulo && out->value != 0.0 && (out->value < 0.0) != (second < 0.0))
-			out->value += second;
-	}
+	out->value = css_math_modulo(css_ident_equal(name, "mod"), argument[0].value, argument[1].value);
 	return 0;
 }
 
@@ -17974,9 +18429,9 @@ values_fixed_math(
 	if (css_ident_equal(name, "round")) {
 		out->type = argument[0].type;
 		if (made == 1U && argument[0].type == VALUES_FIXED_NUMBER)
-			out->value = values_fixed_round(strategy, argument[0].value, 1.0);
+			out->value = css_math_round(strategy, argument[0].value, 1.0);
 		else if (made == 2U && argument[1].type == argument[0].type)
-			out->value = values_fixed_round(strategy, argument[0].value, argument[1].value);
+			out->value = css_math_round(strategy, argument[0].value, argument[1].value);
 		else
 			return EINVAL;
 		return 0;
@@ -18038,6 +18493,7 @@ values_math_put_constant(
 	struct css_token token;
 
 	token = *base;
+	token.synthesized = 1;
 	token.type = CSS_TOKEN_IDENT;
 	if (isnan(fixed->value)) {
 		token.text = not_number;
@@ -18055,10 +18511,12 @@ values_math_put_constant(
 
 	/* Times one of the unit. */
 	token = *base;
+	token.synthesized = 1;
 	token.type = CSS_TOKEN_DELIM;
 	token.delim = '*';
 	out[made++] = token;
 	token = *base;
+	token.synthesized = 1;
 	token.number = 1.0;
 	token.integer = 1;
 	if (fixed->type == VALUES_FIXED_PERCENT) {
@@ -18116,6 +18574,7 @@ values_math_put(
 	wrap = !nested || !finite;
 	if (wrap) {
 		token = base;
+		token.synthesized = 1;
 		if (nested) {
 			token.type = CSS_TOKEN_OPEN_PAREN;
 		} else {
@@ -18129,6 +18588,7 @@ values_math_put(
 	if (finite) {
 		/* A finite value is one number, percentage or dimension. */
 		token = base;
+		token.synthesized = 1;
 		token.number = fixed->value;
 		token.integer = token.number == floor(token.number);
 		if (fixed->type == VALUES_FIXED_NUMBER) {
@@ -18158,6 +18618,7 @@ values_math_put(
 	}
 	if (wrap) {
 		token = base;
+		token.synthesized = 1;
 		token.type = CSS_TOKEN_CLOSE_PAREN;
 		out[made++] = token;
 	}
@@ -18226,6 +18687,7 @@ values_math_fold_span(
 	const struct css_token *span,
 	size_t used,
 	int nested,
+	int fold_all,
 	struct css_token *out,
 	size_t made)
 {
@@ -18235,13 +18697,13 @@ values_math_fold_span(
 	size_t end;
 
 	/* Nothing to fold. */
-	if (!values_math_needs(span, used)) {
+	if (!fold_all && !values_math_needs(span, used)) {
 		memcpy(out + made, span, used * sizeof(*span));
 		return made + used;
 	}
 
 	/* The value of the whole calculation. */
-	if (values_fixed_evaluate(span, used, &fixed) == 0)
+	if (used >= 2U && values_fixed_evaluate(span, used, &fixed) == 0)
 		return values_math_put(span, used, &fixed, nested, out, made);
 
 	/* Else each term of its sums by itself (its separators and spaces kept), or the calculations inside it. */
@@ -18257,7 +18719,8 @@ values_math_fold_span(
 
 		/* The term, to the next of them outside parentheses (without the spaces before it). */
 		end = values_math_term_end(span, used - 1U, index);
-		if (values_math_needs(span + index, end - index) && values_fixed_evaluate(span + index, end - index, &fixed) == 0) {
+		if (end - index >= 2U && (fold_all || values_math_needs(span + index, end - index)) &&
+		    values_fixed_evaluate(span + index, end - index, &fixed) == 0) {
 			made = values_math_put(span + index, end - index, &fixed, 1, out, made);
 			index = end;
 			continue;
@@ -18266,7 +18729,7 @@ values_math_fold_span(
 			if (css_is_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
 				inner = values_function_length(span + index, end - index);
 				if (inner >= 2U && span[index + inner - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
-					made = values_math_fold_span(span + index, inner, 1, out, made);
+					made = values_math_fold_span(span + index, inner, 1, fold_all, out, made);
 					index += inner;
 					continue;
 				}
@@ -18307,6 +18770,91 @@ values_math_term_end(
 }
 
 /*
+ * Folds constant math expressions across a token slice into arena when requested:
+ * fold_all 0 folds only extended math functions and typed divisions for value parsing,
+ * while fold_all 1 folds every constant math expression for specified serialization.
+ */
+static int
+values_math_fold_impl(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	int fold_all,
+	const struct css_token **folded,
+	size_t *folded_count)
+{
+	struct css_token *out;
+	size_t index;
+	size_t used;
+	size_t made;
+	int need;
+
+	/* Only a value with an eligible math function is copied. */
+	*folded = tokens;
+	*folded_count = count;
+	need = 0;
+	for (index = 0; index < count && !need; index += used) {
+		used = values_function_length(tokens + index, count - index);
+		if (css_is_math_function(&tokens[index]))
+			need = fold_all ? 1 : values_math_needs(tokens + index, used);
+		else
+			used = 1;
+	}
+	if (!need)
+		return 0;
+
+	/* Allocates room for worst-case expansion from constant folding. */
+	out = wb_arena_alloc(arena, (count * 3U + 8U) * sizeof(*out));
+	if (out == NULL)
+		return ENOMEM;
+	made = 0;
+	index = 0;
+	while (index < count) {
+		if (css_is_math_function(&tokens[index])) {
+			used = values_function_length(tokens + index, count - index);
+			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+				made = values_math_fold_span(tokens + index, used, 0, fold_all, out, made);
+				index += used;
+				continue;
+			}
+		}
+		out[made++] = tokens[index++];
+	}
+
+	/* Succeeded: the folded tokens. */
+	*folded = out;
+	*folded_count = made;
+	return 0;
+}
+
+/*
+ * Folds constant math expressions in a token sequence into out (allocated in arena).
+ *
+ * Returns 0 on success (pointing *out to in when nothing changed) or ENOMEM.
+ */
+int
+css_math_fold_constants(
+	struct wb_arena *arena,
+	const struct css_token *in,
+	size_t count,
+	struct css_token **out,
+	size_t *out_count)
+{
+	const struct css_token *folded;
+	int error;
+
+	/* Evaluates all constant math expressions using the shared folder. */
+	folded = in;
+	error = values_math_fold_impl(arena, in, count, 1, &folded, out_count);
+	if (error != 0)
+		return error;
+	*out = (struct css_token *)(uintptr_t)folded;
+
+	/* Succeeded: folded tokens are ready in *out. */
+	return 0;
+}
+
+/*
  * Replaces each math function of a value that round(), a typed division or the like makes the parsers refuse, and
  * whose arguments are all known now (numbers, percentages, angles, times and absolute lengths), by calc() of its
  * value; the tokens are made in the parse's arena.  A value with none is left as it is.
@@ -18319,48 +18867,11 @@ values_math_fold(
 	const struct css_token **folded,
 	size_t *folded_count)
 {
-	struct css_token *out;
-	size_t index;
-	size_t used;
-	size_t made;
-	int need;
+	int error;
 
-	/* Only a value with such a function is copied. */
-	*folded = tokens;
-	*folded_count = count;
-	need = 0;
-	for (index = 0; index < count && !need; index += used) {
-		used = values_function_length(tokens + index, count - index);
-		if (css_is_math_function(&tokens[index]))
-			need = values_math_needs(tokens + index, used);
-		else
-			used = 1;
-	}
-	if (!need)
-		return 0;
-
-	/* A folded function takes at most five tokens, and it was at least three. */
-	out = wb_arena_alloc(parse->arena, (count * 2U + 8U) * sizeof(*out));
-	if (out == NULL)
-		return ENOMEM;
-	made = 0;
-	index = 0;
-	while (index < count) {
-		if (css_is_math_function(&tokens[index])) {
-			used = values_function_length(tokens + index, count - index);
-			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
-				made = values_math_fold_span(tokens + index, used, 0, out, made);
-				index += used;
-				continue;
-			}
-		}
-		out[made++] = tokens[index++];
-	}
-
-	/* Succeeded: the folded tokens. */
-	*folded = out;
-	*folded_count = made;
-	return 0;
+	/* Uses the shared folder in parser mode without altering plain calc() terms. */
+	error = values_math_fold_impl(parse->arena, tokens, count, 0, folded, folded_count);
+	return error;
 }
 
 /*
@@ -18767,10 +19278,14 @@ values_content_component(
 	if (tokens[0].type != CSS_TOKEN_FUNCTION)
 		return EINVAL;
 
-	/* attr(name): the first word names the attribute (the rest is another property's business). */
+	/* attr(name): plain attr(name) parses directly; fallback, raw-string, units or type() wait for the cascade. */
 	if (css_ident_equal(&tokens[0], "attr")) {
 		name = values_skip_space(tokens, used, 1U);
 		if (name >= used || tokens[name].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		is_image = (int)values_skip_space(tokens, used, name + 1U);
+		if ((size_t)is_image >= used || tokens[is_image].type != CSS_TOKEN_CLOSE_PAREN ||
+		    (size_t)is_image + 1U != used)
 			return EINVAL;
 		item->kind = CSS_CONTENT_ITEM_ATTR;
 		item->text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
@@ -18787,16 +19302,6 @@ values_content_component(
 		return values_content_counter(parse, tokens, used, 1, item);
 	}
 
-	/* A cross-fade of two images is a picture, as a url() is. */
-	if (!alt && values_cross_fade_function(&tokens[0])) {
-		error = values_cross_fade(parse, tokens, used, &url);
-		if (error != 0)
-			return error;
-		item->kind = CSS_CONTENT_ITEM_URL;
-		item->text = url.url;
-		return 0;
-	}
-
 	/* image-set() and -webkit-image-set() keep all options; cascade picks the candidate. */
 	if (!alt && values_is_image_set_function(&tokens[0])) {
 		error = values_image_set(parse, tokens, used, &url);
@@ -18805,6 +19310,16 @@ values_content_component(
 		item->kind = CSS_CONTENT_ITEM_URL;
 		item->density = 1.0f;
 		item->image_set = url.image_set;
+		return 0;
+	}
+
+	/* A cross-fade of two images is a picture, as a url() is. */
+	if (!alt && values_cross_fade_function(&tokens[0])) {
+		error = values_cross_fade(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->text = url.url;
 		return 0;
 	}
 
@@ -22642,10 +23157,15 @@ values_grid_line(
 
 	/* A span counts at least one line; a line names its number, its name or both. */
 	if (is_span) {
-		if (has_number && number < 1 && from_calc)
+		if (has_number && number < 1) {
+			if (!from_calc)
+				return EINVAL;
+
+			/* Preserve the non-positive calculated count for declared serialization while computing as 1. */
+			value->integer = number > -2147483647 ? number - 1 : -2147483647 - 1;
+			value->number = (float)value->integer;
 			number = 1;
-		if (has_number && number < 1)
-			return EINVAL;
+		}
 		if (!has_number && name == NULL)
 			return EINVAL;
 		value->keyword = 1;
@@ -23621,6 +24141,132 @@ values_text_emphasis(
 	/* Succeeded: both longhands. */
 	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, &style_value);
 	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, &color_value);
+	return 0;
+}
+
+/*
+ * Reads one or two words, at most one from each of two tables and in either
+ * order; a side not written keeps what *first or *second comes in with.
+ */
+static int
+values_word_pair(
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_keyword *first_table,
+	const struct values_keyword *second_table,
+	int *first,
+	int *second)
+{
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	int first_seen;
+	int second_seen;
+	int keyword;
+	int found;
+
+	/* One or two words. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+
+	/* Each word on its side, each side once. */
+	first_seen = 0;
+	second_seen = 0;
+	for (index = 0; index < components; index++) {
+		if (lengths[index] != 1U)
+			return EINVAL;
+		found = values_keyword(first_table, &tokens[starts[index]], &keyword);
+		if (found) {
+			if (first_seen)
+				return EINVAL;
+			first_seen = 1;
+			*first = keyword;
+			continue;
+		}
+		found = values_keyword(second_table, &tokens[starts[index]], &keyword);
+		if (!found || second_seen)
+			return EINVAL;
+		second_seen = 1;
+		*second = keyword;
+	}
+	return 0;
+}
+
+/* text-wrap: a mode and a style, each at most once and in either order. */
+static int
+values_text_wrap(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	int mode;
+	int style;
+	int error;
+
+	/* The words, the unwritten ones initial. */
+	mode = CSS_WHITE_SPACE_NORMAL;
+	style = CSS_TEXT_WRAP_STYLE_AUTO;
+	error = values_word_pair(tokens, count, values_text_wrap_mode, values_text_wrap_style, &mode, &style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = mode;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, &value);
+	value.keyword = style;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, &value);
+	return 0;
+}
+
+/* white-space: one of its six older words, or a collapse and a mode, each at most once and in either order. */
+static int
+values_white_space_shorthand(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	size_t starts[2];
+	size_t lengths[2];
+	size_t components;
+	int collapse;
+	int mode;
+	int keyword;
+	int found;
+	int error;
+
+	/* An older word alone stands for both parts. */
+	found = 0;
+	components = values_components(tokens, count, starts, lengths, 2);
+	if (components == 1 && lengths[0] == 1U)
+		found = values_keyword(values_white_space, &tokens[starts[0]], &keyword);
+
+	/* Otherwise the words of the two longhands. */
+	collapse = CSS_WHITE_SPACE_NORMAL;
+	mode = CSS_WHITE_SPACE_NORMAL;
+	if (found) {
+		collapse = keyword & CSS_WHITE_SPACE_COLLAPSE_MASK;
+		mode = keyword & CSS_WHITE_SPACE_NOWRAP;
+	} else {
+		error = values_word_pair(tokens, count, values_white_space_collapse, values_text_wrap_mode, &collapse, &mode);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: both longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = collapse;
+	values_add(out, made, CSS_PROP_WHITE_SPACE_COLLAPSE, &value);
+	value.keyword = mode;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, &value);
 	return 0;
 }
 
@@ -25838,6 +26484,14 @@ values_computed_pick(
 		if (calc->count != 3U)
 			return 0;
 		result = fmax(values[0], fmin(values[1], values[2]));
+	} else if (calc->operation == CSS_CALC_ROUND) {
+		if (calc->count != 2U)
+			return 0;
+		result = css_math_round(calc->round_strategy, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_MOD || calc->operation == CSS_CALC_REM) {
+		if (calc->count != 2U)
+			return 0;
+		result = css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
 	}
 	*px = result;
 	return 1;
@@ -25848,17 +26502,7 @@ static int
 values_computed_operation(
 	const struct css_token *token)
 {
-	if (token->type != CSS_TOKEN_FUNCTION)
-		return -1;
-	if (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc"))
-		return CSS_CALC_SUM;
-	if (css_ident_equal(token, "min"))
-		return CSS_CALC_MIN;
-	if (css_ident_equal(token, "max"))
-		return CSS_CALC_MAX;
-	if (css_ident_equal(token, "clamp"))
-		return CSS_CALC_CLAMP;
-	return -1;
+	return values_calc_operation(token);
 }
 
 /* The computed value of a color: currentcolor, or rgb() (rgba() with an alpha that is not 1). */
@@ -26018,7 +26662,7 @@ values_computed_length(
 		if (calc.count == 0) {
 			if (calc.sums[0].px != 0.0f)
 				return 0;
-		} else if (operation == CSS_CALC_SUM) {
+		} else if (operation == CSS_CALC_SUM || ((operation == CSS_CALC_MIN || operation == CSS_CALC_MAX) && calc.count == 1U)) {
 			if (!values_computed_sum(&calc.sums[0], metrics, &px, &percent, &has_percent))
 				return 0;
 		} else if (!values_computed_pick(&calc, metrics, &px)) {
@@ -26108,10 +26752,12 @@ values_computed_url(
 	size_t length;
 	size_t index;
 	size_t span;
+	int from_attr;
 	int is_url_fn;
 
 	is_url_fn = 0;
 	span = 0U;
+	from_attr = 0;
 	if (in[0].type == CSS_TOKEN_FUNCTION) {
 		is_url_fn = css_ident_equal(&in[0], "url");
 		if (is_url_fn)
@@ -26120,6 +26766,7 @@ values_computed_url(
 	if (count == 1U && in[0].type == CSS_TOKEN_URL) {
 		text = in[0].text;
 		length = in[0].length;
+		from_attr = in[0].from_attr != 0;
 	} else if (is_url_fn && span == count) {
 		index = 1U;
 		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
@@ -26128,6 +26775,7 @@ values_computed_url(
 			return 0;
 		text = in[index].text;
 		length = in[index].length;
+		from_attr = in[0].from_attr != 0 || in[index].from_attr != 0;
 		index++;
 		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
@@ -26142,6 +26790,9 @@ values_computed_url(
 		values_computed_token(&out[0], CSS_TOKEN_FUNCTION, 0.0, values_computed_url_fn, 3U);
 		values_computed_token(&out[1], CSS_TOKEN_STRING, 0.0, text, length);
 		values_computed_token(&out[2], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0U);
+		out[0].from_attr = from_attr;
+		out[1].from_attr = from_attr;
+		out[2].from_attr = from_attr;
 	}
 	*out_count = 3U;
 	return 1;

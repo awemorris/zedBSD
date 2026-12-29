@@ -34,4 +34,11 @@ struct rvdec_inst {
  */
 int rvdec_decode(uint32_t word, struct rvdec_inst *out);
 
+/*
+ * Expands and decodes one 16-bit RV64C instruction halfword into its
+ * equivalent 32-bit word and normalized instruction: 0, or -1 for reserved,
+ * HINT, or non-compressed encodings.
+ */
+int rvdec_decode16(uint16_t half, uint32_t *word, struct rvdec_inst *out);
+
 #endif
