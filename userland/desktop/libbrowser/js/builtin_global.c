@@ -763,6 +763,8 @@ global_run_eval(
 	uint16_t flags;
 	int kind;
 	vm_value caller_value;
+	vm_value record_value;
+	vm_value source_value;
 	size_t mark;
 	int status;
 
@@ -774,7 +776,10 @@ global_run_eval(
 	mark = vm_pin_enter(realm->heap);
 	caller_value = vm_value_cell(caller);
 	vm_pin_argument(realm->heap, &caller_value);
-	site.record = record;
+	source_value = vm_value_cell(source);
+	vm_pin_argument(realm->heap, &source_value);
+	record_value = record != NULL ? vm_value_cell(record) : VM_VALUE_EMPTY;
+	vm_pin_argument(realm->heap, &record_value);
 	site.env = VM_VALUE_EMPTY;
 	if (record != NULL && env != VM_VALUE_UNDEFINED)
 		site.env = env;
@@ -788,6 +793,12 @@ global_run_eval(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
+
+	/* The two strings where they are now: the policy may have made cells. */
+	source = (const struct vm_string *)vm_value_as_cell(source_value);
+	if (record != NULL)
+		record = (const struct vm_string *)vm_value_as_cell(record_value);
+	site.record = record;
 
 	/* The source's characters. */
 	wb_units_init(&units);

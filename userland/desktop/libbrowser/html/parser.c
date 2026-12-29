@@ -28,7 +28,8 @@
 #define PARSER_DEPTH_LIMIT	512U
 
 static void parser_trace(struct vm_heap *heap, void *context);
-static int parser_run(struct html_parser *p);
+static int parser_run(struct vm_cover cover, struct html_parser *p);
+static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
@@ -375,6 +376,21 @@ html_parser_feed(
 {
 	int error;
 
+	/* The scripts it runs get no cover from here. */
+	error = html_parser_feed_covered(VM_COVER_NONE, p, units, length);
+	return error;
+}
+
+/* Feeds decoded text as html_parser_feed does, for C code that has a cover (vm/gc.h). */
+int
+html_parser_feed_covered(
+	struct vm_cover cover,
+	struct html_parser *p,
+	const uint16_t *units,
+	size_t length)
+{
+	int error;
+
 	/* Input given after an abort is thrown away. */
 	if (p->aborted)
 		return 0;
@@ -385,7 +401,7 @@ html_parser_feed(
 		return error;
 
 	/* Runs the tokenizer and the tree construction until the input runs out. */
-	error = parser_run(p);
+	error = parser_run(cover, p);
 	if (error != 0)
 		return error;
 
@@ -452,9 +468,11 @@ parser_note_written(
  *
  * The unread suffix stays owned while the tokenizer runs the inserted prefix.
  * Partial tokens remain in the tokenizer for the next write or source bytes.
+ * The scripts in the text run with the cover (vm/gc.h).
  */
 int
-html_parser_write(
+html_parser_write_covered(
+	struct vm_cover cover,
 	struct html_parser *p,
 	const uint16_t *units,
 	size_t length)
@@ -512,7 +530,7 @@ html_parser_write(
 		/* Keeps the boundary after partial tokens that await further writes. */
 		p->insertion_point = p->input.units.length;
 		p->write_depth++;
-		error = parser_run(p);
+		error = parser_run(cover, p);
 		p->write_depth--;
 	}
 
@@ -536,41 +554,16 @@ html_parser_write(
 }
 
 /*
- * Gives a parser script its insertion point and restores the enclosing writer.
+ * Notes that a script element ended.  It runs once the token is processed,
+ * where no function of the tree construction is left that holds a cell.
  */
 void
-tb_run_script(
+tb_script_ended(
 	struct html_parser *p,
 	struct dom_element *script)
 {
-	size_t previous_point;
-	size_t previous_length;
-	int error;
-
-	/* A parser without script execution needs no insertion scope. */
-	if (p->script_hook == NULL)
-		return;
-
-	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
-	if (!parser_script_connected(p, script)) {
-		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
-		return;
-	}
-
-	/* Publishes the point immediately after this script's end tag. */
-	previous_point = p->insertion_point;
-	previous_length = p->input.units.length;
-	p->insertion_point = p->input.position;
-	error = p->script_hook(p->script_context, script, p->script_line, p->script_column);
-	if (error != 0)
-		p->failed = 1;
-
-	/* Nested text shifted the outer script's still-unread boundary. */
-	if (previous_point != (size_t)-1 && !p->failed)
-		previous_point += p->input.units.length - previous_length;
-
-	/* The outer writer, or normal source parser, owns the input again. */
-	p->insertion_point = previous_point;
+	/* The token loop runs it (parser_run_script). */
+	p->ended_script = script;
 }
 
 /*
@@ -759,7 +752,7 @@ html_parser_finish(
 
 	/* Closes the input and runs to end of file. */
 	html_input_close(&p->input);
-	error = parser_run(p);
+	error = parser_run(VM_COVER_NONE, p);
 	if (error != 0)
 		return error;
 
@@ -889,7 +882,7 @@ html_parser_resume(
 	p->insertion_point = (size_t)-1;
 
 	/* The input kept while the parser waited is parsed. */
-	error = parser_run(p);
+	error = parser_run(VM_COVER_NONE, p);
 	if (error != 0)
 		return error;
 
@@ -2637,6 +2630,8 @@ parser_trace(
 		vm_heap_mark(heap, &p->context->node.cell);
 	if (p->fragment_root != NULL)
 		vm_heap_mark(heap, &p->fragment_root->node.cell);
+	if (p->ended_script != NULL)
+		vm_heap_mark(heap, &p->ended_script->node.cell);
 
 	/* Marks the open elements and the formatting elements. */
 	for (index = 0; index < p->open.count; index++)
@@ -2648,14 +2643,16 @@ parser_trace(
 	}
 }
 
-/* Pulls tokens and processes them until the tokenizer waits for input or parsing stops. */
+/* Pulls tokens and processes them until the tokenizer waits for input or parsing stops; the scripts they end run with the cover. */
 static int
 parser_run(
+	struct vm_cover cover,
 	struct html_parser *p)
 {
 	const struct html_token *raw;
 	struct tb_token token;
 	struct dom_element *adjusted;
+	struct dom_element *script;
 	enum html_token_type type;
 
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
@@ -2690,6 +2687,13 @@ parser_run(
 			token.tag = dom_tag_lookup(raw->name.data, raw->name.length);
 		tb_process(p, &token);
 
+		/* A script that ended runs, while the parser waits; one it writes ends in a run of its own. */
+		script = p->ended_script;
+		if (script != NULL) {
+			p->ended_script = NULL;
+			parser_run_script(cover, p, script);
+		}
+
 		/* End of file ends the run. */
 		if (type == HTML_TOKEN_EOF)
 			break;
@@ -2706,6 +2710,43 @@ parser_run(
 
 	/* Succeeded: the input is used up. */
 	return 0;
+}
+
+/* Runs a script with its insertion point and restores the enclosing writer's. */
+static void
+parser_run_script(
+	struct vm_cover cover,
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	size_t previous_point;
+	size_t previous_length;
+	int error;
+
+	/* A parser without script execution needs no insertion scope. */
+	if (p->script_hook == NULL)
+		return;
+
+	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
+	if (!parser_script_connected(p, script)) {
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		return;
+	}
+
+	/* Publishes the point immediately after this script's end tag. */
+	previous_point = p->insertion_point;
+	previous_length = p->input.units.length;
+	p->insertion_point = p->input.position;
+	error = p->script_hook(cover, p->script_context, script, p->script_line, p->script_column);
+	if (error != 0)
+		p->failed = 1;
+
+	/* Nested text shifted the outer script's still-unread boundary. */
+	if (previous_point != (size_t)-1 && !p->failed)
+		previous_point += p->input.units.length - previous_length;
+
+	/* The outer writer, or normal source parser, owns the input again. */
+	p->insertion_point = previous_point;
 }
 
 /* Splits a character run into runs of one kind (whitespace, NULs, others) and processes each. */

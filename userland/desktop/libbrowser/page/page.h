@@ -2218,7 +2218,7 @@ int page_frame_made(void *context, struct bind_window *window, const uint16_t *u
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
-int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const char *integrity, int *failed);
+int page_frame_script_run(struct vm_cover cover, struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const char *integrity, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
 /* Gives up what waits for the parse of a window's document that a script's open replaces (script.c). */
@@ -2342,7 +2342,7 @@ struct text_system *page_text_system(void *context);
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
 int page_url(const struct page *page, struct net_url *url);
-int page_run_script_element(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+int page_run_script_element(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 int page_fire_load(struct page *page);
 int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);

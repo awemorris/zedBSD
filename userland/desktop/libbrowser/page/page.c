@@ -3066,7 +3066,7 @@ page_xml_scripts_run(
 			}
 
 			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
-			error = hook(context, element, 1U, 1U);
+			error = hook(VM_COVER_NONE, context, element, 1U, 1U);
 			if (error != 0)
 				break;
 

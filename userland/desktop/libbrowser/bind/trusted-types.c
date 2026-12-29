@@ -392,6 +392,11 @@ trusted_make(
 	if (name == NULL)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &string);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &cell);
+
 	/* The interface's prototype; a window that has let its table go has none. */
 	window = bind_window_of(realm);
 	if (window == NULL || window->surface_objects == NULL) {
@@ -405,11 +410,6 @@ trusted_make(
 	error = bind_surface_prototype(window, number, &prototype);
 	if (error != 0)
 		return error;
-
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_argument(realm->heap, &string);
-	vm_pin_local(realm->heap, &made);
-	vm_pin_local(realm->heap, &cell);
 
 	/* The object. */
 	object = vm_object_create(realm->heap, prototype);

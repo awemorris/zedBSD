@@ -274,7 +274,7 @@ static int frame_load_metadata(struct frame_load *load, struct dom_document *doc
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_picture(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
 static int frame_load_media(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
-static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+static int frame_load_inline(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_end(struct frame_load *load, struct bind_window *window);
@@ -5247,11 +5247,13 @@ frame_load_media(
  * or, for a deferred one, once its document is parsed.
  *
  * The caller has entered the script's scope and fires load or error: failed
- * tells that the script could not be fetched.  Returns ENOMEM or the
+ * tells that the script could not be fetched.  The script runs with the cover
+ * given (vm/gc.h), or as a piece of the host's work.  Returns ENOMEM or the
  * interpreter's error.
  */
 int
 page_frame_script_run(
+	struct vm_cover cover,
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
@@ -5269,7 +5271,7 @@ page_frame_script_run(
 	struct wb_buffer rules;
 	struct wb_units units;
 	struct vm_heap *heap;
-	struct vm_cover cover;
+	struct vm_cover task;
 	vm_value kept_realm;
 	size_t mark;
 	int status;
@@ -5354,9 +5356,11 @@ page_frame_script_run(
 		vm_pin_local(heap, &kept_realm);
 		if (window->realm->managed)
 			vm_keep(&kept_realm, window->realm);
-		cover = vm_cover_task_begin(heap);
+		task = vm_cover_task_begin(heap);
+		if (task.segment != 0U)
+			cover = task;
 		error = bind_run_script_external_covered(cover, window, units.data, units.length, wb_buffer_string(&final), trusted, disclosure);
-		vm_cover_task_end(heap, cover);
+		vm_cover_task_end(heap, task);
 		vm_pin_leave(heap, mark);
 	}
 	net_url_release(&base);
@@ -5371,9 +5375,10 @@ page_frame_script_run(
 	return error;
 }
 
-/* Invokes the existing classic inline preparation from the production HTML parser. */
+/* Invokes the existing classic inline preparation from the production HTML parser, with the cover of the script that wrote the element or as a piece of the host's work. */
 static int
 frame_load_inline(
+	struct vm_cover cover,
 	void *context,
 	struct dom_element *script,
 	uint32_t line,
@@ -5385,7 +5390,7 @@ frame_load_inline(
 	struct vm_string *defer;
 	struct vm_string *async;
 	struct bind_script_scope scope;
-	struct vm_cover cover;
+	struct vm_cover task;
 	vm_value kept_realm;
 	size_t mark;
 	char *integrity;
@@ -5521,7 +5526,7 @@ frame_load_inline(
 		if (error == 0) {
 			error = bind_window_enter_script(window, script, &scope);
 			if (error == 0) {
-				error = page_frame_script_run(page, window, script, source, integrity, &failed);
+				error = page_frame_script_run(cover, page, window, script, source, integrity, &failed);
 				bind_window_leave_script(window, &scope);
 			}
 			if (error == 0 && !window->detached) {
@@ -5530,9 +5535,11 @@ frame_load_inline(
 				vm_pin_local(heap, &kept_realm);
 				if (window->realm->managed)
 					vm_keep(&kept_realm, window->realm);
-				cover = vm_cover_task_begin(heap);
+				task = vm_cover_task_begin(heap);
+				if (task.segment != 0U)
+					cover = task;
 				error = bind_fire_event_covered(cover, window, &script->node, failed ? "error" : "load", 0, &canceled);
-				vm_cover_task_end(heap, cover);
+				vm_cover_task_end(heap, task);
 				vm_pin_leave(heap, mark);
 			}
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
@@ -5566,9 +5573,11 @@ frame_load_inline(
 	vm_pin_local(heap, &kept_realm);
 	if (window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
-	cover = vm_cover_task_begin(heap);
+	task = vm_cover_task_begin(heap);
+	if (task.segment != 0U)
+		cover = task;
 	error = bind_run_inline_script_at_covered(cover, window, script, line, column);
-	vm_cover_task_end(heap, cover);
+	vm_cover_task_end(heap, task);
 	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;

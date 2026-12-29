@@ -2194,9 +2194,9 @@ vm_heap_barrier(
  * slots to one, say VM_SLOT_API_OLDER as well.
  */
 
-/* A call with an array of arguments (spread.c). */
-int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
-/* The same with the cover of the C code that calls (vm/gc.h) and its name. */
+/* A call with an array of arguments, for the engine's own instructions (spread.c). */
+int vm_call_array_engine(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+/* The same for C code, with the cover of the C code that calls (vm/gc.h) and its name. */
 int vm_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
 /* Promises (promise.c). */
