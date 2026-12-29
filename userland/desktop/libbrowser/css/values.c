@@ -22221,10 +22221,15 @@ values_grid_line(
 
 	/* A span counts at least one line; a line names its number, its name or both. */
 	if (is_span) {
-		if (has_number && number < 1 && from_calc)
+		if (has_number && number < 1) {
+			if (!from_calc)
+				return EINVAL;
+
+			/* Preserve the non-positive calculated count for declared serialization while computing as 1. */
+			value->integer = number > -2147483647 ? number - 1 : -2147483647 - 1;
+			value->number = (float)value->integer;
 			number = 1;
-		if (has_number && number < 1)
-			return EINVAL;
+		}
 		if (!has_number && name == NULL)
 			return EINVAL;
 		value->keyword = 1;

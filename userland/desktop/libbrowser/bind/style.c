@@ -5526,6 +5526,7 @@ style_units_parts(
 	size_t count;
 	size_t at;
 	size_t depth;
+	size_t digits;
 	uint16_t quote;
 	uint16_t unit;
 
@@ -5548,6 +5549,24 @@ style_units_parts(
 					at++;
 				else if (unit == quote)
 					quote = 0;
+			} else if (unit == '\\') {
+				/* Skip a CSS escape (hex digits plus optional whitespace, or one escaped character). */
+				at++;
+				for (digits = 0; digits < 6U && at < length; digits++, at++) {
+					unit = units[at];
+					if (!((unit >= '0' && unit <= '9') ||
+					      ((unit | 0x20U) >= 'a' && (unit | 0x20U) <= 'f')))
+						break;
+				}
+				if (digits == 0U) {
+					if (at < length)
+						at++;
+				} else if (at + 1U < length && units[at] == '\r' && units[at + 1U] == '\n') {
+					at += 2U;
+				} else if (at < length && style_is_space(units[at])) {
+					at++;
+				}
+				continue;
 			} else if (slash && depth == 0 && unit == '/') {
 				if (at == starts[count])
 					at++;
@@ -6720,19 +6739,38 @@ style_view_has_escape(
 /*
  * Tells whether a grid line is the one a line implies when it is left out
  * after another: the same identifier, or auto.  A line after an escaped
- * one is never left out, so that reading the join back cannot change it.
+ * one is left out only when both have the exact same identifier text.
  */
 static int
 style_line_implied(
 	const struct style_view *line,
 	const struct style_view *other)
 {
-	if (style_view_has_escape(other))
-		return 0;
+	int has_escape;
+	int is_ident;
+	int same;
 
-	if (style_view_ident(other))
-		return style_view_same(line, other);
-	return style_view_is(line, "auto");
+	/* Escaped lines are omitted only when both sides are the exact same identifier. */
+	has_escape = style_view_has_escape(other);
+	if (has_escape) {
+		is_ident = style_view_ident(other);
+		if (!is_ident)
+			return 0;
+
+		same = style_view_same(line, other);
+		return same;
+	}
+
+	/* Otherwise a custom identifier implies itself, and anything else implies auto. */
+	is_ident = style_view_ident(other);
+	if (is_ident) {
+		same = style_view_same(line, other);
+		return same;
+	}
+
+	/* Succeeded: reports whether the omitted line is auto. */
+	same = style_view_is(line, "auto");
+	return same;
 }
 
 /* Tells whether a grid line is exactly what a line implies when it is left out after another. */
@@ -6789,6 +6827,163 @@ style_join_area(
 /* How many rows of areas grid-template is put together from. */
 #define STYLE_AREAS_MAX		32U
 
+static int style_template_next(const struct style_view *view, size_t *at, size_t *start, size_t *end, int *is_bracket);
+static int style_template_has_unjoinable(const struct style_view *view);
+static int style_append_brackets(struct wb_units *out, size_t base, const struct wb_units *names);
+
+/*
+ * Reads the next bracket group or track size component from a template axis.
+ * Returns 1 when a component is read, 0 at end of input, or -1 on an unclosed bracket.
+ */
+static int
+style_template_next(
+	const struct style_view *view,
+	size_t *at,
+	size_t *start,
+	size_t *end,
+	int *is_bracket)
+{
+	size_t pos;
+	size_t inner_start;
+	size_t inner_end;
+	size_t depth;
+	uint16_t quote;
+	uint16_t unit;
+
+	/* Skips whitespace before the next component. */
+	pos = *at;
+	while (pos < view->length && style_is_space(view->data[pos]))
+		pos++;
+	if (pos >= view->length) {
+		*at = pos;
+		return 0;
+	}
+
+	/* Reads a bracketed line-name group and trims inner whitespace. */
+	if (view->data[pos] == '[') {
+		pos++;
+		inner_start = pos;
+		while (pos < view->length && view->data[pos] != ']') {
+			if (view->data[pos] == '\\' && pos + 1U < view->length)
+				pos++;
+			pos++;
+		}
+		if (pos >= view->length)
+			return -1;
+
+		inner_end = pos;
+		pos++;
+		while (inner_start < inner_end && style_is_space(view->data[inner_start]))
+			inner_start++;
+		while (inner_end > inner_start && style_is_space(view->data[inner_end - 1U]))
+			inner_end--;
+		*at = pos;
+		*start = inner_start;
+		*end = inner_end;
+		*is_bracket = 1;
+		return 1;
+	}
+
+	/* Reads one top-level track component up to whitespace or a line-name bracket. */
+	*start = pos;
+	depth = 0;
+	quote = 0;
+	while (pos < view->length &&
+	       (depth > 0 || quote != 0 || (!style_is_space(view->data[pos]) && view->data[pos] != '['))) {
+		unit = view->data[pos];
+		if (quote != 0) {
+			if (unit == '\\' && pos + 1U < view->length)
+				pos++;
+			else if (unit == quote)
+				quote = 0;
+		} else if (unit == '"' || unit == '\'') {
+			quote = unit;
+		} else if (unit == '(' || unit == '[' || unit == '{') {
+			depth++;
+		} else if ((unit == ')' || unit == ']' || unit == '}') && depth > 0) {
+			depth--;
+		}
+		pos++;
+	}
+
+	/* Succeeded: returns the track size slice. */
+	*at = pos;
+	*end = pos;
+	*is_bracket = 0;
+	return 1;
+}
+
+/* Tells whether a grid track list contains repeat(), subgrid, or an unclosed bracket outside line-name brackets. */
+static int
+style_template_has_unjoinable(
+	const struct style_view *view)
+{
+	size_t at;
+	size_t start;
+	size_t end;
+	int is_bracket;
+	int step;
+	int is_repeat;
+	int is_subgrid;
+
+	/* Walks each component of the track list outside brackets. */
+	at = 0;
+	for (;;) {
+		step = style_template_next(view, &at, &start, &end, &is_bracket);
+		if (step < 0)
+			return 1;
+		if (step == 0)
+			break;
+		if (is_bracket)
+			continue;
+
+		/* Rejects repeat() and subgrid because the area form of grid-template forbids them. */
+		is_repeat = style_units_starts(view->data + start, end - start, "repeat(");
+		if (is_repeat)
+			return 1;
+
+		is_subgrid = style_units_is(view->data + start, end - start, "subgrid");
+		if (is_subgrid)
+			return 1;
+	}
+
+	/* Succeeded: no unjoinable track keyword or syntax found. */
+	return 0;
+}
+
+/* Appends accumulated line names wrapped in brackets as a shorthand component. */
+static int
+style_append_brackets(
+	struct wb_units *out,
+	size_t base,
+	const struct wb_units *names)
+{
+	static const uint16_t space = ' ';
+	static const uint16_t open_bracket = '[';
+	static const uint16_t close_bracket = ']';
+	int status;
+
+	/* Separates from any earlier component in the shorthand output. */
+	status = 0;
+	if (out->length != base)
+		status = wb_units_append(out, &space, 1U);
+
+	/* Writes the opening bracket, the merged names, and the closing bracket. */
+	if (status == 0)
+		status = wb_units_append(out, &open_bracket, 1U);
+	if (status == 0)
+		status = wb_units_append(out, names->data, names->length);
+	if (status == 0)
+		status = wb_units_append(out, &close_bracket, 1U);
+
+	/* Reports any allocation failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the bracketed names are appended. */
+	return 0;
+}
+
 /*
  * Puts grid-template's rows, columns and areas together.  *ok is 0 when
  * they cannot be put together (the rows of tracks do not go with the
@@ -6804,20 +6999,30 @@ style_join_template(
 	int *ok,
 	int *omitted)
 {
+	static const uint16_t space = ' ';
 	size_t area_starts[STYLE_AREAS_MAX];
 	size_t area_ends[STYLE_AREAS_MAX];
-	size_t row_starts[STYLE_AREAS_MAX];
-	size_t row_ends[STYLE_AREAS_MAX];
 	struct style_view piece;
+	struct wb_units names;
 	size_t count;
 	size_t index;
+	size_t row_index;
+	size_t at;
+	size_t start;
+	size_t end;
+	int is_bracket;
+	int step;
 	int status;
+	int is_none;
+	int is_auto;
+	int unjoinable;
 
 	*ok = 0;
 	status = 0;
 
 	/* No areas: the rows and the columns. */
-	if (style_view_is(areas, "none")) {
+	is_none = style_view_is(areas, "none");
+	if (is_none) {
 		status = style_append_part(out, base, rows);
 		if (status == 0 && !(style_view_is(rows, "none") && style_view_is(columns, "none"))) {
 			status = style_append_part(out, base, &style_slash_view);
@@ -6828,46 +7033,118 @@ style_join_template(
 		return status;
 	}
 
-	/* Each string of the areas has a row (auto when it is not sized), and the rows have no line names. */
+	/* Each string of the areas needs a matching explicit row track without repeat() or subgrid. */
 	count = style_units_parts(areas->data, areas->length, STYLE_AREAS_MAX, area_starts, area_ends, 0);
 	if (count == 0U || count > STYLE_AREAS_MAX)
 		return 0;
-	if (style_units_parts(rows->data, rows->length, STYLE_AREAS_MAX, row_starts, row_ends, 0) != count)
+
+	is_none = style_view_is(rows, "none");
+	if (is_none)
 		return 0;
-	if (style_view_is(rows, "none"))
-		return 0;
-	for (index = 0; index < rows->length; index++) {
-		if (rows->data[index] == '[')
-			return 0;
-	}
+
+	/* Verifies that every area component is a quoted string. */
 	for (index = 0; index < count; index++) {
 		if (areas->data[area_starts[index]] != '"' && areas->data[area_starts[index]] != '\'')
 			return 0;
 	}
-	for (index = 0; index < count && status == 0; index++) {
-		piece.data = areas->data + area_starts[index];
-		piece.length = area_ends[index] - area_starts[index];
+
+	/* Rejects repeat() and subgrid in either axis because the areas form cannot express them. */
+	unjoinable = style_template_has_unjoinable(columns);
+	if (unjoinable)
+		return 0;
+
+	unjoinable = style_template_has_unjoinable(rows);
+	if (unjoinable)
+		return 0;
+
+	/* Walks rows, merging adjacent line-name brackets before each area row and trailing names after the last. */
+	wb_units_init(&names);
+	row_index = 0;
+	at = 0;
+	while (status == 0) {
+		step = style_template_next(rows, &at, &start, &end, &is_bracket);
+		if (step < 0) {
+			out->length = base;
+			wb_units_release(&names);
+			return 0;
+		}
+		if (step == 0)
+			break;
+
+		/* Merges non-empty bracketed line names into the pending name list. */
+		if (is_bracket) {
+			if (end > start) {
+				if (names.length > 0U)
+					status = wb_units_append(&names, &space, 1U);
+				if (status == 0)
+					status = wb_units_append(&names, rows->data + start, end - start);
+			}
+			continue;
+		}
+
+		/* Fails cleanly if rows has more tracks than areas has strings. */
+		if (row_index >= count) {
+			out->length = base;
+			wb_units_release(&names);
+			return 0;
+		}
+
+		/* Emits accumulated line names before the row's area string. */
+		if (names.length > 0U) {
+			status = style_append_brackets(out, base, &names);
+			names.length = 0U;
+			if (status != 0)
+				break;
+		}
+
+		/* Emits the area row string, then the row track size unless it is auto. */
+		piece.data = areas->data + area_starts[row_index];
+		piece.length = area_ends[row_index] - area_starts[row_index];
 		status = style_append_part(out, base, &piece);
-		piece.data = rows->data + row_starts[index];
-		piece.length = row_ends[index] - row_starts[index];
 		if (status != 0)
 			break;
-		if (!style_view_is(&piece, "auto"))
+
+		piece.data = rows->data + start;
+		piece.length = end - start;
+		is_auto = style_view_is(&piece, "auto");
+		if (!is_auto)
 			status = style_append_part(out, base, &piece);
 		else if (!style_view_is_exactly(&piece, "auto"))
 			*omitted = 1;
+		row_index++;
 	}
 
-	/* The columns, unless there are none. */
-	if (status == 0 && !style_view_is(columns, "none")) {
+	/* Fails cleanly when the row track count differs from the area string count. */
+	if (status == 0 && row_index != count) {
+		out->length = base;
+		wb_units_release(&names);
+		return 0;
+	}
+
+	/* Emits any trailing line names after the last row. */
+	if (status == 0 && names.length > 0U)
+		status = style_append_brackets(out, base, &names);
+	wb_units_release(&names);
+
+	/* Appends the columns after a slash unless they are none. */
+	is_none = style_view_is(columns, "none");
+	if (status == 0 && !is_none) {
 		status = style_append_part(out, base, &style_slash_view);
 		if (status == 0)
 			status = style_append_part(out, base, columns);
 	} else if (status == 0 && !style_view_is_exactly(columns, "none")) {
 		*omitted = 1;
 	}
-	*ok = status == 0;
-	return status;
+
+	/* Resets partial output on allocation failure. */
+	if (status != 0) {
+		out->length = base;
+		return status;
+	}
+
+	/* Succeeded: the grid-template shorthand is assembled. */
+	*ok = 1;
+	return 0;
 }
 
 /* Puts the longhands of grid together. */
