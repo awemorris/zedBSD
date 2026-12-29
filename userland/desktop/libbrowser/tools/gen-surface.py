@@ -70,7 +70,7 @@ EVENT_SLOTS = 4
 
 # The types bind/surface-event.c converts and gives a default for; an Element or another interface only when nullable.
 EVENT_TYPES = ("SURFACE_IDL_BOOLEAN", "SURFACE_IDL_DOMSTRING", "SURFACE_IDL_USVSTRING", "SURFACE_IDL_UNSIGNED_SHORT",
-               "SURFACE_IDL_TASK_PRIORITY")
+               "SURFACE_IDL_TASK_PRIORITY", "SURFACE_IDL_ANY", "SURFACE_IDL_PROMISE")
 EVENT_NULLABLE_TYPES = ("SURFACE_IDL_ELEMENT", "SURFACE_IDL_OTHER")
 
 # The bounds of the number of an interface and of a member in the data of a function: the upper and the lower half of an int32.
@@ -106,7 +106,7 @@ IDL_TYPES = {
     "unrestricted float": "SURFACE_IDL_UNRESTRICTED_FLOAT", "double": "SURFACE_IDL_DOUBLE",
     "unrestricted double": "SURFACE_IDL_UNRESTRICTED_DOUBLE", "DOMString": "SURFACE_IDL_DOMSTRING", "USVString": "SURFACE_IDL_USVSTRING",
     "ByteString": "SURFACE_IDL_BYTESTRING", "EventHandlerNonNull": "SURFACE_IDL_EVENT_HANDLER", "any": "SURFACE_IDL_ANY",
-    "Element": "SURFACE_IDL_ELEMENT", "TaskPriority": "SURFACE_IDL_TASK_PRIORITY",
+    "Element": "SURFACE_IDL_ELEMENT", "TaskPriority": "SURFACE_IDL_TASK_PRIORITY", "Promise<any>": "SURFACE_IDL_PROMISE",
 }
 
 # The read-only attributes that have a setter (the attributes with [PutForwards]): the setter assigns the value to the attribute of the

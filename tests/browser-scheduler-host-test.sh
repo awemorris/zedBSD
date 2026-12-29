@@ -2,9 +2,7 @@
 # Checks on the Linux host prioritized task scheduling (window.scheduler) in a
 # view of its own threads: the pages of tests/browser-scheduler/ are served and
 # their console lines that begin with "TT " are compared one by one with the
-# page's .want file (spaces at the end of a line aside).  A line of post.want
-# tells what the engine does without the unhandledrejection event, which it
-# does not dispatch: a task's error that nothing handles goes to the console.
+# page's .want file (spaces at the end of a line aside).
 # Last line: browser-scheduler-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scheduler-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
