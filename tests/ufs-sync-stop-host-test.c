@@ -107,6 +107,14 @@
  *   short-allocate-size
  *                    a failed allocation leaves the file's size unchanged
  *   short-map        a map reads the block pointers without waiting for memory
+ *   short-map-partition
+ *                    the same on a partition, whose lines are the disk's
+ *   short-map-committing
+ *                    the same in the middle of the writes of a commit
+ *   short-map-no-heap
+ *                    the same with the heap refused too
+ *   map-read-error   a pointer block the disk cannot read is an error
+ *   map-reserve      a map inside an operation takes the operation's lines
  *   short-map-plain  without a journal such a map still waits for memory
  *   short-map-loop   the file system under a disk made of a file still waits
  *   close-fail-remount
@@ -136,6 +144,9 @@ extern long write(int, const void *, unsigned long);
 
 /* The byte of the superblock, on the volume, that marks it clean. */
 #define SUPERBLOCK_CLEAN	(65536U + 209U)
+
+/* The most lines a map that does not wait is refused for each level of pointers. */
+#define MAP_LEVEL_REFUSALS	6U
 
 /* A pin no commit of the journal takes. */
 #define HELD_PIN	UINT64_C(0xfeed000000000000)
@@ -240,6 +251,12 @@ static void scenario_short_append_cross(void);
 static void scenario_short_append_read(void);
 static void scenario_short_allocate_size(void);
 static void scenario_short_map(void);
+static void scenario_short_map_partition(void);
+static void scenario_short_map_committing(void);
+static void look_while_writing(void);
+static void scenario_map_read_error(void);
+static void scenario_short_map_no_heap(void);
+static void scenario_map_reserve(void);
 static void scenario_short_map_plain(void);
 static void scenario_short_map_loop(void);
 static void scenario_close_fail_remount(void);
@@ -345,6 +362,9 @@ static struct buf *held_line;
 static unsigned memory_waits;
 static unsigned memory_back_after;
 
+/* The lines refused during the last map_page(). */
+static uint64_t map_refusals;
+
 /* The file of the volume below that is the disk of the one above, in short-map-loop. */
 static struct inode *stacked_file;
 
@@ -421,6 +441,11 @@ static const struct scenario scenarios[] = {
 	{ "short-append-read", scenario_short_append_read },
 	{ "short-allocate-size", scenario_short_allocate_size },
 	{ "short-map", scenario_short_map },
+	{ "short-map-partition", scenario_short_map_partition },
+	{ "short-map-committing", scenario_short_map_committing },
+	{ "map-read-error", scenario_map_read_error },
+	{ "short-map-no-heap", scenario_short_map_no_heap },
+	{ "map-reserve", scenario_map_reserve },
 	{ "short-map-plain", scenario_short_map_plain },
 	{ "short-map-loop", scenario_short_map_loop },
 	{ "close-fail-remount", scenario_close_fail_remount },
@@ -440,7 +465,10 @@ main(
 {
 	int status;
 
-	/* The harness runs it. */
+	/* One scenario has its volume on a partition. */
+	if (argc > 1 && kern_strcmp(argv[1], "short-map-partition") == 0)
+		partition_shift = 8;
+
 	status = run_scenarios(scenarios, sizeof(scenarios) / sizeof(scenarios[0]), argc, argv);
 	return status;
 }
@@ -1296,7 +1324,7 @@ volume_mount(
 	struct path directory;
 
 	kern_memset(&args, 0, sizeof(args));
-	args.fspec = "sda";
+	args.fspec = partition_shift != 0 ? "sda1" : "sda";
 	path_set(&directory, mount_root_get_ref(), &root_inode);
 	mount_release(directory.p_mount);
 	ANSWER(mount_at("ufs", &directory, "vol", flags, &args, &volume), 0);
@@ -2674,9 +2702,194 @@ scenario_short_map(void)
 			ANSWER(map_page(file, places[n], 1, &sector), 0);
 			CHECK(sector == wanted[n]);
 			CHECK(memory_waits == 0);
+
+			/* Each level of pointers is looked for a few times, not for ever. */
+			CHECK(map_refusals <= n * MAP_LEVEL_REFUSALS);
 		}
 		ANSWER(mount_sync_all(), 0);
 	}
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The same on a partition: the lines belong to the disk under it. */
+static void
+scenario_short_map_partition(void)
+{
+	scenario_short_map();
+}
+
+/* What look_while_writing() maps, how often it did and how often it still does. */
+static struct inode *look_file;
+static uint64_t look_wanted[2];
+static unsigned looks;
+static unsigned looks_left;
+static off_t look_shift;
+
+/* Maps both places by the read map in the middle of a commit, with memory refused. */
+static void
+look_while_writing(void)
+{
+	static const off_t places[2] = { 4 << 20, 400 << 20 };
+	struct inode_data_extent extent;
+	unsigned n;
+	int error;
+
+	for (n = 0; n < learned_tables; n++) {
+		if (learned_table[n] < request_block + request_blocks && request_block < learned_table[n] + 8U) {
+			printf("the home of a table is written\n");
+			return;
+		}
+	}
+	looks++;
+	(void)buf_reclaim((size_t)1 << 30, 0);
+	in_reclaim_wait = count_wait;
+	memory_waits = 0;
+	memory_back_after = 0;
+	for (n = 0; n < 2; n++) {
+		kern_memset(&extent, 0, sizeof(extent));
+		line_refuse = 1;
+		error = look_file->i_op->data_map(look_file, places[n] + look_shift, 4096, INODE_DATA_READ, NULL, &extent);
+		line_refuse = 0;
+		CHECK(error == 0);
+		CHECK(extent.kind == INODE_DATA_MAPPED || extent.kind == INODE_DATA_HOLE);
+		CHECK(extent.kind != INODE_DATA_MAPPED || extent.sector == look_wanted[n]);
+		printf("look %u place %u kind %d sector %llu waits %u reads %u\n", looks, n, (int)extent.kind, (unsigned long long)extent.sector, memory_waits, read_requests);
+		CHECK(memory_waits == 0);
+	}
+	in_reclaim_wait = NULL;
+	if (--looks_left != 0)
+		during_write = look_while_writing;
+}
+
+/* Before every write of the commit and of the homes. */
+static void
+scenario_short_map_committing(void)
+{
+	static const off_t places[2] = { 4 << 20, 400 << 20 };
+	struct inode_data_extent extent;
+	uint64_t sector;
+	unsigned round;
+	unsigned n;
+
+	volume_mount(0);
+	look_file = make_empty("file");
+	ANSWER(look_file->i_op->truncate(look_file, 512LL << 20), 0);
+	for (round = 0; round < 3; round++) {
+		for (n = 0; n < 2; n++) {
+			ANSWER(look_file->i_op->data_map(look_file, places[n] + round * 65536, 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+			look_wanted[n] = extent.sector;
+			look_shift = (off_t)round * 65536;
+		}
+		looks_left = 1000;
+		if (round != 0)
+			during_write = look_while_writing;
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(mount_sync_all(), 0);
+		during_write = NULL;
+		if (round == 0) {
+			learn_reads = 1;
+			for (n = 0; n < 2; n++)
+				ANSWER(map_page(look_file, places[n], 1, &sector), 0);
+			learn_reads = 0;
+			CHECK(learned_tables == 3);
+		}
+	}
+	CHECK(looks > 6);
+	inode_release(look_file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A pointer block the disk cannot read is an error, not a hole. */
+static void
+scenario_map_read_error(void)
+{
+	static const off_t places[2] = { 4 << 20, 400 << 20 };
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint64_t wanted;
+	uint64_t sector;
+	unsigned n;
+
+	volume_mount(0);
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 512LL << 20), 0);
+	for (n = 0; n < 2; n++)
+		ANSWER(file->i_op->data_map(file, places[n], 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 2; n++) {
+		ANSWER(map_page(file, places[n], 0, &wanted), 0);
+		CHECK(wanted != 0);
+		read_error = EIO;
+		ANSWER(map_page(file, places[n], 1, &sector), EIO);
+		CHECK(memory_waits == 0);
+		read_error = 0;
+		ANSWER(map_page(file, places[n], 1, &sector), 0);
+		CHECK(sector == wanted);
+	}
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The heap refused too: a map has no memo and still ends. */
+static void
+scenario_short_map_no_heap(void)
+{
+	static const off_t places[2] = { 4 << 20, 400 << 20 };
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint64_t wanted;
+	uint64_t sector;
+	unsigned n;
+
+	volume_mount(0);
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 512LL << 20), 0);
+	for (n = 0; n < 2; n++)
+		ANSWER(file->i_op->data_map(file, places[n], 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 2; n++) {
+		ANSWER(map_page(file, places[n], 0, &wanted), 0);
+		heap_refuse = 1;
+		read_requests = 0;
+		ANSWER(map_page(file, places[n], 1, &sector), 0);
+		heap_refuse = 0;
+		printf("reads %u\n", read_requests);
+		CHECK(sector == wanted);
+		CHECK(memory_waits == 0);
+	}
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A write past the direct blocks inside an operation takes a reserved line for the pointers it reads. */
+static void
+scenario_map_reserve(void)
+{
+	struct buf_reserve_use outer;
+	struct buf_reserve *own;
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint64_t wanted;
+	uint64_t sector;
+
+	volume_mount(0);
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 512LL << 20), 0);
+	ANSWER(file->i_op->data_map(file, 4 << 20, 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(map_page(file, 4 << 20, 0, &wanted), 0);
+	CHECK(buf_reserve_open(volume_disk, 4, 0, &own) == 0);
+	buf_reserve_enter(&outer, own, BUF_RESERVE_OPERATION);
+	ANSWER(map_page(file, 4 << 20, 1, &sector), 0);
+	CHECK(sector == wanted);
+	printf("taken %u\n", outer.taken);
+	CHECK(outer.taken != 0);
+	buf_reserve_leave(&outer);
+	buf_reserve_close(own);
 	inode_release(file);
 	ANSWER(unmount("/vol", 0), 0);
 }
@@ -3776,6 +3989,7 @@ map_page(
 	if (error == 0 && file->i_op->data_written != NULL)
 		file->i_op->data_written(file, &extent, 0);
 	*sector = extent.sector;
+	map_refusals = after.physical_failures - before.physical_failures;
 	return error;
 }
 

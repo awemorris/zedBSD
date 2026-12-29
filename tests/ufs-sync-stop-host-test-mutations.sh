@@ -231,6 +231,22 @@ mutate map-mark-kept $U 's/\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);/\
 mutate no-wait-any-disk $B 's/thread->buf_reserve_use->no_wait == disk/thread->buf_reserve_use->no_wait != NULL/' \
     short-map-loop
 
+# The mark names the partition, not the disk whose lines the cache holds.
+mutate no-wait-partition $B 's/\t\tuse->no_wait = leaf;/\t\tuse->no_wait = disk;/' \
+    short-map-partition
+# A thread that does not wait looks for a line for ever.
+mutate no-wait-looks-on $B 's/\t\t\*relief = BUF_NEEDED_RELIEF_TRIES;\n/\t\t(void)relief;\n/' \
+    short-map
+# The reserve of the operation before is not gone on with.
+mutate no-wait-no-reserve $B 's/\t\tuse->reserve = use->outer->reserve;\n/\t\t;\n/' \
+    map-reserve
+# The lines taken without waiting are not counted for the operation.
+mutate no-wait-not-counted $B 's/\t\tuse->outer->taken \+= use->taken;/\t\t;/' \
+    map-reserve
+# A pointer block that cannot be read is a hole.
+mutate map-error-hole $U 's/(\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);\n)/$1\tif (error == EIO) {\n\t\t*result = 0;\n\t\treturn 0;\n\t}\n/' \
+    map-read-error
+
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then
 	exit 1

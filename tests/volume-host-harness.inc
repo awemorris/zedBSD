@@ -120,6 +120,16 @@ static size_t image_bytes;
 static struct disk *volume_disk;
 
 /*
+ * The blocks of the request the disk has now, and the first blocks it read
+ * while learn_reads was set: a test finds the blocks of a file's pointers.
+ */
+static __attribute__((unused)) uint64_t request_block;
+static __attribute__((unused)) uint32_t request_blocks;
+static __attribute__((unused)) uint64_t learned_table[8];
+static __attribute__((unused)) unsigned learned_tables;
+static __attribute__((unused)) unsigned learn_reads;
+
+/*
  * What the disk answers: the errno of a flush and of a write (0: they
  * work), and whether the first failure of a flush turns into EROFS for every
  * write and flush after it, as a driver that gave the medium up answers.
@@ -732,6 +742,12 @@ image_submit(
 		during_flush = NULL;
 		run();
 	}
+
+	/* Notes the request, and the blocks of a read a test learns. */
+	request_block = bio->b_mapped_block;
+	request_blocks = bio->b_op == BIO_FLUSH ? 0 : bio->b_block_count;
+	if (bio->b_op == BIO_READ && learn_reads != 0 && learned_tables < 8U)
+		learned_table[learned_tables++] = bio->b_mapped_block;
 
 	/* The same for a write. */
 	run = during_write;
