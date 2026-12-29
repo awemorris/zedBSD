@@ -36,7 +36,7 @@
 /*
  * The keys of an account's lines, which a save writes itself and so does
  * not copy from the old file.  It is constant and kept consistent with
- * account_set and the writing in ml_accounts_save.
+ * account_set and the writing in ml_accounts_save_settings.
  */
 static const char *const account_keys[] = {
 	"name", "address", "user", "imap", "smtp", "imap_pin", "smtp_pin"
@@ -205,12 +205,39 @@ ml_accounts_passwords(
 }
 
 /*
- * Writes the accounts (and their passwords to secret.c's file), keeping the
- * file's lines that are not an account's.  Returns 0 or an errno value of
- * the files; a file that cannot be read whole is left as it is.
+ * Writes the accounts and then their passwords; the passwords are left alone
+ * when the settings cannot be written.  Returns 0 or the errno value of
+ * whichever failed.
  */
 int
 ml_accounts_save(
+	const char *folder,
+	const struct ml_account_config *accounts,
+	size_t count)
+{
+	int error;
+
+	/* What is not secret first. */
+	error = ml_accounts_save_settings(folder, accounts, count);
+	if (error != 0)
+		return error;
+
+	/* Then each password. */
+	error = ml_accounts_save_passwords(folder, accounts, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the accounts are kept. */
+	return 0;
+}
+
+/*
+ * Writes the accounts to the settings file, keeping the file's lines that are
+ * not an account's.  Returns 0 or an errno value of the files; a file that
+ * cannot be read whole is left as it is.
+ */
+int
+ml_accounts_save_settings(
 	const char *folder,
 	const struct ml_account_config *accounts,
 	size_t count)
@@ -226,7 +253,6 @@ ml_accounts_save(
 	int failed;
 	int status;
 	int error;
-	int last_error;
 
 	/* The names of the file and of the new one. */
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, ACCOUNT_NAME);
@@ -293,6 +319,24 @@ release:
 	if (error != 0)
 		return error;
 
+	/* Succeeded: the new file is in place. */
+	return 0;
+}
+
+/*
+ * Saves the accounts' passwords to secret.c's stores.  Returns 0, or the
+ * last errno value of an account whose password could not be saved.
+ */
+int
+ml_accounts_save_passwords(
+	const char *folder,
+	const struct ml_account_config *accounts,
+	size_t count)
+{
+	size_t index;
+	int error;
+	int last_error;
+
 	/*
 	 * Saves each account's non-empty readable password so an empty entry
 	 * never erases a password saved by another window; explicit removal
@@ -316,7 +360,7 @@ release:
 	if (last_error != 0)
 		return last_error;
 
-	/* Succeeded: the accounts are kept. */
+	/* Succeeded: every password is kept. */
 	return 0;
 }
 
