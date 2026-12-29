@@ -2529,7 +2529,7 @@ inline_cut_text(
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
 		if (!inside && (!joins || cutter->word_length == used))
-			cutter->word_width = layout_pen_advance(cutter->word_width, letter);
+			cutter->word_width = layout_pen_advance(cutter->word_width, layout_letter_after(letter, code_point));
 
 		/* The word-spacing follows a word separator (a preserved space or a no-break space). */
 		if (!inside && layout_word_separator(code_point))
@@ -3654,7 +3654,7 @@ inline_split_point(
 	while (offset < piece->length) {
 		/* The cluster: this character and the ones that continue it (and those a ligature from them covers), and the letter-spacing after it. */
 		end = offset;
-		cluster = inline_pen_clamp(letter);
+		cluster = inline_pen_clamp(layout_letter_after(letter, code_point));
 		ligature_end = 0;
 		for (;;) {
 			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
@@ -8187,6 +8187,29 @@ layout_letter_spacing(
 	if (css_length_relative(length))
 		return layout_from_px(css_length_at(length, style->font_size));
 	return layout_from_px(length->value);
+}
+
+/*
+ * Gives the letter-spacing that follows a cluster starting with a code point:
+ * none after one drawn as nothing with no width, such as a soft hyphen or a
+ * zero width space.
+ */
+layout_unit
+layout_letter_after(
+	layout_unit letter,
+	uint32_t code_point)
+{
+	int ignorable;
+
+	/* Without letter-spacing there is nothing to ask the table about. */
+	if (letter == 0)
+		return 0;
+	ignorable = text_ignorable(code_point);
+	if (ignorable)
+		return 0;
+
+	/* Succeeded: the spacing follows the cluster. */
+	return letter;
 }
 
 /*

@@ -295,8 +295,8 @@ caret_advance(
 		}
 
 		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
-		if (letter != 0 && shaped.starts)
-			pen += letter;
+		if (shaped.starts)
+			pen += layout_letter_after(letter, shaped.code_point);
 		if (shaped.code_point == 0x09U) {
 			/* A preserved tab is a fragment of its own, as wide as the line made it. */
 			if (fragment->length == shaped.units)
@@ -1211,8 +1211,8 @@ caret_pick_text(
 		advance = 0;
 		covered = 0;
 		do {
-			if (letter != 0 && shaped.starts)
-				advance += letter;
+			if (shaped.starts)
+				advance += layout_letter_after(letter, shaped.code_point);
 			if (shaped.code_point == 0x09U) {
 				if (fragment->length == shaped.units)
 					advance = fragment->width;

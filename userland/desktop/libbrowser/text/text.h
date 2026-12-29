@@ -558,6 +558,8 @@ void text_script_face(struct text_system *system, int entry);
 void text_auto_weight(struct text_system *system, int entry);
 int text_face_used(const struct text_system *system, int entry);
 void text_faces_declared(struct text_system *system);
+/* Tells whether a code point is default ignorable (drawn as nothing, with no width). */
+int text_ignorable(uint32_t code_point);
 int text_order_faces(struct text_system *system, const int *entries, size_t count);
 int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);
