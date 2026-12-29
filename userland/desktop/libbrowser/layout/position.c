@@ -205,6 +205,10 @@ static layout_unit position_measured_width(const struct layout_box *box, int nar
 static void position_check_kept_width(const struct layout_box *box, int narrow, layout_unit kept, const struct position_floats *before, int depth);
 static layout_unit position_columns_width(const struct layout_box *box, int depth);
 static layout_unit position_block_width(const struct layout_box *child, int narrow, const struct position_floats *before, int depth);
+static int position_child_orthogonal(const struct layout_box *box, const struct layout_box *child);
+static int position_orthogonal_side(const struct layout_box *box, const struct layout_box *child, int side);
+static layout_unit position_orthogonal_frame(const struct layout_box *box, const struct layout_box *child);
+static int position_orthogonal_wanted(const struct layout_tree *tree, const struct layout_box *box);
 static layout_unit position_limited_width(const struct layout_box *box, layout_unit width);
 static layout_unit position_fixed_frame(const struct layout_box *box);
 static layout_unit position_upright_frame(const struct layout_box *box, int fixed);
@@ -800,11 +804,13 @@ position_orthogonal_width(
 	int index;
 	int error;
 
-	/* The room the row gives along the item's inline axis. */
+	/* The room along the item's inline axis (a grid item uses its row's room; any other keeps the caller's). */
 	saved_height = tree->containing_height;
 	saved_definite = tree->containing_height_definite;
-	tree->containing_height_definite = box->grid_room >= 0;
-	tree->containing_height = box->grid_room >= 0 ? box->grid_room : 0;
+	if (box->grid_orthogonal) {
+		tree->containing_height_definite = box->grid_room >= 0;
+		tree->containing_height = box->grid_room >= 0 ? box->grid_room : 0;
+	}
 
 	/*
 	 * Whether the item was measured before under the same sizes, in the same kind of measurement.  One with a frame that
@@ -834,7 +840,8 @@ position_orthogonal_width(
 		/* It takes that width again, with its frame as the measurement would leave it. */
 		held = box->max_content[index];
 		position_keep_max_content(box, &held, index);
-		layout_box_model(box, 0);
+		if (box->grid_orthogonal)
+			layout_box_model(box, 0);
 		tree->containing_height = saved_height;
 		tree->containing_height_definite = saved_definite;
 		*width = held.width;
@@ -887,6 +894,7 @@ layout_max_content(
 	int saved_level;
 	int saved_narrowest;
 	int bare;
+	int orthogonal;
 	int kept;
 	int error;
 
@@ -904,9 +912,9 @@ layout_max_content(
 	/* The measurement, for the box's trace. */
 	layout_trace_operation(tree, box, LAYOUT_TRACE_MAX_CONTENT, 0, kept);
 
-	/* An orthogonal grid item's width is its block size. */
-	if (box->grid_orthogonal && !box->out_of_flow && !box->logical_root && box->physical_style == NULL &&
-	    layout_logical_wanted(tree, box))
+	/* An orthogonal child's inline contribution in its parent's writing mode is its own block size. */
+	orthogonal = position_orthogonal_wanted(tree, box);
+	if (orthogonal)
 		return position_orthogonal_width(tree, box, width);
 
 	/* Such a box has its width already. */
@@ -1444,6 +1452,7 @@ layout_min_content(
 	layout_unit *width)
 {
 	int bare;
+	int orthogonal;
 	int error;
 
 	/* The box's own keywords stand for widths of its content, which is measured without them. */
@@ -1462,9 +1471,9 @@ layout_min_content(
 		return error;
 	}
 
-	/* An orthogonal grid item's width is its block size. */
-	if (box->grid_orthogonal && !box->out_of_flow && !box->logical_root && box->physical_style == NULL &&
-	    layout_logical_wanted(tree, box))
+	/* An orthogonal child's inline contribution in its parent's writing mode is its own block size. */
+	orthogonal = position_orthogonal_wanted(tree, box);
+	if (orthogonal)
 		return position_orthogonal_width(tree, box, width);
 
 	/* The content laid out in no room. */
@@ -2147,13 +2156,15 @@ position_max_content_key(
 	uint32_t bits;
 	int read;
 
-	/* The box's own widths. */
+	/* The box's own widths and writing-mode orientation. */
 	style = box->style;
 	key = 0;
 	key = position_fold_length(key, &style->width);
 	key = position_fold_length(key, &style->min_width);
 	key = position_fold_length(key, &style->max_width);
 	key = layout_trace_fold(key, (uint64_t)style->box_sizing);
+	key = layout_trace_fold(key, (uint64_t)style->writing_mode);
+	key = layout_trace_fold(key, (uint64_t)tree->logical_mode);
 
 	/* The ratio, by its bits. */
 	ratio = style->aspect_ratio;
@@ -2657,7 +2668,15 @@ position_block_width(
 	int depth)
 {
 	layout_unit width;
+	int orthogonal;
 	int carried;
+
+	/* An orthogonal child laid out in its own writing mode already holds its block-axis size in child->width. */
+	orthogonal = position_child_orthogonal(child->parent, child);
+	if (orthogonal) {
+		width = position_sum(child->width, position_orthogonal_frame(child->parent, child));
+		return width;
+	}
 
 	/* The content: the width the child was given, or measured (unless its ratio gave the width from its height) and limited. */
 	width = child->width;
@@ -2688,6 +2707,136 @@ position_block_width(
 
 	/* The border box's width. */
 	return width;
+}
+
+/* Tells whether a child's writing mode is orthogonal to its parent's writing mode. */
+static int
+position_child_orthogonal(
+	const struct layout_box *box,
+	const struct layout_box *child)
+{
+	int parent_vert;
+	int child_vert;
+
+	/* Both parent and child must exist. */
+	if (box == NULL || child == NULL)
+		return 0;
+
+	/* Checks the parent's physical writing mode axis. */
+	parent_vert = 0;
+	if (box->physical_style != NULL) {
+		if (box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			parent_vert = 1;
+	} else if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		parent_vert = 1;
+	}
+
+	/* Checks the child's physical writing mode axis. */
+	child_vert = 0;
+	if (child->physical_style != NULL) {
+		if (child->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			child_vert = 1;
+	} else if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		child_vert = 1;
+	}
+
+	/* Reports whether the two axes are perpendicular. */
+	if (parent_vert != child_vert)
+		return 1;
+
+	/* Same axis. */
+	return 0;
+}
+
+/* Maps a parent's inline side to the corresponding side in an orthogonal child's physical style. */
+static int
+position_orthogonal_side(
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int side)
+{
+	/* Only a horizontal child inside a converted vertical parent has swapped style sides. */
+	if (box == NULL || child == NULL || box->physical_style == NULL || child->physical_style != NULL)
+		return side;
+
+	/* sideways-lr maps line-left to physical bottom and line-right to physical top. */
+	if (box->physical_style->writing_mode == CSS_WRITING_VERTICAL_LR &&
+	    box->physical_style->writing_sideways != 0) {
+		if (side == CSS_LEFT)
+			return CSS_BOTTOM;
+		if (side == CSS_RIGHT)
+			return CSS_TOP;
+		return side;
+	}
+
+	/* vertical-rl, vertical-lr and sideways-rl map line-left to physical top and line-right to physical bottom. */
+	if (side == CSS_LEFT)
+		return CSS_TOP;
+	if (side == CSS_RIGHT)
+		return CSS_BOTTOM;
+	return side;
+}
+
+/* Computes an orthogonal child's fixed border and padding frame along its parent's inline axis. */
+static layout_unit
+position_orthogonal_frame(
+	const struct layout_box *box,
+	const struct layout_box *child)
+{
+	layout_unit frame;
+	int left_side;
+	int right_side;
+	int rel_left;
+	int rel_right;
+
+	/* Starts from the frame already converted into the parent's coordinates. */
+	frame = position_frame(child);
+	left_side = position_orthogonal_side(box, child, CSS_LEFT);
+	right_side = position_orthogonal_side(box, child, CSS_RIGHT);
+
+	/* Replaces percentage padding on each side with its fixed part. */
+	rel_left = css_length_relative(&child->style->padding[left_side]);
+	if (rel_left)
+		frame -= child->padding[CSS_LEFT] - position_fixed_padding(&child->style->padding[left_side]);
+	rel_right = css_length_relative(&child->style->padding[right_side]);
+	if (rel_right)
+		frame -= child->padding[CSS_RIGHT] - position_fixed_padding(&child->style->padding[right_side]);
+
+	/* Reports the fixed frame width along the parent's inline axis. */
+	return frame;
+}
+
+/* Reports whether a direct intrinsic measurement of a box must use its orthogonal block size. */
+static int
+position_orthogonal_wanted(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int box_vert;
+	int tree_vert;
+	int wanted;
+
+	/* Only in-flow boxes entering a new logical domain qualify. */
+	if (box->out_of_flow || box->logical_root || box->physical_style != NULL)
+		return 0;
+
+	/* Compares the box's axis against the active logical layout mode. */
+	box_vert = 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		box_vert = 1;
+	tree_vert = 0;
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		tree_vert = 1;
+	if (box_vert == tree_vert)
+		return 0;
+
+	/* Confirms that the box lays out in its own logical coordinate system. */
+	wanted = layout_logical_wanted(tree, box);
+	if (!wanted)
+		return 0;
+
+	/* Succeeded: the box's intrinsic contribution is its orthogonal block size. */
+	return 1;
 }
 
 /*
@@ -2834,9 +2983,11 @@ position_side_margin(
 {
 	const struct css_length *margin;
 	layout_unit fixed;
+	int style_side;
 
-	/* An auto margin, and a percentage. */
-	margin = &child->style->margin[side];
+	/* An auto margin, and a percentage (mapping sides when the child's style is physical in a logical parent). */
+	style_side = position_orthogonal_side(box, child, side);
+	margin = &child->style->margin[style_side];
 	if (margin->unit == CSS_UNIT_AUTO)
 		return 0;
 	if (css_length_relative(margin)) {
