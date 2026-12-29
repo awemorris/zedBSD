@@ -2745,7 +2745,8 @@ test_group11_forked_killed(const char *base)
 			if (fcnt >= 3)
 				env_add_simple(&env, fid, CL_REMOVE, 0, NULL, NULL, local1, NULL, NULL, NULL, 0, &fseq);
 			ol_queue_counts(env.queue, &w, &b);
-			CHECK(w == (size_t)fcnt + 1U && b == 0U);
+			/* The removal brings one of rx.txt, whose name the file had taken over. */
+			CHECK(w == (size_t)fcnt + (fcnt >= 3 ? 2U : 1U) && b == 0U);
 
 			/* The service's fk.txt changes, so the content conflicts and forks. */
 			CHECK(cl_model_update_file(&model, fid, "remote-1", 8U, 105) == 0);
@@ -3171,7 +3172,6 @@ struct two_world {
 	unsigned lost;			/* replies lost and forks stopped: what may leave a second copy */
 	unsigned serial;
 	unsigned marks_dropped;		/* the sync waits hours after the fourth in a day */
-	unsigned ghosts;		/* see two_replacing */
 	int64_t clock;
 };
 
@@ -3181,7 +3181,6 @@ struct two_totals {
 	size_t excused;
 	unsigned copies;
 	unsigned strict;		/* seeds in which no conflict copy was allowed and none appeared */
-	unsigned ghost_seeds;
 };
 
 static struct two_world *g_two;
@@ -3510,41 +3509,6 @@ two_queued_make(
 	}
 }
 
-/*
- * Counts a move over another file, or a removal, that touches a file which
- * still waits to replace one.  The tree hides only the newest target of an
- * object, and nothing that a hidden object replaced, so an earlier target shows
- * again until it is sent; work done on it meanwhile is kept as a conflict copy.
- */
-static void
-two_replacing(
-	struct two_world *w,
-	struct two_machine *m,
-	const char *object)
-{
-	char encoded[OL_DB_KEY_MAX + 1U];
-	struct ol_change change;
-	uint64_t after;
-	const char *key;
-
-	key = object;
-	if (strncmp(object, "new-", 4U) != 0) {
-		CHECK(cl_account_encode_object(object, encoded, sizeof(encoded)) == 0);
-		key = encoded;
-	}
-	after = 0ULL;
-	for (;;) {
-		memset(&change, 0, sizeof(change));
-		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
-			return;
-		after = change.seq;
-		if (change.object != NULL && strcmp(change.object, key) == 0 &&
-		    ol_json_text(change.patch, "replaces") != NULL)
-			w->ghosts++;
-		ol_change_clear(&change);
-	}
-}
-
 /* Stops making a thing that is not at the service yet, or queues its removal. */
 static void
 two_give_up_make(
@@ -3612,17 +3576,15 @@ two_move_over(
 	char target_version[80];
 	char sent_versions[CL_SENT_MAX][80];
 	unsigned sent_count;
-	char encoded[OL_DB_KEY_MAX + 1U];
+	const struct cl_change *waiting;
+	size_t at;
 	struct ol_change change;
 	struct ol_change make;
 	struct cl_edit edit;
 	uint64_t after;
 	uint64_t seq;
-	uint64_t doomed[16];
-	size_t doomed_count;
 	size_t i;
 	int drop_make;
-	int carries;
 
 	/* The user writes over the target: what it held and never sent is let go. */
 	if (strncmp(source->object, "new-", 4U) == 0)
@@ -3649,33 +3611,18 @@ two_move_over(
 	if (two_item_version(m, target->object, target_version) != 0)
 		return;
 
-	/* The target's waiting contents are what an earlier try may have left. */
-	CHECK(cl_account_encode_object(target->object, encoded, sizeof(encoded)) == 0);
-	sent_count = 0U;
-	doomed_count = 0U;
-	carries = 0;
-	after = 0ULL;
-	for (;;) {
-		memset(&change, 0, sizeof(change));
-		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
-			break;
-		after = change.seq;
-		if (change.op == CL_CONTENT && change.object != NULL && strcmp(change.object, encoded) == 0) {
-			const char *version;
+	cl_account_lock(m->env.acct);
 
-			/*
-			 * One that also carries a move or a replacement must be
-			 * sent, and with it those it is based on.
-			 */
-			if (ol_json_text(change.patch, "replaces") != NULL || ol_json_text(change.patch, "name") != NULL)
-				carries = 1;
-			version = ol_json_text(change.patch, "v");
-			if (version != NULL && sent_count < CL_SENT_MAX)
-				(void)snprintf(sent_versions[sent_count++], 80U, "%s", version);
-			if (doomed_count < 16U)
-				doomed[doomed_count++] = change.seq;
+	/* The target's waiting contents, under its old name too, are what an earlier try may have left. */
+	sent_count = 0U;
+	at = 0U;
+	while (cl_order_of(m->env.acct->order, target->object, &at, &waiting) == 0) {
+		if (waiting->edit->version != NULL && sent_count < CL_SENT_MAX)
+			(void)snprintf(sent_versions[sent_count++], 80U, "%s", waiting->edit->version);
+		for (i = 0U; i < waiting->edit->sent_count; i++) {
+			if (waiting->edit->sent[i].version != NULL && sent_count < CL_SENT_MAX)
+				(void)snprintf(sent_versions[sent_count++], 80U, "%s", waiting->edit->sent[i].version);
 		}
-		ol_change_clear(&change);
 	}
 
 	memset(&change, 0, sizeof(change));
@@ -3691,13 +3638,7 @@ two_move_over(
 	for (i = 0U; i < sent_count; i++)
 		edit.sent[i].version = sent_versions[i];
 	edit.sent_count = sent_count;
-	cl_account_lock(m->env.acct);
 	CHECK(cl_engine_add(m->env.acct, &change, &edit, &seq) == 0);
-	cl_account_unlock(m->env.acct);
-
-	for (i = 0U; carries == 0 && i < doomed_count; i++)
-		(void)ol_queue_discard(m->env.queue, doomed[i]);
-	cl_account_lock(m->env.acct);
 	cl_account_unlock(m->env.acct);
 }
 
@@ -3774,7 +3715,6 @@ two_user(
 		pick = two_pick(w, view, count, CL_FILE);
 		if (pick < 0)
 			return;
-		two_replacing(w, m, view[pick].object);
 		two_supersede(w, m, view[pick].object);
 		if (strncmp(view[pick].object, "new-", 4U) == 0) {
 			two_give_up_make(m, &view[pick]);
@@ -3815,8 +3755,6 @@ two_user(
 		other = two_pick(w, view, count, CL_FILE);
 		if (pick < 0 || other < 0 || pick == other)
 			return;
-		two_replacing(w, m, view[pick].object);
-		two_replacing(w, m, view[other].object);
 		two_move_over(w, m, &view[pick], &view[other]);
 	}
 }
@@ -4139,13 +4077,13 @@ two_check(
 			}
 		}
 	}
-	if (doubled > w->lost + w->ghosts)
+	if (doubled > w->lost)
 		two_fail(w, "more second copies than lost replies can explain");
 	/*
 	 * With one writing machine only a lost reply or a stopped fork, followed
-	 * by work on what it left, or a ghost, may explain a conflict copy.
+	 * by work on what it left, may explain a conflict copy.
 	 */
-	if (w->writers == 1 && copies > w->lost + w->ghosts)
+	if (w->writers == 1 && copies > w->lost)
 		two_fail(w, "a conflict copy where only one machine changed anything");
 	for (i = 0U; i < w->content_count; i++) {
 		if (w->content[i].excused != 0)
@@ -4153,10 +4091,8 @@ two_check(
 	}
 	totals->contents += w->content_count;
 	totals->copies += (unsigned)copies;
-	if (w->writers == 1 && w->lost == 0U && w->ghosts == 0U)
+	if (w->writers == 1 && w->lost == 0U)
 		totals->strict++;
-	if (w->ghosts != 0U)
-		totals->ghost_seeds++;
 }
 
 /* Runs one seed. */
@@ -4277,8 +4213,8 @@ test_group13_two_machines(const char *base)
 		two_run(base, seed, steps, &totals);
 	g_skip_fsync = 0;
 	printf("two_machines: %u seeds of %u steps, %zu contents (%zu let go by their user), %u conflict copies, "
-	       "%u seeds allowed no copy, %u seeds with a re-replaced file\n",
-	       seeds, steps, totals.contents, totals.excused, totals.copies, totals.strict, totals.ghost_seeds);
+	       "%u seeds allowed no copy\n",
+	       seeds, steps, totals.contents, totals.excused, totals.copies, totals.strict);
 }
 
 /*
@@ -4374,6 +4310,141 @@ test_group12_made_unsure_removed(const char *base)
 	cl_model_destroy(&model);
 }
 
+/* 1: the tree shows name straight in the top folder. */
+static int
+top_shows(
+	struct test_env *env,
+	const char *name)
+{
+	struct cl_seen seen;
+	int error;
+
+	cl_account_lock(env->acct);
+	error = cl_tree_find(env->acct->tree, "R1", name, &seen);
+	cl_account_unlock(env->acct);
+	return error == 0 ? 1 : 0;
+}
+
+/*
+ * Test 14: replaced_again.  A file moved over a second one, removed, renamed
+ * or replaced itself before its first move over another was sent.
+ */
+static void
+test_group14_replaced_again(const char *base)
+{
+	struct cl_model model;
+	struct test_env env;
+	char one[128];
+	char two[128];
+	char three[128];
+	char v_one[64];
+	char v_two[64];
+	char v_three[64];
+	char v_dead[64];
+	struct ol_change change;
+	struct cl_edit edit;
+	uint64_t seq;
+	size_t w;
+	size_t b;
+	unsigned kind;
+
+	quickxor_version("one", 3U, v_one);
+	quickxor_version("two", 3U, v_two);
+	quickxor_version("three", 5U, v_three);
+	quickxor_version("dead", 4U, v_dead);
+	for (kind = 0U; kind < 6U; kind++) {
+		char sub[16];
+
+		(void)snprintf(sub, sizeof(sub), "g14_%u", kind);
+		cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+		model.now_wall = fake_wall_now;
+		CHECK(cl_model_put_file(&model, "R1", "one.txt", "one", 3U, 10, one) == 0);
+		CHECK(cl_model_put_file(&model, "R1", "two.txt", "two", 3U, 20, two) == 0);
+		CHECK(cl_model_put_file(&model, "R1", "three.txt", "three", 5U, 30, three) == 0);
+		env_open(&env, base, sub, &model, 1, 0);
+		env_sync_round(&env);
+
+		/* Two goes over one, and nothing of it is sent yet. */
+		env_add_simple(&env, two, CL_MOVE, 0, "R1", "one.txt", "", NULL, one, v_one, 0, &seq);
+		CHECK(top_shows(&env, "one.txt") == 1 && top_shows(&env, "two.txt") == 0);
+
+		if (kind == 0U) {
+			/* It goes on over three: both names it took are settled. */
+			env_add_simple(&env, two, CL_MOVE, 0, "R1", "three.txt", "", NULL, three, v_three, 0, &seq);
+			CHECK(top_shows(&env, "one.txt") == 0);
+		} else if (kind == 1U) {
+			/* It is removed: neither shows. */
+			env_add_simple(&env, two, CL_REMOVE, 0, NULL, NULL, v_two, NULL, NULL, NULL, 0, &seq);
+			CHECK(top_shows(&env, "one.txt") == 0);
+		} else if (kind == 2U || kind == 3U) {
+			/* It is renamed, and a new file takes the name it had for a while. */
+			env_add_simple(&env, two, CL_MOVE, 0, "R1", "four.txt", "", NULL, NULL, NULL, 0, &seq);
+			CHECK(top_shows(&env, "one.txt") == 0);
+			env_create_and_finish(&env, "new-g14", "R1", "one.txt", "fresh", 5U, 40);
+		} else {
+			/* It is saved again and then replaced itself by three. */
+			env_modify_and_finish(&env, two, v_two, NULL, "R1", "one.txt", "dead", 4U, 50);
+			memset(&change, 0, sizeof(change));
+			change.object = three;
+			change.base = "";
+			memset(&edit, 0, sizeof(edit));
+			edit.op = CL_MOVE;
+			edit.parent = "R1";
+			edit.name = "one.txt";
+			edit.replaces = two;
+			edit.replaces_version = v_two;
+			edit.modified = -1;
+			edit.sent[0].version = v_dead;
+			edit.sent_count = 1U;
+			cl_account_lock(env.acct);
+			CHECK(cl_engine_add(env.acct, &change, &edit, &seq) == 0);
+			cl_account_unlock(env.acct);
+			CHECK(top_shows(&env, "one.txt") == 1 && top_shows(&env, "two.txt") == 0);
+			env_create_and_finish(&env, "new-g14", "R1", "two.txt", "fresh", 5U, 60);
+		}
+		if (kind == 3U || kind == 5U) {
+			struct cl_model_fault flt;
+
+			/* The first call of each kind fails, so what waits for it is tried around it. */
+			memset(&flt, 0, sizeof(flt));
+			flt.kind = CL_MODEL_FAULT_OUTCOME;
+			flt.outcome_kind = OL_FAILED;
+			flt.op_filter = 3;
+			cl_model_add_fault(&model, &flt);
+			flt.op_filter = 2;
+			cl_model_add_fault(&model, &flt);
+		}
+		for (seq = 0ULL; seq < 6ULL; seq++) {
+			env_bypass_debounce_and_send(&env);
+			env_retry_blocked(&env);
+			fake_clock_advance(600000LL);
+		}
+		ol_queue_counts(env.queue, &w, &b);
+		CHECK(w == 0U && b == 0U);
+		env_sync_round(&env);
+		CHECK(model_conflict_copies(&model) == 0U);
+
+		if (kind == 0U) {
+			check_model_file(&model, "R1", "three.txt", "two");
+			CHECK(cl_model_count_live(&model, "R1", "one.txt") == 0U);
+			CHECK(cl_model_count_live(&model, "R1", "two.txt") == 0U);
+		} else if (kind == 1U) {
+			CHECK(cl_model_count_live(&model, "R1", "one.txt") == 0U);
+			CHECK(cl_model_count_live(&model, "R1", "two.txt") == 0U);
+			CHECK(cl_model_has_bytes(&model, "one", 3U) != 0 && cl_model_has_bytes(&model, "two", 3U) != 0);
+		} else if (kind < 4U) {
+			check_model_file(&model, "R1", "four.txt", "two");
+			check_model_file(&model, "R1", "one.txt", "fresh");
+		} else {
+			check_model_file(&model, "R1", "one.txt", "three");
+			check_model_file(&model, "R1", "two.txt", "fresh");
+			CHECK(cl_model_count_live(&model, "R1", "three.txt") == 0U);
+		}
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
 static void
 test_tsan(const char *base)
 {
@@ -4443,7 +4514,9 @@ main(int argc, char **argv)
 	base = argv[2];
 	(void)mkdir(base, 0700);
 
-	if (strcmp(mode, "two") == 0) {
+	if (strcmp(mode, "again") == 0) {
+		test_group14_replaced_again(base);
+	} else if (strcmp(mode, "two") == 0) {
 		test_group13_two_machines(base);
 	} else if (strcmp(mode, "all") == 0) {
 		test_group1_ops_and_sent_twice(base);
@@ -4458,6 +4531,7 @@ main(int argc, char **argv)
 		test_group10_race_scenarios(base);
 		test_group11_forked_killed(base);
 		test_group12_made_unsure_removed(base);
+		test_group14_replaced_again(base);
 		test_group13_two_machines(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {

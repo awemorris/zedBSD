@@ -70,7 +70,8 @@ resolves temporary `new-` identifiers through `cl_tree_became` without erasing
 persistent conflict branches (`cl_tree_forked`), breaks local move cycles by
 suppressing the highest-sequence local `CL_MOVE`, hides service-only rings and
 locally removed subtrees while promoting reachable local content edits to the
-root, hides replacement targets while a `replaces` edit or write is active, and
+root (a folder shown there keeps what lies under it), hides replacement targets
+while a `replaces` edit or write is active, and
 lazily builds and caches disambiguated per-folder name tables.  `names.[ch]`
 validates service naming restrictions (`CL_NAMES_ANY`, `CL_NAMES_ONEDRIVE`),
 suggests acceptable uploads, sanitizes control characters and broken UTF-8 for
@@ -92,10 +93,19 @@ removals against inside operations, and replacement targets; `cl_order_early`
 guards coalescing against intervening dependencies; and `cl_order_join` merges
 compatible queued edits (including blocked edits when `CL_JOIN_STUCK` is set
 while preserving up to `CL_SENT_MAX` prior `sent` snapshots under
-`CL_JOIN_SENT`).  `cl_quickxor` implements the 160-bit QuickXorHash algorithm;
-because 160-byte strides fold onto identical bit positions, `cl_quickxor` is
-used strictly as proof of inequality, and local byte-equality checks always use
-SHA-256.
+`CL_JOIN_SENT`).
+
+An object hides one replacement target at a time, so a target must not depend
+on a change that is joined, replaced or dropped later: before `cl_engine_add`
+queues a move, a removal, or anything that replaces a thing, it queues a
+`CL_REMOVE` (with the version the replacement was to accept) for every target
+that the waiting changes of the object, and of the thing it replaces, still
+name. When the thing replaced has waiting changes itself, its own `CL_REMOVE`
+follows the change, and its waiting changes are never discarded.
+
+`cl_quickxor` implements the 160-bit QuickXorHash algorithm; because 160-byte
+strides fold onto identical bit positions, `cl_quickxor` is used strictly as
+proof of inequality, and local byte-equality checks always use SHA-256.
 
 `remote.h` defines the service adapter table (`struct cl_remote`, `struct
 cl_send`, `struct cl_line`).  `account.[ch]` serializes tree and order updates
@@ -233,7 +243,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   coalescing cap.  The conflict groups cover a change that stayed stuck and was changed again
   (every refusal word, state and follow-up), removals at one side met by
   changes at the other, a kill at each step of a split, and a creation whose
-  reply was lost before it was removed or replaced.
+  reply was lost before it was removed or replaced, and a file that took over
+  another's name and is then moved over a third one, renamed, removed or
+  replaced itself before it was sent.
 - The two-machine runs of the same test (2,000 seeds of 200 steps, half with
   the QuickXorHash service and half with the SHA-256 one): two engines create,
   save, rename, move, move over, remove and trash at random while calls fail,
