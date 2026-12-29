@@ -3257,6 +3257,7 @@ images_fetch_as(
 	int blob;
 	int given;
 	int same;
+	struct bind_window *viewer;
 	int object_governed;
 	int error;
 
@@ -3372,17 +3373,26 @@ images_fetch_as(
 	} else if (blob) {
 		/*
 		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the
-		 * window asking reads its own table and its frames' of its origin, and a requester of the page's origin reads the
-		 * page's too.
+		 * window asking reads its own table and its frames' of its origin, then those of the other windows of the page's
+		 * tree of its origin (its parent's and its siblings'; a frame of another origin than the page's is in the tree
+		 * when it is not a view of its own).  A requester of the page's origin reads the page's.
 		 */
 		wb_buffer_init(&bytes);
 		error = ENOENT;
 		if (window != NULL)
 			error = bind_object_url_bytes(window, image->location, &bytes);
 		if (error == ENOENT && window != page->window && page->window != NULL) {
-			same = bind_origin_same(requester, bind_window_origin(page->window));
-			if (same)
-				error = bind_object_url_bytes(page->window, image->location, &bytes);
+			viewer = NULL;
+			same = window != NULL && bind_origin_same(requester, bind_window_origin(window));
+			if (same) {
+				viewer = window;
+			} else {
+				same = bind_origin_same(requester, bind_window_origin(page->window));
+				if (same)
+					viewer = page->window;
+			}
+			if (viewer != NULL)
+				error = bind_object_url_bytes_within(viewer, page->window, image->location, &bytes);
 		}
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
