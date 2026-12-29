@@ -48,7 +48,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `dirname` | Base | dir | supported | P | installed |
 | `du` | Base | dir | supported | P | installed |
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
-| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a mark. `h` is accepted and writes nothing, and `w` of an empty buffer is refused |
+| `ed` | Base | dir | supported | R | userland/base/ed/: POSIX.1-2017 addresses (BRE search, marks, offsets, `,`/`;`/`%`), commands (`a`, `c`, `d`, `e`, `E`, `f`, `g`, `G`, `h`, `H`, `i`, `j`, `k`, `l`, `m`, `n`, `p`, `P`, `q`, `Q`, `r`, `s`, `t`, `u`, `v`, `V`, `w`, `=`, `!`), pipe I/O (`!command`), embedded NUL preservation, and signal handling (`SIGINT`, `SIGQUIT`, `SIGHUP`/`SIGTERM` `ed.hup`) |
 | `env` | Base | dir | supported | P | installed |
 | `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |
