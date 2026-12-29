@@ -11,9 +11,10 @@
  * (File: Quit; View: Today, Previous Month, Next Month, Reduce Motion),
  * and the view's input, a text dropped from another window among it (which
  * makes an event); today is the system's day.  The events and memos
- * are read from ~/Documents/Calendar at the start (store.c), and while
- * the program runs an event with a time is told as a notification when it
- * starts.  Ctrl+Q quits.  What happens is logged on standard error as
+ * are read from ~/Documents/Calendar by the model's thread (model.c, on
+ * the store, store.c) at the start, when the window comes to the front and
+ * once a minute, and while the program runs an event with a time is told
+ * as a notification when it starts.  Ctrl+Q quits.  What happens is logged on standard error as
  * "CALENDAR" lines for the tests.
  *
  *   calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion]
@@ -21,6 +22,7 @@
 
 #include "calendar.h"
 #include "event-text.h"
+#include "model.h"
 
 #include "userland/desktop/paths.h"
 
@@ -53,6 +55,13 @@
 
 /* The folder of the store under the home. */
 #define CAL_STORE_FOLDER	"Documents/Calendar"
+
+/* The code of the model's posts, and how often the files are looked at again (microseconds). */
+#define CAL_POST_MODEL		1U
+#define CAL_RESCAN_US		60000000U
+
+/* The most turns of today looked at for the reminders. */
+#define CAL_REMIND_MAX		256U
 
 /*
  * The window's state: the application, the window and its input, the
@@ -115,6 +124,10 @@ struct cal_window {
 	/* The minute of today whose starts were told last (-1 before the first look: nothing before the start is told). */
 	int reminded_minute;
 
+	/* The store's root, and when its files were last looked at. */
+	char root[1024];
+	uint64_t scanned_us;
+
 	int day_first;
 	int drop_taken;
 };
@@ -150,7 +163,9 @@ static int cal_resize(struct cal_window *calendar);
 static void cal_draw(struct cal_window *calendar, uint64_t now_us);
 static void cal_slow_frame(const struct cal_window *calendar, uint64_t started, uint64_t drawn, const struct kl_rect *parts, unsigned count, const char *why);
 static int cal_wait(const struct cal_window *calendar, uint64_t now_us);
-static void cal_store_start(void);
+static void cal_store_start(struct cal_window *calendar);
+static void cal_model_start(struct cal_window *calendar);
+static void cal_model_notify(void *context);
 static void cal_remind(struct cal_window *calendar);
 static double cal_units(unsigned scale, double pixels);
 static int cal_pixel(int units, unsigned scale);
@@ -188,8 +203,8 @@ main(
 	if (error != 0)
 		cal_log("FONT missing error=%d", error);
 
-	/* The events and memos kept, then the view's state for today, its motion as asked. */
-	cal_store_start();
+	/* The store opened (the model reads it once the window is there), then the view's state for today, its motion as asked. */
+	cal_store_start(&calendar);
 	calendar.reminded_minute = -1;
 	calendar.drop_taken = -1;
 	calendar.day_first = cal_day_first();
@@ -273,6 +288,9 @@ main(
 	calendar.style.glass = 0;
 	calendar.view.glass = 0;
 
+	/* The events and memos kept, read by the model's thread. */
+	cal_model_start(&calendar);
+
 	/* The loop until the window closes, then flush any pending pane width saves. */
 	status = cal_loop(&calendar, timeout);
 	cal_pane_flush(&calendar, kl_clock_us(), 1);
@@ -282,6 +300,7 @@ main(
 	if (calendar.canvas_made)
 		kl_canvas_release(&calendar.canvas);
 	free(calendar.pixels);
+	cal_model_close();
 	kl_app_close(calendar.app);
 	cal_view_release(&calendar.view);
 	kl_text_close(&calendar.text);
@@ -418,6 +437,13 @@ cal_loop(
 			if (!taken)
 				break;
 
+			/* The model read something new. */
+			if (event.kind == KL_APP_POST && event.code == CAL_POST_MODEL) {
+				(void)cal_model_take();
+				cal_dirty(calendar, "model");
+				continue;
+			}
+
 			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again (ws089-p017). */
 			if (event.kind == KL_APP_THEME) {
 				cal_dirty(calendar, "theme");
@@ -463,6 +489,12 @@ cal_loop(
 		if (calendar->view.notice[0] != '\0' && now >= calendar->view.notice_until) {
 			calendar->view.notice[0] = '\0';
 			cal_dirty(calendar, "notice");
+		}
+
+		/* The files another program may have changed. */
+		if (now - calendar->scanned_us >= CAL_RESCAN_US) {
+			calendar->scanned_us = now;
+			cal_model_rescan();
 		}
 
 		/* The events that start now. */
@@ -687,6 +719,13 @@ cal_input(
 		break;
 	case KL_WINDOW_CLOSE:
 		calendar->view.quit = 1;
+		break;
+	case KL_WINDOW_FOCUS:
+		/* The window came to the front: another program may have changed the files. */
+		if (event->pressed) {
+			calendar->scanned_us = kl_clock_us();
+			cal_model_rescan();
+		}
 		break;
 	default:
 		break;
@@ -1384,11 +1423,11 @@ cal_states(
 	(void)kl_window_set_action_state(calendar->window, CAL_ACTION_MOTION, state);
 }
 
-/* Opens the store under the home's Documents (an empty one when it cannot). */
+/* Opens the store under the home's Documents, reading nothing yet. */
 static void
-cal_store_start(void)
+cal_store_start(
+	struct cal_window *calendar)
 {
-	char root[1024];
 	const char *home;
 	int error;
 
@@ -1396,13 +1435,39 @@ cal_store_start(void)
 	home = getenv("HOME");
 	if (home == NULL || home[0] == '\0')
 		home = "/tmp";
-	(void)snprintf(root, sizeof(root), "%s/Documents", home);
-	(void)mkdir(root, 0700);
-	(void)snprintf(root, sizeof(root), "%s/%s", home, CAL_STORE_FOLDER);
+	(void)snprintf(calendar->root, sizeof(calendar->root), "%s/Documents", home);
+	(void)mkdir(calendar->root, 0700);
+	(void)snprintf(calendar->root, sizeof(calendar->root), "%s/%s", home, CAL_STORE_FOLDER);
 
-	/* Everything kept there. */
-	error = cal_store_open(root);
+	/* Its folders and the application's memo. */
+	error = cal_store_begin(calendar->root);
 	cal_log("STORE error=%d", error);
+}
+
+/* Starts the model's thread; without it everything is read now. */
+static void
+cal_model_start(
+	struct cal_window *calendar)
+{
+	struct cal_data *data;
+	int error;
+
+	calendar->scanned_us = kl_clock_us();
+	error = cal_model_open(calendar->root, cal_model_notify, calendar->app);
+	if (error == 0)
+		return;
+	cal_log("MODEL thread=refused errno=%d", error);
+	data = cal_store_read(calendar->root);
+	if (data != NULL)
+		(void)cal_store_adopt(data);
+}
+
+/* Tells the window's thread that the model read something (on the model's thread). */
+static void
+cal_model_notify(
+	void *context)
+{
+	(void)kl_app_post(context, CAL_POST_MODEL, NULL);
 }
 
 /*
@@ -1413,12 +1478,16 @@ static void
 cal_remind(
 	struct cal_window *calendar)
 {
-	const struct cal_item *items;
+	static struct cal_turn turns[CAL_REMIND_MAX];
+	const struct cal_picture *picture;
+	const struct cal_turn *turn;
+	struct cal_date today;
 	struct tm local;
-	char line[64];
+	char line[192];
 	size_t count;
 	size_t index;
 	time_t now;
+	int same;
 	int minute;
 
 	/* The minute of today now. */
@@ -1436,20 +1505,24 @@ cal_remind(
 	if (minute == calendar->reminded_minute)
 		return;
 
-	/* Each event of today starting after the last look and by now. */
-	items = cal_items(&count);
+	/* Each event of today starting after the last look and by now, of the hidden calendars too. */
+	picture = cal_model_take();
+	today.year = local.tm_year + 1900;
+	today.month = local.tm_mon + 1;
+	today.day = local.tm_mday;
+	count = cal_picture_day_every(picture, &today, turns, CAL_REMIND_MAX, NULL);
 	for (index = 0; index < count; index++) {
-		if (items[index].memo || items[index].all_day)
+		turn = &turns[index];
+		same = cal_same_day(&turn->first, &today);
+		if (turn->memo != NULL || turn->all_day || !same)
 			continue;
-		if (items[index].date.year != local.tm_year + 1900 || items[index].date.month != local.tm_mon + 1 || items[index].date.day != local.tm_mday)
-			continue;
-		if (items[index].start <= calendar->reminded_minute || items[index].start > minute)
+		if (turn->start <= calendar->reminded_minute || turn->start > minute)
 			continue;
 
 		/* Told. */
-		(void)snprintf(line, sizeof(line), "Starts at %02d:%02d (%s)", items[index].start / 60, items[index].start % 60, cal_list_name(items[index].list));
-		(void)kl_app_notify(calendar->app, items[index].title, line);
-		cal_log("REMIND index=%lu start=%d", (unsigned long)index, items[index].start);
+		(void)snprintf(line, sizeof(line), "Starts at %02d:%02d (%s)", turn->start / 60, turn->start % 60, cal_list_name((enum cal_list)turn->calendar));
+		(void)kl_app_notify(calendar->app, turn->title, line);
+		cal_log("REMIND index=%lu start=%d", (unsigned long)turn->item, turn->start);
 	}
 
 	/* Looked up to now. */

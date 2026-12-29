@@ -218,6 +218,20 @@ struct cal_view {
 	struct kl_rect edit_card;
 	uint32_t edit_focus;
 
+	/*
+	 * The event the editor opened: its number and its series or event as it
+	 * was (to tell a change made elsewhere), whether it repeats, whether its
+	 * days and times are only shown (and the minutes shown then), and whether
+	 * the editor asks before deleting it.
+	 */
+	int64_t edit_number;
+	struct ce_group *edit_group;
+	int edit_repeats;
+	int edit_fixed;
+	int edit_first;
+	int edit_last;
+	int edit_confirm;
+
 	int text_over;
 	double text_x;
 	double text_y;
@@ -264,7 +278,9 @@ struct cal_view {
  * The events and memos kept (store.c).  cal_store_open reads everything at
  * once; cal_store_begin reads nothing, and cal_store_read (safe on another
  * thread) then cal_store_adopt read and put it in place.  A group belongs to
- * the store; a number names an item across readings.
+ * the store; a number names an item across readings.  The revision changes
+ * whenever what is kept may have changed; cal_store_scan summarizes the files
+ * of a root (safe on another thread) to compare with cal_store_stamp.
  */
 struct cal_data;
 
@@ -274,6 +290,13 @@ struct cal_data *cal_store_read(const char *root);
 void cal_data_free(struct cal_data *data);
 int cal_store_adopt(struct cal_data *data);
 int cal_store_stale(void);
+uint64_t cal_store_revision(void);
+uint64_t cal_store_stamp(void);
+uint64_t cal_store_scan(const char *root);
+const struct cal_data *cal_store_data(void);
+size_t cal_data_count(const struct cal_data *data);
+const struct cal_item *cal_data_item(const struct cal_data *data, size_t index);
+const struct ce_group *cal_data_group(const struct cal_data *data, size_t index);
 const struct ce_group *cal_store_group(long index);
 int64_t cal_store_number(long index);
 long cal_store_index(int64_t number);

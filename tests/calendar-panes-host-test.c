@@ -97,6 +97,7 @@ void kl_app_close(struct kl_app *app);
 int kl_app_dispatch(struct kl_app *app, int timeout_ms);
 int kl_app_take(struct kl_app *app, struct kl_app_event *event);
 int kl_app_notify(struct kl_app *app, const char *title, const char *body);
+int kl_app_post(struct kl_app *app, uint32_t code, void *data);
 struct kl_window *kl_app_window_create(struct kl_app *app, const struct kl_window_options *options);
 int kl_window_accept_drops(struct kl_window *window, unsigned types);
 int kl_window_follow_scale(struct kl_window *window);
@@ -295,6 +296,21 @@ kl_app_notify(
 	UNUSED_PARAMETER(body);
 
 	/* Drops notifications silently on the host. */
+	return 0;
+}
+
+/*
+ * Stub for kl_app_post: the host test takes no posts.
+ */
+int
+kl_app_post(
+	struct kl_app *app,
+	uint32_t code,
+	void *data)
+{
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(code);
+	UNUSED_PARAMETER(data);
 	return 0;
 }
 

@@ -97,6 +97,9 @@ static char *store_memo;
 static unsigned long store_serial;
 static int64_t store_last_number;
 
+/* The revision of what is kept: it changes with every change. */
+static uint64_t store_revision = 1;
+
 static int store_file_read(void *context, struct ce_file *file);
 static uint64_t store_file_hash(int folder, const char *name, const struct stat *found);
 static uint64_t store_path_hash(const char *root, int folder, const char *name);
@@ -288,6 +291,7 @@ cal_store_adopt(
 	free(store_data.entries);
 	store_data = *data;
 	free(data);
+	store_revision++;
 
 	/* Succeeded: the new items are kept. */
 	return 0;
@@ -308,6 +312,75 @@ cal_store_stale(void)
 }
 
 /*
+ * Reports the revision of what is kept.
+ */
+uint64_t
+cal_store_revision(void)
+{
+	return store_revision;
+}
+
+/*
+ * Reports the summary of the files as they were read and written.
+ */
+uint64_t
+cal_store_stamp(void)
+{
+	return store_data.stamp;
+}
+
+/*
+ * Summarizes the files of a root as they are now; safe on a thread of its own.
+ */
+uint64_t
+cal_store_scan(
+	const char *root)
+{
+	return store_scan_hash(root);
+}
+
+/*
+ * Reports what is kept, for reading.
+ */
+const struct cal_data *
+cal_store_data(void)
+{
+	return &store_data;
+}
+
+/*
+ * Reports how many items data holds.
+ */
+size_t
+cal_data_count(
+	const struct cal_data *data)
+{
+	return data->count;
+}
+
+/*
+ * Reports an item of data.
+ */
+const struct cal_item *
+cal_data_item(
+	const struct cal_data *data,
+	size_t index)
+{
+	return &data->items[index];
+}
+
+/*
+ * Reports the series or event of an item of data.
+ */
+const struct ce_group *
+cal_data_group(
+	const struct cal_data *data,
+	size_t index)
+{
+	return data->entries[index].group;
+}
+
+/*
  * Frees everything the store holds.
  */
 void
@@ -322,6 +395,7 @@ cal_store_close(void)
 	free(store_data.items);
 	free(store_data.entries);
 	memset(&store_data, 0, sizeof(store_data));
+	store_revision++;
 	free(store_memo);
 	store_memo = NULL;
 	store_root[0] = '\0';
@@ -412,6 +486,7 @@ cal_store_put(
 	*kept = index;
 	if ((unsigned)list >= CAL_LISTS)
 		return EINVAL;
+	store_revision++;
 	if (index < 0) {
 		if (after == NULL)
 			return EINVAL;
@@ -635,6 +710,7 @@ cal_store_delete(
 
 	if (index < 0 || (size_t)index >= store_data.count)
 		return EINVAL;
+	store_revision++;
 	item = &store_data.items[index];
 	group = store_data.entries[index].group;
 	folder = store_folder_of(item);
@@ -1117,7 +1193,7 @@ store_stamp_component(
 	struct ce_part *part)
 {
 	struct tm parts;
-	char stamp[32];
+	char stamp[72];
 	time_t now;
 	int error;
 
