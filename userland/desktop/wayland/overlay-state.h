@@ -18,6 +18,10 @@
  * that surface's struct kwl_overlay_memory.  So the host tests run it alone.
  *
  * The hole (kwl_overlay_machine_hole) is open in ENTERING and PLANE only.
+ *
+ * Besides the machine, the rules on rectangles alone: how a video's place is
+ * cut at the output's edges, whether what is drawn over a video below the
+ * desktop leaves it showing, and whether parts cover a rectangle.
  */
 
 #ifndef KWL_OVERLAY_STATE_H
@@ -101,6 +105,30 @@ struct kwl_overlay_box {
 	uint32_t width;
 	uint32_t height;
 };
+
+/*
+ * One thing drawn over a video of a window that is not on top: a window, or
+ * a surface under one, higher in the stack.  box is what it covers, opaque
+ * the part of box its picture is opaque over (no width: none), both in the
+ * desktop's units.  glass says that it has glass panels, blur that its glass
+ * shows what is under it blurred as far as reach carries, centred that it
+ * stands over the scene darkened and blurred all over the output,
+ * translucent that it is drawn see-through, moving that an animation or a
+ * pull moves it.
+ */
+struct kwl_overlay_cover {
+	struct kwl_overlay_box box;
+	struct kwl_overlay_box opaque;
+	uint32_t reach;
+	unsigned glass;
+	unsigned blur;
+	unsigned centred;
+	unsigned translucent;
+	unsigned moving;
+};
+
+/* The most parts kwl_overlay_covered takes. */
+#define KWL_OVERLAY_COVERED_PARTS	8U
 
 /*
  * What, when it changes, makes the video be watched again from the start: the
@@ -231,5 +259,8 @@ uint32_t kwl_overlay_choose(struct kwl_overlay_choice *choice, const struct kwl_
 int kwl_overlay_machine_hole(const struct kwl_overlay_machine *machine);
 const char *kwl_overlay_state_name(enum kwl_overlay_state state);
 const char *kwl_overlay_why_name(enum kwl_overlay_why why);
+int kwl_overlay_clip(struct kwl_overlay_box *source, struct kwl_overlay_box *destination, uint32_t width, uint32_t height);
+int kwl_overlay_covers_clear(const struct kwl_overlay_box *video, unsigned below, const struct kwl_overlay_cover *above, unsigned count);
+int kwl_overlay_covered(const struct kwl_overlay_box *area, const struct kwl_overlay_box *parts, unsigned count);
 
 #endif

@@ -2340,3 +2340,42 @@ test_printf(
 	/* Passed on. */
 	return fputs(text_line, stdout);
 }
+
+/* No window is a desktop's icons, and every window is the anchor's. */
+int
+kwl_desktop_is(
+	const struct kwl_object *surface)
+{
+	(void)surface;
+	return 0;
+}
+
+unsigned
+kwl_window_output(
+	struct kwl_object *surface)
+{
+	(void)surface;
+	return 0U;
+}
+
+/* A surface's picture is its buffer's. */
+const struct kwl_import *
+kwl_compose_surface_image(
+	const struct kwl_object *surface)
+{
+	if (surface->current == NULL)
+		return NULL;
+	return surface->current->import;
+}
+
+/* No glass is drawn over any window. */
+void
+kwl_glass_window_over(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	struct kwl_overlay_cover *cover)
+{
+	(void)server;
+	(void)surface;
+	(void)cover;
+}

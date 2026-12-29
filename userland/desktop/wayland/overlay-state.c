@@ -44,6 +44,9 @@
 /* A larger video takes the plane from the chosen one at 3/2 of its weight, kept for this long. */
 #define OVERLAY_RIVAL_MS		1000U
 
+/* The largest size or place in a picture the cut at the output's edges takes, so that its products stay in 64 bits. */
+#define OVERLAY_CLIP_LIMIT		(1U << 20)
+
 static void overlay_change_clear(const struct kwl_overlay_machine *machine, struct kwl_overlay_change *change);
 static void overlay_move(struct kwl_overlay_machine *machine, enum kwl_overlay_state to, enum kwl_overlay_why why, struct kwl_overlay_change *change);
 static void overlay_plane_settled(struct kwl_overlay_machine *machine, uint64_t now_ms);
@@ -60,6 +63,9 @@ static void overlay_step_shown(struct kwl_overlay_machine *machine, const struct
 static void overlay_step_backoff(struct kwl_overlay_machine *machine, const struct kwl_overlay_facts *facts, struct kwl_overlay_change *change);
 static int overlay_key_same(const struct kwl_overlay_key *a, const struct kwl_overlay_key *b);
 static uint64_t overlay_pick_weight(const struct kwl_overlay_pick *pick);
+static int overlay_clip_axis(struct kwl_overlay_box *source, struct kwl_overlay_box *destination, unsigned down, uint32_t limit);
+static int overlay_box_meet(const struct kwl_overlay_box *a, const struct kwl_overlay_box *b, uint32_t reach, struct kwl_overlay_box *meet);
+static void overlay_sort(int64_t *values, unsigned count);
 
 /*
  * Starts the machine with no output and no video.
@@ -376,6 +382,169 @@ kwl_overlay_why_name(
 
 	/* Succeeded: its name. */
 	return names[why];
+}
+
+/*
+ * Cuts a video's place on the output (destination) at the edges of an output
+ * of width by height, and the part of its picture (source, on even pixels)
+ * in the same proportion, to the nearest even pixels the plane takes.
+ * Returns 1 with both boxes cut (as they were when the place lies on the
+ * output), or 0, changing nothing, when no part of the place is on the
+ * output or the rounding would move the picture by more than half a pixel
+ * of the output.
+ */
+int
+kwl_overlay_clip(
+	struct kwl_overlay_box *source,
+	struct kwl_overlay_box *destination,
+	uint32_t width,
+	uint32_t height)
+{
+	struct kwl_overlay_box cut_source;
+	struct kwl_overlay_box cut_destination;
+	int kept;
+
+	/* Across, then down, on copies: a cut that fails changes nothing. */
+	cut_source = *source;
+	cut_destination = *destination;
+	kept = overlay_clip_axis(&cut_source, &cut_destination, 0U, width);
+	if (!kept)
+		return 0;
+	kept = overlay_clip_axis(&cut_source, &cut_destination, 1U, height);
+	if (!kept)
+		return 0;
+	*source = cut_source;
+	*destination = cut_destination;
+
+	/* Succeeded: both boxes cut. */
+	return 1;
+}
+
+/*
+ * Tells whether a video of a window that is not on top may take the plane:
+ * only below the desktop (below), and only when everything drawn over it
+ * that reaches it is drawn over the hole without reading what is under it.
+ */
+int
+kwl_overlay_covers_clear(
+	const struct kwl_overlay_box *video,
+	unsigned below,
+	const struct kwl_overlay_cover *above,
+	unsigned count)
+{
+	const struct kwl_overlay_cover *cover;
+	struct kwl_overlay_box part;
+	struct kwl_overlay_box inside;
+	uint32_t reach;
+	unsigned index;
+	int met;
+
+	/* A plane above the desktop would cover what lies over the video's window. */
+	if (!below)
+		return 0;
+
+	for (index = 0U; index < count; index++) {
+		cover = &above[index];
+
+		/* A window centred over the darkened scene reads all of it. */
+		if (cover->centred)
+			return 0;
+
+		/* The video's part it reaches, its blur's reach included. */
+		reach = 0U;
+		if (cover->blur)
+			reach = cover->reach;
+		met = overlay_box_meet(video, &cover->box, reach, &part);
+		if (!met)
+			continue;
+
+		/* Over the video it may not read what is under it, nor be seen through or move. */
+		if (cover->blur || cover->glass || cover->translucent || cover->moving)
+			return 0;
+
+		/* Its picture is opaque over all of that part. */
+		met = overlay_box_meet(&part, &cover->opaque, 0U, &inside);
+		if (!met)
+			return 0;
+		if (inside.x != part.x || inside.y != part.y || inside.width != part.width || inside.height != part.height)
+			return 0;
+	}
+
+	/* Succeeded: the video shows through the hole as before. */
+	return 1;
+}
+
+/*
+ * Tells whether the parts together cover all of area (count at most
+ * KWL_OVERLAY_COVERED_PARTS; a part with no width covers nothing).  An empty
+ * area and more parts than that are not covered.
+ */
+int
+kwl_overlay_covered(
+	const struct kwl_overlay_box *area,
+	const struct kwl_overlay_box *parts,
+	unsigned count)
+{
+	int64_t across[2U + 2U * KWL_OVERLAY_COVERED_PARTS];
+	int64_t down[2U + 2U * KWL_OVERLAY_COVERED_PARTS];
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+	int64_t edge;
+	unsigned edges;
+	unsigned index;
+	unsigned column;
+	unsigned row;
+	int held;
+
+	if (area->width == 0U || area->height == 0U || count > KWL_OVERLAY_COVERED_PARTS)
+		return 0;
+
+	/* The edges of the area and of the parts within it, in order. */
+	left = area->x;
+	top = area->y;
+	right = left + (int64_t)area->width;
+	bottom = top + (int64_t)area->height;
+	across[0] = left;
+	across[1] = right;
+	down[0] = top;
+	down[1] = bottom;
+	edges = 2U;
+	for (index = 0U; index < count; index++) {
+		edge = parts[index].x;
+		across[edges] = edge < left ? left : (edge > right ? right : edge);
+		edge = (int64_t)parts[index].x + (int64_t)parts[index].width;
+		across[edges + 1U] = edge < left ? left : (edge > right ? right : edge);
+		edge = parts[index].y;
+		down[edges] = edge < top ? top : (edge > bottom ? bottom : edge);
+		edge = (int64_t)parts[index].y + (int64_t)parts[index].height;
+		down[edges + 1U] = edge < top ? top : (edge > bottom ? bottom : edge);
+		edges += 2U;
+	}
+	overlay_sort(across, edges);
+	overlay_sort(down, edges);
+
+	/* Every cell between two edges lies in one of the parts. */
+	for (row = 0U; row + 1U < edges; row++) {
+		for (column = 0U; column + 1U < edges; column++) {
+			if (across[column] >= across[column + 1U] || down[row] >= down[row + 1U])
+				continue;
+			held = 0;
+			for (index = 0U; index < count; index++) {
+				if ((int64_t)parts[index].x <= across[column] &&
+				    (int64_t)parts[index].x + (int64_t)parts[index].width >= across[column + 1U] &&
+				    (int64_t)parts[index].y <= down[row] &&
+				    (int64_t)parts[index].y + (int64_t)parts[index].height >= down[row + 1U])
+					held = 1;
+			}
+			if (!held)
+				return 0;
+		}
+	}
+
+	/* Succeeded: all of it is covered. */
+	return 1;
 }
 
 /* Starts a change record that says nothing happened. */
@@ -828,4 +997,149 @@ overlay_pick_weight(
 
 	/* Succeeded: the weight. */
 	return pick->area * updates;
+}
+
+/*
+ * Cuts one direction of a video's boxes (down 0: across) at the edges of an
+ * output of limit pixels: each edge of the picture goes to the nearest even
+ * pixel.  Returns 0 when nothing is on the output or an edge would move by
+ * more than half a pixel of the output.
+ */
+static int
+overlay_clip_axis(
+	struct kwl_overlay_box *source,
+	struct kwl_overlay_box *destination,
+	unsigned down,
+	uint32_t limit)
+{
+	int32_t from;
+	int32_t to;
+	uint32_t taken;
+	uint32_t shown;
+	int64_t low;
+	int64_t high;
+	uint64_t cut[2];
+	uint64_t edge[2];
+	uint64_t ideal;
+	uint64_t position;
+	uint64_t moved;
+	unsigned side;
+
+	/* The direction's picture and place. */
+	from = down != 0U ? source->y : source->x;
+	taken = down != 0U ? source->height : source->width;
+	to = down != 0U ? destination->y : destination->x;
+	shown = down != 0U ? destination->height : destination->width;
+	if (from < 0 || taken == 0U || shown == 0U)
+		return 0;
+	if (((uint32_t)from | taken) & 1U)
+		return 0;
+	if ((uint32_t)from > OVERLAY_CLIP_LIMIT || taken > OVERLAY_CLIP_LIMIT || shown > OVERLAY_CLIP_LIMIT)
+		return 0;
+
+	/* The part of the place on the output. */
+	low = to;
+	high = (int64_t)to + (int64_t)shown;
+	if (low < 0)
+		low = 0;
+	if (high > (int64_t)limit)
+		high = (int64_t)limit;
+	if (high <= low)
+		return 0;
+
+	/*
+	 * Each edge of that part in the picture: ideal is its place times
+	 * shown, position the even pixel taken times shown, and moved over
+	 * taken is how far the picture moves on the output.
+	 */
+	cut[0] = (uint64_t)(low - (int64_t)to);
+	cut[1] = (uint64_t)(high - (int64_t)to);
+	for (side = 0U; side < 2U; side++) {
+		ideal = (uint64_t)(uint32_t)from * shown + cut[side] * taken;
+		edge[side] = 2U * ((ideal + shown) / (2U * (uint64_t)shown));
+		position = edge[side] * shown;
+		moved = position > ideal ? position - ideal : ideal - position;
+		if (2U * moved > taken)
+			return 0;
+	}
+	if (edge[1] <= edge[0])
+		return 0;
+
+	/* The cut boxes. */
+	if (down != 0U) {
+		source->y = (int32_t)edge[0];
+		source->height = (uint32_t)(edge[1] - edge[0]);
+		destination->y = (int32_t)low;
+		destination->height = (uint32_t)(high - low);
+	} else {
+		source->x = (int32_t)edge[0];
+		source->width = (uint32_t)(edge[1] - edge[0]);
+		destination->x = (int32_t)low;
+		destination->width = (uint32_t)(high - low);
+	}
+
+	/* Succeeded: cut. */
+	return 1;
+}
+
+/* Gives the part of a that b, grown by reach on each side, also covers.  Returns 0 when there is none. */
+static int
+overlay_box_meet(
+	const struct kwl_overlay_box *a,
+	const struct kwl_overlay_box *b,
+	uint32_t reach,
+	struct kwl_overlay_box *meet)
+{
+	int64_t left;
+	int64_t top;
+	int64_t right;
+	int64_t bottom;
+	int64_t edge;
+
+	/* A box with no size covers nothing, however far it reaches. */
+	if (a->width == 0U || a->height == 0U || b->width == 0U || b->height == 0U)
+		return 0;
+
+	left = (int64_t)b->x - reach;
+	if ((int64_t)a->x > left)
+		left = a->x;
+	top = (int64_t)b->y - reach;
+	if ((int64_t)a->y > top)
+		top = a->y;
+	right = (int64_t)b->x + (int64_t)b->width + reach;
+	edge = (int64_t)a->x + (int64_t)a->width;
+	if (edge < right)
+		right = edge;
+	bottom = (int64_t)b->y + (int64_t)b->height + reach;
+	edge = (int64_t)a->y + (int64_t)a->height;
+	if (edge < bottom)
+		bottom = edge;
+	if (right <= left || bottom <= top)
+		return 0;
+
+	meet->x = (int32_t)left;
+	meet->y = (int32_t)top;
+	meet->width = (uint32_t)(right - left);
+	meet->height = (uint32_t)(bottom - top);
+
+	/* Succeeded: the common part. */
+	return 1;
+}
+
+/* Sorts a few values, smallest first. */
+static void
+overlay_sort(
+	int64_t *values,
+	unsigned count)
+{
+	int64_t value;
+	unsigned index;
+	unsigned at;
+
+	for (index = 1U; index < count; index++) {
+		value = values[index];
+		for (at = index; at > 0U && values[at - 1U] > value; at--)
+			values[at] = values[at - 1U];
+		values[at] = value;
+	}
 }
