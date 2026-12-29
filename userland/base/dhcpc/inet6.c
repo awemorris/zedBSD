@@ -28,6 +28,7 @@
 #include "userland/base/dhcpc/inet6.h"
 #include "userland/base/net/dhcp6.h"
 #include "userland/base/net/netutil.h"
+#include "userland/base/net/resolvconf.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -50,10 +51,8 @@
 #define INET6_DUID_PATH		"/var/db/dhcpc/duid"
 #define INET6_PATH_MAX		64U
 
-/* The resolver's file, the most servers it lists, the most other lines kept, and the longest line. */
+/* The resolver's file, and the longest line read from a lease record. */
 #define INET6_RESOLV_PATH	"/etc/resolv.conf"
-#define INET6_RESOLV_SERVERS	3U
-#define INET6_RESOLV_LINES	32U
 #define INET6_LINE		256U
 
 /* The longest text of a name server with its zone. */
@@ -800,99 +799,105 @@ inet6_address_remove(
 }
 
 /*
- * Puts the DHCPv6 DNS servers in resolv.conf after the servers it lists
- * (H5: DHCPv4's and the RDNSS ones come first), three at most, and the
- * search list when it has none.  The other lines are kept; a file without
- * a first comment gets one.  Returns 0, or -1 with errno set.
+ * Puts the DHCPv6 DNS servers and search list in resolv.conf after the
+ * ones it lists (H5: DHCPv4's and the RDNSS ones come first), keeping the
+ * other lines; a file without a first comment gets one.  Returns 0, or -1
+ * with errno set.
  */
 static int
 inet6_resolver(
 	const char *interface,
 	const struct dhcp6_reply *reply)
 {
-	char lines[INET6_RESOLV_LINES][INET6_LINE];
-	char servers[INET6_RESOLV_SERVERS][INET6_SERVER_TEXT];
-	char line[INET6_LINE];
-	char text[INET6_RESOLV_LINES * INET6_LINE + INET6_RESOLV_SERVERS * (INET6_SERVER_TEXT + 12U) + 64U];
+	static char current[RESOLVCONF_FILE_MAX];
+	static char output[RESOLVCONF_FILE_MAX + 1024U];
+	struct resolvconf_part part;
+	struct resolvconf_change change;
+	struct resolvconf_result result;
 	char server[INET6_SERVER_TEXT];
-	unsigned line_count;
-	unsigned count;
+	char default_head[64U + IF_NAMESIZE];
+	ssize_t count;
+	size_t length;
 	unsigned index;
 	unsigned prior;
-	size_t used;
-	int has_search;
-	int changed;
+	int descriptor;
 	int fresh;
-	FILE *input;
-	char *value;
-	char *end;
+	int status;
+	int saved_errno;
 
-	/* The file's lines, and its name servers in their order. */
-	line_count = 0;
-	count = 0;
-	has_search = 0;
-	input = fopen(INET6_RESOLV_PATH, "r");
-	while (input != NULL && fgets(line, sizeof(line), input) != NULL) {
-		if (strncmp(line, "nameserver ", 11) == 0) {
-			value = line + 11;
-			end = strpbrk(value, " \t\r\n");
-			if (end != NULL)
-				*end = '\0';
-			if (count < INET6_RESOLV_SERVERS)
-				(void)snprintf(servers[count++], sizeof(servers[0]), "%s", value);
-			continue;
+	/* Reads the current resolver file without modifying an oversized file. */
+	length = 0U;
+	descriptor = open(INET6_RESOLV_PATH, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0) {
+		if (errno != ENOENT)
+			return -1;
+	} else {
+		for (;;) {
+			if (length >= sizeof(current)) {
+				(void)close(descriptor);
+				errno = EFBIG;
+				return -1;
+			}
+
+			count = read(descriptor, current + length, sizeof(current) - length);
+			if (count < 0 && errno == EINTR)
+				continue;
+			if (count < 0) {
+				saved_errno = errno;
+				(void)close(descriptor);
+				errno = saved_errno;
+				return -1;
+			}
+			if (count == 0)
+				break;
+			length += (size_t)count;
 		}
-		if (line_count == INET6_RESOLV_LINES)
-			continue;
-		if (strncmp(line, "search ", 7) == 0)
-			has_search = 1;
-		end = strchr(line, '\n');
-		if (end == NULL)
-			(void)snprintf(lines[line_count++], sizeof(lines[0]), "%.*s\n", (int)(INET6_LINE - 2U), line);
-		else
-			(void)snprintf(lines[line_count++], sizeof(lines[0]), "%s", line);
+		if (close(descriptor) != 0)
+			return -1;
 	}
-	if (input != NULL)
-		fclose(input);
 
-	/* DHCPv6's after them, each once. */
-	changed = 0;
-	for (index = 0; index < reply->dns_count && count < INET6_RESOLV_SERVERS; index++) {
+	/* Collects up to three unique DHCPv6 name servers and the search list. */
+	memset(&part, 0, sizeof(part));
+	for (index = 0U; index < reply->dns_count && part.server_count < RESOLVCONF_SERVERS; index++) {
 		inet6_server(interface, &reply->dns[index], server);
 		fresh = 1;
-		for (prior = 0; prior < count; prior++) {
-			if (strcmp(servers[prior], server) == 0)
+		for (prior = 0U; prior < part.server_count; prior++) {
+			if (strcmp(part.servers[prior], server) == 0)
 				fresh = 0;
 		}
-		if (!fresh)
-			continue;
-		(void)snprintf(servers[count++], sizeof(servers[0]), "%s", server);
-		changed = 1;
+		if (fresh) {
+			(void)snprintf(part.servers[part.server_count++],
+				       RESOLVCONF_SERVER_TEXT, "%s", server);
+		}
 	}
+	(void)snprintf(part.search, sizeof(part.search), "%s", reply->search);
 
-	/* The search list when the file has none. */
-	if (!has_search && reply->search[0] != '\0' && line_count < INET6_RESOLV_LINES) {
-		(void)snprintf(lines[line_count++], sizeof(lines[0]), "search %.*s\n", (int)(INET6_LINE - 9U), reply->search);
-		changed = 1;
+	/* Merges the DHCPv6 servers and search domains after existing entries. */
+	memset(&change, 0, sizeof(change));
+	change.after = &part;
+	change.place = RESOLVCONF_AFTER;
+	status = snprintf(default_head, sizeof(default_head), "# Generated by dhcpc -6 for %s", interface);
+	if (status < 0 || (size_t)status >= sizeof(default_head)) {
+		errno = ENAMETOOLONG;
+		return -1;
 	}
-	if (!changed)
-		return 0;
+	change.default_head = default_head;
 
-	/* The file anew: a first comment, the lines, the servers. */
-	used = 0;
-	if (line_count == 0U || lines[0][0] != '#')
-		used += (size_t)snprintf(text + used, sizeof(text) - used, "# Generated by dhcpc -6 for %s\n", interface);
-	for (index = 0; index < line_count; index++)
-		used += (size_t)snprintf(text + used, sizeof(text) - used, "%s", lines[index]);
-	for (index = 0; index < count; index++)
-		used += (size_t)snprintf(text + used, sizeof(text) - used, "nameserver %s\n", servers[index]);
-	if (used >= sizeof(text)) {
+	status = resolvconf_merge(current, length, &change, output, sizeof(output), &result);
+	if (status < 0) {
 		errno = EOVERFLOW;
 		return -1;
 	}
+	if (status == 0)
+		return 0;
 
-	/* Succeeded when it is in place. */
-	return inet6_replace(INET6_RESOLV_PATH, text);
+	/* Atomically replaces the resolver file with the merged output. */
+	status = inet6_replace(INET6_RESOLV_PATH, output);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
