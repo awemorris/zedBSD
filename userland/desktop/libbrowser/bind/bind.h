@@ -177,6 +177,10 @@ struct bind_box {
 	double padding_right;
 	double padding_bottom;
 	double padding_left;
+	/* scroll-margin and scroll-padding (top, right, bottom, left), and scroll-snap-align (block, inline: CSS_SNAP_ALIGN_*). */
+	double scroll_margin[4];
+	double scroll_padding[4];
+	unsigned char snap_align[2];
 	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
