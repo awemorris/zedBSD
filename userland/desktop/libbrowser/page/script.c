@@ -2047,6 +2047,7 @@ page_start_scripts(
 	host.frame_view_transition_duration = page_frame_view_transition_duration;
 	host.node_rects = page_node_rects;
 	host.paint_candidates = page_paint_candidates;
+	host.layout_waiting = page_layout_waiting;
 	host.caret_rect = page_caret_rect;
 	host.position_at = page_position_at;
 	host.text_rects = page_text_rects;
@@ -2101,6 +2102,8 @@ page_start_scripts(
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
+	host.frame_script = page_frame_script;
+	host.frame_made = page_frame_made;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -7773,9 +7776,11 @@ page_stream_drop(
 }
 
 /*
- * Stops what the window's document still does after its parse has no parser:
- * the page's own parse, or a frame's wait for what runs after its parse.  1
- * when something was stopped.
+ * Stops what the window's document still does after its parse has no parser
+ * (the page's own parse, or a frame's wait for what runs after its parse),
+ * drops queued deferred scripts and modules when stopped, and cancels pending
+ * fetches of its document's child frames.  Returns 1 when this window's own
+ * parse or end was stopped.
  */
 static int
 script_stop_parser(
@@ -7783,19 +7788,24 @@ script_stop_parser(
 	struct bind_window *window)
 {
 	struct page *page;
-	int waits;
+	int stopped;
 
-	/* A child window shares the host, but its parse is not the page's. */
+	/* Top-level document: aborts its own parse, drops queued scripts if stopped, and stops child fetches. */
 	page = context;
-	if (window == page->window)
-		return page_parse_abort(page);
-	waits = page_frame_stop(page, window);
-	if (!waits)
-		return 0;
+	if (window == page->window) {
+		stopped = page_parse_abort(page);
+		if (stopped || window->parser_aborted)
+			(void)page_stream_drop(page, window);
+		page_frames_stop(page, window);
+		return stopped;
+	}
 
-	/* Its deferred scripts and modules go with it (without memory they are given up at the next checkpoint). */
-	(void)page_stream_drop(page, window);
-	return 1;
+	/* Child window: stops its frame wait, drops queued deferred scripts and modules if stopped, and stops nested fetches. */
+	stopped = page_frame_stop(page, window);
+	if (stopped || window->parser_aborted)
+		(void)page_stream_drop(page, window);
+	page_frames_stop(page, window);
+	return stopped;
 }
 
 /* Releases one dynamic script entry. */
@@ -7992,12 +8002,16 @@ page_page_transition(
 	int not_hide;
 	int error;
 
+	/* A page that is put away or left closes its select's picker. */
+	not_hide = strcmp(type, "pagehide");
+	if (not_hide == 0)
+		(void)page_picker_close(page, 0);
+
 	/* A page without a window has no listeners. */
 	if (page->window == NULL)
 		return 0;
 
 	/* Only a page that is showing is hidden, and it is showing from its pageshow on. */
-	not_hide = strcmp(type, "pagehide");
 	if (not_hide == 0) {
 		if (!page->showing)
 			return 0;
@@ -10673,9 +10687,9 @@ script_deferred_advance(
 		if (next == SIZE_MAX)
 			return 0;
 
-		/* One that opened the document or removed its frame ends the run. */
+		/* One that opened the document, stopped loading, or removed its frame ends the run. */
 		error = page_modules_run_before(page, window, next + 1U);
-		if (error != 0 || window->detached || window->stream_opens != opens)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens)
 			return error;
 	}
 }
@@ -10758,17 +10772,17 @@ page_deferred_run(
 	own = window == page->window;
 	opens = window->stream_opens;
 	waits = 0;
-	for (index = 0; error == 0 && !window->detached && index < m->deferred.count; index++) {
+	for (index = 0; error == 0 && !window->detached && !window->parser_aborted && index < m->deferred.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (entry->dropped)
 			continue;
 
-		/* The modules the parser queued before it run first; one that opened the document stops the run. */
+		/* The modules the parser queued before it run first; one that opened or stopped the document ends the run. */
 		if (waiting == NULL)
 			error = page_modules_run_before(page, window, entry->modules_before);
 		else
 			error = script_deferred_advance(page, m, window, entry, entry->modules_before, opens, &waits);
-		if (error != 0 || window->detached || window->stream_opens != opens || waits)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens || waits)
 			break;
 		script = entry->element;
 		entry->dropped = 1;
@@ -10786,7 +10800,7 @@ page_deferred_run(
 				continue;
 			entry->fetch->running = 1;
 			error = script_finish(entry->fetch, window);
-			if (window->stream_opens != opens)
+			if (window->stream_opens != opens || window->parser_aborted)
 				break;
 			if (error != ENOMEM)
 				error = 0;
@@ -10815,8 +10829,8 @@ page_deferred_run(
 		if (own)
 			page->ignore_writes--;
 
-		/* One that opened the document stops the run (the end of that parse may have let the entries go). */
-		if (window->stream_opens != opens)
+		/* One that opened or stopped the document ends the run (the end of that parse may have let the entries go). */
+		if (window->stream_opens != opens || window->parser_aborted)
 			break;
 		if (error == 0 && !window->detached)
 			error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -10827,7 +10841,7 @@ page_deferred_run(
 	}
 
 	/* The modules the parser queued after the last of them. */
-	if (error == 0 && !waits && !window->detached && window->stream_opens == opens) {
+	if (error == 0 && !waits && !window->detached && !window->parser_aborted && window->stream_opens == opens) {
 		if (waiting == NULL)
 			error = page_modules_run(page, window);
 		else

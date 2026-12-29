@@ -10,7 +10,8 @@
  * tests (tests/browser-storage-crash.h).
  *
  * Records live in a chained hash table keyed by (space, key) under the
- * store's mutex.  Sleeps and condition waits never hold the mutex across
+ * store's mutex.  For a power cut that keeps a part of the unflushed changes,
+ * each of them is also noted with the record before and after it.  Sleeps and condition waits never hold the mutex across
  * real time delays, so the test thread can inspect counters or change fault
  * controls concurrently without data races.
  */
@@ -50,6 +51,21 @@ struct crash_log_item {
 };
 
 /*
+ * One change not yet flushed: the record before it and after it (absent when
+ * not present).  Owned by the store's journal.
+ */
+struct crash_change {
+	unsigned space;
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	int before_present;
+	unsigned char *before;
+	size_t before_length;
+	int after_present;
+	unsigned char *after;
+	size_t after_length;
+};
+
+/*
  * State of a reusable fault-injecting storage backend.
  */
 struct wb_crash_store {
@@ -80,6 +96,15 @@ struct wb_crash_store {
 	size_t stop_at;
 	int stopped;
 	int closed;
+	int cut_enabled;
+	int cut_done;
+	unsigned flushed_spaces;
+	uint64_t cut_rng;
+	struct crash_change *changes;
+	size_t change_count;
+	size_t change_capacity;
+	size_t cut_unflushed;
+	uint64_t cut_kept;
 };
 
 static int crash_read(void *context, unsigned space, const char *key, struct browser_storage_sink *sink, int *found);
@@ -99,11 +124,18 @@ static const struct browser_storage_calls crash_store_table = {
 	crash_remove,
 	crash_list,
 	crash_clear,
-	crash_close
+	crash_close,
+	NULL
 };
 
 static unsigned crash_hash(unsigned space, const char *key);
 static struct crash_record *crash_find_locked(struct wb_crash_store *store, unsigned space, const char *key, struct crash_record ***prev_out);
+static int crash_set_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
+static int crash_note_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
+static int crash_apply_change_locked(struct wb_crash_store *store, unsigned space, const char *key, int present, const unsigned char *bytes, size_t length);
+static void crash_flush_locked(struct wb_crash_store *store, unsigned space);
+static void crash_cut_locked(struct wb_crash_store *store);
+static void crash_drop_changes_locked(struct wb_crash_store *store);
 static void crash_enter(struct wb_crash_store *store, char kind, unsigned space, const char *key, unsigned *delay_out);
 static void crash_leave(struct wb_crash_store *store);
 static void crash_sleep_us(unsigned delay_us);
@@ -196,7 +228,9 @@ wb_crash_store_destroy(
 		}
 	}
 
-	/* Frees the execution log and destroys the synchronization objects. */
+	/* Frees the unflushed changes, the execution log, and the synchronization objects. */
+	crash_drop_changes_locked(store);
+	free(store->changes);
 	free(store->log);
 	pthread_cond_destroy(&store->changed);
 	pthread_mutex_destroy(&store->lock);
@@ -226,6 +260,9 @@ wb_crash_store_reset_controls(
 	store->stop_enabled = 0;
 	store->stop_at = 0;
 	store->stopped = 0;
+	store->cut_enabled = 0;
+	store->cut_done = 0;
+	crash_drop_changes_locked(store);
 	pthread_cond_broadcast(&store->changed);
 
 	pthread_mutex_unlock(&store->lock);
@@ -428,6 +465,66 @@ wb_crash_store_stop_at(
 	store->stop_enabled = 1;
 	store->stop_at = stop_call;
 	store->stopped = 0;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Makes the power cut keep a part of the unflushed changes, chosen by seed.
+ */
+void
+wb_crash_store_cut_any(
+	struct wb_crash_store *store,
+	unsigned flushed_spaces,
+	uint64_t seed)
+{
+	/* Starts noting changes; what is stored now counts as flushed. */
+	pthread_mutex_lock(&store->lock);
+
+	crash_drop_changes_locked(store);
+	store->cut_enabled = 1;
+	store->cut_done = 0;
+	store->flushed_spaces = flushed_spaces;
+	store->cut_rng = seed != 0 ? seed : UINT64_C(0x9e3779b97f4a7c15);
+	store->cut_unflushed = 0;
+	store->cut_kept = 0;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Cuts the power now, unless it was cut at the stop point already.
+ */
+void
+wb_crash_store_cut_now(
+	struct wb_crash_store *store)
+{
+	/* Applies the cut once, and ignores every later mutation. */
+	pthread_mutex_lock(&store->lock);
+
+	if (store->cut_enabled != 0 && store->cut_done == 0)
+		crash_cut_locked(store);
+	store->stop_enabled = 1;
+	store->stop_at = 0;
+	store->stopped = 1;
+
+	pthread_mutex_unlock(&store->lock);
+}
+
+/*
+ * Reports what the power cut had unflushed and what it kept.
+ */
+void
+wb_crash_store_cut_result(
+	struct wb_crash_store *store,
+	size_t *unflushed,
+	uint64_t *kept)
+{
+	/* Reads both under the lock. */
+	pthread_mutex_lock(&store->lock);
+
+	*unflushed = store->cut_unflushed;
+	*kept = store->cut_kept;
 
 	pthread_mutex_unlock(&store->lock);
 }
@@ -844,6 +941,237 @@ crash_find_locked(
 	return NULL;
 }
 
+/* Sets a record to these bytes, or removes it when not present; the lock is held. */
+static int
+crash_set_locked(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key,
+	int present,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct crash_record *record;
+	struct crash_record **prev;
+	unsigned char *copy;
+	unsigned bucket;
+
+	/* Removes the record when the new state is absence. */
+	prev = NULL;
+	record = crash_find_locked(store, space, key, &prev);
+	if (present == 0) {
+		if (record != NULL) {
+			*prev = record->next;
+			store->record_count--;
+			free(record->bytes);
+			free(record);
+		}
+		return 0;
+	}
+
+	/* Copies the payload before touching the table. */
+	copy = NULL;
+	if (length > 0) {
+		copy = malloc(length);
+		if (copy == NULL)
+			return ENOMEM;
+		memcpy(copy, bytes, length);
+	}
+
+	/* Replaces an existing record's payload. */
+	if (record != NULL) {
+		free(record->bytes);
+		record->bytes = copy;
+		record->length = length;
+		return 0;
+	}
+
+	/* Adds a new record at the head of its bucket. */
+	record = calloc(1, sizeof(*record));
+	if (record == NULL) {
+		free(copy);
+		return ENOMEM;
+	}
+	record->space = space;
+	strcpy(record->key, key);
+	record->bytes = copy;
+	record->length = length;
+	bucket = crash_hash(space, key);
+	record->next = store->buckets[bucket];
+	store->buckets[bucket] = record;
+	store->record_count++;
+
+	/* Succeeded: the record is stored. */
+	return 0;
+}
+
+/* Notes an unflushed change with the record before and after it; the lock is held. */
+static int
+crash_note_locked(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key,
+	int present,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct crash_change *changes;
+	struct crash_change *change;
+	struct crash_record *record;
+	size_t capacity;
+
+	/* Grows the journal. */
+	if (store->change_count == store->change_capacity) {
+		capacity = store->change_capacity == 0 ? 16U : store->change_capacity * 2U;
+		changes = realloc(store->changes, capacity * sizeof(*changes));
+		if (changes == NULL)
+			return ENOMEM;
+		store->changes = changes;
+		store->change_capacity = capacity;
+	}
+
+	/* Copies the record as it is now and as the change makes it. */
+	change = &store->changes[store->change_count];
+	memset(change, 0, sizeof(*change));
+	change->space = space;
+	strcpy(change->key, key);
+	record = crash_find_locked(store, space, key, NULL);
+	if (record != NULL) {
+		change->before_present = 1;
+		change->before_length = record->length;
+		change->before = malloc(record->length + 1U);
+		if (change->before == NULL)
+			return ENOMEM;
+		if (record->length > 0)
+			memcpy(change->before, record->bytes, record->length);
+	}
+	change->after_present = present;
+	if (present != 0) {
+		change->after_length = length;
+		change->after = malloc(length + 1U);
+		if (change->after == NULL) {
+			free(change->before);
+			return ENOMEM;
+		}
+		if (length > 0)
+			memcpy(change->after, bytes, length);
+	}
+	store->change_count++;
+
+	/* Succeeded: the change is noted. */
+	return 0;
+}
+
+/* Applies a successful change: noted as unflushed, or flushed with all of its space. */
+static int
+crash_apply_change_locked(
+	struct wb_crash_store *store,
+	unsigned space,
+	const char *key,
+	int present,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int flushes;
+	int error;
+
+	/* A write to a flushed space covers itself and the space's earlier changes. */
+	flushes = 0;
+	if (present != 0 && space < 32U && (store->flushed_spaces & (1U << space)) != 0)
+		flushes = 1;
+
+	/* Notes a change the power cut may still lose. */
+	if (store->cut_enabled != 0 && store->cut_done == 0 && flushes == 0) {
+		error = crash_note_locked(store, space, key, present, bytes, length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Changes the record, then forgets what the flush made durable. */
+	error = crash_set_locked(store, space, key, present, bytes, length);
+	if (error != 0)
+		return error;
+	if (flushes != 0)
+		crash_flush_locked(store, space);
+
+	/* Succeeded: the change is applied. */
+	return 0;
+}
+
+/* Drops the noted changes of a space; they are durable now. */
+static void
+crash_flush_locked(
+	struct wb_crash_store *store,
+	unsigned space)
+{
+	size_t index;
+	size_t kept;
+
+	/* Keeps the other spaces' changes in their order. */
+	kept = 0;
+	for (index = 0; index < store->change_count; index++) {
+		if (store->changes[index].space == space) {
+			free(store->changes[index].before);
+			free(store->changes[index].after);
+			continue;
+		}
+		store->changes[kept++] = store->changes[index];
+	}
+	store->change_count = kept;
+}
+
+/* Cuts the power: each unflushed change is kept or lost as a whole. */
+static void
+crash_cut_locked(
+	struct wb_crash_store *store)
+{
+	struct crash_change *change;
+	uint64_t sample;
+	size_t index;
+	int kept;
+
+	/* Takes every change back, newest first, to what was durable. */
+	for (index = store->change_count; index > 0; index--) {
+		change = &store->changes[index - 1U];
+		(void)crash_set_locked(store, change->space, change->key, change->before_present, change->before, change->before_length);
+	}
+
+	/* Applies again, in order, the ones the seed keeps. */
+	store->cut_kept = 0;
+	for (index = 0; index < store->change_count; index++) {
+		change = &store->changes[index];
+		sample = crash_next_rand(&store->cut_rng);
+		kept = (sample >> 63) != 0;
+		if (kept == 0)
+			continue;
+		if (index < 64U)
+			store->cut_kept |= UINT64_C(1) << index;
+
+		/* Applying in order leaves each record at its last kept change. */
+		(void)crash_set_locked(store, change->space, change->key, change->after_present, change->after, change->after_length);
+	}
+
+	/* The journal is used up; later mutations are ignored by the stop. */
+	store->cut_unflushed = store->change_count;
+	store->cut_done = 1;
+	crash_drop_changes_locked(store);
+}
+
+/* Frees the noted changes. */
+static void
+crash_drop_changes_locked(
+	struct wb_crash_store *store)
+{
+	size_t index;
+
+	/* Each change owns its two copies. */
+	for (index = 0; index < store->change_count; index++) {
+		free(store->changes[index].before);
+		free(store->changes[index].after);
+	}
+	store->change_count = 0;
+}
+
 /* Marks entry into a backend call, logs it, waits on any gate, and samples delay_us. */
 static void
 crash_enter(
@@ -1076,10 +1404,8 @@ crash_write(
 	size_t length)
 {
 	struct wb_crash_store *store;
-	struct crash_record *record;
 	unsigned char *copy;
 	unsigned delay_us;
-	unsigned bucket;
 	int stopped;
 	int error;
 
@@ -1104,6 +1430,12 @@ crash_write(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped);
+	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
+		/* The change in flight may or may not reach the disk. */
+		error = crash_note_locked(store, space, key, 1, copy, length);
+		if (error == 0)
+			crash_cut_locked(store);
+	}
 	if (error != 0 || stopped != 0) {
 		pthread_mutex_unlock(&store->lock);
 		free(copy);
@@ -1111,32 +1443,18 @@ crash_write(
 		return error;
 	}
 
-	record = crash_find_locked(store, space, key, NULL);
-	if (record != NULL) {
-		free(record->bytes);
-		record->bytes = copy;
-		record->length = length;
-	} else {
-		record = calloc(1, sizeof(*record));
-		if (record == NULL) {
-			pthread_mutex_unlock(&store->lock);
-			free(copy);
-			crash_leave(store);
-			return ENOMEM;
-		}
-		record->space = space;
-		strcpy(record->key, key);
-		record->bytes = copy;
-		record->length = length;
-		bucket = crash_hash(space, key);
-		record->next = store->buckets[bucket];
-		store->buckets[bucket] = record;
-		store->record_count++;
+	error = crash_apply_change_locked(store, space, key, 1, copy, length);
+	if (error != 0) {
+		pthread_mutex_unlock(&store->lock);
+		free(copy);
+		crash_leave(store);
+		return error;
 	}
 	store->mutation_completed++;
 	pthread_cond_broadcast(&store->changed);
 
 	pthread_mutex_unlock(&store->lock);
+	free(copy);
 	crash_leave(store);
 
 	/* Succeeded: the record is stored. */
@@ -1151,8 +1469,6 @@ crash_remove(
 	const char *key)
 {
 	struct wb_crash_store *store;
-	struct crash_record *record;
-	struct crash_record **prev;
 	unsigned delay_us;
 	int stopped;
 	int error;
@@ -1167,28 +1483,28 @@ crash_remove(
 	pthread_mutex_lock(&store->lock);
 
 	error = crash_should_fail_locked(store, 1, &stopped);
+	if (stopped != 0 && store->cut_enabled != 0 && store->cut_done == 0) {
+		/* The removal in flight may or may not reach the disk. */
+		error = crash_note_locked(store, space, key, 0, NULL, 0);
+		if (error == 0)
+			crash_cut_locked(store);
+	}
 	if (error != 0 || stopped != 0) {
 		pthread_mutex_unlock(&store->lock);
 		crash_leave(store);
 		return error;
 	}
 
-	prev = NULL;
-	record = crash_find_locked(store, space, key, &prev);
-	if (record != NULL) {
-		*prev = record->next;
-		store->record_count--;
+	error = crash_apply_change_locked(store, space, key, 0, NULL, 0);
+	if (error != 0) {
+		pthread_mutex_unlock(&store->lock);
+		crash_leave(store);
+		return error;
 	}
 	store->mutation_completed++;
 	pthread_cond_broadcast(&store->changed);
 
 	pthread_mutex_unlock(&store->lock);
-
-	/* Frees the removed record outside the lock. */
-	if (record != NULL) {
-		free(record->bytes);
-		free(record);
-	}
 	crash_leave(store);
 
 	/* Succeeded: the record is gone. */
@@ -1296,6 +1612,21 @@ crash_clear(
 		pthread_mutex_unlock(&store->lock);
 		crash_leave(store);
 		return error;
+	}
+
+	/* A clear is unflushed removals, one of each record of the space. */
+	if (store->cut_enabled != 0 && store->cut_done == 0) {
+		for (bucket = 0; bucket < CRASH_BUCKETS && error == 0; bucket++) {
+			for (record = store->buckets[bucket]; record != NULL && error == 0; record = record->next) {
+				if (record->space == space)
+					error = crash_note_locked(store, space, record->key, 0, NULL, 0);
+			}
+		}
+		if (error != 0) {
+			pthread_mutex_unlock(&store->lock);
+			crash_leave(store);
+			return error;
+		}
 	}
 
 	removed = NULL;

@@ -72,14 +72,16 @@ for scenario in \
 done
 
 # 2. End-to-end with real libkeiland kl_secret_* and accountd-fake.
-# pipe2 and thread naming need _GNU_SOURCE on Linux host.
+# pipe2, thread naming and SO_PEERCRED need _GNU_SOURCE on Linux host.
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$RUN/d/platform-posix.o"
+# shellcheck disable=SC2086
+"$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$RUN/d/connection.o"
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -DTEST_MODE_DAEMON -pthread \
 	"$ROOT/tests/mailer-secret-host-test.c" \
 	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
-	"$KEILAND/online-account/secret.c" "$KEILAND/online-account/connection.c" \
+	"$KEILAND/online-account/secret.c" "$RUN/d/connection.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/online-account.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$RUN/d/platform-posix.o" \
 	-o "$RUN/d/test"

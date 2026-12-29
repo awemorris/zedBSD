@@ -29,9 +29,13 @@ $(KEILAND_LINUX_BUILD)/include/%: include/libc/%
 	@mkdir -p $(dir $@)
 	cp $< $@
 
+# An object's dependency file names it both relative to the repository root and absolute, so that a build directory
+# made under the one name keeps its header dependencies under the other.
+KEILAND_LINUX_DEP_TARGETS = $(addprefix -MT ,$(sort $@ $(abspath $@) $(patsubst $(CURDIR)/%,%,$(abspath $@))))
+
 $(KEILAND_LINUX_BUILD)/obj/%.o: %.c | $(KEILAND_LINUX_HEADER_COPIES)
 	@mkdir -p $(dir $@)
-	$(CC) $(KEILAND_LINUX_CFLAGS) $(KEILAND_LINUX_CPPFLAGS) $(KEILAND_LINUX_CPPFLAGS_$(subst /,_,$(dir $<))) -MMD -MP -c $< -o $@
+	$(CC) $(KEILAND_LINUX_CFLAGS) $(KEILAND_LINUX_CPPFLAGS) $(KEILAND_LINUX_CPPFLAGS_$(subst /,_,$(dir $<))) -MMD -MP $(KEILAND_LINUX_DEP_TARGETS) -c $< -o $@
 
 KEILAND_LINUX_SOURCES :=
 KEILAND_LINUX_ALL :=

@@ -24,6 +24,10 @@
  * is empty (ahead of remaining cache writes).  A queue without a backend
  * runs no thread: writes are dropped, reads find nothing.
  *
+ * A write or a remove may also ask to be told when the backend has carried
+ * it out (wb_storage_queue_write_then, wb_storage_queue_remove_then), for a
+ * caller that queues the next one only after the earlier ones succeeded.
+ *
  * Locking: the queue's lock is the innermost lock of the engine.  Under it
  * the queue takes no other lock and calls neither the backend nor the
  * engine; callers may hold their own locks (the loader's, the cookie
@@ -44,7 +48,8 @@
 
 /*
  * The most bytes of a single record and the normal total limit of queued
- * writes (64 MiB).  A write that would pass the applicable limit is refused
+ * writes (64 MiB; IndexedDB's writes do not count the failed cookie and
+ * localStorage blocks waiting to be tried again).  A write that would pass the applicable limit is refused
  * with EAGAIN rather than wait (the callers may hold the loader's or the
  * cookie jar's lock and must not wait for the disk).
  */
@@ -55,7 +60,8 @@
 
 /*
  * The most total bytes of queued writes accepted for cookies and
- * localStorage even when the normal limit is full (128 MiB).
+ * localStorage even when the normal limit is full (128 MiB; IndexedDB's
+ * waiting writes are not counted against it).
  */
 #define WB_STORAGE_QUEUE_USER_LIMIT	(128UL * 1024UL * 1024UL)
 
@@ -73,8 +79,8 @@ struct wb_storage_queue;
  * Creates a queue over a backend and starts its thread.
  *
  * calls:   the backend's table, or NULL for no backend.  When not NULL its
- *          version must be BROWSER_STORAGE_VERSION and read, write, remove,
- *          list and clear set.  Borrowed until close.
+ *          version must be 1 or BROWSER_STORAGE_VERSION and read, write,
+ *          remove, list and clear set.  Borrowed until close.
  * context: the backend's context.
  * queue:   receives the queue, or NULL on failure.
  * Returns 0, EINVAL (queue NULL), ENOTSUP (another version or a member
@@ -108,6 +114,38 @@ int wb_storage_queue_write(struct wb_storage_queue *queue, unsigned space, const
 /* Queues a remove; arguments and returns as wb_storage_queue_write (without bytes). */
 int wb_storage_queue_remove(struct wb_storage_queue *queue, unsigned space, const char *key);
 
+/*
+ * Queues a write as wb_storage_queue_write does, and calls done(context,
+ * error) once when the backend has carried it out (error 0) or failed it
+ * (the backend's error).
+ *
+ * done:    called from the storage thread, holding no lock of the queue,
+ *          after the write's bytes have left the queue's count, so it may
+ *          queue more (also while the queue closes; what it queues is done
+ *          before close returns).  It must not call a function that waits
+ *          (read, list, flush, close).  Not NULL.
+ * context: passed to done.
+ *
+ * Such a write neither takes the place of an earlier write nor is replaced
+ * by a later one, and one that failed is not tried again (on a cookie or
+ * localStorage key it still supersedes an earlier failed write of that key,
+ * as any newer write does).
+ *
+ * Returns 0 (queued: done will be called), or the errors of
+ * wb_storage_queue_write (EINVAL also for a NULL done), and then done is
+ * not called.  A queue without a backend calls done with 0 before it
+ * returns, on the calling thread.
+ *
+ * The caller holds no lock that done takes (a queue without a backend calls
+ * done before this returns).  EAGAIN means the queue is full, maybe of
+ * other callers' writes only; then no done of the caller's own arrives to
+ * say when there is room, so it also tries again after a while (50 ms).
+ */
+int wb_storage_queue_write_then(struct wb_storage_queue *queue, unsigned space, const char *key, const void *bytes, size_t length, void (*done)(void *context, int error), void *context);
+
+/* Queues a remove and reports its outcome as wb_storage_queue_write_then does (without bytes). */
+int wb_storage_queue_remove_then(struct wb_storage_queue *queue, unsigned space, const char *key, void (*done)(void *context, int error), void *context);
+
 /* Queues a clear of a whole space; returns 0, EINVAL (queue NULL), EAGAIN, ENOMEM. */
 int wb_storage_queue_clear(struct wb_storage_queue *queue, unsigned space);
 
@@ -137,6 +175,16 @@ int wb_storage_queue_list(struct wb_storage_queue *queue, unsigned space, struct
 
 /* Waits until everything queued before the call has been attempted. */
 void wb_storage_queue_flush(struct wb_storage_queue *queue);
+
+/*
+ * Asks the backend how many bytes its records may still grow by, waiting for
+ * the queue to reach the question.
+ *
+ * free_bytes: receives them (0 on failure).
+ * Returns 0, EINVAL (NULL arguments), ENOTSUP (no backend, a table without
+ * space, or one of version 1), or the backend's error.  Waits as read does.
+ */
+int wb_storage_queue_space(struct wb_storage_queue *queue, uint64_t *free_bytes);
 
 /*
  * Reports the first error a queued write, remove or clear met (or an

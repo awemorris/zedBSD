@@ -255,3 +255,28 @@ language. A name of another codeset or form fails.
   checked there.
 - `mk/tools/release/license-inventory.py` finds what is missing altogether
   (a component in the image whose text is not).
+
+## System inspection interfaces (`/dev/system`)
+
+Base system inspection utilities read live kernel tables through `/dev/system`
+(`include/uapi/system.h`).  These requests exist for the base utilities and are
+not promised as a stable ABI across releases.
+
+| Request | Number | Consumer | Authority |
+| --- | --- | --- | --- |
+| `KERN_SYSTEM_GET_INTERRUPT` | 26 | `lsirq` | Any user |
+
+- `KERN_SYSTEM_GET_PROCESS_FILE` and `KERN_SYSTEM_GET_PROCESS_LOCK` expose a
+  process's open descriptors, working/root directories, file-backed mappings,
+  and held record locks for base inspection utilities (`lsof`, `lsfd`,
+  `lslocks`).
+- Both requests require the caller's effective user identifier to be `0`
+  (root) or match the target process's effective user identifier (`EACCES`
+  otherwise, `ESRCH` if the process is absent). Target table references are
+  retained before checking credentials, and the target's effective user
+  identifier is re-checked after reading so a concurrent set-id `exec` cannot
+  expose privileged state.
+- Paths are resolved relative to the caller's root directory via `fs_path_of`
+  so chrooted callers cannot observe paths outside their root. Inode
+  attributes for external mounts read only cached kernel fields without
+  issuing external requests.

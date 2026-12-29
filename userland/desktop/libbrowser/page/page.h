@@ -830,6 +830,73 @@ struct page_text_drag {
  */
 #define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
 
+/* The most rows a select's picker keeps, and the most it shows at once. */
+#define PAGE_PICKER_ROWS_MAX	10000
+#define PAGE_PICKER_SHOWN_MAX	20
+
+/* What a picker is open for. */
+#define PAGE_PICKER_SELECT	1
+
+/*
+ * One row of an open picker: an option or an optgroup's label.  element is not
+ * a root: it is read only while the document has not changed since the rows
+ * were made (page/picker.c checks, and makes them again otherwise).
+ */
+struct page_picker_row {
+	struct dom_element *element;
+	int group;		/* an optgroup's label */
+	int nested;		/* an option in an optgroup */
+	int choosable;		/* an option a person can choose */
+	int disabled;		/* an option that is shown greyed */
+};
+
+/*
+ * The picker of a select shown as a menu list (page/picker.c): the select it
+ * is open for (NULL: closed), its rows, the row shown highlighted, and the one
+ * the keys chose (a close that is not an acceptance keeps it); where the last
+ * page_paint placed it, in the page's document in layout units, and the rows
+ * it shows, which the painting draws.
+ */
+struct page_picker {
+	struct dom_element *owner;		/* traced; NULL: closed */
+	int kind;				/* PAGE_PICKER_SELECT */
+	struct dom_element *highlight;		/* traced; NULL: no row can be */
+	struct dom_element *pending;		/* traced; the keys' choice (the hover does not change it) */
+
+	/* The rows, and the document and its generation they were made from. */
+	struct page_picker_row *rows;
+	size_t row_count;
+	size_t row_room;
+	const struct dom_document *rows_document;
+	uint32_t rows_generation;
+	int rows_made;
+	int widest_known;			/* whether widest is measured (for widest_size) */
+	float widest_size;
+	layout_unit widest;
+
+	int press_held;				/* the main button's press that opened it is still down */
+	double wheel_rest;			/* the wheel's distance not yet a whole row, in pixels */
+
+	/* Where the last page_paint put it (placed: it did). */
+	int placed;
+	struct layout_rect anchor;		/* the select's border box */
+	int viewport_width;			/* the page's viewport when placed (another size closes it) */
+	int viewport_height;
+	layout_unit x, y, width, height;	/* the picker's border box */
+	layout_unit row, border, thumb;		/* thumb: the scroll thumb's width, 0 when every row shows */
+	long first, shown, total;		/* the first row shown, how many show, all rows */
+	uint32_t pin;
+	int rtl;
+	struct text_font plain;			/* the select's font, and the optgroup labels' bold one */
+	struct text_font bold;
+	float zoom;
+
+	/* The rows shown, and the text of each. */
+	struct paint_picker_row view[PAGE_PICKER_SHOWN_MAX];
+	struct layout_shown view_text[PAGE_PICKER_SHOWN_MAX];
+	long view_count;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1375,7 +1442,12 @@ struct page {
 	double list_scroll_due;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
-	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
+	/* The picker of a select shown as a menu list (page/picker.c). */
+	struct page_picker picker;
+	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
+	int picker_press;
+	uint32_t picker_touch;
+	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
 	double select_typed_at;
@@ -1472,6 +1544,8 @@ struct page {
 	int screen_width;
 	int screen_height;
 	int dark;
+	/* Whether the view's window is fullscreen (the display-mode media feature). */
+	int window_fullscreen;
 	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
 	unsigned scheme_bits;
 	unsigned long scheme_seen;
@@ -1644,6 +1718,14 @@ int page_load_pdf(struct page *page, struct wb_buffer *body, const char *locatio
  * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
  */
 int page_pdf_available(void);
+
+/*
+ * Makes a frame's window, just made with an empty document, the viewer of a
+ * PDF whose bytes are body's (taken over when the reader takes them).  The
+ * viewer is the page's: it goes with the frame's window or the page.
+ * Returns 0, ENOMEM or EINVAL.
+ */
+int page_frame_pdf(struct page *page, struct bind_window *window, struct wb_buffer *body, const char *location);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*
@@ -1843,6 +1925,12 @@ int page_deferred_run(struct page *page, struct bind_window *window, int *waitin
 int page_deferred_waiting(struct page *page, struct bind_window *window);
 /* Tells whether a frame's load waits for what runs after its parse, which a stop of its window then ends (frame-load.c). */
 int page_frame_stop(struct page *page, const struct bind_window *window);
+/* Stops pending child frame fetches of a window's document without firing their load events (frame-load.c). */
+void page_frames_stop(struct page *page, struct bind_window *window);
+/* Queues a javascript: URL task on an iframe whose src attribute was set (frame-load.c). */
+int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
+/* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
+int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
@@ -2054,6 +2142,24 @@ struct dom_element *page_select_step(struct page *page, struct dom_element *sele
 struct dom_element *page_select_skip(struct page *page, struct dom_element *select, struct dom_element *from, int direction, long rows);
 struct dom_element *page_select_typeahead(struct page *page, struct dom_element *select, struct dom_element *from, const char *text);
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_select_typed(struct page *page, const char *text, size_t *length, int *repeated);
+int page_select_label_begins(const struct dom_element *option, const uint16_t *typed, size_t length);
+
+/* The picker of a select shown as a menu list (picker.c). */
+int page_picker_shown(const struct page *page);
+int page_picker_open(struct page *page, struct dom_element *select);
+int page_picker_close(struct page *page, int commit);
+void page_picker_place(struct page *page);
+int page_picker_paint(struct page *page);
+int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
+void page_picker_release(struct page *page);
+int page_picker_busy(const struct page *page);
+int page_picker_hit(const struct page *page, int x, int y);
+int page_picker_button(struct page *page, const struct page_pointer *pointer, int pressed, int *taken);
+int page_picker_move(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
+int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
@@ -2079,7 +2185,7 @@ struct dom_element *form_caret_block(struct page *page);
 void page_focus_settle(struct page *page);
 void page_focus_node_removed(struct page *page, struct dom_node *node);
 int page_focus_frame(struct page *page, struct dom_element *element);
-int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
+int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward, int *left);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
 void page_focus_drop(struct page *page);
 int page_frame_focus(struct page *page, int held, int focused);
@@ -2155,10 +2261,15 @@ int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
 int page_text_units(const char *text, int lines, struct wb_units *units);
 
+/* The events an undo or a redo of an editing host's edit fires, and the caret shown after it (editing.c). */
+int page_editing_history_before(struct page *page, struct dom_element *host, const char *input_type, int *canceled);
+int page_editing_history_input(struct page *page, struct dom_element *host, const char *input_type);
+
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
 int page_process_key(struct page *page, const char *type);
 int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
+void page_editing_context(struct page *page, struct dom_element *host, struct wb_buffer *text, size_t *caret);
 int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
@@ -2267,6 +2378,8 @@ void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
+/* Tells the page whether the program's window is fullscreen (page.c). */
+void page_set_window_fullscreen(struct page *page, int fullscreen);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
@@ -2352,6 +2465,7 @@ void page_frames_collect_hidden_paint(struct page *page, const struct paint_list
 void page_frames_check_pixels(struct page *page, const struct paint_list *list);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
+int page_layout_waiting(void *context, const struct dom_document *document);
 int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);

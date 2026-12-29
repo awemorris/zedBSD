@@ -394,6 +394,9 @@ static size_t inline_cuts_bytes(const struct inline_cutter *cutter);
 static int inline_cuts_fits(const struct layout_tree *tree, const struct layout_box *box, const struct inline_cutter *cutter);
 static void inline_undo_note(struct inline_undo *undo, size_t index, const struct inline_piece *was);
 static void inline_undo_restore(const struct inline_undo *undo, struct inline_piece *pieces);
+static layout_unit inline_pen_clamp(int64_t value);
+static layout_unit inline_pen_add(layout_unit a, layout_unit b);
+static layout_unit inline_pen_sub(layout_unit a, layout_unit b);
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
 static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk, int wbr);
@@ -2300,6 +2303,37 @@ inline_within(
 	return 0;
 }
 
+/* Clamps a 64-bit inline coordinate or width to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+inline_pen_clamp(
+	int64_t value)
+{
+	/* Caps values past the furthest pen position in either direction. */
+	if (value > LAYOUT_PEN_MAX)
+		return LAYOUT_PEN_MAX;
+	if (value < -LAYOUT_PEN_MAX)
+		return -LAYOUT_PEN_MAX;
+	return (layout_unit)value;
+}
+
+/* Adds two inline coordinates or widths, clamping to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+inline_pen_add(
+	layout_unit a,
+	layout_unit b)
+{
+	return inline_pen_clamp((int64_t)a + (int64_t)b);
+}
+
+/* Subtracts two inline coordinates or widths, clamping to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+inline_pen_sub(
+	layout_unit a,
+	layout_unit b)
+{
+	return inline_pen_clamp((int64_t)a - (int64_t)b);
+}
+
 /* Cuts a text box's text into words, collapsed spaces and forced breaks. */
 static void
 inline_cut_text(
@@ -2321,6 +2355,7 @@ inline_cut_text(
 	struct text_cluster before;
 	layout_unit letter;
 	layout_unit word;
+	layout_unit space_width;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
 	size_t ligature_end;
@@ -2397,7 +2432,10 @@ inline_cut_text(
 		if (space && !preserve) {
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
-				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U) + letter + word, 1, 0);
+				space_width = layout_pen_advance(0, inline_advance(cutter, 0x20U));
+				space_width = layout_pen_advance(space_width, letter);
+				space_width = layout_pen_advance(space_width, word);
+				inline_add_piece(cutter, inline_space, 1, space_width, 1, 0);
 				inline_piece_units(cutter, box, offset, used);
 				cutter->space_box = box;
 				cutter->open_edge = SIZE_MAX;
@@ -2470,7 +2508,7 @@ inline_cut_text(
 		if (!space)
 			cutter->word_blank = 0;
 		if (tab) {
-			cutter->word_width += inline_tab_interval(box->style, inline_advance(cutter, 0x20U));
+			cutter->word_width = layout_pen_advance(cutter->word_width, inline_tab_interval(box->style, inline_advance(cutter, 0x20U)));
 		} else if (inside) {
 			/* A character the ligature before it covers adds nothing. */
 		} else {
@@ -2478,24 +2516,24 @@ inline_cut_text(
 			more = text_shape_next(&shape, &shaped);
 			while (more > 0 && shaped.offset < offset)
 				more = text_shape_next(&shape, &shaped);
-			cutter->word_width += inline_advance(cutter, shaped.code_point);
+			cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
 			ligature_end = offset + shaped.units;
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) widen the word too. */
 			while (more > 0 && shaped.tail) {
 				more = text_shape_next(&shape, &shaped);
 				if (more > 0)
-					cutter->word_width += inline_advance(cutter, shaped.code_point);
+					cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
 			}
 		}
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
 		if (!inside && (!joins || cutter->word_length == used))
-			cutter->word_width += letter;
+			cutter->word_width = layout_pen_advance(cutter->word_width, letter);
 
 		/* The word-spacing follows a word separator (a preserved space or a no-break space). */
 		if (!inside && layout_word_separator(code_point))
-			cutter->word_width += word;
+			cutter->word_width = layout_pen_advance(cutter->word_width, word);
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
@@ -2527,8 +2565,9 @@ inline_add_replaced(
 	/* Its margins, borders, paddings and size. */
 	layout_box_model(box, cutter->width);
 	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
-	width = box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width +
-	    box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT];
+	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
+	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
+	    (int64_t)box->padding[CSS_RIGHT] + (int64_t)box->border[CSS_RIGHT] + (int64_t)box->margin[CSS_RIGHT]);
 
 	/* The word before it ends, and the box is a piece of its own. */
 	inline_flush_word(cutter);
@@ -2606,8 +2645,9 @@ inline_add_atomic(
 	}
 
 	/* Its margin box's width. */
-	width = box->margin[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width +
-	    box->padding[CSS_RIGHT] + box->border[CSS_RIGHT] + box->margin[CSS_RIGHT];
+	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
+	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
+	    (int64_t)box->padding[CSS_RIGHT] + (int64_t)box->border[CSS_RIGHT] + (int64_t)box->margin[CSS_RIGHT]);
 
 	/* The word before it ends, and the box is a piece of its own. */
 	inline_flush_word(cutter);
@@ -3161,13 +3201,13 @@ inline_run_tabs(
 	layout_unit sum;
 	size_t k;
 
-	sum = pieces[index].width;
+	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= line_width; k++) {
 		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
 			break;
 		if (pieces[k].tab)
-			pieces[k].width = inline_tab_width(tree, box, &pieces[k], line_left, line_width, x + sum);
-		sum += pieces[k].width;
+			pieces[k].width = inline_tab_width(tree, box, &pieces[k], line_left, line_width, inline_pen_add(x, sum));
+		sum = inline_pen_add(sum, pieces[k].width);
 	}
 }
 
@@ -3186,11 +3226,11 @@ inline_run_width(
 	layout_unit sum;
 	size_t k;
 
-	sum = pieces[index].width;
+	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
 		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
 			break;
-		sum += pieces[k].width;
+		sum = inline_pen_add(sum, pieces[k].width);
 	}
 	return sum;
 }
@@ -3206,11 +3246,11 @@ inline_run_end(
 	layout_unit sum;
 	size_t k;
 
-	sum = pieces[index].width;
+	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
 		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
 			break;
-		sum += pieces[k].width;
+		sum = inline_pen_add(sum, pieces[k].width);
 	}
 	return k - 1U;
 }
@@ -3281,23 +3321,23 @@ inline_run_hyphenated(
 	if (mark > end)
 		return width;
 	hyphen = pieces[mark].hyphen;
-	if (width + hyphen <= limit)
+	if (inline_pen_add(width, hyphen) <= limit)
 		return width;
 
 	/* The spaces after it stay on its line; a line that ends there anyway, by a break or the content's end, shows no hyphen. */
 	follow = width;
 	for (next = end + 1U; next < count && (pieces[next].space || pieces[next].hangs); next++)
-		follow += pieces[next].width;
+		follow = inline_pen_add(follow, pieces[next].width);
 	if (next >= count || pieces[next].forced_break)
 		return width;
 
 	/* The line goes on past the run into a next one that break-all cuts to fill it, where a letter of it fits. */
-	fills = inline_run_fills(tree, pieces, next, count, limit - follow);
+	room = inline_pen_sub(limit, follow);
+	fills = inline_run_fills(tree, pieces, next, count, room);
 	if (fills) {
 		/* The first text of the next run, after the edges of the boxes it starts in. */
-		room = limit - follow;
 		for (word = next; word + 1U < count && pieces[word].edge != 0; word++)
-			room -= pieces[word].width;
+			room = inline_pen_sub(room, pieces[word].width);
 
 		/* A letter of it that the line takes leaves the soft hyphen inside the line. */
 		if (inline_breaks_all(tree, &pieces[word])) {
@@ -3308,16 +3348,16 @@ inline_run_hyphenated(
 	}
 
 	/* The line goes on past the run when the next one fits, with its own hyphen. */
-	follow += inline_run_width(pieces, next, count, limit - follow);
+	follow = inline_pen_add(follow, inline_run_width(pieces, next, count, inline_pen_sub(limit, follow)));
 	last = inline_run_end(pieces, next, count, limit);
 	mark = inline_hyphen_piece(pieces, next, last + 1U);
 	if (mark <= last)
-		follow += pieces[mark].hyphen;
+		follow = inline_pen_add(follow, pieces[mark].hyphen);
 	if (follow <= limit)
 		return width;
 
 	/* The line would end after the run, with the hyphen. */
-	return width + hyphen;
+	return inline_pen_add(width, hyphen);
 }
 
 /*
@@ -3342,7 +3382,7 @@ inline_run_splits(
 	for (k = index; k < count; k++) {
 		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
 			return 0;
-		sum += pieces[k].width;
+		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
 			return content && inline_breaks_anywhere(tree, &pieces[k]);
 		if (pieces[k].edge == 0)
@@ -3372,7 +3412,7 @@ inline_run_fills(
 	for (k = index; k < count; k++) {
 		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
 			return 0;
-		sum += pieces[k].width;
+		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
 			return inline_breaks_all(tree, &pieces[k]);
 	}
@@ -3445,8 +3485,9 @@ inline_tab_width(
 	struct text_glyph glyph;
 	layout_unit space;
 	layout_unit interval;
-	layout_unit at;
-	layout_unit stops;
+	int64_t at;
+	int64_t stops;
+	int64_t next_stop;
 
 	/* The space's advance, with the spacing after it, makes the stops' interval. */
 	if (text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph) != 0)
@@ -3457,15 +3498,16 @@ inline_tab_width(
 		return 0;
 
 	/* Where the tab starts, from the start edge; the next stop is after it. */
-	at = line_left + x;
+	at = (int64_t)line_left + (int64_t)x;
 	if (box->style->direction == CSS_DIRECTION_RTL)
-		at = box->width - line_left - line_width + x;
-	stops = at / interval;
-	if (at < 0 && at % interval != 0)
+		at = (int64_t)box->width - (int64_t)line_left - (int64_t)line_width + (int64_t)x;
+	stops = at / (int64_t)interval;
+	if (at < 0 && at % (int64_t)interval != 0)
 		stops--;
-	if ((stops + 1) * interval - at < space / 2)
-		stops++;
-	return (stops + 1) * interval - at;
+	next_stop = (stops + 1) * (int64_t)interval;
+	if (next_stop - at < (int64_t)(space / 2))
+		next_stop += (int64_t)interval;
+	return inline_pen_clamp(next_stop - at);
 }
 
 /* Tells whether a box's white-space lets lines wrap. */
@@ -3610,7 +3652,7 @@ inline_split_point(
 	while (offset < piece->length) {
 		/* The cluster: this character and the ones that continue it (and those a ligature from them covers), and the letter-spacing after it. */
 		end = offset;
-		cluster = letter;
+		cluster = inline_pen_clamp(letter);
 		ligature_end = 0;
 		for (;;) {
 			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
@@ -3641,13 +3683,13 @@ inline_split_point(
 				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance += (layout_unit)glyph.advance_units;
+				advance = inline_pen_add(advance, (layout_unit)glyph.advance_units);
 				tail = shaped.tail;
 				more = text_shape_next(&shape, &shaped);
 			}
-			cluster += advance;
+			cluster = inline_pen_add(cluster, advance);
 			if (layout_word_separator(code_point))
-				cluster += word;
+				cluster = inline_pen_add(cluster, word);
 			last = code_point;
 			end += used;
 			if (end >= piece->length)
@@ -3658,9 +3700,9 @@ inline_split_point(
 		}
 
 		/* The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only when it fits. */
-		if ((offset != 0 || (!least && !joined)) && whole + cluster > room)
+		if ((offset != 0 || (!least && !joined)) && (int64_t)whole + (int64_t)cluster > (int64_t)room)
 			break;
-		whole += cluster;
+		whole = inline_pen_add(whole, cluster);
 		offset = end;
 		if (!letters || offset >= piece->length || text_break_letters(last, code_point, layout_break_flags(piece->box->style, piece->box->style->language))) {
 			fit = offset;
@@ -3765,6 +3807,8 @@ inline_build_lines(
 	layout_unit before;
 	layout_unit band;
 	layout_unit close;
+	layout_unit avail;
+	layout_unit run_width;
 	size_t begin;
 	size_t start;
 	size_t index;
@@ -3880,7 +3924,7 @@ inline_build_lines(
 		close = 0;
 		if (clones) {
 			if (!opened) {
-				x += inline_clone_width(pieces, start, 1);
+				x = inline_pen_add(x, inline_clone_width(pieces, start, 1));
 				opened = 1;
 			}
 			if (inline_breaks_all(tree, &pieces[index]))
@@ -3905,18 +3949,20 @@ inline_build_lines(
 		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
 		 * after the content the line has, the line ends before it.
 		 */
-		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && !pieces[index].tab && x + pieces[index].width + close > line_width &&
+		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && !pieces[index].tab &&
+		    (int64_t)x + (int64_t)pieces[index].width + (int64_t)close > (int64_t)line_width &&
 		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
 		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
-			error = inline_split_point(tree, &whole, line_width - x - close, !line_content, &units, &head);
+			avail = inline_pen_sub(line_width, inline_pen_add(x, close));
+			error = inline_split_point(tree, &whole, avail, !line_content, &units, &head);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
 			}
 
 			/* A front part that is all of it, or a character that is too wide for the room beside a float, is left to the rules below. */
-			if (units < whole.length && !(head > line_width - x - close && line_room < box->width && !line_content)) {
+			if (units < whole.length && !(head > avail && line_room < box->width && !line_content)) {
 				before = cursor;
 				if (units == 0) {
 					/* A left edge that the run continues after goes to the next line with what follows it. */
@@ -3962,7 +4008,7 @@ inline_build_lines(
 					inline_undo_note(undo, index, &whole);
 				pieces[index].text += units;
 				pieces[index].length -= units;
-				pieces[index].width -= head;
+				pieces[index].width = inline_pen_sub(pieces[index].width, head);
 				/* The rest starts at a boundary between clusters. */
 				memset(&pieces[index].cluster, 0, sizeof(pieces[index].cluster));
 				if (whole.unit != SIZE_MAX) {
@@ -4060,49 +4106,53 @@ inline_build_lines(
 		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
 		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
-			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
-		if (wraps && !pieces[index].space && x + inline_run_hyphenated(tree, pieces, index, count, line_width - x - close) + close > line_width &&
-		    !inline_run_fills(tree, pieces, index, count, line_width - x - close)) {
-			before = cursor;
-			error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
-			if (error != 0) {
-				wb_vector_release(&lines);
-				return error;
-			}
-			if (retries < 3 && !inline_line_settled(tree, box, &lines, before, line_left, line_width)) {
-				band = ((const struct layout_line *)lines.items)[lines.count - 1U].height;
-				lines.count--;
-				cursor = before;
-				retries++;
-				inline_floats_undo(tree, &walk);
-				index = start;
+			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, inline_pen_sub(line_width, x)), 2);
+		if (wraps && !pieces[index].space) {
+			avail = inline_pen_sub(line_width, inline_pen_add(x, close));
+			run_width = inline_run_hyphenated(tree, pieces, index, count, avail);
+			if ((int64_t)x + (int64_t)run_width + (int64_t)close > (int64_t)line_width &&
+			    !inline_run_fills(tree, pieces, index, count, avail)) {
+				before = cursor;
+				error = inline_finish_line(tree, box, pieces, begin, start, index, rest, lone, bidi, &cursor, &lines, lines.count == 0, line_left, line_width, clones, 1);
+				if (error != 0) {
+					wb_vector_release(&lines);
+					return error;
+				}
+				if (retries < 3 && !inline_line_settled(tree, box, &lines, before, line_left, line_width)) {
+					band = ((const struct layout_line *)lines.items)[lines.count - 1U].height;
+					lines.count--;
+					cursor = before;
+					retries++;
+					inline_floats_undo(tree, &walk);
+					index = start;
+					x = 0;
+					opened = 0;
+					line_content = 0;
+					inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
+					continue;
+				}
+
+				/* The floats that waited go below the line; the next line starts with the word. */
+				error = inline_place_floats(tree, box, floats, &walk, walk.seen, cursor);
+				if (error != 0) {
+					wb_vector_release(&lines);
+					return error;
+				}
+				begin = index;
+				start = index;
+				rest = 0;
 				x = 0;
 				opened = 0;
 				line_content = 0;
+				band = 0;
+				retries = 0;
 				inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 				continue;
 			}
-
-			/* The floats that waited go below the line; the next line starts with the word. */
-			error = inline_place_floats(tree, box, floats, &walk, walk.seen, cursor);
-			if (error != 0) {
-				wb_vector_release(&lines);
-				return error;
-			}
-			begin = index;
-			start = index;
-			rest = 0;
-			x = 0;
-			opened = 0;
-			line_content = 0;
-			band = 0;
-			retries = 0;
-			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
-			continue;
 		}
 
 		/* The piece goes on the line. */
-		x += pieces[index].width;
+		x = inline_pen_add(x, pieces[index].width);
 		if (!pieces[index].space && (pieces[index].edge == 0 || pieces[index].edge == LAYOUT_EDGE_RUBY))
 			line_content = 1;
 		index++;
@@ -4553,7 +4603,7 @@ inline_finish_pieces(
 		fragment->width = pieces[index].width;
 		if (index == hyphenated) {
 			/* The hyphen follows the word's text, so what comes after moves along with it. */
-			fragment->width += pieces[index].hyphen;
+			fragment->width = inline_pen_add(fragment->width, pieces[index].hyphen);
 			fragment->hyphen = 1;
 		}
 
@@ -4582,7 +4632,7 @@ inline_finish_pieces(
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
 			reach[line.fragment_count - 1U].below = fragment->descent;
-			x += pieces[index].width;
+			x = inline_pen_add(x, pieces[index].width);
 			continue;
 		}
 
@@ -4601,7 +4651,7 @@ inline_finish_pieces(
 				reach[line.fragment_count - 1U].above = strut.above;
 			if (strut.below < 0)
 				reach[line.fragment_count - 1U].below = strut.below;
-			x += pieces[index].width;
+			x = inline_pen_add(x, pieces[index].width);
 			continue;
 		}
 
@@ -4634,7 +4684,7 @@ inline_finish_pieces(
 		}
 
 		/* The next piece starts where this one ends. */
-		x += fragment->width;
+		x = inline_pen_add(x, fragment->width);
 	}
 
 	/* The pieces' fragments come before the marker's. */
@@ -4678,7 +4728,7 @@ inline_finish_pieces(
 			}
 
 			/* The character widens the marker. */
-			fragment->width += glyph.advance_units;
+			fragment->width = layout_pen_advance(fragment->width, (layout_unit)glyph.advance_units);
 		}
 
 		/* It ends a space's width before the content's start edge. */
@@ -4690,21 +4740,21 @@ inline_finish_pieces(
 		marker_gap = glyph.advance_units;
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
-		fragment->x = -(fragment->width + marker_gap);
+		fragment->x = -inline_pen_add(fragment->width, marker_gap);
 
 		/* An inside marker starts the line, and the content follows it. */
 		if (box->style->list_style_inside) {
 			layout_unit inside_shift;
 
-			inside_shift = fragment->width + marker_gap;
+			inside_shift = inline_pen_add(fragment->width, marker_gap);
 			if (!marker_rtl) {
 				for (index = 0; index < piece_count; index++)
-					line.fragments[index].x += inside_shift;
+					line.fragments[index].x = inline_pen_add(line.fragments[index].x, inside_shift);
 				fragment->x = 0;
 			} else {
-				fragment->x = x + marker_gap;
+				fragment->x = inline_pen_add(x, marker_gap);
 			}
-			x += inside_shift;
+			x = inline_pen_add(x, inside_shift);
 		}
 
 		/* The font's ascent and descent, which the painting places the glyphs by. */
@@ -4727,7 +4777,7 @@ inline_finish_pieces(
 	if (hang_fragment != SIZE_MAX) {
 		for (index = hang_fragment; index < piece_count; index++) {
 			if (line.fragments[index].edge == 0)
-				hung += line.fragments[index].width;
+				hung = inline_pen_add(hung, line.fragments[index].width);
 		}
 	}
 
@@ -4737,7 +4787,8 @@ inline_finish_pieces(
 	 * growth.  The preserved white space that ends the line does not grow.
 	 */
 	gaps = 0;
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x - hung) {
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline &&
+	    line_width > inline_pen_sub(x, hung)) {
 		for (index = start; index < hang_piece; index++) {
 			if (!inline_dropped_space(tree, pieces, index, trim_from))
 				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
@@ -4746,17 +4797,17 @@ inline_finish_pieces(
 
 	/* A ruby's annotation narrower than its base spreads its characters over it. */
 	ruby_share = 0;
-	if (box->ruby_spread && line_width > x - hung) {
+	if (box->ruby_spread && line_width > inline_pen_sub(x, hung)) {
 		for (index = start; index < hang_piece; index++) {
 			if (!inline_dropped_space(tree, pieces, index, trim_from))
 				gaps += (size_t)inline_justify_gap(pieces, index, hang_piece);
 		}
-		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, line_width - (x - hung), layout_from_px(box->style->font_size));
+		ruby_share = layout_ruby_share(box->style->ruby_align, gaps, inline_pen_sub(line_width, inline_pen_sub(x, hung)), layout_from_px(box->style->font_size));
 		if (ruby_share == 0)
 			gaps = 0;
 	}
 	if (gaps != 0) {
-		room = line_width - (x - hung);
+		room = inline_pen_sub(line_width, inline_pen_sub(x, hung));
 		if (box->ruby_spread)
 			room = ruby_share * (layout_unit)gaps;
 		share = room / (layout_unit)gaps;
@@ -4766,19 +4817,19 @@ inline_finish_pieces(
 		for (index = start; index < end && at < piece_count; index++) {
 			if (pieces[index].forced_break || inline_dropped_space(tree, pieces, index, trim_from))
 				continue;
-			line.fragments[at].x += shift;
+			line.fragments[at].x = inline_pen_add(line.fragments[at].x, shift);
 			if (index < hang_piece && inline_justify_gap(pieces, index, hang_piece)) {
 				grow = share;
 				if (room > 0) {
 					grow++;
 					room--;
 				}
-				line.fragments[at].width += grow;
-				shift += grow;
+				line.fragments[at].width = inline_pen_add(line.fragments[at].width, grow);
+				shift = inline_pen_add(shift, grow);
 			}
 			at++;
 		}
-		x += shift;
+		x = inline_pen_add(x, shift);
 	}
 
 	/*
@@ -4786,22 +4837,22 @@ inline_finish_pieces(
 	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
 	 */
 	if (hang_fragment != SIZE_MAX) {
-		limit = x - hung;
+		limit = inline_pen_sub(x, hung);
 		if (limit < line_width)
 			limit = line_width;
 		if (x > limit) {
-			shift = x - limit;
+			shift = inline_pen_sub(x, limit);
 			for (index = piece_count; index > hang_fragment && shift > 0; index--) {
 				fragment = &line.fragments[index - 1U];
 				if (fragment->edge != 0)
 					continue;
 				grow = fragment->width < shift ? fragment->width : shift;
-				fragment->width -= grow;
+				fragment->width = inline_pen_sub(fragment->width, grow);
 				fragment->hang = grow;
-				shift -= grow;
+				shift = inline_pen_sub(shift, grow);
 			}
 			for (index = hang_fragment + 1U; index < piece_count; index++)
-				line.fragments[index].x = line.fragments[index - 1U].x + line.fragments[index - 1U].width;
+				line.fragments[index].x = inline_pen_add(line.fragments[index - 1U].x, line.fragments[index - 1U].width);
 			x = limit;
 		}
 	}
@@ -4855,7 +4906,7 @@ inline_finish_pieces(
 	aligned_width = x;
 	if (aligned_width < 0)
 		aligned_width = 0;
-	room = line_width - aligned_width;
+	room = inline_pen_sub(line_width, aligned_width);
 	line.left = line_left;
 	align = box->style->text_align;
 	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {
@@ -4881,16 +4932,16 @@ inline_finish_pieces(
 
 	/* The room goes half to each side, or all to the left (a right-to-left line too long for it overflows to the left). */
 	if (room > 0 && align == CSS_TEXT_ALIGN_CENTER)
-		line.left = line_left + room / 2;
+		line.left = inline_pen_add(line_left, room / 2);
 	if (align == CSS_TEXT_ALIGN_RIGHT)
-		line.left = line_left + room;
+		line.left = inline_pen_add(line_left, room);
 
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
 	if (has_marker && marker_rtl) {
 		if (box->style->list_style_inside)
-			line.fragments[piece_count].x = x - line.fragments[piece_count].width;
+			line.fragments[piece_count].x = inline_pen_sub(x, line.fragments[piece_count].width);
 		else
-			line.fragments[piece_count].x = (line_left + line_width + marker_gap) - line.left;
+			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(inline_pen_add(line_left, line_width), marker_gap), line.left);
 	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
@@ -5775,7 +5826,7 @@ inline_clone_width(
 			continue;
 		if (inline_clone_own(pieces, at, node, edge))
 			continue;
-		sum += inline_edge_width(node, edge);
+		sum = inline_pen_add(sum, inline_edge_width(node, edge));
 	}
 	return sum;
 }
@@ -5853,7 +5904,7 @@ inline_place_edges(
 			line->fragments[at] = moving;
 			for (; first <= last; first++) {
 				line->fragments[first].x = x;
-				x += line->fragments[first].width;
+				x = inline_pen_add(x, line->fragments[first].width);
 			}
 			moved = 1;
 		}
@@ -6842,7 +6893,7 @@ inline_reorder(
 	for (index = 0; index < count; index++) {
 		line->fragments[index] = copy[index];
 		line->fragments[index].x = x;
-		x += line->fragments[index].width;
+		x = inline_pen_add(x, line->fragments[index].width);
 	}
 	free(copy);
 	free(order);
@@ -7958,11 +8009,12 @@ inline_meet_floats(
 		if (content) {
 			for (back = index; back > start && (pieces[back - 1U].space || pieces[back - 1U].edge != 0); back--) {
 				if (pieces[back - 1U].space)
-					x -= pieces[back - 1U].width;
+					x = inline_pen_sub(x, pieces[back - 1U].width);
 			}
-			outer = side->margin[CSS_LEFT] + side->border[CSS_LEFT] + side->padding[CSS_LEFT] + side->width +
-			    side->padding[CSS_RIGHT] + side->border[CSS_RIGHT] + side->margin[CSS_RIGHT];
-			if (x + outer > line_width || layout_float_floor(tree, side->style->clear) > cursor)
+			outer = inline_pen_clamp((int64_t)side->margin[CSS_LEFT] + (int64_t)side->border[CSS_LEFT] +
+			    (int64_t)side->padding[CSS_LEFT] + (int64_t)side->width +
+			    (int64_t)side->padding[CSS_RIGHT] + (int64_t)side->border[CSS_RIGHT] + (int64_t)side->margin[CSS_RIGHT]);
+			if ((int64_t)x + (int64_t)outer > (int64_t)line_width || layout_float_floor(tree, side->style->clear) > cursor)
 				continue;
 		}
 		error = layout_place_float(tree, side, cursor, box->width);
@@ -8151,9 +8203,19 @@ inline_tab_interval(
 	const struct css_style *style,
 	layout_unit space)
 {
+	double scaled;
+
 	if (style->tab_size.unit == CSS_UNIT_PX)
-		return layout_from_px(style->tab_size.value);
-	return (layout_unit)((float)(space + layout_letter_spacing(style) + layout_word_spacing(style)) * style->tab_size.value);
+		return inline_pen_clamp(layout_from_px(style->tab_size.value));
+	scaled = ((double)space + (double)layout_letter_spacing(style) + (double)layout_word_spacing(style)) *
+	    (double)style->tab_size.value;
+	if (scaled != scaled)
+		return 0;
+	if (scaled >= (double)LAYOUT_PEN_MAX)
+		return LAYOUT_PEN_MAX;
+	if (scaled <= -(double)LAYOUT_PEN_MAX)
+		return -LAYOUT_PEN_MAX;
+	return (layout_unit)scaled;
 }
 
 /* Tells whether a character is a word separator, which the word-spacing follows (CSS Text: the space, the no-break space and five others). */
@@ -8377,6 +8439,7 @@ inline_decoration_add(
 	struct inline_decoration_work *found;
 	layout_unit start;
 	layout_unit end;
+	layout_unit frag_end;
 	size_t capacity;
 	size_t at;
 	int error;
@@ -8413,13 +8476,14 @@ inline_decoration_add(
 
 	/* Its span grows to hold the fragment. */
 	start = found->record.x;
-	end = found->record.x + found->record.width;
+	end = inline_pen_add(found->record.x, found->record.width);
 	if (fragment->x < start)
 		start = fragment->x;
-	if (fragment->x + fragment->width > end)
-		end = fragment->x + fragment->width;
+	frag_end = inline_pen_add(fragment->x, fragment->width);
+	if (frag_end > end)
+		end = frag_end;
 	found->record.x = start;
-	found->record.width = end - start;
+	found->record.width = inline_pen_sub(end, start);
 	if (fragment->box == node && (fragment->edge == 1 || fragment->edge == 2)) {
 		if (inline_edge_left(node, fragment->edge))
 			found->record.has_left = 1;

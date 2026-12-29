@@ -3523,6 +3523,75 @@ ml_sync_release(
 	UNUSED_PARAMETER(result);
 }
 
+/* The window's resizable panes, which these scenarios do not use. */
+void
+pn_drawn(
+	struct pn_panes *panes,
+	uint64_t started_us,
+	uint64_t ended_us,
+	int whole)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(started_us);
+	UNUSED_PARAMETER(ended_us);
+	UNUSED_PARAMETER(whole);
+}
+
+int
+pn_wait(
+	const struct pn_panes *panes,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(now_us);
+	return -1;
+}
+
+unsigned
+pn_tick(
+	struct pn_panes *panes,
+	struct kl_ui *ui,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(ui);
+	UNUSED_PARAMETER(now_us);
+	return 0U;
+}
+
+int
+pn_take_report(
+	struct pn_panes *panes,
+	struct pn_report *report)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(report);
+	return 0;
+}
+
+void
+pn_keep_load(
+	struct pn_panes *panes,
+	const char *app)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(app);
+}
+
+int
+pn_keep_save(
+	struct pn_panes *panes,
+	const char *app,
+	uint64_t now_us,
+	int all)
+{
+	UNUSED_PARAMETER(panes);
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(now_us);
+	UNUSED_PARAMETER(all);
+	return 0;
+}
+
 #define main mailer_app_main
 #include "userland/desktop/mailer/main.c"
 #undef main

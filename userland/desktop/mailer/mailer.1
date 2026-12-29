@@ -5,6 +5,8 @@ mailer \- mail client of the desktop
 \fBmailer\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR]
 .SH DESCRIPTION
 \fBmailer\fR reads and sends mail with IMAP and SMTP accounts, in a window of the desktop. The File menu has New Message (\fBCtrl+N\fR), Get Mail, Add Account and Quit (\fBCtrl+Q\fR); the Message menu has Send, Reply, Reply All, Forward, Archive and Delete. The accounts are read at the start; a thread gets the mail of each (a new account's right after its sign\-in) and waits for new mail. A new message is announced as a notification, and its sign\-in code is told to the compositor, which tells the readers that the user allows (the browser, when the setting \fBmail.codes.browser\fR of the desktop is on). A message in the Trash is deleted for good. Edit Account changes or removes an account (its new settings are tried first). A server whose certificate does not verify is named with its fingerprint, and the user may trust it (the fingerprint is kept with the account). The messages are held in memory while the program runs; the words of a message are never written to the log.
+.PP
+In a window wide enough to show the folders, the list and the message side by side, dragging the gap between panes with the pointer or a finger resizes the folders pane and the message list. Double\-clicking or double\-tapping a gap resets that pane to its default width. With the keyboard, \fBTab\fR moves focus to each gap in turn; \fBLeft\fR and \fBRight\fR move the border by 8 logical units (40 with \fBShift\fR), \fBHome\fR and \fBEnd\fR move it to its minimum and maximum, \fBEnter\fR or \fBSpace\fR resets the pane to its default width, and \fBEscape\fR leaves the gap. Chosen widths are kept in \fI~/.config/keiland/mailer.conf\fR (\fBpane.folders\fR and \fBpane.messages\fR).
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
@@ -15,7 +17,7 @@ Close the window after this many seconds, as if it were closed. It is for tests.
 .SH FILES
 .TP
 ~/.config/keiland/mailer.conf
-The accounts, except the passwords: an \fBaccount\fR line starts each account, and \fBkey=value\fR lines follow (\fBname\fR, \fBaddress\fR, \fBuser\fR, \fBimap\fR, \fBsmtp\fR, and \fBimap_pin\fR and \fBsmtp_pin\fR for the certificates the user trusts although they do not verify).
+The accounts, except the passwords: an \fBaccount\fR line starts each account, and \fBkey=value\fR lines follow (\fBname\fR, \fBaddress\fR, \fBuser\fR, \fBimap\fR, \fBsmtp\fR, and \fBimap_pin\fR and \fBsmtp_pin\fR for the certificates the user trusts although they do not verify). Also holds user\-chosen pane widths (\fBpane.folders\fR and \fBpane.messages\fR).
 .TP
 ~/.config/keiland/mailer\-accounts
 The legacy plain\-text password file (mode 0600, one \fBaddress\fR\fITAB\fR\fBpassword\fR line for each account). Passwords are kept by \fBaccountd\fR(8) under labels of the form \fBmail \fR\fIaddress\fR; as each account is loaded, its entry in this file is moved to \fBaccountd\fR(8) and removed from this file (the file is removed once its last line moves). On a system without \fBaccountd\fR(8), this file is still used. Removing the plain\-text file does not erase old blocks that may remain on a solid\-state drive.

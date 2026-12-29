@@ -152,6 +152,13 @@ struct form_place {
 	int outside;
 };
 
+/* Where a control's selection stood, against which an edit's selectionchange is decided. */
+struct form_selection {
+	size_t anchor;
+	size_t caret;
+	int backward;
+};
+
 /*
  * The keys a text control acts on.  The table is constant for the life of
  * the program and ends with a NULL name.
@@ -231,7 +238,8 @@ static int form_remove_around(struct page *page, struct dom_element *element, ui
 static int form_compose_finish(struct page *page, struct dom_element *element);
 static int form_edit(struct page *page, struct dom_element *element, int edit);
 static int form_before(struct page *page, struct dom_element *element, const char *input_type, const struct wb_units *data, int composing, int *canceled);
-static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length, int composing);
+static int form_changed(struct page *page, struct dom_element *element, const char *input_type, const uint16_t *data, size_t length, int composing, const struct form_selection *stood);
+static void form_selection_note(const struct dom_element *element, struct form_selection *selection);
 static int form_reachable(struct page *page, const struct dom_element *element);
 static int form_types(const struct dom_element *element);
 static int form_holds_text(const struct dom_element *element);
@@ -438,6 +446,7 @@ page_control_delete(
 {
 	struct dom_control *control;
 	struct wb_units value;
+	struct form_selection stood;
 	const char *input_type;
 	size_t caret;
 	size_t start;
@@ -506,6 +515,7 @@ page_control_delete(
 	}
 
 	/* Removes the range and updates the control value when non-empty. */
+	form_selection_note(element, &stood);
 	changed = 0;
 	if (end > start) {
 		error = form_replace(page, element, forward ? BIND_EDIT_FORWARD : BIND_EDIT_BACKWARD, &value, start, end, NULL, 0);
@@ -527,7 +537,7 @@ page_control_delete(
 		input_type = "deleteContentBackward";
 		if (forward)
 			input_type = "deleteContentForward";
-		error = form_changed(page, element, input_type, NULL, 0, 0);
+		error = form_changed(page, element, input_type, NULL, 0, 0, &stood);
 		if (error != 0)
 			return error;
 	}
@@ -820,10 +830,14 @@ page_control_history_input(
 	struct dom_element *element,
 	const char *input_type)
 {
+	struct form_selection stood;
 	int error;
 
+	/* The restore told the selection it put back, so none is told again here. */
+	form_selection_note(element, &stood);
+
 	/* The event, which carries no data. */
-	error = form_changed(page, element, input_type, NULL, 0, 0);
+	error = form_changed(page, element, input_type, NULL, 0, 0, &stood);
 	if (error != 0)
 		return error;
 
@@ -1746,10 +1760,11 @@ page_compose_context(
 	*hints = 0U;
 	element = page_text_element(page);
 	if (element == NULL) {
-		/* An editing host: its text is not told; its inputmode is, and it may have several lines. */
+		/* An editing host: the run of text around its caret, its inputmode, and it may have several lines. */
 		element = page_editing_host(page);
 		if (element == NULL)
 			return 0;
+		page_editing_context(page, element, text, caret);
 		(void)form_mode_purpose(element, purpose);
 		*hints = PAGE_HINT_MULTILINE;
 		return 1;
@@ -2465,6 +2480,7 @@ form_compose_update(
 	size_t cursor_units)
 {
 	struct dom_control *control;
+	struct form_selection stood;
 	int canceled;
 	int refused;
 	int goes;
@@ -2472,6 +2488,7 @@ form_compose_update(
 
 	/* The first text starts a composition; a later one replaces what is composed, which is selected meanwhile as the browsers have it. */
 	control = element->control;
+	form_selection_note(element, &stood);
 	if (!control->composing) {
 		error = form_compose_start(page, element);
 	} else {
@@ -2510,7 +2527,7 @@ form_compose_update(
 			error = form_offer(page, element, composed, &refused);
 		goes = form_compose_goes(page, element);
 		if (error == 0 && goes) {
-			error = form_changed(page, element, "insertCompositionText", NULL, 0, 1);
+			error = form_changed(page, element, "insertCompositionText", NULL, 0, 1, &stood);
 			if (error == 0)
 				error = form_compose_over(page, element);
 		}
@@ -2518,7 +2535,7 @@ form_compose_update(
 	}
 
 	/* The page hears of the change. */
-	error = form_changed(page, element, "insertCompositionText", composed->data, composed->length, 1);
+	error = form_changed(page, element, "insertCompositionText", composed->data, composed->length, 1, &stood);
 	if (error != 0)
 		return error;
 
@@ -2933,6 +2950,7 @@ form_compose_enter(
 {
 	static const uint16_t empty_unit[1] = { 0 };
 	struct wb_units fit;
+	struct form_selection stood;
 	const uint16_t *data;
 	size_t start;
 	size_t end;
@@ -2943,6 +2961,7 @@ form_compose_enter(
 	int error;
 
 	/* What was composed is selected; the page hears of the text, then of the edit, with the whole of it. */
+	form_selection_note(element, &stood);
 	error = form_compose_select(page, element);
 	if (error == 0)
 		error = form_compose_told(page, element, text);
@@ -2988,7 +3007,7 @@ form_compose_enter(
 		data = fit.data;
 		if (fit.length == 0)
 			data = empty_unit;
-		error = form_changed(page, element, "insertCompositionText", data, fit.length, 1);
+		error = form_changed(page, element, "insertCompositionText", data, fit.length, 1, &stood);
 	}
 	wb_units_release(&fit);
 	if (error != 0)
@@ -3165,6 +3184,7 @@ form_remove_around(
 {
 	struct dom_control *control;
 	struct dom_element *composes;
+	struct form_selection stood;
 	const char *kind;
 	int canceled;
 	int changed;
@@ -3186,6 +3206,7 @@ form_remove_around(
 		return 0;
 
 	/* What is selected, then the bytes around the caret. */
+	form_selection_note(element, &stood);
 	error = form_cut_selection(page, element, BIND_EDIT_AROUND, &cut);
 	if (error != 0)
 		return error;
@@ -3196,7 +3217,7 @@ form_remove_around(
 		return 0;
 
 	/* The page hears of the change. */
-	error = form_changed(page, element, kind, NULL, 0, 0);
+	error = form_changed(page, element, kind, NULL, 0, 0, &stood);
 	if (error != 0)
 		return error;
 
@@ -4047,6 +4068,7 @@ form_insert(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
+	struct form_selection stood;
 	size_t caret;
 	size_t end;
 	int edit;
@@ -4100,6 +4122,7 @@ form_insert(
 	}
 
 	/* The new value: the part before the caret, the text, the part after, the caret after the text. */
+	form_selection_note(element, &stood);
 	error = form_replace(page, element, edit, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
@@ -4112,13 +4135,13 @@ form_insert(
 
 	/* The page hears of the change: a line break, the text put in, or only what was selected taken away. */
 	if (how == FORM_TEXT_PASTED) {
-		error = form_changed(page, element, "insertFromPaste", typed.data, typed.length, 0);
+		error = form_changed(page, element, "insertFromPaste", typed.data, typed.length, 0, &stood);
 	} else if (typed.length == 0) {
-		error = form_changed(page, element, "deleteContentBackward", NULL, 0, 0);
+		error = form_changed(page, element, "deleteContentBackward", NULL, 0, 0, &stood);
 	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
-		error = form_changed(page, element, "insertLineBreak", NULL, 0, 0);
+		error = form_changed(page, element, "insertLineBreak", NULL, 0, 0, &stood);
 	} else {
-		error = form_changed(page, element, "insertText", typed.data, typed.length, 0);
+		error = form_changed(page, element, "insertText", typed.data, typed.length, 0, &stood);
 	}
 	wb_units_release(&typed);
 	if (error != 0)
@@ -4252,6 +4275,7 @@ form_exec_insert_chunk(
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
+	struct form_selection stood;
 	size_t caret;
 	size_t end;
 	size_t inserted;
@@ -4298,6 +4322,7 @@ form_exec_insert_chunk(
 	}
 
 	/* Writes the new value and collapses the caret after the inserted text. */
+	form_selection_note(element, &stood);
 	inserted = typed.length;
 	error = form_replace(page, element, is_newline ? BIND_EDIT_LINE_BREAK : BIND_EDIT_INSERT, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
@@ -4316,7 +4341,7 @@ form_exec_insert_chunk(
 	} else {
 		event_data = empty_unit;
 	}
-	error = form_changed(page, element, "insertText", event_data, inserted, 0);
+	error = form_changed(page, element, "insertText", event_data, inserted, 0, &stood);
 	wb_units_release(&typed);
 	if (error != 0)
 		return error;
@@ -4332,6 +4357,7 @@ form_cut(
 	struct dom_element *element,
 	int script)
 {
+	struct form_selection stood;
 	int canceled;
 	int changed;
 	int keeps;
@@ -4350,13 +4376,14 @@ form_cut(
 		return 0;
 
 	/* The selection goes, and the page hears of it. */
+	form_selection_note(element, &stood);
 	error = form_cut_selection(page, element, BIND_EDIT_CUT, &changed);
 	if (error != 0)
 		return error;
 	form_textarea_reveal(page, element);
 	if (!changed)
 		return 0;
-	error = form_changed(page, element, "deleteByCut", NULL, 0, 0);
+	error = form_changed(page, element, "deleteByCut", NULL, 0, 0, &stood);
 	if (error != 0)
 		return error;
 
@@ -4411,6 +4438,7 @@ form_edit(
 {
 	struct dom_control *control;
 	struct wb_units value;
+	struct form_selection stood;
 	const char *removal;
 	size_t caret;
 	size_t start;
@@ -4506,6 +4534,7 @@ form_edit(
 	}
 
 	/* A removal takes the range out, and the caret stays at its start. */
+	form_selection_note(element, &stood);
 	changed = 0;
 	if (end > start) {
 		error = form_replace(page, element, form_undo_kind(pressed), &value, start, end, NULL, 0);
@@ -4525,7 +4554,7 @@ form_edit(
 
 	/* A removal is a change the page hears of. */
 	if (changed) {
-		error = form_changed(page, element, removal, NULL, 0, 0);
+		error = form_changed(page, element, removal, NULL, 0, 0, &stood);
 		if (error != 0)
 			return error;
 	}
@@ -5165,7 +5194,11 @@ form_before(
 	return 0;
 }
 
-/* Tells the page that a text control's value changed: it is painted again, and it gets input, an InputEvent of the edit. */
+/*
+ * Tells the page that a text control's value changed: it is painted again, it
+ * gets selectionchange after the task when the edit left the selection
+ * elsewhere than stood says, and it gets input, an InputEvent of the edit.
+ */
 static int
 form_changed(
 	struct page *page,
@@ -5173,10 +5206,12 @@ form_changed(
 	const char *input_type,
 	const uint16_t *data,
 	size_t length,
-	int composing)
+	int composing,
+	const struct form_selection *stood)
 {
 	struct bind_input input;
 	struct bind_window *window;
+	struct form_selection after;
 	int canceled;
 	int skipped;
 	int error;
@@ -5184,8 +5219,16 @@ form_changed(
 	/* The control is painted again with its new value. */
 	page->focus_generation++;
 
-	/* The page is told when somebody hears it. */
+	/* A selection the edit moved is told, whether or not anybody hears input. */
 	window = page_input_window(page, &element->node);
+	form_selection_note(element, &after);
+	if (after.anchor != stood->anchor || after.caret != stood->caret || after.backward != stood->backward) {
+		error = bind_text_selection_tell(window, element, BIND_TEXT_TELL_CHANGED);
+		if (error != 0)
+			return error;
+	}
+
+	/* input is told when somebody hears it. */
 	skipped = bind_event_skip(window, &element->node, "input");
 	if (skipped)
 		return 0;
@@ -5203,6 +5246,24 @@ form_changed(
 
 	/* Succeeded: the page heard of it. */
 	return 0;
+}
+
+/* Notes where a text control's selection stands (all zero for an element that holds no control's state). */
+static void
+form_selection_note(
+	const struct dom_element *element,
+	struct form_selection *selection)
+{
+	const struct dom_control *control;
+
+	/* Nothing held is a caret at the start. */
+	memset(selection, 0, sizeof(*selection));
+	control = element->control;
+	if (control == NULL)
+		return;
+	selection->anchor = control->anchor;
+	selection->caret = control->caret;
+	selection->backward = control->backward;
 }
 
 /* Gives the purpose an element's inputmode says, when it says one; returns 0 and leaves *purpose otherwise. */
@@ -7542,9 +7603,67 @@ page_select_skip(
 	return (struct dom_element *)seen;
 }
 
-/* Tells whether the label of an option begins with the typed units: an ASCII letter in either case, any other unit the same. */
-static int
-form_label_begins(
+/*
+ * Adds the character a key typed to the text being typed at a select (a pause
+ * of a second starts it again), and reports what to look for: the first
+ * length units of page->select_typed, and repeated when it is one character
+ * typed over again (the options beginning with it then come in turn).
+ * Returns 0 when the text is not one printable character.
+ */
+int
+page_select_typed(
+	struct page *page,
+	const char *text,
+	size_t *length,
+	int *repeated)
+{
+	uint32_t code_point;
+	size_t capacity;
+	size_t index;
+
+	*length = 0;
+	*repeated = 0;
+
+	/* One printable character is typed (a control character is not text). */
+	if (text == NULL || text[0] == '\0')
+		return 0;
+	if (wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return 0;
+
+	/* A pause ends the text typed so far; the character joins it as UTF-16 units (what does not fit is dropped). */
+	capacity = sizeof(page->select_typed) / sizeof(page->select_typed[0]);
+	if (page->now - page->select_typed_at > 1000.0)
+		page->select_typed_length = 0;
+	if (code_point >= 0x10000U) {
+		if (page->select_typed_length + 2U <= capacity) {
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xd800U + ((code_point - 0x10000U) >> 10));
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xdc00U + ((code_point - 0x10000U) & 0x3ffU));
+		}
+	} else if (page->select_typed_length < capacity) {
+		page->select_typed[page->select_typed_length++] = (uint16_t)code_point;
+	}
+	page->select_typed_at = page->now;
+
+	/* The same character typed over again is one character of text, searched from the next option. */
+	*length = page->select_typed_length;
+	*repeated = *length > 0U;
+	for (index = 1; index < *length; index++) {
+		if (page->select_typed[index] != page->select_typed[0])
+			*repeated = 0;
+	}
+	if (*repeated)
+		*length = 1;
+
+	/* Succeeded: there is something to look for. */
+	return *length != 0U;
+}
+
+/*
+ * Tells whether the label of an option begins with the typed units: an ASCII
+ * letter in either case, any other unit the same.
+ */
+int
+page_select_label_begins(
 	const struct dom_element *option,
 	const uint16_t *typed,
 	size_t length)
@@ -7589,9 +7708,6 @@ page_select_typeahead(
 	const char *text)
 {
 	struct dom_node *row;
-	uint32_t code_point;
-	size_t capacity;
-	size_t index;
 	size_t count;
 	size_t start;
 	size_t number;
@@ -7599,37 +7715,11 @@ page_select_typeahead(
 	unsigned pass;
 	int nested;
 	int repeated;
+	int typed;
 
-	/* One printable character is typed (a control character is not text). */
-	if (text == NULL || text[0] == '\0')
-		return NULL;
-	if (wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) == 0U || code_point < 0x20U || code_point == 0x7fU)
-		return NULL;
-
-	/* A pause ends the text typed so far; the character joins it as UTF-16 units (what does not fit is dropped). */
-	capacity = sizeof(page->select_typed) / sizeof(page->select_typed[0]);
-	if (page->now - page->select_typed_at > 1000.0)
-		page->select_typed_length = 0;
-	if (code_point >= 0x10000U) {
-		if (page->select_typed_length + 2U <= capacity) {
-			page->select_typed[page->select_typed_length++] = (uint16_t)(0xd800U + ((code_point - 0x10000U) >> 10));
-			page->select_typed[page->select_typed_length++] = (uint16_t)(0xdc00U + ((code_point - 0x10000U) & 0x3ffU));
-		}
-	} else if (page->select_typed_length < capacity) {
-		page->select_typed[page->select_typed_length++] = (uint16_t)code_point;
-	}
-	page->select_typed_at = page->now;
-
-	/* The same character typed over again is one character of text, searched from the next option. */
-	length = page->select_typed_length;
-	repeated = length > 0U;
-	for (index = 1; index < length; index++) {
-		if (page->select_typed[index] != page->select_typed[0])
-			repeated = 0;
-	}
-	if (repeated)
-		length = 1;
-	if (length == 0U)
+	/* The text typed so far with this character. */
+	typed = page_select_typed(page, text, &length, &repeated);
+	if (!typed)
 		return NULL;
 
 	/* How many options can be chosen, and how many of them come before from. */
@@ -7655,7 +7745,7 @@ page_select_typeahead(
 			if (!page_option_choosable(page, row))
 				continue;
 			if (((pass == 0U && number >= start) || (pass == 1U && number < start)) &&
-			    form_label_begins((const struct dom_element *)row, page->select_typed, length))
+			    page_select_label_begins((const struct dom_element *)row, page->select_typed, length))
 				return (struct dom_element *)row;
 			number++;
 		}
@@ -7666,7 +7756,7 @@ page_select_typeahead(
 /*
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
- * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up do nothing here,
+ * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up open the picker,
  * and do not reach the page's scrolling or activation either.  A list box takes the keys that move its selection
  * (form_list_box_key).  *handled says the key was the select's.
  */
@@ -7699,11 +7789,11 @@ page_select_key(
 		return error;
 	}
 
-	/* Alt with Down or Up is the menu's opening (it does nothing yet); any other key with Ctrl, Alt or Meta is the program's. */
+	/* Alt with Down or Up opens the menu; any other key with Ctrl, Alt or Meta is the program's. */
 	if ((modifiers & BIND_MOD_ALT) != 0U && (modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) == 0U &&
 	    (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0)) {
 		*handled = 1;
-		return 0;
+		return page_picker_open(page, select);
 	}
 	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return 0;
@@ -7725,13 +7815,14 @@ page_select_key(
 	} else if (strcmp(key, "End") == 0) {
 		how = PAGE_SELECT_LAST;
 	} else if (strcmp(key, "Enter") == 0) {
+		/* Enter opens the menu (it does not submit the form). */
 		*handled = 1;
-		return 0;
+		return page_picker_open(page, select);
 	} else if (strcmp(key, " ") == 0) {
-		/* Space is a character of the text typed while one is being typed, and nothing otherwise (it must not scroll the page). */
+		/* Space is a character of the text typed while one is being typed, and opens the menu otherwise (it must not scroll the page). */
 		if (page->select_typed_length == 0U || page->now - page->select_typed_at > 1000.0) {
 			*handled = 1;
-			return 0;
+			return page_picker_open(page, select);
 		}
 		typing = 1;
 	} else if (text != NULL && text[0] != '\0' &&

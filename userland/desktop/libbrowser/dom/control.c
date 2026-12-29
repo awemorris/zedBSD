@@ -800,11 +800,12 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units, those before the user's edits and the text being composed and the one last told of, then the state. */
+	/* The value's units, those before the user's edits and the text being composed and the one last told of, the fields of a date, then the state. */
 	wb_units_release(&element->control->value);
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->compose_replaced);
 	wb_units_release(&element->control->composed);
+	free(element->control->datetime);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
 	free(element->control);

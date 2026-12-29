@@ -521,6 +521,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.layout_waiting = parent->host.layout_waiting;
 		host.user_states_settle = parent->host.user_states_settle;
 		host.pseudo_box = parent->host.pseudo_box;
 		host.grid_tracks = parent->host.grid_tracks;
@@ -635,6 +636,10 @@ bind_frame_install(
 		/* And stops what its document still does once it is parsed. */
 		host.stop_parser = parent->host.stop_parser;
 
+		/* And handles javascript: URLs for this frame and its nested iframes. */
+		host.frame_script = parent->host.frame_script;
+		host.frame_made = parent->host.frame_made;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;
@@ -713,6 +718,7 @@ bind_frame_install(
 		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
+		bind_window_set_window_fullscreen(made, parent->window_fullscreen);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);

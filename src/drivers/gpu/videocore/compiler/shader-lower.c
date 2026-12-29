@@ -25,6 +25,16 @@ static int arithmetic_operation(enum drv_gpu_shader_ir_op operation, enum bcm271
 static void retire_values(struct bcm2711_shader_compiler *compiler);
 
 /*
+ * Reports the SPIR-V frontend feature flags supported by V3D 4.2.
+ */
+uint32_t
+bcm2711_shader_spirv_features(void)
+{
+	/* Indirect uniform block reads have no 4.2 lowering; keep the base set alone. */
+	return BCM2711_SHADER_SPIRV_FEATURES;
+}
+
+/*
  * Lowers checked scalar instructions into a conservatively scheduled native graphics program.
  */
 int
@@ -44,6 +54,7 @@ bcm2711_shader_lower(
 		case DRV_GPU_IR_LOAD_STORAGE:
 		case DRV_GPU_IR_STORE_STORAGE:
 		case DRV_GPU_IR_STORAGE_SIZE:
+		case DRV_GPU_IR_LOAD_UBO_INDIRECT:
 		case DRV_GPU_IR_ATOMIC:
 		case DRV_GPU_IR_LOOP_BEGIN:
 		case DRV_GPU_IR_LOOP_END:

@@ -143,3 +143,83 @@ sequences):
    `Africa/Cairo`'s `M10.5.4/24`, which crosses month boundaries on five-Thursday
    Octobers) is expanded into `RDATE` transitions through the end of 2100 in
    the same tuple groups instead of emitting an approximate `RRULE`.
+
+## Repeating events
+
+### Rules
+
+`userland/desktop/calendar/core/recur.[ch]` reads one `RRULE` value into a
+`ce_rule`, writes it back in a fixed order (`FREQ`, `UNTIL` or `COUNT`,
+`INTERVAL`, `WKST`, `BYMONTH`, `BYWEEKNO`, `BYYEARDAY`, `BYMONTHDAY`,
+`BYDAY`, `BYSETPOS`, defaults left out), and lists the turns of a series over a
+range.
+
+`FREQ` of `DAILY`, `WEEKLY`, `MONTHLY` and `YEARLY` is understood, with all
+the date parts.  Anything else marks the rule *strange*: hourly and finer
+frequencies, `BYHOUR`, `BYMINUTE` or `BYSECOND` that differ from the start,
+unknown parts, repeated parts, values out of range, and combinations RFC 5545
+forbids.  A series with one strange rule shows only `DTSTART` and its `RDATE`
+turns and reports `CE_PARTLY_STRANGE`; its rule text is never rewritten.
+
+The turns are the union of `DTSTART`, the rules (at most four), and `RDATE`,
+given once each in time order, minus the excluded names (`EXDATE` and the
+changed turns).  `DTSTART` is always the first turn and counts as one for
+`COUNT`.  A date that does not exist (the 31st of a short month) is skipped,
+and so is a time the zone's clock jumps over; neither counts.  A time that
+happens twice is the earlier one.
+
+A turn is named by its clock in the series' zone (`20261229T100000`, or
+`20261229` for an all-day series).  The turn before a named turn and the number
+of turns before it are counted over the whole series, including removed and
+changed turns.
+
+`UNTIL` is inclusive: an all-day series compares dates only; a timed series
+with a date `UNTIL` runs to the end of that day, with a local time it compares
+the series' clock, and with a `Z` time it compares moments.
+
+One call examines at most 200,000 days and gives at most 10,000 turns, and
+reports `CE_PARTLY_LIMIT` when it stops early.  A rule without `COUNT` starts
+two periods before the range, on its own interval.
+
+### Events and series
+
+`event.[ch]` holds one series, or one event, as a `ce_group`: the master, its
+rules and their texts, the added dates, the removed turns' names, and the
+changed turns.  Groups are never changed in place; a change or removal gives a
+new group.
+
+There are three reaches:
+
+- **One turn**: a changed turn (a copy of the master standing at the turn) is
+  made and edited, or the turn's name is removed.
+- **This and later**: the old series gets an `UNTIL` at the turn before; a new
+  series with a new `UID` starts at the named turn (`COUNT` is reduced by the
+  turns before it) and is then changed as a whole.  From the first turn on
+  this is the same as all.  Series with other people, with two or more rules,
+  with a strange rule, in an unknown zone, or parted at a turn that only an
+  `RDATE` gives are refused (`ENOTSUP`); removal of later turns is not.
+- **All**: the start moves as far as the opened turn moved; `UNTIL`, added and
+  removed dates, the names of changed turns and the changed turns left at
+  their own time move with it.  A rule's single weekday, month day or month
+  follows a moved day, and an `UNTIL` of a monthly or yearly rule moves to the
+  last turn of the same period.  A changed turn keeps what it made its own.
+
+## What a change does to a file
+
+`event-ics.c` reads the `VEVENT` and `VJOURNAL` components into groups by
+`UID`, and writes a change as the difference between the group as it was read
+and the group as it should be.  A component is found again by the content of
+its group; a file that no longer holds what was read gives `ESTALE`.
+
+- Only lines whose value differs are written, keeping their parameters.  Lines
+  nobody reads (attachments, `X-` properties, other alarms' kinds, scheduling
+  lines) keep their bytes.  An unchanged group leaves the file unchanged.
+- A changed component gets `DTSTAMP` and `LAST-MODIFIED`; `SEQUENCE`, when
+  present, is raised when the time or the repetition changes.
+- A new changed turn is a copy of the master component with its rules taken
+  out and a `RECURRENCE-ID` added.
+- A newly named time zone gets its `VTIMEZONE`.
+- A parted series: the later part's file is a copy of the old file with every
+  other event taken out, so what the group does not hold stays in both.  The
+  caller writes it (`ce_ics_split`) before changing the old file
+  (`ce_ics_apply`).

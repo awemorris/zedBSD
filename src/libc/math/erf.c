@@ -39,6 +39,8 @@
 /* 2^100. */
 #define LIBM_TWO_TO_100 1.2676506002282294e30
 
+static LIBM_NOINLINE double libm_erf_core(double x);
+static LIBM_NOINLINE double libm_erfc_core(double x);
 static struct libm_dd libm_erf_small(double x);
 static struct libm_dd libm_erfc_large(double x, int *exponent);
 static struct libm_dd libm_erfc_scaled(double x);
@@ -48,6 +50,68 @@ static struct libm_dd libm_erfc_scaled(double x);
  */
 double
 erf(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_erf_core, x);
+}
+
+/*
+ * Returns the complementary error function of x.
+ */
+double
+erfc(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_erfc_core, x);
+}
+
+/*
+ * Returns the error function of x in binary32.
+ */
+float
+erff(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = erf((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Returns the complementary error function of x in binary32.
+ */
+float
+erfcf(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = erfc((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Computes erf(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_erf_core(
 	double x)
 {
 	struct libm_dd value;
@@ -94,10 +158,10 @@ erf(
 }
 
 /*
- * Returns the complementary error function of x.
+ * Computes erfc(x) in round-to-nearest.
  */
-double
-erfc(
+static LIBM_NOINLINE double
+libm_erfc_core(
 	double x)
 {
 	struct libm_dd value;
@@ -143,46 +207,6 @@ erfc(
 
 	/* Succeeded: the renormalized high part is the rounded result. */
 	return value.high;
-}
-
-/*
- * Returns the error function of x in binary32.
- */
-float
-erff(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = erf((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
-}
-
-/*
- * Returns the complementary error function of x in binary32.
- */
-float
-erfcf(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = erfc((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
 }
 
 /*

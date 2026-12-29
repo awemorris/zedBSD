@@ -7,7 +7,7 @@
 
 /*
  * The storage backend of the Web browser engine: what keeps cookies, the
- * HTTP cache and localStorage across runs of a program.
+ * HTTP cache, localStorage and IndexedDB across runs of a program.
  *
  * A program that wants the engine to remember anything gives an instance
  * of the engine (struct browser_instance of <browser/browser.h>) a table of
@@ -46,13 +46,18 @@
 #define BROWSER_STORAGE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* The version of struct browser_storage_calls; a table of another version is refused (ENOTSUP). */
-#define BROWSER_STORAGE_VERSION		1
+/*
+ * The version of struct browser_storage_calls.  Version 2 added space at the
+ * end; a table of version 1, which ends before it, is still accepted.  A table
+ * of any other version is refused (ENOTSUP).
+ */
+#define BROWSER_STORAGE_VERSION		2
 
 /* The longest key, in characters (without the NUL). */
 #define BROWSER_STORAGE_KEY_MAX		200
@@ -64,6 +69,7 @@ extern "C" {
 #define BROWSER_STORAGE_COOKIES		1U	/* cookies that have an expiry (persistent cookies) */
 #define BROWSER_STORAGE_CACHE		2U	/* responses of the HTTP cache */
 #define BROWSER_STORAGE_LOCAL		3U	/* one origin's localStorage area per record */
+#define BROWSER_STORAGE_INDEXED		4U	/* IndexedDB records */
 
 /*
  * Where a backend's read puts a record's bytes: the engine's buffer,
@@ -72,8 +78,8 @@ extern "C" {
 struct browser_storage_sink;
 
 /*
- * The calls of a backend.  Every member but close must be set.  Each takes
- * the context given with the table.
+ * The calls of a backend.  Every member but close and space must be set.
+ * Each takes the context given with the table.
  *
  * read:   finds the record of space and key.  When it exists, appends all
  *         of its bytes to sink (in one or more browser_storage_sink_append
@@ -92,6 +98,9 @@ struct browser_storage_sink;
  * close:  the instance is gone; frees the context.  May be NULL.  Called
  *         exactly once, after the last other call, also when the instance
  *         could not be made.
+ * space:  stores the bytes the records may still grow by (free on the disk
+ *         for this user) into *free_bytes; 0 or an error.  May be NULL, when
+ *         the backend cannot say.  Not read in a table of version 1.
  */
 struct browser_storage_calls {
 	int version;
@@ -101,6 +110,7 @@ struct browser_storage_calls {
 	int (*list)(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 	int (*clear)(void *context, unsigned space);
 	void (*close)(void *context);
+	int (*space)(void *context, uint64_t *free_bytes);
 };
 
 /*

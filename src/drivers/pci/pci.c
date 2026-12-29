@@ -195,6 +195,8 @@ struct pci_irq_cookie {
 	 * kern_irq_register_msi(); irq then holds the host's handle.
 	 */
 	unsigned host_message;
+	char name[32];
+	struct kern_irq_source host_source;
 	unsigned msi_state_saved;
 	uint16_t msi_control_saved;
 	uint16_t msi_data_saved;
@@ -276,6 +278,10 @@ static int message_register(struct pci_irq_cookie *cookie, const char *source, u
 static int message_unregister(struct pci_irq_cookie *cookie);
 static int message_run(void *argument);
 static void pci_intx_dispatch(int irq, kern_irq_ack_t acknowledge, void *argument);
+static void pci_copy_text(char *dst, size_t dst_size, const char *src);
+static void pci_append_name(char *dst, size_t dst_size, const char *src, size_t *offset);
+static void pci_describe_intx_line_locked(struct pci_intx_line *line);
+static const char *pci_host_controller_name(const struct drv_pci_device *device);
 static int describe_visit(struct drv_pci_device *device, void *argument);
 static bool pci_probe_waits(const struct drv_pci_device *device);
 static int pci_shutdown_visit(struct drv_pci_device *device, void *argument);
@@ -1958,9 +1964,9 @@ drv_pci_device_establish_irq(
 	void **result)
 {
 	struct pci_irq_cookie *cookie;
+	char device_name[17];
+	unsigned kind;
 	int error;
-
-	(void)name;
 
 	/* Handles the device availability. */
 	if (device == NULL || irq == NULL || handler == NULL || result == NULL)
@@ -1977,6 +1983,7 @@ drv_pci_device_establish_irq(
 	cookie->index = irq->index;
 	cookie->handler = handler;
 	cookie->argument = argument;
+	pci_copy_text(cookie->name, sizeof(cookie->name), name);
 
 	/* Handles the irq condition. */
 	if (irq->type == DRV_PCI_IRQ_INTX) {
@@ -1995,6 +2002,19 @@ drv_pci_device_establish_irq(
 
 		/* Failed. */
 		return error;
+	}
+
+	/* Records controller-backed message interrupt metadata for inspection. */
+	if (cookie->host_message == 0U &&
+	    (irq->type == DRV_PCI_IRQ_MSI || irq->type == DRV_PCI_IRQ_MSIX)) {
+		pci_source(&device->address, device_name);
+		if (irq->type == DRV_PCI_IRQ_MSIX)
+			kind = KERN_SYSTEM_INTERRUPT_MSIX;
+		else
+			kind = KERN_SYSTEM_INTERRUPT_MSI;
+		(void)kern_irq_describe(cookie->irq, pci_irq_dispatch, cookie,
+					kind, cookie->index, device_name,
+					cookie->name);
 	}
 
 	/* Keeps the legacy INTx pin quiet while a message interrupt is used. */
@@ -3326,6 +3346,7 @@ establish_intx(
 		*link = cookie;
 		cookie->irq = line->irq;
 		cookie->intx_line = line;
+		pci_describe_intx_line_locked(line);
 
 		intx_lock_leave(enabled);
 
@@ -3347,6 +3368,7 @@ establish_intx(
 		intx_lines = candidate;
 		cookie->irq = candidate->irq;
 		cookie->intx_line = candidate;
+		pci_describe_intx_line_locked(candidate);
 		intx_line_unmask(candidate);
 	}
 
@@ -3945,6 +3967,7 @@ disestablish_intx(
 		*cookie_link = cookie->intx_next;
 		cookie->intx_line = NULL;
 		cookie->intx_next = NULL;
+		pci_describe_intx_line_locked(line);
 		intx_lock_leave(enabled);
 		kern_free(cookie);
 
@@ -4004,6 +4027,113 @@ disestablish_intx(
 	return 0;
 }
 
+/* Copies a C string into a fixed buffer, clearing any unused tail bytes. */
+static void
+pci_copy_text(
+	char *dst,
+	size_t dst_size,
+	const char *src)
+{
+	size_t index;
+
+	kern_memset(dst, 0, dst_size);
+	if (src == NULL || dst_size == 0U)
+		return;
+
+	/* Copies up to the room before the terminating NUL. */
+	for (index = 0U; index + 1U < dst_size && src[index] != '\0'; index++)
+		dst[index] = src[index];
+}
+
+/* Appends a comma-separated name to a fixed buffer, truncating at the limit. */
+static void
+pci_append_name(
+	char *dst,
+	size_t dst_size,
+	const char *src,
+	size_t *offset)
+{
+	size_t pos;
+	size_t index;
+
+	if (src == NULL || src[0] == '\0' || dst_size == 0U)
+		return;
+
+	pos = *offset;
+	if (pos + 1U >= dst_size)
+		return;
+
+	/* Inserts a comma before any name after the first. */
+	if (pos > 0U) {
+		dst[pos] = ',';
+		pos++;
+	}
+
+	/* Appends as many bytes as fit before the terminating NUL. */
+	for (index = 0U; pos + 1U < dst_size && src[index] != '\0'; index++) {
+		dst[pos] = src[index];
+		pos++;
+	}
+	dst[pos] = '\0';
+	*offset = pos;
+}
+
+/* Updates the kernel interrupt table description of a controller INTx line. */
+static void
+pci_describe_intx_line_locked(
+	struct pci_intx_line *line)
+{
+	struct pci_irq_cookie *member;
+	char device_name[17];
+	char names[32];
+	size_t offset;
+	int have_device;
+
+	if (line == NULL || line->ops != NULL)
+		return;
+
+	kern_memset(device_name, 0, sizeof(device_name));
+	kern_memset(names, 0, sizeof(names));
+	offset = 0U;
+	have_device = 0;
+
+	/* Joins the names of every PCI handler sharing this pin line. */
+	for (member = line->handlers; member != NULL; member = member->intx_next) {
+		if (have_device == 0 && member->device != NULL) {
+			pci_source(&member->device->address, device_name);
+			have_device = 1;
+		}
+		pci_append_name(names, sizeof(names), member->name, &offset);
+	}
+
+	(void)kern_irq_describe(line->irq, pci_intx_dispatch, line,
+				KERN_SYSTEM_INTERRUPT_LINE, 0U, device_name,
+				names);
+}
+
+/* Returns the root host-bridge driver name if the bus is backed by a PCI function. */
+static const char *
+pci_host_controller_name(
+	const struct drv_pci_device *device)
+{
+	const struct drv_pci_bus *bus;
+
+	if (device == NULL || device->bus == NULL)
+		return "";
+
+	/* Walks up to the root bus to inspect its host function, if any. */
+	bus = device->bus;
+	while (bus->parent != NULL)
+		bus = bus->parent;
+
+	if (bus->host_function != NULL &&
+	    bus->host_function->driver != NULL &&
+	    bus->host_function->driver->name != NULL)
+		return bus->host_function->driver->name;
+
+	return "";
+}
+
 /*
  * Takes one message interrupt for a cookie: from the host when the host
  * receives its own messages, otherwise from the interrupt layer.
@@ -4016,6 +4146,7 @@ message_register(
 	uint32_t *event)
 {
 	const struct drv_pci_bus_ops *ops;
+	const char *controller;
 	unsigned handle;
 	int error;
 
@@ -4025,11 +4156,31 @@ message_register(
 		return kern_irq_register_msi(source, pci_irq_dispatch, cookie,
 					     &cookie->irq, address, event);
 
+	/* Prepares the source descriptor before the host can deliver a message. */
+	kern_memset(&cookie->host_source, 0, sizeof(cookie->host_source));
+	cookie->host_source.parent_irq = -1;
+	if (cookie->type == DRV_PCI_IRQ_MSIX)
+		cookie->host_source.kind = KERN_SYSTEM_INTERRUPT_MSIX;
+	else
+		cookie->host_source.kind = KERN_SYSTEM_INTERRUPT_MSI;
+	cookie->host_source.flags = KERN_SYSTEM_INTERRUPT_HOST;
+	controller = pci_host_controller_name(cookie->device);
+	pci_copy_text(cookie->host_source.controller,
+		      sizeof(cookie->host_source.controller), controller);
+	pci_copy_text(cookie->host_source.device,
+		      sizeof(cookie->host_source.device), source);
+	pci_copy_text(cookie->host_source.name,
+		      sizeof(cookie->host_source.name), cookie->name);
+
 	/* Asks the host for one of its messages. */
 	error = ops->msi_establish(cookie->device->bus->host, cookie->device,
 				   message_run, cookie, &handle, address, event);
 	if (error != 0)
 		return error;
+
+	/* Publishes the host message source in the kernel interrupt table. */
+	cookie->host_source.vector = handle;
+	(void)kern_irq_source_add(&cookie->host_source);
 
 	/* Succeeded: the host's handle names the message. */
 	cookie->irq = (int)handle;
@@ -4058,6 +4209,9 @@ message_unregister(
 	if (error != 0)
 		return error;
 
+	/* Unlinks the source only after the host has drained message_run(). */
+	(void)kern_irq_source_remove(&cookie->host_source);
+
 	/* Succeeded: the cookie holds no message. */
 	cookie->host_message = 0;
 	return 0;
@@ -4073,6 +4227,7 @@ message_run(
 {
 	struct pci_irq_cookie *cookie = argument;
 
+	kern_irq_source_count(&cookie->host_source);
 	return cookie->handler(cookie->argument);
 }
 

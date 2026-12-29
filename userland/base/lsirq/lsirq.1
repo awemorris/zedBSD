@@ -1,0 +1,197 @@
+.TH LSIRQ 1
+.SH NAME
+lsirq \- display kernel interrupt statistics
+.SH SYNOPSIS
+.B lsirq
+.RB [ \-J " | " \-P " | " \-r ]
+.RB [ \-n ]
+.RB [ \-o
+.IR list ]
+.RB [ \-O ]
+.RB [ \-\-list\-columns ]
+.RB [ \-s
+.IR column ]
+.RB [ \-t
+.IR num ]
+.RB [ \-h ]
+.SH DESCRIPTION
+.B lsirq
+reads the kernel's table of registered interrupt lines, message\-signaled
+interrupts, host\-owned message interrupts, and per\-CPU local interrupts
+from
+.B /dev/system
+and writes them as a table.
+Any user may read the table.
+.PP
+In the default aligned output, rows are grouped into titled sections in order:
+the machine's line interrupts
+.RB ( IO\-APIC
+on
+.BR x86_64 ,
+.B GIC
+on
+.BR aarch64 ,
+.B PLIC
+on
+.BR riscv64 ,
+or
+.B LINE
+on other architectures),
+.BR MSI ,
+.BR MSI\-X ,
+.BR MESSAGE ,
+and
+.BR LOCAL .
+Empty sections are omitted.
+Host\-owned message interrupts are shown in the section of their kind with an
+.B IRQ
+column of
+.IB parent . handle
+(or
+.BI \-. handle
+when the parent interrupt line is unknown).
+Interrupts without a registered name show
+.BR \-
+in
+.BR NAME ,
+and control characters in
+.B NAME
+and
+.B DEVICE
+are escaped as
+.BI \e ooo\fR.
+.PP
+If the kernel's table generation changes while
+.B lsirq
+is walking the table, it restarts from index 0 up to three times; after
+three restarts it prints what was read.
+At most 65,536 rows are read.
+.SH OPTIONS
+.TP
+.BR \-J ", " \-\-json
+Write JSON: one object whose
+.B interrupts
+array holds a flat list of row objects, including the
+.B kind
+field unless replaced by
+.BR \-o .
+.TP
+.BR \-P ", " \-\-pairs
+Write each cell as
+.IB KEY =\&" value \&"
+pairs, one flat line per interrupt.
+.TP
+.BR \-r ", " \-\-raw
+Write cells separated by single spaces in a flat table, with special bytes
+escaped.
+.TP
+.BR \-n ", " \-\-noheadings
+Do not write column heading lines.
+.TP
+.BI \-o " list" "\fR, \fB\-\-output " list
+Show only the named columns, separated by commas, in the order given.
+A list beginning with
+.B +
+appends to the columns selected so far.
+Column names are matched without regard to case.
+.TP
+.BR \-O ", " \-\-output\-all
+Show every column.
+.TP
+.B \-\-list\-columns
+List all available columns and their descriptions, and exit.
+.TP
+.BI \-s " column" "\fR, \fB\-\-sort " column
+Sort the flat table by
+.IR column ,
+without section headings.
+Sorting by
+.B TOTAL
+orders rows from most to fewest deliveries.
+.TP
+.BI \-t " num" "\fR, \fB\-\-threshold " num
+Omit interrupts with fewer than
+.I num
+deliveries.
+.TP
+.BR \-h ", " \-\-help
+Show the usage and the list of columns, and exit.
+.SH COLUMNS
+.TP
+.B IRQ
+Interrupt line number, host message
+.IB parent . handle
+pair, or local interrupt name
+.RB ( TICK ,
+.BR IPI ).
+.TP
+.B TOTAL
+Total number of deliveries since registration (summed across CPUs for local
+interrupts).
+.TP
+.B NAME
+Registered driver or handler name, or
+.B \-
+when unnamed.
+.TP
+.B KIND
+Interrupt kind matching the section title.
+.TP
+.B CTRL
+Host bridge driver name, or
+.B \-
+for the machine's interrupt controller.
+.TP
+.B DEVICE
+Device identifier (such as a PCI bus address), or
+.B \-
+when none.
+.TP
+.B VECTOR
+MSI block index, MSI\-X table entry, or host message handle.
+.TP
+.B AFFINITY
+Effective CPU affinity formatted as ranges (such as
+.BR 0\-3,8 ),
+or
+.B \-
+when unknown.
+.TP
+.B TRIGGER
+Trigger mode
+.RB ( edge ,
+.BR level ,
+or
+.BR \- ).
+.TP
+.B POLARITY
+Signal polarity
+.RB ( high ,
+.BR low ,
+or
+.BR \- ).
+.TP
+.B WAKE
+.B 1
+if marked as a wake\-up source, otherwise
+.BR 0 .
+.TP
+.B SHARED
+.B 1
+if multiple handlers share the interrupt line, otherwise
+.BR 0 .
+.SH FILES
+.TP
+.B /dev/system
+System device queried with
+.BR KERN_SYSTEM_GET_INTERRUPT .
+.SH EXIT STATUS
+.B lsirq
+exits with 0 on success and 1 on an invalid option or column, a kernel
+without interrupt reporting
+.RB ( ENOTTY :
+.Dq "this kernel does not report interrupts" ),
+or a read or write error.
+.SH SEE ALSO
+.BR lscpu (1),
+.BR lsblk (8)

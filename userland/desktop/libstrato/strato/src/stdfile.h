@@ -32,6 +32,10 @@
 
 #include <strato/strato.h>
 
+#if defined(HAL_TARGET_ZEDBSD)
+#include <limits.h>
+#endif
+
 bool
 init_file(void);
 
@@ -44,6 +48,54 @@ make_save_directory(void);
 char *
 make_real_path(
 	const char *fname);
+
+#if defined(HAL_TARGET_ZEDBSD)
+/* Maximum number of non-empty path components accepted in a save name. */
+#define SAVE_NAME_MAX_PARTS	64
+
+/*
+ * Parsed path classification shared across save reads, writes, and removals.
+ */
+struct save_name {
+	char storage[PATH_MAX];
+	const char *parts[SAVE_NAME_MAX_PARTS];
+	size_t part_count;
+	bool is_empty;
+	bool is_absolute;
+	bool has_dotdot;
+	bool in_save;
+	bool not_file;
+	bool too_long;
+	bool too_many_parts;
+};
+
+bool
+split_save_name(
+	const char *name,
+	struct save_name *out);
+
+void
+init_save_paths(
+	const char *program);
+
+void
+cleanup_save_paths(void);
+
+int
+open_save_write_fd(
+	const char *const *parts,
+	size_t part_count);
+
+int
+open_save_read_fd(
+	const char *const *parts,
+	size_t part_count);
+
+bool
+remove_save_at(
+	const char *const *parts,
+	size_t part_count);
+#endif
 
 #if defined(HAL_TARGET_WINDOWS)
 const wchar_t *win32_utf8_to_utf16(const char *s);

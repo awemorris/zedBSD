@@ -17,6 +17,13 @@
  * direction.  The storage thread takes one request at a time and runs it
  * outside the lock, so a slow backend never holds the lock.
  *
+ * IndexedDB records share the lane of the HTTP cache, so while a page keeps
+ * writing localStorage they wait behind it.
+ *
+ * A request with a done function (write_then, remove_then) is never merged
+ * or retried: the storage thread calls the function once, outside the lock,
+ * after it has carried the request out and released its count.
+ *
  * Failed writes and removes in the cookie and localStorage spaces (other
  * than permanent EINVAL and EFBIG errors) move onto a separate retry list
  * with exponential backoff (5 s doubling up to 60 s).  Due retries run
@@ -74,6 +81,7 @@ enum request_kind {
 	REQUEST_CLEAR,
 	REQUEST_READ,
 	REQUEST_LIST,
+	REQUEST_SPACE,
 	REQUEST_FLUSH
 };
 
@@ -86,7 +94,8 @@ enum request_kind {
  * caller that stays in the queue's wait until done is 1, so it outlives
  * its time in the list.  epoch fixes its position relative to flush
  * barriers; retry_at_ns and retry_delay_ms govern backoff while on the
- * retry list.
+ * retry list.  then, when not NULL, is told the outcome of a write or remove
+ * once, with then_context.
  */
 struct wb_storage_request {
 	struct wb_storage_request *next;
@@ -105,6 +114,9 @@ struct wb_storage_request {
 	int found;
 	struct wb_buffer *buffer;
 	size_t count;
+	uint64_t free_bytes;
+	void (*then)(void *context, int error);
+	void *then_context;
 };
 
 /*
@@ -116,7 +128,10 @@ struct wb_storage_request {
  * counters, the retry bounds, the first error and the closing flag.  The
  * work condition wakes the thread when a request arrives, retry bounds
  * change or the queue closes; the done condition wakes callers waiting
- * for a synchronous request.
+ * for a synchronous request.  retry_bytes and retry_items are the part of
+ * the pending counts that belongs to failed blocks, on the retry list or
+ * being tried again; indexed_bytes and indexed_items are the part that
+ * belongs to IndexedDB (BROWSER_STORAGE_INDEXED).
  */
 struct wb_storage_queue {
 	const struct browser_storage_calls *calls;
@@ -136,6 +151,10 @@ struct wb_storage_queue {
 	size_t user_waiters;
 	size_t pending_bytes;
 	size_t pending_items;
+	size_t retry_bytes;
+	size_t retry_items;
+	size_t indexed_bytes;
+	size_t indexed_items;
 	size_t cache_bytes;
 	size_t cache_items;
 	uint32_t retry_initial_ms;
@@ -177,6 +196,7 @@ static void queue_release_sync(struct wb_storage_queue *queue);
 static int queue_table_complete(const struct browser_storage_calls *calls);
 static int queue_check_key(const char *key);
 static int queue_new_item(enum request_kind kind, unsigned space, const char *key, const void *bytes, size_t length, struct wb_storage_request **request);
+static int queue_submit(struct wb_storage_queue *queue, enum request_kind kind, unsigned space, const char *key, const void *bytes, size_t length, void (*then)(void *context, int error), void *then_context);
 static int queue_add(struct wb_storage_queue *queue, struct wb_storage_request *request);
 static void queue_wait(struct wb_storage_queue *queue, struct wb_storage_request *request);
 static void queue_link_tail(struct wb_storage_request **head, struct wb_storage_request **tail, struct wb_storage_request *request);
@@ -187,6 +207,7 @@ static void queue_count_retry_drops(const struct wb_storage_queue *queue, const 
 static struct wb_storage_request *queue_detach_retry_for_key(struct wb_storage_queue *queue, unsigned space, const char *key);
 static struct wb_storage_request *queue_detach_retry_for_space(struct wb_storage_queue *queue, unsigned space);
 static void queue_free_chain(struct wb_storage_request *chain);
+static void queue_uncount_retry(struct wb_storage_queue *queue, const struct wb_storage_request *item);
 static struct wb_storage_request *queue_pop_user(struct wb_storage_queue *queue);
 static struct wb_storage_request *queue_pop_due_retry(struct wb_storage_queue *queue, uint64_t now, uint64_t *earliest_ns);
 static uint32_t queue_wait_milliseconds(uint64_t now, uint64_t deadline);
@@ -301,48 +322,12 @@ wb_storage_queue_write(
 	const void *bytes,
 	size_t length)
 {
-	struct wb_storage_request *request;
-	size_t record_limit;
-	int is_user;
-	int is_cache;
 	int error;
 
-	/* Refuses arguments that cannot be a record. */
-	if (queue == NULL)
-		return EINVAL;
-	error = queue_check_key(key);
+	/* Queues it with nothing to tell its outcome to. */
+	error = queue_submit(queue, REQUEST_WRITE, space, key, bytes, length, NULL, NULL);
 	if (error != 0)
 		return error;
-	if (bytes == NULL && length > 0)
-		return EINVAL;
-
-	/* Refuses a record that could never fit in the queue for its space. */
-	record_limit = WB_STORAGE_QUEUE_LIMIT;
-	is_cache = queue_is_cache_space(space);
-	if (is_cache != 0)
-		record_limit = WB_STORAGE_QUEUE_CACHE_LIMIT;
-	if (length > record_limit)
-		return EFBIG;
-
-	/* A queue without a backend drops the write. */
-	if (queue->calls == NULL)
-		return 0;
-
-	/* Makes the copy the storage thread will write; records ENOMEM for user data. */
-	is_user = queue_is_user_space(space);
-	error = queue_new_item(REQUEST_WRITE, space, key, bytes, length, &request);
-	if (error != 0) {
-		if (is_user != 0)
-			wb_storage_queue_record_error(queue, error);
-		return error;
-	}
-
-	/* Queues the copy, or refuses it with EAGAIN when the queue is full. */
-	error = queue_add(queue, request);
-	if (error != 0) {
-		free(request);
-		return error;
-	}
 
 	/* Succeeded: the storage thread will write it. */
 	return 0;
@@ -357,38 +342,68 @@ wb_storage_queue_remove(
 	unsigned space,
 	const char *key)
 {
-	struct wb_storage_request *request;
-	int is_user;
 	int error;
 
-	/* Refuses arguments that cannot name a record. */
-	if (queue == NULL)
-		return EINVAL;
-	error = queue_check_key(key);
+	/* Queues it with nothing to tell its outcome to. */
+	error = queue_submit(queue, REQUEST_REMOVE, space, key, NULL, 0, NULL, NULL);
 	if (error != 0)
 		return error;
 
-	/* A queue without a backend has nothing to remove. */
-	if (queue->calls == NULL)
-		return 0;
-
-	/* Makes the request the storage thread will run; records ENOMEM for user data. */
-	is_user = queue_is_user_space(space);
-	error = queue_new_item(REQUEST_REMOVE, space, key, NULL, 0, &request);
-	if (error != 0) {
-		if (is_user != 0)
-			wb_storage_queue_record_error(queue, error);
-		return error;
-	}
-
-	/* Queues the request, or refuses it with EAGAIN when the queue is full. */
-	error = queue_add(queue, request);
-	if (error != 0) {
-		free(request);
-		return error;
-	}
-
 	/* Succeeded: the storage thread will remove it. */
+	return 0;
+}
+
+/*
+ * Queues a write whose outcome done is told once.
+ */
+int
+wb_storage_queue_write_then(
+	struct wb_storage_queue *queue,
+	unsigned space,
+	const char *key,
+	const void *bytes,
+	size_t length,
+	void (*done)(void *context, int error),
+	void *context)
+{
+	int error;
+
+	/* Refuses a write nobody would be told about. */
+	if (done == NULL)
+		return EINVAL;
+
+	/* Queues it; done is called only when this succeeds. */
+	error = queue_submit(queue, REQUEST_WRITE, space, key, bytes, length, done, context);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: done has been called, or will be. */
+	return 0;
+}
+
+/*
+ * Queues a remove whose outcome done is told once.
+ */
+int
+wb_storage_queue_remove_then(
+	struct wb_storage_queue *queue,
+	unsigned space,
+	const char *key,
+	void (*done)(void *context, int error),
+	void *context)
+{
+	int error;
+
+	/* Refuses a remove nobody would be told about. */
+	if (done == NULL)
+		return EINVAL;
+
+	/* Queues it; done is called only when this succeeds. */
+	error = queue_submit(queue, REQUEST_REMOVE, space, key, NULL, 0, done, context);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: done has been called, or will be. */
 	return 0;
 }
 
@@ -552,6 +567,51 @@ wb_storage_queue_flush(
 
 	/* Waits for the marker, which runs after everything queued before it. */
 	queue_wait(queue, &request);
+}
+
+/*
+ * Asks the backend how many bytes its records may still grow by.
+ */
+int
+wb_storage_queue_space(
+	struct wb_storage_queue *queue,
+	uint64_t *free_bytes)
+{
+	struct wb_storage_request request;
+
+	/* Refuses arguments that cannot receive the answer. */
+	if (queue == NULL)
+		return EINVAL;
+	if (free_bytes == NULL)
+		return EINVAL;
+
+	/* Nothing is free until the backend says so. */
+	*free_bytes = 0;
+
+	/* A queue without a backend, or a backend that cannot say, has no answer. */
+	if (queue->calls == NULL)
+		return ENOTSUP;
+	if (queue->calls->version < 2)
+		return ENOTSUP;
+	if (queue->calls->space == NULL)
+		return ENOTSUP;
+
+	/* Describes the question on this thread's stack; it goes in the lane of the other spaces. */
+	memset(&request, 0, sizeof(request));
+	request.kind = REQUEST_SPACE;
+	request.key = "";
+	request.waiting = 1;
+
+	/* Waits for the storage thread to ask. */
+	queue_wait(queue, &request);
+
+	/* Reports the backend's error. */
+	if (request.error != 0)
+		return request.error;
+
+	/* Succeeded: the backend's answer. */
+	*free_bytes = request.free_bytes;
+	return 0;
 }
 
 /*
@@ -734,8 +794,8 @@ static int
 queue_table_complete(
 	const struct browser_storage_calls *calls)
 {
-	/* Refuses another version of the table. */
-	if (calls->version != BROWSER_STORAGE_VERSION)
+	/* Refuses a version of the table that is neither this one nor the one before, which ends before space. */
+	if (calls->version != BROWSER_STORAGE_VERSION && calls->version != 1)
 		return 0;
 
 	/* Refuses a table with a call missing. */
@@ -823,6 +883,76 @@ queue_new_item(
 }
 
 /*
+ * Checks a write or remove and queues a copy of it, for the public write and
+ * remove calls; then, when not NULL, is told the outcome once, and only when
+ * this returns 0.
+ */
+static int
+queue_submit(
+	struct wb_storage_queue *queue,
+	enum request_kind kind,
+	unsigned space,
+	const char *key,
+	const void *bytes,
+	size_t length,
+	void (*then)(void *context, int error),
+	void *then_context)
+{
+	struct wb_storage_request *request;
+	size_t record_limit;
+	int is_user;
+	int is_cache;
+	int error;
+
+	/* Refuses arguments that cannot be a record. */
+	if (queue == NULL)
+		return EINVAL;
+	error = queue_check_key(key);
+	if (error != 0)
+		return error;
+	if (bytes == NULL && length > 0)
+		return EINVAL;
+
+	/* Refuses a record that could never fit in the queue for its space. */
+	record_limit = WB_STORAGE_QUEUE_LIMIT;
+	is_cache = queue_is_cache_space(space);
+	if (is_cache != 0)
+		record_limit = WB_STORAGE_QUEUE_CACHE_LIMIT;
+	if (length > record_limit)
+		return EFBIG;
+
+	/* A queue without a backend drops the request, which has nothing to fail. */
+	if (queue->calls == NULL) {
+		if (then != NULL)
+			then(then_context, 0);
+		return 0;
+	}
+
+	/* Makes the copy the storage thread will run; records ENOMEM for user data. */
+	is_user = queue_is_user_space(space);
+	error = queue_new_item(kind, space, key, bytes, length, &request);
+	if (error != 0) {
+		if (is_user != 0)
+			wb_storage_queue_record_error(queue, error);
+		return error;
+	}
+
+	/* Keeps whom the outcome is told. */
+	request->then = then;
+	request->then_context = then_context;
+
+	/* Queues the copy, or refuses it with EAGAIN when the queue is full. */
+	error = queue_add(queue, request);
+	if (error != 0) {
+		free(request);
+		return error;
+	}
+
+	/* Succeeded: the storage thread will run it. */
+	return 0;
+}
+
+/*
  * Links a heap request into its lane, or lets it replace an earlier write.
  *
  * On a failure the request is not linked and still belongs to the caller.
@@ -840,6 +970,8 @@ queue_add(
 	size_t drop_items;
 	size_t bytes_after;
 	size_t items_after;
+	size_t checked_bytes;
+	size_t checked_items;
 	size_t byte_limit;
 	size_t cache_bytes_after;
 	size_t cache_items_after;
@@ -861,7 +993,7 @@ queue_add(
 
 	request->epoch = queue->flush_epoch;
 	old = NULL;
-	if (request->kind == REQUEST_WRITE)
+	if (request->kind == REQUEST_WRITE && request->then == NULL)
 		old = queue_find_merge(queue, request);
 
 	/*
@@ -890,12 +1022,29 @@ queue_add(
 	if (user_mutation != 0)
 		byte_limit = WB_STORAGE_QUEUE_USER_LIMIT;
 
+	/*
+	 * IndexedDB's writes do not count the failed cookie and localStorage blocks:
+	 * while the disk stays full those only wait, and counting them would answer
+	 * every IndexedDB write with EAGAIN for as long.  Cookie and localStorage
+	 * writes in turn do not count IndexedDB's, so what they are accepted with
+	 * does not depend on IndexedDB.
+	 */
+	checked_bytes = bytes_after;
+	checked_items = items_after;
+	if (request->space == BROWSER_STORAGE_INDEXED) {
+		checked_bytes -= queue->retry_bytes;
+		checked_items -= queue->retry_items;
+	} else if (user_mutation != 0) {
+		checked_bytes -= queue->indexed_bytes;
+		checked_items -= queue->indexed_items;
+	}
+
 	refused = 0;
-	if (items_after + item_delta > QUEUE_ITEM_LIMIT) {
+	if (checked_items + item_delta > QUEUE_ITEM_LIMIT) {
 		refused = 1;
 	} else if (request->length > 0 &&
-	    (bytes_after > byte_limit ||
-	     request->length > byte_limit - bytes_after)) {
+	    (checked_bytes > byte_limit ||
+	     request->length > byte_limit - checked_bytes)) {
 		refused = 1;
 	}
 
@@ -957,9 +1106,21 @@ queue_add(
 		queue_link_tail(head, tail, request);
 	}
 
-	/* Updates total and cache accounting. */
+	/* Updates total, retry, IndexedDB and cache accounting. */
 	queue->pending_bytes = bytes_after + request->length;
 	queue->pending_items = items_after + item_delta;
+	queue->retry_bytes -= drop_bytes;
+	queue->retry_items -= drop_items;
+
+	/* IndexedDB's part of the totals, which cookie and localStorage writes leave out. */
+	if (request->space == BROWSER_STORAGE_INDEXED) {
+		if (old != NULL)
+			queue->indexed_bytes -= old->length;
+		queue->indexed_bytes += request->length;
+		queue->indexed_items += item_delta;
+	}
+
+	/* The HTTP cache's part, for its own limit. */
 	if (is_cache != 0) {
 		if (old != NULL)
 			queue->cache_bytes -= old->length;
@@ -1058,7 +1219,7 @@ queue_unlink(
  * Finds a waiting write in the same lane and epoch that a new write may replace; the lock is held.
  *
  * Stops at an epoch boundary (a flush barrier), a clear or list of the
- * space, or a remove or read of the key.
+ * space, or a remove, a read or a reporting write of the key.
  */
 static struct wb_storage_request *
 queue_find_merge(
@@ -1106,9 +1267,16 @@ queue_find_merge(
 		/* Decides what the request means for the key. */
 		switch (candidate->kind) {
 		case REQUEST_WRITE:
-			if (same_key != 0)
-				return candidate;
-			break;
+			/* A write of another key does not matter. */
+			if (same_key == 0)
+				break;
+
+			/* A write that reports its outcome keeps its bytes and its place. */
+			if (candidate->then != NULL)
+				return NULL;
+
+			/* An earlier plain write of the key may be replaced. */
+			return candidate;
 		case REQUEST_REMOVE:
 		case REQUEST_READ:
 			if (same_key != 0)
@@ -1118,6 +1286,8 @@ queue_find_merge(
 		case REQUEST_LIST:
 		case REQUEST_FLUSH:
 			return NULL;
+		case REQUEST_SPACE:
+			break;
 		}
 	}
 
@@ -1240,6 +1410,22 @@ queue_free_chain(
 		free(chain);
 		chain = next;
 	}
+}
+
+/*
+ * Releases the counts of a failed block that leaves the queue (superseded, or
+ * tried for the last time); the lock is held.
+ */
+static void
+queue_uncount_retry(
+	struct wb_storage_queue *queue,
+	const struct wb_storage_request *item)
+{
+	/* The block leaves both the totals and the failed part of them. */
+	queue->pending_bytes -= item->length;
+	queue->pending_items--;
+	queue->retry_bytes -= item->length;
+	queue->retry_items--;
 }
 
 /*
@@ -1367,8 +1553,10 @@ queue_should_retry(
 	int is_user;
 	int superseded;
 
-	/* Only failed user-space writes and removes are retried. */
+	/* Only failed user-space writes and removes are retried, and none that reports its outcome. */
 	if (request->error == 0)
+		return 0;
+	if (request->then != NULL)
 		return 0;
 	if (request->error == EINVAL || request->error == EFBIG)
 		return 0;
@@ -1389,7 +1577,8 @@ queue_should_retry(
 
 /*
  * Finishes a non-waiting request after queue_execute: either parks it on the
- * retry list with exponential backoff or releases its accounting and memory.
+ * retry list with exponential backoff or releases its accounting and memory,
+ * and then tells its done function, when it has one, outside the lock.
  * Called with the lock held and returns with the lock held.
  */
 static void
@@ -1398,7 +1587,10 @@ queue_finish_mutation(
 	struct wb_storage_request *request,
 	int is_retry)
 {
+	void (*then)(void *context, int error);
+	void *then_context;
 	uint32_t next_delay;
+	int error;
 	int retry;
 	int is_cache;
 
@@ -1410,6 +1602,8 @@ queue_finish_mutation(
 	retry = queue_should_retry(queue, request);
 	if (retry != 0) {
 		if (is_retry == 0) {
+			queue->retry_bytes += request->length;
+			queue->retry_items++;
 			next_delay = queue->retry_initial_ms;
 		} else if (request->retry_delay_ms > queue->retry_max_ms / 2U) {
 			next_delay = queue->retry_max_ms;
@@ -1428,18 +1622,35 @@ queue_finish_mutation(
 	}
 
 	/* Releases the request's byte and item accounting. */
-	queue->pending_bytes -= request->length;
-	queue->pending_items--;
+	if (is_retry != 0) {
+		queue_uncount_retry(queue, request);
+	} else {
+		queue->pending_bytes -= request->length;
+		queue->pending_items--;
+	}
+
+	/* IndexedDB's and the HTTP cache's parts of the totals go with them. */
+	if (request->space == BROWSER_STORAGE_INDEXED) {
+		queue->indexed_bytes -= request->length;
+		queue->indexed_items--;
+	}
 	is_cache = queue_is_cache_space(request->space);
 	if (is_cache != 0) {
 		queue->cache_bytes -= request->length;
 		queue->cache_items--;
 	}
 
+	/* Keeps what the done function is told, as the block goes first. */
+	then = request->then;
+	then_context = request->then_context;
+	error = request->error;
+
 	wb_mutex_unlock(&queue->lock);
 
-	/* Frees the finished block outside the lock. */
+	/* Frees the finished block outside the lock, then reports, so done may queue more. */
 	free(request);
+	if (then != NULL)
+		then(then_context, error);
 
 	/* Reacquires the lock for the thread loop. */
 	wb_mutex_lock(&queue->lock);
@@ -1470,8 +1681,7 @@ queue_run_final_retries(
 		/* Updates accounting and first_error under the lock. */
 		wb_mutex_lock(&queue->lock);
 
-		queue->pending_bytes -= item->length;
-		queue->pending_items--;
+		queue_uncount_retry(queue, item);
 		if (item->error != 0 && queue->first_error == 0)
 			queue->first_error = item->error;
 
@@ -1657,16 +1867,12 @@ queue_thread_main(
 			if (from_user != 0 && queue->retry_head != NULL) {
 				if (request->kind == REQUEST_WRITE || request->kind == REQUEST_REMOVE) {
 					dropped = queue_detach_retry_for_key(queue, request->space, request->key);
-					if (dropped != NULL) {
-						queue->pending_bytes -= dropped->length;
-						queue->pending_items--;
-					}
+					if (dropped != NULL)
+						queue_uncount_retry(queue, dropped);
 				} else if (request->kind == REQUEST_CLEAR) {
 					dropped = queue_detach_retry_for_space(queue, request->space);
-					for (retry_item = dropped; retry_item != NULL; retry_item = retry_item->next) {
-						queue->pending_bytes -= retry_item->length;
-						queue->pending_items--;
-					}
+					for (retry_item = dropped; retry_item != NULL; retry_item = retry_item->next)
+						queue_uncount_retry(queue, retry_item);
 				}
 			}
 
@@ -1769,6 +1975,9 @@ queue_execute(
 		break;
 	case REQUEST_LIST:
 		queue_execute_list(queue, request, NULL);
+		break;
+	case REQUEST_SPACE:
+		request->error = calls->space(queue->context, &request->free_bytes);
 		break;
 	case REQUEST_FLUSH:
 		request->error = 0;

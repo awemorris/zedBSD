@@ -151,6 +151,58 @@ io_error_observe(
 }
 
 /*
+ * Records that an open file description has been told of failures up to
+ * sequence, so descriptions opened afterward do not see them again.
+ */
+void
+io_error_told(
+	struct io_error_state *state,
+	uint64_t sequence)
+{
+	bool enabled;
+
+	/* Ignores owners without a ledger or an empty sequence. */
+	if (state == NULL || sequence == 0)
+		return;
+
+	/* Advances seen monotonically without ever exceeding the recorded sequence. */
+	enabled = io_error_lock(state);
+
+	if (sequence > state->sequence)
+		sequence = state->sequence;
+	if (sequence > state->seen)
+		state->seen = sequence;
+
+	io_error_unlock(state, enabled);
+}
+
+/*
+ * Reports the highest failure sequence already told to some open file
+ * description, used as the starting error cursor of a newly opened file.
+ */
+uint64_t
+io_error_open(
+	struct io_error_state *state)
+{
+	bool enabled;
+	uint64_t seen;
+
+	/* Owners without a ledger start new descriptions at zero. */
+	if (state == NULL)
+		return 0;
+
+	/* Reads the already-reported frontier under the state guard. */
+	enabled = io_error_lock(state);
+
+	seen = state->seen;
+
+	io_error_unlock(state, enabled);
+
+	/* Succeeded: reports the starting cursor for the new open. */
+	return seen;
+}
+
+/*
  * Reports whether an error passes by itself: it says that the sync could not
  * be made now, not that anything was lost.
  */

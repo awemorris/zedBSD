@@ -103,6 +103,7 @@ static volatile uint64_t global_next = UINT64_MAX;
 /* Whether each CPU asked the HAL for the idle rate.  Only the CPU itself writes its entry. */
 static volatile unsigned tick_lowered[HAL_CPU_MAX];
 
+static volatile uint64_t cpu_tick_count[HAL_CPU_MAX];
 static volatile uint32_t cpu_notify_count[HAL_CPU_MAX];
 static struct kern_timespec realtime_offset = {
 	KERN_REALTIME_EPOCH_2026, 0
@@ -177,6 +178,10 @@ kernel_timer_handler(
 	/* CPU 0 counts the interrupt, or takes the counter up. */
 	if (cpu == 0)
 		tick_cpu0();
+
+	/* Counts the timer tick handled on this CPU. */
+	if (cpu < HAL_CPU_MAX)
+		(void)atomic_u64_fetch_add_relaxed(&cpu_tick_count[cpu], 1ULL);
 
 	/* The time now. */
 	now = clock_ticks();
@@ -442,6 +447,35 @@ kern_cpu_notify_probe(
 
 	/* Reports a target that never counted the notification. */
 	return HAL_ERR_TIMEOUT;
+}
+
+/*
+ * Sums the per-CPU timer tick and cross-CPU notification counts.
+ */
+void
+kern_clock_local_irq_counts(
+	uint64_t *tick_total,
+	uint64_t *notify_total)
+{
+	uint64_t ticks;
+	uint64_t notifies;
+	unsigned cpu;
+
+	ticks = 0ULL;
+	notifies = 0ULL;
+
+	/* Sums each CPU's counters independently. */
+	for (cpu = 0U; cpu < HAL_CPU_MAX; cpu++) {
+		ticks += atomic_u64_load_acquire(&cpu_tick_count[cpu]);
+		notifies += (uint64_t)atomic_raw_load_acquire(
+		    &cpu_notify_count[cpu]);
+	}
+
+	/* Publishes the totals requested by the caller. */
+	if (tick_total != NULL)
+		*tick_total = ticks;
+	if (notify_total != NULL)
+		*notify_total = notifies;
 }
 
 /*

@@ -15,7 +15,7 @@
 #include "drivers/gpu/compiler/spirv.h"
 
 /*
- * What the shared frontend lowers for this backend beyond its common
+ * What the shared frontend lowers for every V3D version beyond its common
  * profile: arrays of descriptors (of storage images too), a compute
  * program's storage images (images in a compute shader, of which the
  * analysis takes the storage ones' accesses and size queries; a graphics
@@ -25,7 +25,8 @@
  * one program serves every view, and an input attachment read (rewritten
  * as a texel fetch) whose coordinate is two unsigned integers.  A module
  * of several functions (Skia's shaders have them) has its calls inlined
- * first.  Every parse of a program for this backend asks for the same.
+ * first.  Callers parse with bcm2711_shader_spirv_features(), which adds
+ * the features of the built V3D version.
  */
 #define BCM2711_SHADER_SPIRV_FEATURES (DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS | DRV_GPU_SPIRV_FEATURE_BUFFER_ARRAYS | \
 				       DRV_GPU_SPIRV_FEATURE_STORAGE_IMAGE | DRV_GPU_SPIRV_FEATURE_COMPUTE_IMAGES | \
@@ -49,6 +50,15 @@ enum bcm2711_shader_uniform_kind {
 	BCM2711_SHADER_CONSTANT,
 	BCM2711_SHADER_PUSH,
 	BCM2711_SHADER_BLOCK,
+
+	/*
+	 * The device address of uniform buffer (set, binding, element) plus
+	 * static byte `offset`, and the largest dynamic byte offset from there
+	 * a four-byte word read may start at (the bound range minus `offset`
+	 * minus 4).  The shader clamps every computed offset to that limit.
+	 */
+	BCM2711_SHADER_BLOCK_BASE,
+	BCM2711_SHADER_BLOCK_LIMIT,
 	BCM2711_SHADER_TEXTURE,
 	BCM2711_SHADER_SAMPLER,
 	BCM2711_SHADER_VIEWPORT_X,
@@ -231,6 +241,7 @@ struct bcm2711_shader_diagnostic {
 	const char *reason;
 };
 
+uint32_t bcm2711_shader_spirv_features(void);
 int bcm2711_shader_preflight(const uint32_t *words, size_t word_count, enum bcm2711_shader_stage stage, struct bcm2711_shader_diagnostic *diagnostic);
 int bcm2711_shader_compile(const uint32_t *words, size_t word_count, enum bcm2711_shader_stage stage, const struct bcm2711_shader_key *key, struct bcm2711_shader_binary **binary, struct bcm2711_shader_diagnostic *diagnostic);
 void bcm2711_shader_binary_free(struct bcm2711_shader_binary *binary);

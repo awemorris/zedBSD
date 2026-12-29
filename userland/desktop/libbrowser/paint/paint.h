@@ -25,6 +25,7 @@
 #define KEILAND_BROWSER_PAINT_H
 
 #include "layout/layout.h"
+#include "paint/blend.h"
 
 struct layout_pin;
 struct vec_rrect;
@@ -69,24 +70,6 @@ enum paint_kind {
  * LAYOUT_PIN_* (0x1 to 0x4) and this one.
  */
 #define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
-
-/* The blend of a group with what is under it (paint_item.blend): 0 is normal, and the others are a style's mix_blend_mode numbers. */
-#define PAINT_BLEND_PLUS_LIGHTER	1
-#define PAINT_BLEND_MULTIPLY		2
-#define PAINT_BLEND_SCREEN		3
-#define PAINT_BLEND_OVERLAY		4
-#define PAINT_BLEND_DARKEN		5
-#define PAINT_BLEND_LIGHTEN		6
-#define PAINT_BLEND_COLOR_DODGE		7
-#define PAINT_BLEND_COLOR_BURN		8
-#define PAINT_BLEND_HARD_LIGHT		9
-#define PAINT_BLEND_SOFT_LIGHT		10
-#define PAINT_BLEND_DIFFERENCE		11
-#define PAINT_BLEND_EXCLUSION		12
-#define PAINT_BLEND_HUE			13
-#define PAINT_BLEND_SATURATION		14
-#define PAINT_BLEND_COLOR		15
-#define PAINT_BLEND_LUMINOSITY		16
 
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
@@ -859,6 +842,39 @@ struct paint_around {
 #define PAINT_GRADIENT_ALONG_X	1
 #define PAINT_GRADIENT_ALONG_Y	2
 
+/* One row an open select picker shows: its text (UTF-16, as shown), the room before it, and how it is drawn. */
+struct paint_picker_row {
+	const uint16_t *text;
+	size_t length;
+	layout_unit indent;
+	int bold;		/* an optgroup's label */
+	int disabled;
+	int active;		/* the highlighted row */
+};
+
+/*
+ * The open picker of a select, as the page placed it: its border box, a row's
+ * height, the frame's and the scroll thumb's width (0: every row shows), the
+ * rows that show, and where they are among all (first, total).
+ */
+struct paint_picker {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit border;
+	layout_unit thumb;
+	float zoom;
+	struct text_font plain;
+	struct text_font bold;
+	int rtl;
+	const struct paint_picker_row *rows;
+	long count;
+	long first;
+	long total;
+};
+
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
@@ -943,6 +959,7 @@ int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout
 int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
+int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);

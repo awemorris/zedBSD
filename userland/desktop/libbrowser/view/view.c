@@ -419,6 +419,8 @@ struct browser_view {
 	double device_scale;
 	int resized;
 	int dark;
+	/* Whether the program's window is fullscreen (browser_view_set_fullscreen), for the pages' display-mode. */
+	int window_fullscreen;
 	/* The program's user cannot see the view (browser_view_set_visible): its pages are hidden and no frame is committed. */
 	int hidden;
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
@@ -1811,10 +1813,21 @@ browser_view_set_fullscreen(
 		return;
 	}
 
+	/* The window's display mode: a refusal changes nothing, and the pages shown from now on are told it too. */
+	if (state != BROWSER_FULLSCREEN_REFUSED)
+		view->window_fullscreen = state != BROWSER_FULLSCREEN_NONE;
+
 	/* The page shown hears it; with none, nothing asked. */
 	if (view->page == NULL)
 		return;
 	bind_window_set_fullscreen(view->page->window, (int)state);
+	if (view->page->window_fullscreen == view->window_fullscreen)
+		return;
+	page_set_window_fullscreen(view->page, view->window_fullscreen);
+
+	/* The page is laid out again when it is drawn next (its display-mode queries). */
+	view->resized = 1;
+	view_redraw(view);
 }
 
 /*
@@ -2570,6 +2583,7 @@ browser_view_pointer_move(
 	int routed;
 	int windowed;
 	int error;
+	int taken;
 
 	/* A view of its own threads: the program's thread only queues the move. */
 	windowed = view_front_window(view);
@@ -2585,6 +2599,19 @@ browser_view_pointer_move(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+
+	/* An open select picker takes the move, over frames too. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, 0, modifiers, &pointer);
+		error = page_picker_move(view->page, &pointer, &taken);
+		if (taken)
+			view_changed(view);
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* Over a frame of another agent, the frame's move. */
 	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U, 0U);
@@ -2788,6 +2815,7 @@ view_pointer_button_run(
 	int routed;
 	int held;
 	int menu;
+	int taken;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -2807,6 +2835,26 @@ view_pointer_button_run(
 	held = before != 0U;
 	if (pressed)
 		held = (before & ~bit) != 0U;
+
+	/* An open select picker (or a press or finger it took) comes before the frames it is drawn over. */
+	if (view->page != NULL && page_picker_busy(view->page)) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view->pointer_x = x;
+		view->pointer_y = y;
+		view->pointer_inside = 1;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
+		error = page_picker_button(view->page, &pointer, pressed, &taken);
+		if (taken) {
+			view->press_button = -1;
+			view_changed(view);
+		}
+		if (error != 0 || taken)
+			return error;
+	}
+
 	if (pressed && !held)
 		view->press_frame = 0;
 	type = "mouseup";
@@ -2903,6 +2951,8 @@ view_pointer_button_run(
 		view_focus_chosen(view, 0);
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
+		if (error == 0)
+			error = page_picker_press_default(view->page, &pointer);
 		if (error != 0)
 			return error;
 	}
@@ -3206,6 +3256,7 @@ view_touch_run(
 	uint64_t frame;
 	unsigned actions;
 	int error;
+	int taken;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3228,6 +3279,21 @@ view_touch_run(
 
 	/* The page's pointer events; the answer to a finger that went down is kept (the page's bits are the program's). */
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+
+	/* An open select picker takes the finger, over frames too (a finger down is offered even with none open, so an old one is forgotten). */
+	if (kind == BROWSER_TOUCH_DOWN || page_picker_busy(view->page)) {
+		error = page_picker_touch(view->page, kind, contact, &pointer, &taken);
+		if (taken) {
+			/* No pan or zoom for that finger, so the program does not wait for one. */
+			if (kind == BROWSER_TOUCH_DOWN) {
+				view_touch_frame_record(view, contact, 0);
+				view_touch_record(view, contact, 0U);
+			}
+			view_changed(view);
+		}
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* A finger that went down into a frame of another agent keeps its input there, wherever it is (a finger down elsewhere is the page's). */
 	frame = 0;
@@ -3407,8 +3473,10 @@ browser_view_scroll_begin(
 	if (view->front != NULL)
 		view_remotes_scroll_drop(view_scroll_remotes(view), 0, 0U);
 
-	/* The frame of another agent there, or the page. */
-	asked = view_scroll_frame_begin(view, gesture, x, y, dx, dy);
+	/* The frame of another agent there, or the page (which holds it while a select picker is open). */
+	asked = 0;
+	if (view->page == NULL || !page_picker_shown(view->page))
+		asked = view_scroll_frame_begin(view, gesture, x, y, dx, dy);
 	if (asked)
 		return 0;
 	error = view_scroll_choose(view, gesture, x, y, dx, dy, 0);
@@ -3451,7 +3519,10 @@ view_scroll_choose(
 	error = 0;
 	if (view->page != NULL) {
 		error = view_update(view);
-		if (error == 0) {
+		if (error == 0 && page_picker_shown(view->page)) {
+			/* The program gives the gesture's distances to browser_view_wheel, which the picker takes. */
+			held = 1;
+		} else if (error == 0) {
 			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
 			error = page_input_target_at(view->page, pointer.x, pointer.y, 0, &target, &blank);
 			if (error == 0) {
@@ -3819,6 +3890,7 @@ browser_view_wheel(
 	int routed;
 	int scrolled;
 	int windowed;
+	int taken;
 
 	/* A view of its own threads: the program's thread only queues the turn. */
 	windowed = view_front_window(view);
@@ -3829,6 +3901,24 @@ browser_view_wheel(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/* An open select picker takes the wheel, over frames too. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		view->pointer_x = x;
+		view->pointer_y = y;
+		view->pointer_inside = 1;
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, 0, modifiers, &pointer);
+		pointer.delta_x = (double)delta_x;
+		pointer.delta_y = (double)delta_y;
+		error = page_picker_wheel(view->page, &pointer, &taken);
+		if (taken)
+			view_changed(view);
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* Over a frame of another agent, the frame's wheel. */
 	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
@@ -3899,6 +3989,10 @@ browser_view_wheel_notify(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/* While a select picker is open the page hears no wheel. */
+	if (view->page != NULL && page_picker_shown(view->page))
+		return 0;
 
 	/* Over a frame of another agent, the frame's wheel. */
 	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
@@ -4014,6 +4108,14 @@ browser_view_key(
 	down = view_key_down_is(view, code);
 	if (down && !pressed)
 		view->down_code[0] = '\0';
+
+	/* An open select picker takes every key (it is drawn over the frames too), and the page hears nothing of them. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		error = page_picker_key(view->page, key != NULL ? key : "", text, view_bind_modifiers(modifiers), pressed, &handled);
+		view_changed(view);
+		if (error != 0 || handled)
+			return error;
+	}
 
 	/* The frame of another agent that has the focus takes the keys, and the page hears nothing of them. */
 	if (frame != 0) {
@@ -7831,6 +7933,7 @@ view_make_page(
 	page_set_device_scale(made, view->device_scale);
 	page_set_viewport(made, (int)view->width, (int)view->height);
 	page_set_color_scheme(made, view->dark);
+	page_set_window_fullscreen(made, view->window_fullscreen);
 	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
@@ -8526,6 +8629,7 @@ view_page_adopt(
 	page_set_device_scale(page, view->device_scale);
 	page_set_viewport(page, (int)view->width, (int)view->height);
 	page_set_color_scheme(page, view->dark);
+	page_set_window_fullscreen(page, view->window_fullscreen);
 	page_set_screen(page, (int)view->screen_width, (int)view->screen_height);
 }
 
@@ -13904,6 +14008,25 @@ view_history_do(
 		view_stop_load(view, 1);
 }
 
+/* Tells the program that Tab (backward 1: Shift+Tab) went past an end of the view's page (its focus_left callback). */
+void
+view_focus_left(
+	struct browser_view *view,
+	const struct page *page,
+	int backward)
+{
+	/* A page the view shows no more has no keyboard to give away. */
+	if (page != view->page)
+		return;
+
+	/* A program without the callback leaves the page as it is: the next Tab starts from that end. */
+	if (view->callbacks.focus_left == NULL)
+		return;
+
+	/* The program may give the keyboard to a control of its own. */
+	view->callbacks.focus_left(view->callbacks.context, view, backward);
+}
+
 /* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
 void
 view_scroll_around(
@@ -13985,6 +14108,10 @@ view_move_focus(
 	if (error != 0)
 		return error;
 	view_changed(view);
+
+	/* Past an end of the page the program hears of it, last: its callback may load another page. */
+	if (left)
+		view_focus_left(view, view->page, backward);
 
 	/* Succeeded: the focus moved. */
 	return 0;

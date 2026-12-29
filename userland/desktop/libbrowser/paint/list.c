@@ -265,6 +265,11 @@ struct list_part {
 #define LIST_ARROW_ROWS		5
 #define LIST_ARROW_WIDTH	9
 
+/* An open select picker's frame, ground and scroll thumb. */
+#define LIST_PICKER_FRAME	0xff767676U
+#define LIST_PICKER_GROUND	0xffffffffU
+#define LIST_PICKER_THUMB	0xff9e9e9eU
+
 /* The smallest video, in pixels, that a layer below the window shows. */
 #define LIST_VIDEO_WIDTH_MIN	160.0f
 #define LIST_VIDEO_HEIGHT_MIN	90.0f
@@ -435,6 +440,9 @@ struct list_border_part {
 	float source_height;
 };
 
+static layout_unit list_pen_clamp(int64_t value);
+static layout_unit list_pen_add(layout_unit a, layout_unit b);
+static layout_unit list_pen_sub(layout_unit a, layout_unit b);
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
 static uint32_t list_canvas_default(const struct layout_tree *tree);
 static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
@@ -1744,6 +1752,88 @@ paint_item_scroll(
 	/* The box's move at this scroll less the move it was painted with. */
 	shift = layout_pin_shift(pin, scroll->pin_scroll);
 	return scroll->scroll_y - (shift - pin->baked);
+}
+
+/*
+ * Adds the open picker of a select on top of everything painted so far: a
+ * frame, the rows it shows (the highlighted one shaded, a disabled option's
+ * label grey), and a scroll thumb when not all rows show.  It is drawn in the
+ * light scheme on white, whatever the select's colors.
+ */
+int
+paint_add_select_picker(
+	struct paint_list *list,
+	struct text_system *text,
+	const struct paint_picker *picker)
+{
+	struct list_walk walk;
+	struct list_area inner;
+	const struct paint_picker_row *entry;
+	const struct text_font *font;
+	struct layout_units_line ordered;
+	struct text_metrics metrics;
+	layout_unit line;
+	layout_unit top;
+	layout_unit track;
+	layout_unit length;
+	layout_unit at;
+	uint32_t color;
+	long index;
+	long shown;
+	int error;
+
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.text = text;
+
+	/* The frame, and the ground inside it. */
+	list_rect(&walk, picker->x, picker->y, picker->width, picker->height, LIST_PICKER_FRAME);
+	inner.x = picker->x + picker->border;
+	inner.y = picker->y + picker->border;
+	inner.width = picker->width - 2 * picker->border;
+	inner.height = picker->height - 2 * picker->border;
+	list_rect(&walk, inner.x, inner.y, inner.width, inner.height, LIST_PICKER_GROUND);
+
+	/* The rows, clipped to the ground, each as tall as the next. */
+	list_clip_rect(&walk, &inner);
+	line = picker->row - layout_from_px(picker->zoom);
+	error = text_font_metrics(walk.text, &picker->plain, &metrics);
+	for (index = 0; index < picker->count && error == 0; index++) {
+		entry = &picker->rows[index];
+		top = inner.y + (layout_unit)index * picker->row;
+		color = 0xff000000U;
+		if (entry->active) {
+			list_rect(&walk, inner.x, top, inner.width - picker->thumb, picker->row, list_control_light.row_active);
+			color = list_control_light.row_active_text;
+		}
+		if (entry->disabled)
+			color = list_control_light.row_disabled_text;
+		font = entry->bold ? &picker->bold : &picker->plain;
+		error = layout_units_line_begin(&ordered, walk.text, font, entry->text, entry->length, 0, entry->length, picker->rtl);
+		if (error != 0)
+			break;
+		list_units_line(&walk, &ordered, color, inner.x + entry->indent,
+		    top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
+		    (layout_unit)metrics.ascent * LAYOUT_UNIT);
+		layout_units_line_end(&ordered);
+	}
+
+	/* The thumb, at the right, as far down as the first row is. */
+	shown = picker->count;
+	if (picker->thumb > 0 && picker->total > shown && shown > 0) {
+		track = inner.height;
+		length = (layout_unit)((long long)track * shown / picker->total);
+		if (length < picker->row)
+			length = picker->row;
+		at = (layout_unit)((long long)(track - length) * picker->first / (picker->total - shown));
+		list_rect(&walk, picker->x + picker->width - picker->border - picker->thumb, inner.y + at, picker->thumb, length, LIST_PICKER_THUMB);
+	}
+	list_unclip(&walk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picker is in the list (or the first error of the walk). */
+	return walk.error;
 }
 
 /*
@@ -4010,12 +4100,12 @@ list_dashes(
 		/* Its rectangle on the side. */
 		dot.width = side == CSS_TOP || side == CSS_BOTTOM ? (layout_unit)(stop - start) : width;
 		dot.height = side == CSS_TOP || side == CSS_BOTTOM ? width : (layout_unit)(stop - start);
-		dot.x = edges->x + (side == CSS_TOP || side == CSS_BOTTOM ? (layout_unit)start : 0);
-		dot.y = edges->y + (side == CSS_TOP || side == CSS_BOTTOM ? 0 : (layout_unit)start);
+		dot.x = list_shadow_unit((int64_t)edges->x + (side == CSS_TOP || side == CSS_BOTTOM ? start : 0));
+		dot.y = list_shadow_unit((int64_t)edges->y + (side == CSS_TOP || side == CSS_BOTTOM ? 0 : start));
 		if (side == CSS_RIGHT)
-			dot.x = edges->x + edges->width - width;
+			dot.x = list_shadow_unit((int64_t)edges->x + (int64_t)edges->width - (int64_t)width);
 		if (side == CSS_BOTTOM)
-			dot.y = edges->y + edges->height - width;
+			dot.y = list_shadow_unit((int64_t)edges->y + (int64_t)edges->height - (int64_t)width);
 		if (!round) {
 			list_rect(walk, dot.x, dot.y, dot.width, dot.height, edges->color[side]);
 			continue;
@@ -4093,7 +4183,8 @@ list_corner(
 		if (next > tall)
 			next = tall;
 		split = (layout_unit)((int64_t)wide * (row + next) / 2 / tall);
-		y = across == CSS_TOP ? edges->y + row : edges->y + edges->height - next;
+		y = across == CSS_TOP ? list_shadow_unit((int64_t)edges->y + (int64_t)row) :
+		    list_shadow_unit((int64_t)edges->y + (int64_t)edges->height - (int64_t)next);
 
 		/* Beside the outer edge: the left or right side's bands. */
 		for (band = 0; band < column_count; band++) {
@@ -4101,7 +4192,8 @@ list_corner(
 			to = columns[band].to < split ? columns[band].to : split;
 			if (to <= from)
 				continue;
-			x = down == CSS_LEFT ? edges->x + from : edges->x + edges->width - to;
+			x = down == CSS_LEFT ? list_shadow_unit((int64_t)edges->x + (int64_t)from) :
+			    list_shadow_unit((int64_t)edges->x + (int64_t)edges->width - (int64_t)to);
 			list_rect(walk, x, y, to - from, next - row, columns[band].color);
 		}
 
@@ -4111,9 +4203,12 @@ list_corner(
 			to = rows[band].to < next ? rows[band].to : next;
 			if (to <= from)
 				continue;
-			x = down == CSS_LEFT ? edges->x + split : edges->x + edges->width - wide;
-			list_rect(walk, x, across == CSS_TOP ? edges->y + from : edges->y + edges->height - to, wide - split, to - from,
-			    rows[band].color);
+			x = down == CSS_LEFT ? list_shadow_unit((int64_t)edges->x + (int64_t)split) :
+			    list_shadow_unit((int64_t)edges->x + (int64_t)edges->width - (int64_t)wide);
+			list_rect(walk, x,
+			    across == CSS_TOP ? list_shadow_unit((int64_t)edges->y + (int64_t)from) :
+			    list_shadow_unit((int64_t)edges->y + (int64_t)edges->height - (int64_t)to),
+			    wide - split, to - from, rows[band].color);
 		}
 	}
 }
@@ -4164,12 +4259,16 @@ list_edges(
 		/* Its bands. */
 		for (band = 0; band < count; band++) {
 			if (side == CSS_TOP || side == CSS_BOTTOM) {
-				list_rect(walk, edges->x + begin,
-				    side == CSS_TOP ? edges->y + bands[band].from : edges->y + edges->height - bands[band].to,
+				list_rect(walk, list_shadow_unit((int64_t)edges->x + (int64_t)begin),
+				    side == CSS_TOP ? list_shadow_unit((int64_t)edges->y + (int64_t)bands[band].from) :
+				    list_shadow_unit((int64_t)edges->y + (int64_t)edges->height - (int64_t)bands[band].to),
 				    end - begin, bands[band].to - bands[band].from, bands[band].color);
 			} else {
-				list_rect(walk, side == CSS_LEFT ? edges->x + bands[band].from : edges->x + edges->width - bands[band].to,
-				    edges->y + begin, bands[band].to - bands[band].from, end - begin, bands[band].color);
+				list_rect(walk,
+				    side == CSS_LEFT ? list_shadow_unit((int64_t)edges->x + (int64_t)bands[band].from) :
+				    list_shadow_unit((int64_t)edges->x + (int64_t)edges->width - (int64_t)bands[band].to),
+				    list_shadow_unit((int64_t)edges->y + (int64_t)begin),
+				    bands[band].to - bands[band].from, end - begin, bands[band].color);
 			}
 		}
 	}
@@ -5022,15 +5121,15 @@ list_line_fragment(
 	if (box->vertical_inline == 2) {
 		/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
 		list_fragment(walk, fragment,
-		    left + line->y + line->baseline + fragment->shift,
-		    top + box->height - line->left - fragment->x, 2);
+		    list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift)),
+		    list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x), 2);
 	} else if (box->vertical_inline) {
 		list_fragment(walk, fragment,
-		    left + line->y + line->height - line->baseline - fragment->shift,
-		    top + line->left + fragment->x, 1);
+		    list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift),
+		    list_pen_add(list_pen_add(top, line->left), fragment->x), 1);
 	} else {
-		list_fragment(walk, fragment, left + line->left + fragment->x,
-		    top + line->y + line->baseline + fragment->shift, 0);
+		list_fragment(walk, fragment, list_pen_add(list_pen_add(left, line->left), fragment->x),
+		    list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift)), 0);
 	}
 }
 
@@ -5075,7 +5174,7 @@ list_fit_prefix(
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
-		cluster = letter;
+		cluster = list_pen_clamp(letter);
 
 		/* Its glyphs; a ligature is the whole of the characters it covers. */
 		for (;
@@ -5086,7 +5185,7 @@ list_fit_prefix(
 
 			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
 			if (shaped.code_point == 0x09U && fragment->length == shaped.units) {
-				cluster = fragment->width;
+				cluster = list_pen_clamp(fragment->width);
 				continue;
 			}
 			error = text_glyph(walk->text, &fragment->font, shaped.code_point, 0, &glyph);
@@ -5097,17 +5196,17 @@ list_fit_prefix(
 				error = text_glyph(walk->text, &fragment->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
+				advance = list_pen_clamp((int64_t)glyph.advance_units * (int64_t)LIST_TAB_SPACES);
 			}
-			cluster += advance;
+			cluster = list_pen_add(cluster, advance);
 			if (layout_word_separator(shaped.code_point))
-				cluster += word;
+				cluster = list_pen_add(cluster, word);
 		}
 
 		/* A cluster that does not fit ends the front part (the first one is taken only when least asks). */
-		if (whole + cluster > room && (offset != 0 || !least))
+		if ((int64_t)whole + (int64_t)cluster > (int64_t)room && (offset != 0 || !least))
 			break;
-		whole += cluster;
+		whole = list_pen_add(whole, cluster);
 		offset = end;
 
 		/* Only the first cluster may be taken past the room. */
@@ -6315,14 +6414,14 @@ list_glyphs_turn(
 				rightward = 1;
 			else if (mark >= 0x07a6U && mark <= 0x07b0U)
 				rightward = 1;
-			glyphs[index].x = width - base_start;
+			glyphs[index].x = list_pen_sub(width, base_start);
 			if (rightward)
-				glyphs[index].x = width - base_end;
+				glyphs[index].x = list_pen_sub(width, base_end);
 			continue;
 		}
 		base_start = start;
 		base_end = ends[index];
-		glyphs[index].x = width - ends[index];
+		glyphs[index].x = list_pen_sub(width, ends[index]);
 		for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
 			if (glyphs[index].code_point == list_mirrored[pair]) {
 				glyphs[index].code_point = list_mirrored[pair ^ 1U];
@@ -6433,7 +6532,7 @@ list_fragment(
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
 		if (letter != 0 && shaped.starts && shaped.offset != base)
-			pen += letter;
+			pen = layout_pen_advance(pen, letter);
 
 		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
 		code_point = shaped.code_point;
@@ -6447,7 +6546,7 @@ list_fragment(
 			}
 
 			/* Moves the pen past the tab. */
-			pen += (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
+			pen = layout_pen_advance(pen, list_pen_clamp((int64_t)glyph.advance_units * (int64_t)LIST_TAB_SPACES));
 			continue;
 		}
 
@@ -6466,11 +6565,11 @@ list_fragment(
 		if (starts != NULL)
 			starts[count] = (uint8_t)shaped.starts;
 		count++;
-		pen += (layout_unit)glyph.advance_units;
+		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
 		if (ends != NULL)
 			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
-			pen += word;
+			pen = layout_pen_advance(pen, word);
 		if (glyph.colored)
 			colored = 1;
 		if (!hidden && glyph.waiting != 0)
@@ -6491,10 +6590,10 @@ list_fragment(
 
 		/* The characters of a right-to-left piece move right to make room for it. */
 		glyphs[count].code_point = '-';
-		glyphs[count].x = fragment->width - (layout_unit)glyph.advance_units;
+		glyphs[count].x = list_pen_sub(fragment->width, (layout_unit)glyph.advance_units);
 		if (ends != NULL) {
 			for (at = 0; at < count; at++)
-				glyphs[at].x += (layout_unit)glyph.advance_units;
+				glyphs[at].x = layout_pen_advance(glyphs[at].x, (layout_unit)glyph.advance_units);
 			glyphs[count].x = 0;
 		}
 		if (starts != NULL)
@@ -14596,6 +14695,36 @@ list_shadow_length(
 }
 
 /* Brings a length in layout units that may be too large into the range of one. */
+/* Clamps a 64-bit pen coordinate or advance to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+list_pen_clamp(
+	int64_t value)
+{
+	if (value > LAYOUT_PEN_MAX)
+		return LAYOUT_PEN_MAX;
+	if (value < -LAYOUT_PEN_MAX)
+		return -LAYOUT_PEN_MAX;
+	return (layout_unit)value;
+}
+
+/* Adds two pen coordinates or advances, clamping to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+list_pen_add(
+	layout_unit a,
+	layout_unit b)
+{
+	return list_pen_clamp((int64_t)a + (int64_t)b);
+}
+
+/* Subtracts two pen coordinates or advances, clamping to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
+static layout_unit
+list_pen_sub(
+	layout_unit a,
+	layout_unit b)
+{
+	return list_pen_clamp((int64_t)a - (int64_t)b);
+}
+
 static layout_unit
 list_shadow_unit(
 	int64_t value)

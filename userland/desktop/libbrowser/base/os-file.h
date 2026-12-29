@@ -26,6 +26,7 @@
 #include "base/os.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 /*
@@ -113,6 +114,39 @@ int wb_os_file_write(const char *path, const void *bytes, size_t length);
  * mode 0600 (records such as cookies are private to the user).
  */
 int wb_os_file_replace(const char *path, const void *bytes, size_t length);
+
+/*
+ * Flushes a directory to the disk, so a file renamed into it, or a directory
+ * made in it, is still there after a power loss (wb_os_file_replace flushes
+ * the file's bytes, not the directory's entry).
+ *
+ * path: an existing directory; not NULL, not empty.
+ * Returns 0, EINVAL, ENOENT, EACCES, EILSEQ, ENAMETOOLONG, ENOSPC, EIO.
+ * POSIX: open and fsync; a file system that cannot flush a directory
+ * (fsync's EINVAL, ENOTSUP or EOPNOTSUPP) is taken as flushed, and counted
+ * in wb_os_directory_sync_ignored.  Windows: 0 (the replace's move is
+ * written through).
+ */
+int wb_os_directory_sync(const char *path);
+
+/*
+ * How often wb_os_directory_sync took a directory as flushed because its file
+ * system cannot flush one; for the tests, which expect 0 on the usual file
+ * systems.
+ */
+unsigned long wb_os_directory_sync_ignored(void);
+
+/*
+ * Reports how many bytes this user may still write on the file system of a
+ * path.
+ *
+ * path:       an existing file or directory; not NULL, not empty.
+ * free_bytes: receives them (0 on failure), at most UINT64_MAX.
+ * Returns 0, EINVAL, ENOENT, EACCES, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.
+ * POSIX: statvfs, f_bavail times f_frsize.  Windows: GetDiskFreeSpaceExW's
+ * bytes free to the caller.
+ */
+int wb_os_file_space(const char *path, uint64_t *free_bytes);
 
 /*
  * Removes a file (not a directory).

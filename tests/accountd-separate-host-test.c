@@ -20,11 +20,28 @@
  *   save PATH     saves a named secret and ends with 0 when it was saved
  *   load PATH N   loads that secret and ends with 0 when the answer carries
  *                 the protocol's error number N, and with 0 the secret saved
+ *   listen-count PATH OUT
+ *                 listens on PATH with mode 0666, accepts connections, counts
+ *                 accepted connections and bytes read, and writes both to OUT
+ *                 when told to stop
+ *   client-refused PATH
+ *                 connects via libkeiland with KL_ACCOUNTD_SOCKET=PATH and
+ *                 ends with 0 when secret and handle calls both refuse it
+ *   client-allowed PATH
+ *                 connects via libkeiland with KL_ACCOUNTD_SOCKET=PATH and
+ *                 ends with 0 when secret and handle calls both succeed
+ *   peer-self PATH
+ *                 listens as the current non-root user and checks that
+ *                 keiui_online_connect refuses without override and allows
+ *                 with override
  */
+
+#include <keiland/keiland.h>
 
 #include "userland/desktop/accountd/privsep.h"
 #include "userland/desktop/accountd/protocol.h"
 #include "userland/desktop/accountd/worker.h"
+#include "userland/desktop/libkeiland/online-account/connection.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -34,10 +51,20 @@
 #include <string.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/* Set by SIGTERM/SIGINT to stop listen_count cleanly. */
+static volatile sig_atomic_t stop_listening;
+
+static void on_stop(int number);
+static int listen_count(const char *path, const char *outfile);
+static int client_refused(const char *path);
+static int client_allowed(const char *path);
+static int peer_self(const char *path);
 
 /* A worker that never answers: it waits until it is killed. */
 int
@@ -218,6 +245,335 @@ secret(
 	return 0;
 }
 
+/* Records a stop signal for listen_count. */
+static void
+on_stop(
+	int number)
+{
+	(void)number;
+	stop_listening = 1;
+}
+
+/* Listens on path, accepts connections, counts bytes read, and writes totals to outfile. */
+static int
+listen_count(
+	const char *path,
+	const char *outfile)
+{
+	struct sockaddr_un address;
+	struct sigaction action;
+	struct pollfd watched;
+	unsigned char buffer[256];
+	unsigned long connections;
+	unsigned long total_bytes;
+	FILE *output;
+	ssize_t got;
+	int listener;
+	int client;
+	int ready;
+	int status;
+
+	/* Installs stop handlers without SA_RESTART so poll returns promptly. */
+	stop_listening = 0;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_stop;
+	(void)sigemptyset(&action.sa_mask);
+	(void)sigaction(SIGTERM, &action, NULL);
+	(void)sigaction(SIGINT, &action, NULL);
+
+	/* Opens, binds and publishes the listening socket for other users. */
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	(void)snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+	(void)unlink(path);
+	listener = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (listener < 0)
+		return 1;
+	status = bind(listener, (const struct sockaddr *)&address, sizeof(address));
+	if (status != 0) {
+		(void)close(listener);
+		return 1;
+	}
+	status = chmod(path, 0666);
+	if (status != 0) {
+		(void)close(listener);
+		return 1;
+	}
+	status = listen(listener, 16);
+	if (status != 0) {
+		(void)close(listener);
+		return 1;
+	}
+
+	/* Signals readiness to the test script. */
+	printf("ready\n");
+	(void)fflush(stdout);
+
+	/* Accepts peers and counts every byte sent until told to stop. */
+	connections = 0UL;
+	total_bytes = 0UL;
+	while (!stop_listening) {
+		watched.fd = listener;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		ready = poll(&watched, 1, 100);
+		if (ready <= 0)
+			continue;
+		client = accept(listener, NULL, NULL);
+		if (client < 0)
+			continue;
+		connections++;
+
+		/* Reads whatever the peer sends before it closes or times out. */
+		for (;;) {
+			watched.fd = client;
+			watched.events = POLLIN;
+			watched.revents = 0;
+			ready = poll(&watched, 1, 500);
+			if (ready <= 0)
+				break;
+			got = read(client, buffer, sizeof(buffer));
+			if (got <= 0)
+				break;
+			total_bytes += (unsigned long)got;
+		}
+		(void)close(client);
+	}
+	(void)close(listener);
+
+	/* Writes connection and byte totals for the script to verify. */
+	output = fopen(outfile, "w");
+	if (output == NULL)
+		return 1;
+	fprintf(output, "%lu %lu\n", connections, total_bytes);
+	(void)fclose(output);
+
+	/* Succeeded: totals written. */
+	return 0;
+}
+
+/* Verifies that libkeiland refuses a socket owned by another non-root user. */
+static int
+client_refused(
+	const char *path)
+{
+	struct kl_online_accounts_options options;
+	struct kl_online_accounts *accounts;
+	struct kl_online_answer *answer;
+	uint32_t request;
+	int status;
+	int error;
+	int ok;
+
+	/* Points libkeiland at the alternate socket. */
+	status = setenv("KL_ACCOUNTD_SOCKET", path, 1);
+	if (status != 0)
+		return 1;
+
+	/* Named secret save must fail immediately with EIO on peer rejection. */
+	error = kl_secret_save("peer-refused", "value", 5U);
+	if (error != EIO)
+		return 1;
+
+	/* Asynchronous handle must also fail to establish a session and end the list request. */
+	memset(&options, 0, sizeof(options));
+	options.size = sizeof(options);
+	accounts = NULL;
+	error = kl_online_accounts_open(&options, &accounts);
+	if (error != 0 || accounts == NULL)
+		return 1;
+	request = 0U;
+	error = kl_online_accounts_list(accounts, 0U, &request);
+	if (error != 0) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	error = kl_online_accounts_wait(accounts, 7000U);
+	if (error != 0) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	answer = NULL;
+	ok = kl_online_accounts_take(accounts, &answer);
+	if (ok != 1 || answer == NULL) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	/* Checks that the handle returned FAILED for the list request. */
+	ok = 0;
+	if (answer->kind == KL_ONLINE_ANSWER_ACCOUNTS &&
+	    answer->request == request &&
+	    answer->result == KL_ONLINE_FAILED)
+		ok = 1;
+	kl_online_answer_free(answer);
+	kl_online_accounts_close(accounts);
+	if (!ok)
+		return 1;
+
+	/* Succeeded: both client paths rejected the socket. */
+	return 0;
+}
+
+/* Verifies that libkeiland accepts a root-listened socket for secret and handle calls. */
+static int
+client_allowed(
+	const char *path)
+{
+	struct kl_online_accounts_options options;
+	struct kl_online_accounts *accounts;
+	struct kl_online_answer *answer;
+	char loaded[32];
+	size_t size;
+	uint32_t request;
+	int status;
+	int error;
+	int differs;
+	int ok;
+
+	/* Points libkeiland at the daemon's socket. */
+	status = setenv("KL_ACCOUNTD_SOCKET", path, 1);
+	if (status != 0)
+		return 1;
+
+	/* Exercises save, load and erase over the verified connection. */
+	error = kl_secret_save("peer-allowed", "okval", 5U);
+	if (error != 0)
+		return 1;
+	size = sizeof(loaded);
+	error = kl_secret_load("peer-allowed", loaded, &size);
+	if (error != 0 || size != 5U)
+		return 1;
+	differs = memcmp(loaded, "okval", 5U);
+	if (differs != 0)
+		return 1;
+	error = kl_secret_erase("peer-allowed");
+	if (error != 0)
+		return 1;
+
+	/* Exercises the asynchronous handle over the verified connection. */
+	memset(&options, 0, sizeof(options));
+	options.size = sizeof(options);
+	accounts = NULL;
+	error = kl_online_accounts_open(&options, &accounts);
+	if (error != 0 || accounts == NULL)
+		return 1;
+	request = 0U;
+	error = kl_online_accounts_list(accounts, 0U, &request);
+	if (error != 0) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	error = kl_online_accounts_wait(accounts, 5000U);
+	if (error != 0) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	answer = NULL;
+	ok = kl_online_accounts_take(accounts, &answer);
+	if (ok != 1 || answer == NULL) {
+		kl_online_accounts_close(accounts);
+		return 1;
+	}
+	/* Checks that the handle returned OK for the list request. */
+	ok = 0;
+	if (answer->kind == KL_ONLINE_ANSWER_ACCOUNTS &&
+	    answer->request == request &&
+	    answer->result == KL_ONLINE_OK)
+		ok = 1;
+	kl_online_answer_free(answer);
+	kl_online_accounts_close(accounts);
+	if (!ok)
+		return 1;
+
+	/* Succeeded: both client paths worked with root's socket. */
+	return 0;
+}
+
+/* Verifies keiui_online_connect refuses same non-root uid without override and allows it with override. */
+static int
+peer_self(
+	const char *path)
+{
+	struct sockaddr_un address;
+	struct pollfd watched;
+	char byte;
+	uid_t effective;
+	ssize_t got;
+	int listener;
+	int accepted;
+	int descriptor;
+	int status;
+	int error;
+
+	/* Requires a non-root caller so own uid differs from root. */
+	effective = geteuid();
+	if (effective == 0)
+		return 1;
+
+	/* Listens on a local socket owned by the current user. */
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	(void)snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+	(void)unlink(path);
+	listener = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (listener < 0)
+		return 1;
+	status = bind(listener, (const struct sockaddr *)&address, sizeof(address));
+	if (status != 0) {
+		(void)close(listener);
+		return 1;
+	}
+	status = listen(listener, 4);
+	if (status != 0) {
+		(void)close(listener);
+		return 1;
+	}
+
+	/* Without override, a non-root listener must be refused with EPERM and zero bytes sent. */
+	descriptor = -1;
+	error = keiui_online_connect(path, 0, &descriptor);
+	if (error != EPERM || descriptor != -1) {
+		if (descriptor >= 0)
+			(void)close(descriptor);
+		(void)close(listener);
+		return 1;
+	}
+	accepted = accept(listener, NULL, NULL);
+	if (accepted >= 0) {
+		watched.fd = accepted;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		status = poll(&watched, 1, 500);
+		if (status <= 0) {
+			(void)close(accepted);
+			(void)close(listener);
+			return 1;
+		}
+		got = read(accepted, &byte, 1U);
+		(void)close(accepted);
+		if (got != 0) {
+			(void)close(listener);
+			return 1;
+		}
+	}
+
+	/* With override, the caller's own effective user must be accepted. */
+	descriptor = -1;
+	error = keiui_online_connect(path, 1, &descriptor);
+	if (error != 0 || descriptor < 0) {
+		(void)close(listener);
+		return 1;
+	}
+	(void)close(descriptor);
+	accepted = accept(listener, NULL, NULL);
+	if (accepted >= 0)
+		(void)close(accepted);
+	(void)close(listener);
+
+	/* Succeeded: override rule verified. */
+	return 0;
+}
+
 /* Runs one mode. */
 int
 main(
@@ -239,6 +595,14 @@ main(
 		return secret(argv[2], ACP_OP_SECRET_SAVE, 0);
 	if (argc == 4 && strcmp(argv[1], "load") == 0)
 		return secret(argv[2], ACP_OP_SECRET_LOAD, strtol(argv[3], NULL, 10));
+	if (argc == 4 && strcmp(argv[1], "listen-count") == 0)
+		return listen_count(argv[2], argv[3]);
+	if (argc == 3 && strcmp(argv[1], "client-refused") == 0)
+		return client_refused(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "client-allowed") == 0)
+		return client_allowed(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "peer-self") == 0)
+		return peer_self(argv[2]);
 	if (argc == 3 && strcmp(argv[1], "hold") == 0) {
 		if (connect_daemon(argv[2]) < 0)
 			return 1;

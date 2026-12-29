@@ -13,12 +13,16 @@
  * pointer and lays the page out before the view looks at its title.  The
  * title is written at once after the load and after a while, several times
  * over, by the iframe and by the page's own script; a title that is emptied
- * leaves the page's location as its title.
+ * leaves the page's location as its title.  The title also tells what the
+ * page reads of the length of a frame of another origin when a message from
+ * it arrives: the frames that frame's window has by then, as it gains one and
+ * loses it.
  *
- *   browser-frame-title-host-test BUILD_DIR
+ *   browser-frame-title-host-test BUILD_DIR URL OTHER_URL
  *
  * Run from the repository's root by tests/browser-frame-title-host-test.sh,
- * which builds libbrowser first and passes it the directory for the pages.
+ * which builds libbrowser first and passes it the directory for the pages
+ * and the two origins a server on this machine serves it at.
  * Prints one line per check and a summary; the last line is PASS or FAIL.
  */
 
@@ -58,6 +62,8 @@ static void write_page(char *path, size_t size, const char *name, const char *bo
 static int make_view(struct browser_view **view);
 static void pump(struct browser_view *view, int ms, const char *title);
 static void check_title(const char *what, const char *name, const char *body, int emptied, const char *wanted);
+static void check_loaded(const char *what, const char *location, int emptied, const char *wanted);
+static void check_length(const char *url, const char *other);
 
 /* Runs the checks and prints the summary. */
 int
@@ -73,9 +79,9 @@ main(
 	int round;
 	int error;
 
-	/* Needs a directory for the pages. */
-	if (argc < 2) {
-		fprintf(stderr, "usage: %s BUILD_DIR\n", argv[0]);
+	/* Needs a directory for the pages and the two origins it is served at. */
+	if (argc < 4) {
+		fprintf(stderr, "usage: %s BUILD_DIR URL OTHER_URL\n", argv[0]);
 		return 2;
 	}
 	page_dir = argv[1];
@@ -110,6 +116,9 @@ main(
 	check_title("an emptied title of an iframe's script", "empty-frame.html",
 	    "<!DOCTYPE html><title>before</title><p>text</p><iframe srcdoc=\""
 	    "<script>setTimeout(function () { parent.document.title = ''; }, 100);</script>\"></iframe>", 1, NULL);
+
+	/* The length of another origin's window at each of its messages. */
+	check_length(argv[2], argv[3]);
 
 	/* Reports the summary. */
 	printf("browser-frame-title-host-test: %s (%u of %u failed)\n", failures == 0 ? "PASS" : "FAIL", failures, checks);
@@ -242,11 +251,7 @@ pump(
 	}
 }
 
-/*
- * Loads a page and checks that the title it comes to is the one wanted, both
- * shown and told.  An emptied title is waited for longer than its timer, and
- * the one wanted is the page's location.
- */
+/* Writes a page and checks the title it comes to, loaded by its path. */
 static void
 check_title(
 	const char *what,
@@ -255,14 +260,31 @@ check_title(
 	int emptied,
 	const char *wanted)
 {
+	char path[PATH_LEN];
+
+	/* Writes the page and loads it. */
+	write_page(path, sizeof(path), name, body);
+	check_loaded(what, path, emptied, wanted);
+}
+
+/*
+ * Loads a page and checks that the title it comes to is the one wanted, both
+ * shown and told.  An emptied title is waited for longer than its timer, and
+ * the one wanted is the page's location.
+ */
+static void
+check_loaded(
+	const char *what,
+	const char *location,
+	int emptied,
+	const char *wanted)
+{
 	struct browser_view *view;
 	const char *shown;
-	char path[PATH_LEN];
 	int error;
 	int good;
 
 	/* Loads the page in a view of its own. */
-	write_page(path, sizeof(path), name, body);
 	told_title[0] = '\0';
 	error = make_view(&view);
 	if (error != 0) {
@@ -271,11 +293,11 @@ check_title(
 		checks++;
 		return;
 	}
-	(void)browser_view_load(view, path);
+	(void)browser_view_load(view, location);
 
 	/* The location is the title of a page whose title is emptied. */
 	if (emptied) {
-		wanted = path;
+		wanted = location;
 		pump(view, 600, NULL);
 	} else {
 		pump(view, WAIT_MS, wanted);
@@ -297,4 +319,37 @@ check_title(
 		printf("FAIL: %s (shown \"%s\", told \"%s\", expected \"%s\")\n", what, shown, told_title, wanted);
 	}
 	browser_view_destroy(view);
+}
+
+/*
+ * The page reads the length of its other origin's frame as each message from it
+ * arrives: with the frame's one iframe, with two, and with one again.  The
+ * frame's script goes on for a while after each message, so that the page
+ * reads before the frame's task ends.
+ */
+static void
+check_length(
+	const char *url,
+	const char *other)
+{
+	char path[PATH_LEN];
+	char location[PATH_LEN];
+	char body[2048];
+
+	/* The frame's page, which gains and loses an iframe as its parent asks. */
+	write_page(path, sizeof(path), "length-kid.html",
+	    "<!DOCTYPE html><title>kid</title><iframe srcdoc='x'></iframe><script>var added;"
+	    "function tell(word) { var from = Date.now(); parent.postMessage(word, '*'); while (Date.now() - from < 300) {} }"
+	    "onmessage = function (e) { if (e.data === 'more') { added = document.body.appendChild(document.createElement('iframe'));"
+	    " tell('two'); } else { added.remove(); tell('three'); } };"
+	    "onload = function () { tell('one'); };</script>");
+
+	/* The page, which tells what it read by its title. */
+	snprintf(body, sizeof(body), "<!DOCTYPE html><title>before</title><script>var seen = [];"
+	    "onmessage = function (e) { var w = document.querySelector('iframe').contentWindow; seen.push(w.length);"
+	    " if (e.data === 'one') w.postMessage('more', '*'); else if (e.data === 'two') w.postMessage('less', '*');"
+	    " else document.title = 'length ' + seen.join(' '); };</script><iframe src='%s/length-kid.html'></iframe>", other);
+	write_page(path, sizeof(path), "length.html", body);
+	snprintf(location, sizeof(location), "%s/length.html", url);
+	check_loaded("another origin's length at its messages", location, 0, "length 1 2 1");
 }

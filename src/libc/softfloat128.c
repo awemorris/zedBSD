@@ -77,6 +77,19 @@ struct quad_number {
 	enum quad_class classification;
 };
 
+/*
+ * Rounding directions supported by the binary128 packer.
+ *
+ * Targets without directed rounding in <fenv.h> support only round-to-nearest,
+ * so zsf_round_mode() always returns QUAD_ROUND_NEAREST there.
+ */
+enum quad_round_direction {
+	QUAD_ROUND_NEAREST = 0,
+	QUAD_ROUND_TOWARDZERO = 1,
+	QUAD_ROUND_DOWNWARD = 2,
+	QUAD_ROUND_UPWARD = 3
+};
+
 static int quad_zero(struct quad_uint value);
 static int quad_compare_uint(struct quad_uint left, struct quad_uint right);
 static void quad_shift_left_one(struct quad_uint *value);
@@ -92,7 +105,9 @@ static struct quad_number quad_unpack(struct zsf128 bits);
 static void quad_normalize(struct quad_number *number);
 static struct zsf128 quad_nan(void);
 static struct zsf128 quad_infinity(unsigned int sign);
+static struct zsf128 quad_maximum_finite(unsigned int sign);
 static struct zsf128 quad_signed_zero(unsigned int sign);
+static int quad_should_increment(int mode, unsigned int sign, uint64_t round_bits, uint64_t lsb);
 static struct zsf128 quad_pack(unsigned int sign, int exponent, struct quad_uint significand);
 static struct zsf128 quad_add_bits(struct zsf128 left_bits, struct zsf128 right_bits);
 static struct quad_uint quad_multiply_significands(struct quad_uint left, struct quad_uint right);
@@ -824,6 +839,16 @@ quad_infinity(
 	    UINT64_C(0x7fff000000000000), 0 };
 }
 
+/* Reports the largest finite representation of the given sign. */
+static struct zsf128
+quad_maximum_finite(
+	unsigned int sign)
+{
+	/* An exponent one below all-ones with every fraction bit set. */
+	return (struct zsf128){ ((uint64_t)sign << 63) |
+	    UINT64_C(0x7ffeffffffffffff), UINT64_MAX };
+}
+
 /* Reports the zero of the given sign. */
 static struct zsf128
 quad_signed_zero(
@@ -833,12 +858,63 @@ quad_signed_zero(
 	return (struct zsf128){ (uint64_t)sign << 63, 0 };
 }
 
+/* Reads the current rounding direction from the environment. */
+static __inline int
+zsf_round_mode(void)
+{
+#ifdef __ZED_FENV_HARDWARE
+	int direction;
+
+	/* Translates hardware directions; unknown modes stay nearest. */
+	direction = fegetround();
+	if (direction == FE_TOWARDZERO)
+		return QUAD_ROUND_TOWARDZERO;
+	if (direction == FE_DOWNWARD)
+		return QUAD_ROUND_DOWNWARD;
+	if (direction == FE_UPWARD)
+		return QUAD_ROUND_UPWARD;
+#endif
+
+	/* Reports round-to-nearest-even when no directed mode is active. */
+	return QUAD_ROUND_NEAREST;
+}
+
+/* Decides whether a rounding step adds one to the kept significand. */
+static int
+quad_should_increment(
+	int mode,
+	unsigned int sign,
+	uint64_t round_bits,
+	uint64_t lsb)
+{
+	/* Nothing dropped means the value is already exact. */
+	if (round_bits == 0U)
+		return 0;
+
+	/* Applies the IEEE 754 nearest-even or directed rounding rule. */
+	if (mode == QUAD_ROUND_NEAREST) {
+		if (round_bits > 4U)
+			return 1;
+		if (round_bits == 4U && (lsb & 1U) != 0U)
+			return 1;
+
+		return 0;
+	}
+	if (mode == QUAD_ROUND_UPWARD)
+		return sign == 0U;
+	if (mode == QUAD_ROUND_DOWNWARD)
+		return sign != 0U;
+
+	/* Rounding towards zero never increments the magnitude. */
+	return 0;
+}
+
 /*
  * Rounds a guarded significand and packs it into a representation.
  *
  * The significand arrives with three bits below the hidden bit: a guard bit,
- * a round bit, and a sticky bit.  Rounding is to nearest, ties to even, and
- * every flag IEEE 754 requires is raised here.
+ * a round bit, and a sticky bit.  Rounding follows the active environment
+ * direction, and every flag IEEE 754 requires is raised here.
  */
 static struct zsf128
 quad_pack(
@@ -847,15 +923,27 @@ quad_pack(
 	struct quad_uint significand)
 {
 	struct quad_uint one;
+	struct quad_uint unbounded;
 	uint64_t round_bits;
 	uint64_t exponent_field;
 	unsigned int distance;
 	int highest;
+	int mode;
+	int tiny;
+	int has_unbounded;
+	int overflow_to_max;
 
 	/* An empty significand is a signed zero, whatever the exponent says. */
 	highest = quad_highest_bit(significand);
 	if (highest < 0)
 		return quad_signed_zero(sign);
+
+	/* Reads the rounding direction once for tininess and final packing. */
+	mode = zsf_round_mode();
+	one.limb[0] = 1U;
+	one.limb[1] = 0U;
+	one.limb[2] = 0U;
+	one.limb[3] = 0U;
 
 	/* Brings the significand onto the guarded scale. */
 	if (highest > (int)QUAD_GUARDED_BIT) {
@@ -872,6 +960,40 @@ quad_pack(
 		exponent -= (int)distance;
 	}
 
+	/*
+	 * Tests tininess after rounding: a value below 2^emin before rounding
+	 * is tiny unless rounding to full precision with an unbounded exponent
+	 * reaches 2^emin.  Only values in [2^(emin - 1), 2^emin) can reach it.
+	 */
+	tiny = 0;
+	highest = quad_highest_bit(significand);
+	if (exponent < QUAD_MINIMUM_EXPONENT ||
+	    (exponent == QUAD_MINIMUM_EXPONENT &&
+	    highest < (int)QUAD_GUARDED_BIT)) {
+		tiny = 1;
+		has_unbounded = 0;
+		unbounded = significand;
+		if (exponent == QUAD_MINIMUM_EXPONENT - 1 &&
+		    highest == (int)QUAD_GUARDED_BIT) {
+			has_unbounded = 1;
+		} else if (exponent == QUAD_MINIMUM_EXPONENT &&
+		    highest == (int)QUAD_GUARDED_BIT - 1) {
+			quad_shift_left_one(&unbounded);
+			has_unbounded = 1;
+		}
+
+		/* Checks whether unbounded-exponent rounding carries up to 2^emin. */
+		if (has_unbounded != 0) {
+			round_bits = unbounded.limb[0] & 7U;
+			quad_shift_right(&unbounded, 3U);
+			if (quad_should_increment(mode, sign, round_bits,
+			    unbounded.limb[0]) != 0)
+				quad_add_uint(&unbounded, one);
+			if (quad_bit(unbounded, QUAD_HIDDEN_BIT + 1U) != 0)
+				tiny = 0;
+		}
+	}
+
 	/* An exponent below the range is represented by shifting instead. */
 	if (exponent < QUAD_MINIMUM_EXPONENT) {
 		quad_shift_right_jam(&significand,
@@ -879,17 +1001,12 @@ quad_pack(
 		exponent = QUAD_MINIMUM_EXPONENT;
 	}
 
-	/* Rounds to nearest, breaking a tie towards an even significand. */
+	/* Rounds according to the active direction. */
 	round_bits = significand.limb[0] & 7U;
 	quad_shift_right(&significand, 3U);
-	if (round_bits > 4U ||
-	    (round_bits == 4U && (significand.limb[0] & 1U) != 0U)) {
-		one.limb[0] = 1U;
-		one.limb[1] = 0U;
-		one.limb[2] = 0U;
-		one.limb[3] = 0U;
+	if (quad_should_increment(mode, sign, round_bits,
+	    significand.limb[0]) != 0)
 		quad_add_uint(&significand, one);
-	}
 
 	/* Anything dropped makes the result inexact. */
 	if (round_bits)
@@ -901,26 +1018,43 @@ quad_pack(
 		exponent++;
 	}
 
-	/* An exponent past the range becomes a signed infinity. */
+	/*
+	 * An exponent past the range overflows to signed infinity or the
+	 * largest finite value depending on the direction and sign.
+	 */
 	if (exponent > QUAD_MAXIMUM_EXPONENT) {
 		(void)feraiseexcept(FE_OVERFLOW | FE_INEXACT);
+
+		overflow_to_max = 0;
+		if (mode == QUAD_ROUND_TOWARDZERO)
+			overflow_to_max = 1;
+		else if (mode == QUAD_ROUND_UPWARD && sign != 0U)
+			overflow_to_max = 1;
+		else if (mode == QUAD_ROUND_DOWNWARD && sign == 0U)
+			overflow_to_max = 1;
+
+		/* Returns the bounded maximum or infinity as required. */
+		if (overflow_to_max != 0)
+			return quad_maximum_finite(sign);
 
 		return quad_infinity(sign);
 	}
 
 	/*
 	 * A result that stayed below the hidden bit at the smallest exponent
-	 * is subnormal, and is encoded with a zero exponent field.  Losing
-	 * bits there is an underflow as well as an inexact result.
+	 * is subnormal, and is encoded with a zero exponent field.  Tiny
+	 * inexact results raise underflow even when subnormal rounding
+	 * carries up to the smallest normal.
 	 */
 	if (exponent == QUAD_MINIMUM_EXPONENT &&
-	    !quad_bit(significand, QUAD_HIDDEN_BIT)) {
+	    !quad_bit(significand, QUAD_HIDDEN_BIT))
 		exponent_field = 0U;
-		if (round_bits)
-			(void)feraiseexcept(FE_UNDERFLOW);
-	} else {
+	else
 		exponent_field = (uint64_t)(exponent + QUAD_BIAS);
-	}
+
+	/* Raises underflow whenever a tiny result lost bits. */
+	if (tiny != 0 && round_bits != 0U)
+		(void)feraiseexcept(FE_UNDERFLOW);
 
 	/* Assembles the three fields across the two halves. */
 	significand.limb[1] &= UINT64_C(0x0000ffffffffffff);
@@ -965,11 +1099,19 @@ quad_add_bits(
 		    left_bits : right_bits;
 	}
 
-	/* Two zeroes of unlike sign make a positive zero. */
-	if (left.classification == QUAD_ZERO)
-		return right.classification == QUAD_ZERO &&
-		    left.sign != right.sign ?
-		    (struct zsf128){ 0, 0 } : right_bits;
+	/*
+	 * Two zeroes of unlike sign make a positive zero, except towards
+	 * minus infinity.
+	 */
+	if (left.classification == QUAD_ZERO) {
+		if (right.classification == QUAD_ZERO &&
+		    left.sign != right.sign) {
+			return quad_signed_zero(
+			    zsf_round_mode() == QUAD_ROUND_DOWNWARD ? 1U : 0U);
+		}
+
+		return right_bits;
+	}
 
 	/* Adding a zero to anything reports that other operand unchanged. */
 	if (right.classification == QUAD_ZERO)
@@ -993,11 +1135,16 @@ quad_add_bits(
 	    (unsigned int)(left.exponent - right.exponent));
 	result = left.significand;
 
-	/* Like signs add; unlike signs subtract. */
-	if (left.sign == right.sign)
+	/* Like signs add; unlike signs subtract, and may cancel exactly. */
+	if (left.sign == right.sign) {
 		quad_add_uint(&result, right.significand);
-	else
+	} else {
 		quad_sub_uint(&result, right.significand);
+		if (quad_zero(result)) {
+			return quad_signed_zero(
+			    zsf_round_mode() == QUAD_ROUND_DOWNWARD ? 1U : 0U);
+		}
+	}
 
 	/* Rounds the guarded result into the format. */
 	return quad_pack(left.sign, left.exponent, result);

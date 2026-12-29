@@ -495,6 +495,8 @@ struct dom_control {
 	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
+	/* The fields a date or time input shows and the user fills (datetime.c), made when first asked for; NULL until then. */
+	struct dom_datetime *datetime;
 };
 
 /* One entry of a form's past names map: a name that found exactly one of its elements. */
@@ -747,7 +749,8 @@ struct dom_element {
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
 	/*
-	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes.  Any but the document element holds its place in
+	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes, or 2 the document element of a document with a
+	 * fullscreen element below it, whose root does not scroll.  Any but the document element holds its place in
 	 * the top layer in popover_open while it is, as neither a shown popover nor a dialog can be made fullscreen.
 	 */
 	int fullscreen;
@@ -1636,6 +1639,96 @@ int dom_input_range_ratio(struct dom_element *element, double *ratio);
 #define DOM_METER_WORST		2
 double dom_progress_position(const struct dom_element *element);
 double dom_meter_position(const struct dom_element *element, int *range);
+
+/*
+ * The fields of a date or time input (datetime.c): the year, month, day and so on that its box shows and the user
+ * types into, apart from the input's value, which holds a text only when every field is filled and they name a date.
+ */
+enum dom_datetime_kind {
+	DOM_DATETIME_YEAR,
+	DOM_DATETIME_MONTH,
+	DOM_DATETIME_DAY,
+	DOM_DATETIME_WEEK,
+	DOM_DATETIME_HOUR,
+	DOM_DATETIME_MINUTE,
+	DOM_DATETIME_SECOND,
+	DOM_DATETIME_MILLISECOND,
+	DOM_DATETIME_MERIDIEM
+};
+
+/* The most fields an input has, and the most fields and separators its box shows. */
+#define DOM_DATETIME_FIELD_MAX		8
+#define DOM_DATETIME_PIECE_MAX		17
+
+/* The optional fields of a time: its seconds and its milliseconds. */
+#define DOM_DATETIME_WITH_SECONDS	1U
+#define DOM_DATETIME_WITH_MILLISECONDS	2U
+
+/* One field: its kind, and the number typed into it when has says one was (below the least of the kind, it shows as 0 and counts as empty). */
+struct dom_datetime_field {
+	unsigned char kind;
+	unsigned char has;
+	int value;
+};
+
+/*
+ * The state of one date or time input's fields, owned by its control and freed with it.  fields is in the order of
+ * enum dom_datetime_kind (the language's pattern gives the order they show in); current is the field the keys go to
+ * (-1: none; count: the indicator); typed is how many digits were typed into it in a row (0: the next digit starts
+ * anew).  The hour of a 12 hour language is 1 to 12 beside a meridiem (0 AM, 1 PM).
+ */
+struct dom_datetime {
+	struct dom_datetime_field fields[DOM_DATETIME_FIELD_MAX];
+	int count;
+	int current;
+	int typed;
+	/* The input type (enum dom_input_type) and the language (an index of datetime.c's table) the fields were made for. */
+	int type;
+	unsigned long language;
+	/* The optional fields the input has (DOM_DATETIME_WITH_*), and those the value last read asked for. */
+	unsigned parts;
+	unsigned value_parts;
+	/* What the input's attributes make of the keys: the digits of a year, the one year of min and max (0: more than one), the months they span and the minute step. */
+	int year_digits;
+	int year_fixed;
+	int month_low;
+	int month_high;
+	int minute_step;
+	/* This year, which an empty year takes from the arrows. */
+	long this_year;
+	/* The letters typed to choose a month by its name. */
+	char letters[12];
+	size_t letter_count;
+};
+
+/* One thing a box shows: the field of this index, or (-1) a separator's text. */
+struct dom_datetime_piece {
+	int field;
+	char literal[12];
+};
+
+/* The fields of an input as they are now, made or remade from its value as needed; NULL for another type, or without memory. */
+struct dom_datetime *dom_datetime_of(struct dom_element *element);
+/* Fills the fields from the value again, after a script, a reset or a change of type set it. */
+void dom_datetime_read(struct dom_element *element);
+/* The text the filled fields make, empty when one is empty or they name no date.  0 or ENOMEM. */
+int dom_datetime_value(struct dom_element *element, struct wb_units *out);
+/* Whether a field is filled while the fields make no value (the input's bad input); only reads. */
+int dom_datetime_partial(const struct dom_element *element);
+unsigned long dom_datetime_language(const char *tag);
+void dom_datetime_build(struct dom_datetime *datetime, int type, unsigned long language, unsigned parts);
+void dom_datetime_load(struct dom_datetime *datetime, const uint16_t *units, size_t length);
+int dom_datetime_text(const struct dom_datetime *datetime, char *text, size_t size);
+int dom_datetime_pieces(const struct dom_datetime *datetime, struct dom_datetime_piece *pieces, int limit);
+void dom_datetime_field_text(const struct dom_datetime *datetime, int field, char *text, size_t size);
+int dom_datetime_find(const struct dom_datetime *datetime, int kind);
+int dom_datetime_order(const struct dom_datetime *datetime, int *order, int limit);
+void dom_datetime_digit(struct dom_datetime *datetime, int digit);
+void dom_datetime_letter(struct dom_datetime *datetime, int letter);
+void dom_datetime_step(struct dom_datetime *datetime, int up);
+void dom_datetime_clear(struct dom_datetime *datetime);
+void dom_datetime_finish(struct dom_datetime *datetime);
+int dom_datetime_move(struct dom_datetime *datetime, int direction);
 
 /* Form controls (control.c). */
 int dom_control_kind(const struct dom_element *element);

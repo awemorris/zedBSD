@@ -1493,6 +1493,10 @@ page_window_focus(
 	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
+
+	/* An open select picker closes with the window's focus. */
+	if (!focused)
+		(void)page_picker_close(page, 0);
 	input_focus_states(page);
 
 	/* The document that has the page's focus hears of it (the frame of another agent an iframe shows hears of it itself). */
@@ -1562,21 +1566,31 @@ page_focus_frame(
  * Tab went past an end of the frame of another agent an iframe shows, which
  * has the focus: the focus goes on after the iframe (or before it, going
  * back).  The page is laid out as it is now.  Nothing moves when the focus
- * has gone elsewhere since.
+ * has gone elsewhere since.  *left is set when the move went past an end of
+ * the page (page_focus_move).
  */
 int
 page_focus_leave_frame(
 	struct page *page,
 	struct dom_element *element,
-	int backward)
+	int backward,
+	int *left)
 {
-	int left;
+	int error;
 
 	/* The iframe still has the focus. */
+	*left = 0;
 	(void)page_layout_current(page);
 	if (input_focused(page) != element)
 		return 0;
-	return page_focus_move(page, backward, &left);
+
+	/* The focus goes on from the iframe, or past an end of the page. */
+	error = page_focus_move(page, backward, left);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the focus has moved on. */
+	return 0;
 }
 
 /*
@@ -2649,6 +2663,9 @@ page_click_activate(
 	handled = 0;
 	if (!blank && target != NULL && target->type == DOM_ELEMENT) {
 		input_mouse_place(page, target, pointer, &mouse);
+
+		/* The click a label gives its control counts the clicks in a row as this one does. */
+		mouse.detail = pointer->clicks;
 		if (page_hit_made_summary(page, pointer->x, pointer->y) == target) {
 			/* The summary a details shows in place of one it lacks, nearer than any label or link around it, opens or closes it. */
 			handled = 1;
@@ -4578,6 +4595,10 @@ input_move_focus(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* An open select picker closes when its select loses the focus. */
+	if (old != NULL && old == page->picker.owner)
+		(void)page_picker_close(page, 0);
 
 	/* The last press was elsewhere. */
 	page->press_fixed = 0;
