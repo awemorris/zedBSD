@@ -495,6 +495,46 @@ repeating (`ENOTSUP`), and when a patch would pass 64 KiB (`EMSGSIZE`).
 
 Host test: `tests/calendar-change-host-test.sh`.
 
+### What is shown while a change waits
+
+The table holds only what the service has.  What is shown is the series of the
+items with the waiting changes of its key laid over it in the order of the
+queue (`core/overlay.h`), with one mark for the series: `CE_WAITING` for a
+change that is not sent, `CE_REFUSED` for one that could not be sent.
+
+For two changes of a parted series, "This and later" from 19 January:
+
+| Time | Old series | New series |
+| --- | --- | --- |
+| Just stored | The turns before the cut, waiting | From the 19th, waiting |
+| The creation is refused, the cut waits | The same, waiting | The same, refused |
+| The creation is thrown away, the cut is blocked with `needs` | All of it again, the 19th on too, refused | None |
+| Only the creation got through | The turns before the cut, waiting | The new item as it is |
+
+| `op` | Waiting | Refused (blocked) |
+| --- | --- | --- |
+| create | Made from `event` when there is no series; else nothing (it has arrived) | The same |
+| change | `set` on the whole series; with `cut`, no turn from that name on | The same; a cut with `part` blocked with `needs` is not applied |
+| change one | `set` on the turn `original` | The same |
+| delete | Nothing is shown | Shown as it is |
+| delete one | The turn goes | Shown as it is |
+| answer | One's own answer changes | Shown as it is |
+
+| Case | Result |
+| --- | --- |
+| No change | A copy of the series, no mark |
+| A change that no longer fits (the turn is gone, `EDOM`, a broken patch) | That one is left out, marked, and the next is applied |
+| No series, and the first change is not a creation | Marked, nothing shown |
+| Changes after a removal | Still nothing shown, marked |
+| The times of a series with removed, added or changed turns | They move with it; removed turns stay removed |
+| The times or rule of a spread series | Spread by its rule here |
+
+A time is moved from the start the series has to the start in the change, not
+from the change's old value, so that a change the service already has is not
+moved twice.  A new event may be changed again before it arrives.
+
+Host test: `tests/calendar-overlay-host-test.sh`.
+
 ### Waiting changes against the service
 
 A change that waits to be sent holds the new values of the fields it changes,
