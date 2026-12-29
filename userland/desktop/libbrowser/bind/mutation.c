@@ -66,7 +66,9 @@ enum mutation_record_kind {
 	/* A built custom element changed Documents: previous is the old Document and next the new one (the custom elements' observer only). */
 	MUTATION_RECORD_ADOPTED,
 	/* A node moved inside its Document's tree (the custom elements' observer only). */
-	MUTATION_RECORD_MOVED
+	MUTATION_RECORD_MOVED,
+	/* A call made a new tree of nodes: the target is its root (the custom elements' observer only). */
+	MUTATION_RECORD_MADE
 };
 
 /* Which registrations of one observer a purge removes from a list. */
@@ -962,6 +964,61 @@ bind_mutation_moved(
 		return status;
 
 	/* Succeeded: the observer hears of the move. */
+	return 0;
+}
+
+/*
+ * Queues a record of a tree a call has just made (a copy or a parsed
+ * fragment) for the custom elements' observer of its window, when a
+ * definition may concern an element in it, so that they are built before the
+ * call returns.  A tree of another Document or of a template's inert contents
+ * is left as it is.
+ */
+int
+bind_mutation_made(
+	struct dom_node *root)
+{
+	struct bind_window *window;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct vm_cell *held;
+	int concerns;
+	int inert;
+	int status;
+
+	/* Only a window with a definition watches, and only its own Document's trees. */
+	window = bind_document_window(root->document);
+	if (window == NULL || window->detached || window->custom_observer == NULL)
+		return 0;
+	if (root->document != window->document)
+		return 0;
+	inert = bind_template_inert(root);
+	if (inert)
+		return 0;
+
+	/* Only a tree a definition may concern is reported. */
+	observer = (struct mutation_observer *)window->custom_observer;
+	concerns = mutation_custom_tree(root, observer);
+	if (!concerns)
+		return 0;
+	owner = mutation_owner_window(observer);
+	if (owner == NULL)
+		return 0;
+
+	/* The new tree stays alive while the record is made. */
+	held = &root->cell;
+	status = vm_heap_add_root(root->document->heap, &held);
+	if (status != 0)
+		return status;
+	status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_MADE, root, &record);
+	if (status == 0)
+		status = mutation_record_publish(observer, owner, record);
+	vm_heap_remove_root(root->document->heap, &held);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the observer builds the elements. */
 	return 0;
 }
 
@@ -2805,6 +2862,8 @@ mutation_record_type_get(
 		status = bind_string(realm, "adopted", result);
 	} else if (record->kind == MUTATION_RECORD_MOVED) {
 		status = bind_string(realm, "moved", result);
+	} else if (record->kind == MUTATION_RECORD_MADE) {
+		status = bind_string(realm, "made", result);
 	} else {
 		status = bind_string(realm, "childList", result);
 	}

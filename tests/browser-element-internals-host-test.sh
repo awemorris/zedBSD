@@ -75,7 +75,7 @@ for page in names:
 sys.exit(1 if failed else 0)
 PY
 
-if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-element-internals" attach value valid; then
+if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-element-internals" attach value valid callback upgrade; then
 	echo "$name: PASS"
 	exit 0
 fi

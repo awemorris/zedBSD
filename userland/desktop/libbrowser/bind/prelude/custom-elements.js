@@ -218,6 +218,8 @@
           continue;
         }
         if (r.type === 'moved') { movedTree(r.target); continue; }
+        // A copy or a parsed fragment a call made: its elements are built before the call returns.
+        if (r.type === 'made') { upgradeTree(r.target); continue; }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
         for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);
       }
