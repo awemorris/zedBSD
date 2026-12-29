@@ -356,6 +356,30 @@ vm_enqueue_job_from(
 }
 
 /*
+ * Reads the state of the task whose script runs, VM_VALUE_UNDEFINED for none.
+ */
+vm_value
+vm_task_state(
+	const struct vm_heap *heap)
+{
+	/* Succeeded: what the embedder put, or a microtask brought. */
+	return heap->task_state;
+}
+
+/*
+ * Puts the state of the task whose script runs: the script and the microtasks
+ * it asks for have it.  VM_VALUE_UNDEFINED is none.
+ */
+void
+vm_set_task_state(
+	struct vm_heap *heap,
+	vm_value state)
+{
+	/* A root of the heap's (vm_jobs_trace), so no barrier is needed. */
+	heap->task_state = state;
+}
+
+/*
  * Makes the agent's queue of a heap.
  */
 void

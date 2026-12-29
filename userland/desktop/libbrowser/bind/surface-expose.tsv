@@ -998,7 +998,7 @@ M	Lock	mode	script:locks
 X	Scheduler	lazy	script:scheduler	wrap
 R	Scheduler	object
 M	Scheduler	postTask	script:scheduler
-M	Scheduler	yield	absent
+M	Scheduler	yield	script:scheduler
 X	TaskSignal	lazy	script:scheduler	wrap
 R	TaskSignal	global:AbortSignal
 M	TaskSignal	priority	script:scheduler
