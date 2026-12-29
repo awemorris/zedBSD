@@ -1102,17 +1102,18 @@ struct se_keys {
 };
 
 /*
- * The readings of the computer Settings asks the desktop for (machine.c,
- * ws188-p002, plan/ws188/phase001/phase.md section D6), one slot a part
- * (About's names, the file systems, the users, the login screen's
- * language): the request asked and when (0: none asked), when the last
- * one failed (0: it did not), when the part was last copied and its serial
- * then.  wanted has the KL_MACHINE_* parts the pages want known, and
+ * The readings of the computer Settings asks the desktop for (machine.c),
+ * one slot a part (About's names, the file systems, the users, the login
+ * screen's language, the time zone, and the install state): the request
+ * asked and when (0: none asked), when the last one failed (0: it did
+ * not), when the part was last copied and its serial then.  wanted has the
+ * KL_MACHINE_* parts the pages want known, unsupported has the parts the
+ * compositor refused with ENOTSUP so they are not asked again, and
  * filesystems_ms when Home or Storage last wanted the file systems.
  * recent keeps the last queries' numbers, so that an answer to one a
  * newer query replaced is still recognised as the computer's.
  */
-#define SE_MACHINE_PARTS	4
+#define SE_MACHINE_PARTS	6
 #define SE_MACHINE_RECENT	8
 struct se_machine {
 	uint32_t asked[SE_MACHINE_PARTS];
@@ -1121,6 +1122,7 @@ struct se_machine {
 	uint64_t copied_ms[SE_MACHINE_PARTS];
 	uint32_t serials[SE_MACHINE_PARTS];
 	unsigned wanted;
+	unsigned unsupported;
 	uint64_t filesystems_ms;
 	uint32_t recent[SE_MACHINE_RECENT];
 	unsigned recent_next;
