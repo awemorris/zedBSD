@@ -268,6 +268,7 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6635,6 +6636,40 @@ prelude_open_picker(
 	if (window->host.open_picker == NULL)
 		return 0;
 	status = window->host.open_picker(window->host.context, (struct dom_element *)node);
+	return status;
+}
+
+/* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */
+static int
+prelude_show_validation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element of a window's document is asked of that window's host. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "showValidation: parameter 1 is not an element.");
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.validation_message == NULL)
+		return 0;
+
+	/* The message's units. */
+	wb_units_init(&units);
+	status = prelude_form_units(realm, js_argument(args, count, 1), &units);
+	if (status == 0)
+		status = home->host.validation_message(home->host.context, (struct dom_element *)node, units.data, units.length);
+	wb_units_release(&units);
 	return status;
 }
 
@@ -14726,6 +14761,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "showValidation", 2, prelude_show_validation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "showValidation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "crossOriginFrame", 0, prelude_cross_origin_frame, NULL, &function);
 	if (status == 0)

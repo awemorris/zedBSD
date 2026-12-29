@@ -2086,6 +2086,7 @@ page_start_scripts(
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
 	host.open_picker = script_open_picker;
+	host.validation_message = page_bubble_open;
 	host.press_extends = page_press_extends;
 	host.control_restore = page_control_restore;
 	host.elements_at = page_elements_at;
@@ -8324,6 +8325,8 @@ page_set_time(
 		error = page_text_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
+	if (error == 0 && page->bubble.due != 0.0 && page->bubble.due <= page->now)
+		page_bubble_close(page);
 	if (error != 0)
 		return error;
 
@@ -8428,6 +8431,12 @@ page_next_timer(
 	/* The end of the time a scroller's place stays shown. */
 	if (page->scroll_shown_due != 0.0 && (!found || page->scroll_shown_due < *due)) {
 		*due = page->scroll_shown_due;
+		found = 1;
+	}
+
+	/* The end of the time a validation bubble stays. */
+	if (page->bubble.due != 0.0 && (!found || page->bubble.due < *due)) {
+		*due = page->bubble.due;
 		found = 1;
 	}
 

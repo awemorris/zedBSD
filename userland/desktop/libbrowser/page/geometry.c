@@ -2107,6 +2107,10 @@ geometry_scroll_place(
 		page_paint_drop(page);
 	}
 
+	/* A validation bubble is placed again, and closes when its control was scrolled away. */
+	if (page->bubble.owner != NULL && (x != page->scroll_x || y != page->scroll_y))
+		page->focus_generation++;
+
 	/* The view takes it. */
 	page->scroll_x = x;
 	page->scroll_y = y;

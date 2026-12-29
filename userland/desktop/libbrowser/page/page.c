@@ -850,6 +850,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
@@ -949,8 +950,9 @@ page_destroy(
 	/* The document a paste was for is no root of a heap that lasts. */
 	page_clipboard_drop(page);
 
-	/* An open select picker's table and text. */
+	/* An open select picker's table and text, and a validation bubble's. */
 	page_picker_release(page);
+	page_bubble_release(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -3280,8 +3282,8 @@ page_set_scroll(
 	if (moved) {
 		(void)bind_note_scroll(&page->document->node, user);
 
-		/* An open select picker is placed again. */
-		if (page->picker.owner != NULL)
+		/* An open select picker and a validation bubble are placed again. */
+		if (page->picker.owner != NULL || page->bubble.owner != NULL)
 			page->focus_generation++;
 	}
 
@@ -8224,8 +8226,9 @@ page_paint(
 	if (!page->laid_out)
 		return EINVAL;
 
-	/* An open select picker takes its place from the layout, before the style thread is lent the page. */
+	/* An open select picker and a validation bubble take their place from the layout, before the style thread is lent the page. */
 	page_picker_place(page);
+	page_bubble_place(page);
 
 	/* Throws the old display list away. */
 	if (page->painted)
@@ -10160,6 +10163,11 @@ page_paint_work(
 
 	/* The picker of a select, over the page and all that is drawn on it. */
 	error = page_picker_paint(page);
+	if (error != 0)
+		return error;
+
+	/* The message of an invalid control, over everything. */
+	error = page_bubble_paint(page);
 	if (error != 0)
 		return error;
 

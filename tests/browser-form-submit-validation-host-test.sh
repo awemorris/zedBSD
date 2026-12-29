@@ -3,7 +3,8 @@
 # requestSubmit() asks for checks the form's constraints first: an invalid
 # control gets invalid, stops the submission before submit and takes the
 # focus, unless novalidate or formnovalidate skips the check; form.submit()
-# checks nothing.
+# checks nothing.  The focused control's message is drawn by it, and goes on
+# Escape, typing, a focus move, a scroll and after a few seconds.
 # Last line: browser-form-submit-validation-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-form-submit-validation-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -119,7 +120,53 @@ HTML
 
 timeout 60 "$browser" --run --settle-ms=600 --width=400 --height=300 --key=Enter "$work/test.html" > "$work/test.out" 2>&1
 grep -E '^(PASS|FAIL|DONE) ' "$work/test.out"
-if grep -q '^DONE PASS$' "$work/test.out"; then
+result=0
+grep -q '^DONE PASS$' "$work/test.out" || result=1
+
+# The bubble of the message, seen by its orange mark in a picture of the view.
+cat > "$work/bubble.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; height: 2000px; }</style>
+<form><input id="t" required><button id="go">go</button></form>
+<p><input id="other"></p>
+<script>
+document.getElementById('go').click();
+var after = location.hash.slice(1);
+if (after === 'focus') setTimeout(function () { document.getElementById('other').focus(); }, 200);
+if (after === 'scroll') setTimeout(function () { window.scrollTo(0, 20); }, 1200);
+</script>
+HTML
+
+# bubble NAME WANTED SETTLE_MS HASH [KEY]: whether the mark is drawn at the end (yes or no).
+bubble() {
+	key=
+	[ -n "${5:-}" ] && key="--key=$5"
+	picture="$work/$1.ppm"
+	: > "$picture"
+	timeout 90 "$browser" --run --settle-ms="$3" --width=400 --height=300 $key --output="$picture" "$work/bubble.html#$4" > "$work/$1.out" 2>&1
+	seen=$(/usr/bin/python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+parts = data.split(b"\n", 3)
+pixels = parts[3] if len(parts) == 4 else b""
+count = sum(1 for i in range(0, len(pixels) - 2, 3) if pixels[i:i + 3] == b"\xf2\x99\x00")
+print("yes" if count > 100 else "no")
+' "$picture")
+	if [ "$seen" = "$2" ]; then
+		echo "PASS $1"
+	else
+		echo "FAIL $1: drawn=$seen"
+		result=1
+	fi
+}
+
+bubble bubble-shown yes 500 none
+bubble bubble-escape no 500 none Escape
+bubble bubble-typing no 500 none a
+bubble bubble-focus-move no 800 focus
+bubble bubble-scroll no 1800 scroll
+bubble bubble-timeout no 6500 none
+
+if [ "$result" = 0 ]; then
 	echo "$name: PASS"
 	exit 0
 fi

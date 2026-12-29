@@ -4110,6 +4110,15 @@ browser_view_key(
 	if (down && !pressed)
 		view->down_code[0] = '\0';
 
+	/* Escape closes the bubble of an invalid control, and the page hears nothing of that press. */
+	if (view->page != NULL && page_bubble_shown(view->page)) {
+		page_bubble_key(view->page, key != NULL ? key : "", pressed, &handled);
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
 	/* An open select picker takes every key (it is drawn over the frames too), and the page hears nothing of them. */
 	if (view->page != NULL && page_picker_shown(view->page)) {
 		error = page_picker_key(view->page, key != NULL ? key : "", text, view_bind_modifiers(modifiers), pressed, &handled);
