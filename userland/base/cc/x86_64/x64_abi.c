@@ -187,8 +187,14 @@ x64_classify_agg(
 		return;
 	}
 
+	/* An aggregate of size zero takes no eightbytes and no registers. */
+	if (agg->size == 0) {
+		out->eightbyte_count = 0;
+		return;
+	}
+
 	/* A front end that sends a small aggregate with nothing in it has made a mistake. */
-	if (agg->size == 0 || agg->leaf_count == 0)
+	if (agg->leaf_count == 0)
 		zc_internal_error(__FILE__, __LINE__, "small aggregate without leaves");
 
 	/* Prepares one class per eightbyte, all NO_CLASS. */

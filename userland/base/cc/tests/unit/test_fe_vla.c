@@ -417,11 +417,12 @@ test_vla_declarator(void)
 
 	fe_test_close(&unit);
 
-	/* A size that is not an integer is an error, and a constant size of zero stays an error. */
+	/* A size that is not an integer is an error, and a negative constant size stays an error; zero is accepted as an extension. */
 	CHECK_U64(count_errors("void f(double d) { int a[d]; }\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("void f(int *p) { int a[p]; }\n", FE_STD_C99), 1);
-	CHECK_U64(count_errors("void f(int n) { int a[0]; }\n", FE_STD_C99), 1);
-	CHECK_U64(count_errors("void f(int n) { int a[0][n]; }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { int a[-1]; }\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void f(int n) { int a[0]; }\n", FE_STD_C99), 0);
+	CHECK_U64(count_errors("void f(int n) { int a[0][n]; }\n", FE_STD_C99), 0);
 
 	/* C90 does not have the declarator: its constant-only rule is the same as before. */
 	CHECK_U64(count_errors("void f(int n) { int a[n]; }\n", FE_STD_C89), 1);
