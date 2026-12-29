@@ -13904,6 +13904,25 @@ view_history_do(
 		view_stop_load(view, 1);
 }
 
+/* Tells the program that Tab (backward 1: Shift+Tab) went past an end of the view's page (its focus_left callback). */
+void
+view_focus_left(
+	struct browser_view *view,
+	const struct page *page,
+	int backward)
+{
+	/* A page the view shows no more has no keyboard to give away. */
+	if (page != view->page)
+		return;
+
+	/* A program without the callback leaves the page as it is: the next Tab starts from that end. */
+	if (view->callbacks.focus_left == NULL)
+		return;
+
+	/* The program may give the keyboard to a control of its own. */
+	view->callbacks.focus_left(view->callbacks.context, view, backward);
+}
+
 /* Scrolls what is around the iframe of a frame of another agent by a wheel or a key's step the frame did not use. */
 void
 view_scroll_around(
@@ -13985,6 +14004,10 @@ view_move_focus(
 	if (error != 0)
 		return error;
 	view_changed(view);
+
+	/* Past an end of the page the program hears of it, last: its callback may load another page. */
+	if (left)
+		view_focus_left(view, view->page, backward);
 
 	/* Succeeded: the focus moved. */
 	return 0;

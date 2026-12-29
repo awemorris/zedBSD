@@ -1293,6 +1293,17 @@ are carried out after it.  Closing the front tab shows its neighbor (the right
 one, else the left) before the view is destroyed; the last tab closes the
 window.
 
+Tab past the last element of the front page, or Shift+Tab past its first,
+gives the keyboard to the location's field, as Ctrl+L does. `libbrowser` tells
+its program with the `focus_left` callback (in a view of its own threads it is
+queued to the program's thread, and the page does not wait for it). The shell
+takes it only for the page in front of a window that has the keyboard and is
+not fullscreen, and does nothing otherwise: the next Tab then starts from that
+end of the page. While the field has the keys the shell tells the page it has
+lost the focus, and gives it back when the editing ends. The end of an editing
+has no direction, so Shift+Tab out of the field leaves the page with no element
+focused rather than on its last one.
+
 A page asks to open another through the view's `open_window` callback, which
 only queues a copy of the request; the main loop carries it out after the
 views have run: a tab of the window that asked, or, for `window.open` asking for

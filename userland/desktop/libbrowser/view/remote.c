@@ -1810,12 +1810,16 @@ view_remotes_deliver(
 	struct dom_element *element;
 	struct vm_agent *agent;
 	struct vm_string *name;
+	struct browser_view *view;
+	const struct page *left_page;
 	size_t index;
 	size_t kept;
 	uint64_t focused_frame;
 	int pushed;
 	int delivered;
 	int action;
+	int left;
+	int left_backward;
 	int error;
 
 	/* The runner's entries, taken out of the queue. */
@@ -1846,6 +1850,8 @@ view_remotes_deliver(
 
 	/* Each, unless its frame ended meanwhile. */
 	action = VIEW_HISTORY_NONE;
+	left_page = NULL;
+	left_backward = 0;
 	for (index = 0; index < taken.count; index++) {
 		up = wb_vector_at(&taken, index);
 
@@ -1949,8 +1955,17 @@ view_remotes_deliver(
 				remote_focus_deliver(remotes, remote, up->op, up->serial);
 			break;
 		case REMOTE_UP_LEAVE:
-			if (up->cluster == remote->cluster->number)
-				error = page_focus_leave_frame(remote->page, element, up->op);
+			if (up->cluster != remote->cluster->number)
+				break;
+
+			/* Past an end of the page, the program is told once the entries are done. */
+			left = 0;
+			error = page_focus_leave_frame(remote->page, element, up->op, &left);
+			if (error == 0 && left) {
+				left_page = remote->page;
+				left_backward = up->op;
+			}
+
 			break;
 		case REMOTE_UP_HISTORY:
 			/* A key from before another navigation, or of a document the frame has left, asks for nothing any more. */
@@ -2004,9 +2019,14 @@ view_remotes_deliver(
 	/* Releases the table of the entries taken. */
 	wb_vector_release(&taken);
 
+	/* The program hears that Tab went past an end of the page; what it does may end the frames, so the view is kept here. */
+	view = remotes->view;
+	if (left_page != NULL)
+		view_focus_left(view, left_page, left_backward);
+
 	/* The view's own action of the last key a frame left alone, which may end the page and its frames. */
 	if (action != VIEW_HISTORY_NONE)
-		view_history_do(remotes->view, action);
+		view_history_do(view, action);
 }
 
 /* Wakes the frames out of their waited requests and asks their tasks to end (the view navigates away or ends). */
