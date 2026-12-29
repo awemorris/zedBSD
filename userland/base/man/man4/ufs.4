@@ -92,6 +92,14 @@ A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
 count, and neither does a failed write of a file's data.
 .PP
+An unmount ends by marking the volume clean.
+When that mark cannot be written, even once, the unmount fails with
+.B EIO
+and the volume takes no more writes until it is mounted again; a later unmount
+goes on.
+A mark that failed only for want of memory, or because the disk was busy, stops
+nothing, and the volume goes on as one that is not clean.
+.PP
 A block of a file that cannot be written is tried three times and then given up.
 For a block that the buffer cache holds, tries less than five seconds apart count
 as one.
