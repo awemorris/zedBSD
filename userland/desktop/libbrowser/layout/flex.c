@@ -4201,11 +4201,17 @@ flex_ratio_minimum(
 		/*
 		 * Lay out the content with no preferred or constrained main size.
 		 * Only the height is read, so the layout is asked for sizes and
-		 * kept in the item's record.
+		 * kept in the item's record.  A width being measured walks the
+		 * content the box holds, which an answer from the record does not
+		 * leave as a layout does, so the box is laid out then.
 		 */
-		tree->sizing++;
-		error = flex_item_layout(tree, child, 0, container->width, 0, NULL);
-		tree->sizing--;
+		if (tree->measuring == 0) {
+			tree->sizing++;
+			error = flex_item_layout(tree, child, 0, container->width, 0, NULL);
+			tree->sizing--;
+		} else {
+			error = layout_block(tree, child, container->width);
+		}
 		least = child->height;
 		own->height = saved_height;
 		own->min_height = saved_minimum;
