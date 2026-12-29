@@ -3293,17 +3293,6 @@ box_build_element(
 		error = 0;
 		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-
-			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
-			if (error == 0 && box->svg_foreign) {
-				own = layout_style_w(tree, box);
-				if (own == NULL) {
-					error = ENOMEM;
-					goto done;
-				}
-				own->overflow_x = CSS_OVERFLOW_HIDDEN;
-				own->overflow_y = CSS_OVERFLOW_HIDDEN;
-			}
 		}
 		goto done;
 	}

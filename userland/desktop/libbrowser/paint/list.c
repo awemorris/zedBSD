@@ -3250,14 +3250,24 @@ list_mask_cover(
 {
 	struct paint_item *group;
 	const struct img_bitmap *cover;
+	struct list_area grown;
+	float reach[4];
 	float magnify;
 
-	/* The cover, asked for of the svg's picture at the box's size as its transform scales it. */
+	/* The box and what its filters reach out of it, which the cover spans. */
+	layout_svg_cover_reach(box, reach);
+	grown = *area;
+	grown.x -= layout_from_px(reach[CSS_LEFT]);
+	grown.y -= layout_from_px(reach[CSS_TOP]);
+	grown.width += layout_from_px(reach[CSS_LEFT]) + layout_from_px(reach[CSS_RIGHT]);
+	grown.height += layout_from_px(reach[CSS_TOP]) + layout_from_px(reach[CSS_BOTTOM]);
+
+	/* The cover, asked for of the svg's picture at that size as the box's transform scales it. */
 	cover = NULL;
 	if (walk->source != NULL && walk->source->image_variant != NULL && box->parent->image != NULL) {
 		magnify = list_magnify(box);
 		cover = walk->source->image_variant(walk->source->image_context, box, box->parent->image,
-		    (int)(layout_to_px(area->width) * magnify + 0.5f), (int)(layout_to_px(area->height) * magnify + 0.5f), magnify);
+		    (int)(layout_to_px(grown.width) * magnify + 0.5f), (int)(layout_to_px(grown.height) * magnify + 0.5f), magnify);
 	}
 
 	/* Without one the box is painted unmasked. */
@@ -3267,8 +3277,8 @@ list_mask_cover(
 		return;
 	}
 
-	/* The cover over the border box. */
-	list_mask_picture(walk, area, cover);
+	/* The cover over the border box and its filters' reach. */
+	list_mask_picture(walk, &grown, cover);
 }
 
 /*
