@@ -806,6 +806,7 @@ struct page_editing {
 	size_t cursor_begin;
 	size_t cursor;
 	int caret;
+	int bare;
 };
 
 /*

@@ -11234,9 +11234,10 @@ list_control_text(
 
 	/*
 	 * The text, scrolled and clipped horizontally to the content box and vertically to the padding box, with what an input
-	 * method composes on its grounds; underlined when the text's color does not show, so that no ground shows it either.
+	 * method composes on its grounds, or underlined when the text's color does not show, so that no ground shows it either;
+	 * text composed bare has neither.
 	 */
-	grounded = composing && (color >> 24) != 0U;
+	grounded = composing && !control->compose_bare && (color >> 24) != 0U;
 	left = content.x + lead - control->scroll_x;
 	clip = content;
 	clip.y -= box->padding[CSS_TOP];
@@ -11245,7 +11246,7 @@ list_control_text(
 	list_units_line(walk, &ordered, color, left, top + ascent);
 	if (grounded)
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
-	else if (composing)
+	else if (composing && !control->compose_bare)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
 	if (blocked)
 		list_caret_block(walk, box, &ordered, &font, left, top + ascent, cell_left, cell_right, &clip);
@@ -11879,8 +11880,8 @@ list_textarea(
 	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
 	shift_y = layout_from_px((float)(element->scroll_y * box->style->zoom_base));
 
-	/* What an input method composes shows on its grounds, unless the text's color does not show. */
-	grounded = composing && (color >> 24) != 0U;
+	/* What an input method composes shows on its grounds, unless the text's color does not show or it is composed bare. */
+	grounded = composing && !control->compose_bare && (color >> 24) != 0U;
 
 	/* A kana input's caret covers the next character on its line. */
 	blocked = list_caret_blocks(walk, box, element);
@@ -11963,7 +11964,7 @@ list_textarea(
 			pitch = row_line;
 		if (grounded)
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
-		else if (composing)
+		else if (composing && !control->compose_bare)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
 		if (on && blocked && cell_right - cell_left >= LAYOUT_UNIT)
 			list_caret_block(walk, box, &ordered, font, left, y + row_ascent, cell_left, cell_right, content);
