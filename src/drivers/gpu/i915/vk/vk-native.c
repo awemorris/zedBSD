@@ -41,9 +41,14 @@
 #include "vk-state.h"
 
 #include "../compiler/compiler.h"
+#include "../compiler/eu.h"
 #include "../i915.h"
+#include "../intel/eu-encoding-gen12.h"
+#include "../session.h"
+#include "../worker.h"
 #include "../../compiler/spirv.h"
 
+#include <drivers/gpu/gpu.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
@@ -52,6 +57,11 @@
 #include <uapi/gpu-native.h>
 #include <stddef.h>
 #include <stdint.h>
+
+extern int drv_gpu_other_user_open(struct drv_gpu_device *device, const void *backend) __attribute__((weak));
+extern int drv_i915_worker_native_disabled(struct i915_device *device) __attribute__((weak));
+extern int drv_i915_worker_render_dirty(struct i915_device *device) __attribute__((weak));
+extern void drv_i915_worker_render_mark_clean(struct i915_device *device) __attribute__((weak));
 
 /* The graphics version that takes native programs, its isa_version and the version of its argument layout. */
 #define I915_NATIVE_GRAPHICS_VER		12U
@@ -79,7 +89,15 @@
 #define I915_NATIVE_MIN_SCRATCH_BYTES		1024U
 
 /* How long one request may run before the worker takes it for a hang. */
-#define I915_NATIVE_WATCHDOG_MS			10000U
+#define I915_NATIVE_WATCHDOG_MS			2000U
+
+/* The extended message length shift in Gen12 SEND ex_desc. */
+#define I915_NATIVE_EX_MLEN_SHIFT		6U
+
+/* The threads and stride (128 invocations * 4 bytes) of the SLM/GRF clear kernel. */
+#define I915_NATIVE_CLEAR_THREADS		128U
+#define I915_NATIVE_CLEAR_STRIDE		(I915_NATIVE_CLEAR_THREADS * 4U)
+#define I915_NATIVE_END_GRF			127U
 
 /* Where the code of a program may start: a multiple of this past the header. */
 #define I915_NATIVE_CODE_ALIGN			64U
@@ -99,6 +117,7 @@ static int i915_native_check_size(const uint32_t local_size[3]);
 static int i915_native_build(struct i915_render_session *session, const struct gpu_native_program *program, const uint8_t *blob, struct i915_gfx_pipeline **result);
 static int i915_native_reserve_scratch(struct i915_render_session *session, uint32_t scratch_bytes);
 static int i915_native_check_dispatch(const struct i915_gfx_pipeline *pipeline, const struct i915_gfx_op *op);
+static int i915_native_clear_run(struct i915_render_session *session, struct i915_gfx_session *work);
 static int i915_native_run(struct i915_render_session *session, const struct i915_gfx_draw_state *state, const struct i915_gfx_op *op);
 
 /*
@@ -264,6 +283,24 @@ drv_i915_native_execute(
 	const uint32_t *groups;
 	int error;
 
+	/* Refuses execution if the session is stopping, quarantined or lost. */
+	if (session->gpu != NULL &&
+	    (session->gpu->stopping != 0U ||
+	     session->gpu->quarantined != 0U ||
+	     session->gpu->native_lost != 0U))
+		return EIO;
+
+	/* Refuses execution if native compute was closed on this device. */
+	if (drv_i915_worker_native_disabled != NULL &&
+	    drv_i915_worker_native_disabled(session->vk->i915) != 0)
+		return EIO;
+
+	/* Refuses native compute when another user holds an open session on this device. */
+	if (drv_gpu_other_user_open != NULL &&
+	    session->vk->i915->gpu != NULL &&
+	    drv_gpu_other_user_open(session->vk->i915->gpu, session->gpu) != 0)
+		return EPERM;
+
 	/* Refuses a dispatch without a native program bound. */
 	pipeline = state->compute_pipeline;
 	if (pipeline == NULL ||
@@ -398,9 +435,25 @@ i915_native_create(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* Checks the header, then makes the pipeline. */
+	/* Refuses null pipeline identity, lost session, closed entry, or concurrent other user. */
 	pipeline = NULL;
-	error = i915_native_read_program(blob, blob_bytes, &program);
+	error = 0;
+	if (identity == 0U) {
+		error = EINVAL;
+	} else if (session->gpu != NULL && session->gpu->native_lost != 0U) {
+		error = EIO;
+	} else if (drv_i915_worker_native_disabled != NULL &&
+		   drv_i915_worker_native_disabled(session->vk->i915) != 0) {
+		error = ENOTSUP;
+	} else if (drv_gpu_other_user_open != NULL &&
+		   session->vk->i915->gpu != NULL &&
+		   drv_gpu_other_user_open(session->vk->i915->gpu, session->gpu) != 0) {
+		error = ENOTSUP;
+	}
+
+	/* Checks the header, then makes the pipeline. */
+	if (error == 0)
+		error = i915_native_read_program(blob, blob_bytes, &program);
 	if (error == 0)
 		error = i915_native_build(session, &program, blob, &pipeline);
 
@@ -792,6 +845,205 @@ i915_native_check_dispatch(
 }
 
 /*
+ * Builds a Gen12 SIMD8 compute kernel that zeroes the full 16 KiB of shared
+ * local memory and registers r1..r126 before retiring.
+ *
+ * With cross_thread_regs == 0 and per_thread_regs == 4, r4 holds each lane's
+ * linear local ID in [0, 127].  128 invocations step by 512 bytes across the
+ * 16 KiB SLM using untyped surface writes on BTI 254, wait for write
+ * completion with sync.allwr, zero r1..r126 without masking, copy r0 to r127
+ * and send EOT to the thread spawner.
+ */
+int
+drv_i915_native_build_clear_kernel(
+	struct i915_shader_binary **result)
+{
+	struct i915_eu_buf code;
+	struct i915_eu_reg null_ud;
+	struct i915_shader_binary *binary;
+	const uint32_t *words;
+	size_t bytes;
+	uint32_t loop_pos;
+	uint32_t control;
+	uint32_t descriptor;
+	uint32_t ex_descriptor;
+	uint32_t reg;
+
+	drv_i915_eu_init_gen(&code, I915_NATIVE_GRAPHICS_VER);
+
+	/* r5 = linear_id * 4; r6 = 0. */
+	drv_i915_eu_alu2(&code,
+			 I915_EU_SHL,
+			 drv_i915_eu_grf_ud(5U),
+			 drv_i915_eu_grf_ud(4U),
+			 drv_i915_eu_imm_ud(2U));
+	drv_i915_eu_mov(&code, drv_i915_eu_grf_ud(6U), drv_i915_eu_imm_ud(0U));
+
+	/* Loops over all 16 KiB of SLM in 512-byte strides across 128 lanes. */
+	control = EU_DP_UNTYPED_ONE_CHANNEL | EU_DP_UNTYPED_SIMD8;
+	descriptor = (1U << EU_DESC_MLEN_SHIFT) |
+		     (control << EU_DP_CONTROL_SHIFT) |
+		     (EU_DP_UNTYPED_WRITE << EU_DP_TYPE_SHIFT) |
+		     EU_BTI_SLM;
+	ex_descriptor = 1U << I915_NATIVE_EX_MLEN_SHIFT;
+	null_ud = drv_i915_eu_null();
+	null_ud.type = EU_TYPE_UD;
+
+	loop_pos = drv_i915_eu_position(&code);
+	drv_i915_eu_send(&code,
+			 drv_i915_eu_null(),
+			 drv_i915_eu_grf(5U),
+			 drv_i915_eu_grf(6U),
+			 EU_SFID_DATA_CACHE_1,
+			 descriptor,
+			 ex_descriptor,
+			 0,
+			 0);
+	drv_i915_eu_alu2(&code,
+			 I915_EU_ADD,
+			 drv_i915_eu_grf_ud(5U),
+			 drv_i915_eu_grf_ud(5U),
+			 drv_i915_eu_imm_ud(I915_NATIVE_CLEAR_STRIDE));
+	drv_i915_eu_cmp(&code,
+			I915_EU_COND_LT,
+			I915_EU_FLAG_F0_0,
+			0,
+			null_ud,
+			drv_i915_eu_grf_ud(5U),
+			drv_i915_eu_imm_ud(I915_NATIVE_MAX_SHARED_BYTES));
+	drv_i915_eu_while(&code, I915_EU_FLAG_F0_0, loop_pos);
+
+	/* Waits for all SLM writes to finish, then zeroes r1..r126. */
+	drv_i915_eu_sync_function(&code, EU_SYNC_ALLWR);
+	for (reg = 1U; reg < I915_NATIVE_END_GRF; reg++)
+		drv_i915_eu_mov_all(&code, drv_i915_eu_grf_ud(reg), drv_i915_eu_imm_ud(0U));
+
+	/* Copies r0 into r127 and retires the thread. */
+	drv_i915_eu_mov_all(&code, drv_i915_eu_grf_ud(I915_NATIVE_END_GRF), drv_i915_eu_grf_ud(0U));
+	drv_i915_eu_send_all_end(&code, drv_i915_eu_grf(I915_NATIVE_END_GRF), EU_SFID_THREAD_SPAWNER, EU_DESC_TERMINATE);
+
+	if (code.error != 0) {
+		drv_i915_eu_free(&code);
+		return ENOMEM;
+	}
+
+	words = drv_i915_eu_data(&code, &bytes);
+	binary = kern_calloc(1U, sizeof(*binary));
+	if (binary == NULL) {
+		drv_i915_eu_free(&code);
+		return ENOMEM;
+	}
+	binary->code = kern_malloc(bytes);
+	if (binary->code == NULL) {
+		kern_free(binary);
+		drv_i915_eu_free(&code);
+		return ENOMEM;
+	}
+
+	kern_memcpy(binary->code, words, bytes);
+	drv_i915_eu_free(&code);
+	binary->code_bytes = (uint32_t)bytes;
+	binary->stage = DRV_GPU_STAGE_COMPUTE;
+	binary->simd = I915_NATIVE_LANES;
+	binary->cross_thread_regs = 0U;
+	binary->per_thread_regs = I915_SHADER_PER_THREAD_REGS;
+	binary->shared_bytes = I915_NATIVE_MAX_SHARED_BYTES;
+	*result = binary;
+	return 0;
+}
+
+/*
+ * Dispatches the compute state-reset kernel across all subslices in its own
+ * batch to clear SLM and EU registers at session boundaries.
+ */
+static int
+i915_native_clear_run(
+	struct i915_render_session *session,
+	struct i915_gfx_session *work)
+{
+	static const uint32_t local[3] = { I915_NATIVE_CLEAR_THREADS, 1U, 1U };
+	struct i915_gfx_pipeline clear_pipe;
+	struct i915_gfx_draw_state clear_state;
+	struct i915_gfx_op_space space;
+	struct i915_gfx_kernels kernels;
+	struct i915_gfx_grid grid;
+	struct i915_gfx_group group;
+	uint8_t *curbe;
+	uint32_t *table;
+	uint32_t threads;
+	uint32_t right_mask;
+	uint32_t dss_count;
+	uint32_t mocs;
+	int error;
+
+	/* Builds the clear kernel once per session. */
+	if (work->native_clear_binary == NULL) {
+		error = drv_i915_native_build_clear_kernel(&work->native_clear_binary);
+		if (error != 0)
+			return error;
+	}
+
+	/* Prepares a minimal compute pipeline and state wrapping the clear binary. */
+	kern_memset(&clear_pipe, 0, sizeof(clear_pipe));
+	clear_pipe.bind_point = VK_PIPELINE_BIND_POINT_COMPUTE;
+	clear_pipe.cs_binary = work->native_clear_binary;
+	clear_pipe.kernels_ready = 1;
+	kern_memset(&clear_state, 0, sizeof(clear_state));
+	clear_state.compute_pipeline = &clear_pipe;
+
+	/* Places the clear kernel into an instruction window. */
+	error = drv_i915_gfx_window(session,
+				    work,
+				    NULL,
+				    &work->native_clear_window,
+				    &work->native_clear_generation,
+				    work->native_clear_binary->code,
+				    work->native_clear_binary->code_bytes,
+				    NULL,
+				    0U,
+				    NULL,
+				    0U,
+				    &space);
+	if (error != 0)
+		return error;
+
+	error = drv_i915_gfx_op_begin(session, work, &space);
+	if (error != 0)
+		return error;
+
+	/* One workgroup of 128 threads and 16 KiB SLM per subslice. */
+	dss_count = drv_i915_gfx_dss_count(session);
+	if (dss_count == 0U)
+		dss_count = 1U;
+	kern_memset(&kernels, 0, sizeof(kernels));
+	kern_memset(&grid, 0, sizeof(grid));
+	grid.groups[0] = dss_count;
+	grid.groups[1] = 1U;
+	grid.groups[2] = 1U;
+	drv_i915_gfx_thread_ids(local, NULL, &group.threads, &group.right_mask);
+	group.shared_bytes = I915_NATIVE_MAX_SHARED_BYTES;
+	group.uses_barrier = 0U;
+	group.thread_ids = NULL;
+	mocs = drv_i915_gfx_mocs_uncached(work->cursor.graphics_ver);
+
+	error = drv_i915_gfx_dispatch_write_group(space.slot, space.slot_va, &clear_state, &group, &grid, work->cursor.graphics_ver);
+	if (error == 0) {
+		curbe = space.slot + I915_GFX_DYNAMIC_HEAP + I915_GFX_DYN_CURBE;
+		table = (uint32_t *)(void *)curbe;
+		drv_i915_gfx_thread_ids(local, table, &threads, &right_mask);
+		drv_i915_gfx_dispatch_build_group(space.batch, &space, &clear_pipe, &group, &kernels, &grid, dss_count, mocs);
+	}
+
+	error = drv_i915_gfx_op_end(session, work, error);
+	if (error != 0)
+		return error;
+
+	/* Runs the clear dispatch as its own ordinary kernel request. */
+	work->native_batch = 0;
+	return drv_i915_gfx_flush(session, work);
+}
+
+/*
  * Writes and runs a checked dispatch as a request of its own: what the
  * submission recorded before runs first, then a batch of this dispatch
  * alone, to its end.
@@ -832,6 +1084,16 @@ i915_native_run(
 	error = drv_i915_gfx_flush(session, work);
 	if (error != 0)
 		return error;
+
+	/* Clears residual SLM and EU registers before a native dispatch when prior RCS0 state exists. */
+	if (drv_i915_worker_render_dirty != NULL &&
+	    drv_i915_worker_render_dirty(session->vk->i915) != 0) {
+		error = i915_native_clear_run(session, work);
+		if (error != 0)
+			return error;
+		if (drv_i915_worker_render_mark_clean != NULL)
+			drv_i915_worker_render_mark_clean(session->vk->i915);
+	}
 
 	/* The workgroup's shape; the threads' IDs are written into the slot below. */
 	drv_i915_gfx_thread_ids(record->local_size, NULL, &group.threads, &group.right_mask);
@@ -898,10 +1160,20 @@ i915_native_run(
 		return error;
 	}
 
-	/* Runs it now, alone. */
+	/* Runs it now, alone, under native compute timeout and hang accounting. */
+	work->native_batch = 1;
 	error = drv_i915_gfx_flush(session, work);
 	if (error != 0)
 		return error;
+
+	/* Clears SLM and EU registers after the native dispatch before returning RCS0 to other sessions. */
+	if (session->vk->i915->worker != NULL) {
+		error = i915_native_clear_run(session, work);
+		if (error != 0)
+			return error;
+		if (drv_i915_worker_render_mark_clean != NULL)
+			drv_i915_worker_render_mark_clean(session->vk->i915);
+	}
 
 	/*
 	 * Marked as after an ordinary dispatch that may write storage: the next

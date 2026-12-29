@@ -119,6 +119,13 @@ uint32_t drv_i915_worker_video_mmio_base(struct i915_device *device);
 void drv_i915_worker_video_reclaim(struct i915_device *device);
 void drv_i915_worker_kick(struct i915_engine *engine);
 int drv_i915_worker_run_sync(struct i915_device *device, struct i915_context *context, uint64_t batch_va);
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+int drv_i915_worker_run_sync_native(struct i915_device *device, struct i915_session *session, struct i915_context *context, uint64_t batch_va);
+int drv_i915_worker_native_disabled(struct i915_device *device);
+void drv_i915_worker_native_reset(struct i915_device *device);
+int drv_i915_worker_render_dirty(struct i915_device *device);
+void drv_i915_worker_render_mark_clean(struct i915_device *device);
+#endif
 int drv_i915_worker_vm_wait(struct i915_device *device, struct i915_ppgtt *vm);
 void drv_i915_worker_batches_wait(struct i915_device *device, struct i915_session *session);
 

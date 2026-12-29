@@ -105,6 +105,11 @@ struct i915_session {
 	/* Nonzero once the GPU core began to stop the session. */
 	unsigned stopping;
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Nonzero once a native compute request of this session hung: later commands fail until reopen. */
+	unsigned native_lost;
+#endif
+
 	/* Nonzero for the display-lease compositor session, prioritized on RCS0. */
 	unsigned priority;
 
