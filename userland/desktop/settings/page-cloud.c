@@ -54,7 +54,7 @@
 #define CLOUD_ERASE_FIRST	500
 
 /* The most controls the page has. */
-#define CLOUD_CONTROLS		(SE_CLOUD_ACCOUNTS * 10U + 5U + SE_CLOUD_ORPHANS)
+#define CLOUD_CONTROLS		(SE_CLOUD_ACCOUNTS * 10U + 6U + SE_CLOUD_ORPHANS)
 
 /* The uses a switch stands for (bits 0 to 2). */
 #define CLOUD_USES		3U
@@ -177,6 +177,12 @@ se_cloud_draw(
 	unsigned orphan;
 	int bottom;
 
+	/* The files that could not be synced have a view of their own. */
+	if (app->cloud.files.view != 0U) {
+		bottom = se_cloud_files_draw(app, canvas, x, top, width);
+		return bottom;
+	}
+
 	/* The connection and the sync daemons, from the first time the page is shown. */
 	se_cloud_open(app);
 	se_cloud_sync_open(app);
@@ -202,6 +208,9 @@ se_cloud_draw(
 		bottom = cloud_accounts_card(app, canvas, x, bottom, width, kl_tr("Accounts"));
 		bottom += CLOUD_GAP;
 	}
+
+	/* The files that could not be synced, when there are any. */
+	bottom = se_cloud_files_card(app, canvas, x, bottom, width);
 
 	/* The copies of accounts no longer listed, a card each. */
 	for (orphan = 0U; orphan < cloud->orphan_count; orphan++) {
@@ -257,6 +266,18 @@ se_cloud_press(
 	unsigned orphan;
 	unsigned parts;
 	int addable;
+
+	/* The files view's controls are its own. */
+	if (app->cloud.files.view != 0U) {
+		se_cloud_files_press(app, index);
+		return;
+	}
+
+	/* The card of the files that could not be synced. */
+	if (index == SE_CLOUD_FILES_SHOW) {
+		se_cloud_files_show(app);
+		return;
+	}
 
 	/* The link to Mail. */
 	if (index == CLOUD_MAIL) {
@@ -337,6 +358,12 @@ se_cloud_key(
 	if (app->welcome != 0 && (event->modifiers & SE_MOD_ALT) != 0U)
 		return 0;
 
+	/* The files view has its own order. */
+	if (app->cloud.files.view != 0U) {
+		taken = se_cloud_files_key(app, event);
+		return taken;
+	}
+
 	/* Tab moves on, Shift+Tab back. */
 	if (event->key == SE_KEY_TAB) {
 		direction = 1;
@@ -381,15 +408,20 @@ se_cloud_key(
  * summary in the language.
  */
 const struct se_page *
-se_cloud_header(void)
+se_cloud_header(
+	const struct se_app *app)
 {
 	/* One, made again for each frame in its language. */
 	static struct se_page header;
 
-	/* The table's page, with the header's name. */
+	/* The table's page, with the header's name; the files view's own. */
 	header = se_pages[SE_PAGE_CLOUD];
 	header.name = "Online Accounts";
 	header.summary = kl_tr(se_pages[SE_PAGE_CLOUD].summary);
+	if (app->cloud.files.view != 0U) {
+		header.name = "Files that could not be synced";
+		header.summary = kl_tr("Other files keep syncing. Their contents stay on this computer.");
+	}
 	return &header;
 }
 
@@ -1878,6 +1910,10 @@ cloud_controls(
 			controls[count++] = first + CLOUD_PART_SYNC;
 		controls[count++] = first + CLOUD_PART_PAUSE;
 	}
+
+	/* The card of the files that could not be synced, when it is drawn. */
+	if (app->welcome == 0 && cloud->files.loaded != 0U && cloud->files.total != 0U)
+		controls[count++] = SE_CLOUD_FILES_SHOW;
 
 	/* The copies of accounts no longer listed (not in the Welcome). */
 	for (index = 0U; index < cloud->orphan_count && app->welcome == 0; index++)

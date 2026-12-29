@@ -81,6 +81,31 @@ When the last descriptor of a node opened for writing is closed, the kernel
 writes the cached data of the disk out.
 .BR fsync (2)
 writes it out at once.
+.PP
+A disk that fails a flush of its cache may have lost writes that it had taken,
+and nobody can tell which.
+Unless nothing was written since the last good flush, or the flush failed only
+for want of memory or because the device was busy, the kernel remembers this for
+the whole disk and its partitions: every later
+.BR fsync (2),
+and every write to a descriptor opened with
+.BR O_SYNC ,
+fails with
+.BR EROFS ,
+no file system on the disk can be mounted read-write, and
+.B BLKREREADPART
+fails.
+Other writes are still taken.
+Reads and read-only mounts work as before, and may show data that the medium
+does not hold.
+It ends when the disk is taken out and put back, when a loop disk is detached
+and attached again, or when the system is restarted; closing the disk or
+mounting a volume again does not end it.
+A program that writes to a disk has to call
+.BR fsync (2)
+to learn whether its data is safe:
+.BR sync (2)
+does not flush a disk with no mounted volume.
 .SH IOCTLS
 The requests are defined in
 .I <uapi/block.h>
@@ -113,6 +138,9 @@ Only root may ask; others get
 .BR EPERM .
 The argument must be 0, or the request fails with
 .BR EINVAL .
+It fails with
+.B EROFS
+when the disk has lost writes in a failed flush of its cache.
 .TP
 .B BLKRESERVE
 Reserve the disk or partition for this open file, given a
@@ -145,6 +173,11 @@ Mode 0600, owner root, group 0.
 .B hw.diskstats
 The work done by each physical whole disk, since the boot.
 Read only.
+.SH DIAGNOSTICS
+.TP
+.BI "disk: " disk ": a cache flush failed (error " e "): writes since the last good one may be lost, and fsync and read-write mounts of the disk fail until it is attached again or the system is restarted"
+The disk failed a flush that may have lost writes, as described above.
+The line is logged once for a disk, and not when the medium is gone.
 .SH SEE ALSO
 .BR devfs (4),
 .BR ahci (4),

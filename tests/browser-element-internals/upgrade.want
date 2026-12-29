@@ -1,0 +1,13 @@
+TT early = new early | in early
+TT early form = new ef | form ef = 1
+TT innerHTML = new a = true
+TT fragment = new b = true
+TT fragment used = new c | in c
+TT template = new d | in d = false
+TT importNode = new e = true
+TT clone element = new  | new g = true
+TT clone tree = new h | then | new h = true
+TT DOMParser = then | new k | in k = false
+TT outerHTML = new l = true
+TT shadow innerHTML = new m = true
+TT replaceWith = new o = true

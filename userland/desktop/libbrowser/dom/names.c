@@ -317,6 +317,49 @@ dom_element_defined(
 }
 
 /*
+ * Tells whether a custom element has a state that :state() names: one of the
+ * names its CustomStateSet keeps, compared with case.
+ */
+int
+dom_element_has_custom_state(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	const struct vm_string *states;
+	size_t start;
+	size_t end;
+	size_t index;
+	uint16_t unit;
+	uint16_t wanted;
+
+	states = element->custom_states;
+	if (states == NULL || name->length == 0)
+		return 0;
+
+	/* Each name sits between two U+0000 units; the one of the same length and units is the state. */
+	for (start = 1; start < states->length; start = end + 1U) {
+		for (end = start; end < states->length; end++) {
+			unit = vm_string_at(states, end);
+			if (unit == 0U)
+				break;
+		}
+		if (end - start != name->length)
+			continue;
+		for (index = 0; index < name->length; index++) {
+			unit = vm_string_at(states, start + index);
+			wanted = vm_string_at(name, index);
+			if (unit != wanted)
+				break;
+		}
+		if (index == name->length)
+			return 1;
+	}
+
+	/* Succeeded: the element has no such state. */
+	return 0;
+}
+
+/*
  * Sets what a definition made of an element (DOM_CUSTOM_*); the page is
  * styled again when that changes whether the element is :defined.
  */

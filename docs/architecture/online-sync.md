@@ -381,6 +381,12 @@ and kind-owned multi-step send checkpoints in `k/send/<uuid>`.
   pauses only payload-bearing changes for 30 minutes, `outcome->apart != 0`
   pauses only that `op`, and `ENOSPC` result commits stay save-pending in
   memory without resending over the network.
+- **Waits of the whole queue**: an outcome of `OL_WAIT`, `OL_SERVER` or
+  `OL_OFFLINE` without `apart` holds back every change until `retry_at`,
+  which the session grows by its own backoff, or for one minute when no time
+  was named; `ol_queue_run` then goes on by itself.  `OL_SIGN_IN` and
+  `OL_DENIED` hold the queue until `ol_queue_wake`, because the user has to
+  act.
 - **Known limits**: (1) if the database is lost completely and the system wall
   clock also moved backward, newly generated sequence numbers cannot be
   guaranteed to exceed previously reported `n/last` values; (2) if the wall
@@ -625,6 +631,27 @@ and nothing is asked if one cannot be written.
 The page shows a card for a copy whose account is not in the list (**Erase the
 Copy**), and, under a use that is off, the copy kept with the same button.
 
+### Files that could not be synced (`cloud-files.c`, `page-cloud-files.c`)
+
+When the cloud daemon tells of files it could not sync, the accounts' page has
+a card that counts them; its **Show** opens a view of the page (`settings
+cloud files` opens it directly).  The list is `FILES` `{"section":"failed"}`,
+all pages of it (`after` the last key) up to 10,000 rows while the view is
+shown and the first page for the card, asked only while the page is shown, at
+most once a second after the daemon's status or store changes; the old rows
+stay until the new list is whole.  Rows are known by account and key, so the
+open row, the keyboard and the scroll survive a renewal and every request
+names the row it was drawn for.  Only the rows in the pane are drawn.
+
+The user's rows come first ("Needs your attention"), then those tried again by
+themselves (the automatic words, `busy`, `offline`, `service` and failed
+downloads).  A row opens to what helps, the buttons of its `can` (`AGAIN`,
+`RENAME`, `MOVE_LOCAL`, `DROP`) and the service's details with **Copy**, which
+copies the sanitized detail lines only.  Renaming and discarding ask in a
+popup; Enter keeps the file.  A daemon that does not run fades the rows and
+takes their buttons.  No file name is logged.  On a desktop without the
+daemons `cloud-files-none.c` is linked and the list is empty.
+
 ## Tests
 
 Host test suites validate `libonline` under AddressSanitizer,
@@ -688,3 +715,8 @@ loopback servers and `tests/accountd-fake.c`:
   order, each failure and what it takes back, leaving the copies of a daemon
   that does not answer, the cards of copies left, and the popup in narrow and
   wide windows in each language.
+- `tests/settings-cloud-files-host-test.sh` runs the files view against a
+  stand-in cloud daemon: 0, 1, 33 and 10,000 rows, rows that go and move
+  while fetched, every operation and refusal, both discard popups, the keyboard
+  alone, a daemon that stops, broken answers, no file name in the log, and
+  each language at three sizes.

@@ -851,6 +851,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->document);
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
+	page_trace_slot(heap, (struct vm_cell **)&page->anchor.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->tab_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->tab_from_prev);
@@ -973,6 +974,9 @@ page_destroy(
 	/* A document that stays in a shared heap keeps its URL as its own record. */
 	if (page->shared != NULL)
 		page_record_url(page);
+
+	/* A change of the cookies would wake a page that is going: its watch ends first. */
+	page_cookie_unwatch(page);
 
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
@@ -2417,16 +2421,6 @@ page_finish_html(
 	return 0;
 }
 
-/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
-static int
-page_url_trustworthy(
-	const struct net_url *url)
-{
-	if (strcmp(url->scheme, "about") == 0)
-		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
-	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
-}
-
 /*
  * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
  * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
@@ -3156,6 +3150,20 @@ page_origin_sandboxed(
 }
 
 /*
+ * Tells whether a document at a URL is in a secure context: about:blank and
+ * about:srcdoc are (they take their parent's), https, a file, and http to the
+ * machine itself are.
+ */
+int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
+}
+
+/*
  * Tells the page's scripts the size of the viewport the page is shown in
  * (before the page is laid out at it).
  */
@@ -3666,12 +3674,18 @@ page_layout(
 	started = wb_stats_now_us();
 	page->laying_out = 1;
 	page->images_epoch++;
+
+	/* The element the person sees is found in the layout that stands, before the new one takes its boxes. */
+	page_auto_anchor(page, &page->anchor);
 	error = page_layout_run(page, width, height);
 	page->turn_cost_us += wb_stats_now_us() - started;
 
-	/* The scrolls the new layout held at an end are the elements' now. */
-	if (error == 0 && !page->layout_gated && page->laid_out)
+	/* The scrolls the new layout held at an end are the elements' now, and the page's moves with what it moved above the anchor. */
+	if (error == 0 && !page->layout_gated && page->laid_out) {
 		page_scroll_settle(page, &page->layout);
+		page_auto_hold(page, &page->anchor);
+	}
+	page->anchor.node = NULL;
 
 	/*
 	 * A scroller that rests on a snap position stays with it through a new
@@ -3999,6 +4013,7 @@ page_layout_run(
 
 	/* Only a complete layout advances observable generation and geometry caches. */
 	page->laid_out_shape = shape;
+	page->laid_out_scale = page->device_scale;
 	page->laid_out_generation = page_generation(page);
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
@@ -10375,6 +10390,7 @@ page_paint_work(
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
 	page->painted_pdf = page->pdf_generation;
+	page->paint_pixels_dropped = 0;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);

@@ -147,6 +147,14 @@ _Static_assert(GLASS_FACES <= KWL_GLYPH_FONTS, "the glyph worker can be given ev
 /* The least channel of a glass's colour that makes it white glass (the shader lifts the same glass over a dark wallpaper). */
 #define GLASS_WHITE_LEAST		0.9f
 
+/*
+ * How much of a glass's bright edge the dark appearance keeps: on light glass
+ * the edge is a quiet highlight, and on dark glass the same white would be a
+ * hard line round every card.  A window's card keeps about what App Home's
+ * dark stage has.
+ */
+#define GLASS_DARK_EDGE			0.35f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -3166,9 +3174,11 @@ glass_shape_draw(
 		else if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
 			glass_dark_color(shape->color, &constants[12]);
 
-		/* The glass is dark glass. */
-		if (shape->mode == MODE_GLASS)
+		/* The glass is dark glass, its white edge fainter than light glass's is. */
+		if (shape->mode == MODE_GLASS) {
 			constants[17] = -1.0f;
+			constants[22] = shape->edge * GLASS_DARK_EDGE;
+		}
 	}
 
 	/* Glass asked to be dark is the dark glass in either appearance, its colour as given (the system bar). */
@@ -6548,10 +6558,10 @@ glass_sharp_place(
  * Works out a glass shape's values that are the same over the whole shape,
  * from its constants as pushed (its final colour and mode),
  * into the texture slot the glass does not sample by: whether it is white
- * (step(0.9, the least of its colour's channels)), whether it is dark glass
- * (step(mode, -0.5)), its sheen from the top (0.05 less as it is flatter,
- * none at shape.z 1) and one over its box's height (at least 1).  The
- * shader once worked each of them out for every pixel.
+ * (step(0.9, the least of its colour's channels), and dark glass never),
+ * whether it is dark glass (step(mode, -0.5)), its sheen from the top (0.05
+ * less as it is flatter, none at shape.z 1) and one over its box's height
+ * (at least 1).  The shader once worked each of them out for every pixel.
  */
 static void
 glass_shape_glass_constants(
@@ -6561,20 +6571,26 @@ glass_shape_glass_constants(
 	float flat;
 	float height;
 
-	/* Glass whose colour is white in every channel is lifted over a dark wallpaper. */
+	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
+	constants[5] = 0.0f;
+	if (constants[17] <= -0.5f)
+		constants[5] = 1.0f;
+
+	/*
+	 * Light glass whose colour is white in every channel is lifted over a dark
+	 * wallpaper.  Dark glass never is: the dark appearance turns glass of no
+	 * colour (black, of opacity 0) over to white, and lifting it would draw
+	 * what only blurs as white over a dark wallpaper.
+	 */
 	least = constants[12];
 	if (constants[13] < least)
 		least = constants[13];
 	if (constants[14] < least)
 		least = constants[14];
 	constants[4] = 0.0f;
-	if (least >= GLASS_WHITE_LEAST)
+	if (least >= GLASS_WHITE_LEAST &&
+	    constants[5] == 0.0f)
 		constants[4] = 1.0f;
-
-	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
-	constants[5] = 0.0f;
-	if (constants[17] <= -0.5f)
-		constants[5] = 1.0f;
 
 	/* The sheen from the top, less on flatter glass (shape.z clamped to 0 to 1). */
 	flat = constants[18];

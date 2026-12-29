@@ -9,7 +9,8 @@
  * Host test for how text an input method composes is drawn: a ground and an
  * ink that suit the color of the field's text, one pair for the reading and
  * one for the part being converted, in an input, a textarea and an editing
- * host, and the underline where no ground can be drawn.  The colors expected
+ * host, the underline where no ground can be drawn, and no ground and no
+ * underline for text composed bare (an end of -2).  The colors expected
  * are those of the composed-text table, and the widths those of a 16px
  * monospaced font (9.6px a character).
  *
@@ -112,6 +113,7 @@ static void test_right_to_left(void);
 static void test_two_texts(void);
 static void test_fallback(void);
 static void test_frames(void);
+static void test_bare(void);
 
 /*
  * The page every case loads: its controls, then a script that focuses the
@@ -214,6 +216,7 @@ run_suites(
 	test_two_texts();
 	test_fallback();
 	test_frames();
+	test_bare();
 	browser_view_destroy(view);
 
 	/* Succeeded: the suites ran. */
@@ -511,6 +514,60 @@ test_right_to_left(void)
 		truth("rtl-focus", whole != NULL && focus != NULL && focus->width < whole->width - 4.0f &&
 		    focus->x > whole->x - 0.5f && focus->x < whole->x + 0.5f);
 		truth("rtl-no-caret", count_carets(NULL) == 0);
+	}
+}
+
+/*
+ * Tests text composed bare (its end is -2): no ground, no underline, the
+ * field's own ink and a caret of its color, and no event for that alone.
+ */
+static void
+test_bare(void)
+{
+	static const char *const html[] = {
+		"<input class=h style='" BARE ";width:300px;height:20px' value=ab>",
+		"<textarea class=h style='" BARE ";width:300px;height:40px'>ab</textarea>",
+		"<div class=h contenteditable style='" BARE "'>ab</div>"
+	};
+	static const char *const setup[] = {
+		"steps=[function(){h.setSelectionRange(2,2)}];",
+		"steps=[function(){h.setSelectionRange(2,2)}];",
+		CARET_END
+	};
+	static const char *const labels[] = { "bare-field", "bare-area", "bare-edit" };
+	char name[96];
+	size_t index;
+
+	/* Each of the three that take text. */
+	for (index = 0; index < 3; index++) {
+		load(html[index], setup[index]);
+		named("F2");
+		ime_at("k", 1, -2);
+		read_list();
+		snprintf(name, sizeof(name), "%s-no-ground", labels[index]);
+		truth(name, count_compose() == 0 && count_pixels(0xffb6d2f5U) == 0);
+		snprintf(name, sizeof(name), "%s-no-underline", labels[index]);
+		truth(name, count_rects(PAGE_INK, 19.2f, 9.6f) == 0);
+		snprintf(name, sizeof(name), "%s-ink", labels[index]);
+		truth(name, count_texts(PAGE_INK) >= 1 && count_carets(PAGE_INK) == 1);
+
+		/* The same text composed on its grounds and then bare again: drawn anew, and the page hears nothing of that alone. */
+		ime_at("k", 1, 1);
+		read_list();
+		snprintf(name, sizeof(name), "%s-then-ground", labels[index]);
+		truth(name, count_rects(LIGHT_GROUND, 19.2f, 9.6f) == 1);
+		output_used = 0;
+		output[0] = '\0';
+		ime_at("k", 1, -2);
+		read_list();
+		snprintf(name, sizeof(name), "%s-again", labels[index]);
+		truth(name, count_compose() == 0 && strstr(output, "composition") == NULL);
+
+		/* Committed, the text is the value's and drawn as ever. */
+		commit("k");
+		read_list();
+		snprintf(name, sizeof(name), "%s-committed", labels[index]);
+		truth(name, count_compose() == 0 && count_carets(PAGE_INK) == 1);
 	}
 }
 

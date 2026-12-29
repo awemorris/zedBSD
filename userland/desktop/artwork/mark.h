@@ -19,20 +19,19 @@
 #include <stdint.h>
 
 /*
- * The layers of the mark, a Baikamo flower of frosted glass, drawn in this
- * order, each in its own colour: the five petals, their shade (sky blue
- * towards the heart of the flower and along their outline), the yellow
- * heart, its shade (warmer towards its edge), the pale blue veins in the
- * gaps between the petals, the soft light just inside every petal's edge,
- * and the sheen over the upper part of the flower.  The veins are left
- * out of a small mark, where they would only blur it.
+ * The layers of the mark, drawn in this order, each in its own colour: the
+ * bar, the bar's shade (deeper towards its foot), the leaf, the leaf's
+ * shade (deeper towards its lower point), the overlap of the two panes
+ * (darker, as two sheets of tinted glass are), the soft light along every
+ * edge, and the sheen on the upper part of the panes.  The
+ * last two are drawn in white.
  */
 enum kl_mark_layer {
-	KL_MARK_PETAL,
-	KL_MARK_PETAL_SHADE,
-	KL_MARK_HEART,
-	KL_MARK_HEART_SHADE,
-	KL_MARK_VEIN,
+	KL_MARK_BAR,
+	KL_MARK_BAR_SHADE,
+	KL_MARK_LEAF,
+	KL_MARK_LEAF_SHADE,
+	KL_MARK_OVERLAP,
 	KL_MARK_RIM,
 	KL_MARK_SHEEN,
 	KL_MARK_LAYERS
@@ -63,17 +62,17 @@ kl_mark_colour(
 	unsigned layer)
 {
 	/*
-	 * The colours by look and layer: the petals white with a breath of
-	 * blue, their shade the sky of the boot screen, the heart a soft warm
-	 * yellow with a deeper rim, the veins pale blue, then the white light
-	 * along the edges and the sheen.  The petals are translucent, so what
-	 * is behind shows through as through frosted glass.  On the bar every
-	 * layer is a little deeper and more opaque.  The table is constant for
-	 * the life of the program.
+	 * The colours by look and layer: the bar pale, its shade deeper, the
+	 * leaf clearer and its shade the deep blue of the boot screen, the
+	 * overlap deeper still, then the white light along the edges and the
+	 * sheen.  The panes are translucent, so what is behind shows through
+	 * as through frosted glass.  On the bar every pane is a slightly deeper
+	 * blue and nearly opaque, and the white fainter.  The table is constant
+	 * for the life of the program.
 	 */
 	static const uint32_t table[KL_MARK_LOOKS][KL_MARK_LAYERS] = {
-		{ 0xe0f4f9ffU, 0xb07fb2ecU, 0xf2ffe9a6U, 0xd8f2b23cU, 0xe68fbdeeU, 0xc8ffffffU, 0x50ffffffU },
-		{ 0xf0e6effcU, 0xc4608fe0U, 0xfaffe08aU, 0xe8eba42aU, 0xf0699fe4U, 0x9cffffffU, 0x38ffffffU }
+		{ 0xafa9c3f6U, 0x5a7fa2f0U, 0xaaa3d8faU, 0xaa3a86f5U, 0xc82f7cf3U, 0xaaffffffU, 0x3cffffffU },
+		{ 0xeb7499ecU, 0x8c4a73e0U, 0xe666b0f1U, 0xe62568e3U, 0xf51b59d6U, 0x80ffffffU, 0x2effffffU }
 	};
 
 	/* Anything the table does not have draws nothing. */

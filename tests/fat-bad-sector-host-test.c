@@ -118,6 +118,7 @@ static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
 static void scenario_fat_too_long(void);
 static void scenario_fat_stopped_fsync(void);
+static void scenario_fat_flush_lost(void);
 static void fsync_stopped_files(void);
 static void volume_mount_flags(int flags);
 static uint64_t entry_sector(void);
@@ -186,6 +187,7 @@ static const struct scenario scenarios[] = {
 	{ "fat-stop-call", scenario_fat_stop_call },
 	{ "fat-fsync-told", scenario_fat_fsync_told },
 	{ "fat-too-long", scenario_fat_too_long },
+	{ "fat-flush-lost", scenario_fat_flush_lost },
 	{ "fat-stopped-fsync", scenario_fat_stopped_fsync }
 };
 
@@ -1070,12 +1072,17 @@ static void
 scenario_fat_used_up(void)
 {
 	struct inode *made;
+	struct file *a;
+	uint64_t at;
 	unsigned n;
 
 	volume_mount();
-	fat_make_directory("first");
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
 	ANSWER(mount_sync_all(), 0);
-	flush_error = EIO;
+	at = entry_sector();
+	bad(at, 1);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
 	for (n = 0; n < 2; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
@@ -1085,14 +1092,15 @@ scenario_fat_used_up(void)
 	CHECK(stops_said == 0);
 
 	/* The disk is well again before the next sync. */
-	flush_error = 0;
+	bad(at, 0);
 	pass_time(5000);
 	ANSWER(mount_sync_all(), 0);
 	CHECK(stops_said == 0);
 	fat_make_directory("after");
 
 	/* The same again, but the next sync fails too. */
-	flush_error = EIO;
+	bad(at, 1);
+	CHECK(fat_put(a, 300, 0xa3) == 0);
 	for (n = 0; n < 2; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
@@ -1137,10 +1145,10 @@ scenario_fat_healed(void)
 		fat_make_directory(names[later][0]);
 
 		pass_time(5000);
-		flush_error = last[later];
+		write_error = last[later];
 		ANSWER(mount_sync_all(), last[later]);
 		CHECK(stops_said == 0);
-		flush_error = 0;
+		write_error = 0;
 		pass_time(5000);
 		ANSWER(mount_sync_all(), 0);
 		fat_make_directory(names[later][1]);
@@ -1670,4 +1678,52 @@ scenario_fat_files_thrice(void)
 	for (n = 0; n < TEST_PAGE_FILES; n++)
 		CHECK(!page_dirty[n] && image[at[n] * TEST_SECTOR] == 0xb2);
 	CHECK(!volume->m_shutdown.gave_up && stops_said == 0);
+}
+
+/* One lost flush: the volume refuses, read-only mounts read, writable mounts are refused. */
+static void
+scenario_fat_flush_lost(void)
+{
+	struct fat_mount_args args;
+	struct path directory;
+	struct file *a;
+	int error;
+	int n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
+	CHECK(buf_sync(volume_disk) == 0);
+	flush_error = EIO;
+	ANSWER(bio_flush(volume_disk), EIO);
+	flush_error = 0;
+	ANSWER(a->f_ops->fsync(a), EROFS);
+	fat_done(a);
+	for (n = 0; n < 6; n++) {
+		error = unmount("/vol", 0);
+		printf("unmount %d\n", error);
+		if (error == 0)
+			break;
+	}
+	CHECK(error == 0);
+	volume_mount_flags(MOUNT_READ_ONLY);
+	open_mode = O_RDONLY;
+	a = fat_open("a.dat", 0);
+	ANSWER(a->f_ops->fsync(a), EROFS);
+	fat_done(a);
+	for (n = 0; n < 6; n++) {
+		error = unmount("/vol", 0);
+		printf("read-only unmount %d\n", error);
+		if (error == 0)
+			break;
+	}
+	CHECK(error == 0);
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = "sda";
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), EROFS);
+	path_release(&directory);
 }

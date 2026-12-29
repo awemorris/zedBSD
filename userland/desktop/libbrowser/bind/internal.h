@@ -303,9 +303,13 @@ struct bind_task {
 #define BIND_TASK_RANK_VISIBLE		2U
 #define BIND_TASK_RANK_BLOCKING		4U
 
-/* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
+/*
+ * How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, to run
+ * again each period, and (BIND_TIMER_FRONT) due at once, ahead of the timers queued before it.
+ */
 #define BIND_TIMER_OWN		0x1U
 #define BIND_TIMER_REPEAT	0x2U
+#define BIND_TIMER_FRONT	0x8U
 
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
@@ -363,6 +367,7 @@ struct bind_shared_sheet {
 struct html_parser;
 
 struct bind_request_pending;
+struct bind_socket_pending;
 struct bind_webauthn_pending;
 struct bind_clipboard_pending;
 
@@ -450,6 +455,13 @@ struct bind_window {
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
+	/*
+	 * The number by which a promise told of as unhandled names the window
+	 * again (vm_heap_rejection_number), and whether the task that takes the
+	 * realm's notices is queued.
+	 */
+	uint32_t rejection_number;
+	int rejection_task;
 	/*
 	 * A task of the window's scripts was asked to end (VM_TERMINATED) at
 	 * least once: terminated stays set for the window's life, and
@@ -704,6 +716,8 @@ struct bind_window {
 	/* The event whose listener runs now, which window.event reads (NULL: none). */
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
+	/* The WebSockets of its scripts that are not over (websocket.c). */
+	struct bind_socket_pending *sockets;
 	unsigned long next_request;
 	/* How many EventSource objects of the window are not closed. */
 	size_t event_sources;
@@ -724,6 +738,18 @@ struct bind_window {
 	 */
 	struct vm_cell *custom_observer;
 	struct vm_cell *custom_names;
+	/*
+	 * Whether a definition has form callbacks, so form-associated custom elements are recorded when their forms change;
+	 * and whether one of them has ever had a form attribute, so that a change of an id is looked at too.
+	 */
+	int custom_forms;
+	int custom_form_ids;
+	/*
+	 * The prelude's function the page's parser calls to build a custom element (traced, NULL until the prelude sets it), and
+	 * how many of its constructors and first attribute callbacks run now: they may not write into the parser.
+	 */
+	struct vm_cell *custom_parse_hook;
+	unsigned custom_parsing;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
@@ -861,6 +887,13 @@ struct bind_window {
 	int turns_unseen;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
+	/*
+	 * The prelude's function that fires cookieStore's change events (NULL until the prelude sets it), whether the
+	 * window watches the cookies (the host counts it) and the number of the last change it has read.
+	 */
+	struct vm_cell *cookie_hook;
+	uint64_t cookie_seen;
+	int cookie_watched;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
 	struct vm_cell *viewport_hook;
 	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
@@ -1475,6 +1508,7 @@ int bind_button_labels_get(struct vm_realm *realm, vm_value receiver, const vm_v
 int bind_output_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_progress_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_meter_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_element_labels(struct vm_realm *realm, struct dom_node *node, vm_value *result);
 int bind_select_selected_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_fieldset_elements(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_datalist_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -2096,6 +2130,11 @@ int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value nam
 int bind_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_moved(struct dom_node *node);
+int bind_mutation_made(struct dom_node *root);
+int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
+int bind_mutation_forms_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *nodes, size_t count);
+int bind_mutation_forms_attribute(struct bind_window *window, struct dom_element *element, struct vm_string *name, int ns);
+int bind_mutation_forms_reset(struct bind_window *window, struct dom_element *form);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
@@ -2288,9 +2327,17 @@ int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *funct
 int bind_prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
+/* The WebSockets of a window (websocket.c): the natives of the prelude's, and the sockets let go as the window goes. */
+int bind_socket_natives(struct vm_realm *realm, struct vm_object *natives);
+void bind_sockets_release(struct bind_window *window);
+void bind_sockets_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);
+/* The steps of cookieStore's change events (prelude.c): whether changes wait, firing them, and the end of the window's watch. */
+int bind_cookie_steps_pending(const struct bind_window *window);
+int bind_cookie_steps(struct bind_window *window);
+void bind_cookie_watch_end(struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
 int bind_scroll_waiting(const struct bind_window *window);
@@ -2499,6 +2546,10 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
+int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cookie_changes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Makes a DOMRect (geometry.c). */
 int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);
@@ -2571,6 +2622,8 @@ int bind_surface_event_construct(struct vm_realm *realm, vm_value this_value, co
 int bind_surface_event_make(struct vm_realm *realm, uint32_t number, const vm_value *args, unsigned count, vm_value *result);
 /* Makes an event of a surface interface's ancestor one of that interface, with its prototype (the ancestor's when the window has no table). */
 int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_value value, struct bind_event *event);
+/* Makes a trusted PromiseRejectionEvent of the window; the caller has pinned *value's slot. */
+int bind_surface_rejection_event(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, vm_value *value, struct bind_event **event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);

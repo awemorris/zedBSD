@@ -367,8 +367,9 @@ se_ui_go(
 	/* No swatch keeps the keyboard across pages (ws177-p004). */
 	app->look.accent_focus = 0;
 
-	/* Nor a control of the Cloud page. */
+	/* Nor a control of the Cloud page, which shows its accounts again. */
 	app->cloud.focus = 0;
+	se_cloud_files_leave(app);
 
 	/* About's licenses close when a page is chosen, About again too, which shows it from its top. */
 	if (app->licenses.view != SE_LICENSES_ABOUT) {
@@ -923,6 +924,7 @@ ui_draw_page(
 	int limit;
 	int x;
 	int width;
+	int top;
 
 	/* The pane: a light veil over the compositor's glass, or a whiter card with a bright edge over the window's ground. */
 	panel = &app->layout.page;
@@ -960,10 +962,15 @@ ui_draw_page(
 	} else {
 		/* The Cloud page is headed by a longer name than the list's. */
 		header = page;
-		if (app->page == SE_PAGE_CLOUD)
-			header = se_cloud_header();
+		top = panel->y + UI_PAGE_TOP - app->page_scroll;
+		if (app->page == SE_PAGE_CLOUD) {
+			header = se_cloud_header(app);
 
-		bottom = se_page_header(app, canvas, header, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
+			/* The files view has the way back above its header. */
+			top = se_cloud_files_back(app, canvas, x, top, width);
+		}
+
+		bottom = se_page_header(app, canvas, header, x, top, width);
 		if (page->draw != NULL)
 			bottom = page->draw(app, canvas, x, bottom + UI_PAGE_HEADER_GAP, width);
 	}

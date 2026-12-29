@@ -183,9 +183,13 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
 - Browser: a page's text field, text area and editing host.  The block is of
   the caret's colour (`caret-color`, none when it does not show), the
   character in black or white, whichever contrasts more, and the line of a
-  field scrolls to show it whole.  A vertical line keeps the bar.  The program
-  tells its view with `browser_view_text_mode`, and no page script hears of
-  it.
+  field scrolls to show it whole.  While text is composed it covers the next
+  character of the shown text, in the composed one or after it, over the
+  composed text's grounds; at a line's end of an editing host it stays the
+  caret's colour.  A vertical line keeps the bar.  The program tells its view
+  with `browser_view_text_mode`, and no page script hears of it.
+  `browser_view_compose` takes an end of -2 as the composed text on no ground
+  (below): the page draws no ground and no underline for it.
 - Terminal: the block cursor turns blue and covers the next character, two
   cells where only blanks follow (one at the right edge).  While text is
   composed the block is at the input method's cursor: over the composed
@@ -238,7 +242,9 @@ plain look, which has no glass, draws the bar in `#21262f`, the average of the
 glass bar across its width. The rule is in one place (`glass_ground_dark` in
 `userland/desktop/wayland/glass.c`) and holds in all three looks. An
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
-draws over the glass is a faint white, never a black.
+draws over the glass is a faint white, never a black. The white edge the
+compositor draws round glass is about a third as strong on dark glass as on
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title
@@ -250,8 +256,11 @@ grounds are the theme's.
 These do not follow the rule:
 
 - glass of another colour, which has its lightness turned over as every other
-  colour of little saturation has (the clear gaps between a window's cards,
-  which only blur, stay clear);
+  colour of little saturation has;
+- glass of no colour, which only blurs: the gaps between a window's cards, and
+  the ground of Wiseview. It takes no colour and is never whitened. It shows
+  the blurred scene, darkened over a bright one as all dark glass is, so that
+  no gap between dark cards is a light band;
 - the wash over the whole login or lock screen, which is turned over too, so
   that the card stands out from it;
 - glass drawn in its light colours for a client that does not know the

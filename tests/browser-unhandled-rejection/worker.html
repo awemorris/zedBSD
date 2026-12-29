@@ -1,0 +1,1 @@
+<!DOCTYPE html><script src=lib.js></script><script>const w=new Worker('w.js');w.onmessage=e=>console.log('TT '+e.data);w.onerror=e=>P('owner error',e.message);addEventListener('unhandledrejection',e=>P('owner rejection',e.reason))</script>

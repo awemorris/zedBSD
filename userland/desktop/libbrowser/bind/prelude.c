@@ -192,6 +192,8 @@ static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
+static int prelude_report_as_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_parse_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -219,6 +221,13 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_internals_element(const vm_value *args, unsigned count);
+static int prelude_custom_forms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_states(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_labels(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -271,6 +280,7 @@ static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -296,6 +306,8 @@ static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, co
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
 static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_cookie_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cookie_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_fullscreen_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2757,6 +2769,56 @@ prelude_rect_list(
 	filled = 0U;
 	free(rects);
 	return status;
+}
+
+/*
+ * reportAsDocument(error): reports an error the browser found while it read the document (a custom element constructor's
+ * wrong result), as one of the document's own, with the message shown.
+ */
+static int
+prelude_report_as_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	/* The parser keeps no place for the element, so the document's first one is given. */
+	bind_report_exception_at(window, js_argument(args, count, 0), 1U, 1U);
+
+	/* Succeeded: the error was reported. */
+	return 0;
+}
+
+/* setCustomParseHook(function): the function the page's parser calls to build a custom element (bind_custom_parsed). */
+static int
+prelude_set_custom_parse_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can build elements. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCustomParseHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->custom_parse_hook = vm_value_as_cell(hook);
+	return 0;
 }
 
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
@@ -6762,6 +6824,27 @@ prelude_take_activation(
 	return 0;
 }
 
+/* activated(): whether the window has had a user's activation (sticky activation). */
+static int
+prelude_activated(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the window's flag is told. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->activated);
+	return 0;
+}
+
 /* openPicker(element): asks the host to open the element's picker (an element that has none opens nothing). */
 static int
 prelude_open_picker(
@@ -8305,6 +8388,65 @@ prelude_set_media_query_hook(
 	return 0;
 }
 
+/* setCookieHook(function): the function the window calls when cookies it watches have changed. */
+static int
+prelude_set_cookie_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCookieHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->cookie_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* cookieWatch(on): starts or stops watching the cookies for this window; watching begins after the changes there are now. */
+static int
+prelude_cookie_watch(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int on;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* Stopping. */
+	on = js_argument(args, count, 0) == VM_VALUE_TRUE;
+	if (!on) {
+		bind_cookie_watch_end(window);
+		return 0;
+	}
+
+	/* Starting: a window that is gone, or whose host watches nothing, does not. */
+	if (window->cookie_watched || window->detached || window->host.cookie_watch == NULL || window->host.cookie_changed == NULL)
+		return 0;
+	window->cookie_seen = window->host.cookie_changed(window->host.context);
+	status = window->host.cookie_watch(window->host.context, window, 1);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window watches. */
+	window->cookie_watched = 1;
+	return 0;
+}
+
 /* setViewportHook(function): the function the window calls when the viewport's real size changed (visualViewport's resize). */
 static int
 prelude_set_viewport_hook(
@@ -9471,6 +9613,73 @@ bind_viewport_steps(
 
 	/* Succeeded: the steps are done. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Whether cookies the window watches have changed since it last read them. */
+int
+bind_cookie_steps_pending(
+	const struct bind_window *window)
+{
+	uint64_t changed;
+
+	/* A window that is gone, or that watches nothing, has none. */
+	if (window->detached || !window->cookie_watched || window->cookie_hook == NULL || window->host.cookie_changed == NULL)
+		return 0;
+
+	/* A number it has not read. */
+	changed = window->host.cookie_changed(window->host.context);
+	return changed != window->cookie_seen;
+}
+
+/*
+ * Fires cookieStore's change events for the changes of the cookies the
+ * window watches, on the window's own turn (the jar only wakes the page).
+ */
+int
+bind_cookie_steps(
+	struct bind_window *window)
+{
+	vm_value returned;
+	uint64_t changed;
+	size_t mark;
+	int pending;
+	int status;
+
+	/* Nothing waits. */
+	pending = bind_cookie_steps_pending(window);
+	if (!pending)
+		return 0;
+	changed = window->host.cookie_changed(window->host.context);
+
+	/* The hook reads the changes and fires the events. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	status = vm_call(window->realm, vm_value_cell(window->cookie_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+	status = bind_callback_status(window, status, "a cookie change listener");
+
+	/* A hook that read none leaves none waiting. */
+	if (window->cookie_seen < changed)
+		window->cookie_seen = changed;
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* Succeeded or not: the pins end. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Ends the window's watch of the cookies, when it has one. */
+void
+bind_cookie_watch_end(
+	struct bind_window *window)
+{
+	/* Nothing is watched. */
+	if (!window->cookie_watched)
+		return;
+
+	/* The host counts one window less; a failure to stop leaves nothing to do. */
+	window->cookie_watched = 0;
+	if (window->host.cookie_watch != NULL)
+		(void)window->host.cookie_watch(window->host.context, window, 0);
 }
 
 /*
@@ -12202,7 +12411,11 @@ prelude_set_popover(
 	return 0;
 }
 
-/* setCustomState(element, built): a custom element its constructor built (true) or whose upgrade failed or is running (false). */
+/*
+ * setCustomState(element, built, form): a custom element its constructor built (true) or whose upgrade failed or is
+ * running (false); form says whether it is a form-associated one from now (true) or no longer (false), and leaves it
+ * as it is when missing.
+ */
 static int
 prelude_set_custom_state(
 	struct vm_realm *realm,
@@ -12212,7 +12425,12 @@ prelude_set_custom_state(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct dom_element *element;
+	struct bind_window *window;
+	vm_value given;
+	vm_value form;
 	int built;
+	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
@@ -12220,9 +12438,235 @@ prelude_set_custom_state(
 	node = bind_node_of(js_argument(args, count, 0));
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
-	built = js_argument(args, count, 1) == VM_VALUE_TRUE;
-	dom_element_set_custom_state((struct dom_element *)node, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+	element = (struct dom_element *)node;
+	given = js_argument(args, count, 1);
+	built = given == VM_VALUE_TRUE;
+	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+
+	/* It becomes a control of its form: what reads that of it and of its form is styled again. */
+	form = js_argument(args, count, 2);
+	if (form == VM_VALUE_TRUE && (node->flags & DOM_NODE_FORM_CUSTOM) == 0U) {
+		node->flags |= DOM_NODE_FORM_CUSTOM;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
+
+	/* One that names its form makes a change of an id worth looking at. */
+	window = bind_document_window(node->document);
+	if (form == VM_VALUE_TRUE && window != NULL && dom_attribute_ascii(element, "form") != NULL)
+		window->custom_form_ids = 1;
+
+	/* It is one no longer: what it said of its validity is taken back while it still is one, and then the mark. */
+	if (form == VM_VALUE_FALSE && (node->flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		status = dom_control_set_internals(element, 0U);
+		if (status != 0)
+			return status;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+		node->flags &= ~DOM_NODE_FORM_CUSTOM;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
 	return 0;
+}
+
+/* customForms(): a definition has form callbacks, so the window's form-associated custom elements are recorded when their forms change. */
+static int
+prelude_custom_forms(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window != NULL)
+		window->custom_forms = 1;
+
+	/* Succeeded: the window records its changes from now on. */
+	return 0;
+}
+
+/*
+ * setCustomStates(element, joined): the states of a custom element's CustomStateSet, joined with U+0000 before, between and
+ * after them ("" for none); the page is styled again where :state() is read when they changed.
+ */
+static int
+prelude_set_custom_states(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_string *string;
+	vm_value given;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	given = js_argument(args, count, 1);
+	if (node == NULL || node->type != DOM_ELEMENT || !vm_value_is_string(given))
+		return 0;
+	element = (struct dom_element *)node;
+	status = bind_to_string(realm, given, &string);
+	if (status != 0)
+		return status;
+	if (string->length == 0)
+		string = NULL;
+
+	/* The same states leave the style as it is. */
+	same = string == NULL && element->custom_states == NULL;
+	if (string != NULL && element->custom_states != NULL)
+		same = vm_string_equal(string, element->custom_states);
+	if (same)
+		return 0;
+	element->custom_states = string;
+	if (string != NULL)
+		dom_node_barrier(node, string);
+	dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* Succeeded: the element has its new states. */
+	return 0;
+}
+
+/* Finds the form-associated custom element an argument is, or NULL when it is none. */
+static struct dom_element *
+prelude_internals_element(
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || (node->flags & DOM_NODE_FORM_CUSTOM) == 0U)
+		return NULL;
+
+	/* Succeeded: the element. */
+	return (struct dom_element *)node;
+}
+
+/*
+ * internalsFlags(element, flags): the validity flags (DOM_VALIDITY_*) a form-associated custom element gave itself,
+ * -1 for another element; with flags, they are kept first.
+ */
+static int
+prelude_internals_flags(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	vm_value given;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(-1);
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The new flags, when some are given. */
+	given = js_argument(args, count, 1);
+	if (given != VM_VALUE_UNDEFINED) {
+		status = vm_to_number(realm, given, &number);
+		if (status != 0)
+			return status;
+		status = dom_control_set_internals(element, (unsigned)number);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the flags it holds now. */
+	*result = vm_value_int32(element->control != NULL ? (int32_t)element->control->internals_flags : 0);
+	return 0;
+}
+
+/* internalsForm(element): the form that owns a form-associated custom element, or null. */
+static int
+prelude_internals_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *form;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* Its form's object, when it has one. */
+	form = dom_form_owner(element);
+	if (form == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), &form->node, result);
+	return status;
+}
+
+/* internalsShadow(element): an element's shadow root, a closed one too, or null. */
+static int
+prelude_internals_shadow(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *shadow;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The root's object, when it has one. */
+	shadow = ((struct dom_element *)node)->shadow_root;
+	if (shadow == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), shadow, result);
+	return status;
+}
+
+/* internalsLabels(element): the labels of a form-associated custom element. */
+static int
+prelude_internals_labels(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The list kept with its state. */
+	status = bind_element_labels(realm, &element->node, result);
+	return status;
 }
 
 /* customAttributes(observer, names): the observer that hears of the changes of the names (null for all) on built custom elements. */
@@ -14756,6 +15200,10 @@ bind_reset_form(
 		status = dom_form_reset(form);
 	if (status == 0 && !*canceled)
 		status = bind_form_reset_outputs(realm, form);
+
+	/* The form-associated custom elements are told after the other controls have their defaults back. */
+	if (status == 0 && !*canceled)
+		status = bind_mutation_forms_reset(window, form);
 	form->resetting = 0;
 
 	/* The root, released whatever happened. */
@@ -15242,9 +15690,41 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
+		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "reportAsDocument", 1, prelude_report_as_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "reportAsDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomParseHook", 1, prelude_set_custom_parse_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomParseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomStates", 2, prelude_set_custom_states, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomStates", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "customForms", 0, prelude_custom_forms, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "customForms", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsFlags", 2, prelude_internals_flags, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsForm", 1, prelude_internals_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsShadow", 1, prelude_internals_shadow, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsShadow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsLabels", 1, prelude_internals_labels, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsLabels", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customAttributes", 2, prelude_custom_attributes, NULL, &function);
 	if (status == 0)
@@ -15554,6 +16034,18 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "activated", 0, prelude_activated, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activated", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieList", 0, bind_cookie_list, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieList", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieWrite", 1, bind_cookie_write, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieWrite", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -15660,6 +16152,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCookieHook", 1, prelude_set_cookie_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCookieHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieWatch", 1, prelude_cookie_watch, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieChanges", 0, bind_cookie_changes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieChanges", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
 	if (status == 0)
@@ -15793,6 +16297,8 @@ bind_install_prelude(
 		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_worker_base_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_socket_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)

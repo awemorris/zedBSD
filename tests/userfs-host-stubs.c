@@ -1581,6 +1581,18 @@ userfs_file_init(void)
 }
 
 int
+userfs_content_fill(
+	struct userfs_connection *connection,
+	uint64_t generation,
+	const struct userfs_fill *fill)
+{
+	(void)connection;
+	(void)generation;
+	(void)fill;
+	return ENOENT;
+}
+
+int
 userfs_mount_request(
 	struct file *file,
 	uintptr_t argument)
@@ -1702,8 +1714,9 @@ clock_realtime(
 	long *nanoseconds)
 {
 	(void)pthread_mutex_lock(&stub_global_mtx);
+	/* The kernel objects give room for their 64-bit time_t, also when the host's is 32 bits. */
 	if (seconds != NULL)
-		*seconds = (time_t)stub_realtime_sec;
+		*(int64_t *)(void *)seconds = stub_realtime_sec;
 	if (nanoseconds != NULL)
 		*nanoseconds = stub_realtime_nsec;
 	(void)pthread_mutex_unlock(&stub_global_mtx);

@@ -6,11 +6,13 @@
  */
 
 /*
- * Microsoft Graph OneDrive read adapter implementing struct cl_remote
- * (onedrive.h).
+ * Microsoft Graph OneDrive adapter implementing struct cl_remote
+ * (onedrive.h): the adapter itself and its reading callbacks.  The writing
+ * callbacks are in onedrive-write.c.
  */
 
 #include "userland/desktop/cloudsync/onedrive.h"
+#include "userland/desktop/cloudsync/onedrive-internal.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -34,7 +36,6 @@
 #define ONEDRIVE_DL_CACHE_MAX	512U
 #define ONEDRIVE_CHUNK_DEFAULT	(8ULL * 1024ULL * 1024ULL)
 #define ONEDRIVE_SIZE_MAX	(1ULL << 53)
-#define ONEDRIVE_SELECT_FIELDS	"$select=id,name,size,eTag,cTag,parentReference,folder,file,package,remoteItem,root,deleted,fileSystemInfo,webUrl,malware"
 
 /*
  * Short-lived in-memory download URL cache entry keyed by item identifier.
@@ -48,38 +49,19 @@ struct onedrive_dl_entry {
 	int64_t last_used;
 };
 
-/*
- * Runtime state for one OneDrive remote service adapter instance.
- */
-struct cl_onedrive {
-	char *base;
-	int64_t (*now_mono)(void);
-	pthread_mutex_t lock;
-	int lock_ready;
-	char root_id[1025];
-	struct onedrive_dl_entry *dl_cache;
-	size_t dl_count;
-	size_t dl_cap;
-};
-
 static int64_t onedrive_now_ms(const struct cl_onedrive *od);
 static int onedrive_ascii_lower(int ch);
 static int onedrive_ascii_ieq(const char *left, const char *right);
 static int onedrive_is_json_null(const struct mj_value *val);
-static int onedrive_encode_component(const char *src, char *dst, size_t room, int allow_bang);
-static int onedrive_format_url(const struct cl_onedrive *od, const char *suffix, char *out, size_t room);
-static int onedrive_valid_https_url(const char *text, size_t max_len);
 static const char *onedrive_pick_web_url(const char *primary, const char *secondary);
 static int onedrive_extract_deep_code(const struct ol_reply *reply, char *code_out, size_t room);
 static unsigned onedrive_classify_hook(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
-static void onedrive_call(struct cl_line *line, struct ol_call *call, int item_scoped, struct ol_outcome *outcome);
 static void onedrive_cache_put(struct cl_onedrive *od, const char *id, const char *url);
 static int onedrive_cache_get(struct cl_onedrive *od, const char *id, char **url_out);
 static void onedrive_cache_drop(struct cl_onedrive *od, const char *id);
 static void onedrive_remember_root(struct cl_onedrive *od, const char *root_id);
 static int onedrive_resolve_parent(struct cl_onedrive *od, struct mj_value *obj, char *out, size_t room);
 static int onedrive_parse_timestamp(struct mj_value *obj, const char *key, int64_t *sec_out, int *bad_type);
-static int onedrive_parse_item(struct cl_onedrive *od, struct mj_value *obj, char id_out[1025], struct cl_item *item_out, char **dl_url_out, int *is_root_out, int *is_deleted_out, int *invalid_out);
 static void onedrive_fetch_item(struct cl_onedrive *od, struct cl_line *line, const char *id, struct cl_item *item_out, char **dl_url_out, struct ol_outcome *outcome);
 static void onedrive_page_clear_local(struct ol_page *page);
 
@@ -93,8 +75,6 @@ static void onedrive_space(void *remote, struct cl_line *line, uint64_t *total, 
 
 /*
  * Static OneDrive adapter vtable wired into cl_account_options.
- *
- * Write callbacks remain NULL until write operations are added.
  */
 static const struct cl_remote onedrive_vtable = {
 	"onedrive",
@@ -107,10 +87,10 @@ static const struct cl_remote onedrive_vtable = {
 	onedrive_child,
 	onedrive_empty,
 	onedrive_read,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
+	cl_onedrive_make,
+	cl_onedrive_content,
+	cl_onedrive_change,
+	cl_onedrive_bin,
 	onedrive_space
 };
 
@@ -212,82 +192,11 @@ cl_onedrive_remote(void)
 	return &onedrive_vtable;
 }
 
-/* Returns monotonic milliseconds from options->now_mono or ol_clock_ms. */
-static int64_t
-onedrive_now_ms(
-	const struct cl_onedrive *od)
-{
-	int64_t now;
-
-	if (od != NULL && od->now_mono != NULL) {
-		now = od->now_mono();
-		return now;
-	}
-
-	now = ol_clock_ms();
-
-	/* Returns the monotonic timestamp in milliseconds. */
-	return now;
-}
-
-/* Converts one ASCII uppercase character to lowercase. */
-static int
-onedrive_ascii_lower(
-	int ch)
-{
-	if (ch >= 'A' && ch <= 'Z')
-		return ch + ('a' - 'A');
-
-	/* Leaves non-uppercase bytes untouched. */
-	return ch;
-}
-
-/* Compares two NUL-terminated ASCII strings case-insensitively. */
-static int
-onedrive_ascii_ieq(
-	const char *left,
-	const char *right)
-{
-	size_t index;
-	int lch;
-	int rch;
-
-	if (left == NULL || right == NULL)
-		return 0;
-
-	/* Compares byte by byte using ASCII folding only. */
-	for (index = 0U; left[index] != '\0' && right[index] != '\0'; index++) {
-		lch = onedrive_ascii_lower((unsigned char)left[index]);
-		rch = onedrive_ascii_lower((unsigned char)right[index]);
-		if (lch != rch)
-			return 0;
-	}
-	if (left[index] != right[index])
-		return 0;
-
-	/* Both strings matched case-insensitively. */
-	return 1;
-}
-
-/* Reports 1 when val represents a JSON null literal. */
-static int
-onedrive_is_json_null(
-	const struct mj_value *val)
-{
-	if (val == NULL)
-		return 0;
-	if (val->type == MJ_LITERAL && val->text != NULL &&
-	    strcmp(val->text, "null") == 0) {
-		return 1;
-	}
-
-	/* Not a JSON null literal. */
-	return 0;
-}
-
-/* Percent-encodes one URL path segment according to RFC 3986. */
-static int
-onedrive_encode_component(
+/*
+ * Percent-encodes one URL path segment according to RFC 3986.
+ */
+int
+cl_onedrive_encode_component(
 	const char *src,
 	char *dst,
 	size_t room,
@@ -334,9 +243,11 @@ onedrive_encode_component(
 	return 0;
 }
 
-/* Formats od->base + suffix into out while checking OL_HTTP_URL_MAX. */
-static int
-onedrive_format_url(
+/*
+ * Formats od->base + suffix into out while checking OL_HTTP_URL_MAX.
+ */
+int
+cl_onedrive_format_url(
 	const struct cl_onedrive *od,
 	const char *suffix,
 	char *out,
@@ -355,9 +266,11 @@ onedrive_format_url(
 	return 0;
 }
 
-/* Validates that text is an https:// URL without control characters. */
-static int
-onedrive_valid_https_url(
+/*
+ * Validates that text is an https:// URL without control characters.
+ */
+int
+cl_onedrive_valid_https_url(
 	const char *text,
 	size_t max_len)
 {
@@ -384,119 +297,11 @@ onedrive_valid_https_url(
 	return 1;
 }
 
-/* Selects the first valid https:// URL or falls back to onedrive.live.com. */
-static const char *
-onedrive_pick_web_url(
-	const char *primary,
-	const char *secondary)
-{
-	if (onedrive_valid_https_url(primary, CL_URL_MAX) != 0)
-		return primary;
-	if (onedrive_valid_https_url(secondary, CL_URL_MAX) != 0)
-		return secondary;
-
-	/* Falls back when no safe https:// webUrl was supplied. */
-	return ONEDRIVE_FALLBACK_URL;
-}
-
-/* Walks Graph error.innerError to the deepest code string if present. */
-static int
-onedrive_extract_deep_code(
-	const struct ol_reply *reply,
-	char *code_out,
-	size_t room)
-{
-	struct mj_value *root;
-	struct mj_value *err_obj;
-	struct mj_value *cur;
-	const char *deep_code;
-	const char *code_str;
-
-	if (code_out == NULL || room == 0U)
-		return 0;
-	code_out[0] = '\0';
-	if (reply == NULL || reply->body == NULL || reply->length == 0U)
-		return 0;
-
-	root = NULL;
-	if (ol_json_parse(reply->body, reply->length, &root) != 0)
-		return 0;
-	if (root->type != MJ_OBJECT) {
-		mj_free(root);
-		return 0;
-	}
-
-	err_obj = ol_json_object(root, "error");
-	if (err_obj == NULL) {
-		mj_free(root);
-		return 0;
-	}
-
-	/* Walks nested innerError objects until no deeper innerError remains. */
-	deep_code = ol_json_text(err_obj, "code");
-	cur = ol_json_object(err_obj, "innerError");
-	while (cur != NULL) {
-		code_str = ol_json_text(cur, "code");
-		if (code_str != NULL && code_str[0] != '\0')
-			deep_code = code_str;
-		cur = ol_json_object(cur, "innerError");
-	}
-
-	if (deep_code == NULL || deep_code[0] == '\0') {
-		mj_free(root);
-		return 0;
-	}
-
-	ol_detail_code(deep_code, code_out, room);
-	mj_free(root);
-
-	/* Reports whether a non-empty sanitized code was extracted. */
-	return (code_out[0] != '\0') ? 1 : 0;
-}
-
-/* Maps Graph-specific status codes and innerError codes inside ol_session_call. */
-static unsigned
-onedrive_classify_hook(
-	const struct ol_call *call,
-	const struct ol_reply *reply,
-	const char *word,
-	unsigned kind)
-{
-	char deep[65];
-	const char *eff_word;
-
-	(void)call;
-
-	/* Uses the innermost Graph error code when deeper innerError nesting exists. */
-	eff_word = word;
-	if (onedrive_extract_deep_code(reply, deep, sizeof(deep)) != 0)
-		eff_word = deep;
-
-	if (eff_word != NULL && eff_word[0] != '\0') {
-		if (onedrive_ascii_ieq(eff_word, "resyncChangesApplyDifferences") != 0 ||
-		    onedrive_ascii_ieq(eff_word, "resyncChangesUploadDifferences") != 0) {
-			return OL_MARK_GONE;
-		}
-		if (onedrive_ascii_ieq(eff_word, "quotaLimitReached") != 0)
-			return OL_FULL;
-		if (onedrive_ascii_ieq(eff_word, "resourceLocked") != 0)
-			return OL_REFUSED;
-		if (onedrive_ascii_ieq(eff_word, "nameAlreadyExists") != 0)
-			return OL_CONFLICT;
-	}
-
-	if (reply != NULL && reply->status == 507)
-		return OL_FULL;
-	if (reply != NULL && reply->status == 423)
-		return OL_REFUSED;
-
-	/* Preserves session's default classification for all other replies. */
-	return kind;
-}
-
-/* Executes call through ol_session_call and normalizes OneDrive error words. */
-static void
-onedrive_call(
+/*
+ * Executes call through ol_session_call and normalizes OneDrive error words.
+ */
+void
+cl_onedrive_call(
 	struct cl_line *line,
 	struct ol_call *call,
 	int item_scoped,
@@ -551,276 +356,11 @@ onedrive_call(
 	}
 }
 
-/* Stores or refreshes a short-lived downloadUrl entry in memory only. */
-static void
-onedrive_cache_put(
-	struct cl_onedrive *od,
-	const char *id,
-	const char *url)
-{
-	int64_t now;
-	size_t index;
-	size_t evict_idx;
-	char *dup_id;
-	char *dup_url;
-
-	if (od == NULL || id == NULL || id[0] == '\0' || url == NULL || url[0] == '\0')
-		return;
-
-	now = onedrive_now_ms(od);
-	dup_url = strdup(url);
-	if (dup_url == NULL)
-		return;
-
-	(void)pthread_mutex_lock(&od->lock);
-
-	/* Updates an existing entry for id when present. */
-	for (index = 0U; index < od->dl_count; index++) {
-		if (strcmp(od->dl_cache[index].id, id) == 0) {
-			free(od->dl_cache[index].url);
-			od->dl_cache[index].url = dup_url;
-			od->dl_cache[index].expires_at = now + ONEDRIVE_DL_TTL_MS;
-			od->dl_cache[index].last_used = now;
-			(void)pthread_mutex_unlock(&od->lock);
-			return;
-		}
-	}
-
-	/* Evicts the oldest entry when the bounded cache reaches capacity. */
-	if (od->dl_count >= ONEDRIVE_DL_CACHE_MAX) {
-		evict_idx = 0U;
-		for (index = 1U; index < od->dl_count; index++) {
-			if (od->dl_cache[index].last_used < od->dl_cache[evict_idx].last_used)
-				evict_idx = index;
-		}
-		free(od->dl_cache[evict_idx].id);
-		free(od->dl_cache[evict_idx].url);
-		od->dl_cache[evict_idx] = od->dl_cache[od->dl_count - 1U];
-		od->dl_count--;
-	}
-
-	/* Grows cache storage if needed and inserts the new entry. */
-	if (od->dl_count == od->dl_cap) {
-		size_t new_cap;
-		struct onedrive_dl_entry *grown;
-
-		new_cap = (od->dl_cap == 0U) ? 32U : od->dl_cap * 2U;
-		if (new_cap > ONEDRIVE_DL_CACHE_MAX)
-			new_cap = ONEDRIVE_DL_CACHE_MAX;
-		grown = realloc(od->dl_cache, new_cap * sizeof(*grown));
-		if (grown == NULL) {
-			free(dup_url);
-			(void)pthread_mutex_unlock(&od->lock);
-			return;
-		}
-		od->dl_cache = grown;
-		od->dl_cap = new_cap;
-	}
-
-	dup_id = strdup(id);
-	if (dup_id == NULL) {
-		free(dup_url);
-		(void)pthread_mutex_unlock(&od->lock);
-		return;
-	}
-
-	od->dl_cache[od->dl_count].id = dup_id;
-	od->dl_cache[od->dl_count].url = dup_url;
-	od->dl_cache[od->dl_count].expires_at = now + ONEDRIVE_DL_TTL_MS;
-	od->dl_cache[od->dl_count].last_used = now;
-	od->dl_count++;
-
-	(void)pthread_mutex_unlock(&od->lock);
-}
-
-/* Retrieves a valid unexpired downloadUrl copy from memory if present. */
-static int
-onedrive_cache_get(
-	struct cl_onedrive *od,
-	const char *id,
-	char **url_out)
-{
-	int64_t now;
-	size_t index;
-
-	*url_out = NULL;
-	if (od == NULL || id == NULL || id[0] == '\0')
-		return 0;
-
-	now = onedrive_now_ms(od);
-	(void)pthread_mutex_lock(&od->lock);
-
-	for (index = 0U; index < od->dl_count; index++) {
-		if (strcmp(od->dl_cache[index].id, id) != 0)
-			continue;
-		if (now >= od->dl_cache[index].expires_at) {
-			free(od->dl_cache[index].id);
-			free(od->dl_cache[index].url);
-			od->dl_cache[index] = od->dl_cache[od->dl_count - 1U];
-			od->dl_count--;
-			break;
-		}
-		*url_out = strdup(od->dl_cache[index].url);
-		od->dl_cache[index].last_used = now;
-		(void)pthread_mutex_unlock(&od->lock);
-		return (*url_out != NULL) ? 1 : 0;
-	}
-
-	(void)pthread_mutex_unlock(&od->lock);
-
-	/* Not cached or already expired. */
-	return 0;
-}
-
-/* Removes any cached downloadUrl for id after an expiry error. */
-static void
-onedrive_cache_drop(
-	struct cl_onedrive *od,
-	const char *id)
-{
-	size_t index;
-
-	if (od == NULL || id == NULL || id[0] == '\0')
-		return;
-
-	(void)pthread_mutex_lock(&od->lock);
-
-	for (index = 0U; index < od->dl_count; index++) {
-		if (strcmp(od->dl_cache[index].id, id) == 0) {
-			free(od->dl_cache[index].id);
-			free(od->dl_cache[index].url);
-			od->dl_cache[index] = od->dl_cache[od->dl_count - 1U];
-			od->dl_count--;
-			break;
-		}
-	}
-
-	(void)pthread_mutex_unlock(&od->lock);
-}
-
-/* Records the drive root identifier when discovered from root or delta. */
-static void
-onedrive_remember_root(
-	struct cl_onedrive *od,
-	const char *root_id)
-{
-	if (od == NULL || root_id == NULL || root_id[0] == '\0')
-		return;
-	if (strlen(root_id) >= sizeof(od->root_id))
-		return;
-
-	(void)pthread_mutex_lock(&od->lock);
-
-	if (od->root_id[0] == '\0')
-		(void)snprintf(od->root_id, sizeof(od->root_id), "%s", root_id);
-
-	(void)pthread_mutex_unlock(&od->lock);
-}
-
-/* Resolves parentReference.id, falling back to root_id only for "/root:" paths. */
-static int
-onedrive_resolve_parent(
-	struct cl_onedrive *od,
-	struct mj_value *obj,
-	char *out,
-	size_t room)
-{
-	struct mj_value *pref;
-	struct mj_value *pid_val;
-	struct mj_value *path_val;
-	const char *path_str;
-	size_t path_len;
-	int is_root_path;
-
-	if (room == 0U)
-		return EINVAL;
-	out[0] = '\0';
-
-	pref = mj_get(obj, "parentReference");
-	if (pref == NULL || onedrive_is_json_null(pref) != 0 || pref->type != MJ_OBJECT)
-		return EINVAL;
-
-	/* Uses explicit parentReference.id when present and valid. */
-	pid_val = mj_get(pref, "id");
-	if (pid_val != NULL && onedrive_is_json_null(pid_val) == 0) {
-		if (pid_val->type != MJ_STRING || pid_val->text == NULL ||
-		    pid_val->text[0] == '\0' || strlen(pid_val->text) > CL_ID_MAX ||
-		    strlen(pid_val->text) + 1U > room) {
-			return EINVAL;
-		}
-		(void)snprintf(out, room, "%s", pid_val->text);
-		return 0;
-	}
-
-	/* Allows missing parentReference.id only when parentReference.path names root. */
-	is_root_path = 0;
-	path_val = mj_get(pref, "path");
-	if (path_val != NULL && onedrive_is_json_null(path_val) == 0) {
-		if (path_val->type != MJ_STRING || path_val->text == NULL)
-			return EINVAL;
-		path_str = path_val->text;
-		path_len = strlen(path_str);
-		if (strcmp(path_str, "/drive/root:") == 0 ||
-		    (path_len >= 6U && strcmp(path_str + path_len - 6U, "/root:") == 0)) {
-			is_root_path = 1;
-		}
-	}
-	if (is_root_path == 0)
-		return EINVAL;
-
-	(void)pthread_mutex_lock(&od->lock);
-	if (od->root_id[0] != '\0' && strlen(od->root_id) + 1U <= room)
-		(void)snprintf(out, room, "%s", od->root_id);
-	(void)pthread_mutex_unlock(&od->lock);
-
-	if (out[0] == '\0')
-		return EINVAL;
-
-	/* Succeeded: parent identifier resolved. */
-	return 0;
-}
-
-/* Parses an optional RFC 3339 timestamp field, flagging non-string JSON values. */
-static int
-onedrive_parse_timestamp(
-	struct mj_value *obj,
-	const char *key,
-	int64_t *sec_out,
-	int *bad_type)
-{
-	struct mj_value *val;
-	int64_t sec;
-	int nsec;
-	int error;
-
-	*sec_out = 0;
-	*bad_type = 0;
-	if (obj == NULL || key == NULL)
-		return 0;
-
-	val = mj_get(obj, key);
-	if (val == NULL || onedrive_is_json_null(val) != 0)
-		return 0;
-	if (val->type != MJ_STRING || val->text == NULL) {
-		*bad_type = 1;
-		return 0;
-	}
-
-	sec = 0;
-	nsec = 0;
-	error = ol_json_time(val->text, &sec, &nsec);
-	if (error != 0)
-		return 0;
-
-	*sec_out = sec;
-
-	/* Succeeded: timestamp parsed into *sec_out. */
-	return 1;
-}
-
-/* Validates and converts one Graph driveItem JSON object into struct cl_item. */
-static int
-onedrive_parse_item(
+/*
+ * Validates and converts one Graph driveItem JSON object into struct cl_item.
+ */
+int
+cl_onedrive_parse_item(
 	struct cl_onedrive *od,
 	struct mj_value *obj,
 	char id_out[1025],
@@ -1112,7 +652,7 @@ onedrive_parse_item(
 	if (dl_url_out != NULL) {
 		dl_val = mj_get(obj, "@microsoft.graph.downloadUrl");
 		if (dl_val != NULL && dl_val->type == MJ_STRING &&
-		    onedrive_valid_https_url(dl_val->text, OL_HTTP_URL_MAX) != 0) {
+		    cl_onedrive_valid_https_url(dl_val->text, OL_HTTP_URL_MAX) != 0) {
 			*dl_url_out = strdup(dl_val->text);
 			if (*dl_url_out == NULL) {
 				cl_item_clear(&parsed);
@@ -1130,6 +670,456 @@ onedrive_parse_item(
 
 	/* Succeeded: item metadata parsed and validated. */
 	return 0;
+}
+
+/* Returns monotonic milliseconds from options->now_mono or ol_clock_ms. */
+static int64_t
+onedrive_now_ms(
+	const struct cl_onedrive *od)
+{
+	int64_t now;
+
+	if (od != NULL && od->now_mono != NULL) {
+		now = od->now_mono();
+		return now;
+	}
+
+	now = ol_clock_ms();
+
+	/* Returns the monotonic timestamp in milliseconds. */
+	return now;
+}
+
+/* Converts one ASCII uppercase character to lowercase. */
+static int
+onedrive_ascii_lower(
+	int ch)
+{
+	if (ch >= 'A' && ch <= 'Z')
+		return ch + ('a' - 'A');
+
+	/* Leaves non-uppercase bytes untouched. */
+	return ch;
+}
+
+/* Compares two NUL-terminated ASCII strings case-insensitively. */
+static int
+onedrive_ascii_ieq(
+	const char *left,
+	const char *right)
+{
+	size_t index;
+	int lch;
+	int rch;
+
+	if (left == NULL || right == NULL)
+		return 0;
+
+	/* Compares byte by byte using ASCII folding only. */
+	for (index = 0U; left[index] != '\0' && right[index] != '\0'; index++) {
+		lch = onedrive_ascii_lower((unsigned char)left[index]);
+		rch = onedrive_ascii_lower((unsigned char)right[index]);
+		if (lch != rch)
+			return 0;
+	}
+	if (left[index] != right[index])
+		return 0;
+
+	/* Both strings matched case-insensitively. */
+	return 1;
+}
+
+/* Reports 1 when val represents a JSON null literal. */
+static int
+onedrive_is_json_null(
+	const struct mj_value *val)
+{
+	if (val == NULL)
+		return 0;
+	if (val->type == MJ_LITERAL && val->text != NULL &&
+	    strcmp(val->text, "null") == 0) {
+		return 1;
+	}
+
+	/* Not a JSON null literal. */
+	return 0;
+}
+
+/* Selects the first valid https:// URL or falls back to onedrive.live.com. */
+static const char *
+onedrive_pick_web_url(
+	const char *primary,
+	const char *secondary)
+{
+	if (cl_onedrive_valid_https_url(primary, CL_URL_MAX) != 0)
+		return primary;
+	if (cl_onedrive_valid_https_url(secondary, CL_URL_MAX) != 0)
+		return secondary;
+
+	/* Falls back when no safe https:// webUrl was supplied. */
+	return ONEDRIVE_FALLBACK_URL;
+}
+
+/* Walks Graph error.innerError to the deepest code string if present. */
+static int
+onedrive_extract_deep_code(
+	const struct ol_reply *reply,
+	char *code_out,
+	size_t room)
+{
+	struct mj_value *root;
+	struct mj_value *err_obj;
+	struct mj_value *cur;
+	const char *deep_code;
+	const char *code_str;
+
+	if (code_out == NULL || room == 0U)
+		return 0;
+	code_out[0] = '\0';
+	if (reply == NULL || reply->body == NULL || reply->length == 0U)
+		return 0;
+
+	root = NULL;
+	if (ol_json_parse(reply->body, reply->length, &root) != 0)
+		return 0;
+	if (root->type != MJ_OBJECT) {
+		mj_free(root);
+		return 0;
+	}
+
+	err_obj = ol_json_object(root, "error");
+	if (err_obj == NULL) {
+		mj_free(root);
+		return 0;
+	}
+
+	/* Walks nested innerError objects until no deeper innerError remains. */
+	deep_code = ol_json_text(err_obj, "code");
+	cur = ol_json_object(err_obj, "innerError");
+	while (cur != NULL) {
+		code_str = ol_json_text(cur, "code");
+		if (code_str != NULL && code_str[0] != '\0')
+			deep_code = code_str;
+		cur = ol_json_object(cur, "innerError");
+	}
+
+	if (deep_code == NULL || deep_code[0] == '\0') {
+		mj_free(root);
+		return 0;
+	}
+
+	ol_detail_code(deep_code, code_out, room);
+	mj_free(root);
+
+	/* Reports whether a non-empty sanitized code was extracted. */
+	return (code_out[0] != '\0') ? 1 : 0;
+}
+
+/* Maps Graph-specific status codes and innerError codes inside ol_session_call. */
+static unsigned
+onedrive_classify_hook(
+	const struct ol_call *call,
+	const struct ol_reply *reply,
+	const char *word,
+	unsigned kind)
+{
+	char deep[65];
+	const char *eff_word;
+
+	(void)call;
+
+	/* Uses the innermost Graph error code when deeper innerError nesting exists. */
+	eff_word = word;
+	if (onedrive_extract_deep_code(reply, deep, sizeof(deep)) != 0)
+		eff_word = deep;
+
+	if (eff_word != NULL && eff_word[0] != '\0') {
+		if (onedrive_ascii_ieq(eff_word, "resyncChangesApplyDifferences") != 0 ||
+		    onedrive_ascii_ieq(eff_word, "resyncChangesUploadDifferences") != 0) {
+			return OL_MARK_GONE;
+		}
+		if (onedrive_ascii_ieq(eff_word, "quotaLimitReached") != 0)
+			return OL_FULL;
+		if (onedrive_ascii_ieq(eff_word, "resourceLocked") != 0)
+			return OL_REFUSED;
+		if (onedrive_ascii_ieq(eff_word, "nameAlreadyExists") != 0)
+			return OL_CONFLICT;
+	}
+
+	if (reply != NULL && reply->status == 507)
+		return OL_FULL;
+	if (reply != NULL && reply->status == 423)
+		return OL_REFUSED;
+
+	/* Preserves session's default classification for all other replies. */
+	return kind;
+}
+
+/* Stores or refreshes a short-lived downloadUrl entry in memory only. */
+static void
+onedrive_cache_put(
+	struct cl_onedrive *od,
+	const char *id,
+	const char *url)
+{
+	int64_t now;
+	size_t index;
+	size_t evict_idx;
+	char *dup_id;
+	char *dup_url;
+
+	if (od == NULL || id == NULL || id[0] == '\0' || url == NULL || url[0] == '\0')
+		return;
+
+	now = onedrive_now_ms(od);
+	dup_url = strdup(url);
+	if (dup_url == NULL)
+		return;
+
+	(void)pthread_mutex_lock(&od->lock);
+
+	/* Updates an existing entry for id when present. */
+	for (index = 0U; index < od->dl_count; index++) {
+		if (strcmp(od->dl_cache[index].id, id) == 0) {
+			free(od->dl_cache[index].url);
+			od->dl_cache[index].url = dup_url;
+			od->dl_cache[index].expires_at = now + ONEDRIVE_DL_TTL_MS;
+			od->dl_cache[index].last_used = now;
+			(void)pthread_mutex_unlock(&od->lock);
+			return;
+		}
+	}
+
+	/* Evicts the oldest entry when the bounded cache reaches capacity. */
+	if (od->dl_count >= ONEDRIVE_DL_CACHE_MAX) {
+		evict_idx = 0U;
+		for (index = 1U; index < od->dl_count; index++) {
+			if (od->dl_cache[index].last_used < od->dl_cache[evict_idx].last_used)
+				evict_idx = index;
+		}
+		free(od->dl_cache[evict_idx].id);
+		free(od->dl_cache[evict_idx].url);
+		od->dl_cache[evict_idx] = od->dl_cache[od->dl_count - 1U];
+		od->dl_count--;
+	}
+
+	/* Grows cache storage if needed and inserts the new entry. */
+	if (od->dl_count == od->dl_cap) {
+		size_t new_cap;
+		struct onedrive_dl_entry *grown;
+
+		new_cap = (od->dl_cap == 0U) ? 32U : od->dl_cap * 2U;
+		if (new_cap > ONEDRIVE_DL_CACHE_MAX)
+			new_cap = ONEDRIVE_DL_CACHE_MAX;
+		grown = realloc(od->dl_cache, new_cap * sizeof(*grown));
+		if (grown == NULL) {
+			free(dup_url);
+			(void)pthread_mutex_unlock(&od->lock);
+			return;
+		}
+		od->dl_cache = grown;
+		od->dl_cap = new_cap;
+	}
+
+	dup_id = strdup(id);
+	if (dup_id == NULL) {
+		free(dup_url);
+		(void)pthread_mutex_unlock(&od->lock);
+		return;
+	}
+
+	od->dl_cache[od->dl_count].id = dup_id;
+	od->dl_cache[od->dl_count].url = dup_url;
+	od->dl_cache[od->dl_count].expires_at = now + ONEDRIVE_DL_TTL_MS;
+	od->dl_cache[od->dl_count].last_used = now;
+	od->dl_count++;
+
+	(void)pthread_mutex_unlock(&od->lock);
+}
+
+/* Retrieves a valid unexpired downloadUrl copy from memory if present. */
+static int
+onedrive_cache_get(
+	struct cl_onedrive *od,
+	const char *id,
+	char **url_out)
+{
+	int64_t now;
+	size_t index;
+
+	*url_out = NULL;
+	if (od == NULL || id == NULL || id[0] == '\0')
+		return 0;
+
+	now = onedrive_now_ms(od);
+	(void)pthread_mutex_lock(&od->lock);
+
+	for (index = 0U; index < od->dl_count; index++) {
+		if (strcmp(od->dl_cache[index].id, id) != 0)
+			continue;
+		if (now >= od->dl_cache[index].expires_at) {
+			free(od->dl_cache[index].id);
+			free(od->dl_cache[index].url);
+			od->dl_cache[index] = od->dl_cache[od->dl_count - 1U];
+			od->dl_count--;
+			break;
+		}
+		*url_out = strdup(od->dl_cache[index].url);
+		od->dl_cache[index].last_used = now;
+		(void)pthread_mutex_unlock(&od->lock);
+		return (*url_out != NULL) ? 1 : 0;
+	}
+
+	(void)pthread_mutex_unlock(&od->lock);
+
+	/* Not cached or already expired. */
+	return 0;
+}
+
+/* Removes any cached downloadUrl for id after an expiry error. */
+static void
+onedrive_cache_drop(
+	struct cl_onedrive *od,
+	const char *id)
+{
+	size_t index;
+
+	if (od == NULL || id == NULL || id[0] == '\0')
+		return;
+
+	(void)pthread_mutex_lock(&od->lock);
+
+	for (index = 0U; index < od->dl_count; index++) {
+		if (strcmp(od->dl_cache[index].id, id) == 0) {
+			free(od->dl_cache[index].id);
+			free(od->dl_cache[index].url);
+			od->dl_cache[index] = od->dl_cache[od->dl_count - 1U];
+			od->dl_count--;
+			break;
+		}
+	}
+
+	(void)pthread_mutex_unlock(&od->lock);
+}
+
+/* Records the drive root identifier when discovered from root or delta. */
+static void
+onedrive_remember_root(
+	struct cl_onedrive *od,
+	const char *root_id)
+{
+	if (od == NULL || root_id == NULL || root_id[0] == '\0')
+		return;
+	if (strlen(root_id) >= sizeof(od->root_id))
+		return;
+
+	(void)pthread_mutex_lock(&od->lock);
+
+	if (od->root_id[0] == '\0')
+		(void)snprintf(od->root_id, sizeof(od->root_id), "%s", root_id);
+
+	(void)pthread_mutex_unlock(&od->lock);
+}
+
+/* Resolves parentReference.id, falling back to root_id only for "/root:" paths. */
+static int
+onedrive_resolve_parent(
+	struct cl_onedrive *od,
+	struct mj_value *obj,
+	char *out,
+	size_t room)
+{
+	struct mj_value *pref;
+	struct mj_value *pid_val;
+	struct mj_value *path_val;
+	const char *path_str;
+	size_t path_len;
+	int is_root_path;
+
+	if (room == 0U)
+		return EINVAL;
+	out[0] = '\0';
+
+	pref = mj_get(obj, "parentReference");
+	if (pref == NULL || onedrive_is_json_null(pref) != 0 || pref->type != MJ_OBJECT)
+		return EINVAL;
+
+	/* Uses explicit parentReference.id when present and valid. */
+	pid_val = mj_get(pref, "id");
+	if (pid_val != NULL && onedrive_is_json_null(pid_val) == 0) {
+		if (pid_val->type != MJ_STRING || pid_val->text == NULL ||
+		    pid_val->text[0] == '\0' || strlen(pid_val->text) > CL_ID_MAX ||
+		    strlen(pid_val->text) + 1U > room) {
+			return EINVAL;
+		}
+		(void)snprintf(out, room, "%s", pid_val->text);
+		return 0;
+	}
+
+	/* Allows missing parentReference.id only when parentReference.path names root. */
+	is_root_path = 0;
+	path_val = mj_get(pref, "path");
+	if (path_val != NULL && onedrive_is_json_null(path_val) == 0) {
+		if (path_val->type != MJ_STRING || path_val->text == NULL)
+			return EINVAL;
+		path_str = path_val->text;
+		path_len = strlen(path_str);
+		if (strcmp(path_str, "/drive/root:") == 0 ||
+		    (path_len >= 6U && strcmp(path_str + path_len - 6U, "/root:") == 0)) {
+			is_root_path = 1;
+		}
+	}
+	if (is_root_path == 0)
+		return EINVAL;
+
+	(void)pthread_mutex_lock(&od->lock);
+	if (od->root_id[0] != '\0' && strlen(od->root_id) + 1U <= room)
+		(void)snprintf(out, room, "%s", od->root_id);
+	(void)pthread_mutex_unlock(&od->lock);
+
+	if (out[0] == '\0')
+		return EINVAL;
+
+	/* Succeeded: parent identifier resolved. */
+	return 0;
+}
+
+/* Parses an optional RFC 3339 timestamp field, flagging non-string JSON values. */
+static int
+onedrive_parse_timestamp(
+	struct mj_value *obj,
+	const char *key,
+	int64_t *sec_out,
+	int *bad_type)
+{
+	struct mj_value *val;
+	int64_t sec;
+	int nsec;
+	int error;
+
+	*sec_out = 0;
+	*bad_type = 0;
+	if (obj == NULL || key == NULL)
+		return 0;
+
+	val = mj_get(obj, key);
+	if (val == NULL || onedrive_is_json_null(val) != 0)
+		return 0;
+	if (val->type != MJ_STRING || val->text == NULL) {
+		*bad_type = 1;
+		return 0;
+	}
+
+	sec = 0;
+	nsec = 0;
+	error = ol_json_time(val->text, &sec, &nsec);
+	if (error != 0)
+		return 0;
+
+	*sec_out = sec;
+
+	/* Succeeded: timestamp parsed into *sec_out. */
+	return 1;
 }
 
 /* Fetches one driveItem by id including @microsoft.graph.downloadUrl and caches the URL. */
@@ -1159,18 +1149,18 @@ onedrive_fetch_item(
 	if (item_out != NULL)
 		cl_item_clear(item_out);
 
-	if (onedrive_encode_component(id, enc_id, sizeof(enc_id), 1) != 0) {
+	if (cl_onedrive_encode_component(id, enc_id, sizeof(enc_id), 1) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
 	if (snprintf(suffix, sizeof(suffix),
 		     "/me/drive/items/%s?%s,@microsoft.graph.downloadUrl",
 		     enc_id,
-		     ONEDRIVE_SELECT_FIELDS) >= (int)sizeof(suffix)) {
+		     CL_ONEDRIVE_SELECT) >= (int)sizeof(suffix)) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
-	if (onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
+	if (cl_onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1181,7 +1171,7 @@ onedrive_fetch_item(
 	call.request.url = url;
 	call.cost = 1U;
 
-	onedrive_call(line, &call, 1, outcome);
+	cl_onedrive_call(line, &call, 1, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 
@@ -1198,7 +1188,7 @@ onedrive_fetch_item(
 	is_root = 0;
 	is_deleted = 0;
 	invalid = 0;
-	error = onedrive_parse_item(od,
+	error = cl_onedrive_parse_item(od,
 				    root,
 				    parsed_id,
 				    item_out,
@@ -1274,7 +1264,7 @@ onedrive_root(
 		return;
 	}
 
-	if (onedrive_format_url(od, "/me/drive/root?$select=id", url, sizeof(url)) != 0) {
+	if (cl_onedrive_format_url(od, "/me/drive/root?$select=id", url, sizeof(url)) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1285,7 +1275,7 @@ onedrive_root(
 	call.request.url = url;
 	call.cost = 1U;
 
-	onedrive_call(line, &call, 0, outcome);
+	cl_onedrive_call(line, &call, 0, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 
@@ -1353,18 +1343,18 @@ onedrive_page(
 	} else {
 		if (snprintf(suffix, sizeof(suffix),
 			     "/me/drive/root/delta?%s&$top=500",
-			     ONEDRIVE_SELECT_FIELDS) >= (int)sizeof(suffix)) {
+			     CL_ONEDRIVE_SELECT) >= (int)sizeof(suffix)) {
 			outcome->kind = OL_FAILED;
 			return;
 		}
-		if (onedrive_format_url(od, suffix, initial_url, sizeof(initial_url)) != 0) {
+		if (cl_onedrive_format_url(od, suffix, initial_url, sizeof(initial_url)) != 0) {
 			outcome->kind = OL_FAILED;
 			return;
 		}
 		call.request.url = initial_url;
 	}
 
-	onedrive_call(line, &call, 0, outcome);
+	cl_onedrive_call(line, &call, 0, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 
@@ -1419,7 +1409,7 @@ onedrive_page(
 		is_root = 0;
 		is_deleted = 0;
 		invalid = 0;
-		error = onedrive_parse_item(od,
+		error = cl_onedrive_parse_item(od,
 					    elem,
 					    parsed_id,
 					    &ci,
@@ -1572,8 +1562,8 @@ onedrive_child(
 		return;
 	}
 
-	if (onedrive_encode_component(parent, enc_parent, sizeof(enc_parent), 1) != 0 ||
-	    onedrive_encode_component(name, enc_name, sizeof(enc_name), 0) != 0) {
+	if (cl_onedrive_encode_component(parent, enc_parent, sizeof(enc_parent), 1) != 0 ||
+	    cl_onedrive_encode_component(name, enc_name, sizeof(enc_name), 0) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1581,11 +1571,11 @@ onedrive_child(
 		     "/me/drive/items/%s:/%s?%s",
 		     enc_parent,
 		     enc_name,
-		     ONEDRIVE_SELECT_FIELDS) >= (int)sizeof(suffix)) {
+		     CL_ONEDRIVE_SELECT) >= (int)sizeof(suffix)) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
-	if (onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
+	if (cl_onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1596,7 +1586,7 @@ onedrive_child(
 	call.request.url = url;
 	call.cost = 1U;
 
-	onedrive_call(line, &call, 1, outcome);
+	cl_onedrive_call(line, &call, 1, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 
@@ -1613,7 +1603,7 @@ onedrive_child(
 	is_root = 0;
 	is_deleted = 0;
 	invalid = 0;
-	error = onedrive_parse_item(od,
+	error = cl_onedrive_parse_item(od,
 				    root,
 				    id,
 				    item,
@@ -1672,7 +1662,7 @@ onedrive_empty(
 		return;
 	}
 
-	if (onedrive_encode_component(id, enc_id, sizeof(enc_id), 1) != 0) {
+	if (cl_onedrive_encode_component(id, enc_id, sizeof(enc_id), 1) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1682,7 +1672,7 @@ onedrive_empty(
 		outcome->kind = OL_FAILED;
 		return;
 	}
-	if (onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
+	if (cl_onedrive_format_url(od, suffix, url, sizeof(url)) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1693,7 +1683,7 @@ onedrive_empty(
 	call.request.url = url;
 	call.cost = 1U;
 
-	onedrive_call(line, &call, 1, outcome);
+	cl_onedrive_call(line, &call, 1, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 
@@ -1813,7 +1803,7 @@ onedrive_read(
 		call.flags = OL_CALL_PLAIN;
 		call.cost = 1U;
 
-		onedrive_call(line, &call, 1, outcome);
+		cl_onedrive_call(line, &call, 1, outcome);
 
 		if (retried_url == 0 &&
 		    (outcome->status == 401 || outcome->status == 403 ||
@@ -1871,7 +1861,7 @@ onedrive_read(
 		call.flags = OL_CALL_PLAIN;
 		call.cost = 1U;
 
-		onedrive_call(line, &call, 1, outcome);
+		cl_onedrive_call(line, &call, 1, outcome);
 		free(dl_url);
 		dl_url = NULL;
 
@@ -1976,7 +1966,7 @@ onedrive_space(
 		return;
 	}
 
-	if (onedrive_format_url(od, "/me/drive?$select=id,driveType,quota", url, sizeof(url)) != 0) {
+	if (cl_onedrive_format_url(od, "/me/drive?$select=id,driveType,quota", url, sizeof(url)) != 0) {
 		outcome->kind = OL_FAILED;
 		return;
 	}
@@ -1987,7 +1977,7 @@ onedrive_space(
 	call.request.url = url;
 	call.cost = 1U;
 
-	onedrive_call(line, &call, 0, outcome);
+	cl_onedrive_call(line, &call, 0, outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 

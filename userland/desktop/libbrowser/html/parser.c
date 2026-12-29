@@ -31,6 +31,8 @@ static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct vm_cover cover, struct html_parser *p);
 static int parser_script_waits(const struct html_parser *p, const struct dom_element *script);
 static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
+static int parser_custom_asked(struct html_parser *p, const struct tb_token *token, int ns);
+static void parser_connect_custom(struct vm_cover cover, struct html_parser *p);
 static int parser_keep_script_text(struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
@@ -1572,6 +1574,7 @@ tb_create_element(
 	struct vm_string *value;
 	struct vm_cell *element_root;
 	size_t index;
+	int custom;
 	int error;
 
 	/* A tag the parser made itself has only its tag number. */
@@ -1587,8 +1590,41 @@ tb_create_element(
 		return NULL;
 	}
 
+	/* A custom element of the page's own parser is built by its definition at once, before its attributes are put on. */
+	element = NULL;
+	element_root = NULL;
+	custom = parser_custom_asked(p, token, ns);
+	if (custom) {
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_MAKE, local_name, &element);
+		if (error != 0) {
+			parser_nomem(p);
+			return NULL;
+		}
+		custom = element != NULL;
+
+		/* The element the constructor made may be held by nothing else, so it is a root before anything more is allocated. */
+		if (element != NULL) {
+			element_root = &element->node.cell;
+			error = vm_heap_add_root(p->heap, &element_root);
+			if (error != 0) {
+				parser_nomem(p);
+				return NULL;
+			}
+		}
+
+		/* The constructor ran, so the name is taken anew. */
+		local_name = vm_atom_from_units(p->heap, token->raw->name.data, token->raw->name.length);
+		if (local_name == NULL) {
+			parser_nomem(p);
+			if (element_root != NULL)
+				vm_heap_remove_root(p->heap, &element_root);
+			return NULL;
+		}
+	}
+
 	/* Makes the element, of the document of the place it goes (a template's contents are of their own). */
-	element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
+	if (element == NULL)
+		element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
 	if (element == NULL) {
 		parser_nomem(p);
 		return NULL;
@@ -1597,11 +1633,13 @@ tb_create_element(
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
 	/* The element is detached while its attributes and contents are allocated. */
-	element_root = &element->node.cell;
-	error = vm_heap_add_root(p->heap, &element_root);
-	if (error != 0) {
-		parser_nomem(p);
-		return NULL;
+	if (element_root == NULL) {
+		element_root = &element->node.cell;
+		error = vm_heap_add_root(p->heap, &element_root);
+		if (error != 0) {
+			parser_nomem(p);
+			return NULL;
+		}
 	}
 
 	/* Keeps the detached element alive while allocating its attribute values. */
@@ -1656,6 +1694,15 @@ tb_create_element(
 		error = dom_element_style_made(element);
 	if (error != 0)
 		parser_nomem(p);
+
+	/* A custom element's definition hears of the attributes while the element is still out of the tree. */
+	if (custom && element->attribute_count != 0U) {
+		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_ATTRIBUTES, NULL, &element);
+		if (error != 0)
+			parser_nomem(p);
+	}
+	if (custom)
+		p->custom = element;
 
 cleanup:
 	/* The caller takes the detached element; an attempted parse failure stays recorded. */
@@ -2636,6 +2683,8 @@ parser_trace(
 		vm_heap_mark(heap, &p->ended_script->node.cell);
 	if (p->pending_script != NULL)
 		vm_heap_mark(heap, &p->pending_script->node.cell);
+	if (p->custom != NULL)
+		vm_heap_mark(heap, &p->custom->node.cell);
 
 	/* Marks the open elements and the formatting elements. */
 	for (index = 0; index < p->open.count; index++)
@@ -2657,11 +2706,14 @@ parser_run(
 	struct tb_token token;
 	struct dom_element *adjusted;
 	struct dom_element *script;
+	struct vm_cover previous;
 	enum html_token_type type;
 	int waits;
 
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
 	p->run_depth++;
+	previous = p->cover;
+	p->cover = cover;
 
 	/* Takes one token after another, until a script the parser waits for stops it. */
 	while (!p->stopped && !p->failed && !p->blocked && p->pending_script == NULL) {
@@ -2692,6 +2744,10 @@ parser_run(
 			token.tag = dom_tag_lookup(raw->name.data, raw->name.length);
 		tb_process(p, &token);
 
+		/* A custom element the token put in hears that it is in the tree, before a script the token ended runs. */
+		if (p->custom != NULL)
+			parser_connect_custom(cover, p);
+
 		/* A script that ended runs, while the parser waits; one it writes ends in a run of its own. */
 		script = p->ended_script;
 		if (script != NULL) {
@@ -2716,6 +2772,7 @@ parser_run(
 	}
 
 	/* The outermost run empties the stack of an aborted parse. */
+	p->cover = previous;
 	p->run_depth--;
 	if (p->aborted && p->run_depth == 0)
 		parser_clear_open(p);
@@ -2768,6 +2825,63 @@ parser_script_waits(
 
 	/* Succeeded: whether it is one that runs. */
 	return classic;
+}
+
+/*
+ * Whether a custom element definition is asked to build the element of a tag: an HTML element of a hyphenated name, of the
+ * page's own parser, that goes into the page's document.
+ */
+static int
+parser_custom_asked(
+	struct html_parser *p,
+	const struct tb_token *token,
+	int ns)
+{
+	const struct dom_document *intended;
+	size_t index;
+
+	/* The cheap answers first: the namespace, the parser and the name. */
+	if (ns != DOM_NS_HTML || p->context != NULL || p->document->custom_parsed == NULL)
+		return 0;
+	for (index = 0; index < token->raw->name.length; index++) {
+		if (token->raw->name.data[index] == '-')
+			break;
+	}
+	if (index == token->raw->name.length)
+		return 0;
+
+	/* A template's contents are of another document. */
+	intended = tb_intended_document(p);
+	if (intended != p->document)
+		return 0;
+
+	/* Succeeded: the definition is asked. */
+	return 1;
+}
+
+/* Tells the custom element the token put in that it is in the tree. */
+static void
+parser_connect_custom(
+	struct vm_cover cover,
+	struct html_parser *p)
+{
+	struct dom_element *element;
+	struct vm_cell *root;
+	int error;
+
+	/* Taken before the call: a nested run (a written one) has its own. */
+	element = p->custom;
+	p->custom = NULL;
+	root = &element->node.cell;
+	error = vm_heap_add_root(p->heap, &root);
+	if (error != 0) {
+		p->failed = 1;
+		return;
+	}
+	error = p->document->custom_parsed(cover, p->document, DOM_CUSTOM_PARSE_CONNECT, NULL, &element);
+	if (error != 0)
+		p->failed = 1;
+	vm_heap_remove_root(p->heap, &root);
 }
 
 /* Runs a script with its insertion point and restores the enclosing writer's. */

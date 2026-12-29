@@ -641,6 +641,7 @@ worker_closing(
 	window = bind_window_of(realm);
 	window->scope_closed = 1;
 	bind_requests_cancel(window);
+	bind_sockets_cancel(window);
 	bind_timers_drop(window);
 	bind_scheduler_drop(window);
 	if (window->host.worker != NULL && window->host.worker->closing != NULL)

@@ -181,6 +181,7 @@ media_element_load(
 	free(media->error_message);
 	media->error_message = NULL;
 	media->autoplaying = 1;
+	media->poster_done = 0;
 	media->loaded_data = 0;
 	wb_ranges_clear(&media->played);
 	media->play_from = NAN;
@@ -360,6 +361,7 @@ media_element_play(
 		media_element_seek(media, 0.0, 0);
 
 	/* Paused: it plays now, and says so by the data it has. */
+	media_poster_end(media);
 	if (media->paused) {
 		media->paused = 0;
 		media_element_queue(media, "play");
@@ -454,6 +456,7 @@ media_element_seek(
 	}
 
 	/* What was played is kept up to here, and the seek is under way. */
+	media_poster_end(media);
 	media_element_stop_playing(media, media->current_time);
 	media->seeking = 1;
 	media->seek_carried_us = 0U;
@@ -1261,6 +1264,7 @@ media_element_autoplay(
 
 	/* It plays. */
 	media->paused = 0;
+	media_poster_end(media);
 	media_element_queue(media, "play");
 	media_element_playing(media);
 	media->autoplaying = 0;

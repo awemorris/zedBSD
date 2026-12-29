@@ -95,7 +95,7 @@ It can still be read, and every change fails with
 .BR EROFS .
 The volume also stops when the disk begins to refuse writes.
 It stops as well when the same write of its own structures (the allocation
-tables and the directories), or a flush of the disk's cache, fails three times,
+tables and the directories) fails three times,
 each try five seconds or more after the one before it.
 A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
@@ -115,6 +115,12 @@ Once the loss has been reported,
 on a file of the stopped volume fails with
 .B EROFS
 until the volume is mounted again, unless it was mounted read-only.
+When the disk has lost writes in a failed flush of its cache,
+.BR fsync (2)
+on a volume mounted read-only fails with
+.B EROFS
+too, and the volume cannot be mounted read-write; see
+.BR disk (4).
 A change made through a mapping is reported by
 .BR fsync (2)
 and

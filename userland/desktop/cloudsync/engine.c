@@ -119,6 +119,8 @@ static int engine_parent_exists_in_queue(struct cl_account *account, const char 
 static int engine_resolve_parent(struct cl_account *account, const char *parent, char *out, size_t room, struct ol_outcome *outcome);
 static void engine_page_clear(struct ol_page *page);
 static void engine_copy_outcome(struct ol_outcome *dst, struct ol_outcome *src);
+static int engine_remove_replaced(struct cl_account *account, const char *object);
+static int engine_remove_target(struct cl_account *account, const struct cl_edit *from);
 static void engine_uuid(const char *uuid, uint64_t touched, char out[37]);
 static size_t engine_utf8_prefix_len(const char *text, size_t max_bytes);
 static int engine_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
@@ -204,7 +206,9 @@ cl_engine_add(
 	struct cl_edit *edit,
 	uint64_t *seq)
 {
+	const struct cl_change *waiting;
 	uint64_t added_seq;
+	size_t at;
 	int error;
 
 	/* Validates arguments and initializes optional sequence output. */
@@ -214,11 +218,29 @@ cl_engine_add(
 	    change->object == NULL || change->object[0] == '\0')
 		return EINVAL;
 
+	/* Things that the object, or what it replaces now, replaced before go by a removal of their own. */
+	error = 0;
+	if (edit->op != CL_CONTENT)
+		error = engine_remove_replaced(account, change->object);
+	if (error == 0 && edit->replaces != NULL)
+		error = engine_remove_replaced(account, edit->replaces);
+	if (error != 0)
+		return error;
+
 	/* Enqueues the change under the held account lock. */
 	added_seq = 0ULL;
 	error = engine_add_locked(account, change, edit, &added_seq);
 	if (error != 0)
 		return error;
+
+	/*
+	 * A replaced thing whose changes still wait is removed after them, or they
+	 * would make it anew.  The change itself is in: a failure here costs at
+	 * worst a second copy.
+	 */
+	at = 0U;
+	if (edit->replaces != NULL && cl_order_of(account->order, edit->replaces, &at, &waiting) == 0)
+		(void)engine_remove_target(account, edit);
 
 	/* Synchronizes committed database updates immediately into order and tree. */
 	error = cl_account_sync_locked(account);
@@ -2662,6 +2684,45 @@ engine_add_locked(
 	if (seq != NULL)
 		*seq = added_seq;
 	return 0;
+}
+
+/* Adds the removal of everything that object's waiting changes replace. */
+static int
+engine_remove_replaced(
+	struct cl_account *account,
+	const char *object)
+{
+	const struct cl_change *entry;
+	size_t at;
+	int error;
+
+	at = 0U;
+	error = 0;
+	while (error == 0 && cl_order_of(account->order, object, &at, &entry) == 0) {
+		if (entry->edit->replaces != NULL)
+			error = engine_remove_target(account, entry->edit);
+	}
+	return error;
+}
+
+/* Adds the removal of what from replaces, whichever of the versions from accepts is there. */
+static int
+engine_remove_target(
+	struct cl_account *account,
+	const struct cl_edit *from)
+{
+	struct ol_change change;
+	struct cl_edit edit;
+
+	memset(&edit, 0, sizeof(edit));
+	edit.op = CL_REMOVE;
+	edit.modified = -1;
+	memcpy(edit.sent, from->sent, sizeof(edit.sent));
+	edit.sent_count = from->sent_count;
+	memset(&change, 0, sizeof(change));
+	change.object = from->replaces;
+	change.base = from->replaces_version;
+	return engine_add_locked(account, &change, &edit, NULL);
 }
 
 /* Computes a deterministic UUID from uuid and touched using two FNV-1a passes. */

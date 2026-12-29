@@ -318,8 +318,7 @@ static const char *const parser_at_names[] = {
 };
 
 /*
- * The functional pseudo-classes by their names; :state() never matches, and any other name makes the selector
- * invalid.
+ * The functional pseudo-classes by their names; any other name makes the selector invalid.
  */
 static const struct parser_pseudo_name parser_pseudo_functions[] = {
 	{ "not", CSS_PSEUDO_NOT },
@@ -337,7 +336,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 	{ "nth-last-child", CSS_PSEUDO_NTH_LAST_CHILD },
 	{ "nth-of-type", CSS_PSEUDO_NTH_OF_TYPE },
 	{ "nth-last-of-type", CSS_PSEUDO_NTH_LAST_OF_TYPE },
-	{ "state", CSS_PSEUDO_NEVER },
+	{ "state", CSS_PSEUDO_STATE },
 	{ NULL, 0 }
 };
 
@@ -4590,11 +4589,12 @@ parser_pseudo(
 		/* :has() is not forgiving: an argument it cannot read makes the selector invalid. */
 		return error;
 	case CSS_PSEUDO_LANG:
-		/* A functional language selector must actually close its argument list. */
+	case CSS_PSEUDO_STATE:
+		/* A functional language or state selector must actually close its argument list. */
 		if (tokens[end - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 			return EINVAL;
 
-		/* A language selector takes one nonempty CSS identifier. */
+		/* A language or state selector takes one nonempty CSS identifier. */
 		if (arguments.count != 1U)
 			return EINVAL;
 
@@ -4602,12 +4602,12 @@ parser_pseudo(
 		if (arguments.tokens[0].type != CSS_TOKEN_IDENT)
 			return EINVAL;
 
-		/* Keeps the language parameter as an ordinary traced atom. */
+		/* Keeps the parameter as an ordinary traced atom, with its case. */
 		simple->value = parser_atom(heap, &arguments.tokens[0], 0);
 		if (simple->value == NULL)
 			return ENOMEM;
 
-		/* Language contributes the specificity of a pseudo-class. */
+		/* It contributes the specificity of a pseudo-class. */
 		*specificity += 1U << 8;
 		return 0;
 	case CSS_PSEUDO_DIR:
@@ -4673,12 +4673,6 @@ parser_pseudo(
 					return error;
 			}
 		}
-		return 0;
-	case CSS_PSEUDO_NEVER:
-		/* :state() takes one identifier, and counts as a class. */
-		if (arguments.count != 1U || arguments.tokens[0].type != CSS_TOKEN_IDENT)
-			return EINVAL;
-		*specificity += 1U << 8;
 		return 0;
 	default:
 		return EINVAL;

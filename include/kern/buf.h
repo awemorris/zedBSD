@@ -140,9 +140,8 @@ struct buf {
 	 * b_owned, b_unjournaled).  While it is not zero the whole line is not
 	 * written, only the blocks that wait, and a line made clean loses
 	 * BUF_VALID.  Also the blocks given up that were not read from the disk
-	 * again, whether the read failed or was not tried: until then the line
-	 * reads them as they were given up.  Under b_lock, changed by the busy
-	 * owner.
+	 * again, whether the read failed or was not tried.  Every read of these
+	 * blocks goes to the disk.  Under b_lock, changed by the busy owner.
 	 */
 	uint32_t b_skipped;
 	/*

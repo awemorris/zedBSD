@@ -1,0 +1,10 @@
+TT kid function called from top = kid unhandledrejection a [object Promise] true true
+TT kid Promise in top = kid unhandledrejection b [object Promise] true true
+TT top Promise in kid = top unhandledrejection c [object Promise] true true
+TT top then of kid promise = top unhandledrejection d [object Promise] false true
+TT kid later handled by top = kid unhandledrejection e [object Promise] true true | kid rejectionhandled e [object Promise]
+TT two windows order = top unhandledrejection 1 [object Promise] true true | top unhandledrejection 3 [object Promise] true true | kid unhandledrejection 2 [object Promise] true true
+TT removed at once = 
+TT removed before handled = gone unhandledrejection y [object Promise] true true
+TT reject after removal = 
+TT DONE = 1

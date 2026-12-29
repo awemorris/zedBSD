@@ -7,11 +7,18 @@
 
 /*
  * The names and attributes of a userfs mount: finding and making the inode of
- * a node, and answering lookup and stat from the daemon.
+ * a node, answering lookup and stat from the daemon, and asking it to make,
+ * remove and rename names and to change attributes.
  *
- * The daemon is asked with no lock held.  The kernel keeps no names, and it
- * uses the attributes of an answer only for a short while, and not at all
- * once something on this side has changed them.
+ * The daemon is asked with no lock held, and it alone decides whether a
+ * change may happen.  The kernel keeps no names, and it uses the attributes
+ * of an answer only for a short while, and not at all once something on this
+ * side has changed them.  Every request that changes something advances the
+ * mount's change_sequence when it ends, whatever its end was, so that no
+ * answer asked for before it is kept.
+ *
+ * The root is the kernel's: it has no userfs_node, its times are changed
+ * under the connection's lock, and its attributes cannot be changed.
  */
 
 #include <hal/hal.h>
@@ -26,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/errno.h>
+#include <uapi/rename.h>
 #include <uapi/stat.h>
 #include <uapi/types.h>
 #include <uapi/userfs.h>
@@ -47,6 +55,19 @@
 #endif
 
 static int userfs_node_lookup(struct inode *directory, const struct componentname *name, struct inode **result);
+static int userfs_node_create(struct inode *directory, const struct componentname *name, const struct inode_creation_request *creation, struct inode **result);
+static int userfs_node_mkdir(struct inode *directory, const struct componentname *name, const struct inode_creation_request *creation, struct inode **result);
+static int userfs_node_unlink(struct inode *directory, const struct componentname *name);
+static int userfs_node_rmdir(struct inode *directory, const struct componentname *name);
+static int userfs_node_rename(struct inode *old_directory, const struct componentname *old_name, struct inode *new_directory, const struct componentname *new_name, unsigned flags);
+static int userfs_node_setattr(struct inode *inode, const struct stat *status, unsigned mask);
+static int userfs_node_make_name(struct inode *directory, const struct componentname *name, const struct inode_creation_request *creation, uint32_t kind, enum inode_type type, struct inode **result);
+static int userfs_node_remove_name(struct inode *directory, const struct componentname *name, uint32_t kind, enum inode_type type);
+static int userfs_node_copy_name(const struct componentname *name, char *component);
+static int userfs_node_change(struct userfs_connection *conn, const struct userfs_request *request, const char *name, const char *name2, struct userfs_result *answer, uint64_t *sequence);
+static void userfs_node_directory_changed(struct inode *directory);
+static struct inode *userfs_node_find(struct mount *mountp, uint64_t number);
+static void userfs_node_set_links(struct mount *mountp, uint64_t number, uint32_t links);
 static int userfs_node_getattr(struct inode *inode, struct stat *status);
 static void userfs_node_reclaim(struct inode *inode);
 static int userfs_node_truncate(struct inode *inode, const struct inode_truncate_request *request, struct inode_truncate_result *result);
@@ -59,14 +80,20 @@ static int userfs_node_stat(struct inode *inode, const struct userfs_attr *attr,
 static void userfs_root_stat(struct inode *inode, struct stat *status);
 
 /*
- * The operations of every inode of a userfs mount, the root included.  The
- * operations that change names and attributes are not there, so the generic
- * code answers them with EOPNOTSUPP; an ACL reads as absent.
+ * The operations of every inode of a userfs mount, the root included.  Links,
+ * symbolic links and special files are not there, so the generic code answers
+ * them with EOPNOTSUPP; an ACL reads as absent.
  */
 const struct inode_ops userfs_node_ops = {
 	.lookup = userfs_node_lookup,
+	.create = userfs_node_create,
+	.mkdir = userfs_node_mkdir,
+	.unlink = userfs_node_unlink,
+	.rmdir = userfs_node_rmdir,
+	.rename = userfs_node_rename,
 	.getattr = userfs_node_getattr,
 	.reclaim = userfs_node_reclaim,
+	.setattr_unlocked = userfs_node_setattr,
 	.truncate_unlocked = userfs_node_truncate,
 };
 
@@ -234,15 +261,16 @@ userfs_node_lookup(
 	int dotdot;
 	int error;
 
-	/* Refuses missing operands and a name the protocol cannot carry. */
+	/* Refuses missing operands. */
 	if (directory == NULL || name == NULL || result == NULL)
 		return EINVAL;
 	if (directory->i_mount == NULL || directory->i_mount->m_data == NULL)
 		return EINVAL;
-	if (name->cn_namelen == 0U)
-		return EINVAL;
-	if (name->cn_namelen > USERFS_NAME_MAX)
-		return ENAMETOOLONG;
+
+	/* Copies the name, refusing one the protocol cannot carry. */
+	error = userfs_node_copy_name(name, component);
+	if (error != 0)
+		return error;
 
 	/* Recognizes "." and "..". */
 	dot = 0;
@@ -262,10 +290,6 @@ userfs_node_lookup(
 		return 0;
 	}
 
-	/* Copies the name so that it ends with a NUL. */
-	kern_memcpy(component, name->cn_nameptr, name->cn_namelen);
-	component[name->cn_namelen] = '\0';
-
 	conn = (struct userfs_connection *)directory->i_mount->m_data;
 
 	/* Asks the daemon, holding no lock. */
@@ -281,6 +305,478 @@ userfs_node_lookup(
 
 	/* Reports what the node turned out to be. */
 	return error;
+}
+
+/* Makes a regular file in a directory; the OPEN that follows is the open path's. */
+static int
+userfs_node_create(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *creation,
+	struct inode **result)
+{
+	int error;
+
+	/* Asks the daemon for the new file. */
+	error = userfs_node_make_name(directory, name, creation, USERFS_CREATE, INODE_REG, result);
+
+	/* Reports what the daemon made. */
+	return error;
+}
+
+/* Makes a directory in a directory. */
+static int
+userfs_node_mkdir(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *creation,
+	struct inode **result)
+{
+	int error;
+
+	/* Asks the daemon for the new directory. */
+	error = userfs_node_make_name(directory, name, creation, USERFS_MKDIR, INODE_DIR, result);
+
+	/* Reports what the daemon made. */
+	return error;
+}
+
+/* Removes a name that is not a directory's; content in use keeps working. */
+static int
+userfs_node_unlink(
+	struct inode *directory,
+	const struct componentname *name)
+{
+	int error;
+
+	/* Asks the daemon to remove it. */
+	error = userfs_node_remove_name(directory, name, USERFS_UNLINK, INODE_REG);
+
+	/* Reports what became of the name. */
+	return error;
+}
+
+/* Removes an empty directory. */
+static int
+userfs_node_rmdir(
+	struct inode *directory,
+	const struct componentname *name)
+{
+	int error;
+
+	/* Asks the daemon to remove it; it answers ENOTEMPTY for a full one. */
+	error = userfs_node_remove_name(directory, name, USERFS_RMDIR, INODE_DIR);
+
+	/* Reports what became of the directory. */
+	return error;
+}
+
+/*
+ * Renames a name.  The daemon checks and changes in one step, so what the
+ * generic code checked before is only a first answer.
+ */
+static int
+userfs_node_rename(
+	struct inode *old_directory,
+	const struct componentname *old_name,
+	struct inode *new_directory,
+	const struct componentname *new_name,
+	unsigned flags)
+{
+	struct userfs_connection *conn;
+	struct userfs_request request;
+	struct userfs_result answer;
+	struct inode *moved;
+	char old_component[USERFS_NAME_MAX + 1U];
+	char new_component[USERFS_NAME_MAX + 1U];
+	uint64_t sequence;
+	int error;
+
+	/* Refuses missing operands and flags the protocol does not know. */
+	if (old_directory == NULL || old_name == NULL || new_directory == NULL || new_name == NULL)
+		return EINVAL;
+	if (old_directory->i_mount == NULL || old_directory->i_mount->m_data == NULL ||
+	    new_directory->i_mount != old_directory->i_mount)
+		return EINVAL;
+	if ((flags & ~RENAME_NOREPLACE) != 0U)
+		return EINVAL;
+
+	/* Copies both names. */
+	error = userfs_node_copy_name(old_name, old_component);
+	if (error != 0)
+		return error;
+	error = userfs_node_copy_name(new_name, new_component);
+	if (error != 0)
+		return error;
+
+	conn = (struct userfs_connection *)old_directory->i_mount->m_data;
+
+	/* Asks the daemon, holding no lock. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = USERFS_RENAME;
+	request.node = (uint64_t)old_directory->i_ino;
+	request.node2 = (uint64_t)new_directory->i_ino;
+	if ((flags & RENAME_NOREPLACE) != 0U)
+		request.flags = USERFS_RENAME_NOREPLACE;
+	error = userfs_node_change(conn, &request, old_component, new_component, &answer, &sequence);
+	if (error != 0)
+		return error;
+
+	/* Refuses an answer that names the root, or one node as both moved and replaced. */
+	error = userfs_check_attr(&answer.attr, 0U);
+	if (error != 0)
+		return error;
+	if (answer.attr.node == USERFS_ROOT_NODE || answer.replaced == USERFS_ROOT_NODE ||
+	    answer.replaced == answer.attr.node)
+		return EIO;
+
+	userfs_node_directory_changed(old_directory);
+	if (new_directory != old_directory)
+		userfs_node_directory_changed(new_directory);
+
+	/* Gives the moved node, when something holds its inode, what the daemon now says of it. */
+	moved = userfs_node_find(old_directory->i_mount, answer.attr.node);
+	if (moved != NULL) {
+		if (moved->i_type == userfs_node_type(&answer.attr))
+			userfs_node_take(moved, &answer.attr, sequence);
+		inode_release(moved);
+	}
+
+	/* Gives the node that lost its name the links it has left. */
+	if (answer.replaced != 0U)
+		userfs_node_set_links(old_directory->i_mount, answer.replaced, answer.replaced_nlink);
+
+	/* Succeeded: the name has moved. */
+	return 0;
+}
+
+/*
+ * Changes the permissions and times of a node.  The owner of every node is
+ * the user who mounted, so a change to anybody else is refused; the root keeps
+ * what the kernel gave it.
+ */
+static int
+userfs_node_setattr(
+	struct inode *inode,
+	const struct stat *status,
+	unsigned mask)
+{
+	struct userfs_connection *conn;
+	struct userfs_request request;
+	struct userfs_result answer;
+	uint64_t sequence;
+	int error;
+
+	/* Refuses missing operands. */
+	if (inode == NULL || status == NULL || inode->i_mount == NULL || inode->i_mount->m_data == NULL)
+		return EINVAL;
+
+	/* The root's attributes are the kernel's. */
+	if (inode->i_data == NULL)
+		return EPERM;
+
+	conn = (struct userfs_connection *)inode->i_mount->m_data;
+
+	/* Refuses another owner before anything is changed. */
+	if ((mask & INODE_ATTR_UID) != 0U && status->st_uid != conn->owner_uid)
+		return EPERM;
+	if ((mask & INODE_ATTR_GID) != 0U && status->st_gid != conn->owner_gid)
+		return EPERM;
+
+	/* Gathers what the daemon is to take; it sets the change time itself. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = USERFS_SETATTR;
+	request.node = (uint64_t)inode->i_ino;
+	request.attr.node = (uint64_t)inode->i_ino;
+	if ((mask & INODE_ATTR_MODE) != 0U) {
+		request.flags |= USERFS_SET_MODE;
+		request.attr.mode = (uint32_t)((inode->i_mode & S_IFMT) | (status->st_mode & 0777U));
+	}
+	if ((mask & INODE_ATTR_ATIME) != 0U) {
+		request.flags |= USERFS_SET_ATIME;
+		request.attr.atime = status->st_atime;
+		request.attr.atime_nsec = (uint32_t)status->st_atim.tv_nsec;
+	}
+	if ((mask & INODE_ATTR_MTIME) != 0U) {
+		request.flags |= USERFS_SET_MTIME;
+		request.attr.mtime = status->st_mtime;
+		request.attr.mtime_nsec = (uint32_t)status->st_mtim.tv_nsec;
+	}
+
+	/* A change of nothing the daemon keeps needs no request. */
+	if (request.flags == 0U)
+		return 0;
+
+	error = userfs_node_change(conn, &request, NULL, NULL, &answer, &sequence);
+	if (error != 0)
+		return error;
+
+	/* Refuses attributes of another node or another type. */
+	error = userfs_check_attr(&answer.attr, (uint64_t)inode->i_ino);
+	if (error != 0)
+		return error;
+	if (userfs_node_type(&answer.attr) != inode->i_type)
+		return EIO;
+
+	userfs_node_take(inode, &answer.attr, sequence);
+
+	/* Succeeded: the daemon has made the change. */
+	return 0;
+}
+
+/* The body of create and mkdir: kind asks for a node of type. */
+static int
+userfs_node_make_name(
+	struct inode *directory,
+	const struct componentname *name,
+	const struct inode_creation_request *creation,
+	uint32_t kind,
+	enum inode_type type,
+	struct inode **result)
+{
+	struct userfs_connection *conn;
+	struct userfs_request request;
+	struct userfs_result answer;
+	char component[USERFS_NAME_MAX + 1U];
+	uint64_t sequence;
+	int error;
+
+	/* Refuses missing operands. */
+	if (directory == NULL || name == NULL || creation == NULL || result == NULL)
+		return EINVAL;
+	if (directory->i_mount == NULL || directory->i_mount->m_data == NULL)
+		return EINVAL;
+
+	error = userfs_node_copy_name(name, component);
+	if (error != 0)
+		return error;
+
+	conn = (struct userfs_connection *)directory->i_mount->m_data;
+
+	/* Asks the daemon, holding no lock; the owner is always the mount's. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = kind;
+	request.node = (uint64_t)directory->i_ino;
+	request.mode = (uint32_t)(creation->mode & 0777U);
+	error = userfs_node_change(conn, &request, component, NULL, &answer, &sequence);
+	if (error != 0)
+		return error;
+
+	/* A new node has the type that was asked, is not the root, and a new file is empty. */
+	error = userfs_check_attr(&answer.attr, 0U);
+	if (error != 0)
+		return error;
+	if (answer.attr.node == USERFS_ROOT_NODE || userfs_node_type(&answer.attr) != type)
+		return EIO;
+	if (type == INODE_REG && answer.attr.size != 0U)
+		return EIO;
+
+	userfs_node_directory_changed(directory);
+
+	/* Turns the answer into the node's inode. */
+	error = userfs_node_get(directory->i_mount, &answer.attr, sequence, result);
+
+	/* Reports what the node turned out to be. */
+	return error;
+}
+
+/* The body of unlink and rmdir: kind removes a name of a node of type. */
+static int
+userfs_node_remove_name(
+	struct inode *directory,
+	const struct componentname *name,
+	uint32_t kind,
+	enum inode_type type)
+{
+	struct userfs_connection *conn;
+	struct userfs_request request;
+	struct userfs_result answer;
+	char component[USERFS_NAME_MAX + 1U];
+	uint64_t sequence;
+	int error;
+
+	/* Refuses missing operands. */
+	if (directory == NULL || name == NULL)
+		return EINVAL;
+	if (directory->i_mount == NULL || directory->i_mount->m_data == NULL)
+		return EINVAL;
+
+	error = userfs_node_copy_name(name, component);
+	if (error != 0)
+		return error;
+
+	conn = (struct userfs_connection *)directory->i_mount->m_data;
+
+	/* Asks the daemon, holding no lock. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = kind;
+	request.node = (uint64_t)directory->i_ino;
+	error = userfs_node_change(conn, &request, component, NULL, &answer, &sequence);
+	if (error != 0)
+		return error;
+
+	/* The answer tells what was removed. */
+	error = userfs_check_attr(&answer.attr, 0U);
+	if (error != 0)
+		return error;
+	if (answer.attr.node == USERFS_ROOT_NODE || userfs_node_type(&answer.attr) != type)
+		return EIO;
+
+	userfs_node_directory_changed(directory);
+	userfs_node_set_links(directory->i_mount, answer.attr.node, answer.attr.nlink);
+
+	/* Succeeded: the name is gone. */
+	return 0;
+}
+
+/* Copies a name so that it ends with a NUL; component holds USERFS_NAME_MAX bytes and the NUL. */
+static int
+userfs_node_copy_name(
+	const struct componentname *name,
+	char *component)
+{
+	/* Refuses a name the protocol cannot carry. */
+	if (name->cn_namelen == 0U)
+		return EINVAL;
+	if (name->cn_namelen > USERFS_NAME_MAX)
+		return ENAMETOOLONG;
+
+	kern_memcpy(component, name->cn_nameptr, name->cn_namelen);
+	component[name->cn_namelen] = '\0';
+
+	/* Succeeded: the name is copied. */
+	return 0;
+}
+
+/*
+ * Sends a request that changes names or attributes, and advances the mount's
+ * change_sequence when it has ended, with an answer or without one: the
+ * daemon may still make a change the caller has given up on.
+ *
+ * *sequence is the number to take the answer's attributes with.  It is the
+ * one this change made, unless another change ended while this one was under
+ * way: then which of the two is newer is unknown, the number is the old one
+ * the request left with, and userfs_node_take() keeps nothing.  Caller holds
+ * no lock.
+ */
+static int
+userfs_node_change(
+	struct userfs_connection *conn,
+	const struct userfs_request *request,
+	const char *name,
+	const char *name2,
+	struct userfs_result *answer,
+	uint64_t *sequence)
+{
+	uint64_t made;
+	unsigned long irq;
+	int error;
+
+	error = userfs_call(conn, request, name, name2, answer);
+
+	irq = spin_lock_irqsave(&conn->lock);
+
+	conn->change_sequence++;
+	made = conn->change_sequence;
+
+	spin_unlock_irqrestore(&conn->lock, irq);
+
+	*sequence = made;
+	if (made != answer->sequence + 1U)
+		*sequence = answer->sequence;
+
+	/* Reports how the request ended. */
+	return error;
+}
+
+/*
+ * Marks a directory in which a name was made or removed: the root's times are
+ * the kernel's, and another directory's attributes are asked for again.
+ */
+static void
+userfs_node_directory_changed(
+	struct inode *directory)
+{
+	struct userfs_connection *conn;
+	struct userfs_node *node;
+	struct inode_time now;
+	unsigned long irq;
+
+	node = (struct userfs_node *)directory->i_data;
+	if (node == NULL) {
+		conn = (struct userfs_connection *)directory->i_mount->m_data;
+		clock_realtime(&now.tv_sec, &now.tv_nsec);
+
+		irq = spin_lock_irqsave(&conn->lock);
+
+		directory->i_mtime = now;
+		directory->i_ctime = now;
+
+		spin_unlock_irqrestore(&conn->lock, irq);
+		return;
+	}
+
+	irq = spin_lock_irqsave(&node->lock);
+
+	node->attr_fresh = 0U;
+
+	spin_unlock_irqrestore(&node->lock, irq);
+}
+
+/* Gives the inode of a node when something already holds or caches it, with a reference; NULL when none does. */
+static struct inode *
+userfs_node_find(
+	struct mount *mountp,
+	uint64_t number)
+{
+	struct userfs_connection *conn;
+	struct inode *inode;
+	int error;
+
+	conn = (struct userfs_connection *)mountp->m_data;
+
+	mutex_lock(&conn->node_lock);
+	error = inode_get(mountp, (ino_t)number, &inode);
+	mutex_unlock(&conn->node_lock);
+
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the reference is the caller's. */
+	return inode;
+}
+
+/*
+ * Puts into a node that lost a name the links the daemon says it has left,
+ * so that fstat(2) of a file still open shows 0 after its last name went.
+ */
+static void
+userfs_node_set_links(
+	struct mount *mountp,
+	uint64_t number,
+	uint32_t links)
+{
+	struct userfs_node *node;
+	struct inode *inode;
+	unsigned long irq;
+
+	/* Nothing to do when nothing remembers the node. */
+	inode = userfs_node_find(mountp, number);
+	if (inode == NULL)
+		return;
+
+	node = (struct userfs_node *)inode->i_data;
+	if (node != NULL) {
+		irq = spin_lock_irqsave(&node->lock);
+
+		node->attr.nlink = links;
+		node->attr_fresh = 0U;
+		inode->i_linkcount = links;
+
+		spin_unlock_irqrestore(&node->lock, irq);
+	}
+
+	inode_release(inode);
 }
 
 /* Answers stat(2): the kernel's figures for the root, and for another node the daemon's. */
@@ -637,7 +1133,22 @@ userfs_root_stat(
 	struct inode *inode,
 	struct stat *status)
 {
-	/* Takes every figure from the root inode made at mount. */
+	struct userfs_connection *conn;
+	struct inode_time mtime;
+	struct inode_time ctime;
+	unsigned long irq;
+
+	/* The times change with the names in the root. */
+	conn = (struct userfs_connection *)inode->i_mount->m_data;
+
+	irq = spin_lock_irqsave(&conn->lock);
+
+	mtime = inode->i_mtime;
+	ctime = inode->i_ctime;
+
+	spin_unlock_irqrestore(&conn->lock, irq);
+
+	/* Takes every other figure from the root inode made at mount. */
 	kern_memset(status, 0, sizeof(*status));
 	status->st_dev = mount_device_number(inode->i_mount);
 	status->st_ino = inode->i_ino;
@@ -648,10 +1159,10 @@ userfs_root_stat(
 	status->st_rdev = inode->i_rdev;
 	status->st_size = inode->i_size;
 	status->st_atime = inode->i_atime.tv_sec;
-	status->st_mtime = inode->i_mtime.tv_sec;
-	status->st_ctime = inode->i_ctime.tv_sec;
+	status->st_mtime = mtime.tv_sec;
+	status->st_ctime = ctime.tv_sec;
 	status->st_atim.tv_nsec = inode->i_atime.tv_nsec;
-	status->st_mtim.tv_nsec = inode->i_mtime.tv_nsec;
-	status->st_ctim.tv_nsec = inode->i_ctime.tv_nsec;
+	status->st_mtim.tv_nsec = mtime.tv_nsec;
+	status->st_ctim.tv_nsec = ctime.tv_nsec;
 	status->st_blksize = USERFS_UNIT;
 }

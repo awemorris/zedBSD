@@ -1,0 +1,34 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+t('noargs', () => new WebSocket());
+t('call', () => WebSocket('ws://x/'));
+['', 'http://[', 'ws://x/#', 'ws://x/#f', 'ftp://x/', 'about:blank', 'ws://x:99999/', 'data:,x'].forEach(u => t('url ' + u, () => { var s = new WebSocket(u); var r = s.url; s.close(); return r; }));
+['http://h.invalid/a?b', 'https://h.invalid', '/rel?x', 'rel', 'WS://H.invalid:80/ü', 'wss://h.invalid:443', '//h.invalid/p', 'ws://u:p@h.invalid/'].forEach(u => t('url ' + u, () => { var s = new WebSocket(u); var r = s.url; s.close(); return r + ' ' + s.readyState; }));
+[[''], ['a b'], ['a', 'a'], ['a', 'A'], ['a,b'], ['é'], ['a/b'], [], 'x', '', undefined, null, 5, ['a', 'b'], ['a\tb'], ["!#$%&'*+-.^_`|~"], {}, ['a@b']].forEach((p, i) => t('proto ' + i + ' ' + JSON.stringify(p), () => { var s = new WebSocket('ws://h.invalid/', p); s.close(); return 'ok ' + JSON.stringify(s.protocol); }));
+var s = new WebSocket('ws://h.invalid/');
+t('props', () => [s.url, s.readyState, s.bufferedAmount, s.extensions, s.protocol, s.binaryType, s.onopen, s.onmessage, s.onerror, s.onclose]);
+t('tag', () => Object.prototype.toString.call(s) + ' ' + (s instanceof EventTarget) + ' ' + WebSocket.length + ' ' + WebSocket.name);
+t('const', () => ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].map(n => WebSocket[n] + '' + s[n] + JSON.stringify(Object.getOwnPropertyDescriptor(WebSocket.prototype, n))).join());
+t('names', () => Object.getOwnPropertyNames(WebSocket.prototype));
+t('snames', () => Object.getOwnPropertyNames(WebSocket));
+t('own', () => Object.getOwnPropertyNames(s));
+t('desc', () => ['url', 'readyState', 'binaryType', 'onopen', 'send', 'close'].map(n => { var d = Object.getOwnPropertyDescriptor(WebSocket.prototype, n); return n + ':' + !!d.get + !!d.set + d.enumerable + d.configurable + d.writable + (d.value ? d.value.length : ''); }).join(' '));
+t('global', () => { var d = Object.getOwnPropertyDescriptor(window, 'WebSocket'); return [d.enumerable, d.configurable, d.writable]; });
+t('illegal', () => WebSocket.prototype.url);
+t('illegal send', () => WebSocket.prototype.send.call({}, 'x'));
+t('btype', () => { s.binaryType = 'arraybuffer'; var a = s.binaryType; s.binaryType = 'nope'; return a + ' ' + s.binaryType; });
+t('send connecting', () => s.send('x'));
+t('send none', () => s.send());
+t('close 1001', () => s.close(1001));
+t('close 999', () => s.close(999));
+t('close 5000', () => s.close(5000));
+t('close 0', () => s.close(0));
+t('close nan', () => s.close(NaN));
+t('close str', () => s.close('abc'));
+t('close long', () => s.close(1000, 'x'.repeat(124)));
+t('close long u', () => s.close(3000, 'é'.repeat(62)));
+t('close reason only', () => s.close(undefined, 'r'));
+t('after', () => s.readyState);
+t('sub', () => { class A extends WebSocket { constructor() { super('ws://h.invalid/'); this.x = 1; } } var a = new A(); a.close(); return (a instanceof A) + ' ' + a.x + ' ' + a.url; });
+t('close event', () => { var c = new CloseEvent('close'); return [c.code, JSON.stringify(c.reason), c.wasClean, new CloseEvent('x', { code: 3001, reason: 'r', wasClean: true }).code]; });
+out('end', 1);
+</script>

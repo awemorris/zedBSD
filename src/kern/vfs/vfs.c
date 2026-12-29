@@ -2350,12 +2350,13 @@ vfs_resolve_native_root(
 /* Mounts the native root, reusing a boot slot's FAT mount when it is the same disk. */
 /*
  * Mounts the root volume read-write, or, when the volume refuses that but
- * can still be read, read-only (BUG-312): the boot goes on, the console
- * says why, and init checks the volume with fsck and reboots.  A
- * read-write mount that fails with an I/O error is tried again, up to
- * VFS_ROOT_READ_WRITE_TRIES times, before the read-only one.  A disk that
- * is missing or holds no file system, and a lack of memory, are not
- * retried.
+ * can still be read, read-only: the boot goes on, the console says why,
+ * and init checks the volume with fsck and reboots.  A read-write mount
+ * that fails with an I/O error is tried again, up to
+ * VFS_ROOT_READ_WRITE_TRIES times, before the read-only one.  When the
+ * error was a flush that may have lost writes, the next try is refused with
+ * EROFS and the root stays read-only until a restart.  A disk that is
+ * missing or holds no file system, and a lack of memory, are not retried.
  */
 static VFS_HIGH int
 vfs_mount_root_volume(
@@ -2397,7 +2398,7 @@ vfs_mount_root_volume(
 	}
 
 	/* The console says why the root is read-only. */
-	VFS_LOG("vfs: the root on %s cannot be mounted read-write (error %d; the ufs line above says why); it is mounted READ-ONLY, and init checks it with fsck\n",
+	VFS_LOG("vfs: the root on %s cannot be mounted read-write (error %d; the lines above say why); it is mounted READ-ONLY, and init checks it with fsck\n",
 	    args->fspec,
 	    error);
 

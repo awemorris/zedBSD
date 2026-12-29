@@ -74,6 +74,9 @@ static void realm_visit(struct vm_visitor *visitor, void *context);
 static int realm_empty_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int realm_define_value(struct vm_realm *realm, const char *name, vm_value value);
 static void realm_report_rejections(struct vm_realm *realm, vm_job_report report, void *context);
+static int realm_add_rejection(struct vm_realm *realm, const struct vm_rejection *record);
+static int realm_rejection_muted(const struct vm_realm *realm, vm_value reason, vm_value thrown_source);
+static vm_value realm_error_source(vm_value reason);
 static struct vm_realm *realm_callable_realm(vm_value value, struct vm_realm *fallback);
 static struct vm_realm *realm_job_owner(struct vm_realm *realm, vm_value callback);
 static int realm_run_jobs(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
@@ -390,6 +393,7 @@ vm_jobs_init(
 	wb_vector_init(&heap->jobs, sizeof(struct vm_job));
 	heap->script_depth = 0;
 	wb_vector_init(&heap->rejecting, sizeof(struct vm_realm *));
+	heap->rejection_numbers = 0;
 	heap->jobs_running = 0;
 	heap->jobs_generation = 0;
 	heap->running = NULL;
@@ -533,6 +537,7 @@ vm_jobs_retire(
 
 	/* A rejection of a retired realm is not reported. */
 	wb_vector_clear(&realm->rejections);
+	wb_vector_clear(&realm->notices);
 
 	/* Succeeded: the realm's work is gone. */
 	return;
@@ -618,37 +623,86 @@ realm_jobs_drop(
 
 /*
  * Records a promise rejected while unhandled in a realm's list for the
- * checkpoint's report, and puts the realm on the agent's list of realms
- * with rejections.
+ * checkpoint's report, with where its reason was thrown and whether its
+ * script's errors are muted, and puts the realm on the agent's list of
+ * realms with rejections.
  */
 int
 vm_jobs_add_rejection(
 	struct vm_realm *realm,
 	vm_value promise)
 {
+	struct vm_rejection record;
+	vm_value reason;
+	int thrown;
 	int error;
 
 	/* A retired realm reports nothing. */
 	if (realm->jobs_retired)
 		return 0;
 
-	/* The promise, in the order it was rejected. */
-	error = wb_vector_push(&realm->rejections, &promise);
+	/* The promise, and where its reason was thrown if it was. */
+	memset(&record, 0, sizeof(record));
+	record.promise = promise;
+	record.kind = VM_REJECTION_UNHANDLED;
+	record.source = VM_VALUE_UNDEFINED;
+	(void)vm_promise_state(promise, &reason);
+	thrown = vm_throw_site(realm, reason, &record.line, &record.column);
+	if (thrown)
+		record.source = realm->throw_source;
+	record.muted = (uint32_t)realm_rejection_muted(realm, reason, record.source);
+
+	/* In the order it was rejected, for the end of the checkpoint. */
+	error = realm_add_rejection(realm, &record);
 	if (error != 0)
 		return error;
 
-	/* The realm, once. */
-	if (realm->rejection_listed)
-		return 0;
-	error = wb_vector_push(&realm->heap->rejecting, &realm);
-	if (error != 0) {
-		wb_vector_pop(&realm->rejections);
-		return error;
-	}
-	realm->rejection_listed = 1;
-
 	/* Succeeded: the checkpoint reports it unless a handler comes. */
 	return 0;
+}
+
+/*
+ * Records a handler that came to a promise a window had told of as
+ * unhandled, for the end of the checkpoint; window is that window's number.
+ */
+int
+vm_jobs_add_handled(
+	struct vm_realm *realm,
+	vm_value promise,
+	uint32_t window)
+{
+	struct vm_rejection record;
+	int error;
+
+	/* A retired realm reports nothing. */
+	if (realm->jobs_retired)
+		return 0;
+
+	/* The promise and who told of it. */
+	memset(&record, 0, sizeof(record));
+	record.promise = promise;
+	record.source = VM_VALUE_UNDEFINED;
+	record.kind = VM_REJECTION_HANDLED;
+	record.window = window;
+	error = realm_add_rejection(realm, &record);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the checkpoint hands it to the host. */
+	return 0;
+}
+
+/*
+ * Gives a window of the heap a number, from 1, by which its rejections are
+ * told of again.
+ */
+uint32_t
+vm_heap_rejection_number(
+	struct vm_heap *heap)
+{
+	/* One more than the last one given. */
+	heap->rejection_numbers++;
+	return heap->rejection_numbers;
 }
 
 /*
@@ -1018,7 +1072,8 @@ realm_create(
 	made->headroom = 0;
 
 	/* Initialize the rejection list before the realm can execute script. */
-	wb_vector_init(&made->rejections, sizeof(vm_value));
+	wb_vector_init(&made->rejections, sizeof(struct vm_rejection));
+	wb_vector_init(&made->notices, sizeof(struct vm_rejection));
 
 	/* Reserves the non-moving stack before any execution or tracing, and commits its first slots. */
 	memory = NULL;
@@ -1187,6 +1242,7 @@ realm_release(
 {
 	/* These buffers contain values but cleanup never reads the referenced cells. */
 	wb_vector_release(&realm->rejections);
+	wb_vector_release(&realm->notices);
 	wb_os_release(realm->stack, REALM_STACK_BYTES);
 
 	/* A failed managed creation can be finalized later without a second free. */
@@ -1404,10 +1460,12 @@ realm_define_value(
 }
 
 /*
- * Reports each promise of the realm's list of rejections that is still
- * unhandled (a rejection nothing handled by the end of the checkpoint),
- * with reporting_rejection set so the embedder writes it as a promise's,
- * and empties the list.
+ * Takes the records of the realm's list at the end of a checkpoint.  With a
+ * host that sets rejections_ready, those still unhandled and the handled
+ * ones move to notices and the host is told (it runs no script here).
+ * Without one, each promise still unhandled is reported, with
+ * reporting_rejection set so the embedder writes it as a promise's.  The
+ * list is emptied.
  */
 static void
 realm_report_rejections(
@@ -1415,21 +1473,34 @@ realm_report_rejections(
 	vm_job_report report,
 	void *context)
 {
-	struct vm_promise *object;
-	vm_value *promise;
+	struct vm_rejection *record;
 	vm_value reason;
 	size_t index;
+	int handled;
 	int state;
+	int error;
 
-	/* Each promise, in the order it was rejected (a report runs no script, so the list does not change). */
+	/* Each record, in the order it came (nothing here runs script, so the list does not change). */
 	for (index = 0; index < realm->rejections.count; index++) {
-		promise = wb_vector_at(&realm->rejections, index);
-		object = vm_promise_of(*promise);
-		if (object->handled)
+		record = wb_vector_at(&realm->rejections, index);
+		if (record->kind == VM_REJECTION_UNHANDLED) {
+			/* One a handler came to meanwhile is not told of. */
+			handled = vm_promise_handled(record->promise);
+			if (handled)
+				continue;
+		}
+
+		/* The host takes it in a task of its own; one it has no room for is reported here. */
+		if (realm->rejections_ready != NULL) {
+			error = wb_vector_push(&realm->notices, record);
+			if (error == 0)
+				continue;
+		}
+		if (record->kind != VM_REJECTION_UNHANDLED)
 			continue;
 
 		/* The reason, reported as a promise's. */
-		state = vm_promise_state(*promise, &reason);
+		state = vm_promise_state(record->promise, &reason);
 		if (report == NULL || state != (int)VM_PROMISE_REJECTED)
 			continue;
 		realm->reporting_rejection = 1;
@@ -1440,8 +1511,121 @@ realm_report_rejections(
 	/* The list is spent. */
 	wb_vector_clear(&realm->rejections);
 
-	/* Succeeded: every unhandled rejection was considered and the list released. */
+	/* The host hears of what is left for it. */
+	if (realm->rejections_ready != NULL && realm->notices.count != 0)
+		realm->rejections_ready(realm);
+
+	/* Succeeded: every record was considered and the list released. */
 	return;
+}
+
+/* Puts a record on a realm's list of rejections, and the realm on the agent's list of realms with them. */
+static int
+realm_add_rejection(
+	struct vm_realm *realm,
+	const struct vm_rejection *record)
+{
+	int error;
+
+	/* The record, after those before it. */
+	error = wb_vector_push(&realm->rejections, record);
+	if (error != 0)
+		return error;
+
+	/* The realm, once. */
+	if (realm->rejection_listed)
+		return 0;
+	error = wb_vector_push(&realm->heap->rejecting, &realm);
+	if (error != 0) {
+		wb_vector_pop(&realm->rejections);
+		return error;
+	}
+	realm->rejection_listed = 1;
+
+	/* Succeeded: the realm is listed. */
+	return 0;
+}
+
+/*
+ * Tells whether a rejection comes from a script whose errors are muted: the
+ * script that threw its reason, else the one the reason's call stack starts
+ * in when it is an error, else the page's script that runs now.
+ */
+static int
+realm_rejection_muted(
+	const struct vm_realm *realm,
+	vm_value reason,
+	vm_value thrown_source)
+{
+	const struct vm_script_source *script;
+	vm_value source;
+
+	/* The script that threw it. */
+	script = vm_script_source_of(thrown_source);
+
+	/* An error's innermost frame of a script. */
+	if (script == NULL) {
+		source = realm_error_source(reason);
+		script = vm_script_source_of(source);
+	}
+
+	/* The page's script that rejects now. */
+	if (script == NULL) {
+		source = vm_incumbent_source(realm->heap);
+		script = vm_script_source_of(source);
+	}
+
+	/* No script known: it is not one of another origin's. */
+	if (script == NULL)
+		return 0;
+
+	/* Succeeded: what the script's flags say. */
+	return (script->flags & VM_SOURCE_MUTED) != 0U;
+}
+
+/*
+ * The source metadata of the innermost frame of a script in the call stack
+ * an error kept, or undefined for none (not an error, or its stack was read
+ * and the frames are gone).
+ */
+static vm_value
+realm_error_source(
+	vm_value reason)
+{
+	const struct vm_stack_trace *trace;
+	const struct vm_script_source *script;
+	struct vm_object *object;
+	struct vm_cell *cell;
+	uint32_t index;
+	int is_cell;
+	int is_object;
+
+	/* Only an error keeps a call stack. */
+	is_object = vm_value_is_object(reason);
+	if (!is_object)
+		return VM_VALUE_UNDEFINED;
+	object = vm_object_of(reason);
+	if (object->kind != VM_KIND_ERROR || object->internal == VM_VALUE_EMPTY)
+		return VM_VALUE_UNDEFINED;
+
+	/* A value assigned to its stack is no call stack. */
+	is_cell = vm_value_is_cell(object->internal);
+	if (!is_cell)
+		return VM_VALUE_UNDEFINED;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &vm_stack_trace_type)
+		return VM_VALUE_UNDEFINED;
+
+	/* The innermost frame of code that is a script's. */
+	trace = vm_stack_trace_of(object->internal);
+	for (index = 0; index < trace->count; index++) {
+		script = vm_script_source_of(trace->frames[index].source);
+		if (script != NULL)
+			return trace->frames[index].source;
+	}
+
+	/* None. */
+	return VM_VALUE_UNDEFINED;
 }
 
 /* Makes the well-known symbols of a realm, each with its description. */

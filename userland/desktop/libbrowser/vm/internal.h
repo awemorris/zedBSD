@@ -699,6 +699,8 @@ struct vm_heap {
 	/* The agent's one microtask queue (struct vm_job), the realms with rejections to report, whether a checkpoint is running, and how often the queue was dropped. */
 	struct wb_vector jobs;
 	struct wb_vector rejecting;
+	/* The last number vm_heap_rejection_number gave. */
+	uint32_t rejection_numbers;
 	int jobs_running;
 	uint64_t jobs_generation;
 
@@ -919,7 +921,8 @@ struct vm_promise {
 	uint32_t state;
 	uint32_t handled;
 	uint32_t resolved;
-	uint32_t reserved;
+	/* The number of the window that told of the rejection as unhandled, or 0. */
+	uint32_t reported;
 	vm_value result;
 	struct vm_promise_job *first;
 	struct vm_promise_job *last;
@@ -1282,7 +1285,6 @@ int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator
 /* Promises (promise.c). */
 int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
 int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
-int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_unwrap_then(struct vm_realm *realm, vm_value promise, vm_value derived, vm_value iterator, int done, int closes);
 int vm_async_unwrap_run(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
@@ -1292,6 +1294,7 @@ void vm_jobs_init(struct vm_heap *heap);
 void vm_jobs_release(struct vm_heap *heap);
 void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
+int vm_jobs_add_handled(struct vm_realm *realm, vm_value promise, uint32_t window);
 
 /* Says which check failed and where, and ends the program (atom.c). */
 void vm_heap_strings_unheld(const char *file, int line);

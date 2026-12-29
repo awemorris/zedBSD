@@ -132,6 +132,9 @@ void ac_apple_check_request(struct ac_store *store, struct ac_connection *connec
 /* Starts an Apple password sign-in job, cancelling any earlier sign-in of the same user. */
 void ac_apple_sign_in_request(struct ac_store *store, struct ac_connection *connection, uint32_t request, const char *target_id, uint32_t uses, const char *address, const char *subject, const char *password);
 
+/* Starts a sign-in to a service with a page, cancelling any earlier sign-in of the same user. */
+void ac_page_sign_in_request(struct ac_store *store, struct ac_connection *connection, uint32_t request, const char *target_id, unsigned service, uint32_t uses, const char *page);
+
 /* Closes all running or queued jobs for an account being removed and answers their waiters with GONE. */
 void ac_refresh_remove_account(struct ac_store *store, uid_t uid, const char *account_id);
 

@@ -112,11 +112,9 @@
 #include <time.h>
 
 static int loader_client_dispatch(struct net_loader_client *client, uint64_t deadline, net_loader_unit_begin begin, net_loader_unit_end end, void *context);
-static void loader_poke(struct net_loader *loader);
 static void loader_release(struct net_loader *loader);
 static void loader_free_queue(struct net_request *queue);
 static void loader_forget(struct net_request *request);
-static int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, struct net_request **request);
 static void loader_abort_marked(struct net_request *request);
 #ifdef WORKER_TEST_WAIT_DELAY_US
 static void loader_test_wait_delay(void);
@@ -184,12 +182,10 @@ static void loader_cache_trim(struct net_loader *loader, const struct loader_ent
 static void loader_cache_use(struct net_request *request, const struct net_send *send);
 static void loader_cache_invalidate(struct net_request *request);
 static int loader_request_text(struct net_request *request, const char *extra, struct wb_buffer *out);
-static int loader_lines_next(const char **cursor, const char *name, size_t name_length, const char **value, size_t *length);
 static void loader_heard_cookies(struct net_request *request, const unsigned char *raw, size_t length);
 static int loader_value_token(const char *value, size_t length, const char *token);
 static int loader_lines_have(const char *lines, const char *name);
 static int loader_lines_value(const char *lines, const char *name, size_t name_length, struct wb_buffer *out);
-static int loader_lines_token(const char *lines, const char *name, const char *token);
 static int loader_vary_names(const char *headers, struct wb_buffer *names);
 static int loader_vary_key(const char *names, const char *text, struct wb_buffer *key, int *others, int *any);
 static int loader_vary_response_key(const char *headers, const char *text, struct wb_buffer *key, int *others, int *any);
@@ -398,7 +394,7 @@ net_loader_client_send(
 	int error;
 
 	/* A request called back. */
-	error = loader_start(client, url, kind, send, 0, done, NULL, context, request);
+	error = loader_start(client, url, kind, send, 0, done, NULL, context, NULL, request);
 	return error;
 }
 
@@ -424,7 +420,7 @@ net_loader_client_send_progress(
 	int error;
 
 	/* A request called back, and told of its progress. */
-	error = loader_start(client, url, kind, send, 0, done, progress, context, request);
+	error = loader_start(client, url, kind, send, 0, done, progress, context, NULL, request);
 	return error;
 }
 
@@ -445,12 +441,15 @@ net_loader_client_start_waited(
 	int error;
 
 	/* A request waited for. */
-	error = loader_start(client, url, kind, send, 1, NULL, NULL, NULL, request);
+	error = loader_start(client, url, kind, send, 1, NULL, NULL, NULL, NULL, request);
 	return error;
 }
 
-/* Makes a request of a client (called back, or waited for) and hands it to the network thread. */
-static int
+/*
+ * Makes a request of a client (called back, or waited for; a WebSocket's
+ * when channel is given) and hands it to the network thread.
+ */
+int
 loader_start(
 	struct net_loader_client *client,
 	const char *url,
@@ -460,11 +459,13 @@ loader_start(
 	net_request_done done,
 	net_request_progress progress,
 	void *context,
+	const struct net_socket_open *channel,
 	struct net_request **request)
 {
 	struct net_loader *loader;
 	struct net_request *made;
 	int is_web;
+	int differs;
 	int error;
 
 	/* The request. */
@@ -546,15 +547,31 @@ loader_start(
 		loader_cache_use(made, send);
 	}
 
-	/* Its URL, which must be http or https. */
+	/* What a WebSocket keeps, before the network thread can see the request. */
+	if (channel != NULL) {
+		error = loader_ws_open(made, channel);
+		if (error != 0) {
+			loader_free(made);
+			return error;
+		}
+	}
+
+	/* Its URL, which must be http or https (ws or wss for a WebSocket). */
 	error = net_url_parse(url, strlen(url), NULL, &made->url);
 	if (error != 0) {
 		loader_free(made);
 		return error;
 	}
 
-	/* Only http and https are fetched. */
-	is_web = net_http_is_web(made->url.scheme);
+	/* Only http and https are fetched, and only ws and wss opened. */
+	if (channel != NULL) {
+		differs = strcmp(made->url.scheme, "ws");
+		if (differs != 0)
+			differs = strcmp(made->url.scheme, "wss");
+		is_web = differs == 0;
+	} else {
+		is_web = net_http_is_web(made->url.scheme);
+	}
 	if (!is_web) {
 		loader_free(made);
 		return EPROTONOSUPPORT;
@@ -1585,7 +1602,7 @@ loader_resolver(
 }
 
 /* Wakes the network thread from its wait (a ring before the last is drained adds nothing). */
-static void
+void
 loader_poke(
 	struct net_loader *loader)
 {
@@ -1754,6 +1771,7 @@ loader_run(
 	void *argument)
 {
 	struct net_loader *loader;
+	struct net_request *request;
 	size_t count;
 	size_t ready;
 	int timeout;
@@ -1785,6 +1803,12 @@ loader_run(
 		status = wb_os_poll(loader->items, count, timeout, &ready);
 		if (status != 0)
 			count = 0;
+	}
+
+	/* The WebSockets still open say goodbye. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->retired)
+			loader_ws_leave(request);
 	}
 
 	/* The ended requests leave the list; net_loader_destroy frees every request. */
@@ -1905,6 +1929,24 @@ loader_intake(
 		loader->cancel_asked = 0;
 	}
 
+	/* News a client left on a WebSocket is handed over again at this round. */
+	if (loader->news_asked) {
+		loader->progress_news = 1;
+		loader->news_asked = 0;
+	}
+
+	/* The WebSockets a client queued something on write it at the next round. */
+	if (loader->socket_asked) {
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->channel == NULL || !request->channel->asked)
+				continue;
+			request->channel->asked = 0;
+			if (request->state == LOADER_CHANNEL)
+				request->resume = 1;
+		}
+		loader->socket_asked = 0;
+	}
+
 	/* Whether net_loader_ring rang: the caller is told at this round. */
 	if (loader->rung) {
 		loader->rang = 1;
@@ -1930,6 +1972,7 @@ loader_intake(
 			continue;
 		if (request->link != NULL)
 			loader_h2_detach(request, 1);
+		loader_ws_leave(request);
 		loader_close(request);
 		loader_release_place(loader, request->key);
 		loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);
@@ -2426,8 +2469,10 @@ loader_begin(
 	if (entry != NULL && entry->etag.length != 0 && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_NO_CACHE))
 		request->validating = entry;
 
-	/* A replay answers from the recording: no lookup, no connection and no place among the host's. */
+	/* A replay answers from the recording: no lookup, no connection and no place among the host's; a WebSocket is refused. */
 	replaying = net_record_replaying();
+	if (replaying && request->channel != NULL)
+		return ECONNREFUSED;
 	if (replaying) {
 		error = loader_replay(request);
 		if (error != 0)
@@ -2485,7 +2530,7 @@ loader_begin(
 	 * that may be sent again (the server may close a kept connection while the request is on its way).
 	 */
 	pooled = 0;
-	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1)
+	if (!request->retried && !request->once && request->offer == NET_TLS_OFFER_H1 && request->channel == NULL)
 		pooled = 1;
 
 	/* A kept connection to the place, when there is one that is still quiet; none kept too long. */
@@ -2525,10 +2570,10 @@ loader_begin(
 		return 0;
 	}
 
-	/* A place with all its connections open: the request waits for one to end. */
+	/* A place with all its connections open: the request waits for one to end (a WebSocket, which stays long, never does). */
 	request->reused = 0;
 	active = loader_active(loader, request->key);
-	if (active >= LOADER_PER_HOST) {
+	if (active >= LOADER_PER_HOST && request->channel == NULL) {
 		loader_wait(request, 1);
 		return 0;
 	}
@@ -2926,6 +2971,9 @@ loader_step(
 		case LOADER_RECEIVING:
 			error = loader_receive(request);
 			break;
+		case LOADER_CHANNEL:
+			error = loader_ws_step(request);
+			break;
 		default:
 			error = EAGAIN;
 			break;
@@ -3039,8 +3087,8 @@ loader_connected(
 	if (error != 0)
 		return error;
 
-	/* https starts TLS over the connection; http sends at once. */
-	is_https = !strcmp(request->url.scheme, "https");
+	/* https and wss start TLS over the connection; http and ws send at once. */
+	is_https = !strcmp(request->url.scheme, "https") || !strcmp(request->url.scheme, "wss");
 	if (is_https) {
 		request->reason[0] = '\0';
 		error = net_tls_start_offer(request->socket, request->url.host, request->offer, request->reason, &request->tls);
@@ -3228,6 +3276,10 @@ loader_receive(
 	if (error != 0)
 		return error;
 
+	/* A WebSocket closed before its opening was answered failed. */
+	if (received == 0 && request->channel != NULL)
+		return ECONNRESET;
+
 	/* The end of the connection is the end of the response. */
 	if (received == 0) {
 		error = loader_finish(request);
@@ -3253,6 +3305,12 @@ loader_receive(
 	error = loader_frame(request);
 	if (error != 0)
 		return error;
+
+	/* The head of the answer to a WebSocket's opening, once whole (or too long to be), decides it; no frame is part of it. */
+	if (request->channel != NULL && (request->framing.headers_done || request->framing.done)) {
+		error = loader_ws_answer(request);
+		return error;
+	}
 
 	/*
 	 * The header lines, once whole, tell those waiting for the answer whether they may take it; lines that contradict
@@ -3342,6 +3400,7 @@ loader_finish(
 	int cache_control;
 	int ended;
 	int refused;
+	int hop_policy;
 	int error;
 
 	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
@@ -3568,6 +3627,12 @@ loader_finish(
 			net_http_drop_body_headers(request->headers);
 		request->once = 0;
 	}
+
+	/* Each hop is counted, and whether its response had an opener policy. */
+	request->response.redirects++;
+	hop_policy = net_http_opener_policy_present((const char *)request->response.headers.data, request->response.headers.length);
+	if (hop_policy)
+		request->response.opener_policy_hops++;
 
 	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 	if (!net_url_same_origin(&request->url, &next))
@@ -4308,6 +4373,7 @@ loader_free(
 	wb_buffer_release(&request->given_bytes);
 	wb_buffer_release(&request->hop_stopped);
 	net_response_release(&request->response);
+	loader_ws_release(request);
 	free(request->hop_rules);
 	free(request->method);
 	free(request->headers);
@@ -4360,9 +4426,12 @@ loader_prepare(
 	if (extra.length != 0)
 		lines = wb_buffer_string(&extra);
 
-	/* The text, keeping the connection. */
+	/* The text: a WebSocket's opening, or the request's, keeping the connection. */
 	wb_buffer_clear(&request->request);
-	error = loader_request_text(request, lines, &request->request);
+	if (request->channel != NULL)
+		error = loader_ws_prepare(request, &request->request);
+	else
+		error = loader_request_text(request, lines, &request->request);
 	wb_buffer_release(&extra);
 	if (error != 0)
 		return error;
@@ -5731,7 +5800,7 @@ loader_request_text(
  * field; *value is its value without the white space around it, *length its
  * length.  Returns 1 for a field found, else 0.
  */
-static int
+int
 loader_lines_next(
 	const char **cursor,
 	const char *name,
@@ -5865,7 +5934,7 @@ loader_value_token(
 }
 
 /* Tells whether a field of the name in the lines (NULL for none) has the token among its comma separated values. */
-static int
+int
 loader_lines_token(
 	const char *lines,
 	const char *name,

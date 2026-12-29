@@ -43,6 +43,10 @@
 
 #define FAT_SWAP_EXTENT_MAX 1024U
 
+/* How often a swap file's cached lines are tried to be dropped. */
+#define SWAP_DROP_TRIES 4U
+#define SWAP_DROP_WAIT_MS 10U
+
 struct fat_swap_extent {
 	uint64_t file_block;
 	uint64_t disk_block;
@@ -86,6 +90,11 @@ extern int buf_invalidate(struct disk *, uint64_t, uint64_t, unsigned)
     __attribute__((weak));
 extern int vm_reclaim_drain_swap_source_cancelable(unsigned,
     int (*)(void *), void *) __attribute__((weak));
+
+/* The clock and the sleep, declared here as <kern/clock.h> cannot be in a host build of this file. */
+extern uint64_t clock_ticks(void) __attribute__((weak));
+extern uint64_t kern_ms_to_ticks(uint64_t) __attribute__((weak));
+extern void sched_sleep(uint64_t) __attribute__((weak));
 static void source_metadata_changed_locked(struct kern_swap_source_set *set);
 static void active_extents_add(unsigned count);
 static void active_extents_remove(unsigned count);
@@ -158,6 +167,7 @@ kern_swap_source_prepare_file(
 	int fat;
 	int error;
 	unsigned index;
+	unsigned attempt;
 
 	data = NULL;
 	file = NULL;
@@ -290,18 +300,39 @@ kern_swap_source_prepare_file(
 	if (error != 0)
 		goto out;
 
-	/* Drops the cached blocks so swap I/O never races the buffer cache. */
-	for (index = 0; index < data->extent_count; index++) {
-		if (buf_invalidate != NULL)
+	/*
+	 * Drops the cached blocks so swap I/O never races the buffer cache.  A
+	 * line may hold another file's or another partition's blocks beside the
+	 * swap's, so what is dirty in it is written first; the claim above keeps
+	 * the swap's own blocks out of that write.  A line dirtied again, held
+	 * or pinned by a journal, and a want of memory, are met again after a
+	 * moment and another sync.
+	 */
+	for (attempt = 0; attempt < SWAP_DROP_TRIES; attempt++) {
+		/* Gives the lines' users a moment before another try. */
+		if (attempt != 0 && sched_sleep != NULL)
+			sched_sleep(clock_ticks() + kern_ms_to_ticks(SWAP_DROP_WAIT_MS));
+
+		/* The sync before the claim served the first try. */
+		error = 0;
+		if (attempt != 0 && mount_sync != NULL)
+			error = mount_sync(file->f_inode->i_mount);
+
+		/* Stops at the first extent with a line that cannot go. */
+		for (index = 0;
+		     error == 0 && buf_invalidate != NULL &&
+		     index < data->extent_count;
+		     index++) {
 			error = buf_invalidate(data->disk,
 			    data->extents[index].disk_block,
-			    data->extents[index].block_count,
-			    BUF_INVALIDATE_DISCARD);
-		else
-			error = 0;
-		if (error != 0)
-			goto out;
+			    data->extents[index].block_count, 0);
+		}
+
+		if (error != EBUSY && error != ENOMEM)
+			break;
 	}
+	if (error != 0)
+		goto out;
 
 	/* Marks the inode as a swap file unless it is already special. */
 	mutex_lock(&data->inode->i_lock);
@@ -1590,7 +1621,7 @@ file_swap_flush(
 	data = argument;
 
 	/* Reports the failure. */
-	error = bio_flush(data->disk);
+	error = bio_flush_device(data->disk);
 	if (error != 0)
 		return error;
 
@@ -1693,7 +1724,7 @@ raw_swap_flush(
 	data = argument;
 
 	/* Reports the failure. */
-	error = bio_flush(data->disk);
+	error = bio_flush_device(data->disk);
 	if (error != 0)
 		return error;
 

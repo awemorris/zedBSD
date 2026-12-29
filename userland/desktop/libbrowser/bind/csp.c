@@ -3783,7 +3783,7 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web URL without
+ * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web or WebSocket URL without
  * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
  * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
@@ -3796,6 +3796,7 @@ csp_report_uri(
 	struct bind_csp_request request;
 	struct net_url shown;
 	char empty[1];
+	int differs;
 	int web;
 	int error;
 
@@ -3820,11 +3821,17 @@ csp_report_uri(
 	/* One of no network scheme says its scheme only. */
 	web = net_http_is_web(check->url.scheme);
 	if (!web) {
+		differs = strcmp(check->url.scheme, "ws");
+		if (differs != 0)
+			differs = strcmp(check->url.scheme, "wss");
+		web = differs == 0;
+	}
+	if (!web) {
 		error = wb_buffer_append_string(out, check->url.scheme);
 		return error;
 	}
 
-	/* A web URL, its credentials and fragment left out. */
+	/* A web or WebSocket URL, its credentials and fragment left out. */
 	empty[0] = '\0';
 	shown = check->url;
 	shown.username = empty;

@@ -52,6 +52,9 @@
 #define ML_IDLE_MS		1000
 #define ML_MOVING_MS		10
 
+/* The menu's action that opens the online accounts in Settings (the window's own: the view does not know it). */
+#define ML_ACTION_ONLINE_ACCOUNT	100U
+
 /* The most glass panels of a frame. */
 #define ML_PANELS_MAX		4U
 
@@ -176,6 +179,7 @@ static const struct kl_menu_entry ml_menu[] = {
 	{ 2U, 1U, KL_MENU_ITEM_NORMAL, "New Message", ML_ACTION_NEW, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'n' },
 	{ 3U, 1U, KL_MENU_ITEM_NORMAL, "Get Mail", ML_ACTION_GET, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 14U, 1U, KL_MENU_ITEM_NORMAL, "Add Account", ML_ACTION_ADD_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 16U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", ML_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 15U, 1U, KL_MENU_ITEM_NORMAL, "Edit Account", ML_ACTION_EDIT_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 4U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 5U, 1U, KL_MENU_ITEM_NORMAL, "Quit Mail", ML_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
@@ -192,6 +196,7 @@ static const struct kl_menu_entry ml_menu[] = {
 int main(int argc, char **argv);
 static int ml_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout);
 static int ml_loop(struct ml_window *mailer, unsigned timeout);
+static void ml_action(struct ml_window *mailer, unsigned action);
 static void ml_input(struct ml_window *mailer, const struct kl_window_event *event);
 static int ml_resize(struct ml_window *mailer);
 static double ml_units(unsigned scale, double pixels);
@@ -523,7 +528,7 @@ ml_loop(
 
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
-				ml_view_action(&mailer->view, event.input.code, kl_clock_us());
+				ml_action(mailer, event.input.code);
 				mailer->dirty = 1;
 			} else {
 				ml_input(mailer, &event.input);
@@ -602,6 +607,35 @@ ml_loop(
 		/* What the frame's buttons asked. */
 		ml_requests(mailer);
 	}
+}
+
+/* Carries out an action of the menu: Add Online Account starts Settings on the accounts' page, every other is the view's. */
+static void
+ml_action(
+	struct ml_window *mailer,
+	unsigned action)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	/* The view's own. */
+	if (action != ML_ACTION_ONLINE_ACCOUNT) {
+		ml_view_action(&mailer->view, action, kl_clock_us());
+		return;
+	}
+
+	/* Settings, on the page of the accounts. */
+	arguments[0] = KEILAND_BINDIR "/settings";
+	arguments[1] = "cloud";
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = mailer->window;
+	error = kl_launch(mailer->app, &options);
+	ml_log("SETTINGS cloud error=%d", error);
+	if (error != 0)
+		ml_view_notice(&mailer->view, "Settings could not be opened.", kl_clock_us());
 }
 
 /*

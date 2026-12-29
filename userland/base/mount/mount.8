@@ -26,6 +26,9 @@ Mount read\-only.
 .TP
 \fB\-o\fR \fIoptions\fR
 A comma\-separated list: \fBro\fR, \fBrw\fR, \fBnosuid\fR, \fBnoexec\fR, \fBwritethru\fR, \fBnojournal\fR, and \fBfspec=\fR\fIdisk\fR.
+Without the journal a UFS volume writes zeroes to each new block of a growing
+file before its data, so that a power cut shows nothing the block held before;
+a file grows more slowly there.
 .TP
 \fB\-f\fR
 With \fBumount\fR, force the unmount.

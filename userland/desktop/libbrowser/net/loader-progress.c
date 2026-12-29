@@ -37,7 +37,6 @@
 /* The most bytes of a gzip header the loader waits to see whole (its name and comment may be long). */
 #define LOADER_GZIP_HEADER_MAX	65536U
 
-static void loader_progress_queue(struct net_request *request, struct net_loader_client *client);
 static int loader_progress_begin(struct net_request *request, size_t body_start, struct net_http_head *head, struct wb_buffer *headers, struct wb_buffer *url, int *eligible);
 static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh);
 static int loader_progress_inflate(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh);
@@ -130,6 +129,8 @@ loader_progress(
 			request->given_url = url;
 			wb_buffer_init(&url);
 			request->given_status = head.status;
+			request->given_redirects = request->response.redirects;
+			request->given_opener_policy_hops = request->response.opener_policy_hops;
 			request->given_timing = request->timing;
 			request->given_head = 1;
 		}
@@ -154,7 +155,7 @@ loader_progress(
  * client's thread to be told.  Under the loader's lock; the client is not
  * closing.
  */
-static void
+void
 loader_progress_queue(
 	struct net_request *request,
 	struct net_loader_client *client)
@@ -275,12 +276,16 @@ net_request_take_progress(
 
 	progress->head = 0;
 	progress->status = 0;
+	progress->redirects = 0;
+	progress->opener_policy_hops = 0;
 	progress->sent_moved = request->given_sent_moved;
 	progress->sent = request->given_sent;
 	request->given_sent_moved = 0;
 	if (request->given_head == 1) {
 		progress->head = 1;
 		progress->status = request->given_status;
+		progress->redirects = request->given_redirects;
+		progress->opener_policy_hops = request->given_opener_policy_hops;
 		progress->timing = request->given_timing;
 		request->given_head = 2;
 		wb_buffer_release(&progress->headers);

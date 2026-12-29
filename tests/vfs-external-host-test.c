@@ -2762,7 +2762,8 @@ test_9_dirseq_and_find_child_name(
 /*
  * Test 10: ESTALE retries up to 8 times on EXTERNAL mounts (9th returns ENOENT)
  * in namei_path_at and file_openat_common (lookup, create, O_TRUNC, open,
- * O_CREAT|O_EXCL), while non-EXTERNAL ESTALE returns ESTALE without retrying.
+ * an O_CREAT and O_EXCL file gone before its OPEN), while non-EXTERNAL
+ * ESTALE returns ESTALE without retrying.
  */
 static void
 test_10_estale_retries(
@@ -2782,6 +2783,7 @@ test_10_estale_retries(
 	struct cwdinfo ctx;
 	struct file *fp;
 	unsigned calls_before;
+	unsigned creates_before;
 	int error;
 
 	test_thread.cred = &owner_cred;
@@ -2892,16 +2894,39 @@ test_10_estale_retries(
 	CHECK(error == ENOENT);
 	CHECK(ext_fs.open_estale_count == 0U);
 
-	/* 10e: O_CREAT|O_EXCL retries ESTALE (and succeeds), but does NOT retry EEXIST. */
-	ext_fs.open_estale_count = 3U;
+	/*
+	 * 10e: a name an O_CREAT|O_EXCL open made that leaves before the OPEN
+	 * (ESTALE) is reported as ENOENT and not made again; without O_EXCL the
+	 * open goes back to the head of the path and makes it again.
+	 */
+	ext_fs.open_estale_count = 1U;
+	creates_before = ext_fs.create_calls;
+	fp = NULL;
+	error = file_openat_cred(&ctx, &owner_cred, "/work/t10_mp/excl_gone",
+				 O_CREAT | O_EXCL | O_RDWR, 0644U, &fp);
+	CHECK(error == ENOENT);
+	CHECK(ext_fs.open_estale_count == 0U);
+	CHECK(ext_fs.create_calls == creates_before + 1U);
+
+	ext_fs.open_estale_count = 1U;
+	creates_before = ext_fs.create_calls;
+	fp = NULL;
+	error = file_openat_cred(&ctx, &owner_cred, "/work/t10_mp/made_again",
+				 O_CREAT | O_RDWR, 0644U, &fp);
+	CHECK(error == 0);
+	CHECK(ext_fs.open_estale_count == 0U);
+	CHECK(ext_fs.create_calls == creates_before + 2U);
+	error = file_close(fp);
+	CHECK(error == 0);
+	ext_fs.open_estale_unlink_on_fail = 0;
+
+	/* O_CREAT|O_EXCL does not retry EEXIST. */
 	fp = NULL;
 	error = file_openat_cred(&ctx, &owner_cred, "/work/t10_mp/excl_ok",
 				 O_CREAT | O_EXCL | O_RDWR, 0644U, &fp);
 	CHECK(error == 0);
-	CHECK(ext_fs.open_estale_count == 0U);
 	error = file_close(fp);
 	CHECK(error == 0);
-	ext_fs.open_estale_unlink_on_fail = 0;
 
 	calls_before = ext_fs.lookup_calls;
 	fp = NULL;

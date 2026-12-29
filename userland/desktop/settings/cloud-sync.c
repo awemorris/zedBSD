@@ -392,6 +392,7 @@ se_cloud_sync_poll(
 	int stored;
 	int taken;
 	int heard;
+	int files;
 	int consumed;
 
 	/* Nothing followed. */
@@ -399,32 +400,41 @@ se_cloud_sync_poll(
 	if (sync->watch == NULL)
 		return;
 
-	/* Each daemon's status, and the store changes the page has no use for. */
+	/* Each daemon's status; a change of the storage's, or of its store, ages the list of files. */
 	heard = 0;
+	files = 0;
 	for (slot = 0U; slot < sync->count; slot++) {
 		changed = ol_watch_get(sync->watch, slot, &sync->status[sync->parts[slot]]);
 		if (changed != 0) {
 			app->dirty = 1;
 			heard = 1;
+			if (sync->parts[slot] == 2U)
+				files = 1;
 		}
 		for (;;) {
 			stored = ol_watch_store_changed(sync->watch, slot, account);
 			if (stored == 0)
 				break;
+			if (sync->parts[slot] == 2U)
+				files = 1;
 		}
 	}
+	if (files != 0)
+		se_cloud_files_changed(app);
 
 	/* What the statuses say of copies left behind, and of a copy being made. */
 	if (heard != 0)
 		se_cloud_leave_refresh(app);
 
-	/* Each answer: a removal's, else a button's of the page. */
+	/* Each answer: a removal's, the list of files', else a button's of the page. */
 	for (;;) {
 		json = NULL;
 		taken = ol_watch_answer(sync->watch, &kind, &request, &json);
 		if (taken == 0)
 			break;
 		consumed = se_cloud_leave_reply(app, sync->parts[kind], request, json);
+		if (consumed == 0)
+			consumed = se_cloud_files_reply(app, sync->parts[kind], request, json);
 		if (consumed == 0)
 			cloud_sync_answer(app, request, json);
 		free(json);
@@ -444,9 +454,10 @@ se_cloud_sync_kind(
 }
 
 /*
- * Sends a removal's request to one use's daemon; returns 0 and the request's
- * number, or ENOTCONN when the daemon is not installed or not followed, or
- * another error of sending.  The answer goes to se_cloud_leave_reply.
+ * Sends a request of a removal or of the files view to one use's daemon;
+ * returns 0 and the request's number, or ENOTCONN when the daemon is not
+ * installed or not followed, or another error of sending.  The answer goes
+ * to se_cloud_leave_reply or se_cloud_files_reply.
  */
 int
 se_cloud_sync_ask(
@@ -473,7 +484,7 @@ se_cloud_sync_ask(
 
 	/* Sent; the daemon answers later. */
 	error = ol_watch_send(sync->watch, slot, op, json, request);
-	se_log("CLOUD sync leave op=%u daemon=%u error=%d", op, part, error);
+	se_log("CLOUD sync ask op=%u daemon=%u error=%d", op, part, error);
 	return error;
 }
 

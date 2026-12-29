@@ -13,11 +13,16 @@
  * parent, so every bio is resolved down to the leaf that owns the
  * storage before it is handed to that leaf's driver.  Direct transfers
  * bypass the buffer cache; filesystem reads and writes go through it.
+ *
+ * A flush that fails may lose writes the device had taken.  The leaf counts
+ * such failures, whoever met them, and from then on bio_flush() answers EROFS
+ * for the leaf and its partitions until the disk goes.
  */
 
 #include "kern/disk.h"
 #include "kern/io-stats.h"
 #include "kern/backing-claim.h"
+#include "kern/klog.h"
 #include "kern/buf.h"
 #include "kern/sched.h"
 #include "kern/atomic.h"
@@ -156,6 +161,8 @@ static struct bio_async_endpoint async_endpoints[ASYNC_ENDPOINTS];
 static void disk_write_accept(struct disk *leaf, struct bio *bio);
 static void disk_write_retire(struct disk *leaf, struct bio *bio, int error, size_t transferred);
 static void disk_persistence_invalidate_locked(struct disk *leaf);
+static int disk_flush_note_locked(struct disk *leaf, int error);
+static void disk_flush_tell(struct disk *leaf, int error);
 static bool disk_lock(void);
 static void disk_unlock(bool enabled);
 static int disk_index(const struct disk *disk);
@@ -2302,10 +2309,136 @@ bio_wait(
 }
 
 /*
- * Flushes a disk's write cache and waits for the flush.
+ * Notes, with the leaf's lock held, a flush that the device was given and
+ * failed.  Returns 1 when it is the first one that may have lost writes.
+ */
+static int
+disk_flush_note_locked(
+	struct disk *leaf,
+	int error)
+{
+	int first;
+
+	/* Nothing can be lost while the last good flush covers every write. */
+	if (leaf->d_write_accepted == leaf->d_flush_covered)
+		return 0;
+
+	/* Leaves out the failures that never reached the device's cache. */
+	switch (error) {
+	case ENOMEM:
+	case EINTR:
+	case EAGAIN:
+	case EBUSY:
+	case EINVAL:
+	case EOPNOTSUPP:
+		return 0;
+	default:
+		break;
+	}
+
+	/* Any other failure, a timeout included, may have dropped the cache. */
+	first = 0;
+	if (leaf->d_flush_lost == 0)
+		first = 1;
+	atomic_raw_store_release(&leaf->d_flush_lost, leaf->d_flush_lost + 1U);
+
+	/* Reports whether this is the first loss. */
+	return first;
+}
+
+/* Says why the volumes of a disk stop, unless its medium is gone. */
+static void
+disk_flush_tell(
+	struct disk *leaf,
+	int error)
+{
+	int gone;
+
+	/* A medium that is gone takes nothing anyway. */
+	gone = disk_media_status(leaf);
+	if (gone != 0)
+		return;
+
+	kern_logf("disk: %s: a cache flush failed (error %d): writes since the last good one may be lost, and fsync and read-write mounts of the disk fail until it is attached again or the system is restarted\n",
+		  leaf->d_name,
+		  error);
+}
+
+/*
+ * Notes a flush that a driver made by itself and that failed, so that the
+ * loss is answered as one of bio_flush() is.  The driver still keeps the
+ * disk's next flush away.
+ */
+void
+disk_flush_failed(
+	struct disk *disk,
+	int error)
+{
+	struct disk *leaf;
+	unsigned long irq;
+	int first;
+
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	first = disk_flush_note_locked(leaf, error);
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+
+	/* Says it once. */
+	if (first)
+		disk_flush_tell(leaf, error);
+}
+
+/* Counts the failed flushes that may have lost writes of a disk's device. */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	unsigned lost;
+
+	/* The count is kept on the leaf, and never returns to 0. */
+	lost = atomic_raw_load_acquire(&disk_leaf(disk)->d_flush_lost);
+
+	/* Reports the count. */
+	return lost;
+}
+
+/*
+ * Flushes a disk's write cache, waits for the flush, and answers for every
+ * write the device has taken since it was found.
+ *
+ * A later flush that works does not bring back what a failed one lost, so
+ * after such a loss this answers EROFS until the disk goes: the cache may
+ * still show the lost writes, and nobody can tell which they are.
  */
 int
 bio_flush(
+	struct disk *disk)
+{
+	unsigned lost;
+	int error;
+
+	/* Reports why this flush failed. */
+	error = bio_flush_device(disk);
+	if (error != 0)
+		return error;
+
+	/* Refuses to answer for writes an earlier flush lost. */
+	lost = disk_flush_lost(disk);
+	if (lost != 0)
+		return EROFS;
+
+	/* Succeeded: every write the device has taken is on the medium. */
+	return 0;
+}
+
+/*
+ * Flushes a disk's write cache and waits for the flush, and answers for this
+ * flush only.
+ */
+int
+bio_flush_device(
 	struct disk *disk)
 {
 	struct disk *leaf;
@@ -2314,7 +2447,7 @@ bio_flush(
 	uint64_t target, epoch, sequence;
 	uint64_t started, waited;
 	unsigned long irq;
-	int error, reusable, busy;
+	int error, reusable, busy, issued, first;
 
 	/* Retains reload admission even when a proof avoids physical I/O. */
 	error = disk_cache_enter(disk, &leaf);
@@ -2373,9 +2506,12 @@ bio_flush(
 	/* Issues a real barrier after the complete captured prefix. */
 	kern_memset(&bio, 0, sizeof(bio));
 	bio.b_op = BIO_FLUSH;
+	issued = 0;
 	error = bio_submit(disk, &bio);
-	if (error == 0)
+	if (error == 0) {
+		issued = 1;
 		error = bio_wait(&bio);
+	}
 
 	/* Publishes this target only; later accepted writes need another barrier. */
 	irq = spin_lock_irqsave(&leaf->d_lock);
@@ -2392,13 +2528,22 @@ bio_flush(
 	}
 
 	/* A flush the device completed restarts the count of failed flushes. */
-	if (error == 0)
+	first = 0;
+	if (error == 0) {
 		leaf->d_flush_good++;
+		leaf->d_flush_covered = target;
+	} else if (issued) {
+		first = disk_flush_note_locked(leaf, error);
+	}
 
 	leaf->d_flush_busy = 0;
 	waitq_wake_all(&leaf->d_waitq);
 
 	spin_unlock_irqrestore(&leaf->d_lock, irq);
+
+	/* Says the first loss, while the disk is still held. */
+	if (first)
+		disk_flush_tell(leaf, error);
 
 	disk_cache_leave(disk);
 
@@ -2536,6 +2681,31 @@ disk_transfer_progress(
 		data,
 		completed,
 		NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes back and flushes as disk_sync() does, but answers for the writes of
+ * this call only, not for those an earlier flush lost.  A journal that keeps
+ * what it wrote until the flush, and writes it again, needs no more.
+ */
+int
+disk_sync_device(
+	struct disk *disk)
+{
+	int error;
+
+	/* Writes the buffers back before flushing the device. */
+	error = buf_sync(disk);
+	if (error != 0)
+		return error;
+
+	/* Reports why this flush failed. */
+	error = bio_flush_device(disk);
 	if (error != 0)
 		return error;
 

@@ -96,6 +96,23 @@
  *   short-backpressure
  *                    an unlink waiting on a short worker gives up in ten seconds
  *   short-unmount    an unmount waiting on a short worker gives up cleanly
+ *   clean-mark-fails an unmount whose clean mark cannot be written ends
+ *   clean-mark-back  an unmount refused at the clean mark takes the mark back
+ *   xattr-remove-short
+ *                    a removal of extended attributes short of memory changes
+ *                    nothing and stops nothing
+ *   pinned-whole     a pinned write of several lines changes all of them or none
+ *   drop-busy        a journal dropped without a commit waits for a line in use
+ *   grown-zeroed     without a journal a grown file's new blocks hold zeroes before its data
+ *   journal-once-on-tail      one failed request leaves what each operation answered
+ *   journal-deferred-on-tail  the same when groups are written home later
+ *   flush-lost-on-tail        a failed flush that loses its writes leaves what was answered
+ *   flush-lost-fsync          after a flush of an fsync lost writes, no fsync of the disk succeeds
+ *   flush-lost-silent         the same when the flush was one that nobody waited for
+ *   flush-lost-errno          which errors of a failed flush count as a loss
+ *   flush-lost-driver-close   a flush the driver made by itself fails, with and
+ *                             without another flush that waits for it
+ *   flush-lost-at-boot        a flush fails in the first mount a boot tries
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -124,6 +141,11 @@
  *                    a journal header write failure stops the volume
  *   open-hook-fail   a journal whose hook fails closes without committing
  *   rename-undo      a rename whose undo fails stops the volume
+ *   home-race        a commit's homes are written although a later change
+ *                    holds their line, on a partition that shares lines
+ *   home-next        the same, with the power gone during the next commit
+ *   home-race-aligned, home-next-aligned
+ *                    the same on a volume that starts on a page of its disk
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -176,6 +198,10 @@ static int evict_after_pinned = -1;
 
 int __real_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
 int __wrap_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
+int __real_buf_writeback_range(struct disk *disk, uint64_t block, uint32_t count);
+int __wrap_buf_writeback_range(struct disk *disk, uint64_t block, uint32_t count);
+int __real_buf_unpin(struct disk *disk, uint64_t block, uint32_t count, uint64_t pin, unsigned *kept);
+int __wrap_buf_unpin(struct disk *disk, uint64_t block, uint32_t count, uint64_t pin, unsigned *kept);
 
 static void scenario_healthy(void);
 static void scenario_commit_sync(void);
@@ -264,6 +290,33 @@ static void scenario_close_fail_busy(void);
 static void scenario_record_applied_eio(void);
 static void scenario_open_hook_fail(void);
 static void scenario_rename_undo(void);
+static void scenario_home_race(void);
+static void scenario_clean_mark_fails(void);
+static void scenario_clean_mark_back(void);
+static void scenario_xattr_remove_short(void);
+static void scenario_pinned_whole(void);
+static void scenario_drop_busy(void);
+static void scenario_grown_zeroed(void);
+static void scenario_journal_once(void);
+static void scenario_journal_once_deferred(void);
+static void scenario_flush_lost(void);
+static void scenario_flush_lost_driver_close(void);
+static void scenario_flush_lost_fsync(void);
+static void scenario_flush_lost_silent(void);
+static void scenario_flush_lost_errno(void);
+static void flush_lost_start(void);
+static void driver_loses_cache(void);
+static void scenario_flush_lost_at_boot(void);
+static void record_ahead_of_homes(const struct bio *bio, int error);
+static void release_held_later(void);
+static int pinned_write_refused(int reads, int allowed);
+static void clean_mark_fails(uint64_t flags, const char *name);
+static void clean_mark_back(uint64_t flags, int busy, const char *name);
+static void keep_medium(void);
+static void change_second(void);
+static void change_third(void);
+static void change_mode(unsigned which);
+static unsigned mode_of(unsigned which);
 static void other_sync(void);
 static void readonly_later(int flags);
 static void writes_refused(int flags);
@@ -278,6 +331,9 @@ static void lose_directory(void);
 static void fail_directory(int landing);
 static void stop_volume(void);
 static void disk_works(void);
+static void disk_restarts(void);
+static int disk_lost(void);
+static int volume_mount_error(const char *type, const char *name, int flags);
 static void memory_back(void);
 static void number_name(char *name, char letter, unsigned number);
 static int try_mkdir(const char *name);
@@ -357,6 +413,35 @@ static char late_name[16];
 
 /* The cache line held across a failed last commit in close-fail-busy. */
 static struct buf *held_line;
+
+/*
+ * Whether the last flush of a commit record failed and none has worked
+ * since, how many failed, and the homes written meanwhile.
+ */
+static int record_unsure;
+static unsigned records_unsure;
+static unsigned early_homes;
+
+/* When the line in use is let go. */
+static uint64_t release_at;
+
+/*
+ * What runs once before the next write-back or unpin of a range (NULL:
+ * nothing); whether the next unpin answers ENOMEM instead, and how many
+ * did; the three files the home scenarios change, and the media the
+ * flushes of a commit left.
+ */
+#define HOME_FILES	3U
+#define CUT_MEDIA	16U
+static void (*before_home)(void);
+static void (*before_unpin)(void);
+static int refuse_unpin;
+static unsigned refused_unpins;
+static char home_file[HOME_FILES][8];
+static uint8_t *cut_media[CUT_MEDIA];
+static size_t cut_bytes;
+static unsigned cut_count;
+static int home_next;
 
 /* The waits for memory a map made, and after how many of them memory is back (0: never). */
 static unsigned memory_waits;
@@ -452,7 +537,26 @@ static const struct scenario scenarios[] = {
 	{ "close-fail-busy", scenario_close_fail_busy },
 	{ "record-applied-eio", scenario_record_applied_eio },
 	{ "open-hook-fail", scenario_open_hook_fail },
-	{ "rename-undo", scenario_rename_undo }
+	{ "rename-undo", scenario_rename_undo },
+	{ "home-race", scenario_home_race },
+	{ "home-race-aligned", scenario_home_race },
+	{ "home-next", scenario_home_race },
+	{ "home-next-aligned", scenario_home_race },
+	{ "clean-mark-fails", scenario_clean_mark_fails },
+	{ "clean-mark-back", scenario_clean_mark_back },
+	{ "xattr-remove-short", scenario_xattr_remove_short },
+	{ "pinned-whole", scenario_pinned_whole },
+	{ "drop-busy", scenario_drop_busy },
+	{ "grown-zeroed", scenario_grown_zeroed },
+	{ "journal-once-on-tail", scenario_journal_once },
+	{ "journal-deferred-on-tail", scenario_journal_once_deferred },
+	{ "flush-lost-on-tail", scenario_flush_lost },
+	{ "flush-lost-fsync", scenario_flush_lost_fsync },
+	{ "flush-lost-silent", scenario_flush_lost_silent },
+	{ "flush-lost-errno", scenario_flush_lost_errno },
+	{ "flush-lost-driver-close", scenario_flush_lost_driver_close },
+	{ "flush-lost-at-boot", scenario_flush_lost_at_boot },
+	{ "flush-lost-at-boot-on-tail", scenario_flush_lost_at_boot }
 };
 
 /*
@@ -468,6 +572,16 @@ main(
 	/* One scenario has its volume on a partition. */
 	if (argc > 1 && kern_strcmp(argv[1], "short-map-partition") == 0)
 		partition_shift = 8;
+
+	/* The home scenarios have theirs begin inside a page of the disk, unless the name says otherwise. */
+	if (argc > 1 &&
+	    (kern_strcmp(argv[1], "home-race") == 0 ||
+	    kern_strcmp(argv[1], "home-next") == 0))
+		partition_shift = 4;
+	if (argc > 1 &&
+	    (kern_strcmp(argv[1], "home-next") == 0 ||
+	    kern_strcmp(argv[1], "home-next-aligned") == 0))
+		home_next = 1;
 
 	status = run_scenarios(scenarios, sizeof(scenarios) / sizeof(scenarios[0]), argc, argv);
 	return status;
@@ -502,8 +616,12 @@ scenario_commit_sync(void)
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(unmount("/vol", 0), 0);
 
-	/* The disk works again, and the directory is not on it. */
+	/* The disk works again, and takes no writes until it is found anew. */
 	disk_works();
+	ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+
+	/* The directory is not on it. */
+	disk_restarts();
 	volume_mount(0);
 	CHECK(!have_directory("lost"));
 }
@@ -783,10 +901,15 @@ scenario_truncate_umount(void)
 static void
 scenario_truncate_flusher(void)
 {
+	static uint8_t data[4096];
+	struct file open_file;
 	struct inode *file;
+	off_t before;
+	size_t n;
 
 	volume_mount(0);
 	make_patterned(&file);
+	before = file->i_size;
 	ANSWER(vm_resize_truncate(file, CUT_SIZE), 0);
 	flush_error = EIO;
 
@@ -802,9 +925,25 @@ scenario_truncate_flusher(void)
 	inode_release(file);
 	unmount_ends();
 
+	/* Restarts the machine: a disk whose flush failed refuses writable mounts until then. */
+	disk_restarts();
 	volume_mount(0);
 	file = find_file("file");
-	check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+	/* The loss was told, so the file is the old one or the new one, whole. */
+	printf("the next mount finds the size %lld\n", (long long)file->i_size);
+	CHECK(file->i_size == CUT_SIZE || file->i_size == before);
+	if (file->i_size == CUT_SIZE)
+		check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+
+	/* An old file may read zeroes past the size asked: its blocks get them before the commit. */
+	if (file->i_size == before) {
+		kern_memset(&open_file, 0, sizeof(open_file));
+		open_file.f_inode = file;
+		open_file.f_ops = file->i_fop;
+		CHECK(open_file.f_ops->pread(&open_file, data, sizeof(data), 0) == (ssize_t)sizeof(data));
+		for (n = 0; n < sizeof(data); n++)
+			CHECK(data[n] == CUT_PATTERN || (n >= CUT_SIZE && data[n] == 0));
+	}
 	inode_release(file);
 	ANSWER(unmount("/vol", 0), 0);
 }
@@ -935,6 +1074,9 @@ truncate_tail_at(
 	printf("%s at %u: the truncate answered %d\n", for_good ? "stopped" : "failed once", place, error);
 	inode_release(file);
 	unmount_ends();
+
+	/* Restarts the machine: a disk whose flush failed refuses writable mounts until then. */
+	disk_restarts();
 
 	/* What the next mount finds is the old file or the new one, whole. */
 	volume_mount(0);
@@ -1313,6 +1455,35 @@ unmount_within(
 		CHECK(error == 0 || error == EIO);
 	}
 	CHECK(error == 0);
+}
+
+/*
+ * Finds the disk anew, as after a restart: the cache keeps nothing of it,
+ * and nothing says that it lost writes.
+ */
+static void
+disk_restarts(void)
+{
+	struct disk *leaf;
+
+	leaf = volume_disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+	ANSWER(buf_invalidate_disk(leaf, BUF_INVALIDATE_DISCARD), 0);
+	leaf->d_flush_lost = 0;
+	leaf->d_flush_covered = 0;
+}
+
+/* Tells whether a failed flush lost writes of the disk. */
+static int
+disk_lost(void)
+{
+	struct disk *leaf;
+
+	leaf = volume_disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+	return leaf->d_flush_lost != 0;
 }
 
 /* Mounts the volume on /vol. */
@@ -2535,6 +2706,7 @@ scenario_short_close_replay(void)
 	char later[16];
 	unsigned refused_before;
 	unsigned refused_after;
+	unsigned losses;
 	unsigned stops;
 	unsigned late;
 	unsigned n;
@@ -2542,9 +2714,11 @@ scenario_short_close_replay(void)
 	int wrote;
 	int error;
 	int hit;
+	int lost;
 
 	refused_before = 0;
 	refused_after = 0;
+	losses = 0;
 	for (n = 0; n < 4U; n++) {
 		late = n / 2U;
 		for (k = 0; k < 100U; k++) {
@@ -2563,14 +2737,17 @@ scenario_short_close_replay(void)
 			hit = fail_after < 0;
 			fail_after = -1;
 			during_join = NULL;
-			if (error == 0) {
+			lost = disk_lost();
+			if (error == 0 && !lost) {
 				CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 				volume_mount(0);
 			}
 
 			/* What a volume that writes on takes is kept. */
 			wrote = 0;
-			if (stops_said == stops) {
+			if (lost) {
+				losses++;
+			} else if (stops_said == stops) {
 				file = make_pattern(later, 65536);
 				inode_release(file);
 				ANSWER(mount_sync_all(), 0);
@@ -2580,7 +2757,12 @@ scenario_short_close_replay(void)
 			} else if (error != 0) {
 				refused_after++;
 			}
-			unmount_ends();
+			if (error != 0 || !lost)
+				unmount_ends();
+			if (lost) {
+				ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+				disk_restarts();
+			}
 			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 			volume_mount(0);
 			file = find_file(old);
@@ -2609,6 +2791,7 @@ scenario_short_close_replay(void)
 	printf("refused before=%u after=%u\n", refused_before, refused_after);
 	CHECK(refused_before != 0U);
 	CHECK(refused_after != 0U);
+	CHECK(losses != 0U);
 }
 
 /* Shutdown preparation ends while commits get no memory and stops nothing. */
@@ -4043,4 +4226,1149 @@ dump_volume(void)
 	CHECK(write(fd, image, image_bytes) == (long)image_bytes);
 	(void)close(fd);
 	image[SUPERBLOCK_CLEAN] = mark;
+}
+
+/* Runs what a scenario wants to happen before a range is written back, once. */
+int
+__wrap_buf_writeback_range(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count)
+{
+	void (*step)(void);
+
+	step = before_home;
+	before_home = NULL;
+	if (step != NULL)
+		step();
+	return __real_buf_writeback_range(disk, block, count);
+}
+
+/*
+ * The same before a range is unpinned, which answers ENOMEM without doing
+ * anything when a scenario asked for that once.
+ */
+int
+__wrap_buf_unpin(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	uint64_t pin,
+	unsigned *kept)
+{
+	void (*step)(void);
+
+	step = before_unpin;
+	before_unpin = NULL;
+	if (step != NULL)
+		step();
+
+	/* Refuses this unpin when asked. */
+	if (refuse_unpin) {
+		refuse_unpin = 0;
+		refused_unpins++;
+		return ENOMEM;
+	}
+
+	return __real_buf_unpin(disk, block, count, pin, kept);
+}
+
+/* Keeps the medium as a flush leaves it. */
+static void
+keep_medium(void)
+{
+	if (cut_count == CUT_MEDIA)
+		return;
+	cut_media[cut_count] = malloc(cut_bytes);
+	CHECK(cut_media[cut_count] != NULL);
+	kern_memcpy(cut_media[cut_count], medium, cut_bytes);
+	cut_count++;
+}
+
+/* Changes the mode of one of the home scenarios' files. */
+static void
+change_mode(
+	unsigned which)
+{
+	struct inode *inode;
+	struct stat status;
+
+	inode = find_file(home_file[which]);
+	kern_memset(&status, 0, sizeof(status));
+	status.st_mode = 0600;
+	ANSWER(inode->i_op->setattr(inode, &status, INODE_ATTR_MODE), 0);
+	inode_release(inode);
+}
+
+/* The mode of one of the home scenarios' files. */
+static unsigned
+mode_of(
+	unsigned which)
+{
+	struct inode *inode;
+	unsigned mode;
+
+	inode = find_file(home_file[which]);
+	mode = inode->i_mode & 07777U;
+	inode_release(inode);
+	return mode;
+}
+
+/*
+ * The second change, made before the first commit writes its home; the unpin
+ * that follows that write answers ENOMEM.
+ */
+static void
+change_second(void)
+{
+	change_mode(1);
+	refuse_unpin = 1;
+}
+
+/* The third change, made before the second commit unpins. */
+static void
+change_third(void)
+{
+	change_mode(2);
+}
+
+/*
+ * A commit unpins a line and is about to write it home when another change
+ * pins the line again.  The power then goes after each flush of the commit
+ * that takes the first one's slot, or (home-next) of the next commit, whose
+ * record is then the only one replay applies.  The unpin after that write
+ * fails, so the line counts as held.  What the first commit made
+ * durable is still there.  The files' inodes share a line when the volume
+ * starts inside a page of its disk.
+ */
+static void
+scenario_home_race(void)
+{
+	struct inode *file;
+	uint8_t *start;
+	uint64_t line;
+	char name[8];
+	unsigned found;
+	unsigned n;
+	unsigned wrong;
+
+	start = image - (size_t)partition_shift * TEST_SECTOR;
+	cut_bytes = image_bytes + (size_t)(partition_shift + partition_tail) * TEST_SECTOR;
+	volume_mount(0);
+	ANSWER(unmount("/vol", 0), 0);
+	sleeps_move_clock = 1;
+	volume_mount(0);
+
+	/* Three files whose inodes lie in one line of the unaligned volume. */
+	line = 0;
+	found = 0;
+	for (n = 0; n < 90U && found < HOME_FILES; n++) {
+		name[0] = 'h';
+		name[1] = (char)('0' + n / 10U);
+		name[2] = (char)('0' + n % 10U);
+		name[3] = '\0';
+		file = make_pattern(name, 512);
+		if (found == 0 && file->i_ino % 32U == 28U)
+			line = file->i_ino;
+		if (line != 0 && (file->i_ino == line || file->i_ino == line + 6U || file->i_ino == line + 8U))
+			kern_memcpy(home_file[found++], name, sizeof(name));
+		inode_release(file);
+	}
+	CHECK(found == HOME_FILES);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(mode_of(0) == 0644U);
+	medium = calloc(1, cut_bytes);
+	CHECK(medium != NULL);
+	kern_memcpy(medium, start, cut_bytes);
+	cache_count = 0;
+
+	/* The first commit, whose line is pinned again before its home is written. */
+	change_mode(0);
+	before_home = change_second;
+	hook(hook_argument);
+	CHECK(before_home == NULL);
+
+	if (home_next) {
+		/* The next commit: its record is in place before its homes. */
+		after_flush = keep_medium;
+		hook(hook_argument);
+	} else {
+		/* The second one finds the line pinned by the third, which takes the first one's slot. */
+		before_unpin = change_third;
+		hook(hook_argument);
+		CHECK(before_unpin == NULL);
+		after_flush = keep_medium;
+		hook(hook_argument);
+	}
+	after_flush = NULL;
+	CHECK(refused_unpins == 1U);
+	CHECK(cut_count != 0);
+	unmount_ends();
+
+	wrong = 0;
+	for (n = 0; n < cut_count; n++) {
+		kern_memcpy(start, cut_media[n], cut_bytes);
+		kern_memcpy(medium, cut_media[n], cut_bytes);
+		cache_count = 0;
+		CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
+		volume_mount(0);
+		printf("cut %u: modes %o %o %o\n", n, mode_of(0), mode_of(1), mode_of(2));
+		if (mode_of(0) != 0600U || (!home_next && mode_of(1) != 0600U))
+			wrong++;
+		ANSWER(unmount("/vol", 0), 0);
+	}
+	CHECK(wrong == 0);
+}
+
+/*
+ * The block that marks the volume clean cannot be written: the unmount says
+ * so once, the unmounts after it end, and what was synced is there.
+ */
+static void
+scenario_clean_mark_fails(void)
+{
+	clean_mark_fails(0, "kept");
+	clean_mark_fails(MOUNT_NO_JOURNAL, "kept too");
+}
+
+/* Unmounts a volume mounted with flags whose superblock cannot be written. */
+static void
+clean_mark_fails(
+	uint64_t flags,
+	const char *name)
+{
+	unsigned said;
+	int found;
+
+	volume_mount(flags);
+	make_directory(name);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The first unmount fails and stops the volume; the next say so once at most, and end. */
+	said = stops_said;
+	bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 1;
+	ANSWER(unmount("/vol", 0), EIO);
+	CHECK(stops_said == said + 1U);
+	unmount_ends();
+	volume = NULL;
+
+	/* The disk works again. */
+	bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 0;
+	volume_mount(0);
+	found = have_directory(name);
+	CHECK(found);
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
+}
+
+/*
+ * An unmount refused by an error that passes, as it marks the volume clean,
+ * leaves the volume in use and without the mark; the unmount tried again
+ * marks it.
+ */
+static void
+scenario_clean_mark_back(void)
+{
+	clean_mark_back(0, 0, "a");
+	clean_mark_back(0, 1, "b");
+	clean_mark_back(MOUNT_NO_JOURNAL, 0, "c");
+	clean_mark_back(MOUNT_NO_JOURNAL, 1, "d");
+}
+
+/* Has the unmount of a volume mounted with flags refused at the mark, for want of memory or as busy. */
+static void
+clean_mark_back(
+	uint64_t flags,
+	int busy,
+	const char *name)
+{
+	unsigned said;
+
+	volume_mount(flags);
+	ANSWER(mount_sync_all(), 0);
+	said = stops_said;
+
+	/* The mark stays in the cache, for a later sync to write. */
+	if (busy) {
+		bad_errno = EBUSY;
+		bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 1;
+		ANSWER(unmount("/vol", 0), EBUSY);
+		bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 0;
+		bad_errno = EIO;
+	} else {
+		nomem_from = SUPERBLOCK_PLACE / TEST_SECTOR;
+		nomem_end = nomem_from + 16U;
+		nomem_left = 1;
+		ANSWER(unmount("/vol", 0), ENOMEM);
+		CHECK(nomem_left == 0);
+	}
+	CHECK(stops_said == said);
+
+	/* The volume goes on, not marked clean. */
+	make_directory(name);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[SUPERBLOCK_CLEAN] != 1U);
+
+	/* The next unmount marks it. */
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
+	CHECK(image[SUPERBLOCK_CLEAN] == 1U);
+}
+
+/*
+ * The last extended attribute of a file is removed with nothing in the cache
+ * and every read refused for want of memory from the first on, the second on
+ * and so on: a removal that fails leaves the attribute, and the volume goes
+ * on taking writes.
+ */
+static void
+scenario_xattr_remove_short(void)
+{
+	static uint8_t value[8000];
+	static uint8_t back[8000];
+	struct inode *file;
+	unsigned refused;
+	ssize_t size;
+	int allowed;
+	int error;
+
+	volume_mount(0);
+	file = make_empty("file");
+	kern_memset(value, 'x', sizeof(value));
+	refused = 0;
+	for (allowed = 0; allowed < 12; allowed++) {
+		/* The attribute is on the disk, and nothing is in the cache. */
+		ANSWER(file->i_op->setxattr(file, "user.big", value, sizeof(value), 0), 0);
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1), 0);
+
+		/* The removal reads no more than the allowed times. */
+		read_nomem_after = allowed;
+		error = file->i_op->removexattr(file, "user.big");
+		read_nomem_after = -1;
+		printf("%d reads: the removal answered %d\n", allowed, error);
+		CHECK(error == 0 || error == ENOMEM);
+		CHECK(stops_said == 0);
+
+		/* A failed one left the attribute as it was. */
+		if (error != 0) {
+			refused++;
+			size = file->i_op->getxattr(file, "user.big", back, sizeof(back));
+			CHECK(size == (ssize_t)sizeof(value));
+			CHECK(kern_memcmp(value, back, sizeof(value)) == 0);
+		}
+	}
+
+	/* Some were refused, and the last had all the reads it asked for. */
+	CHECK(refused != 0);
+	CHECK(error == 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
+}
+
+/*
+ * A pinned write over three lines of the cache, two of them in part, gets
+ * no memory or no read from the first on, the second on and so on: one that
+ * fails leaves no line changed.
+ */
+static void
+scenario_pinned_whole(void)
+{
+	int allowed;
+	int refused;
+	int error;
+
+	/* Allocations are refused. */
+	refused = 0;
+	for (allowed = 0; allowed < 24; allowed++) {
+		error = pinned_write_refused(0, allowed);
+		if (error != 0)
+			refused++;
+	}
+	CHECK(refused >= 3 && error == 0);
+
+	/* Reads are refused. */
+	refused = 0;
+	for (allowed = 0; allowed < 4; allowed++) {
+		error = pinned_write_refused(1, allowed);
+		if (error != 0)
+			refused++;
+	}
+	CHECK(refused == 2 && error == 0);
+}
+
+/*
+ * Writes blocks 40004 to 40019 pinned with nothing in the cache and, after
+ * allowed of them, every allocation or every read refused.  Returns what the
+ * write answered.
+ */
+static int
+pinned_write_refused(
+	int reads,
+	int allowed)
+{
+	static uint8_t data[16U * TEST_SECTOR];
+	unsigned kept;
+	int error;
+
+	/* Nothing is in the cache. */
+	ANSWER(buf_invalidate_disk(volume_disk, BUF_INVALIDATE_DISCARD), 0);
+	(void)buf_reclaim((size_t)1U << 30, 0);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
+
+	/* The write, short of memory. */
+	kern_memset(data, 0x5a, sizeof(data));
+	if (reads) {
+		read_nomem_after = allowed;
+	} else {
+		pmem_too = 1;
+		malloc_after = allowed;
+	}
+	error = buf_write_pinned(volume_disk, 40004, 16, data, 7);
+	read_nomem_after = -1;
+	malloc_after = -1;
+	pmem_too = 0;
+	printf("%d %s: the write answered %d, %u lines changed\n",
+	    allowed, reads ? "reads" : "allocations", error, (unsigned)buf_dirty_lines(volume_disk));
+
+	/* All of its lines wait for the journal, or none does. */
+	if (error != 0) {
+		CHECK(error == ENOMEM);
+		CHECK(buf_dirty_lines(volume_disk) == 0);
+	} else {
+		CHECK(buf_dirty_lines(volume_disk) == 3U);
+	}
+
+	/* The pin is let go; the bytes are thrown away with the lines. */
+	(void)buf_unpin(volume_disk, 40004, 16, 7, &kept);
+	return error;
+}
+
+/*
+ * A mount goes without a commit while a line of the running transaction is
+ * in use for five seconds: no line of the transaction stays behind, and none
+ * of it reaches the disk.
+ */
+static void
+scenario_drop_busy(void)
+{
+	uint64_t start;
+	size_t place;
+	int found;
+
+	volume_mount(0);
+	make_directory("kept");
+	ANSWER(mount_sync_all(), 0);
+	make_directory("dropped");
+	CHECK(buf_dirty_lines(volume_disk) != 0);
+
+	/* The mount goes, as one that failed late does. */
+	hold_root_line();
+	CHECK(held_line != NULL);
+	start = ticks;
+	release_at = start + kern_ms_to_ticks(5000);
+	during_sleep = release_held_later;
+	volume->m_type->unmount(volume);
+	during_sleep = NULL;
+	printf("the mount went after %llu ticks\n", (unsigned long long)(ticks - start));
+
+	/* Nothing uncommitted waits in the cache. */
+	CHECK(held_line == NULL);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
+	ANSWER(buf_sync(volume_disk), 0);
+	found = 0;
+	for (place = 0; place + 7U <= image_bytes; place++) {
+		if (kern_memcmp(image + place, "dropped", 7) == 0)
+			found = 1;
+	}
+	CHECK(!found);
+}
+
+/* Lets the line in use go once its time has come. */
+static void
+release_held_later(void)
+{
+	if (held_line == NULL || ticks < release_at)
+		return;
+	buf_release(held_line);
+	held_line = NULL;
+}
+
+/*
+ * A volume without a journal whose free blocks hold what a removed file
+ * wrote: the blocks a new file grows by hold zeroes on the disk before any
+ * data of the file reaches them, so it reads as zeroes after a power cut.
+ */
+static void
+scenario_grown_zeroed(void)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint8_t *before;
+	size_t place;
+	unsigned reused;
+
+	/* Leaves the removed file's bytes in free blocks. */
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("old", 262144);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	unlink_file("old", 0);
+	ANSWER(mount_sync_all(), 0);
+	before = malloc(image_bytes);
+	CHECK(before != NULL);
+	kern_memcpy(before, image, image_bytes);
+
+	/* Grows a new file without writing its data. */
+	reused = 0;
+	file = make_empty("new");
+	while (file->i_size < 262144) {
+		ANSWER(file->i_op->data_map(file, file->i_size, 262144U - (uint64_t)file->i_size,
+		    INODE_DATA_ALLOCATE, NULL, &extent), 0);
+		CHECK(extent.kind == INODE_DATA_NEW && extent.length != 0);
+		for (place = 0; place < extent.length; place += TEST_SECTOR) {
+			if (before[(size_t)extent.sector * TEST_SECTOR + place] != 0)
+				reused++;
+		}
+	}
+	free(before);
+	printf("%u sectors of the removed file were taken again\n", reused);
+	CHECK(reused != 0);
+
+	/* The pointers reach the disk; the data never does. */
+	ANSWER(mount_sync_all(), 0);
+	check_bytes(file, 0, 262144, 0, 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	file = find_file("new");
+	check_bytes(file, 0, 262144, 0, 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The operations a journal-once round fails one write of. */
+#define ONCE_APPEND		0
+#define ONCE_CHMOD		1
+#define ONCE_UNLINK		2
+#define ONCE_RENAME		3
+#define ONCE_OVERWRITE		4
+#define ONCE_OPERATIONS		5
+
+/* The most writes of an operation the scenario fails in turn. */
+#define ONCE_WRITES		200U
+
+/* Does one operation to "a" and answers its error. */
+static int
+once_operation(
+	unsigned operation)
+{
+	static uint8_t data[4096];
+	struct componentname component;
+	struct componentname other;
+	struct stat status;
+	struct inode *inode;
+	struct file file;
+	ssize_t count;
+	int error;
+
+	component.cn_nameptr = "a";
+	component.cn_namelen = 1;
+	component.cn_flags = 0;
+	other.cn_nameptr = "b";
+	other.cn_namelen = 1;
+	other.cn_flags = 0;
+	if (operation == ONCE_UNLINK)
+		return inode_unlink(volume->m_root, &component);
+	if (operation == ONCE_RENAME)
+		return inode_rename(volume->m_root, &component, volume->m_root, &other, 0);
+
+	inode = find_file("a");
+	if (operation == ONCE_CHMOD) {
+		kern_memset(&status, 0, sizeof(status));
+		status.st_mode = 0600;
+		error = inode->i_op->setattr(inode, &status, INODE_ATTR_MODE);
+	} else {
+		kern_memset(&file, 0, sizeof(file));
+		file.f_inode = inode;
+		file.f_ops = inode->i_fop;
+		kern_memset(data, 0x6b, sizeof(data));
+		if (operation == ONCE_OVERWRITE)
+			count = file.f_ops->pwrite(&file, data, sizeof(data), 0);
+		else
+			count = vm_resize_pwrite(&file, data, sizeof(data), 4096);
+		error = 0;
+		if (count != (ssize_t)sizeof(data))
+			error = count < 0 ? (int)-count : EIO;
+	}
+	inode_release(inode);
+	return error;
+}
+
+/* Whether the volume shows the operation done. */
+static int
+once_done(
+	unsigned operation)
+{
+	static uint8_t data[4096];
+	struct inode *inode;
+	struct file file;
+	uint64_t size;
+	unsigned mode;
+	int old_name;
+
+	old_name = have_directory("a");
+	if (operation == ONCE_UNLINK)
+		return !old_name;
+	if (operation == ONCE_RENAME) {
+		CHECK(old_name != have_directory("b"));
+		return !old_name;
+	}
+
+	CHECK(old_name);
+	inode = find_file("a");
+	size = (uint64_t)inode->i_size;
+	mode = inode->i_mode & 07777U;
+	if (operation == ONCE_CHMOD) {
+		inode_release(inode);
+		CHECK(mode == 0600U || mode == 0644U);
+		return mode == 0600U;
+	}
+
+	if (operation == ONCE_OVERWRITE) {
+		CHECK(size == 4096U);
+		kern_memset(&file, 0, sizeof(file));
+		file.f_inode = inode;
+		file.f_ops = inode->i_fop;
+		CHECK(file.f_ops->pread(&file, data, sizeof(data), 0) == (ssize_t)sizeof(data));
+		if (data[0] != 0x6b || data[sizeof(data) - 1U] != 0x6b)
+			check_pattern(inode, 4096);
+		inode_release(inode);
+		return data[0] == 0x6b && data[sizeof(data) - 1U] == 0x6b;
+	}
+
+	CHECK(size == 4096U || size == 8192U);
+	if (size == 8192U) {
+		kern_memset(&file, 0, sizeof(file));
+		file.f_inode = inode;
+		file.f_ops = inode->i_fop;
+		CHECK(file.f_ops->pread(&file, data, sizeof(data), 4096) == (ssize_t)sizeof(data));
+		CHECK(data[0] == 0x6b && data[sizeof(data) - 1U] == 0x6b);
+	}
+	inode_release(inode);
+	return size == 8192U;
+}
+
+/*
+ * One write or flush of an operation that fails, and only that one, leaves
+ * what the operation answered: a success is on the disk, a failure changed
+ * nothing, and the running volume shows the same as the next mount.  Every
+ * request of each operation is failed in turn on a volume with the journal
+ * at its end.  When the flush of a commit record fails, the disk may have
+ * kept the record in its cache alone: no home is written before a flush
+ * that works.
+ */
+static void
+journal_once(void)
+{
+	uint8_t *base;
+	struct inode *file;
+	unsigned operation;
+	unsigned wrong;
+	unsigned k;
+	int answer;
+	int seen;
+	int kept;
+	int hit;
+
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	base = calloc(1, image_bytes);
+	CHECK(base != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	wrong = 0;
+	early_homes = 0;
+	each_request = record_ahead_of_homes;
+	for (operation = 0; operation < ONCE_OPERATIONS; operation++) {
+		for (k = 0; k < ONCE_WRITES; k++) {
+			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
+			kern_memcpy(image, base, image_bytes);
+			volume_mount(0);
+			record_unsure = 0;
+			fail_once = EIO;
+			fail_after = (int)k;
+			answer = once_operation(operation);
+			hit = fail_after < 0;
+			fail_after = -1;
+			seen = once_done(operation);
+			unmount_ends();
+			disk_restarts();
+			volume_mount(0);
+			kept = once_done(operation);
+			ANSWER(unmount("/vol", 0), 0);
+			if (seen != (answer == 0) || kept != seen) {
+				printf("journal-once: operation %u, request %u: answered %d, done %d, after the mount %d\n",
+				       operation, k, answer, seen, kept);
+				wrong++;
+			}
+			if (!hit) {
+				CHECK(answer == 0);
+				break;
+			}
+		}
+		CHECK(k < ONCE_WRITES);
+		printf("journal-once: operation %u: %u requests failed in turn\n", operation, k);
+	}
+	each_request = NULL;
+	free(base);
+	printf("journal-once: %u flushes of a commit record failed, %u homes written before one that worked\n",
+	       records_unsure, early_homes);
+	CHECK(records_unsure != 0);
+	CHECK(early_homes == 0);
+	CHECK(wrong == 0);
+}
+
+/* Counts the writes elsewhere than to a commit record whose flush failed, until a flush works. */
+static void
+record_ahead_of_homes(
+	const struct bio *bio,
+	int error)
+{
+	static uint64_t record;
+	static int written;
+	uint32_t n;
+
+	if (bio->b_op == BIO_FLUSH) {
+		if (error != 0 && written) {
+			record_unsure = 1;
+			records_unsure++;
+		} else if (error == 0) {
+			record_unsure = 0;
+		}
+		written = 0;
+	}
+	if (bio->b_op != BIO_WRITE || error != 0)
+		return;
+	if (record_unsure && bio->b_mapped_block != record)
+		early_homes++;
+
+	/* A commit record is a sector that starts with its magic, alone or in a line of the cache. */
+	written = 0;
+	for (n = 0; n < bio->b_block_count; n++) {
+		if (kern_memcmp(image + (size_t)(bio->b_mapped_block + n) * TEST_SECTOR, "UFJC", 4) == 0) {
+			record = bio->b_mapped_block;
+			written = 1;
+		}
+	}
+}
+
+/* Each operation commits its group and writes it home before it answers. */
+static void
+scenario_journal_once(void)
+{
+	journal_once();
+}
+
+/* The same when the group is written home later. */
+static void
+scenario_journal_once_deferred(void)
+{
+	deferred_groups = 1;
+	journal_once();
+}
+
+/*
+ * A flush that fails loses what the disk's cache held since the last flush
+ * that worked, and then the power goes: what an operation answered a success
+ * for is on the medium, and what it answered a failure for is not.  Every
+ * flush of each operation is failed in turn on a volume with the journal at
+ * its end.
+ */
+static void
+scenario_flush_lost(void)
+{
+	uint8_t *base;
+	uint8_t *kept;
+	struct inode *file;
+	unsigned operation;
+	unsigned wrong;
+	unsigned k;
+	int answer;
+	int seen;
+	int left;
+	int hit;
+
+	CHECK(partition_shift == 0 && partition_tail == 0);
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	base = calloc(1, image_bytes);
+	kept = calloc(1, image_bytes);
+	medium = calloc(1, image_bytes);
+	CHECK(base != NULL && kept != NULL && medium != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	wrong = 0;
+	for (operation = 0; operation < ONCE_OPERATIONS; operation++) {
+		for (k = 0; k < ONCE_WRITES; k++) {
+			disk_restarts();
+			kern_memcpy(image, base, image_bytes);
+			volume_mount(0);
+
+			/* What the mount wrote is on the medium. */
+			kern_memcpy(medium, image, image_bytes);
+			cache_count = 0;
+			flush_after = (int)k;
+			answer = once_operation(operation);
+			hit = flush_after < 0;
+			flush_after = -1;
+			seen = once_done(operation);
+
+			/* The power goes: the medium alone is left. */
+			kern_memcpy(kept, medium, image_bytes);
+			unmount_ends();
+			disk_restarts();
+			kern_memcpy(image, kept, image_bytes);
+			kern_memcpy(medium, kept, image_bytes);
+			cache_count = 0;
+			volume_mount(0);
+			left = once_done(operation);
+			ANSWER(unmount("/vol", 0), 0);
+			if (seen != (answer == 0) || left != seen) {
+				printf("flush-lost: operation %u, flush %u: answered %d, done %d, after the cut %d\n",
+				       operation, k, answer, seen, left);
+				wrong++;
+			}
+			if (!hit) {
+				CHECK(answer == 0);
+				break;
+			}
+		}
+		CHECK(k < ONCE_WRITES);
+		printf("flush-lost: operation %u: %u flushes failed in turn\n", operation, k);
+	}
+	CHECK(wrong == 0);
+}
+
+/* The rounds of the driver's own flush: nobody waits, a flush waits, and one gets in before the report. */
+#define CLOSE_ALONE		0
+#define CLOSE_WAITER		1
+#define CLOSE_REPORT_LATE	2
+#define CLOSE_ROUNDS		3
+
+/*
+ * A driver flushes by itself when the disk is closed, and the disk fails it.
+ * Every later fsync says so, and so does a flush that waited for the
+ * driver's to end.  The last round is what a driver must not do: a flush it
+ * lets in before the report covers the lost writes, and nobody hears of them.
+ */
+static void
+scenario_flush_lost_driver_close(void)
+{
+	struct inode *file;
+	unsigned round;
+	int expected;
+	int waiter;
+
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	CHECK(medium != NULL);
+
+	for (round = 0; round < CLOSE_ROUNDS; round++) {
+		/* The disk took a write no flush followed. */
+		kern_memcpy(medium, image, image_bytes);
+		cache_count = 0;
+		ANSWER(once_operation(ONCE_OVERWRITE), 0);
+		ANSWER(buf_sync(volume_disk), 0);
+		CHECK(cache_count != 0);
+
+		/* The driver's flush fails, and another flush is next. */
+		expected = EROFS;
+		waiter = EROFS;
+		driver_loses_cache();
+		if (round == CLOSE_REPORT_LATE) {
+			waiter = bio_flush(volume_disk);
+			expected = 0;
+		}
+		disk_flush_failed(volume_disk, EIO);
+		if (round == CLOSE_WAITER)
+			waiter = bio_flush(volume_disk);
+		CHECK(waiter == expected);
+		CHECK(disk_lost() == (expected != 0));
+
+		/* The fsync that comes after answers the same, each time. */
+		file = find_file("a");
+		ANSWER(fsync_inode(file), expected);
+		ANSWER(fsync_inode(file), expected);
+		inode_release(file);
+
+		/* The next round starts with the disk found anew. */
+		unmount_ends();
+		disk_restarts();
+		volume_mount(0);
+	}
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Lets the disk lose what its cache holds, as a flush that fails does. */
+static void
+driver_loses_cache(void)
+{
+	struct bio bio;
+
+	kern_memset(&bio, 0, sizeof(bio));
+	bio.b_op = BIO_FLUSH;
+	cache_request(&bio, EIO);
+	CHECK(cache_count == 0);
+}
+
+/* The most flushes of a mount the scenario fails in turn. */
+#define BOOT_FLUSHES		20U
+
+/*
+ * The machine starts after a power cut, and one flush of the first mount
+ * fails.  When it lost writes, the next try is refused, the read-only mount
+ * shows what was kept, and after a restart the volume is written again.
+ */
+static void
+scenario_flush_lost_at_boot(void)
+{
+	uint8_t *crash;
+	struct inode *file;
+	unsigned lost;
+	unsigned k;
+	int answer;
+	int hit;
+
+	/* The volume a power cut leaves: its journal holds an fsync's change. */
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	crash = calloc(1, image_bytes);
+	CHECK(medium != NULL && crash != NULL);
+	kern_memcpy(medium, image, image_bytes);
+	cache_count = 0;
+	ANSWER(once_operation(ONCE_APPEND), 0);
+	file = find_file("a");
+	ANSWER(fsync_inode(file), 0);
+	inode_release(file);
+	kern_memcpy(crash, medium, image_bytes);
+	unmount_ends();
+
+	lost = 0;
+	for (k = 0; k < BOOT_FLUSHES; k++) {
+		disk_restarts();
+		kern_memcpy(image, crash, image_bytes);
+		kern_memcpy(medium, crash, image_bytes);
+		cache_count = 0;
+
+		/* The first try meets the flush. */
+		flush_after = (int)k;
+		answer = volume_mount_error("ufs", "vol", 0);
+		hit = flush_after < 0;
+		flush_after = -1;
+		if (!hit) {
+			ANSWER(answer, 0);
+			ANSWER(unmount("/vol", 0), 0);
+			break;
+		}
+
+		/* A flush that lost nothing leaves the next try as good as the first. */
+		if (!disk_lost()) {
+			if (answer == 0)
+				unmount_ends();
+			volume_mount(0);
+			CHECK(once_done(ONCE_APPEND));
+			ANSWER(unmount("/vol", 0), 0);
+			continue;
+		}
+
+		/* One that did refuses every later try, but not the read-only one. */
+		lost++;
+		CHECK(answer != 0);
+		ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+		ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+		volume_mount(MOUNT_READ_ONLY);
+		CHECK(once_done(ONCE_APPEND));
+		ANSWER(unmount("/vol", 0), 0);
+
+		/* The restart finds what the medium kept. */
+		disk_restarts();
+		kern_memcpy(image, medium, image_bytes);
+		cache_count = 0;
+		volume_mount(0);
+		CHECK(once_done(ONCE_APPEND));
+		ANSWER(unmount("/vol", 0), 0);
+	}
+	CHECK(k < BOOT_FLUSHES);
+	CHECK(lost != 0);
+	printf("flush-lost-at-boot: %u flushes failed in turn, %u lost writes\n", k, lost);
+}
+
+/* Mounts the volume on a directory of the root as a type; answers what the mount said. */
+static int
+volume_mount_error(
+	const char *type,
+	const char *name,
+	int flags)
+{
+	struct fat_mount_args args;
+	struct path directory;
+	struct mount *mounted;
+	int error;
+
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = volume_disk->d_name;
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	mounted = NULL;
+	error = mount_at(type, &directory, name, flags, &args, &mounted);
+	path_release(&directory);
+	if (error == 0)
+		volume = mounted;
+	return error;
+}
+
+/*
+ * The flush that ends an fsync fails and the disk loses what it had taken:
+ * that fsync says so, and none after it, of the same file or another one,
+ * answers a success while the disk is not found anew.
+ */
+static void
+scenario_flush_lost_fsync(void)
+{
+	struct inode *file;
+	struct inode *other;
+	int again;
+	int elsewhere;
+
+	flush_lost_start();
+	file = find_file("a");
+	other = find_file("b");
+	flush_after = 0;
+	CHECK(fsync_inode(file) != 0);
+	CHECK(flush_after < 0);
+	(void)fsync_inode(file);
+	again = fsync_inode(file);
+	elsewhere = fsync_inode(other);
+	printf("the third fsync answered %d, another file's %d\n", again, elsewhere);
+	CHECK(again != 0);
+	CHECK(elsewhere != 0);
+	CHECK(bio_flush(volume_disk) == EROFS);
+	inode_release(file);
+	inode_release(other);
+	unmount_ends();
+}
+
+/* The same when a flush in the background, which nobody asks about, lost them. */
+static void
+scenario_flush_lost_silent(void)
+{
+	struct inode *file;
+	int answer;
+
+	flush_lost_start();
+	flush_after = 0;
+	CHECK(bio_flush(volume_disk) == EIO);
+	file = find_file("a");
+	answer = fsync_inode(file);
+	printf("the fsync after it answered %d\n", answer);
+	CHECK(answer != 0);
+	inode_release(file);
+	unmount_ends();
+}
+
+/* The errors the scenario below fails a flush with: the first ones may lose writes. */
+#define ERRNO_CASES		9U
+#define ERRNO_LOSING		4U
+
+/*
+ * A flush that fails with an error which may have lost writes leaves the disk
+ * refusing every later flush; one with another error does not.  A failure
+ * while no write waits loses nothing either.
+ */
+static void
+scenario_flush_lost_errno(void)
+{
+	static const int errnos[ERRNO_CASES] = {
+		EIO, ETIMEDOUT, ENXIO, EROFS,
+		ENOMEM, EBUSY, EINTR, EAGAIN, EOPNOTSUPP
+	};
+	uint8_t *base;
+	struct inode *file;
+	unsigned n;
+	int expected;
+
+	/* Makes the volume every round starts from. */
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	medium = calloc(1, image_bytes);
+	base = calloc(1, image_bytes);
+	CHECK(medium != NULL && base != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	/* Fails one flush with each error in turn. */
+	for (n = 0; n < ERRNO_CASES; n++) {
+		disk_restarts();
+		kern_memcpy(image, base, image_bytes);
+		kern_memcpy(medium, base, image_bytes);
+		cache_count = 0;
+		volume_mount(MOUNT_NO_JOURNAL);
+		ANSWER(once_operation(ONCE_OVERWRITE), 0);
+		ANSWER(buf_sync(volume_disk), 0);
+		CHECK(cache_count != 0);
+		flush_error = errnos[n];
+		CHECK(bio_flush(volume_disk) == errnos[n]);
+		flush_error = 0;
+		expected = 0;
+		if (n < ERRNO_LOSING)
+			expected = EROFS;
+		printf("after error %d the next flush is expected to answer %d\n", errnos[n], expected);
+		CHECK(bio_flush(volume_disk) == expected);
+
+		/* A failure right after a good flush, with nothing written, loses nothing. */
+		if (n >= ERRNO_LOSING) {
+			flush_error = EIO;
+			CHECK(bio_flush(volume_disk) == EIO);
+			flush_error = 0;
+			CHECK(bio_flush(volume_disk) == 0);
+		}
+		unmount_ends();
+	}
+}
+
+/* Leaves the content of "a" in the cache of the disk alone, beside a file that is safe. */
+static void
+flush_lost_start(void)
+{
+	struct inode *file;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	file = make_pattern("b", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	CHECK(medium != NULL);
+	kern_memcpy(medium, image, image_bytes);
+	cache_count = 0;
+	ANSWER(once_operation(ONCE_OVERWRITE), 0);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(cache_count != 0);
 }

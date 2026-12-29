@@ -1,0 +1,153 @@
+# Mail
+
+Status: design
+
+This document describes how Mail keeps the mail of an account: who talks to
+the service, what the window reads, and the records between them.
+
+## Scope
+
+A resident program, `mailsync`, talks to the mail services.  It keeps what it
+learns in one table per account (`libonline/db.h`), and Mail's window only
+reads that table.  The window therefore needs to know nothing about a service,
+and the same window serves every kind of account.  The records and their keys
+are made and read by one part that both programs compile,
+`userland/desktop/mailsync/mailbox.[ch]`; it uses neither the network nor a
+window.  The changes that wait and the marks of the table are in the same
+directory's `waiting.[ch]`, for both programs too.
+
+An account added by hand (IMAP and SMTP) is still served by a thread of Mail's
+window itself, which keeps the messages in memory.
+
+## The table of an account
+
+| Key | Record |
+| --- | --- |
+| `i/<stream>/<id>` | one message; the value has the sync's 12-byte head, which `ol_item_get` takes off |
+| `k/folder/<stream>` | one folder |
+| `k/service` | what the service can do |
+| `k/moved/<key>` | `to`: the key the message of `<key>` has now |
+| `k/body/<key>` | how far the message's body is: `state` (`asked`, `there`, `words` or `failed`), `error` (why it failed) and `opened` (seconds, when the user last asked for it) |
+| `k/found` | the last search: `serial`, `text`, `done`, `more` (the service has more than is here) and `error` |
+| `k/found/<serial>/<key>` | one result of that search, with the record of a message |
+
+`<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
+folder's id at the service.  `<id>` is the service's id of the message, with
+`%XX` for `%`, `/` and control bytes.  A message whose key would be longer
+than 480 bytes is passed over.
+
+A body of a message is a file of the account's directory,
+`body/<hh>/<h>.eml` (the message as it came) or `<h>.txt` (its words alone),
+where `<h>` is the SHA-256 of the message's whole key and `<hh>` its first two
+digits.
+
+The sync's head of an item tells a live message from one the service deleted
+while a change of it still waits.
+
+A moved message has a new key, as its key names its folder.  A mark of a move
+is followed only when the message is there under the new key, so that there is
+no moment in which it is nowhere; at most eight marks are followed one after
+another.  Writing a mark from one key to another removes the mark of the
+opposite way, so marks never go round.
+
+A body without a record, or with an unknown word, reads as not asked for.
+The results of other searches are deleted when a new one is stored.
+
+### Rules of the records
+
+Every record is a JSON object with `"v": 1`.  A reader passes over fields it
+does not know, and refuses a record of a newer version.
+
+The writer makes texts fit: they are valid UTF-8 (a byte that is not part of
+a character becomes U+FFFD), and control characters become spaces.  Texts
+that are shown are cut at a character; texts that name something (an address,
+an id, a label) are left out when too long, because a cut one names something
+else.  A reader refuses a record over a limit.  Empty texts are not written.
+
+### A message
+
+The fields are written in this order.
+
+| Field | Holds | Limit | When absent |
+| --- | --- | --- | --- |
+| `from` | `[name, address]` | 255 and 320 bytes | no sender |
+| `to`, `cc` | arrays of `[name, address]` | 50 people together | no one |
+| `more` | receivers that were left out | 0 or more | 0 |
+| `subject` | the subject | cut at 1,000 bytes | none |
+| `date` | seconds; 0: not known (always written) | | 0 |
+| `mid` | `Message-ID` | left out past 998 bytes | none |
+| `preview` | the start of the body's words | cut at 1,020 bytes | none |
+| `read`, `draft`, `file` | 0 or 1; `file`: it carries a file (always written) | | 0 |
+| `size` | bytes; -1: not known (always written) | -1 or more | -1 |
+| `labels` | the folders it is in, where one message is in several | the first 100, each 255 bytes | none |
+| `thread` | the service's name of the conversation | left out past 128 bytes | none |
+
+A receiver without an address, or with one too long, is not written and is
+counted in `more`, as are receivers past the fiftieth (`to` comes first).  A
+sender with only a name is written with an empty address; a sender whose
+address is too long is not written at all.
+
+### A folder
+
+| Field | Holds |
+| --- | --- |
+| `id` | the service's id, 1 to 1,024 bytes (required) |
+| `name` | the name, cut at 255 bytes |
+| `parent` | the stream of the folder it is in; absent: none |
+| `role` | `inbox`, `sent`, `drafts`, `archive`, `trash` or `junk`; absent or unknown: none |
+| `unread` | the number of unread messages; absent: not told |
+
+A table holds at most 2,000 folders.  Folders with a role are listed first, in
+the order above, then the others by name.  When the service no longer tells a
+folder, its record is removed; its messages are forgotten first.
+
+### What the service can do
+
+| Field | Holds |
+| --- | --- |
+| `remove` | 1: a message can be deleted for good from the trash |
+| `move` | 1: a message can be moved |
+| `search` | 1: the service can search |
+
+A table without this record tells nothing, and everything reads as 0.
+
+## Waiting changes
+
+The window does not talk to a service.  A change the user makes is stored as a
+file and sent by the resident; until then, and until the table has caught up,
+the window shows the records of the table with the waiting changes laid over
+them.  A change is a change of `libonline`'s queue: its `object` is the key of
+the message (or `new-<uuid>` for a message to send) and its `patch` a small
+JSON object.
+
+| Operation | `patch` |
+| --- | --- |
+| read | `{"v":1,"read":0 or 1}` |
+| move | `{"v":1,"from":stream,"to":stream}` |
+| remove (for good, from the trash) | `{"v":1}` |
+| send | `{"v":1,"mid","from","to":[address, ...],"subject","reply","draft"}` (`reply` and `draft` when there) |
+
+The addresses and the `Message-ID` of a message to send are never cut or
+changed: a message that would need it is refused, as is one whose patch would
+pass the queue's limit.
+
+Laying changes over a message goes through them in their order:
+
+| Operation | Waiting or being sent | Refused by the service |
+| --- | --- | --- |
+| read | the flag replaces the message's | not laid over |
+| move | the message is in the folder it goes to | not laid over |
+| remove | the message is hidden | not laid over |
+| send, unknown, or a patch that cannot be read | nothing | nothing |
+
+A refused change is not laid over, so the message shows as the service has it:
+a message hidden for good would be a lost one to its user.
+
+A later change of the same message is joined into an earlier one that was not
+sent:
+
+| Earlier | Later | Result |
+| --- | --- | --- |
+| read | read | one read with the later flag |
+| move from A to B | move from B to C | one move from A to C, also when C is A |
+| anything else, or an earlier one that may have been sent | | not joined |

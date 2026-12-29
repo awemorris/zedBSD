@@ -199,6 +199,9 @@ static unsigned screen_reveals;
 /* What happens while the journal waits for its worker to end the next time (NULL: nothing). */
 static void (*during_join)(void);
 
+/* Runs at each sleep of a thread for a time. */
+static void (*during_sleep)(void);
+
 /* Where a pass of the journal's worker is left from, and whether one is under way. */
 static void *worker_leave[5];
 static int worker_passing;
@@ -250,6 +253,9 @@ static void *thread_argument;
 
 /* Set while a shutdown's measurement starts, whose thread is refused. */
 static int limit_beginning;
+
+/* Called with each line of the log, by a scenario that reads it. */
+static void (*during_log)(const char *line);
 
 /* The flusher's thread, and where one pass of it is left from. */
 static void (*flusher_entry)(void *);
@@ -411,8 +417,9 @@ static uint64_t write_log[TEST_WRITE_LOG];
 /* How many writes came as a list of pages. */
 static unsigned page_list_writes;
 
-/* The block a claim holds (UINT64_MAX: none), and whether a write reached it. */
+/* The first block of the disk "sda" a claim holds (UINT64_MAX: none), how many it holds, and whether a write reached them. */
 static uint64_t claimed_block = UINT64_MAX;
+static uint64_t claimed_blocks = 1;
 static int claimed_written;
 
 /* How many more questions find that claim before it goes (0: it stays). */
@@ -610,6 +617,31 @@ setup(
 	CHECK(disk_create(volume_disk) == 0);
 }
 
+/* Whether a range of a disk has a block of the claim's. */
+static int
+claim_covers(
+	const struct disk *disk,
+	uint64_t block,
+	uint64_t count)
+{
+	/* Nothing is claimed. */
+	if (claimed_block == UINT64_MAX)
+		return 0;
+
+	/* A partition's blocks are counted from its own start. */
+	if (disk->d_parent != NULL)
+		block += disk->d_parent_offset;
+
+	/* The range lies before the claim's blocks, or after them. */
+	if (block + count <= claimed_block)
+		return 0;
+	if (block >= claimed_block + claimed_blocks)
+		return 0;
+
+	/* They share a block. */
+	return 1;
+}
+
 /* Whether a request moves a sector the table calls bad. */
 static int
 touches_bad(
@@ -763,7 +795,7 @@ image_submit(
 		write_requests++;
 		if (bio->b_pages != NULL)
 			page_list_writes++;
-		if (claimed_block >= sector && claimed_block < sector + bio->b_block_count)
+		if (claim_covers(volume_disk, sector, bio->b_block_count))
 			claimed_written = 1;
 	}
 
@@ -1362,10 +1394,19 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+	char said[512];
 
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Hands the line to a scenario that reads the log. */
+	if (during_log != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(said, sizeof(said), format, arguments);
+		__builtin_va_end(arguments);
+		during_log(said);
+	}
 
 	/* Counts the lines about a volume left writing through. */
 	if (strstr(format, "writing through") != NULL)
@@ -1493,7 +1534,7 @@ backing_mutation_begin_disk(
 	return EBUSY;
 }
 
-/* Admits a write of the file system's, away from the claimed block. */
+/* Admits a write of the file system's, away from the claimed blocks. */
 int
 backing_mutation_begin_disk_filesystem(
 	struct disk *disk,
@@ -1501,9 +1542,8 @@ backing_mutation_begin_disk_filesystem(
 	uint64_t count,
 	struct backing_mutation_guard *guard)
 {
-	/* The claimed block is its owner's to write. */
-	(void)disk;
-	if (claimed_block >= block && claimed_block - block < count)
+	/* The claimed blocks are their owner's to write. */
+	if (claim_covers(disk, block, count))
 		return EBUSY;
 
 	/* Notes the range until the guard ends. */
@@ -1542,7 +1582,7 @@ backing_mutation_end(
 const struct file_ops fifo_file_ops;
 int backing_mutation_begin_inode(struct inode *inode, struct backing_mutation_guard *guard) { (void)inode; (void)guard; return 0; }
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
-int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { void (*run)(void); (void)disk; (void)self; run = during_claim; during_claim = NULL; if (run != NULL) run(); *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
+int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { void (*run)(void); (void)self; run = during_claim; during_claim = NULL; if (run != NULL) run(); *owner = claim_covers(disk, block, count) ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
@@ -1596,6 +1636,8 @@ sched_sleep(
 	return;
 #endif
 	ticks = deadline;
+	if (during_sleep != NULL)
+		during_sleep();
 	if (flusher_sleeps != 0 && --flusher_sleeps == 0)
 		__builtin_longjmp(flusher_leave, 1);
 }
@@ -1740,4 +1782,6 @@ vm_reclaim_wait_free(void)
 	if (in_reclaim_wait != NULL)
 		in_reclaim_wait();
 }
-int writeback_mount_active(struct mount *mountp) { (void)mountp; return 0; }
+/* Whether the journal at a volume's end writes its groups home later. */
+static int deferred_groups;
+int writeback_mount_active(struct mount *mountp) { (void)mountp; return deferred_groups; }

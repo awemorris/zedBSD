@@ -100,6 +100,9 @@ struct net_response {
 	int origin_changes;
 	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
 	int origin_tainted;
+	/* The redirects the fetch followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	int redirects;
+	int opener_policy_hops;
 	char reason[NET_TLS_REASON_MAX];
 };
 
@@ -329,6 +332,7 @@ struct net_loader_client;
 
 /* An instance's cookie jar (cookie.c) and the storage queue it keeps its persistent cookies in (storage/queue.h). */
 struct net_cookie_jar;
+struct net_cookie_watch;
 struct wb_storage_queue;
 
 /* An instance's persistent HTTP cache (cache.c), and the record of one stored response (storage/records.h). */
@@ -358,6 +362,38 @@ struct net_timing {
 typedef void (*net_request_done)(void *context, struct net_request *request);
 
 /*
+ * What a WebSocket's opening asks: its URL (ws or wss), the origin its
+ * Origin line names ("null" for an opaque one), the subprotocols asked
+ * ("a, b"; NULL for none), and what its SameSite cookies are judged by (as
+ * struct net_send's cookie_site and cookie_initiator).
+ */
+struct net_socket_open {
+	const char *url;
+	const char *origin;
+	const char *protocols;
+	const char *cookie_site;
+	const char *cookie_initiator;
+};
+
+/* The news of a WebSocket, in the order they came: the server accepted it (the bytes are the subprotocol it chose). */
+#define NET_SOCKET_OPEN		1
+#define NET_SOCKET_TEXT		2	/* the bytes are a message's UTF-8 text, checked */
+#define NET_SOCKET_BINARY	3	/* the bytes are a binary message */
+#define NET_SOCKET_SENT		4	/* amount bytes of queued messages were written */
+#define NET_SOCKET_CLOSING	5	/* the server asked to close */
+
+/* The most bytes of one message of a WebSocket. */
+#define NET_SOCKET_MESSAGE_MAX	(256U * 1024U * 1024U)
+
+/* One news of a WebSocket, with the bytes it brought. */
+struct net_socket_event {
+	struct net_socket_event *next;
+	int kind;
+	size_t amount;
+	struct wb_buffer bytes;
+};
+
+/*
  * A request's progress callback: called, from the same dispatch, any number
  * of times (or never) before the callback of its end, with the same context,
  * while the response of a request still goes on.  net_request_take_progress
@@ -379,6 +415,9 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
 struct net_progress {
 	int head;
 	int status;
+	/* With the head: the redirects followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	int redirects;
+	int opener_policy_hops;
 	int sent_moved;
 	size_t sent;
 	struct wb_buffer headers;
@@ -493,6 +532,8 @@ int net_http_cors_redirect_allowed(const struct net_url *url, const char *req_he
 /* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
 int net_http_cors_redirect_credentials_refused(const struct net_url *current, const struct net_url *next, const char *req_headers, int origin_changes, int origin_tainted);
 int net_http_referrer_policy_header(const char *headers, size_t length);
+/* Tells whether response headers give a Cross-Origin-Opener-Policy other than the single value unsafe-none. */
+int net_http_opener_policy_present(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
 /* TLS for https (tls.c): libssl and libcrypto, linked. */
@@ -536,6 +577,33 @@ void net_progress_init(struct net_progress *progress);
 void net_progress_release(struct net_progress *progress);
 /* Moves what a response is so far to the caller's, in the progress callback of the request (the request keeps nothing of it). */
 void net_request_take_progress(struct net_request *request, struct net_progress *progress);
+/*
+ * Starts a WebSocket of a client (loader-ws.c): news is called, from the
+ * client's dispatch, when there is news for net_request_take_socket, and done
+ * once when the connection is over, however it ended.  A request that cannot
+ * even start fails here.
+ */
+int net_loader_client_open_socket(struct net_loader_client *client, const struct net_socket_open *open, net_request_done done, net_request_progress news, void *context, struct net_request **request);
+/* The first of a WebSocket's news, the caller's to free (net_socket_event_free); NULL when none waits. */
+struct net_socket_event *net_request_take_socket(struct net_request *request);
+void net_socket_event_free(struct net_socket_event *event);
+/* Tells whether the server accepted a WebSocket, for its client's thread. */
+int net_request_socket_opened(struct net_request *request);
+
+/*
+ * net_request_socket_send: queues one message of an open WebSocket (kind is
+ *   NET_SOCKET_TEXT or NET_SOCKET_BINARY), and net_request_socket_close: the close frame that
+ *   starts closing it (code 0: none).  Both return 0 or why nothing was
+ *   queued.
+ * net_request_socket_end: in the callback of the request's end, the close the
+ *   server sent (clean is 1; code 1005 for none) or 1006 and no reason.
+ */
+int net_request_socket_send(struct net_request *request, int kind, const unsigned char *bytes, size_t length);
+int net_request_socket_close(struct net_request *request, int code, const unsigned char *reason, size_t length);
+void net_request_socket_end(const struct net_request *request, int *code, const char **reason, size_t *length, int *clean);
+
+/* Has the progress callback called again for the news a WebSocket's request still holds, from its client's thread. */
+void net_request_socket_again(struct net_request *request);
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);
@@ -617,6 +685,12 @@ int net_cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int 
 int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
 int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *text, size_t length);
 int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+int net_cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+/* The changes of a jar's cookies, for those that watch it (cookie.c). */
+int net_cookie_watch_add(struct net_cookie_jar *jar, void (*wake)(void *context), void *context, struct net_cookie_watch **watch);
+void net_cookie_watch_remove(struct net_cookie_jar *jar, struct net_cookie_watch *watch);
+uint64_t net_cookie_changed(struct net_cookie_jar *jar);
+int net_cookie_changes(struct net_cookie_jar *jar, const struct net_url *url, int context, uint64_t *since, struct wb_buffer *out);
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
 

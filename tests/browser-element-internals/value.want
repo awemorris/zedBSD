@@ -1,0 +1,39 @@
+TT none = a=1&b=2
+TT elements = input#,x-f#x,input#,fieldset#fs,x-f#y,x-f#z
+TT named = true,true,true,true
+TT string = a=1&x=s&b=2
+TT outside = a=1&x=s&b=2&z=zz
+TT number = a=1&x=5&b=2&z=zz
+TT object = a=1&x=obj&b=2&z=zz
+TT null = a=1&b=2&z=zz
+TT undefined = a=1&b=2&z=zz
+TT no args = THROW TypeError: Failed to execute 'setFormValue' on 'ElementInternals': 1 argument required, but only 0 present.
+TT empty = a=1&x=&b=2&z=zz
+TT file = a=1&x=File(n.txt,3)&b=2&z=zz
+TT blob = a=1&x=[object Blob]&b=2&z=zz
+TT formdata = a=1&k=v&k=w&x=File(q.bin,1)&b=2&z=zz
+TT formdata no name = a=1&k=v&k=w&x=File(q.bin,1)&b=2&z=zz
+TT empty formdata = a=1&b=2&z=zz
+TT string no name = a=1&b=2&z=zz
+TT string empty name = a=1&b=2&z=zz
+TT state = a=1&x=v&b=2&z=zz
+TT state only = a=1&b=2&z=zz
+TT bad state = THROW TypeError: Failed to execute 'setFormValue' on 'ElementInternals': Cannot convert a Symbol value to a string
+TT symbol = THROW TypeError: Failed to execute 'setFormValue' on 'ElementInternals': Cannot convert a Symbol value to a string
+TT surrogate = true
+TT newline = "a\nb"
+TT disabled = a=1&b=2&z=zz
+TT enabled = a=1&x=a\nb&b=2&z=zz
+TT fieldset off = a=1&x=a\nb&b=2&z=zz / a=1&x=a\nb&b=2&y=yy&z=zz
+TT fieldset elements = 1,true
+TT datalist = a=1&b=2&y=yy&x=a\nb&z=zz / x=a\nb&a=1&b=2&y=yy&z=zz
+TT form attr = true / a=1&b=2&y=yy&z=zz / x=a\nb / true
+TT form missing = null
+TT detached = d=dv
+TT dirname = x=a\nb&a=1&b=2&y=yy&z=zz
+TT form prop = false,false,false,false,false,false,false
+TT match = false,true,true,false,false
+TT css = 33px,44px,33px,44px
+TT read-only = true,false
+TT formdata event = 5
+TT submitted = ?x=sent+%26+x

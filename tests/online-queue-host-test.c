@@ -1875,6 +1875,165 @@ test_waits_and_apart(
 	(*rows_passed)++;
 }
 
+/* Opens an empty queue with one change waiting, for the session wait rows. */
+static void
+wait_open(
+	const char *base,
+	const char *name,
+	struct fake_service *svc,
+	struct ol_db **db,
+	struct ol_queue **q)
+{
+	char acct[256];
+	char dbp[512];
+	struct ol_change ch;
+	uint64_t seq;
+
+	mk_account_dir(base, name, acct, sizeof(acct));
+	svc_init(svc);
+	(void)snprintf(dbp, sizeof(dbp), "%s/data.db", acct);
+	CHECK(ol_db_open(dbp, OL_DB_WRITE, db, NULL) == 0);
+	svc->db = *db;
+	CHECK(ol_queue_open(*db, acct, 0U, &svc_ops_no_waits, svc, q) == 0);
+	memset(&ch, 0, sizeof(ch));
+	ch.object = "i/s/wait";
+	ch.op = 1U;
+	ch.patch = make_val_patch("w");
+	CHECK(ol_queue_add(*q, &ch, &seq) == 0);
+	mj_free(ch.patch);
+}
+
+/* Lets the queue's wait run out, as if that long had passed on its clock. */
+static void
+wait_passes(
+	struct ol_queue *q)
+{
+	ol_queue_lock(q);
+	if (q->session_wait_until > 0)
+		q->session_wait_until = ol_queue_mono_now() - 1;
+	ol_queue_unlock(q);
+}
+
+static void
+wait_sleep(
+	long milliseconds)
+{
+	struct timespec ts;
+
+	ts.tv_sec = milliseconds / 1000L;
+	ts.tv_nsec = (milliseconds % 1000L) * 1000000L;
+	CHECK(nanosleep(&ts, NULL) == 0);
+}
+
+/*
+ * A wait of the whole session ends by itself: at the time the service named,
+ * or after a pause when it named none.  Only what needs the user waits for a
+ * wake.
+ */
+static void
+test_session_wait(
+	const char *base,
+	int *rows_passed)
+{
+	static const int timed[] = { OL_WAIT, OL_SERVER, OL_OFFLINE };
+	static const int asks[] = { OL_SIGN_IN, OL_DENIED };
+	struct fake_service svc;
+	struct ol_db *db;
+	struct ol_queue *q;
+	int64_t until;
+	int64_t before;
+	int64_t after;
+	int64_t nt;
+	int ag;
+	int i;
+	int k;
+	int runs;
+
+	/* A named time: nothing is sent before it, and it is sent after it. */
+	wait_open(base, "wait-named", &svc, &db, &q);
+	until = ol_queue_mono_now() + 200;
+	svc.fail_next_send_count = 1;
+	svc.force_kind = OL_WAIT;
+	svc.force_status = 429;
+	svc.force_retry_at = until;
+	CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+	CHECK(svc.total_send_calls == 1 && nt == until);
+	CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+	CHECK(svc.total_send_calls == 1 && nt == until);
+	wait_sleep(300L);
+	CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+	CHECK(svc.total_send_calls == 2 && svc.total_applied == 1 && nt == 0);
+	ol_queue_close(q);
+	ol_db_close(db);
+	(*rows_passed)++;
+
+	/* No time named: a minute's pause, the same after another failure. */
+	for (i = 0; i < 3; i++) {
+		char name[32];
+
+		(void)snprintf(name, sizeof(name), "wait-unnamed%d", i);
+		wait_open(base, name, &svc, &db, &q);
+		svc.fail_next_send_count = 2;
+		svc.force_kind = timed[i];
+		for (k = 0; k < 2; k++) {
+			before = ol_queue_mono_now();
+			CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+			after = ol_queue_mono_now();
+			CHECK(svc.total_send_calls == k + 1);
+			CHECK(nt >= before + 60000 && nt <= after + 60000);
+			CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+			CHECK(svc.total_send_calls == k + 1);
+			wait_passes(q);
+		}
+		CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+		CHECK(svc.total_send_calls == 3 && svc.total_applied == 1 && nt == 0);
+		ol_queue_close(q);
+		ol_db_close(db);
+		(*rows_passed)++;
+	}
+
+	/* The user is needed: no time ends it, only a wake. */
+	for (i = 0; i < 2; i++) {
+		char name[32];
+
+		(void)snprintf(name, sizeof(name), "wait-asks%d", i);
+		wait_open(base, name, &svc, &db, &q);
+		svc.fail_next_send_count = 1;
+		svc.force_kind = asks[i];
+		CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+		CHECK(svc.total_send_calls == 1 && nt == 0);
+		wait_passes(q);
+		CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+		CHECK(svc.total_send_calls == 1 && nt == 0);
+		ol_queue_wake(q);
+		CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+		CHECK(svc.total_send_calls == 2 && svc.total_applied == 1);
+		ol_queue_close(q);
+		ol_db_close(db);
+		(*rows_passed)++;
+	}
+
+	/*
+	 * A caller that sleeps until next_time, as the sender loops do, gets the
+	 * change through in a few runs: a time already past is never handed back
+	 * with nothing done.
+	 */
+	wait_open(base, "wait-spin", &svc, &db, &q);
+	svc.fail_next_send_count = 2;
+	svc.force_kind = OL_SERVER;
+	svc.force_retry_at = ol_queue_mono_now() + 50;
+	for (runs = 0; runs < 20 && svc.total_applied == 0; runs++) {
+		CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+		before = ol_queue_mono_now();
+		if (svc.total_applied == 0 && nt > before)
+			wait_sleep((long)(nt - before));
+	}
+	CHECK(svc.total_applied == 1 && svc.total_send_calls == 3 && runs <= 4);
+	ol_queue_close(q);
+	ol_db_close(db);
+	(*rows_passed)++;
+}
+
 static uint32_t
 fuzz_next_u32(
 	uint32_t *state)
@@ -2172,6 +2331,7 @@ main(
 		test_s_and_r_rows(dir, &rows_passed);
 		test_o_u_a_w_j_c_rows(dir, &rows_passed);
 		test_waits_and_apart(dir, &rows_passed);
+		test_session_wait(dir, &rows_passed);
 		test_fuzz_2000(dir);
 		printf("online-queue-rows: %d passed\n", rows_passed);
 		printf("online-queue-asan: PASS\n");

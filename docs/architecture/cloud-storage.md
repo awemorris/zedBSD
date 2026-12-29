@@ -70,7 +70,8 @@ resolves temporary `new-` identifiers through `cl_tree_became` without erasing
 persistent conflict branches (`cl_tree_forked`), breaks local move cycles by
 suppressing the highest-sequence local `CL_MOVE`, hides service-only rings and
 locally removed subtrees while promoting reachable local content edits to the
-root, hides replacement targets while a `replaces` edit or write is active, and
+root (a folder shown there keeps what lies under it), hides replacement targets
+while a `replaces` edit or write is active, and
 lazily builds and caches disambiguated per-folder name tables.  `names.[ch]`
 validates service naming restrictions (`CL_NAMES_ANY`, `CL_NAMES_ONEDRIVE`),
 suggests acceptable uploads, sanitizes control characters and broken UTF-8 for
@@ -92,10 +93,20 @@ removals against inside operations, and replacement targets; `cl_order_early`
 guards coalescing against intervening dependencies; and `cl_order_join` merges
 compatible queued edits (including blocked edits when `CL_JOIN_STUCK` is set
 while preserving up to `CL_SENT_MAX` prior `sent` snapshots under
-`CL_JOIN_SENT`).  `cl_quickxor` implements the 160-bit QuickXorHash algorithm;
-because 160-byte strides fold onto identical bit positions, `cl_quickxor` is
-used strictly as proof of inequality, and local byte-equality checks always use
-SHA-256.
+`CL_JOIN_SENT`).  A later content that names a parent or a name brings the thing
+there.
+
+An object hides one replacement target at a time, so a target must not depend
+on a change that is joined, replaced or dropped later: before `cl_engine_add`
+queues a move, a removal, or anything that replaces a thing, it queues a
+`CL_REMOVE` (with the version the replacement was to accept) for every target
+that the waiting changes of the object, and of the thing it replaces, still
+name. When the thing replaced has waiting changes itself, its own `CL_REMOVE`
+follows the change, and its waiting changes are never discarded.
+
+`cl_quickxor` implements the 160-bit QuickXorHash algorithm; because 160-byte
+strides fold onto identical bit positions, `cl_quickxor` is used strictly as
+proof of inequality, and local byte-equality checks always use SHA-256.
 
 `remote.h` defines the service adapter table (`struct cl_remote`, `struct
 cl_send`, `struct cl_line`).  `account.[ch]` serializes tree and order updates
@@ -110,6 +121,42 @@ identical QuickXorHash) and a 500,000-item `crowded` limit, queues edits through
 implements `OL_HOW_REPEAT | OL_HOW_JOINS` execution, `engine_child` ownership
 checks, `ol_stall_*` progress monitoring, and `cl_order_waits`/`cl_order_join`
 integration.
+
+## Writing to OneDrive
+
+`onedrive-write.c` implements `make`, `content`, `change` and `bin` of the
+OneDrive adapter; `upload.[ch]` keeps a resumable upload session and is not tied
+to one service.
+
+- A folder is created with `POST .../children` and conflict behavior `fail`.
+- A file is sent through an upload session in fragments of 8,192,000 bytes; a
+  file of no bytes is sent with one `PUT .../content`.  A new file is opened
+  with `fail`, a replacement with `replace` and `If-Match` on the entity tag the
+  engine looked at.  A 400 that may come from `fileSystemInfo` is tried once
+  more without it.
+- The session is saved before the first fragment (URL, expiry, confirmed offset,
+  and what it was opened for: target, entity tag, sent version, size, time and
+  the identity of the payload file) and again every 32 MiB.  A state saved for
+  anything else is never resumed, so the bytes of two uploads are not joined.
+  The session URL is never logged and is removed from error text.
+- Before the last fragment the remote item is checked again; a change made
+  meanwhile ends the session and is a conflict.  `If-Match` covers the time
+  after the check.
+- After a lost reply the session is asked where it stands.  When the session is
+  gone at the last fragment, a new file is looked up by name (the engine then
+  compares it) and a replacement by fingerprint and size, only if the
+  fingerprint differs from the one replaced; otherwise the bytes are sent again.
+- After the last fragment the item is read back.  When its fingerprint differs
+  from the one in the reply to the write, someone wrote in between, and the
+  reply's state is kept so that the other version arrives as a change.
+- A rename or move is a `PATCH` of only the changed fields, without `If-Match`.
+  Deleting a file carries `If-Match`; when only the tag moved (same version and
+  size) it is tried once more.  `permanentDelete` is never used.  Deleting a
+  folder moves it and its contents to the recycle bin, so something added after
+  the engine found it empty can be restored from there.
+- A name the service cannot hold is refused as `name`, 413 as `large`, 423 as
+  `locked`, 403 `accessDenied` as `read_only`, 507 as `full`, other refusals as
+  `refused`.
 
 ## Conflicts
 
@@ -175,6 +222,38 @@ Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
 - **Google Drive (`CL_NAMES_ANY`)**: accepts arbitrary UTF-8 names other than
   empty, `.`, `..`, `/`, or names exceeding 255 bytes.
 
+## Sending to Google Drive
+
+`gdrive.[ch]` implements the four writing calls of `struct cl_remote` on Drive
+v3.  Each may be repeated after an answer was lost.
+
+- **A new thing has its id first.**  An id is taken from
+  `files/generateIds` (100 at a time) and committed to `k/send/<uuid>` before
+  the first request that makes something under it.  A later try reads that id:
+  the same content there is done, another content means the thing changed
+  after it was made (the id is dropped and the name reported as taken, so both
+  stay), and nothing there means the request is made again.  A `409` is judged
+  the same way.
+- **The folder is looked at first.**  The service accepts things into a
+  trashed folder and deletes them with it later, so a trashed or missing parent
+  is refused as `gone` before a make or a move.  A name already used in the
+  parent is reported as `exists` before a make; a rename or a move onto a used
+  name is sent as asked, because the service allows both.
+- **Bytes go through a resumable session** (`uploadType=resumable`) in 8 MiB
+  pieces.  The session URL is accepted only on the account's hosts, is
+  committed before a byte is sent, and takes no credential.  The next piece
+  starts where the service's `Range` says, never where the client stopped
+  sending.  A saved session is continued only for the same bytes, size, time
+  and destination; a forgotten one (`404`, `410`) is replaced after looking
+  whether the file arrived.
+- **An existing file is checked again before the last piece.**  The engine's
+  version check runs then; a change at the service fails the upload as a
+  conflict and the local bytes go beside it.  A change that lands while the
+  last piece is being taken cannot be seen: the service keeps the replaced
+  content as a revision.
+- **Removal is `trashed: true`.**  No request deletes a file for good.
+- A refusal for missing permission is shown as `read_only`; a full quota waits.
+
 ## What can be lost
 
 QuickXorHash collisions between different contents of the same size and
@@ -204,6 +283,14 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   twin pairs; filename validation, suggestion, UTF-8 sanitization, and random
   fuzzing; range-set modeling, 256-run capping, and invalid JSON rejection; and
   item/copy/write/edit serialization, validation limits, and truncation safety.
+- `tests/cloud-gdrive-host-test.{c,sh}` with `tests/online-fake/gdrive.py`:
+  Google Drive against a local fake over TLS, under ASan+UBSan and TSan.
+  Listing, changes and downloads; then the writes: every change with its
+  answer lost, resumed and restarted uploads (100 MiB), partial `308` answers,
+  forgotten sessions, changes made at the service first, refusals, two
+  machines making one folder, and 200 seeds of two machines working at random,
+  after which both trees show the service and every saved content that was not
+  replaced before it was sent is at the service.
 - `tests/cloud-tree-host-test.{c,sh}` and
   `tests/cloud-tree-host-test-mutations.sh`: test tree visibility rules,
   collision disambiguation, `cl_tree_became`, `cl_tree_forked`, cycle and
@@ -222,6 +309,12 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   damaged-database recovery and `rescue` retries, 300-seed × 1,000-step
   randomized durability and eviction checks, mid-hash cancellation/races,
   10 GiB sparse recovery latency, and two-thread TSan concurrency.
+- `tests/cloud-onedrive-host-test.{c,sh}`: the OneDrive adapter with the
+  engine against the fake Graph service in `tests/online-fake`: reading, and
+  writing with replies lost after each kind of write, changes and deletions at
+  the service before, during and after an upload, refusals, interrupted
+  uploads, a rewriting service, secrets in error messages and two machines
+  replacing one file.
 - `tests/cloud-engine-host-test.{c,sh}` and `tests/cloud-remote-model.[ch]`:
   test `remote.h`, `account.[ch]`, and `engine.[ch]` under ASan+UBSan and TSan
   against a configurable fake service (`'q'`/`'s'`/`'e'` hashes, pagination,
@@ -233,7 +326,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   coalescing cap.  The conflict groups cover a change that stayed stuck and was changed again
   (every refusal word, state and follow-up), removals at one side met by
   changes at the other, a kill at each step of a split, and a creation whose
-  reply was lost before it was removed or replaced.
+  reply was lost before it was removed or replaced, and a file that took over
+  another's name and is then moved over a third one, renamed, removed or
+  replaced itself before it was sent.
 - The two-machine runs of the same test (2,000 seeds of 200 steps, half with
   the QuickXorHash service and half with the SHA-256 one): two engines create,
   save, rename, move, move over, remove and trash at random while calls fail,

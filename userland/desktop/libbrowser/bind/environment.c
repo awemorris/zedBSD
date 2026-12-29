@@ -1319,6 +1319,9 @@ bind_environment_disconnect(
 	struct vm_cell **pending;
 	size_t index;
 
+	/* A detached window hears of no more changes of the cookies. */
+	bind_cookie_watch_end(window);
+
 	/* Saved observer objects can still inspect or change their backend later, but nothing waits for delivery. */
 	bind_mutation_disconnect(window);
 
@@ -1723,6 +1726,11 @@ bind_environment_attribute_mutation(
 
 	/* The observers registered on the element and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
+	if (status != 0)
+		return status;
+
+	/* Form-associated custom elements hear of what the attribute changes for them, after their attribute records. */
+	status = bind_mutation_forms_attribute(toggle_window, element, name, ns);
 	if (status != 0)
 		return status;
 
@@ -8505,8 +8513,12 @@ bind_environment_release(
 	size_t index;
 #endif
 
+	/* A window that watched the cookies stops watching. */
+	bind_cookie_watch_end(window);
+
 	/* Each remaining host request has already been cancelled by the page. */
 	bind_requests_release(window);
+	bind_sockets_release(window);
 
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);
@@ -8548,10 +8560,20 @@ bind_environment_children_mutation(
 	struct dom_node *previous,
 	struct dom_node *next)
 {
+	struct bind_window *forms;
 	int status;
 
 	/* The observers registered on the parent and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_children(window, parent, added, added_count, removed, removed_count, previous, next);
+	if (status != 0)
+		return status;
+
+	/* Form-associated custom elements hear of the change after the elements' own records, a removal before an insertion. */
+	forms = bind_document_window(parent->document);
+	status = bind_mutation_forms_children(forms, parent, removed, removed_count);
+	if (status != 0)
+		return status;
+	status = bind_mutation_forms_children(forms, parent, added, added_count);
 	if (status != 0)
 		return status;
 
