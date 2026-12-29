@@ -246,6 +246,18 @@ vm_heap_collect_covered(
 }
 
 /*
+ * Asks for a collection of the old cells at the next place that may free fixed
+ * ones: they hold more than their bytes tell.
+ */
+void
+vm_heap_want_collect(
+	struct vm_heap *heap)
+{
+	/* A place that may not free them is no use to the caller. */
+	heap_due_raise(&heap->space, HEAP_DUE_BODY);
+}
+
+/*
  * Asks for a collection of all the cells without a cover: moving cells are
  * collected now and dead fixed cells stay until the next covered place or
  * end of round.

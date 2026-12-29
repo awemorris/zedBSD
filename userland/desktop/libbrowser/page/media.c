@@ -151,6 +151,20 @@ struct media_audio_layout {
 /* How long one round spends giving up the engines of lost records before the others wait for the next (microseconds). */
 #define MEDIA_LOST_BUDGET_US	4000
 
+/*
+ * The pictures an engine of a video keeps decoded ahead and for reference, by
+ * which its memory is estimated (its library does not tell it): each a byte and
+ * a half a pixel.
+ */
+#define MEDIA_ENGINE_PICTURES	10U
+
+/*
+ * How many media outside the document with nothing to do are left to the heap's
+ * own time to collect.  Their engines have threads, decoders and connections, of
+ * which a machine has few, and which no count of bytes tells of.
+ */
+#define MEDIA_IDLE_LEAST	16U
+
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
 #define MEDIA_PRELOAD_NONE	0U
 #define MEDIA_PRELOAD_METADATA	1U
@@ -229,6 +243,12 @@ static void media_heavy_release(struct page *page, struct page_media *media);
 static void media_free(struct page *page, struct page_media *media);
 static void media_drop(struct page *page, size_t index);
 static void media_lost_settle(struct page *page);
+static size_t media_bitmap_bytes(const struct img_bitmap *bitmap);
+static size_t media_bytes(const struct page_media *media);
+static void media_told_follow(struct page *page, struct page_media *media);
+#if VM_HEAP_NEW
+static void media_idle_settle(struct page *page);
+#endif
 static int media_lost_drawn(const struct page_media *media);
 static int media_lost_held(const struct page *page, const struct page_media *media);
 static void media_round(struct page *page, struct page_media *media);
@@ -701,6 +721,9 @@ media_heavy_release(
 	media_spares_release(media);
 	media_element_release(media);
 	media->released = 1;
+
+	/* The heap's count of what is outside it has its picture alone. */
+	media_told_follow(page, media);
 }
 
 /* Ends a record's media and frees it: its element is let go, what it holds is given up, then its bitmap. */
@@ -713,6 +736,9 @@ media_free(
 	media_lose(page, media);
 	if (!media->released)
 		media_heavy_release(page, media);
+
+	/* The heap counts nothing of it any more. */
+	bind_external_tell(page->heap, &media->told, 0);
 
 	/* The picture and the record. */
 	img_bitmap_release(&media->bitmap);
@@ -1406,11 +1432,144 @@ page_media_process(
 		media->held++;
 		media_round(page, media);
 		media->held--;
+
+		/* What it holds outside the heap after the round. */
+		media_told_follow(page, media);
 	}
 
 	/* The records whose elements are gone. */
 	media_lost_settle(page);
+
+#if VM_HEAP_NEW
+	/* Many whose elements may be gone, but for a collection that finds it. */
+	media_idle_settle(page);
+#endif
 }
+
+/* Reports how many bytes a bitmap's pixels take, 0 for none. */
+static size_t
+media_bitmap_bytes(
+	const struct img_bitmap *bitmap)
+{
+	/* No pixels, or no size. */
+	if (bitmap->pixels == NULL || bitmap->width <= 0 || bitmap->height <= 0)
+		return 0;
+
+	/* Four bytes each. */
+	return (size_t)bitmap->width * (size_t)bitmap->height * sizeof(*bitmap->pixels);
+}
+
+/*
+ * Reports how many bytes outside the heap a record holds: itself, what was
+ * fetched, the stores of its MediaSource, its pictures, and about what its engine
+ * decoded.
+ */
+static size_t
+media_bytes(
+	const struct page_media *media)
+{
+	size_t bytes;
+	size_t index;
+
+	/* The record, and the resource. */
+	bytes = sizeof(*media) + media->length;
+	if (media->range != NULL)
+		bytes += media_range_bytes(media->range);
+	if (media->mse != NULL)
+		bytes += mse_source_bytes(media->mse->source);
+
+	/* The pictures the page draws and the ones it draws them into. */
+	bytes += media_bitmap_bytes(&media->bitmap);
+	bytes += media_bitmap_bytes(&media->still);
+	for (index = 0; index < MEDIA_SPARES; index++)
+		bytes += media_bitmap_bytes(&media->spare[index]);
+
+	/* The engine's own pictures. */
+	if (media->engine != NULL && media->status.width > 0 && media->status.height > 0)
+		bytes += (size_t)media->status.width * (size_t)media->status.height * 3U / 2U * MEDIA_ENGINE_PICTURES;
+	return bytes;
+}
+
+/*
+ * Tells the heap what a record holds outside it now, for the element that a
+ * collection finds is what lets go of it.  The last telling (0, media_free)
+ * takes back all that the others told.
+ */
+static void
+media_told_follow(
+	struct page *page,
+	struct page_media *media)
+{
+	size_t bytes;
+
+	/* The change since the last time. */
+	bytes = media_bytes(media);
+	bind_external_tell(page->heap, &media->told, bytes);
+}
+
+#if VM_HEAP_NEW
+/*
+ * Asks for a collection of the heap when many media are outside the document
+ * with nothing to do: a script may have dropped them, and only a collection
+ * tells.  Media that a script does refer to are no reason to ask again until
+ * there are twice as many as a collection left.
+ */
+static void
+media_idle_settle(
+	struct page *page)
+{
+	const struct page_media *media;
+	struct vm_heap_stats stats;
+	size_t index;
+	size_t idle;
+	int busy;
+
+	/* The media whose elements alone keep them. */
+	idle = 0;
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->element == NULL || media->connected)
+			continue;
+
+		/* The layout made while it was in the document keeps its element until the next one. */
+		if (media->left && page->laid_out && media->left_layout == page->layout_serial)
+			continue;
+
+		/* A busy one keeps its element itself. */
+		busy = media_busy(media);
+		if (!busy)
+			idle++;
+	}
+
+	/* The first look, and the look after the collection that was asked for: what is left is referred to. */
+	if (page->media_idle_most == 0U)
+		page->media_idle_most = MEDIA_IDLE_LEAST;
+	if (page->media_idle_asked) {
+		vm_heap_stats(page->heap, &stats);
+		if (stats.old_collections == page->media_idle_olds)
+			return;
+		page->media_idle_asked = 0;
+		page->media_idle_most = SIZE_MAX;
+	}
+
+	/* Twice what is left is the next reason, or less when more of them went since. */
+	if (idle < page->media_idle_most / 2U) {
+		page->media_idle_most = idle * 2U;
+		if (page->media_idle_most < MEDIA_IDLE_LEAST)
+			page->media_idle_most = MEDIA_IDLE_LEAST;
+	}
+
+	/* Too few to be worth it. */
+	if (idle < page->media_idle_most)
+		return;
+
+	/* Asked for once, at the next place that may free the elements. */
+	vm_heap_stats(page->heap, &stats);
+	page->media_idle_olds = stats.old_collections;
+	page->media_idle_asked = 1;
+	vm_heap_want_collect(page->heap);
+}
+#endif
 
 /* Follows one media in a round (page_media_process). */
 static void
@@ -1429,8 +1588,13 @@ media_round(
 	 * that went into the document and out again between the two rounds.
 	 */
 	connected = dom_is_connected(&media->element->node);
-	if ((media->connected || media->element->media_left) && !connected)
+	if ((media->connected || media->element->media_left) && !connected) {
 		media_element_pause_steps(media);
+		media->left = 1;
+		media->left_layout = page->layout_serial;
+	} else if (connected) {
+		media->left = 0;
+	}
 	media->connected = connected;
 	media->element->media_left = 0;
 

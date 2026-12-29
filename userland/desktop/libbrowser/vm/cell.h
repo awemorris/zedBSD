@@ -540,6 +540,13 @@ void vm_heap_callback_end(struct vm_heap *heap);
  */
 void vm_heap_external(struct vm_heap *heap, ptrdiff_t bytes);
 
+/*
+ * Asks for a collection of the old cells at the next place that may free fixed
+ * ones, for a caller whose dead cells may hold what is not memory.  It never
+ * collects itself.
+ */
+void vm_heap_want_collect(struct vm_heap *heap);
+
 /* A stretch of code that must not collect, for it holds the address of a cell that may move. */
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);

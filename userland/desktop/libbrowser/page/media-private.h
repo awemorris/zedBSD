@@ -155,6 +155,9 @@ struct page_media {
 	struct dom_element *element;
 	/* Whether the element was in its document at the round before (page_media_process pauses one that left it). */
 	int connected;
+	/* Whether it left its document and is not back, and the page's layout_serial when that was seen: the layout of that time may still hold the element. */
+	int left;
+	uint32_t left_layout;
 	char *location;
 	struct net_request *request;
 	unsigned char *bytes;
@@ -192,6 +195,8 @@ struct page_media {
 
 	/* The cell that keeps the element (a root of the page's heap), NULL once the record let the element go. */
 	struct media_keep *keep;
+	/* The bytes outside the heap that the heap was told of for the record (media_told_follow). */
+	size_t told;
 	/* The work under way on the record (a round, an answer of the loader): the element is kept while it is not 0. */
 	unsigned held;
 	/* &bitmap was given to the layout (stored by its threads, read atomically): a lost record waits until nothing draws it. */
