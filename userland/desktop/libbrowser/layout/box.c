@@ -8330,12 +8330,14 @@ box_static_line(
 	const struct layout_box *before;
 	const struct layout_box *solid;
 	const struct layout_box *owner;
+	const struct layout_box *own_inline;
 	const struct layout_box *mine;
 	layout_unit along;
 	layout_unit along_solid;
 	layout_unit edge;
 	layout_unit limit;
 	layout_unit pos;
+	layout_unit own_pos;
 	layout_unit dx;
 	layout_unit dy;
 	size_t found;
@@ -8344,6 +8346,8 @@ box_static_line(
 	size_t first_solid;
 	size_t index;
 	size_t at;
+	size_t own_first;
+	size_t own_last;
 	size_t count;
 	int depth;
 	int after;
@@ -8353,6 +8357,10 @@ box_static_line(
 	int inline_level;
 	int hit;
 	int rtl;
+	int own_rtl;
+	int own_hit;
+	int mine_in_own;
+	int within;
 	int opened;
 	int end;
 	int bottom;
@@ -8536,20 +8544,100 @@ box_static_line(
 	else if (!end)
 		pos = line->left + along;
 
+	/* Finds the nearest inline ancestor's direction, falling back to the block's direction. */
+	own_inline = NULL;
+	for (owner = child->parent, depth = 0;
+	     owner != NULL && owner != block && depth < 64;
+	     owner = owner->parent, depth++) {
+		if (owner->kind == LAYOUT_INLINE) {
+			own_inline = owner;
+			break;
+		}
+	}
+	own_rtl = rtl;
+	if (own_inline != NULL) {
+		own_rtl = 0;
+		if (own_inline->style->direction == CSS_DIRECTION_RTL)
+			own_rtl = 1;
+	}
+
+	/*
+	 * When the nearest inline ancestor runs opposite to its block and holds
+	 * the preceding content on this line, place the static position at that
+	 * content's end edge in the inline ancestor's direction.
+	 */
+	fragments = line->fragments;
+	count = line->fragment_count;
+	own_hit = 0;
+	own_pos = 0;
+	own_first = 0;
+	own_last = 0;
+	if (inline_level && !after && !empty && !broke && !end &&
+	    own_inline != NULL && own_rtl != rtl &&
+	    mine != NULL && mine->kind != LAYOUT_LINE_BREAK && count != 0) {
+		mine_in_own = box_static_within(mine, own_inline, block);
+		if (mine_in_own) {
+			/* Measures the far edge of the preceding content's fragments on this line. */
+			for (at = 0; at < count; at++) {
+				fragment = &fragments[at];
+				within = box_static_within(fragment->box, mine, block);
+				if (!within)
+					continue;
+				if (!own_hit)
+					own_first = at;
+				own_last = at;
+				layout_inline_offset(fragment->box, block, &dx, &dy);
+				if (own_rtl) {
+					edge = line->left + fragment->x - dx;
+					if (!own_hit || edge < own_pos) {
+						own_pos = edge;
+						own_hit = 1;
+					}
+				} else {
+					edge = line->left + fragment->x - dx + fragment->width;
+					if (!own_hit || edge > own_pos) {
+						own_pos = edge;
+						own_hit = 1;
+					}
+				}
+			}
+
+			/* Leaves a continuing opposite-direction bidi run inside the inline box at its interior boundary. */
+			if (own_hit && own_rtl &&
+			    fragments[own_last].level != 0 &&
+			    (fragments[own_last].level & 1) == 0 &&
+			    own_last + 1U < count &&
+			    fragments[own_last + 1U].level != 0 &&
+			    (fragments[own_last + 1U].level & 1) == 0) {
+				within = box_static_within(fragments[own_last + 1U].box, own_inline, block);
+				if (within)
+					own_hit = 0;
+			} else if (own_hit && !own_rtl &&
+			    (fragments[own_first].level & 1) != 0 &&
+			    own_first > 0 &&
+			    (fragments[own_first - 1U].level & 1) != 0) {
+				within = box_static_within(fragments[own_first - 1U].box, own_inline, block);
+				if (within)
+					own_hit = 0;
+			}
+		}
+	}
+
 	/*
 	 * After content in a right to left line put in the bidirectional order:
 	 * at the left-to-right level when the content before it ends a
 	 * left-to-right run that goes on after it (or ends the line, and what
 	 * follows the line is left-to-right), else at the right-to-left level.
 	 */
-	fragments = line->fragments;
-	count = line->fragment_count;
 	if (!inline_level) {
 		/* A box that was block-level starts at the content's start edge, whatever the alignment. */
 		end = rtl;
 		pos = line->column_x;
 		if (rtl)
 			pos += block->vertical_inline == 0 ? block->width : block->height;
+	} else if (own_hit) {
+		pos = own_pos;
+		end = own_rtl;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
 		if ((fragments[at].level & 1) == 0) {

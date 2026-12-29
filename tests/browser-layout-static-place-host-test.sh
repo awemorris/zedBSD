@@ -31,11 +31,29 @@ em.fix { position: fixed; width: 10px; height: 10px; }
 <div class="c" data-n="wc-filter-fixed"><i></i><span style="will-change:filter"><i></i><em class="fix" style="left:0;top:0"></em></span></div>
 <div class="c" data-n="wc-backdrop-fixed"><i></i><span style="will-change:backdrop-filter"><i></i><em class="fix" style="left:0;top:0"></em></span></div>
 <div class="c" data-n="wc-transform"><i></i><span style="will-change:transform"><i></i><em style="left:0;top:0"></em></span></div>
+<div class="c" data-n="bidi-rtl-ltr-end" dir="rtl"><span dir="ltr"><i></i><i></i><em></em></span></div>
+<div class="c" data-n="bidi-ltr-rtl-end"><span dir="rtl"><i></i><i></i><em></em></span></div>
+<div class="c" data-n="bidi-rtl-plain" dir="rtl"><i></i><i></i><em></em></div>
+<div class="c" data-n="bidi-rtl-ltr-mid" dir="rtl"><i></i><span dir="ltr"><i></i><em></em><i></i></span><i></i></div>
+<div class="c" data-n="bidi-ltr-rtl-mid"><i></i><span dir="rtl"><i></i><em></em><i></i></span><i></i></div>
+<div class="c" data-n="bidi-rtl-ltr-start" dir="rtl"><i></i><span dir="ltr"><em></em><i></i></span></div>
+<div class="c" data-n="bidi-ltr-rtl-start"><i></i><span dir="rtl"><em></em><i></i></span></div>
+<div class="c" data-n="bidi-rtl-ltr-rel" dir="rtl"><span dir="ltr" style="position:relative;left:5px"><i></i><i></i><em></em></span></div>
+<div class="c" data-n="bidi-rtl-ltr-mixed" dir="rtl"><span dir="ltr">ABC 日本 עברית<em></em></span></div>
+<div class="c" data-n="bidi-ltr-rtl-mixed"><span dir="rtl">ABC 日本 עברית<em></em></span></div>
+<div class="c" data-n="bidi-ltr-rtl-inner" data-inner="1"><span dir="rtl">ABC<em></em>DEF</span></div>
+<div class="c" data-n="bidi-rtl-ltr-inner" data-inner="1" dir="rtl"><span dir="ltr">אבג<em></em>דהו</span></div>
 <script>
 for (const c of document.querySelectorAll('.c')) {
 	const b = c.getBoundingClientRect();
 	const e = c.querySelector('em');
 	const r = e.getBoundingClientRect();
+	if (c.dataset.inner) {
+		const s = c.querySelector('span').getBoundingClientRect();
+		const inside = r.left > s.left && r.right < s.right ? 'IN' : 'OUT';
+		console.log('AT ' + c.dataset.n + ' ' + inside);
+		continue;
+	}
 	const op = e.offsetParent ? (e.offsetParent === c ? 'DIV' : e.offsetParent.tagName) : 'NONE';
 	console.log('AT ' + c.dataset.n + ' ' + Math.round(r.left - b.left) + ' ' + Math.round(r.top - b.top) + ' ' + op);
 }
@@ -50,6 +68,18 @@ AT wc-webkit-backdrop 20 0 SPAN
 AT wc-filter-fixed 20 0 SPAN
 AT wc-backdrop-fixed 20 0 SPAN
 AT wc-transform 0 0 DIV
+AT bidi-rtl-ltr-end 200 0 DIV
+AT bidi-ltr-rtl-end -10 0 DIV
+AT bidi-rtl-plain 150 0 DIV
+AT bidi-rtl-ltr-mid 160 0 DIV
+AT bidi-ltr-rtl-mid 30 0 DIV
+AT bidi-rtl-ltr-start 170 0 DIV
+AT bidi-ltr-rtl-start 20 0 DIV
+AT bidi-rtl-ltr-rel 205 0 SPAN
+AT bidi-rtl-ltr-mixed 200 0 DIV
+AT bidi-ltr-rtl-mixed -10 0 DIV
+AT bidi-ltr-rtl-inner IN
+AT bidi-rtl-ltr-inner IN
 WANT
 
 check_output() {
