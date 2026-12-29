@@ -29,10 +29,16 @@ struct mg_state {
 /* The service's address and the rest of a URL. */
 int mg_url(const struct mail_line *line, char *url, size_t room, const char *format, ...);	/* EMSGSIZE */
 
+/* A GET with the head every request of Graph needs; url stays the caller's while the call lasts. */
+void mg_call_begin(const struct mail_line *line, struct ol_call *call, const char *url, unsigned flags);
+
 /* One GET.  *root is the caller's JSON object on OL_DONE, else NULL; the reply's body is released here. */
 void mg_get(struct mail_line *line, const char *url, unsigned flags, struct mj_value **root, struct ol_outcome *outcome);
 
 /* struct mail_remote's page: one page of a folder's messages (graph-read.c). */
 void mg_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
+
+/* struct mail_remote's body (graph-fetch.c). */
+void mg_body(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
 
 #endif

@@ -8,7 +8,8 @@
 /*
  * Mail kept by Microsoft Graph, behind struct mail_remote (remote.h): how the
  * adapter is opened, how a request is made, and the list of folders.  The
- * messages of a folder are read by graph-read.c.
+ * messages of a folder are read by graph-read.c, and one message whole by
+ * graph-fetch.c.
  *
  * A folder's part (inbox, sent items, ...) is known by its id, not by its
  * name, which is in the user's language.  The ids of the parts are asked for
@@ -108,7 +109,8 @@ static const struct mail_remote mg_table = {
 	graph_close,
 	graph_folders,
 	"90d50;v1",
-	mg_page
+	mg_page,
+	mg_body
 };
 
 /*
@@ -180,6 +182,30 @@ mg_url(
 }
 
 /*
+ * Starts a call: a GET with the one header every request of Graph has.  A
+ * single request without it would mix in ids of another form.
+ */
+void
+mg_call_begin(
+	const struct mail_line *line,
+	struct ol_call *call,
+	const char *url,
+	unsigned flags)
+{
+	static const struct ol_header header = { "Prefer", MG_PREFER };
+
+	memset(call, 0, sizeof(*call));
+	ol_request_init(&call->request);
+	call->request.method = "GET";
+	call->request.url = url;
+	call->request.headers = &header;
+	call->request.header_count = 1U;
+	call->request.cancel = line->cancel;
+	call->flags = flags;
+	call->cost = 1U;
+}
+
+/*
  * Makes one GET to the service.
  *
  * *root is the caller's JSON object on OL_DONE, else NULL.  The body of the
@@ -193,7 +219,6 @@ mg_get(
 	struct mj_value **root,
 	struct ol_outcome *outcome)
 {
-	struct ol_header header;
 	struct ol_call call;
 	struct mj_value *parsed;
 	int error;
@@ -202,18 +227,8 @@ mg_get(
 	*root = NULL;
 
 	/* Asks with the one header every request has. */
-	header.name = "Prefer";
-	header.value = MG_PREFER;
-	memset(&call, 0, sizeof(call));
-	ol_request_init(&call.request);
-	call.request.method = "GET";
-	call.request.url = url;
-	call.request.headers = &header;
-	call.request.header_count = 1U;
+	mg_call_begin(line, &call, url, flags);
 	call.request.output_max = MG_OUTPUT_MAX;
-	call.request.cancel = line->cancel;
-	call.flags = flags;
-	call.cost = 1U;
 	ol_session_call(line->session, line->http, &call, outcome);
 	if (outcome->kind != OL_DONE) {
 		ol_reply_clear(&outcome->reply);
