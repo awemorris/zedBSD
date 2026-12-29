@@ -28,7 +28,7 @@ document.addEventListener('click', function () {
 HTML
 
 cat > "$work/run.py" <<'PY'
-import http.server, os, subprocess, sys, threading
+import http.server, os, subprocess, sys, threading, urllib.parse
 
 browser = sys.argv[1]
 pages = sys.argv[2]
@@ -40,6 +40,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition('?')
         name = os.path.basename(path)
+        # setcookie?...: the query, decoded, is the Set-Cookie of an empty answer.
+        if name == 'setcookie':
+            self.send_response(200)
+            self.send_header('Set-Cookie', urllib.parse.unquote(query))
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            return
         full = os.path.join(pages, name)
         if not os.path.isfile(full):
             self.send_response(404)
@@ -84,6 +91,9 @@ failed += compare('click', run('click.html', ['--settle-ms=500', '--click=20,20'
 for mode, extra in [('sync', []), ('threads', ['--threads'])]:
     label = 'store' if mode == 'sync' else 'store with threads'
     failed += compare(label, run('store.html', ['--settle-ms=6000'] + extra), wanted('store'))
+    # The change page has a frame, which only the asynchronous loader loads on the page's thread.
+    label = 'change' if mode == 'sync' else 'change with threads'
+    failed += compare(label, run('change.html', ['--settle-ms=12000'] + (extra or ['--async'])), wanted('change'))
 sys.exit(1 if failed else 0)
 PY
 

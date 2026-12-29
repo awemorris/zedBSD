@@ -651,6 +651,9 @@ bind_frame_install(
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
 		host.cookie_list = parent->host.cookie_list;
+		host.cookie_watch = parent->host.cookie_watch;
+		host.cookie_changed = parent->host.cookie_changed;
+		host.cookie_changes = parent->host.cookie_changes;
 
 		/* Its Web Storage is the page's too, the areas of its document's origin. */
 		host.storage = parent->host.storage;

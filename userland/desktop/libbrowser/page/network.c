@@ -960,6 +960,17 @@ page_cookie_initiator(
 	return send.cookie_initiator;
 }
 
+/* Ends the page's watch of the cookies, when it has one: nothing wakes it for a change after this. */
+void
+page_cookie_unwatch(
+	struct page *page)
+{
+	net_cookie_watch_remove(page->cookie_watch_jar, page->cookie_watch);
+	page->cookie_watch = NULL;
+	page->cookie_watch_jar = NULL;
+	page->cookie_watchers = 0U;
+}
+
 /* Tells whether a header line of the response names the page's origin, or any origin, in a Timing-Allow-Origin. */
 static int
 page_timing_allowed_by(

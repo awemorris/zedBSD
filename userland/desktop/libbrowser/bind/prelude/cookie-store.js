@@ -80,10 +80,18 @@
       }
       return out;
     }
-    // The CookieListItem of a record: name, value, domain, path, expiry, Secure and SameSite.
-    function item(f) {
-      return { domain: f[2] === '' ? null : f[2], expires: f[4] === '' ? null : +f[4], name: f[0], partitioned: false, path: f[3],
-        sameSite: f[6] === 's' ? 'strict' : f[6] === 'n' ? 'none' : 'lax', secure: f[5] === '1', value: f[1] };
+    function sameSiteName(flag) { return flag === 's' ? 'strict' : flag === 'n' ? 'none' : 'lax'; }
+    // The CookieListItem of a record whose fields from at are: name, value, domain, path, expiry, Secure and SameSite.
+    function item(f, at) {
+      return { domain: f[at + 2] === '' ? null : f[at + 2], expires: f[at + 4] === '' ? null : +f[at + 4], name: f[at], partitioned: false,
+        path: f[at + 3], sameSite: sameSiteName(f[at + 6]), secure: f[at + 5] === '1', value: f[at + 1] };
+    }
+    // The item of a cookie that went: no value and no expiry, and no SameSite when it had named none.
+    function gone(f, at) {
+      var out = { domain: f[at + 2] === '' ? null : f[at + 2], name: f[at], partitioned: false, path: f[at + 3] };
+      if (f[at + 6] !== '') out.sameSite = sameSiteName(f[at + 6]);
+      out.secure = f[at + 5] === '1';
+      return out;
     }
 
     // ---- CookieStore
@@ -134,7 +142,7 @@
       if (text === null) throw denied(operation);
       list = records(text);
       for (i = 0; i < list.length; i++) {
-        if (asked.name === null || list[i][0] === asked.name) push(out, item(list[i]));
+        if (asked.name === null || list[i][0] === asked.name) push(out, item(list[i], 0));
       }
       return out;
     }
@@ -298,7 +306,8 @@
     tag(CookieStore, 'CookieStore');
     ownHandler(CookieStore.prototype, 'change');
     def(g, 'CookieStore', CookieStore);
-    windowValue('cookieStore', new CookieStore(KEY));
+    var own = new CookieStore(KEY);
+    windowValue('cookieStore', own);
 
     // ---- CookieChangeEvent
     // The CookieListItem of a page's dictionary: the members it has, converted, in the order of their names.
@@ -343,4 +352,36 @@
     }
     tag(CookieChangeEvent, 'CookieChangeEvent');
     def(g, 'CookieChangeEvent', CookieChangeEvent);
+
+    // ---- The change events
+    // The window watches the jar only while something listens to its store: the store's listeners come and go through the
+    // two methods below (its own, so that the interface keeps its members), and onchange through the setter wrapped here.
+    function watch() { native.cookieWatch(native.hasListeners(own)); }
+    hidden(own, 'addEventListener', function addEventListener(type, listener) {
+      REFLECT_APPLY(SAFE_EVENT_TARGET.prototype.addEventListener, this, arguments);
+      watch();
+    });
+    hidden(own, 'removeEventListener', function removeEventListener(type, listener) {
+      REFLECT_APPLY(SAFE_EVENT_TARGET.prototype.removeEventListener, this, arguments);
+      watch();
+    });
+    var onchange = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CookieStore.prototype, 'onchange');
+    REFLECT_DEFINE_PROPERTY(CookieStore.prototype, 'onchange', { __proto__: null, get: onchange.get, set: function (v) {
+      REFLECT_APPLY(onchange.set, this, [v]);
+      if (this === own) watch();
+    } });
+    // The native hook: one event for each change of the jar since the last time, for as long as something listens.
+    native.setCookieHook(function () {
+      var list = records(native.cookieChanges()), i, fields, event, state, items;
+      for (i = 0; i < list.length && native.hasListeners(own); i++) {
+        fields = list[i];
+        event = new CookieChangeEvent('change');
+        state = WEAK_MAP_GET(eventStates, event);
+        items = [];
+        if (fields[0] === '+') { push(items, item(fields, 1)); state.changed = OBJECT_FREEZE(items); }
+        else { push(items, gone(fields, 1)); state.deleted = OBJECT_FREEZE(items); }
+        native.fire(own, event, 'change');
+      }
+      watch();
+    });
   })();

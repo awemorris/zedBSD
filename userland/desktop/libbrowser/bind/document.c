@@ -2490,6 +2490,56 @@ bind_cookie_list(
 }
 
 /*
+ * cookieChanges(): the changes of the cookies since the window last asked, for
+ * the URL of its document (net_cookie_changes' form); the empty string where
+ * there are none to tell.
+ */
+int
+bind_cookie_changes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *shown;
+	struct wb_buffer url;
+	struct wb_buffer text;
+	struct vm_string *string;
+	int opaque;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document of the window that asks. */
+	window = bind_window_of(realm);
+	wb_buffer_init(&url);
+	wb_buffer_init(&text);
+	status = document_cookie_window(window->document, &shown, &opaque, &url);
+	if (status == 0 && shown != NULL && shown->host.cookie_changes != NULL)
+		status = shown->host.cookie_changes(shown->host.context, shown, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
+		    &window->cookie_seen, &text);
+	wb_buffer_release(&url);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+
+	/* The string, from the UTF-8 text. */
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the changes are reported. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
  * cookieWrite(line): keeps one cookie of the window's document, a line in the
  * form of a Set-Cookie header, as document.cookie does.  A document of an
  * opaque origin keeps none (the caller has refused it already).

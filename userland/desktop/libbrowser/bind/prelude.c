@@ -297,6 +297,8 @@ static int prelude_media_queries(struct vm_realm *realm, vm_value this_value, co
 static int prelude_media_query_array(struct vm_realm *realm, const struct wb_units *written, const struct wb_vector *ends, vm_value *result);
 static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_cookie_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cookie_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_fullscreen_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8327,6 +8329,65 @@ prelude_set_media_query_hook(
 	return 0;
 }
 
+/* setCookieHook(function): the function the window calls when cookies it watches have changed. */
+static int
+prelude_set_cookie_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCookieHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->cookie_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* cookieWatch(on): starts or stops watching the cookies for this window; watching begins after the changes there are now. */
+static int
+prelude_cookie_watch(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int on;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+
+	/* Stopping. */
+	on = js_argument(args, count, 0) == VM_VALUE_TRUE;
+	if (!on) {
+		bind_cookie_watch_end(window);
+		return 0;
+	}
+
+	/* Starting: a window that is gone, or whose host watches nothing, does not. */
+	if (window->cookie_watched || window->detached || window->host.cookie_watch == NULL || window->host.cookie_changed == NULL)
+		return 0;
+	window->cookie_seen = window->host.cookie_changed(window->host.context);
+	status = window->host.cookie_watch(window->host.context, window, 1);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window watches. */
+	window->cookie_watched = 1;
+	return 0;
+}
+
 /* setViewportHook(function): the function the window calls when the viewport's real size changed (visualViewport's resize). */
 static int
 prelude_set_viewport_hook(
@@ -9493,6 +9554,73 @@ bind_viewport_steps(
 
 	/* Succeeded: the steps are done. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Whether cookies the window watches have changed since it last read them. */
+int
+bind_cookie_steps_pending(
+	const struct bind_window *window)
+{
+	uint64_t changed;
+
+	/* A window that is gone, or that watches nothing, has none. */
+	if (window->detached || !window->cookie_watched || window->cookie_hook == NULL || window->host.cookie_changed == NULL)
+		return 0;
+
+	/* A number it has not read. */
+	changed = window->host.cookie_changed(window->host.context);
+	return changed != window->cookie_seen;
+}
+
+/*
+ * Fires cookieStore's change events for the changes of the cookies the
+ * window watches, on the window's own turn (the jar only wakes the page).
+ */
+int
+bind_cookie_steps(
+	struct bind_window *window)
+{
+	vm_value returned;
+	uint64_t changed;
+	size_t mark;
+	int pending;
+	int status;
+
+	/* Nothing waits. */
+	pending = bind_cookie_steps_pending(window);
+	if (!pending)
+		return 0;
+	changed = window->host.cookie_changed(window->host.context);
+
+	/* The hook reads the changes and fires the events. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	status = vm_call(window->realm, vm_value_cell(window->cookie_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+	status = bind_callback_status(window, status, "a cookie change listener");
+
+	/* A hook that read none leaves none waiting. */
+	if (window->cookie_seen < changed)
+		window->cookie_seen = changed;
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* Succeeded or not: the pins end. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Ends the window's watch of the cookies, when it has one. */
+void
+bind_cookie_watch_end(
+	struct bind_window *window)
+{
+	/* Nothing is watched. */
+	if (!window->cookie_watched)
+		return;
+
+	/* The host counts one window less; a failure to stop leaves nothing to do. */
+	window->cookie_watched = 0;
+	if (window->host.cookie_watch != NULL)
+		(void)window->host.cookie_watch(window->host.context, window, 0);
 }
 
 /*
@@ -15694,6 +15822,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setMediaQueryHook", 1, prelude_set_media_query_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setMediaQueryHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCookieHook", 1, prelude_set_cookie_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCookieHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieWatch", 1, prelude_cookie_watch, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cookieChanges", 0, bind_cookie_changes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cookieChanges", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViewportHook", 1, prelude_set_viewport_hook, NULL, &function);
 	if (status == 0)
