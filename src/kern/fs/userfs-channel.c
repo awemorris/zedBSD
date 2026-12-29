@@ -49,9 +49,9 @@ struct userfs_channel {
 	struct spinlock lock;
 	struct userfs_connection *conn;
 	uint64_t generation;
+	unsigned mounting;
 };
 
-static int userfs_mount_stub(struct mount *mountp);
 static int userfs_channel_open(struct file *file);
 static int userfs_channel_close(struct file *file);
 static int userfs_channel_ioctl(struct file *file, unsigned long request, uintptr_t argument);
@@ -60,7 +60,6 @@ static const void *userfs_channel_async_key(struct file *file);
 static int userfs_ioctl_receive(struct file *file, uintptr_t argument);
 static int userfs_ioctl_reply(struct file *file, uintptr_t argument);
 static int userfs_ioctl_check_mounted(struct file *file);
-static int userfs_channel_snapshot(struct file *file, struct userfs_connection **conn_out, uint64_t *generation_out);
 static int userfs_room_ready(void *context, int *error);
 static int userfs_request_done(void *context, int *error);
 static int userfs_validate_request_name(const char *name, size_t *length_out);
@@ -68,13 +67,6 @@ static int userfs_build_request_body(const struct userfs_request *request, const
 static void userfs_cleanup_retired_list(struct userfs_connection *conn, struct userfs_event *list, int error);
 static void userfs_cleanup_abandoned_pending(struct userfs_connection *conn, struct userfs_pending *pending, int error, struct file *reply_file);
 static void userfs_connection_gone_locked(struct userfs_connection *conn, struct userfs_event **cleanup_out);
-
-/* Filesystem registration descriptor for userfs mounts. */
-static const struct filesystem_type userfs_filesystem_type = {
-	.fs_name = "userfs",
-	.fs_flags = FILESYSTEM_NODEV | FILESYSTEM_EXTERNAL,
-	.mount = userfs_mount_stub,
-};
 
 /* Character device operations published on /dev/userfs. */
 static const struct cdev_ops userfs_cdev_ops = {
@@ -94,8 +86,13 @@ userfs_init(
 {
 	int error;
 
+	/* Initializes mount serialization and list tracking locks before registration. */
+	error = userfs_mount_init();
+	if (error != 0)
+		return error;
+
 	/* Registers the external filesystem type before publishing its device node. */
-	error = filesystem_register(&userfs_filesystem_type);
+	error = filesystem_register(&userfs_fs_type);
 	if (error != 0)
 		return error;
 
@@ -106,6 +103,110 @@ userfs_init(
 
 	/* Succeeded: userfs is registered. */
 	return 0;
+}
+
+/*
+ * Reserves an unmounted channel so concurrent USERFS_IOC_MOUNT calls serialize.
+ */
+int
+userfs_channel_begin_mount(
+	struct file *file)
+{
+	struct userfs_channel *channel;
+	unsigned long irq;
+	int busy;
+
+	/* Refuses a missing file or uninitialized channel. */
+	if (file == NULL)
+		return ENXIO;
+	channel = cdev_file_private(file);
+	if (channel == NULL)
+		return ENXIO;
+
+	/* Marks mounting only when the channel is idle and unmounted. */
+	busy = 0;
+	irq = spin_lock_irqsave(&channel->lock);
+
+	if (channel->conn != NULL || channel->mounting != 0U)
+		busy = 1;
+	else
+		channel->mounting = 1U;
+
+	spin_unlock_irqrestore(&channel->lock, irq);
+
+	if (busy != 0)
+		return EBUSY;
+
+	/* Succeeded: this caller owns the channel mount transition. */
+	return 0;
+}
+
+/*
+ * Completes or cancels a channel mount transition by updating conn and generation.
+ */
+void
+userfs_channel_finish_mount(
+	struct file *file,
+	struct userfs_connection *connection,
+	uint64_t generation)
+{
+	struct userfs_channel *channel;
+	unsigned long irq;
+
+	/* Ignores a missing file or uninitialized channel. */
+	if (file == NULL)
+		return;
+	channel = cdev_file_private(file);
+	if (channel == NULL)
+		return;
+
+	/* Records the mounted connection and generation, or clears mounting on rollback. */
+	irq = spin_lock_irqsave(&channel->lock);
+
+	channel->conn = connection;
+	channel->generation = generation;
+	channel->mounting = 0U;
+
+	spin_unlock_irqrestore(&channel->lock, irq);
+}
+
+/*
+ * Marks connection GONE if generation still matches conn->channel_generation.
+ *
+ * Returns 1 when this call transitioned the matching generation to GONE, or 0
+ * when the connection was already superseded or GONE.
+ */
+int
+userfs_connection_gone_generation(
+	struct userfs_connection *connection,
+	uint64_t generation)
+{
+	struct userfs_event *cleanup_head;
+	unsigned long irq;
+	int owner;
+
+	/* Ignores a missing connection pointer. */
+	if (connection == NULL)
+		return 0;
+
+	/* Marks GONE and drains the queue only if generation still matches. */
+	cleanup_head = NULL;
+	owner = 0;
+	irq = spin_lock_irqsave(&connection->lock);
+
+	if (generation == connection->channel_generation &&
+	    connection->state != USERFS_CONNECTION_GONE) {
+		owner = 1;
+		userfs_connection_gone_locked(connection, &cleanup_head);
+	}
+
+	spin_unlock_irqrestore(&connection->lock, irq);
+
+	/* Finishes drained notices and abandoned headers outside connection->lock. */
+	userfs_cleanup_retired_list(connection, cleanup_head, EIO);
+
+	/* Reports whether this generation owned the transition. */
+	return owner;
 }
 
 /*
@@ -804,17 +905,6 @@ userfs_channel_async_key_test(
 }
 #endif
 
-/* Rejects generic VFS mounts because userfs mounts go through /dev/userfs. */
-static int
-userfs_mount_stub(
-	struct mount *mountp)
-{
-	(void)mountp;
-
-	/* Generic VFS mount(2) cannot establish a userfs daemon channel. */
-	return EOPNOTSUPP;
-}
-
 /* Allocates per-open channel state for /dev/userfs. */
 static int
 userfs_channel_open(
@@ -835,6 +925,7 @@ userfs_channel_open(
 	spin_init(&channel->lock, LOCK_RANK_USERFS_STATE, "userfs channel");
 	channel->conn = NULL;
 	channel->generation = 0ULL;
+	channel->mounting = 0U;
 	cdev_file_set_private(file, channel);
 
 	/* Succeeded: /dev/userfs open is ready for MOUNT or close. */
@@ -848,7 +939,6 @@ userfs_channel_close(
 {
 	struct userfs_channel *channel;
 	struct userfs_connection *conn;
-	struct userfs_event *cleanup_head;
 	uint64_t generation;
 	unsigned long irq;
 
@@ -869,17 +959,9 @@ userfs_channel_close(
 
 	spin_unlock_irqrestore(&channel->lock, irq);
 
-	/* Marks the connection GONE only if this channel still owns its current generation. */
+	/* Marks the connection GONE and tries unmounting under userfs_mounts_lock when owner. */
 	if (conn != NULL) {
-		cleanup_head = NULL;
-		irq = spin_lock_irqsave(&conn->lock);
-
-		if (generation == conn->channel_generation)
-			userfs_connection_gone_locked(conn, &cleanup_head);
-
-		spin_unlock_irqrestore(&conn->lock, irq);
-
-		userfs_cleanup_retired_list(conn, cleanup_head, EIO);
+		userfs_mount_channel_close(conn, generation);
 		userfs_connection_release(conn);
 	}
 
@@ -902,7 +984,8 @@ userfs_channel_ioctl(
 	/* Routes each supported ioctl command and refuses unknown ones with ENOTTY. */
 	switch (request) {
 	case USERFS_IOC_MOUNT:
-		return ENXIO;
+		error = userfs_mount_request(file, argument);
+		return error;
 	case USERFS_IOC_RECEIVE:
 		error = userfs_ioctl_receive(file, argument);
 		return error;
@@ -910,8 +993,10 @@ userfs_channel_ioctl(
 		error = userfs_ioctl_reply(file, argument);
 		return error;
 	case USERFS_IOC_FILL:
-	case USERFS_IOC_SPACE:
 		error = userfs_ioctl_check_mounted(file);
+		return error;
+	case USERFS_IOC_SPACE:
+		error = userfs_ioctl_space(file, argument);
 		return error;
 	default:
 		return ENOTTY;
@@ -1437,8 +1522,10 @@ userfs_ioctl_check_mounted(
 	return ENXIO;
 }
 
-/* Takes a connection reference and generation snapshot under channel->lock. */
-static int
+/*
+ * Snapshots a channel's connection reference and generation under channel->lock.
+ */
+int
 userfs_channel_snapshot(
 	struct file *file,
 	struct userfs_connection **conn_out,

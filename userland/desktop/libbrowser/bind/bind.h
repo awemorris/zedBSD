@@ -2095,6 +2095,8 @@ struct bind_drag_event {
 int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+/* Gives a drag's data one form more, of any type but the picture, unless it has that type already (bytes of text as UTF-8; NULs are left out). */
+int bind_drag_add(struct bind_window *window, struct vm_cell *store, const char *type, const void *data, size_t length);
 
 /* A file the person chose, read: its name and type as UTF-8, when it was changed, its bytes, and where it was in the folder chosen. */
 struct bind_file {
@@ -2275,6 +2277,8 @@ int bind_selection_points(struct bind_window *window, struct dom_node **start, u
  * 1 spelling-error, 2 grammar-error) and the count of its ranges, in the order the names were registered.  The name is NULL for
  * one too long to be matched.  bind_highlights_count brings the copy up to date (0 when there is none); what bind_highlights_at
  * and bind_highlights_range give is good until a script or the document changes.  The last two return 0 past the end.
+ * bind_highlights_stale says whether bind_highlights_refresh would make the copy again.  bind_highlights_moved, called when a
+ * live Range's ends were set, has a window whose highlights hold ranges painted again (window may be NULL).
  */
 struct bind_highlight {
 	const struct vm_string *name;
@@ -2290,6 +2294,8 @@ struct bind_highlight_range {
 	uint32_t end_offset;
 };
 
+int bind_highlights_stale(const struct bind_window *window);
+void bind_highlights_moved(struct bind_window *window);
 int bind_highlights_refresh(struct bind_window *window);
 int bind_highlights_count(struct bind_window *window);
 int bind_highlights_at(struct bind_window *window, int index, struct bind_highlight *out);

@@ -224,6 +224,7 @@ static void frame_collect_hidden_frame(struct page *page, const struct paint_fra
 static void frame_check_slot_pixels(struct page *page, const struct paint_list *list, const struct paint_frame_slot *slots, size_t slot_count, size_t base_offset, int64_t origin_x, int64_t origin_y, int depth, int *still_unrecorded);
 static void frame_scroll_note(struct page *page, struct dom_node *node);
 static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
+static struct bind_style_context *frame_highlight_styles(struct bind_window *window, float zoom, struct css_engine **engine);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -3232,8 +3233,9 @@ frame_load_note_policies(
 
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window
- * its scripts reach only across origins, and any page may embed a data: document, which has an opaque origin.
+ * (an iframe, an object or an embed), a web page or a page of a file may also embed a web page of another origin,
+ * whose Window its scripts reach only across origins, and any page may embed a data: document, which has an opaque
+ * origin.
  * Any page may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
  * blob: owner of a web origin embeds as a web page of that origin does.
  */
@@ -3311,6 +3313,13 @@ frame_load_allowed(
 
 		/* A web document of another origin is embedded as its own origin's. */
 		if (foreign && net_http_is_web(child.scheme))
+			*allowed = 1;
+	}
+
+	/* A page of this computer may show a web page too, which has its own origin and cannot reach the owner's. */
+	if (parent_file == 0 && foreign) {
+		web = net_http_is_web(child.scheme);
+		if (web)
 			*allowed = 1;
 	}
 
@@ -7365,6 +7374,52 @@ frame_scroll_settle(
 }
 
 /*
+ * Holds the cascade of a frame's window, under the frame's zoom, for the
+ * styles of its custom highlights; NULL, and no engine, for a window without
+ * highlights.  The holder goes with bind_window_child_styles_discard.
+ */
+static struct bind_style_context *
+frame_highlight_styles(
+	struct bind_window *window,
+	float zoom,
+	struct css_engine **engine)
+{
+	struct bind_highlight given;
+	struct bind_style_context *styles;
+	int viewport_width;
+	int viewport_height;
+	int found;
+	int status;
+
+	/* A frame without highlights takes no engine. */
+	*engine = NULL;
+	if (window == NULL)
+		return NULL;
+	found = bind_highlights_at(window, 0, &given);
+	if (found == 0)
+		return NULL;
+
+	/* The engine, as frame_tree takes and holds it. */
+	status = bind_window_child_styles(window, engine, &viewport_width, &viewport_height);
+	if (status != 0 || *engine == NULL || window->detached) {
+		*engine = NULL;
+		return NULL;
+	}
+	styles = bind_window_child_styles_hold(window, *engine);
+	if (styles == NULL) {
+		*engine = NULL;
+		return NULL;
+	}
+
+	/* A cascade made again does not have the frame's zoom yet. */
+	if (zoom > 0.0f)
+		css_engine_set_base_zoom(*engine, zoom);
+
+	/* Succeeded: the engine is held. */
+	return styles;
+}
+
+/*
  * Lays out and paints the document an <iframe> element shows in a viewport of a size, and keeps the result in the
  * page's cache (NULL out when the frame has no document or cascade yet; otherwise a reference the caller releases).
  */
@@ -7386,6 +7441,8 @@ frame_make_held(
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
 	struct bind_window *window0;
+	struct bind_style_context *styles;
+	struct css_engine *engine;
 	uint64_t epoch0;
 	int has_content;
 	int status;
@@ -7421,7 +7478,12 @@ frame_make_held(
 	frame->touch_actions = page_touch_actions_find(tree);
 	if (frame->touch_actions)
 		page->touch_actions_used = 1;
-	status = page_lend_paint(page, &frame->list, tree);
+
+	/* The frame's own highlights are painted over it, with the styles of its document. */
+	styles = frame_highlight_styles(window0, zoom, &engine);
+	status = page_lend_paint(page, &frame->list, tree, engine, window0);
+	if (styles != NULL)
+		bind_window_child_styles_discard(styles);
 
 	/* A script the lends let run may have taken the iframe out, or shown another document in it: it shows nothing then. */
 	window = bind_frame_child(&element->node);

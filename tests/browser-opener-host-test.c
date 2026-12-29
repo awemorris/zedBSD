@@ -17,9 +17,11 @@
  * - OPENER_TEST_INTERNALS: includes view/opener.c directly to inspect row
  *   counts, CLOSING transitions, and group-mismatch discarding in opener_take.
  * - OPENER_VIEW_TEST: links with the engine objects (with opener.c included
- *   here for a static test row-counter) to stress two own-thread views in one
- *   instance across 200 cycles each of navigation, back, stop, 204, broken PDF,
- *   and close under ASan and TSan.
+ *   here to read the rows) to check what one window's row holds as the other
+ *   sends to it through loads, stops, and going back, and to stress two
+ *   own-thread views in one instance across 200 cycles each of navigation,
+ *   back, stop, 204, a type with no viewer, a missing local file, and close,
+ *   under ASan and TSan.
  */
 
 #ifdef OPENER_VIEW_TEST
@@ -47,7 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Iterations for each of the six two-view lifecycle stress scenarios. */
+/* Iterations for each of the two-view lifecycle stress scenarios. */
 #define VIEW_STRESS_CYCLES	200U
 
 /* Maximum pending slow HTTP connections tracked by the single-thread poll server. */
@@ -55,6 +57,12 @@
 
 /* Milliseconds a slow response waits before writing its body. */
 #define VIEW_SERVER_DELAY_MS	30LL
+
+/* Milliseconds a held response waits, long enough to act on the page while it is loading. */
+#define VIEW_SERVER_HOLD_MS	300LL
+
+/* Room for one response the server builds. */
+#define VIEW_SERVER_REPLY_MAX	512U
 
 /* Maximum wait for one navigation, stop, 204, or PDF step, in milliseconds. */
 #define VIEW_STEP_TIMEOUT_MS	8000LL
@@ -93,7 +101,28 @@ struct test_server {
 	struct wb_thread thread;
 	struct test_server_pending pending[VIEW_SERVER_PENDING_MAX];
 	size_t pending_count;
+	/* The responses built at the start, with their lengths counted then. */
+	char hold_sheet[VIEW_SERVER_REPLY_MAX];
+	char hold_script[VIEW_SERVER_REPLY_MAX];
+	char self_page[VIEW_SERVER_REPLY_MAX];
+	char slow_js[VIEW_SERVER_REPLY_MAX];
+	char held_css[VIEW_SERVER_REPLY_MAX];
 };
+
+/* What the window registry holds of one row, read under its lock. */
+struct test_view_row {
+	int found;
+	int held;
+	int state;
+	int has_nav;
+	size_t posts;
+	void *context;
+	uint64_t number;
+};
+
+/* The payloads made and released by the scenarios that move pages. */
+static int test_view_made;
+static int test_view_freed;
 
 static void test_view_check(int passed, const char *name, const char *format, ...);
 static size_t test_view_openers_count(struct view_openers *openers);
@@ -111,6 +140,19 @@ static void test_server_handle(struct test_server *server, int client);
 static void test_server_run(void *argument);
 static int test_server_start(struct test_server *server);
 static void test_server_stop(struct test_server *server);
+static void test_server_reply(char *reply, const char *type, const char *body);
+static void test_view_row_at(struct view_openers *openers, size_t index, struct test_view_row *row);
+static void test_view_one_group(struct view_openers *openers);
+static void test_view_release(void *payload);
+static int test_view_send(struct view_openers *openers, int navigate);
+static void test_view_drain(struct view_openers *openers);
+static int test_view_wait_held(struct view_openers *openers, struct browser_view **views, int want);
+static int test_view_wait_state(struct view_openers *openers, struct browser_view **views, int want);
+static int test_view_go(struct browser_view *view, unsigned short port, const char *path);
+static int test_view_go_commit(struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *path);
+static void test_view_moved(struct view_openers *openers, int passed, const char *name);
+static void test_view_held_page(struct view_openers *openers, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *page);
+static void test_view_moves(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port);
 
 /* Counts active rows in the instance's window registry under its lock (test-only static helper). */
 static size_t
@@ -319,6 +361,436 @@ test_view_wait_load_end(
 	return 0;
 }
 
+/* Reads one row of the registry under its lock. */
+static void
+test_view_row_at(
+	struct view_openers *openers,
+	size_t index,
+	struct test_view_row *row)
+{
+	const struct opener_window *window;
+
+	memset(row, 0, sizeof(*row));
+	wb_mutex_lock(&openers->lock);
+
+	if (index < openers->windows.count) {
+		window = wb_vector_at(&openers->windows, index);
+		row->found = 1;
+		row->held = window->held;
+		row->state = (int)window->state;
+		row->has_nav = window->has_nav;
+		row->posts = window->post_count;
+		row->context = window->context;
+		row->number = window->number;
+	}
+
+	wb_mutex_unlock(&openers->lock);
+}
+
+/* Puts every window into one group, as windows that opened one another are (they are made apart here). */
+static void
+test_view_one_group(
+	struct view_openers *openers)
+{
+	struct opener_window *window;
+	size_t index;
+
+	wb_mutex_lock(&openers->lock);
+
+	for (index = 0U; index < openers->windows.count; index++) {
+		window = wb_vector_at(&openers->windows, index);
+		window->group = 1000U;
+	}
+
+	wb_mutex_unlock(&openers->lock);
+}
+
+/* Counts a released payload and frees it. */
+static void
+test_view_release(
+	void *payload)
+{
+	portable_atomic_fetch_add(&test_view_freed, 1, PORTABLE_RELAXED);
+	free(payload);
+}
+
+/* Sends a post or a navigation of 8 bytes from the first window to the second; 0 when the registry took it. */
+static int
+test_view_send(
+	struct view_openers *openers,
+	int navigate)
+{
+	struct test_view_row from;
+	struct test_view_row to;
+	struct opener_parcel parcel;
+
+	test_view_row_at(openers, 0U, &from);
+	test_view_row_at(openers, 1U, &to);
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = 8U;
+	parcel.payload = malloc(8U);
+	parcel.release = test_view_release;
+	portable_atomic_fetch_add(&test_view_made, 1, PORTABLE_RELAXED);
+	if (navigate)
+		return opener_send(openers, from.context, to.number, &parcel);
+	return opener_post(openers, from.context, to.number, &parcel);
+}
+
+/* Takes and releases everything the second window can take. */
+static void
+test_view_drain(
+	struct view_openers *openers)
+{
+	struct test_view_row row;
+	struct opener_parcel out;
+	int took;
+
+	test_view_row_at(openers, 1U, &row);
+	for (;;) {
+		took = opener_take(openers, row.context, &out);
+		if (took == 0)
+			break;
+		out.release(out.payload);
+	}
+}
+
+/* Runs both views until the second window's row holds delivery or not, as wanted. */
+static int
+test_view_wait_held(
+	struct view_openers *openers,
+	struct browser_view **views,
+	int want)
+{
+	struct test_view_row row;
+	int64_t deadline;
+
+	deadline = test_view_now_ms() + VIEW_STEP_TIMEOUT_MS;
+	while (test_view_now_ms() < deadline) {
+		browser_view_process(views[0]);
+		browser_view_process(views[1]);
+		test_view_row_at(openers, 1U, &row);
+		if (row.held == want)
+			return 1;
+		test_view_sleep_ms(1);
+	}
+	return 0;
+}
+
+/* Runs both views until the second window's row is in a state. */
+static int
+test_view_wait_state(
+	struct view_openers *openers,
+	struct browser_view **views,
+	int want)
+{
+	struct test_view_row row;
+	int64_t deadline;
+
+	deadline = test_view_now_ms() + VIEW_STEP_TIMEOUT_MS;
+	while (test_view_now_ms() < deadline) {
+		browser_view_process(views[0]);
+		browser_view_process(views[1]);
+		test_view_row_at(openers, 1U, &row);
+		if (row.state == want)
+			return 1;
+		test_view_sleep_ms(1);
+	}
+	return 0;
+}
+
+/* Loads a path of the test server into a view, with a number that keeps a cache from answering. */
+static int
+test_view_go(
+	struct browser_view *view,
+	unsigned short port,
+	const char *path)
+{
+	static unsigned round;
+	char url[256];
+	const char *join;
+
+	join = strchr(path, '?') != NULL ? "&" : "?";
+	round++;
+	snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s%sr=%u", (unsigned)port, path, join, round);
+	return browser_view_load(view, url);
+}
+
+/* Loads a path into the second view and runs until it is shown. */
+static int
+test_view_go_commit(
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port,
+	const char *path)
+{
+	unsigned committed;
+	int shown;
+	int error;
+
+	committed = probes[1].committed;
+	error = test_view_go(views[1], port, path);
+	if (error != 0)
+		return 0;
+	shown = test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+
+	/* The view thread tells the registry a little later. */
+	test_view_pump_ms(views[0], views[1], 60);
+	return shown;
+}
+
+/* Records a scenario with what the second window's row holds now. */
+static void
+test_view_moved(
+	struct view_openers *openers,
+	int passed,
+	const char *name)
+{
+	struct test_view_row row;
+
+	test_view_row_at(openers, 1U, &row);
+	test_view_check(passed, name, "held=%d state=%d posts=%zu nav=%d made=%d freed=%d",
+	    row.held, row.state, row.posts, row.has_nav,
+	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED), portable_atomic_load(&test_view_freed, PORTABLE_RELAXED));
+}
+
+/* The moves of a page that waits for a style sheet or a script: kept when it shows, dropped when it is left. */
+static void
+test_view_held_page(
+	struct view_openers *openers,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port,
+	const char *page)
+{
+	struct test_view_row row;
+	char name[96];
+	unsigned committed;
+	int freed;
+	int error;
+	int ok;
+
+	/* What is sent while it waits is delivered once it shows. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	committed = probes[1].committed;
+	error = test_view_go(views[1], port, page);
+	ok = ok && error == 0 && test_view_wait_held(openers, views, 1);
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	error |= test_view_send(openers, 1);
+	ok = ok && test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+	ok = ok && test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 100);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(name, sizeof(name), "moves: %s shows: the post and navigation stay", page);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 1U && row.has_nav == 1 &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, name);
+	test_view_drain(openers);
+
+	/* Stopped, what was sent for it goes, and the page before is reached again. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	error = test_view_go(views[1], port, page);
+	ok = ok && error == 0 && test_view_wait_held(openers, views, 1);
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	browser_view_stop(views[1]);
+	ok = ok && test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 50);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(name, sizeof(name), "moves: %s stopped: the post goes", page);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.state == (int)OPENER_LIVE && row.posts == 0U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed + 1, name);
+	test_view_drain(openers);
+
+	/* Replaced by another load before it shows. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	error = test_view_go(views[1], port, page);
+	ok = ok && error == 0 && test_view_wait_held(openers, views, 1);
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	ok = ok && test_view_go_commit(views, probes, port, "a.html") && test_view_wait_held(openers, views, 0);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(name, sizeof(name), "moves: %s replaced: the post goes", page);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 0U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed + 1, name);
+	test_view_drain(openers);
+
+	/* Left by going back before it shows. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	ok = ok && test_view_go_commit(views, probes, port, "b.html");
+	error = test_view_go(views[1], port, page);
+	ok = ok && error == 0 && test_view_wait_held(openers, views, 1);
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	committed = probes[1].committed;
+	ok = ok && browser_view_go(views[1], -1) == 0;
+	ok = ok && test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+	ok = ok && test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 100);
+	test_view_row_at(openers, 1U, &row);
+	snprintf(name, sizeof(name), "moves: %s left by back: the post goes", page);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 0U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed + 1, name);
+	test_view_drain(openers);
+}
+
+/* Moves two new windows through the loads that change whether the second one's row may be delivered to. */
+static void
+test_view_moves(
+	struct browser_instance *instance,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port)
+{
+	struct view_openers *openers;
+	struct test_view_row row;
+	unsigned committed;
+	unsigned stopped;
+	unsigned failed;
+	size_t bytes;
+	int freed;
+	int error;
+	int ok;
+
+	/* Two windows of one group: the first sends, the second moves. */
+	openers = instance->openers;
+	error = test_view_make(instance, &probes[0], &views[0]);
+	test_view_check(error == 0, "moves: create view 0", "error=%d", error);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	test_view_check(error == 0, "moves: create view 1", "error=%d", error);
+	test_view_one_group(openers);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, row.found && row.held == 1 && row.state == (int)OPENER_OPENING, "moves: new window: held, opening");
+
+	/* The first page is stopped while it waits for its script. */
+	error = test_view_go(views[1], port, "hold-script.html");
+	ok = error == 0 && test_view_wait_state(openers, views, (int)OPENER_LIVE);
+	browser_view_stop(views[1]);
+	ok = ok && test_view_wait_state(openers, views, (int)OPENER_OPENING);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && row.held == 1, "moves: hold-script.html first load stopped: held, opening");
+
+	/* The first page shows. */
+	ok = test_view_go_commit(views, probes, port, "a.html") && test_view_wait_held(openers, views, 0);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && row.held == 0 && row.state == (int)OPENER_LIVE, "moves: a.html shows: open to delivery");
+
+	/* A post to a shown page goes when another page takes its place. */
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	ok = test_view_go_commit(views, probes, port, "b.html") && test_view_wait_held(openers, views, 0);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 0U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed + 1, "moves: b.html loaded: the post to a.html goes");
+
+	/* The same when going back. */
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	committed = probes[1].committed;
+	ok = browser_view_go(views[1], -1) == 0;
+	ok = ok && test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+	test_view_pump_ms(views[0], views[1], 60);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 0U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed + 1, "moves: back: the post to b.html goes");
+
+	/* A page that waits for a style sheet, and one that waits for a script. */
+	test_view_held_page(openers, views, probes, port, "hold-sheet.html");
+	test_view_held_page(openers, views, probes, port, "hold-script.html");
+
+	/* An answer that shows nothing leaves the page, and its post. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	stopped = probes[1].stopped;
+	failed = probes[1].failed;
+	committed = probes[1].committed;
+	ok = ok && test_view_go(views[1], port, "204") == 0;
+	ok = ok && test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
+	test_view_pump_ms(views[0], views[1], 50);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 1U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: 204: the post stays");
+	test_view_drain(openers);
+
+	/* A load stopped before its answer. */
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	ok = test_view_go(views[1], port, "slow.html?wait=1") == 0;
+	test_view_pump_ms(views[0], views[1], 50);
+	browser_view_stop(views[1]);
+	test_view_pump_ms(views[0], views[1], 50);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 1U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: stopped before the answer: the post stays");
+	test_view_drain(openers);
+
+	/* A refused connection. */
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	stopped = probes[1].stopped;
+	failed = probes[1].failed;
+	committed = probes[1].committed;
+	ok = browser_view_load(views[1], "http://127.0.0.1:1/x") == 0;
+	ok = ok && test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
+	test_view_pump_ms(views[0], views[1], 50);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.posts == 1U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: refused connection: the post stays");
+	test_view_drain(openers);
+
+	/* A type with no viewer in this build. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	freed = portable_atomic_load(&test_view_freed, PORTABLE_RELAXED);
+	error = test_view_send(openers, 0);
+	stopped = probes[1].stopped;
+	failed = probes[1].failed;
+	committed = probes[1].committed;
+	ok = ok && test_view_go(views[1], port, "bad.pdf") == 0;
+	ok = ok && test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
+	test_view_pump_ms(views[0], views[1], 100);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.state == (int)OPENER_LIVE && row.posts == 1U &&
+	    portable_atomic_load(&test_view_freed, PORTABLE_RELAXED) == freed, "moves: bad.pdf: the post stays");
+	test_view_drain(openers);
+
+	/* A local file that is not there. */
+	error = test_view_send(openers, 0);
+	stopped = probes[1].stopped;
+	failed = probes[1].failed;
+	committed = probes[1].committed;
+	ok = browser_view_load(views[1], "/nonexistent/x.html") == 0;
+	ok = ok && test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
+	test_view_pump_ms(views[0], views[1], 50);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && error == 0 && row.held == 0 && row.state == (int)OPENER_LIVE,
+	    "moves: missing local file: open to delivery");
+	test_view_drain(openers);
+
+	/* A page replaced by its own script while it is parsed. */
+	ok = test_view_go_commit(views, probes, port, "a.html");
+	committed = probes[1].committed;
+	ok = ok && test_view_go(views[1], port, "self.html") == 0;
+	ok = ok && test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+	test_view_pump_ms(views[0], views[1], 900);
+	test_view_row_at(openers, 1U, &row);
+	test_view_moved(openers, ok && row.held == 0 && row.state == (int)OPENER_LIVE, "moves: self.html replaces itself: open to delivery");
+	test_view_drain(openers);
+
+	/* The windows close: nothing is left, and every payload was released. */
+	browser_view_destroy(views[0]);
+	browser_view_destroy(views[1]);
+	wb_mutex_lock(&openers->lock);
+
+	bytes = openers->total_bytes;
+
+	wb_mutex_unlock(&openers->lock);
+	test_view_check(test_view_openers_count(openers) == 0U && bytes == 0U &&
+	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED) == portable_atomic_load(&test_view_freed, PORTABLE_RELAXED),
+	    "moves: windows closed with nothing left", "rows=%zu bytes=%zu made=%d freed=%d",
+	    test_view_openers_count(openers), bytes,
+	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED), portable_atomic_load(&test_view_freed, PORTABLE_RELAXED));
+}
+
 /* Writes a complete HTTP response to a connected socket and ignores peer reset. */
 static void
 test_server_write_all(
@@ -365,7 +837,7 @@ test_server_handle(
 	const char *reply;
 	size_t length;
 	ssize_t got;
-	int delayed;
+	long long delay_ms;
 
 	/* Reads the request header (short non-blocking poll so a silent peer never stalls). */
 	got = read(client, request, sizeof(request) - 1U);
@@ -375,8 +847,8 @@ test_server_handle(
 	}
 	request[got] = '\0';
 
-	/* Selects the canned response matching the requested path. */
-	delayed = 0;
+	/* Selects the canned response matching the requested path, and how long it waits. */
+	delay_ms = 0LL;
 	reply = resp_a;
 	length = sizeof(resp_a) - 1U;
 	if (strstr(request, "GET /b.html") != NULL) {
@@ -388,11 +860,28 @@ test_server_handle(
 	} else if (strstr(request, "GET /slow.html") != NULL) {
 		reply = resp_b;
 		length = sizeof(resp_b) - 1U;
-		delayed = 1;
+		delay_ms = strstr(request, "GET /slow.html?wait=1") != NULL ? VIEW_SERVER_HOLD_MS : VIEW_SERVER_DELAY_MS;
+	} else if (strstr(request, "GET /slow.css?wait=1") != NULL) {
+		reply = server->held_css;
+		length = strlen(server->held_css);
+		delay_ms = VIEW_SERVER_HOLD_MS;
 	} else if (strstr(request, "GET /slow.css") != NULL) {
 		reply = resp_slow_css;
 		length = sizeof(resp_slow_css) - 1U;
-		delayed = 1;
+		delay_ms = VIEW_SERVER_DELAY_MS;
+	} else if (strstr(request, "GET /slow.js") != NULL) {
+		reply = server->slow_js;
+		length = strlen(server->slow_js);
+		delay_ms = VIEW_SERVER_HOLD_MS;
+	} else if (strstr(request, "GET /hold-sheet.html") != NULL) {
+		reply = server->hold_sheet;
+		length = strlen(server->hold_sheet);
+	} else if (strstr(request, "GET /hold-script.html") != NULL) {
+		reply = server->hold_script;
+		length = strlen(server->hold_script);
+	} else if (strstr(request, "GET /self.html") != NULL) {
+		reply = server->self_page;
+		length = strlen(server->self_page);
 	} else if (strstr(request, "GET /204") != NULL) {
 		reply = resp_204;
 		length = sizeof(resp_204) - 1U;
@@ -402,9 +891,9 @@ test_server_handle(
 	}
 
 	/* Queues delayed replies when capacity allows, else answers immediately. */
-	if (delayed && server->pending_count < VIEW_SERVER_PENDING_MAX) {
+	if (delay_ms != 0LL && server->pending_count < VIEW_SERVER_PENDING_MAX) {
 		server->pending[server->pending_count].fd = client;
-		server->pending[server->pending_count].ready_ms = test_view_now_ms() + VIEW_SERVER_DELAY_MS;
+		server->pending[server->pending_count].ready_ms = test_view_now_ms() + delay_ms;
 		server->pending[server->pending_count].response = reply;
 		server->pending[server->pending_count].length = length;
 		server->pending_count++;
@@ -489,6 +978,13 @@ test_server_start(
 	}
 	server->port = ntohs(address.sin_port);
 
+	/* The pages that wait, built once so their lengths are counted. */
+	test_server_reply(server->hold_sheet, "text/html", "<link rel=stylesheet href=/slow.css?wait=1><p>x</p>");
+	test_server_reply(server->hold_script, "text/html", "<script src=/slow.js></script><p>x</p>");
+	test_server_reply(server->self_page, "text/html", "<script>location.replace('/b.html?self')</script><script src=/slow.js></script>");
+	test_server_reply(server->slow_js, "text/javascript", "1+1;");
+	test_server_reply(server->held_css, "text/css", "body { margin: 0; }");
+
 	/* Starts the single server thread. */
 	error = wb_thread_start("opener-srv", WB_SCRIPT_STACK_32, test_server_run, server, &server->thread);
 	if (error != 0) {
@@ -496,6 +992,18 @@ test_server_start(
 		return error;
 	}
 	return 0;
+}
+
+/* Writes a response no cache keeps into a buffer of VIEW_SERVER_REPLY_MAX bytes. */
+static void
+test_server_reply(
+	char *reply,
+	const char *type,
+	const char *body)
+{
+	snprintf(reply, VIEW_SERVER_REPLY_MAX,
+	    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+	    type, strlen(body), body);
 }
 
 /* Stops and joins the loopback HTTP server. */
@@ -518,7 +1026,10 @@ main(
 	struct browser_instance *instance;
 	struct browser_view *views[2];
 	struct test_view_probe probes[2];
+	struct test_view_row first_row;
+	struct test_view_row second_row;
 	char url[256];
+	size_t total;
 	size_t rows;
 	unsigned i;
 	unsigned idx;
@@ -555,6 +1066,9 @@ main(
 	}
 	rows = test_view_openers_count(instance->openers);
 	test_view_check(rows == 0U, "view: empty registry before views", "rows=%zu", rows);
+
+	/* The loads that change what a window's row may be delivered to, on two windows of their own. */
+	test_view_moves(instance, views, probes, server.port);
 
 	/* Creates two own-thread views in the same instance. */
 	error = test_view_make(instance, &probes[0], &views[0]);
@@ -636,7 +1150,7 @@ main(
 	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
 	    "view: HTTP 204 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
 
-	/* 5. Broken PDF 200 times across both views. */
+	/* 5. A type with no viewer 200 times across both views: the load ends without making a page. */
 	ok_count = 0U;
 	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
 		idx = i & 1U;
@@ -649,13 +1163,40 @@ main(
 			ok_count++;
 	}
 	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
-	    "view: broken PDF 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+	    "view: a type with no viewer 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* A load that fails, 200 times: each window stays open to delivery. */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		before_s = probes[idx].stopped;
+		before_f = probes[idx].failed;
+		before_c = probes[idx].committed;
+		error = browser_view_load(views[idx], "/nonexistent/x.html");
+		if (error == 0 && test_view_wait_load_end(views[idx], &probes[idx], before_s, before_f, before_c, views[idx ^ 1U]))
+			ok_count++;
+	}
+	test_view_pump_ms(views[0], views[1], 100);
+	test_view_row_at(instance->openers, 0U, &first_row);
+	test_view_row_at(instance->openers, 1U, &second_row);
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && first_row.held == 0 && first_row.state == (int)OPENER_LIVE &&
+	    second_row.held == 0 && second_row.state == (int)OPENER_LIVE,
+	    "view: missing local file 200 times", "ok=%u held=%d,%d state=%d,%d",
+	    ok_count, first_row.held, second_row.held, first_row.state, second_row.state);
 
 	/* Destroys the long-lived pair and checks that the registry drops to zero rows. */
 	browser_view_destroy(views[0]);
 	browser_view_destroy(views[1]);
 	rows = test_view_openers_count(instance->openers);
-	test_view_check(rows == 0U, "view: registry empty after closing initial pair", "rows=%zu", rows);
+	wb_mutex_lock(&instance->openers->lock);
+
+	total = instance->openers->total_bytes;
+
+	wb_mutex_unlock(&instance->openers->lock);
+	test_view_check(rows == 0U && total == 0U &&
+	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED) == portable_atomic_load(&test_view_freed, PORTABLE_RELAXED),
+	    "view: registry empty after closing initial pair", "rows=%zu bytes=%zu made=%d freed=%d", rows, total,
+	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED), portable_atomic_load(&test_view_freed, PORTABLE_RELAXED));
 
 	/* 6. Create and close two views in the shared instance 200 times (mixing loaded and mid-load closes). */
 	ok_count = 0U;
@@ -747,6 +1288,14 @@ void *opener_test_realloc(void *pointer, size_t size);
 /* Shared ring of recently published window numbers for concurrent workers. */
 #define TEST_SHARED_NUMBERS	32U
 
+/* Threads and rounds of the navigation stress test. */
+#define TEST_HAMMER_SENDERS	4U
+#define TEST_HAMMER_WINDOWS	4U
+#define TEST_HAMMER_ROUNDS	2000U
+
+/* The mark a live window of the navigation stress test carries, cleared once it left. */
+#define TEST_HAMMER_MARK	0x77a1U
+
 /* Total check and failure counters for the current test run. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -807,6 +1356,42 @@ struct test_race_payload {
 	int freed;
 };
 
+/* A window of the navigation stress test, which the ring callback is given. */
+struct test_hammer_window {
+	struct test_hammer *shared;
+	unsigned mark;
+};
+
+/*
+ * Shared state of the navigation stress test.  The ring counters are plain: the
+ * registry rings only under its lock, which TSan holds it to.
+ */
+struct test_hammer {
+	struct view_openers *openers;
+	struct test_hammer_window parent;
+	uint64_t numbers[TEST_HAMMER_WINDOWS];
+	int stop;
+	unsigned rings;
+	unsigned stray_rings;
+	int made;
+	int freed;
+	int posts;
+	int navigations;
+	int takes;
+	int errors;
+};
+
+/* Per-thread argument of the navigation stress test. */
+struct test_hammer_worker {
+	struct test_hammer *shared;
+	unsigned index;
+};
+
+/* The payload of one parcel of the navigation stress test. */
+struct test_hammer_payload {
+	struct test_hammer *shared;
+};
+
 #ifdef OPENER_TEST_ALLOC
 /* Allocation countdown for deterministic fault injection (0 means fail next, < 0 disables). */
 static int test_alloc_fail_in = -1;
@@ -834,6 +1419,12 @@ static void test_race_remember(struct test_race_shared *shared, uint64_t number)
 static uint64_t test_race_pick(struct test_race_shared *shared, uint32_t *rng);
 static void test_race_thread(void *argument);
 static void test_concurrency(void);
+static void test_hammer_ring(void *context);
+static void test_hammer_release(void *payload);
+static void test_hammer_sender(void *argument);
+static void test_hammer_take(struct test_hammer *shared, struct test_hammer_window *window);
+static void test_hammer_child(void *argument);
+static void test_navigation_concurrency(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -846,6 +1437,8 @@ static void test_allocation_failures(void);
 static size_t test_openers_row_count(struct view_openers *openers);
 static size_t test_openers_total_bytes(struct view_openers *openers);
 static void test_internal_closing_and_group_filter(void);
+static size_t test_openers_post_volume(struct view_openers *openers, const struct test_view_ctx *view, size_t *count);
+static void test_internal_navigation_bytes(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -940,6 +1533,9 @@ main(
 #elif defined(OPENER_TEST_INTERNALS)
 	/* Runs internal state, CLOSING, and group-mismatch delivery checks. */
 	test_internal_closing_and_group_filter();
+
+	/* Runs the checks of the bytes a remembered navigation holds against the instance limit. */
+	test_internal_navigation_bytes();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
 	test_reservation_and_drop();
@@ -949,6 +1545,9 @@ main(
 	test_limits();
 	test_release_all_paths();
 	test_concurrency();
+
+	/* Runs windows that come and go while other threads post and navigate to them. */
+	test_navigation_concurrency();
 #endif
 
 	/* Reports the summary line and exit status. */
@@ -2005,6 +2604,209 @@ test_concurrency(void)
 	    "race: every allocated payload released exactly once", "created=%d released=%d",
 	    shared.created_count, shared.release_count);
 }
+
+/* Counts a wake under the registry lock and flags one for a window that left. */
+static void
+test_hammer_ring(
+	void *context)
+{
+	struct test_hammer_window *window;
+
+	/* A plain increment: the registry's lock is what orders these. */
+	window = context;
+	if (window->mark != TEST_HAMMER_MARK)
+		window->shared->stray_rings++;
+	window->shared->rings++;
+}
+
+/* Counts one released payload and frees it. */
+static void
+test_hammer_release(
+	void *payload)
+{
+	struct test_hammer_payload *item;
+
+	/* A second release of the same payload is a use after free, which the sanitizers report. */
+	item = payload;
+	portable_atomic_fetch_add(&item->shared->freed, 1, PORTABLE_RELAXED);
+	free(item);
+}
+
+/* Posts and navigates to the windows that come and go, one navigation for four posts. */
+static void
+test_hammer_sender(
+	void *argument)
+{
+	struct test_hammer_worker *worker;
+	struct test_hammer *shared;
+	struct test_hammer_payload *item;
+	struct opener_parcel parcel;
+	uint64_t number;
+	unsigned round;
+	int navigate;
+	int stop;
+	int error;
+
+	/* Runs until the windows are done. */
+	worker = argument;
+	shared = worker->shared;
+	for (round = worker->index;; round++) {
+		stop = portable_atomic_load(&shared->stop, PORTABLE_ACQUIRE);
+		if (stop != 0)
+			break;
+
+		/* A parcel of 64 bytes for one of the windows' latest numbers. */
+		item = malloc(sizeof(*item));
+		if (item == NULL) {
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			break;
+		}
+		item->shared = shared;
+		portable_atomic_fetch_add(&shared->made, 1, PORTABLE_RELAXED);
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.bytes = 64U;
+		parcel.payload = item;
+		parcel.release = test_hammer_release;
+		number = portable_atomic_load(&shared->numbers[round % TEST_HAMMER_WINDOWS], PORTABLE_ACQUIRE);
+		navigate = round % 5U == 4U;
+		if (navigate)
+			error = opener_send(shared->openers, &shared->parent, number, &parcel);
+		else
+			error = opener_post(shared->openers, &shared->parent, number, &parcel);
+
+		/* A gone window and a full queue are the only refusals. */
+		if (error == 0 && navigate)
+			portable_atomic_fetch_add(&shared->navigations, 1, PORTABLE_RELAXED);
+		else if (error == 0)
+			portable_atomic_fetch_add(&shared->posts, 1, PORTABLE_RELAXED);
+		else if (error != ENOENT && error != ENOBUFS)
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+	}
+}
+
+/* Takes four items of a window's queues, releasing each. */
+static void
+test_hammer_take(
+	struct test_hammer *shared,
+	struct test_hammer_window *window)
+{
+	struct opener_parcel out;
+	unsigned step;
+	int took;
+
+	for (step = 0U; step < 4U; step++) {
+		took = opener_take(shared->openers, window, &out);
+		if (took == 0)
+			continue;
+		portable_atomic_fetch_add(&shared->takes, 1, PORTABLE_RELAXED);
+		out.release(out.payload);
+	}
+}
+
+/* Opens a window again and again, changes its documents, and leaves. */
+static void
+test_hammer_child(
+	void *argument)
+{
+	struct test_hammer_worker *worker;
+	struct test_hammer *shared;
+	struct test_hammer_window *window;
+	uint64_t number;
+	unsigned round;
+	int error;
+
+	worker = argument;
+	shared = worker->shared;
+	for (round = 0U; round < TEST_HAMMER_ROUNDS; round++) {
+		/* A reservation whose number the senders see at once. */
+		error = opener_reserve(shared->openers, &shared->parent, &number);
+		if (error != 0) {
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			continue;
+		}
+		portable_atomic_store(&shared->numbers[worker->index], number, PORTABLE_RELEASE);
+		window = calloc(1U, sizeof(*window));
+		if (window == NULL) {
+			opener_drop(shared->openers, number);
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			break;
+		}
+		window->shared = shared;
+		window->mark = TEST_HAMMER_MARK;
+		error = opener_enter(shared->openers, number, test_hammer_ring, window);
+		if (error != 0)
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+
+		/* A first document, one that is lost before it shows, and another that shows. */
+		opener_publish(shared->openers, window);
+		opener_shown(shared->openers, window);
+		test_hammer_take(shared, window);
+		opener_publish(shared->openers, window);
+		opener_lost(shared->openers, window, 1);
+		test_hammer_take(shared, window);
+		opener_publish(shared->openers, window);
+		opener_shown(shared->openers, window);
+		test_hammer_take(shared, window);
+
+		/* No wake can come after leave, so the mark is cleared and the window freed. */
+		opener_leave(shared->openers, window);
+		window->mark = 0U;
+		free(window);
+	}
+}
+
+/* Runs four senders against four windows that come and go, under ASan and TSan as the other tests. */
+static void
+test_navigation_concurrency(void)
+{
+	struct test_hammer shared;
+	struct test_hammer_worker workers[TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS];
+	struct wb_thread threads[TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS];
+	unsigned total;
+	unsigned i;
+	int error;
+
+	/* A parent window that is shown, so it may reserve and send. */
+	memset(&shared, 0, sizeof(shared));
+	memset(threads, 0, sizeof(threads));
+	error = view_openers_create(&shared.openers);
+	test_check(error == 0, "hammer: create registry", "error=%d", error);
+	shared.parent.shared = &shared;
+	shared.parent.mark = TEST_HAMMER_MARK;
+	error = opener_enter(shared.openers, 0U, test_hammer_ring, &shared.parent);
+	test_check(error == 0, "hammer: parent enter", "error=%d", error);
+	opener_publish(shared.openers, &shared.parent);
+	opener_shown(shared.openers, &shared.parent);
+
+	/* The senders first, then the windows. */
+	total = TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS;
+	for (i = 0U; i < total; i++) {
+		workers[i].shared = &shared;
+		workers[i].index = i < TEST_HAMMER_SENDERS ? i : i - TEST_HAMMER_SENDERS;
+		error = wb_thread_start("opener-hammer", WB_SCRIPT_STACK_32,
+		    i < TEST_HAMMER_SENDERS ? test_hammer_sender : test_hammer_child, &workers[i], &threads[i]);
+		if (error != 0)
+			break;
+	}
+	test_check(i == total, "hammer: started the threads", "started=%u", i);
+
+	/* The windows end, then the senders are told to. */
+	for (i = TEST_HAMMER_SENDERS; i < total; i++)
+		wb_thread_join(&threads[i]);
+	portable_atomic_store(&shared.stop, 1, PORTABLE_RELEASE);
+	for (i = 0U; i < TEST_HAMMER_SENDERS; i++)
+		wb_thread_join(&threads[i]);
+	opener_leave(shared.openers, &shared.parent);
+	view_openers_destroy(shared.openers);
+
+	/* Only the allowed refusals, no late wake, every payload released, and every kind of step taken. */
+	test_check(shared.errors == 0 && shared.stray_rings == 0U, "hammer: no unexpected error or late wake",
+	    "errors=%d stray=%u", shared.errors, shared.stray_rings);
+	test_check(shared.made == shared.freed, "hammer: every payload released once", "made=%d freed=%d", shared.made, shared.freed);
+	test_check(shared.posts > 0 && shared.navigations > 0 && shared.takes > 0 && shared.rings > 0U,
+	    "hammer: posts, navigations, takes and wakes all happened",
+	    "posts=%d navigations=%d takes=%d rings=%u", shared.posts, shared.navigations, shared.takes, shared.rings);
+}
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -2304,6 +3106,144 @@ test_internal_closing_and_group_filter(void)
 	    "internal: zero rows and zero bytes after all leave",
 	    "rows=%zu bytes=%zu", test_openers_row_count(openers), test_openers_total_bytes(openers));
 
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Reads one row's queued post bytes and count under the registry lock (test-only helper). */
+static size_t
+test_openers_post_volume(
+	struct view_openers *openers,
+	const struct test_view_ctx *view,
+	size_t *count)
+{
+	const struct opener_window *row;
+	size_t bytes;
+
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, view);
+	bytes = row->post_bytes;
+	*count = row->post_count;
+
+	wb_mutex_unlock(&openers->lock);
+	return bytes;
+}
+
+/* Verifies that a remembered navigation's bytes count against the instance limit with the queued posts. */
+static void
+test_internal_navigation_bytes(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child[2];
+	struct opener_window *row;
+	struct test_token t[10];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t number[2];
+	uint64_t reserved;
+	const size_t mega = (size_t)1024U * 1024U;
+	size_t count;
+	size_t bytes;
+	size_t i;
+	int rings;
+	int error;
+	int second;
+	int took;
+
+	/* A parent and two children of one group, each shown. */
+	memset(&parent, 0, sizeof(parent));
+	memset(child, 0, sizeof(child));
+	for (i = 0U; i < 10U; i++)
+		test_token_init(&t[i], (int)(900U + i), 1);
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	for (i = 0U; i < 2U; i++) {
+		(void)opener_reserve(openers, &parent, &number[i]);
+		(void)opener_enter(openers, number[i], test_fake_ring, &child[i]);
+		opener_publish(openers, &child[i]);
+		opener_shown(openers, &child[i]);
+	}
+
+	/* A navigation within the limit adds its bytes to the total and to no row's post volume. */
+	parcel = test_make_parcel(&t[0], 100U * mega);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	bytes = test_openers_post_volume(openers, &child[0], &count);
+	test_check(error == 0 && test_openers_total_bytes(openers) == 100U * mega && bytes == 0U && count == 0U,
+	    "nav: a navigation counts against the instance total only",
+	    "error=%d total=%zu post_bytes=%zu count=%zu", error, test_openers_total_bytes(openers), bytes, count);
+
+	/* What does not fit beside it is refused, navigation and post alike, and wakes nobody. */
+	rings = child[1].ring_count;
+	parcel = test_make_parcel(&t[1], 157U * mega);
+	error = opener_send(openers, &parent, number[1], &parcel);
+	parcel = test_make_parcel(&t[2], 157U * mega);
+	second = opener_post(openers, &parent, number[1], &parcel);
+	test_check(error == ENOBUFS && second == ENOBUFS && t[1].releases == 1 && t[2].releases == 1 &&
+	    test_openers_total_bytes(openers) == 100U * mega && child[1].ring_count == rings,
+	    "nav: what exceeds the total beside it is refused",
+	    "send=%d post=%d rel=%d,%d total=%zu rings=%d", error, second, t[1].releases, t[2].releases,
+	    test_openers_total_bytes(openers), child[1].ring_count - rings);
+
+	/* A replacement counts without the one it replaces. */
+	parcel = test_make_parcel(&t[3], 256U * mega);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	test_check(error == 0 && t[0].releases == 1 && test_openers_total_bytes(openers) == 256U * mega,
+	    "nav: a replacement may fill the whole total",
+	    "error=%d rel=%d total=%zu", error, t[0].releases, test_openers_total_bytes(openers));
+
+	/* A replacement that does not fit leaves the earlier one where it was. */
+	parcel = test_make_parcel(&t[4], 256U * mega + 1U);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	bytes = test_openers_total_bytes(openers);
+	took = opener_take(openers, &child[0], &out);
+	test_check(error == ENOBUFS && t[4].releases == 1 && bytes == 256U * mega && took == 1 && out.payload == &t[3] &&
+	    test_openers_total_bytes(openers) == 0U,
+	    "nav: a refused replacement keeps the earlier navigation",
+	    "error=%d rel=%d total=%zu took=%d after=%zu", error, t[4].releases, bytes, took, test_openers_total_bytes(openers));
+	if (took == 1)
+		out.release(out.payload);
+
+	/* A dropped reservation gives its navigation's bytes back. */
+	(void)opener_reserve(openers, &parent, &reserved);
+	parcel = test_make_parcel(&t[5], 10U * mega);
+	(void)opener_send(openers, &parent, reserved, &parcel);
+	opener_drop(openers, reserved);
+	test_check(t[5].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a dropped reservation gives the bytes back", "rel=%d total=%zu", t[5].releases, test_openers_total_bytes(openers));
+
+	/* A window that leaves gives its navigation's bytes back. */
+	parcel = test_make_parcel(&t[6], 20U * mega);
+	(void)opener_send(openers, &parent, number[1], &parcel);
+	opener_leave(openers, &child[1]);
+	test_check(t[6].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a window that leaves gives the bytes back", "rel=%d total=%zu", t[6].releases, test_openers_total_bytes(openers));
+
+	/* A navigation of another group is dropped by take, and its bytes go back. */
+	parcel = test_make_parcel(&t[7], 30U * mega);
+	(void)opener_send(openers, &parent, number[0], &parcel);
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, &child[0]);
+	row->group = 999U;
+
+	wb_mutex_unlock(&openers->lock);
+	took = opener_take(openers, &child[0], &out);
+	test_check(took == 0 && t[7].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a navigation of another group gives the bytes back",
+	    "took=%d rel=%d total=%zu", took, t[7].releases, test_openers_total_bytes(openers));
+
+	/* A window that is gone is told so before the size is judged. */
+	parcel = test_make_parcel(&t[8], 256U * mega + 1U);
+	error = opener_send(openers, &parent, number[1], &parcel);
+	test_check(error == ENOENT && t[8].releases == 1, "nav: a gone window comes before the size", "error=%d rel=%d", error, t[8].releases);
+
+	opener_leave(openers, &child[0]);
+	opener_leave(openers, &parent);
 	test_release_probe = NULL;
 	view_openers_destroy(openers);
 }

@@ -948,10 +948,9 @@ shell_tab_destroy(
 	struct shell_open *open;
 	struct shell_tab **link;
 
-	/* A drag taken from its page has no view to tell; the views are compared before this one is gone. */
+	/* A drag taken from its page, or over it, is told of it no more; the views are compared before this one is gone. */
 	state = tab->window;
-	if (state->drag.view == tab->view)
-		shell_drag_forget(&state->drag);
+	shell_drag_view_gone(&state->drag, tab->view);
 
 	/* The view, with its page, its history, its threads and its network. */
 	browser_view_destroy(tab->view);

@@ -55,6 +55,7 @@ static struct df_mount *load_mounts(size_t *count);
 static const struct df_mount *find_mount(const struct df_mount *mounts, size_t count, const char *path);
 static const struct df_mount *find_device(const struct df_mount *mounts, size_t count, const struct stat *status);
 static int report(const char *name, const char *figures_path, const char *mount_point, unsigned long long unit);
+static void print_sanitized(const char *text, size_t min_width);
 static int units(unsigned long long blocks, unsigned long long fragment, unsigned long long unit, unsigned long long *converted);
 static unsigned capacity(unsigned long long used, unsigned long long available);
 static void usage(void);
@@ -366,8 +367,38 @@ report(
 	/* Used is what is not free; the capacity is rounded up. */
 	used = total - free_space;
 	percent = capacity(used, available);
-	printf("%-16s %10llu %10llu %10llu %7u%% %s\n", name, total, used, available, percent, mount_point);
+	print_sanitized(name, 16U);
+	printf(" %10llu %10llu %10llu %7u%% ", total, used, available, percent);
+	print_sanitized(mount_point, 0U);
+	putchar('\n');
 	return 0;
+}
+
+/* Prints text while replacing ASCII control bytes (< 0x20 or 0x7f) with '?'. */
+static void
+print_sanitized(
+	const char *text,
+	size_t min_width)
+{
+	size_t count;
+	unsigned char ch;
+
+	/* Replaces every control byte so df output cannot inject terminal escapes. */
+	count = 0U;
+	while (text[count] != '\0') {
+		ch = (unsigned char)text[count];
+		if (ch < 0x20U || ch == 0x7fU)
+			putchar('?');
+		else
+			putchar((int)ch);
+		count++;
+	}
+
+	/* Pads shorter filesystem names on the right to preserve column alignment. */
+	while (count < min_width) {
+		putchar(' ');
+		count++;
+	}
 }
 
 /*

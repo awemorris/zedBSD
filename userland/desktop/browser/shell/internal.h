@@ -1133,23 +1133,26 @@ void shell_clipboard_fail(struct shell_clipboard *clipboard, struct kl_window *w
 void shell_clipboard_drop(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view);
 
 /*
- * The drag one of the window's pages started (drag.c): the view it was taken
- * from (NULL: none), whether the drag over the window is that one, whether
- * the view was told it is over its page, and the page's last answer
- * (BROWSER_DRAG_*).
+ * The drags over the window (drag.c): the view the drag one of its pages
+ * started was taken from (NULL: none), whether the drag over the window is
+ * that one; the view told of the drag over its page, the page's own drag or
+ * one from outside (NULL: none), on_page saying it is over it now; and the
+ * page's last answer (BROWSER_DRAG_*).
  */
 struct shell_drag {
 	struct browser_view *view;
 	int own;
+	struct browser_view *over;
 	int on_page;
 	unsigned answer;
 };
 
-/* The drags of the window's pages (drag.c). */
+/* The drags over the window (drag.c). */
 int shell_drag_begin(struct shell_drag *drag, struct kl_window *window, struct browser_view *view, const struct browser_drag *wanted);
 void shell_drag_input(struct shell_drag *drag, struct kl_window *window, struct browser_view *under, const struct shell_event *event, float y, uint32_t modifiers);
 void shell_drag_answer(struct shell_drag *drag, struct kl_window *window, const struct browser_view *view, unsigned action);
 void shell_drag_forget(struct shell_drag *drag);
+void shell_drag_view_gone(struct shell_drag *drag, const struct browser_view *view);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);

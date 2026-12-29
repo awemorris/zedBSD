@@ -611,6 +611,16 @@ spin_unlock_irqrestore(
 }
 
 /*
+ * Accepts the waiter hand-off mark, which these tests do not observe.
+ */
+void
+mutex_set_fair(
+	void *mutex)
+{
+	(void)mutex;
+}
+
+/*
  * Initializes a kernel mutex stub and notes the namespace transaction gate.
  */
 int

@@ -73,6 +73,7 @@ static int spi_status_wait(struct cs42l43 *codec, uint32_t mask);
 static int spi_setup_locked(struct cs42l43 *codec);
 static int spi_select(struct cs42l43 *codec, unsigned cs);
 static int spi_deselect(struct cs42l43 *codec, unsigned cs);
+static int spi_release_held(struct cs42l43 *codec);
 static int spi_write_phase(struct cs42l43 *codec, const uint8_t *tx, size_t length);
 static int spi_read_phase(struct cs42l43 *codec, uint8_t *rx, size_t length);
 static uint32_t spi_word_pack(const uint8_t *bytes, size_t count);
@@ -180,6 +181,11 @@ cs42l43_spi_transfer(
 	/* The caller keeps the bus for the whole transfer. */
 	ACE_ASSERT_HELD(&codec->spi_mutex);
 
+	/* An amplifier an earlier transfer left selected would take this frame for the rest of that one. */
+	error = spi_release_held(codec);
+	if (error != 0)
+		return error;
+
 	/* Raises the chip select of the amplifier. */
 	error = spi_select(codec, cs);
 	if (error != 0)
@@ -193,8 +199,15 @@ cs42l43_spi_transfer(
 	if (error == 0 && rx_len != 0U)
 		error = spi_read_phase(codec, rx, rx_len);
 
-	/* The chip select is released after a failure too, so the amplifier does not stay selected. */
+	/*
+	 * The chip select is released after a failure too, so the amplifier
+	 * does not stay selected.  A codec that left the bus does not take the
+	 * release, and one that comes back without a reset still has the
+	 * select asserted, so the release stays owed.
+	 */
 	release = spi_deselect(codec, cs);
+	if (release == 0)
+		codec->spi_held &= ~(1U << cs);
 	if (error == 0)
 		error = release;
 
@@ -368,6 +381,9 @@ spi_setup_locked(
 	if (error != 0)
 		return error;
 
+	/* Both selects are released by the writes above. */
+	codec->spi_held = 0;
+
 	/* Enables the master. */
 	error = spi_write(codec, CS42L43_REG_BLOCK_EN2, CS42L43_SPI_MSTR_EN);
 	if (error != 0)
@@ -397,6 +413,8 @@ spi_select(
 		if (error != 0)
 			return error;
 
+		/* The write may be taken even when it fails, so the release is owed from here. */
+		codec->spi_held |= 1U << cs;
 		error = spi_write(codec, CS42L43_REG_GPIO_CTRL1, codec->spi_gpio & ~CS42L43_GPIO1_LVL);
 		if (error != 0)
 			return error;
@@ -410,6 +428,8 @@ spi_select(
 	if (error != 0)
 		return error;
 
+	/* The write may be taken even when it fails, so the release is owed from here. */
+	codec->spi_held |= 1U << cs;
 	error = spi_write(codec, CS42L43_REG_SPI_CONFIG2, CS42L43_SPI_SS_FRC);
 	if (error != 0)
 		return error;
@@ -444,6 +464,34 @@ spi_deselect(
 		return error;
 
 	/* Succeeded: the second amplifier is released. */
+	return 0;
+}
+
+/*
+ * Releases the chip selects that earlier transfers could not release.
+ */
+static int
+spi_release_held(
+	struct cs42l43 *codec)
+{
+	unsigned cs;
+	int error;
+
+	/* Releases each select that is owed; one that fails again stays owed. */
+	for (cs = 0;
+	     cs < SPI_CS_COUNT;
+	     cs++) {
+		if ((codec->spi_held & (1U << cs)) == 0U)
+			continue;
+
+		error = spi_deselect(codec, cs);
+		if (error != 0)
+			return error;
+
+		codec->spi_held &= ~(1U << cs);
+	}
+
+	/* Succeeded: no amplifier is selected. */
 	return 0;
 }
 

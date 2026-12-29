@@ -119,6 +119,7 @@ enum front_kind {
 	FRONT_FULLSCREEN,
 	FRONT_CLIPBOARD,
 	FRONT_VISIBLE,
+	FRONT_DRAG_OFFER,
 	FRONT_DRAG_OVER,
 	FRONT_DRAG_LEAVE,
 	FRONT_DRAG_DROP,
@@ -207,6 +208,8 @@ struct front_item {
 	size_t path_count;
 	struct bind_clipboard_data *clipboard;
 	struct browser_open_request *open;
+	/* A drag from outside, copied with its lists and bytes in one block. */
+	struct browser_drop *drop;
 	int64_t pushed_us;
 	int64_t stamp_us;
 };
@@ -392,6 +395,7 @@ static int front_idle(struct view_front *front);
 static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
+static struct browser_drop *front_drop_copy(const struct browser_drop *drop);
 static void front_show(struct view_front *front, int visible);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
@@ -1065,6 +1069,29 @@ view_front_cancel_press(
 		return error;
 
 	/* Succeeded: the cancel is queued. */
+	return 0;
+}
+
+/* Queues a copy of what a drag from outside brings (browser_view_drag_offer); the files are not taken yet. */
+int
+view_front_drag_offer(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_DRAG_OFFER;
+	item.drop = front_drop_copy(drop);
+	if (item.drop == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the offer is queued. */
 	return 0;
 }
 
@@ -2983,6 +3010,12 @@ front_execute(
 	case FRONT_CANCEL_PRESS:
 		error = browser_view_cancel_press(view);
 		break;
+	case FRONT_DRAG_OFFER:
+		/* A new drag's first answer is told. */
+		if (item->drop->type_count != 0U)
+			front->drag_answered = ~0U;
+		error = browser_view_drag_offer(view, item->drop);
+		break;
 	case FRONT_DRAG_OVER:
 		error = browser_view_drag_over(view, (float)item->x, (float)item->y, item->modifiers, (unsigned)item->number);
 		break;
@@ -4243,6 +4276,65 @@ front_note_free(
 	note->image = NULL;
 }
 
+/* Copies a drag from outside into one block: the record, the list of names, the items, then the names and the bytes; NULL for no room. */
+static struct browser_drop *
+front_drop_copy(
+	const struct browser_drop *drop)
+{
+	struct browser_drop *copy;
+	struct browser_clipboard_item *items;
+	const char **types;
+	char *bytes;
+	size_t size;
+	size_t length;
+	size_t index;
+
+	/* How much the whole takes. */
+	size = sizeof(*copy) + drop->type_count * sizeof(types[0]) + drop->count * sizeof(items[0]);
+	for (index = 0; index < drop->type_count; index++)
+		size += strlen(drop->types[index]) + 1U;
+	for (index = 0; index < drop->count; index++)
+		size += strlen(drop->items[index].type) + 1U + drop->items[index].length;
+
+	/* The block. */
+	copy = malloc(size);
+	if (copy == NULL)
+		return NULL;
+	memset(copy, 0, sizeof(*copy));
+	types = (const char **)(copy + 1);
+	items = (struct browser_clipboard_item *)(types + drop->type_count);
+	bytes = (char *)(items + drop->count);
+	copy->types = types;
+	copy->type_count = drop->type_count;
+	copy->items = items;
+	copy->count = drop->count;
+
+	/* The names of the types. */
+	for (index = 0; index < drop->type_count; index++) {
+		length = strlen(drop->types[index]) + 1U;
+		memcpy(bytes, drop->types[index], length);
+		types[index] = bytes;
+		bytes += length;
+	}
+
+	/* The items, each with its name and its bytes. */
+	for (index = 0; index < drop->count; index++) {
+		length = strlen(drop->items[index].type) + 1U;
+		memcpy(bytes, drop->items[index].type, length);
+		items[index].type = bytes;
+		bytes += length;
+		length = drop->items[index].length;
+		if (length != 0U)
+			memcpy(bytes, drop->items[index].data, length);
+		items[index].data = bytes;
+		items[index].length = length;
+		bytes += length;
+	}
+
+	/* Succeeded: the copy. */
+	return copy;
+}
+
 /* Lets an entry's strings go. */
 static void
 front_item_free(
@@ -4264,6 +4356,8 @@ front_item_free(
 	item->clipboard = NULL;
 	free(item->open);
 	item->open = NULL;
+	free(item->drop);
+	item->drop = NULL;
 	item->text = NULL;
 	item->code = NULL;
 	item->typed = NULL;

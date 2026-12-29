@@ -62,7 +62,6 @@ static const char *online_bar_program(void);
 static int online_bar_has_program(void);
 static unsigned online_bar_actual_on(const struct kl_backend_online_status *status);
 static unsigned online_bar_switch_on(uint64_t now);
-static int online_bar_in_icon(struct kwl_server *server, unsigned slot, int32_t x, int32_t y);
 static void online_bar_activate(struct kwl_server *server, unsigned slot);
 static void online_bar_step_busy(uint64_t now, int *dirty);
 static void online_bar_arm_timer(struct kwl_server *server);
@@ -154,6 +153,10 @@ kwl_online_bar_tick(
 			dirty = 1;
 		}
 
+		/* The popup takes the lists and the answers. */
+		if (error == 0 && changed != 0U)
+			kwl_cloud_bar_changed(server, changed);
+
 		while (kl_backend_online_status_take_pause(online_bar_state.watch, &pause_error) != 0) {
 			if (pause_error != 0) {
 				online_bar_state.switch_pending = 0U;
@@ -201,6 +204,7 @@ kwl_online_bar_draw_icon(
 	const float *ink)
 {
 	float colour[4];
+	float accent[4];
 	int32_t middle;
 	unsigned icon;
 	unsigned switch_on;
@@ -216,6 +220,12 @@ kwl_online_bar_draw_icon(
 
 	middle = top + KWL_GLASS_BAR_MIDDLE;
 	memcpy(colour, ink, sizeof(colour));
+
+	/* While the popup is open, a pale back of the accent behind the icon it opened from. */
+	if (kwl_cloud_open_output() == server->view_output) {
+		kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 0.28f, accent);
+		glass_draw_solid(server, command, (float)(x - 5), (float)(middle - 14), (float)online_bar_state.icon_width, 28.0f, 7.0f, accent);
+	}
 
 	switch_on = online_bar_switch_on(kwl_milliseconds());
 	if (switch_on == 0U || online_bar_state.status.running == 0U) {
@@ -252,7 +262,7 @@ kwl_online_bar_button(
 	if (server == NULL || state == 0U || button != KWL_BUTTON_LEFT)
 		return 0;
 
-	inside = online_bar_in_icon(server, server->pointer_output, server->pointer_x, server->pointer_y);
+	inside = kwl_online_bar_in_icon(server, server->pointer_output, server->pointer_x, server->pointer_y);
 	if (inside == 0)
 		return 0;
 
@@ -387,17 +397,15 @@ kwl_online_bar_panel_switch(
 }
 
 /*
- * Opens the Cloud Settings page when the user activates the Cloud Storage
- * row body from the status panel.
+ * Opens the second level of Cloud Storage on an output's bar when the user
+ * activates the Cloud Storage row of the status panel.
  */
 void
 kwl_online_bar_panel_open(
-	struct kwl_server *server)
+	struct kwl_server *server,
+	unsigned slot)
 {
-	int error;
-
-	error = kwl_spawn(server, KEILAND_BINDIR "/settings cloud", NULL, NULL);
-	printf("KWL ONLINE settings error=%d\n", error);
+	kwl_cloud_open(server, slot);
 }
 
 /*
@@ -416,6 +424,62 @@ kwl_online_bar_close(
 	saved_program = online_bar_state.program;
 	memset(&online_bar_state, 0, sizeof(online_bar_state));
 	online_bar_state.program = saved_program;
+}
+
+/* Gives the watcher of the cloud daemon, NULL while there is no cloud storage. */
+struct kl_backend_online_status_watch *
+kwl_online_bar_watch(
+	void)
+{
+	return online_bar_state.watch;
+}
+
+/* Gives where the icon was last drawn on an output's bar.  Returns 0 when it was not. */
+int
+kwl_online_bar_icon_place(
+	unsigned slot,
+	int32_t *x,
+	int32_t *top,
+	int32_t *width)
+{
+	int placed;
+
+	placed = kwl_plane_placed(&online_bar_state.icons, slot, x, top);
+	if (placed == 0)
+		return 0;
+	*width = online_bar_state.icon_width;
+
+	/* Succeeded: the icon's place. */
+	return 1;
+}
+
+/* Tests whether a pointer position hits the recorded cloud icon rectangle. */
+int
+kwl_online_bar_in_icon(
+	struct kwl_server *server,
+	unsigned slot,
+	int32_t x,
+	int32_t y)
+{
+	int32_t icon_x;
+	int32_t top;
+	int placed;
+	int shown;
+
+	shown = kwl_online_bar_width(server);
+	if (shown == 0)
+		return 0;
+
+	placed = kwl_plane_placed(&online_bar_state.icons, slot, &icon_x, &top);
+	if (placed == 0)
+		return 0;
+
+	if (x < icon_x || x >= icon_x + online_bar_state.icon_width)
+		return 0;
+	if (y < top + 3 || y >= top + 3 + online_bar_state.icon_height)
+		return 0;
+
+	return 1;
 }
 
 /* Returns the configured cloudsync executable path. */
@@ -471,42 +535,13 @@ online_bar_switch_on(
 	return actual;
 }
 
-/* Tests whether a pointer position hits the recorded cloud icon rectangle. */
-static int
-online_bar_in_icon(
-	struct kwl_server *server,
-	unsigned slot,
-	int32_t x,
-	int32_t y)
-{
-	int32_t icon_x;
-	int32_t top;
-	int placed;
-	int shown;
-
-	shown = kwl_online_bar_width(server);
-	if (shown == 0)
-		return 0;
-
-	placed = kwl_plane_placed(&online_bar_state.icons, slot, &icon_x, &top);
-	if (placed == 0)
-		return 0;
-
-	if (x < icon_x || x >= icon_x + online_bar_state.icon_width)
-		return 0;
-	if (y < top + 3 || y >= top + 3 + online_bar_state.icon_height)
-		return 0;
-
-	return 1;
-}
-
 /* Single activation entry point for clicking the bar cloud icon. */
 static void
 online_bar_activate(
 	struct kwl_server *server,
 	unsigned slot)
 {
-	kwl_status_panel_open(server, slot);
+	kwl_cloud_open(server, slot);
 }
 
 /* Applies 2-second start and 1-second linger hysteresis to the busy icon state. */

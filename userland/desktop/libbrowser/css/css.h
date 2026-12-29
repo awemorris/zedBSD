@@ -311,6 +311,9 @@ struct css_value;
 #define CSS_GRADIENT_BOTTOM	4
 #define CSS_GRADIENT_LEFT	8
 
+/* How deep cross-fades of gradients are nested at most: one of two plain gradients is 1 deep. */
+#define CSS_GRADIENT_FADES	8
+
 /*
  * Where a color stop is: not given, in pixels, a percentage of the gradient
  * line, in ems (until the font size is known), an angle in degrees (a conic
@@ -327,11 +330,12 @@ enum css_gradient_unit {
 	CSS_GRADIENT_AT_LENGTH
 };
 
-/* The kinds of gradient. */
+/* The kinds of gradient: the three gradient functions, and a cross-fade of two gradients. */
 enum css_gradient_kind {
 	CSS_GRADIENT_LINEAR,
 	CSS_GRADIENT_RADIAL,
-	CSS_GRADIENT_CONIC
+	CSS_GRADIENT_CONIC,
+	CSS_GRADIENT_CROSS_FADE
 };
 
 /*
@@ -420,6 +424,8 @@ enum css_gradient_legacy_flag {
  * and top edges.
  * The stops of a conic gradient are in degrees (CSS_GRADIENT_AT_DEGREES) or
  * percentages of a turn; the others' are lengths or percentages.
+ * Cross-fade: it has no stops (count is 0) and points to the two gradients it
+ * mixes.
  */
 struct css_gradient {
 	int kind;
@@ -453,6 +459,11 @@ struct css_gradient {
 	float scale;
 	/* Authoring flags for -webkit- gradients (enum css_gradient_legacy_flag); also fills trailing padding. */
 	unsigned legacy_flags;
+	/* A cross-fade only: the two gradients mixed, the second's share (0 to 1), and how many cross-fades deep it is (1 for one of plain gradients). */
+	const struct css_gradient *fade_from;
+	const struct css_gradient *fade_to;
+	float fade_share;
+	unsigned fade_depth;
 };
 
 /*
@@ -2032,6 +2043,51 @@ struct css_text_target {
 };
 
 /*
+ * The properties whose color a style keeps the written space of (struct css_spaced_color), the inherited ones first: those
+ * before CSS_COLOR_SLOT_INHERITED_END pass to the children.
+ */
+enum css_color_slot {
+	CSS_COLOR_SLOT_COLOR,
+	CSS_COLOR_SLOT_TEXT_EMPHASIS,
+	CSS_COLOR_SLOT_TEXT_FILL,
+	CSS_COLOR_SLOT_TEXT_STROKE,
+	CSS_COLOR_SLOT_ACCENT,
+	CSS_COLOR_SLOT_CARET,
+	CSS_COLOR_SLOT_FILL,
+	CSS_COLOR_SLOT_STROKE,
+	CSS_COLOR_SLOT_INHERITED_END,
+	CSS_COLOR_SLOT_BACKGROUND = CSS_COLOR_SLOT_INHERITED_END,
+	CSS_COLOR_SLOT_BORDER_TOP,
+	CSS_COLOR_SLOT_BORDER_RIGHT,
+	CSS_COLOR_SLOT_BORDER_BOTTOM,
+	CSS_COLOR_SLOT_BORDER_LEFT,
+	CSS_COLOR_SLOT_OUTLINE,
+	CSS_COLOR_SLOT_COLUMN_RULE,
+	CSS_COLOR_SLOT_TEXT_DECORATION,
+	CSS_COLOR_SLOT_STOP,
+	CSS_COLOR_SLOT_FLOOD,
+	CSS_COLOR_SLOT_LIGHTING,
+	CSS_COLOR_SLOTS
+};
+
+/*
+ * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
+ * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
+ * between the styles of the same list and never changed.
+ */
+struct css_spaced_color {
+	const struct css_spaced_color *next;
+	/* The property's slot (enum css_color_slot) and the 8-bit color it draws with: a node whose color is not the style's is stale. */
+	int slot;
+	uint32_t packed;
+	/* The space (enum css_color_space), a bit for each missing component (bit 3 the alpha), the components in the space, the alpha. */
+	int space;
+	unsigned none;
+	double c[3];
+	double alpha;
+};
+
+/*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
@@ -2269,6 +2325,8 @@ struct css_style {
 	unsigned current_shadows;
 	unsigned current_filters;
 	unsigned current_backdrops;
+	/* The colors written in a space of their own, or NULL (their computed values are written in it). */
+	const struct css_spaced_color *spaced_colors;
 
 	/* The colors. */
 	uint32_t color;
@@ -2852,6 +2910,11 @@ int css_mask_legacy_words(const uint16_t *units, size_t length, struct wb_units 
 int css_number_serialize(const uint16_t *units, size_t length, int integers, int zero_lengths, struct wb_units *out, int *handled);
 int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
+/*
+ * Writes the computed text of a style's color (the property's slot, the 8-bit color it has, whether that is currentcolor) in
+ * the space it was written in, when the style has it (*handled 1); otherwise nothing is written.
+ */
+int css_computed_spaced_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
