@@ -24,16 +24,20 @@
 #define ADOPTION_OUTER_LIMIT	8
 #define ADOPTION_INNER_LIMIT	3
 
+/* The open-element count past which new nodes attach to the current node's parent. */
+#define PARSER_DEPTH_LIMIT	512U
+
 static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct html_parser *p);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
-static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, struct dom_node **before);
+static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, size_t depth, struct dom_node **before);
 static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
+static void parser_clear_open(struct html_parser *p);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_set_formatting(struct html_parser *p, size_t index, struct dom_element *element);
@@ -702,7 +706,7 @@ html_parser_abort(
 
 	/* A parse still on the C stack empties the stack when it returns. */
 	if (p->run_depth == 0)
-		wb_vector_clear(&p->open);
+		parser_clear_open(p);
 }
 
 /*
@@ -1004,10 +1008,18 @@ tb_push(
 {
 	int error;
 
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
 	/* Pushes it; running out of memory stops the parse. */
 	error = wb_vector_push(&p->open, &element);
-	if (error != 0)
+	if (error != 0) {
 		parser_nomem(p);
+		return;
+	}
+
+	/* Records the open tag so scope checks skip walking the stack when none is open. */
+	p->open_tags[element->tag]++;
 }
 
 /*
@@ -1017,11 +1029,17 @@ void
 tb_pop(
 	struct html_parser *p)
 {
+	struct dom_element *current;
+
 	/* An empty stack has nothing to pop. */
 	if (p->open.count == 0)
 		return;
 
-	/* Forgets the current node. */
+	/* Removes the current node from the stack and its per-tag open count. */
+	current = tb_current(p);
+	assert(current->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[current->tag] > 0U);
+	p->open_tags[current->tag]--;
 	wb_vector_pop(&p->open);
 }
 
@@ -1079,9 +1097,14 @@ tb_remove_open(
 	found = tb_open_index(p, element, &index);
 	if (!found)
 		return;
+
+	/* Drops the element from the stack and its per-tag open count. */
+	assert(element->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[element->tag] > 0U);
 	items = p->open.items;
 	memmove(&items[index], &items[index + 1U], (p->open.count - index - 1U) * sizeof(*items));
 	p->open.count--;
+	p->open_tags[element->tag]--;
 }
 
 /*
@@ -1145,6 +1168,14 @@ tb_in_scope(
 	struct dom_element *element;
 	size_t index;
 	int boundary;
+
+	/* A tag number outside the known range cannot be on the stack. */
+	if (tag < 0 || tag >= DOM_TAG_COUNT)
+		return 0;
+
+	/* Skips the walk when no open element carries the tag in any namespace. */
+	if (p->open_tags[tag] == 0U)
+		return 0;
 
 	/* Walks from the current node up until the element or a boundary of the scope. */
 	index = p->open.count;
@@ -1623,14 +1654,22 @@ tb_insert_element(
 	int ns)
 {
 	struct dom_element *element;
+	int is_void;
+	int stays_open;
 
 	/* Creates the element. */
 	element = tb_create_element(p, token, ns);
 	if (element == NULL)
 		return NULL;
 
+	/* Void elements pop right after insertion, so only non-void elements count toward staying open. */
+	is_void = dom_element_is_void(element);
+	stays_open = 1;
+	if (is_void)
+		stays_open = 0;
+
 	/* Inserts it and makes it the current node. */
-	tb_insert_node(p, &element->node, NULL);
+	tb_insert_node(p, &element->node, NULL, stays_open);
 	tb_push(p, element);
 
 	/* An open details closes when another of its name group is open already. */
@@ -1665,21 +1704,31 @@ tb_insert_html_tag(
 
 /*
  * Inserts a node at the appropriate place for inserting a node, with an
- * optional override target, applying foster parenting.
+ * optional override target, applying foster parenting and the tree depth
+ * limit (stays_open is nonzero when the node remains on the open stack).
  */
 void
 tb_insert_node(
 	struct html_parser *p,
 	struct dom_node *node,
-	struct dom_element *override)
+	struct dom_element *override,
+	int stays_open)
 {
 	struct dom_node *parent;
 	struct dom_node *before;
+	size_t depth;
+
+	/* Counts the open elements including this node when it will stay open. */
+	depth = p->open.count;
+	if (stays_open)
+		depth++;
 
 	/* Finds the place and inserts there. */
-	parent = parser_insertion_parent(p, override, &before);
+	parent = parser_insertion_parent(p, override, depth, &before);
 	if (parent == NULL)
 		return;
+
+	/* Links the node at the resolved position. */
 	parser_insert_before(parent, node, before);
 }
 
@@ -1703,8 +1752,8 @@ tb_insert_characters(
 	if (length == 0)
 		return;
 
-	/* Finds the place; a document takes no text. */
-	parent = parser_insertion_parent(p, NULL, &before);
+	/* Finds the place; text never lifts above the current node, and a document takes no text. */
+	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL || parent->type == DOM_DOCUMENT)
 		return;
 
@@ -1749,11 +1798,11 @@ tb_insert_comment(
 		return;
 	}
 
-	/* Puts it where it goes. */
+	/* Puts it where it goes; a comment never stays on the open stack. */
 	if (parent != NULL) {
 		parser_insert_before(parent, comment, NULL);
 	} else {
-		tb_insert_node(p, comment, NULL);
+		tb_insert_node(p, comment, NULL, 0);
 	}
 }
 
@@ -2016,7 +2065,7 @@ tb_reconstruct_formatting(
 		clone = parser_clone_element(p, entries[index].element);
 		if (clone == NULL)
 			return;
-		tb_insert_node(p, &clone->node, NULL);
+		tb_insert_node(p, &clone->node, NULL, 1);
 		tb_push(p, clone);
 		entries = p->formatting.items;
 		entries[index].element = clone;
@@ -2239,7 +2288,9 @@ tb_adoption_agency(
 		/* Detaches the last node from its parent before inserting it into the common ancestor. */
 		if (last_node->node.parent != NULL)
 			dom_remove(&last_node->node);
-		tb_insert_node(p, &last_node->node, common_ancestor);
+
+		/* Inserts the moved subtree into the common ancestor without lifting. */
+		tb_insert_node(p, &last_node->node, common_ancestor, 1);
 
 		/* A new formatting element takes the furthest block's children and goes into it. */
 		clone = parser_clone_element(p, formatting_element);
@@ -2442,7 +2493,7 @@ tb_stop(
 	struct html_parser *p)
 {
 	/* Pops everything and stops. */
-	wb_vector_clear(&p->open);
+	parser_clear_open(p);
 	p->stopped = 1;
 }
 
@@ -2561,7 +2612,7 @@ parser_run(
 	/* The outermost run empties the stack of an aborted parse. */
 	p->run_depth--;
 	if (p->aborted && p->run_depth == 0)
-		wb_vector_clear(&p->open);
+		parser_clear_open(p);
 
 	/* Running out of memory is the one failure. */
 	if (p->failed)
@@ -2758,13 +2809,15 @@ parser_is_implied(
 
 /*
  * Finds the appropriate place for inserting a node: the parent, and the
- * child to insert before (NULL for the end).  Applies foster parenting and
+ * child to insert before (NULL for the end).  Applies foster parenting,
+ * lifts nodes past the depth limit to the current node's parent, and
  * redirects a template to its contents.
  */
 static struct dom_node *
 parser_insertion_parent(
 	struct html_parser *p,
 	struct dom_element *override,
+	size_t depth,
 	struct dom_node **before)
 {
 	int is_element;
@@ -2802,8 +2855,16 @@ parser_insertion_parent(
 		}
 	}
 
-	/* Without foster parenting the target takes the node at its end. */
+	/* Without foster parenting the target takes the node at its end, or its parent does past the depth limit. */
 	if (!foster) {
+		/* Lifts deep non-override insertions to the target's parent (never NULL or a Document). */
+		if (override == NULL &&
+		    depth > PARSER_DEPTH_LIMIT + 1U &&
+		    target->node.parent != NULL &&
+		    target->node.parent->type != DOM_DOCUMENT)
+			return target->node.parent;
+
+		/* Redirects a template target to its contents fragment. */
 		parent = parser_template_contents(&target->node);
 		return parent;
 	}
@@ -2864,9 +2925,12 @@ tb_intended_document(
 	struct dom_node *parent;
 	struct dom_node *before;
 
-	parent = parser_insertion_parent(p, NULL, &before);
+	/* Resolves the intended parent without depth lifting to pick the owner document. */
+	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL)
 		return p->document;
+
+	/* Reports the intended parent's document. */
 	return parent->document;
 }
 
@@ -2890,6 +2954,16 @@ parser_template_contents(
 	return parent;
 }
 
+/* Empties the stack of open elements and zeroes its per-tag counts. */
+static void
+parser_clear_open(
+	struct html_parser *p)
+{
+	/* Clears both the stack and the per-tag counts that shadow it. */
+	wb_vector_clear(&p->open);
+	memset(p->open_tags, 0, sizeof(p->open_tags));
+}
+
 /* Replaces the element at a place of the stack. */
 static void
 parser_set_open(
@@ -2897,6 +2971,18 @@ parser_set_open(
 	size_t index,
 	struct dom_element *element)
 {
+	struct dom_element *previous;
+
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
+	/* Moves the per-tag open count from the replaced element to the new one. */
+	previous = tb_open_at(p, index);
+	assert(previous->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[previous->tag] > 0U);
+	p->open_tags[previous->tag]--;
+	p->open_tags[element->tag]++;
+
 	/* Stores the element there. */
 	*(struct dom_element **)wb_vector_at(&p->open, index) = element;
 }
@@ -2911,6 +2997,9 @@ parser_insert_open(
 	struct dom_element **items;
 	int error;
 
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
 	/* Grows the stack by one, then shifts and stores. */
 	error = wb_vector_push(&p->open, &element);
 	if (error != 0) {
@@ -2918,10 +3007,11 @@ parser_insert_open(
 		return;
 	}
 
-	/* Shifts the elements below the place down and stores the element. */
+	/* Shifts the elements below the place down, stores the element and records its open tag. */
 	items = p->open.items;
 	memmove(&items[index + 1U], &items[index], (p->open.count - index - 1U) * sizeof(*items));
 	items[index] = element;
+	p->open_tags[element->tag]++;
 }
 
 /* Replaces the element at a place of the list of active formatting elements. */

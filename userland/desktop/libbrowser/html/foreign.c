@@ -317,6 +317,7 @@ tb_insert_foreign(
 	struct vm_string *local_name;
 	struct vm_cell *element_root;
 	const char *renamed;
+	int stays_open;
 	int error;
 
 	/* SVG element names get their capitals back. */
@@ -355,8 +356,13 @@ tb_insert_foreign(
 	/* Gives it the adjusted attributes. */
 	foreign_add_attributes(p, element, token, ns);
 
+	/* A self-closing foreign tag pops immediately and does not remain open. */
+	stays_open = 1;
+	if (token->raw->self_closing)
+		stays_open = 0;
+
 	/* Inserts it; a self-closing tag is closed at once.  The tree holds it from here. */
-	tb_insert_node(p, &element->node, NULL);
+	tb_insert_node(p, &element->node, NULL, stays_open);
 	vm_heap_remove_root(p->heap, &element_root);
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
 		tb_image_inserted(p, element);
