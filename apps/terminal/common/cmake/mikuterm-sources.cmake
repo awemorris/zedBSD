@@ -63,7 +63,9 @@ set(MIKUTERM_COMMON_RDP_SOURCES
 	${MIKUTERM_COMMON_DIR}/rdp-thread.c
 	${MIKUTERM_COMMON_DIR}/netdisp-proto.c
 	${MIKUTERM_COMMON_DIR}/netdisp-sink.c
-	${MIKUTERM_COMMON_DIR}/netdisp-tab.c)
+	${MIKUTERM_COMMON_DIR}/netdisp-tab.c
+	${MIKUTERM_ROOT}/userland/desktop/librdp/rdp-tls.c
+	${MIKUTERM_ROOT}/userland/desktop/librdp/rdp-known.c)
 
 set(MIKUTERM_COMMON_MEDIA_SOURCES
 	${MIKUTERM_COMMON_DIR}/rdp-media.c)

@@ -139,6 +139,7 @@ rdpd_ps2_to_hid_usage(
 		case 0x53U: return 0x4CU; /* Delete */
 		case 0x5BU: return 0xE3U; /* Left GUI */
 		case 0x5CU: return 0xE7U; /* Right GUI */
+		case 0x5DU: return 0x65U; /* Application */
 		default: return 0x00U;
 		}
 	}

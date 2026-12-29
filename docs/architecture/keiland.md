@@ -1506,11 +1506,11 @@ Passwords are not saved: the desktop has no store of secrets for its application
 | Shared part | Where | Used by |
 | --- | --- | --- |
 | The list of saved connections and `[domain\]user@host:port` | `apps/terminal/common/rdp-hosts.c` | `rdp`, the terminal |
-| The remembered certificates' file format, without I/O | `librdp/rdp-known.[ch]` | `rdp` |
-| TLS and the judgement of the certificate | `librdp/rdp-tls.[ch]` | `rdp`, DisplaySync TV |
+| The remembered certificates' file format, without I/O | `librdp/rdp-known.[ch]` | `rdp`, the terminal |
+| TLS and the judgement of the certificate | `librdp/rdp-tls.[ch]` | `rdp`, the terminal, DisplaySync TV |
 | The session thread | `rdp/rdp-client.c` | `rdp`, DisplaySync TV (which does not check: it connects with a user made for that one connection) |
 
-The terminal's RDP tab has its own connection thread and does not check certificates yet. The clients' tables from evdev keys to scancodes (`rdp/input.c`, the terminal's `rdp-tab.c`) are separate and hold the same rows.
+The terminal's RDP tab (`apps/terminal/common/rdp-thread.c`, `ssh-thread.c`) probes the server's TLS certificate on the launch screen before recalling or asking for a password, stores accepted fingerprints in `rdp/known_hosts`, refuses a changed certificate, and verifies the accepted pin again in its worker thread (DisplaySync target mode skips the certificate judgement). The clients' tables from evdev keys to scancodes (`rdp/input.c`, the terminal's `rdp-tab.c`) are separate and hold the same rows.
 
 ## Login, sessions and the lock screen on zedBSD
 

@@ -27,6 +27,23 @@ static void test_rdp_tab_view(void);
 static void test_rdp_h264sw_decoder(void);
 static void test_rdp_launch_screen(void);
 
+/* Stand-in for monotonic microsecond clock in host unit test. */
+uint64_t
+kl_clock_us(void)
+{
+	return 0U;
+}
+
+/* Stand-in for cursor visibility referenced by rdp-tab's view ops. */
+void
+terminal_window_set_cursor_hidden(
+	struct terminal_window *window,
+	int hidden)
+{
+	(void)window;
+	(void)hidden;
+}
+
 /* Stub for kl_app_post in host unit test without full display loop. */
 int
 kl_app_post(
@@ -118,6 +135,7 @@ test_rdp_tab_view(
 	struct rdp_tab *tab;
 	uint32_t frame[4 * 4];
 	uint32_t canvas[8 * 8];
+	uint32_t wide_canvas[12 * 8];
 	char title[64];
 	struct terminal_view_state vst;
 	struct terminal_picture_event ev;
@@ -130,17 +148,29 @@ test_rdp_tab_view(
 	assert(tab->connection.ops->view != NULL);
 	tab->connection.ops->view->title(&tab->connection, title, sizeof(title));
 	assert(strcmp(title, "RDP: 10.0.2.2") == 0);
-	for (i = 0U; i < 16U; i++)
-		frame[i] = 0xFF112233U;
 
-	assert(rdp_tab_put_frame(tab, frame, 4U, 4U) == 0);
+	/* Before any frame arrives, draw fills the view with the initial background. */
 	memset(&vst, 0, sizeof(vst));
 	assert(tab->connection.ops->view->draw(&tab->connection, &vst, canvas,
 					       8U, 8U) == 0);
-	assert(canvas[0] == 0xFF112233U);
+	assert(canvas[0] == 0xFF181C20U);
 	assert(canvas[7 * 8 + 7] == 0xFF181C20U);
 
-	/* Tests keyboard, text, and mouse input translation. */
+	/* Once a 4x4 frame arrives, a 1:1 canvas fills completely and a wider one letterboxes. */
+	for (i = 0U; i < 16U; i++)
+		frame[i] = 0xFF112233U;
+	assert(rdp_tab_put_frame(tab, frame, 4U, 4U) == 0);
+	assert(tab->connection.ops->view->draw(&tab->connection, &vst, wide_canvas,
+					       12U, 8U) == 0);
+	assert(wide_canvas[0] == 0xFF000000U);
+	assert(wide_canvas[2] == 0xFF112233U);
+	assert(wide_canvas[11] == 0xFF000000U);
+	assert(tab->connection.ops->view->draw(&tab->connection, &vst, canvas,
+					       8U, 8U) == 0);
+	assert(canvas[0] == 0xFF112233U);
+	assert(canvas[7 * 8 + 7] == 0xFF112233U);
+
+	/* Tests keyboard and mapped mouse input translation. */
 	memset(&ev, 0, sizeof(ev));
 	ev.kind = TERMINAL_PICTURE_KEY;
 	ev.code = 30U;
@@ -152,11 +182,25 @@ test_rdp_tab_view(
 	ev.kind = TERMINAL_PICTURE_BUTTON;
 	ev.code = 0x110U;
 	ev.pressed = 1;
+	ev.x = 4;
+	ev.y = 2;
+	tab->connection.ops->view->input(&tab->connection, &ev);
+	assert(rdp_tab_take_input(tab, &in) == 1);
+	assert(in.kind == RDP_TAB_IN_MOUSE && in.flags == RDP_PTR_FLAG_MOVE &&
+	       in.x == 2U && in.y == 1U);
+	assert(rdp_tab_take_input(tab, &in) == 1);
+	assert(in.kind == RDP_TAB_IN_MOUSE &&
+	       in.flags == (RDP_PTR_FLAG_BUTTON1 | RDP_PTR_FLAG_DOWN) &&
+	       in.x == 2U && in.y == 1U);
+
+	/* Out-of-bounds pointer coordinates clamp to the remote framebuffer edge. */
 	ev.x = 120;
 	ev.y = 240;
 	tab->connection.ops->view->input(&tab->connection, &ev);
 	assert(rdp_tab_take_input(tab, &in) == 1);
-	assert(in.kind == RDP_TAB_IN_MOUSE && in.x == 120U && in.y == 240U);
+	assert(in.kind == RDP_TAB_IN_MOUSE && in.x == 3U && in.y == 3U);
+	assert(rdp_tab_take_input(tab, &in) == 1);
+	assert(in.kind == RDP_TAB_IN_MOUSE && in.x == 3U && in.y == 3U);
 
 	/* Tests resize queueing. */
 	assert(tab->connection.ops->resize(&tab->connection, 80U, 24U, 800U,

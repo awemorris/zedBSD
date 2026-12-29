@@ -1348,6 +1348,7 @@ ps2_to_evdev(
 		case 0x53U: return 111U;
 		case 0x5BU: return 125U;
 		case 0x5CU: return 126U;
+		case 0x5DU: return 127U;
 		default: return 0U;
 		}
 	}

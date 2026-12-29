@@ -179,6 +179,7 @@ rdp_tab_release(
 	refs = --tab->references;
 	kl_mutex_unlock(&tab->lock);
 	if (refs == 0U) {
+		kl_socket_waker_close(tab->waker);
 		kl_mutex_destroy(&tab->lock);
 		free(tab->pixels);
 		free(tab);
