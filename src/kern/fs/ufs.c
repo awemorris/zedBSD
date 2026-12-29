@@ -881,6 +881,8 @@ struct ufs_j3 {
 	 * journal lock, read without it.
 	 */
 	int ordered_pages;
+	/* The times a seal found a line in use where zeroes were to be written; atomic. */
+	uint64_t seal_zero_busy;
 	/*
 	 * The closer of the transaction a close is making (close_kind, set by
 	 * j3_commit() for the close it makes, J3_CLOSE_OTHER otherwise) and of
@@ -1841,6 +1843,7 @@ static void j3_ordered_wait_zeroing(struct ufs_j3 *j3, uint64_t sector, uint64_t
 static uint32_t j3_ordered_unwritten_map(const struct ufs_j3 *j3, uint64_t sector, uint64_t sectors);
 static uint32_t ufs_unwritten_map(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors);
 static void ufs_unwritten_find(struct ufs_mount_state *ms, uint64_t sector, uint64_t sectors, uint64_t *skip, uint64_t *length);
+static void j3_ordered_line_busy(struct mount *mountp, struct ufs_j3 *j3);
 static void j3_ordered_settle_all(struct ufs_j3 *j3, uint64_t sector, uint64_t count);
 static void j3_ordered_writeback_begin(struct ufs_j3 *j3, uint64_t sector, uint64_t count, struct inode_data_extent *extent);
 static void j3_ordered_write(struct ufs_mount_state *ms, struct mount *mountp, int try_lock);
@@ -26950,6 +26953,26 @@ ufs_unwritten_find(
 	mutex_unlock(&j3->lock);
 }
 
+/*
+ * Counts a seal that found a line in use where the zeroes of new blocks were
+ * to go, which the blocks of a page run no data reached should not have, and
+ * says so once.
+ */
+static void
+j3_ordered_line_busy(
+	struct mount *mountp,
+	struct ufs_j3 *j3)
+{
+	uint64_t times;
+
+	/* Counts the busy line and logs the first occurrence. */
+	times = __atomic_add_fetch(&j3->seal_zero_busy, 1U, __ATOMIC_RELAXED);
+	if (times == 1U) {
+		kern_logf("ufs: %s: zeroes could not be written over new blocks whose cache lines are in use\n",
+			  mountp->m_disk->d_name);
+	}
+}
+
 /* Settles the pages of both transactions' runs a range of sectors touches; under the journal lock. */
 static void
 j3_ordered_settle_all(
@@ -27202,8 +27225,10 @@ j3_zero_batch_start(
 	disk = mountp->m_disk;
 	ufs_sector_blocks(disk, sector, count, &block, &blocks);
 	error = buf_direct_prepare(disk, block, blocks, 1);
-	if (error == EBUSY)
+	if (error == EBUSY) {
+		j3_ordered_line_busy(mountp, j3);
 		return 0;
+	}
 	if (error != 0)
 		return error;
 
@@ -27439,8 +27464,10 @@ j3_ordered_zero(
 	/* Brings the cache's lines over the pages in line with the disk, and drops them. */
 	ufs_sector_blocks(mountp->m_disk, sector, count, &block, &blocks);
 	error = buf_direct_prepare(mountp->m_disk, block, blocks, 1);
-	if (error == EBUSY)
+	if (error == EBUSY) {
+		j3_ordered_line_busy(mountp, j3);
 		return 0;
+	}
 	if (error != 0)
 		return error;
 
@@ -31767,6 +31794,8 @@ j3_gate_setup(
 	j3->reclaim_stop = 0;
 	j3->read_poisoned = 0;
 	j3->clean_written = 0;
+	j3->ordered_pages = 0;
+	j3->seal_zero_busy = 0;
 }
 
 /*
@@ -32931,6 +32960,17 @@ j3_close(
 		while (pending && error == 0) {
 			error = j3_commit_now(ms, mountp);
 			pending = j3_commit_pending(j3);
+		}
+
+		/*
+		 * A last commit that fails leaves new blocks that neither data nor
+		 * zeroes reached, and the tables that say which go with the journal:
+		 * the volume reads nothing more, as after j3_discard().
+		 */
+		if (error != 0) {
+			j3->read_poisoned = 1;
+			kern_logf("ufs: %s: the last commit failed; the volume is not read any more\n",
+				  mountp->m_disk->d_name);
 		}
 	} else if (!commit && j3->ranges != NULL) {
 		j3_unpin_ranges(mountp, j3->ranges, j3->range_count, j3->sequence);

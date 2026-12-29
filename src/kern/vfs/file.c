@@ -4265,9 +4265,17 @@ file_io_allocation_undo(
 	if (inode == NULL || inode->i_op == NULL || inode->i_op->truncate == NULL)
 		return;
 	error = inode->i_op->truncate(inode, old_size);
-	if (error != 0)
+	if (error != 0) {
 		kern_logf("file: a write that failed after allocating could not cut its file back (error %d)\n",
 		    error);
+
+		/*
+		 * The file ends where it did all the same, so that no block the
+		 * write never filled lies inside it.
+		 */
+		if (inode->i_size > old_size)
+			inode->i_size = old_size;
+	}
 }
 
 /*
