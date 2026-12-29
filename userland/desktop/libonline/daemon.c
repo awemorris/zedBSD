@@ -1450,6 +1450,12 @@ daemon_apply_pause_state(
 		(void)pthread_mutex_lock(&d->state_lock);
 		old_paused = w->paused;
 		w->paused = new_paused;
+		if (w->missing == 0 && w->broken == 0) {
+			if (new_paused != 0)
+				(void)snprintf(w->phase, sizeof(w->phase), "paused");
+			else if (old_paused != 0)
+				(void)snprintf(w->phase, sizeof(w->phase), "waiting");
+		}
 		(void)pthread_mutex_unlock(&d->state_lock);
 
 		if (old_paused == 0 && new_paused != 0) {
@@ -1970,6 +1976,24 @@ daemon_adopt_directory(
 	return 0;
 }
 
+/* Initializes a worker condition variable using CLOCK_MONOTONIC deadlines. */
+static void
+daemon_init_mono_cond(
+	pthread_cond_t *cond)
+{
+	pthread_condattr_t attr;
+
+	if (pthread_condattr_init(&attr) == 0) {
+		if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0) {
+			(void)pthread_cond_init(cond, &attr);
+			(void)pthread_condattr_destroy(&attr);
+			return;
+		}
+		(void)pthread_condattr_destroy(&attr);
+	}
+	(void)pthread_cond_init(cond, NULL);
+}
+
 /* Creates a brand new account directory atomically via temp dir -> account.json -> rename. */
 static int
 daemon_create_account_dir(
@@ -2021,7 +2045,7 @@ daemon_create_account_dir(
 	w->paused = daemon_is_account_paused(d, acct->id);
 	(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
 	(void)pthread_mutex_init(&w->lock, NULL);
-	(void)pthread_cond_init(&w->cond, NULL);
+	daemon_init_mono_cond(&w->cond);
 
 	d->workers[d->worker_count++] = w;
 	*out_w = w;
@@ -2074,7 +2098,7 @@ daemon_scan_existing_dirs(
 		w->paused = daemon_is_account_paused(d, acct.id);
 		(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
 		(void)pthread_mutex_init(&w->lock, NULL);
-		(void)pthread_cond_init(&w->cond, NULL);
+		daemon_init_mono_cond(&w->cond);
 		d->workers[d->worker_count++] = w;
 	}
 	(void)closedir(dir);
