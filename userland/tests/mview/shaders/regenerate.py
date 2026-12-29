@@ -23,6 +23,8 @@ SHADERS = (
     ('pixel.frag', 'fragment', 'mview_pixel_fragment_shader'),
     ('pixel-cutout.frag', 'fragment', 'mview_pixel_cutout_shader'),
     ('plain.frag', 'fragment', 'mview_plain_fragment_shader'),
+    ('skin.vert', 'vertex', 'mview_skin_vertex_shader'),
+    ('pixel-skin.vert', 'vertex', 'mview_pixel_skin_vertex_shader'),
 )
 
 
