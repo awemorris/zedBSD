@@ -47,7 +47,7 @@
       element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
       OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true);
+      native.setCustomState(element, true, WEAK_MAP_GET(CE_PRIVATE, definition).form);
       return element;
     }
     HTMLElementCtor.prototype = Native.prototype;
@@ -63,6 +63,18 @@
     var CE_PRIVATE = new SAFE_WEAK_MAP();
     // The definition of an element whose construction failed (not in CE_PRIVATE, so it runs nothing).
     var FAILED = {};
+    // The definition an element is being upgraded with while its constructor runs (its _ce is FAILED until it succeeds).
+    var BUILDING = new SAFE_WEAK_MAP();
+    // What the definition of an element being made or made keeps (its CE_PRIVATE record), or undefined when it has none.
+    function definitionOf(element) {
+      var definition = WEAK_MAP_GET(BUILDING, element);
+      if (definition === undefined) {
+        if (element === null || typeof element !== 'object') return undefined;
+        definition = element._ce;
+      }
+      return definition ? WEAK_MAP_GET(CE_PRIVATE, definition) : undefined;
+    }
+    native.shared.definitionOf = definitionOf;
     // The callbacks run with the realm of the script that defined the element as the incumbent (HTML's callback context).
     function callback(element, name, args) {
       var p = WEAK_MAP_GET(CE_PRIVATE, element._ce), f;
@@ -103,9 +115,9 @@
     // HTMLUnknownElement of the name and prefix is returned, which keeps FAILED as its definition; an element the constructor built
     // stays built.
     function make(element, sync) {
-      var definition = byName.get(element.localName), stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack, made, error, threw = false, prefix, failed;
+      var definition = byName.get(element.localName), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, prefix, failed;
       hidden(element, '_ce', definition);
-      native.setCustomState(element, true);
+      native.setCustomState(element, true, p.form);
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }
       stack.length = stack.length - 1;
@@ -124,10 +136,12 @@
     // definition: it is not upgraded again, and no callback runs for it.
     // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
     function upgrade(element) {
-      var definition = byName.get(element.localName), attributes, i, a, stack, initial = [];
+      var definition = byName.get(element.localName), attributes, i, a, p, stack, initial = [];
       if (!definition || element._ce || element.namespaceURI !== NS) return;
+      p = WEAK_MAP_GET(CE_PRIVATE, definition);
       hidden(element, '_ce', FAILED);
-      native.setCustomState(element, false);
+      // It is a form-associated element from here, so that its constructor can give it a value and a validity.
+      native.setCustomState(element, false, p.form);
       if (definition.observedAttributes.length) {
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
@@ -135,18 +149,21 @@
           if (definition.observedAttributes.indexOf(a.localName) >= 0) REFLECT_DEFINE_PROPERTY(initial, initial.length, { __proto__: null, value: [a.localName, null, a.value, a.namespaceURI], writable: true, enumerable: true, configurable: true });
         }
       }
-      stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
+      stack = p.stack;
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
+      WEAK_MAP_SET(BUILDING, element, definition);
       try {
         var made = new definition.ctor();
         if (made !== element) throw new TypeError('custom element constructors must call super() first and must not return a different object');
       } catch (e) {
+        WEAK_MAP_DELETE(BUILDING, element);
         stack.length = stack.length - 1;
         hidden(element, '_ce', FAILED);
-        native.setCustomState(element, false);
+        native.setCustomState(element, false, false);
         report(e);
         return;
       }
+      WEAK_MAP_DELETE(BUILDING, element);
       stack.length = stack.length - 1;
       hidden(element, '_ce', definition);
       native.setCustomState(element, true);
@@ -249,8 +266,15 @@
       for (i = 0; i < a.length; i++) if (a[i] === v) return true;
       return false;
     }
+    // The strings of a definition's disabledFeatures: an array by its elements, another object through its iterator.
+    function featureNames(v) {
+      if (v === null || (typeof v !== 'object' && typeof v !== 'function'))
+        throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': The provided value cannot be converted to a sequence.");
+      return attributeNames(v);
+    }
     function define(name, ctor) {
-      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback', 'connectedMoveCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'connectedMoveCallback', 'adoptedCallback', 'attributeChangedCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
+      var features, form, formNames = ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback'], f;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
@@ -260,6 +284,18 @@
       for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
       list = ctor.observedAttributes;
       list = list && typeof callbacks.attributeChangedCallback === 'function' ? attributeNames(list) : [];
+      features = ctor.disabledFeatures;
+      features = features === undefined ? [] : featureNames(features);
+      // A form-associated definition keeps the form's callbacks too; each must be a function when it has one.
+      form = !!ctor.formAssociated;
+      if (form) {
+        for (i = 0; i < formNames.length; i++) {
+          f = proto ? proto[formNames[i]] : undefined;
+          if (f !== undefined && typeof f !== 'function')
+            throw new SAFE_TYPE_ERROR("Failed to execute 'define' on 'CustomElementRegistry': \"" + formNames[i] + '" is not a function');
+          callbacks[formNames[i]] = f;
+        }
+      }
       // The observer hears of the longer list before anything is kept: a failure leaves the definitions and the list as they were.
       // The list is a new array the native reads by index (not by the iterator a page may replace), defined without the setters a
       // page may put on Array.prototype.
@@ -279,7 +315,8 @@
         unfiltered = nextUnfiltered;
       }
       definition = { name: name, ctor: ctor, observedAttributes: list };
-      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks, stack: [] });
+      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks, stack: [], form: form,
+        noInternals: listed(features, 'internals'), noShadow: listed(features, 'shadow') });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
       startWatching();
@@ -439,6 +476,9 @@
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
     if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow(init) {
+      var p = definitionOf(this);
+      if (p !== undefined && p.noShadow)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'attachShadow' on 'Element': attachShadow() is disabled by disabledFeatures static field.", 'NotSupportedError');
       checkRegistryOption(init, 'attachShadow', 'Element', 'ShadowRootInit');
       var root = REFLECT_APPLY(attach, this, arguments);
       watch(root);

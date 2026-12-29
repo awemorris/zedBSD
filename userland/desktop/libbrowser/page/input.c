@@ -2263,6 +2263,14 @@ page_focus_host(
 
 	/* That can be focused (not a details only for the summary it shows, which is no element), and is drawn (a document without a layout yet is taken as drawing it). */
 	focusable = input_focusable(page, element, &order);
+	if (!focusable && (element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		/* A form-associated custom element disabled while it had the focus loses it here (Chromium drops it at this focus()). */
+		control = input_focused(page);
+		if (control == element) {
+			error = input_set_focus(page, NULL, 0);
+			return error;
+		}
+	}
 	if (!focusable || input_made_summary_only(page, element))
 		return 0;
 	laid_out = page_layout_current(page);
@@ -5108,6 +5116,13 @@ input_focusable_kind(
 	*order = 0;
 	if (input_delegates_focus(element))
 		return 0;
+
+	/* A disabled form-associated custom element takes no focus, whatever its tabindex says. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		present = bind_element_disabled((struct dom_element *)element);
+		if (present)
+			return 0;
+	}
 
 	/* A tabindex that is a number decides. */
 	tabindex = input_tabindex(page, element, &value);

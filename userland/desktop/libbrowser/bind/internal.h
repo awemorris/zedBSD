@@ -1486,6 +1486,7 @@ int bind_button_labels_get(struct vm_realm *realm, vm_value receiver, const vm_v
 int bind_output_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_progress_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_meter_labels_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_element_labels(struct vm_realm *realm, struct dom_node *node, vm_value *result);
 int bind_select_selected_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_fieldset_elements(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_datalist_options(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);

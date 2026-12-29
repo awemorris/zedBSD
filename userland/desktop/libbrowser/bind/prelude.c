@@ -219,6 +219,11 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct dom_element *prelude_internals_element(const vm_value *args, unsigned count);
+static int prelude_internals_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_internals_labels(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -12202,7 +12207,11 @@ prelude_set_popover(
 	return 0;
 }
 
-/* setCustomState(element, built): a custom element its constructor built (true) or whose upgrade failed or is running (false). */
+/*
+ * setCustomState(element, built, form): a custom element its constructor built (true) or whose upgrade failed or is
+ * running (false); form says whether it is a form-associated one from now (true) or no longer (false), and leaves it
+ * as it is when missing.
+ */
 static int
 prelude_set_custom_state(
 	struct vm_realm *realm,
@@ -12212,7 +12221,11 @@ prelude_set_custom_state(
 	vm_value *result)
 {
 	struct dom_node *node;
+	struct dom_element *element;
+	vm_value given;
+	vm_value form;
 	int built;
+	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
@@ -12220,9 +12233,160 @@ prelude_set_custom_state(
 	node = bind_node_of(js_argument(args, count, 0));
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
-	built = js_argument(args, count, 1) == VM_VALUE_TRUE;
-	dom_element_set_custom_state((struct dom_element *)node, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+	element = (struct dom_element *)node;
+	given = js_argument(args, count, 1);
+	built = given == VM_VALUE_TRUE;
+	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
+
+	/* It becomes a control of its form: what reads that of it and of its form is styled again. */
+	form = js_argument(args, count, 2);
+	if (form == VM_VALUE_TRUE && (node->flags & DOM_NODE_FORM_CUSTOM) == 0U) {
+		node->flags |= DOM_NODE_FORM_CUSTOM;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
+
+	/* It is one no longer: what it said of its validity is taken back while it still is one, and then the mark. */
+	if (form == VM_VALUE_FALSE && (node->flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		status = dom_control_set_internals(element, 0U);
+		if (status != 0)
+			return status;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+		node->flags &= ~DOM_NODE_FORM_CUSTOM;
+		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+	}
 	return 0;
+}
+
+/* Finds the form-associated custom element an argument is, or NULL when it is none. */
+static struct dom_element *
+prelude_internals_element(
+	const vm_value *args,
+	unsigned count)
+{
+	struct dom_node *node;
+
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT || (node->flags & DOM_NODE_FORM_CUSTOM) == 0U)
+		return NULL;
+
+	/* Succeeded: the element. */
+	return (struct dom_element *)node;
+}
+
+/*
+ * internalsFlags(element, flags): the validity flags (DOM_VALIDITY_*) a form-associated custom element gave itself,
+ * -1 for another element; with flags, they are kept first.
+ */
+static int
+prelude_internals_flags(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	vm_value given;
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(-1);
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The new flags, when some are given. */
+	given = js_argument(args, count, 1);
+	if (given != VM_VALUE_UNDEFINED) {
+		status = vm_to_number(realm, given, &number);
+		if (status != 0)
+			return status;
+		status = dom_control_set_internals(element, (unsigned)number);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the flags it holds now. */
+	*result = vm_value_int32(element->control != NULL ? (int32_t)element->control->internals_flags : 0);
+	return 0;
+}
+
+/* internalsForm(element): the form that owns a form-associated custom element, or null. */
+static int
+prelude_internals_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *form;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* Its form's object, when it has one. */
+	form = dom_form_owner(element);
+	if (form == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), &form->node, result);
+	return status;
+}
+
+/* internalsShadow(element): an element's shadow root, a closed one too, or null. */
+static int
+prelude_internals_shadow(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *shadow;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+
+	/* The root's object, when it has one. */
+	shadow = ((struct dom_element *)node)->shadow_root;
+	if (shadow == NULL)
+		return 0;
+	status = bind_wrap(bind_window_of(realm), shadow, result);
+	return status;
+}
+
+/* internalsLabels(element): the labels of a form-associated custom element. */
+static int
+prelude_internals_labels(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	element = prelude_internals_element(args, count);
+	if (element == NULL)
+		return 0;
+
+	/* The list kept with its state. */
+	status = bind_element_labels(realm, &element->node, result);
+	return status;
 }
 
 /* customAttributes(observer, names): the observer that hears of the changes of the names (null for all) on built custom elements. */
@@ -15242,9 +15406,25 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setPopover", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
+		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsFlags", 2, prelude_internals_flags, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsFlags", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsForm", 1, prelude_internals_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsShadow", 1, prelude_internals_shadow, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsShadow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "internalsLabels", 1, prelude_internals_labels, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "internalsLabels", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customAttributes", 2, prelude_custom_attributes, NULL, &function);
 	if (status == 0)

@@ -1,0 +1,60 @@
+<!DOCTYPE html><meta charset=utf-8><title>setValidity</title><script src=lib.js></script><body>
+<form id=f><fieldset id=fs><x-f id=x name=x tabindex=0>text</x-f></fieldset><button id=b>go</button></form>
+<label for=x id=l1>one</label><label id=l2>two <x-f id=y></x-f></label>
+<script>
+class F extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); this.attachShadow({ mode: 'open' }).innerHTML = '<input id=in><div id=dv></div><slot></slot>'; } }
+customElements.define('x-f', F);
+var i = x.i, inside = x.shadowRoot.getElementById('in'), box = x.shadowRoot.getElementById('dv');
+t('start', () => [i.willValidate, i.validity.valid, JSON.stringify(i.validationMessage), flags(i.validity)].join());
+t('keys', () => { var a = []; for (var k in i.validity) a.push(k); return a.join(); });
+t('no args', () => i.setValidity());
+t('null flags', () => i.setValidity(null));
+t('no message', () => i.setValidity({ valueMissing: true }));
+t('empty message', () => i.setValidity({ valueMissing: true }, ''));
+t('unchanged', () => i.validity.valid);
+t('bad flags', () => i.setValidity(3, 'a'));
+t('missing', () => { i.setValidity({ valueMissing: true }, 'need'); return [i.validity.valid, i.validationMessage, flags(i.validity)].join(); });
+t('css invalid', () => [x.matches(':invalid'), x.matches(':valid'), f.matches(':invalid'), fs.matches(':invalid')].join());
+t('css user', () => [x.matches(':user-invalid'), x.matches(':user-valid')].join());
+t('css required', () => [x.matches(':required'), x.matches(':optional'), x.matches(':in-range')].join());
+t('style', () => { var s = document.createElement('style'); s.textContent = 'x-f{display:block;width:10px}x-f:invalid{width:33px}form:invalid{padding-left:7px}'; document.head.append(s); var a = [getComputedStyle(x).width, getComputedStyle(f).paddingLeft]; i.setValidity({}); a.push(getComputedStyle(x).width, getComputedStyle(f).paddingLeft); i.setValidity({ customError: true }, 'c'); a.push(getComputedStyle(x).width, getComputedStyle(f).paddingLeft); return a.join(); });
+t('many', () => { i.setValidity({ typeMismatch: 1, tooLong: 'x', badInput: false, stepMismatch: {}, other: true }, 'many'); return flags(i.validity) + i.validationMessage; });
+t('replaced', () => { i.setValidity({ badInput: true }, 'b'); return flags(i.validity); });
+t('all false', () => { i.setValidity({ badInput: false }, 'kept?'); return flags(i.validity) + JSON.stringify(i.validationMessage); });
+t('order', () => { var log = []; i.setValidity(new Proxy({}, { get(o, k) { log.push(String(k)); return undefined; } })); return log.join(); });
+t('message object', () => { i.setValidity({ customError: true }, { toString() { return 'om'; } }); return i.validationMessage; });
+t('message undefined', () => i.setValidity({ customError: true }, undefined));
+t('message null', () => { i.setValidity({ customError: true }, null); return i.validationMessage; });
+t('anchor null', () => { i.setValidity({ customError: true }, 'm', null); return 'ok'; });
+t('anchor undefined', () => { i.setValidity({ customError: true }, 'm', undefined); return 'ok'; });
+t('anchor text', () => i.setValidity({ customError: true }, 'm', 3));
+t('anchor out', () => i.setValidity({ customError: true }, 'm', document.body));
+t('anchor self', () => { i.setValidity({ customError: true }, 'm', x); return 'ok'; });
+t('anchor in', () => { i.setValidity({ customError: true }, 'm', inside); return 'ok'; });
+t('anchor in valid', () => i.setValidity({}, '', document.body));
+var log = [];
+document.addEventListener('invalid', e => { log.push('invalid ' + e.target.id + ' c' + e.cancelable + ' b' + e.bubbles); }, true);
+t('check', () => { i.setValidity({ customError: true }, 'm', inside); log = []; return i.checkValidity() + ' ' + log + ' active ' + document.activeElement.localName; });
+t('report', () => { log = []; var r = i.reportValidity(); return r + ' ' + log + ' active ' + document.activeElement.id + ' in ' + (x.shadowRoot.activeElement && x.shadowRoot.activeElement.id); });
+document.activeElement.blur();
+t('report no anchor', () => { i.setValidity({ customError: true }, 'm'); log = []; var r = i.reportValidity(); return r + ' ' + log + ' active ' + document.activeElement.id + ' in ' + (x.shadowRoot.activeElement && x.shadowRoot.activeElement.id); });
+document.activeElement.blur();
+t('report canceled', () => { x.addEventListener('invalid', e => e.preventDefault(), { once: true }); log = []; var r = i.reportValidity(); return r + ' ' + log + ' active ' + document.activeElement.localName; });
+t('form check', () => { log = []; return f.checkValidity() + ' ' + log; });
+t('form report', () => { log = []; return f.reportValidity() + ' ' + log + ' active ' + document.activeElement.id; });
+document.activeElement.blur();
+f.addEventListener('submit', e => { e.preventDefault(); log.push('submit'); });
+t('submit bad', () => { log = []; f.requestSubmit(); return String(log); });
+t('novalidate', () => { log = []; f.noValidate = true; f.requestSubmit(); f.noValidate = false; return String(log); });
+t('disabled', () => { x.setAttribute('disabled', ''); log = []; var r = [i.willValidate, i.checkValidity(), i.validity.valid, i.validationMessage, x.matches(':invalid'), x.matches(':valid'), f.checkValidity(), log.length].join(); x.removeAttribute('disabled'); return r; });
+t('fieldset', () => { fs.disabled = true; var r = [i.willValidate, x.matches(':invalid')].join(); fs.disabled = false; return r; });
+t('readonly', () => { x.setAttribute('readonly', ''); var r = [i.willValidate, x.matches(':invalid'), x.matches(':read-only')].join(); x.removeAttribute('readonly'); return r; });
+t('datalist', () => { var d = document.createElement('datalist'); document.body.append(d); var e = new F(); d.append(e); return e.i.willValidate; });
+t('submit good', () => { i.setValidity({}); log = []; f.requestSubmit(); return String(log); });
+t('validity live', () => { var v = i.validity; i.setValidity({ tooShort: true }, 's'); var a = v.tooShort; i.setValidity({}); return a + ',' + v.tooShort; });
+t('labels', () => [String(i.labels), i.labels.length, i.labels[0] === l1, y.i.labels.length, y.i.labels[0] === l2].join());
+t('label control', () => [l1.control === x, l2.control === y, l1.form === f].join());
+t('label click', () => { log = []; x.addEventListener('click', e => log.push('click ' + e.isTrusted + ' ' + e.detail)); l1.click(); return log + ' active ' + document.activeElement.localName; });
+t('disabled click', () => { log = []; x.setAttribute('disabled', ''); x.click(); l1.click(); x.dispatchEvent(new MouseEvent('click')); x.removeAttribute('disabled'); return String(log); });
+t('disabled focus', () => { x.setAttribute('disabled', ''); x.focus(); var a = document.activeElement.localName; x.removeAttribute('disabled'); x.focus(); return a + ',' + document.activeElement.id; });
+</script>

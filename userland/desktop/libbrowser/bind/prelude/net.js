@@ -602,13 +602,19 @@
     }
     return out;
   }
+  // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.
+  native.shared.formValue = function (v) {
+    if (v instanceof File) return v;
+    if (isFormData(v)) return { __proto__: null, entries: copyEntries(v._entries) };
+    return undefined;
+  };
   // The HTML Standard's "constructing the entry list" of a form with a submitter (null for none): the entries of its submittable
   // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden
   // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files, custom;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -619,6 +625,18 @@
       el = controls[i];
       if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }
       if (!isHTML(el)) continue;
+      // A form-associated custom element adds what it gave itself with setFormValue (nothing when it is disabled).
+      custom = typeof native.shared.formEntries === 'function' ? native.shared.formEntries(el) : undefined;
+      if (custom !== undefined) {
+        if (custom === null || native.controlDisabled(el)) continue;
+        name = GET_ATTRIBUTE(el, 'name');
+        if (typeof custom === 'object' && !(custom instanceof File)) {
+          for (j = 0; j < custom.entries.length; j++) add(list, custom.entries[j][0], custom.entries[j][1]);
+        } else if (name !== null && name !== '') {
+          add(list, name, custom);
+        }
+        continue;
+      }
       local = LOCAL_NAME(el);
       if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;
       type = typeOf(el);

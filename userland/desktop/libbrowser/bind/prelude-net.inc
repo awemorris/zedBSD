@@ -602,13 +602,19 @@ static const char prelude_net_source_2[] =
 	"    }\n"
 	"    return out;\n"
 	"  }\n"
+	"  // What ElementInternals.setFormValue keeps of a File (itself) or a FormData (a copy of its entries); undefined for another value.\n"
+	"  native.shared.formValue = function (v) {\n"
+	"    if (v instanceof File) return v;\n"
+	"    if (isFormData(v)) return { __proto__: null, entries: copyEntries(v._entries) };\n"
+	"    return undefined;\n"
+	"  };\n"
 	"  // The HTML Standard's \"constructing the entry list\" of a form with a submitter (null for none): the entries of its submittable\n"
 	"  // controls in tree order, then the formdata event, whose FormData the listeners may change.  charset is the encoding's name a hidden\n"
 	"  // control named _charset_ gives.  Returns null when the form's list is being constructed already (the native mark, which the\n"
 	"  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off\n"
 	"  // whatever happens there (a script the browser stops runs no finally clause).\n"
 	"  function entryList(form, submitter, charset) {\n"
-	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files;\n"
+	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files, custom;\n"
 	"    if (native.entryListBusy(form)) return null;\n"
 	"    controls = controlsOf(form) || [];\n"
 	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n"
@@ -619,6 +625,18 @@ static const char prelude_net_source_2[] =
 	"      el = controls[i];\n"
 	"      if (image !== null && (COMPARE_POSITION(image, el) & 4)) { imageEntries(list, image); image = null; }\n"
 	"      if (!isHTML(el)) continue;\n"
+	"      // A form-associated custom element adds what it gave itself with setFormValue (nothing when it is disabled).\n"
+	"      custom = typeof native.shared.formEntries === 'function' ? native.shared.formEntries(el) : undefined;\n"
+	"      if (custom !== undefined) {\n"
+	"        if (custom === null || native.controlDisabled(el)) continue;\n"
+	"        name = GET_ATTRIBUTE(el, 'name');\n"
+	"        if (typeof custom === 'object' && !(custom instanceof File)) {\n"
+	"          for (j = 0; j < custom.entries.length; j++) add(list, custom.entries[j][0], custom.entries[j][1]);\n"
+	"        } else if (name !== null && name !== '') {\n"
+	"          add(list, name, custom);\n"
+	"        }\n"
+	"        continue;\n"
+	"      }\n"
 	"      local = LOCAL_NAME(el);\n"
 	"      if (local !== 'input' && local !== 'button' && local !== 'select' && local !== 'textarea') continue;\n"
 	"      type = typeOf(el);\n"
@@ -778,7 +796,8 @@ static const char prelude_net_source_2[] =
 	"    if (body instanceof FormData) {\n"
 	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_3[] =
 	"    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };\n"
 	"    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };\n"
 	"    return { src: String(body), type: 'text/plain;charset=UTF-8' };\n"
@@ -794,8 +813,7 @@ static const char prelude_net_source_2[] =
 	"  function liveChunk(l, b) {\n"
 	"    if (l.state !== 0) return;\n"
 	"    l.chunks.push(b);\n"
-	"    l.length += b.length;\n";
-static const char prelude_net_source_3[] =
+	"    l.length += b.length;\n"
 	"    l.sinks.slice().forEach(function (s) { s.chunk(b); });\n"
 	"  }\n"
 	"  // The end: whole is the body the request's end gives, of which the parts so far are the start; the rest goes to the sinks.\n"
@@ -1066,7 +1084,8 @@ static const char prelude_net_source_3[] =
 	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n"
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n";
+static const char prelude_net_source_4[] =
 	"      if (givenMode !== undefined) {\n"
 	"        mode = givenMode;\n"
 	"      } else if (src) {\n"
@@ -1084,8 +1103,7 @@ static const char prelude_net_source_3[] =
 	"      if (givenBody !== undefined) {\n"
 	"        if (STREAMS && STREAMS.is(givenBody)) {\n"
 	"          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request body object should not be disturbed or locked\");\n"
-	"          stream = givenBody;\n";
-static const char prelude_net_source_4[] =
+	"          stream = givenBody;\n"
 	"          b = { src: STREAM_BODY, type: null };\n"
 	"        } else {\n"
 	"          b = extractBody(givenBody);\n"
@@ -1332,7 +1350,8 @@ static const char prelude_net_source_4[] =
 	"            // The response is out; its body, if it was not read, fails with the reason.\n"
 	"            if (response && response._body !== null && !response._abort.aborted) {\n"
 	"              response._abort.aborted = true;\n"
-	"              response._abort.reason = abortReason();\n"
+	"              response._abort.reason = abortReason();\n";
+static const char prelude_net_source_5[] =
 	"              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abort.reason);\n"
 	"            }\n"
 	"            return;\n"
@@ -1357,8 +1376,7 @@ static const char prelude_net_source_4[] =
 	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n"
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
-	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n";
-static const char prelude_net_source_5[] =
+	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
 	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n"
 	"    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {\n"
 	"      var body, address, length, headers = new Headers(), mode = 'no-cors';\n"
@@ -1666,7 +1684,8 @@ static const char prelude_net_source_5[] =
 	"  }\n"
 	"  // total is the length the response says it has (0 for none), when it is known; else the event says the loaded length is the total.\n"
 	"  function fire(target, type, loaded, total) {\n"
-	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n"
+	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n";
+static const char prelude_net_source_6[] =
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });\n"
 	"    EVENT_TARGET_DISPATCH(target, ev);\n"
@@ -1683,8 +1702,7 @@ static const char prelude_net_source_5[] =
 	"    for (n = 0, i = 0; i < src.length; i++) {\n"
 	"      c = src.charCodeAt(i);\n"
 	"      if (c < 0x80) n += 1;\n"
-	"      else if (c < 0x800) n += 2;\n";
-static const char prelude_net_source_6[] =
+	"      else if (c < 0x800) n += 2;\n"
 	"      else if (c >= 0xd800 && c < 0xdc00 && i + 1 < src.length && (d = src.charCodeAt(i + 1)) >= 0xdc00 && d < 0xe000) { n += 4; i++; }\n"
 	"      else n += 3;\n"
 	"    }\n"
@@ -1974,7 +1992,8 @@ static const char prelude_net_source_6[] =
 	"    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.\n"
 	"    _onSent(sent, total) {\n"
 	"      var now;\n"
-	"      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;\n"
+	"      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;\n";
+static const char prelude_net_source_7[] =
 	"      this._uploadTold = sent;\n"
 	"      if (sent >= total) { this._uploadEnd(); return; }\n"
 	"      now = DATE_NOW();\n"
@@ -1997,8 +2016,7 @@ static const char prelude_net_source_6[] =
 	"    // events: 0 for none, or for a body whose coding makes the bytes that come differ from it).\n"
 	"    _head(status, finalUrl, lines) {\n"
 	"      var length, coding;\n"
-	"      this._status = status;\n";
-static const char prelude_net_source_7[] =
+	"      this._status = status;\n"
 	"      this._statusText = STATUS_TEXT[status] || '';\n"
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
 	"      this._responseUrl = finalUrl;\n"

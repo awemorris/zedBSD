@@ -85,9 +85,12 @@
     }
     function inDatalist(el) { return el.closest('datalist') !== null; }
     function inputType(el) { return local(el) === 'input' ? el.type : ''; }
+    // The flags a form-associated custom element gave itself, as bits in ValidityState's order; -1 for another element.
+    function internalBits(el) { return native.internalsFlags(el); }
     // Whether an element is a candidate for constraint validation.
     function candidate(el) {
       var name = local(el), type;
+      if (internalBits(el) >= 0) return !(native.controlDisabled(el) || inDatalist(el) || el.hasAttribute('readonly'));
       if (name === 'fieldset' || name === 'output' || name === 'object') return false;
       if (native.controlDisabled(el) || inDatalist(el)) return false;
       if (name === 'input') {
@@ -134,7 +137,12 @@
     function flags(el) {
       var f = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
         rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re;
+      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re, bits = internalBits(el), k, bit = 1;
+      // A form-associated custom element's flags are the ones it gave.
+      if (bits >= 0) {
+        for (k in f) { f[k] = (bits & bit) !== 0; bit <<= 1; }
+        return f;
+      }
       f.customError = customOf(el) !== '';
       if (name === 'select') {
         f.valueMissing = mutable(el) && selectMissing(el);
@@ -189,7 +197,12 @@
       return true;
     }
     function message(el) {
-      var f, type = inputType(el), v;
+      var f, type = inputType(el), v, custom;
+      // A form-associated custom element keeps its message whether or not it is validated.
+      if (internalBits(el) >= 0) {
+        custom = native.shared.customValidity(el);
+        return custom === undefined ? '' : custom.message;
+      }
       if (!candidate(el)) return '';
       f = flags(el);
       if (f.customError) return customOf(el);
@@ -248,11 +261,7 @@
       var P = g[name] && g[name].prototype;
       if (!P || 'validity' in P) return;
       OBJECT_DEFINE_PROPERTY(P, 'validity', {
-        get: function () {
-          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));
-          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }
-          return s;
-        },
+        get: function () { return stateOf(control(this, 'validity')); },
         configurable: true, enumerable: true
       });
       OBJECT_DEFINE_PROPERTY(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });
@@ -287,18 +296,37 @@
     }
     // Reports the first of the controls that takes the focus: brings it into view and shows its message by it (one that is not drawn takes none).
     function report(list) {
-      var i, at;
+      var i, at, to, custom;
       for (i = 0; i < list.length; i++) {
-        try { list[i].focus(); } catch (e) { /* An element that cannot take the focus is passed over. */ }
+        // A form-associated custom element reports at the anchor it gave, when it gave one.
+        to = list[i];
+        if (internalBits(to) >= 0) {
+          custom = native.shared.customValidity(to);
+          if (custom !== undefined && custom.anchor !== null) to = custom.anchor;
+        }
+        try { to.focus(); } catch (e) { /* An element that cannot take the focus is passed over. */ }
         at = native.focused();
-        if (at === undefined || at === list[i]) {
-          try { list[i].scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }
+        if (at === undefined || at === list[i] || at === to) {
+          try { to.scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }
           // The message is shown by the control.
-          native.showValidation(list[i], message(list[i]));
+          native.showValidation(to, message(list[i]));
           return;
         }
       }
     }
+    // What ElementInternals asks of the validation of its element.
+    function stateOf(el) {
+      var s = WEAK_MAP_GET(STATE, el);
+      if (s === undefined) { s = new ValidityState(TOKEN, el); WEAK_MAP_SET(STATE, el, s); }
+      return s;
+    }
+    native.shared.validation = { __proto__: null, state: stateOf, willValidate: candidate, message: message,
+      check: function (el) { return check(el)[0]; },
+      report: function (el) {
+        var r = check(el);
+        if (r[1]) report([el]);
+        return r[0];
+      } };
     if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {
       var FORM_ELEMENTS = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLFormElement.prototype, 'elements').get);
       def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formInvalid(this).ok; });

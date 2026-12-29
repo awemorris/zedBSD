@@ -1130,6 +1130,48 @@ bind_meter_labels_get(
 	return status;
 }
 
+/*
+ * Gives the labels of an element (the same list each time, or null when it
+ * takes none, as an input of the hidden state), for a getter that already
+ * checked its receiver.  Returns 0 or ENOMEM.
+ */
+int
+bind_element_labels(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_control *control;
+	struct vm_object *wrapper;
+	int labelable;
+	int status;
+
+	/* An element that takes no label has none to list. */
+	element = (struct dom_element *)node;
+	labelable = dom_form_labelable(element);
+	if (!labelable) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The list is kept with the control's state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->labels_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		control->labels_collection = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the list is live over the control's tree. */
+	*result = vm_value_cell(control->labels_collection);
+	return 0;
+}
+
 /* Reports the options a select has selected (selectedOptions), the same collection each time. */
 int
 bind_select_selected_options(
@@ -2162,6 +2204,8 @@ collection_matches(
 		element = (struct dom_element *)node;
 		if (element->ns != DOM_NS_HTML)
 			return 0;
+		if ((node->flags & DOM_NODE_FORM_CUSTOM) != 0U)
+			return 1;
 		switch (element->tag) {
 		case DOM_TAG_BUTTON:
 		case DOM_TAG_FIELDSET:
@@ -3712,11 +3756,7 @@ collection_labels(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct dom_element *element;
-	struct dom_control *control;
-	struct vm_object *wrapper;
 	int actual;
-	int labelable;
 	int status;
 
 	/* The receiver is an actual HTML element of the getter's interface. */
@@ -3729,29 +3769,9 @@ collection_labels(
 		return status;
 	}
 
-	/* An element that takes no label has none to list. */
-	element = (struct dom_element *)node;
-	labelable = dom_form_labelable(element);
-	if (!labelable) {
-		*result = VM_VALUE_NULL;
-		return 0;
-	}
-
-	/* The list is kept with the control's state. */
-	control = dom_control_of(element);
-	if (control == NULL)
-		return ENOMEM;
-	if (control->labels_collection == NULL) {
-		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
-		if (status != 0)
-			return status;
-		control->labels_collection = wrapper;
-		dom_node_barrier(node, wrapper);
-	}
-
-	/* Succeeded: the list is live over the control's tree. */
-	*result = vm_value_cell(control->labels_collection);
-	return 0;
+	/* The list of that element. */
+	status = bind_element_labels(realm, node, result);
+	return status;
 }
 
 /* Tells whether a control's tree can hold its labels: a document it is in, or a shadow tree. */
