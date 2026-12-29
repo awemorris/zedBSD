@@ -72,6 +72,29 @@
 #define MEDIA_BAR_PLAYED	0xff3d8bfdU
 #define MEDIA_BAR_TRACK		0xff8a8f98U
 
+/* The <audio controls> pill geometry (CSS pixels) and colours (0xAARRGGBB). */
+#define MEDIA_AUDIO_BAR_HEIGHT	54
+#define MEDIA_AUDIO_PLAY_END	47
+#define MEDIA_AUDIO_PLAY_X	22
+#define MEDIA_AUDIO_PLAY_WIDTH	10
+#define MEDIA_AUDIO_PLAY_HALF	6
+#define MEDIA_AUDIO_TRACK_RIGHT	90
+#define MEDIA_AUDIO_MARK	0xff000000U
+#define MEDIA_AUDIO_MARK_OFF	0xffa8a9aaU
+#define MEDIA_AUDIO_TRACK	0xff585959U
+#define MEDIA_AUDIO_TRACK_OFF	0xffc0c2c3U
+#define MEDIA_AUDIO_PLAYED	0xff000000U
+
+/* Computed regions of an <audio controls> bar in unzoomed CSS pixels. */
+struct media_audio_layout {
+	int bar_top;
+	int bar_height;
+	int mid_y;
+	int play_end;
+	int track_x;
+	int track_width;
+};
+
 /* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
 #define MEDIA_BODY_MAX		((size_t)64 * 1024U * 1024U)
 
@@ -224,6 +247,13 @@ static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static int media_overlay_moved(struct page_media *media);
 static int media_overlay_played(const struct page_media *media, int width, int bar);
+static int media_is_audio(const struct dom_element *element);
+static int media_audio_usable(const struct page_media *media);
+static void media_audio_geometry(int width, int height, struct media_audio_layout *layout);
+static int media_audio_played(const struct page_media *media, int track_width);
+static size_t media_audio_overlay(const struct page_media *media, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+static int media_audio_click(struct page *page, struct page_media *media, struct dom_element *element, int x, int y);
+static int media_audio_box_size(struct page_media *media, int *width, int *height);
 static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
@@ -1320,8 +1350,12 @@ media_round(
 
 	/* The blocks the engine's reads asked for are fetched, before the engine is looked at. */
 	media_range_pump(media);
-	if (media->engine == NULL)
+	if (media->engine == NULL) {
+		/* Updates audio or stopped video overlay state even when no engine is active. */
+		if (media_overlay_moved(media))
+			page->media_generation++;
 		return;
+	}
 
 	/* What the presenter did since the last round, read before the engine's state so that the state counts the pictures it tells of. */
 	events = 0U;
@@ -1416,11 +1450,11 @@ page_media_play(
 }
 
 /*
- * The default action of a click on a <video> with controls (ws121-p006):
- * on the bar's button it plays or pauses, on its track it goes to the time
- * at that place, elsewhere on the video it plays or pauses.  x and y are
- * the click's place in the document (pixels).  Returns 1 when the click
- * was the media's.
+ * The default action of a click on a <video> or <audio> with controls:
+ * for <video>, on the bar's button or above the bar it plays or pauses and
+ * on the track it seeks; for <audio>, the left zone toggles play/pause, the
+ * track seeks, and other areas do nothing.  x and y are the click's place in
+ * the document (pixels).  Returns 1 when the click was the media's.
  */
 int
 page_media_click(
@@ -1429,9 +1463,14 @@ page_media_click(
 	int x,
 	int y)
 {
+	struct layout_tree *tree;
 	const struct layout_box *box;
-	struct layout_rect rect;
 	struct page_media *media;
+	const struct vm_string *controls;
+	layout_unit frame_left;
+	layout_unit frame_top;
+	layout_unit content_x;
+	layout_unit content_y;
 	layout_unit point_x;
 	layout_unit point_y;
 	double at_x;
@@ -1442,33 +1481,55 @@ page_media_click(
 	double height;
 	double bar;
 	double fraction;
+	int audio;
 	int found;
 	int placed;
+	int moved;
 
-	/* A video with controls, and its box. */
-	media = media_find(page, element);
-	if (media == NULL || dom_attribute_ascii(element, "controls") == NULL || media->engine == NULL || media->bitmap.width <= 0 ||
-	    media->bitmap.height <= 0)
+	/* Requires the controls attribute on the media element. */
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls == NULL)
 		return 0;
-	found = layout_node_bounds(&page->layout, &element->node, &rect);
+
+	/* Looks up the page's media record for the element. */
+	media = media_find(page, element);
+
+	/* Handles <audio controls> by box dimensions even without an engine or bitmap. */
+	audio = media_is_audio(element);
+	if (audio)
+		return media_audio_click(page, media, element, x, y);
+
+	/* A <video> requires an active engine and a non-empty picture bitmap. */
+	if (media == NULL || media->engine == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
+		return 0;
+
+	/* Locates the video's layout tree and box, accounting for same-agent iframes. */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &frame_left, &frame_top);
 	if (!found)
 		return 0;
-	box = layout_box_of(&page->layout, &element->node);
+	point_x -= frame_left;
+	point_y -= frame_top;
+	box = layout_box_of(tree, &element->node);
 	if (box == NULL)
 		return 0;
 
-	/* The point with the transforms on the video and around it undone, as the box was painted (none covers nothing). */
-	point_x = (layout_unit)x * LAYOUT_UNIT;
-	point_y = (layout_unit)y * LAYOUT_UNIT;
+	/* Resolves the video's content box origin and undoes transforms on the box. */
+	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
+	if (!placed)
+		return 0;
 	placed = layout_point_into(box, &point_x, &point_y);
 	if (!placed)
 		return 0;
+
+	/* Converts the point and content box dimensions into layout pixels. */
 	at_x = (double)layout_to_px(point_x);
 	at_y = (double)layout_to_px(point_y);
-	left = (double)layout_to_px(rect.x);
-	top = (double)layout_to_px(rect.y);
-	width = (double)layout_to_px(rect.width);
-	height = (double)layout_to_px(rect.height);
+	left = (double)layout_to_px(content_x);
+	top = (double)layout_to_px(content_y);
+	width = (double)layout_to_px(box->width);
+	height = (double)layout_to_px(box->height);
 	if (width <= 0.0 || height <= 0.0)
 		return 0;
 
@@ -1478,6 +1539,9 @@ page_media_click(
 	/* Above the bar, or on its button: play or pause. */
 	if (at_y < top + height - bar || at_x < left + bar) {
 		(void)page_media_play(page, element, media->paused);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
 		return 1;
 	}
 
@@ -1490,6 +1554,11 @@ page_media_click(
 	if (isnan(media->duration) || isinf(media->duration))
 		return 1;
 	media_element_seek(media, fraction * media->duration, 0);
+	moved = media_overlay_moved(media);
+	if (moved)
+		page->media_generation++;
+
+	/* Succeeded: the video controls consumed the click. */
 	return 1;
 }
 
@@ -1569,6 +1638,12 @@ page_media_host(
 
 		default:
 			break;
+		}
+
+		/* Triggers repaint promptly when script actions change visible controls state. */
+		if (request != BIND_MEDIA_STATE) {
+			if (media_overlay_moved(media))
+				page->media_generation++;
 		}
 	}
 
@@ -4128,12 +4203,10 @@ media_bar_height(
 }
 
 /*
- * Gives what the list draws over a video's picture of a size (pixels): its
- * controls, when the element has the controls attribute, as rectangles in
- * the picture's pixels: a dark band over the bottom, at its left the play
- * sign (paused) or the pause sign (playing), and the track of the time
- * with the part played.  Called while the list is made (the page's thread
- * waits for it).  Returns the count of rectangles.
+ * Gives what the list draws over a video's picture or an audio's box of a
+ * size (pixels): its controls, when the element has the controls attribute,
+ * as rectangles in those pixels.  Called while the list is made (the page's
+ * thread waits for it).  Returns the count of rectangles.
  */
 size_t
 page_media_overlay(
@@ -4145,6 +4218,7 @@ page_media_overlay(
 	size_t capacity)
 {
 	const struct page_media *media;
+	const struct vm_string *controls;
 	size_t count;
 	int bar;
 	int top;
@@ -4153,10 +4227,21 @@ page_media_overlay(
 	int half;
 	int line;
 	int track_width;
+	int audio;
 
-	/* A video with its controls shown, of a size. */
+	/* Requires a non-empty area and the controls attribute. */
+	if (width <= 0 || height <= 0)
+		return 0;
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls == NULL)
+		return 0;
+
+	/* Looks up the media record; audio renders disabled controls even before a record exists. */
 	media = media_find(context, element);
-	if (media == NULL || width <= 0 || height <= 0 || dom_attribute_ascii(element, "controls") == NULL)
+	audio = media_is_audio(element);
+	if (audio)
+		return media_audio_overlay(media, width, height, rects, capacity);
+	if (media == NULL)
 		return 0;
 
 	/* The band. */
@@ -4188,6 +4273,346 @@ page_media_overlay(
 	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
 	return media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, media_overlay_played(media, width, bar), 4,
 	    MEDIA_BAR_PLAYED);
+}
+
+/* Tells whether an element is an HTML <audio> element. */
+static int
+media_is_audio(
+	const struct dom_element *element)
+{
+	/* Matches only HTML namespace <audio> elements. */
+	if (element == NULL)
+		return 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)
+		return 1;
+
+	/* Not an HTML <audio> element. */
+	return 0;
+}
+
+/* Tells whether an <audio> record has a playable or startable source. */
+static int
+media_audio_usable(
+	const struct page_media *media)
+{
+	/* Missing or errored media cannot be operated from controls. */
+	if (media == NULL || media->error != 0)
+		return 0;
+
+	/* Metadata loaded means duration and seeking are available. */
+	if (media->ready_state >= BIND_MEDIA_HAVE_METADATA)
+		return 1;
+
+	/* An open engine that did not fail can be controlled. */
+	if (media->engine != NULL && media->status.state != MEDIA_OPENING && media->status.state != MEDIA_FAILED)
+		return 1;
+
+	/* A preload=none range stream starts fetching when the user clicks play. */
+	if (media->range != NULL && !media->range_started)
+		return 1;
+
+	/* No usable media is ready yet. */
+	return 0;
+}
+
+/* Computes the <audio controls> pill and track regions in CSS pixels. */
+static void
+media_audio_geometry(
+	int width,
+	int height,
+	struct media_audio_layout *layout)
+{
+	int bar_height;
+	int track_end;
+
+	/* Caps the pill bar at 54 CSS pixels anchored to the bottom of the box. */
+	bar_height = height;
+	if (bar_height > MEDIA_AUDIO_BAR_HEIGHT)
+		bar_height = MEDIA_AUDIO_BAR_HEIGHT;
+	layout->bar_height = bar_height;
+	layout->bar_top = height - bar_height;
+	layout->mid_y = layout->bar_top + bar_height / 2;
+
+	/* Places the play button hit zone on the left. */
+	layout->play_end = MEDIA_AUDIO_PLAY_END;
+	if (layout->play_end > width)
+		layout->play_end = width;
+
+	/* Places the timeline track across the middle for normal and narrow widths. */
+	layout->track_x = 0;
+	layout->track_width = 0;
+	if (width >= 140) {
+		layout->track_x = MEDIA_AUDIO_PLAY_END;
+		track_end = width - MEDIA_AUDIO_TRACK_RIGHT;
+		if (track_end > layout->track_x)
+			layout->track_width = track_end - layout->track_x;
+	} else if (width >= 70) {
+		layout->track_x = 58;
+		track_end = width - 50;
+		if (track_end > layout->track_x)
+			layout->track_width = track_end - layout->track_x;
+	}
+}
+
+/* Computes the played portion of an <audio controls> timeline track in CSS pixels. */
+static int
+media_audio_played(
+	const struct page_media *media,
+	int track_width)
+{
+	double position;
+	double duration;
+	int played;
+
+	/* No progress is drawn without a valid track and finite positive duration. */
+	if (media == NULL || track_width <= 0)
+		return 0;
+
+	/* Prefers the element's official position and duration, falling back to engine status. */
+	duration = media->duration;
+	position = media->current_time;
+	if (isnan(duration) || isinf(duration) || !(duration > 0.0)) {
+		duration = media->status.duration;
+		position = media->status.position;
+	}
+	if (isnan(duration) || isinf(duration) || !(duration > 0.0))
+		return 0;
+
+	/* Scales position to [0, track_width]. */
+	played = (int)((double)track_width * position / duration);
+	if (played < 0)
+		played = 0;
+	if (played > track_width)
+		played = track_width;
+
+	/* Succeeded: reports the played track length in pixels. */
+	return played;
+}
+
+/* Builds the overlay rectangles for an <audio controls> bar in unzoomed CSS pixels. */
+static size_t
+media_audio_overlay(
+	const struct page_media *media,
+	int width,
+	int height,
+	struct layout_overlay_rect *rects,
+	size_t capacity)
+{
+	struct media_audio_layout layout;
+	uint32_t mark_color;
+	uint32_t track_color;
+	size_t count;
+	int usable;
+	int paused;
+	int half;
+	int mark_x;
+	int row;
+	int distance;
+	int line;
+	int played;
+
+	/* Computes shared pill and track layout. */
+	media_audio_geometry(width, height, &layout);
+	usable = media_audio_usable(media);
+	paused = 1;
+	if (media != NULL && !media->paused)
+		paused = 0;
+
+	/* Selects active or disabled light-theme colours. */
+	mark_color = MEDIA_AUDIO_MARK_OFF;
+	track_color = MEDIA_AUDIO_TRACK_OFF;
+	if (usable) {
+		mark_color = MEDIA_AUDIO_MARK;
+		track_color = MEDIA_AUDIO_TRACK;
+	}
+
+	/* Draws the play triangle or two pause bars on the left of the bar. */
+	count = 0;
+	half = MEDIA_AUDIO_PLAY_HALF;
+	if (layout.bar_height < 16)
+		half = (layout.bar_height - 2) / 2;
+	mark_x = MEDIA_AUDIO_PLAY_X;
+	if (mark_x + MEDIA_AUDIO_PLAY_WIDTH > width)
+		mark_x = (width - MEDIA_AUDIO_PLAY_WIDTH) / 2;
+	if (half >= 1 && mark_x >= 0) {
+		if (!paused && usable) {
+			/* Two vertical bars indicate active playback. */
+			count = media_overlay_add(rects, count, capacity, mark_x, layout.mid_y - half, 3, half * 2 + 1, mark_color);
+			count = media_overlay_add(rects, count, capacity, mark_x + 7, layout.mid_y - half, 3, half * 2 + 1, mark_color);
+		} else {
+			/* A right-pointing triangle widest at mid_y indicates paused or unusable state. */
+			for (row = 0; row <= half * 2; row++) {
+				if (row <= half)
+					distance = half - row;
+				else
+					distance = row - half;
+				line = 1 + (MEDIA_AUDIO_PLAY_WIDTH - 1) * (half - distance) / half;
+				count = media_overlay_add(rects, count, capacity, mark_x, layout.mid_y - half + row, line, 1, mark_color);
+			}
+		}
+	}
+
+	/* Draws the timeline track and played segment when the bar fits one. */
+	if (layout.track_width > 0 && layout.bar_height >= 8) {
+		count = media_overlay_add(rects, count, capacity, layout.track_x, layout.mid_y - 2, layout.track_width, 4, track_color);
+		if (usable) {
+			played = media_audio_played(media, layout.track_width);
+			count = media_overlay_add(rects, count, capacity, layout.track_x, layout.mid_y - 2, played, 4, MEDIA_AUDIO_PLAYED);
+		}
+	}
+
+	/* Succeeded: reports the count of audio control rectangles. */
+	return count;
+}
+
+/* Handles a click on an <audio controls> element; returns 1 when handled or absorbed. */
+static int
+media_audio_click(
+	struct page *page,
+	struct page_media *media,
+	struct dom_element *element,
+	int x,
+	int y)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct media_audio_layout layout;
+	layout_unit frame_left;
+	layout_unit frame_top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit point_x;
+	layout_unit point_y;
+	double zoom;
+	double at_x;
+	double at_y;
+	double css_width;
+	double css_height;
+	double fraction;
+	int usable;
+	int found;
+	int placed;
+	int moved;
+
+	/* Locates the audio box in its own document's layout tree (including same-agent iframes). */
+	point_x = (layout_unit)x * LAYOUT_UNIT;
+	point_y = (layout_unit)y * LAYOUT_UNIT;
+	found = page_frame_tree_at(page, element->node.document, point_x, point_y, &tree, &frame_left, &frame_top);
+	if (!found)
+		return 0;
+	point_x -= frame_left;
+	point_y -= frame_top;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL)
+		return 0;
+
+	/* Resolves the content box origin and undoes transforms on the box. */
+	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
+	if (!placed)
+		return 0;
+	placed = layout_point_into(box, &point_x, &point_y);
+	if (!placed)
+		return 0;
+
+	/* Converts click offset and content size into unzoomed CSS pixels. */
+	zoom = 1.0;
+	if (box->style != NULL && box->style->zoom_eff > 0.0f)
+		zoom = (double)box->style->zoom_eff;
+	at_x = (double)layout_to_px(point_x - content_x) / zoom;
+	at_y = (double)layout_to_px(point_y - content_y) / zoom;
+	css_width = (double)layout_to_px(box->width) / zoom;
+	css_height = (double)layout_to_px(box->height) / zoom;
+	if (css_width < 1.0 || css_height < 1.0)
+		return 0;
+
+	/* Absorbs clicks on unusable audio controls without changing playback state. */
+	usable = media_audio_usable(media);
+	if (!usable)
+		return 1;
+
+	/* Ignores clicks outside the pill bar region while still absorbing the click. */
+	media_audio_geometry((int)(css_width + 0.5), (int)(css_height + 0.5), &layout);
+	if (at_y < (double)layout.bar_top || at_y > css_height || at_x < 0.0 || at_x > css_width)
+		return 1;
+
+	/* Toggles playback when clicking the left play/pause button zone. */
+	if (at_x < (double)layout.play_end) {
+		(void)page_media_play(page, element, media->paused);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
+		return 1;
+	}
+
+	/* Seeks when clicking on the timeline track; other regions do nothing. */
+	if (layout.track_width > 0 &&
+	    at_x >= (double)layout.track_x &&
+	    at_x <= (double)(layout.track_x + layout.track_width)) {
+		fraction = (at_x - (double)layout.track_x) / (double)layout.track_width;
+		if (fraction < 0.0)
+			fraction = 0.0;
+		if (fraction > 1.0)
+			fraction = 1.0;
+		if (!isnan(media->duration) && !isinf(media->duration) && media->duration > 0.0) {
+			media_element_seek(media, fraction * media->duration, 0);
+			moved = media_overlay_moved(media);
+			if (moved)
+				page->media_generation++;
+		}
+		return 1;
+	}
+
+	/* Succeeded: absorbed click on an inactive area of the audio controls. */
+	return 1;
+}
+
+/* Finds the unzoomed CSS pixel size of an <audio> element's content box from the page's layout. */
+static int
+media_audio_box_size(
+	struct page_media *media,
+	int *width,
+	int *height)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	float zoom;
+	float css_width;
+	float css_height;
+	int found;
+
+	/* Defaults to zero when no box is currently laid out. */
+	*width = 0;
+	*height = 0;
+	if (media == NULL || media->page == NULL || media->element == NULL)
+		return 0;
+
+	/* Looks up the element's box in its document's layout tree. */
+	found = page_frame_tree(media->page, media->element->node.document, &tree, &left, &top);
+	if (!found)
+		return 0;
+	box = layout_box_of(tree, &media->element->node);
+	if (box == NULL || box->width <= 0 || box->height <= 0)
+		return 0;
+
+	/* Divides out effective zoom to match the overlay coordinate space. */
+	zoom = 1.0f;
+	if (box->style != NULL && box->style->zoom_eff > 0.0f)
+		zoom = box->style->zoom_eff;
+	css_width = layout_to_px(box->width) / zoom;
+	css_height = layout_to_px(box->height) / zoom;
+	if (css_width < 1.0f || css_height < 1.0f)
+		return 0;
+	if (css_width > 1000000.0f)
+		css_width = 1000000.0f;
+	if (css_height > 1000000.0f)
+		css_height = 1000000.0f;
+	*width = (int)(css_width + 0.5f);
+	*height = (int)(css_height + 0.5f);
+
+	/* Succeeded: reports the box's CSS dimensions. */
+	return 1;
 }
 
 /* Adds a rectangle of the controls, when it has an area and there is room: the count of them after it. */
@@ -4234,36 +4659,79 @@ media_overlay_played(
 }
 
 /*
- * Tells whether the controls the list draws over a video's picture moved
- * since the list was last asked to be made again for them: shown or not,
- * the sign, the picture's size, or the part played (looked at once a
- * quarter of a second of the video, and only when it is another width).
+ * Tells whether the controls the list draws over a video's picture or an
+ * audio's box moved since the list was last asked to be made again for them:
+ * shown or not, usable state, the sign, the size, or the part played (looked
+ * at once a quarter of a second, and only when it is another width).
  */
 static int
 media_overlay_moved(
 	struct page_media *media)
 {
+	struct media_audio_layout layout;
+	const struct vm_string *controls;
+	int audio;
 	int shown;
+	int usable;
+	int width;
+	int height;
 	int quarter;
 	int played;
 
-	/* The controls as they would be drawn now. */
-	shown = media->bitmap.width > 0 && media->bitmap.height > 0 && dom_attribute_ascii(media->element, "controls") != NULL;
-	if (!shown && !media->overlay_shown)
-		return 0;
-	quarter = (int)(media->status.position * 4.0);
-	played = shown ? media_overlay_played(media, media->bitmap.width, media_bar_height(media->bitmap.height)) : 0;
+	/* Reads the controls attribute once for both audio and video paths. */
+	controls = dom_attribute_ascii(media->element, "controls");
+	audio = media_is_audio(media->element);
 
-	/* The same as drawn, or only a time within the same quarter of a second. */
-	if (shown == media->overlay_shown && media->paused == media->overlay_paused && media->bitmap.width == media->overlay_width &&
-	    media->bitmap.height == media->overlay_height && (played == media->overlay_played || quarter == media->overlay_quarter))
+	/* Computes current visible controls state for audio or video. */
+	if (audio) {
+		shown = 0;
+		if (controls != NULL)
+			shown = 1;
+		if (!shown && !media->overlay_shown)
+			return 0;
+		usable = 0;
+		if (shown && media_audio_usable(media))
+			usable = 1;
+		(void)media_audio_box_size(media, &width, &height);
+		media_audio_geometry(width, height, &layout);
+		quarter = (int)(media->current_time * 4.0);
+		played = 0;
+		if (usable)
+			played = media_audio_played(media, layout.track_width);
+	} else {
+		shown = 0;
+		if (media->bitmap.width > 0 && media->bitmap.height > 0 && controls != NULL)
+			shown = 1;
+		if (!shown && !media->overlay_shown)
+			return 0;
+		usable = shown;
+		width = media->bitmap.width;
+		height = media->bitmap.height;
+		quarter = (int)(media->status.position * 4.0);
+		played = 0;
+		if (shown)
+			played = media_overlay_played(media, width, media_bar_height(height));
+	}
+
+	/* Reports no change when every visible field matches the last snapshot. */
+	if (shown == media->overlay_shown &&
+	    usable == media->overlay_usable &&
+	    media->paused == media->overlay_paused &&
+	    width == media->overlay_width &&
+	    height == media->overlay_height &&
+	    (played == media->overlay_played || quarter == media->overlay_quarter))
 		return 0;
+
+	/* Records the new snapshot so the next poll detects further movement. */
 	media->overlay_shown = shown;
+	media->overlay_usable = usable;
 	media->overlay_paused = media->paused;
-	media->overlay_width = media->bitmap.width;
-	media->overlay_height = media->bitmap.height;
+	media->overlay_width = width;
+	media->overlay_height = height;
 	media->overlay_played = played;
 	media->overlay_quarter = quarter;
+
+	/* Succeeded: reports that the controls overlay must be rebuilt. */
 	return 1;
 }
 

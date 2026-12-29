@@ -2533,11 +2533,11 @@ layout_element_loaded_object(
 
 /*
  * Tells whether the box of an element has no boxes of its children's: an
- * <img>, <video>, <canvas>, <input>, <textarea>, <select>, <iframe> and a
- * loaded <object> (box_build_element makes them replaced; a replaced <svg> or
- * <object> is not told here, it is only known with the images).  An element
- * with display: contents makes no box of its own, so only an <iframe> and a
- * loaded <object> keep their children from it (contents is then not 0).
+ * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
+ * and a loaded <object> (box_build_element makes them replaced; a replaced
+ * <svg> or <object> is not told here, it is only known with the images).  An
+ * element with display: contents makes no box of its own, so only an <iframe>
+ * and a loaded <object> keep their children from it (contents is then not 0).
  */
 int
 layout_element_childless(
@@ -2552,8 +2552,9 @@ layout_element_childless(
 		return 1;
 	if (contents)
 		return 0;
-	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_CANVAS ||
-	    element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT;
+	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO ||
+	    element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA ||
+	    element->tag == DOM_TAG_SELECT;
 }
 
 /*
@@ -2644,11 +2645,13 @@ layout_kind_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
 		kind->kind = LAYOUT_LINE_BREAK;
 
-	/* An <img>, a <video>, a <canvas>, or an <svg> or <object> whose data decoded as an image, is a replaced box. */
+	/* An <img>, a <video>, an <audio>, a <canvas>, or an <svg> or <object> whose data decoded as an image, is a replaced box. */
 	kind->replaced = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
 		kind->replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		kind->replaced = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)
 		kind->replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		kind->replaced = 1;
@@ -3039,7 +3042,8 @@ box_build_element(
 		box->replaced = 1;
 		if (image != NULL)
 			box->image = image;
-		else if (tree->image_lookup != NULL) {
+		else if (tree->image_lookup != NULL &&
+			 !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)) {
 			started = 0;
 			if (tree->construct_profile)
 				started = layout_profile_construct_start();

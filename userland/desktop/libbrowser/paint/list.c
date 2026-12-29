@@ -10675,11 +10675,12 @@ list_image_shown(
 }
 
 /*
- * Adds what the page draws over the picture of a video (its controls) as
- * rectangles over the rectangle the picture is stretched over: the page
- * gives them in the picture's pixels.  They are items of the list like any
- * other, so the picture itself may be drawn by the GPU or shown by a layer
- * below the window.
+ * Adds what the page draws over a video's picture or an audio's box (its
+ * controls) as items over the rectangle the media occupies: the page gives
+ * them in the picture's pixels (or, for an audio without a picture, the box's
+ * unzoomed CSS pixels).  They are items of the list like any other, so a
+ * video's picture itself may be drawn by the GPU or shown by a layer below
+ * the window.
  */
 static void
 list_image_overlay(
@@ -10691,32 +10692,109 @@ list_image_overlay(
 	layout_unit height)
 {
 	struct layout_overlay_rect rects[LAYOUT_OVERLAY_RECTS];
+	struct list_shape pill;
 	const struct dom_element *element;
 	const struct img_bitmap *image;
+	const struct vm_string *controls;
 	layout_unit left;
 	layout_unit top;
+	layout_unit pill_y;
+	layout_unit pill_height;
+	layout_unit radius;
+	float zoom;
+	float css_width;
+	float css_height;
+	int pic_width;
+	int pic_height;
+	int bar_height;
+	int bar_top;
+	int corner;
+	int is_audio;
 	size_t count;
 	size_t index;
 
-	/* Only a video's picture of a size, of a page that draws over it. */
-	image = box->image;
-	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL || image == NULL)
+	/* Requires a healthy walk, an overlay provider, a non-empty box, and an HTML element. */
+	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL)
 		return;
-	if (image->width <= 0 || image->height <= 0 || width <= 0 || height <= 0)
+	if (width <= 0 || height <= 0)
 		return;
 	if (box->node == NULL || box->node->type != DOM_ELEMENT)
 		return;
+
+	/* Dispatches only HTML <video> and <audio> elements. */
 	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_VIDEO)
+	if (element->ns != DOM_NS_HTML)
+		return;
+	is_audio = 0;
+	if (element->tag == DOM_TAG_AUDIO)
+		is_audio = 1;
+	if (!is_audio && element->tag != DOM_TAG_VIDEO)
 		return;
 
-	/* Each rectangle, its edges mapped from the picture's pixels (so that rectangles that meet there meet here). */
-	count = walk->source->overlay_lookup(walk->source->image_context, element, image->width, image->height, rects, LAYOUT_OVERLAY_RECTS);
+	/* Resolves the coordinate grid: the picture's pixels for video, or unzoomed CSS pixels for audio. */
+	image = box->image;
+	if (is_audio) {
+		/* An audio box paints controls only when it has no bitmap and carries the controls attribute. */
+		if (image != NULL)
+			return;
+		controls = dom_attribute_ascii(element, "controls");
+		if (controls == NULL)
+			return;
+
+		/* Divides out effective zoom (which includes device scale) to obtain CSS pixel dimensions. */
+		zoom = 1.0f;
+		if (box->style != NULL && box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+		css_width = layout_to_px(width) / zoom;
+		css_height = layout_to_px(height) / zoom;
+		if (css_width < 1.0f || css_height < 1.0f)
+			return;
+		if (css_width > 1000000.0f)
+			css_width = 1000000.0f;
+		if (css_height > 1000000.0f)
+			css_height = 1000000.0f;
+		pic_width = (int)(css_width + 0.5f);
+		pic_height = (int)(css_height + 0.5f);
+		if (pic_width <= 0 || pic_height <= 0)
+			return;
+
+		/* Places the rounded control pill at the bottom of the content box, capped at 54 CSS pixels tall. */
+		bar_height = pic_height;
+		if (bar_height > 54)
+			bar_height = 54;
+		bar_top = pic_height - bar_height;
+		pill_y = list_overlay_at(y, height, bar_top, pic_height);
+		pill_height = y + height - pill_y;
+
+		/* Draws the rounded pill ground with corner radius equal to half the smaller pill side. */
+		memset(&pill, 0, sizeof(pill));
+		pill.x = x;
+		pill.y = pill_y;
+		pill.width = width;
+		pill.height = pill_height;
+		radius = pill_height / 2;
+		if (width < pill_height)
+			radius = width / 2;
+		for (corner = 0; corner < 4; corner++) {
+			pill.radius[corner][0] = radius;
+			pill.radius[corner][1] = radius;
+		}
+		list_round_fill(walk, &pill, 0xfff1f3f4U);
+	} else {
+		/* A video draws controls over its existing bitmap picture. */
+		if (image == NULL || image->width <= 0 || image->height <= 0)
+			return;
+		pic_width = image->width;
+		pic_height = image->height;
+	}
+
+	/* Maps each control rectangle from overlay pixels into layout coordinates. */
+	count = walk->source->overlay_lookup(walk->source->image_context, element, pic_width, pic_height, rects, LAYOUT_OVERLAY_RECTS);
 	for (index = 0; index < count && index < LAYOUT_OVERLAY_RECTS; index++) {
-		left = list_overlay_at(x, width, rects[index].x, image->width);
-		top = list_overlay_at(y, height, rects[index].y, image->height);
-		list_rect(walk, left, top, list_overlay_at(x, width, rects[index].x + rects[index].width, image->width) - left,
-		    list_overlay_at(y, height, rects[index].y + rects[index].height, image->height) - top, rects[index].color);
+		left = list_overlay_at(x, width, rects[index].x, pic_width);
+		top = list_overlay_at(y, height, rects[index].y, pic_height);
+		list_rect(walk, left, top, list_overlay_at(x, width, rects[index].x + rects[index].width, pic_width) - left,
+		    list_overlay_at(y, height, rects[index].y + rects[index].height, pic_height) - top, rects[index].color);
 	}
 }
 
