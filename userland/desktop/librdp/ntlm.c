@@ -299,6 +299,21 @@ rdp_ntlm_upper_utf16(
 		} else if (ch >= 0x03B1U && ch <= 0x03C9U && ch != 0x03C2U) {
 			/* Greek lowercase letters excluding final sigma U+03C2. */
 			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch == 0x03ACU) {
+			/* Greek small letter alpha with tonos -> U+0386. */
+			up = 0x0386U;
+		} else if (ch >= 0x03ADU && ch <= 0x03AFU) {
+			/* Greek small letters epsilon/eta/iota with tonos -> U+0388..038A. */
+			up = (uint16_t)(ch - 0x0025U);
+		} else if (ch == 0x03CAU || ch == 0x03CBU) {
+			/* Greek small letters iota/upsilon with dialytika -> U+03AA..03AB. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch == 0x03CCU) {
+			/* Greek small letter omicron with tonos -> U+038C. */
+			up = 0x038CU;
+		} else if (ch == 0x03CDU || ch == 0x03CEU) {
+			/* Greek small letters upsilon/omega with tonos -> U+038E..038F. */
+			up = (uint16_t)(ch - 0x003FU);
 		} else if (ch >= 0x0430U && ch <= 0x044FU) {
 			/* Basic Cyrillic lowercase letters. */
 			up = (uint16_t)(ch - 0x0020U);
@@ -509,6 +524,9 @@ rdp_ntlm_seal_message(
 
 /*
  * Unseals and authenticates an NTLM2 sealed message into plain.
+ *
+ * Callers should pass a freshly initialized rdp_buf (rdp_buf_init) and erase
+ * it with rdp_buf_wipe after use so no growth leaves prior plaintext behind.
  */
 int
 rdp_ntlm_unseal_message(
@@ -542,7 +560,9 @@ rdp_ntlm_unseal_message(
 	if (sig_ver != 1U || sig_seq != seal->seq)
 		return RDP_ERR_PROTO;
 
-	/* Allocates exact plaintext room up front so no growth leaves copies behind. */
+	/* Clears any prior bytes and allocates exact plaintext room up front so no growth leaves copies behind. */
+	if (plain->data != NULL)
+		OPENSSL_cleanse(plain->data, plain->cap);
 	rdp_buf_clear(plain);
 	if (ct_len > 0U) {
 		error = rdp_buf_reserve(plain, ct_len);

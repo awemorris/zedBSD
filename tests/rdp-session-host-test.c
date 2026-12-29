@@ -165,6 +165,7 @@ static void test_certificates(void);
 static void test_logon(void);
 static void test_connected(void);
 static void test_display_sizes(void);
+static void test_server_password_wipe(void);
 static void test_cancel(void);
 static void test_stress(void);
 
@@ -200,6 +201,7 @@ main(
 		test_logon();
 		test_connected();
 		test_display_sizes();
+		test_server_password_wipe();
 		test_cancel();
 	}
 
@@ -473,9 +475,9 @@ server_stop(
 		SSL_free(server->ssl);
 	if (server->ctx != NULL)
 		SSL_CTX_free(server->ctx);
+	not_searched = 0;
 	if (server->rdp != NULL)
 		rdp_server_destroy(server->rdp);
-	not_searched = 0;
 	if (server->fd >= 0)
 		close(server->fd);
 }
@@ -542,7 +544,9 @@ server_run(
 	cb.on_auth_request = server_on_auth;
 	cb.on_connected = server_on_connected;
 	cb.on_frame_ack = server_on_frame_ack;
+	not_searched = 0;
 	server->rdp = rdp_server_create(&cb, server, NULL);
+	not_searched = 1;
 	assert(server->rdp != NULL);
 
 	wait.fd = server->fd;
@@ -555,7 +559,10 @@ server_run(
 			if (SSL_accept(server->ssl) != 1)
 				return;
 			server->tls = 1;
-			assert(rdp_server_tls_established(server->rdp) == RDP_OK);
+			not_searched = 0;
+			error = rdp_server_tls_established(server->rdp);
+			not_searched = 1;
+			assert(error == RDP_OK);
 		}
 
 		/* The server ends the session when its case asks for it. */
@@ -570,7 +577,9 @@ server_run(
 		got = server_receive(server, buffer, sizeof(buffer));
 		if (got <= 0)
 			return;
+		not_searched = 0;
 		error = rdp_server_feed(server->rdp, buffer, (size_t)got);
+		not_searched = 1;
 		if (error != RDP_OK)
 			break;
 		if (rdp_server_is_gfx_ready(server->rdp) != 0) {
@@ -1331,6 +1340,177 @@ test_display_sizes(void)
 	server.custom_w = 65535U;
 	server.custom_h = 65535U;
 	run_case("demand active 65535x65535", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_PROTOCOL, 0U);
+}
+
+static int
+mem_srv_send_cb(
+	void *user,
+	const uint8_t *data,
+	size_t len)
+{
+	(void)user;
+	(void)data;
+	(void)len;
+	return 0;
+}
+
+static void
+mem_srv_auth_cb(
+	void *user,
+	const char *domain,
+	const char *name,
+	const char *password)
+{
+	struct rdp_server **srv_ptr;
+
+	(void)domain;
+	(void)name;
+	(void)password;
+	srv_ptr = (struct rdp_server **)user;
+	(void)rdp_server_accept_auth(*srv_ptr);
+}
+
+/* Exercises server rx/info password erasure across whole, chunked, truncated, malformed, and TLS-only flows. */
+static void
+test_server_password_wipe(void)
+{
+	struct rdp_callbacks scb;
+	struct rdp_client_config ccfg;
+	struct rdp_server *srv;
+	struct rdp_buf cr;
+	struct rdp_buf mcs_ci;
+	struct rdp_buf ed;
+	struct rdp_buf au;
+	struct rdp_buf j1;
+	struct rdp_buf j2;
+	struct rdp_buf j3;
+	struct rdp_buf info_sec;
+	struct rdp_buf info_mcs;
+	struct rdp_buf info_tpkt;
+	struct rdp_buf bad_sec;
+	struct rdp_buf bad_mcs;
+	struct rdp_buf bad_tpkt;
+	struct rdp_buf stream;
+	size_t off;
+	size_t step;
+	int mode;
+
+	/* Builds the client handshake packets carrying TEST_PASSWORD (with not_searched during construction). */
+	not_searched = 1;
+	rdp_buf_init(&cr);
+	rdp_buf_init(&mcs_ci);
+	rdp_buf_init(&ed);
+	rdp_buf_init(&au);
+	rdp_buf_init(&j1);
+	rdp_buf_init(&j2);
+	rdp_buf_init(&j3);
+	rdp_buf_init(&info_sec);
+	rdp_buf_init(&info_mcs);
+	rdp_buf_init(&info_tpkt);
+	rdp_buf_init(&bad_sec);
+	rdp_buf_init(&bad_mcs);
+	rdp_buf_init(&bad_tpkt);
+	rdp_buf_init(&stream);
+
+	assert(rdp_x224_encode_cr(&cr, RDP_NEG_PROTO_SSL) == RDP_OK);
+	{
+		struct rdp_buf tmp;
+
+		rdp_buf_init(&tmp);
+		assert(rdp_mcs_encode_connect_initial(&tmp, 640U, 480U, 1) == RDP_OK);
+		assert(rdp_x224_encode_dt(&mcs_ci, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_mcs_encode_erect_domain(&tmp) == RDP_OK);
+		assert(rdp_x224_encode_dt(&ed, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_mcs_encode_attach_user_req(&tmp) == RDP_OK);
+		assert(rdp_x224_encode_dt(&au, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_mcs_encode_channel_join_req(&tmp, 1002U, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		assert(rdp_x224_encode_dt(&j1, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_mcs_encode_channel_join_req(&tmp, 1002U, 1002U) == RDP_OK);
+		assert(rdp_x224_encode_dt(&j2, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_clear(&tmp);
+		assert(rdp_mcs_encode_channel_join_req(&tmp, 1002U, RDP_MCS_DRDYNVC_CHANNEL) == RDP_OK);
+		assert(rdp_x224_encode_dt(&j3, tmp.data, tmp.len) == RDP_OK);
+		rdp_buf_free(&tmp);
+	}
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 640U;
+	ccfg.height = 480U;
+	ccfg.domain = "ZED";
+	ccfg.user_name = TEST_USER;
+	ccfg.password = TEST_PASSWORD;
+	ccfg.client_name = "test";
+	assert(rdp_sec_encode_info_pkt(&info_sec, &ccfg) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_req(&info_mcs, 1002U, RDP_MCS_IO_CHANNEL, info_sec.data, info_sec.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&info_tpkt, info_mcs.data, info_mcs.len) == RDP_OK);
+
+	/* Builds a malformed TS_INFO_PACKET whose password field is truncated mid-packet. */
+	assert(rdp_buf_append(&bad_sec, info_sec.data, info_sec.len - 2U) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_req(&bad_mcs, 1002U, RDP_MCS_IO_CHANNEL, bad_sec.data, bad_sec.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&bad_tpkt, bad_mcs.data, bad_mcs.len) == RDP_OK);
+	not_searched = 0;
+
+	/* Modes: 0=whole, 1=100-byte chunks, 2=truncated mid-info disconnect, 3=malformed info, 4=TLS-only without auth cb. */
+	for (mode = 0; mode < 5; mode++) {
+		memset(&scb, 0, sizeof(scb));
+		scb.send_bytes = mem_srv_send_cb;
+		if (mode != 4)
+			scb.on_auth_request = mem_srv_auth_cb;
+		srv = rdp_server_create(&scb, &srv, NULL);
+		assert(srv != NULL);
+		assert(rdp_server_feed(srv, cr.data, cr.len) == RDP_OK);
+		assert(rdp_server_tls_established(srv) == RDP_OK);
+
+		not_searched = 1;
+		rdp_buf_clear(&stream);
+		assert(rdp_buf_append(&stream, mcs_ci.data, mcs_ci.len) == RDP_OK);
+		assert(rdp_buf_append(&stream, ed.data, ed.len) == RDP_OK);
+		assert(rdp_buf_append(&stream, au.data, au.len) == RDP_OK);
+		assert(rdp_buf_append(&stream, j1.data, j1.len) == RDP_OK);
+		assert(rdp_buf_append(&stream, j2.data, j2.len) == RDP_OK);
+		assert(rdp_buf_append(&stream, j3.data, j3.len) == RDP_OK);
+		if (mode == 2)
+			assert(rdp_buf_append(&stream, info_tpkt.data, info_tpkt.len - 4U) == RDP_OK);
+		else if (mode == 3)
+			assert(rdp_buf_append(&stream, bad_tpkt.data, bad_tpkt.len) == RDP_OK);
+		else
+			assert(rdp_buf_append(&stream, info_tpkt.data, info_tpkt.len) == RDP_OK);
+		not_searched = 0;
+
+		if (mode == 1) {
+			for (off = 0U; off < stream.len; off += step) {
+				step = stream.len - off;
+				if (step > 100U)
+					step = 100U;
+				(void)rdp_server_feed(srv, stream.data + off, step);
+			}
+		} else {
+			(void)rdp_server_feed(srv, stream.data, stream.len);
+		}
+		rdp_server_destroy(srv);
+		assert(atomic_load(&password_left) == 0);
+	}
+
+	not_searched = 1;
+	rdp_buf_wipe(&cr);
+	rdp_buf_wipe(&mcs_ci);
+	rdp_buf_wipe(&ed);
+	rdp_buf_wipe(&au);
+	rdp_buf_wipe(&j1);
+	rdp_buf_wipe(&j2);
+	rdp_buf_wipe(&j3);
+	rdp_buf_wipe(&info_sec);
+	rdp_buf_wipe(&info_mcs);
+	rdp_buf_wipe(&info_tpkt);
+	rdp_buf_wipe(&bad_sec);
+	rdp_buf_wipe(&bad_mcs);
+	rdp_buf_wipe(&bad_tpkt);
+	rdp_buf_wipe(&stream);
+	not_searched = 0;
+	printf("server password wipe (5 modes): ok\n");
 }
 
 /* A stop during a handshake that never comes. */

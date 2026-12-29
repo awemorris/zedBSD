@@ -269,6 +269,8 @@ struct rdp_credssp {
 	uint8_t server_challenge[8];
 	uint8_t client_nonce[32];
 	int has_client_nonce;
+	struct rdp_buf neg_msg;
+	struct rdp_buf chal_msg;
 	struct rdp_ntlm_seal seal_rx;
 	struct rdp_ntlm_seal seal_tx;
 	int keys_ready;

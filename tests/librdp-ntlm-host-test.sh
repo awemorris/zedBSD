@@ -38,13 +38,20 @@ for file in $rdp; do
 	objects="$objects $o"
 done
 # shellcheck disable=SC2086
-"$cc" -std=c11 -O1 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
+"$cc" -std=c11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	-Wl,--wrap=free -Wl,--wrap=RAND_bytes \
 	-I"$out/include" -I"$root" \
 	-o "$out/librdp-ntlm-host-test" "$root/tests/librdp-ntlm-host-test.c" $objects -lpthread
 
 status=0
 timeout 60 "$out/librdp-ntlm-host-test" || status=$?
+if [ $status -ne 0 ]; then
+	echo "librdp-ntlm: FAIL (1)"
+	exit 1
+fi
+status=0
+ASAN_OPTIONS=detect_stack_use_after_return=0 timeout 60 "$out/librdp-ntlm-host-test" || status=$?
 if [ $status -ne 0 ]; then
 	echo "librdp-ntlm: FAIL (1)"
 	exit 1
