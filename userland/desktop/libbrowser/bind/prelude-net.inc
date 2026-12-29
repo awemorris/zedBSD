@@ -1985,14 +1985,14 @@ static const char prelude_net_source_6[] =
 	"        switch (kind) {\n"
 	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
 	"          case 'binary': result = latin1(bytes); break;\n"
-	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
+	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n";
+static const char prelude_net_source_7[] =
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
 	"        fire(self, 'progress', n);\n"
 	"        if (self._run !== run) return;\n"
 	"        self._state = 2; self._result = result;\n"
-	"        fire(self, 'load', n);\n";
-static const char prelude_net_source_7[] =
+	"        fire(self, 'load', n);\n"
 	"        if (self._state !== 1) fire(self, 'loadend', n);\n"
 	"      }, 0);\n"
 	"    }\n"
@@ -2008,8 +2008,7 @@ static const char prelude_net_source_7[] =
 	"    }\n"
 	"  }\n"
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
-	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n";
-static const char prelude_net_source_7[] =
+	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
 	"  });\n"
 	"  tag(FileReader, 'FileReader');\n"
@@ -2304,13 +2303,13 @@ static const char prelude_net_source_7[] =
 	"      if (!loading) {\n"
 	"        fire(this, 'readystatechange');\n"
 	"        if (this._id !== id) return;\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_8[] =
 	"      this._told = this._received;\n"
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
 	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"
-	"      var length, id = this._id;\n";
-static const char prelude_net_source_8[] =
+	"      var length, id = this._id;\n"
 	"      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).\n"
 	"      if (error === 0 && this._async && !this._headed) {\n"
 	"        this._uploadEnd();\n"
@@ -2327,8 +2326,7 @@ static const char prelude_net_source_8[] =
 	"        fire(this, 'error', 0, 0);\n"
 	"        fire(this, 'loadend', 0, 0);\n"
 	"        return;\n"
-	"      }\n";
-static const char prelude_net_source_8[] =
+	"      }\n"
 	"      // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n"
 	"      // between OPENED and DONE, and of no progress.\n"
 	"      if (!this._headed) {\n"
