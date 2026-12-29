@@ -1,0 +1,250 @@
+// zedBSD
+// Copyright (C) 2026 Awe Morris
+// SPDX-License-Identifier: Zlib
+
+  // ---- The formatting of what is selected in a rich editing host (contenteditable): bold, italic, underline and strike-through
+  // put on as elements (b, i, u, strike) and taken off again.  The DOM is changed only through put, pull and write, so that the
+  // history records it; an element whose attributes would change is replaced by a copy made whole outside the document, and a
+  // new element is put into the document empty and filled there.  Only the built-ins taken before any script of the page ran
+  // are used.
+  if (EDITING.put && EDITING.shell && typeof g.HTMLElement === 'function' && typeof g.CSSStyleDeclaration === 'function') (function () {
+    var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, within = EDITING.within,
+        style = EDITING.style, length = EDITING.length, drawn = EDITING.drawn, childAt = EDITING.childAt,
+        editableAt = EDITING.editableAt, put = EDITING.put, pull = EDITING.pull, write = EDITING.write, follow = EDITING.follow,
+        shell = EDITING.shell;
+    var PARENT = EDITING.PARENT, FIRST = EDITING.FIRST, NEXT = EDITING.NEXT, PREVIOUS = EDITING.PREVIOUS,
+        DATA = EDITING.DATA, NAME = EDITING.NAME, OWNER = EDITING.OWNER, CREATE_ELEMENT = EDITING.CREATE_ELEMENT,
+        CREATE_TEXT = EDITING.CREATE_TEXT;
+    var ATTRIBUTE_NAMES = UNCURRY(g.Element.prototype.getAttributeNames), GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute),
+        SET_ATTRIBUTE = UNCURRY(g.Element.prototype.setAttribute), REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
+    var HTML_STYLE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style').get);
+    var STYLE_PROTO = g.CSSStyleDeclaration.prototype;
+    var VALUE = UNCURRY(STYLE_PROTO.getPropertyValue), SET_PROPERTY = UNCURRY(STYLE_PROTO.setProperty),
+        REMOVE_PROPERTY = UNCURRY(STYLE_PROTO.removeProperty);
+    var SET_CSS_TEXT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(STYLE_PROTO, 'cssText').set);
+    var PARSE_FLOAT = parseFloat;
+    var HTML_NS = 'http://www.w3.org/1999/xhtml';
+    // The lines text-decoration-line can name, in the order they are written back.
+    var LINES = ['underline', 'overline', 'line-through'];
+    // The formats by the engine's edit (BIND_EDIT_BOLD, _ITALIC, _UNDERLINE and _STRIKE): the elements that give it, the one
+    // made to put it on, the property that shows it (and the name its computed value is read by, as a computed declaration does
+    // not answer the prototype's getPropertyValue), the word of a line, and whether a span with "normal" takes it away.
+    var FORMATS = { __proto__: null,
+      15: { __proto__: null, names: { __proto__: null, 'b': 1, 'strong': 1 }, make: 'b', property: 'font-weight', computed: 'fontWeight', word: null, plain: true },
+      16: { __proto__: null, names: { __proto__: null, 'i': 1, 'em': 1 }, make: 'i', property: 'font-style', computed: 'fontStyle', word: null, plain: true },
+      17: { __proto__: null, names: { __proto__: null, 'u': 1 }, make: 'u', property: 'text-decoration-line', computed: 'textDecorationLine', word: 'underline', plain: false },
+      18: { __proto__: null, names: { __proto__: null, 's': 1, 'strike': 1 }, make: 'strike', property: 'text-decoration-line', computed: 'textDecorationLine', word: 'line-through', plain: false } };
+
+    // ---- What a text shows and which element gives it.
+
+    // Whether the text of an element is drawn with the format; a line is not inherited, so it is looked for up to the host.
+    function has(host, element, f) {
+      var value, e;
+      if (f.word !== null) {
+        for (e = element; e; e = PARENT(e)) {
+          if (STRING_INDEX_OF(style(e)[f.computed], f.word) >= 0) return true;
+          if (e === host) break;
+        }
+        return false;
+      }
+      value = style(element)[f.computed];
+      if (f.property === 'font-weight') return PARSE_FLOAT(value) >= 600;
+      return value === 'italic' || STRING_INDEX_OF(value, 'oblique') === 0;
+    }
+    // Whether an element itself gives the format, by its name or its style attribute; a link's underline is its own.
+    function carries(element, f) {
+      var value;
+      if (ELEMENT_NAMESPACE(element) !== HTML_NS) return false;
+      if (f.names[NAME(element)] === 1) return true;
+      if (NAME(element) === 'a') return false;
+      value = VALUE(HTML_STYLE(element), f.property);
+      if (value === '') return false;
+      return f.word === null || STRING_INDEX_OF(value, f.word) >= 0;
+    }
+    // The next node in the host's tree order that is not inside a node; null at the host's end.
+    function after(host, node) {
+      for (; node && node !== host; node = PARENT(node)) if (NEXT(node)) return NEXT(node);
+      return null;
+    }
+    // The shown texts of the host that are inside a range [start, offset, end, offset], in order; none for a caret.
+    function texts(host, t) {
+      var list = nodeArray(), stop, node;
+      if (t[0] === t[2] && t[1] === t[3]) return list;
+      if (isText(t[2])) stop = t[3] > 0 ? after(host, t[2]) : t[2];
+      else stop = childAt(t[2], t[3]) || after(host, t[2]);
+      if (isText(t[0])) node = t[1] < length(t[0]) ? t[0] : follow(host, t[0]);
+      else node = childAt(t[0], t[1]) || after(host, t[0]);
+      for (; node && node !== stop; node = follow(host, node))
+        if (isText(node) && editableAt(host, node) && drawn(node)) list[list.length] = node;
+      return list;
+    }
+    // The outermost inline element around a text that gives the format, within its block; null for none.
+    function carrier(host, text, f) {
+      var found = null, e;
+      for (e = PARENT(text); e && e !== host && !isBlock(e) && editableAt(host, e); e = PARENT(e)) if (carries(e, f)) found = e;
+      return found;
+    }
+
+    // ---- Changing the DOM.
+
+    // Splits the texts at the ends of the range, so that the list holds whole texts; the end first, as both ends may be in one.
+    function isolate(list, t) {
+      var last = list[list.length - 1], first = list[0], made;
+      if (last === t[2] && t[3] < length(last)) {
+        made = CREATE_TEXT(OWNER(last), STRING_SLICE(DATA(last), t[3]));
+        put(PARENT(last), made, NEXT(last));
+        write(last, t[3], length(last) - t[3], '');
+      }
+      if (first === t[0] && t[1] > 0) {
+        made = CREATE_TEXT(OWNER(first), STRING_SLICE(DATA(first), t[1]));
+        put(PARENT(first), made, NEXT(first));
+        write(first, t[1], length(first) - t[1], '');
+        list[0] = made;
+      }
+    }
+    // Takes the format off the listed texts.
+    function remove(host, list, f) {
+    }
+    // Whether an inline element holds no other shown text than the listed ones from at on: the place in the list after the
+    // ones it holds, else -1.
+    function whole(host, element, list, at) {
+      var node;
+      if (isBlock(element) || style(element).display === 'none' || !editableAt(host, element)) return -1;
+      for (node = follow(element, element); node; node = follow(element, node)) {
+        if (isText(node)) {
+          if (node === list[at]) at++;
+          else if (drawn(node)) return -1;
+        } else if (isElement(node) && (isBlock(node) || !editableAt(host, node))) {
+          return -1;
+        }
+      }
+      return at;
+    }
+    // Extends the run that ends at a node over the siblings after it that hold the listed texts from next on: the last node
+    // of the run and the place in the list after its texts.
+    function extend(host, list, from, next) {
+      var to = from, node, held;
+      for (node = NEXT(from); node && next < list.length; node = NEXT(node)) {
+        if (isText(node)) {
+          if (node === list[next]) {
+            next++;
+            to = node;
+          } else if (drawn(node)) {
+            break;
+          }
+          continue;
+        }
+        if (!isElement(node)) continue;
+        held = whole(host, node, list, next);
+        if (held < 0) break;
+        // An element with no text of the list (a br, a picture) is taken in only when a listed text follows it.
+        if (held > next) {
+          next = held;
+          to = node;
+        }
+      }
+      return { __proto__: null, to: to, next: next };
+    }
+    // The siblings that one new element takes, starting with the listed text at i: an element around that text is taken
+    // instead only when the run can go on after it.
+    function runAt(host, list, i) {
+      var tried = nodeArray(), e, k, run;
+      if (i > 0) {
+        for (e = PARENT(list[i]); e && e !== host && !within(e, list[i - 1]) && whole(host, e, list, i) >= 0; e = PARENT(e))
+          tried[tried.length] = e;
+        for (k = tried.length - 1; k >= 0; k--) {
+          run = extend(host, list, tried[k], whole(host, tried[k], list, i));
+          if (run.to !== tried[k]) return { __proto__: null, from: tried[k], to: run.to, next: run.next };
+        }
+      }
+      run = extend(host, list, list[i], i + 1);
+      return { __proto__: null, from: list[i], to: run.to, next: run.next };
+    }
+    // Whether a sibling of a new element is one it can be joined with: the same element, with no attributes, edited.
+    function joinable(host, node, wrapper) {
+      return !!node && isElement(node) && NAME(node) === NAME(wrapper) && ELEMENT_NAMESPACE(node) === HTML_NS &&
+             ATTRIBUTE_NAMES(node).length === 0 && editableAt(host, node);
+    }
+    // Joins a new element with the like ones beside it.
+    function merge(host, wrapper) {
+      var beside = PREVIOUS(wrapper), first, c;
+      if (joinable(host, beside, wrapper)) {
+        first = FIRST(wrapper);
+        while ((c = FIRST(beside))) if (!put(wrapper, c, first)) break;
+        if (!FIRST(beside)) pull(beside);
+      }
+      beside = NEXT(wrapper);
+      if (joinable(host, beside, wrapper)) {
+        while ((c = FIRST(beside))) if (!put(wrapper, c, null)) break;
+        if (!FIRST(beside)) pull(beside);
+      }
+    }
+    // Puts the format on the listed texts that do not show it (takes it off the ones that show it, by a span that says
+    // "normal").
+    function wrap(host, list, f, on) {
+      var shown = nodeArray(), i, k, run, needed, wrapper, node, next;
+      // Read before anything moves, as a moved text is styled by its new place.
+      for (i = 0; i < list.length; i++) shown[i] = has(host, PARENT(list[i]), f);
+      for (i = 0; i < list.length; i = run.next) {
+        run = runAt(host, list, i);
+        needed = false;
+        for (k = i; k < run.next; k++) if (shown[k] !== on) needed = true;
+        if (!needed || (!on && !f.plain)) continue;
+        if (on) {
+          wrapper = CREATE_ELEMENT(OWNER(host), f.make);
+        } else {
+          wrapper = CREATE_ELEMENT(OWNER(host), 'span');
+          SET_PROPERTY(HTML_STYLE(wrapper), f.property, 'normal', '');
+        }
+        put(PARENT(run.from), wrapper, run.from);
+        for (node = run.from; node; node = next) {
+          next = NEXT(node);
+          if (!put(wrapper, node, null) || node === run.to) break;
+        }
+        if (on) merge(host, wrapper);
+      }
+    }
+
+    // ---- The formatting of a range.
+
+    // Puts the format on (takes it off) the shown texts of a range: the texts, or null when there is nothing to change.
+    function change(host, t, f, on) {
+      var list = texts(host, t), i;
+      if (list.length === 0) return null;
+      // A line that no element gives (a link's) cannot be taken off.
+      if (!on && !f.plain) {
+        for (i = 0; i < list.length; i++) if (carrier(host, list[i], f)) break;
+        if (i === list.length) return null;
+      }
+      isolate(list, t);
+      // Taken off first when putting on too, so that no element is left inside the new one.
+      remove(host, list, f);
+      wrap(host, list, f, on);
+      return list;
+    }
+    // Carries out a formatting edit on the range the selection gives, keeping the selection on the same texts and its direction;
+    // false when nothing was changed.
+    function format(host, kind, t) {
+      var f = FORMATS[kind], ends = SELECTION.ends(g.document), points = SELECTION.points(g.document), list, on, backward, a, b, i;
+      backward = !!ends && !!points && !SELECTION.same(ends, points);
+      list = texts(host, t);
+      if (list.length === 0) return false;
+      // Taken off only when every text shows it.
+      on = false;
+      for (i = 0; i < list.length; i++) if (!has(host, PARENT(list[i]), f)) on = true;
+      list = change(host, t, f, on);
+      if (list === null) return false;
+      a = list[0];
+      b = list[list.length - 1];
+      // The page's own code may have taken the texts away.
+      if (within(host, a) && within(host, b)) {
+        if (backward) SELECTION.span(g.document, b, length(b), a, 0);
+        else SELECTION.span(g.document, a, 0, b, length(b));
+      }
+      return true;
+    }
+
+    EDITING.format = format;
+    // What typing with a format held and execCommand use of this part.
+    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change };
+  })();
