@@ -457,6 +457,11 @@ struct list_border_part {
 	float source_y;
 	float source_width;
 	float source_height;
+	/* The size of the whole picture the source rectangle is in: its natural size, or the concrete size it is given. */
+	float image_width;
+	float image_height;
+	/* Set when a vector picture is drawn at that whole size itself (its concrete size), not at a size a tile scales it to. */
+	int drawn_whole;
 };
 
 static layout_unit list_pen_clamp(int64_t value);
@@ -593,6 +598,7 @@ static void list_border_image_axis(int mode, float length, float tile, float *fi
 static void list_border_image_part(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, int mode_x, int mode_y, float tile_width, float tile_height, size_t *tiles);
 static void list_border_image_tile(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, float x, float y, float right, float bottom);
 static void list_border_image_texels(float start, float end, int count, int *first, int *width);
+static void list_border_image_concrete(const struct img_bitmap *image, float area_width, float area_height, float *width, float *height);
 static layout_unit list_border_image_snap(float value);
 static float list_fit(float width, float height, float side, float pixels);
 static int list_fit_side(float pixels);
@@ -4995,13 +5001,25 @@ list_border_image(
 		pixels_y = (float)image->height * zoom * (float)LAYOUT_UNIT / area_height;
 	}
 
-	/* The image's size in its own pixels. */
+	/*
+	 * The image's size in its own pixels: a vector picture with no size of
+	 * its own, or only a ratio or one side, takes it from the border image
+	 * area (CSS Images 3's default sizing).
+	 */
 	image_width = (float)img_natural_width(image);
 	image_height = (float)img_natural_height(image);
 	if (style_image->gradient != NULL) {
 		image_width = (float)image->width;
 		image_height = (float)image->height;
 	}
+	memset(&part, 0, sizeof(part));
+	if (style_image->gradient == NULL && image->vector && (image->no_ratio || image->view_ratio > 0.0f)) {
+		list_border_image_concrete(image, area_width / (float)LAYOUT_UNIT / zoom, area_height / (float)LAYOUT_UNIT / zoom,
+		    &image_width, &image_height);
+		part.drawn_whole = 1;
+	}
+	part.image_width = image_width;
+	part.image_height = image_height;
 
 	/*
 	 * The slice: numbers are the image's pixels (a gradient's CSS pixels, in
@@ -5118,6 +5136,40 @@ list_border_image(
 
 	/* The border image took the place of the borders. */
 	return 1;
+}
+
+/*
+ * Gives a vector picture with a side of no size the size a border image area
+ * (CSS pixels) gives it: a ratio fits the area as contain does, and a side
+ * with no size is the area's.
+ */
+static void
+list_border_image_concrete(
+	const struct img_bitmap *image,
+	float area_width,
+	float area_height,
+	float *width,
+	float *height)
+{
+	int missing;
+
+	/* Only a ratio: the largest size of that ratio inside the area. */
+	if (image->view_ratio > 0.0f) {
+		*width = area_width;
+		*height = area_width / image->view_ratio;
+		if (*height > area_height) {
+			*height = area_height;
+			*width = area_height * image->view_ratio;
+		}
+		return;
+	}
+
+	/* Each side its own where it has one, else the area's. */
+	missing = image->missing_sides;
+	if ((missing & IMG_NO_WIDTH) != 0)
+		*width = area_width;
+	if ((missing & IMG_NO_HEIGHT) != 0)
+		*height = area_height;
 }
 
 /* Resolves a border image width or outset to layout units: a number times the border's width, pixels, a part of the whole, or the automatic size. */
@@ -5310,8 +5362,14 @@ list_border_image_tile(
 	 * are its bitmap's.
 	 */
 	drawn = image;
-	pixel_width = (float)img_natural_width(image) * (right - x) / part->source_width / (float)LAYOUT_UNIT;
-	pixel_height = (float)img_natural_height(image) * (bottom - y) / part->source_height / (float)LAYOUT_UNIT;
+	pixel_width = part->image_width * (right - x) / part->source_width / (float)LAYOUT_UNIT;
+	pixel_height = part->image_height * (bottom - y) / part->source_height / (float)LAYOUT_UNIT;
+
+	/* One given a concrete size draws its content at that size, which the tile then stretches. */
+	if (part->drawn_whole) {
+		pixel_width = part->image_width;
+		pixel_height = part->image_height;
+	}
 	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL && isfinite(pixel_width) &&
 	    isfinite(pixel_height) && pixel_width >= 1.0f && pixel_height >= 1.0f) {
 		/* A size made smaller to fit is rounded down, so the drawing stays within the limit. */
@@ -5325,8 +5383,8 @@ list_border_image_tile(
 
 	/* The slice in the drawn bitmap's texels. */
 	memset(&item, 0, sizeof(item));
-	texels_x = (float)drawn->width / (float)img_natural_width(image);
-	texels_y = (float)drawn->height / (float)img_natural_height(image);
+	texels_x = (float)drawn->width / part->image_width;
+	texels_y = (float)drawn->height / part->image_height;
 	list_border_image_texels(part->source_x * texels_x, (part->source_x + part->source_width) * texels_x, drawn->width,
 	    &item.texel_x, &item.texel_width);
 	list_border_image_texels(part->source_y * texels_y, (part->source_y + part->source_height) * texels_y, drawn->height,
@@ -16575,6 +16633,7 @@ snapshot_image(
 		return error;
 	memcpy(own->pixels, bitmap->pixels, (size_t)bitmap->width * (size_t)bitmap->height * sizeof(*own->pixels));
 	own->no_ratio = bitmap->no_ratio;
+	own->missing_sides = bitmap->missing_sides;
 	own->has_natural = bitmap->has_natural;
 	own->natural_width = bitmap->natural_width;
 	own->natural_height = bitmap->natural_height;
