@@ -30,7 +30,7 @@ awk '/^vm_object_reclaim_one\(/ { on = 1; print "int" }
      on { print } on && /^}/ { on = 0; print "" }' \
     "$TREE/src/kern/vm/object-cache.c" >"$WORK/reclaim.inc"
 if ! grep -q 'vm_object_clock_offer_locked' "$WORK/reclaim.inc" ||
-    ! grep -q 'vmspace_lock_covers' "$WORK/reclaim.inc"; then
+    ! grep -q 'page->locked' "$WORK/reclaim.inc"; then
 	echo "vm_object_reclaim_one() NOT FOUND"
 	exit 1
 fi

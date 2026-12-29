@@ -88,6 +88,10 @@ static __thread struct thread *self_thread;
 static pthread_mutex_t wait_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wait_cond = PTHREAD_COND_INITIALIZER;
 
+/* The queues the threads in waitq_sleep wait on, one entry each; under wait_mutex. */
+#define SLEEPERS_MAX	16U
+static struct wait_queue *sleepers[SLEEPERS_MAX];
+
 static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static unsigned failure_count;
 static unsigned expected_count;
@@ -445,6 +449,7 @@ kern_rtc_read_counter(
 #endif
 
 void (*fake_usleep_hook)(void);
+void (*fake_mutex_unlock_hook)(struct mutex *mutex);
 
 void
 kern_usleep_range(
@@ -804,6 +809,8 @@ mutex_unlock(
 		return;
 	}
 	lock_leave(fake);
+	if (fake_mutex_unlock_hook != NULL)
+		fake_mutex_unlock_hook(mutex);
 }
 
 int
@@ -1019,10 +1026,35 @@ waitq_sleep(
 		return EAGAIN;
 	}
 	lock_leave(fake);
+	for (index = 0; index < SLEEPERS_MAX; index++) {
+		if (sleepers[index] == NULL) {
+			sleepers[index] = queue;
+			break;
+		}
+	}
 	result = wait_sequence(queue, observed, deadline);
+	if (index < SLEEPERS_MAX)
+		sleepers[index] = NULL;
 	pthread_mutex_unlock(&wait_mutex);
 	lock_enter(fake);
 	return result;
+}
+
+unsigned
+fake_waitq_sleepers(
+	struct wait_queue *queue)
+{
+	unsigned index;
+	unsigned count;
+
+	count = 0;
+	pthread_mutex_lock(&wait_mutex);
+	for (index = 0; index < SLEEPERS_MAX; index++) {
+		if (sleepers[index] == queue)
+			count++;
+	}
+	pthread_mutex_unlock(&wait_mutex);
+	return count;
 }
 
 int

@@ -1131,42 +1131,6 @@ vm_object_page_isync_drop(
 }
 
 /*
- * Tests whether any page in a range has a wired mapping.
- */
-int
-vm_object_range_has_wired_mapping(
-	struct vm_object *object,
-	uint64_t start,
-	uint64_t end)
-{
-	struct vm_object_page *page;
-	struct vm_page *mapping;
-
-	/* Looks for a wired mapping on any page of the range, from the first page that can reach it. */
-	page = vm_object_page_at_or_after(object, start - start % PAGE_SIZE);
-	for (;
-	     page != NULL;
-	     page = vm_object_page_after(object, page)) {
-		/* Ends at the first page past the range. */
-		if ((uint64_t)page->offset >= end)
-			break;
-		if (!vm_object_page_overlaps(page, start, end))
-			continue;
-
-		/* Reports the first mapping of this page that is wired. */
-		for (mapping = page->mappings;
-		     mapping != NULL;
-		     mapping = mapping->object_next) {
-			if (mapping->wire_count != 0)
-				return 1;
-		}
-	}
-
-	/* Reports a range nothing wires down. */
-	return 0;
-}
-
-/*
  * Copies into or out of a pinned page once it is not busy.  A copy out of it
  * goes on while a write-back carries its bytes to the disk, as they do not
  * change; a copy into it waits for the write-back to end.

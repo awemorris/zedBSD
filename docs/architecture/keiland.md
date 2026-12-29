@@ -1813,9 +1813,14 @@ window on top and the desktop's icons had it (a press on the desktop leaves the
 windows' order alone). What was being composed where the keyboard was stays
 there, committed once.
 
-The system bar also holds the system's own controls (network, sound, battery,
-input method, virtual desktops). They are driven by the same compositor and
-reached by applications such as Settings through libkeiland.
+The system bar also holds the system's own controls (network, cloud storage,
+bluetooth, sound, battery, input method, virtual desktops). They are driven by
+the same compositor and reached by applications such as Settings through
+libkeiland. While a user session is active, the compositor also supervises the
+per-kind online synchronization daemons (`mailsync`, `calendarsync`,
+`cloudsync`) when enabled by accounts, background settings, or held local state,
+and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+system bar and status panel when a storage account and `cloudsync` exist.
 
 ## Screenshots
 
@@ -2023,6 +2028,24 @@ never sees a password hash, a PIN hash or a key's stored public key. Settings'
 Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
+
+## Files and cloud storage badges
+
+Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
+through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
+daemon is not running, Files shows no cloud entries and draws identically to a
+build without cloud integration.
+
+When `cloudsync` is active, mounted cloud folders are placed at the head of
+Locations in the sidebar (omitted from the system mounts list so they are not
+duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
+is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
+computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
+Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
+`AWAY` files and rely on filename extensions (showing previously cached
+thumbnails when size and modification time match); the preview pane displays a
+**Download Now** button for `AWAY` files.
 
 ## Related documents
 

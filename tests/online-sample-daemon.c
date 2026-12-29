@@ -16,6 +16,7 @@
 #include "userland/desktop/libonline/daemon.h"
 #include "userland/desktop/libonline/detail.h"
 #include "userland/desktop/libonline/json.h"
+#include "userland/desktop/libonline/keep.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +38,7 @@
 /* Sample kind-specific control opcodes (256+). */
 #define SAMPLE_CTL_URGENT	256U
 #define SAMPLE_CTL_COMMAND	257U
+#define SAMPLE_CTL_WRITE_CHECK	258U
 
 #ifndef SAMPLE_DEFAULT_PORT
 #define SAMPLE_DEFAULT_PORT	4443U
@@ -65,6 +67,7 @@ struct sample_worker_state {
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
 	int stop;
+	int held;
 };
 
 static const char *const sample_hosts_unused[] = { SAMPLE_HOST_STR };
@@ -122,6 +125,12 @@ static void sample_end(struct ol_worker *worker);
 static int sample_command(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 static int sample_urgent(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 static struct ol_extra *sample_extra(size_t *count);
+static int sample_unsent(struct ol_worker *worker, struct ol_unsent *unsent);
+static int sample_keep(struct ol_worker *worker, char *parent, size_t parent_room, char *name, size_t name_room);
+static int sample_forget(struct ol_worker *worker);
+#ifdef SAMPLE_ENABLE_HOLD
+static int sample_hold(struct ol_worker *worker, int on);
+#endif
 
 static const struct ol_queue_ops sample_queue_ops = {
 	sample_how,
@@ -155,8 +164,14 @@ static const struct ol_daemon_kind sample_kind = {
 	sample_urgent,
 	NULL,
 	NULL,
-	NULL,
+	sample_unsent,
+	sample_keep,
+	sample_forget,
+#ifdef SAMPLE_ENABLE_HOLD
+	sample_hold
+#else
 	NULL
+#endif
 };
 
 /*
@@ -843,7 +858,7 @@ sample_end(
 	free(st);
 }
 
-/* Handles non-urgent kind commands (op 257) on the worker's thread. */
+/* Handles non-urgent kind commands (op 257 and 258) on the worker's thread. */
 static int
 sample_command(
 	struct ol_worker *worker,
@@ -852,8 +867,27 @@ sample_command(
 	struct mj_value **answer)
 {
 	struct mj_value *ans;
+	struct sample_worker_state *st;
 
 	(void)json;
+	if (op == SAMPLE_CTL_WRITE_CHECK) {
+		st = sample_find_state(worker);
+		if (st != NULL) {
+			int is_held;
+
+			(void)pthread_mutex_lock(&st->lock);
+			is_held = st->held;
+			(void)pthread_mutex_unlock(&st->lock);
+			if (is_held != 0)
+				return EROFS;
+		}
+		ans = mj_new(MJ_OBJECT);
+		if (ans == NULL)
+			return ENOMEM;
+		(void)ol_json_set_integer(ans, "writable", 1);
+		*answer = ans;
+		return 0;
+	}
 	if (op != SAMPLE_CTL_COMMAND)
 		return ENOTSUP;
 	ans = mj_new(MJ_OBJECT);
@@ -1011,3 +1045,387 @@ sample_extra(
 	errno = 0;
 	return list;
 }
+
+/* Computes a 64-bit mark from <dir>/sample-drafts.txt when present. */
+static uint64_t
+sample_drafts_mark(
+	const char *dir,
+	uint64_t *size_out,
+	unsigned *count_out)
+{
+	char path[PATH_MAX];
+	int fd;
+	struct stat st;
+	unsigned char buf[4096];
+	uint64_t h;
+	unsigned lines;
+	ssize_t nr;
+	ssize_t i;
+
+	if (size_out != NULL)
+		*size_out = 0U;
+	if (count_out != NULL)
+		*count_out = 0U;
+	if (snprintf(path, sizeof(path), "%s/sample-drafts.txt", dir) >= (int)sizeof(path))
+		return 0U;
+	fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return 0U;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		(void)close(fd);
+		return 0U;
+	}
+
+	h = 14695981039346656037ULL;
+	lines = 0U;
+	for (;;) {
+		nr = read(fd, buf, sizeof(buf));
+		if (nr < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (nr == 0)
+			break;
+		for (i = 0; i < nr; i++) {
+			h ^= (uint64_t)buf[i];
+			h *= 1099511628211ULL;
+			if (buf[i] == '\n')
+				lines++;
+		}
+	}
+	(void)close(fd);
+	if (lines == 0U && st.st_size > 0)
+		lines = 1U;
+	h ^= (uint64_t)st.st_size;
+	h |= (1ULL << 63);
+	if (size_out != NULL)
+		*size_out = (uint64_t)st.st_size;
+	if (count_out != NULL)
+		*count_out = lines;
+	return h;
+}
+
+/* Adds or increments an item category in ol_unsent. */
+static void
+sample_unsent_add(
+	struct ol_unsent *unsent,
+	const char *word,
+	uint32_t count,
+	int copy)
+{
+	size_t i;
+
+	if (count == 0U)
+		return;
+	for (i = 0U; i < unsent->count; i++) {
+		if (strcmp(unsent->items[i].word, word) == 0 && unsent->items[i].copy == copy) {
+			unsent->items[i].count += count;
+			return;
+		}
+	}
+	if (unsent->count < 7U) {
+		(void)snprintf(unsent->items[unsent->count].word, sizeof(unsent->items[unsent->count].word), "%s", word);
+		unsent->items[unsent->count].count = count;
+		unsent->items[unsent->count].copy = copy;
+		unsent->count++;
+	}
+}
+
+/* Counts unsent queue items and out-of-queue drafts for UNSENT and KEEP. */
+static int
+sample_unsent(
+	struct ol_worker *worker,
+	struct ol_unsent *unsent)
+{
+	struct ol_queue *q;
+	struct ol_db *db;
+	uint64_t after;
+	struct ol_change ch;
+	uint64_t dsize;
+	unsigned dcount;
+	uint64_t dmark;
+	char mhex[17];
+	struct ol_batch *b;
+	int err;
+
+	memset(unsent, 0, sizeof(*unsent));
+	q = ol_worker_queue(worker);
+	db = ol_worker_db(worker);
+	if (q == NULL || db == NULL)
+		return EIO;
+
+	after = 0U;
+	for (;;) {
+		const char *word;
+		int copy;
+
+		memset(&ch, 0, sizeof(ch));
+		if (ol_queue_next(q, NULL, after, &ch) != 0)
+			break;
+		after = ch.seq;
+		if (ch.state == OL_CHANGE_BLOCKED &&
+		    (strcmp(ch.error, "unreadable") == 0 || strcmp(ch.error, "damaged") == 0)) {
+			ol_change_clear(&ch);
+			continue;
+		}
+		if (ch.unsure != 0) {
+			word = "sending";
+			copy = 1;
+		} else if (ch.op == SAMPLE_OP_CREATE) {
+			word = "new";
+			copy = 1;
+		} else if (ch.op == SAMPLE_OP_DELETE) {
+			word = "removed";
+			copy = 0;
+		} else {
+			word = "changed";
+			copy = 1;
+		}
+		sample_unsent_add(unsent, word, 1U, copy);
+		if (copy != 0)
+			unsent->bytes += ch.payload_size > 0U ? ch.payload_size : 128U;
+		ol_change_clear(&ch);
+	}
+
+	dsize = 0U;
+	dcount = 0U;
+	dmark = sample_drafts_mark(ol_worker_directory(worker), &dsize, &dcount);
+	if (dcount > 0U) {
+		sample_unsent_add(unsent, "draft", dcount, 1);
+		unsent->bytes += dsize;
+	}
+	unsent->mark = dmark;
+
+	(void)snprintf(mhex, sizeof(mhex), "%016llx", (unsigned long long)dmark);
+	err = ol_batch_new(&b);
+	if (err != 0)
+		return err;
+	err = ol_batch_put(b, "k/sample_drafts_mark", mhex, strlen(mhex));
+	if (err == 0)
+		err = ol_db_commit(db, b);
+	ol_batch_free(b);
+	return err;
+}
+
+/* Forwards ol_keep byte progress to ol_worker_progress. */
+static void
+sample_keep_progress(
+	void *context,
+	uint64_t done,
+	uint64_t total)
+{
+	ol_worker_progress((struct ol_worker *)context, (int64_t)done, (int64_t)total);
+}
+
+/* Exports copyable unsent changes and drafts outside the account directory. */
+static int
+sample_keep(
+	struct ol_worker *worker,
+	char *parent,
+	size_t parent_room,
+	char *name,
+	size_t name_room)
+{
+	const char *home;
+	char docs_dir[PATH_MAX];
+	char addr_clean[321];
+	const struct ol_account *acct;
+	time_t now_s;
+	struct tm tm_now;
+	char date_buf[32];
+	char desired_name[512];
+	struct ol_unsent u;
+	struct ol_keep *k;
+	struct ol_queue *q;
+	uint64_t after;
+	struct ol_change ch;
+	char draft_path[PATH_MAX];
+	int dfd;
+	struct stat dst;
+	size_t i;
+	int err;
+
+	parent[0] = '\0';
+	name[0] = '\0';
+	home = getenv("HOME");
+	if (home == NULL || home[0] != '/')
+		return EINVAL;
+
+	if (snprintf(docs_dir, sizeof(docs_dir), "%s/Documents", home) >= (int)sizeof(docs_dir))
+		return ENAMETOOLONG;
+	(void)mkdir(docs_dir, 0700);
+	if (snprintf(parent, parent_room, "%s/Sample", docs_dir) >= (int)parent_room)
+		return ENAMETOOLONG;
+	if (mkdir(parent, 0700) != 0 && errno != EEXIST)
+		return errno;
+
+	err = sample_unsent(worker, &u);
+	if (err != 0)
+		return err;
+
+	acct = ol_worker_account(worker);
+	(void)snprintf(addr_clean, sizeof(addr_clean), "%s",
+		       (acct != NULL && acct->address[0] != '\0') ? acct->address : "account");
+	for (i = 0U; addr_clean[i] != '\0'; i++) {
+		unsigned char uc = (unsigned char)addr_clean[i];
+		if (uc == '/' || uc < 0x20U || uc == 0x7fU)
+			addr_clean[i] = '_';
+	}
+	now_s = time(NULL);
+	memset(&tm_now, 0, sizeof(tm_now));
+	(void)localtime_r(&now_s, &tm_now);
+	(void)strftime(date_buf, sizeof(date_buf), "%Y-%m-%d", &tm_now);
+	(void)snprintf(desired_name, sizeof(desired_name), "Unsent %s %s", addr_clean, date_buf);
+	if (strlen(desired_name) > 200U)
+		desired_name[200] = '\0';
+
+	k = NULL;
+	err = ol_keep_open(parent, desired_name, u.bytes, ol_worker_cancel(worker), &k);
+	if (err != 0)
+		return err;
+	ol_keep_set_progress(k, sample_keep_progress, worker);
+
+	q = ol_worker_queue(worker);
+	after = 0U;
+	for (;;) {
+		char rel[128];
+		char body_buf[512];
+		const char *title;
+		int blen;
+
+		memset(&ch, 0, sizeof(ch));
+		if (ol_queue_next(q, NULL, after, &ch) != 0)
+			break;
+		after = ch.seq;
+		if (ch.op == SAMPLE_OP_DELETE && ch.unsure == 0) {
+			ol_change_clear(&ch);
+			continue;
+		}
+		if (ch.state == OL_CHANGE_BLOCKED &&
+		    (strcmp(ch.error, "unreadable") == 0 || strcmp(ch.error, "damaged") == 0)) {
+			ol_change_clear(&ch);
+			continue;
+		}
+
+		title = ch.patch != NULL ? ol_json_text(ch.patch, "title") : "";
+		if (title == NULL)
+			title = "";
+		(void)snprintf(rel, sizeof(rel), "change-%llu-%s.json", (unsigned long long)ch.seq, ch.uuid);
+		blen = snprintf(body_buf, sizeof(body_buf), "{\"op\":%u,\"title\":\"%s\"}", ch.op, title);
+		if (blen < 0 || (size_t)blen >= sizeof(body_buf))
+			blen = (int)(sizeof(body_buf) - 1U);
+		err = ol_keep_bytes(k, rel, body_buf, (size_t)blen);
+		if (err == 0 && ch.payload != NULL && ch.payload[0] != '\0') {
+			char pay_path[PATH_MAX];
+			int pfd;
+			struct stat pst;
+
+			if (snprintf(pay_path, sizeof(pay_path), "%s/payload/%s",
+				     ol_worker_directory(worker), ch.payload) < (int)sizeof(pay_path)) {
+				pfd = open(pay_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+				if (pfd >= 0 && fstat(pfd, &pst) == 0) {
+					(void)snprintf(rel, sizeof(rel), "payload-%llu-%s.bin",
+						       (unsigned long long)ch.seq, ch.uuid);
+					err = ol_keep_file(k, rel, pfd, (uint64_t)pst.st_size, NULL, 0);
+				}
+				if (pfd >= 0)
+					(void)close(pfd);
+			}
+		}
+		ol_change_clear(&ch);
+		if (err != 0) {
+			ol_keep_abort(k);
+			return err;
+		}
+	}
+
+	if (snprintf(draft_path, sizeof(draft_path), "%s/sample-drafts.txt",
+		     ol_worker_directory(worker)) < (int)sizeof(draft_path)) {
+		dfd = open(draft_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		if (dfd >= 0) {
+			if (fstat(dfd, &dst) == 0 && S_ISREG(dst.st_mode))
+				err = ol_keep_file(k, "drafts.txt", dfd, (uint64_t)dst.st_size, NULL, (int64_t)dst.st_mtime);
+			(void)close(dfd);
+			if (err != 0) {
+				ol_keep_abort(k);
+				return err;
+			}
+		}
+	}
+
+	err = ol_keep_finish(k, name, name_room);
+	if (err != 0) {
+		ol_keep_abort(k);
+		return err;
+	}
+	return 0;
+}
+
+/* Verifies out-of-queue draft mark and optional busy test marker for FORGET and purge. */
+static int
+sample_forget(
+	struct ol_worker *worker)
+{
+	struct ol_db *db;
+	void *val;
+	size_t len;
+	uint64_t cur_mark;
+	char cur_hex[17];
+	char busy_path[PATH_MAX];
+	struct stat st;
+
+	db = ol_worker_db(worker);
+	if (db == NULL)
+		return EIO;
+
+	val = NULL;
+	len = 0U;
+	if (ol_db_get(db, "k/sample_drafts_mark", &val, &len) != 0)
+		return EAGAIN;
+	cur_mark = sample_drafts_mark(ol_worker_directory(worker), NULL, NULL);
+	(void)snprintf(cur_hex, sizeof(cur_hex), "%016llx", (unsigned long long)cur_mark);
+	if (len != 16U || memcmp(val, cur_hex, 16U) != 0) {
+		free(val);
+		return EAGAIN;
+	}
+	free(val);
+
+	if (snprintf(busy_path, sizeof(busy_path), "%s/sample-in-use", ol_worker_directory(worker)) < (int)sizeof(busy_path) &&
+	    lstat(busy_path, &st) == 0) {
+		return EBUSY;
+	}
+	return 0;
+}
+
+#ifdef SAMPLE_ENABLE_HOLD
+/* Refuses new writes while held and returns EBUSY if an in-progress write exists. */
+static int
+sample_hold(
+	struct ol_worker *worker,
+	int on)
+{
+	struct sample_worker_state *st;
+	char wr_path[PATH_MAX];
+	struct stat wst;
+
+	st = sample_find_state(worker);
+	if (st == NULL)
+		return EIO;
+
+	(void)pthread_mutex_lock(&st->lock);
+	if (on != 0) {
+		st->held = 1;
+		if (snprintf(wr_path, sizeof(wr_path), "%s/sample-writing", ol_worker_directory(worker)) < (int)sizeof(wr_path) &&
+		    lstat(wr_path, &wst) == 0) {
+			st->held = 0;
+			(void)pthread_mutex_unlock(&st->lock);
+			return EBUSY;
+		}
+	} else {
+		st->held = 0;
+	}
+	(void)pthread_mutex_unlock(&st->lock);
+	return 0;
+}
+#endif

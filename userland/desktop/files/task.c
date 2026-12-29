@@ -38,6 +38,7 @@
  */
 
 #include "ops.h"
+#include "mounts.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1390,11 +1391,13 @@ task_plan_source(
 		else
 			task->results[owner] = strdup(target);
 
-		/* Within one file system a rename; across, a copy and the source's removal. */
+		/* Within one file system a rename; across (and moving out of cloud), a copy and removal. */
 		same_device = 0;
 		error = stat(folder, &target_status);
 		if (error == 0 && target_status.st_dev == status.st_dev)
 			same_device = 1;
+		if (fm_mounts_is_cloud(source) != 0 && fm_mounts_is_cloud(folder) == 0)
+			same_device = 0;
 		if (same_device != 0) {
 			step = task_add(task, FM_STEP_RENAME, source, target);
 			error = 0;
@@ -2313,6 +2316,8 @@ task_plan_copy(
 	step->modified = status->st_mtime;
 	step->accessed = status->st_atime;
 	task->bytes_total += step->size;
+	if (fm_mounts_is_cloud(source) != 0 && status->st_size > 0 && status->st_blocks == 0)
+		task->has_away = 1;
 
 	/* Succeeded: the file's copy is planned. */
 	return 0;
@@ -2423,11 +2428,13 @@ task_plan_trash(
 	if (step == NULL)
 		return ENOMEM;
 
-	/* Within one file system a rename, across a copy and a removal. */
+	/* Within one file system a rename, across (or from cloud), a copy and removal. */
 	same_device = 0;
 	error = stat(files, &trash_status);
 	if (error == 0 && trash_status.st_dev == status->st_dev)
 		same_device = 1;
+	if (fm_mounts_is_cloud(source) != 0)
+		same_device = 0;
 	if (same_device != 0) {
 		step = task_add(task, FM_STEP_RENAME, source, trashed);
 		if (step == NULL)
@@ -2892,7 +2899,35 @@ task_remove_moved(
 	/* The removal of what is now in the destination. */
 	error = unlink(step->source);
 	if (error != 0) {
-		task_fail(task, step->owner, errno, step->source);
+		size_t path_len;
+		int is_link;
+
+		error = errno;
+		path_len = strlen(step->source);
+		is_link = 0;
+		if (path_len >= 5U &&
+		    step->source[path_len - 5U] != '/' &&
+		    step->source[path_len - 4U] == '.' &&
+		    (step->source[path_len - 3U] == 'u' || step->source[path_len - 3U] == 'U') &&
+		    (step->source[path_len - 2U] == 'r' || step->source[path_len - 2U] == 'R') &&
+		    (step->source[path_len - 1U] == 'l' || step->source[path_len - 1U] == 'L'))
+			is_link = 1;
+		if (error == EPERM && task->kind == FM_TASK_MOVE &&
+		    (is_link != 0 || fm_mounts_is_cloud(step->source) != 0)) {
+			/* Remove only the newly written copy after source removal was refused with EPERM. */
+			if (copy->target != NULL)
+				(void)unlink(copy->target);
+			task->error_cloud_link = 1;
+			if (task->sources != NULL &&
+			    step->owner < task->source_count &&
+			    task->sources[step->owner] != NULL &&
+			    strcmp(task->sources[step->owner], step->source) == 0 &&
+			    task->results != NULL) {
+				free(task->results[step->owner]);
+				task->results[step->owner] = NULL;
+			}
+		}
+		task_fail(task, step->owner, error, step->source);
 		return;
 	}
 
@@ -3033,6 +3068,10 @@ task_copy_chunk(
 		step->inode = started.st_ino;
 		step->started_size = (uint64_t)started.st_size;
 		step->started_time = started.st_mtim;
+		if (fm_mounts_is_cloud(step->source) != 0 && started.st_size > 0 && started.st_blocks == 0)
+			task->cloud_fetching = 1;
+		else
+			task->cloud_fetching = 0;
 
 		/* The target, which must not exist yet. */
 		task->copy_out = open(step->target, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -3226,6 +3265,8 @@ task_copy_close(
 	struct fm_step *step;
 	struct stat status;
 	int error;
+
+	task->cloud_fetching = 0;
 
 	/* No copy is open. */
 	if (task->copy_in < 0)

@@ -31,7 +31,8 @@ TEST = "tests/vm-object-reclaim-host-test.c"
 
 # (id, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
-    ("O1", "if (locked)\n\t\t\treturn 0;", "if (locked && 0)\n\t\t\treturn 0;",
+    ("O1", "if (page->locked != 0)\n\t\treturn 0;",
+     "if (page->locked != 0 && 0)\n\t\treturn 0;",
      "a page of a locked range is written back"),
     ("O2", "if (error != EBUSY)\n\t\t\treturn ENOMEM;",
      "if (error != 0)\n\t\t\treturn ENOMEM;",
@@ -39,9 +40,6 @@ MUTATIONS = [
     ("O3", "if (object == NULL || object == busy_object)",
      "if (object == NULL || (object == busy_object && 0))",
      "the pages of a busy file are offered again"),
-    ("O4", "if (mapping->wire_count != 0)\n\t\t\treturn 0;",
-     "if (mapping->wire_count != 0 && 0)\n\t\t\treturn 0;",
-     "a wired page is written back"),
     ("O5", "VM_OBJECT_PAGE_WRITEBACK)) != 0 ||\n\t    page->hold_count != 0)",
      "VM_OBJECT_PAGE_WRITEBACK)) != 0 ||\n\t    (page->hold_count != 0 && 0))",
      "a held page is written back"),
