@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks the painting of ::highlight() ranges' backgrounds (CSS Custom
 # Highlight API): the ranges' order and priority, fragments of several boxes
-# and lines, justified, right-to-left and vertical text, and what paints
-# nothing.
+# and lines, justified, right-to-left and vertical text, what paints nothing,
+# and the time of many ranges.
 # Last line: browser-highlight-paint-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-highlight-paint-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -219,6 +219,28 @@ check("18 shadow without highlight", shadowed(plain) > 0, "no shadow to cover")
 check("18 over the shadow", shadowed(data) == 0, "%d shadow pixels left" % shadowed(data))
 check("18 under the text", inked(data) > 0, "no glyph seen")
 at("18 ground", data, [cell(8, YELLOW), cell(9, YELLOW), cell(10, WHITE)])
+
+# 19. The painting's time grows about as the highlights do: twice the paragraphs and ranges take at most three times as long.
+def paint_time(case, paragraphs):
+    body = '<p style="font:16px/20px monospace">abcdefghij klmnopqrst uvwxyz</p>' * paragraphs
+    path = write(case, body, "var h=H('a');var ps=document.getElementsByTagName('p');for(var k=0;k<ps.length;k++){"
+                 "var n=ps[k].firstChild;for(var j=0;j<5;j++)h.add(R(n,j*5,n,j*5+3));}")
+    best = None
+    for run in range(3):
+        out = subprocess.run([browser, "--render", "--stats", "--settle-ms=300", "--output=" + os.path.join(work, case + ".ppm"),
+                              "--width=%d" % W, "--height=200", path], cwd=work, capture_output=True, timeout=120)
+        text = (out.stdout + out.stderr).decode("utf-8", "replace")
+        times = [int(word.split("=")[1]) for line in text.splitlines() if line.startswith("ZBROWSER STATS drawn")
+                 for word in line.split() if word.startswith("paint.us=")]
+        if times and (best is None or times[-1] < best):
+            best = times[-1]
+    return best
+
+few = paint_time("t2000", 2000)
+many = paint_time("t4000", 4000)
+check("19 time", few is not None and many is not None and many <= 3 * few,
+      "paint.us %r for 10000 ranges, %r for 20000" % (few, many))
+print("paint.us: %r for 10000 ranges, %r for 20000" % (few, many))
 
 if failed == 0:
     print("%s: PASS" % test_name)
