@@ -1039,8 +1039,9 @@ test_space_statvfs_and_root_access(void)
 		CHECK_EQ(file_readdir(openf2, &de, &eof), EOPNOTSUPP);
 		(void)file_close(openf2);
 	}
+	/* A name is asked of the daemon, which this process is: it may not wait for itself. */
 	error = namei_path_at(&g_env.ctx, "/work/mp/child", &found);
-	CHECK_EQ(error, EOPNOTSUPP);
+	CHECK_EQ(error, EDEADLK);
 
 	mount_release(um);
 	(void)file_close(openf);

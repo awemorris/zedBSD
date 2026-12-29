@@ -44,7 +44,6 @@ static void userfs_unmount(struct mount *mountp);
 static void userfs_stop(struct mount *mountp, const char *reason, int error);
 static int userfs_statvfs(struct mount *mountp, struct statvfs *result);
 static int userfs_access(const struct inode *inode, const struct ucred *cred, int requested);
-static int userfs_getattr(struct inode *inode, struct stat *status);
 static int userfs_mount_flags_from_req(uint32_t req_flags);
 static void userfs_reap_gone_mounts(void);
 static int userfs_check_limits(const struct ucred *cred);
@@ -80,16 +79,6 @@ const struct filesystem_type userfs_fs_type = {
 	.prepare_unmount = userfs_prepare_unmount,
 	.unmount = userfs_unmount,
 	.access = userfs_access,
-};
-
-/* Root inode operations; name and attribute operations beyond root return EOPNOTSUPP. */
-static const struct inode_ops userfs_inode_ops = {
-	.getattr = userfs_getattr,
-};
-
-/* Directory file operations; open is NULL so owner O_DIRECTORY succeeds even when GONE. */
-static const struct file_ops userfs_dir_file_ops = {
-	.open = NULL,
 };
 
 /*
@@ -361,7 +350,7 @@ userfs_mount_fs(
 	clock_realtime(&now.tv_sec, &now.tv_nsec);
 	root->i_type = INODE_DIR;
 	inode_set_number(root, USERFS_ROOT_NODE);
-	root->i_op = &userfs_inode_ops;
+	root->i_op = &userfs_node_ops;
 	root->i_fop = &userfs_dir_file_ops;
 	root->i_linkcount = 2U;
 	root->i_mode = S_IFDIR | 0700U;
@@ -548,44 +537,6 @@ userfs_access(
 		return EACCES;
 
 	/* Succeeded: owner matches; generic mode checks proceed. */
-	return 0;
-}
-
-/* Answers stat(2) for the synthetic root inode without contacting the daemon. */
-static int
-userfs_getattr(
-	struct inode *inode,
-	struct stat *status)
-{
-	/* Rejects missing operands. */
-	if (inode == NULL || status == NULL)
-		return EINVAL;
-
-	/* Non-root nodes are not implemented in this mount-only stage. */
-	if ((inode->i_flags & INODE_ROOT) == 0U &&
-	    inode->i_ino != USERFS_ROOT_NODE)
-		return EOPNOTSUPP;
-
-	/* Populates root attributes directly from the mount's immutable root inode. */
-	kern_memset(status, 0, sizeof(*status));
-	status->st_dev = mount_device_number(inode->i_mount);
-	status->st_ino = inode->i_ino;
-	status->st_mode = inode->i_mode;
-	status->st_nlink = inode->i_linkcount;
-	status->st_uid = inode->i_uid;
-	status->st_gid = inode->i_gid;
-	status->st_rdev = inode->i_rdev;
-	status->st_size = inode->i_size;
-	status->st_atime = inode->i_atime.tv_sec;
-	status->st_mtime = inode->i_mtime.tv_sec;
-	status->st_ctime = inode->i_ctime.tv_sec;
-	status->st_atim.tv_nsec = inode->i_atime.tv_nsec;
-	status->st_mtim.tv_nsec = inode->i_mtime.tv_nsec;
-	status->st_ctim.tv_nsec = inode->i_ctime.tv_nsec;
-	status->st_blksize = 512;
-	status->st_blocks = 0;
-
-	/* Succeeded: root attributes filled without waiting on the daemon. */
 	return 0;
 }
 
