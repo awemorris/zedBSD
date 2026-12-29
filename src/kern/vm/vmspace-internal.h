@@ -152,10 +152,12 @@ void vm_page_unwire(struct vm_page *page);
 
 /*
  * Defined in vmspace-lock.c, the locked ranges of an address space.
- * vmspace_lock_covers() may be read with the metadata lock alone; destroy
- * takes the locks itself, and the others are called with both held.
+ * vmspace_lock_covers() and vmspace_lock_overlaps() may be read with the
+ * metadata lock alone; destroy takes the locks itself, and the others are
+ * called with both held.
  */
 int vmspace_lock_covers(const struct vmspace *vm, uintptr_t address);
+int vmspace_lock_overlaps(const struct vmspace *vm, uintptr_t start, uintptr_t end);
 int vmspace_lock_reserve_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
 void vmspace_lock_forget_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
 void vmspace_lock_destroy(struct vmspace *vm);

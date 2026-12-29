@@ -3525,7 +3525,6 @@ int vm_object_inode_unnamed(const struct inode *target) { (void)target; return 0
 int vm_object_mount_reserved(const struct vm_object *object) { (void)object; return 0; }
 void vm_object_prefetch_retire(struct vm_object_page *page) { (void)page; }
 void vm_object_page_isync_drop(struct vm_object_page *page) { (void)page; }
-int vm_object_range_has_wired_mapping(struct vm_object *object, uint64_t start, uint64_t end) { (void)object; (void)start; (void)end; return 0; }
 int vfs_clear_setid_on_writeback(struct inode *target) { (void)target; return 0; }
 void vfs_note_mapped_store(struct inode *target) { (void)target; }
 void vm_metadata_enter(void) { }

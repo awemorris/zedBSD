@@ -56,6 +56,7 @@
  */
 
 #include "../src/kern/vm/object.c"
+#include "../src/kern/vm/vm-lock-table.h"
 
 int printf(const char *, ...);
 void abort(void);
@@ -2370,9 +2371,22 @@ step_destroy_file_busy(void)
 	vm_object_put(object);
 }
 
+static void
+step_destroy_locked(void)
+{
+	static struct vm_lock_range record;
+	struct vm_object *object;
+
+	/* A range holds the object through its region, so none may be left. */
+	object = make_anonymous(0);
+	object->lock_tree = &record;
+	vm_object_put(object);
+}
+
 /*
  * B7: freeing an object with a busy, written-back or held page stops in any
- * build, and an idle page is freed as before.
+ * build, as does one that a locked range still names, and an idle page is
+ * freed as before.
  */
 static void
 test_destroy_busy_is_fatal(void)
@@ -2387,6 +2401,7 @@ test_destroy_busy_is_fatal(void)
 	CHECK(step_stops(step_destroy_file_busy, DESTROY_MESSAGE));
 	CHECK(step_stops(step_destroy_orphan_busy, DESTROY_ORPHAN_MESSAGE));
 	CHECK(step_stops(step_destroy_orphan_held, DESTROY_ORPHAN_MESSAGE));
+	CHECK(step_stops(step_destroy_locked, "VM object freed with a locked range"));
 
 	/* An idle page, live and orphaned, is freed without a stop. */
 	reset();

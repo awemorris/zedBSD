@@ -1616,6 +1616,9 @@ int bind_session_set_policies(struct bind_window *window, const char *policies);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
 int bind_session_traversing(const struct dom_element *element);
+/* The URL the document a frame shows has now, whichever agent runs it (ENOENT: not known), and the change of it its window makes. */
+int bind_session_url(struct dom_element *element, struct wb_buffer *out);
+void bind_session_note_url(struct bind_window *window, const char *url);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);

@@ -135,7 +135,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_FOCUS,
 	REMOTE_ENTRY_TEXT,
 	REMOTE_ENTRY_CLIPBOARD,
-	REMOTE_ENTRY_FULLSCREEN
+	REMOTE_ENTRY_FULLSCREEN,
+	REMOTE_ENTRY_FRAGMENT
 };
 
 /*
@@ -151,7 +152,9 @@ enum remote_entry_kind {
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
  * -1 backward), or an authenticator's answer (the request's number in serial), or an input method's text (op, a
  * VIEW_TEXT_; text, begin and cursor for a composing, before and after for a commit; the session of the field it was
- * made for; its number in serial), or a state of the full screen the frame's document asked for (fullscreen).
+ * made for; its number in serial), or a state of the full screen the frame's document asked for (fullscreen),
+ * or a move to a fragment of the frame's document (url; the element's generation in serial; handle 1 when the
+ * element's source names it; op 1 when its history entry is replaced).
  */
 struct remote_entry {
 	int kind;
@@ -247,7 +250,8 @@ enum remote_up_kind {
 	REMOTE_UP_GESTURE,
 	REMOTE_UP_CLIPBOARD,
 	REMOTE_UP_FULLSCREEN,
-	REMOTE_UP_MENU
+	REMOTE_UP_MENU,
+	REMOTE_UP_FRAGMENT
 };
 
 /* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
@@ -741,6 +745,7 @@ static void cluster_drop_page(struct view_cluster *cluster, struct page *page);
 static void cluster_drop_heap(struct view_cluster *cluster);
 static void cluster_collect(struct view_cluster *cluster);
 static void remote_round_inbox(struct view_remote *remote);
+static void remote_fragment_run(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_round_page(struct view_remote *remote);
 static int remote_stays(struct view_remote *remote);
 static void remote_unload(struct view_remote *remote, int gone);
@@ -1345,6 +1350,60 @@ view_remotes_close(
 	remote_end(remote);
 	if (page != NULL)
 		remote_slots_stale(remotes, page);
+}
+
+/*
+ * Asks the frame an iframe shows to go to url, a fragment of its document
+ * (the view's agent held): queued for the frame's thread, which answers with
+ * the element's generation (page_remote_fragment_done).  Returns 0, ENOENT
+ * when the iframe shows no frame, ENOBUFS or ENOMEM.
+ */
+int
+view_remotes_fragment(
+	void *context,
+	struct dom_element *element,
+	const char *url,
+	int attribute,
+	int replace)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	struct remote_entry entry;
+	int error;
+
+	UNUSED_PARAMETER(context);
+
+	/* The frame the iframe shows. */
+	remote = element->frame_remote;
+	if (remote == NULL)
+		return ENOENT;
+	remotes = remote->remotes;
+
+	/* The entry, with a copy of the address. */
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_FRAGMENT;
+	entry.serial = element->child_epoch;
+	entry.handle = attribute != 0;
+	entry.op = replace;
+	bind_tape_init(&entry.tape);
+	entry.url = strdup(url);
+	if (entry.url == NULL)
+		return ENOMEM;
+
+	/* Queued for the frame's cluster under the frames' lock. */
+	wb_mutex_lock(&remotes->lock);
+
+	entry.cluster = remote->cluster->number;
+	error = remote_queue(remote, &entry, 1);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0) {
+		remote_entry_discard(remotes, &entry);
+		return error;
+	}
+
+	/* Succeeded: the frame will answer. */
+	return 0;
 }
 
 /*
@@ -2013,6 +2072,9 @@ view_remotes_deliver(
 				error = page_remote_loaded(remote->page, element, 1);
 			}
 
+			break;
+		case REMOTE_UP_FRAGMENT:
+			error = page_remote_fragment_done(remote->page, element, up->serial, up->op, (int)up->a);
 			break;
 		case REMOTE_UP_FOCUS:
 			/* The answer to a press is the person's doing, and its serial tells whether it is late; a script's claim is its document's. */
@@ -6404,8 +6466,12 @@ remote_round_inbox(
 			remote->text_mode = entry->text_mode;
 		}
 
-		/* Drops an entry of a frame that ended or is to move, or without a document, and the response that was just shown. */
-		if (!stays || remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD) {
+		/*
+		 * Drops an entry of a frame that ended or is to move, or without a document, the response that was just
+		 * shown, and a move to a fragment meant for a cluster the frame has left.
+		 */
+		if (!stays || remote->own == NULL || entry->kind == REMOTE_ENTRY_LOAD ||
+		    (entry->kind == REMOTE_ENTRY_FRAGMENT && entry->cluster != cluster->number)) {
 			if (entry->kind == REMOTE_ENTRY_TEXT)
 				remote->text_done = entry->serial;
 			is_press = remote_entry_is_press(entry);
@@ -6460,6 +6526,8 @@ remote_round_inbox(
 			remote_before_unload_run(remote, agent);
 		} else if (entry->kind == REMOTE_ENTRY_TRAVERSE) {
 			(void)bind_joint_traverse_own(remote->own->window, entry->handle);
+		} else if (entry->kind == REMOTE_ENTRY_FRAGMENT) {
+			remote_fragment_run(remote, entry);
 		} else if (entry->kind == REMOTE_ENTRY_AUTHENTICATOR) {
 			remote_authenticator_deliver(remote, entry);
 		} else if (entry->kind == REMOTE_ENTRY_FOCUS) {
@@ -7810,6 +7878,69 @@ remote_loaded_check(
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_LOADED;
 	up.target = BIND_REMOTE_PARENT;
+	bind_tape_init(&up.tape);
+	(void)remote_up(remote, &up);
+}
+
+/*
+ * Goes to a fragment of the frame's document, as its parent asked (in a task of
+ * the frame's agent).  A document that has another URL by now is not moved:
+ * the parent is told to load the source.  The parent hears nothing of a move a
+ * listener canceled, nor of one before the document's load was told, which
+ * fires the iframe's load itself.
+ */
+static void
+remote_fragment_run(
+	struct view_remote *remote,
+	const struct remote_entry *entry)
+{
+	struct bind_window *window;
+	struct wb_buffer now;
+	struct remote_up up;
+	const char *text;
+	size_t length;
+	size_t wanted;
+	int whole;
+	int moved;
+	int how;
+	int error;
+
+	/* The document's URL now, which its own scripts may have changed since the parent compared it. */
+	window = remote->own->window;
+	wb_buffer_init(&now);
+	error = ENOENT;
+	if (window->host.location != NULL)
+		error = window->host.location(window->host.context, BIND_LOCATION_HREF, &now);
+
+	/* Only the fragment may differ: what is before "#" is the same text. */
+	whole = 1;
+	if (error == 0) {
+		text = wb_buffer_string(&now);
+		length = strcspn(text, "#");
+		wanted = strcspn(entry->url, "#");
+		if (length == wanted && memcmp(text, entry->url, length) == 0)
+			whole = 0;
+	}
+	wb_buffer_release(&now);
+
+	/* Moves the document, and tells the parent only of a move that the frame's load was already told before. */
+	if (!whole) {
+		how = BIND_FRAGMENT_FOREIGN;
+		if (entry->op != 0)
+			how = BIND_FRAGMENT_REPLACE;
+		moved = 0;
+		(void)bind_frame_fragment(window, entry->url, how, &moved);
+		if (!moved || !remote->told)
+			return;
+	}
+
+	/* The answer, which the parent takes for the request of this generation. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_FRAGMENT;
+	up.target = BIND_REMOTE_PARENT;
+	up.op = whole;
+	up.serial = entry->serial;
+	up.a = entry->handle;
 	bind_tape_init(&up.tape);
 	(void)remote_up(remote, &up);
 }

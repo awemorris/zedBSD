@@ -2218,7 +2218,8 @@ void bind_composition_clear(struct bind_window *window);
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
- * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * (BIND_SELECT_REFUSED when it is inside what is dragged, see
+ * BIND_SELECT_DRAG_OWN; nothing changes),
  * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
  * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
  * put in) and forgets it.
@@ -2235,6 +2236,17 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_SPAN	0x200
 /* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
 #define BIND_SELECT_HOLDS	0x400
+/*
+ * With bind_selection_point too.  BIND_SELECT_DRAG_KEEP keeps the selection as
+ * what is dragged, as a range the page's changes move along;
+ * BIND_SELECT_DRAG_TAKE selects what was kept again and forgets it
+ * (BIND_SELECT_REFUSED when nothing of it is left); BIND_SELECT_DRAG_OWN, with
+ * BIND_SELECT_DRAG_POINT, says that what is dragged was kept in this window: a
+ * point inside it is refused.
+ */
+#define BIND_SELECT_DRAG_KEEP	0x800
+#define BIND_SELECT_DRAG_TAKE	0x1000
+#define BIND_SELECT_DRAG_OWN	0x2000
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

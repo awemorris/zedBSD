@@ -106,7 +106,9 @@ void exit(int);
 #define LOG_COUNT	128
 
 /* How many pages of each shared object a case may fault, and map at once. */
+#ifndef OBJECT_PAGES
 #define OBJECT_PAGES	10
+#endif
 #define SHARED_PAGES	((size_t)8)
 
 /* The kinds of HAL calls the log records. */
@@ -224,7 +226,10 @@ static struct vm_object anonymous_object;
  * in the object, each made by the first fault that asks for it.  The file's
  * first page is file_page instead, which the cases fill by hand.
  */
-static struct vm_object_page *object_pages[2][OBJECT_PAGES];
+static struct vm_object_page *pages_of_objects[2][OBJECT_PAGES];
+
+/* What a case does with the page a fault of an object found, or NULL. */
+static void (*object_fault_hook)(struct vm_object *object, struct vm_object_page *page);
 
 /* Where a mapping of SHARED_PAGES pages is cut: its first page, one near each end, and its last. */
 static const size_t shared_cuts[] = { 0, 2, 5, 7 };
@@ -1223,6 +1228,8 @@ vm_object_fault(
 		return ENOMEM;
 	}
 	page = object_page_at(object, offset);
+	if (object_fault_hook != NULL)
+		object_fault_hook(object, page);
 	page->hold_count++;
 	*result = page;
 	return 0;
@@ -3030,7 +3037,7 @@ object_page_at(
 	which = 0;
 	if (object == &file_object)
 		which = 1;
-	slot = &object_pages[which][offset / (off_t)PAGE_SIZE];
+	slot = &pages_of_objects[which][offset / (off_t)PAGE_SIZE];
 
 	/* Makes the page on its first use. */
 	if (*slot == NULL) {
