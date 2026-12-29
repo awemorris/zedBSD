@@ -6,8 +6,7 @@
  */
 
 /*
- * The input method's protocol side (ws095-p004, plan/ws095/design.md
- * sections 4 to 6): the input method object, its keyboard grab, the
+ * The input method's protocol side: the input method object, its keyboard grab, the
  * virtual keyboard it gives unused keys back on, and the compositor's status.
  *
  * Each key press the grab hears goes to the language chosen; what the
