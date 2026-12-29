@@ -538,8 +538,9 @@ flex_memo_height_free(
  * items of a flex container or children of display: contents it reaches (the definite main and cross sizes pass
  * on to them; forced says the box is one of those).  Below a block of a height that is auto or a length it does
  * not reach, and a box out of the flow has its containing block the same at the same height.  A size that is a
- * percentage, a replaced box or one with a ratio, or a layout that is not the block and flex layout of the
- * plain horizontal flow in what it reaches reads it.
+ * percentage, a replaced box or one with a ratio that the height reaches (a block of a box that the height does
+ * not pass on to all its children takes its ratio's height from its own width), or a layout that is not the
+ * block and flex layout of the plain horizontal flow in what it reaches reads it.
  */
 static int
 flex_definite_free(
@@ -597,8 +598,15 @@ flex_definite_free(
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		if (child->replaced || child->style->aspect_ratio > 0.0f)
+		if (child->replaced)
 			return 0;
+
+		/* A ratio reads the height where the box passes it to all its children; a block of another does not. */
+		if (child->style->aspect_ratio > 0.0f) {
+			if (passes == 2 || child->kind != LAYOUT_BLOCK)
+				return 0;
+		}
+
 		if (!flex_memo_length_free(&child->style->height) || !flex_memo_length_free(&child->style->min_height) ||
 		    !flex_memo_length_free(&child->style->max_height) || !flex_memo_length_free(&child->style->flex_basis))
 			return 0;
@@ -4179,8 +4187,14 @@ flex_ratio_minimum(
 		own->min_height.unit = CSS_UNIT_AUTO;
 		own->max_height.unit = CSS_UNIT_NONE;
 
-		/* Lay out the content with no preferred or constrained main size. */
-		error = layout_block(tree, child, container->width);
+		/*
+		 * Lay out the content with no preferred or constrained main size.
+		 * Only the height is read, so the layout is asked for sizes and
+		 * kept in the item's record.
+		 */
+		tree->sizing++;
+		error = flex_item_layout(tree, child, 0, container->width, 0, NULL);
+		tree->sizing--;
 		least = child->height;
 		own->height = saved_height;
 		own->min_height = saved_minimum;
@@ -4191,6 +4205,10 @@ flex_ratio_minimum(
 	own->aspect_ratio = saved_ratio;
 	if (error != 0)
 		return error;
+
+	/* The width of the content, read once the item has its own style back. */
+	if (!row)
+		flex_memo_keep_inner(tree, child);
 
 	/*
 	 * A column item's height that is a keyword is the one the ratio gives,
