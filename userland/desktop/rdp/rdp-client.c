@@ -69,6 +69,11 @@
 /* Set Error Info: the server denied the connection (MS-RDPBCGR 2.2.5.1.1). */
 #define RDP_ERRINFO_DENIED		0x00000007U
 #define RDP_ERRINFO_LOGON_NOT_GRANTED	0x00000009U
+#define RDP_ERRINFO_FRESH_CREDENTIALS	0x0000000AU
+
+/* The Set Error Info numbers of the licensing failures. */
+#define RDP_ERRINFO_LICENSE_FIRST	0x00000100U
+#define RDP_ERRINFO_LICENSE_LAST	0x0000010AU
 
 /* CredSSP NTSTATUS codes that map to retrying the user name or password. */
 #define RDP_NTSTATUS_LOGON_FAILURE	0xC000006DU
@@ -765,7 +770,8 @@ session_feed_failed(
 
 /*
  * Names the cause when the server ends the connection: a logon turned down
- * when it comes after the name and password and before the desktop.
+ * when it comes after the name and password and before the desktop, or the
+ * cause the server's number names at any time.
  */
 static void
 session_closed(
@@ -782,9 +788,14 @@ session_closed(
 	if (sent != 0 && s->connected == 0) {
 		if (error_info == 0U || error_info == RDP_ERRINFO_DENIED)
 			reason = RDP_END_AUTH;
-		else if (error_info == RDP_ERRINFO_LOGON_NOT_GRANTED)
-			reason = RDP_END_DENIED;
 	}
+	if (error_info == RDP_ERRINFO_LOGON_NOT_GRANTED)
+		reason = RDP_END_DENIED;
+	else if (error_info == RDP_ERRINFO_FRESH_CREDENTIALS)
+		reason = RDP_END_AUTH;
+	else if (error_info >= RDP_ERRINFO_LICENSE_FIRST &&
+		 error_info <= RDP_ERRINFO_LICENSE_LAST)
+		reason = RDP_END_LICENSE;
 
 	session_end(s, reason, error_info, NULL);
 }

@@ -91,6 +91,10 @@ static const char *const texts[][2] = {
 	{ "{1} sent something this program does not understand.", "{1} がこのアプリの分からないものを送りました。" },
 	{ "There is not enough memory.", "メモリが足りません。" },
 	{ "{1} closed the connection.", "{1} が接続を閉じました。" },
+	{ "You were signed out of {1}.", "{1} からサインアウトしました。" },
+	{ "{1} ended the session because of its time limit.", "時間の制限のため、{1} がセッションを終えました。" },
+	{ "Someone else connected to {1}, so this connection ended.", "他の人が {1} に接続したため、この接続は終わりました。" },
+	{ "{1} is shutting down or restarting.", "{1} は終了または再起動しています。" },
 	{ "Code: {1}", "コード: {1}" },
 	{ "The remembered certificates could not be read or written: {1}", "覚えた証明書を読み書きできませんでした: {1}" },
 };
@@ -139,6 +143,10 @@ static const struct scene scenes[] = {
 	{ "memory", SESSION_CARD_ENDED, RDP_END_MEMORY, 0U, 0, 0, 0, 0, 0 },
 	{ "closed-code", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x10U, 0, 0, 0, 0, 0 },
 	{ "ended", SESSION_CARD_ENDED, RDP_END_CLOSED, 0U, 0, 0, 1, 0, 0 },
+	{ "signed-out", SESSION_CARD_ENDED, RDP_END_CLOSED, 0xCU, 1, 0, 1, 0, 0 },
+	{ "time-limit", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x3U, 1, 0, 1, 0, 0 },
+	{ "other-connection", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x5U, 1, 0, 1, 0, 0 },
+	{ "shutting-down", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x19U, 1, 0, 1, 0, 0 },
 	{ "store-error", SESSION_CARD_ENDED, RDP_END_NONE, 0U, 0, 0, 0, EACCES, 0 },
 };
 #define SCENES (sizeof(scenes) / sizeof(scenes[0]))
