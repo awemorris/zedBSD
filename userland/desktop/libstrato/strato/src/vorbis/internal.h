@@ -271,6 +271,31 @@ struct strato_vorbis {
 
 	/* Inverse MDCT plans for short (blocksize_0) and long (blocksize_1) windows. */
 	struct strato_mdct mdct[2];
+
+	/* Precomputed half-window slope tables for blocksize_0/2 and blocksize_1/2. */
+	float *win_slope[2];
+
+	/* Per-frame decode and overlap-add buffers. */
+	float *floor_buf[2];
+	float *res_buf[2];
+	float *spec_buf;
+	float *time_buf[2];
+	float *prev_right[2];
+	unsigned prev_n;
+	int primed;
+	int eof;
+
+	/* Interleaved 16-bit PCM output ring buffer (capacity in frames). */
+	short *pcm_buf;
+	size_t pcm_cap;
+	size_t pcm_head;
+	size_t pcm_len;
+
+	/* Granule trimming state across initial and final Ogg pages. */
+	int head_calibrated;
+	int have_last_granule;
+	int64_t last_granule;
+	uint64_t pcm_pos;
 };
 
 /*
