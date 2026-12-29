@@ -1,10 +1,17 @@
 # gpu0-linux
 
-`apps/gpu0-linux` builds zedBSD's native Vulkan library
-(`userland/desktop/libvulkan`), Wayland client library
-(`userland/desktop/libwayland`), and Vulkan test programs (`mview`,
-`vkquad`, and `vkcompute`) as static Linux binaries that talk directly
-to `/dev/gpuN` character devices without shared libraries.
+`apps/gpu0-linux` builds zedBSD's native graphics libraries and test
+programs for Linux talking directly to `/dev/gpuN` character devices.
+Two build modes are provided:
+
+- **Static (`all`, `install`)**: builds `libvulkan.a`,
+  `libwayland-client.a`, and statically linked `mview`, `vkquad`, and
+  `vkcompute` that require no shared libraries or dynamic loader.
+- **Shared (`shared`, `install-shared`)**: builds six shared libraries
+  (`libwayland-client.so.0`, `libwayland-egl.so.1`, `libvulkan.so.1`,
+  `libEGL.so.1`, `libGLESv2.so.2`, `libGL.so.1`), their unversioned
+  `.so` links, and dynamically linked `egltest`, `glescompute`, `mview`,
+  `vkquad`, and `vkcompute`.
 
 ## Difference from `apps/libvulkan`
 
@@ -14,8 +21,9 @@ driver loaded at runtime with `dlopen` (such as a system Vulkan loader
 or vendor ICD).
 
 `apps/gpu0-linux` does not wrap another Vulkan driver.  It compiles
-zedBSD's own `libvulkan` as a static archive (`libvulkan.a`) that opens
-`/dev/gpuN` directly and issues the GPU UAPI ioctls defined under
+zedBSD's own `libvulkan` (plus `libwayland-client`, `libwayland-egl`,
+`libEGL`, `libGLESv2`, and `libGL` in the shared build) directly on top
+of `/dev/gpuN` using the GPU UAPI ioctls defined under
 `include/uapi/gpu*.h`.  Because the host C library is Linux, the UAPI
 headers use Linux `errno` and ioctl number encodings
 (`KERN_UAPI_HOST_LIBC`), matching a Linux kernel driver compiled against
@@ -23,19 +31,31 @@ the same UAPI.
 
 ## Building
 
-Run `make` from the repository root:
+Run `make` from the repository root.
+
+Static build (default goal `all`):
 
 ```sh
 make -j4 -f apps/gpu0-linux/Makefile
 ```
 
+Shared build (`shared`):
+
+```sh
+make -j4 -f apps/gpu0-linux/Makefile shared
+```
+
 Variables that can be overridden on the command line:
 
 - `GPU0_LINUX_CC`: C compiler (default: `gcc`)
-- `GPU0_LINUX_AR`: archiver (default: `ar`)
+- `GPU0_LINUX_AR`: archiver used by the static build (default: `ar`)
 - `GPU0_LINUX_BUILD`: build output directory (default: `build/gpu0-linux`)
+- `GPU0_LINUX_INSTALL_MVIEW_DATA`: set to `y` to include `share/mview/`
+  when running `install-shared` (default: `n`, because Keiland installs
+  the same model data)
 - `PREFIX`: install prefix baked into `KEILAND_DATADIR` (default: `/usr`)
-- `DESTDIR`: staging root used by `install` (default: empty)
+- `DESTDIR`: staging root used by `install` and `install-shared`
+  (default: empty)
 
 Example cross-build with a static cross-compiler and target archiver:
 
@@ -46,7 +66,23 @@ make -j4 -f apps/gpu0-linux/Makefile \
     GPU0_LINUX_BUILD=build/gpu0-linux-cross
 ```
 
-Build outputs placed under `$(GPU0_LINUX_BUILD)`:
+Example cross-build of the shared libraries and dynamic programs:
+
+```sh
+make -j4 -f apps/gpu0-linux/Makefile \
+    GPU0_LINUX_CC=<cross-cc-shared> \
+    GPU0_LINUX_BUILD=build/gpu0-linux-shared \
+    shared
+```
+
+All programs (both static and dynamic) are linked with
+`-Wl,-z,stack-size=0x100000` (1 MiB `PT_GNU_STACK`) to match zedBSD's
+default thread stack size under musl, whose default thread stack is
+128 KiB.  glibc ignores this segment size.
+
+## Outputs and installation
+
+Static build outputs under `$(GPU0_LINUX_BUILD)`:
 
 - `lib/libvulkan.a`
 - `lib/libwayland-client.a`
@@ -55,16 +91,47 @@ Build outputs placed under `$(GPU0_LINUX_BUILD)`:
 - `bin/vkcompute`
 - `share/mview/qs40/` (`model.txt` and `tex/*.pam`)
 
-To install into a target root filesystem:
+Shared build outputs under `$(GPU0_LINUX_BUILD)`:
+
+- `lib/libwayland-client.so.0` and `lib/libwayland-client.so`
+- `lib/libwayland-egl.so.1` and `lib/libwayland-egl.so`
+- `lib/libvulkan.so.1` and `lib/libvulkan.so`
+- `lib/libEGL.so.1` and `lib/libEGL.so`
+- `lib/libGLESv2.so.2` and `lib/libGLESv2.so`
+- `lib/libGL.so.1` and `lib/libGL.so`
+- `bin-shared/egltest`
+- `bin-shared/glescompute`
+- `bin-shared/mview`
+- `bin-shared/vkquad`
+- `bin-shared/vkcompute`
+
+Shared libraries are linked without `RUNPATH` so they install directly
+into `$(PREFIX)/lib` (such as `/usr/lib` on a target image).  For local
+runs out of `$(GPU0_LINUX_BUILD)`, set
+`LD_LIBRARY_PATH=$(GPU0_LINUX_BUILD)/lib`.  The unversioned
+`libGLESv2.so` symbolic link is required at runtime because `libEGL`
+opens `libGLESv2.so` with `dlopen()` inside `eglGetProcAddress()`.
+
+To install into a target root filesystem, use **either** `install`
+(static) **or** `install-shared` (dynamic), not both into the same
+`DESTDIR`/`PREFIX`: both targets install `mview`, `vkquad`, and
+`vkcompute` under `$(DESTDIR)$(PREFIX)/bin/` and will overwrite each
+other.
+
+Static installation:
 
 ```sh
 make -f apps/gpu0-linux/Makefile install DESTDIR=<rootfs> PREFIX=/usr
 ```
 
-## Programs
+Shared installation (omits `share/mview/` by default; add
+`GPU0_LINUX_INSTALL_MVIEW_DATA=y` when installing without Keiland):
 
-All three programs are linked statically (`-static`) and do not require
-a dynamic linker or Khronos Vulkan loader:
+```sh
+make -f apps/gpu0-linux/Makefile install-shared DESTDIR=<rootfs> PREFIX=/usr
+```
+
+## Programs
 
 - `vkquad [--device-index=N]`
   Draws an offscreen textured quad through Vulkan 1.0, reads back the
@@ -82,8 +149,20 @@ a dynamic linker or Khronos Vulkan loader:
   without a Wayland compositor.  When `--model` is omitted, it loads
   `$(PREFIX)/share/mview/qs40`.
 
-When no `/dev/gpuN` device is present, each program exits with status 1
-after reporting that `vkEnumeratePhysicalDevices` found no device.
+- `egltest [--display=NAME] [--platform=wayland|display|pbuffer] [--size=WxH] [--frames=N] [--scene=...]`
+  Shared build only.  Exercises EGL and OpenGL ES 2.0/3.0 rendering on
+  a Wayland window, direct display, or offscreen pbuffer.  Run
+  `egltest --help` to print usage.
+
+- `glescompute [--platform=auto|surfaceless|default] [--repeat=N] [--no-indirect]`
+  Shared build only.  Runs OpenGL ES 3.1 compute shaders over shader
+  storage buffers in a pbuffer context and checks the results against
+  CPU calculations.
+
+When no `/dev/gpuN` device is present, the Vulkan programs exit with
+status 1 after reporting that `vkEnumeratePhysicalDevices` found no
+device, and `glescompute` exits with status 1 after reporting
+`GLESCOMPUTE FAIL eglInitialize (0x3001)`.
 
 ## Kernel requirements
 
@@ -94,7 +173,8 @@ Running against hardware requires a Linux kernel driver that:
 - implements the zedBSD GPU UAPI ioctl interface (`include/uapi/gpu*.h`)
   using Linux `errno` values and Linux `_IO*` ioctl numbers; and
 - exposes direct-display scanout support on `/dev/gpuN` when using
-  `mview --direct`.
+  `mview --direct` or `egltest --platform=display`.
 
-No DRM/KMS driver, `libdrm`, or shared C library is required for static
-`/dev/gpuN` execution.
+No DRM/KMS driver or `libdrm` is required.  The static build also needs
+no shared C library or dynamic loader; the shared build requires the
+target dynamic loader and `libc.so` in the root filesystem.
