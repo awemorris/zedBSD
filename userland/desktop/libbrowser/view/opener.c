@@ -174,8 +174,12 @@ view_openers_destroy(
 	/* Releases every queued post and pending navigation outside the lock. */
 	for (index = 0U; index < rows.count; index++) {
 		window = wb_vector_at(&rows, index);
+
+		/* Releases any remembered navigation held on this row. */
 		if (window->has_nav)
 			opener_parcel_free(&window->nav);
+
+		/* Releases all queued posts held on this row. */
 		opener_posts_free(window->post_head);
 	}
 
@@ -290,9 +294,11 @@ opener_leave(
 
 	wb_mutex_unlock(&openers->lock);
 
-	/* Releases detached payloads after dropping the registry lock. */
+	/* Releases a detached pending navigation outside the lock. */
 	if (has_trash_nav)
 		opener_parcel_free(&trash_nav);
+
+	/* Releases all detached post parcels outside the lock. */
 	opener_posts_free(trash_posts);
 }
 
@@ -316,9 +322,11 @@ opener_reserve(
 	size_t total_waiting;
 	int error;
 
-	/* Validates arguments and initializes the output number to none. */
+	/* Validates the output slot and initializes it to zero. */
 	if (number == NULL)
 		return EINVAL;
+
+	/* Rejects a missing registry or context before taking the lock. */
 	*number = 0U;
 	if (openers == NULL || context == NULL)
 		return ENOENT;
@@ -409,9 +417,11 @@ opener_drop(
 
 	wb_mutex_unlock(&openers->lock);
 
-	/* Releases any detached payloads outside the registry lock. */
+	/* Releases any detached pending navigation outside the registry lock. */
 	if (has_trash_nav)
 		opener_parcel_free(&trash_nav);
+
+	/* Releases any detached post parcels outside the registry lock. */
 	opener_posts_free(trash_posts);
 }
 
@@ -686,9 +696,11 @@ opener_send(
 
 	wb_mutex_unlock(&openers->lock);
 
-	/* Releases a superseded or rejected payload outside the lock. */
+	/* Releases a superseded pending navigation outside the lock. */
 	if (has_replaced)
 		opener_parcel_free(&replaced);
+
+	/* Releases the rejected navigation payload outside the lock. */
 	if (error != 0) {
 		opener_parcel_free(&taken);
 		return error;
@@ -722,9 +734,11 @@ opener_take(
 	int has_trash_nav;
 	int found;
 
-	/* Clears the output parcel before inspecting the row. */
+	/* Requires an output parcel descriptor. */
 	if (parcel == NULL)
 		return 0;
+
+	/* Clears the output parcel before checking registry and context. */
 	memset(parcel, 0, sizeof(*parcel));
 	if (openers == NULL || context == NULL)
 		return 0;
@@ -761,12 +775,14 @@ opener_take(
 			window->post_head = node->next;
 			if (window->post_head == NULL)
 				window->post_tail = NULL;
-			node->next = NULL;
 
-			/* Subtracts the dequeued post from per-window and instance totals. */
+			/* Detaches the node and updates per-window and instance byte totals. */
+			node->next = NULL;
 			window->post_count--;
 			window->post_bytes -= node->parcel.bytes;
 			openers->total_bytes -= node->parcel.bytes;
+
+			/* Returns a post matching the current group; otherwise chains it for unlocked release. */
 			if (node->parcel.group == window->group) {
 				*parcel = node->parcel;
 				taken_node = node;
@@ -784,10 +800,14 @@ opener_take(
 
 	wb_mutex_unlock(&openers->lock);
 
-	/* Frees the taken node container and releases any group-mismatched payloads outside the lock. */
+	/* Frees the taken node container outside the lock. */
 	free(taken_node);
+
+	/* Releases any group-mismatched navigation payload outside the lock. */
 	if (has_trash_nav)
 		opener_parcel_free(&trash_nav);
+
+	/* Releases all group-mismatched post payloads outside the lock. */
 	opener_posts_free(trash_head);
 
 	/* Reports whether a deliverable parcel was returned to the caller. */
@@ -889,9 +909,11 @@ opener_remove(
 	index = (size_t)(window - first);
 	tail_count = openers->windows.count - index - 1U;
 
-	/* Shifts subsequent rows into the vacated slot and shrinks the count. */
+	/* Shifts subsequent rows into the vacated slot. */
 	if (tail_count != 0U)
 		memmove(&first[index], &first[index + 1U], tail_count * sizeof(*first));
+
+	/* Shrinks the active row count by one. */
 	openers->windows.count--;
 }
 
