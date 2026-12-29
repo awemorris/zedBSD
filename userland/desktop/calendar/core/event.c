@@ -73,7 +73,6 @@ struct ce_shift {
 static int ce_texts_same(const char *a, const char *b);
 static int ce_text_copy(char **to, const char *from);
 static const char *ce_text_of(const char *text);
-static int ce_group_spread(const struct ce_group *group);
 static int ce_group_series(const struct ce_group *group);
 static int64_t ce_event_length(const struct ce_event *event);
 static void ce_event_set_length(struct ce_event *event, int64_t length, const struct ce_when *end_like);
@@ -89,6 +88,7 @@ static void ce_change_drop(struct ce_group *group, size_t index);
 static void ce_gone_drop(struct ce_group *group, size_t index);
 static long ce_turn_find(const struct ce_group *group, const char *name);
 static void ce_turn_drop(struct ce_group *group, size_t index);
+static void ce_turns_clear(struct ce_group *group);
 static int ce_change_turn(struct ce_group *group, const char *name);
 static int ce_change_append(struct ce_group *group, struct ce_event *event);
 static int ce_gone_append(struct ce_group *group, const char *name);
@@ -549,7 +549,6 @@ ce_group_each(
 	int64_t wide;
 	size_t less_count;
 	size_t i;
-	int spread;
 	int series;
 	int result;
 	int error;
@@ -573,9 +572,8 @@ ce_group_each(
 	error = 0;
 
 	/* What a service spread itself is taken as it is; else the series is walked. */
-	spread = ce_group_spread(group);
 	series = ce_group_series(group);
-	if (spread != 0) {
+	if (group->spread != 0) {
 		for (i = 0; error == 0 && i < group->turn_count; i++)
 			error = ce_hit_event(&hits, group->turns[i]);
 		for (i = 0; error == 0 && i < group->change_count; i++)
@@ -683,7 +681,6 @@ ce_group_remove(
 	long found;
 	long turn;
 	size_t i;
-	int spread;
 	int series;
 	int has;
 	int error;
@@ -706,8 +703,7 @@ ce_group_remove(
 
 	if (reach == CE_REACH_LATER) {
 		/* A spread series with no rule has no end that can be written. */
-		spread = ce_group_spread(group);
-		if (spread != 0 && group->rule_count == 0)
+		if (group->spread != 0 && group->rule_count == 0)
 			return ENOTSUP;
 		ce_group_repeat(group, ce_zone_utc(), &repeat);
 		error = ce_repeat_before(&repeat, name, &before);
@@ -726,9 +722,8 @@ ce_group_remove(
 	if (reach == CE_REACH_ONE) {
 		/* The turn must be one the series has, or one that was changed. */
 		found = ce_change_find(copy, name);
-		spread = ce_group_spread(copy);
 		turn = ce_turn_find(copy, name);
-		if (spread != 0) {
+		if (copy->spread != 0) {
 			has = turn >= 0;
 		} else {
 			has = ce_series_has(copy, name, 1);
@@ -1010,7 +1005,7 @@ ce_group_same(
 		return 0;
 	if (a->gone_count != b->gone_count || a->change_count != b->change_count)
 		return 0;
-	if (a->turn_count != b->turn_count || a->memo != b->memo)
+	if (a->turn_count != b->turn_count || a->spread != b->spread || a->memo != b->memo)
 		return 0;
 
 	same = ce_event_same(a->master, b->master);
@@ -1101,27 +1096,12 @@ ce_text_of(
 	return text;
 }
 
-/* Tells whether a service spread the turns of a group itself. */
-static int
-ce_group_spread(
-	const struct ce_group *group)
-{
-	if (group->spread != 0 || group->turn_count != 0)
-		return 1;
-
-	/* The turns, if any, come from the rules. */
-	return 0;
-}
-
 /* Tells whether a group repeats. */
 static int
 ce_group_series(
 	const struct ce_group *group)
 {
-	int spread;
-
-	spread = ce_group_spread(group);
-	if (group->rule_count != 0 || group->date_count != 0 || spread != 0)
+	if (group->rule_count != 0 || group->date_count != 0 || group->spread != 0)
 		return 1;
 
 	/* A single event. */
@@ -1445,6 +1425,19 @@ ce_turn_drop(
 	ce_event_free(group->turns[index]);
 	memmove(&group->turns[index], &group->turns[index + 1], (group->turn_count - index - 1) * sizeof(*group->turns));
 	group->turn_count--;
+}
+
+/* Lets the spread turns go; the series is counted by its rules again. */
+static void
+ce_turns_clear(
+	struct ce_group *group)
+{
+	size_t i;
+
+	for (i = 0; i < group->turn_count; i++)
+		ce_event_free(group->turns[i]);
+	group->turn_count = 0;
+	group->spread = 0;
 }
 
 /* Adds a changed turn, taking the event; it is released on failure. */
@@ -2033,6 +2026,8 @@ ce_change_all(
 			return ENOTSUP;
 		if (series != 0 && master->start.zone == NULL && master->start.zone_name[0] != '\0')
 			return ENOTSUP;
+		if (group->spread != 0 && group->rule_count == 0)
+			return ENOTSUP;
 	}
 
 	/* The series as it was, to move against. */
@@ -2147,6 +2142,17 @@ ce_change_all(
 	if (error != 0)
 		return error;
 
+	/* The spread turns follow the series, or go when its times or rule change. */
+	if (group->spread != 0 && (edit->fields & (CE_F_WHEN | CE_F_RULE)) != 0) {
+		ce_turns_clear(group);
+	} else if (group->spread != 0) {
+		for (i = 0; i < group->turn_count; i++) {
+			error = ce_event_follow(group->turns[i], master);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* Turns the new series does not have go. */
 	if ((moved != 0 || (edit->fields & CE_F_RULE) != 0) && group->rule_count + group->date_count != 0)
 		ce_drop_strays(group, lost_changed, lost_gone);
@@ -2166,7 +2172,6 @@ ce_change_one(
 	struct ce_time clock;
 	long found;
 	size_t i;
-	int spread;
 	int series;
 	int has;
 	int all_day;
@@ -2192,14 +2197,13 @@ ce_change_one(
 	if (name == NULL || name[0] == '\0')
 		return EINVAL;
 	found = ce_change_find(group, name);
-	spread = ce_group_spread(group);
 	if (found < 0) {
 		for (i = 0; i < group->gone_count; i++) {
 			if (strcmp(group->gone[i], name) == 0)
 				return ENOENT;
 		}
 	}
-	if (found < 0 && spread != 0) {
+	if (found < 0 && group->spread != 0) {
 		/* The turn the service spread becomes a changed turn. */
 		error = ce_change_turn(group, name);
 		if (error != 0)
@@ -2298,6 +2302,15 @@ ce_cut_names(
 		}
 	}
 	i = 0;
+	while (i < group->turn_count) {
+		earlier = strcmp(group->turns[i]->original, name) < 0;
+		if (earlier == keep_before) {
+			i++;
+		} else {
+			ce_turn_drop(group, i);
+		}
+	}
+	i = 0;
 	while (i < group->gone_count) {
 		earlier = strcmp(group->gone[i], name) < 0;
 		if (earlier == keep_before) {
@@ -2345,6 +2358,10 @@ ce_change_later(
 	int all_day;
 	int rule_turn;
 	int error;
+
+	/* A spread series with no rule has no end that can be written. */
+	if (group->spread != 0 && group->rule_count == 0)
+		return ENOTSUP;
 
 	ce_group_repeat(group, ce_zone_utc(), &repeat);
 	error = ce_repeat_before(&repeat, name, &before);
@@ -2407,6 +2424,7 @@ ce_change_later(
 		return error;
 	}
 	ce_cut_names(tail, name, 0);
+	ce_turns_clear(tail);
 	length = ce_event_length(tail->master);
 	tail->master->start.clock = clock;
 	tail->master->start.instant = CE_NO_INSTANT;

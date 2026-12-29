@@ -895,6 +895,11 @@ test_turns(void)
 
 	current_case = "turns one";
 	group = test_spread(15);
+	CHECK(ce_group_copy(group, &kept) == 0);
+	CHECK(kept->spread == 1 && ce_group_same(group, kept) != 0);
+	kept->spread = 0;
+	CHECK(ce_group_same(group, kept) == 0);
+	ce_group_free(kept);
 	CHECK(test_spread_change(group, CE_REACH_ONE, "20270112T100000", "Once", &kept, &made) == 0);
 	CHECK(kept != NULL && made == NULL);
 	if (kept != NULL) {
@@ -929,7 +934,7 @@ test_turns(void)
 	/* The last turn goes: the turns the rule gives but nobody saw stay away. */
 	group = test_spread(1);
 	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270105T100000", &kept) == 0);
-	CHECK(kept != NULL && kept->turn_count == 0);
+	CHECK(kept != NULL && kept->turn_count == 0 && kept->spread == 1);
 	test_spread_list(kept, "", "Standup", NULL, NULL);
 	ce_group_free(kept);
 	ce_group_free(group);
@@ -958,7 +963,7 @@ test_turns(void)
 
 	current_case = "turns all time";
 	CHECK(test_spread_move(group, 3600, 3600, &kept) == 0);
-	CHECK(kept != NULL && kept->turn_count == 0);
+	CHECK(kept != NULL && kept->turn_count == 0 && kept->spread == 0);
 	if (kept != NULL) {
 		list.count = 0;
 		test_list_of(kept, &list);
@@ -968,7 +973,7 @@ test_turns(void)
 	}
 	ce_group_free(kept);
 	CHECK(test_spread_move(group, 0, 1800, &kept) == 0);
-	CHECK(kept != NULL && kept->turn_count == 0);
+	CHECK(kept != NULL && kept->turn_count == 0 && kept->spread == 0);
 	test_spread_list(kept, "05 12 19 26", "Standup", NULL, NULL);
 	ce_group_free(kept);
 
@@ -976,9 +981,10 @@ test_turns(void)
 	CHECK(test_spread_change(group, CE_REACH_LATER, "20270119T100000", "Part", &kept, &made) == 0);
 	CHECK(kept != NULL && made != NULL);
 	if (kept != NULL && made != NULL) {
-		CHECK(kept->turn_count == 2);
+		CHECK(kept->turn_count == 2 && kept->spread == 1);
 		test_spread_list(kept, "05 12", "Standup", NULL, NULL);
-		CHECK(made->turn_count == 0 && made->rule_count == 1 && made->rules[0].count == 2);
+		CHECK(made->turn_count == 0 && made->spread == 0);
+		CHECK(made->rule_count == 1 && made->rules[0].count == 2);
 		test_spread_list(made, "19 26", "Part", NULL, NULL);
 	}
 	ce_group_free(kept);
