@@ -23,6 +23,11 @@ GPU0_LINUX_CFLAGS := -std=gnu17 -O2 -Wall -Wextra -Werror -Wno-format-truncation
 GPU0_LINUX_CPPFLAGS := -DKEILAND_DATADIR='"$(PREFIX)/share"' \
 	-I$(GPU0_LINUX_BUILD)/include -Iapps/keiland/include -I.
 
+# musl defaults to a 128 KiB thread stack, while libvulkan creates threads
+# with NULL attributes.  Set PT_GNU_STACK to 1 MiB to match zedBSD's default
+# thread stack size; musl honors PT_GNU_STACK and glibc ignores it.
+GPU0_LINUX_PROGRAM_LDFLAGS := -Wl,-z,stack-size=0x100000
+
 # Copy only uapi and Vulkan headers into the build directory; never pass
 # -Iinclude or -Iinclude/libc, which would shadow the Linux C library headers.
 GPU0_LINUX_UAPI_HEADERS := $(sort $(wildcard include/uapi/*.h))
@@ -104,15 +109,15 @@ $(GPU0_LINUX_LIBWAYLAND): $(GPU0_LINUX_LIBWAYLAND_OBJS)
 
 $(GPU0_LINUX_MVIEW): $(GPU0_LINUX_MVIEW_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND)
 	@mkdir -p $(dir $@)
-	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_MVIEW_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
+	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_PROGRAM_LDFLAGS) $(GPU0_LINUX_MVIEW_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
 
 $(GPU0_LINUX_VKQUAD): $(GPU0_LINUX_VKQUAD_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND)
 	@mkdir -p $(dir $@)
-	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_VKQUAD_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
+	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_PROGRAM_LDFLAGS) $(GPU0_LINUX_VKQUAD_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
 
 $(GPU0_LINUX_VKCOMPUTE): $(GPU0_LINUX_VKCOMPUTE_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND)
 	@mkdir -p $(dir $@)
-	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_VKCOMPUTE_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
+	$(GPU0_LINUX_CC) -static $(GPU0_LINUX_PROGRAM_LDFLAGS) $(GPU0_LINUX_VKCOMPUTE_OBJS) $(GPU0_LINUX_LIBVULKAN) $(GPU0_LINUX_LIBWAYLAND) -lm -o $@
 
 $(GPU0_LINUX_BUILD)/share/mview/qs40/model.txt: userland/tests/mview/models/qs40/model.txt
 	@mkdir -p $(dir $@)
