@@ -138,10 +138,10 @@ mutate no-unmount-clean-stop $U 's/(\t\/\* A disk that refuses writes stops the 
 mutate map-discard-first $U 's/(\t\/\*\n\t \* A volume that takes no write refuses.*?return EROFS;\n\n)(\t\/\* A volume whose journal was discarded after a stop maps nothing.*?return EIO;\n\n)/$2$1/s' \
     discarded
 # Only a write-back, not an allocation, is refused as a write.
-mutate map-allocate-not-a-write $U 's/\(how == INODE_DATA_ALLOCATE \|\| how == INODE_DATA_WRITEBACK\)\)\n\t\treturn EROFS;/(how == INODE_DATA_WRITEBACK))\n\t\treturn EROFS;/' \
+mutate map-allocate-not-a-write $U 's/\(how == INODE_DATA_ALLOCATE \|\|\n\t     how == INODE_DATA_ALLOCATE_WRITEBACK \|\|\n\t     how == INODE_DATA_WRITEBACK\)\)\n\t\treturn EROFS;/(how == INODE_DATA_WRITEBACK))\n\t\treturn EROFS;/' \
     discarded
 # A volume that takes no write refuses a read of its maps as well.
-mutate map-read-refused $U 's/if \(!ms->writable &&\n\t    \(how == INODE_DATA_ALLOCATE \|\| how == INODE_DATA_WRITEBACK\)\)/if (!ms->writable)/' \
+mutate map-read-refused $U 's/if \(!ms->writable &&\n\t    \(how == INODE_DATA_ALLOCATE \|\|\n\t     how == INODE_DATA_ALLOCATE_WRITEBACK \|\|\n\t     how == INODE_DATA_WRITEBACK\)\)/if (!ms->writable)/' \
     discarded
 
 echo "$((n - survived)) of $n mutations killed"

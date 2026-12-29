@@ -43,6 +43,7 @@
 #include <kern/io-pool.h>
 #include <kern/page.h>
 #include <kern/sched.h>
+#include <kern/signal.h>
 #include <kern/thread.h>
 #include <kern/writeback.h>
 #include <kern/platform.h>
@@ -295,10 +296,10 @@ enum ufs_stage {
 	UFS_STAGE_TRUNC
 };
 /*
- * How long the commits may keep failing for want of memory, in milliseconds,
- * before the volume stops taking writes.
+ * How often, in milliseconds, a shortage of memory that keeps the commits
+ * from going through is said again.
  */
-#define J3_SHORT_GRACE_MS	120000U
+#define J3_SHORT_LOG_MS		60000U
 /*
  * The slots of the set of freed blocks, a power of two: the larger set a
  * journal takes when it opens, and the smaller one when memory is short.
@@ -308,11 +309,24 @@ enum ufs_stage {
 #define J3_FREED_SMALL		16384U
 /*
  * How long a begin that closed the transaction for room waits after a
- * want of memory before it tries again, and how long it goes on trying
- * before it reports the want of memory.
+ * want of memory before it tries again, in milliseconds: the first time,
+ * and at most, the wait doubling after each try that fails.  A commit
+ * holds the mount lock while it closes, so the tries are spaced out.
  */
 #define J3_ROOM_RETRY_MS	50U
+#define J3_ROOM_RETRY_MAX_MS	500U
+/*
+ * How long a begin waits, in milliseconds, while the commits cannot get
+ * memory, before it reports the want of memory: an ordinary one, and one
+ * that waits longer (J3_BEGIN_PERSIST), whose steps share that time.
+ */
 #define J3_BEGIN_ENOMEM_MS	2000U
+#define J3_BEGIN_PERSIST_MS	10000U
+/*
+ * How long an unlink waits for room in the reclaim queue, and an unmount
+ * for the queue to empty, while the reclaim worker cannot get memory.
+ */
+#define J3_RECLAIM_SHORT_MS	10000U
 /*
  * How long an allocation that found no free block waits for the reclaim
  * worker to end the entries queued before it, before it commits to give
@@ -334,9 +348,14 @@ enum ufs_stage {
  * most before it looks again at the stop, which wakes nothing.
  */
 #define J3_GATE_POLL_MS		100U
-/* A begin that reports EAGAIN where it would wait, and one that waits out a want of memory. */
+/*
+ * A begin that reports EAGAIN where it would wait, one that waits longer
+ * while the commits cannot get memory, and one that does not wait for
+ * memory at all: a page write-back's, which the memory may be waiting for.
+ */
 #define J3_BEGIN_TRY		0x1U
 #define J3_BEGIN_PERSIST	0x2U
+#define J3_BEGIN_NOSHORT	0x4U
 /* The ordered runs a transaction's table starts with, and the most it grows to. */
 #define J3_ORDERED_INITIAL	64U
 #define J3_ORDERED_MAX		16384U
@@ -535,6 +554,12 @@ struct ufs_j3_op {
 	struct ufs_j3_budget left;
 	int active;
 	int soft_fail;
+	/*
+	 * The ticks a J3_BEGIN_PERSIST begin may still wait while the commits
+	 * cannot get memory, which the steps of one truncate share; its caller
+	 * sets it before the first step, and each begin takes its wait off it.
+	 */
+	uint64_t shortage_left;
 	/* The thread's mark on the journal's reserve while the operation is in flight (not a nested one). */
 	struct buf_reserve_use use;
 };
@@ -893,13 +918,14 @@ struct ufs_j3 {
 	unsigned closed_kind;
 
 	/*
-	 * short_since is the tick, plus one, at which the commits began to
-	 * fail for want of memory, and zero while none is failing so.  Such a
-	 * failure leaves the transaction to be committed again; this bounds
-	 * how long that goes on before the volume stops taking writes.  Under
-	 * the journal lock.
+	 * short_since is the tick, plus one, at which the commits began to wait
+	 * for memory, and zero while none is waiting so: the start the begins'
+	 * bounds are counted from.  Such a failure leaves the transaction to be
+	 * committed again, for as long as it takes; short_logged is the tick
+	 * the wait was last said at.  Both under the journal lock.
 	 */
 	uint64_t short_since;
+	uint64_t short_logged;
 
 	/*
 	 * The pace of the flusher's interval (ufs-j3-pace.h): the tick at
@@ -983,6 +1009,11 @@ struct ufs_j3 {
 	unsigned reclaim_user;
 	unsigned reclaim_running;
 	uint64_t reclaim_generation;
+	/*
+	 * The tick, plus one, at which the worker began to put entries back for
+	 * want of memory, and zero once one ended; under the journal lock.
+	 */
+	uint64_t reclaim_short_since;
 	int reclaim_stop;
 	int reclaim_lost;
 	struct wait_queue reclaim_wake;
@@ -1311,6 +1342,9 @@ struct ufs_truncate_run {
 	uint64_t freed;
 	int settled;
 	int unfinished;
+	/* Remaining ticks of memory-shortage wait shared with a caller such as past_end_settle(). */
+	uint64_t shortage_left;
+	int has_shortage_left;
 };
 
 /* What one step of the worker over a file's end came to (j3_tail_step). */
@@ -1503,8 +1537,8 @@ int ufs_super_decode(const void *buffer, size_t length, uint64_t sectors, struct
 static int ufs_identify(struct disk *disk, struct block_identity *identity);
 static int ufs_writeback_range(struct file *file, off_t offset, size_t length);
 static int ufs_writeback_default(struct mount *mountp);
-static int ufs_data_allocate(struct inode *inode, off_t offset, uint64_t length, const struct io_context *context, struct inode_data_extent *extent);
-static int ufs_data_allocate_once(struct inode *inode, off_t offset, uint64_t length, const struct io_context *context, struct inode_data_extent *extent);
+static int ufs_data_allocate(struct inode *inode, off_t offset, uint64_t length, unsigned begin_flags, const struct io_context *context, struct inode_data_extent *extent);
+static int ufs_data_allocate_once(struct inode *inode, off_t offset, uint64_t length, unsigned begin_flags, const struct io_context *context, struct inode_data_extent *extent);
 static int inode_size_values(const uint8_t *raw, const struct ufs_super *super, uint64_t *size, uint64_t *blocks);
 static int journal_image_alloc(struct ufs_mount_state *ms);
 static void journal_image_free(struct ufs_mount_state *ms);
@@ -1514,6 +1548,7 @@ static int journal_flush(void *context);
 static ssize_t pwrite_inode(struct inode *inode, const void *buffer, size_t length, off_t offset);
 static ssize_t pwrite_inode_context(struct inode *inode, const void *buffer, size_t length, off_t offset, const struct io_context *context);
 static int pwrite_retry_nospace(struct ufs_mount_state *ms, struct inode *inode, struct ufs_j3_op *op, int *op_held, uint64_t blocks_before);
+static void pwrite_undo(struct ufs_mount_state *ms, struct inode *inode, uint64_t fragment, uint8_t *scratch, uint64_t block_start, off_t old_size, int grows, int allocated, uint32_t map, size_t within, size_t amount, const struct io_context *context);
 static ssize_t ufs_pwrite_context(struct file *file, const void *buffer, size_t length, off_t offset, unsigned flags, const struct ucred *credential, const struct io_context *context);
 static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, enum ufs_write_kind kind);
 static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner, enum ufs_write_kind kind);
@@ -1793,6 +1828,8 @@ static int j3_writable(struct ufs_mount_state *ms);
 static void j3_gate_wake_all(struct ufs_mount_state *ms);
 static void j3_wake_head(struct ufs_j3 *j3);
 static void j3_gate_sleep(struct ufs_j3 *j3, struct wait_queue *queue, uint64_t deadline);
+static int j3_begin_shortage(struct ufs_j3 *j3, unsigned flags, const struct ufs_j3_op *op, uint64_t start, uint64_t slept);
+static int j3_begin_sleep(struct ufs_j3 *j3, struct wait_queue *queue, uint64_t deadline, unsigned flags, const struct ufs_j3_op *op, uint64_t start, uint64_t *slept);
 static struct ufs_j3_op *j3_op_find(struct ufs_j3 *j3);
 static void j3_used(const struct ufs_j3 *j3, struct ufs_j3_budget *used);
 static void j3_waiter_join(struct ufs_j3 *j3, struct ufs_j3_waiter *waiter);
@@ -1801,7 +1838,7 @@ static void j3_op_admit(struct ufs_j3 *j3, enum ufs_j3_op_kind kind, struct ufs_
 static void j3_admit_waiters(struct ufs_mount_state *ms);
 static int j3_op_begin_flags(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, unsigned flags, struct ufs_j3_op *op);
 static int j3_op_begin(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, struct ufs_j3_op *op);
-static int j3_op_begin_relock(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, struct ufs_j3_op *op, struct inode *inode, int *relocked);
+static int j3_op_begin_relock(struct ufs_mount_state *ms, struct mount *mountp, enum ufs_j3_op_kind kind, unsigned flags, struct ufs_j3_op *op, struct inode *inode, int *relocked);
 static void j3_op_end(struct ufs_mount_state *ms, struct ufs_j3_op *op);
 static int j3_charge(struct ufs_j3 *j3, uint32_t sectors, uint32_t ranges, uint32_t freed, int content, int force);
 static void j3_reseal_stopped(struct ufs_mount_state *ms, struct mount *mountp);
@@ -1817,7 +1854,8 @@ static int j3_worker_start(struct ufs_mount_state *ms);
 static int j3_reclaim_queue(struct ufs_mount_state *ms, struct inode *inode, struct ufs_j3_reclaim *entry);
 static int j3_reclaim_reserve(struct ufs_mount_state *ms, struct inode *inode);
 static void j3_reclaim_unreserve(struct inode *inode);
-static void j3_reclaim_backpressure(struct ufs_mount_state *ms);
+static int j3_reclaim_shortage(struct ufs_j3 *j3, uint64_t start);
+static int j3_reclaim_backpressure(struct ufs_mount_state *ms);
 static void j3_reclaim_wait_empty(struct ufs_mount_state *ms);
 static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
@@ -8209,7 +8247,8 @@ read_ahead(
  * inode's data_map): the bytes from offset to the end of a run of holes, or
  * of blocks that lie one after another on the volume, at most length bytes
  * and never past the end of file.  No block is allocated, unless the run
- * is to be written (INODE_DATA_ALLOCATE, ufs_data_allocate()).
+ * is to be written (INODE_DATA_ALLOCATE, or INODE_DATA_ALLOCATE_WRITEBACK
+ * from a page write-back; ufs_data_allocate()).
  *
  * A run to be written back is marked to go through the file's write when
  * the volume keeps a snapshot, which has to preserve the old contents of
@@ -8249,6 +8288,7 @@ ufs_data_map(
 	uint64_t sectors;
 	uint64_t skip;
 	uint64_t unwritten;
+	unsigned begin_flags;
 	int error;
 
 	(void)context;
@@ -8263,26 +8303,37 @@ ufs_data_map(
 	 * allocations too, and says so before it says its maps are refused.
 	 */
 	if (!ms->writable &&
-	    (how == INODE_DATA_ALLOCATE || how == INODE_DATA_WRITEBACK))
+	    (how == INODE_DATA_ALLOCATE ||
+	     how == INODE_DATA_ALLOCATE_WRITEBACK ||
+	     how == INODE_DATA_WRITEBACK))
 		return EROFS;
 
 	/* A volume whose journal was discarded after a stop maps nothing (j3_discard). */
 	if (ms->j3.read_poisoned)
 		return EIO;
 
-	/* A run to be written allocates its holes first. */
-	if (how == INODE_DATA_ALLOCATE) {
-		error = ufs_data_allocate(inode, offset, length, context, extent);
+	/* Refuses a kind of mapping nothing here knows. */
+	if (how != INODE_DATA_READ &&
+	    how != INODE_DATA_ALLOCATE &&
+	    how != INODE_DATA_ALLOCATE_WRITEBACK &&
+	    how != INODE_DATA_WRITEBACK)
+		return EOPNOTSUPP;
+
+	/*
+	 * A run to be written allocates its holes first; a page write-back's
+	 * allocation does not wait for memory.
+	 */
+	if (how == INODE_DATA_ALLOCATE || how == INODE_DATA_ALLOCATE_WRITEBACK) {
+		begin_flags = 0;
+		if (how == INODE_DATA_ALLOCATE_WRITEBACK)
+			begin_flags = J3_BEGIN_NOSHORT;
+		error = ufs_data_allocate(inode, offset, length, begin_flags, context, extent);
 		if (error != 0)
 			return error;
 
 		/* Succeeded. */
 		return 0;
 	}
-
-	/* Refuses a kind of mapping nothing here knows. */
-	if (how != INODE_DATA_READ && how != INODE_DATA_WRITEBACK)
-		return EOPNOTSUPP;
 
 	/* Rejects a run that is not a regular file's, or not on a sector, or past the end. */
 	if (extent == NULL || inode->i_type != INODE_REG || offset < 0 ||
@@ -10002,6 +10053,7 @@ allocation_write_run(
 	int rollback;
 	int retained;
 	int refused;
+	int committed;
 
 	/*
 	 * Bound content by the current transfer and journal payload contracts.
@@ -10371,6 +10423,7 @@ allocation_write_run(
 
 	mutex_unlock(&ms->lock);
 
+	committed = run->committed;
 	allocation_run_release(run, retained);
 
 	/*
@@ -10381,8 +10434,11 @@ allocation_write_run(
 	if (refused && error == ENOMEM && !retained)
 		return 0;
 
-	/* Return only completely initialized and published content. */
-	if (error != 0)
+	/*
+	 * Return only completely initialized and published content; a
+	 * committed group is both, whatever its write reported afterwards.
+	 */
+	if (error != 0 && !committed)
 		return -error;
 
 	/* Succeeded: reports how many bytes the run carried. */
@@ -11428,8 +11484,65 @@ pwrite_retry_nospace(
 	return retry;
 }
 /*
- * Batches existing full blocks while preserving allocation and size
- * publication.
+ * Takes back an iteration of a file's write that failed after it began to
+ * change the file, so that what memory holds is what the journal holds.
+ * Puts the size back.  Where the iteration was growing the file, zeroes the
+ * block from the old end on and writes it again, so that growing the file
+ * later shows no byte of the failed write; a write that fails here stops
+ * nothing, and a volume that stopped is not written.  Where it allocated,
+ * writes the inode once more in the operation still held, so that the
+ * pointers and the count of blocks it set reach the journal.  The caller
+ * holds the inode's lock, its I/O lock, and the operation.
+ */
+static void
+pwrite_undo(
+	struct ufs_mount_state *ms,
+	struct inode *inode,
+	uint64_t fragment,
+	uint8_t *scratch,
+	uint64_t block_start,
+	off_t old_size,
+	int grows,
+	int allocated,
+	uint32_t map,
+	size_t within,
+	size_t amount,
+	const struct io_context *context)
+{
+	size_t from;
+
+	inode->i_size = old_size;
+
+	/* Zeroes what the block holds from the old end on. */
+	if (grows && scratch != NULL && j3_writable(ms)) {
+		from = 0;
+		if ((uint64_t)old_size > block_start)
+			from = (size_t)((uint64_t)old_size - block_start);
+		kern_memset(scratch + from, 0, ms->super.bsize - from);
+		if (map != 0) {
+			(void)write_content_pages(inode->i_mount, fragment,
+						  scratch, within, amount,
+						  context,
+						  content_owner(inode));
+		} else {
+			(void)write_content_context(inode->i_mount, fragment,
+						    scratch, context,
+						    content_owner(inode));
+		}
+	}
+
+	/* Records what the allocation set; a failure leaves the count of blocks short. */
+	if (allocated)
+		(void)persist_inode(inode);
+}
+
+/*
+ * Writes a file's bytes, block by block.  An iteration that fills a hole or
+ * grows the file does so in an operation of its own, which it begins before
+ * changing anything, and counts in the answer only once the inode that names
+ * what it did is in the journal; one that fails takes back what it changed
+ * (pwrite_undo).  An iteration that only writes over bytes of the file
+ * changes nothing the journal holds.  Existing full blocks are batched.
  */
 static ssize_t
 pwrite_inode_context(
@@ -11447,12 +11560,16 @@ pwrite_inode_context(
 	size_t within;
 	size_t amount;
 	size_t eligible;
+	size_t reach;
 	uint64_t position;
 	uint64_t logical;
 	uint64_t fragment;
 	uint32_t map;
 	struct ufs_j3_op op;
+	enum ufs_j3_op_kind op_kind;
+	enum ufs_j3_op_kind wanted;
 	uint64_t blocks_before;
+	off_t old_size;
 	int error;
 	int final_error;
 	int mapping_error;
@@ -11460,6 +11577,9 @@ pwrite_inode_context(
 	int op_held;
 	int relocked;
 	int nospace_tried;
+	int grows;
+	int fresh;
+	int stage_borrowed;
 	ssize_t allocated;
 	off_t entry_size;
 	int past;
@@ -11499,6 +11619,7 @@ pwrite_inode_context(
 	final_error = 0;
 	metadata_dirty = 0;
 	op_held = 0;
+	op_kind = J3_OP_INODE;
 	blocks_before = 0;
 	nospace_tried = 0;
 
@@ -11530,18 +11651,31 @@ pwrite_inode_context(
 			break;
 		}
 
+		/* Whether this iteration reaches past the file's recorded end. */
+		reach = ms->super.bsize - within;
+		if (reach > length - done)
+			reach = length - done;
+		grows = position + reach > (uint64_t)inode->i_size;
+
 		/*
-		 * A hole is allocated inside an operation of its own.  A begin
-		 * that had to wait let the inode's lock go, so the iteration
-		 * starts again and reads the file afresh.
+		 * A hole is allocated, and a file grown, inside an operation of its
+		 * own.  A begin that had to wait let the inode's lock go, so the
+		 * iteration starts again and reads the file afresh, which may leave
+		 * it needing another operation, or none.
 		 */
-		if (fragment == 0 && !op_held) {
-			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, &op, inode, &relocked);
+		wanted = fragment == 0 ? J3_OP_ALLOC : J3_OP_INODE;
+		if (op_held && ((fragment != 0 && !grows) || op_kind != wanted)) {
+			j3_op_end(ms, &op);
+			op_held = 0;
+		}
+		if ((fragment == 0 || grows) && !op_held) {
+			error = j3_op_begin_relock(ms, inode->i_mount, wanted, 0, &op, inode, &relocked);
 			if (error != 0) {
 				final_error = error;
 				break;
 			}
 			op_held = 1;
+			op_kind = wanted;
 			blocks_before = info(inode)->blocks;
 			if (relocked) {
 				if (memo != NULL)
@@ -11550,10 +11684,17 @@ pwrite_inode_context(
 			}
 		}
 
-		/* An iteration that allocates nothing, after a wait that found the hole filled, ends the operation. */
-		if (fragment != 0 && op_held) {
-			j3_op_end(ms, &op);
-			op_held = 0;
+		/*
+		 * Puts the inode's block into the operation before anything of the
+		 * file changes, so that writing it after the allocation needs no
+		 * read and no line of the cache it does not have.
+		 */
+		if (fragment == 0 && ms->j3.active) {
+			error = persist_inode(inode);
+			if (error != 0) {
+				final_error = error;
+				break;
+			}
 		}
 
 		/*
@@ -11594,6 +11735,12 @@ pwrite_inode_context(
 				continue;
 			}
 		}
+
+		/* No block is allocated for this iteration yet. */
+		fresh = 0;
+		map = 0;
+		stage = NULL;
+		stage_borrowed = 0;
 
 		/*
 		 * A whole-block run may be written straight from the caller
@@ -11643,8 +11790,10 @@ pwrite_inode_context(
 
 			/* Without heap for it, borrows the volume's own for this block alone. */
 			stage = scratch;
-			if (stage == NULL)
+			if (stage == NULL) {
 				stage = stage_borrow(ms, UFS_STAGE_CONTENT);
+				stage_borrowed = 1;
+			}
 
 			/*
 			 * A partial block is filled to the end of that block.
@@ -11657,7 +11806,6 @@ pwrite_inode_context(
 			 * A hole has to be filled before it can be written
 			 * into.
 			 */
-			map = 0;
 			if (fragment == 0) {
 				/* Allocates the block this offset falls in. */
 				error = bmap_ensure(inode, logical, &fragment);
@@ -11665,8 +11813,10 @@ pwrite_inode_context(
 					kern_memset(memo->valid, 0, sizeof(memo->valid));
 
 				/* A borrowed staging is given back before a begin or an error. */
-				if (error != 0 && stage != scratch)
+				if (error != 0 && stage_borrowed) {
 					stage_return(ms, UFS_STAGE_CONTENT);
+					stage_borrowed = 0;
+				}
 
 				/* No free block: once, the journal may give blocks back, and the iteration starts again. */
 				if (error == ENOSPC && !nospace_tried) {
@@ -11679,6 +11829,7 @@ pwrite_inode_context(
 					break;
 				}
 
+				fresh = 1;
 				kern_memset(stage, 0, ms->super.bsize);
 			} else if (within != 0 || amount != ms->super.bsize) {
 				/*
@@ -11688,8 +11839,10 @@ pwrite_inode_context(
 				error = read_content_block(inode->i_mount,
 							   fragment, stage, &map);
 				if (error != 0) {
-					if (stage != scratch)
+					if (stage_borrowed) {
 						stage_return(ms, UFS_STAGE_CONTENT);
+						stage_borrowed = 0;
+					}
 					final_error = error;
 					break;
 				}
@@ -11707,34 +11860,64 @@ pwrite_inode_context(
 							      stage, context,
 							      content_owner(inode));
 			}
-			if (stage != scratch)
-				stage_return(ms, UFS_STAGE_CONTENT);
 		}
+		old_size = inode->i_size;
 		if (error != 0) {
+			/* A write that fails may have landed in part, past the old end too. */
+			grows = position + amount > (uint64_t)old_size;
+			if (grows || fresh) {
+				pwrite_undo(ms, inode, fragment, stage,
+					    position - within, old_size,
+					    grows, fresh, map, within, amount,
+					    context);
+			}
+			if (stage_borrowed) {
+				stage_return(ms, UFS_STAGE_CONTENT);
+				stage_borrowed = 0;
+			}
 			final_error = error;
 			break;
 		}
 
-		done += amount;
-		metadata_dirty = 1;
-
 		/* Grows the recorded size to cover what the write reached. */
-		if ((uint64_t)inode->i_size < (uint64_t)offset + done)
-			inode->i_size = (off_t)((uint64_t)offset + done);
+		grows = position + amount > (uint64_t)old_size;
+		if (grows)
+			inode->i_size = (off_t)(position + amount);
 
 		/*
-		 * An iteration that allocated writes the inode in its operation
-		 * when the size or the count of blocks changed, then ends it.
+		 * An iteration that grew the file or allocated writes the inode in
+		 * its operation before its bytes count.  When that fails, what it
+		 * wrote over below the old end of a block the file already had is
+		 * in the file all the same, and is counted.
 		 */
-		if (op_held) {
-			if (metadata_dirty || info(inode)->blocks != blocks_before) {
-				error = persist_inode(inode);
-				if (error != 0) {
-					final_error = error;
-					break;
+		if (grows || fresh) {
+			error = persist_inode(inode);
+			if (error != 0) {
+				pwrite_undo(ms, inode, fragment, stage,
+					    position - within, old_size,
+					    grows, fresh, map, within, amount,
+					    context);
+				if (!fresh && (uint64_t)old_size > position) {
+					done += (size_t)((uint64_t)old_size - position);
+					metadata_dirty = 1;
 				}
-				metadata_dirty = 0;
+				if (stage_borrowed) {
+					stage_return(ms, UFS_STAGE_CONTENT);
+					stage_borrowed = 0;
+				}
+				final_error = error;
+				break;
 			}
+			metadata_dirty = 0;
+		} else {
+			metadata_dirty = 1;
+		}
+		if (stage_borrowed) {
+			stage_return(ms, UFS_STAGE_CONTENT);
+			stage_borrowed = 0;
+		}
+		done += amount;
+		if (op_held) {
 			j3_op_end(ms, &op);
 			op_held = 0;
 		}
@@ -11747,23 +11930,21 @@ pwrite_inode_context(
 	}
 
 	/*
-	 * Preserves the existing metadata publication and partial-result
-	 * convention.
+	 * Writes the inode for the iterations since the last one, which only
+	 * wrote over bytes of the file: what changed with them is the time of
+	 * writing, which stays in memory and goes with the inode's next write,
+	 * so a failure here is not the call's.  It does not wait while the
+	 * commits get no memory.
 	 */
 	if (done != 0 && metadata_dirty) {
-		/* Begins the inode's operation, unless an allocation's is still held. */
-		error = 0;
+		/* Begins the inode's operation, unless a failed iteration's is still held. */
 		if (!op_held) {
-			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, &op, inode, &relocked);
+			error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_INODE, J3_BEGIN_NOSHORT, &op, inode, &relocked);
 			if (error == 0)
 				op_held = 1;
 		}
-
-		/* Publishes the inode with its new size. */
-		if (error == 0)
-			error = persist_inode(inode);
-		if (error != 0 && final_error == 0)
-			final_error = error;
+		if (op_held)
+			(void)persist_inode(inode);
 	}
 
 	/* Ends the operation still held. */
@@ -13155,13 +13336,19 @@ ufs_truncate_driver(
 	/* Asks the heap for the staging once; a refusal borrows the volume's own in each step. */
 	own = kern_malloc((size_t)(UFS_NIADDR + 1U) * ms->super.bsize);
 
-	/* The worker reports a want of memory; the inode's truncate waits it out. */
+	/* The worker waits for memory as any begin does; the inode's truncate waits longer. */
 	begin_flags = J3_BEGIN_PERSIST;
 	if ((run->flags & J3_TRUNC_WORKER) != 0)
 		begin_flags = 0;
 	soft_fail = 0;
 	if ((run->flags & J3_TRUNC_SOFT) != 0)
 		soft_fail = 1;
+
+	/* The steps share the longer wait, which counts only the waits for memory. */
+	if (run->has_shortage_left)
+		op.shortage_left = run->shortage_left;
+	else
+		op.shortage_left = kern_ms_to_ticks(J3_BEGIN_PERSIST_MS);
 
 	/* Marks the file for the flusher's commit, which then passes it over. */
 	entry_size = inode->i_size;
@@ -13216,6 +13403,8 @@ ufs_truncate_driver(
 
 	/* The file is no longer being truncated. */
 	__atomic_store_n(&ui->trunc_active, 0, __ATOMIC_RELEASE);
+	run->shortage_left = op.shortage_left;
+	run->has_shortage_left = 1;
 	kern_free(own);
 
 	/*
@@ -13343,6 +13532,7 @@ past_end_settle(
 	own = kern_malloc(ms->super.bsize);
 
 	/* Looks, frees the blocks if there are any, then clears the bytes. */
+	op.shortage_left = kern_ms_to_ticks(J3_BEGIN_PERSIST_MS);
 	truncated = 0;
 	for (;;) {
 		/* Marks the file for the flusher's commit, which then passes it over. */
@@ -13393,7 +13583,10 @@ past_end_settle(
 		}
 		truncated = 1;
 		kern_memset(&run, 0, sizeof(run));
+		run.shortage_left = op.shortage_left;
+		run.has_shortage_left = 1;
 		error = ufs_truncate_driver(inode, inode->i_size, &run);
+		op.shortage_left = run.shortage_left;
 		if (error != 0)
 			break;
 	}
@@ -13505,7 +13698,7 @@ ufs_truncate(
 	struct ufs_truncate_run run;
 	int error;
 
-	/* Truncates a step at a time, waiting out a want of memory. */
+	/* Truncates a step at a time, waiting a while for memory. */
 	kern_memset(&run, 0, sizeof(run));
 	error = ufs_truncate_driver(inode, size, &run);
 
@@ -17974,7 +18167,9 @@ ufs_unlink(
 	old_flags = 0;
 
 	/* Waits while the reclaim worker has too much left from earlier unlinks. */
-	j3_reclaim_backpressure(ms);
+	error = j3_reclaim_backpressure(ms);
+	if (error != 0)
+		return error;
 
 	/* Begins the operation, before any lock of the volume: its writes go into one transaction. */
 	error = j3_op_begin(ms, directory->i_mount, J3_OP_NAME, &op);
@@ -18142,7 +18337,9 @@ ufs_rmdir(
 	if (dot)
 		return EINVAL;
 	/* Waits while the reclaim worker has too much left from earlier unlinks. */
-	j3_reclaim_backpressure(ms);
+	error = j3_reclaim_backpressure(ms);
+	if (error != 0)
+		return error;
 
 	/* Begins the operation, before any lock of the volume: its writes go into one transaction. */
 	error = j3_op_begin(ms, directory->i_mount, J3_OP_NAME, &op);
@@ -18335,7 +18532,9 @@ ufs_rename(
 	}
 
 	/* Waits while the reclaim worker has too much left from earlier unlinks. */
-	j3_reclaim_backpressure(ms);
+	error = j3_reclaim_backpressure(ms);
+	if (error != 0)
+		return error;
 
 	/* Begins the operation, before any lock of the volume: its writes go into one transaction. */
 	error = j3_op_begin(ms, old_directory->i_mount, J3_OP_RENAME, &op);
@@ -18448,13 +18647,17 @@ ufs_rename(
 	if (error != 0) {
 		/* Puts the replaced entry back if the removal failed. */
 		if (target_exists) {
-			(void)dir_replace(new_directory, new_name, replaced,
-					  replaced_type, &ignored,
-					  &ignored_type);
+			restored = dir_replace(new_directory, new_name,
+					       replaced, replaced_type,
+					       &ignored, &ignored_type);
 		} else {
-			(void)dir_remove(new_directory, new_name,
-					 &ignored);
+			restored = dir_remove(new_directory, new_name,
+					      &ignored);
 		}
+
+		/* A name that stays in both places leaves the volume unwritable. */
+		if (restored != 0)
+			stop_writing(old_directory->i_mount, "a failed rename could not be undone", restored);
 
 		goto out;
 	}
@@ -18462,6 +18665,7 @@ ufs_rename(
 	/* The entry that was removed was not the one being renamed. */
 	if (removed != (uint32_t)source->i_ino) {
 		error = EIO;
+		stop_writing(old_directory->i_mount, "a failed rename could not be undone", error);
 		goto out;
 	}
 
@@ -24752,7 +24956,7 @@ ufs_unmount(
 /*
  * Allocates the holes of the first run of a range the page cache is about
  * to write, and maps that run (the inode's data_map with
- * INODE_DATA_ALLOCATE).
+ * INODE_DATA_ALLOCATE or INODE_DATA_ALLOCATE_WRITEBACK).
  *
  * The run starts at offset: a hole at the start of a block at or past the
  * end of file, with at least a block of the range left, takes a run of
@@ -24777,6 +24981,7 @@ ufs_data_allocate_once(
 	struct inode *inode,
 	off_t offset,
 	uint64_t length,
+	unsigned begin_flags,
 	const struct io_context *context,
 	struct inode_data_extent *extent)
 {
@@ -24794,10 +24999,11 @@ ufs_data_allocate_once(
 	struct ufs_j3_op op;
 	unsigned kind;
 	ssize_t allocated;
-	off_t old_size;
+	off_t before;
 	int relocked;
 	int begun;
 	int record;
+	int published;
 	int remap;
 	int error;
 
@@ -24860,7 +25066,7 @@ ufs_data_allocate_once(
 		}
 		if (begun)
 			break;
-		error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, &op, inode, &relocked);
+		error = j3_op_begin_relock(ms, inode->i_mount, J3_OP_ALLOC, begin_flags, &op, inode, &relocked);
 		if (error != 0)
 			break;
 		begun = 1;
@@ -24886,6 +25092,16 @@ ufs_data_allocate_once(
 	}
 
 	/*
+	 * Puts the inode's block into the operation before a hole is
+	 * allocated, so that writing it afterwards needs no read and no line
+	 * of the cache it does not have.
+	 */
+	before = inode->i_size;
+	published = 0;
+	if (fragment == 0 && ms->j3.active)
+		error = persist_inode(inode);
+
+	/*
 	 * A hole at the start of a block at or past the end of file, with a
 	 * whole block to go, takes a run of whole blocks that are not written
 	 * here.  A hole inside the file is zeroed by the allocator, so that a
@@ -24902,6 +25118,7 @@ ufs_data_allocate_once(
 		} else if (allocated > 0) {
 			run = (uint64_t)allocated;
 			kind = INODE_DATA_NEW;
+			published = 1;
 		}
 	}
 
@@ -24938,29 +25155,35 @@ ufs_data_allocate_once(
 		remap = EIO;
 
 	/* Grows the recorded size to the end of the run, with the pointers. */
-	old_size = inode->i_size;
 	if (remap == 0 && (uint64_t)offset + run > (uint64_t)inode->i_size) {
 		inode->i_size = (off_t)((uint64_t)offset + run);
 		record = 1;
 	}
 
-	/*
-	 * Writes the inode with the size and the count of blocks.  A failure
-	 * keeps the blocks: their entries are on the disk already.  The old
-	 * size is put back, and written over the new one where that write may
-	 * still be held, whether or not it reaches the disk now; a block left
-	 * past the end is freed before the file's length is raised again
-	 * (past_end_settle()), or by a truncate.
-	 */
-	if (error == 0 && record) {
+	/* Writes the inode with the size and the count of blocks. */
+	if (error == 0 && record)
 		error = persist_inode(inode);
-		if (error != 0) {
-			inode->i_size = old_size;
+	if (error == 0)
+		error = remap;
+
+	/*
+	 * A failure leaves the size as it was.  A run of whole blocks wrote
+	 * the size it grew the file to itself, so the inode is written again
+	 * with the one before; a volume that cannot take it back takes no
+	 * more writes.  Otherwise, a write through that failed keeps the new
+	 * size in the cache's line, so the old one is put back over it; a
+	 * block left past the end is freed before the file's length is raised
+	 * again (past_end_settle()), or by a truncate.
+	 */
+	if (error != 0 && inode->i_size != before) {
+		inode->i_size = before;
+		if (published) {
+			if (persist_inode(inode) != 0)
+				stop_writing(inode->i_mount, "a failed allocation could not be undone", error);
+		} else {
 			(void)persist_inode(inode);
 		}
 	}
-	if (error == 0)
-		error = remap;
 
 	mutex_unlock(&inode->i_lock);
 	j3_op_end(ms, &op);
@@ -24985,14 +25208,16 @@ ufs_data_allocate_once(
 /*
  * Allocates and maps the first run of a range the page cache is about to
  * write (ufs_data_allocate_once()), once more when no block was free and
- * the journal could give blocks back (j3_retry_nospace).  The caller holds
- * the inode's I/O lock and no lock of the volume.
+ * the journal could give blocks back (j3_retry_nospace).  begin_flags are
+ * the flags of the operation's begin (J3_BEGIN_NOSHORT for a write-back's).
+ * The caller holds the inode's I/O lock and no lock of the volume.
  */
 static int
 ufs_data_allocate(
 	struct inode *inode,
 	off_t offset,
 	uint64_t length,
+	unsigned begin_flags,
 	const struct io_context *context,
 	struct inode_data_extent *extent)
 {
@@ -25009,9 +25234,9 @@ ufs_data_allocate(
 			return error;
 	}
 
-	error = ufs_data_allocate_once(inode, offset, length, context, extent);
+	error = ufs_data_allocate_once(inode, offset, length, begin_flags, context, extent);
 	if (error == ENOSPC && j3_retry_nospace(state(inode->i_mount), inode->i_mount))
-		error = ufs_data_allocate_once(inode, offset, length, context, extent);
+		error = ufs_data_allocate_once(inode, offset, length, begin_flags, context, extent);
 
 	/* A failed allocation past the end may have left blocks there. */
 	if (past && error != 0 && inode->i_type == INODE_REG)
@@ -28867,11 +29092,11 @@ j3_finish_commit(
  * again with the same bytes: a close leaves the transaction running and
  * its slot without a record that seals it, and a seal or a home leaves the
  * transaction closed, to be sealed again and its homes sent again before
- * anything new closes.  The next commit then simply tries again, and the
- * volume goes on taking writes until memory has stayed short for
- * J3_SHORT_GRACE_MS.  Any other failure, a device's error above all,
- * leaves the disk in a state no later write may build on, and stops the
- * volume's writes at once.
+ * anything new closes.  The next commit then simply tries again, however
+ * long memory stays short, and the volume goes on taking writes; the begins
+ * that wait for the commits give up after a while (j3_begin_shortage).
+ * Any other failure, a device's error above all, leaves the disk in a state
+ * no later write may build on, and stops the volume's writes at once.
  */
 static void
 j3_commit_failed(
@@ -28881,7 +29106,7 @@ j3_commit_failed(
 	int error)
 {
 	uint64_t now;
-	uint64_t grace;
+	uint64_t waited;
 	const char *volume;
 
 	/* Anything but a want of memory stops the volume's writes. */
@@ -28895,10 +29120,11 @@ j3_commit_failed(
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
 
-	/* Notes when memory first ran short, once, so that the wait is bounded and the log says why commits lag. */
+	/* Notes when memory first ran short, once, for the begins' bounds, and says why commits lag. */
 	now = clock_ticks();
 	if (j3->short_since == 0) {
 		j3->short_since = now + 1U;
+		j3->short_logged = now;
 		kern_logf("ufs: %s: %s for want of memory (error %d); the commit is tried again\n",
 			  volume,
 			  reason,
@@ -28906,10 +29132,14 @@ j3_commit_failed(
 		return;
 	}
 
-	/* Stops the volume's writes once memory has stayed short too long. */
-	grace = kern_ms_to_ticks(J3_SHORT_GRACE_MS);
-	if (now + 1U - j3->short_since >= grace)
-		stop_writing(mountp, reason, error);
+	/* Says now and then that the commits still wait. */
+	if (now - j3->short_logged >= kern_ms_to_ticks(J3_SHORT_LOG_MS)) {
+		j3->short_logged = now;
+		waited = kern_ticks_to_us(now + 1U - j3->short_since) / 1000000U;
+		kern_logf("ufs: %s: commits have waited %llu s for memory; the changes are kept in memory and tried again\n",
+			  volume,
+			  (unsigned long long)waited);
+	}
 }
 
 /* Ends a shortage of memory the commits were waiting out, now that one went through; the journal lock is held. */
@@ -28919,6 +29149,7 @@ j3_commit_went_through(
 	struct ufs_j3 *j3)
 {
 	const char *volume;
+	uint64_t waited;
 
 	/* Nothing was being waited out. */
 	if (j3->short_since == 0)
@@ -28929,9 +29160,12 @@ j3_commit_went_through(
 	if (mountp->m_disk != NULL)
 		volume = mountp->m_disk->d_name;
 
-	/* Says that the commits caught up, and starts the bound afresh for the next shortage. */
+	/* Says that the commits caught up, and ends the wait the begins' bounds are counted from. */
+	waited = kern_ticks_to_us(clock_ticks() + 1U - j3->short_since) / 1000000U;
 	j3->short_since = 0;
-	kern_logf("ufs: %s: a j3 commit went through again after memory ran short\n", volume);
+	kern_logf("ufs: %s: a j3 commit went through again after memory ran short for %llu s\n",
+		  volume,
+		  (unsigned long long)waited);
 }
 
 /* Waits, with the journal lock yielded meanwhile, until no commit is being written. */
@@ -29057,6 +29291,93 @@ j3_gate_sleep(
 	/* Sleeps from the sequence read under the lock the condition was looked at under. */
 	sequence = waitq_sequence(queue);
 	(void)mutex_wait(&j3->lock, queue, sequence, deadline, 0);
+}
+
+/*
+ * Reports why a begin about to sleep gives up while the commits wait for
+ * memory: ENOMEM, or zero to go on.  A page write-back's begin never
+ * waits then, since the memory may be waiting for it, and a thread sure to
+ * leave waits no longer.  Others wait J3_BEGIN_ENOMEM_MS, or
+ * J3_BEGIN_PERSIST_MS for J3_BEGIN_PERSIST, from the later of the begin's
+ * start and the shortage's, and a J3_BEGIN_PERSIST begin no longer than
+ * its truncate has left, which slept counts.  The shortage lasts until a
+ * commit goes through, so a begin that waits out a drain or reservations
+ * after memory came back may be refused too.  The journal lock is held.
+ */
+static int
+j3_begin_shortage(
+	struct ufs_j3 *j3,
+	unsigned flags,
+	const struct ufs_j3_op *op,
+	uint64_t start,
+	uint64_t slept)
+{
+	uint64_t origin;
+	uint64_t bound;
+
+	/* Commits that get memory hold nothing back here. */
+	if (j3->short_since == 0)
+		return 0;
+
+	/* The memory may be waiting for a write-back's begin, and a thread on its way out waits for none. */
+	if ((flags & J3_BEGIN_NOSHORT) != 0)
+		return ENOMEM;
+	if (signal_fatal_pending(curthread) != SIGNAL_FATAL_NONE)
+		return ENOMEM;
+
+	/* A truncate's steps share its wait. */
+	bound = J3_BEGIN_ENOMEM_MS;
+	if ((flags & J3_BEGIN_PERSIST) != 0) {
+		bound = J3_BEGIN_PERSIST_MS;
+		if (slept >= op->shortage_left)
+			return ENOMEM;
+	}
+
+	/* Counts the wait from the later of the two starts. */
+	origin = j3->short_since - 1U;
+	if (origin < start)
+		origin = start;
+	if (clock_ticks() - origin >= kern_ms_to_ticks(bound))
+		return ENOMEM;
+
+	/* Succeeded: the begin waits on. */
+	return 0;
+}
+
+/*
+ * Sleeps a begin on a queue (j3_gate_sleep), unless the want of memory
+ * ends it (j3_begin_shortage): then reports ENOMEM without sleeping.  The
+ * ticks slept while the commits wait for memory are added to *slept.  The
+ * journal lock is held.
+ */
+static int
+j3_begin_sleep(
+	struct ufs_j3 *j3,
+	struct wait_queue *queue,
+	uint64_t deadline,
+	unsigned flags,
+	const struct ufs_j3_op *op,
+	uint64_t start,
+	uint64_t *slept)
+{
+	uint64_t before;
+	int short_before;
+	int error;
+
+	error = j3_begin_shortage(j3, flags, op, start, *slept);
+	if (error != 0)
+		return error;
+
+	before = clock_ticks();
+	short_before = 0;
+	if (j3->short_since != 0)
+		short_before = 1;
+	j3_gate_sleep(j3, queue, deadline);
+	if (short_before)
+		*slept += clock_ticks() - before;
+
+	/* Succeeded: the begin looks again. */
+	return 0;
 }
 
 /* Finds the operation the current thread has in flight; the journal lock is held. */
@@ -29251,9 +29572,11 @@ j3_admit_waiters(
  * operation) is met by a wake or by the J3_GATE_POLL_MS deadline.  An
  * operation that began holds a mark on the reserve until it ends, so that
  * it takes lines when memory is refused.  J3_BEGIN_TRY reports EAGAIN
- * where the begin would wait; J3_BEGIN_PERSIST keeps trying through a want
- * of memory rather than reporting ENOMEM.  The caller holds no lock of
- * the volume, but for J3_BEGIN_TRY.
+ * where the begin would wait.  While the commits wait for memory the begin
+ * reports ENOMEM rather than wait on for too long: sooner for an ordinary
+ * one, later for J3_BEGIN_PERSIST, and at its first sleep for
+ * J3_BEGIN_NOSHORT (j3_begin_shortage).  The caller holds no lock of the
+ * volume, but for J3_BEGIN_TRY.
  */
 static int
 j3_op_begin_flags(
@@ -29271,8 +29594,12 @@ j3_op_begin_flags(
 	enum ufs_j3_admit decision;
 	uint64_t start;
 	uint64_t now;
-	uint64_t deadline;
+	uint64_t before;
+	uint64_t slept;
+	uint64_t retry_at;
+	uint64_t retry_ms;
 	uint64_t observed;
+	int short_before;
 	int queued;
 	int error;
 
@@ -29316,7 +29643,9 @@ j3_op_begin_flags(
 
 	/* Prepares the waiter this begin may become. */
 	start = clock_ticks();
-	deadline = 0;
+	slept = 0;
+	retry_at = 0;
+	retry_ms = J3_ROOM_RETRY_MS;
 	queued = 0;
 	error = 0;
 	waiter.next = NULL;
@@ -29355,7 +29684,9 @@ j3_op_begin_flags(
 
 		/* A waiter that is not first sleeps until it comes first. */
 		if (queued && j3->admit_head != &waiter) {
-			j3_gate_sleep(j3, &waiter.wake, 0);
+			error = j3_begin_sleep(j3, &waiter.wake, 0, flags, op, start, &slept);
+			if (error != 0)
+				break;
 			continue;
 		}
 
@@ -29370,7 +29701,9 @@ j3_op_begin_flags(
 				queued = 1;
 				continue;
 			}
-			j3_gate_sleep(j3, &waiter.wake, 0);
+			error = j3_begin_sleep(j3, &waiter.wake, 0, flags, op, start, &slept);
+			if (error != 0)
+				break;
 			continue;
 		}
 
@@ -29421,7 +29754,9 @@ j3_op_begin_flags(
 		if (decision == J3_ADMIT_WAIT) {
 			j3->head_budget = waiter.budget;
 			j3->stats.begin_wait_reserve++;
-			j3_gate_sleep(j3, &waiter.wake, 0);
+			error = j3_begin_sleep(j3, &waiter.wake, 0, flags, op, start, &slept);
+			if (error != 0)
+				break;
 			continue;
 		}
 
@@ -29434,11 +29769,20 @@ j3_op_begin_flags(
 		if (decision == J3_ADMIT_RETURN && !j3->closing && j3->closed_descriptor == NULL) {
 			j3->head_budget = waiter.budget;
 			j3->stats.begin_wait_return++;
+			error = j3_begin_shortage(j3, flags, op, start, slept);
+			if (error != 0)
+				break;
+			before = clock_ticks();
+			short_before = 0;
+			if (j3->short_since != 0)
+				short_before = 1;
 			waiter.returning = 1;
 			mutex_unlock(&j3->lock);
 			buf_reserve_sleep(j3->reserve, observed, clock_ticks() + kern_ms_to_ticks(J3_GATE_POLL_MS));
 			mutex_lock(&j3->lock);
 			waiter.returning = 0;
+			if (short_before)
+				slept += clock_ticks() - before;
 			continue;
 		}
 
@@ -29448,20 +29792,34 @@ j3_op_begin_flags(
 		 * that come meanwhile leave it the room the commit makes.
 		 */
 		j3->head_budget = waiter.budget;
+
+		/* After a want of memory the next try waits its turn, woken or not. */
+		if (retry_at != 0 && clock_ticks() < retry_at) {
+			error = j3_begin_sleep(j3, &waiter.wake, retry_at, flags, op, start, &slept);
+			if (error != 0)
+				break;
+			continue;
+		}
+
 		j3->stats.begin_wait_room++;
 		mutex_unlock(&j3->lock);
+		before = clock_ticks();
 		error = j3_commit(ms, mountp, J3_COMMIT_ROOM);
 		mutex_lock(&j3->lock);
 
-		/* A want of memory is waited out a while, or for good when asked. */
+		/*
+		 * A commit that could not get memory waited for it; the begin may
+		 * give up, else the next try waits longer than this one did.
+		 */
 		if (error == ENOMEM) {
-			now = clock_ticks();
-			if (deadline == 0)
-				deadline = now + kern_ms_to_ticks(J3_BEGIN_ENOMEM_MS);
-			if ((flags & J3_BEGIN_PERSIST) == 0 && now >= deadline)
+			slept += clock_ticks() - before;
+			error = j3_begin_shortage(j3, flags, op, start, slept);
+			if (error != 0)
 				break;
-			j3_gate_sleep(j3, &waiter.wake, now + kern_ms_to_ticks(J3_ROOM_RETRY_MS));
-			error = 0;
+			retry_at = clock_ticks() + kern_ms_to_ticks(retry_ms);
+			retry_ms *= 2U;
+			if (retry_ms > J3_ROOM_RETRY_MAX_MS)
+				retry_ms = J3_ROOM_RETRY_MAX_MS;
 			continue;
 		}
 
@@ -29470,7 +29828,8 @@ j3_op_begin_flags(
 			break;
 
 		/* The commit went through: the begin decides again. */
-		deadline = 0;
+		retry_at = 0;
+		retry_ms = J3_ROOM_RETRY_MS;
 	}
 
 	/*
@@ -29488,6 +29847,13 @@ j3_op_begin_flags(
 	/* A begin that failed leaves the list. */
 	if (error != 0 && queued)
 		j3_waiter_leave(j3, &waiter);
+
+	/* A truncate's next step waits only for what this one left. */
+	if ((flags & J3_BEGIN_PERSIST) != 0) {
+		if (slept > op->shortage_left)
+			slept = op->shortage_left;
+		op->shortage_left -= slept;
+	}
 
 	/* Notes the longest wait. */
 	now = kern_ticks_to_us(clock_ticks() - start);
@@ -29537,13 +29903,15 @@ j3_op_begin(
  * Begins a metadata operation for a caller that holds the inode's lock:
  * begins at once when it can; otherwise lets the lock go
  * while it waits and takes it again, and reports *relocked so that the
- * caller reads again what the lock protected.
+ * caller reads again what the lock protected.  flags are the begin's
+ * (J3_BEGIN_NOSHORT for a page write-back's).
  */
 static int
 j3_op_begin_relock(
 	struct ufs_mount_state *ms,
 	struct mount *mountp,
 	enum ufs_j3_op_kind kind,
+	unsigned flags,
 	struct ufs_j3_op *op,
 	struct inode *inode,
 	int *relocked)
@@ -29553,7 +29921,7 @@ j3_op_begin_relock(
 	/* Tries to begin without waiting. */
 	*relocked = 0;
 	op->soft_fail = 0;
-	error = j3_op_begin_flags(ms, mountp, kind, J3_BEGIN_TRY, op);
+	error = j3_op_begin_flags(ms, mountp, kind, flags | J3_BEGIN_TRY, op);
 	if (error != EAGAIN) {
 		/* Reports why the operation could not begin. */
 		if (error != 0)
@@ -29569,7 +29937,7 @@ j3_op_begin_relock(
 	 */
 	mutex_unlock(&inode->i_lock);
 	__atomic_add_fetch(&info(inode)->gate_waiting, 1, __ATOMIC_ACQ_REL);
-	error = j3_op_begin_flags(ms, mountp, kind, 0, op);
+	error = j3_op_begin_flags(ms, mountp, kind, flags, op);
 	__atomic_sub_fetch(&info(inode)->gate_waiting, 1, __ATOMIC_ACQ_REL);
 	mutex_lock(&inode->i_lock);
 	*relocked = 1;
@@ -31792,6 +32160,7 @@ j3_gate_setup(
 	j3->reclaim_user = 0;
 	j3->reclaim_running = 0;
 	j3->reclaim_stop = 0;
+	j3->reclaim_short_since = 0;
 	j3->read_poisoned = 0;
 	j3->clean_written = 0;
 	j3->ordered_pages = 0;
@@ -32165,8 +32534,14 @@ j3_reclaim_main(
 		mutex_lock(&j3->lock);
 		j3->reclaim_running = 0;
 
-		/* A want of memory puts the entry back at the end, to be tried again a little later. */
+		/*
+		 * A want of memory puts the entry back at the end, to be tried
+		 * again a little later; an unlink or an unmount that waits for
+		 * the queue gives up after a while (j3_reclaim_shortage).
+		 */
 		if (error == ENOMEM) {
+			if (j3->reclaim_short_since == 0)
+				j3->reclaim_short_since = clock_ticks() + 1U;
 			j3->stats.reclaim_retry++;
 			if (j3->reclaim_tail != NULL)
 				j3->reclaim_tail->next = entry;
@@ -32210,7 +32585,8 @@ j3_reclaim_main(
 			kern_free(entry);
 		}
 
-		/* Counts the entry ended, and wakes those that wait for the queue. */
+		/* Counts the entry ended, and wakes those that wait for the queue, whose shortage it ends. */
+		j3->reclaim_short_since = 0;
 		j3->reclaim_generation++;
 		waitq_wake_all(&j3->reclaim_idle);
 	}
@@ -32593,31 +32969,80 @@ j3_reclaim_unreserve(
 }
 
 /*
- * Waits, before an unlink begins and with no lock of the volume held,
- * while users' unlinks have left too many inodes for the worker.
+ * Reports why a thread that waits for the reclaim queue since start gives
+ * up while the worker cannot get memory: ENOMEM once the thread is sure to
+ * leave, or once it has waited J3_RECLAIM_SHORT_MS from the later of its
+ * start and the shortage's; else zero.  The journal lock is held.
  */
-static void
+static int
+j3_reclaim_shortage(
+	struct ufs_j3 *j3,
+	uint64_t start)
+{
+	uint64_t origin;
+
+	/* A worker that gets memory is waited for. */
+	if (j3->reclaim_short_since == 0)
+		return 0;
+
+	/* A thread on its way out does not wait for memory. */
+	if (signal_fatal_pending(curthread) != SIGNAL_FATAL_NONE)
+		return ENOMEM;
+
+	/* Counts the wait from the later of the two starts. */
+	origin = j3->reclaim_short_since - 1U;
+	if (origin < start)
+		origin = start;
+	if (clock_ticks() - origin >= kern_ms_to_ticks(J3_RECLAIM_SHORT_MS))
+		return ENOMEM;
+
+	/* Succeeded: the thread waits on. */
+	return 0;
+}
+
+/*
+ * Waits, before an unlink begins and with no lock of the volume held,
+ * while users' unlinks have left too many inodes for the worker; reports
+ * ENOMEM, before anything changed, when the worker cannot get memory for
+ * too long (j3_reclaim_shortage).
+ */
+static int
 j3_reclaim_backpressure(
 	struct ufs_mount_state *ms)
 {
 	struct ufs_j3 *j3;
+	uint64_t start;
+	int error;
 
 	/* A journal without its gate holds nothing back. */
 	j3 = &ms->j3;
 	if (!j3->gate)
-		return;
+		return 0;
 
 	mutex_lock(&j3->lock);
 
 	/* Waits for the worker to shrink the queue, or for the volume to stop. */
+	start = clock_ticks();
+	error = 0;
 	while (j3->gate &&
 	       j3->worker != NULL &&
 	       !j3->reclaim_stop &&
 	       j3->reclaim_user >= J3_RECLAIM_QUEUE_MAX &&
-	       j3_writable(ms))
+	       j3_writable(ms)) {
+		error = j3_reclaim_shortage(j3, start);
+		if (error != 0)
+			break;
 		j3_gate_sleep(j3, &j3->reclaim_idle, 0);
+	}
 
 	mutex_unlock(&j3->lock);
+
+	/* Reports why the unlink cannot go on. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Waits, with no lock of the volume held, until the worker has reclaimed every queued inode. */

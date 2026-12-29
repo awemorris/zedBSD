@@ -975,15 +975,17 @@ scenario_discarded(void)
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_READ, NULL, &extent), 0);
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_WRITEBACK, NULL, &extent), EROFS);
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE, NULL, &extent), EROFS);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE_WRITEBACK, NULL, &extent), EROFS);
 
 	/* A kind of mapping nothing knows is refused as ever. */
-	ANSWER(file->i_op->data_map(file, 0, 8192, 3U, NULL, &extent), EOPNOTSUPP);
+	ANSWER(file->i_op->data_map(file, 0, 8192, 4U, NULL, &extent), EOPNOTSUPP);
 
 	/* The stop's transactions are discarded, as the first step of an unmount does. */
 	ANSWER(volume->m_type->prepare_unmount(volume), 0);
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_READ, NULL, &extent), EIO);
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_WRITEBACK, NULL, &extent), EROFS);
 	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE, NULL, &extent), EROFS);
+	ANSWER(file->i_op->data_map(file, 0, 8192, INODE_DATA_ALLOCATE_WRITEBACK, NULL, &extent), EROFS);
 	inode_release(file);
 }
 
