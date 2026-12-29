@@ -105,12 +105,18 @@ arm64_classify(const struct arm64_exception_frame *f, uint32_t ec,
 	} else if (ec == 0x20 || ec == 0x21 || ec == 0x24 || ec == 0x25) {
 		*cause = HAL_TRAP_CAUSE_PAGE_FAULT;
 		*address = (uintptr_t)f->far;
-		if (ec == 0x20 || ec == 0x21)
+		if (ec == 0x20 || ec == 0x21) {
 			*mode = HAL_TRAP_MODE_EXEC;
-		else if (f->esr & (1ULL << 6))
+		} else if ((f->esr & (1ULL << 6)) != 0ULL &&
+		    (f->esr & (1ULL << 8)) == 0ULL) {
+			/*
+			 * Data aborts from cache maintenance instructions set both
+			 * WnR (bit 6) and CM (bit 8); they only require read access.
+			 */
 			*mode = HAL_TRAP_MODE_WRITE;
-		else
+		} else {
 			*mode = HAL_TRAP_MODE_READ;
+		}
 	} else if (ec == 0x3c) {
 		*cause = HAL_TRAP_CAUSE_BREAKPOINT;
 	} else if (ec == 0x32) {
