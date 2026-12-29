@@ -7174,9 +7174,11 @@ indirect_entry_memo(
 	unsigned level)
 {
 	const struct ufs_super *super;
+	struct buf_reserve_use use;
 	uint8_t sector[UFS_SECTOR_SIZE];
 	uint64_t byte_offset;
 	uint64_t lba;
+	int past_cache;
 	int error;
 
 	/* Rejects invalid mappings before calculating the containing sector. */
@@ -7208,10 +7210,15 @@ indirect_entry_memo(
 	}
 	io_stats_record(IO_UFS_INDIRECT_WINDOW, sizeof(sector));
 
-	/* Reads the sector the entry lives in; short of memory, by its whole line. */
+	/* Reads the sector the entry lives in; short of memory, by its whole line, which needs no wait for one. */
+	past_cache = state(mountp)->j3.active;
+	if (past_cache)
+		buf_reserve_no_wait(&use, mountp->m_disk);
 	error = read_metadata_sectors(mountp, lba, 1, sector);
-	if (error == ENOMEM && state(mountp)->j3.active)
+	if (error == ENOMEM && past_cache)
 		error = indirect_sector_by_line(mountp, fragment, lba, sector);
+	if (past_cache)
+		buf_reserve_leave(&use);
 	if (error == 0) {
 		*result = ufs_get64(sector,
 					(size_t)(byte_offset % UFS_SECTOR_SIZE),

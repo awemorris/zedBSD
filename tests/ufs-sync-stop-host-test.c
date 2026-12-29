@@ -106,6 +106,9 @@
  *                    a write whose inode read fails leaves no byte past the end
  *   short-allocate-size
  *                    a failed allocation leaves the file's size unchanged
+ *   short-map        a map reads the block pointers without waiting for memory
+ *   short-map-plain  without a journal such a map still waits for memory
+ *   short-map-loop   the file system under a disk made of a file still waits
  *   close-fail-remount
  *                    a failed last commit discards uncommitted changes
  *   close-fail-busy  a held cache line keeps unmount busy until released
@@ -236,6 +239,9 @@ static void scenario_short_append(void);
 static void scenario_short_append_cross(void);
 static void scenario_short_append_read(void);
 static void scenario_short_allocate_size(void);
+static void scenario_short_map(void);
+static void scenario_short_map_plain(void);
+static void scenario_short_map_loop(void);
 static void scenario_close_fail_remount(void);
 static void scenario_close_fail_busy(void);
 static void scenario_record_applied_eio(void);
@@ -291,6 +297,9 @@ static uint32_t journal_header_sector(void);
 static struct inode *make_in_directory(struct inode *directory, const char *name);
 static struct inode *lookup_in(struct inode *directory, const char *name);
 static void dump_volume(void);
+static void count_wait(void);
+static int map_page(struct inode *file, off_t offset, int refuse, uint64_t *sector);
+static int stacked_submit(struct disk *disk, struct bio *bio);
 
 uint32_t __wrap_buf_prefetch(struct disk *disk, uint64_t block, uint32_t count);
 
@@ -331,6 +340,18 @@ static char late_name[16];
 
 /* The cache line held across a failed last commit in close-fail-busy. */
 static struct buf *held_line;
+
+/* The waits for memory a map made, and after how many of them memory is back (0: never). */
+static unsigned memory_waits;
+static unsigned memory_back_after;
+
+/* The file of the volume below that is the disk of the one above, in short-map-loop. */
+static struct inode *stacked_file;
+
+/* The driver of that disk. */
+static const struct disk_ops stacked_ops = {
+	.submit = stacked_submit
+};
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -399,6 +420,9 @@ static const struct scenario scenarios[] = {
 	{ "short-append-cross", scenario_short_append_cross },
 	{ "short-append-read", scenario_short_append_read },
 	{ "short-allocate-size", scenario_short_allocate_size },
+	{ "short-map", scenario_short_map },
+	{ "short-map-plain", scenario_short_map_plain },
+	{ "short-map-loop", scenario_short_map_loop },
 	{ "close-fail-remount", scenario_close_fail_remount },
 	{ "close-fail-busy", scenario_close_fail_busy },
 	{ "record-applied-eio", scenario_record_applied_eio },
@@ -2621,6 +2645,150 @@ scenario_short_allocate_size(void)
 }
 
 /*
+ * A map of a page reads the block pointers past the cache when memory is
+ * refused, one level or two, without waiting, and reads the same blocks; so
+ * it does for pointers no commit has taken yet.
+ */
+static void
+scenario_short_map(void)
+{
+	static const off_t places[3] = { 16384, 4 << 20, 400 << 20 };
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint64_t wanted[3];
+	uint64_t sector;
+	unsigned committed;
+	unsigned n;
+
+	volume_mount(0);
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 512LL << 20), 0);
+	for (n = 0; n < 3; n++)
+		ANSWER(file->i_op->data_map(file, places[n], 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+
+	/* Maps each place before the commit and after it, with the cache emptied of what it may drop. */
+	for (committed = 0; committed < 2; committed++) {
+		for (n = 0; n < 3; n++) {
+			ANSWER(map_page(file, places[n], 0, &wanted[n]), 0);
+			CHECK(wanted[n] != 0);
+			ANSWER(map_page(file, places[n], 1, &sector), 0);
+			CHECK(sector == wanted[n]);
+			CHECK(memory_waits == 0);
+		}
+		ANSWER(mount_sync_all(), 0);
+	}
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* A volume with no way past the cache waits for the line of the pointers. */
+static void
+scenario_short_map_plain(void)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint64_t wanted;
+	uint64_t sector;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 8LL << 20), 0);
+	ANSWER(file->i_op->data_map(file, 4 << 20, 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(map_page(file, 4 << 20, 0, &wanted), 0);
+
+	/* The memory comes back while it waits, and it goes on. */
+	memory_back_after = 3;
+	ANSWER(map_page(file, 4 << 20, 1, &sector), 0);
+	CHECK(sector == wanted);
+	CHECK(memory_waits == 3);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A volume whose disk is a file of a volume without a journal.  The map of
+ * the one above waits for no line of its own disk, while the read of the file
+ * under it has no way past the cache and waits for its own.
+ */
+static void
+scenario_short_map_loop(void)
+{
+	static uint8_t data[65536];
+	struct inode_data_extent extent;
+	struct fat_mount_args args;
+	struct file lower;
+	struct path directory;
+	struct disk *stacked;
+	struct mount *below;
+	struct inode *file;
+	uint64_t wanted;
+	uint64_t sector;
+	size_t offset;
+	size_t bytes;
+	ssize_t count;
+	int fd;
+
+	/* Copies the image STACKED names into a file of the volume. */
+	bytes = 32U * 1024U * 1024U;
+	CHECK(image_bytes > 2U * bytes);
+	fd = open(getenv("STACKED"), 0);
+	CHECK(fd >= 0);
+	volume_mount(MOUNT_NO_JOURNAL);
+	below = volume;
+	stacked_file = make_empty("image");
+	kern_memset(&lower, 0, sizeof(lower));
+	lower.f_inode = stacked_file;
+	lower.f_ops = stacked_file->i_fop;
+	for (offset = 0; offset < bytes; offset += sizeof(data)) {
+		count = read(fd, data, sizeof(data));
+		CHECK(count == (ssize_t)sizeof(data));
+		CHECK(lower.f_ops->pwrite(&lower, data, sizeof(data), (off_t)offset) == (ssize_t)sizeof(data));
+	}
+	(void)close(fd);
+	ANSWER(mount_sync_all(), 0);
+
+	/* Makes the disk of the file and mounts it. */
+	stacked = disk_alloc();
+	CHECK(stacked != NULL);
+	kern_strcpy(stacked->d_name, "loop0");
+	stacked->d_block_size = TEST_SECTOR;
+	stacked->d_block_count = bytes / TEST_SECTOR;
+	stacked->d_max_transfer_blocks = 128;
+	stacked->d_ops = &stacked_ops;
+	CHECK(disk_create(stacked) == 0);
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = "loop0";
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	ANSWER(mount_at("ufs", &directory, "above", 0, &args, &volume), 0);
+	path_release(&directory);
+
+	/* A file above whose page is reached by a block of pointers. */
+	file = make_empty("file");
+	ANSWER(file->i_op->truncate(file, 8LL << 20), 0);
+	ANSWER(file->i_op->data_map(file, 4 << 20, 65536, INODE_DATA_ALLOCATE, NULL, &extent), 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* A second sync writes what the first left dirty in the file below, so that every line can go. */
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(map_page(file, 4 << 20, 0, &wanted), 0);
+
+	/* The memory comes back while the file below waits for a line. */
+	memory_back_after = 3;
+	ANSWER(map_page(file, 4 << 20, 1, &sector), 0);
+	CHECK(sector == wanted);
+	CHECK(memory_waits == 3);
+
+	/* The one above goes first. */
+	inode_release(file);
+	ANSWER(unmount("/above", 0), 0);
+	volume = below;
+	inode_release(stacked_file);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
  * A last commit of an unmount that fails discards what it did not write:
  * the next mount shows none of it, and the volume checks clean.
  */
@@ -3564,6 +3732,83 @@ lookup_in(
 	error = inode_lookup(directory, &component, &found);
 	CHECK(error == 0 || error == ENOENT);
 	return error == 0 ? found : NULL;
+}
+
+/* Counts a wait for memory, and gives the memory back when it is time. */
+static void
+count_wait(void)
+{
+	memory_waits++;
+	if (memory_back_after != 0 && memory_waits == memory_back_after)
+		line_refuse = 0;
+}
+
+/*
+ * Maps one page of a file for a write-back with the cache emptied of what it
+ * may drop, memory given or refused, and counts the waits for memory.
+ */
+static int
+map_page(
+	struct inode *file,
+	off_t offset,
+	int refuse,
+	uint64_t *sector)
+{
+	struct inode_data_extent extent;
+	struct bufcache_stats before;
+	struct bufcache_stats after;
+	int error;
+
+	(void)buf_reclaim((size_t)1 << 30, 0);
+	buf_get_stats(&before);
+	kern_memset(&extent, 0, sizeof(extent));
+	in_reclaim_wait = count_wait;
+	memory_waits = 0;
+	line_refuse = refuse;
+	error = file->i_op->data_map(file, offset, 4096, INODE_DATA_WRITEBACK, NULL, &extent);
+	line_refuse = 0;
+	in_reclaim_wait = NULL;
+	buf_get_stats(&after);
+	printf("a map at %lld: error %d, %u waits, %llu refusals, sector %llu\n", (long long)offset, error, memory_waits,
+	    (unsigned long long)(after.physical_failures - before.physical_failures), (unsigned long long)extent.sector);
+
+	/* Ends the write the map noted, which is not made. */
+	if (error == 0 && file->i_op->data_written != NULL)
+		file->i_op->data_written(file, &extent, 0);
+	*sector = extent.sector;
+	return error;
+}
+
+/* The disk made of a file: each request is the file's read or write, in the caller's thread. */
+static int
+stacked_submit(
+	struct disk *disk,
+	struct bio *bio)
+{
+	struct file lower;
+	ssize_t done;
+	size_t bytes;
+	off_t at;
+
+	(void)disk;
+	if (bio->b_op == BIO_FLUSH) {
+		bio_complete(bio, 0, 0);
+		return 0;
+	}
+	CHECK(bio->b_data != NULL);
+	kern_memset(&lower, 0, sizeof(lower));
+	lower.f_inode = stacked_file;
+	lower.f_ops = stacked_file->i_fop;
+	bytes = (size_t)bio->b_block_count * TEST_SECTOR;
+	at = (off_t)(bio->b_mapped_block * TEST_SECTOR);
+	if (bio->b_op == BIO_READ)
+		done = lower.f_ops->pread(&lower, bio->b_data, bytes, at);
+	else
+		done = lower.f_ops->pwrite(&lower, bio->b_data, bytes, at);
+	if (done < 0)
+		printf("the file below answered %d\n", (int)done);
+	bio_complete(bio, done < 0 ? (int)-done : 0, done < 0 ? 0 : (size_t)done);
+	return 0;
 }
 
 /* Writes the volume, its clean mark taken off, to the file DUMP names for fsck. */

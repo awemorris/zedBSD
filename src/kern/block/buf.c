@@ -664,7 +664,7 @@ static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
 static int direct_claims_locked(const struct disk *disk, uint64_t block);
 static int direct_wait_locked(unsigned long *irq);
-static void relieve_needed_line(struct disk *disk, size_t line_bytes, int *writeback_failed);
+static void relieve_needed_line(struct disk *disk, size_t line_bytes, unsigned *relief, int *writeback_failed);
 static struct buf *relief_dirty_reference(struct disk *disk);
 static int transfer_run(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context);
 static int transfer_run_lines(struct disk *disk, uint64_t block, uint64_t remaining, void *data, int write, uint32_t *transferred, const struct io_context *context, struct buf **lines, uint64_t *generations, uint64_t *pages, unsigned limit, int prefetch);
@@ -3681,6 +3681,7 @@ buf_reserve_enter(
 	use->reserve = reserve;
 	use->share = share;
 	use->taken = 0;
+	use->no_wait = NULL;
 	use->outer = NULL;
 
 	/* Before there are threads nothing is taken. */
@@ -3691,6 +3692,31 @@ buf_reserve_enter(
 	/* Puts it over the thread's use before. */
 	use->outer = thread->buf_reserve_use;
 	thread->buf_reserve_use = use;
+}
+
+/*
+ * Lets the calling thread wait for no line of a disk, taking what it could.
+ */
+void
+buf_reserve_no_wait(
+	struct buf_reserve_use *use,
+	struct disk *disk)
+{
+	struct disk *leaf;
+	uint64_t mapped;
+	int error;
+
+	/* Goes on with the reserve and the share of the use before. */
+	buf_reserve_enter(use, NULL, BUF_RESERVE_OPERATION);
+	if (use->outer != NULL) {
+		use->reserve = use->outer->reserve;
+		use->share = use->outer->share;
+	}
+
+	/* Names the leaf disk, whose lines the cache holds; one not found is waited for. */
+	error = disk_resolve_range(disk, 0, 1, &leaf, &mapped);
+	if (error == 0)
+		use->no_wait = leaf;
 }
 
 /*
@@ -3706,6 +3732,10 @@ buf_reserve_leave(
 	thread = thread_current();
 	if (thread == NULL)
 		return;
+
+	/* Lines taken without waiting are the use's before, which goes on. */
+	if (use->no_wait != NULL && use->outer != NULL)
+		use->outer->taken += use->taken;
 
 	thread->buf_reserve_use = use->outer;
 }
@@ -4648,7 +4678,7 @@ reference_line(
 			/* A needed line refused a header even under pressure makes memory and looks again, a bounded number of times. */
 			if (candidate == NULL && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
+				relieve_needed_line(disk, (size_t)line_bytes, &relief, &writeback_failed);
 				continue;
 			}
 
@@ -4690,7 +4720,7 @@ reference_line(
 			/* A needed line refused memory even under pressure makes memory and looks again, a bounded number of times. */
 			if (error == ENOMEM && needed && relief < BUF_NEEDED_RELIEF_TRIES) {
 				relief++;
-				relieve_needed_line(disk, (size_t)line_bytes, &writeback_failed);
+				relieve_needed_line(disk, (size_t)line_bytes, &relief, &writeback_failed);
 				continue;
 			}
 
@@ -4756,14 +4786,18 @@ reference_line(
  * is not tried again for the same line (*writeback_failed), so that a
  * failing disk does not take a synchronous write on every try.  A caller
  * that owns the VM metadata lock, which the worker needs, that runs before
- * threads, or that is the worker itself does not wait.
+ * threads, or that is the worker itself does not wait.  One that entered
+ * buf_reserve_no_wait() for the disk only frees idle clean lines, and *relief
+ * ends its tries after the next look.
  */
 static void
 relieve_needed_line(
 	struct disk *disk,
 	size_t line_bytes,
+	unsigned *relief,
 	int *writeback_failed)
 {
+	struct thread *thread;
 	struct buf *dirty;
 	size_t freed;
 	int owned;
@@ -4772,6 +4806,15 @@ relieve_needed_line(
 
 	/* Frees idle clean lines, whose memory a new line can take. */
 	freed = buf_reclaim(line_bytes, 0);
+
+	/* A thread that does not wait looks once more and no further. */
+	thread = thread_current();
+	if (thread != NULL && thread->buf_reserve_use != NULL && thread->buf_reserve_use->no_wait == disk) {
+		*relief = BUF_NEEDED_RELIEF_TRIES;
+		return;
+	}
+
+	/* The next look takes what was freed. */
 	if (freed != 0)
 		return;
 
@@ -4802,7 +4845,7 @@ relieve_needed_line(
 		return;
 
 	/* Does not wait before there are threads to sleep. */
-	if (thread_current() == NULL)
+	if (thread == NULL)
 		return;
 
 	/* Does not wait for itself: the page-out worker reclaiming a file's page can come here. */
