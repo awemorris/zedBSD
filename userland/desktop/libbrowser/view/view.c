@@ -11620,6 +11620,97 @@ view_clipboard_spot(
 	*page_y = pointer.y;
 }
 
+/*
+ * Hands forms copied or cut in a frame of another agent to the view's clipboard.
+ *
+ * Called on the page's own thread when an upward clipboard write is delivered.
+ */
+int
+view_remote_clipboard_write(
+	struct browser_view *view,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	uint64_t id;
+	int error;
+
+	/* Only a frame of the page currently shown may write to the clipboard. */
+	if (page != view->page)
+		return EPERM;
+
+	/* Forwards the forms to the program as a person-initiated write. */
+	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, PAGE_CLIPBOARD_PERSON, NULL, data, &id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the write was handed to the program. */
+	return 0;
+}
+
+/*
+ * Starts a clipboard read on behalf of a frame of another agent.
+ *
+ * Called on the page's own thread when an upward clipboard read is delivered.
+ */
+int
+view_remote_clipboard_read(
+	struct browser_view *view,
+	struct page *page,
+	uint64_t frame,
+	uint64_t serial,
+	int wanted)
+{
+	int error;
+
+	/* Cancels immediately when the frame no longer belongs to the page shown. */
+	if (page != view->page) {
+		(void)view_clipboard_frame_reply(view, frame, serial, ECANCELED, NULL);
+		return 0;
+	}
+
+	/* Submits the read through the view's clipboard without blocking main-page input. */
+	error = view_clipboard_frame_read(&view->clipboard, view, &view->callbacks, frame, serial, wanted);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the read was started or immediately answered. */
+	return 0;
+}
+
+/*
+ * Delivers a clipboard read answer back down to a frame of another agent.
+ *
+ * Called on the page's own thread from view_clipboard_answer, expire, or read refusal.
+ */
+int
+view_clipboard_frame_reply(
+	struct browser_view *view,
+	uint64_t frame,
+	uint64_t serial,
+	int error,
+	const struct bind_clipboard_data *data)
+{
+	struct view_frames *frames;
+	int status;
+
+	/* A view without remote frames has no frame to notify. */
+	if (view->front == NULL)
+		return ENOENT;
+
+	/* Resolves the view's frames controller. */
+	frames = view_front_frames(view->front);
+	if (frames == NULL)
+		return ENOENT;
+
+	/* Queues the clipboard answer into the frame's inbox. */
+	status = view_remotes_clipboard_answer(view_frames_remotes(frames), frame, serial, error, data);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer is queued for the frame. */
+	return 0;
+}
+
 /* Puts the forms a page copies on the program's clipboard (page_clipboard_host). */
 static int
 view_clipboard_write(
