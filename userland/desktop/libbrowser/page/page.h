@@ -1100,13 +1100,22 @@ struct page_file_calls {
 	void (*cancel)(void *context, uint64_t id);
 };
 
-/* The request for files of a page: the input that asked (rooted; NULL: none), its number, and whether the answer came. */
+/* The reading of the files of an answer (file.c). */
+struct page_file_job;
+
+/*
+ * The request for files of a page: the input that asked (rooted; NULL:
+ * none), its number, whether the answer came, the reading of its paths (NULL:
+ * none) and why they are not read at all (0 when they are).
+ */
 struct page_files {
 	const struct page_file_calls *calls;
 	void *context;
 	struct dom_element *element;
 	uint64_t id;
 	int answered;
+	struct page_file_job *job;
+	int error;
 };
 
 struct page {
