@@ -5762,7 +5762,8 @@ test_pass_selection(void)
 		{ "address", IR_PASS_ADDRESS },
 		{ "fold-load", IR_PASS_FOLD_LOAD },
 		{ "loop-test", IR_PASS_LOOP_TEST },
-		{ "schedule", IR_PASS_SCHEDULE }
+		{ "schedule", IR_PASS_SCHEDULE },
+		{ "place-order", IR_PASS_PLACE_ORDER }
 	};
 	size_t index;
 	size_t other;
