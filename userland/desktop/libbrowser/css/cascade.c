@@ -429,7 +429,7 @@ struct cascade_ancestor {
 	((1 << CSS_PSEUDO_ELEMENT_BEFORE) | (1 << CSS_PSEUDO_ELEMENT_AFTER) | (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER) | \
 	    (1 << CSS_PSEUDO_ELEMENT_FIRST_LINE) | (1 << CSS_PSEUDO_ELEMENT_DETAILS_CONTENT) | (1 << CSS_PSEUDO_ELEMENT_BACKDROP) | \
 	    (1 << CSS_PSEUDO_ELEMENT_SLIDER_THUMB) | (1 << CSS_PSEUDO_ELEMENT_SLIDER_TRACK) | (1 << CSS_PSEUDO_ELEMENT_PLACEHOLDER) | \
-	    CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)
+	    (1 << CSS_PSEUDO_ELEMENT_CALENDAR_PICKER) | CASCADE_PSEUDO_PROGRESS | CASCADE_PSEUDO_METER)
 
 /* Those of the boxes inside a <progress> and inside a <meter>, which no other element has. */
 #define CASCADE_PSEUDO_PROGRESS \
@@ -17623,6 +17623,15 @@ cascade_candidate_matches(
 	if (pseudo == CSS_PSEUDO_ELEMENT_PLACEHOLDER) {
 		kind = dom_control_kind(element);
 		if (kind != DOM_CONTROL_TEXT && kind != DOM_CONTROL_PASSWORD && kind != DOM_CONTROL_TEXTAREA)
+			return 0;
+	}
+
+	/* Only a date or time input has an indicator of its picker. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_CALENDAR_PICKER) {
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+			return 0;
+		kind = dom_input_type(element);
+		if (kind < DOM_INPUT_DATE || kind > DOM_INPUT_DATETIME_LOCAL)
 			return 0;
 	}
 

@@ -67,6 +67,9 @@
 #define LIST_CANVAS_DEFAULT	0xffffffffU
 #define LIST_CANVAS_DEFAULT_DARK	0xff121212U
 
+/* The ground of the date field being edited, drawn as the highlight of selected text is. */
+#define LIST_FIELD_HIGHLIGHT	0x59338fffU
+
 /* How many spaces a tab stands for in preserved whitespace (as in the layout). */
 #define LIST_TAB_SPACES		8
 
@@ -641,6 +644,9 @@ static void list_range_theme(struct list_walk *walk, const struct layout_box *bo
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
+static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
+static void list_clock_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
 static const struct css_style *list_placeholder_style(const struct layout_box *box);
 static uint32_t list_placeholder_color(const struct layout_box *box);
@@ -9164,6 +9170,13 @@ list_control_text(
 		return;
 	}
 
+	/* A date or time input draws its fields and its picker's indicator. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		input_type = list_datetime(walk, box, element, &content, &font, list_control_color(box->style));
+		if (input_type != 0)
+			return;
+	}
+
 	/* A textarea's lines go their own way. */
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		list_textarea(walk, box, element, &content, &font, line, ascent);
@@ -9530,6 +9543,161 @@ list_control_color(
 
 	/* Succeeded: the text is of the control's color. */
 	return style->color;
+}
+
+/*
+ * Draws the fields of a date or time input, the ground of the one being edited
+ * and the picker's indicator.  Returns 0 when the box is not such an input with
+ * its fields (it is then drawn as a text field), and 1 when it is drawn.  Only
+ * reads the input's state, which the layout made.
+ */
+static int
+list_datetime(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content,
+	const struct text_font *font,
+	uint32_t color)
+{
+	const struct dom_datetime *datetime;
+	const struct layout_datetime_part *part;
+	struct layout_datetime edit;
+	struct layout_units_line ordered;
+	struct list_area clip;
+	layout_unit pixel;
+	layout_unit baseline;
+	float zoom;
+	int focused;
+	int clipped;
+	int index;
+	int error;
+
+	/* Where the layout put everything. */
+	error = layout_control_datetime(walk->source != NULL ? walk->source : walk->tree, walk->text, box, &edit);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0) {
+		walk->error = error;
+		return 1;
+	}
+	datetime = element->control->datetime;
+
+	/* The fields are cut where the indicator's room starts. */
+	clipped = 0;
+	if (edit.count > 0 && edit.parts[edit.count - 1].x + edit.parts[edit.count - 1].width > edit.clip_width) {
+		memset(&clip, 0, sizeof(clip));
+		clip.x = content->x;
+		clip.y = content->y + edit.top;
+		clip.width = edit.clip_width;
+		clip.height = edit.line;
+		list_clip_rect(walk, &clip);
+		clipped = 1;
+	}
+
+	/* Each field and separator; the one being edited, while the input has the focus, stands on a ground. */
+	focused = 0;
+	if ((element->user_state & DOM_USER_FOCUS) != 0U)
+		focused = 1;
+	baseline = content->y + edit.top + edit.ascent;
+	for (index = 0; index < edit.count && walk->error == 0; index++) {
+		part = &edit.parts[index];
+		if (focused && part->field >= 0 && part->field == datetime->current)
+			list_rect(walk, content->x + part->x, content->y + edit.top, part->width, edit.line, LIST_FIELD_HIGHLIGHT);
+		error = layout_units_line_begin(&ordered, walk->text, font, part->units, part->length, 0, part->length, 0);
+		if (error != 0) {
+			walk->error = error;
+			break;
+		}
+		list_units_line(walk, &ordered, color, content->x + part->x + part->pad, baseline);
+		layout_units_line_end(&ordered);
+	}
+	if (clipped)
+		list_unclip(walk);
+
+	/* The indicator of the picker. */
+	if (edit.icon_drawn) {
+		zoom = 1.0f;
+		if (box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+		pixel = layout_from_px(zoom);
+		if (pixel < 1)
+			pixel = 1;
+		if (edit.icon_clock)
+			list_clock_icon(walk, content->x + edit.icon_x, content->y + edit.icon_y, edit.icon_size, pixel, edit.icon_color);
+		else
+			list_calendar_icon(walk, content->x + edit.icon_x, content->y + edit.icon_y, edit.icon_size, pixel, edit.icon_color);
+	}
+
+	/* Succeeded: the input is drawn. */
+	return 1;
+}
+
+/* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */
+static void
+list_calendar_icon(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	layout_unit side,
+	layout_unit pixel,
+	uint32_t color)
+{
+	layout_unit head;
+	layout_unit band;
+	layout_unit dot;
+	int column;
+	int row;
+
+	/* The frame below the rings' height, and the band. */
+	head = y + side / 8;
+	band = side / 4;
+	list_rect(walk, x, head, side, band, color);
+	list_rect(walk, x, head + band, pixel, y + side - head - band, color);
+	list_rect(walk, x + side - pixel, head + band, pixel, y + side - head - band, color);
+	list_rect(walk, x + pixel, y + side - pixel, side - 2 * pixel, pixel, color);
+
+	/* The days: two rows of three dots. */
+	dot = side / 7;
+	for (row = 0; row < 2; row++) {
+		for (column = 0; column < 3; column++)
+			list_rect(walk, x + side * (column * 3 + 2) / 11, y + side * (row * 2 + 5) / 10, dot, dot, color);
+	}
+}
+
+/* Draws a clock in a square: a frame with cut corners and its two hands. */
+static void
+list_clock_icon(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	layout_unit side,
+	layout_unit pixel,
+	uint32_t color)
+{
+	layout_unit cut;
+	layout_unit step;
+	layout_unit length;
+
+	/* The four straight sides. */
+	cut = side / 4;
+	length = side - 2 * cut;
+	list_rect(walk, x + cut, y, length, pixel, color);
+	list_rect(walk, x + cut, y + side - pixel, length, pixel, color);
+	list_rect(walk, x, y + cut, pixel, length, color);
+	list_rect(walk, x + side - pixel, y + cut, pixel, length, color);
+
+	/* The corners, stepped from one side to the next. */
+	for (step = pixel; step < cut; step += pixel) {
+		list_rect(walk, x + cut - step, y + step, pixel, pixel, color);
+		list_rect(walk, x + side - cut + step - pixel, y + step, pixel, pixel, color);
+		list_rect(walk, x + cut - step, y + side - step - pixel, pixel, pixel, color);
+		list_rect(walk, x + side - cut + step - pixel, y + side - step - pixel, pixel, pixel, color);
+	}
+
+	/* The hands: one up and one to the right from the middle. */
+	list_rect(walk, x + (side - pixel) / 2, y + side / 4, pixel, side / 4 + pixel, color);
+	list_rect(walk, x + (side - pixel) / 2, y + (side - pixel) / 2, side / 4, pixel, color);
 }
 
 /*

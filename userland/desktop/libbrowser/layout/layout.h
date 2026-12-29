@@ -917,6 +917,8 @@ struct layout_box {
 	const struct layout_box *range_thumb;
 	/* A text field's placeholder that the page has rules for (NULL: no rules), outside the tree as above: only its style is read. */
 	const struct layout_box *placeholder;
+	/* A date input's picker indicator that the page has rules for (NULL: no rules), outside the tree: only its style is read. */
+	const struct layout_box *picker_icon;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
@@ -2329,6 +2331,46 @@ struct layout_range {
 	layout_unit moved_x;
 	layout_unit moved_y;
 };
+
+/* The most UTF-16 units one field or separator of a date input shows. */
+#define LAYOUT_DATETIME_UNITS	16
+
+/* One field (by its index, -1 for a separator) of a date or time input as it is drawn: its text and its place from the content box's left. */
+struct layout_datetime_part {
+	int field;
+	uint16_t units[LAYOUT_DATETIME_UNITS];
+	size_t length;
+	layout_unit x;
+	layout_unit width;
+	layout_unit pad;
+};
+
+/*
+ * Where the content of a date or time input goes (layout_control_datetime), which its size, its painting and the place
+ * of a press share: the fields and separators, the part of the box they show in, and the picker's indicator.
+ */
+struct layout_datetime {
+	struct layout_datetime_part parts[DOM_DATETIME_PIECE_MAX];
+	int count;
+	/* The width the fields show in, from the content box's left (they are cut there), and their line. */
+	layout_unit clip_width;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	/* The indicator: whether it is drawn, a clock (a time) or a calendar, its square in the content box and its color. */
+	int icon_drawn;
+	int icon_clock;
+	layout_unit icon_x;
+	layout_unit icon_y;
+	layout_unit icon_size;
+	uint32_t icon_color;
+	/* The size the content takes of itself. */
+	layout_unit natural_width;
+	layout_unit natural_height;
+};
+
+/* Lays out the content of a date input's box; returns 0 with *edit, ENOENT for a box that is not one with fields, or an error. */
+int layout_control_datetime(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_datetime *edit);
 
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */

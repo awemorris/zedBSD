@@ -162,6 +162,8 @@ const char css_user_agent_sheet[] =
 	" background-color: ButtonFace; box-sizing: border-box; cursor: default; }\n"
 	"input[type=file], input[type=date], input[type=datetime-local],"
 	" input[type=month], input[type=week], input[type=time] { cursor: default; }\n"
+	"input[type=date], input[type=datetime-local], input[type=month], input[type=week], input[type=time] {"
+	" padding: 0; padding-inline-start: 1px; font-family: monospace; }\n"
 	"select { border: 1px outset light-dark(#767676, #858585); background-color: Field; box-sizing: border-box; cursor: default; }\n"
 	"label { cursor: default; }\n"
 	"optgroup { font-weight: bolder; }\n"

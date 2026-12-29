@@ -134,6 +134,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_METER_WORST 23
 /* The hint an empty text field or textarea shows. */
 #define CSS_PSEUDO_ELEMENT_PLACEHOLDER 24
+/* The indicator of a date or time input, which opens its picker. */
+#define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1

@@ -213,6 +213,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "-webkit-scrollbar-track-piece", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-resizer", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_SCROLLBAR },
 	{ "-webkit-input-placeholder", CSS_PSEUDO_ELEMENT_PLACEHOLDER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
+	{ "-webkit-calendar-picker-indicator", CSS_PSEUDO_ELEMENT_CALENDAR_PICKER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-slider-thumb", CSS_PSEUDO_ELEMENT_SLIDER_THUMB, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-slider-runnable-track", CSS_PSEUDO_ELEMENT_SLIDER_TRACK, PARSER_FORM_NAME, PARSER_AFTER_ACTION },
 	{ "-webkit-progress-inner-element", CSS_PSEUDO_ELEMENT_PROGRESS_INNER, PARSER_FORM_NAME, PARSER_AFTER_ACTION },

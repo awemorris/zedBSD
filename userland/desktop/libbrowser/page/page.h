@@ -2171,6 +2171,17 @@ int page_range_touch_move(struct page *page, struct page_pointer_state *state, c
 int page_range_touch_up(struct page *page, struct page_pointer_state *state);
 unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+
+/*
+ * The fields of a date or time input (datetime.c): their keys, Tab among them, the field a focus or a press makes
+ * current, and the end of typing when the focus leaves them.
+ */
+int page_datetime_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_datetime_tab(struct page *page, int backward, int *moved);
+void page_datetime_enter(struct page *page, struct dom_element *element, int backward);
+int page_datetime_leave(struct page *page, struct dom_element *element);
+int page_datetime_finish(struct page *page, struct dom_element *element);
+int page_datetime_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int *taken);
 int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
