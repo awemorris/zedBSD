@@ -49,6 +49,7 @@
 
 #include "page/page.h"
 #include "text/emoji.h"
+#include "userland/desktop/artwork/compose.h"
 
 #include <errno.h>
 #include <float.h>
@@ -2658,7 +2659,8 @@ form_edit_key(
  * Shows the text an input method composes in a control (page_compose): it
  * stands in the value, in place of what was composed before or else of what is
  * selected, with its cursor and its chosen part selected. The page hears of
- * it between the keydown and keyup of the key an input method takes.
+ * it between the keydown and keyup of the key an input method takes.  A
+ * cursor of KA_COMPOSE_BARE is at begin, in text composed bare.
  */
 static int
 form_compose(
@@ -2680,8 +2682,16 @@ form_compose(
 	size_t end;
 	int found;
 	int caret;
+	int bare;
 	int differs;
 	int error;
+
+	/* Text composed bare has its cursor at begin. */
+	bare = 0;
+	if (begin >= 0 && cursor == KA_COMPOSE_BARE) {
+		cursor = begin;
+		bare = 1;
+	}
 
 	/* The text as UTF-16, without line breaks (it shows on one line). */
 	control = dom_control_of(element);
@@ -2727,9 +2737,10 @@ form_compose(
 		return error;
 	}
 
-	/* Whether the cursor shows is only drawn: a change of it alone tells the page nothing. */
-	if (control->compose_caret != caret) {
+	/* Whether the cursor shows, and whether the text is bare, are only drawn: a change of them alone tells the page nothing. */
+	if (control->compose_caret != caret || control->compose_bare != bare) {
 		control->compose_caret = caret;
+		control->compose_bare = bare;
 		page->focus_generation++;
 	}
 

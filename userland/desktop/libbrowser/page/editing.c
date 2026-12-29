@@ -26,10 +26,11 @@
  * selected text), compositionupdate, beforeinput, then the DOM takes the
  * text in place of what was composed before (of what was selected, the
  * first time) with the input method's cursor, and input.  The composed
- * text is in the DOM, underlined; beforeinput of a composition cannot be
- * canceled.  A commit also offers textInput before the DOM, and ends in
- * compositionend; no text ends the composing and takes the text out.  A
- * press inside the host composed in ends the composition.  The composition
+ * text is in the DOM, on its grounds or underlined (neither when composed
+ * bare); beforeinput of a composition cannot be canceled.  A commit also
+ * offers textInput before the DOM, and ends in compositionend; no text ends
+ * the composing and takes the text out.  A press inside the host composed in
+ * ends the composition.  The composition
  * ends once, with the text last told, which stays in the DOM, when the focus
  * leaves the host, the view loses the focus, the page is put away or the
  * host stops being editable; a host taken out of the document, or one in a
@@ -345,7 +346,8 @@ page_editing_context(
  * Puts the text an input method composes into the focused editing host (an
  * empty text ends the composition); begin and cursor are the byte offsets of
  * its cursor, begin -1 when it is a caret and cursor -1 at the text's end.
- * Nothing without a host.
+ * A cursor of KA_COMPOSE_BARE is at begin, in text composed bare.  Nothing
+ * without a host.
  */
 int
 page_editing_compose(
@@ -361,12 +363,20 @@ page_editing_compose(
 	int differs;
 	int same;
 	int caret;
+	int bare;
 	int error;
 
 	/* Only an editing host composes. */
 	host = page_editing_host(page);
 	if (host == NULL)
 		return 0;
+
+	/* Text composed bare has its cursor at begin. */
+	bare = 0;
+	if (begin >= 0 && cursor == KA_COMPOSE_BARE) {
+		cursor = begin;
+		bare = 1;
+	}
 
 	/* The text as UTF-16, on one line. */
 	error = page_text_units(text, 0, &composed);
@@ -385,10 +395,11 @@ page_editing_compose(
 		return error;
 	}
 
-	/* The input method's cursor shows unless it hides it or a part is chosen; that alone is only drawn. */
+	/* The input method's cursor shows unless it hides it or a part is chosen; that, and whether the text is bare, are only drawn. */
 	caret = cursor >= 0 && !(begin >= 0 && from < to);
-	if (page->editing.caret != caret) {
+	if (page->editing.caret != caret || page->editing.bare != bare) {
 		page->editing.caret = caret;
+		page->editing.bare = bare;
 		page->focus_generation++;
 	}
 
@@ -874,7 +885,8 @@ page_editing_host_of_node(
  * the text's colour, then those of the chosen part over that part.  None
  * while the view has not its program's focus, or when the text is not in one
  * text node, its colour does not show, or it takes more marks than a tree
- * keeps; the composed text is then underlined (page_paint_editing).
+ * keeps; the composed text is then underlined (page_paint_editing).  None
+ * of text composed bare, which is not underlined either.
  */
 void
 page_compose_marks(
@@ -904,10 +916,10 @@ page_compose_marks(
 	int seen;
 	int light;
 
-	/* Nothing marked until the composed text is found. */
+	/* Nothing marked until the composed text is found, and nothing of text composed bare. */
 	tree->mark_count = 0;
 	tree->composition_marked = 0;
-	if (!page->window_focused || !page->editing.composing)
+	if (!page->window_focused || !page->editing.composing || page->editing.bare)
 		return;
 
 	/* The composed text of the document's window, in one text node. */
@@ -1288,9 +1300,9 @@ page_paint_editing(
 	if (!page->window_focused)
 		return 0;
 
-	/* The line under what is composed, unless it shows on its grounds. */
+	/* The line under what is composed, unless it shows on its grounds or bare. */
 	marked = tree->composition_marked;
-	if (page->editing.composing && !marked) {
+	if (page->editing.composing && !marked && !page->editing.bare) {
 		found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
 		if (found) {
 			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1);

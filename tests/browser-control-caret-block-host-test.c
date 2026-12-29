@@ -113,6 +113,7 @@ static void pump(double duration);
 static int wait_target(int wanted, double limit_ms);
 static size_t count_red(unsigned *lowest, unsigned *highest);
 static size_t count_red_pixels(void);
+static size_t count_ground_pixels(void);
 
 /*
  * The page every case loads: its controls, then a script that focuses the
@@ -712,6 +713,29 @@ test_composing(void)
 	truth("composing-host-line-end", found && block.width > EM - 0.1f && block.width < EM + 0.1f && count_lines() == 0);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 
+	/* Text composed bare (its end is -2) keeps the block over the next character, on no ground. */
+	load(FIELD "value=abc>", "steps=[function(){at(1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_compose(view, "k", 1, -2);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-field-bare", found && block.width > 9.0f && block.width < 10.2f && block.x > 18.0f && count_lines() == 0 &&
+	      strstr(dump_now, "#ffb6d2f5") == NULL);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load(HOST ">abc</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_compose(view, "k", 1, -2);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-host-bare", found && block.width > 9.0f && block.width < 10.2f && block.x > 18.0f && count_lines() == 0 &&
+	      strstr(dump_now, "#ffb6d2f5") == NULL);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
 	/* Before a full-width character the block is its width. */
 	load(FIELD "value='a\xe6\x9c\xac'>", "steps=[function(){at(1)}];");
 	named("F2");
@@ -897,6 +921,9 @@ test_remote(
 	size_t direct;
 	size_t kana;
 	size_t composing;
+	size_t grounded;
+	size_t bare;
+	size_t ungrounded;
 	size_t back;
 	size_t switched;
 	size_t navigated;
@@ -933,6 +960,11 @@ test_remote(
 	(void)browser_view_compose(view, "\xe3\x81\x8b", 3, 3);
 	pump(800.0);
 	composing = count_red(&low, &high);
+	grounded = count_ground_pixels();
+	(void)browser_view_compose(view, "k", 1, -2);
+	pump(800.0);
+	bare = count_red(&low, &high);
+	ungrounded = count_ground_pixels();
 	(void)browser_view_compose(view, "", -1, -1);
 	pump(800.0);
 	mode(BROWSER_TEXT_MODE_DIRECT);
@@ -942,6 +974,9 @@ test_remote(
 	truth("remote-direct-line", target == 1 && direct > 0U && direct < 60U);
 	truth("remote-kana-block", kana > direct * 3U);
 	truth("remote-composing-block", composing > direct * 3U);
+	printf("  remote ground pixels composed %zu bare %zu (red %zu)\n", grounded, ungrounded, bare);
+	truth("remote-composing-ground", grounded > 0U);
+	truth("remote-bare", bare > direct * 3U && ungrounded == 0U);
 	truth("remote-back", back == direct);
 
 	/* Switching to kana while the parent has the focus, then clicking into the frame: the frame gets the block. */
@@ -1015,6 +1050,31 @@ count_red_pixels(void)
 	found = count_red(&low, &high);
 
 	/* Reports the count. */
+	return found;
+}
+
+/* Counts the pixels of the light ground of composed text in the view as drawn now. */
+static size_t
+count_ground_pixels(void)
+{
+	static uint32_t pixels[VIEW_WIDTH * VIEW_HEIGHT];
+	size_t found;
+	size_t index;
+	int error;
+
+	/* The picture of the view. */
+	error = browser_view_draw_pixels(view, pixels, VIEW_WIDTH, VIEW_HEIGHT, VIEW_WIDTH * 4U);
+	if (error != 0)
+		return 0;
+
+	/* Each pixel of the ground's color. */
+	found = 0;
+	for (index = 0; index < VIEW_WIDTH * VIEW_HEIGHT; index++) {
+		if ((pixels[index] & 0x00ffffffU) == 0x00b6d2f5U)
+			found++;
+	}
+
+	/* Succeeded: how many there are. */
 	return found;
 }
 
