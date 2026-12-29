@@ -2126,10 +2126,12 @@ input_click_control(
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 
-	/* A video with controls plays, pauses or goes to a time (ws121-p006). */
+	/* A media element with controls plays, pauses, seeks or absorbs clicks on its UI. */
 	handled = page_media_click(page, (struct dom_element *)node, x, y);
-	if (handled)
+	if (handled) {
+		*activated = 1;
 		return 0;
+	}
 
 	/* Its activation as a control, or that of the button it is in (nothing for another element). */
 	error = input_click_activate(page, (struct dom_element *)node, href, found, activated);
@@ -2186,9 +2188,12 @@ input_click_follow(
 	struct dom_node *target,
 	struct dom_node *anchor,
 	int frames_only,
+	int x,
+	int y,
 	int *handled)
 {
 	struct wb_buffer href;
+	int media_handled;
 	int activated;
 	int found;
 	int error;
@@ -2200,8 +2205,11 @@ input_click_follow(
 		return 0;
 	*handled = 1;
 
-	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
+	/* A media element or form control in an iframe's document does what it does there. */
 	if (target->document != page->document) {
+		media_handled = page_media_click(page, (struct dom_element *)target, x, y);
+		if (media_handled)
+			return 0;
 		wb_buffer_init(&href);
 		error = input_click_activate(page, (struct dom_element *)target, &href, &found, &activated);
 		wb_buffer_release(&href);
@@ -2264,7 +2272,7 @@ input_click_run(
 	int error;
 
 	/* A click in an iframe's document is that document's. */
-	error = input_click_follow(page, blank ? NULL : target, anchor, 1, &found);
+	error = input_click_follow(page, blank ? NULL : target, anchor, 1, x, y, &found);
 	if (error != 0 || found)
 		return error;
 
@@ -4567,6 +4575,12 @@ input_focusable_kind(
 	/* A link or an image map's area with an href. */
 	if (element->tag == DOM_TAG_A || element->tag == DOM_TAG_AREA) {
 		present = input_has_attribute(page, element, "href", &attribute);
+		return present;
+	}
+
+	/* An <audio> or <video> with controls is focusable in the sequential focus order. */
+	if (element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_VIDEO) {
+		present = input_has_attribute(page, element, "controls", &attribute);
 		return present;
 	}
 
