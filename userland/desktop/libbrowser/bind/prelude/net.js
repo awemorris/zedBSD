@@ -11,7 +11,8 @@
 // which still has the whole body (the parts are its start); the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
 // for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
-// cancel(id) drops it, eventSources(delta) counts the window's EventSource objects that are not closed,
+// cancel(id) drops it, eventSources(delta) counts the window's EventSource and WebSocket objects that are not closed,
+// socketOpen(url, protocols, callback) and socketDrop(id) are WebSocket's connections (bind/websocket.c),
 // refusedError is the callback's error of a request a policy refused, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
 // objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
@@ -1648,6 +1649,217 @@
     Object.setPrototypeOf(EventSource, SAFE_EVENT_TARGET);
     tag(EventSource, 'EventSource');
     def(g, 'EventSource', EventSource);
+  })();
+
+  // ---- WebSocket (the WebSockets standard): a connection the host carries (bind/websocket.c); native.socketOpen starts
+  // it and calls back its news.  Each news is a task of the network's own, so microtasks run between two of them.  An open
+  // socket keeps its page from being kept for the history (counted with the EventSource objects).
+  (function () {
+    var WHERE = "Failed to construct 'WebSocket': ", ON_CLOSE = "Failed to execute 'close' on 'WebSocket': ";
+    var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
+    // The news of native.socketOpen's callback.
+    var NEWS_OPEN = 0, NEWS_FAILED = 5, NEWS_CLOSED = 6;
+    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,
+        MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,
+        CONSOLE_WARN = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.warn) : null;
+    // CloseEvent is put on the global object after this code runs, so the first socket takes it.
+    var closeEvent = null;
+    function stateOf(self) {
+      var s = WEAK_MAP_GET(STATES, self);
+      if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    // A task of the socket's own: the events it queues run in the order they were queued.
+    function queue(run) { SET_TIMEOUT(run, 0); }
+    // The socket stops counting once, when it closes.
+    function release(s) {
+      if (!s.counted) return;
+      s.counted = false;
+      native.eventSources(-1);
+    }
+    // A subprotocol as a message writes it: what is not printable ASCII as \uXXXX.
+    function printable(text) {
+      var i, c, hex, out = '';
+      for (i = 0; i < text.length; i++) {
+        c = STRING_CHAR_CODE_AT(text, i);
+        if (c >= 0x20 && c <= 0x7e) { out += STRING_SLICE(text, i, i + 1); continue; }
+        hex = STRING_UPPER(REFLECT_APPLY(SAFE_NUMBER.prototype.toString, c, [16]));
+        out += '\\u' + STRING_SLICE('000', 0, 4 - hex.length) + hex;
+      }
+      return out;
+    }
+    // The subprotocols a constructor's second argument gives: none, the strings of an iterable, or one string.
+    function protocolList(value) {
+      var list = [], method, iterator, step;
+      if (value === undefined) return list;
+      if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+        method = value[SYMBOL_ITERATOR];
+        if (typeof method === 'function') {
+          iterator = REFLECT_APPLY(method, value, []);
+          for (;;) {
+            step = iterator.next();
+            if (step.done) return list;
+            list[list.length] = SAFE_STRING(step.value);
+          }
+        }
+      }
+      list[0] = SAFE_STRING(value);
+      return list;
+    }
+    // The subprotocols as the handshake asks them ("a, b"): each a token, none twice.
+    function joinProtocols(list) {
+      var i, j, joined = '';
+      for (i = 0; i < list.length; i++) {
+        if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, list[i]))
+          throw new SAFE_DOM_EXCEPTION(WHERE + "The subprotocol '" + printable(list[i]) + "' is invalid.", 'SyntaxError');
+        for (j = 0; j < i; j++) {
+          if (list[j] === list[i]) throw new SAFE_DOM_EXCEPTION(WHERE + "The subprotocol '" + printable(list[i]) + "' is duplicated.", 'SyntaxError');
+        }
+        joined += (i === 0 ? '' : ', ') + list[i];
+      }
+      return joined;
+    }
+    // The URL a socket goes to: resolved against the page's base, http as ws and https as wss, with no fragment.
+    function socketURL(text) {
+      var address, href, protocol, at;
+      try { address = new SAFE_URL(text, apiBase()); } catch (e) {
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL '" + text + "' is invalid.", 'SyntaxError');
+      }
+      href = URL_HREF(address);
+      protocol = URL_PROTOCOL(address);
+      if (protocol === 'http:') href = 'ws:' + STRING_SLICE(href, 5);
+      else if (protocol === 'https:') href = 'wss:' + STRING_SLICE(href, 6);
+      else if (protocol !== 'ws:' && protocol !== 'wss:')
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '" + STRING_SLICE(protocol, 0, protocol.length - 1) + "' is not allowed.", 'SyntaxError');
+      at = STRING_INDEX_OF(href, '#');
+      if (at >= 0)
+        throw new SAFE_DOM_EXCEPTION(WHERE + "The URL contains a fragment identifier ('" + STRING_SLICE(href, at + 1) + "'). Fragment identifiers are not allowed in WebSocket URLs.", 'SyntaxError');
+      return href;
+    }
+    // The bytes a string is as UTF-8 (an unpaired surrogate is U+FFFD).
+    function utf8Size(text) {
+      var i, c, d, size = 0;
+      for (i = 0; i < text.length; i++) {
+        c = STRING_CHAR_CODE_AT(text, i);
+        if (c < 0x80) size += 1;
+        else if (c < 0x800) size += 2;
+        else if (c >= 0xd800 && c < 0xdc00 && i + 1 < text.length) {
+          d = STRING_CHAR_CODE_AT(text, i + 1);
+          if (d >= 0xdc00 && d < 0xe000) { size += 4; i++; } else size += 3;
+        } else size += 3;
+      }
+      return size;
+    }
+    // WebIDL's [Clamp] unsigned short: NaN is 0, and halves round to even.
+    function clampShort(value) {
+      var x = SAFE_NUMBER(value), low, rest;
+      if (x !== x || x <= 0) return 0;
+      if (x >= 65535) return 65535;
+      low = MATH_FLOOR(x);
+      rest = x - low;
+      if (rest > 0.5 || (rest === 0.5 && low % 2 !== 0)) low++;
+      return low;
+    }
+    // The socket is over: an error first when it failed, then close.
+    function closed(s, code, reason, clean) {
+      s.id = 0;
+      if (s.state === CLOSED) return;
+      s.state = CLOSED;
+      release(s);
+      if (s.failed) native.fire(s.socket, new SAFE_EVENT('error'), 'error');
+      native.fire(s.socket, new closeEvent('close', { __proto__: null, code: code, reason: reason, wasClean: clean }), 'close');
+    }
+    // Hears the news of a socket's connection.
+    function hear(s, kind, data, code, clean) {
+      if (kind === NEWS_OPEN) {
+        if (s.state !== CONNECTING) return;
+        s.state = OPEN;
+        s.protocol = data;
+        native.fire(s.socket, new SAFE_EVENT('open'), 'open');
+      } else if (kind === NEWS_FAILED) {
+        s.failed = true;
+      } else if (kind === NEWS_CLOSED) {
+        closed(s, code, data, clean !== 0);
+      }
+    }
+    function WebSocket(url) {
+      var self, s, text, protocols, address, id;
+      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');
+      text = SAFE_STRING(url);
+      protocols = protocolList(arguments[1]);
+      address = socketURL(text);
+      protocols = protocols.length === 0 ? undefined : joinProtocols(protocols);
+      if (closeEvent === null) closeEvent = g.CloseEvent;
+      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
+      s = { socket: self, url: address, state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: true };
+      WEAK_MAP_SET(STATES, self, s);
+      native.eventSources(1);
+      id = native.socketOpen(address, protocols, function (kind, data, code, clean) { hear(s, kind, data, code, clean); });
+      if (id > 0) s.id = id;
+      else if (id < 0) {
+        // Refused by a policy: an error, and no close.
+        s.state = CLOSED;
+        release(s);
+        queue(function () { native.fire(self, new SAFE_EVENT('error'), 'error'); });
+      }
+      return self;
+    }
+    var proto = OBJECT_CREATE(SAFE_EVENT_TARGET.prototype);
+    function getter(name, get) {
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, get: get, enumerable: true, configurable: true });
+    }
+    getter('url', function () { return stateOf(this).url; });
+    getter('readyState', function () { return stateOf(this).state; });
+    getter('bufferedAmount', function () { return stateOf(this).buffered; });
+    ownHandlers(proto, ['open', 'error', 'close']);
+    getter('extensions', function () { stateOf(this); return ''; });
+    getter('protocol', function () { return stateOf(this).protocol; });
+    ownHandlers(proto, ['message']);
+    OBJECT_DEFINE_PROPERTY(proto, 'binaryType', { __proto__: null,
+      get: function () { return stateOf(this).binaryType; },
+      set: function (value) {
+        var s = stateOf(this), type = SAFE_STRING(value);
+        if (type === 'blob' || type === 'arraybuffer') s.binaryType = type;
+        else if (CONSOLE_WARN !== null) CONSOLE_WARN(SAFE_CONSOLE, "The provided value '" + type + "' is not a valid enum value of type BinaryType.");
+      },
+      enumerable: true, configurable: true });
+    ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (name, i) {
+      OBJECT_DEFINE_PROPERTY(WebSocket, name, { __proto__: null, value: i, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });
+    });
+    def(proto, 'close', { close() {
+      var s = stateOf(this), code = arguments[0], reason = arguments[1];
+      if (code !== undefined) code = clampShort(code);
+      if (reason !== undefined) {
+        reason = SAFE_STRING(reason);
+        if (code === undefined) code = 0;
+      }
+      if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999))
+        throw new SAFE_DOM_EXCEPTION(ON_CLOSE + 'The close code must be either 1000, or between 3000 and 4999. ' + code + ' is neither.', 'InvalidAccessError');
+      if (reason !== undefined && utf8Size(reason) > 123)
+        throw new SAFE_DOM_EXCEPTION(ON_CLOSE + 'The close reason must not be greater than 123 UTF-8 bytes.', 'SyntaxError');
+      if (s.state === CONNECTING) {
+        // The connection is let go, and the socket fails in a task.
+        if (s.id !== 0) native.socketDrop(s.id);
+        s.id = 0;
+        s.state = CLOSING;
+        s.failed = true;
+        queue(function () { closed(s, 1006, '', false); });
+      } else if (s.state === OPEN) {
+        s.state = CLOSING;
+      }
+    } }.close);
+    def(proto, 'send', { send(data) {
+      var s = stateOf(this);
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+      if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
+    } }.send);
+    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: WebSocket, writable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(WebSocket, 'prototype', { __proto__: null, value: proto, writable: false });
+    Object.setPrototypeOf(WebSocket, SAFE_EVENT_TARGET);
+    tag(WebSocket, 'WebSocket');
+    def(g, 'WebSocket', WebSocket);
   })();
 
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)

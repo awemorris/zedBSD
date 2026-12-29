@@ -124,6 +124,8 @@
 /*
  * A request's states.  LOADER_EXCHANGING is a request whose stream an
  * HTTP/2 connection (a link) carries: it has no socket of its own.
+ * LOADER_CHANNEL is a WebSocket whose opening the server accepted: its
+ * connection carries frames until it closes (loader-ws.c).
  */
 enum loader_state {
 	LOADER_READY,
@@ -134,6 +136,7 @@ enum loader_state {
 	LOADER_SENDING,
 	LOADER_RECEIVING,
 	LOADER_EXCHANGING,
+	LOADER_CHANNEL,
 	LOADER_ENDED
 };
 
@@ -329,6 +332,23 @@ struct loader_decode {
 	size_t handed;
 	size_t body_start;
 	struct wb_buffer pending;
+};
+
+/*
+ * What a request that opens a WebSocket keeps (a request's channel; NULL
+ * for any other): the Origin it names, the subprotocols asked (NULL for
+ * none), the key of the handshake, whether the server accepted it (the
+ * client was told then), and, under the loader's lock, the news for the
+ * client, first to last, which its dispatch takes (net_request_take_socket).
+ * All but the news is the network thread's once the request is handed over.
+ */
+struct loader_socket {
+	char *origin;
+	char *protocols;
+	char key[25];
+	int opened;
+	struct net_socket_event *news;
+	struct net_socket_event *news_last;
 };
 
 /*
@@ -560,6 +580,8 @@ struct net_request {
 	size_t sent_told;
 	size_t given_sent;
 	int given_sent_moved;
+	/* The WebSocket it opens (NULL for any other request). */
+	struct loader_socket *channel;
 };
 
 /*
@@ -710,6 +732,9 @@ struct net_loader {
  *   their order, until one has to wait again.
  */
 uint64_t loader_clock(void);
+int loader_lines_next(const char **cursor, const char *name, size_t name_length, const char **value, size_t *length);
+int loader_lines_token(const char *lines, const char *name, const char *token);
+int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, const struct net_socket_open *channel, struct net_request **request);
 int loader_begin(struct net_request *request);
 void loader_heard(struct net_request *request, const unsigned char *raw, size_t length);
 int loader_finish(struct net_request *request);
@@ -738,9 +763,29 @@ void loader_release_waiters(struct net_loader *loader, const char *key);
  * loader_progress_release: lets go of what a request keeps for it.
  */
 int loader_progress(struct net_request *request, size_t body_start);
+void loader_progress_queue(struct net_request *request, struct net_loader_client *client);
 void loader_progress_sent(struct net_request *request, size_t sent);
 int loader_progress_reset(struct net_request *request);
 void loader_progress_release(struct net_request *request);
+
+/*
+ * What loader-ws.c does for loader.c (the network thread calls them; the
+ * channel is the request's).
+ *
+ * loader_ws_open: makes the channel of a new request, with the key of its
+ *   handshake; 0 or why not.
+ * loader_ws_prepare: writes the request that opens the WebSocket.
+ * loader_ws_answer: judges the head of the server's answer; 0 (the
+ *   connection carries frames from now on) or why the opening failed, told
+ *   in the request's reason.
+ * loader_ws_step: moves the frames of an open WebSocket on.
+ * loader_ws_release: lets go of the channel.
+ */
+int loader_ws_open(struct net_request *request, const struct net_socket_open *open);
+int loader_ws_prepare(struct net_request *request, struct wb_buffer *out);
+int loader_ws_answer(struct net_request *request);
+int loader_ws_step(struct net_request *request);
+void loader_ws_release(struct net_request *request);
 
 /*
  * What loader-h2.c does for loader.c (the network thread calls them).

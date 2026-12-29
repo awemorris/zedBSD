@@ -1513,6 +1513,8 @@ struct page {
 	struct page_modules modules;
 	struct wb_vector frame_modules;
 	struct wb_vector fetches;
+	/* The WebSockets of its scripts that are not over (socket.c). */
+	struct wb_vector sockets;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
 	/* The locations of the CORS scripts the view is still fetching for the parse, which have no entry there yet (char *). */
@@ -2189,6 +2191,13 @@ int page_before_unload(struct page *page);
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
+/* What a script's connection is asked of (script.c): whether window's connect-src refuses a location, and the origin its request is made from. */
+int page_connect_refused(struct bind_window *window, const char *location, const char *reached);
+int page_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
+/* The page's WebSockets (socket.c): bind_host.socket_open and socket_drop, and every socket dropped as the page goes. */
+int page_socket_open(void *context, struct bind_window *window, const char *url, const char *protocols, bind_socket_told told, void *told_context, void **handle);
+void page_socket_drop(void *context, void *handle);
+void page_sockets_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);
 void page_script_left_move(struct script_left *from, struct script_left *to, struct net_loader_client *client);

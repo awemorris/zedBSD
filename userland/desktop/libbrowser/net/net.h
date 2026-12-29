@@ -361,6 +361,31 @@ struct net_timing {
 typedef void (*net_request_done)(void *context, struct net_request *request);
 
 /*
+ * What a WebSocket's opening asks: its URL (ws or wss), the origin its
+ * Origin line names ("null" for an opaque one), the subprotocols asked
+ * ("a, b"; NULL for none), and what its SameSite cookies are judged by (as
+ * struct net_send's cookie_site and cookie_initiator).
+ */
+struct net_socket_open {
+	const char *url;
+	const char *origin;
+	const char *protocols;
+	const char *cookie_site;
+	const char *cookie_initiator;
+};
+
+/* The news of a WebSocket, in the order they came: the server accepted it (the bytes are the subprotocol it chose). */
+#define NET_SOCKET_OPEN		1
+
+/* One news of a WebSocket, with the bytes it brought. */
+struct net_socket_event {
+	struct net_socket_event *next;
+	int kind;
+	size_t amount;
+	struct wb_buffer bytes;
+};
+
+/*
  * A request's progress callback: called, from the same dispatch, any number
  * of times (or never) before the callback of its end, with the same context,
  * while the response of a request still goes on.  net_request_take_progress
@@ -544,6 +569,18 @@ void net_progress_init(struct net_progress *progress);
 void net_progress_release(struct net_progress *progress);
 /* Moves what a response is so far to the caller's, in the progress callback of the request (the request keeps nothing of it). */
 void net_request_take_progress(struct net_request *request, struct net_progress *progress);
+/*
+ * Starts a WebSocket of a client (loader-ws.c): news is called, from the
+ * client's dispatch, when there is news for net_request_take_socket, and done
+ * once when the connection is over, however it ended.  A request that cannot
+ * even start fails here.
+ */
+int net_loader_client_open_socket(struct net_loader_client *client, const struct net_socket_open *open, net_request_done done, net_request_progress news, void *context, struct net_request **request);
+/* The first of a WebSocket's news, the caller's to free (net_socket_event_free); NULL when none waits. */
+struct net_socket_event *net_request_take_socket(struct net_request *request);
+void net_socket_event_free(struct net_socket_event *event);
+/* Tells whether the server accepted a WebSocket, for its client's thread. */
+int net_request_socket_opened(struct net_request *request);
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);

@@ -8507,6 +8507,7 @@ bind_environment_release(
 
 	/* Each remaining host request has already been cancelled by the page. */
 	bind_requests_release(window);
+	bind_sockets_release(window);
 
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);
