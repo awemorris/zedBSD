@@ -4686,9 +4686,9 @@ list_border_image_length(
 	if (length->unit == CSS_UNIT_NUMBER)
 		return length->value * (float)border;
 
-	/* A part of the border image area. */
-	if (length->unit == CSS_UNIT_PERCENT)
-		return length->value / 100.0f * whole;
+	/* A part of the border image area: a percentage with the pixels a calc() adds, or a kept min(), max() or clamp(). */
+	if (css_length_relative(length))
+		return (float)layout_length_percent((layout_unit)whole, length);
 
 	/* A calculation whose percentages are of that area. */
 	if (css_length_relative(length))
