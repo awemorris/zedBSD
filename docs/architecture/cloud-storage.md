@@ -93,7 +93,8 @@ removals against inside operations, and replacement targets; `cl_order_early`
 guards coalescing against intervening dependencies; and `cl_order_join` merges
 compatible queued edits (including blocked edits when `CL_JOIN_STUCK` is set
 while preserving up to `CL_SENT_MAX` prior `sent` snapshots under
-`CL_JOIN_SENT`).
+`CL_JOIN_SENT`).  A later content that names a parent or a name brings the thing
+there.
 
 An object hides one replacement target at a time, so a target must not depend
 on a change that is joined, replaced or dropped later: before `cl_engine_add`
