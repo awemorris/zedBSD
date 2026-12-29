@@ -62,7 +62,8 @@ struct opener_post_node {
  * window permanently.  ring and context are NULL while state is RESERVED.
  * held suppresses delivery until the published document is shown.  post_head,
  * post_tail, post_count, and post_bytes hold the FIFO queue of post parcels;
- * has_nav and nav hold at most one pending navigation parcel.
+ * has_nav and nav hold at most one pending navigation parcel, whose bytes are
+ * not counted in post_bytes.
  */
 struct opener_window {
 	uint64_t number;
@@ -87,7 +88,8 @@ struct opener_window {
  *
  * lock protects windows, next_number, next_group, and total_bytes.
  * next_number and next_group start at 1 and only increase on successful
- * row insertion.  total_bytes is the sum of post_bytes across all rows.
+ * row insertion.  total_bytes is the sum, across all rows, of post_bytes and
+ * of the bytes of the remembered navigation.
  */
 struct view_openers {
 	struct wb_mutex lock;
@@ -103,6 +105,8 @@ static struct opener_window *opener_find_other(struct view_openers *openers, con
 static void opener_remove(struct view_openers *openers, const struct opener_window *window);
 static void opener_count_waiting(struct view_openers *openers, uint64_t creator, size_t *creator_waiting, size_t *total_waiting);
 static struct opener_post_node *opener_detach_posts(struct view_openers *openers, struct opener_window *window);
+static int opener_detach_nav(struct view_openers *openers, struct opener_window *window, struct opener_parcel *parcel);
+static int opener_nav_fits(const struct view_openers *openers, const struct opener_window *target, size_t bytes);
 static int opener_post_fits(const struct view_openers *openers, const struct opener_window *target, size_t bytes);
 static void opener_parcel_free(const struct opener_parcel *parcel);
 static void opener_posts_free(struct opener_post_node *head);
@@ -283,12 +287,7 @@ opener_leave(
 	window = opener_row_of(openers, context);
 	if (window != NULL) {
 		trash_posts = opener_detach_posts(openers, window);
-		if (window->has_nav) {
-			trash_nav = window->nav;
-			has_trash_nav = 1;
-			window->has_nav = 0;
-			memset(&window->nav, 0, sizeof(window->nav));
-		}
+		has_trash_nav = opener_detach_nav(openers, window, &trash_nav);
 		opener_remove(openers, window);
 	}
 
@@ -406,12 +405,7 @@ opener_drop(
 	window = opener_find_reserved(openers, number);
 	if (window != NULL) {
 		trash_posts = opener_detach_posts(openers, window);
-		if (window->has_nav) {
-			trash_nav = window->nav;
-			has_trash_nav = 1;
-			window->has_nav = 0;
-			memset(&window->nav, 0, sizeof(window->nav));
-		}
+		has_trash_nav = opener_detach_nav(openers, window, &trash_nav);
 		opener_remove(openers, window);
 	}
 
@@ -636,7 +630,9 @@ opener_post(
  *
  * At most one pending navigation is retained per target row; a newer call
  * replaces and releases the earlier navigation outside the lock.  Accepted
- * when the target is RESERVED, OPENING, or LIVE.  Returns 0 or ENOENT.
+ * when the target is RESERVED, OPENING, or LIVE, and its bytes fit within the
+ * instance limit in place of the earlier navigation's.  Returns 0, ENOENT, or
+ * ENOBUFS; a refused call leaves the earlier navigation in place.
  */
 int
 opener_send(
@@ -650,6 +646,7 @@ opener_send(
 	struct opener_window *own;
 	struct opener_window *target;
 	int has_replaced;
+	int fits;
 	int error;
 
 	/* Requires a parcel descriptor. */
@@ -683,15 +680,19 @@ opener_send(
 		   target->state != OPENER_LIVE) {
 		error = ENOENT;
 	} else {
-		taken.sender = own->number;
-		taken.group = own->group;
-		if (target->has_nav) {
-			replaced = target->nav;
-			has_replaced = 1;
+		fits = opener_nav_fits(openers, target, taken.bytes);
+		if (!fits) {
+			error = ENOBUFS;
+		} else {
+			/* The navigation it replaces goes, and its bytes are counted out before the new ones. */
+			taken.sender = own->number;
+			taken.group = own->group;
+			has_replaced = opener_detach_nav(openers, target, &replaced);
+			target->nav = taken;
+			target->has_nav = 1;
+			openers->total_bytes += taken.bytes;
+			opener_ring_if_ready(target);
 		}
-		target->nav = taken;
-		target->has_nav = 1;
-		opener_ring_if_ready(target);
 	}
 
 	wb_mutex_unlock(&openers->lock);
@@ -757,15 +758,9 @@ opener_take(
 		/* Delivers the remembered navigation ahead of queued posts when its group matches. */
 		if (window->has_nav) {
 			if (window->nav.group == window->group) {
-				*parcel = window->nav;
-				window->has_nav = 0;
-				memset(&window->nav, 0, sizeof(window->nav));
-				found = 1;
+				found = opener_detach_nav(openers, window, parcel);
 			} else {
-				trash_nav = window->nav;
-				has_trash_nav = 1;
-				window->has_nav = 0;
-				memset(&window->nav, 0, sizeof(window->nav));
+				has_trash_nav = opener_detach_nav(openers, window, &trash_nav);
 			}
 		}
 
@@ -967,6 +962,51 @@ opener_detach_posts(
 
 	/* Succeeded: caller releases the returned chain outside the lock. */
 	return head;
+}
+
+/* Takes a row's remembered navigation out and off the instance's byte total (registry lock held); returns 1 with it, 0 when there is none. */
+static int
+opener_detach_nav(
+	struct view_openers *openers,
+	struct opener_window *window,
+	struct opener_parcel *parcel)
+{
+	/* A row without one leaves the parcel as it is. */
+	if (!window->has_nav)
+		return 0;
+
+	/* Moves the parcel out and counts its bytes off the instance total. */
+	*parcel = window->nav;
+	openers->total_bytes -= parcel->bytes;
+	window->has_nav = 0;
+	memset(&window->nav, 0, sizeof(window->nav));
+
+	/* Succeeded: the caller owns the parcel now. */
+	return 1;
+}
+
+/* Reports whether a navigation of bytes fits within the instance limit in place of the row's earlier one (registry lock held). */
+static int
+opener_nav_fits(
+	const struct view_openers *openers,
+	const struct opener_window *target,
+	size_t bytes)
+{
+	size_t used;
+
+	/* The earlier navigation goes when the new one is taken, so its bytes do not count. */
+	used = openers->total_bytes;
+	if (target->has_nav)
+		used -= target->nav.bytes;
+
+	/* Enforces the instance-wide byte limit without unsigned overflow. */
+	if (used > OPENER_INSTANCE_BYTES_MAX)
+		return 0;
+	if (bytes > OPENER_INSTANCE_BYTES_MAX - used)
+		return 0;
+
+	/* Succeeded: the navigation fits. */
+	return 1;
 }
 
 /* Reports whether a post of bytes fits within per-row and instance limits (registry lock held). */
