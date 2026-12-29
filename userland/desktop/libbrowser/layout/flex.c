@@ -5042,6 +5042,7 @@ flex_lay_sized(
 	layout_unit size;
 	int measured;
 	int align;
+	int measures;
 	int error;
 
 	/*
@@ -5116,8 +5117,12 @@ flex_lay_sized(
 	own->margin[CSS_BOTTOM].offset = 0;
 	align = flex_align_of(box, child);
 
-	/* An orthogonal item's physical width is its block size: a stretch makes it as wide as the container. */
-	if (align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP && own->width.unit == CSS_UNIT_AUTO &&
+	/*
+	 * An orthogonal item's physical width is its block size: a stretch makes it as wide as the container (not while the
+	 * container's own width is measured, which is no width to fill).
+	 */
+	measures = layout_measures_widths(tree);
+	if (!measures && box->width < LAYOUT_MEASURE_ROOM && align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP && own->width.unit == CSS_UNIT_AUTO &&
 	    !child->replaced && (own->writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
 	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    own->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && own->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
