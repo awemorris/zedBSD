@@ -57,6 +57,12 @@
 #define CONTROL_LINE_NORMAL	1
 #define CONTROL_LINE_FONT	2
 
+/* The most UTF-16 units of a chosen file's name a file input measures; a longer one keeps half of them from each end. */
+#define CONTROL_FILE_UNITS	1024
+
+/* The number of zero digits a file input is at least as wide as. */
+#define CONTROL_FILE_ZEROS	34
+
 /* How many rows on a walk over a list box's live options looks for an option's row (layout_list_row_match). */
 #define LIST_MATCH_AHEAD	64
 
@@ -105,6 +111,11 @@ static int control_datetime_widest(struct text_system *text, const struct text_f
 static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
 static size_t control_datetime_units(const char *utf8, uint16_t *units, size_t limit);
 static void control_datetime_icon(const struct layout_box *box, const struct dom_datetime *datetime, struct layout_datetime *edit, layout_unit *room, layout_unit *box_size);
+static int control_file_parts(struct text_system *text, const struct text_font *font, const struct dom_element *element, const struct layout_box *box, struct layout_file *file);
+static int control_file_fit(struct text_system *text, const struct text_font *font, struct wb_units *units, layout_unit room, layout_unit *width);
+static int control_file_join(const struct wb_units *units, size_t kept, struct wb_units *out);
+static size_t control_file_head(const struct wb_units *units, size_t head);
+static size_t control_file_tail(const struct wb_units *units, size_t tail);
 
 /*
  * Picks the font a form control measures, wraps, and draws its text with.
@@ -141,6 +152,7 @@ layout_control_measure(
 	struct layout_shown shown;
 	struct layout_range range;
 	struct layout_datetime edit;
+	struct layout_file choose;
 	const struct dom_datetime *datetime;
 	int dated;
 	layout_unit line;
@@ -221,6 +233,21 @@ layout_control_measure(
 			return 0;
 		}
 	}
+
+	/* A file input is as wide as its button and the words for nothing chosen (or wider), and as tall as its button. */
+	error = layout_control_file(tree, tree->text, box, &choose);
+	if (error == 0) {
+		box->natural_width = choose.natural_width;
+		box->natural_height = choose.button_height;
+		box->control_baseline = choose.baseline;
+		box->has_baseline = 1;
+		layout_file_release(&choose);
+		return 0;
+	}
+
+	/* Any other error than "not a file input" stops the measuring. */
+	if (error != ENOENT)
+		return error;
 
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
@@ -479,6 +506,75 @@ layout_control_datetime(
 }
 
 /*
+ * Lays out a file input's box: its button in the start corner with its label,
+ * and beside it the chosen file's name (or the words for none), cut in its
+ * middle to the room there is.  Right to left mirrors the two.  Only reads the
+ * input's chosen files.  In a box not yet sized (while measuring) the texts are
+ * placed as in one of the natural width.
+ */
+int
+layout_control_file(
+	const struct layout_tree *tree,
+	struct text_system *text,
+	const struct layout_box *box,
+	struct layout_file *file)
+{
+	const struct dom_element *element;
+	struct text_font font;
+	layout_unit line;
+	layout_unit ascent;
+	float zoom;
+	int type;
+	int error;
+
+	/* Only a file input has these parts. */
+	memset(file, 0, sizeof(*file));
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return ENOENT;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return ENOENT;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE)
+		return ENOENT;
+
+	/* The line the texts are set in. */
+	layout_control_font(tree, box->style, &font);
+	error = layout_control_text_line(tree, box, &line, &ascent);
+	if (error != 0)
+		return error;
+
+	/* The button is a line with two pixels of border and one of padding above and below, at the box's zoom. */
+	zoom = 1.0f;
+	if (box->style->zoom_eff > 0.0f)
+		zoom = box->style->zoom_eff;
+	file->button_height = line + layout_from_px(6.0f * zoom);
+	file->baseline = layout_from_px(3.0f * zoom) + ascent;
+
+	/* The texts, their widths and their places. */
+	wb_units_init(&file->label);
+	wb_units_init(&file->shown);
+	error = control_file_parts(text, &font, element, box, file);
+	if (error != 0) {
+		layout_file_release(file);
+		return error;
+	}
+
+	/* Succeeded: the content is laid out. */
+	return 0;
+}
+
+/* Lets go of the texts of a file input's layout. */
+void
+layout_file_release(
+	struct layout_file *file)
+{
+	/* The label and the text beside it. */
+	wb_units_release(&file->label);
+	wb_units_release(&file->shown);
+}
+
+/*
  * Measures the line a control's text is set in under its style's
  * line-height: its height, and how far down it the baseline is (half the
  * leading, then the ascent).
@@ -548,6 +644,233 @@ layout_control_text_line(
 	    (box->style->appearance != CSS_APPEARANCE_NONE || box->style->line_height.unit == CSS_UNIT_NORMAL))
 		kind = CONTROL_LINE_FONT;
 	return control_line(tree, box->style, kind, line, ascent);
+}
+
+/* Writes a file input's texts into its layout, with the widths and the places they take in the box. */
+static int
+control_file_parts(
+	struct text_system *text,
+	const struct text_font *font,
+	const struct dom_element *element,
+	const struct layout_box *box,
+	struct layout_file *file)
+{
+	struct text_font zero_font;
+	struct wb_units none;
+	layout_unit label_width;
+	layout_unit none_width;
+	layout_unit zero_width;
+	layout_unit shown_width;
+	layout_unit natural;
+	layout_unit width;
+	layout_unit gap;
+	layout_unit room;
+	layout_unit lead;
+	float zoom;
+	int error;
+
+	/* The pixels around the label and between the button and the name, at the box's zoom. */
+	zoom = 1.0f;
+	if (box->style->zoom_eff > 0.0f)
+		zoom = box->style->zoom_eff;
+	lead = layout_from_px(8.0f * zoom);
+	gap = layout_from_px(4.0f * zoom);
+
+	/* The button is as wide as its label with two pixels of border and six of padding on each side. */
+	error = dom_input_file_button(element, &file->label);
+	if (error != 0)
+		return error;
+	error = layout_units_width(text, font, file->label.data, file->label.length, &label_width);
+	if (error != 0)
+		return error;
+	if (label_width < 0)
+		label_width = 0;
+	file->button_width = label_width + 2 * lead;
+
+	/* The natural width holds the button and the words for nothing chosen, whatever is chosen. */
+	wb_units_init(&none);
+	error = dom_input_file_shown(element, 1, &none);
+	if (error == 0)
+		error = layout_units_width(text, font, none.data, none.length, &none_width);
+	wb_units_release(&none);
+	if (error != 0)
+		return error;
+
+	/* It is also at least as wide as a row of zeros, measured without letter-spacing. */
+	zero_font = *font;
+	zero_font.letter = 0;
+	error = layout_units_width(text, &zero_font, control_zero, 1, &zero_width);
+	if (error != 0)
+		return error;
+	natural = file->button_width + gap + none_width;
+	if (natural < CONTROL_FILE_ZEROS * zero_width)
+		natural = CONTROL_FILE_ZEROS * zero_width;
+	file->natural_width = (natural + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+
+	/* The box as it is (not yet known while measuring). */
+	width = box->width;
+	if (width <= 0)
+		width = file->natural_width;
+
+	/* The name is cut to what the button and the gap leave. */
+	room = width - file->button_width - gap;
+	if (room < 0)
+		room = 0;
+	error = dom_input_file_shown(element, 0, &file->shown);
+	if (error != 0)
+		return error;
+	error = control_file_fit(text, font, &file->shown, room, &shown_width);
+	if (error != 0)
+		return error;
+
+	/* The button at the left with the name after it; right to left, the button at the right with the name before it. */
+	file->button_x = 0;
+	file->shown_x = file->button_width + gap;
+	if (box->style->direction == CSS_DIRECTION_RTL) {
+		file->button_x = width - file->button_width;
+		file->shown_x = file->button_x - gap - shown_width;
+	}
+	file->label_x = file->button_x + lead;
+
+	/* Succeeded: the parts are placed. */
+	return 0;
+}
+
+/*
+ * Cuts a text wider than its room in its middle, keeping as many characters as
+ * fit, half from its start and half from its end, around an ellipsis; writes
+ * the width of what is left.  An ellipsis stays in a room too narrow for one.
+ */
+static int
+control_file_fit(
+	struct text_system *text,
+	const struct text_font *font,
+	struct wb_units *units,
+	layout_unit room,
+	layout_unit *width)
+{
+	struct wb_units joined;
+	size_t head;
+	size_t tail;
+	size_t low;
+	size_t high;
+	size_t middle;
+	int shortened;
+	int error;
+
+	/* A very long name keeps only its two ends, so that it is not measured again and again. */
+	shortened = 0;
+	if (units->length > CONTROL_FILE_UNITS) {
+		head = control_file_head(units, CONTROL_FILE_UNITS / 2);
+		tail = control_file_tail(units, CONTROL_FILE_UNITS / 2);
+		memmove(units->data + head, units->data + units->length - tail, tail * sizeof(units->data[0]));
+		units->length = head + tail;
+		shortened = 1;
+	}
+
+	/* A whole name that fits is shown as it is. */
+	error = layout_units_width(text, font, units->data, units->length, width);
+	if (error != 0)
+		return error;
+	if (*width <= room && !shortened)
+		return 0;
+
+	/* The most units that fit around the ellipsis, found by halving. */
+	wb_units_init(&joined);
+	low = 0;
+	high = units->length - 1;
+	while (low < high) {
+		middle = low + (high - low + 1) / 2;
+		error = control_file_join(units, middle, &joined);
+		if (error == 0)
+			error = layout_units_width(text, font, joined.data, joined.length, width);
+		if (error != 0) {
+			wb_units_release(&joined);
+			return error;
+		}
+		if (*width <= room)
+			low = middle;
+		else
+			high = middle - 1;
+	}
+
+	/* The cut name, with its width. */
+	error = control_file_join(units, low, &joined);
+	if (error == 0)
+		error = layout_units_width(text, font, joined.data, joined.length, width);
+	if (error != 0) {
+		wb_units_release(&joined);
+		return error;
+	}
+	wb_units_release(units);
+	*units = joined;
+
+	/* Succeeded: the name fits, or only the ellipsis is left. */
+	return 0;
+}
+
+/* Writes kept units of a text around an ellipsis: half from its start (one more when odd) and half from its end. */
+static int
+control_file_join(
+	const struct wb_units *units,
+	size_t kept,
+	struct wb_units *out)
+{
+	static const uint16_t ellipsis[1] = { 0x2026U };
+	size_t head;
+	size_t tail;
+	int error;
+
+	/* The two ends, neither splitting a pair of surrogates. */
+	head = control_file_head(units, kept - kept / 2);
+	tail = control_file_tail(units, kept / 2);
+
+	/* The start, the ellipsis and the end. */
+	wb_units_clear(out);
+	error = wb_units_append(out, units->data, head);
+	if (error != 0)
+		return error;
+	error = wb_units_append(out, ellipsis, 1);
+	if (error != 0)
+		return error;
+	error = wb_units_append(out, units->data + units->length - tail, tail);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the joined text is written. */
+	return 0;
+}
+
+/* Takes a unit off the end of a text's start when it is the first half of a surrogate pair. */
+static size_t
+control_file_head(
+	const struct wb_units *units,
+	size_t head)
+{
+	/* A high surrogate would be left without its low one. */
+	if (head > 0 &&
+	    units->data[head - 1] >= 0xd800U &&
+	    units->data[head - 1] <= 0xdbffU)
+		return head - 1;
+
+	/* Succeeded: the start ends between characters. */
+	return head;
+}
+
+/* Takes a unit off the start of a text's end when it is the second half of a surrogate pair. */
+static size_t
+control_file_tail(
+	const struct wb_units *units,
+	size_t tail)
+{
+	/* A low surrogate would be left without its high one. */
+	if (tail > 0 &&
+	    units->data[units->length - tail] >= 0xdc00U &&
+	    units->data[units->length - tail] <= 0xdfffU)
+		return tail - 1;
+
+	/* Succeeded: the end starts between characters. */
+	return tail;
 }
 
 /*

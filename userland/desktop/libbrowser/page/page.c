@@ -970,6 +970,9 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
+	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
+	page_files_abandon(page);
+
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
 	page_snap_forget(page);

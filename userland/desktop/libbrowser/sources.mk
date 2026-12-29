@@ -317,6 +317,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
+	$(LIBBROWSER_DIR)/page/file.c \
 	$(LIBBROWSER_DIR)/page/resource.c \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
 	$(LIBBROWSER_DIR)/page/frame-policy.c \

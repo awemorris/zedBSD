@@ -913,6 +913,25 @@ page_file_mime(
 	return "application/octet-stream";
 }
 
+/* Gives the index-th of the pictures', sounds' and videos' extensions and its type: 1, or 0 past the last. */
+int
+page_media_type_at(
+	size_t index,
+	const char **extension,
+	const char **type)
+{
+	/* Past the table. */
+	if (index >= sizeof(link_media_types) / sizeof(link_media_types[0]))
+		return 0;
+
+	/* The row. */
+	*extension = link_media_types[index].extension;
+	*type = link_media_types[index].type;
+
+	/* Succeeded: the row is given. */
+	return 1;
+}
+
 /*
  * Finds the image shown at a point of the document (whole pixels, the
  * scroll included; ws189-p003, a picture dragged out of the browser): its

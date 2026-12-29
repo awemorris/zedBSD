@@ -34,6 +34,7 @@ static int click_end(struct bind_window *window, struct click_activation *activa
 static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
 static int click_submit(struct bind_window *window, struct dom_element *element, int user, int *activated);
+static int click_file(struct bind_window *window, struct dom_element *element);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
@@ -711,6 +712,10 @@ click_end(
 	if (status == 0)
 		status = click_submit(window, element, activation->place.trusted, &submitted);
 
+	/* A file input asks the program for files (showPicker's way, which checks the person's action). */
+	if (status == 0)
+		status = click_file(window, element);
+
 	/* A link the click landed in is followed, unless a submit or reset button with a form owner took the activation. */
 	if (status == 0 && !submitted)
 		status = click_follow(window, element, activation->origin, activation->composed, activation->place.trusted);
@@ -718,6 +723,33 @@ click_end(
 	/* The roots, released whatever happened. */
 	click_release(window, activation, CLICK_ROOTS);
 	return status;
+}
+
+/* Opens the file chooser of an HTML input of type file (host.open_picker); any other element does nothing. */
+static int
+click_file(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	int input;
+	int type;
+	int status;
+
+	/* Only a file input, and only where the host has pickers. */
+	input = click_html(element, DOM_TAG_INPUT);
+	if (!input)
+		return 0;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE || window->host.open_picker == NULL)
+		return 0;
+
+	/* The page asks the program. */
+	status = window->host.open_picker(window->host.context, element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the chooser is asked. */
+	return 0;
 }
 
 /* Releases the first count roots of an activation. */

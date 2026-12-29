@@ -1876,6 +1876,13 @@ void dom_input_range_after_attribute(struct dom_element *element, const struct v
  */
 int dom_input_set_files(struct dom_element *element, struct vm_object *files, size_t count, const uint16_t *name, size_t length);
 int dom_input_file_value(const struct dom_element *element, struct wb_units *out);
+
+/*
+ * What a file input shows, in the user's language: its button's label, and what is chosen (none: nothing chosen yet; else as
+ * it is: the one file's name, or how many there are).  Each writes into cleared output storage and returns 0 or ENOMEM.
+ */
+int dom_input_file_button(const struct dom_element *element, struct wb_units *out);
+int dom_input_file_shown(const struct dom_element *element, int none, struct wb_units *out);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);
