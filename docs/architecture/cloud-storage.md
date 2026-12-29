@@ -113,9 +113,48 @@ integration.
 
 ## Conflicts
 
-When the remote version no longer matches the edit's base or any recorded
-`cl_sent` attempt, local edits are preserved alongside the remote file under a
-disambiguated sibling name.
+Conflicts are resolved automatically without blocking for user prompts:
+
+- **`CL_MAKE` collisions**: If the service already holds an identical file or
+  an unclaimed folder at the target `(parent, name)`, the pending creation
+  adopts that service identifier through `cl_account_became`.  Otherwise (a
+  differing file, mismatched kind, or an entry owned by another local change or
+  write), the local creation is renamed to a sibling conflict name and retried.
+- **`CL_CONTENT` conflicts**: If the file is missing on the service, `engine_fork`
+  splits the local bytes onto a new `new-<uuid>` `CL_MAKE` under the change's
+  parent and name (falling back to the last known `i/` snapshot).  If the
+  remote file changed outside this account, `engine_fork` splits the local
+  bytes onto a conflict sibling name while leaving any replacement target `x`
+  untouched and updating `i/` to the remote state.
+- **Deterministic splitting (`engine_fork`)**: Under `cl_account_lock`,
+  `engine_uuid` derives a deterministic UUID via two FNV-1a passes over the
+  change's `(uuid, touched)` pair, hard-links the payload and `fsync`s
+  `payload/`, queues the forked `CL_MAKE`, migrates every subsequent queued
+  change for that object in `seq` order using `engine_uuid` before discarding
+  the original queue entry, moves cached copies, active `k/w` writes, open
+  tree node numbers, and mount handles via `cl_store_forked`,
+  `cl_tree_forked`, and `hooks.moved`, and settles the superseded change.  Because
+  `touched` advances whenever a new save coalesces onto a change, retries after
+  a crash or `ENOSPC` never deduplicate away newer edits, while identical
+  retries remain idempotent.
+- **Conflict naming**: Sibling names use `name (競合 <host> YYYY-MM-DD HH.MM).ext`
+  with `<host>` truncated at the first `.` and sanitized via `cl_name_suggest`.
+  Existing trailing `(競合 ...)` qualifiers are replaced rather than nested, and
+  collisions against the local tree or service append ` 2` through ` 99` inside
+  the qualifier.
+- **`CL_MOVE` and `CL_REMOVE` conflicts**: Missing `CL_MOVE` targets settle as
+  done and remove the local `i/` entry; `CL_MOVE` (or ours-version `CL_CONTENT`)
+  collisions drop any stale `x` target or rename to a conflict sibling and retry;
+  and rejected `CL_REMOVE` entries settle as done and restore the current `i/`
+  item in the visible tree.
+- **Obsolete `CL_MAKE` cleanup (`engine_unwanted`)**: Blocked `CL_MAKE` entries
+  (except `"returned"`) followed by `CL_REMOVE` or referenced by `replaces` are
+  discarded immediately when `unsure == 0`, or verified via `engine_child` and
+  moved to the service trash (`bin`) before discarding when `unsure == 1`.
+- **Dual-writer `cl_account_became`**: If both `from` and `to` hold active `k/w`
+  writes when `a/<from>` resolves, `from`'s write is first forked to a fresh
+  `new-` identifier under a conflict sibling name via `cl_store_forked` and
+  `cl_tree_forked` so at most one `k/w` exists per object.
 
 ## Fetching
 
@@ -138,11 +177,13 @@ Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
 
 ## What can be lost
 
-QuickXorHash collisions between different contents of the same size and timestamp
-cannot be detected from the hash alone (including while a file is open or has a
-pending change on OneDrive; SHA-256 services do not have this gap); local
-comparisons therefore rely on SHA-256 whenever full contents are present, and
-prior remote contents remain in the service's version history.
+QuickXorHash collisions between different contents of the same size and
+timestamp (including two machines independently creating colliding contents at
+the same name and timestamp before syncing, or colliding edits while a file is
+open or queued on OneDrive) cannot be detected from the hash alone; SHA-256
+services do not have this gap.  Local comparisons therefore rely on SHA-256
+whenever full contents are present, and prior remote contents remain in the
+service's version history.
 
 ## The daemon's commands
 

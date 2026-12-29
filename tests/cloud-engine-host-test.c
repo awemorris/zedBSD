@@ -32,10 +32,12 @@
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CHECK(cond) do { \
@@ -48,6 +50,74 @@
 static pthread_mutex_t g_clock_lock = PTHREAD_MUTEX_INITIALIZER;
 static int64_t g_fake_wall = 1700000000LL;
 static int64_t g_fake_mono = 100000LL;
+
+#ifdef CL_ENGINE_TEST_HOOKS
+static char g_eng_stop_tag[64];
+static int g_eng_stop_skip;
+static char g_eng_fail_tag[64];
+static int g_eng_fail_err;
+static int g_skip_fsync;
+
+void
+cl_engine_test_stop_hook(const char *tag)
+{
+	if (g_eng_stop_tag[0] != '\0' && tag != NULL && strcmp(g_eng_stop_tag, tag) == 0) {
+		if (g_eng_stop_skip > 0) {
+			g_eng_stop_skip--;
+			return;
+		}
+		raise(SIGKILL);
+	}
+}
+
+int
+cl_engine_test_fail_hook(const char *tag)
+{
+	if (g_eng_fail_tag[0] != '\0' && tag != NULL && strcmp(g_eng_fail_tag, tag) == 0) {
+		int err;
+
+		err = g_eng_fail_err;
+		g_eng_fail_tag[0] = '\0';
+		g_eng_fail_err = 0;
+		return err;
+	}
+	return 0;
+}
+#endif
+
+#ifdef OL_DB_TEST_HOOKS
+ssize_t
+ol_db_test_pwrite(int fd, const void *buf, size_t count, off_t offset)
+{
+	return pwrite(fd, buf, count, offset);
+}
+
+int
+ol_db_test_fsync(int fd)
+{
+	if (g_skip_fsync != 0)
+		return 0;
+	return fsync(fd);
+}
+
+int
+ol_db_test_ftruncate(int fd, off_t length)
+{
+	return ftruncate(fd, length);
+}
+
+int
+ol_db_test_rename(const char *old_path, const char *new_path)
+{
+	return rename(old_path, new_path);
+}
+
+void
+ol_db_test_compact_stage(int stage)
+{
+	(void)stage;
+}
+#endif
 
 static int64_t
 fake_wall_now(void)
@@ -646,23 +716,26 @@ test_group1_ops_and_sent_twice(const char *base)
 	check_blocked_word(&env, seq, "gone");
 	CHECK(ol_queue_discard(env.queue, seq) == 0);
 
-	/* MAKE collision on remote -> conflict -> BLOCK. */
+	/* MAKE collision on remote -> auto-resolved with conflict sibling name. */
 	CHECK(cl_model_put_file(&model, "R1", "collide.txt", "remote", 6U, 100, fid) == 0);
 	env_sync_round(&env);
 	env_create_and_finish(&env, "new-col1", "R1", "collide.txt", "local!", 6U, 200);
 	env_bypass_debounce_and_send(&env);
 	ol_queue_counts(env.queue, &waiting, &blocked);
-	CHECK(blocked == 1U);
+	CHECK(waiting == 0U && blocked == 0U);
+	CHECK(cl_model_find_live(&model, "R1", "collide.txt", &mi) == 0);
+	CHECK(mi.len == 6U && memcmp(mi.bytes, "remote", 6U) == 0);
+	free(mi.bytes);
 	{
-		struct ol_change ch;
+		char cname[256];
 
-		CHECK(ol_queue_next(env.queue, NULL, 0ULL, &ch) == 0);
-		CHECK(ch.state == OL_CHANGE_BLOCKED && strcmp(ch.error, "conflict") == 0);
-		CHECK(ol_queue_discard(env.queue, ch.seq) == 0);
-		ol_change_clear(&ch);
+		cl_engine_conflict_name(env.acct, "collide.txt", 0, 1U, cname);
+		CHECK(cl_model_find_live(&model, "R1", cname, &mi) == 0);
+		CHECK(mi.len == 6U && memcmp(mi.bytes, "local!", 6U) == 0);
+		free(mi.bytes);
 	}
 
-	/* CONTENT conflict when remote changed -> BLOCK. */
+	/* CONTENT conflict when remote changed -> forked with conflict sibling name. */
 	CHECK(cl_model_put_file(&model, "R1", "editme.txt", "v1", 2U, 100, fid) == 0);
 	env_sync_round(&env);
 	CHECK(cl_model_get_item(&model, fid, &mi) == 0);
@@ -670,23 +743,37 @@ test_group1_ops_and_sent_twice(const char *base)
 	env_modify_and_finish(&env, fid, mi.version, NULL, "R1", "editme.txt", "v2-local", 8U, 120);
 	free(mi.bytes);
 	env_bypass_debounce_and_send(&env);
+	ol_queue_counts(env.queue, &waiting, &blocked);
+	CHECK(waiting == 0U && blocked == 0U);
+	CHECK(cl_model_find_live(&model, "R1", "editme.txt", &mi) == 0);
+	CHECK(mi.len == 9U && memcmp(mi.bytes, "v2-remote", 9U) == 0);
+	free(mi.bytes);
 	{
-		struct ol_change ch;
+		char cname[256];
 
-		CHECK(ol_queue_next(env.queue, NULL, 0ULL, &ch) == 0);
-		CHECK(ch.state == OL_CHANGE_BLOCKED && strcmp(ch.error, "conflict") == 0);
-		CHECK(ol_queue_discard(env.queue, ch.seq) == 0);
-		ol_change_clear(&ch);
+		cl_engine_conflict_name(env.acct, "editme.txt", 0, 1U, cname);
+		CHECK(cl_model_find_live(&model, "R1", cname, &mi) == 0);
+		CHECK(mi.len == 8U && memcmp(mi.bytes, "v2-local", 8U) == 0);
+		free(mi.bytes);
 	}
 
-	/* Non-empty folder REMOVE -> conflict -> BLOCK. */
+	/* Non-empty folder REMOVE -> resolved DONE with current item restored. */
 	CHECK(cl_model_mkdir(&model, "R1", "nonempty", did) == 0);
 	CHECK(cl_model_put_file(&model, did, "inside.txt", "x", 1U, 100, fid) == 0);
 	env_sync_round(&env);
 	env_add_simple(&env, did, CL_REMOVE, 1, NULL, NULL, "", NULL, NULL, NULL, 0, &seq);
 	env_bypass_debounce_and_send(&env);
-	check_blocked_word(&env, seq, "conflict");
-	CHECK(ol_queue_discard(env.queue, seq) == 0);
+	ol_queue_counts(env.queue, &waiting, &blocked);
+	CHECK(waiting == 0U && blocked == 0U);
+	CHECK(cl_model_count_live(&model, "R1", "nonempty") == 1U);
+	{
+		struct cl_seen seen;
+
+		cl_account_lock(env.acct);
+		CHECK(cl_tree_get(env.acct->tree, did, &seen) == 0);
+		CHECK(cl_tree_get(env.acct->tree, fid, &seen) == 0);
+		cl_account_unlock(env.acct);
+	}
 
 	/* sent_twice_is_one: cut_after on MAKE folder, MAKE file, CONTENT, MOVE, REMOVE. */
 	memset(&flt, 0, sizeof(flt));

@@ -35,9 +35,9 @@ TSAN_FLAGS="$COMMON_FLAGS -fsanitize=thread -DTSAN_ONLY"
 "$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix-asan.o"
 "$CC" $ASAN_FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection-asan.o"
 
-# 1. ASan+UBSan binary covering groups 1..7.
+# 1. ASan+UBSan binary covering groups 1..13.
 # shellcheck disable=SC2086
-"$CC" $ASAN_FLAGS -pthread \
+"$CC" $ASAN_FLAGS -DCL_ENGINE_TEST_HOOKS -DOL_DB_TEST_HOOKS -pthread \
 	"$ROOT/tests/cloud-engine-host-test.c" \
 	"$ROOT/tests/cloud-remote-model.c" \
 	"$CLOUD/account.c" \
