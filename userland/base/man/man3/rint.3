@@ -115,7 +115,8 @@ with a result that is out of range, or an argument that is a NaN or an
 infinity.
 The exception flag
 .B FE_INVALID
-is set too.
+is set too, without setting
+.BR FE_INEXACT .
 .PP
 .B rint
 and
@@ -128,13 +129,14 @@ when the call succeeds.
 .SH STANDARDS
 C99, POSIX.1-2008.
 .SH NOTES
-Only round-to-nearest is supported (see
-.BR fesetround (3)),
-so
-.B rint
+.BR rint ,
+.BR nearbyint ,
+.B lrint
 and
-.B nearbyint
-always round a halfway value to the even integer.
+.B llrint
+follow the current rounding direction set with
+.BR fesetround (3)
+(always round-to-nearest on architectures without hardware rounding modes).
 .PP
 The float functions widen the argument to double and call the double
 function.

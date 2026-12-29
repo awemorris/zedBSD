@@ -122,6 +122,12 @@ The signal number just above
 is used by the library (for example, to wake a thread for
 .BR SIGEV_THREAD )
 and cannot be set by a program.
+.PP
+On x86_64, a signal handler starts with the default floating-point
+environment (round to nearest, all exceptions masked, flags clear), and
+returning normally from the handler restores the interrupted environment.
+On arm64 and riscv64, a signal handler inherits the interrupted thread's
+floating-point environment.
 .SH SEE ALSO
 .BR kill (2),
 .BR sigprocmask (2),

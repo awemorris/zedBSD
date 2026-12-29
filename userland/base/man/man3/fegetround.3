@@ -27,25 +27,26 @@ also defines
 .BR FE_DOWNWARD ,
 and
 .BR FE_UPWARD ,
-but
+and
 .B fesetround
-currently accepts only
-.B FE_TONEAREST
-and refuses the directed rounding modes by returning a non-zero value
-without changing the rounding mode.
+accepts all four rounding modes.
 On other architectures, only
 .B FE_TONEAREST
-is defined.
+is defined and
+.B fesetround
+refuses any other value.
 .SH RETURN VALUE
 .B fegetround
-returns the current rounding mode macro, or a negative value if the
-hardware is in a rounding mode with no matching macro.
+returns the current rounding mode macro, or a negative value (\-1) if the
+hardware is in a rounding mode with no matching macro (for example, the
+RISC-V ties-to-max-magnitude mode, where
+.B FLT_ROUNDS
+is 4).
 .PP
 .B fesetround
 returns 0 on success, and a non-zero value (\-1) if
 .I round
-is not supported (currently any value other than
-.BR FE_TONEAREST );
+is not supported;
 the rounding mode does not change on failure.
 .PP
 The functions do not set
@@ -58,22 +59,28 @@ to the hardware floating-point control register (both x87 and SSE MXCSR on
 x86_64, FPCR on arm64, and
 .I frm
 on riscv64).
+On x86_64,
+.B fegetround
+reads the x87 control word (matching
+.BR __builtin_flt_rounds ()),
+so modifying only SSE MXCSR via
+.B _mm_setcsr
+without updating x87 leaves
+.B fegetround
+reporting the x87 mode; programs should use
+.B fesetround
+instead.
 On all other architectures, the mode is kept by the library in a
 per-thread software cell.
+.PP
+Compiler runtime helpers for wide integer-to-floating-point conversions
+always round to nearest.
 .PP
 A program that inspects or changes the rounding mode alongside
 floating-point arithmetic should include
 .B #pragma STDC FENV_ACCESS ON
 so the compiler does not reorder or fold operations across rounding-mode
 calls.
-While
-.B fesetround
-accepts only
-.BR FE_TONEAREST ,
-.BR rint (3)
-and
-.B nearbyint
-round ties to the nearest even value.
 .SH SEE ALSO
 .BR fegetenv (3),
 .BR feclearexcept (3),

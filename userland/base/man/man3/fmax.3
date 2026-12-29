@@ -64,8 +64,13 @@ do not set
 .IR errno .
 If the difference of two finite arguments of
 .B fdim
-is too large for the type, the result is positive infinity and a range
-error occurs.
+overflows the range of the type,
+.B ERANGE
+is set along with
+.B FE_OVERFLOW | FE_INEXACT
+and the result follows the current rounding direction (positive infinity
+in round-to-nearest or upward, and the maximum finite value in toward-zero
+or downward).
 .SH ERRORS
 .TP
 .B ERANGE

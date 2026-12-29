@@ -84,6 +84,8 @@ CRT1_SRC := src/libc/crt/crt1-x86_64.S
 # Static libc objects & library
 #
 LIBC_STATIC_C_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES))
+LIBM_STATIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBM_SOURCES))
+$(LIBM_STATIC_OBJS): X86_64_LIBC_STATIC_CFLAGS += $(LIBM_FP_CFLAGS)
 $(LIBC_STATIC_C_OBJS): $(LIBC_OBJ_DIR)/static/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(X86_64_LIBC_STATIC_CFLAGS) -c $< -o $@
@@ -108,6 +110,8 @@ $(LIBC_OUT_DIR)/libc.o: $(LIBC_OUT_DIR)/libc.a
 #
 LIBC_DYNAMIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/dynamic/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES)) $(LIBC_OBJ_DIR)/dynamic/syscall.o \
 	$(LIBC_OBJ_DIR)/dynamic/src/libc/setjmp-x86_64.o
+LIBM_DYNAMIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/dynamic/%.o,$(LIBM_SOURCES))
+$(LIBM_DYNAMIC_OBJS): X86_64_LIBC_DYNAMIC_CFLAGS += $(LIBM_FP_CFLAGS)
 
 $(LIBC_OBJ_DIR)/dynamic/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -167,6 +171,8 @@ $(LIBC_OUT_DIR)/libutil.so: $(LIBUTIL_DYNAMIC_OBJS)
 # Compiler runtime & builtins
 #
 COMPILER_RT_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/compiler-rt/%.o,$(COMPILER_RT_SOURCES))
+LIBM_COMPILER_RT_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/compiler-rt/%.o,$(filter $(LIBM_SOURCES),$(COMPILER_RT_SOURCES)))
+$(LIBM_COMPILER_RT_OBJS): X86_64_LIBC_STATIC_CFLAGS += $(LIBM_FP_CFLAGS)
 $(COMPILER_RT_OBJS): $(LIBC_OBJ_DIR)/compiler-rt/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(X86_64_LIBC_STATIC_CFLAGS) -mlong-double-64 -c $< -o $@
