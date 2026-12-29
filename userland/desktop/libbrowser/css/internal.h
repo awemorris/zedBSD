@@ -1873,6 +1873,8 @@ css_color_avoid_sentinel(
 }
 
 int css_gradient_function(const struct css_token *token);
+int css_gradient_image(const struct css_token *tokens, size_t count);
+int css_cross_fade_share(const struct css_token *tokens, size_t count, double *share);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

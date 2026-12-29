@@ -34840,6 +34840,17 @@ cascade_gradient(
 	/* A copy, with the padding of the original so that equal gradients keep equal bytes. */
 	memcpy(&resolved, gradient, sizeof(resolved));
 
+	/* A cross-fade has no lengths of its own: its two gradients are computed. */
+	if (resolved.kind == CSS_GRADIENT_CROSS_FADE) {
+		resolved.fade_from = cascade_gradient(engine, gradient->fade_from, font_size);
+		resolved.fade_to = cascade_gradient(engine, gradient->fade_to, font_size);
+		if (resolved.fade_from == NULL || resolved.fade_to == NULL)
+			return NULL;
+
+		/* The kept copy. */
+		return cascade_keep(engine, &resolved, sizeof(resolved));
+	}
+
 	/* Each stop and hint position in pixels or ems. */
 	for (index = 0; index < resolved.count; index++) {
 		stop = &resolved.stops[index];
@@ -35007,6 +35018,8 @@ cascade_gradient_color(
 {
 	struct css_gradient resolved;
 	const struct css_gradient *kept;
+	const struct css_gradient *from;
+	const struct css_gradient *to;
 	unsigned index;
 	int wants;
 
@@ -35016,6 +35029,23 @@ cascade_gradient_color(
 	 */
 	if (gradient == NULL)
 		return NULL;
+
+	/* A cross-fade has no stops of its own: its two gradients take the color. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		from = cascade_gradient_color(engine, gradient->fade_from, color);
+		to = cascade_gradient_color(engine, gradient->fade_to, color);
+		if (from == gradient->fade_from && to == gradient->fade_to)
+			return gradient;
+
+		/* The cross-fade with the two colored ones, shared as other gradients are. */
+		memcpy(&resolved, gradient, sizeof(resolved));
+		resolved.fade_from = from;
+		resolved.fade_to = to;
+		kept = cascade_keep(engine, &resolved, sizeof(resolved));
+		return kept != NULL ? kept : gradient;
+	}
+
+	/* The stops of currentcolor, in a copy. */
 	memcpy(&resolved, gradient, sizeof(resolved));
 	wants = 0;
 	for (index = 0; index < resolved.count && index < CSS_GRADIENT_STOPS; index++) {
