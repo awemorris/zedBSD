@@ -23,6 +23,8 @@ MAILER_SOURCES := \
 	userland/desktop/mailer/compose.c \
 	userland/desktop/mailer/code.c \
 	userland/desktop/mailer/account.c \
-	userland/desktop/mailer/secret.c
+	userland/desktop/mailer/secret.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c
 
 $(eval $(call USERLAND_PACKAGE,mailer,mailer - Mail,x86_64,n,basic,$(MAILER_SOURCES),y,desktop,desktop/mailer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype base/libssl base/libcrypto,0755,program,,,usr/bin))

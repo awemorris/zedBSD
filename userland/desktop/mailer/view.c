@@ -43,14 +43,13 @@
 #define ML_VIEW_NARROW		900
 
 /*
- * The panes: the folders' and the list's widths, the cards' gap and corner
- * on glass.  The cards reach the window's edges, so that they line up with
- * the floating titlebar (ws090-p021).
+ * The panes: the folders' and the list's default widths and the reader's
+ * minimum width.  The cards reach the window's edges, so that they line up
+ * with the floating titlebar.
  */
 #define ML_VIEW_SIDEBAR		220
 #define ML_VIEW_LIST		340
-#define ML_VIEW_GAP		10
-#define ML_VIEW_CARD_RADIUS	16.0f
+#define ML_VIEW_MAIN_LEAST	440
 
 /* The list: its header's height and a row's; the message's bar and the margin of its words. */
 #define ML_VIEW_LIST_HEADER	104
@@ -94,6 +93,7 @@
 #define ML_ID_REMOVE		27U
 #define ML_ID_ATTACH		28U
 #define ML_ID_ATTACH_REMOVE	100U
+#define ML_ID_PANE		200U
 
 /* Where the accounts' folders start below the sidebar's top, and how far above its bottom they end (Add Account, Get Mail). */
 #define ML_VIEW_FOLDERS_TOP	104
@@ -117,6 +117,18 @@ struct view_layout {
 /* The folders' icons. */
 static const enum kl_icon view_folder_icons[ML_FOLDERS] = { KL_ICON_DOWNLOADS, KL_ICON_SHARE, KL_ICON_DOCUMENTS, KL_ICON_FOLDER_LINE, KL_ICON_TRASH };
 
+/* The gap between cards and the card corner radius for the opaque (0) and glass (1) looks. */
+static const struct pn_look view_looks[2] = {
+	{ 0, 16.0f },
+	{ 10, 16.0f }
+};
+
+/* The resizable side panes in shrink order: folders first, then the message list. */
+static const struct pn_spec view_pane_specs[2] = {
+	{ "mailer.pane.folders", PN_LEFT, 180, 360 },
+	{ "mailer.pane.messages", PN_LEFT, 260, 600 }
+};
+
 /*
  * The messages the list is being sorted among, for view_order (qsort's
  * comparison has no data of its own); set by view_shown just before it
@@ -128,6 +140,7 @@ static const struct ml_message *view_sort_messages;
 static const char *const view_tools[] = { "Reply", "Reply All", "Forward" };
 static const unsigned view_tool_actions[] = { ML_ACTION_REPLY, ML_ACTION_REPLY_ALL, ML_ACTION_FORWARD };
 
+static const struct pn_look *view_look(const struct ml_view *view);
 static void view_layout(const struct ml_view *view, int width, int height, struct view_layout *layout);
 static void view_layout_panes(const struct ml_view *view, int width, int height, struct view_layout *layout);
 static void view_sidebar(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -170,10 +183,16 @@ ml_view_init(
 	memset(view, 0, sizeof(view[0]));
 	view->selected = -1;
 	view->editing = -1;
+	view->reader_message = -1;
 	view->setup_password.secret = 1;
 	view->setup_address.plain = 1;
 	view->setup_imap.plain = 1;
 	view->setup_smtp.plain = 1;
+
+	/* Initializes the resizable folders and message-list panes. */
+	error = pn_init(&view->panes, view_pane_specs, 2U, ML_VIEW_MAIN_LEAST, ML_ID_PANE);
+	if (error != 0)
+		return error;
 
 	/* The list's scroll, down only. */
 	error = kl_scroll_init(&view->list_scroll, KL_SCROLL_Y);
@@ -464,6 +483,11 @@ ml_view_draw(
 	struct view_layout layout;
 	struct kl_rect whole;
 	struct kl_rect bottom;
+	struct kl_rect between;
+	const struct pn_look *look;
+	int normal[2];
+	size_t account_count;
+	unsigned shown;
 
 	/* The ground: clear on glass (the desktop shows between the cards), else white. */
 	whole.x = 0;
@@ -476,46 +500,79 @@ ml_view_draw(
 		kl_canvas_fill(style->canvas, &whole, ML_COLOR_SURFACE);
 	}
 
-	/* Where the panes go. */
+	/* Decides whether the window is narrow (showing a single pane). */
 	view->narrow = 0;
 	if (width < ML_VIEW_NARROW)
 		view->narrow = 1;
+
+	/* Selects which resizable panes are visible: none when narrow, folders only with the account form. */
+	look = view_look(view);
+	normal[0] = ML_VIEW_SIDEBAR;
+	normal[1] = ML_VIEW_LIST;
+	(void)ml_accounts(&account_count);
+	if (view->narrow) {
+		shown = 0U;
+	} else if (view->adding || account_count == 0U) {
+		shown = 1U;
+	} else {
+		shown = 3U;
+	}
+
+	/* Computes current pane widths and lays out the panes for this frame. */
+	pn_layout(&view->panes, width, look->gap, normal, shown);
 	view_layout(view, width, height, &layout);
 
 	/* The folders, on their card on glass, else on their own ground with an edge. */
 	if (layout.sidebar.width > 0) {
 		if (view->glass) {
-			kl_canvas_round(style->canvas, (float)layout.sidebar.x, (float)layout.sidebar.y, (float)layout.sidebar.width, (float)layout.sidebar.height, ML_VIEW_CARD_RADIUS, style->theme->glass_sidebar);
+			kl_canvas_round(style->canvas, (float)layout.sidebar.x, (float)layout.sidebar.y, (float)layout.sidebar.width, (float)layout.sidebar.height, look->radius, style->theme->glass_sidebar);
 		} else {
 			kl_canvas_fill(style->canvas, &layout.sidebar, ML_COLOR_SIDEBAR);
 		}
 
 		/* What is on it. */
 		view_sidebar(view, ui, style, &layout.sidebar, now_us);
+
+		/* Registers the resize gap between folders and the adjacent pane. */
+		if ((shown & 1U) != 0U) {
+			between.x = layout.sidebar.x + layout.sidebar.width;
+			between.y = layout.sidebar.y;
+			between.width = look->gap;
+			between.height = layout.sidebar.height;
+			pn_handle(&view->panes, ui, style, 0U, &between);
+		}
 	}
 
 	/*
 	 * Without an account, or after Add Account: the form of a new account
-	 * on one card where the list and the message go (ws169, the UAT of
-	 * 2026-10-07: on two cards the gap between them showed through it).
+	 * on one card where the list and the message go.
 	 */
 	if (layout.form.width > 0) {
 		if (view->glass)
-			kl_canvas_round(style->canvas, (float)layout.form.x, (float)layout.form.y, (float)layout.form.width, (float)layout.form.height, ML_VIEW_CARD_RADIUS, style->theme->glass_content);
+			kl_canvas_round(style->canvas, (float)layout.form.x, (float)layout.form.y, (float)layout.form.width, (float)layout.form.height, look->radius, style->theme->glass_content);
 		view_setup(view, ui, style, &layout.form, now_us);
 	}
 
 	/* The list, on its card on glass. */
 	if (layout.list.width > 0) {
 		if (view->glass)
-			kl_canvas_round(style->canvas, (float)layout.list.x, (float)layout.list.y, (float)layout.list.width, (float)layout.list.height, ML_VIEW_CARD_RADIUS, style->theme->glass_content);
+			kl_canvas_round(style->canvas, (float)layout.list.x, (float)layout.list.y, (float)layout.list.width, (float)layout.list.height, look->radius, style->theme->glass_content);
 		view_list(view, ui, style, &layout.list, now_us);
+
+		/* Registers the resize gap between the message list and the message pane. */
+		if ((shown & 2U) != 0U) {
+			between.x = layout.list.x + layout.list.width;
+			between.y = layout.list.y;
+			between.width = look->gap;
+			between.height = layout.list.height;
+			pn_handle(&view->panes, ui, style, 1U, &between);
+		}
 	}
 
 	/* The message or the one being written, on its card on glass. */
 	if (layout.reader.width > 0) {
 		if (view->glass)
-			kl_canvas_round(style->canvas, (float)layout.reader.x, (float)layout.reader.y, (float)layout.reader.width, (float)layout.reader.height, ML_VIEW_CARD_RADIUS, style->theme->glass_content);
+			kl_canvas_round(style->canvas, (float)layout.reader.x, (float)layout.reader.y, (float)layout.reader.width, (float)layout.reader.height, look->radius, style->theme->glass_content);
 
 		/* The one being written, or the one chosen. */
 		if (view->composing)
@@ -542,6 +599,9 @@ ml_view_draw(
 	/* The notice over the bottom of the window while it shows. */
 	if (view->notice[0] != '\0' && now_us < view->notice_until)
 		kl_chip(style, width / 2, height - 24, view->notice);
+
+	/* Draws active pane hover bars, focus rings, and drag lines over the frame. */
+	pn_over(&view->panes, style);
 }
 
 /*
@@ -558,34 +618,20 @@ ml_view_panels(
 	size_t capacity)
 {
 	struct view_layout layout;
-	const struct kl_rect *cards[4];
+	struct kl_rect cards[4];
+	const struct pn_look *look;
 	size_t count;
-	size_t i;
 
 	/* The panes, as the frame draws them (the form, when it shows, in the list's and the message's place). */
 	view_layout(view, width, height, &layout);
-	cards[0] = &layout.sidebar;
-	cards[1] = &layout.list;
-	cards[2] = &layout.reader;
-	cards[3] = &layout.form;
-	count = 0;
-	for (i = 0; i < 4U && count < capacity; i++) {
-		/* A pane left out has no panel. */
-		if (cards[i]->width <= 0 || cards[i]->height <= 0)
-			continue;
+	cards[0] = layout.sidebar;
+	cards[1] = layout.list;
+	cards[2] = layout.reader;
+	cards[3] = layout.form;
+	look = view_look(view);
+	count = pn_glass(cards, 4U, look->radius, panels, capacity);
 
-		/* The pane's panel. */
-		memset(&panels[count], 0, sizeof(panels[count]));
-		panels[count].x = cards[i]->x;
-		panels[count].y = cards[i]->y;
-		panels[count].width = cards[i]->width;
-		panels[count].height = cards[i]->height;
-		panels[count].radius = (int32_t)ML_VIEW_CARD_RADIUS;
-		panels[count].kind = KL_GLASS_CARD;
-		count++;
-	}
-
-	/* The panels listed. */
+	/* Reports the panels listed. */
 	return count;
 }
 
@@ -607,6 +653,19 @@ ml_view_wait(
 	/* The notice's time left, rounded up. */
 	left = view->notice_until - now_us;
 	return (int)(left / 1000U) + 1;
+}
+
+/* Selects the gap and corner radius table entry for the view's current look. */
+static const struct pn_look *
+view_look(
+	const struct ml_view *view)
+{
+	/* Uses the glass look when standing on compositor glass. */
+	if (view->glass != 0)
+		return &view_looks[1];
+
+	/* Uses the opaque look otherwise. */
+	return &view_looks[0];
 }
 
 /*
@@ -661,16 +720,18 @@ view_layout_panes(
 	int height,
 	struct view_layout *layout)
 {
+	const struct pn_look *look;
 	int margin;
 	int gap;
+	int sidebar_width;
+	int list_width;
 	int left;
 
-	/* No margin (see ML_VIEW_SIDEBAR), and the gap: only cards on glass have one. */
+	/* No margin, and the gap from the look table. */
 	memset(layout, 0, sizeof(layout[0]));
 	margin = 0;
-	gap = 0;
-	if (view->glass)
-		gap = ML_VIEW_GAP;
+	look = view_look(view);
+	gap = look->gap;
 
 	/* A narrow window: the list or the message alone. */
 	if (view->narrow) {
@@ -690,17 +751,19 @@ view_layout_panes(
 		return;
 	}
 
-	/* The folders, the list and the message, left to right. */
+	/* The folders, the list and the message, left to right, at their current pane widths. */
+	sidebar_width = pn_width(&view->panes, 0U);
+	list_width = pn_width(&view->panes, 1U);
 	layout->sidebar.x = margin;
 	layout->sidebar.y = margin;
-	layout->sidebar.width = ML_VIEW_SIDEBAR - margin;
+	layout->sidebar.width = sidebar_width - margin;
 	layout->sidebar.height = height - 2 * margin;
-	left = ML_VIEW_SIDEBAR + gap;
+	left = sidebar_width + gap;
 	layout->list.x = left;
 	layout->list.y = margin;
-	layout->list.width = ML_VIEW_LIST;
+	layout->list.width = list_width;
 	layout->list.height = height - 2 * margin;
-	left += ML_VIEW_LIST + gap;
+	left += list_width + gap;
 	layout->reader.x = left;
 	layout->reader.y = margin;
 	layout->reader.width = width - left - margin;
@@ -1020,6 +1083,8 @@ view_reader(
 	unsigned action;
 	unsigned hit;
 	size_t count;
+	double prev_y;
+	double next_y;
 	int clicked;
 	int content;
 	int x;
@@ -1029,6 +1094,9 @@ view_reader(
 	/* Nothing chosen. */
 	messages = ml_messages(&count);
 	if (view->selected < 0 || (size_t)view->selected >= count) {
+		view->reader_message = -1;
+		view->reader_width = 0;
+		view->reader_height = 0;
 		x = kl_text_width(style->text, "No message selected", strlen("No message selected"), 16U, 1);
 		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - x) / 2, area->y + area->height / 2, "No message selected", strlen("No message selected"), 16U, 1, style->theme->text_secondary);
 		return;
@@ -1092,7 +1160,7 @@ view_reader(
 	/* The bar's edge. */
 	view_edge(view, style, area->x, area->y + ML_VIEW_BAR, area->width);
 
-	/* The rest scrolls: its height measured without drawing. */
+	/* Measures the message height and updates the scroll bounds, capturing scroll position beforehand. */
 	body.x = area->x;
 	body.y = area->y + ML_VIEW_BAR;
 	body.width = area->width;
@@ -1100,7 +1168,22 @@ view_reader(
 	content = 128 + view_words(style, message->body, 0, 0, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 0) + 120;
 	if (message->code != NULL)
 		content += 76;
+	prev_y = view->reader_scroll.y;
 	kl_scroll_set_size(&view->reader_scroll, (double)body.width, (double)content, (double)body.width, (double)body.height);
+
+	/* Scales the scroll position when the same message re-wraps at a changed body width. */
+	if (view->reader_message == view->selected &&
+	    view->reader_width > 0 &&
+	    view->reader_width != body.width &&
+	    view->reader_height > 0) {
+		next_y = prev_y * (double)content / (double)view->reader_height;
+		kl_scroll_move_to(&view->reader_scroll, 0.0, next_y, 0, now_us);
+	}
+
+	/* Records the measured message dimensions and binds the scroll region. */
+	view->reader_message = view->selected;
+	view->reader_width = body.width;
+	view->reader_height = content;
 	kl_ui_scroll_region(ui, ML_ID_READER, &body, &view->reader_scroll);
 	kl_canvas_clip_push(style->canvas, &body);
 
