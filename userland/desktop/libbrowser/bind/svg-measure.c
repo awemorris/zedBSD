@@ -20,6 +20,7 @@
 #include "svg/svg-values.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,7 +103,8 @@ bind_svg_measure_path(
 /*
  * Gives the path as lines within a ten thousandth of its longest side, and
  * no worse than the largest tolerance, so that lengths are right however
- * large or small the shape is.
+ * large or small the shape is.  A path of more lines than can be held is
+ * measured as nothing, as a path too large is.
  */
 int
 bind_svg_measure_lines(
@@ -135,9 +137,9 @@ bind_svg_measure_lines(
 	if (tolerance > SVG_MEASURE_TOLERANCE_MAX)
 		tolerance = SVG_MEASURE_TOLERANCE_MAX;
 
-	/* The curves cut into straight lines. */
+	/* The curves cut into straight lines; too many leave none. */
 	error = vec_flatten(&view, NULL, tolerance, lines);
-	if (error != 0)
+	if (error != 0 && error != ENOBUFS)
 		return error;
 
 	/* Succeeded: the lines. */
@@ -260,9 +262,8 @@ bind_svg_get_point_at_length(
 	distance = 0;
 	error = vm_to_number(realm, args[0], &distance);
 	if (error == 0) {
-		distance = (float)distance;
 		finite = isfinite(distance);
-		if (!finite)
+		if (!finite || distance > FLT_MAX || distance < -FLT_MAX)
 			error = vm_throw_type_error(realm,
 			    "Failed to execute 'getPointAtLength' on 'SVGGeometryElement': The provided float value is non-finite.");
 	}
@@ -276,6 +277,7 @@ bind_svg_get_point_at_length(
 
 	/* The point that far along, from the start for a negative distance. */
 	if (error == 0) {
+		distance = (float)distance;
 		if (distance < 0)
 			distance = 0;
 		svg_measure_at(&lines, distance, &point);
