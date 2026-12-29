@@ -122,6 +122,7 @@ static struct dom_element *input_focus_held(struct page *page);
 static void input_focus_states(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
 static int input_focus_window(struct page *page, struct dom_document *document);
+static int input_frame_shown(struct page *page, struct dom_element *element);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
@@ -1833,7 +1834,13 @@ page_focus_host(
 		return 0;
 	laid_out = page_layout_current(page);
 	if (laid_out) {
-		rendered = input_shown(page, &element->node);
+		/* Checks the page's layout for its own document, or lays out an iframe's document. */
+		if (element->node.document == page->document)
+			rendered = input_shown(page, &element->node);
+		else
+			rendered = input_frame_shown(page, element);
+
+		/* Refuses an element that is not drawn. */
 		if (rendered == 0)
 			return 0;
 	}
@@ -5010,6 +5017,41 @@ input_shown(
 	if (!found)
 		return -1;
 	return input_rendered(page, tree, node);
+}
+
+/*
+ * Tells whether an element in an iframe's document is drawn in that document's
+ * current layout, laying out the frame rather than reading its last painted tree.
+ */
+static int
+input_frame_shown(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_child_tree *record;
+	const struct layout_box *layout_box;
+	const struct dom_node *drawn;
+	struct bind_box box;
+	int found;
+
+	/* Lays out the frame's document and checks whether the element generates a box. */
+	drawn = input_box_node(element);
+	found = page_node_box(page, (struct dom_node *)drawn, &box);
+	if (!found)
+		return 0;
+
+	/* Finds the frame layout just updated to inspect the box's visibility. */
+	record = page_child_tree_find(page, element->node.document);
+	if (record == NULL || !record->on)
+		return 1;
+
+	/* Rejects elements hidden by visibility: hidden or collapse. */
+	layout_box = layout_box_of(&record->tree, drawn);
+	if (layout_box != NULL && layout_box->style->visibility != 0)
+		return 0;
+
+	/* Succeeded: the element has a visible box in the frame's current layout. */
+	return 1;
 }
 
 /*
