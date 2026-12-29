@@ -19,7 +19,8 @@
  * time saved on every turn, and Delete asking first.  The
  * "CALENDAR" lines the view logs are checked.  The months, the editor, the
  * week and the day are drawn in Japanese and in German too, and no text of
- * the program may be cut there.
+ * the program may be cut there.  At 125 %, a day's cell and the card of the day
+ * chosen drawn again alone must leave the whole frame's pixels.
  *
  *     calendar-view-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -40,6 +41,12 @@
 #define TEST_WIDTH		1280
 #define TEST_HEIGHT		800
 #define TEST_SHORT_HEIGHT	680
+
+/* The scale the parts of a frame are drawn at (125 %, in 96ths), and the window's size in pixels there. */
+#define TEST_SCALE		120U
+#define TEST_SCALED_WIDTH	1600
+#define TEST_SCALED_HEIGHT	1000
+
 #define TEST_GRID_X		248
 #define TEST_GRID_Y		102
 #define TEST_COLUMN		99
@@ -97,6 +104,7 @@ size_t __real_kl_text_fit(struct kl_text *text, const char *string, unsigned pix
 size_t __wrap_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 static void test_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
 static void test_cut(struct kl_text *text, const char *string, unsigned pixels, int bold, int width);
+static void test_scaled_parts(const struct kl_style *style, const struct cal_date *today);
 static int test_calendar_data_load(const char *folder, const struct cal_date *today);
 static void test_repeats(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *folder);
 static void test_put(const char *folder, const char *name, const char *lines);
@@ -417,6 +425,9 @@ main(
 	test_language(&style, &today, argv[3], "fr");
 	test_language(&style, &today, argv[3], "zh");
 
+	/* The parts of a frame drawn again at another scale. */
+	test_scaled_parts(&style, &today);
+
 	/* A repeating and a long event. */
 	test_log_length = 0;
 	test_log[0] = '\0';
@@ -494,6 +505,85 @@ static const struct cal_event data_events[] = {
 	{ 2, 24, CAL_FAMILY, "Christmas Eve", NULL },
 	{ 2, 31, CAL_PERSONAL, "New Year's Eve", NULL }
 };
+
+/*
+ * Draws the months at 125 %, then each day's cell and the card of the day
+ * chosen again alone, as the window does when the pointer goes onto a cell
+ * or a day is chosen, and checks that the frame keeps every pixel.
+ */
+static void
+test_scaled_parts(
+	const struct kl_style *style,
+	const struct cal_date *today)
+{
+	struct cal_view view;
+	struct kl_canvas canvas;
+	struct kl_style scaled;
+	struct kl_rect parts[CAL_CELLS_MAX + 1];
+	struct kl_ui *ui;
+	uint32_t *pixels;
+	uint32_t *whole;
+	size_t count;
+	size_t size;
+	size_t i;
+	int differ;
+	int error;
+	int lost;
+
+	/* The pixels, a copy of them, a canvas at the scale, and an input state and a view of its own. */
+	size = (size_t)TEST_SCALED_WIDTH * TEST_SCALED_HEIGHT * sizeof(pixels[0]);
+	pixels = malloc(size);
+	whole = malloc(size);
+	ui = kl_ui_create();
+	if (pixels == NULL || whole == NULL || ui == NULL) {
+		test_expect("scaled-memory", 0);
+		return;
+	}
+	error = kl_canvas_init(&canvas, pixels, TEST_SCALED_WIDTH, TEST_SCALED_WIDTH, TEST_SCALED_HEIGHT);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	if (error != 0) {
+		test_expect("scaled-open", 0);
+		return;
+	}
+	kl_canvas_set_scale(&canvas, TEST_SCALE);
+	scaled = *style;
+	scaled.canvas = &canvas;
+
+	/* The whole frame, and the parts of it drawn alone: the cells, then the card of the day chosen. */
+	test_frame(&view, ui, &scaled);
+	test_frame(&view, ui, &scaled);
+	memcpy(whole, pixels, size);
+	count = view.cell_count;
+	for (i = 0; i < count; i++)
+		parts[i] = view.cells[i].rect;
+	parts[count] = view.day_card;
+	count++;
+
+	/* Each part drawn again, the rest keeping its pixels. */
+	lost = 0;
+	for (i = 0; i < count; i++) {
+		kl_canvas_clip_push(&canvas, &parts[i]);
+		test_frame(&view, ui, &scaled);
+		kl_canvas_clip_pop(&canvas);
+		differ = memcmp(whole, pixels, size);
+		if (differ == 0)
+			continue;
+
+		/* The part lost something: told, and the frame put back for the next. */
+		printf("scaled part %zu of %zu at %d,%d differs\n", i + 1U, count, parts[i].x, parts[i].y);
+		memcpy(pixels, whole, size);
+		lost++;
+	}
+	test_expect("scaled-parts", lost == 0 && count > 7U);
+
+	/* Everything goes. */
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	kl_canvas_release(&canvas);
+	free(pixels);
+	free(whole);
+}
 
 /*
  * Draws the months, the editor of a new event, the week and the day in a

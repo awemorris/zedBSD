@@ -1775,21 +1775,23 @@ view_pill_at(
 	return VIEW_PILL_NONE;
 }
 
-/* Tells whether a rectangle has a pixel within a canvas's clip (the part of the frame being drawn). */
+/* Tells whether a rectangle (in the canvas's units) has a pixel within its clip (the part of the frame being drawn, in pixels). */
 static int
 view_in_clip(
 	const struct kl_canvas *canvas,
 	const struct kl_rect *rect)
 {
-	const struct kl_rect *clip;
+	struct kl_rect clip;
+
+	/* The clip in units, as the rectangle is. */
+	kl_canvas_logical(canvas, &canvas->clip, &clip);
 
 	/* Left or right of the clip. */
-	clip = &canvas->clip;
-	if (rect->x + rect->width <= clip->x || rect->x >= clip->x + clip->width)
+	if (rect->x + rect->width <= clip.x || rect->x >= clip.x + clip.width)
 		return 0;
 
 	/* Above or below it. */
-	if (rect->y + rect->height <= clip->y || rect->y >= clip->y + clip->height)
+	if (rect->y + rect->height <= clip.y || rect->y >= clip.y + clip.height)
 		return 0;
 
 	/* Some of it is within. */
@@ -1943,7 +1945,8 @@ view_desk(
 	float flip;
 	float opacity;
 	float progress;
-	const struct kl_rect *clip;
+	struct kl_rect clip;
+	int seen;
 	int drew_page;
 	int drew_next;
 	int error;
@@ -1960,7 +1963,6 @@ view_desk(
 	 * (ws210-p014), when it was kept for this area.
 	 */
 	view->desk_seen = 1;
-	clip = &style->canvas->clip;
 	same = 0;
 	if (view->desk_area.x == area->x &&
 	    view->desk_area.y == area->y &&
@@ -1969,9 +1971,8 @@ view_desk(
 		same = 1;
 	if (!same)
 		view->desk_valid = 0;
-	if (area->x >= clip->x + clip->width || area->x + area->width <= clip->x)
-		return;
-	if (area->y >= clip->y + clip->height || area->y + area->height <= clip->y)
+	seen = view_in_clip(style->canvas, area);
+	if (!seen)
 		return;
 
 	/*
@@ -1982,10 +1983,11 @@ view_desk(
 	 */
 	view->desk_valid = 0;
 	whole = 0;
-	if (area->x >= clip->x &&
-	    area->y >= clip->y &&
-	    area->x + area->width <= clip->x + clip->width &&
-	    area->y + area->height <= clip->y + clip->height)
+	kl_canvas_logical(style->canvas, &style->canvas->clip, &clip);
+	if (area->x >= clip.x &&
+	    area->y >= clip.y &&
+	    area->x + area->width <= clip.x + clip.width &&
+	    area->y + area->height <= clip.y + clip.height)
 		whole = 1;
 
 	/* The target and the picture at the area's size (made again when it changes). */
