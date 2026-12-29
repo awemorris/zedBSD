@@ -4500,6 +4500,8 @@ i386_asm_choose_registers(
 	uint64_t chosen_set;
 	cg_reg reg;
 	unsigned number;
+	unsigned pass;
+	int needs_byte;
 
 	description = inst->inline_asm;
 	table = i386_gpr_allocatable;
@@ -4552,25 +4554,33 @@ i386_asm_choose_registers(
 			input_set |= (uint64_t)1 << place[number];
 	}
 
-	/* The outputs that may be in any register (or a/b/c/d for Q) take one that nothing else is using. */
-	for (number = 0;
-	     number < description->output_count;
-	     number++) {
-		operand = &description->operands[number];
-		if ((operand->letter != 'r' && operand->letter != 'Q') || place[number] != CG_REG_NONE)
-			continue;
+	/* The outputs that may be in any register (or a/b/c/d for Q) take one that nothing else is using; byte-needing operands go first so plain 'r' does not exhaust a..d. */
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->output_count;
+		     number++) {
+			operand = &description->operands[number];
+			if ((operand->letter != 'r' && operand->letter != 'Q') || place[number] != CG_REG_NONE)
+				continue;
 
-		reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
-		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
-			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set);
+			needs_byte = i386_asm_needs_byte(description, number);
+			if ((pass == 0 && needs_byte == 0) || (pass != 0 && needs_byte != 0))
+				continue;
 
-		if (reg == CG_REG_NONE) {
-			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
-			return -1;
+			reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
+			if (reg == CG_REG_NONE && !needs_byte)
+				reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set);
+
+			if (reg == CG_REG_NONE) {
+				zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+				return -1;
+			}
+
+			place[number] = reg;
+			output_set |= (uint64_t)1 << reg;
 		}
-
-		place[number] = reg;
-		output_set |= (uint64_t)1 << reg;
 	}
 
 	/* An input that matches an output is in the register of that output. */
@@ -4585,29 +4595,40 @@ i386_asm_choose_registers(
 		input_set |= (uint64_t)1 << place[number];
 	}
 
-	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses. */
+	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses, again byte-needing operands first. */
 	chosen_set = 0;
-	for (number = 0;
-	     number < description->operand_count;
-	     number++) {
-		operand = &description->operands[number];
-		if (place[number] != CG_REG_NONE)
-			continue;
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->operand_count;
+		     number++) {
+			operand = &description->operands[number];
+			if (place[number] != CG_REG_NONE)
+				continue;
 
-		if (operand->letter != 'r' && operand->letter != 'Q' && operand->letter != 'm')
-			continue;
+			if (operand->letter != 'r' && operand->letter != 'Q' && operand->letter != 'm')
+				continue;
 
-		reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
-		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
-			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set | chosen_set);
+			needs_byte = 0;
+			if (operand->letter != 'm')
+				needs_byte = i386_asm_needs_byte(description, number);
 
-		if (reg == CG_REG_NONE) {
-			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
-			return -1;
+			if ((pass == 0 && needs_byte == 0) || (pass != 0 && needs_byte != 0))
+				continue;
+
+			reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
+			if (reg == CG_REG_NONE && !needs_byte)
+				reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set | chosen_set);
+
+			if (reg == CG_REG_NONE) {
+				zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+				return -1;
+			}
+
+			place[number] = reg;
+			chosen_set |= (uint64_t)1 << reg;
 		}
-
-		place[number] = reg;
-		chosen_set |= (uint64_t)1 << reg;
 	}
 
 	/* esi and edi have no byte form. */

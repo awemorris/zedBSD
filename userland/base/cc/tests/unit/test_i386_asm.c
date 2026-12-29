@@ -711,6 +711,104 @@ test_q_and_high_byte(void)
 	}
 }
 
+static void test_q_ordering(void);
+
+/* Checks Q/byte register prioritization across outputs, inputs, clobbers, and PIC. */
+static void
+test_q_ordering(void)
+{
+	static const char four_r_then_q[] =
+		"void f(int a, int b, int c, int d, int e) {\n"
+		"  __asm__ volatile(\"nop # %0 %1 %2 %3 %b4\" : \"+r\"(a), \"+r\"(b), \"+r\"(c), \"+r\"(d), \"+Q\"(e));\n"
+		"}\n";
+	static const char five_r_then_b[] =
+		"void f(int a, int b, int c, int d, int e, int g) {\n"
+		"  __asm__ volatile(\"nop # %0 %1 %2 %3 %4 %b5\" : : \"r\"(a), \"r\"(b), \"r\"(c), \"r\"(d), \"r\"(e), \"r\"(g));\n"
+		"}\n";
+	static const char mix_out_in[] =
+		"void f(int a, int b, int c, int d, int e, int g) {\n"
+		"  __asm__ volatile(\"nop # %0 %1 %2 %3 %4 %b5\" : \"+r\"(a), \"+r\"(b) : \"r\"(c), \"r\"(d), \"r\"(e), \"r\"(g));\n"
+		"}\n";
+	static const char clobber_too_few[] =
+		"void f(int a, int b, int c, int d, int e) {\n"
+		"  __asm__ volatile(\"nop\" : \"+r\"(a), \"+r\"(b), \"+r\"(c), \"+r\"(d), \"+Q\"(e) : : \"eax\", \"ecx\");\n"
+		"}\n";
+	static const char pic_four_r_then_q[] =
+		"void f(int a, int b, int c, int d, int e) {\n"
+		"  __asm__ volatile(\"nop # %0 %1 %2 %3 %b4\" : \"+r\"(a), \"+r\"(b), \"+r\"(c), \"+r\"(d), \"+Q\"(e));\n"
+		"}\n";
+	static const char pic_too_many_q[] =
+		"void f(int a, int b, int c, int d) {\n"
+		"  __asm__ volatile(\"nop\" : \"+Q\"(a), \"+Q\"(b), \"+Q\"(c), \"+Q\"(d));\n"
+		"}\n";
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	int status;
+
+	status = compile_to_text(&unit, four_r_then_q, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "%esi") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = compile_to_text(&unit, five_r_then_b, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "%esi") != NULL);
+		CHECK(strstr((const char *)text.data, "%edi") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = compile_to_text(&unit, mix_out_in, 0, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "%esi") != NULL);
+		CHECK(strstr((const char *)text.data, "%edi") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = fe_test_open(&unit, "i386", clobber_too_few, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_I64(fe_test_compile(&unit), 0);
+		zc_buf_init(&text);
+		CHECK(cg_compile(&unit.module, 0, &text, &unit.diag) != 0);
+		CHECK(fe_test_diag_contains(&unit, "no register is left"));
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = fe_test_open(&unit, "i386", pic_four_r_then_q, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.module.pic = 1;
+		CHECK_I64(fe_test_compile(&unit), 0);
+		zc_buf_init(&text);
+		CHECK_I64(cg_compile(&unit.module, 0, &text, &unit.diag), 0);
+		zc_buf_putc(&text, '\0');
+		CHECK(strstr((const char *)text.data, "nop # ") != NULL);
+		CHECK(strstr(strstr((const char *)text.data, "nop # "), "%ebx") == NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = fe_test_open(&unit, "i386", pic_too_many_q, 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		unit.module.pic = 1;
+		CHECK_I64(fe_test_compile(&unit), 0);
+		zc_buf_init(&text);
+		CHECK(cg_compile(&unit.module, 0, &text, &unit.diag) != 0);
+		CHECK(fe_test_diag_contains(&unit, "no register is left"));
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -722,5 +820,6 @@ main(void)
 	test_string_instructions();
 	test_refusals();
 	test_q_and_high_byte();
+	test_q_ordering();
 	return check_report("test_i386_asm");
 }

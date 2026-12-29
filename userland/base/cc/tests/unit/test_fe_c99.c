@@ -1149,9 +1149,12 @@ test_c99_qualifiers(void)
 		fe_test_close(&unit);
 	}
 
-	/* A zero length is still an error. */
-	count_diagnostics("int z[0];\n", FE_STD_C99, 0, &errors, &warnings);
+	/* A negative length is an error; a zero length is accepted unless -pedantic-errors is given. */
+	count_diagnostics("int z[-1];\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
+	count_diagnostics("int z[0];\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
 }
 
 /*
