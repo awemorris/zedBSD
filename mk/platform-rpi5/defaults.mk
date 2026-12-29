@@ -157,8 +157,11 @@ CONFIG_USERLAND_PROGRAMS          += \
 	ls \
 	lsblk \
 	lscpu \
+	lsfd \
 	lsipc \
+	lslocks \
 	lsmem \
+	lsof \
 	lspci \
 	lsusb \
 	m4 \
