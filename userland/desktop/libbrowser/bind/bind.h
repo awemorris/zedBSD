@@ -155,6 +155,33 @@ struct bind_paint_candidate {
 	const struct vm_string *url;
 };
 
+/*
+ * One UTF-16 unit of an SVG text as it is laid out, in the text element's own space: where its baseline starts, how far
+ * the pen moves over it, its font's ascent and descent, how far below y the baseline is put (dominant-baseline) and the
+ * angle it is turned by about (x, y), in degrees.  lead is 1 for the first unit of a character and 0 for the units after
+ * it, which have the same values.
+ */
+struct bind_svg_char {
+	float x;
+	float y;
+	float advance;
+	float ascent;
+	float descent;
+	float drop;
+	float turn;
+	int lead;
+};
+
+/* The units of a text; [first, last) are the ones inside the element that was asked for.  The caller frees items. */
+struct bind_svg_chars {
+	struct bind_svg_char *items;
+	size_t count;
+	size_t capacity;
+	size_t first;
+	size_t last;
+	const struct dom_element *reader;
+};
+
 /* The axes bind_host.node_size is asked for. */
 #define BIND_SIZE_WIDTH		0x1U
 #define BIND_SIZE_HEIGHT	0x2U
@@ -1010,6 +1037,12 @@ struct bind_host {
 	 * written) for one in no shown svg.  NULL: no element is in one.
 	 */
 	int (*node_svg_matrix)(void *context, struct dom_node *node, double near[6], double screen[6], double box[4]);
+	/*
+	 * The characters of the text an SVG text, tspan or textPath is in, the page laid out as it is now.  Returns 1
+	 * when they are given, and 0 (no characters) for an element in no shown svg or without memory.  NULL: no text has
+	 * characters.
+	 */
+	int (*node_svg_text)(void *context, struct dom_node *node, struct bind_svg_chars *chars);
 	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives

@@ -738,6 +738,19 @@ it, canceling `mousemove` does not.
   looked at first, then those of what holds it, then the whole document. A
   point above a line goes to its start and one below it to its end. A drag
   outside the view is taken to the view's edge.
+- **Scrolling while dragging**: a drag held in the belt at an edge (20px
+  inside it, a quarter of a small box), or beyond the edge, scrolls about
+  every 16ms by as many pixels as the pointer is past the belt's inner edge,
+  and the selection reaches the text now under the pointer. The innermost
+  scroller around the press (an element the person may scroll, then a frame's
+  page) that can move that way and that the pointer is past moves first, then
+  the ones around it, the page last; an axis whose overflow is hidden does not
+  move, and the page scrolls only up and down. A press near an edge that has
+  not moved, or one waiting inside the selection, scrolls nothing. It stops at
+  the release, when the pointer leaves the belts, when nothing can move, or
+  when the page changes or empties the selection. The page hears `scroll` and
+  `scrollend` as for the person's scroll. A frame of another agent scrolls
+  only its own page.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
   before or after a host or a shadow host it would end in; one that began in a
@@ -786,6 +799,21 @@ it, canceling `mousemove` does not.
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
+- **A press that asks for a menu** (the secondary button's, or a finger's long
+  press told as a tap with it) moves the focus and places the caret as a press
+  of the main button does, unless `mousedown` was canceled; inside the
+  selection (the document's or a field's) it keeps it, a finger elsewhere takes
+  the word, and nothing is dragged after it. Then `contextmenu` fires, and
+  unless the page canceled it the program hears the `context_menu` callback of
+  [browser.h](../../include/libc/browser/browser.h) with the view's point of the
+  press and what can be done now (copy, cut, paste, select all). A frame of
+  another agent tells the view, which calls it. The program gives what the
+  person chooses to the page as Control with C, X, V or A, so the page's events
+  and the clipboard's permissions are those of the keys.
+  The Browser App's menu is Cut, Copy, Paste and, below a separator, Select
+  All, over the tab in front, with what cannot be done now greyed. A menu takes
+  the pointer, so the release of a right button still held never comes; the
+  program gives that press up without a click.
 - **Shadow trees**: a document has one selection, whose two ends are always in
   one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
   copy and painting work in a shadow tree as in the document. What a script
@@ -1191,6 +1219,60 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: PDF documents
+
+A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
+is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
+`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
+is fixed markup, with nothing of the PDF, its name or its title in it, and it
+has an origin of its own, so the page around it cannot read what it shows.
+
+Each document has one client, one thread and one reader process, `keiland-pdf`
+(`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
+The page's thread never waits for the reader: it puts requests on a list and
+takes answers off one.
+
+A reader is started only for a document that shows. The browser keeps the
+document's bytes in its own memory and sends them down a pipe each time a
+reader starts. The pixels come back in a shared file of two slots, and the
+browser copies them out before it uses them.
+
+A client is let go at four places:
+
+- its frame is removed, or shows something else;
+- the page is destroyed;
+- the page is put away for going back (only the reader ends; the bytes stay);
+- the document is collected.
+
+What is left to do after that is done by the client's thread, and the page does
+not wait for it. Only the end of the browser waits, at most 2 seconds.
+
+The limits (`pdf/pdf-client.c`):
+
+| What | Limit |
+| --- | --- |
+| One file | the smaller of 256 MiB and a third of a reader's memory |
+| All documents' bytes | an eighth of the machine's memory, at most 512 MiB |
+| A reader's memory | an eighth of the machine's memory, from 256 MiB to 1 GiB |
+| Readers at once | as many as fit in a quarter of the memory, 1 to 4; 3 for one page |
+| Time to open | 30 seconds |
+| Time for one request | 20 seconds |
+| CPU time of a reader | 600 seconds |
+| Restarts of a document | 2 |
+| Pages shown | 100,000 |
+
+A page a reader was drawing when it died, or was ended for being too slow, is
+left white with a note, and a new reader draws the others. The document is
+given up, with one line that says why, when the reader says it cannot be shown,
+when a reader fails while opening it or reading its page sizes, or when a third
+reader fails while drawing it. A reader that used up its CPU time is replaced
+without being counted.
+
+A password is typed into a field of the viewer. The browser wipes its copy once
+it is written to the reader and does not remember it, so it is asked for again
+when a new reader opens the document. It is not written to the log (see
+[Typed text in logs](#typed-text-in-logs)).
+
 ## libbrowser: transform lists of SVG elements
 
 The text of the `transform` (`patternTransform`, `gradientTransform`)
@@ -1215,6 +1297,12 @@ ordinary way of a DOM change. An `animVal` list is read-only.
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
   `src` keeps an empty box of 300 by 150.
+- A document an `<object>` or `<embed>` has loaded takes the pointer, the wheel,
+  touches, the keys and the focus, and is painted again as it changes, as an
+  iframe's does. `page_frame_holds` tells where the user's input goes (an element
+  that shows a picture, its fallback or nothing takes it itself), and
+  `page_frame_embeds` where the page's own walks go down into documents. Even one
+  of another origin runs on the page's thread.
 
 ## libbrowser: canvas 2D
 

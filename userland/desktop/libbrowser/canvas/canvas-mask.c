@@ -226,9 +226,15 @@ canvas_ramp_create(
 		return NULL;
 	}
 
+	/* Exact straight colors at the two gradient ends, used outside [0, 1]. */
+	ramp->first_color = canvas_straight_color(vec_gradient_color_at(gradient->stops, gradient->count, gradient->premultiplied, 0.0f));
+	ramp->last_color = canvas_straight_color(vec_gradient_color_at(gradient->stops, gradient->count, gradient->premultiplied, 1.0f));
+
 	/* What it holds: a hash to find an equal one by, and whether it is all opaque. */
 	hash = 2166136261U;
 	opaque = 1;
+	if ((ramp->first_color >> 24) != 0xffU || (ramp->last_color >> 24) != 0xffU)
+		opaque = 0;
 	for (index = 0; index < ramp->width; index++) {
 		hash = (hash ^ ramp->texels[index]) * 16777619U;
 		if ((ramp->texels[index] >> 24) != 0xffU)
@@ -354,6 +360,19 @@ canvas_gradient_color(
 	int y)
 {
 	uint32_t color;
+	float t;
+	int painted;
+
+	/* Linear and radial gradients at or outside [0, 1] take the exact endpoint color instead of an edge texel. */
+	if (gradient->kind == VEC_GRADIENT_LINEAR || gradient->kind == VEC_GRADIENT_RADIAL) {
+		t = vec_gradient_parameter(gradient, (float)x + 0.5f, (float)y + 0.5f, &painted);
+		if (!painted)
+			return 0;
+		if (t <= 0.0f)
+			return ramp->first_color;
+		if (t >= 1.0f)
+			return ramp->last_color;
+	}
 
 	/* The ramp's texel at the pixel's centre, made straight. */
 	color = vec_gradient_sample(gradient, ramp->texels, ramp->width, (float)x + 0.5f, (float)y + 0.5f);

@@ -2310,6 +2310,60 @@ bind_resolve_css_url(
 }
 
 /*
+ * Resolves the value of a -webkit-cross-fade(): a NUL, the fraction, and the
+ * two URLs each after a NUL, as values.c makes it.
+ */
+int
+bind_resolve_cross_fade(
+	struct vm_heap *heap,
+	const struct vm_string *url,
+	css_url_resolver resolve,
+	void *context,
+	struct vm_string **resolved)
+{
+	struct wb_units text;
+	struct wb_units made;
+	struct vm_string *part;
+	struct vm_string *absolute;
+	size_t start;
+	size_t end;
+	int error;
+
+	/* Each part with the NUL before it: the fraction, the first, is copied, and a URL resolved. */
+	*resolved = NULL;
+	wb_units_init(&text);
+	wb_units_init(&made);
+	error = vm_string_append_units(url, &text);
+	for (start = 0; error == 0 && start < text.length; start = end) {
+		end = start + 1U;
+		while (end < text.length && text.data[end] != 0)
+			end++;
+		absolute = NULL;
+		if (start != 0) {
+			part = vm_atom_from_units(heap, text.data + start + 1U, end - start - 1U);
+			error = part == NULL ? ENOMEM : resolve(context, part, &absolute);
+			if (error == ENOMEM)
+				break;
+			if (error != 0)
+				absolute = NULL;
+		}
+		error = wb_units_append(&made, text.data + start, absolute != NULL ? 1U : end - start);
+		if (error == 0 && absolute != NULL)
+			error = vm_string_append_units(absolute, &made);
+	}
+
+	/* The whole, as an atom again. */
+	if (error == 0) {
+		*resolved = vm_atom_from_units(heap, made.data, made.length);
+		if (*resolved == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&text);
+	wb_units_release(&made);
+	return error;
+}
+
+/*
  * Makes a url() of the document's styling absolute against its base URL (an atom of the heap).  A value that is
  * empty, a fragment alone or cannot be resolved is left as it is (EINVAL and the like); only ENOMEM stops the caller.
  */
@@ -2322,7 +2376,10 @@ style_context_resolve_url(
 	struct bind_style_context *context;
 	int error;
 
+	/* A -webkit-cross-fade() names two URLs, each resolved here in its turn. */
 	context = argument;
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return bind_resolve_cross_fade(context->heap, url, style_context_resolve_url, argument, resolved);
 	error = bind_resolve_css_url(context->heap, &context->base, url, resolved);
 	if (error != 0)
 		return error;

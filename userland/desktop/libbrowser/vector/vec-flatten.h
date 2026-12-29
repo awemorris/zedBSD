@@ -168,6 +168,14 @@ int vec_lines_check(const struct vec_lines *lines);
 int vec_flatten(const struct vec_path_view *path, const struct vec_matrix *matrix, float tolerance, struct vec_lines *out);
 
 /*
+ * Flattens a path for stroking with a given half_width (in post-matrix
+ * units, finite and >= 0): adds an angular chord-error bound so thick
+ * curved strokes keep their caps and inner edges smooth.  half_width == 0
+ * produces the same polylines as vec_flatten.
+ */
+int vec_flatten_wide(const struct vec_path_view *path, const struct vec_matrix *matrix, float tolerance, float half_width, struct vec_lines *out);
+
+/*
  * Applies a matrix to every vertex of polylines in place.
  *
  * Errors: EINVAL when the matrix is not valid or a mapped vertex is not;

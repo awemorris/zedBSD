@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_HYPHENS,
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
@@ -546,7 +547,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "text-size-adjust", "auto" },
-	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
@@ -773,6 +773,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
+	{ "hyphens", COMPUTED_HYPHENS },
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
@@ -1044,11 +1045,12 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
 static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
+static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 
 /* The names of ruby-position, ruby-align and ruby-overhang, by their enums in css.h. */
 static const char *const computed_ruby_positions[] = { "over", "under" };
@@ -5554,6 +5556,9 @@ computed_write_keyword(
 	case COMPUTED_OVERFLOW_WRAP:
 		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
 		break;
+	case COMPUTED_HYPHENS:
+		error = computed_name(computed_hyphens, 3, style->hyphens, out);
+		break;
 	case COMPUTED_RUBY_POSITION:
 		error = computed_name(computed_ruby_positions, 2, style->ruby_position, out);
 		break;
@@ -5617,8 +5622,10 @@ computed_write_keyword(
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
-		/* A gradient, the URL in quotes, or none. */
-		if (style->list_style_gradient != NULL)
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (style->list_style_image_set != NULL)
+			error = computed_write_image_set(style->list_style_image_set, out);
+		else if (style->list_style_gradient != NULL)
 			error = computed_gradient(style->list_style_gradient, out);
 		else if (style->list_style_image != NULL)
 			error = computed_write_url(style->list_style_image, out);
@@ -8389,11 +8396,27 @@ computed_calc_function(
 		open = "max(";
 	if (calc->operation == CSS_CALC_KEPT_CLAMP)
 		open = "clamp(";
+	if (calc->operation == CSS_CALC_KEPT_ROUND)
+		open = "round(";
+	if (calc->operation == CSS_CALC_KEPT_MOD)
+		open = "mod(";
+	if (calc->operation == CSS_CALC_KEPT_REM)
+		open = "rem(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);
 	if (error != 0)
 		return error;
+	if (calc->operation == CSS_CALC_KEPT_ROUND && calc->round_strategy != 0) {
+		open = "up, ";
+		if (calc->round_strategy == 2)
+			open = "down, ";
+		else if (calc->round_strategy == 3)
+			open = "to-zero, ";
+		error = computed_ascii(open, out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < calc->count; index++) {
 		if (index != 0) {
 			error = computed_ascii(", ", out);

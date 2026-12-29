@@ -200,7 +200,7 @@ sheet #x { mask-composite: exclude; mask-clip: content-box; mask-origin: border-
 computed exclude content-box border-box
 supports true false true false true false
 image true/true true/true true/true false/false false/false false/false
-unread url("a"), none
+unread url("a"), image-set(url("b") 1dppx)
 unread url("a"), none add, exclude
 TEXT
 
