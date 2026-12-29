@@ -1331,13 +1331,15 @@ struct vm_realm {
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
  * incumbent is the realm of the script that queued it (NULL for none), the
- * incumbent while it runs unless a script runs in it.
+ * incumbent while it runs unless a script runs in it.  task_state is the
+ * state of the task it was asked for in, the heap's while it runs.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*

@@ -307,8 +307,8 @@ vm_enqueue_job(
 {
 	int error;
 
-	/* The incumbent is the one of now. */
-	error = vm_enqueue_job_from(realm, callback, argument, vm_incumbent_realm(realm->heap));
+	/* The incumbent and the task's state are the ones of now. */
+	error = vm_enqueue_job_from(realm, callback, argument, vm_incumbent_realm(realm->heap), realm->heap->task_state);
 	if (error != 0)
 		return error;
 
@@ -317,16 +317,18 @@ vm_enqueue_job(
 }
 
 /*
- * Adds a callback microtask as vm_enqueue_job does, with the incumbent the
- * caller took earlier (NULL for none): a promise's reaction keeps the one of
- * when it was added, not of when the promise settled.
+ * Adds a callback microtask as vm_enqueue_job does, with the incumbent (NULL
+ * for none) and the task state (VM_VALUE_UNDEFINED for none) the caller took
+ * earlier: a promise's reaction keeps the ones of when it was added, not of
+ * when the promise settled.
  */
 int
 vm_enqueue_job_from(
 	struct vm_realm *realm,
 	vm_value callback,
 	vm_value argument,
-	struct vm_realm *incumbent)
+	struct vm_realm *incumbent,
+	vm_value task_state)
 {
 	struct vm_job job;
 	int error;
@@ -344,6 +346,7 @@ vm_enqueue_job_from(
 	job.argument = argument;
 	job.realm = realm_job_owner(realm, callback);
 	job.incumbent = incumbent;
+	job.task_state = task_state;
 	error = wb_vector_push(&realm->heap->jobs, &job);
 	if (error != 0)
 		return error;
@@ -369,6 +372,7 @@ vm_jobs_init(
 	heap->incumbent = NULL;
 	heap->incumbent_floor = NULL;
 	heap->head.incumbent_saved = NULL;
+	heap->task_state = VM_VALUE_UNDEFINED;
 }
 
 /*
@@ -403,11 +407,15 @@ vm_jobs_trace(
 			continue;
 		vm_heap_visit_value(heap, &job->callback);
 		vm_heap_visit_value(heap, &job->argument);
+		vm_heap_visit_value(heap, &job->task_state);
 		if (job->realm != NULL && job->realm->managed)
 			vm_heap_mark(heap, &job->realm->cell);
 		if (job->incumbent != NULL && job->incumbent->managed)
 			vm_heap_mark(heap, &job->incumbent->cell);
 	}
+
+	/* The state of the task that runs now. */
+	vm_heap_visit_value(heap, &heap->task_state);
 
 	/* The incumbent of the callback that runs now, whose registration may be gone (a once listener, a timeout off its queue). */
 	if (heap->incumbent != NULL && heap->incumbent->managed)
@@ -495,6 +503,7 @@ vm_jobs_retire(
 			job->argument = VM_VALUE_EMPTY;
 			job->realm = NULL;
 			job->incumbent = NULL;
+			job->task_state = VM_VALUE_UNDEFINED;
 		}
 	}
 
@@ -719,6 +728,8 @@ realm_run_jobs(
 	vm_value argument;
 	vm_value kept;
 	vm_value ignored;
+	vm_value outer_state;
+	vm_value state;
 	struct vm_cell *cell;
 	size_t next;
 	size_t index;
@@ -738,6 +749,10 @@ realm_run_jobs(
 	vm_pin_local(heap, &argument);
 	vm_pin_local(heap, &kept);
 	vm_pin_local(heap, &ignored);
+	outer_state = heap->task_state;
+	state = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &outer_state);
+	vm_pin_local(heap, &state);
 
 	/* Takes the jobs from the front while there are any (a job may queue more at the end). */
 	next = 0;
@@ -755,6 +770,7 @@ realm_run_jobs(
 		argument = queued->argument;
 		owner = queued->realm;
 		incumbent = queued->incumbent;
+		state = queued->task_state;
 		next++;
 		if (callback == VM_VALUE_EMPTY)
 			continue;
@@ -778,12 +794,14 @@ realm_run_jobs(
 		 * A checkpoint runs only with no script running, so the floor is NULL here unless one ever runs inside a run.
 		 */
 		vm_incumbent_enter(heap, incumbent, &saved);
+		heap->task_state = state;
 		if (is_promise_job) {
 			status = vm_promise_run_job_covered(cover, owner, callback, argument);
 		} else {
 			status = vm_function_call_covered(cover, owner, &callback, &vm_undefined_slot, &argument, 1, &ignored);
 		}
 		vm_incumbent_leave(heap, &saved);
+		heap->task_state = outer_state;
 
 		/* An exception is reported and cleared; running out of memory or a request to end ends the checkpoint. */
 		if (status == VM_THROWN) {

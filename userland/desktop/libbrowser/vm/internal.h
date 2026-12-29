@@ -702,6 +702,12 @@ struct vm_heap {
 	int jobs_running;
 	uint64_t jobs_generation;
 
+	/*
+	 * The state of the task whose script runs (VM_VALUE_UNDEFINED for none): a value the embedder puts and reads
+	 * (the scheduler's signal and priority).  A microtask takes the one of when it was asked for, and has it while it runs.
+	 */
+	vm_value task_state;
+
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;
 
@@ -948,6 +954,7 @@ struct vm_promise {
  * list (NULL for none), the incumbent of the job once it is queued.  It is
  * marked when the realm is managed; an unmanaged realm is destroyed only
  * just before its heap (the page's, the tool's), so it never outlives a job.
+ * task_state is the heap's of that same moment, which the job runs with.
  */
 struct vm_promise_job {
 	struct vm_cell cell;
@@ -963,6 +970,7 @@ struct vm_promise_job {
 	vm_value reject;
 	struct vm_generator *generator;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*
@@ -1243,8 +1251,8 @@ extern PORTABLE_THREAD_LOCAL int vm_borrower;
 void vm_borrower_entry(void);
 void vm_borrower_slipped(void);
 
-/* Queues a microtask with an incumbent taken earlier (realm.c). */
-int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
+/* Queues a microtask with an incumbent and a task state taken earlier (realm.c). */
+int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent, vm_value task_state);
 /* Lends a realm the stack room kept back from scripts, or takes it back (realm.c). */
 void vm_realm_headroom(struct vm_realm *realm, int on);
 int vm_realm_stack_commit(struct vm_realm *realm, uint32_t need);
