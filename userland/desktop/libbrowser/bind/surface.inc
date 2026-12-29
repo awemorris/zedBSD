@@ -84,10 +84,11 @@ static const char *const surface_globals[] = {
 };
 
 /* The names of the script groups (bind/surface-js/<name>.js) by group number; number 0 is no group. */
-#define SURFACE_GROUP_COUNT 1
+#define SURFACE_GROUP_COUNT 2
 static const char *const surface_group_names[] = {
 	NULL,
 	"geometry",
+	"locks",
 };
 
 /*
@@ -96,7 +97,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 838
+#define SURFACE_MEMBER_COUNT 842
 static const struct surface_member surface_members[] = {
 	/* TouchList */
 	{ "length", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
@@ -1011,6 +1012,12 @@ static const struct surface_member surface_members[] = {
 	{ "encapsulateKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 5, 0.0, NULL, bind_subtle_encapsulate_key, NULL },
 	{ "getPublicKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_get_public_key, NULL },
 	{ "supports", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_supports, NULL },
+	/* Lock */
+	{ "name", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "mode", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
+	/* LockManager */
+	{ "query", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "request", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, NULL, NULL },
 	/* CSSFontFeatureValuesRule */
 	{ "fontFamily", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "annotation", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
@@ -1046,7 +1053,7 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 132
+#define SURFACE_INTERFACE_COUNT 134
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 2, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
@@ -1176,10 +1183,12 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 784, 4 }, /* 125 */
 	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 788, 4 }, /* 126 */
 	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 792, 18 }, /* 127 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 810, 7 }, /* 128 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 817, 8 }, /* 129 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 825, 11 }, /* 130 */
-	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 836, 2 }, /* 131 */
+	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 2, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 810, 2 }, /* 128 */
+	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 2, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 812, 2 }, /* 129 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 814, 7 }, /* 130 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 821, 8 }, /* 131 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 829, 11 }, /* 132 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 840, 2 }, /* 133 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
@@ -2275,8 +2284,8 @@ static const struct surface_order surface_order[] = {
 	{ "CaptureController", -1 },
 	{ "Clipboard", -1 },
 	{ "ClipboardItem", -1 },
-	{ "Lock", -1 },
-	{ "LockManager", -1 },
+	{ "Lock", 128 },
+	{ "LockManager", 129 },
 	{ "ServiceWorker", -1 },
 	{ "ServiceWorkerContainer", -1 },
 	{ "CrashReportContext", -1 },
@@ -2412,7 +2421,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 128 },
+	{ "CSSFontFeatureValuesRule", 130 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -2437,15 +2446,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 129 },
-	{ "PerformanceScriptTiming", 130 },
+	{ "PerformanceLongAnimationFrameTiming", 131 },
+	{ "PerformanceScriptTiming", 132 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", 131 },
+	{ "QuotaExceededError", 133 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },

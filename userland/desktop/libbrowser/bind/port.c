@@ -191,6 +191,10 @@ bind_port_deliver(
 	size_t slot;
 	int status;
 
+	/* The news of the window's lock requests comes through a pair of its own. */
+	if (window->lock_stay != 0U && id == window->lock_stay)
+		return bind_lock_deliver(window, tape);
+
 	/* A window gone takes nothing; neither does one that never read a message from another agent. */
 	if (window->detached || window->port_hooks == NULL) {
 		bind_port_drop(window, tape);

@@ -123,7 +123,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 
 /* The groups and their natives.  Constant for the life of the program. */
 static const struct surface_group_natives surface_group_lists[] = {
-	{ "geometry", bind_geometry_natives }
+	{ "geometry", bind_geometry_natives },
+	{ "locks", bind_lock_group_natives }
 };
 
 /*
@@ -464,6 +465,55 @@ bind_surface_geometry_read(
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: the numbers array, or null. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Gives navigator.locks: what the script group "locks" makes once for the window. */
+int
+bind_surface_lock_manager(
+	struct vm_realm *realm,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	vm_value argument;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the group of LockManager in the surface table. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number("LockManager", &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+
+	/* Loads the group and calls its maker of the manager. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	function = VM_VALUE_UNDEFINED;
+	error = surface_group_own(realm, group, "__manager", &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	argument = VM_VALUE_UNDEFINED;
+	error = surface_group_run(realm, function, &argument, NULL, 0U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the manager. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 

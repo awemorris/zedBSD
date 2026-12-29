@@ -53,7 +53,9 @@
 
 struct view_remotes;
 struct view_workers;
+struct browser_view;
 struct view_frames;
+struct view_locks;
 struct page;
 struct page_heap;
 struct page_pointer;
@@ -61,6 +63,7 @@ struct page_remote_response;
 struct bind_clipboard_data;
 struct dom_element;
 struct bind_remote_calls;
+struct bind_tape;
 
 /*
  * What the program's text input is told of a page that has the keys (see
@@ -94,6 +97,12 @@ struct view_text_state {
  */
 void view_text_target_of(struct page *page, layout_unit scroll_x, layout_unit scroll_y, struct view_text_state *state);
 int view_text_context_of(struct page *page, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
+
+/* Sends the note of a lock request's news to a window's end from the other end of its pair (locks.c); 0, or ENOENT. */
+int view_remotes_post_lock(struct view_remotes *remotes, uint64_t move, struct bind_tape *tape);
+
+/* The registry of locks of a view's instance (view.c). */
+struct view_locks *view_instance_locks(const struct browser_view *view);
 
 /*
  * Makes the frames of other agents of a view's frames (none yet), and

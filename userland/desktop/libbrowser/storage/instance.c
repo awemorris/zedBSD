@@ -29,6 +29,7 @@
 #include "net/net.h"
 #include "page/page.h"
 #include "pdf/pdf-view.h"
+#include "view/locks.h"
 #include "view/opener.h"
 
 #include <errno.h>
@@ -422,6 +423,8 @@ instance_make(
 
 	/* Its registry of top-level windows and cross-window queues. */
 	error = view_openers_create(&made->openers);
+	if (error == 0)
+		error = view_locks_create(&made->locks);
 	if (error != 0) {
 		net_cache_close(made->cache);
 		wb_storage_queue_close(made->queue);
@@ -461,6 +464,7 @@ instance_free(
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);
 	wb_mutex_destroy(&instance->storage_lock);
+	view_locks_destroy(instance->locks);
 	view_openers_destroy(instance->openers);
 	free(instance);
 }

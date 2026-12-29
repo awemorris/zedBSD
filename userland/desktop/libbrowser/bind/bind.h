@@ -595,6 +595,58 @@ struct bind_remote_source {
 #define BIND_REMOTE_LENGTH	1
 
 /*
+ * Web Locks: what a window asks of the registry of its views' locks
+ * (bind_lock_calls) and what it hears of a request: granted, its lock
+ * stolen, or (ifAvailable) none to be had.
+ */
+#define BIND_LOCK_SHARED	0
+#define BIND_LOCK_EXCLUSIVE	1
+#define BIND_LOCK_GRANTED	1
+#define BIND_LOCK_STOLEN	2
+#define BIND_LOCK_EMPTY		3
+
+/* The bytes of a window's client id: 32 hexadecimal digits and the end. */
+#define BIND_LOCK_CLIENT_SIZE	33
+
+struct bind_origin;
+
+/* A request for a lock: the origin and name (UTF-16), its mode and flags, the end of the window's pair its news comes from, and its client id. */
+struct bind_lock_request {
+	const struct bind_origin *origin;
+	const uint16_t *name;
+	size_t length;
+	int mode;
+	int if_available;
+	int steal;
+	uint64_t end;
+	const char *client;
+};
+
+/* One lock of an origin, held or waited for, as query() lists them. */
+struct bind_lock_info {
+	int held;
+	int mode;
+	uint16_t *name;
+	size_t length;
+	char client[BIND_LOCK_CLIENT_SIZE];
+};
+
+/* The calls of the registry of locks (the embedder's); the context is the one bind_remote_calls's locks gives with them. */
+struct bind_window;
+struct bind_lock_calls {
+	int (*request)(void *context, struct bind_window *window, const struct bind_lock_request *request, uint64_t *serial);
+	int (*release)(void *context, struct bind_window *window, uint64_t serial);
+	int (*abort)(void *context, struct bind_window *window, uint64_t serial);
+	int (*query)(void *context, const struct bind_origin *origin, struct bind_lock_info **list, size_t *count);
+	void (*leave)(void *context, struct bind_window *window);
+	int (*holds)(void *context, struct bind_window *window);
+};
+
+/* Writes the note of a request's news into an empty tape; lets a list query() gave go. */
+int bind_lock_note(struct bind_tape *tape, uint64_t serial, int kind);
+void bind_lock_list_free(struct bind_lock_info *list, size_t count);
+
+/*
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
  * which frame gives for an element), or, for the top-level window of such
@@ -656,6 +708,8 @@ struct bind_remote_calls {
 	uint64_t (*self)(void *context, int which);
 	struct bind_window *(*local)(void *context, uint64_t number);
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
+	/* The registry of locks of the window's views (NULL: none, and navigator.locks is not given). */
+	int (*locks)(void *context, const struct bind_lock_calls **calls, void **calls_context);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1403,6 +1457,9 @@ void bind_window_destroy(struct bind_window *window);
 void bind_window_detach(struct bind_window *window);
 /* Ends a host's own window and every other on its list (bind_host.windows), as it goes before their heap: they stay as detached windows that ask no host. */
 void bind_windows_retire(struct bind_window *own, struct bind_window **windows);
+
+/* Whether a lock is held or waited for by a host's own window or a live window of its list (locks.c). */
+int bind_windows_holds_locks(struct bind_window *own, struct bind_window *windows);
 
 /* Whether a live window of a host's list (bind_host.windows) has a listener, a handler or its body's attribute for beforeunload (handler.c). */
 int bind_windows_hear_unload(struct bind_window *windows);

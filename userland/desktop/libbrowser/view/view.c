@@ -9748,10 +9748,11 @@ view_keep(
 	/*
 	 * A page that may not be kept is unloaded and goes (a failure of its
 	 * listeners does not keep it); a page whose script was stopped runs no
-	 * more script, so it goes without its unload.
+	 * more script, so it goes without its unload.  A page holding or waiting
+	 * for a Web Lock is let go too, so that others are not held up by it.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page)) {
+	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) || bind_windows_holds_locks(page->window, page->windows)) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);
@@ -11826,6 +11827,14 @@ view_clipboard_callbacks(
 	struct browser_view *view)
 {
 	return &view->callbacks;
+}
+
+/* The registry of locks of the view's instance. */
+struct view_locks *
+view_instance_locks(
+	const struct browser_view *view)
+{
+	return view->instance->locks;
 }
 
 /* The page a view shows. */

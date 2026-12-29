@@ -1201,7 +1201,7 @@
       function release() { keptGoing -= kept; kept = 0; }
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
-      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('the signal was aborted and gave no reason', 'AbortError'); };
+      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;

@@ -63,6 +63,7 @@
 #include "view/authenticate.h"
 #include "view/clipboard.h"
 #include "view/frames.h"
+#include "view/locks.h"
 #include "view/ports.h"
 #include "view/worker.h"
 #include "view/front.h"
@@ -574,6 +575,8 @@ struct view_remotes {
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
+	/* The registry of locks of the view's instance (locks.c), from view_remotes_set_view on. */
+	struct view_locks *locks;
 	/* The dedicated workers (worker.c), whose numbers are the frames' too. */
 	struct view_workers *workers;
 	/* The frames' places are being worked out (view_remotes_seen does not run again inside). */
@@ -648,6 +651,14 @@ static int remote_port_move(void *context, uint64_t id, int64_t next);
 static int remote_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void remote_port_close(void *context, uint64_t id);
 static void remote_port_forget(void *context, struct bind_window *window);
+static int remote_locks(void *context, const struct bind_lock_calls **calls, void **calls_context);
+static int child_locks(void *context, const struct bind_lock_calls **calls, void **calls_context);
+static int lock_call_request(void *context, struct bind_window *window, const struct bind_lock_request *request, uint64_t *serial);
+static int lock_call_release(void *context, struct bind_window *window, uint64_t serial);
+static int lock_call_abort(void *context, struct bind_window *window, uint64_t serial);
+static int lock_call_query(void *context, const struct bind_origin *origin, struct bind_lock_info **list, size_t *count);
+static void lock_call_leave(void *context, struct bind_window *window);
+static int lock_call_holds(void *context, struct bind_window *window);
 static int child_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int child_port_send(void *context, uint64_t id, struct bind_tape *tape);
 static int child_port_requeue(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
@@ -806,6 +817,16 @@ static const struct page_clipboard_host remote_clipboard_host = {
 	remote_clipboard_read_state
 };
 
+/* The registry of locks as the windows of a view reach it (context is the view's record of frames). */
+static const struct bind_lock_calls remote_lock_calls = {
+	lock_call_request,
+	lock_call_release,
+	lock_call_abort,
+	lock_call_query,
+	lock_call_leave,
+	lock_call_holds
+};
+
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
 const struct bind_remote_calls view_remote_parent_calls = {
 	remote_post,
@@ -824,7 +845,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_slot_none,
 	remote_self_none,
 	NULL,
-	remote_history
+	remote_history,
+	remote_locks
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -845,7 +867,8 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_slot,
 	child_self,
 	child_local,
-	child_history
+	child_history,
+	child_locks
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -914,6 +937,8 @@ view_remotes_set_view(
 
 	/* Records the view and whether the program provided a clipboard callback. */
 	remotes->view = view;
+	if (view != NULL)
+		remotes->locks = view_instance_locks(view);
 	remotes->has_clipboard = 0;
 	remotes->has_drag_text = 0;
 	if (view != NULL) {
@@ -951,6 +976,8 @@ view_remotes_destroy(
 
 	/* A frame still live (none should be) ends, and then the workers. */
 	view_remotes_close_all(remotes);
+	if (remotes->locks != NULL)
+		view_locks_leave_view(remotes->locks, remotes);
 	view_workers_destroy(remotes->workers);
 
 	/* The requests nobody answered (their windows went, which ended them). */
@@ -9009,4 +9036,139 @@ remote_strdup(
 	memcpy(copy, text, length);
 	copy[length] = '\0';
 	return copy;
+}
+
+/* The registry of locks of the windows of the view's agent: ENOENT before the view is told of. */
+static int
+remote_locks(
+	void *context,
+	const struct bind_lock_calls **calls,
+	void **calls_context)
+{
+	struct view_remotes *remotes;
+
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL || remotes->locks == NULL)
+		return ENOENT;
+	*calls = &remote_lock_calls;
+	*calls_context = remotes;
+	return 0;
+}
+
+/* The same for the windows of a frame of another agent. */
+static int
+child_locks(
+	void *context,
+	const struct bind_lock_calls **calls,
+	void **calls_context)
+{
+	struct view_remote *remote;
+
+	remote = context;
+	if (remote->remotes->locks == NULL)
+		return ENOENT;
+	*calls = &remote_lock_calls;
+	*calls_context = remote->remotes;
+	return 0;
+}
+
+/* The calls of the registry, on the thread of the window that asks. */
+static int
+lock_call_request(
+	void *context,
+	struct bind_window *window,
+	const struct bind_lock_request *request,
+	uint64_t *serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_request(remotes->locks, remotes, window, request, serial);
+}
+
+static int
+lock_call_release(
+	void *context,
+	struct bind_window *window,
+	uint64_t serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_release(remotes->locks, remotes, window, serial);
+}
+
+static int
+lock_call_abort(
+	void *context,
+	struct bind_window *window,
+	uint64_t serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_abort(remotes->locks, remotes, window, serial);
+}
+
+static int
+lock_call_query(
+	void *context,
+	const struct bind_origin *origin,
+	struct bind_lock_info **list,
+	size_t *count)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_query(remotes->locks, origin, list, count);
+}
+
+static void
+lock_call_leave(
+	void *context,
+	struct bind_window *window)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	view_locks_leave(remotes->locks, remotes, window);
+}
+
+static int
+lock_call_holds(
+	void *context,
+	struct bind_window *window)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_holds(remotes->locks, remotes, window);
+}
+
+/*
+ * Sends the note of a lock request's news from an end of a window's pair to
+ * its other end, the window's (the registry of locks holds its lock: the
+ * frames' lock is taken after it).  Reports 0, ENOENT when the window's end
+ * is gone.
+ */
+int
+view_remotes_post_lock(
+	struct view_remotes *remotes,
+	uint64_t move,
+	struct bind_tape *tape)
+{
+	int alive;
+
+	wb_mutex_lock(&remotes->lock);
+	alive = view_ports_open_end(remotes->ports, move ^ 1U);
+	if (alive) {
+		view_ports_send_last(remotes->ports, move, tape);
+
+		/* A note that could not be queued closed the end: it is lost. */
+		alive = view_ports_open_end(remotes->ports, move ^ 1U);
+	}
+	wb_mutex_unlock(&remotes->lock);
+
+	/* A tape not taken is the caller's to release. */
+	return alive ? 0 : ENOENT;
 }
