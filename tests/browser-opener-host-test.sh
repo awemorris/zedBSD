@@ -124,14 +124,15 @@ run_view_variant() {
 	ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
 	    make -f apps/browser/linux/Makefile -j4 CC="$cc_san" \
 	    MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
-	    browser >"$work/make-view-$variant.log" 2>&1 || {
+	    "$build_dir/lib/libbrowser.so" "$build_dir/libexec/keiland-pdf" >"$work/make-view-$variant.log" 2>&1 || {
 		echo "FAIL build-engine-$variant (see $work/make-view-$variant.log)"
 		failed=1
 		return
 	}
 	objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
 	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
-	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
+	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
+	    "$build_dir/lib/libbrowser.so" |
 	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/view/opener\.o$')
 	if [ -z "$objects" ]; then
 		echo "FAIL objects-$variant"
