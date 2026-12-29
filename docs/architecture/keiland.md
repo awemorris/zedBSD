@@ -183,9 +183,13 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
 - Browser: a page's text field, text area and editing host.  The block is of
   the caret's colour (`caret-color`, none when it does not show), the
   character in black or white, whichever contrasts more, and the line of a
-  field scrolls to show it whole.  A vertical line keeps the bar.  The program
-  tells its view with `browser_view_text_mode`, and no page script hears of
-  it.
+  field scrolls to show it whole.  While text is composed it covers the next
+  character of the shown text, in the composed one or after it, over the
+  composed text's grounds; at a line's end of an editing host it stays the
+  caret's colour.  A vertical line keeps the bar.  The program tells its view
+  with `browser_view_text_mode`, and no page script hears of it.
+  `browser_view_compose` takes an end of -2 as the composed text on no ground
+  (below): the page draws no ground and no underline for it.
 - Terminal: the block cursor turns blue and covers the next character, two
   cells where only blanks follow (one at the right edge).  While text is
   composed the block is at the input method's cursor: over the composed
