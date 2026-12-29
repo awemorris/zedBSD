@@ -206,6 +206,21 @@ There are three reaches:
   follows a moved day, and an `UNTIL` of a monthly or yearly rule moves to the
   last turn of the same period.  A changed turn keeps what it made its own.
 
+A service may spread a series itself (`spread`): the group then holds its
+turns, in the order given, and what is listed is those turns and the changed
+turns, never a walk of the rules, also when no turn is left.  A turn is named
+only if it is among these, even if a rule would give it.  Changing one turn
+makes a changed turn from it, with the master's notes, and takes it from the
+turns; removing one takes it from the turns and adds its name to the removed
+ones.  A change of all to the title, place or alarms is given to every turn
+(the notes and people stay with the master).  A change of all to the time or
+the rule throws the turns away, and the series is counted by its rules until
+the service spreads it again.  This and later leaves the old series its turns
+before the named one; the new series has none and is counted by its rules.
+With no rule that could be read, one turn can be changed or removed and all
+can be changed or removed, but a change of all to the time or the rule, and
+this and later, are refused (`ENOTSUP`).
+
 ## What a change does to a file
 
 `event-ics.c` reads the `VEVENT` and `VJOURNAL` components into groups by
