@@ -10,6 +10,11 @@
  *
  * One unit holds the accounting that divides cache memory between its
  * classes and the dedicated write-back worker reserve taken out of it.
+ *
+ * The ownership target is soft: mandatory requests may exceed it.  Even
+ * when total ownership is above the target, the two buffer cache classes
+ * (data and metadata) each keep a minimum share of reserve_bytes, still
+ * bounded by the physical free-memory floor.
  */
 
 #include <kern/cache-memory.h>
@@ -43,6 +48,8 @@ extern size_t buf_reclaim(size_t, unsigned) __attribute__((weak));
 static bool cache_lock(void);
 static void cache_unlock(bool enabled);
 static void cache_validate(enum cache_memory_kind kind);
+static int cache_within_share(enum cache_memory_kind kind, size_t bytes, uint64_t share);
+static int cache_above_floor(uint64_t physical_free, size_t bytes);
 
 /*
  * Derives a soft ownership target and a physical free-memory floor from RAM.
@@ -118,6 +125,8 @@ cache_memory_reserve(
 	uint64_t floor;
 	bool enabled;
 	int refused;
+	int within_share;
+	int above_floor;
 
 	/*
 	 * Validates the category and samples physical availability.  An
@@ -139,11 +148,15 @@ cache_memory_reserve(
 		target = accounting.resizing ? accounting.pending_target_bytes :
 		    accounting.target_bytes;
 		floor = accounting.reserve_bytes;
-		if (current > target || bytes > target - current)
-			refused = 1;
-		if (memory.physical_free < floor ||
-		    accounting.pending_bytes > memory.physical_free - floor ||
-		    bytes > memory.physical_free - floor - accounting.pending_bytes)
+		if (current > target || bytes > target - current) {
+			within_share = cache_within_share(kind, bytes, floor);
+			if (!within_share)
+				refused = 1;
+		}
+
+		/* Preserves the physical free-memory floor even inside a class's share. */
+		above_floor = cache_above_floor(memory.physical_free, bytes);
+		if (!above_floor)
 			refused = 1;
 	}
 
@@ -161,6 +174,40 @@ cache_memory_reserve(
 
 	/* Reports the reservation which the caller must commit or cancel. */
 	return 0;
+}
+
+/*
+ * Reports whether an optional reservation of bytes fits above the physical
+ * free-memory floor.
+ *
+ * Uses the VM's free-memory estimate outside the accounting lock and checks
+ * pending reservations and the floor under the same lock and formula as
+ * cache_memory_reserve().
+ */
+int
+cache_memory_above_floor(
+	size_t bytes)
+{
+	uint64_t physical_free;
+	bool enabled;
+	int above_floor;
+
+	/* Samples the VM free-memory estimate without taking the allocator lock. */
+	physical_free = vm_free_bytes_estimate();
+
+	/* Evaluates headroom against pending reservations and the floor under lock. */
+	enabled = cache_lock();
+
+	above_floor = cache_above_floor(physical_free, bytes);
+
+	cache_unlock(enabled);
+
+	/* Reports a refusal when free memory cannot cover the floor and bytes. */
+	if (!above_floor)
+		return 0;
+
+	/* Succeeded: free memory above the floor suffices for this request. */
+	return 1;
 }
 
 /*
@@ -504,4 +551,65 @@ cache_validate(
 	/* Rejects programming errors rather than corrupting another ownership class. */
 	if (kind < 0 || kind >= CACHE_MEMORY_KINDS)
 		HAL_FATAL("invalid cache memory category");
+}
+
+/* Reports whether an optional request fits within its class's minimum share. */
+static int
+cache_within_share(
+	enum cache_memory_kind kind,
+	size_t bytes,
+	uint64_t share)
+{
+	uint64_t resident;
+	uint64_t pending;
+	uint64_t own;
+
+	/* Only buffer cache data and metadata keep a minimum share above the soft target. */
+	if (kind != CACHE_MEMORY_BUF_DATA && kind != CACHE_MEMORY_BUF_META)
+		return 0;
+
+	/* Refuses without overflow when current class ownership exceeds the share. */
+	resident = accounting.usage[kind].resident_bytes;
+	pending = accounting.usage[kind].pending_bytes;
+	if (resident > share || pending > share - resident)
+		return 0;
+
+	/* Refuses when the requested bytes would carry this class past its share. */
+	own = resident + pending;
+	if ((uint64_t)bytes > share - own)
+		return 0;
+
+	/* Succeeded: the request stays within this class's minimum share. */
+	return 1;
+}
+
+/* Reports whether bytes fit above the physical free-memory floor under lock. */
+static int
+cache_above_floor(
+	uint64_t physical_free,
+	size_t bytes)
+{
+	uint64_t floor;
+	uint64_t headroom;
+
+	/* Before policy initialization there is no physical floor to enforce. */
+	if (!accounting.initialized)
+		return 1;
+
+	/* Refuses when free memory is already below the physical reserve floor. */
+	floor = accounting.reserve_bytes;
+	if (physical_free < floor)
+		return 0;
+
+	/* Refuses when pending reservations already consume all headroom above the floor. */
+	headroom = physical_free - floor;
+	if (accounting.pending_bytes > headroom)
+		return 0;
+
+	/* Refuses when this request would carry free memory below the floor. */
+	if ((uint64_t)bytes > headroom - accounting.pending_bytes)
+		return 0;
+
+	/* Succeeded: free memory above the floor covers pending bytes and this request. */
+	return 1;
 }

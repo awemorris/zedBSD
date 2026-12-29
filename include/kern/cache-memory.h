@@ -31,6 +31,7 @@ size_t cache_memory_reclaim(size_t target);
 
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* Kernel-internal; drivers do not see these. */
+int cache_memory_above_floor(size_t bytes);
 int cache_memory_set_target(uint64_t target);
 void cache_memory_get_stats(struct cache_memory_stats *stats);
 #endif
