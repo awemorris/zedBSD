@@ -530,6 +530,10 @@ prelude_set_url(
 	} else {
 		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
 	}
+
+	/* A frame's history keeps the URL too, for a move the embedding page asks of the document. */
+	if (status == 0)
+		bind_session_note_url(window, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
