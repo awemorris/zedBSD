@@ -1576,6 +1576,30 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_NONE
 };
 
+/* The most candidates an image-set() keeps. */
+#define CSS_IMAGE_SET_OPTIONS	32
+
+/*
+ * One option of an image-set(): its image, the resolution it is made for and
+ * the optional MIME type string this browser checks against its decoders.
+ */
+struct css_image_option {
+	struct vm_string *url;			/* NULL: a gradient */
+	const struct css_gradient *gradient;
+	float resolution;			/* dppx, 0 or more */
+	struct vm_string *type;			/* NULL: no type() */
+};
+
+/*
+ * The parsed or cascaded list of options of an image-set(), kept in the
+ * declaration's arena while parsing and in the style engine's arena once
+ * cascaded.
+ */
+struct css_image_set {
+	size_t count;
+	struct css_image_option options[];	/* as written, all of them */
+};
+
 /*
  * One item of generated content (the atoms are interned): a string, the
  * name of an attribute whose value is shown, a counter's name, or a URL.
@@ -1584,9 +1608,11 @@ struct css_content_item {
 	int kind;			/* CSS_CONTENT_ITEM_*. */
 	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
 	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	float density;			/* Resolution of a chosen image-set() option, or 1. */
 	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
 	struct vm_string *separator;	/* The separator of counters(), else NULL. */
 	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
+	const struct css_image_set *image_set; /* Whole image-set() for computed serialization; else NULL. */
 };
 
 /*
@@ -1638,6 +1664,7 @@ struct css_background_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
@@ -1655,6 +1682,7 @@ struct css_background_layer {
 	struct vm_string *image;
 	float density;
 	const struct css_gradient *gradient;
+	const struct css_image_set *image_set;
 	int repeat;
 	int repeat_axes;
 	int clip;
@@ -1727,6 +1755,7 @@ struct css_mask_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1825,6 +1854,8 @@ struct css_border_image {
 	struct vm_string *image;
 	/* The gradient (in the engine's arena; NULL for none or a URL). */
 	const struct css_gradient *gradient;
+	/* Whole image-set() for computed border-image-source; NULL when declared directly. */
+	const struct css_image_set *image_set;
 	float density;
 	/* The slice: CSS_UNIT_NUMBER (the image's pixels) or CSS_UNIT_PERCENT. */
 	struct css_length slice[4];
@@ -2139,6 +2170,8 @@ struct css_style {
 	float background_density;
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
+	/* Whole image-set() for computed background-image of layer 0; else NULL. */
+	const struct css_image_set *background_image_set;
 	int background_repeat;
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
@@ -2262,6 +2295,7 @@ struct css_style {
 	struct vm_string *mask_image;
 	float mask_density;
 	const struct css_gradient *mask_gradient;
+	const struct css_image_set *mask_image_set;
 	int mask_repeat;
 	int mask_repeat_axes;
 	struct css_length mask_position[2];

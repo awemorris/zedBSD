@@ -394,7 +394,6 @@ static int images_srcset_parse(const char *text, struct wb_vector *candidates);
 static int images_candidate_add(struct wb_vector *candidates, const char *url, size_t url_length, float density, int width);
 static void images_candidates_release(struct wb_vector *candidates);
 static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
-static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
@@ -1781,46 +1780,6 @@ images_media_env(
 	env->viewport_height = env->height;
 }
 
-/* Tells whether an image type (a MIME type, with its parameters) is one the decoders read; an empty one is. */
-static int
-images_type_supported(
-	const char *type)
-{
-	static const char *const supported[] = {
-		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
-	};
-	size_t length;
-	size_t index;
-	size_t at;
-	size_t start;
-
-	/* The type without its parameters and the space around it. */
-	start = 0;
-	while (type[start] == ' ' || type[start] == '\t' || type[start] == '\n' || type[start] == '\r' || type[start] == '\f')
-		start++;
-	length = start;
-	while (type[length] != '\0' && type[length] != ';')
-		length++;
-	while (length > start && (type[length - 1U] == ' ' || type[length - 1U] == '\t' || type[length - 1U] == '\n' ||
-	    type[length - 1U] == '\r' || type[length - 1U] == '\f'))
-		length--;
-	if (length == start)
-		return 1;
-
-	/* One of the supported ones, in any case. */
-	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
-		if (strlen(supported[index]) != length - start)
-			continue;
-		for (at = 0; at < length - start; at++) {
-			if (tolower((unsigned char)type[start + at]) != supported[index][at])
-				break;
-		}
-		if (at == length - start)
-			return 1;
-	}
-	return 0;
-}
-
 /* Adds an image candidate (a URL of url_length bytes, and its density or width descriptor) to a list. */
 static int
 images_candidate_add(
@@ -2141,7 +2100,7 @@ images_select(
 			if (value != NULL) {
 				wb_buffer_init(&text);
 				error = vm_string_to_utf8(value, &text);
-				matches = error == 0 && images_type_supported(wb_buffer_string(&text));
+				matches = error == 0 && img_type_supported(wb_buffer_string(&text));
 				wb_buffer_release(&text);
 				if (error != 0)
 					return error;

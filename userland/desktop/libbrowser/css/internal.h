@@ -216,7 +216,9 @@ enum css_value_kind {
 	/* A comma separated list of values of one longhand (a background with several layers). */
 	CSS_VALUE_LAYERS,
 	/* An offset-path other than none. */
-	CSS_VALUE_OFFSET_PATH
+	CSS_VALUE_OFFSET_PATH,
+	/* An image-set() or -webkit-image-set() candidate list. */
+	CSS_VALUE_IMAGE_SET
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -859,6 +861,8 @@ struct css_value {
 		struct css_value_layers *layers;
 		/* CSS_VALUE_OFFSET_PATH (the sheet's relative URL is resolved in place). */
 		struct css_declared_offset_path *offset_path;
+		/* CSS_VALUE_IMAGE_SET (the sheet's relative URLs are resolved in place). */
+		struct css_image_set *image_set;
 	};
 };
 
@@ -1681,6 +1685,7 @@ int css_condition_parse(struct wb_arena *arena, const struct css_token *tokens, 
 int css_condition_value(const struct css_condition *condition, css_condition_test test, void *context);
 
 /* Media queries (media.c).  features is CSS_MEDIA_FEATURES_PAGE or CSS_MEDIA_FEATURES_CONTAINER. */
+int css_resolution_unit(const struct css_token *token, double *dppx);
 int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, unsigned features, struct css_media **media);
 int css_media_matches(const struct css_media *media, const struct css_media_env *env);
 int css_container_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_container *parent, struct css_container **out);
