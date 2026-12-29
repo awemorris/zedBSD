@@ -505,6 +505,8 @@ onedrive_call(
 	char deep[65];
 
 	call->classify = onedrive_classify_hook;
+	if (call->request.cancel == NULL && line->cancel != NULL)
+		call->request.cancel = line->cancel;
 	ol_session_call(line->session, line->http, call, outcome);
 
 	if (outcome->kind == OL_CANCELLED)

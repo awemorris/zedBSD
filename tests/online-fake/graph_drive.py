@@ -266,6 +266,8 @@ class GraphDriveStore:
             "remote_item": raw.get("remoteItem", prev["remote_item"] if prev else None),
             "extra_facets": dict(raw.get("extra_facets", prev["extra_facets"] if prev else {})),
             "omit_parent_id": bool(raw.get("omit_parent_id", prev["omit_parent_id"] if prev else False)),
+            "parent_path": raw.get("parent_path", prev.get("parent_path") if prev else None),
+            "also_folder": bool(raw.get("also_folder", prev.get("also_folder", False) if prev else False)),
             "omit_name": bool(raw.get("omit_name", prev["omit_name"] if prev else False)),
             "raw_override": raw.get("raw_override", prev["raw_override"] if prev else None),
             "dl_token": self._new_dl_token_locked(),
@@ -379,6 +381,9 @@ class GraphDriveStore:
     def change(self, payload):
         op = payload.get("op")
         with self.lock:
+            if op == "reset":
+                self.reset_state(payload)
+                return
             if op == "expire_marks":
                 self.mark_epoch += 1
                 return
