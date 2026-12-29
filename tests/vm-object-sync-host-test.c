@@ -147,6 +147,11 @@ static int barrier_locked;
 static void (*during_sleep)(void);
 static unsigned sleeps;
 
+/* What runs when a write reaches the simulated volume, once or repeatedly. */
+static void (*during_write)(unsigned first, unsigned count);
+static unsigned char written_byte[LARGE_PAGES];
+static unsigned written_mismatch;
+
 /* What the volume saw. */
 static unsigned writes;
 static unsigned page_written[LARGE_PAGES];
@@ -191,6 +196,8 @@ volume_write(
 
 	/* Refuses a write that touches a page that fails. */
 	writes++;
+	if (during_write != NULL)
+		during_write(first, count);
 	for (index = first; index < first + count; index++) {
 		CHECK(index < page_total);
 		error = page_error[index];
@@ -202,9 +209,16 @@ volume_write(
 		}
 	}
 
-	/* Takes it. */
-	for (index = first; index < first + count; index++)
+	/* Takes it, recording the first byte of each page to check repeated writes. */
+	for (index = first; index < first + count; index++) {
+		unsigned char byte;
+
+		byte = (unsigned char)memory[index * PAGE_SIZE];
+		if (page_written[index] != 0 && written_byte[index] != byte)
+			written_mismatch++;
+		written_byte[index] = byte;
 		page_written[index]++;
+	}
 	return 0;
 }
 
@@ -706,13 +720,17 @@ lay_out(
 		pages[index].offset = (off_t)index * PAGE_SIZE;
 		pages[index].pmem.paddr = (hal_physaddr_t)index * PAGE_SIZE;
 		pages[index].pmem.size = PAGE_SIZE;
+		memory[index * PAGE_SIZE] = (char)(0x20U + (index & 0x3fU));
 		resident[index] = &pages[index];
 		vm_object_page_store_mark(&pages[index]);
 		page_written[index] = 0;
+		written_byte[index] = 0;
 		page_error[index] = 0;
 	}
 
 	/* The volume, and what is counted. */
+	during_write = NULL;
+	written_mismatch = 0;
 	write_error = 0;
 	fail_low = 0;
 	fail_high = total;
@@ -1358,20 +1376,26 @@ check_no_room(
 	CHECK(writes == tried);
 }
 
-/* A volume without room ends the pass at the first batch it refuses, and every page of the pass is kept. */
+/* A volume without room ends the pass at the first batch whose pages all fail, and keeps every page of the pass. */
 static void
 test_no_room(
 	int error)
 {
-	/* The third batch is given up at the third sync, with the others written each time. */
+	/*
+	 * The third batch (all 16 pages without room) stops the pass on its
+	 * first failure, advances on its second so the surrounding batches
+	 * clean, and is given up at the third sync.
+	 */
 	setup(0);
 	object.store_mapped = 1;
-	page_error[2U * BATCH_PAGES + 3U] = error;
-	check_no_room(sync_mount(), error, 0, TEST_PAGES, 3);
-	check_no_room(sync_mount(), error, 0, TEST_PAGES, 6);
-	check_no_room(sync_mount(), error, BATCH_PAGES, TEST_PAGES - BATCH_PAGES, 9);
+	write_error = error;
+	fail_low = 2U * BATCH_PAGES;
+	fail_high = 3U * BATCH_PAGES;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 22U);
+	check_no_room(sync_mount(), error, 0, BATCH_PAGES, 45U);
+	check_no_room(sync_mount(), error, BATCH_PAGES, 0, 65U);
 	CHECK(barriers == 0);
-	check_no_room(sync_mount(), 0, BATCH_PAGES, 0, 12);
+	check_no_room(sync_mount(), 0, BATCH_PAGES, 0, 65U);
 	CHECK(barriers == 1);
 	CHECK(mount_failures == 3);
 
@@ -1380,30 +1404,40 @@ test_no_room(
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == error);
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
 
-	/* Without any room a batch is given up every three syncs. */
+	/*
+	 * Without any room, each pass advances past previously failed batches
+	 * and stops at the first untouched batch, so B batches finish in
+	 * B + VM_OBJECT_WRITE_FAILURES_MAX syncs with the same total writes.
+	 */
 	setup(0);
 	write_error = error;
-	CHECK(syncs_to_end() == 3U * TEST_PAGES / BATCH_PAGES + 1U);
-	CHECK(writes == 3U * TEST_PAGES / BATCH_PAGES);
+	CHECK(syncs_to_end() == TEST_PAGES / BATCH_PAGES + VM_OBJECT_WRITE_FAILURES_MAX);
+	CHECK(writes == 3U * (TEST_PAGES / BATCH_PAGES) * 20U);
 
-	/* A write that goes well before another fails does not start the count again. */
+	/* A write that goes well before another full-hole batch fails does not start the count again. */
 	setup(0);
-	page_error[0] = error;
-	check_no_room(sync_mount(), error, 0, TEST_PAGES, 1);
-	page_error[0] = 0;
-	page_error[BATCH_PAGES] = error;
-	check_no_room(sync_mount(), error, 0, TEST_PAGES, 3);
-	page_error[0] = error;
-	check_no_room(sync_mount(), error, 0, TEST_PAGES, 4);
-	check_no_room(sync_mount(), error, 0, TEST_PAGES - BATCH_PAGES, 5);
+	write_error = error;
+	fail_low = 0;
+	fail_high = BATCH_PAGES;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 20U);
+	fail_low = BATCH_PAGES;
+	fail_high = 2U * BATCH_PAGES;
+	check_no_room(sync_mount(), error, 0, TEST_PAGES, 41U);
+	fail_low = 0;
+	fail_high = BATCH_PAGES;
+	check_no_room(sync_mount(), error, 0, BATCH_PAGES, 64U);
+	CHECK(pages[0].write_failures == 2U);
+	check_no_room(sync_mount(), error, 0, 0, 84U);
 
 	/* The writer in the background does the same. */
 	setup(0);
-	page_error[BATCH_PAGES] = error;
-	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, TEST_PAGES, 2);
-	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, TEST_PAGES, 4);
-	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, BATCH_PAGES, TEST_PAGES - BATCH_PAGES, 6);
-	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), 0, BATCH_PAGES, 0, 9);
+	write_error = error;
+	fail_low = BATCH_PAGES;
+	fail_high = 2U * BATCH_PAGES;
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, TEST_PAGES, 21U);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, 0, BATCH_PAGES, 44U);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), error, BATCH_PAGES, 0, 64U);
+	check_no_room(vm_object_writeback_mount(&volume, staging, sizeof(staging)), 0, BATCH_PAGES, 0, 64U);
 	CHECK(barriers == 0);
 }
 
@@ -1959,20 +1993,31 @@ static void
 test_narrow_no_room(
 	int error)
 {
-	/* The second half of the file finds no room. */
+	/*
+	 * The second half of the file finds no room: sync 1 stops at the
+	 * first-time failure of [2048, 4096) without cleaning [0, 2048); sync 2
+	 * advances past the repeated failure and cleans [0, 2048); sync 3 drops
+	 * [2048, 4096); sync 4 succeeds with 0 writes.
+	 */
 	lay_out(1, LARGE_PAGES);
 	write_error = error;
 	fail_low = 2048;
 	CHECK(syncs_to_end() == 4);
-	CHECK(writes == 7);
+	CHECK(writes == 2U + 3U * (11U + 2048U));
 	CHECK(written_pages() == 2048);
 
-	/* Pages a failure of their bytes narrowed are written in whole batches once the room runs out. */
+	/*
+	 * Pages a failure of their bytes narrowed are written in whole batches
+	 * once the room runs out: after [0, 16) fails with zero pages written,
+	 * write_limit is lifted on [16, 4096) so the remaining 4080 pages run
+	 * as 2048 + 2032 in sync 1 and 2048 + 2048 in sync 2.
+	 */
 	lay_out(1, LARGE_PAGES);
 	write_error = EIO;
 	CHECK(sync_mount() == EIO);
 	write_error = error;
-	CHECK(syncs_to_end() == 6);
+	CHECK(syncs_to_end() == 3);
+	CHECK(writes == 2U + (20U + 2059U + 2042U) + 2U * 2059U);
 }
 
 /* A page that is written after it failed is no longer limited. */
@@ -2210,18 +2255,29 @@ test_short_write(
 	batches = TEST_PAGES / BATCH_PAGES;
 
 	/*
-	 * The rest finds no room: that is told.  A pass goes on past a batch
-	 * taken in part, so the batches behind it are written; a run of the
-	 * page cache ends the pass.
+	 * The rest finds no room: a page written alone tells that.  A pass
+	 * splits the refused batch or run, writes every page of it in smaller
+	 * writes, and so succeeds and records nothing.
 	 */
 	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
 		lay_out_short(way, (ssize_t)half, -(ssize_t)errors[index], 2);
-		CHECK(write_by(way) == errors[index]);
+		if (way == 0) {
+			CHECK(write_by(way) == errors[index]);
+		} else {
+			CHECK(write_by(way) == 0);
+			CHECK(file_failures == 0);
+			CHECK(mount_failures == 0);
+			CHECK(object.writeback_error == 0);
+			CHECK(barriers == 1);
+		}
 		check_rest(unit, half);
 		if (way == 1) {
-			CHECK(writes == batches + 1U);
-			CHECK(dirty_pages(0, BATCH_PAGES) == BATCH_PAGES);
-			CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+			CHECK(writes == batches + 3U);
+			CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+			CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+		} else if (way == 2) {
+			CHECK(writes == TEST_PAGES + 2U);
+			CHECK(dirty_pages(0, TEST_PAGES) == 0U);
 		} else {
 			CHECK(writes == 2);
 			CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
@@ -2259,11 +2315,9 @@ test_short_write(
 }
 
 /*
- * One page, the fifth of its batch, has no room: the batch taken in part is
- * written again in smaller ones, so that every other page gets to the volume
- * and only the page without room is given up, at the third sync.  The first
- * sync writes the other batches too: of 64 pages, all but the 12 from the
- * page without room to the end of its batch.
+ * One page, the fifth of its batch, has no room: splitting the batch in place
+ * writes every other page on the first sync and gives up only the hole at the
+ * third sync.
  */
 static void
 test_part_no_room(
@@ -2276,13 +2330,14 @@ test_part_no_room(
 	takes_part = 1;
 	page_error[hole] = error;
 	CHECK(sync_mount() == error);
-	CHECK(written_pages() == 52U);
-	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+	CHECK(written_pages() == TEST_PAGES - 1U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1U);
 	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1U);
 	CHECK(sync_mount() == error);
-	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES - 1U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
 	CHECK(sync_mount() == 0);
-	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
 
 	/* Every page with room was written. */
 	for (index = 0; index < TEST_PAGES; index++) {
@@ -2642,6 +2697,724 @@ test_read_gives_up(void)
 	CHECK(object.active_operations == 0);
 }
 
+/*
+ * Checks in-place splitting of batches refused with ENOSPC or EDQUOT.
+ */
+
+/* Verifies that no unwritten, unmarked page has been cleaned. */
+static void
+check_no_silent_clean(void)
+{
+	unsigned index;
+
+	for (index = 0; index < page_total; index++) {
+		if ((pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0)
+			CHECK(page_written[index] != 0);
+	}
+}
+
+/*
+ * A 16-page batch whose leading page has no room: one sync writes the
+ * trailing 15 pages and marks only the hole once; three syncs give up only
+ * that single page.
+ */
+static void
+test_split_leading_hole(
+	int error,
+	int cache_writes)
+{
+	unsigned index;
+
+	lay_out(cache_writes, BATCH_PAGES);
+	page_error[0] = error;
+
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 1U);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(pages[0].write_failures == 1U);
+	for (index = 1U; index < BATCH_PAGES; index++) {
+		CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+		CHECK(page_written[index] == 1U);
+		CHECK(pages[index].write_failures == 0U);
+	}
+
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 1U);
+	CHECK(pages[0].write_failures == 2U);
+
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+	CHECK(page_written[0] == 0U);
+	CHECK(written_pages() == BATCH_PAGES - 1U);
+
+	CHECK(sync_mount() == 0);
+	CHECK(written_pages() == BATCH_PAGES - 1U);
+}
+
+/*
+ * Holes at the start, middle, end, and every other page across both scratch
+ * and page-cache run paths, including fallback through file writes.
+ */
+static void
+test_split_patterns(
+	int error,
+	int cache_writes)
+{
+	static const unsigned single_holes[] = { 0U, 7U, 15U, 20U, 63U };
+	unsigned hole_index;
+	unsigned index;
+
+	/* Single hole at start, middle, and end of batches. */
+	for (hole_index = 0; hole_index < sizeof(single_holes) / sizeof(single_holes[0]); hole_index++) {
+		setup(cache_writes);
+		page_error[single_holes[hole_index]] = error;
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, TEST_PAGES) == 1U);
+		CHECK(pages[single_holes[hole_index]].write_failures == 1U);
+		CHECK(written_pages() == TEST_PAGES - 1U);
+		CHECK(sync_mount() == error);
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+		CHECK(written_pages() == TEST_PAGES - 1U);
+		CHECK(sync_mount() == 0);
+	}
+
+	/* Every other page is a hole. */
+	setup(cache_writes);
+	for (index = 0; index < TEST_PAGES; index += 2U)
+		page_error[index] = error;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES / 2U);
+	CHECK(written_pages() == TEST_PAGES / 2U);
+	for (index = 0; index < TEST_PAGES; index++) {
+		if ((index & 1U) == 0U) {
+			CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+			CHECK(pages[index].write_failures == 1U);
+		} else {
+			CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+			CHECK(page_written[index] == 1U);
+		}
+	}
+	/*
+	 * After sync 1 only the 32 non-adjacent hole pages remain (1 page per
+	 * batch), each with write_failures == 1, so sync 2 marks all 32 to 2,
+	 * sync 3 drops all 32, and sync 4 succeeds.
+	 */
+	CHECK(syncs_to_end() == 3U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+	CHECK(written_pages() == TEST_PAGES / 2U);
+
+	/* Run path falling back through file writes also splits cleanly. */
+	if (cache_writes) {
+		lay_out(1, BATCH_PAGES);
+		through_file = 1;
+		page_error[0] = error;
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, BATCH_PAGES) == 1U);
+		CHECK(written_pages() == BATCH_PAGES - 1U);
+		CHECK(pages[0].write_failures == 1U);
+	}
+}
+
+/* Large run (max run size 2048 pages) with one hole completes in O(log N) writes. */
+static void
+test_split_large_run_bound(
+	int error)
+{
+	static const unsigned positions[] = { 0U, 1000U, 2047U };
+	unsigned pos_index;
+
+	for (pos_index = 0; pos_index < sizeof(positions) / sizeof(positions[0]); pos_index++) {
+		lay_out(1, LARGE_PAGES);
+		page_error[positions[pos_index]] = error;
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, LARGE_PAGES) == 1U);
+		CHECK(pages[positions[pos_index]].write_failures == 1U);
+		CHECK(written_pages() == LARGE_PAGES - 1U);
+		CHECK(writes <= 64U);
+	}
+}
+
+/*
+ * When every page has no room, the pass stops after the first batch, later
+ * batches remain untouched (write_failures == 0), and repeated syncs finish.
+ */
+static void
+test_split_all_holes(
+	int error,
+	int cache_writes)
+{
+	unsigned batch_size;
+	unsigned index;
+
+	if (cache_writes) {
+		lay_out(1, LARGE_PAGES);
+		batch_size = VM_OBJECT_WRITE_RUN_PAGES;
+	} else {
+		setup(0);
+		batch_size = BATCH_PAGES;
+	}
+	write_error = error;
+
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, page_total) == page_total);
+	for (index = 0; index < batch_size; index++)
+		CHECK(pages[index].write_failures == 1U);
+	for (index = batch_size; index < page_total; index++)
+		CHECK(pages[index].write_failures == 0U);
+
+	/*
+	 * Sync 1 already marked batch 0; each subsequent sync advances through
+	 * previously failed batches and stops at the next untouched batch, so
+	 * B batches finish in B + 2 more syncs (B + 1 failing plus 1 clean).
+	 */
+	CHECK(syncs_to_end() == page_total / batch_size + 2U);
+	CHECK(dirty_pages(0, page_total) == 0U);
+	CHECK(written_pages() == 0U);
+}
+
+/* Once room frees up, the remaining hole pages are written cleanly. */
+static void
+test_split_room_returns(
+	int error,
+	int cache_writes)
+{
+	setup(cache_writes);
+	page_error[0] = error;
+	page_error[19] = error;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == 2U);
+	CHECK(written_pages() == TEST_PAGES - 2U);
+
+	page_error[0] = 0;
+	page_error[19] = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+	CHECK(written_pages() == TEST_PAGES);
+	CHECK(pages[0].write_failures == 0U);
+	CHECK(pages[19].write_failures == 0U);
+}
+
+/*
+ * EIO, EROFS, ETIMEDOUT, and failing_limit_ms timeout encountered while
+ * splitting never leave an unwritten, unmarked page clean.
+ */
+static void
+test_split_interrupting_errors(
+	int error)
+{
+	/* EIO encountered mid-split: stops splitting and finishes pass safely. */
+	setup(0);
+	page_error[0] = error;
+	page_error[1] = EIO;
+	CHECK(sync_mount() == error);
+	check_no_silent_clean();
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK((pages[1].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(pages[1].write_failures == 1U);
+	CHECK(written_pages() == TEST_PAGES - 2U);
+
+	/* EROFS encountered mid-split: outweighs ENOSPC/EDQUOT and gives all up. */
+	setup(0);
+	page_error[0] = error;
+	page_error[5] = EROFS;
+	barrier_error = EROFS;
+	CHECK(sync_mount() == EROFS);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+	CHECK(sync_mount() == 0);
+
+	/* ETIMEDOUT mid-split: stops pass with *written_end = 0; no page cleaned. */
+	setup(0);
+	page_error[4] = error;
+	page_error[6] = ETIMEDOUT;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(pages[4].write_failures == 1U);
+	CHECK(pages[6].write_failures == 0U);
+	CHECK(pages[7].write_failures == 0U);
+
+	/* Timeout on a >=2-page split retry after batch 0 succeeded. */
+	setup(0);
+	page_error[BATCH_PAGES] = error;
+	failing_takes = 4000;
+	CHECK(sync_mount() == error);
+	check_no_silent_clean();
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == TEST_PAGES - BATCH_PAGES);
+	CHECK(pages[BATCH_PAGES].write_failures == 0U);
+
+	/* Timeout mid-split after pages [0..3] succeeded and [4..7] fails. */
+	setup(0);
+	page_error[4] = error;
+	failing_takes = 3000;
+	CHECK(sync_mount() == error);
+	check_no_silent_clean();
+	CHECK(dirty_pages(0, 4U) == 0U);
+	CHECK(dirty_pages(4U, TEST_PAGES) == TEST_PAGES - 4U);
+	CHECK(pages[4].write_failures == 0U);
+
+	/* Timeout right after a 1-page ENOSPC mark inside split. */
+	setup(0);
+	page_error[0] = error;
+	page_error[5] = error;
+	failing_takes = 2000;
+	CHECK(sync_mount() == error);
+	check_no_silent_clean();
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[1].write_failures == 0U);
+
+	/*
+	 * Very slow full volume still makes progress and terminates: after the
+	 * 60 s failure exceeds the 10 s limit, each pass probes only the
+	 * leading page and marks that single page, so dropping all TEST_PAGES
+	 * takes VM_OBJECT_WRITE_FAILURES_MAX * TEST_PAGES failed syncs plus 1
+	 * final clean sync.
+	 */
+	setup(0);
+	write_error = error;
+	failing_takes = 60000;
+	CHECK(syncs_to_end() == VM_OBJECT_WRITE_FAILURES_MAX * TEST_PAGES + 1U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+}
+
+/*
+ * Slow ENOSPC/EDQUOT failures (400, 1000, 1500, and 5000 ms) with one hole at
+ * the start, middle, or end of a 16-page scratch batch or 2048-page run lose
+ * only the single hole page in both background and waited syncs.
+ */
+static void
+test_split_slow_single_hole(
+	int error)
+{
+	static const uint64_t delays[] = { 400U, 1000U, 1500U, 5000U };
+	static const unsigned sizes[] = { BATCH_PAGES, VM_OBJECT_WRITE_RUN_PAGES };
+	static const unsigned holes_small[] = { 0U, BATCH_PAGES / 2U, BATCH_PAGES - 1U };
+	static const unsigned holes_large[] = { 0U, 1500U, VM_OBJECT_WRITE_RUN_PAGES - 1U };
+	unsigned delay_index;
+	unsigned size_index;
+	unsigned hole_index;
+	unsigned background;
+	unsigned total;
+	unsigned hole;
+	unsigned syncs;
+	unsigned index;
+
+	/* Tests every combination of delay, size, hole position, and sync mode. */
+	for (size_index = 0; size_index < sizeof(sizes) / sizeof(sizes[0]); size_index++) {
+		total = sizes[size_index];
+		for (delay_index = 0; delay_index < sizeof(delays) / sizeof(delays[0]); delay_index++) {
+			for (hole_index = 0; hole_index < 3U; hole_index++) {
+				if (size_index == 0U)
+					hole = holes_small[hole_index];
+				else
+					hole = holes_large[hole_index];
+
+				for (background = 0; background < 2U; background++) {
+					lay_out((int)size_index, total);
+					page_error[hole] = error;
+					failing_takes = delays[delay_index];
+
+					/* Drives the write-back to completion in background or sync mode. */
+					if (background != 0U)
+						syncs = background_syncs_to_end();
+					else
+						syncs = syncs_to_end();
+
+					CHECK(syncs < 10000U);
+					CHECK(dirty_pages(0, total) == 0U);
+					CHECK(written_pages() == total - 1U);
+					CHECK(page_written[hole] == 0U);
+
+					/* Verifies every page with room was written to the volume. */
+					for (index = 0; index < total; index++) {
+						if (index != hole)
+							CHECK(page_written[index] != 0U);
+					}
+				}
+			}
+		}
+	}
+
+	/*
+	 * Once a single slow refusal already exhausts the failure budget, the
+	 * pass jumps directly to a 1-page probe (2 writes total) and marks
+	 * only the leading hole page instead of halving through the whole run.
+	 */
+	lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+	page_error[0] = error;
+	failing_takes = 1000;
+	CHECK(write_behind() == error);
+	CHECK(writes == 2U);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[1].write_failures == 0U);
+	CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == VM_OBJECT_WRITE_RUN_PAGES);
+}
+
+/*
+ * Scattered 8-page hole groups (16 groups and 128 groups) across a 2048-page
+ * run finish in at most 5 syncs, lose only the holes, count at most one
+ * failure per page per pass, and still honor failing_limit_ms when slow.
+ */
+static void
+test_split_scattered_hole_groups(
+	int error)
+{
+	static const unsigned group_counts[] = { 16U, 128U };
+	unsigned count_index;
+	unsigned groups;
+	unsigned index;
+	unsigned hole_pages;
+	unsigned syncs;
+	unsigned background;
+
+	for (count_index = 0; count_index < sizeof(group_counts) / sizeof(group_counts[0]); count_index++) {
+		groups = group_counts[count_index];
+		hole_pages = groups * 8U;
+		lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+
+		/* Places groups of 8 holes separated by 8 writable pages. */
+		for (index = 0; index < groups * 16U; index++) {
+			if ((index / 8U) % 2U == 0U)
+				page_error[index] = error;
+		}
+
+		/* Sync 1 writes every page with room and marks every hole once. */
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == hole_pages);
+		CHECK(written_pages() == VM_OBJECT_WRITE_RUN_PAGES - hole_pages);
+		for (index = 0; index < VM_OBJECT_WRITE_RUN_PAGES; index++) {
+			if (page_error[index] != 0) {
+				CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+				CHECK(pages[index].write_failures == 1U);
+			} else {
+				CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+				CHECK(page_written[index] == 1U);
+			}
+		}
+
+		/* Sync 2 counts every repeated hole group once more without dropping early. */
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == hole_pages);
+		for (index = 0; index < VM_OBJECT_WRITE_RUN_PAGES; index++) {
+			if (page_error[index] != 0) {
+				CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+				CHECK(pages[index].write_failures == 2U);
+			}
+		}
+
+		/* Sync 3 drops every hole group, and sync 4 succeeds cleanly. */
+		CHECK(sync_mount() == error);
+		CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 0U);
+		CHECK(written_pages() == VM_OBJECT_WRITE_RUN_PAGES - hole_pages);
+		CHECK(sync_mount() == 0);
+		for (index = 0; index < VM_OBJECT_WRITE_RUN_PAGES; index++) {
+			if (page_error[index] != 0)
+				CHECK(page_written[index] == 0U);
+			else
+				CHECK(page_written[index] == 1U);
+		}
+
+		/* The same run ends within 5 syncs, waited for and behind, losing the holes alone. */
+		for (background = 0; background < 2U; background++) {
+			lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+			for (index = 0; index < groups * 16U; index++) {
+				if ((index / 8U) % 2U == 0U)
+					page_error[index] = error;
+			}
+			if (background != 0U)
+				syncs = background_syncs_to_end();
+			else
+				syncs = syncs_to_end();
+			CHECK(syncs <= 5U);
+			CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 0U);
+			CHECK(written_pages() == VM_OBJECT_WRITE_RUN_PAGES - hole_pages);
+		}
+	}
+
+	/* Time limit still cuts short a slow pass over repeated scattered holes. */
+	lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+	for (index = 0; index < VM_OBJECT_WRITE_RUN_PAGES; index++) {
+		if ((index / 8U) % 2U == 0U)
+			page_error[index] = error;
+	}
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 1024U);
+	writes = 0;
+	failing_takes = 100;
+	CHECK(sync_mount() == error);
+	CHECK(writes <= 110U);
+	CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 1024U);
+	CHECK(syncs_to_end() < 1000U);
+	CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 0U);
+	CHECK(written_pages() == 1024U);
+}
+
+/*
+ * Verifies that one pass never marks the same page failed more than once, and
+ * that once a repeated leading batch has already marked a page, a subsequent
+ * slow multi-page split refusal stops without probing further.
+ */
+static void
+test_split_single_mark_per_pass(
+	int error)
+{
+	unsigned index;
+
+	/*
+	 * Sparse 1-page batch 0 ([0]) followed by multi-page batch 1 ([2..15]):
+	 * sync 1 marks page 0 once and stops; sync 2 advances past page 0
+	 * (marking it a second time, marked_failed == 1, pages_written == 0)
+	 * and hits the 10 s limit on [2..15], stopping at page 2 without
+	 * probing page 2.
+	 */
+	lay_out(0, BATCH_PAGES);
+	locks_held++;
+	vm_object_clear_page_dirty_locked(&pages[1]);
+	locks_held--;
+	page_error[0] = error;
+	page_error[2] = error;
+	CHECK(sync_mount() == error);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[2].write_failures == 0U);
+
+	writes = 0;
+	failing_takes = 5000;
+	CHECK(sync_mount() == error);
+	CHECK(writes == 2U);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(pages[0].write_failures == 2U);
+	CHECK(pages[2].write_failures == 0U);
+	for (index = 2U; index < BATCH_PAGES; index++)
+		CHECK((pages[index].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+
+	/* Third sync drops page 0 and leaves page 2 at write_failures == 1, never >= 2. */
+	failing_takes = 0;
+	CHECK(sync_mount() == error);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	CHECK(page_written[0] == 0U);
+	CHECK((pages[2].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(pages[2].write_failures == 1U);
+	CHECK(written_pages() == BATCH_PAGES - 3U);
+}
+
+/* Gives the volume its room back once it has refused one write. */
+static void
+room_returns_after_first_write(
+	unsigned first,
+	unsigned count)
+{
+	(void)first;
+	(void)count;
+	if (writes >= 2U)
+		kern_memset(page_error, 0, sizeof(page_error));
+}
+
+/*
+ * A batch refused for lack of room whose pages are all written in smaller
+ * batches is no failure: the sync succeeds and records nothing, whether the
+ * refusal was quick or took longer than a pass may spend on failures.
+ */
+static void
+test_split_success_is_no_failure(
+	int error,
+	int cache_writes)
+{
+	static const uint64_t delays[] = { 0U, 60000U };
+	unsigned delay_index;
+	unsigned index;
+
+	for (delay_index = 0; delay_index < sizeof(delays) / sizeof(delays[0]); delay_index++) {
+		lay_out(cache_writes, BATCH_PAGES);
+		page_error[0] = error;
+		failing_takes = delays[delay_index];
+		during_write = room_returns_after_first_write;
+		CHECK(sync_mount() == 0);
+		during_write = NULL;
+		CHECK(writes >= 2U);
+		CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+		CHECK(written_pages() == BATCH_PAGES);
+		for (index = 0; index < BATCH_PAGES; index++)
+			CHECK(pages[index].write_failures == 0U);
+		CHECK(file_failures == 0);
+		CHECK(mount_failures == 0);
+		CHECK(object.writeback_error == 0);
+		CHECK(barriers == 1);
+	}
+}
+
+/*
+ * A refusal for lack of room that the split got around does not stand for a
+ * later failure, and a failure inside a split is told as the refusal that
+ * opened it only when the pass stops with the refused pages unwritten.
+ */
+static void
+test_split_report_after_split(
+	int error)
+{
+	unsigned index;
+
+	/* The split gets around the refusal of batch 0; batch 1 then times out. */
+	lay_out_short(1, (ssize_t)(8U * PAGE_SIZE), -(ssize_t)error, 2);
+	page_error[BATCH_PAGES] = ETIMEDOUT;
+	CHECK(sync_mount() == ETIMEDOUT);
+	check_no_silent_clean();
+
+	/* The same, with a failure of the bytes: that is what is recorded. */
+	lay_out_short(1, (ssize_t)(8U * PAGE_SIZE), -(ssize_t)error, 2);
+	page_error[BATCH_PAGES] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+	check_no_silent_clean();
+
+	/*
+	 * The first half of a refused batch times out before any page was
+	 * marked: the pass stops with every page unwritten, and reports the
+	 * refusal.
+	 */
+	lay_out_short(1, -(ssize_t)error, -(ssize_t)ETIMEDOUT, 2);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(file_failures == 1);
+	CHECK(last_failure == error);
+	for (index = 0; index < TEST_PAGES; index++)
+		CHECK(pages[index].write_failures == 0U);
+
+	/* A failure of the bytes of the first half ends the split and is the one told. */
+	lay_out_short(1, -(ssize_t)error, -(ssize_t)EIO, 2);
+	CHECK(sync_mount() == EIO);
+	CHECK(last_failure == EIO);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[8].write_failures == 0U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 8U);
+	check_no_silent_clean();
+}
+
+/* Hook state for concurrent modification during split. */
+static int redirty_done;
+
+/* Simulates another thread writing new bytes into page 1 during split. */
+static void
+redirty_page_one_on_write(
+	unsigned first,
+	unsigned count)
+{
+	if (!redirty_done && first == 1U && count == 1U) {
+		redirty_done = 1;
+		memory[1U * PAGE_SIZE] = (char)0x7a;
+		vm_object_page_store_mark(&pages[1]);
+	}
+}
+
+/*
+ * Pages written twice during a partial-write split carry identical bytes,
+ * and a page rewritten by another thread during splitting stays dirty so its
+ * new bytes are written by the next sync.
+ */
+static void
+test_split_repeat_and_concurrent(
+	int error)
+{
+	/* Partial writes rewrite pages [0..3] with identical bytes. */
+	setup(0);
+	takes_part = 1;
+	page_error[4] = error;
+	CHECK(sync_mount() == error);
+	CHECK(page_written[0] >= 2U);
+	CHECK(written_mismatch == 0U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1U);
+	CHECK((pages[4].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+
+	/* Concurrent rewrite of page 1 during split keeps page 1 dirty. */
+	lay_out(0, BATCH_PAGES);
+	page_error[0] = error;
+	redirty_done = 0;
+	during_write = redirty_page_one_on_write;
+	CHECK(sync_mount() == error);
+	during_write = NULL;
+	CHECK(redirty_done == 1);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK((pages[1].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK(dirty_pages(2U, BATCH_PAGES) == 0U);
+
+	/* Next sync writes the new bytes of page 1 cleanly. */
+	page_error[0] = 0;
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+	CHECK(written_byte[1] == (unsigned char)0x7a);
+}
+
+/*
+ * A single-page ENOSPC/EDQUOT failure during splitting must not lift
+ * write_limit on later batches that were narrowed by an earlier EIO.
+ */
+static void
+test_split_keeps_other_limits(
+	int error)
+{
+	unsigned index;
+
+	setup(0);
+	page_error[20] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+	CHECK(dirty_pages(BATCH_PAGES, 2U * BATCH_PAGES) == BATCH_PAGES);
+	CHECK(pages[20].write_limit == 1U);
+
+	/* Re-dirty batch 0 with a single ENOSPC hole; batch 1 keeps write_limit 1. */
+	for (index = 0; index < BATCH_PAGES; index++)
+		vm_object_page_store_mark(&pages[index]);
+	page_error[0] = error;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == 2U);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	CHECK((pages[20].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+}
+
+/*
+ * Non-splitting 1-page batches: a 1-page ENOSPC/EDQUOT with no bytes written
+ * stops the pass, whereas a 1-page partial write continues to later batches.
+ */
+static void
+test_single_page_no_room(
+	int error)
+{
+	unsigned index;
+
+	/* Sparse dirty pages (1 page per batch): ENOSPC/EDQUOT stops at page 0. */
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++) {
+		if (index != 0U && index != 2U && index != 4U)
+			vm_object_clear_page_dirty_locked(&pages[index]);
+	}
+	locks_held--;
+	write_error = error;
+	CHECK(sync_mount() == error);
+	CHECK(writes == 1U);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[2].write_failures == 0U);
+	CHECK(pages[4].write_failures == 0U);
+
+	/* Sparse dirty pages where page 0 takes half a page before ENOSPC/EDQUOT. */
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++) {
+		if (index != 0U && index != 2U)
+			vm_object_clear_page_dirty_locked(&pages[index]);
+	}
+	locks_held--;
+	answers[0] = PAGE_SIZE / 2;
+	answers[1] = -(ssize_t)error;
+	answer_count = 2;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, 1U) == 1U);
+	CHECK(dirty_pages(2U, 3U) == 0U);
+	CHECK(page_written[2] == 1U);
+}
+
 int
 main(void)
 {
@@ -2768,6 +3541,46 @@ main(void)
 	test_background_barrier(BACKGROUND_RECLAIM);
 	test_background_barrier_again();
 	test_waited_short();
+
+	/* Splitting ENOSPC/EDQUOT batches so pages with blocks are still written. */
+	test_split_leading_hole(ENOSPC, 0);
+	test_split_leading_hole(ENOSPC, 1);
+	test_split_leading_hole(EDQUOT, 0);
+	test_split_leading_hole(EDQUOT, 1);
+	test_split_patterns(ENOSPC, 0);
+	test_split_patterns(ENOSPC, 1);
+	test_split_patterns(EDQUOT, 0);
+	test_split_patterns(EDQUOT, 1);
+	test_split_large_run_bound(ENOSPC);
+	test_split_large_run_bound(EDQUOT);
+	test_split_all_holes(ENOSPC, 0);
+	test_split_all_holes(ENOSPC, 1);
+	test_split_all_holes(EDQUOT, 0);
+	test_split_all_holes(EDQUOT, 1);
+	test_split_room_returns(ENOSPC, 0);
+	test_split_room_returns(ENOSPC, 1);
+	test_split_room_returns(EDQUOT, 0);
+	test_split_room_returns(EDQUOT, 1);
+	test_split_interrupting_errors(ENOSPC);
+	test_split_interrupting_errors(EDQUOT);
+	test_split_slow_single_hole(ENOSPC);
+	test_split_slow_single_hole(EDQUOT);
+	test_split_scattered_hole_groups(ENOSPC);
+	test_split_scattered_hole_groups(EDQUOT);
+	test_split_single_mark_per_pass(ENOSPC);
+	test_split_single_mark_per_pass(EDQUOT);
+	test_split_success_is_no_failure(ENOSPC, 0);
+	test_split_success_is_no_failure(ENOSPC, 1);
+	test_split_success_is_no_failure(EDQUOT, 0);
+	test_split_success_is_no_failure(EDQUOT, 1);
+	test_split_report_after_split(ENOSPC);
+	test_split_report_after_split(EDQUOT);
+	test_split_repeat_and_concurrent(ENOSPC);
+	test_split_repeat_and_concurrent(EDQUOT);
+	test_split_keeps_other_limits(ENOSPC);
+	test_split_keeps_other_limits(EDQUOT);
+	test_single_page_no_room(ENOSPC);
+	test_single_page_no_room(EDQUOT);
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;
