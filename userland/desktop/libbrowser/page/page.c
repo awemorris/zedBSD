@@ -113,9 +113,6 @@ static int page_pdf_found;
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
 
-/* The pass (transition_box_pass) of an element no layout has shown whose style came from display: none since the last one. */
-#define PAGE_TRANSITION_CAME	UINT32_MAX
-
 /* The engines kept between two layouts for what the styles changed from. */
 #define PAGE_STYLE_RETIRED_MAX	3
 
@@ -351,8 +348,6 @@ static void page_change_removed(void *context, struct dom_node *node);
 static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
-static int page_motion_unseen(struct css_engine *css, const struct dom_element *element, uint32_t pass);
-static int page_child_motion_was_shown(void *context, const struct dom_element *element);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
@@ -6716,10 +6711,12 @@ page_transition_report(
 			record->born = pass->number;
 
 		/*
-		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
-		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
+		 * A value with no record from the previous layout whose transition the motions run: the element's style was computed
+		 * before any layout showed it (a script read it, or @starting-style began when it appeared), the motions started the
+		 * transition from that style, and its events start as the change's would.
 		 */
-		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
+		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -6860,10 +6857,8 @@ page_restyle_note(
 	int zoomed;
 	int moved;
 	int added;
-
-	/* What is below an element that begins to be displayed was not, and has no style to change from (page_motion_unseen). */
-	if (element->transition_box_pass == 0U && before->display == CSS_DISPLAY_NONE && after->display != CSS_DISPLAY_NONE)
-		element->transition_box_pass = PAGE_TRANSITION_CAME;
+	int gated;
+	int begun;
 
 	/* A change the animations alone made (their own or inherited) starts no transition. */
 	if (scope->window != NULL) {
@@ -6880,9 +6875,20 @@ page_restyle_note(
 	if (scope->window == NULL || !bind_transition_enabled(scope->window))
 		return;
 	pass = scope->window->transition_pass;
-	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME) ||
-	    *scope->syncing)
+
+	/* Skips recording while the layout pass itself is synchronizing transition records. */
+	if (*scope->syncing)
 		return;
+
+	/* Elements not shown by the previous layout pass only record properties whose motions already began a pending run. */
+	gated = 0;
+	if (element->transition_box_pass != pass && element->transition_box_pass != 0U)
+		gated = 1;
+	if (gated) {
+		begun = css_motions_begun(scope->motions, element);
+		if (!begun)
+			return;
+	}
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 
@@ -6901,6 +6907,10 @@ page_restyle_note(
 		return;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
+
+		/* Properties outside the motion table keep the previous layout-pass gate. */
+		if (gated && entry->motion < 0)
+			continue;
 
 		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
 		moved = entry->motion >= 0 ? css_motions_moved(scope->motions, element, entry->motion) : -1;
@@ -7114,62 +7124,6 @@ page_motion_shown(
 	return 0;
 }
 
-/*
- * Whether an element is one no layout has shown yet (pass: the last one's, 0 for none) whose style, computed for a script, is one to
- * change from: every element above it, up to one the last layout showed or the document, is displayed and was so when that style was
- * computed.  An element above that has a shadow tree, or a parent that is not an element, gives no answer and counts as not.
- */
-static int
-page_motion_unseen(
-	struct css_engine *css,
-	const struct dom_element *element,
-	uint32_t pass)
-{
-	const struct css_style *kept;
-	const struct dom_node *up;
-	int depth;
-
-	if (element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME)
-		return 0;
-	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
-		up = element->node.parent;
-		if (up != NULL && up->type == DOM_DOCUMENT)
-			return 1;
-		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
-			return 0;
-		element = (const struct dom_element *)up;
-		if (pass != 0U && element->transition_box_pass == pass)
-			return 1;
-		kept = css_engine_kept_style(css, element);
-		if (element->transition_box_pass != 0U || kept == NULL || kept->display == CSS_DISPLAY_NONE)
-			return 0;
-	}
-	return 0;
-}
-
-/*
- * Whether an element has a style to change from (the motions' test): the last layout showed it, or none has yet and a script read its
- * style (page_motion_unseen).  Without the transition events' walk, every element has.
- */
-static int
-page_motion_was_shown(
-	void *context,
-	const struct dom_element *element)
-{
-	struct page_transition_pass pass;
-	struct page_motion_scope scope;
-
-	page_motion_scope_of(context, &scope);
-	memset(&pass, 0, sizeof(pass));
-	pass.scope = &scope;
-	if (scope.window == NULL || !bind_transition_enabled(scope.window))
-		return 1;
-	pass.number = scope.window->transition_pass;
-	if (pass.number != 0U && page_motion_shown(&pass, element))
-		return 1;
-	return page_motion_unseen(scope.css, element, pass.number);
-}
-
 /* The scope of the page's own document. */
 static void
 page_motion_scope_of(
@@ -7271,9 +7225,8 @@ page_child_motions_make(
 	if (window->document != NULL)
 		state->doc_generation = window->document->generation - window->document->quiet_generation;
 
-	/* Connects the frame's motions table to the page clock and shown-state callback. */
+	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
-	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -7339,36 +7292,6 @@ page_child_restyling(
 		state->wake = 1;
 	page_child_motion_scope(state, NULL, NULL, &none, &scope);
 	page_restyle_note(&scope, element, before, after, ticked);
-}
-
-/* Whether the last layout of a frame showed an element (page_motion_was_shown for the frame's window). */
-static int
-page_child_motion_was_shown(
-	void *context,
-	const struct dom_element *element)
-{
-	struct page_transition_pass pass;
-	struct page_motion_scope scope;
-	struct bind_motions *state;
-	struct css_engine *engine;
-	int none;
-
-	/* Without the transition events' walk every element is taken as shown. */
-	state = context;
-	if (!bind_transition_enabled(state->window))
-		return 1;
-	engine = bind_style_context_current(state->window);
-	page_child_motion_scope(state, engine, NULL, &none, &scope);
-	memset(&pass, 0, sizeof(pass));
-	pass.scope = &scope;
-	pass.number = state->window->transition_pass;
-
-	/* Without an engine only the walk's marks tell. */
-	if (engine == NULL)
-		return pass.number != 0U && element->transition_box_pass == pass.number;
-	if (pass.number != 0U && page_motion_shown(&pass, element))
-		return 1;
-	return page_motion_unseen(engine, element, pass.number);
 }
 
 /*
@@ -12797,10 +12720,8 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0) {
+		if (css_motions_create(&page->motions) == 0)
 			css_motions_set_clock(page->motions, page_motion_clock, page);
-			css_motions_set_shown(page->motions, page_motion_was_shown, page);
-		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

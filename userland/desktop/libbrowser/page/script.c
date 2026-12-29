@@ -333,6 +333,7 @@ static void script_share_symbols(struct page *page);
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
+static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
@@ -8374,6 +8375,36 @@ page_settle(
 	return error;
 }
 
+/* Reports whether the page or any live child frame has a running animation or transition. */
+static int
+script_motions_running(
+	const struct page *page)
+{
+	const struct bind_window *window;
+	int running;
+
+	/* Checks the page's own motions table first. */
+	if (page->motions != NULL) {
+		running = css_motions_running(page->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Checks each live child frame's motions table as well. */
+	for (window = page->windows;
+	     window != NULL;
+	     window = window->list_next) {
+		if (window->detached || window->motions_state == NULL)
+			continue;
+		running = css_motions_running(window->motions_state->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Succeeded: neither the page nor any child frame has a running motion. */
+	return 0;
+}
+
 /* Runs the rounds of page_settle. */
 static int
 script_settle_rounds(
@@ -8392,6 +8423,7 @@ script_settle_rounds(
 	int images;
 	int requests;
 	int opening;
+	int motions_running;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -8419,11 +8451,14 @@ script_settle_rounds(
 		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
 		 * of its own what a script set would wait for the next layout a script forces.  One whose last layout had
 		 * neither, with no @keyframes rule nor any rule inside @starting-style, is left to the layouts asked for, unless its sheets
-		 * changed or came since or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
+		 * changed or came since, a transition or animation is already running, or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
 		 * frames follow the presents of a drawing thread has its frames already.
 		 */
+		motions_running = 0;
+		if (!page->frames_presented && page->window != NULL && page->css != NULL)
+			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
-		    (!page->motions_none || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
+		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
 		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)

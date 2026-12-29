@@ -3052,12 +3052,18 @@ void css_motions_rehold(struct css_motions *motions);
 int css_motions_calc_crowded(const struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
-/* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
-void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* Whether every ancestor above an element is displayed, one is not, or one became displayed with this document change. */
+#define CSS_MOTION_SHOWN	0
+#define CSS_MOTION_HIDDEN	1
+#define CSS_MOTION_CAME		2
+/* Reports whether an element has a transition waiting for its first frame. */
+int css_motions_begun(struct css_motions *motions, const struct dom_element *element);
+/* Ends the transitions of an element that is not shown, and forgets the values a change would start from. */
+void css_motions_unshown(struct css_motions *motions, struct dom_element *element);
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting
- * style (@starting-style), which a change starts from whether or not the last layout showed the element.
+ * style (@starting-style).
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
     const struct css_style *before, struct css_style *style, int ticked,
