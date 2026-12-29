@@ -5617,8 +5617,10 @@ computed_write_keyword(
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
-		/* A gradient, the URL in quotes, or none. */
-		if (style->list_style_gradient != NULL)
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (style->list_style_image_set != NULL)
+			error = computed_write_image_set(style->list_style_image_set, out);
+		else if (style->list_style_gradient != NULL)
 			error = computed_gradient(style->list_style_gradient, out);
 		else if (style->list_style_image != NULL)
 			error = computed_write_url(style->list_style_image, out);
@@ -8389,11 +8391,27 @@ computed_calc_function(
 		open = "max(";
 	if (calc->operation == CSS_CALC_KEPT_CLAMP)
 		open = "clamp(";
+	if (calc->operation == CSS_CALC_KEPT_ROUND)
+		open = "round(";
+	if (calc->operation == CSS_CALC_KEPT_MOD)
+		open = "mod(";
+	if (calc->operation == CSS_CALC_KEPT_REM)
+		open = "rem(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);
 	if (error != 0)
 		return error;
+	if (calc->operation == CSS_CALC_KEPT_ROUND && calc->round_strategy != 0) {
+		open = "up, ";
+		if (calc->round_strategy == 2)
+			open = "down, ";
+		else if (calc->round_strategy == 3)
+			open = "to-zero, ";
+		error = computed_ascii(open, out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < calc->count; index++) {
 		if (index != 0) {
 			error = computed_ascii(", ", out);

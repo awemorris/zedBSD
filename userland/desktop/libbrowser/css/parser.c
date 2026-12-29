@@ -7800,6 +7800,63 @@ parser_syntax_parse(
 	return error;
 }
 
+/*
+ * Parses a token slice inside attr(... type(...)) into syntax components using parser_syntax_parse.
+ * Accepts only whitespace, identifier, and delimiter tokens. Returns 0, EINVAL, or ENOMEM.
+ */
+int
+css_syntax_parse_tokens(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	int *kind_out,
+	const struct css_syntax_component **components_out,
+	size_t *count_out)
+{
+	uint16_t inline_buf[256];
+	uint16_t *buf;
+	size_t total;
+	size_t pos;
+	size_t index;
+
+	*kind_out = -1;
+	*components_out = NULL;
+	*count_out = 0U;
+
+	/* Computes UTF-16 length and rejects tokens outside the CSS syntax grammar. */
+	total = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_DELIM)
+			total += 1U;
+		else if (tokens[index].type == CSS_TOKEN_IDENT)
+			total += tokens[index].length;
+		else
+			return EINVAL;
+	}
+	if (total == 0U)
+		return EINVAL;
+
+	/* Reconstructs syntax string and delegates to the @property syntax parser. */
+	buf = inline_buf;
+	if (total > sizeof(inline_buf) / sizeof(inline_buf[0])) {
+		buf = wb_arena_alloc(arena, total * sizeof(uint16_t));
+		if (buf == NULL)
+			return ENOMEM;
+	}
+	pos = 0U;
+	for (index = 0U; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE) {
+			buf[pos++] = ' ';
+		} else if (tokens[index].type == CSS_TOKEN_DELIM) {
+			buf[pos++] = (uint16_t)tokens[index].delim;
+		} else if (tokens[index].length != 0U) {
+			memcpy(buf + pos, tokens[index].text, tokens[index].length * sizeof(uint16_t));
+			pos += tokens[index].length;
+		}
+	}
+	return parser_syntax_parse(arena, buf, total, kind_out, components_out, count_out);
+}
+
 /* Tells whether a value is computationally independent: no var(), env(), attr(), anchor(), and (for non-universal syntax) no relative dimensions. */
 static int
 parser_value_independent(

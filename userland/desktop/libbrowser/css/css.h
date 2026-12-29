@@ -1117,19 +1117,24 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
 	CSS_CALC_KEPT_CLAMP,
-	CSS_CALC_KEPT_MIX
+	CSS_CALC_KEPT_MIX,
+	CSS_CALC_KEPT_ROUND,
+	CSS_CALC_KEPT_MOD,
+	CSS_CALC_KEPT_REM
 };
 
 /*
- * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * A min(), max(), clamp(), round(), mod() or rem() with a percentage, kept for the layout to measure against the containing block (calckept.c).
  * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
  * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * round_strategy chooses nearest/up/down/to-zero when operation is CSS_CALC_KEPT_ROUND.
  * nested is the number of an entry kept before this one, or 0 for none.
  */
 struct css_calc_kept {
 	int operation;
 	int count;
 	int nonnegative;
+	int round_strategy;
 	float px[CSS_CALC_ARGUMENTS];
 	float percent[CSS_CALC_ARGUMENTS];
 	uint32_t nested[CSS_CALC_ARGUMENTS];
@@ -2495,6 +2500,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
