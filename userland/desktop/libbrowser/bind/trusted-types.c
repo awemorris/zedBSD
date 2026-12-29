@@ -76,6 +76,14 @@ static const struct bind_trusted_sink trusted_function_sink = {
 	BIND_TRUSTED_SCRIPT, "", "Function", 0
 };
 
+/* The sinks of the text a script element is about to run, whose refusal is only reported, so they have no message. */
+static const struct bind_trusted_sink trusted_script_sink = {
+	BIND_TRUSTED_SCRIPT, "", "HTMLScriptElement text", 0
+};
+static const struct bind_trusted_sink trusted_svg_script_sink = {
+	BIND_TRUSTED_SCRIPT, "", "SVGScriptElement text", 0
+};
+
 /* The sink of a javascript: URL's script, whose refusal is only reported, so it has no message. */
 static const struct bind_trusted_sink trusted_url_sink = {
 	BIND_TRUSTED_SCRIPT, "", "Location href", 0
@@ -586,6 +594,96 @@ bind_trusted_inner_text(
 		*result = given;
 
 	/* Succeeded or not: the judgement's status is reported. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Judges the text a script element is about to run, in a window that requires
+ * trusted values, when it is not the text a setter's judgement or the parser
+ * left (none is as the empty one): text gets the text to run, or *allowed is
+ * cleared.  The element does not keep what is judged here: one that does not
+ * start is judged again when it is next prepared.  A default policy's
+ * exception refuses the script and is dropped.  Script may run; the caller has
+ * rooted the element.  Returns 0 or an error number.
+ */
+int
+bind_trusted_script_text(
+	struct bind_window *window,
+	struct dom_element *script,
+	struct wb_units *text,
+	int *allowed)
+{
+	const struct bind_trusted_sink *sink;
+	struct vm_realm *realm;
+	struct wb_units kept;
+	vm_value value;
+	size_t mark;
+	int differs;
+	int same;
+	int status;
+
+	/* A window that requires nothing, or whose sandbox runs no script, judges none. */
+	*allowed = 1;
+	if (!window->trusted_required)
+		return 0;
+	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
+	/* The text that was judged or parsed before. */
+	wb_units_init(&kept);
+	status = 0;
+	if (script->script_text != NULL)
+		status = vm_string_append_units(script->script_text, &kept);
+	if (status != 0) {
+		wb_units_release(&kept);
+		return status;
+	}
+
+	/* The same text needs no judgement again. */
+	same = 0;
+	if (kept.length == text->length) {
+		differs = 0;
+		if (text->length != 0)
+			differs = memcmp(kept.data, text->data, text->length * sizeof(*text->data));
+		if (differs == 0)
+			same = 1;
+	}
+	wb_units_release(&kept);
+	if (same)
+		return 0;
+
+	/* The sink is told by the element's namespace. */
+	sink = &trusted_script_sink;
+	if (script->ns == DOM_NS_SVG)
+		sink = &trusted_svg_script_sink;
+
+	/* The text is judged in a slot, which keeps it while the default policy's script runs. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &value);
+	value = VM_VALUE_UNDEFINED;
+	status = bind_units(realm, text->data, text->length, &value);
+	if (status == 0)
+		status = bind_trusted_apply(realm, script->node.document, sink, &value);
+
+	/* A refusal and a default policy's exception only stop the script. */
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		*allowed = 0;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+
+	/* The text to run is the one the judgement gave. */
+	if (status == 0) {
+		wb_units_clear(text);
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), text);
+	}
+
+	/* A task asked to end is noted for the window. */
+	if (status == VM_TERMINATED)
+		bind_window_terminated(window);
+
+	/* Succeeded or not: the status is reported. */
 	return vm_pin_return(realm->heap, mark, status);
 }
 

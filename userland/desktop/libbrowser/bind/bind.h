@@ -2006,6 +2006,8 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
+/* Judges the text a script element is about to run, when it is not the text that was judged or parsed: puts the text to run in text, or clears *allowed.  Script may run; the caller has rooted the element. */
+int bind_trusted_script_text(struct bind_window *window, struct dom_element *script, struct wb_units *text, int *allowed);
 
 /* What a window's close hook has to close: something a close request (Escape) closes, something a press outside does. */
 #define BIND_CLOSE_REQUEST	1U

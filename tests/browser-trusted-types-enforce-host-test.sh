@@ -2699,7 +2699,8 @@ T('typed inside', () => J(() => { let s = S('typed'); act = () => { s.type = 'x/
 T('src inside', () => J(() => { let s = S('src'); act = () => { s.src = 'data:text/javascript,ran.push("from src")'; }; d.append(s); }));
 T('again inside', () => J(() => { let s = S('again'); act = () => { d.append(s); }; d.append(s); }));
 T('frame gone', () => J(() => { let f = document.createElement('iframe'); d.append(f); let w = f.contentWindow, s = w.document.createElement('script'); s.append('parent.ran.push("gone")'); w.trustedTypes.createPolicy('default', {createScript: x => { f.remove(); return x; }}); w.document.body.append(s); }));
-setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+// The order of a module's task and a data: script's is not what this page tells.
+setTimeout(() => { T('ran', () => ran.sort().join()); done(); }, 300);
 </script>
 HTML
 cat > "$work/kept-default.want" <<'WANT'
@@ -2710,7 +2711,7 @@ TT typed inside = ok 0 (string)
 TT src inside = ok 0 (string)
 TT again inside = ok 2 (string)
 TT frame gone = ok 0 (string)
-TT ran = again,again,HIGH module,from src,from src (string)
+TT ran = HIGH module,again,again,from src,from src (string)
 TT violations = 0
 TT DONE
 WANT

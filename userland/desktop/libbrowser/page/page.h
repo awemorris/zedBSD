@@ -2169,7 +2169,7 @@ void page_script_left_move(struct script_left *from, struct script_left *to, str
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
-int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url, const struct wb_units *given);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
 /* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: none (module.c). */
@@ -2195,7 +2195,7 @@ int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
 /* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
-int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script, const struct wb_units *given);
 /* Writes the serialized base URL of a module state's document (module.c). */
 int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
 /* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */

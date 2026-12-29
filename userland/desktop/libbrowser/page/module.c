@@ -130,7 +130,7 @@ static int module_source(void *context, const char *url, vm_value *source);
 static int module_meta(void *context, const char *url, struct vm_object *meta);
 static int module_meta_resolve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_json_mime(const struct wb_buffer *type);
-static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy);
+static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy, const struct wb_units *given);
 static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
@@ -462,7 +462,7 @@ page_module_enqueue(
 		return 0;
 	if (status != 0)
 		return status;
-	status = module_add(m, script, 0, NULL);
+	status = module_add(m, script, 0, NULL, NULL);
 
 	/* A window's modules start coming as the parser reaches them. */
 	if (status == 0)
@@ -470,13 +470,18 @@ page_module_enqueue(
 	return status;
 }
 
-/* Saves a module script a DOM operation inserted; *url is a copy of its root's URL (NULL when its src names none). */
+/*
+ * Saves a module script a DOM operation inserted; *url is a copy of its root's
+ * URL (NULL when its src names none).  An inline one runs given, or its
+ * children's text when given is NULL.
+ */
 int
 page_module_prepare(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	char **url)
+	char **url,
+	const struct wb_units *given)
 {
 	struct page_modules *m;
 	int status;
@@ -487,7 +492,7 @@ page_module_prepare(
 		return 0;
 	if (status != 0)
 		return status;
-	return module_add(m, script, 1, url);
+	return module_add(m, script, 1, url, given);
 }
 
 /*
@@ -548,7 +553,8 @@ module_add(
 	struct page_modules *m,
 	struct dom_element *script,
 	int dynamic,
-	char **copy)
+	char **copy,
+	const struct wb_units *given)
 {
 	struct page_inline_module *entry;
 	const struct dom_character_data *data;
@@ -677,11 +683,16 @@ module_add(
 			return 0;
 		return status;
 	}
-	for (child = script->node.first_child; child != NULL && status == 0; child = child->next) {
-		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
-			continue;
-		data = (const struct dom_character_data *)child;
-		status = wb_units_append(&entry->source, data->data.data, data->data.length);
+	/* The inline source: the text given, or else the children's. */
+	if (given != NULL) {
+		status = wb_units_append(&entry->source, given->data, given->length);
+	} else {
+		for (child = script->node.first_child; child != NULL && status == 0; child = child->next) {
+			if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+				continue;
+			data = (const struct dom_character_data *)child;
+			status = wb_units_append(&entry->source, data->data.data, data->data.length);
+		}
 	}
 
 	/* A policy may refuse an inline root: it is then no module to run. */
