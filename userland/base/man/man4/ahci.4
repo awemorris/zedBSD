@@ -44,12 +44,17 @@ identify.
 Data moves through a bounce buffer of 64 KiB for each port, so a request is at most
 that large.
 A command is given 30 seconds.
-A request that times out or meets a link fault is run again, up to twice more; a
+A request that times out or meets a link fault is run again, up to twice more;
+an error that the disk itself reports is not; a
 port that cannot be brought back is taken out of service, and its requests
 fail.
 The write cache of the disk is flushed when the last descriptor of the node is
 closed, at shutdown, and before the machine enters S0 idle; on resume the
 links of the ports are reset.
+When such a flush fails, the disk counts as one that lost writes; see
+.BR disk (4).
+A flush before S0 idle or at shutdown that only timed out or met a link fault is
+not counted, as it is given once and the next flush gives it again.
 .PP
 The controller uses MSI when it has it and the interrupt line otherwise.
 .PP
