@@ -2254,6 +2254,7 @@ int page_editing_history_input(struct page *page, struct dom_element *host, cons
 struct dom_element *page_editing_host(struct page *page);
 int page_process_key(struct page *page, const char *type);
 int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
+void page_editing_context(struct page *page, struct dom_element *host, struct wb_buffer *text, size_t *caret);
 int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
