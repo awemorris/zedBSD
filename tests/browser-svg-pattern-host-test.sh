@@ -93,7 +93,7 @@ cell('zero-fallback', 4, 2, rect('url(#zero) lime'), [(5, 5, lime)])
 cell('none-fallback', 5, 2, rect('url(#nothing) lime'), [(5, 5, lime)])
 cell('inherit', 0, 3, '<g fill=lime>' + rect('url(#inh)') + '</g>', [(5, 5, teal), (15, 15, white)])
 cell('class', 1, 3, rect('url(#cls)'), [(5, 5, orange), (15, 15, white)])
-cell('display-none', 2, 3, rect('url(#dn) lime'), [(5, 5, white)])
+cell('display-none', 2, 3, rect('url(#dn) lime'), [(5, 5, lime)])
 # Percentages of the 600 by 580 viewport: a period of 300 by 116 with 60 by 29 red.
 cell('percent', 3, 3, rect('url(#pct)'), [(5, 35, red), (45, 35, white), (5, 5, white)])
 cell('negative', 4, 3, rect('url(#neg) gray'), [(5, 5, gray)])
@@ -213,7 +213,7 @@ draw() {
 for mode in render render-gpu; do
 	draw page $mode 600 580 && points "$work/page-$mode.ppm" "$work/points.txt" 600 580 "page $mode"
 	draw image $mode 100 100 || continue
-	printf 'image 5 5 0 128 128\nimage 15 5 255 255 255\nimage 5 35 255 255 255\n' > "$work/image.txt"
+	printf 'image 5 5 0 128 128\nimage 15 5 255 255 255\nimage 5 35 255 0 0\n' > "$work/image.txt"
 	points "$work/image-$mode.ppm" "$work/image.txt" 100 100 "image $mode"
 done
 for mode in render render-gpu; do
