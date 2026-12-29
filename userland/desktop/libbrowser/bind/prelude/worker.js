@@ -173,11 +173,11 @@
   ownHandler(Worker.prototype, 'error');
   tag(Worker, 'Worker');
   if (native.workerShown()) def(g, 'Worker', Worker);
-  // When the embedder makes this window a worker's global, scope(end) takes its end of the pair and gives the global its
-  // postMessage and close; open() lets the messages be delivered, after the worker's script; error() sends the owner an
+  // When the embedder makes this window a worker's global, scope(end, name) takes its end of the pair, gives the global its
+  // postMessage and close and makes it a worker's (worker-scope.js); open() lets the messages be delivered, after the worker's script; error() sends the owner an
   // exception the global did not cancel.
   native.workerHooks({
-    scope: function (id) {
+    scope: function (id, name) {
       workerScopeId = id;
       workerScopePort = portAdopt(id);
       // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.
@@ -194,6 +194,7 @@
       });
       // What waits, and what comes later, is not delivered; the messages posted before the call still go.
       def(g, 'close', function close() { halted = true; native.workerClosing(); });
+      makeWorkerScope(name);
     },
     open: function () { if (workerScopePort !== null) portStart(workerScopePort); },
     error: workerTellOwner

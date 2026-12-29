@@ -27,6 +27,10 @@
  * - workerClosing(): the close() of the worker the window is in.
  * - workerReport(text): writes an uncaught error of a worker of the window's
  *   that no one canceled to the console.
+ * - workerStrip(name): takes a property of a worker's global away that a
+ *   script could not delete.
+ * - scopeBase(): a worker's script's URL, or null in a window that is no
+ *   worker's.
  * - workerHooks(hooks): the prelude's functions scope(end, name), open() and
  *   error(message, filename, lineno, colno) of a worker's window.
  */
@@ -44,6 +48,8 @@ static int worker_start(struct vm_realm *realm, vm_value this_value, const vm_va
 static int worker_terminate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_strip(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_scope_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
 static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const char *name, const unsigned char *bytes, size_t length,
@@ -65,6 +71,8 @@ static const struct worker_native worker_natives[] = {
 	{ "workerTerminate", 1, worker_terminate },
 	{ "workerClosing", 0, worker_closing },
 	{ "workerReport", 1, worker_report },
+	{ "workerStrip", 1, worker_strip },
+	{ "scopeBase", 0, worker_scope_base },
 	{ "workerHooks", 1, worker_hooks }
 };
 
@@ -587,6 +595,96 @@ worker_report(
 		bind_console(bind_window_of(realm), BIND_CONSOLE_ERROR, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	return status;
+}
+
+/*
+ * workerStrip(name): takes a property of a worker's global away that a script
+ * could not delete (the window's own unforgeable names).  Nothing in a window
+ * that is no worker's.
+ */
+static int
+worker_strip(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer name;
+	vm_value global;
+	vm_value key;
+	size_t mark;
+	int deleted;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a worker's global loses names this way. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (!window->worker)
+		return 0;
+
+	/* The name. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&name);
+	status = vm_string_to_utf8(string, &name);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		return status;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &global);
+	vm_pin_local(realm->heap, &key);
+	global = vm_value_cell(realm->global);
+
+	/* The property is made one that can be deleted, then deleted. */
+	key = vm_key_from_ascii(realm->heap, wb_buffer_string(&name));
+	wb_buffer_release(&name);
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(global), key, VM_VALUE_UNDEFINED, VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	deleted = 0;
+	status = vm_object_delete(realm->heap, vm_object_of(global), key, &deleted);
+	if (status == 0 && !deleted)
+		status = EINVAL;
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* scopeBase(): a worker's script's URL, which its URLs are read against, or null. */
+static int
+worker_scope_base(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window that is no worker's has no script of its own. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->worker_url == NULL)
+		return 0;
+	string = vm_string_from_utf8(realm->heap, window->worker_url, strlen(window->worker_url));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
 }
 
 /* workerHooks(hooks): the prelude's functions of a worker's window. */
