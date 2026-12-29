@@ -230,8 +230,22 @@ n5 = "H('n',R(t('t'),0,t('t'),5));"
 for case, rules, color in (("inherit-1", "div::highlight(n){background:#0f0}", GREEN),
                            ("inherit-2", "div::highlight(n){background:#0f0}p::highlight(n){background:#8f8}", LIGHT_GREEN),
                            ("inherit-3", "div::highlight(n){background:#0f0}p::highlight(n){color:red}", GREEN),
-                           ("inherit-4", "p{--x:#fc8}p::highlight(n){background-color:var(--x)}", ORANGE)):
+                           ("inherit-4", "p{--x:#fc8}p::highlight(n){background:var(--x)}", ORANGE),
+                           ("inherit-4-color", "p{--x:#fc8}p::highlight(n){background-color:var(--x)}", ORANGE)):
     at(case, render(case, nested, n5, rules), [cell(i, color) for i in range(5)])
+
+# getComputedStyle gives the same colors, and a shorthand waiting for var() gives the highlight no image.
+path = write("computed", nested,
+             "function c(n){var s=getComputedStyle(document.getElementById('t'),'::highlight('+n+')');"
+             "console.log('C',n,s.backgroundColor.replace(/ /g,''),s.backgroundImage.replace(/ /g,''))}"
+             "c('s');c('l');c('i')",
+             "p{--x:#fc8;--y:linear-gradient(#000,#000) #fc8}p::highlight(s){background:var(--x)}"
+             "p::highlight(l){background-color:var(--x)}p::highlight(i){background:var(--y)}")
+out = subprocess.run([browser, "--run", "--settle-ms=300", path], cwd=work, capture_output=True,
+                     timeout=60).stdout.decode("utf-8", "replace")
+got = [line.split()[1:] for line in out.splitlines() if line.startswith("C ")]
+orange = "rgb(255,204,136)"
+check("inherit-4 computed", got == [["s", orange, "none"], ["l", orange, "none"], ["i", orange, "none"]], "%r" % (got,))
 
 # A text slotted into a shadow tree inherits from its element in the light tree.
 at("inherit-5 slot", render("inherit5", '<div id="t">XXXXX</div>',

@@ -7180,7 +7180,13 @@ cascade_highlight_filter(
 	engine->work.highlight_declared = 0;
 	for (index = 0; index < list->count; index++) {
 		declaration = matches[index].declaration;
-		property = declaration->property == CSS_PROP_PENDING ? declaration->pending_property : declaration->property;
+		property = declaration->property;
+
+		/* A value waiting for var() is weighed by its property, a shorthand by the longhand it starts with. */
+		if (property == CSS_PROP_PENDING)
+			property = css_property_first_longhand(declaration->pending_property);
+
+		/* What the property gives the highlight; another one is dropped. */
 		switch (property) {
 		case CSS_PROP_CUSTOM:
 			taken = 0;
@@ -8404,6 +8410,10 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
+
+	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		cascade_highlight_filter(engine, &list);
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
