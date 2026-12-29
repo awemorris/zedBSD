@@ -952,7 +952,7 @@ kl_window_answer_drop(
 	    window->drop_name_count != 0U)
 		mime = window->drop_names[0];
 
-	/* No action takes no type. */
+	/* A refusal, with no action, accepts no type. */
 	if (actions == 0U)
 		mime = NULL;
 	wl_data_offer_accept(window->drop_offer, window->drop_serial, mime);
