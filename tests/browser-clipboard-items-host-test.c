@@ -222,6 +222,33 @@ static const char edge_page_html[] =
 	"go.addEventListener('click',function(){steps[next++]();});"
 	"</script></body></html>";
 
+/*
+ * A page that writes Blobs whose contents it changes or hides, and that
+ * copies and pastes very many types.
+ */
+static const char blob_page_html[] =
+	PAGE_HEAD
+	"var GIF=new Uint8Array([71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255,33,249,4,1,0,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,59]);"
+	"addEventListener('paste',function(e){var d=e.clipboardData;L('count',d.types.length+' '+d.items.length+' '+d.getData('t999')+d.getData('t1000'));"
+	" e.preventDefault();e.stopImmediatePropagation();},true);"
+	"document.addEventListener('copy',function(e){var d=e.clipboardData,i,n=d.items.length;for(i=0;i<8000;i++)d.setData('a/'+i,'v'+i);"
+	" L('many',d.types.length+' '+d.items.length+' '+d.getData('a/7999'));d.setData('a/0','z');L('again',d.getData('a/0')+' '+d.getData('a/1')+' '+d.types[0]);"
+	" d.clearData('a/1');L('cleared',d.getData('a/1')+'|'+d.getData('a/2'));e.preventDefault();});"
+	"var big,steps=["
+	"function(){T('nopng',function(){return write({'image/png':blob(new Uint8Array([1,2,3,4,5,6,7,8,9]),'image/png')});});},"
+	"function(){T('gif',function(){return write({'image/png':blob(GIF,'image/png')});});},"
+	"function(){var b=blob('AAAA','text/plain'),a=b._bytes;T('mutate',function(){return write({'text/plain':b,'image/png':blob(PNG,'image/png')});});"
+	" Promise.resolve().then().then().then().then().then().then(function(){a.fill(66);});},"
+	"function(){var b=blob('zz','text/plain');Object.defineProperty(b,'_bytes',{get:function(){return new Uint8Array([81]);},configurable:true});"
+	" T('getter',function(){return write({'text/plain':b});});},"
+	"function(){T('broken',function(){return write({'text/plain':blob(new Uint8Array([239,187,191,97,255,98]),'text/plain')});});},"
+	"function(){big=blob('x'.repeat(4*1024*1024),'a/b');L('made',big.size);},"
+	"function(){T('huge',function(){return write({'web a/b':big});});},"
+	"function(){L('copied',document.execCommand('copy'));}"
+	"];var next=0;"
+	"go.addEventListener('click',function(){steps[next++]();});"
+	"</script></body></html>";
+
 /* A page that says what a document has of the clipboard. */
 static const char context_page_html[] =
 	"<!doctype html><html><body><script>"
@@ -365,6 +392,8 @@ static void test_pasted_forms(struct browser_view *view);
 static void test_field(struct browser_view *view, const char *dir);
 static void test_edges(struct browser_view *view, const char *dir);
 static void test_context(struct browser_view *view, const char *dir);
+static void test_blobs(const char *dir, void *stack_base);
+static double timed_step(struct browser_view *view, const char *line);
 static int server_start(struct server *server, const char *headers, const char *body);
 static void server_stop(struct server *server);
 static void *serve_page(void *argument);
@@ -430,6 +459,7 @@ main(
 	test_edges(view, argv[1]);
 	test_context(view, argv[1]);
 	browser_view_destroy(view);
+	test_blobs(argv[1], stack_base);
 
 	/* The reads a script asks for, each in a view of its own. */
 	test_read_grant(argv[1], stack_base);
@@ -1267,6 +1297,117 @@ test_edges(
 	step(view, 0);
 	expect_line("object-value", "plainobj OK undefined");
 	expect_written("object-value-plain", 0, "text/plain", "[object Object]", 15);
+}
+
+/*
+ * Blobs written with the bytes they had, told apart from what a page put in
+ * the way of them; a web format of 4 MiB, a paste of 10000 types and a copy
+ * of 8000 take no long time.
+ */
+static void
+test_blobs(
+	const char *dir,
+	void *stack_base)
+{
+	struct browser_view *view;
+	char *types;
+	size_t room;
+	size_t used;
+	size_t index;
+	double seconds;
+
+	/* The page. */
+	view = open_page("blobs-load", dir, stack_base, "blobs.html", blob_page_html);
+	if (view == NULL)
+		return;
+
+	/* A picture that is not a PNG, though it decodes. */
+	step(view, 0);
+	pump(view, "nopng ");
+	expect_line("blob-no-png", "nopng REJ DataError: Failed to execute 'write' on 'Clipboard': Failed to read or decode ClipboardItemData for type image/png.");
+	step(view, 0);
+	pump(view, "gif ");
+	expect_line("blob-gif", "gif REJ DataError: Failed to execute 'write' on 'Clipboard': Failed to read or decode ClipboardItemData for type image/png.");
+	expect_uint("blob-gif-writes", mock.writes, 0U);
+
+	/* What the page does to its bytes after the call is not written. */
+	step(view, 0);
+	pump(view, "mutate ");
+	expect_line("blob-mutate", "mutate OK undefined");
+	expect_written("blob-mutate-text", 1, "text/plain", "AAAA", 4);
+
+	/* A Blob whose bytes a getter stands for is no Blob. */
+	step(view, 0);
+	pump(view, "getter ");
+	expect_line("blob-getter", "getter OK undefined");
+	expect_written("blob-getter-text", 0, "text/plain", "[object Blob]", 13);
+
+	/* A byte order mark goes, and a broken byte becomes U+FFFD. */
+	step(view, 0);
+	pump(view, "broken ");
+	expect_line("blob-broken", "broken OK undefined");
+	expect_written("blob-broken-text", 0, "text/plain", "a\xef\xbf\xbd" "b", 5);
+
+	/* A web format of 4 MiB, one unit for each byte (its Blob made before). */
+	step(view, 0);
+	pump(view, "made ");
+	expect_line("blob-made", "made 4194304");
+	seconds = timed_step(view, "huge ");
+	expect_line("blob-huge", "huge OK undefined");
+	expect_uint("blob-huge-count", mock.written_count, 1U);
+	if (mock.written_count == 1U)
+		expect_uint("blob-huge-length", mock.written[0].length, 4U * 1024U * 1024U + strlen("{\"web\":{\"web a/b\":\"\"}}"));
+	printf("note: 4 MiB web format %.3f s\n", seconds);
+	expect_uint("blob-huge-time", seconds < 0.5, 1U);
+
+	/* A copy of 8000 types, with the list of its items in use. */
+	seconds = timed_step(view, "copied ");
+	expect_line("blob-many", "many 8000 8000 v7999");
+	expect_line("blob-again", "again z v1 a/1");
+	expect_line("blob-cleared", "cleared |v2");
+	printf("note: 8000 types %.3f s\n", seconds);
+	expect_uint("blob-many-time", seconds < 0.5, 1U);
+
+	/* A paste of 10000 types of web data gives the first 1000. */
+	room = 32U + 10000U * 16U;
+	types = malloc(room);
+	if (types != NULL) {
+		used = (size_t)snprintf(types, room, "{\"event\":{");
+		for (index = 0; index < 10000U; index++)
+			used += (size_t)snprintf(types + used, room - used, "%s\"t%zu\":\"v\"", index == 0 ? "" : ",", index);
+		snprintf(types + used, room - used, "}}");
+		forms_clear(mock.offered, &mock.offered_count);
+		offer("application/x-keiland-web-data", types);
+		free(types);
+		reset_capture();
+		ask_as(MOCK_ASK_ANSWER, 0);
+		seconds = (double)clock() / CLOCKS_PER_SEC;
+		press(view, "v", "KeyV", BROWSER_MOD_CTRL);
+		pump(view, "count ");
+		seconds = (double)clock() / CLOCKS_PER_SEC - seconds;
+		expect_line("blob-paste-types", "count 1000 1000 v");
+		printf("note: 10000 types pasted %.3f s\n", seconds);
+		expect_uint("blob-paste-time", seconds < 1.0, 1U);
+	}
+	browser_view_destroy(view);
+}
+
+/* Clicks the button and waits for a line, and gives the seconds it took. */
+static double
+timed_step(
+	struct browser_view *view,
+	const char *line)
+{
+	struct timespec before;
+	struct timespec after;
+
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	step(view, 0);
+	pump(view, line);
+	clock_gettime(CLOCK_MONOTONIC, &after);
+
+	/* Succeeded: the seconds. */
+	return (double)(after.tv_sec - before.tv_sec) + (double)(after.tv_nsec - before.tv_nsec) / 1e9;
 }
 
 /* A document in a secure context has ClipboardItem, and one that is not has none. */

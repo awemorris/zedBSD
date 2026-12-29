@@ -335,6 +335,45 @@ struct cascade_custom_memo {
 	const struct css_custom *node;
 };
 
+/*
+ * How many custom properties of its own make an element's own names indexed (fewer are walked), how many nodes apart the
+ * stations of the engine's lists are (a node whose list's length is a multiple of it), and how many stations' indexes a
+ * lane keeps.
+ */
+#define CASCADE_CUSTOM_OWN_MIN		16U
+#define CASCADE_CUSTOM_STATION		256U
+#define CASCADE_CUSTOM_STATIONS		16U
+
+/* A name (an atom) and the first node of it in a list (name NULL: the place is free), a place of an index of a list's names. */
+struct cascade_custom_name {
+	const struct vm_string *name;
+	const struct css_custom *node;
+};
+
+/*
+ * The index of the names of the element's own custom properties, while its values are made: the list they are in front of
+ * (NULL: none indexed), the list they start from, and the places (a power of two, mask one less) of an open addressing table.
+ */
+struct cascade_custom_own {
+	const struct css_custom *list;
+	const struct css_custom *start;
+	struct cascade_custom_name *names;
+	size_t mask;
+};
+
+/* One station's index: the node (NULL: none), and the table of the names from it to its list's end (NULL until it is met a second time). */
+struct cascade_custom_station {
+	const struct css_custom *node;
+	struct cascade_custom_name *names;
+	size_t mask;
+};
+
+/* The stations' indexes a lane keeps, the oldest replaced first. */
+struct cascade_custom_stations {
+	struct cascade_custom_station places[CASCADE_CUSTOM_STATIONS];
+	unsigned next;
+};
+
 /* How many places the memo of the lists that custom properties start from has (a power of two). */
 #define CASCADE_START_MEMO 512U
 
@@ -773,6 +812,9 @@ struct cascade_work {
 	uint64_t lock_count;
 	/* The memo of the names looked up in the custom property lists, which a lane keeps of its own (cascade_custom_cached; NULL before the first). */
 	struct cascade_custom_memo *custom_memo;
+	/* The index of the element's own names, and of the stations of the long lists, which a lane keeps of its own (NULL before the first). */
+	struct cascade_custom_own custom_own;
+	struct cascade_custom_stations *custom_stations;
 	/* The memo of the lists the custom properties start from, which a lane keeps of its own too (cascade_customs_start; NULL before the first). */
 	struct cascade_start_memo *start_memo;
 	/*
@@ -966,8 +1008,9 @@ struct css_engine {
 	struct cascade_custom_slot *custom_slots;
 	size_t custom_capacity;
 	size_t custom_count;
-	/* The memo of the names looked up in those lists (cascade_custom_cached; NULL before the first). */
+	/* The memo of the names looked up in those lists (cascade_custom_cached; NULL before the first), and their stations' indexes. */
 	struct cascade_custom_memo *custom_memo;
+	struct cascade_custom_stations *custom_stations;
 	/* The memo of the lists the custom properties start from (cascade_customs_start; NULL before the first). */
 	struct cascade_start_memo *start_memo;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
@@ -1533,6 +1576,12 @@ static const struct css_custom *cascade_custom_cached(struct css_engine *engine,
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
 static const struct css_custom *cascade_custom_lookup(const struct css_custom *list, const struct vm_string *name);
 static const struct css_custom *cascade_custom_first(struct css_engine *engine, const struct css_custom *list, const struct vm_string *atom);
+static int cascade_custom_station_find(struct css_engine *engine, const struct css_custom *station, const struct vm_string *atom, const struct css_custom **node);
+static void cascade_custom_stations_free(struct cascade_custom_stations *stations);
+static int cascade_custom_own_make(struct css_engine *engine, const struct css_custom *list, const struct css_custom *start, struct wb_arena *drafts, const struct wb_vector *made);
+static void cascade_custom_name_put(struct cascade_custom_name *names, size_t mask, const struct css_custom *node, int replace);
+static const struct css_custom *cascade_custom_name_find(const struct cascade_custom_name *names, size_t mask, const struct vm_string *atom);
+static size_t cascade_custom_name_place(const struct vm_string *atom, size_t mask);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
@@ -1970,6 +2019,7 @@ cascade_work_release(
 	free(work->filter);
 	free(work->scope_memo);
 	free(work->custom_memo);
+	cascade_custom_stations_free(work->custom_stations);
 	free(work->start_memo);
 	free(work->dir_memo);
 	free(work->validity_memo);
@@ -1978,6 +2028,7 @@ cascade_work_release(
 	work->dir_memo = NULL;
 	work->validity_memo = NULL;
 	work->custom_memo = NULL;
+	work->custom_stations = NULL;
 	work->start_memo = NULL;
 	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
@@ -2258,6 +2309,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->home->kept_names);
 	free(engine->home->custom_slots);
 	free(engine->home->custom_memo);
+	cascade_custom_stations_free(engine->home->custom_stations);
 	free(engine->home->start_memo);
 	if (engine->lanes_mutex != NULL) {
 		wb_mutex_destroy(engine->lanes_mutex);
@@ -14050,6 +14102,9 @@ cascade_customs(
 	wb_vector_init(&tokens, sizeof(struct css_token));
 	error = cascade_customs_make(engine, style, matches, count, inherited, &drafts, &owned, &made, &tokens);
 
+	/* The index of the element's own names goes with the drafts it points into. */
+	memset(&engine->work.custom_own, 0, sizeof(engine->work.custom_own));
+
 	/* A failure leaves the parent's list, not a draft that goes with the buffers. */
 	if (error != 0)
 		style->custom = inherited;
@@ -14192,6 +14247,13 @@ cascade_customs_make(
 	/* An element that declares none shares the list it starts from. */
 	if (style->custom == start)
 		return 0;
+
+	/* Many of its own are looked up by their names from here on, not by a walk. */
+	if (made->count >= CASCADE_CUSTOM_OWN_MIN) {
+		error = cascade_custom_own_make(engine, style->custom, start, drafts, made);
+		if (error != 0)
+			return error;
+	}
 
 	/* Each own property's tokens, with their references replaced, copied into the draft arena. */
 	own = owned->items;
@@ -14538,6 +14600,9 @@ cascade_custom_intern(
 	node->invalid = draft->invalid;
 	node->next = draft->next;
 	node->count = draft->count;
+	node->length = 1;
+	if (draft->next != NULL)
+		node->length += draft->next->length;
 	error = cascade_keep_tokens(engine, draft->tokens, draft->count, &node->tokens);
 	if (error != 0)
 		goto done;
@@ -15453,13 +15518,22 @@ cascade_custom_cached(
 	if (atom == NULL)
 		return NULL;
 
-	/* The nodes in front of the engine's list. */
-	for (node = list; node != shared && node != NULL; node = node->next) {
-		if (node->name != atom)
-			continue;
-		if (node->invalid)
-			return NULL;
-		return node;
+	/* The nodes in front of the engine's list, by the index of their names when the element made one of them. */
+	if (list == engine->work.custom_own.list && shared == engine->work.custom_own.start && list != NULL) {
+		node = cascade_custom_name_find(engine->work.custom_own.names, engine->work.custom_own.mask, atom);
+		if (node != NULL) {
+			if (node->invalid)
+				return NULL;
+			return node;
+		}
+	} else {
+		for (node = list; node != shared && node != NULL; node = node->next) {
+			if (node->name != atom)
+				continue;
+			if (node->invalid)
+				return NULL;
+			return node;
+		}
 	}
 
 	/* The engine's list, through the memo. */
@@ -15484,7 +15558,9 @@ cascade_custom_first(
 	struct cascade_custom_memo **memo;
 	struct cascade_custom_memo *slot;
 	const struct css_custom *node;
+	const struct css_custom *found;
 	uint64_t hash;
+	int indexed;
 
 	if (list == NULL)
 		return NULL;
@@ -15504,10 +15580,27 @@ cascade_custom_first(
 			return slot->node;
 	}
 
-	/* Otherwise the list's first node of the name, kept even when there is none. */
+	/*
+	 * Otherwise the list's first node of the name, kept even when there is none: walked to the first station of the list, whose
+	 * index answers for the rest once it was met before.
+	 */
 	for (node = list; node != NULL; node = node->next) {
 		if (node->name == atom)
 			break;
+		if (node->length % CASCADE_CUSTOM_STATION != 0U)
+			continue;
+		indexed = cascade_custom_station_find(engine, node, atom, &found);
+		if (indexed) {
+			node = found;
+			break;
+		}
+
+		/* Without its index, the rest is walked. */
+		for (node = node->next; node != NULL; node = node->next) {
+			if (node->name == atom)
+				break;
+		}
+		break;
 	}
 	if (slot != NULL) {
 		slot->list = list;
@@ -15515,6 +15608,170 @@ cascade_custom_first(
 		slot->node = node;
 	}
 	return node;
+}
+
+/*
+ * Looks a name up in the index of a station's list: 1 with *node the first node of the name from the station on (NULL when
+ * none), 0 when there is no index, which is made the second time the station is met (and not at all out of memory: the
+ * caller walks).  A lane keeps its own.
+ */
+static int
+cascade_custom_station_find(
+	struct css_engine *engine,
+	const struct css_custom *station,
+	const struct vm_string *atom,
+	const struct css_custom **node)
+{
+	struct cascade_custom_stations **stations;
+	struct cascade_custom_station *place;
+	const struct css_custom *walk;
+	size_t capacity;
+	size_t index;
+
+	/* The stations the lane keeps. */
+	stations = &engine->home->custom_stations;
+	if (engine->work.ahead != 0)
+		stations = &engine->work.custom_stations;
+	if (*stations == NULL)
+		*stations = calloc(1, sizeof(**stations));
+	if (*stations == NULL)
+		return 0;
+
+	/* This one's, if it was met. */
+	place = NULL;
+	for (index = 0; index < CASCADE_CUSTOM_STATIONS && place == NULL; index++) {
+		if ((*stations)->places[index].node == station)
+			place = &(*stations)->places[index];
+	}
+
+	/* The first time, it is only noted, in the oldest one's place. */
+	if (place == NULL) {
+		place = &(*stations)->places[(*stations)->next];
+		(*stations)->next = ((*stations)->next + 1U) % CASCADE_CUSTOM_STATIONS;
+		free(place->names);
+		place->names = NULL;
+		place->node = station;
+		return 0;
+	}
+
+	/* The second time, the names from it to the end are indexed, each with its first node. */
+	if (place->names == NULL) {
+		for (capacity = 4U; capacity < station->length * 2U; capacity *= 2U)
+			continue;
+		place->names = calloc(capacity, sizeof(*place->names));
+		if (place->names == NULL)
+			return 0;
+		place->mask = capacity - 1U;
+		for (walk = station; walk != NULL; walk = walk->next)
+			cascade_custom_name_put(place->names, place->mask, walk, 0);
+	}
+
+	/* Succeeded: the index answers. */
+	*node = cascade_custom_name_find(place->names, place->mask, atom);
+	return 1;
+}
+
+/* Frees the stations' indexes a lane kept (NULL: none). */
+static void
+cascade_custom_stations_free(
+	struct cascade_custom_stations *stations)
+{
+	size_t index;
+
+	if (stations == NULL)
+		return;
+	for (index = 0; index < CASCADE_CUSTOM_STATIONS; index++)
+		free(stations->places[index].names);
+	free(stations);
+}
+
+/*
+ * Indexes the names of the element's own custom properties (made, the drafts in the order they were declared, in front of
+ * list, which goes on with start), in the drafts' arena: a name declared again takes the place of the one before, as it is
+ * in front of it in the list.  Out of memory, ENOMEM.
+ */
+static int
+cascade_custom_own_make(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *start,
+	struct wb_arena *drafts,
+	const struct wb_vector *made)
+{
+	struct css_custom **nodes;
+	struct cascade_custom_name *names;
+	size_t capacity;
+	size_t index;
+
+	/* A table at least twice the names, empty. */
+	for (capacity = 4U; capacity < made->count * 2U; capacity *= 2U)
+		continue;
+	names = wb_arena_zalloc(drafts, capacity * sizeof(*names));
+	if (names == NULL)
+		return ENOMEM;
+
+	/* Each declaration, a later one over an earlier one of its name. */
+	nodes = made->items;
+	for (index = 0; index < made->count; index++)
+		cascade_custom_name_put(names, capacity - 1U, nodes[index], 1);
+
+	/* Succeeded: the element's list is looked up through it. */
+	engine->work.custom_own.list = list;
+	engine->work.custom_own.start = start;
+	engine->work.custom_own.names = names;
+	engine->work.custom_own.mask = capacity - 1U;
+	return 0;
+}
+
+/* Puts a node's name in an index (replace: a node put before of that name is replaced; else it stays).  The index has free places. */
+static void
+cascade_custom_name_put(
+	struct cascade_custom_name *names,
+	size_t mask,
+	const struct css_custom *node,
+	int replace)
+{
+	size_t place;
+
+	for (place = cascade_custom_name_place(node->name, mask); names[place].name != NULL; place = (place + 1U) & mask) {
+		if (names[place].name != node->name)
+			continue;
+		if (replace)
+			names[place].node = node;
+		return;
+	}
+	names[place].name = node->name;
+	names[place].node = node;
+}
+
+/* Gives the node an index has for a name (NULL when none). */
+static const struct css_custom *
+cascade_custom_name_find(
+	const struct cascade_custom_name *names,
+	size_t mask,
+	const struct vm_string *atom)
+{
+	size_t place;
+
+	for (place = cascade_custom_name_place(atom, mask); names[place].name != NULL; place = (place + 1U) & mask) {
+		if (names[place].name == atom)
+			return names[place].node;
+	}
+
+	/* No node of the name. */
+	return NULL;
+}
+
+/* The place an atom is looked for first in an index. */
+static size_t
+cascade_custom_name_place(
+	const struct vm_string *atom,
+	size_t mask)
+{
+	uint64_t hash;
+
+	hash = ((uint64_t)(uintptr_t)atom >> 4) * 0x9e3779b97f4a7c15ULL;
+	return (size_t)(hash >> 32) & mask;
 }
 
 /* Finds the first custom property of a name in a list, valid or not (NULL when it has none). */

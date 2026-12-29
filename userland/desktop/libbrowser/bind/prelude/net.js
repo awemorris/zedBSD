@@ -382,6 +382,8 @@
   function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }
   // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.
   native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };
+  // UTF-8 bytes as text, a byte order mark at the start dropped: what a write of a text form reads a Blob with.
+  native.shared.decodeUtf8 = function (bytes) { return native.decode(bytes); };
   function partBytes(p) {
     if (p instanceof Blob) return p._bytes;
     if (p instanceof ArrayBuffer) return new Uint8Array(p);
