@@ -1573,6 +1573,10 @@ document_load_drop(
 		}
 	}
 
+	/* A value given again since is a source not yet taken, as another one is. */
+	if (element->child_set)
+		same = 0;
+
 	/* Nothing is to replace the document that is shown: its own load goes on. */
 	if (same &&
 	    element->child_loaded_epoch == element->child_epoch &&
@@ -1599,9 +1603,8 @@ document_load_drop(
 
 	/* A source not yet taken is taken now, with what was going to be navigated to. */
 	if (!same) {
-		element->child_attribute = source;
+		dom_embedder_source_take(element, source);
 		element->child_source = source;
-		dom_node_barrier(&element->node, source);
 		element->child_navigation = NULL;
 		free(element->child_post);
 		element->child_post = NULL;
