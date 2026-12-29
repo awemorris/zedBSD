@@ -1959,6 +1959,7 @@ inline_add_atomic(
 	layout_unit baseline;
 	layout_unit width;
 	int found;
+	int box_clips;
 	int clips;
 	int error;
 	int wrap;
@@ -1974,10 +1975,15 @@ inline_add_atomic(
 		return;
 	}
 
-	/* Its baseline is its last line's, unless it clips its overflow (then its bottom margin edge stands on the line's). */
+	/* Its baseline is its last line's, unless it is a scroll container (overflow hidden, scroll, or auto). */
 	box->has_baseline = 0;
 	box->control_baseline = 0;
-	clips = layout_clips(box);
+	box_clips = layout_clips(box);
+	clips = 0;
+	if (box_clips != 0 &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
+		clips = 1;
 	/* An orthogonal inline block has no baseline along the line: its bottom margin edge stands on it. */
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;

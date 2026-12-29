@@ -11819,12 +11819,26 @@ page_img_patchable(
 	const struct img_bitmap *image;
 	const struct layout_box *up;
 	float density;
+	float broken_flag;
 	int display;
 
 	/* Only an <img>'s box shows a picture its element finds. */
-	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
+	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || tree->image_lookup == NULL)
 		return 1;
+
+	/* A broken image box or a non-replaced alt-text box always lays out anew. */
+	if (!box->replaced || box->broken != 0)
+		return 0;
+
+	/* Checks whether the decoded picture and density are unchanged. */
 	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
+	if (image == NULL) {
+		/* An image that became broken needs a full relayout to build its fallback box. */
+		broken_flag = 0.0f;
+		(void)tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, LAYOUT_IMAGE_BROKEN, &broken_flag);
+		if (broken_flag > 0.0f)
+			return 0;
+	}
 	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
 		return 1;
 

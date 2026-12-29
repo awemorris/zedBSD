@@ -67,13 +67,20 @@ enum layout_box_kind {
 };
 
 /*
+ * Special mask_layer value for layout_image_lookup: asks whether the element's
+ * picture is missing or failed (*density receives 1.0f when broken and 0.0f
+ * otherwise; the call always returns NULL).
+ */
+#define LAYOUT_IMAGE_BROKEN	(-1)
+
+/*
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
- */
-/*
- * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of
- * element that has none other than 1).  mask_layer is the number of the style's mask layer a <mask> element is asked for
- * (0 for any other element).
+ *
+ * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the
+ * element has no picture, or for a kind of element that has none other than 1).
+ * mask_layer is the number of the style's mask layer a <mask> element is asked
+ * for (0 for any other element, or LAYOUT_IMAGE_BROKEN to query broken state).
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
@@ -710,6 +717,8 @@ struct layout_box {
 	const struct img_bitmap *image;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
+	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
+	unsigned char broken;
 
 	/*
 	 * A form control's box (control.c): its kind (DOM_CONTROL_*, NONE for
