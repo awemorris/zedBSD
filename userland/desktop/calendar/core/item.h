@@ -36,6 +36,17 @@
 #define CE_ITEM_RULES_MAX 64U
 #define CE_ITEM_RULE_MAX (128U * 1024U)
 
+/* The most a whole item takes, and the most of its larger parts, in bytes. */
+#define CE_ITEM_BYTES_MAX (900U * 1024U)
+#define CE_ITEM_RAW_MAX (512U * 1024U)
+#define CE_ITEM_ZONES_MAX (64U * 1024U)
+#define CE_ITEM_SVC_MAX (64U * 1024U)
+#define CE_PERSON_NAME_MAX 256U
+#define CE_PERSON_MAIL_MAX 320U
+
+/* How many of the others stay when the people of a large item are cut. */
+#define CE_ITEM_PEOPLE_KEPT 10U
+
 /*
  * One event of an account, as the table holds it under i/<stream>/<id>.
  *

@@ -63,6 +63,10 @@
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
 
+/* How near a slider's thumb is held by a tick (CSS pixels), and the most ticks looked at. */
+#define FORM_RANGE_SNAP		5
+#define FORM_RANGE_TICKS	1000
+
 /* How far a finger on a slider goes before its way is known and the value follows it (pixels of the view, the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
 #define FORM_RANGE_SLOP 8
 #define FORM_RANGE_PROBE 64
@@ -283,6 +287,7 @@ static int form_range_upright(struct page *page, const struct dom_element *eleme
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
 static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
+static int form_range_snap(struct dom_element *element, const struct layout_box *box, const struct layout_range *range_box, double along, double *ratio);
 
 /*
  * What is selected in a text control, as UTF-16 into units, which it
@@ -1203,7 +1208,7 @@ page_edit_key(
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
-		error = page_editing_key(page, key, text, modifiers, handled);
+		error = page_editing_key(page, key, letter, text, modifiers, handled);
 		if (error != 0)
 			return error;
 
@@ -8536,6 +8541,11 @@ form_range_point(
 	if (range_box.reversed)
 		ratio = 1.0 - ratio;
 
+	/* A tick close by holds the thumb. */
+	error = form_range_snap(element, box, &range_box, along, &ratio);
+	if (error != 0)
+		return error;
+
 	/* The value there (the ends weighed apart, as two ends far apart have no finite distance), rounded to a step, and input. */
 	error = dom_input_range(element, &range);
 	if (error != 0)
@@ -8545,6 +8555,42 @@ form_range_point(
 		return error;
 
 	/* Succeeded: the slider has the value under the point. */
+	return 0;
+}
+
+/*
+ * Takes a slider's ratio to the nearest tick of its datalist within 5 CSS
+ * pixels of where the thumb's middle goes (along, in layout units from the
+ * start of its way); ratio is left alone with none that near.
+ */
+static int
+form_range_snap(
+	struct dom_element *element,
+	const struct layout_box *box,
+	const struct layout_range *range_box,
+	double along,
+	double *ratio)
+{
+	double ratios[FORM_RANGE_TICKS];
+	double nearest;
+	double distance;
+	double place;
+	size_t count;
+	size_t index;
+	int error;
+
+	error = dom_range_ticks(element, ratios, FORM_RANGE_TICKS, &count);
+	if (error != 0 || count == 0U)
+		return error;
+	nearest = (double)layout_from_px((float)FORM_RANGE_SNAP * box->style->zoom_eff);
+	for (index = 0; index < count; index++) {
+		place = (range_box->reversed ? 1.0 - ratios[index] : ratios[index]) * (double)range_box->travel;
+		distance = fabs(place - along);
+		if (distance <= nearest) {
+			nearest = distance;
+			*ratio = ratios[index];
+		}
+	}
 	return 0;
 }
 
