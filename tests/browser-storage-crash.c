@@ -99,7 +99,8 @@ static const struct browser_storage_calls crash_store_table = {
 	crash_remove,
 	crash_list,
 	crash_clear,
-	crash_close
+	crash_close,
+	NULL
 };
 
 static unsigned crash_hash(unsigned space, const char *key);

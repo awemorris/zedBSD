@@ -15,7 +15,9 @@
  * queues the next write runs 10,000 steps; a reporting write is neither
  * merged nor retried; a full queue is tried again after 50 ms; and the
  * failed cookie and localStorage blocks and IndexedDB's waiting writes do
- * not take each other's room.
+ * not take each other's room.  The free space question is answered only by
+ * a table of version 2 that has it, and a table of version 1 works as
+ * before.
  */
 
 #include "storage/queue.h"
@@ -61,6 +63,20 @@ struct chain {
 	int failures;
 };
 
+/*
+ * The table of version 1, which ends before space, as a program built with it
+ * hands it over.
+ */
+struct old_calls {
+	int version;
+	int (*read)(void *context, unsigned space, const char *key, struct browser_storage_sink *sink, int *found);
+	int (*write)(void *context, unsigned space, const char *key, const void *bytes, size_t length);
+	int (*remove)(void *context, unsigned space, const char *key);
+	int (*list)(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
+	int (*clear)(void *context, unsigned space);
+	void (*close)(void *context);
+};
+
 /* Global count of failed checks. */
 static int test_failures;
 
@@ -82,6 +98,8 @@ static void test_chain(void);
 static void test_no_merge(void);
 static void test_full_retry(void);
 static void test_retry_room(void);
+static int fake_space(void *context, uint64_t *free_bytes);
+static void test_versions(void);
 
 /*
  * Runs the tests.
@@ -104,6 +122,7 @@ main(void)
 	test_no_merge();
 	test_full_retry();
 	test_retry_room();
+	test_versions();
 
 	/* Reports the outcome on the last line. */
 	if (test_failures != 0) {
@@ -609,4 +628,89 @@ test_retry_room(void)
 	wb_crash_store_destroy(store);
 	free(block);
 	printf("retry_room: checked\n");
+}
+
+/* A backend's free space: a fixed answer. */
+static int
+fake_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	/* The context is the crash store, which is not asked. */
+	(void)context;
+	*free_bytes = UINT64_C(123456789);
+	return 0;
+}
+
+/* A table of version 1 works and is never read past; free space only from version 2. */
+static void
+test_versions(void)
+{
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	struct browser_storage_calls table;
+	struct old_calls *old;
+	const struct browser_storage_calls *current;
+	struct ticket ticket;
+	struct wb_buffer out;
+	uint64_t free_bytes;
+	int found;
+	int error;
+
+	/* A copy of the crash store's calls in exactly the bytes of version 1, so a read past it is caught. */
+	error = wb_crash_store_create(&store);
+	check(error == 0, "create store", __LINE__);
+	current = wb_crash_store_calls();
+	old = malloc(sizeof(*old));
+	check(old != NULL, "allocate", __LINE__);
+	old->version = 1;
+	old->read = current->read;
+	old->write = current->write;
+	old->remove = current->remove;
+	old->list = current->list;
+	old->clear = current->clear;
+	old->close = current->close;
+	error = wb_storage_queue_open((const struct browser_storage_calls *)(const void *)old, store, &queue);
+	check(error == 0, "version 1 is accepted", __LINE__);
+	ticket_init(&ticket);
+	error = wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "c", 1);
+	error |= wb_storage_queue_write_then(queue, BROWSER_STORAGE_INDEXED, "a2", "i", 1, ticket_done, &ticket);
+	check(error == 0 && ticket_wait(&ticket) && ticket_error(&ticket) == 0, "writes", __LINE__);
+	wb_buffer_init(&out);
+	found = 0;
+	error = wb_storage_queue_read(queue, BROWSER_STORAGE_COOKIES, "a1", &out, &found);
+	check(error == 0 && found == 1 && out.length == 1, "read back", __LINE__);
+	wb_buffer_release(&out);
+	free_bytes = 1;
+	error = wb_storage_queue_space(queue, &free_bytes);
+	check(error == ENOTSUP && free_bytes == 0, "version 1 has no space", __LINE__);
+	wb_storage_queue_close(queue);
+	free(old);
+
+	/* Version 2 without the call, with it, and a version not known yet. */
+	table = *current;
+	table.space = NULL;
+	error = wb_storage_queue_open(&table, store, &queue);
+	check(error == 0, "open without space", __LINE__);
+	error = wb_storage_queue_space(queue, &free_bytes);
+	check(error == ENOTSUP, "no space call", __LINE__);
+	wb_storage_queue_close(queue);
+	table.space = fake_space;
+	error = wb_storage_queue_open(&table, store, &queue);
+	check(error == 0, "open with space", __LINE__);
+	error = wb_storage_queue_space(queue, &free_bytes);
+	check(error == 0 && free_bytes == UINT64_C(123456789), "the backend's answer", __LINE__);
+	wb_storage_queue_close(queue);
+	table.version = BROWSER_STORAGE_VERSION + 1;
+	error = wb_storage_queue_open(&table, store, &queue);
+	check(error == ENOTSUP, "a later version is refused", __LINE__);
+
+	/* A queue without a backend has no answer. */
+	error = wb_storage_queue_open(NULL, NULL, &queue);
+	check(error == 0, "open without backend", __LINE__);
+	error = wb_storage_queue_space(queue, &free_bytes);
+	check(error == ENOTSUP, "no backend, no space", __LINE__);
+	wb_storage_queue_close(queue);
+	wb_crash_store_destroy(store);
+	printf("versions: checked\n");
 }

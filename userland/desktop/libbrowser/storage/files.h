@@ -40,6 +40,8 @@
  *   clear   removes each listed record; the first failure is returned
  *           after trying the rest.
  *   close   releases the lock and frees the context.
+ *   space   the free bytes of the directory's file system
+ *           (wb_os_file_space).
  * All OS work goes through base/os-file.h; the backend has no #ifdef.
  */
 

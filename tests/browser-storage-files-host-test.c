@@ -10,7 +10,8 @@
  * queue: a write of IndexedDB flushes its directory (and once per open the
  * one above) before it succeeds, and fails when that flush fails; the other
  * spaces flush no directory; temporary files a crash left are removed before
- * the first write of their space, and nothing else is.
+ * the first write of their space, and nothing else is; the backend answers
+ * the free space of its file system.
  *
  * fsync is wrapped at link time (-Wl,--wrap=fsync) to count the flushes of
  * directories and to make them fail.
@@ -22,10 +23,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -58,6 +61,7 @@ static void put_file(const char *directory, const char *name);
 static int exists(const char *directory, const char *name);
 static void test_flushes(const char *root);
 static void test_sweep(const char *root);
+static void test_space(const char *root);
 
 /*
  * Runs the tests in the directory given as the argument.
@@ -85,6 +89,7 @@ main(
 	/* Runs every case. */
 	test_flushes(argv[1]);
 	test_sweep(argv[1]);
+	test_space(argv[1]);
 
 	/* Reports the outcome on the last line. */
 	if (test_failures != 0) {
@@ -380,4 +385,31 @@ test_sweep(
 	check(error == 0 && exists(indexed, "a9.tmp1.1"), "swept once per open", __LINE__);
 	wb_storage_queue_close(queue);
 	printf("sweep: checked\n");
+}
+
+/* The files backend answers what its file system has free. */
+static void
+test_space(
+	const char *root)
+{
+	char directory[TEST_PATH_MAX];
+	struct wb_storage_queue *queue;
+	struct statvfs status;
+	uint64_t free_bytes;
+	uint64_t expected;
+	uint64_t apart;
+	int error;
+
+	/* Compares with the system's own answer; other programs may write in between. */
+	snprintf(directory, sizeof(directory), "%s/space", root);
+	queue = open_files(directory);
+	error = wb_storage_queue_space(queue, &free_bytes);
+	check(error == 0, "space is answered", __LINE__);
+	error = statvfs(directory, &status);
+	check(error == 0, "statvfs", __LINE__);
+	expected = (uint64_t)status.f_bavail * (uint64_t)status.f_frsize;
+	apart = expected > free_bytes ? expected - free_bytes : free_bytes - expected;
+	check(free_bytes > 0 && apart < UINT64_C(1) << 30, "about the file system's free bytes", __LINE__);
+	wb_storage_queue_close(queue);
+	printf("space: checked\n");
 }

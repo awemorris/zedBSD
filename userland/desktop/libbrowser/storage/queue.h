@@ -79,8 +79,8 @@ struct wb_storage_queue;
  * Creates a queue over a backend and starts its thread.
  *
  * calls:   the backend's table, or NULL for no backend.  When not NULL its
- *          version must be BROWSER_STORAGE_VERSION and read, write, remove,
- *          list and clear set.  Borrowed until close.
+ *          version must be 1 or BROWSER_STORAGE_VERSION and read, write,
+ *          remove, list and clear set.  Borrowed until close.
  * context: the backend's context.
  * queue:   receives the queue, or NULL on failure.
  * Returns 0, EINVAL (queue NULL), ENOTSUP (another version or a member
@@ -175,6 +175,16 @@ int wb_storage_queue_list(struct wb_storage_queue *queue, unsigned space, struct
 
 /* Waits until everything queued before the call has been attempted. */
 void wb_storage_queue_flush(struct wb_storage_queue *queue);
+
+/*
+ * Asks the backend how many bytes its records may still grow by, waiting for
+ * the queue to reach the question.
+ *
+ * free_bytes: receives them (0 on failure).
+ * Returns 0, EINVAL (NULL arguments), ENOTSUP (no backend, a table without
+ * space, or one of version 1), or the backend's error.  Waits as read does.
+ */
+int wb_storage_queue_space(struct wb_storage_queue *queue, uint64_t *free_bytes);
 
 /*
  * Reports the first error a queued write, remove or clear met (or an

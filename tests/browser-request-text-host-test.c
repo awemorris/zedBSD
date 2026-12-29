@@ -153,7 +153,7 @@ static int
 check_jar(void)
 {
 	static const struct browser_storage_calls calls = {
-		BROWSER_STORAGE_VERSION, store_read, store_write, store_remove, store_list, store_clear, NULL
+		BROWSER_STORAGE_VERSION, store_read, store_write, store_remove, store_list, store_clear, NULL, NULL
 	};
 	static const char *const cookies[] = { "good=1; max-age=1000", "poor=1ZZX-Added: 1; max-age=1000" };
 	struct wb_storage_queue *queue;
