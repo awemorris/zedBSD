@@ -701,9 +701,17 @@ it, canceling `mousemove` does not.
   element not edited inside the edited content, as a chip or a mention) is
   taken whole or not at all: a drag from the content stops before or after it,
   and one that began in it stops at its start or end.
-- **A press inside the selection** waits: a drag from it begins a new
-  selection (there is no drag and drop of text), and a release without moving
-  empties it, or puts the caret there in an editing host. A click handler that
+- **A press inside the selection** waits: a release without moving empties it,
+  or puts the caret there in an editing host, and a move from it of the mouse's
+  main button alone, without Shift, drags the selected text out of the window
+  when the program takes it (the `drag_text` callback of
+  [browser.h](../../include/libc/browser/browser.h); the Browser App offers
+  `text/plain` and `text/html` as a copy, without a picture). Its forms are
+  those a copy gives, with no `copy` event and the clipboard left alone, and
+  the selection stays. A finger, a selection the page changed or emptied since
+  the press, or a program without the callback begins a new selection instead.
+  The page sees no drag and drop of its own (no `dragstart`, no drop on the
+  page). A click handler that
   selects something else keeps what it selected.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
