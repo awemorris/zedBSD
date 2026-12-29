@@ -8,7 +8,8 @@
 /*
  * Calendar's model (model.c): the turns of each day of repeating, changed
  * and long events in three zones, the hidden calendar, the cap on turns,
- * and the files another program changes, read by the model's thread.
+ * and the files another program changes, read by the model's thread; and
+ * the accounts' events given to the model, shown with the store's.
  *
  *   calendar-model-host-test <folder> [time]
  *
@@ -17,6 +18,8 @@
 
 #include "calendar.h"
 #include "model.h"
+
+#include "userland/desktop/calendar/core/ical.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -421,6 +424,304 @@ report_time(
 	cal_store_close();
 }
 
+/* The accounts' events a case gives to the model. */
+struct test_account {
+	struct ce_ics *ics;
+	struct ce_group **groups;
+	size_t count;
+};
+
+/* A day of December 2026. */
+static struct cal_date
+december(
+	int day)
+{
+	struct cal_date date;
+
+	date.year = 2026;
+	date.month = 12;
+	date.day = day;
+
+	return date;
+}
+
+/* Reads the groups of the components of a text. */
+static void
+account_read(
+	struct test_account *account,
+	const char *body)
+{
+	char text[4096];
+	int error;
+
+	memset(account, 0, sizeof(*account));
+	(void)snprintf(text, sizeof(text), "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n%sEND:VCALENDAR\r\n", body);
+	error = ce_ics_read(text, strlen(text), &account->ics);
+	if (error == 0)
+		error = ce_ics_groups(account->ics, &account->groups, &account->count);
+	check(error == 0 && account->count != 0, "the account's events read");
+	if (error != 0 || account->count == 0)
+		exit(1);
+}
+
+/* Frees what was read. */
+static void
+account_free(
+	struct test_account *account)
+{
+	ce_groups_free(account->groups, account->count);
+	ce_ics_free(account->ics);
+	memset(account, 0, sizeof(*account));
+}
+
+/* Fills the two calendars of the account: Work shown, Birthdays hidden. */
+static void
+account_calendars(
+	struct cal_calendar *calendars)
+{
+	memset(calendars, 0, 2U * sizeof(*calendars));
+	(void)snprintf(calendars[0].key, sizeof(calendars[0].key), "A1/c1");
+	(void)snprintf(calendars[0].name, sizeof(calendars[0].name), "Work");
+	calendars[0].color = KL_RGB(0x3b82f6);
+	calendars[0].shown = 1;
+	(void)snprintf(calendars[1].key, sizeof(calendars[1].key), "A1/c2");
+	(void)snprintf(calendars[1].name, sizeof(calendars[1].name), "Birthdays");
+	calendars[1].color = KL_RGB(0xef4444);
+}
+
+/* The days a case's part is made for: December and January. */
+static void
+account_days(
+	struct cal_days *days)
+{
+	memset(days, 0, sizeof(*days));
+	days->from = december(1);
+	days->to.year = 2027;
+	days->to.month = 2;
+	days->to.day = 1;
+	days->today = december(30);
+}
+
+/* Writes the titles of a day, "; " between, and the total. */
+static void
+account_day(
+	int day,
+	char *words,
+	size_t room,
+	size_t *all)
+{
+	struct cal_turn turns[64];
+	struct cal_date date;
+	const struct cal_picture *picture;
+	size_t count;
+	size_t at;
+	size_t length;
+
+	date = december(day);
+	cal_model_range(&date, &date);
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 64, all);
+	words[0] = '\0';
+	length = 0;
+	for (at = 0; at < count; at++) {
+		(void)snprintf(words + length, room - length, "%s%s", at == 0 ? "" : "; ", turns[at].title);
+		length = strlen(words);
+	}
+}
+
+/* Checks the titles of a day. */
+static void
+account_is(
+	int day,
+	const char *wanted,
+	const char *what)
+{
+	char words[2048];
+	size_t all;
+
+	account_day(day, words, sizeof(words), &all);
+	if (strcmp(words, wanted) != 0)
+		printf("     day %d: \"%s\", wanted \"%s\"\n", day, words, wanted);
+	check(strcmp(words, wanted) == 0, what);
+}
+
+/* The accounts' events are shown with the store's. */
+static void
+test_account(
+	const char *root)
+{
+	static const char standup[] =
+		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTART;TZID=Asia/Tokyo:20261202T090000\r\nDURATION:PT30M\r\n"
+		"RRULE:FREQ=WEEKLY;BYDAY=WE\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n";
+	static const char ann[] = "BEGIN:VEVENT\r\nUID:ann\r\nDTSTART;VALUE=DATE:20261230\r\nSUMMARY:Ann\r\nEND:VEVENT\r\n";
+	struct test_account work;
+	struct test_account birthdays;
+	struct cal_calendar calendars[2];
+	struct cal_calendar *many_calendars;
+	struct cal_joined events[2];
+	struct cal_joined *many;
+	const struct cal_calendar *shown;
+	const struct cal_picture *picture;
+	struct cal_turn turns[8];
+	struct cal_date date;
+	struct cal_days days;
+	struct cal_part *part;
+	char words[2048];
+	size_t count;
+	size_t all;
+	size_t at;
+
+	put(root, "Work", "lunch.ics", event("lunch", "Lunch", "DTSTART;TZID=Asia/Tokyo:20261230T100000\r\nDURATION:PT1H\r\n"));
+	put(root, "Work", "same.ics", event("same", "Same", "DTSTART;TZID=Asia/Tokyo:20261228T100000\r\nDURATION:PT1H\r\n"));
+	check(cal_store_open(root) == 0, "open for the account");
+	account_read(&work, standup);
+	account_read(&birthdays, ann);
+	account_calendars(calendars);
+	account_days(&days);
+	events[0].group = work.groups[0];
+	events[0].calendar = 0;
+	events[0].marks = CAL_TURN_WAITING;
+	events[1].group = birthdays.groups[0];
+	events[1].calendar = 1;
+	events[1].marks = 0;
+
+	/* The example: the account's before the store's, the hidden one out. */
+	part = cal_part_make(&days, calendars, 2, events, 2);
+	check(part != NULL, "a part");
+	cal_model_join(part);
+	account_is(30, "Standup; Lunch", "the account's event with the store's");
+	date = december(30);
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 8, &all);
+	check(count == 2 && all == 2, "two of them");
+	check(turns[0].calendar == CAL_LISTS && turns[0].event == -1 && turns[0].item == 0, "the account's numbers");
+	check(turns[0].marks == (CAL_TURN_REPEATS | CAL_TURN_WAITING), "the account's marks");
+	check(turns[1].calendar < CAL_LISTS && turns[1].marks == 0, "the store's turn as before");
+	shown = cal_picture_calendars(picture, &count);
+	check(count == 6, "six calendars");
+	check(count == 6 && strcmp(shown[4].key, "A1/c1") == 0 && shown[4].color == KL_RGB(0x3b82f6) && shown[4].shown, "the first of the account");
+	check(count == 6 && strcmp(shown[5].name, "Birthdays") == 0 && !shown[5].shown, "the hidden one");
+
+	/* Shown, it comes first: all day. */
+	cal_model_show("A1/c2", 1);
+	account_is(30, "Ann; Standup; Lunch", "the calendar shown");
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 8, &all);
+	check(count == 3 && turns[0].calendar == CAL_LISTS + 1 && turns[0].item == 1, "the second calendar's number");
+	cal_model_show("A1/c2", 0);
+	account_is(30, "Standup; Lunch", "the calendar hidden");
+	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
+	check(count == 3 && all == 3, "every calendar");
+
+	/* Another color at once. */
+	cal_model_color("A1/c1", KL_RGB(0x22c55e));
+	shown = cal_picture_calendars(cal_model_take(), &count);
+	check(count == 6 && shown[4].color == KL_RGB(0x22c55e), "the new color");
+	cal_model_days(&days);
+	check(days.to.year > days.from.year && days.today.year >= 2026, "the days wanted");
+
+	/* The same day, start and title: the store's first; more than the room are counted. */
+	account_free(&work);
+	account_read(&work, "BEGIN:VEVENT\r\nUID:same2\r\nDTSTART;TZID=Asia/Tokyo:20261228T100000\r\nDURATION:PT1H\r\nSUMMARY:Same\r\nEND:VEVENT\r\n");
+	account_days(&days);
+	events[0].group = work.groups[0];
+	events[0].marks = 0;
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	date = december(28);
+	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
+	check(count == 2 && turns[0].calendar < CAL_LISTS && turns[1].calendar == CAL_LISTS, "the store's first");
+	count = cal_picture_day(cal_model_take(), &date, turns, 1, &all);
+	check(count == 1 && all == 2 && turns[0].calendar < CAL_LISTS, "room for one, two counted");
+	account_free(&work);
+
+	/* A declined turn is out unless refused; an unanswered one is marked. */
+	account_read(&work,
+		"BEGIN:VEVENT\r\nUID:series\r\nDTSTART;TZID=Asia/Tokyo:20261202T090000\r\nDURATION:PT30M\r\n"
+		"RRULE:FREQ=WEEKLY;BYDAY=WE\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:series\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261216T090000\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20261216T090000\r\nDURATION:PT30M\r\nSUMMARY:Skipped\r\nEND:VEVENT\r\n");
+	check(work.groups[0]->change_count == 1, "a changed turn");
+	work.groups[0]->changes[0]->answer = CE_ANSWER_NO;
+	events[0].group = work.groups[0];
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	account_is(16, "", "the declined turn is out");
+	account_is(9, "Weekly", "the others are shown");
+	work.groups[0]->changes[0]->answer = CE_ANSWER_NONE;
+	work.groups[0]->master->answer = CE_ANSWER_NO;
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	account_is(9, "", "a declined series is out");
+	events[0].marks = CAL_TURN_REFUSED;
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	date = december(9);
+	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
+	check(count == 1 && (turns[0].marks & CAL_TURN_REFUSED) != 0U, "a refused declining is shown");
+	events[0].marks = 0;
+	work.groups[0]->master->answer = CE_ANSWER_NONE;
+	work.groups[0]->master->can |= CE_CAN_ANSWER;
+	work.groups[0]->changes[0]->can &= ~CE_CAN_ANSWER;
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
+	check(count == 1 && (turns[0].marks & CAL_TURN_ASKED) != 0U, "an invitation not answered");
+	date = december(16);
+	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
+	check(count == 1 && (turns[0].marks & CAL_TURN_ASKED) == 0U, "a turn that takes no answer");
+	work.groups[0]->master->answer = CE_ANSWER_YES;
+	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	date = december(9);
+	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
+	check(count == 1 && (turns[0].marks & CAL_TURN_ASKED) == 0U, "an invitation answered");
+
+	/* What was given may go away. */
+	events[0].group = work.groups[0];
+	events[1].group = birthdays.groups[0];
+	events[1].calendar = 0;
+	part = cal_part_make(&days, calendars, 2, events, 2);
+	memset(calendars, 'x', sizeof(calendars));
+	memset(events, 0, sizeof(events));
+	account_free(&work);
+	account_free(&birthdays);
+	cal_model_join(part);
+	account_is(30, "Ann; Weekly; Lunch", "copied");
+	shown = cal_picture_calendars(cal_model_take(), &count);
+	check(count == 6 && strcmp(shown[4].name, "Work") == 0, "the calendars copied");
+
+	/* Parts replaced again and again, taken away, and left to the close. */
+	account_read(&birthdays, ann);
+	account_calendars(calendars);
+	events[0].group = birthdays.groups[0];
+	events[0].calendar = 0;
+	events[0].marks = 0;
+	for (at = 0; at < 100; at++)
+		cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
+	account_is(30, "Ann; Lunch", "the last part");
+	cal_model_join(NULL);
+	account_is(30, "Lunch", "only the store's");
+	shown = cal_picture_calendars(cal_model_take(), &count);
+	check(count == CAL_LISTS, "only the store's calendars");
+
+	/* Calendars past the most are left out with their events. */
+	many_calendars = calloc(200, sizeof(*many_calendars));
+	many = calloc(200, sizeof(*many));
+	if (many_calendars == NULL || many == NULL)
+		exit(1);
+	for (at = 0; at < 200; at++) {
+		(void)snprintf(many_calendars[at].key, sizeof(many_calendars[at].key), "A1/m%zu", at);
+		many_calendars[at].shown = 1;
+		many[at].group = birthdays.groups[0];
+		many[at].calendar = (unsigned)at;
+	}
+	cal_model_join(cal_part_make(&days, many_calendars, 200, many, 200));
+	shown = cal_picture_calendars(cal_model_take(), &count);
+	check(count == CAL_CALENDARS && strcmp(shown[CAL_CALENDARS - 1U].key, "A1/m123") == 0, "124 calendars of the account");
+	account_day(30, words, sizeof(words), &all);
+	check(all == CAL_CALENDARS - CAL_LISTS + 1U, "their events and the store's");
+	free(many_calendars);
+	free(many);
+	account_free(&birthdays);
+	cal_model_close();
+	cal_store_close();
+}
+
 int
 main(
 	int argc,
@@ -459,6 +760,12 @@ main(
 	(void)cal_store_begin(root);
 	cal_store_close();
 	test_many(root);
+
+	(void)snprintf(root, sizeof(root), "%s/account", argv[1]);
+	(void)mkdir(root, 0700);
+	(void)cal_store_begin(root);
+	cal_store_close();
+	test_account(root);
 
 	if (failures != 0) {
 		printf("calendar-model-host-test: FAIL (%d)\n", failures);
