@@ -1278,8 +1278,8 @@ struct bind_host {
 	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
 	 */
 	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
-	/* Loads, links and evaluates a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives its namespace, or throws. */
-	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
+	/* Starts the load of a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives a promise of its namespace, or throws. */
+	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
@@ -1297,7 +1297,7 @@ struct bind_host {
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
-	/* Lists the active non-shadow sheet faces of a document in cascade order (struct bind_font_place). */
+	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
 	int (*fonts_list)(void *context, struct dom_document *document, struct wb_vector *faces);
 	/* Writes the family, non-src descriptors, and resolved CSS src list of one sheet face id; ENOENT when absent. */
 	int (*fonts_describe)(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
@@ -1869,6 +1869,8 @@ int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 /* Tells whether an element is draggable, as its draggable property says (1), else 0. */
 int bind_element_draggable(const struct dom_element *element);
+/* Tells what an element's draggable attribute says: 1 for true, 0 for false, -1 for neither (images and links are then dragged by their own nature). */
+int bind_element_draggable_set(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
@@ -2226,6 +2228,8 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_POINT	0x80
 #define BIND_SELECT_DRAG_PUT	0x100
 #define BIND_SELECT_DRAG_SPAN	0x200
+/* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
+#define BIND_SELECT_HOLDS	0x400
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

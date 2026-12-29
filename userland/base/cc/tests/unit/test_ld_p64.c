@@ -742,6 +742,13 @@ test_local_entry(void)
 	uint64_t place;
 	uint64_t target;
 	uint32_t expected;
+	char diag_text_buf[1024];
+	struct zc_obj reread;
+	struct zc_diag rdiag;
+	const struct zc_obj_section *rtext;
+	const struct zc_obj_reloc *rreloc;
+	const struct zc_obj_symbol *rsym;
+	int rstatus;
 
 	/* The calls: one bl at 4 * k, to the function k, and two more at 32 and 36. */
 	memset(text, 0, sizeof(text));
@@ -801,6 +808,68 @@ test_local_entry(void)
 	make_object(&test, text, sizeof(text));
 	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC64_REL24, test.other_function, 0);
 	link_refused(&test, "other_function");
+	free_object(&test);
+
+	/* REL14 conditional branches also target the callee's local entry point. */
+	memset(text, 0, sizeof(text));
+	put32(text, 0x41820000UL);
+	put32(text + 4, 0x41820000UL);
+	make_object(&test, text, sizeof(text));
+	found = zc_obj_add_symbol(test.object, "cond8", ZC_STB_LOCAL, ZC_STT_FUNC, test.text, 0x100U, 0x20);
+	symbol = zc_obj_symbol_at(test.object, found);
+	symbol->other = 0x60;
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC64_REL14, found, 0);
+	found = zc_obj_add_symbol(test.object, "cond0", ZC_STB_LOCAL, ZC_STT_FUNC, test.text, 0x140U, 0x20);
+	symbol = zc_obj_symbol_at(test.object, found);
+	symbol->other = 0x20;
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC64_REL14, found, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+	code = facts->bytes + TEXT_OFFSET;
+	expected = 0x41820000UL | (uint32_t)((0x100U + 8U) & 0x0000fffcU);
+	CHECK_U64(get32(code), expected);
+	expected = 0x41820000UL | (uint32_t)((0x140U - 4U) & 0x0000fffcU);
+	CHECK_U64(get32(code + 4), expected);
+	free(facts);
+	free_object(&test);
+
+	/* Reserved local entry value 7 is also refused for REL14. */
+	memset(text, 0, sizeof(text));
+	put32(text, 0x41820000UL);
+	make_object(&test, text, sizeof(text));
+	found = zc_obj_add_symbol(test.object, "c7", ZC_STB_GLOBAL, ZC_STT_FUNC, test.text, 0x100, 0x20);
+	symbol = zc_obj_symbol_at(test.object, found);
+	symbol->other = 0xe0;
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC64_REL14, found, 0);
+	link_refused(&test, "reserved local entry point offset");
+	free_object(&test);
+
+	/* Relocatable link (ld -r) preserves local symbol names, st_other and named REL24 relocations. */
+	memset(text, 0, sizeof(text));
+	put32(text, 0x48000001UL);
+	make_object(&test, text, sizeof(text));
+	found = zc_obj_add_symbol(test.object, "locfn", ZC_STB_LOCAL, ZC_STT_FUNC, test.text, 0x80U, 0x20);
+	symbol = zc_obj_symbol_at(test.object, found);
+	symbol->other = 0x60;
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC64_REL24, found, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	rstatus = link_object(&test, LK_OUTPUT_RELOCATABLE, facts, diag_text_buf, sizeof(diag_text_buf));
+	CHECK_I64(rstatus, 0);
+	CHECK_STR(diag_text_buf, "");
+	zc_diag_init(&rdiag, "test_ld_p64", NULL);
+	zc_obj_init(&reread, &zc_target_ppc64);
+	CHECK_I64(zc_elf_read(facts->bytes, facts->length, "r.o", &zc_target_ppc64, &reread, &rdiag), 0);
+	rtext = zc_obj_section_at(&reread, zc_obj_find_section(&reread, ".text"));
+	CHECK_U64(rtext->relocs.count, 1);
+	rreloc = zc_vec_at(&rtext->relocs, 0);
+	CHECK_U64(rreloc->type, ZC_R_PPC64_REL24);
+	CHECK_I64(rreloc->addend, 0);
+	rsym = zc_obj_symbol_at(&reread, rreloc->symbol);
+	CHECK_STR(rsym->name, "locfn");
+	CHECK_U64(rsym->binding, ZC_STB_LOCAL);
+	CHECK_U64(rsym->other, 0x60);
+	zc_obj_free(&reread);
+	free(facts);
 	free_object(&test);
 }
 

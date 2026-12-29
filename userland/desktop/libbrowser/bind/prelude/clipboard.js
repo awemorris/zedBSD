@@ -866,6 +866,8 @@
       c = command(name);
       if (c === undefined || this !== g.document || running) return false;
       v = arguments.length >= 3 && arguments[2] !== undefined ? `${arguments[2]}` : '';
+      // The HTML to insert is judged before anything else is looked at; the default policy's script may run other commands.
+      if (c === INSERT_HTML) v = native.trustedString(arguments[2], v, 'Document execCommand');
       // Another value than the two elements changes nothing.
       if (c === SEPARATOR) {
         v = STRING_TO_LOWER_CASE(v);

@@ -375,9 +375,6 @@ page_sheets_add(
 	page->styling++;
 	page->styled_sheets = page->sheets_generation;
 
-	/* Starts tracking which @font-face rules this gathering pass meets. */
-	page_fonts_gather_begin(page);
-
 	/* The document's sheets in tree order, then the constructed ones it adopted, those of the shadow trees too. */
 	memset(&gathering, 0, sizeof(gathering));
 	gathering.page = page;
@@ -394,8 +391,10 @@ page_sheets_add(
 	if (error != 0)
 		return error;
 
-	/* Reconciles the document's active web font list with what this pass met. */
-	(void)page_fonts_gather_end(page, page->document);
+	/* The web fonts of the document's sheets, now that the engine holds them all with their trees. */
+	error = page_fonts_gather_sheets(page);
+	if (error != 0)
+		return error;
 
 	/* The custom properties the page's scripts registered come last: such a registration wins over an @property rule. */
 	if (page->window != NULL && page->window->document == page->document) {
@@ -678,8 +677,6 @@ sheets_walk(
 {
 	struct dom_element *element;
 	struct dom_node *child;
-	struct dom_shadow_root *shadow;
-	int saved_shadow;
 	int is_style;
 	int is_link;
 	int css;
@@ -733,14 +730,7 @@ sheets_walk(
 
 		/* Its sheet, in a new engine. */
 		if (gathering->before == NULL) {
-			/* Marks shadow-tree links so their @font-face rules stay out of document.fonts. */
-			saved_shadow = gathering->page->fonts_in_shadow;
-			shadow = dom_shadow_of(gathering->root);
-			gathering->page->fonts_in_shadow = 0;
-			if (shadow != NULL)
-				gathering->page->fonts_in_shadow = 1;
 			error = sheets_add_link(gathering->page, element);
-			gathering->page->fonts_in_shadow = saved_shadow;
 			if (error != 0)
 				return error;
 		}
@@ -917,10 +907,8 @@ sheets_put_style(
 	struct dom_element *element;
 	struct page_sheet *entry;
 	struct bind_window *window;
-	struct dom_shadow_root *shadow;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	size_t first;
-	int saved_shadow;
 	int failed;
 	int settled;
 	int error;
@@ -932,16 +920,7 @@ sheets_put_style(
 	chain[0] = pending->media;
 	first = css_engine_sheet_count(page->css);
 
-	/* Marks whether this style sheet belongs to a shadow tree while recording its web fonts. */
-	saved_shadow = page->fonts_in_shadow;
-	shadow = NULL;
-	if (pending->root != NULL)
-		shadow = dom_shadow_of(pending->root);
-	page->fonts_in_shadow = 0;
-	if (shadow != NULL)
-		page->fonts_in_shadow = 1;
 	error = sheets_add_loaded(page, page->css, entry, NULL, element, chain, 1, 0, 0, NULL, (struct bind_style_sheet *)element->style_sheet, window);
-	page->fonts_in_shadow = saved_shadow;
 	if (error != 0)
 		return error;
 
@@ -2032,15 +2011,6 @@ sheets_add_loaded(
 
 	/* Then the sheet's own rules. */
 	error = css_engine_add_layered(engine, entry->sheet, chain, depth, layered);
-	if (error != 0)
-		return error;
-
-	/* A frame's web fonts are its document's own (declared where the frame is laid out). */
-	if (engine != page->css)
-		return 0;
-
-	/* And its web fonts, loaded when they are new (ws074-p070). */
-	error = page_fonts_add_sheet(page, page->document, entry->sheet);
 	if (error != 0)
 		return error;
 

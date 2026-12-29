@@ -144,7 +144,8 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_TEXT,
 	FRONT_NOTE_DRAG_ANSWER,
 	FRONT_NOTE_FILES,
-	FRONT_NOTE_CONTEXT_MENU
+	FRONT_NOTE_CONTEXT_MENU,
+	FRONT_NOTE_DRAG_START
 };
 
 /*
@@ -433,6 +434,7 @@ static int front_open_window(void *context, struct browser_view *view, const str
 static int front_fullscreen(void *context, struct browser_view *view, int on);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
+static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
@@ -498,6 +500,8 @@ view_front_create(
 		front->inner.focus_left = front_focus_left;
 	if (front->program.drag_text != NULL)
 		front->inner.drag_text = front_drag_text;
+	if (front->program.drag_start != NULL)
+		front->inner.drag_start = front_drag_start;
 	if (front->program.drag_answer != NULL)
 		front->inner.drag_answer = front_drag_answer;
 	if (front->program.choose_file != NULL)
@@ -4801,6 +4805,42 @@ front_drag_text(
 	(void)front_note(context, &note);
 }
 
+/*
+ * The pointer drags an element or the selected text of the page out (on the
+ * script thread): the program gets a copy of the forms on its thread, where
+ * a drag it does not start is ended.  The page does not wait.
+ */
+static int
+front_drag_start(
+	void *context,
+	struct browser_view *view,
+	const struct browser_drag *drag)
+{
+	struct browser_clipboard_request request;
+	struct front_note note;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* The forms, copied as a write of them would be, and the operations allowed. */
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_WRITE;
+	request.items = drag->items;
+	request.item_count = drag->count;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_START;
+	note.state = (int)drag->actions;
+	note.clipboard = view_clipboard_request_copy(&request);
+	if (note.clipboard == NULL)
+		return ENOMEM;
+	error = front_note(context, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the program hears of it on its thread. */
+	return 0;
+}
+
 /* The answer about a drag (on the script thread): the program is told on its thread when it changed. */
 static void
 front_drag_answer(
@@ -4990,6 +5030,7 @@ front_tell(
 {
 	const struct browser_callbacks *calls;
 	struct browser_view *view;
+	struct browser_drag drag;
 	int error;
 
 	/* The program's callbacks. */
@@ -5064,6 +5105,19 @@ front_tell(
 	case FRONT_NOTE_DRAG_TEXT:
 		if (calls->drag_text != NULL)
 			calls->drag_text(calls->context, view, note->clipboard->items, note->clipboard->item_count);
+		break;
+	case FRONT_NOTE_DRAG_START:
+		if (calls->drag_start == NULL)
+			break;
+		memset(&drag, 0, sizeof(drag));
+		drag.items = note->clipboard->items;
+		drag.count = note->clipboard->item_count;
+		drag.actions = (unsigned)note->state;
+		error = calls->drag_start(calls->context, view, &drag);
+
+		/* A drag the program did not start is over: the script thread tells the page. */
+		if (error != 0)
+			(void)view_front_drag_end(view, BROWSER_DRAG_NONE);
 		break;
 	case FRONT_NOTE_DRAG_ANSWER:
 		if (calls->drag_answer != NULL)

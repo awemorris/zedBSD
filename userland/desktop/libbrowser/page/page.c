@@ -3774,6 +3774,11 @@ page_layout_run(
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
 
+	/* The web fonts again when the size changed what the media of their rules answer (their boxes are marked below). */
+	error = page_fonts_media_update(page);
+	if (error != 0)
+		goto cleanup;
+
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
 	if (error != 0)
@@ -6528,6 +6533,8 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
+	{ "text-wrap", "text-wrap-mode text-wrap-style" },
+	{ "white-space", "white-space-collapse text-wrap-mode" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },

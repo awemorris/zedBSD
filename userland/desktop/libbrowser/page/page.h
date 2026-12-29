@@ -528,6 +528,15 @@ struct page_pointer_state {
 	int click_captured;
 	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
 	int down_drags;
+	/* Where the main button went down (as struct page_pointer has it), and whether a move from there tried to begin a drag. */
+	int down_x;
+	int down_y;
+	int down_client_x;
+	int down_client_y;
+	unsigned down_modifiers;
+	int down_tried;
+	/* Whether the press was given up for a drag (page_pointer_give_up), which the view reads and clears. */
+	int given_up;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
 	/* The slider a finger went down on, which its moves take along (NULL for none; the mouse's is the page's range_pressed), where it went down, and which way it went (PAGE_SLIDE_*). */
@@ -598,6 +607,11 @@ struct page_modules {
 	unsigned ahead_scan;
 	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
 	int ahead_running;
+	/* The calls of import() whose module has not run yet, in the order they were made (struct page_import *). */
+	struct wb_vector imports;
+	/* The function a timer calls to run one of them that is ready (a global pin; undefined until the first import()), and whether that timer is set. */
+	vm_value import_task;
+	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
 };
@@ -1580,8 +1594,6 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
-	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
-	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -2161,6 +2173,8 @@ int page_modules_fetching(struct page *page);
 void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
 void page_modules_cancel(struct page *page);
+/* Tells whether an import() of the page's windows has yet to run; with coming_only set, whether what one loads is still on its way. */
+int page_modules_importing(const struct page *page, int coming_only);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
@@ -2192,7 +2206,7 @@ int page_integrity_attribute(const struct dom_element *element, char **metadata)
  * EACCES with the reason on the window's console (a NULL window says nothing) (integrity.c).
  */
 int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
 /*
@@ -2306,9 +2320,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-void page_fonts_gather_begin(struct page *page);
-int page_fonts_gather_end(struct page *page, struct dom_document *document);
-int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
+int page_fonts_gather_sheets(struct page *page);
+int page_fonts_media_update(struct page *page);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 void page_fonts_collect(struct page *page);
 int page_fonts_install(struct page *page);
@@ -2651,6 +2664,10 @@ int page_editing_exec_insert_html(struct page *page, struct dom_element *host, c
 int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
+/* The text and HTML of the document node is of, as a copy would give them: *some is 1 when there is text, and the caller releases data then. */
+int page_selection_forms(struct page *page, struct dom_node *node, struct bind_clipboard_data *data, int *some);
+/* Tells whether the point of the page is in the selection of node's document, whoever made it. */
+int page_selection_holds(struct page *page, struct dom_node *node, int x, int y, int *holds);
 void page_selecting_forget(struct page *page);
 int page_selecting_scroll(struct page *page);	/* Takes the due step of a drag's scroll: 0, or an errno. */
 int page_menu_press(struct page *page, const struct page_pointer *pointer);
@@ -2692,6 +2709,10 @@ int page_drag_take(struct page *page, const struct bind_clipboard_data *forms);
 int page_drag_end(struct page *page, unsigned action);
 void page_drag_forget(struct page *page);
 int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
+/* How far the pointer may move, in pixels of the view, from a press before it drags what it is on. */
+#define PAGE_DRAG_SLOP	4
+/* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
+int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);

@@ -1514,16 +1514,15 @@ element_access_key_set(
 	return 0;
 }
 
-/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+/* Tells what an element's draggable attribute says (bind.h). */
 int
-bind_element_draggable(
+bind_element_draggable_set(
 	const struct dom_element *element)
 {
 	struct vm_string *value;
-	struct vm_string *href;
 	int matches;
 
-	/* An explicit value decides. */
+	/* The two keywords; anything else says nothing. */
 	value = dom_attribute_ascii(element, "draggable");
 	matches = element_keyword_match(value, "true");
 	if (matches)
@@ -1531,6 +1530,22 @@ bind_element_draggable(
 	matches = element_keyword_match(value, "false");
 	if (matches)
 		return 0;
+	return -1;
+}
+
+/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+int
+bind_element_draggable(
+	const struct dom_element *element)
+{
+	struct vm_string *href;
+	int matches;
+	int said;
+
+	/* An explicit value decides. */
+	said = bind_element_draggable_set(element);
+	if (said != -1)
+		return said;
 
 	/* An image is. */
 	matches = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);

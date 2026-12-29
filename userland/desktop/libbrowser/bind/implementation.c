@@ -1259,6 +1259,14 @@ bind_implementation_natives(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* The native the prelude's sinks judge a page's string with. */
+	status = js_builtin_function(realm, "trustedString", 3, bind_trusted_string, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "trustedString", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* Succeeded: the prelude has the natives. */
 	return vm_pin_return(realm->heap, mark, 0);
 }

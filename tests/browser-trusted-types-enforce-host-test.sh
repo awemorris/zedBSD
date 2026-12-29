@@ -2,8 +2,11 @@
 # Checks on the Linux host that the Content-Security-Policy directive
 # require-trusted-types-for 'script' keeps a plain string out of the sinks that
 # make HTML (innerHTML, outerHTML, insertAdjacentHTML, setHTMLUnsafe, a shadow
-# root's and createContextualFragment): trusted values, the default policy,
-# report-only policies, a frame, meta and the directive's forms.  A local
+# root's, createContextualFragment, document.write, DOMParser, parseHTMLUnsafe
+# and execCommand's insertHTML) and of code (eval, the Function constructors,
+# a timer's string and a Worker's URL): trusted values, the default policy,
+# report-only policies, a script-src beside it, a frame, meta and the
+# directive's forms.  A local
 # server on 127.0.0.1 gives the pages with their policy headers.  Each page
 # prints "TT <name> = <value>" lines and "TT DONE"; the lines are compared with
 # the ones written here.
@@ -39,7 +42,7 @@ cat > "$work/head.js" <<'JS'
 function show(v) {
 	return v && typeof v == 'object' ? Object.prototype.toString.call(v) + String(v) : String(v) + ' (' + typeof v + ')';
 }
-function P(n, v) { console.log('TT ' + n + ' = ' + show(v)); }
+function P(n, v) { console.log(('TT ' + n + ' = ' + show(v)).replace(/\n/g, '~')); }
 function T(n, f) {
 	try { P(n, f()); } catch (e) { P(n, 'THROW ' + e.name + ': ' + e.message); }
 }
@@ -50,7 +53,7 @@ addEventListener('securitypolicyviolation', function (e) {
 function done() {
 	setTimeout(function () {
 		console.log('TT violations = ' + V.length);
-		V.forEach(function (line) { console.log('TT violation ' + line); });
+		V.forEach(function (line) { console.log(('TT violation ' + line).replace(/\n/g, '~')); });
 		console.log('TT DONE');
 	}, 200);
 }
@@ -586,6 +589,673 @@ TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|<i>1
 TT DONE
 WANT
 
+cat > "$work/write.html" <<'HTML'
+<!DOCTYPE html><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x});
+const h = a.createHTML('<b>T</b>');
+T('write', () => document.write('<i>1</i>'));
+T('write empty', () => document.write(''));
+T('write none', () => document.write());
+T('write value', () => { document.write(h); return document.querySelector('b').outerHTML; });
+T('write values', () => { document.write(h, h); return document.querySelectorAll('b').length; });
+T('write mixed', () => document.write(h, 'x'));
+T('writeln', () => document.writeln('x', 'y'));
+T('writeln value', () => { document.writeln(h); return document.querySelectorAll('b').length; });
+T('writeln none', () => document.writeln());
+T('write wrong', () => document.write(a.createScript('s')));
+const df = t.createPolicy('default', {createHTML: (x, y, z) => { P('called', [x, y, z]); return x === 'no' ? null : '<s>' + x + '</s>'; }});
+T('default write', () => { document.write('p', 'q'); return document.querySelector('s').outerHTML; });
+T('default writeln', () => { document.writeln('r'); return JSON.stringify(document.querySelectorAll('s')[1].outerHTML); });
+T('default write mixed', () => { document.write(h, 'z'); return document.querySelectorAll('s')[2].outerHTML; });
+T('default write no', () => document.write('no'));
+T('default write none', () => document.write());
+done();
+</script>
+HTML
+cat > "$work/write.want" <<'WANT'
+TT write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write empty = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write none = undefined (undefined)
+TT write value = <b>T</b> (string)
+TT write values = 3 (number)
+TT write mixed = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT writeln = THROW TypeError: Failed to execute 'writeln' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT writeln value = 4 (number)
+TT writeln none = undefined (undefined)
+TT write wrong = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT called = [object Array]pq,TrustedHTML,Document write
+TT default write = <s>pq</s> (string)
+TT called = [object Array]r,TrustedHTML,Document writeln
+TT default writeln = "<s>r</s>" (string)
+TT called = [object Array]<b>T</b>z,TrustedHTML,Document write
+TT default write mixed = <s><b>T</b>z</s> (string)
+TT called = [object Array]no,TrustedHTML,Document write
+TT default write no = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT default write none = undefined (undefined)
+TT violations = 6
+TT violation require-trusted-types-for|trusted-types-sink|Document write|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write||enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|<b>T</b>x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document writeln|xy|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|s|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|no|enforce
+TT DONE
+WANT
+
+cat > "$work/doc.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x, createScriptURL: x => x});
+const h = a.createHTML('<b>T</b>'), wrong = a.createScript('<b>W</b>');
+function sinks(kind, v) {
+	T(kind + ' parse', () => new DOMParser().parseFromString(v, 'text/html').body.innerHTML);
+	T(kind + ' parse xml', () => new DOMParser().parseFromString(v, 'text/xml').documentElement.localName);
+	T(kind + ' parseHTMLUnsafe', () => Document.parseHTMLUnsafe(v).body.innerHTML);
+}
+sinks('text', '<i>1</i>');
+sinks('value', h);
+sinks('wrong', wrong);
+sinks('null', null);
+sinks('number', 7);
+T('type first', () => new DOMParser().parseFromString('<p>', 'text/nothing'));
+T('exec unknown', () => document.execCommand('nothing', false, '<b>'));
+T('exec text', () => document.execCommand('insertText', false, '<b>'));
+T('exec html', () => document.execCommand('insertHTML', false, '<b>'));
+T('exec html case', () => document.execCommand('INSERThtml', false, '<b>'));
+T('exec html none', () => document.execCommand('insertHTML'));
+T('exec value', () => document.execCommand('insertHTML', false, h));
+T('order', () => { let s = []; try { new DOMParser().parseFromString({toString() { s.push('text'); return 'x'; }}, {toString() { s.push('type'); return 'text/html'; }}); } catch (e) { s.push(e.name); } return s.join(); });
+T('one argument', () => new DOMParser().parseFromString('x'));
+T('unsafe none', () => Document.parseHTMLUnsafe());
+T('exec edit', () => { d.contentEditable = true; d.focus(); getSelection().selectAllChildren(d); return document.execCommand('insertHTML', false, h) + d.innerHTML; });
+T('exec edit text', () => { document.execCommand('insertHTML', false, '<u>x</u>'); });
+done();
+</script>
+HTML
+cat > "$work/doc.want" <<'WANT'
+TT text parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT text parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT text parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT wrong parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT wrong parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT null parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT null parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT null parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT number parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT number parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT number parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec html case = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec html none = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec value = false (boolean)
+TT order = text,type,TypeError (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT violations = 17
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand||enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<u>x</u>|enforce
+TT DONE
+WANT
+
+cp "$work/doc.html" "$work/doc-report.html"
+cat > "$work/doc-report.want" <<'WANT'
+TT text parse = <i>1</i> (string)
+TT text parse xml = i (string)
+TT text parseHTMLUnsafe = <i>1</i> (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = <b>W</b> (string)
+TT wrong parse xml = b (string)
+TT wrong parseHTMLUnsafe = <b>W</b> (string)
+TT null parse = null (string)
+TT null parse xml = html (string)
+TT null parseHTMLUnsafe = null (string)
+TT number parse = 7 (string)
+TT number parse xml = html (string)
+TT number parseHTMLUnsafe = 7 (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = false (boolean)
+TT exec html case = false (boolean)
+TT exec html none = false (boolean)
+TT exec value = false (boolean)
+TT order = text,type (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = undefined (undefined)
+TT violations = 17
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|null|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|7|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand||report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<u>x</u>|report
+TT DONE
+WANT
+
+cp "$work/doc.html" "$work/doc-off.html"
+cat > "$work/doc-off.want" <<'WANT'
+TT text parse = <i>1</i> (string)
+TT text parse xml = i (string)
+TT text parseHTMLUnsafe = <i>1</i> (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = <b>W</b> (string)
+TT wrong parse xml = b (string)
+TT wrong parseHTMLUnsafe = <b>W</b> (string)
+TT null parse = null (string)
+TT null parse xml = html (string)
+TT null parseHTMLUnsafe = null (string)
+TT number parse = 7 (string)
+TT number parse xml = html (string)
+TT number parseHTMLUnsafe = 7 (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = false (boolean)
+TT exec html case = false (boolean)
+TT exec html none = false (boolean)
+TT exec value = false (boolean)
+TT order = text,type (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = undefined (undefined)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/doc-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><iframe id=f></iframe><script src=head.js></script><script>
+const t = trustedTypes;
+let act = null;
+T('before', () => { d.innerHTML = 'x'; });
+t.createPolicy('default', {createHTML: function (x, y, z) {
+	P('called', [x, y, z, arguments.length, this === undefined || this === window]);
+	if (act) { let g = act; act = null; g(); }
+	if (x === 'null') return null;
+	if (x === 'undefined') return undefined;
+	if (x === 'throw') throw new RangeError('mine');
+	if (x === 'number') return 5;
+	return x.toUpperCase();
+}});
+T('parse', () => new DOMParser().parseFromString('<p>x</p>', 'text/html').body.innerHTML);
+T('parseHTMLUnsafe', () => Document.parseHTMLUnsafe('<p>x</p>').body.innerHTML);
+T('exec', () => document.execCommand('insertHTML', false, '<b>'));
+T('parse null', () => new DOMParser().parseFromString('null', 'text/html'));
+T('exec null', () => document.execCommand('insertHTML', false, 'null'));
+T('exec edit', () => { d.contentEditable = true; d.focus(); getSelection().selectAllChildren(d); return document.execCommand('insertHTML', false, 'a<b>c</b>') + d.innerHTML; });
+done();
+</script>
+HTML
+cat > "$work/doc-default.want" <<'WANT'
+TT before = THROW TypeError: Failed to set the 'innerHTML' property on 'Element': This document requires 'TrustedHTML' assignment. (string)
+TT called = [object Array]<p>x</p>,TrustedHTML,DOMParser parseFromString,3,true
+TT parse = <p>X</p> (string)
+TT called = [object Array]<p>x</p>,TrustedHTML,Document parseHTMLUnsafe,3,true
+TT parseHTMLUnsafe = <p>X</p> (string)
+TT called = [object Array]<b>,TrustedHTML,Document execCommand,3,true
+TT exec = false (boolean)
+TT called = [object Array]null,TrustedHTML,DOMParser parseFromString,3,true
+TT parse null = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]null,TrustedHTML,Document execCommand,3,true
+TT exec null = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]a<b>c</b>,TrustedHTML,Document execCommand,3,true
+TT exec edit = trueA<b>C</b> (string)
+TT violations = 3
+TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|null|enforce
+TT DONE
+WANT
+
+cat > "$work/doc-frame.html" <<'HTML'
+<!DOCTYPE html><iframe id=f src=plain.html></iframe><iframe id=g></iframe><iframe id=h></iframe><script src=head.js></script><script>
+onload = () => {
+	T('frame parser', () => new f.contentWindow.DOMParser().parseFromString('<p>1</p>', 'text/html').body.innerHTML);
+	T('frame unsafe', () => f.contentWindow.Document.parseHTMLUnsafe('<p>1</p>').body.innerHTML);
+	T('frame write', () => { g.contentDocument.write('x'); });
+	T('plain write', () => { f.contentDocument.write('<p>2</p>'); f.contentDocument.close(); return f.contentDocument.body.innerHTML; });
+	T('borrowed write', () => { f.contentWindow.Document.prototype.write.call(g.contentDocument, 'x'); });
+	T('frame exec', () => f.contentDocument.execCommand('insertHTML', false, '<b>'));
+	T('frame exec blank', () => g.contentDocument.execCommand('insertHTML', false, '<b>'));
+	let w = h.contentWindow, k = h.contentDocument;
+	w.trustedTypes.createPolicy('default', {createHTML: x => { h.remove(); return x; }});
+	T('write gone', () => { k.write('x'); });
+	done();
+};
+</script>
+HTML
+cat > "$work/doc-frame.want" <<'WANT'
+TT frame parser = <p>1</p> (string)
+TT frame unsafe = <p>1</p> (string)
+TT frame write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT plain write = <p>2</p> (string)
+TT borrowed write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT frame exec = false (boolean)
+TT frame exec blank = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write gone = undefined (undefined)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/w.js" <<'JS'
+postMessage(1)
+JS
+
+cat > "$work/code.html" <<'HTML'
+<!DOCTYPE html><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x, createScriptURL: x => x});
+const c = s => a.createScript(s), wrong = a.createHTML('1');
+T('eval', () => eval('1+1'));
+T('eval indirect', () => (0, eval)('1+1'));
+T('eval value', () => eval(c('1+1')));
+T('eval indirect value', () => (0, eval)(c('1+2')));
+T('eval wrong', () => eval(wrong) === wrong);
+T('eval number', () => eval(4));
+T('eval object', () => typeof eval({}));
+T('Function', () => new Function('return 1')());
+T('Function none', () => typeof new Function());
+T('Function params', () => new Function('a', 'b', 'return a')(1));
+T('Function value', () => new Function(c('return 3'))());
+T('Function values', () => new Function(c('x'), c('return x'))(8));
+T('Function mixed', () => new Function('x', c('return x'))(8));
+T('Function mixed body', () => new Function(c('x'), 'return x')(8));
+T('Function wrong', () => new Function(wrong)());
+T('Generator', () => Object.getPrototypeOf(function* () {}).constructor('yield 1')().next().value);
+T('Async', () => typeof Object.getPrototypeOf(async function () {}).constructor('return 1'));
+T('constructor', () => (() => 1).constructor('return 9')());
+T('setTimeout', () => typeof setTimeout('window.st1 = 1', 0));
+T('setTimeout value', () => typeof setTimeout(c('window.st2 = 1'), 0));
+T('setTimeout function', () => typeof setTimeout(() => { window.st3 = 1; }, 0));
+T('setTimeout wrong', () => typeof setTimeout(wrong, 0));
+T('setTimeout object', () => typeof setTimeout({toString() { return 'window.st4 = 1'; }}, 0));
+T('setTimeout null', () => typeof setTimeout(null, 0));
+T('setTimeout none', () => typeof setTimeout());
+T('setInterval', () => typeof setInterval('window.st5 = 1', 1e6));
+T('setInterval value', () => { let n = setInterval(c('window.st6 = 1; clearInterval(window.six)'), 1); window.six = n; return typeof n; });
+T('Worker', () => typeof new Worker('w.js'));
+T('Worker value', () => typeof new Worker(a.createScriptURL('w.js')));
+T('Worker wrong', () => typeof new Worker(c('w.js')));
+T('Worker none', () => typeof new Worker());
+T('eval in function', () => { let q = 5; return eval(c('q+1')); });
+T('Function toString', () => { let s = c('1'); return typeof eval(s); });
+setTimeout(() => { P('timers', [window.st1, window.st2, window.st3, window.st4, window.st5, window.st6]); done(); }, 100);
+</script>
+HTML
+cat > "$work/code.want" <<'WANT'
+TT eval = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT eval indirect = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT eval value = 2 (number)
+TT eval indirect value = 3 (number)
+TT eval wrong = true (boolean)
+TT eval number = 4 (number)
+TT eval object = object (string)
+TT Function = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Function none = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Function params = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Function value = 3 (number)
+TT Function values = 8 (number)
+TT Function mixed = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Function mixed body = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Function wrong = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Generator = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT Async = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT constructor = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT setTimeout = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT setTimeout value = number (string)
+TT setTimeout function = number (string)
+TT setTimeout wrong = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT setTimeout object = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT setTimeout null = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT setTimeout none = THROW TypeError: Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present. (string)
+TT setInterval = THROW TypeError: Failed to execute 'setInterval' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT setInterval value = number (string)
+TT Worker = THROW TypeError: Failed to construct 'Worker': This document requires 'TrustedScriptURL' assignment. (string)
+TT Worker value = object (string)
+TT Worker wrong = THROW TypeError: Failed to construct 'Worker': This document requires 'TrustedScriptURL' assignment. (string)
+TT Worker none = THROW TypeError: Failed to construct 'Worker': 1 argument required, but only 0 present. (string)
+TT eval in function = 6 (number)
+TT Function toString = number (string)
+TT timers = [object Array],1,1,,,1
+TT violations = 18
+TT violation require-trusted-types-for|trusted-types-sink|eval|1+1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|eval|1+1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(a,b~) {~return a~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(x~) {~return x~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(x~) {~return x~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~1~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~yield 1~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 9~})|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|window.st1 = 1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|window.st4 = 1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setInterval|window.st5 = 1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|w.js|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|w.js|enforce
+TT DONE
+WANT
+
+cp "$work/code.html" "$work/code-report.html"
+cat > "$work/code-report.want" <<'WANT'
+TT eval = 2 (number)
+TT eval indirect = 2 (number)
+TT eval value = 2 (number)
+TT eval indirect value = 3 (number)
+TT eval wrong = true (boolean)
+TT eval number = 4 (number)
+TT eval object = object (string)
+TT Function = 1 (number)
+TT Function none = function (string)
+TT Function params = 1 (number)
+TT Function value = 3 (number)
+TT Function values = 8 (number)
+TT Function mixed = 8 (number)
+TT Function mixed body = 8 (number)
+TT Function wrong = undefined (undefined)
+TT Generator = 1 (number)
+TT Async = function (string)
+TT constructor = 9 (number)
+TT setTimeout = number (string)
+TT setTimeout value = number (string)
+TT setTimeout function = number (string)
+TT setTimeout wrong = number (string)
+TT setTimeout object = number (string)
+TT setTimeout null = number (string)
+TT setTimeout none = THROW TypeError: Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present. (string)
+TT setInterval = number (string)
+TT setInterval value = number (string)
+TT Worker = object (string)
+TT Worker value = object (string)
+TT Worker wrong = object (string)
+TT Worker none = THROW TypeError: Failed to construct 'Worker': 1 argument required, but only 0 present. (string)
+TT eval in function = 6 (number)
+TT Function toString = number (string)
+TT timers = [object Array]1,1,1,1,,1
+TT violations = 18
+TT violation require-trusted-types-for|trusted-types-sink|eval|1+1|report
+TT violation require-trusted-types-for|trusted-types-sink|eval|1+1|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(a,b~) {~return a~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(x~) {~return x~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(x~) {~return x~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~1~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~yield 1~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 9~})|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|window.st1 = 1|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|1|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|window.st4 = 1|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|null|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setInterval|window.st5 = 1|report
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|w.js|report
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|w.js|report
+TT DONE
+WANT
+
+cp "$work/code.html" "$work/code-off.html"
+cat > "$work/code-off.want" <<'WANT'
+TT eval = 2 (number)
+TT eval indirect = 2 (number)
+TT eval value = 2 (number)
+TT eval indirect value = 3 (number)
+TT eval wrong = true (boolean)
+TT eval number = 4 (number)
+TT eval object = object (string)
+TT Function = 1 (number)
+TT Function none = function (string)
+TT Function params = 1 (number)
+TT Function value = 3 (number)
+TT Function values = 8 (number)
+TT Function mixed = 8 (number)
+TT Function mixed body = 8 (number)
+TT Function wrong = undefined (undefined)
+TT Generator = 1 (number)
+TT Async = function (string)
+TT constructor = 9 (number)
+TT setTimeout = number (string)
+TT setTimeout value = number (string)
+TT setTimeout function = number (string)
+TT setTimeout wrong = number (string)
+TT setTimeout object = number (string)
+TT setTimeout null = number (string)
+TT setTimeout none = THROW TypeError: Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present. (string)
+TT setInterval = number (string)
+TT setInterval value = number (string)
+TT Worker = object (string)
+TT Worker value = object (string)
+TT Worker wrong = object (string)
+TT Worker none = THROW TypeError: Failed to construct 'Worker': 1 argument required, but only 0 present. (string)
+TT eval in function = 6 (number)
+TT Function toString = number (string)
+TT timers = [object Array]1,1,1,1,,1
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/code-default.html" <<'HTML'
+<!DOCTYPE html><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createScript: x => x});
+t.createPolicy('default', {createScript: (x, y, z) => {
+	P('called', [x, y, z]);
+	if (x === 'null') return null;
+	if (x === 'throw') throw new RangeError('mine');
+	if (x.includes('change')) return x.replace('change', '1');
+	return x;
+}, createScriptURL: (x, y, z) => { P('called url', [x, y, z]); return x === 'no' ? null : 'w.js?' + x; }});
+T('eval', () => eval('1+1'));
+T('eval change', () => eval('change+1'));
+T('eval null', () => eval('null'));
+T('eval throw', () => eval('throw'));
+T('eval value', () => eval(a.createScript('5')));
+T('Function', () => new Function('return 1')());
+T('Function change', () => new Function('return change')());
+T('Function mixed', () => new Function('x', a.createScript('return x'))(8));
+T('setTimeout', () => typeof setTimeout('window.st1 = change', 0));
+T('setTimeout null', () => typeof setTimeout('null', 0));
+T('setTimeout throw', () => typeof setTimeout('throw', 0));
+T('Worker', () => typeof new Worker('x'));
+T('Worker no', () => typeof new Worker('no'));
+T('Reflect', () => Reflect.construct(Function, ['return 4'])());
+T('eval direct scope', () => { let q = 5; return eval('q'); });
+T('setTimeout args', () => { setTimeout('window.st2 = 5', 0, 1, 2); return 1; });
+setTimeout(() => { P('timers', window.st1 + ' ' + window.st2); done(); }, 100);
+</script>
+HTML
+cat > "$work/code-default.want" <<'WANT'
+TT called = [object Array]1+1,TrustedScript,eval
+TT eval = 2 (number)
+TT called = [object Array]change+1,TrustedScript,eval
+TT eval change = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT called = [object Array]null,TrustedScript,eval
+TT eval null = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT called = [object Array]throw,TrustedScript,eval
+TT eval throw = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT eval value = 5 (number)
+TT called = [object Array](function anonymous(~) {~return 1~}),TrustedScript,Function
+TT Function = 1 (number)
+TT called = [object Array](function anonymous(~) {~return change~}),TrustedScript,Function
+TT Function change = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT called = [object Array](function anonymous(x~) {~return x~}),TrustedScript,Function
+TT Function mixed = 8 (number)
+TT called = [object Array]window.st1 = change,TrustedScript,Window setTimeout
+TT setTimeout = number (string)
+TT called = [object Array]null,TrustedScript,Window setTimeout
+TT setTimeout null = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]throw,TrustedScript,Window setTimeout
+TT setTimeout throw = THROW RangeError: mine (string)
+TT called url = [object Array]x,TrustedScriptURL,Worker constructor
+TT Worker = object (string)
+TT called url = [object Array]no,TrustedScriptURL,Worker constructor
+TT Worker no = THROW TypeError: Failed to construct 'Worker': This document requires 'TrustedScriptURL' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array](function anonymous(~) {~return 4~}),TrustedScript,Function
+TT Reflect = 4 (number)
+TT called = [object Array]q,TrustedScript,eval
+TT eval direct scope = 5 (number)
+TT called = [object Array]window.st2 = 5,TrustedScript,Window setTimeout
+TT setTimeout args = 1 (number)
+TT timers = 1 5 (string)
+TT violations = 3
+TT violation require-trusted-types-for|trusted-types-sink|eval|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|no|enforce
+TT DONE
+WANT
+
+cp "$work/code-default.html" "$work/code-default-report.html"
+cat > "$work/code-default-report.want" <<'WANT'
+TT called = [object Array]1+1,TrustedScript,eval
+TT eval = 2 (number)
+TT called = [object Array]change+1,TrustedScript,eval
+TT eval change = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT called = [object Array]null,TrustedScript,eval
+TT eval null = null (object)
+TT called = [object Array]throw,TrustedScript,eval
+TT eval throw = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT eval value = 5 (number)
+TT called = [object Array](function anonymous(~) {~return 1~}),TrustedScript,Function
+TT Function = 1 (number)
+TT called = [object Array](function anonymous(~) {~return change~}),TrustedScript,Function
+TT Function change = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT called = [object Array](function anonymous(x~) {~return x~}),TrustedScript,Function
+TT Function mixed = 8 (number)
+TT called = [object Array]window.st1 = change,TrustedScript,Window setTimeout
+TT setTimeout = number (string)
+TT called = [object Array]null,TrustedScript,Window setTimeout
+TT setTimeout null = number (string)
+TT called = [object Array]throw,TrustedScript,Window setTimeout
+TT setTimeout throw = THROW RangeError: mine (string)
+TT called url = [object Array]x,TrustedScriptURL,Worker constructor
+TT Worker = object (string)
+TT called url = [object Array]no,TrustedScriptURL,Worker constructor
+TT Worker no = object (string)
+TT called = [object Array](function anonymous(~) {~return 4~}),TrustedScript,Function
+TT Reflect = 4 (number)
+TT called = [object Array]q,TrustedScript,eval
+TT eval direct scope = 5 (number)
+TT called = [object Array]window.st2 = 5,TrustedScript,Window setTimeout
+TT setTimeout args = 1 (number)
+TT timers = 1 5 (string)
+TT violations = 3
+TT violation require-trusted-types-for|trusted-types-sink|eval|null|report
+TT violation require-trusted-types-for|trusted-types-sink|Window setTimeout|null|report
+TT violation require-trusted-types-for|trusted-types-sink|Worker constructor|no|report
+TT DONE
+WANT
+
+cat > "$work/code-eval.html" <<'HTML'
+<!DOCTYPE html><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createScript: x => x});
+function N(n, f) { try { P(n, f()); } catch (e) { P(n, 'THROW ' + e.name); } }
+N('text', () => eval('1'));
+N('value', () => eval(a.createScript('1')));
+N('Function', () => new Function('return 1')());
+N('timer value', () => typeof setTimeout(a.createScript('window.st = 1'), 0));
+setTimeout(() => { P('timer', window.st); done(); }, 50);
+</script>
+HTML
+cat > "$work/code-eval.want" <<'WANT'
+TT text = THROW EvalError (string)
+TT value = THROW EvalError (string)
+TT Function = THROW EvalError (string)
+TT timer value = number (string)
+TT timer = undefined (undefined)
+TT violations = 4
+TT violation require-trusted-types-for|trusted-types-sink|eval|1|enforce
+TT violation script-src|eval||enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|enforce
+TT violation script-src|eval||enforce
+TT DONE
+WANT
+
+cp "$work/code-eval.html" "$work/code-evalreport.html"
+cat > "$work/code-evalreport.want" <<'WANT'
+TT text = THROW EvalError (string)
+TT value = THROW EvalError (string)
+TT Function = THROW EvalError (string)
+TT timer value = number (string)
+TT timer = undefined (undefined)
+TT violations = 6
+TT violation require-trusted-types-for|trusted-types-sink|eval|1|report
+TT violation script-src|eval||enforce
+TT violation script-src|eval||enforce
+TT violation require-trusted-types-for|trusted-types-sink|Function|(~) {~return 1~})|report
+TT violation script-src|eval||enforce
+TT violation script-src|eval||enforce
+TT DONE
+WANT
+
+cat > "$work/code-frame.html" <<'HTML'
+<!DOCTYPE html><iframe id=f src=plain.html></iframe><iframe id=g></iframe><iframe id=h></iframe><script src=head.js></script><script>
+onload = () => {
+	let F = f.contentWindow, G = g.contentWindow, H = h.contentWindow;
+	T('plain eval', () => F.eval('1+1'));
+	T('plain Function', () => F.Function('return 2')());
+	T('blank eval', () => G.eval('1+1'));
+	T('plain timer', () => typeof F.setTimeout('window.st = 7', 0));
+	T('blank timer', () => G.setTimeout('window.st = 7', 0));
+	H.trustedTypes.createPolicy('default', {createScript: x => { h.remove(); return x; }});
+	let e = H.eval, s = H.setTimeout;
+	T('gone eval', () => { try { return e('3') === 3; } catch (x) { return x.name; } });
+	setTimeout(() => { P('timer', F.st); done(); }, 50);
+};
+</script>
+HTML
+cat > "$work/code-frame.want" <<'WANT'
+TT plain eval = 2 (number)
+TT plain Function = 2 (number)
+TT blank eval = THROW EvalError: Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements. (string)
+TT plain timer = number (string)
+TT blank timer = THROW TypeError: Failed to execute 'setTimeout' on 'Window': This document requires 'TrustedScript' assignment. (string)
+TT gone eval = true (boolean)
+TT timer = 7 (number)
+TT violations = 0
+TT DONE
+WANT
+
 # The server: each page with its policy headers.
 : > "$work/port"
 /usr/bin/python3 -I - "$work" 2>"$work/server.log" <<'PY' &
@@ -606,6 +1276,18 @@ HEADERS = {
     "/words3.html": [("Content-Security-Policy", "require-trusted-types-for script 'other'")],
     "/words4.html": [("Content-Security-Policy", "Require-Trusted-Types-For 'other' 'script'; trusted-types a")],
     "/words5.html": [("Content-Security-Policy", "require-trusted-types-for 'none', require-trusted-types-for 'script'")],
+    "/write.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/doc-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc-frame.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/code.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/code-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/code-eval.html": [("Content-Security-Policy", "require-trusted-types-for 'script'; script-src 'self' 'unsafe-inline'")],
+    "/code-frame.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/code-evalreport.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'"), ("Content-Security-Policy", "script-src 'self' 'unsafe-inline'")],
+    "/code-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/code-default-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
 }
 
 
@@ -651,11 +1333,29 @@ while [ $tries -lt 100 ]; do
 done
 [ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
 
-for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5; do
+for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame code code-report code-off code-default code-default-report code-eval code-evalreport code-frame; do
 	log=$work/$page.log
-	# Only a run with asynchronous loading fetches the src of a frame, and it prints the console without a prefix.
-	if [ "$page" = frame ]; then
-		(cd "$work" && timeout 120 "$browser" --run --async --settle-ms=1500 "http://127.0.0.1:$port/$page.html" >"$log" 2>&1)
+	# Only a run with asynchronous loading fetches the src of a frame.
+	# The pages of code make workers, whose interface a run shows only with threads and when the environment asks.
+	worker=0
+	threads=
+	case $page in
+	code*)
+		worker=1
+		threads=--threads
+		;;
+	esac
+	# A run prints the console without a prefix.
+	case $page in
+	frame | doc-frame | code*)
+		run=1
+		;;
+	*)
+		run=0
+		;;
+	esac
+	if [ "$run" = 1 ]; then
+		(cd "$work" && BROWSER_WORKER=$worker timeout 120 "$browser" --run --async $threads --settle-ms=1500 "http://127.0.0.1:$port/$page.html" >"$log" 2>&1)
 		grep '^TT ' "$log" > "$work/$page.got"
 	else
 		(cd "$work" && timeout 120 "$browser" --render --settle-ms=1500 --output="$page.ppm" --width=200 --height=200 "http://127.0.0.1:$port/$page.html" >/dev/null 2>"$log")

@@ -95,6 +95,7 @@ typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct cs
 
 struct layout_box;
 struct svg_filter_program;
+struct inline_balance;
 
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
@@ -673,6 +674,8 @@ struct layout_box {
 	struct layout_line *lines;
 	size_t line_count;
 	struct layout_line_store line_store;
+	/* How much the lines of each paragraph are narrowed while the block's lines are being made (NULL at any other time). */
+	struct inline_balance *balance;
 	/*
 	 * The room an empty line after the lines would have beside the floats:
 	 * its left edge in the content box and its width (the first line's

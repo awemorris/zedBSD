@@ -156,7 +156,7 @@ mutate lost-current-descriptor "$SCSI" 's/ && sense->response_code != 0x73U/ && 
 # A write that was saved after all counts as lost.
 mutate lost-recovered "$SCSI" 's/sense->key == 0x01U \|\| //' bot:nothing-lost uas:nothing-lost
 # The driver does not look at the sense.
-mutate blind-uas "$UAS" 's/\t\t\tuas_record_lost_write\(owner, &decoded\);\n//' \
+mutate blind-uas "$UAS" 's/\t\t(uas_record_lost_write\(owner, sense\);)/\t\tif (owner == NULL)\n\t\t\t$1/' \
     uas:lost-write uas:lost-recovery
 mutate blind-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' bot:lost-write
 # What the probe is told before the disk is published counts too.
@@ -165,7 +165,7 @@ mutate before-uas "$UAS" 's/(\nuas_record_lost_write\(.*?)\tif \(owner->disk == 
 mutate before-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
     bot:lost-before
 # The line is logged for a disk that is closed at once.
-mutate said-attention-uas "$UAS" 's/if \(action == DRV_USB_SCSI_RECOVERY_NONE\) \{/if (1) {/' \
+mutate said-attention-uas "$UAS" 's/(\t\/\* Any command may tell[^\n]*\n)\tif \(action == DRV_USB_SCSI_RECOVERY_NONE\) \{(.*?)\t\treturn action;\n\t\}/$1\t{$2\t}/s' \
     uas:lost-attention
 mutate said-attention-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (storage->disk != NULL)/' \
     bot:lost-attention

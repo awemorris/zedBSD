@@ -105,6 +105,10 @@ enum computed_property {
 	COMPUTED_WORD_SPACING,
 	COMPUTED_DIRECTION,
 	COMPUTED_WHITE_SPACE,
+	COMPUTED_WHITE_SPACE_COLLAPSE,
+	COMPUTED_TEXT_WRAP_MODE,
+	COMPUTED_TEXT_WRAP_STYLE,
+	COMPUTED_TEXT_WRAP,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
 	COMPUTED_USER_SELECT,
@@ -423,6 +427,7 @@ static int computed_write(struct bind_window *window, struct dom_element *elemen
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_svg(const struct dom_element *element, const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out, int *handled);
@@ -545,7 +550,6 @@ struct computed_fallback {
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
-	{ "white-space-collapse", "collapse" },
 	{ "text-size-adjust", "auto" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
@@ -574,7 +578,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 
 /* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
 static const struct computed_fallback computed_unlisted_fallbacks[] = {
-	{ "text-wrap", "wrap" },
 	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
 	{ NULL, NULL }
@@ -771,6 +774,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
 	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
+	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
+	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
+	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
 	{ "hyphens", COMPUTED_HYPHENS },
@@ -1062,7 +1068,13 @@ static const char *const computed_decoration_styles[] = { "solid", "double", "do
 static const char *const computed_decoration_skip_inks[] = { "auto", "none", "all" };
 
 /* The names of white-space, by enum css_white_space. */
-static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces" };
+static const char *const computed_white_spaces[] = {
+	"normal", "pre-wrap", "pre-line", "break-spaces", "nowrap", "pre", "preserve-breaks nowrap", "break-spaces nowrap"
+};
+
+/* The names of white-space-collapse, by the collapse part of enum css_white_space, and of text-wrap-style. */
+static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
+static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -2320,6 +2332,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
 	{ "overflow", COMPUTED_OVERFLOW },
 	{ "white-space", COMPUTED_WHITE_SPACE },
+	{ "text-wrap", COMPUTED_TEXT_WRAP },
 	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
 	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
 	{ "grid-row-gap", COMPUTED_ROW_GAP },
@@ -4892,6 +4905,33 @@ computed_animation_list(
 	return error;
 }
 
+/* Writes text-wrap's computed value: the mode unless it is wrap beside a style, then the style unless it is auto. */
+static int
+computed_write_text_wrap(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int wraps;
+	int error;
+
+	/* A wrapping one is its style, or wrap. */
+	wraps = css_white_space_wraps(style->white_space);
+	if (wraps) {
+		if (style->text_wrap_style == CSS_TEXT_WRAP_STYLE_AUTO)
+			return computed_ascii("wrap", out);
+		return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+	}
+
+	/* One kept from wrapping names that first. */
+	error = computed_ascii("nowrap", out);
+	if (error != 0 || style->text_wrap_style == CSS_TEXT_WRAP_STYLE_AUTO)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+}
+
 /* Writes a property's computed value (the ones that do not depend on the layout). */
 static int
 computed_write_keyword(
@@ -4901,6 +4941,7 @@ computed_write_keyword(
 {
 	unsigned dash_index;
 	uint32_t color;
+	int wraps;
 	int error;
 
 	/* Chooses by the property. */
@@ -5611,7 +5652,20 @@ computed_write_keyword(
 			error = computed_ascii(" left", out);
 		break;
 	case COMPUTED_WHITE_SPACE:
-		error = computed_name(computed_white_spaces, 6, style->white_space, out);
+		error = computed_name(computed_white_spaces, 8, style->white_space, out);
+		break;
+	case COMPUTED_WHITE_SPACE_COLLAPSE:
+		error = computed_name(computed_white_collapses, 4, style->white_space & CSS_WHITE_SPACE_COLLAPSE_MASK, out);
+		break;
+	case COMPUTED_TEXT_WRAP_MODE:
+		wraps = css_white_space_wraps(style->white_space);
+		error = computed_ascii(wraps ? "wrap" : "nowrap", out);
+		break;
+	case COMPUTED_TEXT_WRAP_STYLE:
+		error = computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+		break;
+	case COMPUTED_TEXT_WRAP:
+		error = computed_write_text_wrap(style, out);
 		break;
 	case COMPUTED_VERTICAL_ALIGN:
 		/* A length, or a keyword. */
