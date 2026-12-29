@@ -52,14 +52,14 @@ static off_t utmp_offset;
  */
 static int utmp_last_valid;
 
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
+#if defined(KERN_DYNAMIC_LIBC) || defined(ZEDBSD_STATIC_TLS)
 /* The record the reading functions return, which the next call overwrites. */
 static _Thread_local struct utmpx utmp_result;
 #else
 /*
  * The utmpx interfaces return implementation-owned storage and this file
- * serializes access with utmp_lock.  Static executables intentionally use the
- * shared object because their linker contract does not include PT_TLS.
+ * serializes access with utmp_lock.  A build without thread-local storage has
+ * the one object for every thread.
  */
 static struct utmpx utmp_result;
 #endif
