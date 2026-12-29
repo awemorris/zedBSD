@@ -35,6 +35,7 @@ static int canvas_record_small(struct canvas_surface *surface, int kind, uint32_
 static int canvas_record_tiles(struct canvas_surface *surface, int kind, uint32_t color, struct canvas_fill *fill, const struct vec_coverage *shape, const int box[4]);
 static int canvas_record_quads(struct canvas_surface *surface, int kind, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 static int canvas_cut_quad(struct canvas_quad *quad, const int box[4]);
+static int canvas_tile_solid(const unsigned char *alpha, int solid[4]);
 static void canvas_layer_paint(struct canvas_surface *surface, const struct canvas_layer *layer);
 
 /*
@@ -345,7 +346,8 @@ canvas_record_small(
 /*
  * Records a shape's coverage as a quad for each run of full tiles and one
  * for each partly covered tile, whose alphas are packed into masks of
- * CANVAS_COVERAGE_TILES_MASK tiles at most.  Returns 0, or ENOMEM.
+ * CANVAS_COVERAGE_TILES_MASK tiles at most.  A gradient's partly covered tile
+ * that is a rectangle of whole pixels needs no mask.  Returns 0, or ENOMEM.
  */
 static int
 canvas_record_tiles(
@@ -368,15 +370,25 @@ canvas_record_tiles(
 	size_t slot;
 	size_t tiles;
 	size_t across;
+	size_t masked;
+	size_t packed;
+	int solid[4];
+	int cut;
 	int column;
 	int line;
 	int row;
 	int error;
 
-	/* Room for a quad of each run and tile, and the masks of the tiles. */
+	/* Room for a quad of each run and tile, and the masks of the tiles that need one. */
 	if (shape->run_count + shape->tile_count == 0U)
 		return 0;
-	mask_count = (shape->tile_count + CANVAS_COVERAGE_TILES_MASK - 1U) / CANVAS_COVERAGE_TILES_MASK;
+	masked = shape->tile_count;
+	for (index = 0; fill != NULL && index < shape->tile_count; index++) {
+		cut = canvas_tile_solid(shape->tiles[index].alpha, solid);
+		if (cut)
+			masked--;
+	}
+	mask_count = (masked + CANVAS_COVERAGE_TILES_MASK - 1U) / CANVAS_COVERAGE_TILES_MASK;
 	quads = calloc(shape->run_count + shape->tile_count, sizeof(*quads));
 	if (quads == NULL)
 		return ENOMEM;
@@ -405,10 +417,29 @@ canvas_record_tiles(
 	made = 0;
 	mask = NULL;
 	across = 0;
+	packed = 0;
 	for (index = 0; index < shape->tile_count; index++) {
-		slot = index % CANVAS_COVERAGE_TILES_MASK;
+		/* A gradient's tile that is a rectangle of whole pixels is that rectangle's quad. */
+		if (fill != NULL) {
+			cut = canvas_tile_solid(shape->tiles[index].alpha, solid);
+			if (cut) {
+				quad = &quads[count];
+				memset(quad, 0, sizeof(*quad));
+				quad->left = shape->tiles[index].tx * VEC_TILE_SIZE + solid[0];
+				quad->top = shape->tiles[index].ty * VEC_TILE_SIZE + solid[1];
+				quad->right = shape->tiles[index].tx * VEC_TILE_SIZE + solid[2];
+				quad->bottom = shape->tiles[index].ty * VEC_TILE_SIZE + solid[3];
+				quad->color = color;
+				quad->coverage = 255U;
+				if (canvas_cut_quad(quad, box))
+					count++;
+				continue;
+			}
+		}
+
+		slot = packed % CANVAS_COVERAGE_TILES_MASK;
 		if (slot == 0U) {
-			tiles = shape->tile_count - index;
+			tiles = masked - packed;
 			if (tiles > CANVAS_COVERAGE_TILES_MASK)
 				tiles = CANVAS_COVERAGE_TILES_MASK;
 			across = tiles < CANVAS_COVERAGE_TILES_ACROSS ? tiles : CANVAS_COVERAGE_TILES_ACROSS;
@@ -421,6 +452,7 @@ canvas_record_tiles(
 		}
 
 		/* The tile's alphas at its place. */
+		packed++;
 		column = (int)(slot % across) * VEC_TILE_SIZE;
 		line = (int)(slot / across) * VEC_TILE_SIZE;
 		for (row = 0; row < VEC_TILE_SIZE; row++) {
@@ -505,6 +537,63 @@ canvas_cut_quad(
 
 	/* Succeeded: whether anything is left. */
 	return quad->right > quad->left && quad->bottom > quad->top;
+}
+
+/*
+ * Tells whether a tile's alphas are 255 in one rectangle of it and 0 around
+ * it; the rectangle's left, top, right and bottom in the tile are then in
+ * solid.
+ */
+static int
+canvas_tile_solid(
+	const unsigned char *alpha,
+	int solid[4])
+{
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int row;
+	int column;
+	int inside;
+
+	/* The bounds of the pixels that are not empty. */
+	left = VEC_TILE_SIZE;
+	top = VEC_TILE_SIZE;
+	right = 0;
+	bottom = 0;
+	for (row = 0; row < VEC_TILE_SIZE; row++) {
+		for (column = 0; column < VEC_TILE_SIZE; column++) {
+			if (alpha[row * VEC_TILE_SIZE + column] == 0U)
+				continue;
+			if (column < left)
+				left = column;
+			if (row < top)
+				top = row;
+			if (column >= right)
+				right = column + 1;
+			if (row >= bottom)
+				bottom = row + 1;
+		}
+	}
+	if (right <= left || bottom <= top)
+		return 0;
+
+	/* Every one of them full. */
+	for (row = top; row < bottom; row++) {
+		for (column = left; column < right; column++) {
+			inside = alpha[row * VEC_TILE_SIZE + column] == 255U;
+			if (!inside)
+				return 0;
+		}
+	}
+
+	/* Succeeded: the rectangle. */
+	solid[0] = left;
+	solid[1] = top;
+	solid[2] = right;
+	solid[3] = bottom;
+	return 1;
 }
 
 /* Paints a picture drawn apart over the canvas's pixels, each pixel over the one there. */

@@ -52,20 +52,21 @@ cat > "$work/three.html" <<'HTML'
 var list = [];
 for (var c = 0; c < 3; c++) {
   var canvas = document.createElement('canvas');
-  canvas.width = 200; canvas.height = 150;
+  canvas.width = 600; canvas.height = 400;
+  canvas.style.cssText = 'width:200px;height:150px';
   document.body.appendChild(canvas);
   list.push(canvas.getContext('2d'));
 }
 var n = 0;
 function f() {
   list.forEach(function(x, c) {
-    x.fillStyle = '#fff'; x.fillRect(0, 0, 200, 150);
+    x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400);
     for (var i = 0; i < 60; i++) {
-      var g = x.createLinearGradient(0, 0, 20, 25);
+      var g = x.createLinearGradient(0, 0, 60, 65);
       g.addColorStop(0, 'rgb(' + (c * 80 + i) + ',' + (i * 4) + ',0)');
       g.addColorStop(1, '#00f');
       x.fillStyle = g;
-      x.fillRect((i % 10) * 20, ((i / 10) | 0) * 25, 18, 23);
+      x.fillRect((i % 10) * 60, ((i / 10) | 0) * 65, 54, 60);
     }
   });
   if (++n < 4) setTimeout(f, 60);
