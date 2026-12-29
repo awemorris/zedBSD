@@ -168,6 +168,12 @@
  *   line-discard-edge-both  one failed read ends the reading of both ends
  *   line-discard-keep-count  a neighbour's counted failures stay
  *   line-discard-neighbours  the lines of the others stay and are written
+ *   range-discard-edge   a range keeps its neighbours' blocks of shared lines
+ *   range-discard-lines  its dirty, pinned and clean lines leave the cache
+ *   range-discard-inside  a range inside one line keeps the line's other blocks
+ *   range-discard-busy   a held line is left, and the rest of the range goes on
+ *   range-discard-bad-read  a failed read ends the reading for the later calls
+ *   range-discard-gone   a disk whose medium is gone keeps everything
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -327,6 +333,13 @@ static void scenario_left_probe_once(void);
 static void scenario_line_discard_edge_both(void);
 static void scenario_line_discard_keep_count(void);
 static void scenario_line_discard_neighbours(void);
+static void scenario_range_discard_edge(void);
+static void scenario_range_discard_lines(void);
+static void scenario_range_discard_inside(void);
+static void scenario_range_discard_busy(void);
+static void scenario_range_discard_bad_read(void);
+static void scenario_range_discard_gone(void);
+static void range_disks(struct disk **own, struct disk **before, struct disk **after);
 static void line_image(struct disk *disk, uint64_t block, uint8_t *data);
 static void given_up_lost(struct disk *disk, struct buf_left *left, uint64_t dirty);
 static void nothing_later(void);
@@ -532,7 +545,13 @@ static const struct scenario scenarios[] = {
 	{ "left-probe-once", scenario_left_probe_once },
 	{ "line-discard-edge-both", scenario_line_discard_edge_both },
 	{ "line-discard-keep-count", scenario_line_discard_keep_count },
-	{ "line-discard-neighbours", scenario_line_discard_neighbours }
+	{ "line-discard-neighbours", scenario_line_discard_neighbours },
+	{ "range-discard-edge", scenario_range_discard_edge },
+	{ "range-discard-lines", scenario_range_discard_lines },
+	{ "range-discard-inside", scenario_range_discard_inside },
+	{ "range-discard-busy", scenario_range_discard_busy },
+	{ "range-discard-bad-read", scenario_range_discard_bad_read },
+	{ "range-discard-gone", scenario_range_discard_gone }
 };
 
 /*
@@ -5166,4 +5185,201 @@ scenario_line_discard_keep_count(void)
 	buf_release(buffer);
 	bad(801, 0);
 	CHECK(sync_of(other) == 0);
+}
+
+/* Three partitions: the middle one's ends lie inside lines it shares. */
+static void
+range_disks(
+	struct disk **own,
+	struct disk **before,
+	struct disk **after)
+{
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	*own = partition("sda1", 804, 40);
+	*before = partition("sda2", 0, 804);
+	*after = partition("sda3", 844, 100);
+}
+
+/* A range gives up its own blocks of the lines it shares with its neighbours. */
+static void
+scenario_range_discard_edge(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *before;
+	struct disk *after;
+	uint64_t clean;
+	uint8_t first;
+	uint8_t second;
+
+	range_disks(&own, &before, &after);
+	clean = dirty_bytes();
+	first = image_byte(805);
+	second = image_byte(843);
+	put_on(own, 1, 0, 31);
+	put_on(own, 39, 5, 33);
+	put_on(before, 801, 0, 32);
+	put_on(after, 0, 0, 34);
+
+	kern_memset(&left, 0, sizeof(left));
+	ANSWER(buf_discard_range(own, 0, 40, &left), 0);
+	CHECK(left.metadata == TEST_SECTOR && left.content == TEST_SECTOR);
+	CHECK(disk_byte(own, 1) == first && disk_byte(own, 39) == second);
+	CHECK(disk_byte(before, 801) == 32 && disk_byte(after, 0) == 34);
+
+	/* The neighbours' blocks are written later, the given-up ones never. */
+	CHECK(sync_of(before) == 0 && sync_of(after) == 0);
+	CHECK(image_byte(801) == 32 && image_byte(844) == 34);
+	CHECK(image_byte(805) == first && image_byte(843) == second);
+	CHECK(dirty_bytes() == clean);
+}
+
+/* Dirty, pinned and clean lines of a range alone all leave the cache. */
+static void
+scenario_range_discard_lines(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct bufcache_stats stats;
+	struct buf_left left;
+	uint64_t clean;
+	uint64_t buffers;
+	uint8_t first;
+	uint8_t second;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	first = image_byte(left_line(0));
+	second = image_byte(left_line(1));
+
+	/* One line dirty, one pinned, two only read, one of them changed on the disk since. */
+	put_block(left_line(0), 0, 31);
+	kern_memset(data, 32, sizeof(data));
+	CHECK(buf_write_pinned(volume_disk, left_line(1), 1, data, 7) == 0);
+	CHECK(disk_read(volume_disk, left_line(2), 1, data) == 0);
+	CHECK(disk_read(volume_disk, left_line(3), 1, data) == 0);
+	image[left_line(2) * TEST_SECTOR] = 33;
+
+	buf_get_stats(&stats);
+	buffers = stats.buffers;
+	kern_memset(&left, 0, sizeof(left));
+	ANSWER(buf_discard_range(volume_disk, left_line(0), 3U * TEST_LINE_BLOCKS, &left), 0);
+	buf_get_stats(&stats);
+	CHECK(buffers - stats.buffers == 3);
+	CHECK(dirty_bytes() == clean);
+	CHECK(disk_byte(volume_disk, left_line(2)) == 33);
+	CHECK(disk_byte(volume_disk, left_line(0)) == first);
+	CHECK(disk_byte(volume_disk, left_line(1)) == second);
+
+	ANSWER(buf_discard_range(volume_disk, left_line(0), 0, &left), EINVAL);
+}
+
+/* A range inside one line gives up its blocks and leaves the others to be written. */
+static void
+scenario_range_discard_inside(void)
+{
+	struct buf_left left;
+	uint8_t original;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	original = image_byte(TEST_LINE + 2U);
+	put_block(TEST_LINE, 0, 31);
+	put_block(TEST_LINE + 2U, 0, 32);
+	put_block(TEST_LINE + 4U, 0, 33);
+
+	kern_memset(&left, 0, sizeof(left));
+	ANSWER(buf_discard_range(volume_disk, TEST_LINE + 2U, 2, &left), 0);
+	CHECK(left.metadata == TEST_SECTOR);
+	CHECK(sync_of(volume_disk) == 0);
+	CHECK(image_byte(TEST_LINE) == 31 && image_byte(TEST_LINE + 4U) == 33);
+	CHECK(image_byte(TEST_LINE + 2U) == original);
+	CHECK(disk_byte(volume_disk, TEST_LINE + 2U) == original);
+}
+
+/* A line in use, busy or only referenced, is left, and the other lines go. */
+static void
+scenario_range_discard_busy(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+	uint64_t first;
+	unsigned form;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (form = 0; form < 2; form++) {
+		clean = dirty_bytes();
+		first = left_line(form * 10U);
+		dirty_lines(first, 3);
+		CHECK(buf_get(volume_disk, first + TEST_LINE_BLOCKS, &held_line) == 0);
+
+		/* The second time the line is only referenced, not busy. */
+		if (form == 1)
+			held_line->b_busy = 0;
+
+		kern_memset(&left, 0, sizeof(left));
+		ANSWER(buf_discard_range(volume_disk, first, 3U * TEST_LINE_BLOCKS, &left), EBUSY);
+		CHECK(dirty_bytes() == clean + TEST_LINE_BLOCKS * TEST_SECTOR);
+		CHECK((held_line->b_flags & BUF_DIRTY) != 0);
+		CHECK(((uint8_t *)held_line->b_data)[0] == 2);
+		CHECK(left.metadata == 2U * TEST_SECTOR);
+		buf_release(held_line);
+
+		ANSWER(buf_discard_range(volume_disk, first, 3U * TEST_LINE_BLOCKS, &left), 0);
+		CHECK(left.metadata == 3U * TEST_SECTOR);
+		CHECK(dirty_bytes() == clean);
+	}
+}
+
+/* A failed read at one end of a range is not tried again by a later call. */
+static void
+scenario_range_discard_bad_read(void)
+{
+	struct buf_left left;
+	struct disk *own;
+	struct disk *before;
+	struct disk *after;
+	uint8_t first;
+	uint8_t second;
+	unsigned reads;
+
+	range_disks(&own, &before, &after);
+	first = image_byte(805);
+	second = image_byte(841);
+	put_on(own, 1, 0, 31);
+	put_on(own, 37, 0, 33);
+	put_on(before, 801, 0, 32);
+	put_on(after, 1, 0, 35);
+	kern_memset(&left, 0, sizeof(left));
+	read_error = EIO;
+	reads = read_requests;
+
+	ANSWER(buf_discard_range(own, 0, 4, &left), 0);
+	ANSWER(buf_discard_range(own, 36, 4, &left), 0);
+	CHECK(read_requests - reads == 1 && left.ended == BUF_LEFT_TIME);
+	read_error = 0;
+
+	/* The blocks come from the disk once the neighbours' blocks are written. */
+	CHECK(sync_of(before) == 0 && sync_of(after) == 0);
+	CHECK(image_byte(801) == 32 && image_byte(845) == 35);
+	CHECK(image_byte(805) == first && image_byte(841) == second);
+	CHECK(disk_byte(own, 1) == first && disk_byte(own, 37) == second);
+}
+
+/* A disk whose medium is gone is not asked to give up anything. */
+static void
+scenario_range_discard_gone(void)
+{
+	struct buf_left left;
+	uint64_t clean;
+	int error;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	clean = dirty_bytes();
+	dirty_lines(TEST_LINE, 2);
+	disk_media_revoke(volume_disk);
+
+	kern_memset(&left, 0, sizeof(left));
+	error = buf_discard_range(volume_disk, TEST_LINE, 2U * TEST_LINE_BLOCKS, &left);
+	CHECK(error != 0);
+	CHECK(dirty_bytes() == clean + 2U * TEST_LINE_BLOCKS * TEST_SECTOR);
+	CHECK(left.metadata == 0 && left.content == 0 && left.journal == 0 && left.ended == 0);
 }
