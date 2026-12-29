@@ -710,9 +710,20 @@ it, canceling `mousemove` does not.
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
-  The page sees no drag and drop of its own (no `dragstart`, no drop on the
-  page). A click handler that
-  selects something else keeps what it selected.
+  A click handler that selects something else keeps what it selected.
+- **A drop of the dragged selection** over the same tab's page goes into an
+  input of a text type, a text area or an editing host (a plain-text one takes
+  the plain text), at the point under the pointer and never inside the dragged
+  selection; the editing is a paste's, told as `insertFromDrop`, and it
+  focuses its target and selects what it put there. Text dragged from an
+  editing host moves (`deleteByDrag` first) unless Ctrl is held at the drop,
+  when it is copied; other text is copied. The program brings the drag back
+  to the view with `browser_view_drag_over`, `_leave`, `_drop` and `_end`,
+  and hears what a drop would do from the `drag_answer` callback; the system
+  is told of a copy either way. The window accepts dropped text for this
+  only: another program's drag, a dragged picture and another tab's page are
+  refused. The page gets no drag events (no `dragstart`, `dragover` or
+  `drop`).
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift

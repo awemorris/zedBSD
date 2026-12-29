@@ -121,6 +121,9 @@ static int editing_target(struct page *page, struct dom_element *host, int edit,
 static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, const struct wb_units *html);
 static int editing_transfer(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 static int editing_move_of(const char *key, int control);
+static int editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data, int edit);
+static int editing_dom_edit(int edit);
+static int editing_pastes(int edit);
 static void editing_reveal(struct page *page);
 static int editing_context_place(struct page *page, struct dom_element *host, struct dom_node **node, size_t *before, size_t *after);
 static size_t editing_context_spans(struct editing_walk *walk, const struct dom_node *node, size_t offset, int forward, size_t limit, struct editing_span *spans, size_t *total);
@@ -1488,6 +1491,93 @@ page_editing_paste(
 	struct dom_element *host,
 	const struct bind_clipboard_data *data)
 {
+	int error;
+
+	/* The forms go in as a paste. */
+	error = editing_paste(page, host, data, BIND_EDIT_PASTE);
+	return error;
+}
+
+/*
+ * Puts the text of a drag into an editing host that has the focus, at the
+ * caret, as a paste goes in but with insertFromDrop.
+ */
+int
+page_editing_drop(
+	struct page *page,
+	struct dom_element *host,
+	const struct bind_clipboard_data *data)
+{
+	int error;
+
+	/* The forms go in as a drop. */
+	error = editing_paste(page, host, data, BIND_EDIT_DROP);
+	return error;
+}
+
+/*
+ * Takes the dragged selection out of the editing host it came from, for a
+ * move: a cancelable beforeinput and input with deleteByDrag.  The host need
+ * not have the focus any more (it may have gone to the drop's target).
+ */
+int
+page_editing_drag_out(
+	struct page *page,
+	struct dom_element *host)
+{
+	struct vm_cell *range;
+	int canceled;
+	int shown;
+	int error;
+
+	/* What an input method composes ends first. */
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* Only a host still shown and still edited. */
+	shown = editing_reachable(page, host);
+	if (!shown || dom_editing_host_of(host) != host)
+		return 0;
+
+	/* The host and the range the deletion reaches are kept alive across the listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+		return error;
+	}
+
+	/* beforeinput, which may keep the text where it was: the drop then copies it. */
+	error = editing_target(page, host, BIND_EDIT_CUT, &range);
+	canceled = 1;
+	if (error == 0 && range != NULL)
+		error = editing_before(page, host, BIND_EDIT_DRAG, NULL, 0, range, &canceled);
+
+	/* The deletion and input, when the host is still there after the listeners. */
+	shown = editing_reachable(page, host);
+	if (error == 0 && !canceled && shown && dom_editing_host_of(host) == host)
+		error = editing_change(page, host, BIND_EDIT_DRAG, NULL, NULL, 0);
+	vm_heap_remove_root(page->heap, &range);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is moved out, or left. */
+	return 0;
+}
+
+/* Puts copied or dragged forms into the focused host as one edit (BIND_EDIT_PASTE or BIND_EDIT_DROP). */
+static int
+editing_paste(
+	struct page *page,
+	struct dom_element *host,
+	const struct bind_clipboard_data *data,
+	int edit)
+{
 	const struct browser_clipboard_item *plain;
 	const struct browser_clipboard_item *markup;
 	const struct wb_units *pasted;
@@ -1545,7 +1635,7 @@ page_editing_paste(
 
 			/* The events and the change. */
 			if (error == 0)
-				error = editing_type(page, host, BIND_EDIT_PASTE, &text, pasted);
+				error = editing_type(page, host, edit, &text, pasted);
 			vm_heap_remove_root(page->heap, &page->paste_transfer);
 			page->paste_transfer = NULL;
 		}
@@ -3059,10 +3149,10 @@ editing_type(
 		return 0;
 
 	/* textInput, which offers a text about to go in (the "\n" of a paragraph or line break). */
-	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PARAGRAPH || edit == BIND_EDIT_LINE_BREAK || edit == BIND_EDIT_PASTE) {
+	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PARAGRAPH || edit == BIND_EDIT_LINE_BREAK || editing_pastes(edit)) {
 		/* A paste into rich text offers no text, so that no listener takes it for typing. */
 		offered = text;
-		if (edit == BIND_EDIT_PASTE) {
+		if (editing_pastes(edit)) {
 			wb_units_init(&none);
 			offered = editing_data(host, edit, text);
 			if (offered == NULL)
@@ -3100,7 +3190,7 @@ editing_target(
 	int error;
 
 	/* The range, which the page's own layout may be asked for. */
-	error = bind_editing_target(page_input_window(page, &host->node), &host->node, edit, range);
+	error = bind_editing_target(page_input_window(page, &host->node), &host->node, editing_dom_edit(edit), range);
 	if (error != 0)
 		return error;
 
@@ -3146,7 +3236,7 @@ editing_before(
 	}
 	input.composing = composing;
 	input.cancelable = !composing;
-	if (edit == BIND_EDIT_PASTE)
+	if (editing_pastes(edit))
 		input.transfer = page->paste_transfer;
 
 	/* A host of plain text is told no range, as the browsers report it. */
@@ -3215,10 +3305,10 @@ editing_change(
 	/* The text of an insert or a paste (a paste of no text is still a string to the DOM's side). */
 	data = NULL;
 	length = 0;
-	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PASTE) {
+	if (edit == BIND_EDIT_INSERT || editing_pastes(edit)) {
 		data = text->data;
 		length = text->length;
-		if (edit == BIND_EDIT_PASTE && length == 0)
+		if (editing_pastes(edit) && length == 0)
 			data = editing_empty;
 	}
 
@@ -3231,7 +3321,7 @@ editing_change(
 			return error;
 	}
 	if (!changed && (html == NULL || length != 0U))
-		error = bind_editing_apply(window, &host->node, edit, data, length, &changed);
+		error = bind_editing_apply(window, &host->node, editing_dom_edit(edit), data, length, &changed);
 	if (error != 0)
 		return error;
 	if (!changed)
@@ -3327,7 +3417,7 @@ editing_input(
 	input.data = data;
 	input.length = length;
 	input.composing = composing;
-	if (edit == BIND_EDIT_PASTE)
+	if (editing_pastes(edit))
 		input.transfer = page->paste_transfer;
 	error = bind_fire_input_event(window, &host->node, &input, &canceled);
 	if (error != 0)
@@ -3409,9 +3499,13 @@ editing_input_type(
 	if (edit == BIND_EDIT_LINE_BREAK)
 		return "insertLineBreak";
 
-	/* A paste. */
+	/* A paste, a drop and the deletion of a move by dragging. */
 	if (edit == BIND_EDIT_PASTE)
 		return "insertFromPaste";
+	if (edit == BIND_EDIT_DROP)
+		return "insertFromDrop";
+	if (edit == BIND_EDIT_DRAG)
+		return "deleteByDrag";
 
 	/* insertHTML reports an empty inputType. */
 	if (edit == BIND_EDIT_INSERT_HTML)
@@ -3441,16 +3535,40 @@ editing_data(
 		return text;
 
 	/* A deletion or a break tells none. */
-	if (edit != BIND_EDIT_PASTE)
+	if (!editing_pastes(edit))
 		return NULL;
 
-	/* A paste tells its text to a host of plain text only. */
+	/* A paste or a drop tells its text to a host of plain text only. */
 	plain = dom_element_editing_plain(host);
 	if (!plain)
 		return NULL;
 
 	/* The text pasted. */
 	return text;
+}
+
+/* Gives the edit the prelude's DOM makes for one of the engine's: a drop goes in as a paste, a drag's deletion is a cut. */
+static int
+editing_dom_edit(
+	int edit)
+{
+	/* The two the events name apart. */
+	if (edit == BIND_EDIT_DROP)
+		return BIND_EDIT_PASTE;
+	if (edit == BIND_EDIT_DRAG)
+		return BIND_EDIT_CUT;
+
+	/* Any other is its own. */
+	return edit;
+}
+
+/* Tells whether an edit puts copied or dragged forms in. */
+static int
+editing_pastes(
+	int edit)
+{
+	/* A paste or a drop. */
+	return edit == BIND_EDIT_PASTE || edit == BIND_EDIT_DROP;
 }
 
 /* Finds a node's first box in a layout tree for the caret (a layout_box_lookup whose context is the tree). */

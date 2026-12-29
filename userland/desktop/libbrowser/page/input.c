@@ -1477,6 +1477,31 @@ page_focus_field(
 }
 
 /*
+ * Moves the focus to what a drag is dropped into (a text control or an
+ * editing host), as a press there would but without beginning a selection.
+ */
+int
+page_focus_drag(
+	struct page *page,
+	struct dom_element *element)
+{
+	int visible;
+	int error;
+
+	/* A drop is the mouse's doing. */
+	page->focus_by_mouse = 1;
+	page->focus_from_mouse = 1;
+	visible = input_ring_always(element);
+	error = input_set_focus_in(page, element->node.document, element, visible);
+	if (error != 0)
+		return error;
+
+	/* What takes text shows its caret anew. */
+	page->focus_generation++;
+	return 0;
+}
+
+/*
  * Moves the focus to a control of the page, with its ring.
  */
 int

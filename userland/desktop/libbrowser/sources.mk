@@ -338,6 +338,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/suggest.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
+	$(LIBBROWSER_DIR)/page/drag.c \
 	$(LIBBROWSER_DIR)/page/selecting.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \

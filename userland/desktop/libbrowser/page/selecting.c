@@ -336,6 +336,9 @@ selecting_drag_out(
 		return 0;
 	}
 
+	/* The drag is under way from here, a move only out of an editing host. */
+	page_drag_begin(page, page_editing_host_of_node(page->selecting.node));
+
 	/* The program takes them. */
 	error = page->drag_text(page->drag_context, page, &data);
 	bind_clipboard_data_release(&data);

@@ -819,6 +819,16 @@ struct page_selecting {
 	int last_y;
 };
 
+/*
+ * A drag of this page's own over the pages of its view (drag.c): whether one
+ * is under way, and the editing host its selection was taken from, a root of
+ * the heap (NULL: not from an editing host of this page).
+ */
+struct page_drag {
+	int active;
+	struct dom_element *source;
+};
+
 /* What a drag in a text control takes at a time. */
 enum page_text_unit {
 	PAGE_TEXT_CHARACTER,
@@ -1581,6 +1591,7 @@ struct page {
 	/* What the pointer selects now. */
 	struct page_selecting selecting;
 	struct page_text_drag text_drag;
+	struct page_drag drag;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -2469,6 +2480,7 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_focus_control(struct page *page, struct dom_element *element);
+int page_focus_drag(struct page *page, struct dom_element *element);
 int page_window_focus(struct page *page, int focused);
 
 /* What the keys type in kana input (BROWSER_TEXT_MODE_KANA), and telling the page of it. */
@@ -2573,6 +2585,8 @@ struct dom_element *page_editing_host_of_node(const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
 int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
+int page_editing_drop(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
+int page_editing_drag_out(struct page *page, struct dom_element *host);
 struct dom_element *page_editing_target_host(struct page *page, const struct dom_document *document);
 int page_editing_exec_delete(struct page *page, struct dom_element *host, int edit, int *done);
 int page_editing_exec_insert_text(struct page *page, struct dom_element *host, const struct wb_units *text, int *done);
@@ -2584,6 +2598,17 @@ int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
+
+/*
+ * Dragging over the page and dropping into it (drag.c).  forms are those of
+ * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
+ * pointer would carry out.
+ */
+void page_drag_begin(struct page *page, struct dom_element *source);
+int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+void page_drag_leave(struct page *page);
+int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+void page_drag_end(struct page *page);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
@@ -2956,6 +2981,9 @@ int page_control_delete(struct page *page, struct dom_element *element, int forw
 int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
 int page_control_insert_html(struct page *page, struct dom_element *element, const struct wb_units *html, int *done);
 int page_control_paste(struct page *page, const struct dom_document *document, const struct wb_units *text);
+int page_control_drops(const struct dom_element *element);
+int page_control_place(struct page *page, struct dom_element *element, int x, int y, size_t *offset, int *found);
+int page_control_drop(struct page *page, struct dom_element *element, size_t offset, const struct wb_units *text);
 struct dom_element *page_focused_text(struct page *page);
 struct dom_element *page_control_editable(struct page *page);
 int page_control_history_before(struct page *page, struct dom_element *element, const char *input_type, int *canceled);

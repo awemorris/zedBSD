@@ -1989,6 +1989,14 @@ int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipbo
 #define BIND_EDIT_AROUND	11
 /* A paste of the clipboard's HTML into a rich editing host; data is the HTML. */
 #define BIND_EDIT_PASTE_HTML	12
+
+/*
+ * The text of a drag dropped into a host, and the dragged selection taken out
+ * of its host for a move.  They name the events' inputType; the prelude's DOM
+ * edits them as BIND_EDIT_PASTE and BIND_EDIT_CUT.
+ */
+#define BIND_EDIT_DROP		13
+#define BIND_EDIT_DRAG		14
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -2075,6 +2083,11 @@ void bind_composition_clear(struct bind_window *window);
  * in an editing host the caret there) or BIND_SELECT_INSIDE (changes nothing:
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
+ * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
+ * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
+ * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
+ * put in) and forgets it.
  */
 #define BIND_SELECT_EXTEND	0x1
 #define BIND_SELECT_WORD	0x2
@@ -2083,6 +2096,9 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_KEEP	0x10
 #define BIND_SELECT_DROP	0x20
 #define BIND_SELECT_INSIDE	0x40
+#define BIND_SELECT_DRAG_POINT	0x80
+#define BIND_SELECT_DRAG_PUT	0x100
+#define BIND_SELECT_DRAG_SPAN	0x200
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1
