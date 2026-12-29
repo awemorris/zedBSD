@@ -688,6 +688,7 @@ struct css_token {
 	int signed_number;
 	uint32_t delim;
 	int hash_is_id;
+	int synthesized;
 };
 
 /*
@@ -1729,6 +1730,7 @@ int css_syntax_matches_component(const struct css_syntax_component *component, c
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
+int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
 int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);

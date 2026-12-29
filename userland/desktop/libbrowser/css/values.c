@@ -2134,7 +2134,8 @@ static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
-static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
+static int values_math_fold_impl(struct wb_arena *arena, const struct css_token *tokens, size_t count, int fold_all, const struct css_token **folded, size_t *folded_count);
+static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, int fold_all, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
 static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
@@ -7998,7 +7999,7 @@ css_case_serialize(
 				    (policy->kind == VALUES_CASE_PROPERTIES && values_case_property(token)) ||
 				    (policy->kind == VALUES_CASE_STYLES && values_case_word(token, values_case_counter_styles));
 			}
-			if (lower)
+			if (lower && !css_ident_equal(token, "nan"))
 				values_case_lower(text + token->source_start, token->length);
 			break;
 		default:
@@ -16359,6 +16360,10 @@ values_calc(
 	if (calc.count == 1 && calc.sums[0].is_ratio && property != CSS_PROP_ZOOM)
 		return EINVAL;
 
+	/* A single-argument min() or max() is a calc() sum. */
+	if (calc.count == 1U && (operation == CSS_CALC_MIN || operation == CSS_CALC_MAX))
+		calc.operation = CSS_CALC_SUM;
+
 	/* The calculation is kept in the arena. */
 	kept = wb_arena_alloc(parse->arena, sizeof(*kept));
 	if (kept == NULL)
@@ -18007,6 +18012,7 @@ values_math_put_constant(
 	struct css_token token;
 
 	token = *base;
+	token.synthesized = 1;
 	token.type = CSS_TOKEN_IDENT;
 	if (isnan(fixed->value)) {
 		token.text = not_number;
@@ -18024,10 +18030,12 @@ values_math_put_constant(
 
 	/* Times one of the unit. */
 	token = *base;
+	token.synthesized = 1;
 	token.type = CSS_TOKEN_DELIM;
 	token.delim = '*';
 	out[made++] = token;
 	token = *base;
+	token.synthesized = 1;
 	token.number = 1.0;
 	token.integer = 1;
 	if (fixed->type == VALUES_FIXED_PERCENT) {
@@ -18085,6 +18093,7 @@ values_math_put(
 	wrap = !nested || !finite;
 	if (wrap) {
 		token = base;
+		token.synthesized = 1;
 		if (nested) {
 			token.type = CSS_TOKEN_OPEN_PAREN;
 		} else {
@@ -18098,6 +18107,7 @@ values_math_put(
 	if (finite) {
 		/* A finite value is one number, percentage or dimension. */
 		token = base;
+		token.synthesized = 1;
 		token.number = fixed->value;
 		token.integer = token.number == floor(token.number);
 		if (fixed->type == VALUES_FIXED_NUMBER) {
@@ -18127,6 +18137,7 @@ values_math_put(
 	}
 	if (wrap) {
 		token = base;
+		token.synthesized = 1;
 		token.type = CSS_TOKEN_CLOSE_PAREN;
 		out[made++] = token;
 	}
@@ -18195,6 +18206,7 @@ values_math_fold_span(
 	const struct css_token *span,
 	size_t used,
 	int nested,
+	int fold_all,
 	struct css_token *out,
 	size_t made)
 {
@@ -18204,13 +18216,13 @@ values_math_fold_span(
 	size_t end;
 
 	/* Nothing to fold. */
-	if (!values_math_needs(span, used)) {
+	if (!fold_all && !values_math_needs(span, used)) {
 		memcpy(out + made, span, used * sizeof(*span));
 		return made + used;
 	}
 
 	/* The value of the whole calculation. */
-	if (values_fixed_evaluate(span, used, &fixed) == 0)
+	if (used >= 2U && values_fixed_evaluate(span, used, &fixed) == 0)
 		return values_math_put(span, used, &fixed, nested, out, made);
 
 	/* Else each term of its sums by itself (its separators and spaces kept), or the calculations inside it. */
@@ -18226,7 +18238,8 @@ values_math_fold_span(
 
 		/* The term, to the next of them outside parentheses (without the spaces before it). */
 		end = values_math_term_end(span, used - 1U, index);
-		if (values_math_needs(span + index, end - index) && values_fixed_evaluate(span + index, end - index, &fixed) == 0) {
+		if (end - index >= 2U && (fold_all || values_math_needs(span + index, end - index)) &&
+		    values_fixed_evaluate(span + index, end - index, &fixed) == 0) {
 			made = values_math_put(span + index, end - index, &fixed, 1, out, made);
 			index = end;
 			continue;
@@ -18235,7 +18248,7 @@ values_math_fold_span(
 			if (css_is_math_function(&span[index]) || span[index].type == CSS_TOKEN_OPEN_PAREN) {
 				inner = values_function_length(span + index, end - index);
 				if (inner >= 2U && span[index + inner - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
-					made = values_math_fold_span(span + index, inner, 1, out, made);
+					made = values_math_fold_span(span + index, inner, 1, fold_all, out, made);
 					index += inner;
 					continue;
 				}
@@ -18276,6 +18289,91 @@ values_math_term_end(
 }
 
 /*
+ * Folds constant math expressions across a token slice into arena when requested:
+ * fold_all 0 folds only extended math functions and typed divisions for value parsing,
+ * while fold_all 1 folds every constant math expression for specified serialization.
+ */
+static int
+values_math_fold_impl(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	int fold_all,
+	const struct css_token **folded,
+	size_t *folded_count)
+{
+	struct css_token *out;
+	size_t index;
+	size_t used;
+	size_t made;
+	int need;
+
+	/* Only a value with an eligible math function is copied. */
+	*folded = tokens;
+	*folded_count = count;
+	need = 0;
+	for (index = 0; index < count && !need; index += used) {
+		used = values_function_length(tokens + index, count - index);
+		if (css_is_math_function(&tokens[index]))
+			need = fold_all ? 1 : values_math_needs(tokens + index, used);
+		else
+			used = 1;
+	}
+	if (!need)
+		return 0;
+
+	/* Allocates room for worst-case expansion from constant folding. */
+	out = wb_arena_alloc(arena, (count * 3U + 8U) * sizeof(*out));
+	if (out == NULL)
+		return ENOMEM;
+	made = 0;
+	index = 0;
+	while (index < count) {
+		if (css_is_math_function(&tokens[index])) {
+			used = values_function_length(tokens + index, count - index);
+			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
+				made = values_math_fold_span(tokens + index, used, 0, fold_all, out, made);
+				index += used;
+				continue;
+			}
+		}
+		out[made++] = tokens[index++];
+	}
+
+	/* Succeeded: the folded tokens. */
+	*folded = out;
+	*folded_count = made;
+	return 0;
+}
+
+/*
+ * Folds constant math expressions in a token sequence into out (allocated in arena).
+ *
+ * Returns 0 on success (pointing *out to in when nothing changed) or ENOMEM.
+ */
+int
+css_math_fold_constants(
+	struct wb_arena *arena,
+	const struct css_token *in,
+	size_t count,
+	struct css_token **out,
+	size_t *out_count)
+{
+	const struct css_token *folded;
+	int error;
+
+	/* Evaluates all constant math expressions using the shared folder. */
+	folded = in;
+	error = values_math_fold_impl(arena, in, count, 1, &folded, out_count);
+	if (error != 0)
+		return error;
+	*out = (struct css_token *)(uintptr_t)folded;
+
+	/* Succeeded: folded tokens are ready in *out. */
+	return 0;
+}
+
+/*
  * Replaces each math function of a value that round(), a typed division or the like makes the parsers refuse, and
  * whose arguments are all known now (numbers, percentages, angles, times and absolute lengths), by calc() of its
  * value; the tokens are made in the parse's arena.  A value with none is left as it is.
@@ -18288,48 +18386,11 @@ values_math_fold(
 	const struct css_token **folded,
 	size_t *folded_count)
 {
-	struct css_token *out;
-	size_t index;
-	size_t used;
-	size_t made;
-	int need;
+	int error;
 
-	/* Only a value with such a function is copied. */
-	*folded = tokens;
-	*folded_count = count;
-	need = 0;
-	for (index = 0; index < count && !need; index += used) {
-		used = values_function_length(tokens + index, count - index);
-		if (css_is_math_function(&tokens[index]))
-			need = values_math_needs(tokens + index, used);
-		else
-			used = 1;
-	}
-	if (!need)
-		return 0;
-
-	/* A folded function takes at most five tokens, and it was at least three. */
-	out = wb_arena_alloc(parse->arena, (count * 2U + 8U) * sizeof(*out));
-	if (out == NULL)
-		return ENOMEM;
-	made = 0;
-	index = 0;
-	while (index < count) {
-		if (css_is_math_function(&tokens[index])) {
-			used = values_function_length(tokens + index, count - index);
-			if (used >= 2U && tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN) {
-				made = values_math_fold_span(tokens + index, used, 0, out, made);
-				index += used;
-				continue;
-			}
-		}
-		out[made++] = tokens[index++];
-	}
-
-	/* Succeeded: the folded tokens. */
-	*folded = out;
-	*folded_count = made;
-	return 0;
+	/* Uses the shared folder in parser mode without altering plain calc() terms. */
+	error = values_math_fold_impl(parse->arena, tokens, count, 0, folded, folded_count);
+	return error;
 }
 
 /*
@@ -25907,7 +25968,7 @@ values_computed_length(
 		if (calc.count == 0) {
 			if (calc.sums[0].px != 0.0f)
 				return 0;
-		} else if (operation == CSS_CALC_SUM) {
+		} else if (operation == CSS_CALC_SUM || ((operation == CSS_CALC_MIN || operation == CSS_CALC_MAX) && calc.count == 1U)) {
 			if (!values_computed_sum(&calc.sums[0], metrics, &px, &percent, &has_percent))
 				return 0;
 		} else if (!values_computed_pick(&calc, metrics, &px)) {

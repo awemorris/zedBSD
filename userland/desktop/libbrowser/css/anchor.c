@@ -1707,6 +1707,7 @@ static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_
 static int anchor_space_operators(const struct wb_units *source, size_t start, size_t end, struct wb_units *out);
 static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
+static int anchor_fold_constants(const struct wb_units *source, struct wb_units *out, int *changed);
 
 /*
  * Writes the simplified form of a calc(), min(), max() or clamp() as style
@@ -2200,19 +2201,28 @@ anchor_sum_product(
 		value = 1.0 / number;
 	}
 
-	/* The factor. */
+	/* The factor, flattening nested scalar multipliers such as 2 * (0.2 * min(...)). */
 	if (anchor_units_call(source, factor_start, factor_end) ||
-	    (anchor_units_math(source, factor_start, &inner_start) >= 0 && anchor_units_close(source, inner_start) == factor_end - 1U))
+	    (anchor_units_math(source, factor_start, &inner_start) >= 0 && anchor_units_close(source, inner_start) == factor_end - 1U)) {
 		term->inner_sum = 0;
-	else if (anchor_units_wrapped(source, factor_start, factor_end, &inner_start, &inner_end)) {
+	} else if (anchor_units_wrapped(source, factor_start, factor_end, &inner_start, &inner_end)) {
 		inner_count = 0;
 		if (anchor_sum_collect(source, inner_start, inner_end, 0, inner, &inner_count, depth + 1) != 0)
 			return EINVAL;
-		factor_start = inner_start;
-		factor_end = inner_end;
-		term->inner_sum = 1;
-	} else
+		if (inner_count == 1U && inner[0].product) {
+			value *= inner[0].coef;
+			negate ^= inner[0].negative;
+			factor_start = inner[0].inner_start;
+			factor_end = inner[0].inner_end;
+			term->inner_sum = inner[0].inner_sum;
+		} else {
+			factor_start = inner_start;
+			factor_end = inner_end;
+			term->inner_sum = 1;
+		}
+	} else {
 		return EINVAL;
+	}
 	term->product = 1;
 	term->negative = negate;
 	term->coef = value;
@@ -2487,6 +2497,7 @@ anchor_math_canonical(
 	size_t trim_start;
 	size_t trim_end;
 	size_t args;
+	size_t body_len;
 	int which;
 	int level;
 	int found;
@@ -2562,6 +2573,19 @@ anchor_math_canonical(
 		if (error == 0)
 			error = anchor_append_text(&built, picked.unit);
 		any = 1;
+	} else if (error == 0 && which != 2 && args == 1U && built.length >= 4U) {
+		/* One-argument min() and max() collapse to calc() even with mixed units. */
+		body_len = built.length - 4U;
+		error = wb_units_append_code_point(&built, 0);
+		if (error == 0) {
+			memmove(built.data + 5U, built.data + 4U, body_len * sizeof(uint16_t));
+			built.data[0] = 'c';
+			built.data[1] = 'a';
+			built.data[2] = 'l';
+			built.data[3] = 'c';
+			built.data[4] = '(';
+			any = 1;
+		}
 	}
 	if (error == 0 && any)
 		error = wb_units_append(&built, source->data + length - 1U, 1U);
@@ -2647,6 +2671,133 @@ anchor_calc_canonical(
 	return error;
 }
 
+/* Appends one synthesized token produced by css_math_fold_constants. */
+static int
+anchor_append_folded_token(
+	struct wb_units *out,
+	const struct css_token *token)
+{
+	size_t index;
+	uint16_t ch;
+	int error;
+
+	/* Formats numbers, dimensions, constants, operators, and wrappers canonically. */
+	error = 0;
+	if (token->type == CSS_TOKEN_FUNCTION) {
+		error = wb_units_append(out, token->text, token->length);
+		if (error == 0)
+			error = wb_units_append_code_point(out, '(');
+	} else if (token->type == CSS_TOKEN_OPEN_PAREN) {
+		error = wb_units_append_code_point(out, '(');
+	} else if (token->type == CSS_TOKEN_CLOSE_PAREN) {
+		error = wb_units_append_code_point(out, ')');
+	} else if (token->type == CSS_TOKEN_DELIM) {
+		error = anchor_append_text(out, " ");
+		if (error == 0)
+			error = wb_units_append_code_point(out, token->delim);
+		if (error == 0)
+			error = anchor_append_text(out, " ");
+	} else if (token->type == CSS_TOKEN_NUMBER) {
+		error = anchor_append_number(out, token->number);
+	} else if (token->type == CSS_TOKEN_PERCENTAGE) {
+		error = anchor_append_number(out, token->number);
+		if (error == 0)
+			error = wb_units_append_code_point(out, '%');
+	} else if (token->type == CSS_TOKEN_DIMENSION) {
+		error = anchor_append_number(out, token->number);
+		for (index = 0; error == 0 && index < token->length; index++) {
+			ch = token->text[index];
+			if (ch >= 'A' && ch <= 'Z')
+				ch = (uint16_t)(ch + ('a' - 'A'));
+			error = wb_units_append_code_point(out, ch);
+		}
+	} else if (token->type == CSS_TOKEN_IDENT) {
+		error = wb_units_append(out, token->text, token->length);
+	}
+	return error;
+}
+
+/* Folds constant math expressions in source via css_math_fold_constants before canonicalization. */
+static int
+anchor_fold_constants(
+	const struct wb_units *source,
+	struct wb_units *out,
+	int *changed)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	struct css_token *folded;
+	size_t count;
+	size_t folded_count;
+	size_t cursor;
+	size_t index;
+	size_t start;
+	size_t end;
+	int any_synth;
+	int error;
+
+	*changed = 0;
+	wb_arena_init(&arena, 0U);
+	tokens = NULL;
+	count = 0U;
+	error = css_tokenize(&arena, source->data, source->length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	while (count > 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+	if (count == 0U || css_value_nests_too_deeply(tokens, count)) {
+		wb_arena_release(&arena);
+		return 0;
+	}
+
+	/* Folds constant math spans using the shared values evaluator. */
+	folded = NULL;
+	folded_count = 0U;
+	error = css_math_fold_constants(&arena, tokens, count, &folded, &folded_count);
+	if (error != 0 || folded == tokens) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	any_synth = 0;
+	for (index = 0U; index < folded_count && !any_synth; index++) {
+		if (folded[index].synthesized)
+			any_synth = 1;
+	}
+	if (!any_synth) {
+		wb_arena_release(&arena);
+		return 0;
+	}
+
+	/* Rebuilds the source text, replacing only the synthesized spans. */
+	cursor = 0U;
+	index = 0U;
+	while (error == 0 && index < folded_count) {
+		if (!folded[index].synthesized) {
+			index++;
+			continue;
+		}
+		start = folded[index].source_start;
+		end = folded[index].source_end;
+		if (start > cursor && start <= source->length)
+			error = wb_units_append(out, source->data + cursor, start - cursor);
+		while (error == 0 && index < folded_count && folded[index].synthesized &&
+		       folded[index].source_start == start && folded[index].source_end == end) {
+			error = anchor_append_folded_token(out, &folded[index]);
+			index++;
+		}
+		if (end <= source->length && end > cursor)
+			cursor = end;
+	}
+	if (error == 0 && cursor < source->length)
+		error = wb_units_append(out, source->data + cursor, source->length - cursor);
+	wb_arena_release(&arena);
+	if (error == 0 && (out->length != source->length || memcmp(out->data, source->data, source->length * sizeof(uint16_t)) != 0))
+		*changed = 1;
+	return error;
+}
+
 /*
  * Writes a value with each calc(), min(), max() and clamp() in it, outside
  * strings and url(), simplified as anchor_calc_canonical does.  A value with
@@ -2661,13 +2812,16 @@ anchor_math_all(
 {
 	static const char *const names[] = { "-webkit-calc(", "calc(", "min(", "max(", "clamp(" };
 	static const char *const substituted[] = { "var(", "env(", "attr(", "if(" };
+	struct wb_units folded_source;
 	struct wb_units piece;
 	struct wb_units simplified;
+	const struct wb_units *active;
 	size_t at;
 	size_t close;
 	size_t open;
 	size_t which;
 	uint16_t quote;
+	int folded_changed;
 	int changed;
 	int error;
 
@@ -2680,35 +2834,44 @@ anchor_math_all(
 				return 0;
 		}
 	}
+
+	/* Folds constant math functions before canonicalizing calc(), min(), max(), and clamp(). */
+	wb_units_init(&folded_source);
+	folded_changed = 0;
+	error = anchor_fold_constants(source, &folded_source, &folded_changed);
+	if (error != 0) {
+		wb_units_release(&folded_source);
+		return error;
+	}
+	active = folded_changed ? &folded_source : source;
 	wb_units_init(&piece);
 	wb_units_init(&simplified);
-	error = 0;
 	at = 0;
-	while (error == 0 && at < source->length) {
+	while (error == 0 && at < active->length) {
 		/* A string is copied to its closing quote, a url() to its parenthesis. */
-		quote = source->data[at];
+		quote = active->data[at];
 		open = (size_t)-1;
 		if (quote == '"' || quote == '\'') {
-			for (close = at + 1U; close < source->length && source->data[close] != quote; close++) {
-				if (source->data[close] == '\\')
+			for (close = at + 1U; close < active->length && active->data[close] != quote; close++) {
+				if (active->data[close] == '\\')
 					close++;
 			}
-			close = close < source->length ? close : source->length - 1U;
-			error = wb_units_append(out, source->data + at, close + 1U - at);
+			close = close < active->length ? close : active->length - 1U;
+			error = wb_units_append(out, active->data + at, close + 1U - at);
 			at = close + 1U;
 			continue;
 		}
-		if (at == 0 || !anchor_units_ident(source->data[at - 1U])) {
-			if (anchor_units_match(source, at, "url("))
+		if (at == 0 || !anchor_units_ident(active->data[at - 1U])) {
+			if (anchor_units_match(active, at, "url("))
 				open = at + 3U;
 			for (which = 0; open == (size_t)-1 && which < sizeof(names) / sizeof(names[0]); which++) {
-				if (anchor_units_match(source, at, names[which]))
+				if (anchor_units_match(active, at, names[which]))
 					open = at + strlen(names[which]) - 1U;
 			}
 		}
-		close = open == (size_t)-1 ? (size_t)-1 : anchor_units_close(source, open);
+		close = open == (size_t)-1 ? (size_t)-1 : anchor_units_close(active, open);
 		if (close == (size_t)-1) {
-			error = wb_units_append(out, source->data + at, 1U);
+			error = wb_units_append(out, active->data + at, 1U);
 			at++;
 			continue;
 		}
@@ -2717,8 +2880,8 @@ anchor_math_all(
 		piece.length = 0;
 		simplified.length = 0;
 		changed = 0;
-		error = wb_units_append(&piece, source->data + at, close + 1U - at);
-		if (error == 0 && !anchor_units_match(source, at, "url("))
+		error = wb_units_append(&piece, active->data + at, close + 1U - at);
+		if (error == 0 && !anchor_units_match(active, at, "url("))
 			error = anchor_calc_canonical(&piece, &simplified, &changed);
 		if (error == 0 && changed)
 			error = wb_units_append(out, simplified.data, simplified.length);
@@ -2727,8 +2890,10 @@ anchor_math_all(
 		*handled |= changed;
 		at = close + 1U;
 	}
+	*handled |= folded_changed;
 	wb_units_release(&simplified);
 	wb_units_release(&piece);
+	wb_units_release(&folded_source);
 	if (error != 0)
 		*handled = 0;
 	return error;
