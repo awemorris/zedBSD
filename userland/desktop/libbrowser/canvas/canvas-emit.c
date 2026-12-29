@@ -128,6 +128,33 @@ canvas_emit_fill(
 }
 
 /*
+ * Records a picture drawImage placed, by its pixels and placement (the
+ * surface keeps a record).  Returns 0, or an error when the record cannot
+ * take it (nothing is drawn then; the caller draws it).
+ */
+int
+canvas_emit_placed(
+	struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	const struct img_bitmap *picture,
+	const struct canvas_placement *place)
+{
+	int error;
+
+	/* Into the record, or (out of memory) into the pixels it is drawn into. */
+	error = canvas_log_placed(surface->log, source, picture, place);
+	if (error != 0) {
+		(void)canvas_settle(surface);
+		return error;
+	}
+	wb_stats_add(WB_STAT_CANVAS_QUADS_COUNT, 1);
+	canvas_emit_full(surface);
+
+	/* Succeeded: the record holds the placement. */
+	return 0;
+}
+
+/*
  * Starts a drawing over left..right, top..bottom (which the clip may cut)
  * whose colors are not one: into the pixels it goes as it is, and for a
  * record it is drawn into a transparent picture that large.  Returns 0, or

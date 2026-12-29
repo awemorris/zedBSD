@@ -1176,6 +1176,25 @@ is drawn apart. Where a linear or conic gradient of opaque colors fills the
 whole canvas, the canvas is first filled with black, which starts a record
 there; the gradient covers it.
 
+With the same setting, `drawImage` of a picture that keeps its pixels by a hold
+(an image, a video's frame, an ImageBitmap or a canvas) is recorded as a run
+that holds those pixels and the placement: the part of the picture read, the
+rectangle drawn into and the map between them. Nothing draws into pixels
+another holds, so they stay as they were. This applies where the transform only
+moves, the clip is a box of pixels, the compositing draws on the canvas
+itself, the downscale needs no area averaging, and the part is at most 2048 on
+a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
+drawing directly does. The GPU keeps each part, told apart by the picture's
+serial, the size read and the part, in a place of its own (2048 by 2048,
+16 MiB, made with the first), from frame to frame, and samples it by a shader
+(`canvas-image.frag`) that blends the four nearest texels itself. The columns
+and rows the rectangle covers in part are drawn apart from the middle, so their
+coverage and sample points are the CPU's. A full place is emptied and the
+frame staged again once; a canvas that still does not fit is drawn by the CPU.
+A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
+pictures they are of. A part counts nothing against what a frame sends, as the
+GPU keeps it.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's

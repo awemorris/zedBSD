@@ -1037,7 +1037,7 @@ paint_gpu_settle(
 	struct paint_gpu *gpu)
 {
 	VkImageMemoryBarrier barriers[TEXTURE_BARRIERS];
-	VkImage images[PAINT_GPU_TEXTURES_MAX + 3U + 2U * PAINT_GPU_VIDEOS_MAX];
+	VkImage images[PAINT_GPU_TEXTURES_MAX + 4U + 2U * PAINT_GPU_VIDEOS_MAX];
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
 	size_t first;
@@ -1051,7 +1051,7 @@ paint_gpu_settle(
 	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
 		images[count++] = gpu->atlas;
 	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
-	count += canvas_fresh(gpu, images + count, 2U);
+	count += canvas_fresh(gpu, images + count, 3U);
 	count += video_gpu_fresh(gpu, images + count, 2U * PAINT_GPU_VIDEOS_MAX);
 	if (count == 0)
 		return VK_SUCCESS;
