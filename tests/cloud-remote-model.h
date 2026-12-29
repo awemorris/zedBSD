@@ -51,6 +51,7 @@ struct cl_model_item {
 	int64_t created;
 	int read_only;
 	int unsafe;
+	char url[512];		/* for a document or a shortcut; "": none */
 	int trashed;
 	struct cl_model_history *history;
 	size_t history_count;
@@ -73,7 +74,8 @@ enum cl_model_fault_kind {
 	CL_MODEL_FAULT_CUT_AFTER,
 	CL_MODEL_FAULT_CUT_BEFORE,
 	CL_MODEL_FAULT_CUT_MID,
-	CL_MODEL_FAULT_OUTCOME
+	CL_MODEL_FAULT_OUTCOME,
+	CL_MODEL_FAULT_WRONG_BYTE	/* read: the byte at file offset cut_mid_bytes comes with a bit turned */
 };
 
 /*
@@ -81,7 +83,7 @@ enum cl_model_fault_kind {
  */
 struct cl_model_fault {
 	int active;
-	int op_filter;			/* 0: any, 1: make, 2: content, 3: change, 4: bin, 5: page, 6: item, 7: child */
+	int op_filter;			/* 0: any, 1: make, 2: content, 3: change, 4: bin, 5: page, 6: item, 7: child, 8: read */
 	char target_name[256];		/* "": any */
 	enum cl_model_fault_kind kind;
 	unsigned outcome_kind;
@@ -90,6 +92,7 @@ struct cl_model_fault {
 	uint64_t cut_mid_bytes;
 	int sticky;			/* 0: one-shot, 1: repeats */
 	int64_t advance_mono_ms;
+	int delay_ms;			/* read: waits so long before the first byte; a cancel ends the wait */
 };
 
 /*
@@ -134,6 +137,7 @@ struct cl_model {
 	unsigned bin_count;
 	unsigned page_count;
 	unsigned cut_mid_hits;
+	unsigned read_count;		/* calls of read, whatever came of them */
 
 	int bump_before_last;
 	char bump_target_id[128];
@@ -149,6 +153,7 @@ int cl_model_mkdir(struct cl_model *m, const char *parent, const char *name, cha
 int cl_model_update_file(struct cl_model *m, const char *id, const void *bytes, size_t len, int64_t modified);
 int cl_model_move(struct cl_model *m, const char *id, const char *new_parent, const char *new_name);
 int cl_model_trash(struct cl_model *m, const char *id);
+int cl_model_set_kind(struct cl_model *m, const char *id, unsigned kind, const char *url, int read_only);
 int cl_model_restore(struct cl_model *m, const char *id);
 void cl_model_invalidate_marks(struct cl_model *m);
 
