@@ -178,6 +178,8 @@ static int module_ascii_equal(const char *text, const char *lower);
 static int module_javascript_mime(const struct wb_buffer *type);
 static void module_report(struct page_modules *m, const char *url,
 	int status, const struct js_syntax_error *syntax);
+static int module_worker_add(struct page_modules *m, const char *name, const uint16_t *units, size_t length, struct page_inline_module **made);
+static void module_worker_unloaded(struct page_modules *m, const char *name, int status, const struct js_syntax_error *syntax);
 
 /* Starts the page's ordered parser-inserted module list empty. */
 void
@@ -932,6 +934,138 @@ page_module_run(
 	if (status != 0)
 		return status;
 	return module_run_root(m, url, element);
+}
+
+/*
+ * Loads and runs the module script a worker was given (its text; mime is its
+ * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
+ * *loaded says whether it and all it imports came and linked: when not,
+ * nothing ran, and the console was told why.  An exception of a script is
+ * reported as any other.
+ *
+ * Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int
+page_run_worker_module(
+	struct page *page,
+	const char *url,
+	const uint16_t *units,
+	size_t length,
+	const char *mime,
+	int credentials,
+	int *loaded)
+{
+	struct page_modules *m;
+	struct page_inline_module *entry;
+	struct page_module_ahead *ahead;
+	struct js_syntax_error syntax;
+	struct bind_window *window;
+	struct vm_cover cover;
+	struct wb_buffer type;
+	struct wb_buffer name;
+	struct wb_buffer refusal;
+	int javascript;
+	int linked;
+	int checked;
+	int status;
+
+	/* What the script's imports are fetched with. */
+	*loaded = 0;
+	m = &page->modules;
+	m->import_credentials = credentials;
+	window = modules_window(m);
+
+	/* A script whose type is not JavaScript is no module. */
+	wb_buffer_init(&type);
+	status = wb_buffer_append_string(&type, mime);
+	if (status != 0)
+		return status;
+	javascript = module_javascript_mime(&type);
+	wb_buffer_release(&type);
+	if (!javascript) {
+		wb_buffer_init(&refusal);
+		status = wb_buffer_printf(&refusal,
+		    "Failed to load module script: The server responded with a MIME type of \"%s\", which is not JavaScript.", mime);
+		if (status == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&refusal));
+		wb_buffer_release(&refusal);
+		return status;
+	}
+
+	/* The name the graph gives the root (a local file's by its path). */
+	wb_buffer_init(&name);
+	status = page_resolve_location(url, url, &name);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		if (status == ENOMEM)
+			return status;
+		bind_console(window, BIND_CONSOLE_ERROR, "Failed to load module script: its address does not parse.");
+		return 0;
+	}
+
+	/* The root, whose text the page holds, and the graph. */
+	status = module_worker_add(m, wb_buffer_string(&name), units, length, &entry);
+	if (status == 0)
+		status = module_graph_ensure(m);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		return status;
+	}
+
+	/* What the root imports is fetched together first; the graph is not released while a script runs. */
+	m->busy++;
+	m->ahead_users++;
+	status = module_ahead_root(m, entry);
+	if (status == 0) {
+		ahead = module_ahead_find(m, wb_buffer_string(&name));
+		status = module_ahead_wait(m, &ahead, 1);
+	}
+
+	/* The graph runs; document.write is ignored in it and in the microtasks it leaves. */
+	memset(&syntax, 0, sizeof(syntax));
+	window->ignore_writes++;
+	page->ignore_writes++;
+	if (status == 0) {
+		cover = vm_cover_task_begin(page->heap);
+		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax);
+		vm_cover_task_end(page->heap, cover);
+	}
+	module_ahead_leave(m);
+
+	/* A script's exception is reported as one; a graph that did not load is told to the console only. */
+	if (status == 0) {
+		*loaded = 1;
+	} else if (status != ENOMEM && status != VM_TERMINATED) {
+		linked = 0;
+		if (status == VM_THROWN)
+			linked = js_module_graph_linked(m->graph, wb_buffer_string(&name));
+		if (linked) {
+			*loaded = 1;
+			bind_report_exception(window, modules_realm(m)->exception);
+			modules_realm(m)->exception = VM_VALUE_UNDEFINED;
+		} else {
+			module_worker_unloaded(m, wb_buffer_string(&name), status, &syntax);
+		}
+		status = 0;
+	}
+
+	/* The microtasks the script left. */
+	if (*loaded) {
+		cover = vm_cover_task_begin(page->heap);
+		checked = bind_checkpoint_covered(cover, window);
+		vm_cover_task_end(page->heap, cover);
+		if (checked == ENOMEM || checked == VM_TERMINATED)
+			status = checked;
+	}
+
+	/* The graph has the module now: the root's text is not read again. */
+	wb_units_release(&entry->source);
+	wb_units_init(&entry->source);
+	window->ignore_writes--;
+	page->ignore_writes--;
+	m->busy--;
+	wb_buffer_release(&name);
+	return status;
 }
 
 /* Makes a window's module graph when it has none. */
@@ -2722,6 +2856,92 @@ module_report(
 	if (written == 0)
 		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
+}
+
+/* Saves the root of a worker's module script, whose text the page holds, in the page's list. */
+static int
+module_worker_add(
+	struct page_modules *m,
+	const char *name,
+	const uint16_t *units,
+	size_t length,
+	struct page_inline_module **made)
+{
+	struct page_inline_module *entry;
+	int status;
+
+	*made = NULL;
+	entry = calloc(1, sizeof(*entry));
+	if (entry == NULL)
+		return ENOMEM;
+
+	/* It runs on its own: no document's run of modules counts it. */
+	entry->dynamic = 1;
+	entry->ran = 1;
+	wb_units_init(&entry->source);
+	entry->url = strdup(name);
+	entry->base = strdup(name);
+	status = entry->url != NULL && entry->base != NULL ? 0 : ENOMEM;
+	if (status == 0 && length != 0)
+		status = wb_units_append(&entry->source, units, length);
+	if (status == 0)
+		status = wb_vector_push(&m->scripts, &entry);
+	if (status != 0) {
+		wb_units_release(&entry->source);
+		free(entry->url);
+		free(entry->base);
+		free(entry);
+		return status;
+	}
+
+	/* Succeeded: the list has the root. */
+	*made = entry;
+	return 0;
+}
+
+/*
+ * Tells the console, and no script, why a worker's module script or one of
+ * what it imports did not load (the exception the graph left is taken).
+ */
+static void
+module_worker_unloaded(
+	struct page_modules *m,
+	const char *name,
+	int status,
+	const struct js_syntax_error *syntax)
+{
+	struct wb_buffer text;
+	struct wb_buffer line;
+	struct vm_realm *realm;
+	vm_value reason;
+	size_t mark;
+	int written;
+
+	realm = modules_realm(m);
+	wb_buffer_init(&text);
+	wb_buffer_init(&line);
+
+	/* What was thrown, what did not parse, or why it did not come. */
+	if (status == VM_THROWN) {
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &reason);
+		reason = realm->exception;
+		realm->exception = VM_VALUE_UNDEFINED;
+		written = js_exception_text(realm, reason, &text);
+		vm_pin_leave(realm->heap, mark);
+	} else if (syntax->message[0] != '\0') {
+		written = wb_buffer_printf(&text, "SyntaxError: %s", syntax->message);
+	} else {
+		written = wb_buffer_append_string(&text, wb_os_error_text(status));
+	}
+
+	/* One line of the console's. */
+	if (written == 0)
+		written = wb_buffer_printf(&line, "Failed to load module script %s: %s", name, wb_buffer_string(&text));
+	if (written == 0)
+		bind_console(modules_window(m), BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
+	wb_buffer_release(&text);
 }
 
 /* Tells whether the page can fetch a module ahead through its loader. */

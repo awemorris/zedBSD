@@ -2780,6 +2780,14 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
+/*
+ * Loads and runs the module script a worker was given (its text; mime is its
+ * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
+ * *loaded says whether it and all it imports came and linked: when not,
+ * nothing ran, and the console was told why.  An exception of a script is
+ * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
