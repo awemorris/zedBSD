@@ -156,8 +156,8 @@
         WEAK_MAP_SET(WATCHERS, this, null);
         if (signal !== undefined && SIGNAL_ABORTED(signal)) return;
         watcher = closeWatch(function (cancelable) {
-          return EVENT_TARGET_DISPATCH(self, new SAFE_EVENT('cancel', { __proto__: null, cancelable: cancelable }));
-        }, function () { EVENT_TARGET_DISPATCH(self, new SAFE_EVENT('close')); }, null, null);
+          return native.fire(self, new SAFE_EVENT('cancel', { __proto__: null, cancelable: cancelable }), 'cancel');
+        }, function () { native.fire(self, new SAFE_EVENT('close'), 'close'); }, null, null);
         WEAK_MAP_SET(WATCHERS, this, watcher);
         if (signal !== undefined) EVENT_TARGET_ADD(signal, 'abort', function () { closeDestroy(watcher); }, { __proto__: null, once: true });
       }

@@ -6,8 +6,41 @@
   // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).
   var closePopovers = function (element) { };
-  // activateInvoker(button) shows or hides the popover a clicked button names.
+  // activateInvoker(button) acts for a clicked button: the command it gives its commandfor element, or the popover it names.
   var activateInvoker = function (button) { };
+  // Assigned by dialog.js: carries out a button's command on a dialog (show-modal, close or request-close).
+  var dialogCommand = function (dialog, command, source, value) { };
+  // The ToggleEvent of a popover's or a dialog's change; a plain Event with the two states when the page has put something else
+  // in its name.  One the source button made is composed.
+  function toggleEvent(type, init) {
+    var ev;
+    init.composed = !!init.source;
+    try {
+      ev = new g.ToggleEvent(type, init);
+      if (ev instanceof SAFE_EVENT) return ev;
+    } catch (e) { }
+    ev = new SAFE_EVENT(type, init);
+    ev.oldState = init.oldState;
+    ev.newState = init.newState;
+    ev.source = init.source || null;
+    return ev;
+  }
+  // The toggle event of an element's changes is queued: one for all the changes before it runs.
+  var PENDING_TOGGLE = new SAFE_WEAK_MAP();
+  function toggled(element, from, to, source) {
+    var prev = WEAK_MAP_GET(PENDING_TOGGLE, element);
+    if (prev) {
+      from = prev.oldState;
+      prev.cancelled = true;
+    }
+    var task = { __proto__: null, oldState: from, newState: to, source: source || null, cancelled: false };
+    WEAK_MAP_SET(PENDING_TOGGLE, element, task);
+    QUEUE_MICROTASK(function () {
+      if (task.cancelled) return;
+      if (WEAK_MAP_GET(PENDING_TOGGLE, element) === task) WEAK_MAP_DELETE(PENDING_TOGGLE, element);
+      EVENT_TARGET_DISPATCH(element, toggleEvent('toggle', { __proto__: null, oldState: task.oldState, newState: task.newState, source: task.source }));
+    });
+  }
   if (typeof g.HTMLElement === 'function' && typeof g.ShadowRoot === 'function' && !g.HTMLElement.prototype.showPopover) (function () {
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     var ELEMENT_GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute);
@@ -29,40 +62,14 @@
     var INPUT_FORM_DESC = g.HTMLInputElement ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'form') : null;
     var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
-    var PENDING_TOGGLE = new SAFE_WEAK_MAP();
     var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
-    var TARGET_ELEM = new SAFE_WEAK_MAP();
+    var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
+    var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get);
+    var NAMESPACE_OF = UNCURRY(Object.getOwnPropertyDescriptor(g.Element.prototype, 'namespaceURI').get);
     function open(element) { return ELEMENT_MATCHES(element, ':popover-open'); }
     function need(element) {
       if (kind(element) === null) throw new SAFE_DOM_EXCEPTION('The element has no popover attribute.', 'NotSupportedError');
-    }
-    // The ToggleEvent of a popover's change; a plain Event with the two states when the page has put something else in its name.
-    function toggleEvent(type, init) {
-      var ev;
-      try {
-        ev = new g.ToggleEvent(type, init);
-        if (ev instanceof SAFE_EVENT) return ev;
-      } catch (e) { }
-      ev = new SAFE_EVENT(type, init);
-      ev.oldState = init.oldState;
-      ev.newState = init.newState;
-      ev.source = init.source || null;
-      return ev;
-    }
-    function toggled(element, from, to, source) {
-      var prev = WEAK_MAP_GET(PENDING_TOGGLE, element);
-      if (prev) {
-        from = prev.oldState;
-        prev.cancelled = true;
-      }
-      var task = { __proto__: null, oldState: from, newState: to, source: source || null, cancelled: false };
-      WEAK_MAP_SET(PENDING_TOGGLE, element, task);
-      QUEUE_MICROTASK(function () {
-        if (task.cancelled) return;
-        if (WEAK_MAP_GET(PENDING_TOGGLE, element) === task) WEAK_MAP_DELETE(PENDING_TOGGLE, element);
-        EVENT_TARGET_DISPATCH(element, toggleEvent('toggle', { __proto__: null, oldState: task.oldState, newState: task.newState, source: task.source }));
-      });
     }
     function close(element, source) {
       if (!open(element)) return;
@@ -103,6 +110,8 @@
       for (; node; node = closeFlatParent(node)) {
         if (NODE_KIND(node) !== 1 || !(ELEMENT_MATCHES(node, 'button') || ELEMENT_MATCHES(node, 'input'))) continue;
         target = targetOf(node);
+        if (target && ARRAY_INDEX_OF(listed, target) >= 0 && open(target)) return target;
+        target = ELEMENT_MATCHES(node, 'button') ? commandPopoverOf(node) : null;
         if (target && ARRAY_INDEX_OF(listed, target) >= 0 && open(target)) return target;
       }
       return null;
@@ -181,15 +190,68 @@
         closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
       close(element, source || null);
     }
-    function targetOf(invoker) {
-      var ref = WEAK_MAP_GET(TARGET_ELEM, invoker), id, root;
-      id = ELEMENT_GET_ATTRIBUTE(invoker, 'popovertarget');
+    // The element an invoker's attribute (popovertarget, commandfor) names: the one a property set, or the one of that id.
+    function associated(invoker, name, map) {
+      var ref = WEAK_MAP_GET(map, invoker), id, root;
+      id = ELEMENT_GET_ATTRIBUTE(invoker, name);
       // An element set as the target holds until the attribute it left empty is changed or removed.
       if (ref !== undefined && id === '') return ref && NODE_ROOT(ref) === NODE_ROOT(invoker) ? ref : null;
-      if (ref !== undefined) WEAK_MAP_DELETE(TARGET_ELEM, invoker);
+      if (ref !== undefined) WEAK_MAP_DELETE(map, invoker);
       if (id === null || id === '') return null;
       root = NODE_ROOT(invoker);
       return root && typeof root.getElementById === 'function' ? root.getElementById(id) : null;
+    }
+    function targetOf(invoker) { return associated(invoker, 'popovertarget', TARGET_ELEM); }
+    function commandTargetOf(invoker) { return associated(invoker, 'commandfor', COMMAND_ELEM); }
+    // The command a button's command attribute names: a custom one (--name) as written, a known one in lower case, else ''.
+    function commandOf(invoker) {
+      var v = ELEMENT_GET_ATTRIBUTE(invoker, 'command');
+      if (v === null) return '';
+      if (STRING_SLICE(v, 0, 2) === '--') return v;
+      v = STRING_TO_LOWER_CASE(v);
+      if (v === 'toggle-popover' || v === 'show-popover' || v === 'hide-popover') return v;
+      return v === 'close' || v === 'request-close' || v === 'show-modal' ? v : '';
+    }
+    function popoverCommand(command) { return command === 'toggle-popover' || command === 'show-popover' || command === 'hide-popover'; }
+    // The popover a command button shows or toggles, for light dismiss.
+    function commandPopoverOf(invoker) {
+      var command = commandOf(invoker);
+      return command === 'toggle-popover' || command === 'show-popover' ? commandTargetOf(invoker) : null;
+    }
+    function commandEvent(command, source) {
+      var init = { __proto__: null, command: command, source: source, cancelable: true, composed: true }, ev;
+      try {
+        ev = new g.CommandEvent('command', init);
+        if (ev instanceof SAFE_EVENT) return ev;
+      } catch (e) { }
+      ev = new SAFE_EVENT('command', init);
+      ev.command = command;
+      ev.source = source;
+      return ev;
+    }
+    // A button's command on its commandfor element: the command event, then (unless canceled, or the element was taken out) what
+    // the command does.  A command an element cannot take fires nothing; what the element refuses afterwards is swallowed.
+    function runCommand(button, target) {
+      var command = commandOf(button), custom;
+      if (command === '') return;
+      custom = STRING_SLICE(command, 0, 2) === '--';
+      if (!custom) {
+        if (NAMESPACE_OF(target) !== HTML_NS) return;
+        if (!popoverCommand(command) && !ELEMENT_MATCHES(target, 'dialog')) return;
+      }
+      if (!native.fire(target, commandEvent(command, button), 'command')) return;
+      if (custom || !NODE_CONNECTED(target)) return;
+      try {
+        if (popoverCommand(command)) {
+          if (open(target)) {
+            if (command !== 'show-popover') hideWithSource(target, button);
+          } else if (command !== 'hide-popover') {
+            showWithSource(target, button);
+          }
+        } else {
+          dialogCommand(target, command, button, ELEMENT_HAS_ATTRIBUTE(button, 'value') ? ELEMENT_GET_ATTRIBUTE(button, 'value') : undefined);
+        }
+      } catch (e) { }
     }
     function actionOf(invoker) {
       var v = ELEMENT_GET_ATTRIBUTE(invoker, 'popovertargetaction');
@@ -199,24 +261,29 @@
       }
       return 'toggle';
     }
-    function installInvokerProps(proto) {
-      if (!proto) return;
-      OBJECT_DEFINE_PROPERTY(proto, 'popoverTargetElement', {
+    // An element reference property (popoverTargetElement, commandForElement) kept by its attribute name, with an empty one.
+    function installElementProp(proto, property, name, map, message) {
+      OBJECT_DEFINE_PROPERTY(proto, property, {
         __proto__: null,
-        get: function () { return targetOf(this); },
+        get: function () { return associated(this, name, map); },
         set: function (v) {
           if (v === null || v === undefined) {
-            WEAK_MAP_DELETE(TARGET_ELEM, this);
-            ELEMENT_REMOVE_ATTRIBUTE(this, 'popovertarget');
+            WEAK_MAP_DELETE(map, this);
+            ELEMENT_REMOVE_ATTRIBUTE(this, name);
           } else if (v instanceof g.Element) {
-            ELEMENT_SET_ATTRIBUTE(this, 'popovertarget', '');
-            WEAK_MAP_SET(TARGET_ELEM, this, v);
+            ELEMENT_SET_ATTRIBUTE(this, name, '');
+            WEAK_MAP_SET(map, this, v);
           } else {
-            throw new SAFE_TYPE_ERROR("Failed to set the 'popoverTargetElement' property: value is not an Element.");
+            throw new SAFE_TYPE_ERROR(message);
           }
         },
         configurable: true, enumerable: true
       });
+    }
+    function installInvokerProps(proto) {
+      if (!proto) return;
+      installElementProp(proto, 'popoverTargetElement', 'popovertarget', TARGET_ELEM,
+          "Failed to set the 'popoverTargetElement' property: value is not an Element.");
       OBJECT_DEFINE_PROPERTY(proto, 'popoverTargetAction', {
         __proto__: null,
         get: function () { return actionOf(this); },
@@ -226,7 +293,18 @@
     }
     installInvokerProps(g.HTMLButtonElement && g.HTMLButtonElement.prototype);
     installInvokerProps(g.HTMLInputElement && g.HTMLInputElement.prototype);
-    // The activation of a button after a click that was not canceled (the native calls it once, after the last listener): of an enabled button that submits or resets no form.
+    if (g.HTMLButtonElement) {
+      installElementProp(g.HTMLButtonElement.prototype, 'commandForElement', 'commandfor', COMMAND_ELEM,
+          "Failed to set the 'commandForElement' property on 'HTMLButtonElement': Failed to convert value to 'Element'.");
+      OBJECT_DEFINE_PROPERTY(g.HTMLButtonElement.prototype, 'command', {
+        __proto__: null,
+        get: function () { return commandOf(this); },
+        set: function (v) { ELEMENT_SET_ATTRIBUTE(this, 'command', SAFE_STRING(v)); },
+        configurable: true, enumerable: true
+      });
+    }
+    // The activation of a button after a click that was not canceled (the native calls it once, after the last listener): of an
+    // enabled button that submits or resets no form, its commandfor element's command, else its popovertarget popover.
     activateInvoker = function (el) {
       var type = ELEMENT_GET_ATTRIBUTE(el, 'type'), form, target, action;
       if (ELEMENT_HAS_ATTRIBUTE(el, 'disabled') || ELEMENT_MATCHES(el, ':disabled')) return;
@@ -234,6 +312,13 @@
       if (ELEMENT_MATCHES(el, 'input') && type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image') return;
       form = ELEMENT_MATCHES(el, 'input') ? INPUT_FORM_GET(el) : BUTTON_FORM_GET(el);
       if (type !== 'button' && form !== null) return;
+      if (ELEMENT_MATCHES(el, 'button')) {
+        target = commandTargetOf(el);
+        if (target) {
+          runCommand(el, target);
+          return;
+        }
+      }
       target = targetOf(el);
       if (!target || kind(target) === null) return;
       action = actionOf(el);
