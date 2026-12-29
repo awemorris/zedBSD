@@ -137,6 +137,7 @@ static int module_run_root(struct page_modules *m, const char *url, struct dom_e
 static int module_fetch_response(struct page_modules *m, const char *url, const char *rules, struct net_response *response);
 static int module_hop_rules(struct page_modules *m, const char *url, int trusted, struct wb_buffer *out);
 static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
+static int module_send_fill(struct page_modules *m, const char *url, const char *origin, int credentials, struct wb_buffer *header, struct net_send *send);
 static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
 static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
@@ -153,7 +154,7 @@ static const char *module_base_of(const struct page_modules *m, const char *url)
 static void import_free(struct page_modules *m, struct page_import *import);
 static int import_task_ensure(struct page_modules *m);
 static void module_import_detach(struct page_modules *m, size_t index);
-static int module_import_error(struct page_modules *m, int status, const struct js_syntax_error *syntax);
+static int module_import_error(struct page_modules *m, int status, const struct js_syntax_error *syntax, const char *key);
 static int module_import_run(struct page_modules *m, size_t index);
 static int module_import_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_imports_any(const struct page_modules *m, int coming_only);
@@ -1446,11 +1447,39 @@ static int
 module_import_error(
 	struct page_modules *m,
 	int status,
-	const struct js_syntax_error *syntax)
+	const struct js_syntax_error *syntax,
+	const char *key)
 {
+	struct wb_buffer url;
+	struct wb_buffer message;
+	const char *named;
+	int absolute;
+	int error;
+
+	/* A text that does not parse is a SyntaxError of its own. */
 	if (status == EINVAL && syntax->message[0] != '\0')
 		return vm_throw_error(modules_realm(m), syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
-	return vm_throw_error(modules_realm(m), VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
+
+	/* A local file's path is named by its file: URL. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&message);
+	named = key;
+	error = 0;
+	absolute = wb_os_path_is_absolute(key);
+	if (absolute) {
+		error = net_url_from_file_path(key, &url);
+		if (error == 0)
+			named = wb_buffer_string(&url);
+	}
+
+	/* Anything else is a TypeError that says which module. */
+	if (error == 0)
+		error = wb_buffer_printf(&message, "Failed to fetch dynamically imported module: %s", named);
+	if (error == 0)
+		error = vm_throw_error(modules_realm(m), VM_ERROR_TYPE, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	wb_buffer_release(&url);
+	return error;
 }
 
 /*
@@ -1515,7 +1544,7 @@ module_import_run(
 	if (status == 0)
 		status = vm_promise_resolve(realm, import->promise, namespace_object);
 	else if (status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED)
-		status = module_import_error(m, status, &syntax);
+		status = module_import_error(m, status, &syntax, import->key);
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
@@ -1931,6 +1960,10 @@ module_root_credentials(
 	const struct page_inline_module *entry;
 	size_t index;
 
+	/* A worker whose script asked for them sends them with every import. */
+	if (m->import_credentials == BIND_CREDENTIALS_INCLUDE)
+		return 1;
+
 	for (index = 0; index < m->scripts.count; index++) {
 		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
 		if (entry->external && entry->credentials && strcmp(entry->url, url) == 0)
@@ -2214,7 +2247,7 @@ module_fetch_response(
 	send.keep_kind = 1;
 	status = page_referrer_send(page, m->window, &source, &send);
 	if (status == 0)
-		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, url, &header, &send);
+		status = module_send_fill(m, url, wb_buffer_string(&origin), credentials, &header, &send);
 	if (rules != NULL && rules[0] != '\0') {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = rules;
@@ -2235,6 +2268,43 @@ module_fetch_response(
 	}
 	wb_buffer_release(&origin);
 	return status;
+}
+
+/*
+ * Fills what a module's request from origin (serialized) needs, its Origin
+ * line kept in header: what a CORS script's does, then what the module script
+ * of a worker says of the credentials of its imports, and, in a worker, that
+ * the fetch is one of a worker's.  credentials is what the module's root asked
+ * for.  Returns 0 or ENOMEM.
+ */
+static int
+module_send_fill(
+	struct page_modules *m,
+	const char *url,
+	const char *origin,
+	int credentials,
+	struct wb_buffer *header,
+	struct net_send *send)
+{
+	struct bind_window *window;
+	int status;
+
+	/* A CORS script's request. */
+	status = page_script_cors_fill(origin, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, url, header, send);
+	if (status != 0)
+		return status;
+
+	/* A worker's script that asked for no cookie sends none anywhere. */
+	if (m->import_credentials == BIND_CREDENTIALS_OMIT)
+		send->credentials = NET_CREDENTIALS_OMIT;
+
+	/* A worker's requests say what they are for (Sec-Fetch-Dest: worker). */
+	window = modules_window(m);
+	if (window != NULL)
+		send->worker = window->worker;
+
+	/* Succeeded: the request is filled. */
+	return 0;
 }
 
 /*
@@ -2796,7 +2866,7 @@ module_ahead_request(
 		status = page_referrer_send(m->page, m->window, &referrer, &send);
 	}
 	if (status == 0)
-		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, a->url, &header, &send);
+		status = module_send_fill(m, a->url, wb_buffer_string(&origin), credentials, &header, &send);
 
 	/* A JSON module's redirects are no script's. */
 	if (status == 0 && !a->json)

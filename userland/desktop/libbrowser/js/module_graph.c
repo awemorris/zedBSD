@@ -613,6 +613,27 @@ js_module_graph_has(
 	return 0;
 }
 
+/* Whether the module at a canonical URL is in the graph, loaded and linked with all it imports: a run that failed after that failed in a script. */
+int
+js_module_graph_linked(
+	struct js_module_graph *graph,
+	const char *url)
+{
+	const struct js_module_graph_entry *entry;
+
+	/* A graph never made holds nothing. */
+	if (graph == NULL)
+		return 0;
+
+	/* The entry, and whether its link ended well. */
+	entry = module_graph_find(graph, url, 0);
+	if (entry == NULL || entry->link_state != 2)
+		return 0;
+
+	/* Succeeded: the module is linked. */
+	return 1;
+}
+
 /* Gives the graph the host's way to fetch a JSON module's text. */
 int
 js_module_graph_set_json_fetch(

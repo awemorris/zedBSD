@@ -616,6 +616,8 @@ struct page_modules {
 	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
+	/* What the module script of a worker says of the credentials of its imports (a BIND_CREDENTIALS_*); the same-origin ones for any other. */
+	int import_credentials;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
