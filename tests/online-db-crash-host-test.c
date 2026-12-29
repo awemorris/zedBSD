@@ -1313,10 +1313,14 @@ scenario_p1_compact(
 	char base_path[1024];
 	char dry_dir[512];
 	char dry_path[1024];
+	char dry_pl_dir[512];
+	char dry_pl_path[1024];
 	char live_dir[512];
 	char crash_dir[512];
 	char path[1024];
 	char tag[64];
+	struct stat st_before;
+	struct stat st_after;
 	unsigned char *block;
 	struct ol_db *db;
 	unsigned damaged;
@@ -1348,13 +1352,15 @@ scenario_p1_compact(
 	(void)snprintf(dry_dir, sizeof(dry_dir), "%s/dry", dir);
 	(void)mkdir(dry_dir, 0700);
 	(void)snprintf(dry_path, sizeof(dry_path), "%s/data.db", dry_dir);
+	(void)snprintf(dry_pl_dir, sizeof(dry_pl_dir), "%s/dry_pl", dir);
+	(void)snprintf(dry_pl_path, sizeof(dry_pl_path), "%s/data.db", dry_pl_dir);
 	error = copy_file_raw(base_path, dry_path);
 	if (error != 0) {
 		free(block);
 		return 1;
 	}
 	error = disk_sync_existing_dir(dry_dir);
-	if (error != 0) {
+	if (error != 0 || stat(dry_path, &st_before) != 0) {
 		free(block);
 		return 1;
 	}
@@ -1365,6 +1371,7 @@ scenario_p1_compact(
 		return 1;
 	}
 	disk_reset_controls();
+	st_after = st_before;
 	for (i = 0; i < 3; i++) {
 		memset(block, (int)('a' + i), 128U * 1024U);
 		error = db_put_one(db, "churn", block, 128U * 1024U);
@@ -1373,16 +1380,36 @@ scenario_p1_compact(
 			free(block);
 			return 1;
 		}
+		if (stat(dry_path, &st_after) == 0 && st_after.st_ino != st_before.st_ino)
+			break;
 	}
 	total_pw = g_disk->pwrite_calls;
 	total_fs = g_disk->fsync_calls;
 	ol_db_close(db);
-	if (total_fs < 5 || total_pw < 5) {
+	if (st_after.st_ino == st_before.st_ino) {
 		fprintf(stderr, "crash [p1_compact]: compaction did not trigger (pw=%d fs=%d)\n",
 			total_pw, total_fs);
 		free(block);
 		return 1;
 	}
+
+	/* Immediate power loss right after compaction must keep all 21 keys durable. */
+	if (disk_materialize(dry_pl_dir) != 0) {
+		free(block);
+		return 1;
+	}
+	disk_reset_controls();
+	db = NULL;
+	damaged = 99U;
+	error = ol_db_open(dry_pl_path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0 || db == NULL || damaged != 0U || ol_db_count(db, NULL) != 21U) {
+		fprintf(stderr, "crash [p1_compact_immediate_pl]: err=%d dm=%u count=%zu expected 21\n",
+			error, damaged, db != NULL ? ol_db_count(db, NULL) : 0U);
+		ol_db_close(db);
+		free(block);
+		return 1;
+	}
+	ol_db_close(db);
 
 	/* Tests kill at every compaction stage 1..6 (including after rename and after dir fsync). */
 	for (stage = 1; stage <= 6; stage++) {
@@ -1592,18 +1619,7 @@ verify_damaged_lifecycle(
 		return 1;
 	}
 
-	/* Reopen on live directory must now report damaged = 0. */
-	db = NULL;
-	damaged = 99U;
-	error = ol_db_open(work_path, OL_DB_WRITE, &db, &damaged);
-	if (error != 0 || db == NULL || damaged != 0U) {
-		fprintf(stderr, "crash [%s]: post-done open err=%d damaged=%u expected 0\n", tag, error, damaged);
-		ol_db_close(db);
-		return 1;
-	}
-	ol_db_close(db);
-
-	/* Reopen after power loss must also report damaged = 0. */
+	/* Power loss immediately after ol_db_damage_done (before any reopen) must see damaged = 0. */
 	error = disk_materialize(crash_dir);
 	if (error != 0) {
 		fprintf(stderr, "crash [%s]: post-done materialize err=%d\n", tag, error);
@@ -1615,6 +1631,17 @@ verify_damaged_lifecycle(
 	if (error != 0 || db == NULL || damaged != 0U) {
 		fprintf(stderr, "crash [%s]: post-done crash open err=%d damaged=%u expected 0\n",
 			tag, error, damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* Reopen on live directory must also report damaged = 0. */
+	db = NULL;
+	damaged = 99U;
+	error = ol_db_open(work_path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0 || db == NULL || damaged != 0U) {
+		fprintf(stderr, "crash [%s]: post-done open err=%d damaged=%u expected 0\n", tag, error, damaged);
 		ol_db_close(db);
 		return 1;
 	}
