@@ -11,7 +11,8 @@
   // host.  The arithmetic is that of a 2D affine matrix [a, b, c, d, e, f] in doubles; the float members are rounded
   // to float.  Also the members of SVGTransformList: the list a page holds is a Proxy of the wrapper the engine made,
   // whose indices are the transforms the attribute lists, and its record is in the WeakMap under both.  The attribute's
-  // text is the one truth: the transforms are read again when it changes.
+  // text is the one truth: the transforms are read again when it changes, and a change of the list, of a transform in
+  // it or of that transform's matrix writes it.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -255,6 +256,42 @@
     for (i = 0; i < list.count; i++) list.items[i].list = null;
     list.items = { __proto__: null };
     list.count = 0;
+  }
+
+  // A number as the attribute writes it: six significant digits, without the trailing zeros unless in exponent form.
+  function digits(value) {
+    var text = call(host.toPrecision, value, 6);
+    var number = +text;
+    var size = number < 0 ? -number : number;
+    if (size !== 0 && (size >= 1e6 || size < 1e-6)) return text;
+    return `${number + 0}`;
+  }
+
+  // The text of one transform.
+  function transformText(record) {
+    var m = record.values.m;
+    if (record.type === TYPE_MATRIX)
+      return `matrix(${digits(m[0])} ${digits(m[1])} ${digits(m[2])} ${digits(m[3])} ${digits(m[4])} ${digits(m[5])})`;
+    if (record.type === TYPE_TRANSLATE) return `translate(${digits(m[4])} ${digits(m[5])})`;
+    if (record.type === TYPE_SCALE) return `scale(${digits(m[0])} ${digits(m[3])})`;
+    if (record.type === TYPE_ROTATE) {
+      if (record.cx !== 0 || record.cy !== 0) return `rotate(${digits(record.angle)} ${digits(record.cx)} ${digits(record.cy)})`;
+      return `rotate(${digits(record.angle)})`;
+    }
+    if (record.type === TYPE_SKEWX) return `skewX(${digits(record.angle)})`;
+    return `skewY(${digits(record.angle)})`;
+  }
+
+  // Writes a list to its attribute, removing it when the list is empty.  The text read back is the list's own, so the
+  // transforms stay.
+  function store(list) {
+    var text = null, i;
+    if (list.count > 0) {
+      text = transformText(list.items[0]);
+      for (i = 1; i < list.count; i++) text = `${text} ${transformText(list.items[i])}`;
+    }
+    host.transformWrite(list.wrapper, text);
+    list.text = host.transformText(list.wrapper);
   }
 
   // Reads the list's attribute again when its text changed; the transforms read before leave the list.

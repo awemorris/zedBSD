@@ -129,5 +129,11 @@ int bind_svg_graphics_transform_get(struct vm_realm *realm, vm_value this_value,
  */
 int bind_svg_transforms_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_transforms_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The native of the group "svg-values" that writes a transform list's
+ * attribute (svg-reflect.c): the first argument is the list's object, the
+ * second the text, or null to remove the attribute.
+ */
+int bind_svg_transforms_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif
