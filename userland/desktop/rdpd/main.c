@@ -14,6 +14,7 @@
 #include "userland/desktop/wayland/rdp-headless.h"
 
 #include <arpa/inet.h>
+#include <crypto/crypto.h>
 #include <crypto/evp.h>
 #include <ssl/ssl.h>
 #include <errno.h>
@@ -128,73 +129,104 @@ hex_nibble(char c)
 }
 
 static int
+ntlm_users_scan(
+	const char *wanted_user,
+	uint8_t out_nt_hash[16])
+{
+	FILE *fp;
+	char fbuf[4096];
+	char line[512];
+	int found;
+
+	found = 0;
+	fp = fopen(RDPD_NTLM_USERS_PATH, "r");
+	if (fp == NULL)
+		return 0;
+	(void)setvbuf(fp, fbuf, _IOFBF, sizeof(fbuf));
+	while (fgets(line, (int)sizeof(line), fp) != NULL) {
+		size_t len;
+		char *sep;
+		char *val;
+
+		len = strlen(line);
+		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
+			line[--len] = '\0';
+		if (line[0] == '\0' || line[0] == '#')
+			continue;
+		sep = strchr(line, ':');
+		if (sep == NULL || sep == line)
+			continue;
+		*sep = '\0';
+		val = sep + 1;
+		if (wanted_user == NULL) {
+			if (strstr(line, "+extend") != NULL)
+				continue;
+		} else {
+			if (strcmp(line, wanted_user) != 0)
+				continue;
+		}
+		if (strncmp(val, "ntlm:", 5U) == 0 && strlen(val + 5U) == 32U) {
+			size_t i;
+			int ok;
+
+			ok = 1;
+			for (i = 0U; i < 16U; i++) {
+				int hi;
+				int lo;
+
+				hi = hex_nibble(val[5U + i * 2U]);
+				lo = hex_nibble(val[5U + i * 2U + 1U]);
+				if (hi < 0 || lo < 0) {
+					ok = 0;
+					break;
+				}
+				if (out_nt_hash != NULL)
+					out_nt_hash[i] = (uint8_t)((hi << 4) | lo);
+			}
+			if (ok != 0) {
+				found = 1;
+				break;
+			}
+			if (wanted_user != NULL)
+				break;
+			continue;
+		}
+		if (out_nt_hash != NULL)
+			rdp_ntlm_nt_hash(val, out_nt_hash);
+		found = 1;
+		break;
+	}
+	fclose(fp);
+	OPENSSL_cleanse(line, sizeof(line));
+	OPENSSL_cleanse(fbuf, sizeof(fbuf));
+	if (found == 0 && out_nt_hash != NULL)
+		OPENSSL_cleanse(out_nt_hash, 16U);
+
+	/* Returns 1 when a usable entry (or wanted_user) was found, 0 otherwise. */
+	return found;
+}
+
+static int
 cb_on_ntlm_lookup(
 	void *user,
 	const char *domain,
 	const char *user_name,
 	uint8_t out_nt_hash[16])
 {
-	FILE *fp;
-	char line[512];
-	size_t ulen;
-
 	(void)user;
 	(void)domain;
 	if (user_name == NULL || user_name[0] == '\0')
 		return -1;
 	if (strstr(user_name, "+extend") != NULL) {
-		struct rdpd_client_ctx *ctx = (struct rdpd_client_ctx *)user;
 		if (rdpd_extend_lookup(user_name, out_nt_hash) != 0) {
 			fprintf(stderr, "RDPD: extend lookup failed user=%s\n",
 				user_name);
 			return -1;
 		}
-		ctx->is_extend = 1;
-		ctx->authed = 1;
-		(void)snprintf(ctx->user, sizeof(ctx->user), "%s", user_name);
 		fprintf(stderr, "RDPD: extend lookup ok user=%s\n", user_name);
 		return 0;
 	}
-	ulen = strlen(user_name);
-	fp = fopen(RDPD_NTLM_USERS_PATH, "r");
-	if (fp == NULL)
-		return -1;
-	while (fgets(line, sizeof(line), fp) != NULL) {
-		size_t len = strlen(line);
-		char *sep;
-		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
-			line[--len] = '\0';
-		if (line[0] == '\0' || line[0] == '#')
-			continue;
-		sep = strchr(line, ':');
-		if (sep == NULL)
-			continue;
-		if ((size_t)(sep - line) != ulen ||
-		    strncmp(line, user_name, ulen) != 0)
-			continue;
-		sep++;
-		if (strncmp(sep, "ntlm:", 5U) == 0 && strlen(sep + 5U) == 32U) {
-			size_t i;
-			int ok = 1;
-			for (i = 0U; i < 16U; i++) {
-				int hi = hex_nibble(sep[5U + i * 2U]);
-				int lo = hex_nibble(sep[5U + i * 2U + 1U]);
-				if (hi < 0 || lo < 0) {
-					ok = 0;
-					break;
-				}
-				out_nt_hash[i] = (uint8_t)((hi << 4) | lo);
-			}
-			fclose(fp);
-			return ok ? 0 : -1;
-		}
-		rdp_ntlm_nt_hash(sep, out_nt_hash);
-		memset(line, 0, sizeof(line));
-		fclose(fp);
-		return 0;
-	}
-	fclose(fp);
-	return -1;
+	return ntlm_users_scan(user_name, out_nt_hash) != 0 ? 0 : -1;
 }
 
 /* Authenticates client credentials via passkey and accepts or rejects. */
@@ -220,8 +252,8 @@ cb_on_auth_request(
 			rdp_ntlm_nt_hash(password, got_hash);
 			for (i = 0U; i < 16U; i++)
 				diff |= (uint8_t)(expected_hash[i] ^ got_hash[i]);
-			memset(expected_hash, 0, sizeof(expected_hash));
-			memset(got_hash, 0, sizeof(got_hash));
+			OPENSSL_cleanse(expected_hash, sizeof(expected_hash));
+			OPENSSL_cleanse(got_hash, sizeof(got_hash));
 			if (diff == 0U) {
 				(void)snprintf(ctx->user, sizeof(ctx->user),
 					       "%s", user_name);
@@ -482,7 +514,8 @@ handle_client(
 	memset(&cb, 0, sizeof(cb));
 	cb.send_bytes = cb_send_bytes;
 	cb.on_auth_request = cb_on_auth_request;
-	cb.on_ntlm_lookup = cb_on_ntlm_lookup;
+	if (ntlm_users_scan(NULL, NULL) != 0)
+		cb.on_ntlm_lookup = cb_on_ntlm_lookup;
 	cb.on_connected = cb_on_connected;
 	cb.on_resize = cb_on_resize;
 	cb.on_input_key = cb_on_input_key;
@@ -576,6 +609,7 @@ handle_client(
 					break;
 				}
 				rc = rdp_server_feed(ctx.srv, io_buf, (size_t)n);
+				OPENSSL_cleanse(io_buf, (size_t)n);
 				if (rc != 0) {
 					fprintf(stderr, "RDPD: rdp_server_feed rc=%d\n", rc);
 					ctx.running = 0;
@@ -647,6 +681,7 @@ handle_client(
 	}
 
 	/* Releases session, HID, RDP server, TLS, and socket state. */
+	OPENSSL_cleanse(io_buf, sizeof(io_buf));
 	free(au_buf);
 	rdpd_session_stop(&ctx.sess);
 	rdpd_hid_close(&ctx.hid);
@@ -804,12 +839,12 @@ cmd_has_user(
 		if (line[0] == '\0' || line[0] == '#')
 			continue;
 		if (len > ulen && line[ulen] == ':' && strncmp(line, username, ulen) == 0) {
-			memset(line, 0, sizeof(line));
+			OPENSSL_cleanse(line, sizeof(line));
 			fclose(fp);
 			return 0;
 		}
 	}
-	memset(line, 0, sizeof(line));
+	OPENSSL_cleanse(line, sizeof(line));
 	fclose(fp);
 	return 1;
 }

@@ -1501,7 +1501,9 @@ The server's certificate is judged after the TLS handshake and before the user's
 
 The files are in `~/.config/keiland/`, mode 0600, each written anew and renamed over the old one: `rdp-hosts` (the saved connections) and `rdp-known-hosts` (a line `host:port sha256:<64 hexadecimal digits>` a server). When `rdp-known-hosts` is there but cannot be used, nothing is sent. `rdpd --fingerprint` shows the server's side of the comparison.
 
-Passwords are not saved: the desktop has no store of secrets for its applications to share yet. A connection window keeps its password only to try again, erases it when the server refuses it and when the window goes, and none is taken on the command line (`--password-stdin`) or written to a log. A server that requires Network Level Authentication cannot be connected to yet.
+Passwords are not saved: the desktop has no store of secrets for its applications to share yet. A connection window keeps its password only across a certificate prompt, erases it on every other session end, once frames arrive, and when the window closes, and none is taken on the command line (`--password-stdin`) or written to a log.
+
+Every verified connection follows a fixed order: TLS handshake, certificate verification (`rdp_tls_judge`), CredSSP NLA (when negotiated), and then MCS. No NTLM message or credential is sent until the certificate is verified or explicitly trusted. Within `librdp`, `credssp-client.c` drives the CredSSP v5+ client state machine (verifying the server's public-key binding hash in constant time before sending `TSCredentials`), while `ntlm.c` provides the shared NTLMv2 message codecs, key derivation, and message sealing/unsealing used by both client and server. If the server selects plain TLS without NLA, the client still verifies that the MCS Connect-Response echoes the offered protocols to detect negotiation tampering.
 
 | Shared part | Where | Used by |
 | --- | --- | --- |
