@@ -1947,6 +1947,58 @@ test_mmap_lseek_getdents_ftruncate(void)
 	CHECK(prepare_calls == 0U);
 	check_balanced();
 
+	/* mmap invalid prot or W|X on prepared/delegated file fails before prepare. */
+	reset_world();
+	bind_fd(&outer_file);
+	args[2] = PROT_WRITE | PROT_EXEC;
+	args[3] = MAP_PRIVATE;
+	CHECK(sys_mmap_call(args) == -EACCES);
+	CHECK(prepare_calls == 0U);
+	check_balanced();
+
+	reset_world();
+	bind_fd(&outer_file);
+	args[2] = PROT_READ | 0x40U;
+	args[3] = MAP_PRIVATE;
+	CHECK(sys_mmap_call(args) == -EINVAL);
+	CHECK(prepare_calls == 0U);
+	check_balanced();
+
+	/* mmap prepare failure drops outer file reference and maps EAGAIN to EIO. */
+	reset_world();
+	bind_fd(&outer_file);
+	prepare_fail_on_call = 1U;
+	prepare_fail_error = ETIMEDOUT;
+	args[2] = PROT_READ;
+	args[3] = MAP_PRIVATE;
+	CHECK(sys_mmap_call(args) == -ETIMEDOUT);
+	CHECK(prepare_calls == 1U);
+	CHECK(vm_map_calls == 0U);
+	check_balanced();
+
+	reset_world();
+	bind_fd(&outer_file);
+	prepare_fail_on_call = 1U;
+	prepare_fail_error = EAGAIN;
+	args[2] = PROT_READ;
+	args[3] = MAP_PRIVATE;
+	CHECK(sys_mmap_call(args) == -EIO);
+	CHECK(prepare_calls == 1U);
+	CHECK(vm_map_calls == 0U);
+	check_balanced();
+
+	/* read prepare returning EAGAIN is normalized to EIO. */
+	reset_world();
+	bind_fd(&outer_file);
+	prepare_fail_on_call = 1U;
+	prepare_fail_error = EAGAIN;
+	args[0] = STUB_FD_NUM;
+	args[1] = 0x10000000U;
+	args[2] = 64U;
+	CHECK(sys_read_call(args) == -EIO);
+	CHECK(prepare_calls == 1U);
+	check_balanced();
+
 	/* lseek enters inner with FILE_PREPARE_NONE (0 prepare calls). */
 	reset_world();
 	bind_fd(&outer_file);

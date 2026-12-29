@@ -254,6 +254,8 @@ struct system_machine_listener {
 	void (*login_language)(void *data, struct wl_proxy *proxy, const char *code);
 	void (*result)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 	void (*mount)(void *data, struct wl_proxy *proxy, const char *path, const char *type);
+	void (*time_zone)(void *data, struct wl_proxy *proxy, const char *name);
+	void (*install)(void *data, struct wl_proxy *proxy, const char *release, uint32_t flags);
 };
 
 /* The listener of kl_system_bluetooth_v1's events (ws143-p006), in their order. */
@@ -338,6 +340,10 @@ static void system_machine_user(void *data, struct wl_proxy *proxy, const char *
 static void system_machine_login_language(void *data, struct wl_proxy *proxy, const char *code);
 static void system_machine_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 static void system_machine_mount(void *data, struct wl_proxy *proxy, const char *path, const char *type);
+static void system_machine_time_zone(void *data, struct wl_proxy *proxy, const char *name);
+static void system_machine_install(void *data, struct wl_proxy *proxy, const char *release, uint32_t flags);
+static int system_timezone_valid(const char *name);
+static int system_install_release_valid(const char *release);
 static void system_bluetooth_state(void *data, struct wl_proxy *proxy, uint32_t reachable, uint32_t state, uint32_t flags, uint32_t features, const char *address, const char *name);
 static void system_bluetooth_device(void *data, struct wl_proxy *proxy, const char *address, uint32_t type, const char *name, uint32_t kind, uint32_t flags, int32_t battery, int32_t rssi);
 static void system_bluetooth_done(void *data, struct wl_proxy *proxy, uint32_t serial);
@@ -522,7 +528,9 @@ static const struct system_machine_listener system_machine_listener = {
 	system_machine_user,
 	system_machine_login_language,
 	system_machine_result,
-	system_machine_mount
+	system_machine_mount,
+	system_machine_time_zone,
+	system_machine_install
 };
 
 /* Bluetooth's object's callbacks (ws143-p006). */
@@ -2823,6 +2831,11 @@ kl_system_machine_query(
 	if ((what & KL_MACHINE_MOUNTS) != 0U && system->manager_version < KL_SYSTEM_SINCE_MOUNTS)
 		return ENOTSUP;
 
+	/* The time zone and install state, from a compositor that reads them. */
+	if ((what & (KL_MACHINE_TIME_ZONE | KL_MACHINE_INSTALL)) != 0U &&
+	    system->manager_version < KL_SYSTEM_SINCE_MACHINE_INSTALL)
+		return ENOTSUP;
+
 	/* Sent with the application's next flush. */
 	number = system_number(system, request);
 	wl_proxy_marshal(system->machine, KL_SYSTEM_MACHINE_QUERY, number, (uint32_t)what);
@@ -2871,6 +2884,10 @@ kl_system_machine_serial(
 		return system->view.machine_serials[3];
 	case KL_MACHINE_MOUNTS:
 		return system->view.machine_serials[4];
+	case KL_MACHINE_TIME_ZONE:
+		return system->view.machine_serials[5];
+	case KL_MACHINE_INSTALL:
+		return system->view.machine_serials[6];
 	default:
 		break;
 	}
@@ -2996,6 +3013,60 @@ kl_system_machine_mounts(
 
 	/* Succeeded: the mounts copied. */
 	return count;
+}
+
+/*
+ * Copies the system's time zone of the last answer (Olson name, or ""
+ * when none is set).
+ */
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	size_t length;
+
+	/* A system and the room. */
+	if (system == NULL || name == NULL || size == 0U)
+		return EINVAL;
+
+	/* Never answered. */
+	if ((system->view.machine_known & KL_MACHINE_TIME_ZONE) == 0U)
+		return ENOENT;
+
+	/* A name that does not fit is not cut. */
+	length = strlen(system->view.machine_time_zone);
+	if (length + 1U > size) {
+		name[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: the time zone name. */
+	memcpy(name, system->view.machine_time_zone, length + 1U);
+	return 0;
+}
+
+/*
+ * Copies the installed release tag and install medium flag of the last
+ * answer.
+ */
+int
+kl_system_machine_install(
+	const struct kl_system *system,
+	struct kl_machine_install *install)
+{
+	/* A system and the room. */
+	if (system == NULL || install == NULL)
+		return EINVAL;
+
+	/* Never answered. */
+	if ((system->view.machine_known & KL_MACHINE_INSTALL) == 0U)
+		return ENOENT;
+
+	/* Succeeded: the release tag and flags. */
+	*install = system->view.machine_install;
+	return 0;
 }
 
 /*
@@ -7014,6 +7085,129 @@ system_machine_mount(
 
 	/* Kept until the answer's result. */
 	system_view_machine_mount(&system->view, &mount);
+}
+
+/* The system's time zone of the answer being received. */
+static void
+system_machine_time_zone(
+	void *data,
+	struct wl_proxy *proxy,
+	const char *name)
+{
+	struct kl_system *system;
+	int valid;
+
+	UNUSED_PARAMETER(proxy);
+
+	/* An invalid or overlong name is treated as empty. */
+	system = data;
+	valid = system_timezone_valid(name);
+	if (!valid)
+		name = "";
+
+	/* Kept until the answer's result. */
+	system_view_machine_time_zone(&system->view, name);
+}
+
+/* The installed release tag and install medium flag of the answer being received. */
+static void
+system_machine_install(
+	void *data,
+	struct wl_proxy *proxy,
+	const char *release,
+	uint32_t flags)
+{
+	struct kl_machine_install install;
+	struct kl_system *system;
+	int valid;
+
+	UNUSED_PARAMETER(proxy);
+
+	/* An invalid or overlong release tag is treated as empty. */
+	system = data;
+	memset(&install, 0, sizeof(install));
+	valid = system_install_release_valid(release);
+	if (valid)
+		system_view_copy(install.release, sizeof(install.release), release);
+	install.flags = flags & KL_SYSTEM_MACHINE_INSTALL_MEDIUM;
+
+	/* Kept until the answer's result. */
+	system_view_machine_install(&system->view, &install);
+}
+
+/* Reports whether a time zone name matches the Olson name rules. */
+static int
+system_timezone_valid(
+	const char *name)
+{
+	size_t length;
+	size_t index;
+	char character;
+
+	/* Must be non-empty and fit within KL_MACHINE_TIME_ZONE_MAX with NUL. */
+	if (name == NULL)
+		return 0;
+	length = strlen(name);
+	if (length == 0U || length >= KL_MACHINE_TIME_ZONE_MAX)
+		return 0;
+
+	/* Not an absolute path, and not an option. */
+	if (name[0] == '/' || name[0] == '-')
+		return 0;
+
+	/* Each byte must be a letter, a digit, or one of the four allowed marks. */
+	for (index = 0U; index < length; index++) {
+		character = name[index];
+		if (character >= 'a' && character <= 'z')
+			continue;
+		if (character >= 'A' && character <= 'Z')
+			continue;
+		if (character >= '0' && character <= '9')
+			continue;
+		if (character == '/' || character == '_' || character == '+' || character == '-')
+			continue;
+
+		/* A byte the name may not hold. */
+		return 0;
+	}
+
+	/* No parent directory step. */
+	if (strstr(name, "..") != NULL)
+		return 0;
+
+	/* No empty component. */
+	if (strstr(name, "//") != NULL)
+		return 0;
+
+	/* Valid Olson name. */
+	return 1;
+}
+
+/* Reports whether an installed release tag fits and contains only printable ASCII. */
+static int
+system_install_release_valid(
+	const char *release)
+{
+	size_t length;
+	size_t index;
+	unsigned char byte;
+
+	/* Must be non-empty and fit within the release field with its NUL. */
+	if (release == NULL)
+		return 0;
+	length = strlen(release);
+	if (length == 0U || length >= KL_SYSTEM_MACHINE_RELEASE_MAX)
+		return 0;
+
+	/* Rejects control characters and DEL. */
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)release[index];
+		if (byte < 0x20U || byte == 0x7fU)
+			return 0;
+	}
+
+	/* Valid release tag. */
+	return 1;
 }
 
 /* Keeps the snapshot's descriptor of a request under way; one of no request under way is closed. */

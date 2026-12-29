@@ -748,7 +748,7 @@ storage_key_string(
 		wb_units_release(&units);
 		return status;
 	}
-	*name = vm_string_from_units(heap, units.data, units.length);
+	*name = vm_string_fixed_units(heap, units.data, units.length);
 	wb_units_release(&units);
 	if (*name == NULL)
 		return ENOMEM;

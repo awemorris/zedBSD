@@ -258,8 +258,7 @@ main(
 	se_ui_init(&main_app, &main_text, options.page);
 	se_fields_set_scale(main_window.scale);
 
-	/* Whether the Welcome offers the installer (the system runs from its install image), read once. */
-	main_app.install_offered = se_install_offered();
+	/* Starts the Welcome when requested (install availability arrives from the desktop). */
 	if (options.welcome)
 		se_welcome_start(&main_app);
 

@@ -27,13 +27,20 @@
 
 /* Trace declarations are required by the cell-type initializers below. */
 static void function_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void function_visit_stale(struct vm_visitor *visitor, struct vm_cell *cell);
+#endif
 static void function_env_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void function_import_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void function_script_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
-	"function", function_trace, NULL, VM_CELL_SIZED
+#if VM_HEAP_NEW
+	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, NULL, function_visit_stale, NULL
+#else
+	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
@@ -664,6 +671,30 @@ vm_function_call_from(
 	vm_segment_enter(agent, cover, name, &call);
 	status = function_call(realm, callee, this_value, args, count, result);
 	vm_segment_leave(agent, &call);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has what the function returned. */
+	return 0;
+}
+
+/*
+ * Calls a function from the engine's own bytecode or JIT instruction paths,
+ * which hold no unpinned fixed cell across the call, without altering the
+ * caller's cover or uncovered call count.
+ */
+int
+vm_function_call_engine(
+	struct vm_realm *realm,
+	const vm_value *callee,
+	const vm_value *this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = function_call(realm, callee, this_value, args, count, result);
 	if (status != 0)
 		return status;
 
@@ -1477,6 +1508,7 @@ vm_natives_trace(
 {
 	struct vm_native_frame *frame;
 	unsigned index;
+#if !VM_HEAP_NEW
 	int strict;
 
 	/* Only the programs of that test have the switch. */
@@ -1485,9 +1517,18 @@ vm_natives_trace(
 	if (heap->move_blind != 0U)
 		strict = 1;
 #endif
+#endif
 
 	/* Each native, innermost first. */
 	for (frame = realm->natives; frame != NULL; frame = frame->outer) {
+#if VM_HEAP_NEW
+		/* The new heap moves cells out of native frame slots directly. */
+		VM_HEAP_VISIT_FIELD(heap, frame->function);
+		vm_heap_visit_value(heap, &frame->this_value);
+		for (index = 0; index < frame->count; index++)
+			vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&frame->args[index]);
+		vm_heap_visit_value(heap, frame->result);
+#else
 		/* The test's way. */
 		if (strict) {
 			VM_HEAP_VISIT_FIELD(heap, frame->function);
@@ -1502,6 +1543,7 @@ vm_natives_trace(
 		for (index = 0; index < frame->count; index++)
 			vm_heap_mark_value(heap, frame->args[index]);
 		vm_heap_mark_value(heap, *frame->result);
+#endif
 	}
 }
 
@@ -1715,6 +1757,21 @@ function_trace(
 	/* Succeeded: the function's owned graph was marked. */
 	return;
 }
+
+#if VM_HEAP_NEW
+/* Visits what a stale function still answers for: its closure environment, which a running frame may read. */
+static void
+function_visit_stale(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct vm_function *function;
+
+	function = (struct vm_function *)cell;
+	if (function->env != NULL)
+		VM_HEAP_VISIT_FIELD(visitor->heap, function->env);
+}
+#endif
 
 /* Marks the URLs a source metadata cell holds. */
 static void

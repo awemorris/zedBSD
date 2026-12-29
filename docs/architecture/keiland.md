@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -438,6 +442,10 @@ How each system carries them out:
   dispatch.
 - A window hears a drag of any type when it accepts `KL_DROP_ANY`
   (`KL_VERSION` 136); it then answers for the ones it does not take.
+  The names of every type the drag offers are told
+  (`kl_window_drop_offer_types`, `KL_VERSION` 137), and what was dropped is
+  read by one of them (`kl_window_receive_drop_type`), several in turn; all the
+  reads of one drop wait five seconds together for the source.
 
 #### The clipboard in the browser engine
 
@@ -555,10 +563,9 @@ which would say that the person had refused or closed the question.
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
-  the user's edits of the document's text controls, whatever has the focus,
-  and fire `input` but no `beforeinput`. An editing host's edits are not in
-  that history, so they do nothing while the newest edit of the document was
-  in a host (the keys, while a host has the focus).
+  the user's edits of the document's text controls and editing hosts, whatever
+  has the focus, and fire `input` but no `beforeinput`. The edits of both go
+  into one list, so the newest is taken back first.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -624,7 +631,14 @@ which would say that the person had refused or closed the question.
   letter at the key's place, without Shift) put bold, italic and underline on
   what is selected, with `beforeinput` and `input` of `formatBold`,
   `formatItalic` and `formatUnderline`. A host of plain text, a `<textarea>`
-  and an `<input>` are left alone. A caret alone changes nothing.
+  and an `<input>` are left alone. At a caret the key changes nothing in the
+  DOM: the format is held for what is typed next.
+- **The held format.** It goes on the text typed next, an input method's
+  composition from its first character, and follows the caret onto a new
+  line. Text that is deleted, cut or typed over holds the format of its first
+  shown character (bold, italic, underline, strike-through; no color, class or
+  link). It is forgotten when anything else moves or sets the selection, and by
+  the next edit that does not carry it on.
 - **On or off.** The format is taken off when all the selected text already
   shows it, and put on otherwise; the elements are those of Chromium (`<b>`,
   `<i>`, `<u>`, `<strike>`), and a style that makes text bold or italic from a
@@ -632,8 +646,14 @@ which would say that the person had refused or closed the question.
 - **One edit, one step.** The DOM is changed only by the three recorded
   functions (`put`, `pull`, `write`); an element whose attributes would change
   is replaced by a changed copy, so that one undo takes one formatting back.
-- **Where.** `bind/prelude/editing-format.js` holds the edit;
-  `page/editing.c` turns the keys into it.
+- **For scripts.** `execCommand` of `bold`, `italic`, `underline`,
+  `strikeThrough`, `insertParagraph` and `insertLineBreak` fires no
+  `beforeinput`, only `input`, and that only when the DOM changed.
+  `queryCommandState` answers for all of the selected text (`queryCommandIndeterm`
+  says that only a part has the format); at a caret it answers with the held
+  format, or with the one around the caret.
+- **Where.** `bind/prelude/editing-format.js` holds the edit, the held format
+  and what the queries ask; `page/editing.c` turns the keys into it.
 
 #### The clipboard in the title bar's field
 
@@ -687,6 +707,12 @@ protocol is involved.
   the primary selection, whoever holds them (a drag's data still goes where it
   is dropped). No paste happens while the lock screen, the login screen or App
   Home takes the keys.
+- **A reader that closes early**: when the program that receives the
+  compositor's text closes its pipe before reading it all, only that write
+  ends and the compositor goes on. At start the compositor gives SIGPIPE a
+  handler that does nothing, so the write fails with EPIPE; it does not ignore
+  the signal, which the programs it starts would inherit, and leaves a signal
+  already ignored as it is.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
@@ -712,6 +738,19 @@ it, canceling `mousemove` does not.
   looked at first, then those of what holds it, then the whole document. A
   point above a line goes to its start and one below it to its end. A drag
   outside the view is taken to the view's edge.
+- **Scrolling while dragging**: a drag held in the belt at an edge (20px
+  inside it, a quarter of a small box), or beyond the edge, scrolls about
+  every 16ms by as many pixels as the pointer is past the belt's inner edge,
+  and the selection reaches the text now under the pointer. The innermost
+  scroller around the press (an element the person may scroll, then a frame's
+  page) that can move that way and that the pointer is past moves first, then
+  the ones around it, the page last; an axis whose overflow is hidden does not
+  move, and the page scrolls only up and down. A press near an edge that has
+  not moved, or one waiting inside the selection, scrolls nothing. It stops at
+  the release, when the pointer leaves the belts, when nothing can move, or
+  when the page changes or empties the selection. The page hears `scroll` and
+  `scrollend` as for the person's scroll. A frame of another agent scrolls
+  only its own page.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
   before or after a host or a shadow host it would end in; one that began in a
@@ -741,8 +780,8 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback; the system
   is told of a copy either way. The window accepts dropped text for this
   only: another program's drag, a dragged picture and another tab's page are
-  refused. The page gets no drag events (no `dragstart`, `dragover` or
-  `drop`).
+  refused. The page hears `dragstart` (canceled, a new selection begins) and
+  `dragend`, but no event of the drag's way yet.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
@@ -873,7 +912,7 @@ compositor is a complete, maintainable desktop on Linux and on a non-Linux
 POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 
 The backend covers every area where the systems differ: the network, sound,
-power, the seat and session, input devices, the display and the GPU buffers.
+power, the seat and session, input devices, the display, shared memory and the GPU buffers.
 
 ## Where libkeiland runs
 
@@ -1165,6 +1204,85 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: PDF documents
+
+A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
+is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
+`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
+is fixed markup, with nothing of the PDF, its name or its title in it, and it
+has an origin of its own, so the page around it cannot read what it shows.
+
+Each document has one client, one thread and one reader process, `keiland-pdf`
+(`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
+The page's thread never waits for the reader: it puts requests on a list and
+takes answers off one.
+
+A reader is started only for a document that shows. The browser keeps the
+document's bytes in its own memory and sends them down a pipe each time a
+reader starts. The pixels come back in a shared file of two slots, and the
+browser copies them out before it uses them.
+
+A client is let go at four places:
+
+- its frame is removed, or shows something else;
+- the page is destroyed;
+- the page is put away for going back (only the reader ends; the bytes stay);
+- the document is collected.
+
+What is left to do after that is done by the client's thread, and the page does
+not wait for it. Only the end of the browser waits, at most 2 seconds.
+
+The limits (`pdf/pdf-client.c`):
+
+| What | Limit |
+| --- | --- |
+| One file | the smaller of 256 MiB and a third of a reader's memory |
+| All documents' bytes | an eighth of the machine's memory, at most 512 MiB |
+| A reader's memory | an eighth of the machine's memory, from 256 MiB to 1 GiB |
+| Readers at once | as many as fit in a quarter of the memory, 1 to 4; 3 for one page |
+| Time to open | 30 seconds |
+| Time for one request | 20 seconds |
+| CPU time of a reader | 600 seconds |
+| Restarts of a document | 2 |
+| Pages shown | 100,000 |
+
+A page a reader was drawing when it died, or was ended for being too slow, is
+left white with a note, and a new reader draws the others. The document is
+given up, with one line that says why, when the reader says it cannot be shown,
+when a reader fails while opening it or reading its page sizes, or when a third
+reader fails while drawing it. A reader that used up its CPU time is replaced
+without being counted.
+
+A password is typed into a field of the viewer. The browser wipes its copy once
+it is written to the reader and does not remember it, so it is asked for again
+when a new reader opens the document. It is not written to the log (see
+[Typed text in logs](#typed-text-in-logs)).
+
+## libbrowser: transform lists of SVG elements
+
+The text of the `transform` (`patternTransform`, `gradientTransform`)
+attribute is the truth. The lists and their `SVGTransform` objects are kept by
+the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
+the attribute again only when its text changed. A change of a list, of a
+transform in it or of its matrix writes the whole attribute, so it goes the
+ordinary way of a DOM change. An `animVal` list is read-only.
+
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
+- The type is decided as for an iframe (`page_document_choose`); only a picture
+  is left to the page's picture table. Data of a type that is not shown is
+  `error` for an object, which shows its fallback content; an `<embed>` with a
+  `src` keeps an empty box of 300 by 150.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
@@ -1455,7 +1573,8 @@ one piece over process separation, so that the keyboard, the windows and the
 gestures share one notion of where a finger is.
 
 The input method is one program (`keiland-ime`) that the compositor starts
-and supervises. It speaks the standard `zwp_input_method_v2` and virtual
+and supervises. What it set and had not committed is thrown away when its
+connection or its input method object goes. It speaks the standard `zwp_input_method_v2` and virtual
 keyboard protocols, and applications receive text through the standard
 `zwp_text_input_v3`. Standard Wayland input methods are built around a
 hardware keyboard. They make touch input hard to do well, in particular
@@ -1485,6 +1604,11 @@ does not know it. libkeiland's widgets tell the field's text, Text Editor the
 cursor's line, the browser the page's field and the compositor its own fields.
 The terminal tells the commits made in a row, and only while nothing was typed
 or pasted after them, because it does not know the shell's line.
+
+When part of a spelling is deleted (the small ya of *kya*), F9 and F10 write
+the characters left of it as their kana, not with letters that stood for the
+deleted part too. A note a learned SKK candidate carries (`word;note`) stays
+in the file; the candidate shows and commits the word alone.
 
 A commit or a deletion from the input method is answered: after its field has
 taken it, the application tells the text once more, even when it did not change

@@ -160,6 +160,8 @@ const char css_user_agent_sheet[] =
 	"input[type=range]:disabled { background-color: transparent; color: #c5c5c5; }\n"
 	"input[type=color] { width: 50px; height: 27px; padding: 1px 2px; border: 1px solid light-dark(#767676, #858585);"
 	" background-color: ButtonFace; box-sizing: border-box; cursor: default; }\n"
+	"input[type=file] { padding: 0; border: none; background-color: transparent; }\n"
+	"input[type=file]:disabled { color: light-dark(rgb(84, 84, 84), rgb(170, 170, 170)); }\n"
 	"input[type=file], input[type=date], input[type=datetime-local],"
 	" input[type=month], input[type=week], input[type=time] { cursor: default; }\n"
 	"input[type=date], input[type=datetime-local], input[type=month], input[type=week], input[type=time] {"

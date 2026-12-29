@@ -36,26 +36,39 @@
 #define MACHINE_REFRESH_MS	2000U
 #define MACHINE_WANTED_MS	3000U
 
+/* Parts queried apart from the original four so an older compositor keeps answering the earlier ones. */
+#define MACHINE_ADDED_PARTS	(KL_MACHINE_TIME_ZONE | KL_MACHINE_INSTALL)
+
 /* The parts by their slots, as kl_system_machine_query names them. */
-static const unsigned machine_bits[SE_MACHINE_PARTS] = { KL_MACHINE_ABOUT, KL_MACHINE_FILESYSTEMS, KL_MACHINE_USERS, KL_MACHINE_LOGIN_LANGUAGE };
+static const unsigned machine_bits[SE_MACHINE_PARTS] = {
+	KL_MACHINE_ABOUT,
+	KL_MACHINE_FILESYSTEMS,
+	KL_MACHINE_USERS,
+	KL_MACHINE_LOGIN_LANGUAGE,
+	KL_MACHINE_TIME_ZONE,
+	KL_MACHINE_INSTALL
+};
 
 static unsigned machine_due(const struct se_app *app, uint64_t now);
 static uint32_t machine_query(struct se_app *app, unsigned parts, uint64_t now);
+static uint32_t machine_query_group(struct se_app *app, unsigned parts, uint64_t now);
 static void machine_copy_about(struct se_app *app);
 static int machine_copy_filesystems(struct se_app *app);
+static void machine_copy_install(struct se_app *app);
 static int machine_volume_same(const struct se_volume *volume, const struct kl_machine_filesystem *filesystem);
 
 /*
  * Asks for what Settings shows from its start: About's names, the users
- * (the Welcome's and Sharing's name, the administrator's cards) and the
- * login screen's language.
+ * (the Welcome's and Sharing's name, the administrator's cards), the
+ * login screen's language, the time zone, and the install state.
  */
 void
 se_machine_open(
 	struct se_app *app)
 {
 	/* The parts every page may need, asked at once. */
-	se_machine_want(app, KL_MACHINE_ABOUT | KL_MACHINE_USERS | KL_MACHINE_LOGIN_LANGUAGE);
+	se_machine_want(app, KL_MACHINE_ABOUT | KL_MACHINE_USERS | KL_MACHINE_LOGIN_LANGUAGE |
+			     KL_MACHINE_TIME_ZONE | KL_MACHINE_INSTALL);
 }
 
 /*
@@ -96,6 +109,11 @@ se_machine_ask_now(
 	/* Not offered: nothing is asked. */
 	offered = se_machine_offered(app);
 	if (!offered)
+		return 0;
+
+	/* Parts the compositor refused as unsupported are not asked again. */
+	parts &= ~app->machine.unsupported;
+	if (parts == 0U)
 		return 0;
 
 	/* The query, whatever waits. */
@@ -203,9 +221,18 @@ se_machine_follow(
 			se_users_copy(app);
 			app->dirty = 1;
 			break;
-		default:
+		case KL_MACHINE_LOGIN_LANGUAGE:
 			se_languages_copy(app);
 			app->dirty = 1;
+			break;
+		case KL_MACHINE_TIME_ZONE:
+			se_timezone_copy(app);
+			app->dirty = 1;
+			break;
+		case KL_MACHINE_INSTALL:
+			machine_copy_install(app);
+			break;
+		default:
 			break;
 		}
 	}
@@ -231,10 +258,12 @@ se_machine_result(
 		if (app->machine.asked[slot] != request || request == 0U)
 			continue;
 
-		/* The slot is free again, and remembers a failure. */
+		/* The slot is free again, and remembers an unsupported or failed part. */
 		app->machine.asked[slot] = 0U;
 		app->machine.failed_ms[slot] = 0U;
-		if (error != 0)
+		if (error == ENOTSUP)
+			app->machine.unsupported |= machine_bits[slot];
+		else if (error != 0)
 			app->machine.failed_ms[slot] = app->now;
 		ours = 1;
 	}
@@ -320,8 +349,10 @@ se_machine_wait(
 			continue;
 		}
 
-		/* A part not wanted is never due. */
+		/* A part not wanted or unsupported is never due. */
 		if ((machine->wanted & machine_bits[slot]) == 0U)
+			continue;
+		if ((machine->unsupported & machine_bits[slot]) != 0U)
 			continue;
 
 		/* A failed part: when it is asked again. */
@@ -393,12 +424,14 @@ machine_due(
 	if (!offered)
 		return 0U;
 
-	/* Each part wanted and free. */
+	/* Each part wanted, supported, and free. */
 	machine = &app->machine;
 	due = 0U;
 	for (slot = 0; slot < SE_MACHINE_PARTS; slot++) {
 		bit = machine_bits[slot];
-		if ((machine->wanted & bit) == 0U || machine->asked[slot] != 0U)
+		if ((machine->wanted & bit) == 0U ||
+		    (machine->unsupported & bit) != 0U ||
+		    machine->asked[slot] != 0U)
 			continue;
 
 		/* A failed part waits a little before it is asked again. */
@@ -424,9 +457,37 @@ machine_due(
 	return due;
 }
 
-/* Asks for parts; returns the request's number, or 0 when it could not be asked. */
+/* Asks for parts in separate queries for the older and newer sets; returns the last request number, or 0. */
 static uint32_t
 machine_query(
+	struct se_app *app,
+	unsigned parts,
+	uint64_t now)
+{
+	unsigned legacy;
+	unsigned added;
+	uint32_t request;
+	uint32_t second;
+
+	/* Keeps the newer parts in a separate query so an older compositor keeps answering the earlier ones. */
+	legacy = parts & ~MACHINE_ADDED_PARTS;
+	added = parts & MACHINE_ADDED_PARTS;
+	request = 0U;
+	if (legacy != 0U)
+		request = machine_query_group(app, legacy, now);
+	if (added != 0U) {
+		second = machine_query_group(app, added, now);
+		if (second != 0U)
+			request = second;
+	}
+
+	/* Reports a request number when any query was sent. */
+	return request;
+}
+
+/* Asks for one group of parts; returns the request's number, or 0 when it could not be asked. */
+static uint32_t
+machine_query_group(
 	struct se_app *app,
 	unsigned parts,
 	uint64_t now)
@@ -437,6 +498,11 @@ machine_query(
 
 	/* The query. */
 	error = kl_system_machine_query(app->system, parts, &request);
+	if (error == ENOTSUP) {
+		app->machine.unsupported |= parts;
+		se_log("MACHINE unsupported parts=%u", parts);
+		return 0;
+	}
 	if (error != 0) {
 		se_log("MACHINE query parts=%u errno=%d", parts, error);
 		return 0;
@@ -485,6 +551,32 @@ machine_copy_about(
 	/* The log line the tests read. */
 	se_log("ABOUT system=%s kernel=%s machine=%s cores=%u host=%s", about->system, about->kernel, about->machine,
 	       about->cores, about->host);
+}
+
+/* Copies the install state and updates whether Welcome offers the installer. */
+static void
+machine_copy_install(
+	struct se_app *app)
+{
+	struct kl_machine_install install;
+	int error;
+	int offered;
+
+	/* The install state of the last answer. */
+	error = kl_system_machine_install(app->system, &install);
+	if (error != 0)
+		return;
+
+	/* Keeps the install state and marks the window dirty if Welcome's offer changed. */
+	app->install = install;
+	offered = se_install_offered(&app->install);
+	if (offered != app->install_offered) {
+		app->install_offered = offered;
+		app->dirty = 1;
+	}
+
+	/* Updates the version shown on the Updates page. */
+	se_updates_copy(app);
 }
 
 /* Copies the file systems for Home's and Storage's tiles; returns 1 when they differ from the last copy. */

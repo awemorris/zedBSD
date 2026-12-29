@@ -1088,7 +1088,6 @@ bind_remote_read(
 	vm_value *ports)
 {
 	struct vm_realm *realm;
-	struct vm_cell *root;
 	vm_value array;
 	vm_value read;
 	size_t mark;
@@ -1109,27 +1108,21 @@ bind_remote_read(
 	vm_pin_local(window->realm->heap, &array);
 	vm_pin_local(window->realm->heap, &read);
 
-	/* The tape's array is a temporary root while the reader runs. */
-	root = NULL;
+	/* The reader's answer: the value and the ports. */
 	if (status == 0)
-		status = vm_heap_add_root(realm->heap, &root);
-	if (status == 0) {
-		/* The reader's answer: the value and the ports. */
 		status = bind_remote_tape_read(realm, tape, &array);
-		if (status == 0) {
-			root = vm_value_as_cell(array);
-			status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
-		}
-		if (status == 0) {
-			*holder = vm_value_as_cell(read);
-			status = vm_get(realm, read, vm_value_int32(0), value);
-		}
-		if (status == 0)
-			status = vm_get(realm, read, vm_value_int32(1), ports);
-		vm_heap_remove_root(realm->heap, &root);
-	}
 	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(0), value);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(1), ports);
+
+	/* Publishes the holder cell only after the final collection-capable vm_get completes. */
+	if (status == 0) {
+		*holder = vm_value_as_cell(read);
 		return vm_pin_return(window->realm->heap, mark, 0);
+	}
 
 	/* A message that could not be read: nobody takes it, and a task asked to end goes on ending. */
 	*holder = NULL;
@@ -1800,6 +1793,7 @@ bind_remote_ready(
 	struct wb_buffer joined;
 	vm_value object;
 	vm_value function;
+	vm_value message;
 	vm_value maker;
 	vm_value args[3];
 	vm_value ignored;
@@ -1825,6 +1819,7 @@ bind_remote_ready(
 	vm_pin_local(realm->heap, &function);
 	vm_pin_local(realm->heap, &ignored);
 	vm_pin_local(realm->heap, &maker);
+	vm_pin_local(realm->heap, &message);
 	vm_pin_local(realm->heap, &object);
 
 	/* The natives. */
@@ -1839,8 +1834,11 @@ bind_remote_ready(
 		if (status == 0)
 			function = vm_value_cell(made);
 		if (status == 0 && natives[index].native == remote_blocked) {
-			status = js_builtin_string(realm, REMOTE_BLOCKED, &vm_function_of(function)->data);
-			vm_heap_barrier_value(realm->heap, vm_value_as_cell(function), vm_function_of(function)->data);
+			status = js_builtin_string(realm, REMOTE_BLOCKED, &message);
+			if (status == 0) {
+				made = vm_function_of(function);
+				vm_write(realm->heap, made, &made->data, message);
+			}
 		}
 		if (status == 0)
 			status = js_builtin_value(realm, vm_object_of(object), natives[index].name, function, JS_BUILTIN_METHOD);

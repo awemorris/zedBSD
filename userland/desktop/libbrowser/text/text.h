@@ -616,6 +616,10 @@ int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t
 unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
 int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
+/* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */
+int text_font_cap_height(struct text_system *system, const struct text_font *font, float *cap_height);
+/* How tall a letter of the font's own face stands above the baseline, in pixels; ENOENT when the face lacks it (font.c). */
+int text_letter_height(struct text_system *system, const struct text_font *font, uint32_t letter, float *height);
 
 /* Vertical orientation (orientation.c, orientation-table.c). */
 #define TEXT_ORIENTATION_R	0
@@ -642,7 +646,9 @@ enum text_break_flags {
 	TEXT_BREAK_LOOSE = 1 << 2,
 	TEXT_BREAK_NORMAL = 1 << 3,
 	TEXT_BREAK_STRICT = 1 << 4,
-	TEXT_BREAK_ANYWHERE = 1 << 5
+	TEXT_BREAK_ANYWHERE = 1 << 5,
+	/* hyphens: none, which keeps a word whole at its soft hyphens. */
+	TEXT_BREAK_NO_SOFT_HYPHEN = 1 << 6
 };
 
 /*

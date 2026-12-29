@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_HYPHENS,
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
@@ -442,6 +443,7 @@ static int computed_write_content(const struct css_style *style, struct wb_units
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
+static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -545,7 +547,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "text-size-adjust", "auto" },
-	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
@@ -772,6 +773,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
+	{ "hyphens", COMPUTED_HYPHENS },
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
@@ -1043,11 +1045,12 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
 static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
+static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 
 /* The names of ruby-position, ruby-align and ruby-overhang, by their enums in css.h. */
 static const char *const computed_ruby_positions[] = { "over", "under" };
@@ -2026,8 +2029,13 @@ computed_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct computed_ref *ref;
+	struct dom_node *node;
+	struct vm_heap *heap;
 	struct vm_string *name;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int is_index;
 	int status;
 
@@ -2036,19 +2044,33 @@ computed_get_own(
 	if (!is_index)
 		return 0;
 
-	/* No name at the index: the ordinary storage decides. */
-	status = computed_name_at(object, index, &name);
-	if (status != 0)
-		return -status;
-	if (name == NULL)
+	/* Resolves the element's heap before pinning the declaration object across computed_name_at. */
+	ref = (struct computed_ref *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (ref->pseudo < 0)
 		return 0;
+	node = bind_node_of(ref->element);
+	if (node == NULL || node->document == NULL || node->document->heap == NULL)
+		return 0;
+	heap = node->document->heap;
+
+	/* Keeps the declaration object pinned while allocating the indexed property name. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
+	/* No name at the index: the ordinary storage decides. */
+	status = computed_name_at(vm_object_of(object_value), index, &name);
+	if (status != 0)
+		return vm_pin_return(heap, mark, -status);
+	if (name == NULL)
+		return vm_pin_return(heap, mark, 0);
 
 	/* Succeeded: the name, as an entry that is not writable. */
 	property->temporary = vm_value_cell(name);
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the names before the ordinary keys. */
@@ -2210,7 +2232,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
+	vm_visit_value(visitor, &ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */
@@ -2590,9 +2612,15 @@ computed_box_shorthand(
 	const char *sides[4];
 	char value[4][160];
 	char text[1400];
+	char first[700];
+	char other[700];
+	struct vm_string *key;
+	struct wb_buffer buffer;
+	vm_value one;
 	uint32_t hash;
 	size_t family;
 	size_t index;
+	size_t mark;
 	int kind;
 	int count;
 	int hashed;
@@ -2658,26 +2686,24 @@ computed_box_shorthand(
 		}
 	}
 	if (computed_border_groups[family].name != NULL) {
-		char first[700];
-		char other[700];
-		struct vm_string *key;
-		vm_value one;
-		struct wb_buffer buffer;
-
 		*found = 1;
 		first[0] = '\0';
+
+		/* Keeps each side's computed value pinned while reading and comparing sides. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &one);
 		for (index = 0; index < 4U && computed_border_groups[family].sides[index] != NULL; index++) {
 			key = vm_atom_from_ascii(realm->heap, computed_border_groups[family].sides[index]);
 			if (key == NULL)
-				return ENOMEM;
+				return vm_pin_return(realm->heap, mark, ENOMEM);
 			status = bind_computed_value(realm, element, key, &one);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			wb_buffer_init(&buffer);
 			status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(one), &buffer);
 			if (status != 0) {
 				wb_buffer_release(&buffer);
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			}
 			snprintf(other, sizeof(other), "%.*s", (int)(buffer.length < sizeof(other) - 1U ? buffer.length : sizeof(other) - 1U), wb_buffer_string(&buffer));
 			wb_buffer_release(&buffer);
@@ -2688,7 +2714,13 @@ computed_box_shorthand(
 				break;
 			}
 		}
-		return bind_string(realm, first, result);
+		vm_pin_leave(realm->heap, mark);
+		status = bind_string(realm, first, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: reports the border group shorthand value. */
+		return 0;
 	}
 	return 0;
 }
@@ -3529,7 +3561,10 @@ computed_write_content(
 			error = computed_ascii("no-close-quote", out);
 			break;
 		default:
-			error = computed_write_url(item->text, out);
+			if (item->image_set != NULL)
+				error = computed_write_image_set(item->image_set, out);
+			else
+				error = computed_write_url(item->text, out);
 			break;
 		}
 	}
@@ -5521,6 +5556,9 @@ computed_write_keyword(
 	case COMPUTED_OVERFLOW_WRAP:
 		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
 		break;
+	case COMPUTED_HYPHENS:
+		error = computed_name(computed_hyphens, 3, style->hyphens, out);
+		break;
 	case COMPUTED_RUBY_POSITION:
 		error = computed_name(computed_ruby_positions, 2, style->ruby_position, out);
 		break;
@@ -5584,8 +5622,10 @@ computed_write_keyword(
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
-		/* A gradient, the URL in quotes, or none. */
-		if (style->list_style_gradient != NULL)
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (style->list_style_image_set != NULL)
+			error = computed_write_image_set(style->list_style_image_set, out);
+		else if (style->list_style_gradient != NULL)
 			error = computed_gradient(style->list_style_gradient, out);
 		else if (style->list_style_image != NULL)
 			error = computed_write_url(style->list_style_image, out);
@@ -6630,8 +6670,10 @@ computed_background_image(
 				return error;
 		}
 
-		/* A gradient, the URL in quotes, or none. */
-		if (layer.gradient != NULL) {
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (layer.image_set != NULL) {
+			error = computed_write_image_set(layer.image_set, out);
+		} else if (layer.gradient != NULL) {
 			error = computed_gradient(layer.gradient, out);
 		} else if (layer.image == NULL) {
 			error = computed_ascii("none", out);
@@ -6829,8 +6871,10 @@ computed_mask_entry(
 {
 	int background;
 
-	/* The image: a gradient, the URL in quotes, or none. */
+	/* The image: an image-set(), a gradient, the URL in quotes, or none. */
 	if (property == COMPUTED_MASK_IMAGE) {
+		if (layer->base.image_set != NULL)
+			return computed_write_image_set(layer->base.image_set, out);
 		if (layer->base.gradient != NULL)
 			return computed_gradient(layer->base.gradient, out);
 		if (layer->base.image != NULL)
@@ -7438,9 +7482,11 @@ computed_border_image(
 	int side;
 	int error;
 
-	/* The source: none, a gradient or the URL in quotes. */
+	/* The source: none, an image-set(), a gradient or the URL in quotes. */
 	css_border_image_get(style, &image);
 	if (property == COMPUTED_BORDER_IMAGE_SOURCE) {
+		if (image.image_set != NULL)
+			return computed_write_image_set(image.image_set, out);
 		if (image.gradient != NULL)
 			return computed_gradient(image.gradient, out);
 		if (image.image == NULL)
@@ -7628,6 +7674,49 @@ computed_write_url_units(
 		error = computed_ascii("\")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes an image-set() with all of its options in order, each resolution in dppx. */
+static int
+computed_write_image_set(
+	const struct css_image_set *set,
+	struct wb_units *out)
+{
+	const struct css_image_option *option;
+	size_t index;
+	int error;
+
+	/* Writes every option inside image-set(...). */
+	error = computed_ascii("image-set(", out);
+	for (index = 0U; error == 0 && index < set->count; index++) {
+		option = &set->options[index];
+		if (index > 0U)
+			error = computed_ascii(", ", out);
+		if (error == 0) {
+			if (option->gradient != NULL)
+				error = computed_gradient(option->gradient, out);
+			else if (option->url != NULL)
+				error = computed_write_url(option->url, out);
+			else
+				error = EINVAL;
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number((double)option->resolution, out);
+		if (error == 0)
+			error = computed_ascii("dppx", out);
+		if (error == 0 && option->type != NULL) {
+			error = computed_ascii(" type(\"", out);
+			if (error == 0)
+				error = computed_write_string_body(option->type, out);
+			if (error == 0)
+				error = computed_ascii("\")", out);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
 	return error;
 }
 
@@ -8307,11 +8396,27 @@ computed_calc_function(
 		open = "max(";
 	if (calc->operation == CSS_CALC_KEPT_CLAMP)
 		open = "clamp(";
+	if (calc->operation == CSS_CALC_KEPT_ROUND)
+		open = "round(";
+	if (calc->operation == CSS_CALC_KEPT_MOD)
+		open = "mod(";
+	if (calc->operation == CSS_CALC_KEPT_REM)
+		open = "rem(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);
 	if (error != 0)
 		return error;
+	if (calc->operation == CSS_CALC_KEPT_ROUND && calc->round_strategy != 0) {
+		open = "up, ";
+		if (calc->round_strategy == 2)
+			open = "down, ";
+		else if (calc->round_strategy == 3)
+			open = "to-zero, ";
+		error = computed_ascii(open, out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < calc->count; index++) {
 		if (index != 0) {
 			error = computed_ascii(", ", out);

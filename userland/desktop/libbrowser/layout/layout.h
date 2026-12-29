@@ -2332,6 +2332,8 @@ void layout_font_of(const struct layout_tree *tree, const struct css_style *styl
 void layout_font_language(const struct css_style *style, struct text_font *font);
 /* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
 float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
+/* The x-height, cap height or ideograph advance (font's measure) in pixels; negative when the font does not tell it. */
+float layout_font_measure(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
@@ -2476,6 +2478,28 @@ struct layout_datetime {
 
 /* Lays out the content of a date input's box; returns 0 with *edit, ENOENT for a box that is not one with fields, or an error. */
 int layout_control_datetime(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_datetime *edit);
+
+/*
+ * Where the parts of a file input go (layout_control_file), which its size and its painting share: the button's place
+ * from the content box's left, the start of its label, the text beside it (cut in its middle to the room there is), and
+ * their baseline from the content box's top.  The caller lets the texts go (layout_file_release).
+ */
+struct layout_file {
+	struct wb_units label;
+	struct wb_units shown;
+	layout_unit button_x;
+	layout_unit button_width;
+	layout_unit button_height;
+	layout_unit label_x;
+	layout_unit shown_x;
+	layout_unit baseline;
+	/* The width the box takes of itself, which is the same whatever is chosen. */
+	layout_unit natural_width;
+};
+
+/* Lays out a file input's box; returns 0 with *file, ENOENT for a box that is not one, or an error (nothing is then to be let go). */
+int layout_control_file(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_file *file);
+void layout_file_release(struct layout_file *file);
 
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */

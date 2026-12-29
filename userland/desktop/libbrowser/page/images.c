@@ -406,7 +406,6 @@ static int images_srcset_parse(const char *text, struct wb_vector *candidates);
 static int images_candidate_add(struct wb_vector *candidates, const char *url, size_t url_length, float density, int width);
 static void images_candidates_release(struct wb_vector *candidates);
 static int images_descriptor(const char *text, size_t length, float *density, int *width, int *height, int *bad);
-static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
@@ -799,10 +798,13 @@ page_image_of(
 	if (mask_named)
 		return images_svg_mask(page, css, element, style, mask_layer);
 
-	/* An element whose style's content is a picture shows that one. */
+	/* An element whose style's content is a picture shows that one at its selected density. */
 	url = layout_content_url(element, style);
-	if (url != NULL)
+	if (url != NULL) {
+		if (style->content != NULL && style->content->count > 0U && style->content->items[0].density > 0.0f)
+			*density = style->content->items[0].density;
 		return page_image_by_url(page, element->node.document, url);
+	}
 
 	/* An HTML <iframe> shows its child browsing context, not an image of its src. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
@@ -1811,46 +1813,6 @@ images_media_env(
 	env->viewport_height = env->height;
 }
 
-/* Tells whether an image type (a MIME type, with its parameters) is one the decoders read; an empty one is. */
-static int
-images_type_supported(
-	const char *type)
-{
-	static const char *const supported[] = {
-		"image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"
-	};
-	size_t length;
-	size_t index;
-	size_t at;
-	size_t start;
-
-	/* The type without its parameters and the space around it. */
-	start = 0;
-	while (type[start] == ' ' || type[start] == '\t' || type[start] == '\n' || type[start] == '\r' || type[start] == '\f')
-		start++;
-	length = start;
-	while (type[length] != '\0' && type[length] != ';')
-		length++;
-	while (length > start && (type[length - 1U] == ' ' || type[length - 1U] == '\t' || type[length - 1U] == '\n' ||
-	    type[length - 1U] == '\r' || type[length - 1U] == '\f'))
-		length--;
-	if (length == start)
-		return 1;
-
-	/* One of the supported ones, in any case. */
-	for (index = 0; index < sizeof(supported) / sizeof(supported[0]); index++) {
-		if (strlen(supported[index]) != length - start)
-			continue;
-		for (at = 0; at < length - start; at++) {
-			if (tolower((unsigned char)type[start + at]) != supported[index][at])
-				break;
-		}
-		if (at == length - start)
-			return 1;
-	}
-	return 0;
-}
-
 /* Adds an image candidate (a URL of url_length bytes, and its density or width descriptor) to a list. */
 static int
 images_candidate_add(
@@ -2171,7 +2133,7 @@ images_select(
 			if (value != NULL) {
 				wb_buffer_init(&text);
 				error = vm_string_to_utf8(value, &text);
-				matches = error == 0 && images_type_supported(wb_buffer_string(&text));
+				matches = error == 0 && img_type_supported(wb_buffer_string(&text));
 				wb_buffer_release(&text);
 				if (error != 0)
 					return error;
@@ -6470,9 +6432,12 @@ page_images_checkpoint(
 	struct dom_element *element;
 	struct bind_window *window;
 	struct vm_cell *root;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const char *type;
 	uint64_t object_epoch;
 	size_t index;
+	size_t mark;
 	int canceled;
 	int framed;
 	int error;
@@ -6482,6 +6447,8 @@ page_images_checkpoint(
 	page_pdf_process(page);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
 	index = 0;
 	framed = 0;
 	while (index < page->image_watches.count) {
@@ -6501,19 +6468,27 @@ page_images_checkpoint(
 		root = &element->node.cell;
 		error = vm_heap_add_root(page->heap, &root);
 		if (error != 0)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 		images_unwatch(page, watch);
 		error = 0;
 		window = element->node.document->view;
 		if (element->node.document != page->document)
 			framed = 1;
 		if (window != NULL && !window->detached &&
-		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch)))
-			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
+		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch))) {
+			kept_realm = VM_VALUE_UNDEFINED;
+			if (window->realm->managed)
+				vm_keep(&kept_realm, window->realm);
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, &element->node, type, 0U, &canceled);
+			vm_cover_task_end(page->heap, cover);
+			kept_realm = VM_VALUE_UNDEFINED;
+		}
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
-			return error;
+			return vm_pin_return(page->heap, mark, error);
 	}
+	vm_pin_leave(page->heap, mark);
 
 	/* A frame's document that waited for its images completes now (its load, then its element's). */
 	if (framed) {

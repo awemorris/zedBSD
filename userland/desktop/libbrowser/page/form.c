@@ -210,7 +210,7 @@ static int form_offer(struct page *page, struct dom_element *element, const stru
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_fit(struct dom_element *element, const struct wb_units *value, size_t start, size_t end, struct wb_units *typed);
 static int form_splice(struct dom_element *element, struct wb_units *value, size_t start, size_t end, const uint16_t *data, size_t length);
-static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
+static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, const char *break_type);
 static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
 static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
@@ -604,7 +604,7 @@ page_control_insert_text(
 
 	/* Handles an empty string: deletes any active selection and fires input with empty string data. */
 	if (text == NULL || text->length == 0) {
-		error = form_exec_insert_chunk(page, element, NULL, 0, 0);
+		error = form_exec_insert_chunk(page, element, NULL, 0, NULL);
 		return error;
 	}
 
@@ -621,7 +621,7 @@ page_control_insert_text(
 			error = wb_units_append(&normalized, &unit, 1);
 		}
 		if (error == 0)
-			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, 0);
+			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, NULL);
 		wb_units_release(&normalized);
 		return error;
 	}
@@ -642,7 +642,7 @@ page_control_insert_text(
 			index++;
 		segment_length = index - segment_start;
 		if (segment_length > 0) {
-			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, 0);
+			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, NULL);
 			if (error != 0)
 				return error;
 			continue;
@@ -653,12 +653,67 @@ page_control_insert_text(
 			index += 2U;
 		else
 			index++;
-		error = form_exec_insert_chunk(page, element, &line_feed, 1, 1);
+		error = form_exec_insert_chunk(page, element, &line_feed, 1, "insertText");
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the control text insertion completed. */
+	return 0;
+}
+
+/*
+ * Breaks the line in a text control for execCommand('insertParagraph') and
+ * ('insertLineBreak'), input_type being the one its input event tells.
+ *
+ * Finishes any active composition first and skips beforeinput.  A textarea
+ * takes a line break in place of what is selected; a field of one line takes
+ * nothing, yet the command is handled.
+ */
+int
+page_control_break(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type,
+	int *done)
+{
+	static const uint16_t line_feed = 0x0aU;
+	int types;
+	int keeps;
+	int kind;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before inserting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Only a textarea has lines. */
+	*done = 1;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA)
+		return 0;
+
+	/* The line break, in place of what is selected. */
+	error = form_exec_insert_chunk(page, element, &line_feed, 1, input_type);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the textarea holds the line break. */
 	return 0;
 }
 
@@ -694,7 +749,7 @@ page_control_insert_html(
 		return page_control_insert_text(page, element, html, done);
 
 	/* Parses the HTML fragment in a detached div context. */
-	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	tag_name = vm_atom_from_ascii(page->heap, "div");
 	if (tag_name == NULL)
 		return ENOMEM;
 	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
@@ -1251,10 +1306,11 @@ page_edit_key(
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
- * window does through its script side, and a reset button resets its form.
+ * window does through its script side, a reset button resets its form, and a
+ * file input asks the program for files.
  * *handled says the element is a control with an activation (a checkbox or
- * radio button, or a submit or reset button with a form owner); *found is always 0 (no location is given in href,
- * which is not used).
+ * radio button, a file input, or a submit or reset button with a form owner);
+ * *found is always 0 (no location is given in href, which is not used).
  */
 int
 page_activate_control(
@@ -1269,6 +1325,7 @@ page_activate_control(
 	struct dom_element *submitter;
 	struct bind_mouse mouse;
 	int kind;
+	int type;
 	int field;
 	int disabled;
 	int canceled;
@@ -1294,6 +1351,16 @@ page_activate_control(
 		*handled = 1;
 		page_pdf_activate(element);
 		return 0;
+	}
+
+	/* A file input asks the program for the person's files. */
+	if (!implicit && kind == DOM_CONTROL_TEXT) {
+		type = dom_input_type(element);
+		if (type == DOM_INPUT_FILE) {
+			*handled = 1;
+			error = page_file_open(page, element);
+			return error;
+		}
 	}
 
 	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
@@ -4472,16 +4539,18 @@ form_splice(
 	return 0;
 }
 
-/* Inserts one text chunk into a text control for execCommand('insertText'). */
+/* Inserts one text chunk into a text control for a script's command; break_type is NULL for text, else the inputType a line break tells. */
 static int
 form_exec_insert_chunk(
 	struct page *page,
 	struct dom_element *element,
 	const uint16_t *data,
 	size_t length,
-	int is_newline)
+	const char *break_type)
 {
 	static const uint16_t empty_unit[1] = { 0 };
+	const char *input_type;
+	int edit;
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
@@ -4534,7 +4603,13 @@ form_exec_insert_chunk(
 	/* Writes the new value and collapses the caret after the inserted text. */
 	form_selection_note(element, &stood);
 	inserted = typed.length;
-	error = form_replace(page, element, is_newline ? BIND_EDIT_LINE_BREAK : BIND_EDIT_INSERT, &value, caret, end, typed.data, typed.length);
+	edit = BIND_EDIT_INSERT;
+	input_type = "insertText";
+	if (break_type != NULL) {
+		edit = BIND_EDIT_LINE_BREAK;
+		input_type = break_type;
+	}
+	error = form_replace(page, element, edit, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
 		wb_units_release(&typed);
@@ -4543,7 +4618,7 @@ form_exec_insert_chunk(
 
 	/* Reveals the caret in a textarea and fires input. */
 	form_textarea_reveal(page, element);
-	if (is_newline) {
+	if (break_type != NULL) {
 		event_data = NULL;
 		inserted = 0;
 	} else if (inserted > 0) {
@@ -4551,7 +4626,7 @@ form_exec_insert_chunk(
 	} else {
 		event_data = empty_unit;
 	}
-	error = form_changed(page, element, "insertText", event_data, inserted, 0, &stood);
+	error = form_changed(page, element, input_type, event_data, inserted, 0, &stood);
 	wb_units_release(&typed);
 	if (error != 0)
 		return error;

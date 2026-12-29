@@ -761,6 +761,7 @@ void ja_engine_drop_front(struct ja_core *core, size_t segments, size_t units);
 size_t ja_engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
 void ja_engine_flush_romaji(struct ja_core *core);
 void ja_engine_remove_unit(struct ja_core *core, size_t at);
+void ja_engine_forget_letters(struct ja_core *core, size_t start, size_t count);
 void ja_engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 void ja_engine_set_left(struct ja_core *core, uint32_t lexeme, const char *surface, size_t length, const char *clause, size_t clause_length);
 uint32_t ja_engine_half_mark(uint32_t code);

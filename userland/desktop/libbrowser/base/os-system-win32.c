@@ -997,6 +997,23 @@ wb_os_user_agent_system(
 }
 
 /*
+ * Reports that Windows does not carry a Linux kernel release number.
+ */
+int
+wb_os_system_release(
+	char *buffer,
+	size_t size)
+{
+	/* Refuses a call that names no buffer or a buffer of no bytes. */
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* Leaves an empty string when no Linux release exists. */
+	buffer[0] = '\0';
+	return ENOTSUP;
+}
+
+/*
  * Writes the language the user's system names into buffer.
  */
 int
