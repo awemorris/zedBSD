@@ -6,6 +6,8 @@ files \- file manager of the desktop
 .SH DESCRIPTION
 \fBfiles\fR is the file manager of the desktop. It opens on the home dashboard (Today: the folders of the user and the files opened last), or on \fIfolder\fR. The sidebar leads to the favorite folders and the trash; a double click opens a folder, or a file with its application. \fBSpace\fR shows a file large (Quick Look), and Get Info shows its owner and permissions, its attributes and its checksum. The view is icons or a list, with tabs and several windows. Search finds items by name, by kind (\fBkind:image\fR) or by extension (\fB.png\fR). Deleted items go to the Trash, from which they can be put back, and almost everything can be undone with Undo in the Edit menu. Drag and drop works within the window, with other applications and with the desktop. Removable and network devices are shown and can be mounted.
 .PP
+The sidebar can be resized by dragging the gap between the sidebar and the content pane with the mouse or a finger; a double click or double tap on the gap returns the sidebar to its default width. The chosen width is kept in \fB~/.config/keiland/files.conf\fR (\fBfiles.pane.places\fR).
+.PP
 The Trash follows the freedesktop.org trash specification: \fB$XDG_DATA_HOME/Trash\fR (or \fB~/.local/share/Trash\fR) holds the files and their information, and on another file system the trash is made on it, in \fB.Trash/\fR\fIuid\fR (if the administrator made a sticky \fB.Trash\fR) or \fB.Trash\-\fR\fIuid\fR.
 .SH OPTIONS
 .TP

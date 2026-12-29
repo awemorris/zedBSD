@@ -442,6 +442,13 @@ main(
 	kl_settings_close(main_accent_settings);
 	main_language = NULL;
 
+	/* Flushes any unsaved sidebar width before releasing the application. */
+	if (!main_app.desktop) {
+		error = pn_keep_save(&main_app.panes, "files", kl_clock_us(), 1);
+		if (error != 0)
+			fm_log("PANE save errno=%d", error);
+	}
+
 	/* Everything goes, the titlebar, the menus, the glass and the app before the window they belong to. */
 	fm_titlebar_close(&main_titlebar);
 	fm_menu_close(&main_menu);
@@ -632,10 +639,14 @@ main_loop(
 	const char *token;
 	uint64_t started;
 	uint64_t now;
+	uint64_t now_us;
 	uint64_t menu_checked_at;
 	uint64_t deadline;
+	unsigned pane_flags;
 	int inputs;
 	int taken;
+	int pane;
+	int save_error;
 	int status;
 	int pace;
 	int timeout;
@@ -711,7 +722,9 @@ main_loop(
 			taken = fm_window_take(&main_window, &event);
 			if (taken == 0)
 				break;
-			main_dispatch(&event);
+			pane = fm_panes_event(&main_app, &event);
+			if (pane == 0)
+				main_dispatch(&event);
 			inputs++;
 		}
 
@@ -754,6 +767,17 @@ main_loop(
 		/* Time passes for the file manager. */
 		fm_ui_tick(&main_app, now);
 
+		/* Advances pane timers and writes any ready sidebar width change. */
+		if (!main_app.desktop) {
+			now_us = kl_clock_us();
+			pane_flags = pn_tick(&main_app.panes, NULL, now_us);
+			if ((pane_flags & PN_WHOLE) != 0U)
+				main_app.dirty = 1;
+			save_error = pn_keep_save(&main_app.panes, "files", now_us, 0);
+			if (save_error != 0)
+				fm_log("PANE save errno=%d", save_error);
+		}
+
 		/* The menus show the state after input at once, and otherwise now and then (a task's end changes it); the desktop's context menu goes when it closed. */
 		if (inputs != 0 || now - menu_checked_at >= MAIN_MENU_CHECK_MS) {
 			main_menu_update();
@@ -781,6 +805,7 @@ main_loop(
 		/* A new size: a new swapchain and canvas, and a frame. */
 		if (main_window.resized != 0) {
 			main_window.resized = 0;
+			fm_panes_cancel(&main_app);
 			status = fm_present_resize(&main_present, main_window.width, main_window.height);
 			if (status != VK_SUCCESS) {
 				fprintf(stderr, "ZFILES FAILED operation=%s result=%d\n", main_present.operation, status);
@@ -834,13 +859,17 @@ main_frame(void)
 	uint64_t started;
 	uint64_t drawn;
 	uint64_t shown;
+	uint64_t frame_started_us;
+	uint64_t frame_ended_us;
 	unsigned stale;
+	int whole;
 	int status;
 
 	/* Tries until the frame is shown, remaking a stale swapchain a few times. */
 	for (stale = 0; stale < MAIN_STALE_LIMIT; stale++) {
 		/* The frame on the CPU. */
 		started = fm_clock();
+		frame_started_us = kl_clock_us();
 		if (main_app.desktop) {
 			fm_desktop_draw(&main_app, &main_canvas);
 		} else {
@@ -886,7 +915,16 @@ main_frame(void)
 			part_count = 1;
 		}
 		result = fm_present_frame(&main_present, main_pixels, (size_t)main_present.extent.width, parts, part_count);
+		frame_ended_us = kl_clock_us();
 		shown = fm_clock();
+
+		/* Reports presented frame time to the panes for live/guide mode selection. */
+		if (!main_app.desktop && result == VK_SUCCESS) {
+			whole = 0;
+			if (main_app.frame_partial == 0)
+				whole = 1;
+			fm_panes_drawn(&main_app, frame_started_us, frame_ended_us, whole);
+		}
 
 		/* The desktop's selection shown: the time from the press that selected (ws094-p008). */
 		if (main_app.desktop &&
@@ -1087,6 +1125,7 @@ main_timeout(
 	int busy;
 	int pace;
 	int due;
+	int pane_wait;
 
 	/*
 	 * A frame asked for after the last one (a name's edit ended), or a
@@ -1130,6 +1169,12 @@ main_timeout(
 
 	/* The fingers' next round. */
 	limit = main_shorter(limit, main_touch_due);
+
+	/* Pending resizable-pane timers (outside desktop mode). */
+	if (!main_app.desktop) {
+		pane_wait = pn_wait(&main_app.panes, kl_clock_us());
+		limit = main_shorter(limit, pane_wait);
+	}
 
 	/* Reports the wait, -1 for one without an end. */
 	return limit;
@@ -1223,6 +1268,9 @@ main_drag_out(void)
 	char **paths;
 	size_t count;
 	int error;
+
+	/* Releases any pane interaction before handing the drag to the compositor. */
+	fm_panes_cancel(&main_app);
 
 	/* The selection's paths, and the drag with them. */
 	paths = NULL;
@@ -1438,11 +1486,14 @@ static void
 main_touch_round(void)
 {
 	struct fm_touch_pointer made;
+	struct fm_touch_event cancel;
 	struct fm_touch_event *event;
 	struct fm_touch_area area;
 	struct fm_tab *tab;
 	unsigned index;
 	unsigned which;
+	unsigned pane;
+	int scrolls;
 	int scroll;
 	int moved;
 	int taken;
@@ -1465,10 +1516,24 @@ main_touch_round(void)
 	/* The fingers' events, a new finger with what is under it. */
 	for (index = 0U; index < main_window.touch_count; index++) {
 		event = &main_window.touches[index];
-		if (event->type == FM_TOUCH_DOWN)
+		scrolls = 0;
+		if (event->type == FM_TOUCH_DOWN) {
 			event->area = main_touch_area((int)event->x, (int)event->y);
+			if (event->area == FM_TOUCH_CONTENT || event->area == FM_TOUCH_SIDEBAR)
+				scrolls = 1;
+		}
 		if (event->type == FM_TOUCH_PAD)
 			event->area = main_touch_area(main_window.pointer_x, main_window.pointer_y);
+		pane = fm_panes_touch(&main_app, event, scrolls);
+		if ((pane & FM_PANES_STOLE) != 0U) {
+			memset(&cancel, 0, sizeof(cancel));
+			cancel.type = FM_TOUCH_CANCEL;
+			cancel.id = -1;
+			cancel.arrival = event->arrival;
+			fm_touch_event(&main_touch, &cancel);
+		}
+		if ((pane & FM_PANES_TOOK) != 0U)
+			continue;
 		fm_touch_event(&main_touch, event);
 	}
 
