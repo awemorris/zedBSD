@@ -98,6 +98,7 @@ static int checks;
 static void console_line(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void keep(char *to, size_t size, const void *data, size_t length);
 static void wake(void *context);
+static void show(struct browser_view *view);
 static void turn(struct browser_view *view);
 static void wait_ms(struct browser_view *view, int ms);
 static void down(struct browser_view *view, float x, float y);
@@ -169,6 +170,20 @@ wake(
 	(void)context;
 }
 
+/*
+ * Draws the latest frame and tells it was presented, as the program's drawing
+ * thread does: a view of its own threads updates the rendering (and fires the
+ * scroll events) only as frames are presented.
+ */
+static void
+show(
+	struct browser_view *view)
+{
+	browser_view_process(view);
+	(void)browser_view_render_pixels(view, pixels, WIDTH, HEIGHT, WIDTH * 4);
+	browser_view_presented(view, 0);
+}
+
 /* Lets the page's tasks run, as the program's loop does over a short time, and draws it. */
 static void
 turn(
@@ -179,8 +194,7 @@ turn(
 	for (round = 0; round < 4; round++) {
 		(void)browser_view_settle(view, 30, BROWSER_SETTLE_LAYOUT);
 		usleep(10000);
-		browser_view_process(view);
-		(void)browser_view_draw_pixels(view, pixels, WIDTH, HEIGHT, WIDTH * 4);
+		show(view);
 	}
 }
 
@@ -193,8 +207,7 @@ wait_ms(
 	int passed;
 
 	for (passed = 0; passed < ms; passed += 20) {
-		browser_view_process(view);
-		(void)browser_view_draw_pixels(view, pixels, WIDTH, HEIGHT, WIDTH * 4);
+		show(view);
 		usleep(20000);
 	}
 	turn(view);

@@ -797,7 +797,10 @@ struct page_editing {
  * drag), whose document the drag stays in.  A press inside the selection is
  * pending until the pointer moves from it (a new selection begins there) or
  * is let go.  The press's place is kept in the view and in the document, and
- * the place in the document last dragged to.
+ * the place in the document last dragged to.  The pointer's last place in the
+ * view (outside it when it is there) and the document's x less the view's are
+ * kept, and scroll_due is when a drag held at an edge scrolls on (the page's
+ * time; 0: it does not).
  */
 struct page_selecting {
 	struct dom_node *node;
@@ -808,6 +811,10 @@ struct page_selecting {
 	int press_y;
 	int last_x;
 	int last_y;
+	int client_x;
+	int client_y;
+	int shift_x;
+	double scroll_due;
 };
 
 /*
@@ -2591,6 +2598,7 @@ int page_selecting_press(struct page *page, const struct page_pointer *pointer, 
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
+int page_selecting_scroll(struct page *page);	/* Takes the due step of a drag's scroll: 0, or an errno. */
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
 
 /*
