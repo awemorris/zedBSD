@@ -968,7 +968,7 @@ view_remotes_set_view(
 		callbacks = view_clipboard_callbacks(view);
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
-		if (callbacks->drag_text != NULL)
+		if (callbacks->drag_text != NULL || callbacks->drag_start != NULL)
 			remotes->has_drag_text = 1;
 	}
 

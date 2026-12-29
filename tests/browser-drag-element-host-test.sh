@@ -30,4 +30,21 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror ${TEST_CFLAGS:-}
     userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
     { echo "FAIL (build)"; exit 1; }
-timeout 300 "$out/test" "$out"
+# Two servers of the test's directory: the page's origin, and another for the frame of another agent.
+exec /usr/bin/python3 -I - "$out" <<'PY'
+import http.server, subprocess, sys, threading
+
+work = sys.argv[1]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+	def __init__(self, *args, **named):
+		super().__init__(*args, directory=work, **named)
+
+	def log_message(self, *args):
+		pass
+
+servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) for _ in range(2)]
+for server in servers:
+	threading.Thread(target=server.serve_forever, daemon=True).start()
+sys.exit(subprocess.call(['timeout', '300', work + '/test', work] + [str(server.server_port) for server in servers]))
+PY

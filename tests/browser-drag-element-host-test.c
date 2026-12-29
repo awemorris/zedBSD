@@ -46,7 +46,9 @@
  * heard by the window and by the same agent's frame, M the buttons of each
  * mousemove, S and E what dragstart and dragend told; act is run by
  * dragstart and prevent names the event whose default is prevented.  The
- * frame of another agent logs "F type" for each event of the mouse.
+ * frame of another agent (of another origin, from the test's second server;
+ * %d is its port) logs "F type" for each event of the mouse, and hands its
+ * keyups to the page by a message.
  */
 static const char page_text[] =
 	"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
@@ -64,13 +66,15 @@ static const char page_text[] =
 	"<div id=fc draggable=true style=\"top:200px;height:40px\">"
 	"<input id=in value=\"some words here\" style=\"width:150px\">"
 	"<textarea id=ta style=\"left:200px;width:150px\">more words</textarea></div>"
-	"<script>var L=[],M=[],S='',E='',act=null,prevent='',ea='';"
+	"<div id=plain style=\"top:260px\">plain words</div>"
+	"<script>var L=[],M=[],S='',E='',act=null,prevent='',ea='',captured=false;"
 	"function rec(e){L.push(e.type);var d=e.dataTransfer;"
+	"if(captured&&e.type==='pointerdown')e.target.setPointerCapture(e.pointerId);"
 	"if(e.type==='mousemove')M.push(e.buttons);"
 	"if(e.type==='dragstart'){S=[e.target.nodeName,e.target.id||'',d.types.join('+'),d.effectAllowed].join();if(act)act(e)}"
 	"if(e.type==='dragend')E=d.dropEffect;"
 	"if(prevent===e.type)e.preventDefault()}"
-	"function card(e){var d=e.dataTransfer;d.setData('text/plain','k1');d.setData('application/x-card','C');"
+	"function give(e){var d=e.dataTransfer;d.setData('text/plain','k1');d.setData('application/x-card','C');"
 	"d.effectAllowed='move'}"
 	"function watch(w){['pointerdown','pointermove','pointerup','pointercancel','mousedown','mousemove','mouseup','click',"
 	"'dragstart','dragend'].forEach(function(t){w.addEventListener(t,rec,true)})}"
@@ -78,17 +82,24 @@ static const char page_text[] =
 	"function seq(){var r=[],i;for(i=0;i<L.length;i++)if(r[r.length-1]!==L[i])r.push(L[i]);return r.join()}"
 	"function count(n){return L.filter(function(t){return t===n}).length}"
 	"function ups(){return [count('pointerup'),count('mouseup'),count('click')].join()}"
-	"function reset(){L.length=0;M.length=0;S=E='';act=null;prevent='';ea='';getSelection().removeAllRanges()}"
+	"function reset(){L.length=0;M.length=0;S=E='';act=null;prevent='';ea='';captured=false;getSelection().removeAllRanges()}"
 	"addEventListener('keyup',function(kev){"
 	"if(kev.key.indexOf('eval:')===0)console.log('R '+eval(kev.key.substring(5)))},true);"
+	"addEventListener('message',function(m){console.log('R '+eval(m.data))});"
 	"</script>"
 	"<iframe id=f style=\"left:100px;top:300px;height:40px\" srcdoc=\"<style>*{margin:0;padding:0}"
 	"body{font:16px/20px monospace}</style><div id=fcard draggable=true>framed card</div><script>parent.watch(window);"
 	"addEventListener('keyup',function(e){if(e.key.indexOf('eval:')===0)console.log('R '+parent.eval(e.key.substring(5)))},true)</script>\"></iframe>"
-	"<iframe id=g sandbox=\"allow-scripts\" style=\"top:360px;height:40px\" srcdoc=\"<style>*{margin:0;padding:0}body{font:16px/20px monospace}</style>"
-	"<p id=q>another agent here</p><script>getSelection().selectAllChildren(q);"
-	"['pointerup','pointercancel','mousedown','mouseup','click'].forEach(function(t){addEventListener(t,function(){console.log('F '+t)},true)})</script>\"></iframe>"
+	"<iframe id=g src=\"http://127.0.0.1:%d/frame.html\" style=\"top:360px;height:40px\"></iframe>"
 	"</body></html>";
+
+/* The page of the frame of another agent. */
+static const char frame_text[] =
+	"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>*{margin:0;padding:0}body{font:16px/20px monospace}</style></head><body>"
+	"<p id=q>another agent here</p><script>getSelection().selectAllChildren(q);"
+	"['pointerup','pointercancel','mousedown','mouseup','click'].forEach(function(t){addEventListener(t,function(){console.log('F '+t)},true)});"
+	"addEventListener('keyup',function(e){if(e.key.indexOf('eval:')===0)parent.postMessage(e.key.substring(5),'*')},true);"
+	"console.log('F READY')</script></body></html>";
 
 /* The last value ("R ...") the page told, and what the frame of another agent logged. */
 static char result_line[512];
@@ -98,8 +109,8 @@ static char frame_log[1024];
 static int start_calls;
 static int text_calls;
 static size_t drag_count;
-static char drag_types[512];
-static char drag_values[2048];
+static char drag_plain[1024];
+static char drag_web[1024];
 static unsigned drag_actions;
 static int drag_pictured;
 static int start_result;
@@ -110,6 +121,7 @@ static uint32_t pixels[WIDTH * HEIGHT];
 static int failures;
 static int checks;
 
+static void keep(char *to, size_t size, const struct browser_clipboard_item *item);
 static void console_line(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static int drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
@@ -173,7 +185,6 @@ drag_start(
 	const struct browser_drag *drag)
 {
 	size_t index;
-	size_t used;
 
 	(void)context;
 	(void)view;
@@ -182,16 +193,31 @@ drag_start(
 	drag_count = drag->count;
 	drag_actions = drag->actions;
 	drag_pictured = drag->picture != NULL;
-	drag_types[0] = '\0';
-	drag_values[0] = '\0';
+	drag_plain[0] = '\0';
+	drag_web[0] = '\0';
 	for (index = 0; index < drag->count; index++) {
-		used = strlen(drag_types);
-		snprintf(drag_types + used, sizeof(drag_types) - used, "%s;", drag->items[index].type);
-		used = strlen(drag_values);
-		snprintf(drag_values + used, sizeof(drag_values) - used, "%.*s;", (int)drag->items[index].length,
-		    (const char *)drag->items[index].data);
+		if (strcmp(drag->items[index].type, "text/plain") == 0)
+			keep(drag_plain, sizeof(drag_plain), &drag->items[index]);
+		if (strcmp(drag->items[index].type, "application/x-keiland-web-data") == 0)
+			keep(drag_web, sizeof(drag_web), &drag->items[index]);
 	}
 	return start_result;
+}
+
+/* Copies a form's bytes into a string, cut to its size. */
+static void
+keep(
+	char *to,
+	size_t size,
+	const struct browser_clipboard_item *item)
+{
+	size_t length;
+
+	length = item->length;
+	if (length >= size)
+		length = size - 1;
+	memcpy(to, item->data, length);
+	to[length] = '\0';
 }
 
 /* Keeps a drag_text. */
@@ -460,14 +486,14 @@ static void
 cases_start(
 	struct browser_view *view)
 {
-	prepare(view, "act=card");
+	prepare(view, "act=give");
 	take(view, 20, 10);
 	expect_number("the program takes the card", start_calls, 1);
 	expect_value(view, "dragstart, then pointercancel", "seq()", STARTED);
 	expect_value(view, "dragstart is at the card, with no types yet", "S", "DIV,card,,uninitialized");
 	expect_number("two items", (long)drag_count, 2);
-	expect_string("their types", drag_types, "text/plain;application/x-keiland-web-data;");
-	expect_string("their data", drag_values, "k1;{\"event\":{\"application/x-card\":\"C\"}};");
+	expect_string("its text", drag_plain, "k1");
+	expect_string("and the page's own type", drag_web, "{\"event\":{\"application/x-card\":\"C\"}}");
 	expect_number("move is allowed", (long)drag_actions, BROWSER_DRAG_MOVE);
 	expect_number("no picture", drag_pictured, 0);
 	end(view, BROWSER_DRAG_MOVE);
@@ -509,14 +535,14 @@ cases_source(
 	take(view, 10, 10);
 	expect_number("a selection in a card is taken", start_calls, 1);
 	expect_value(view, "at its text", "S", "#text,,text/plain+text/html,uninitialized");
-	expect_string("with its text first", drag_values, "card;card;");
+	expect_string("with its text", drag_plain, "card");
 	end(view, BROWSER_DRAG_NONE);
 
 	prepare(view, "getSelection().selectAllChildren(ln)");
 	take(view, 20, 130);
 	expect_number("a selected link is taken as its text", start_calls, 1);
 	expect_value(view, "at its text", "S", "#text,,text/plain+text/html,uninitialized");
-	check(strncmp(drag_values, "link here;", 10) == 0, "with the text", drag_values, "link here;");
+	expect_string("with the text", drag_plain, "link here");
 	end(view, BROWSER_DRAG_NONE);
 
 	prepare(view, "getSelection().selectAllChildren(imgc)");
@@ -583,15 +609,24 @@ cases_canceled(
 	release(view, 32, 10);
 	wait_ms(view, 600);
 
-	/* The press goes on as any other: moves, then a click far from the press. */
+	/* The press goes on as any other: moves, then a click. */
 	prepare(view, "prevent='dragstart'");
 	take(view, 20, 10);
 	move(view, 50, 10);
 	move(view, 80, 10);
-	release(view, 80, 10);
+	move(view, 22, 10);
+	release(view, 22, 10);
 	expect_number("a canceled dragstart drags nothing", start_calls, 0);
 	expect_value(view, "one dragstart, no pointercancel", "count('dragstart')+','+count('pointercancel')+','+count('dragend')", "1,0,0");
 	expect_value(view, "then mousemove, mouseup and click", "ups()+','+String(count('mousemove')>2)", "1,1,1,true");
+	wait_ms(view, 600);
+
+	/* A card that captured the pointer is no longer dragged, so its release far from the press clicks. */
+	prepare(view, "prevent='dragstart';captured=true");
+	take(view, 20, 10);
+	move(view, 300, 10);
+	release(view, 300, 10);
+	expect_value(view, "a captured press released far away is a click", "count('click')", "1");
 	wait_ms(view, 600);
 }
 
@@ -609,7 +644,7 @@ cases_given_up(
 	expect_value(view, "the release reaches nothing", "ups()", "0,0,0");
 	wait_ms(view, 600);
 
-	prepare(view, "act=card");
+	prepare(view, "act=give");
 	start_result = ENOTSUP;
 	take(view, 20, 10);
 	expect_value(view, "one dragend", "count('dragend')", "1");
@@ -648,7 +683,8 @@ cases_frame(
 	expect_number("another agent's selection is taken", start_calls, 1);
 	expect_number("to be copied", (long)drag_actions, BROWSER_DRAG_COPY);
 	release(view, 42, 370);
-	check(strstr(frame_log, "mouseup") == NULL, "its release does not reach the frame", frame_log, "no mouseup");
+	check(strstr(frame_log, "mouseup") == NULL && strstr(frame_log, "click") == NULL, "its release does not reach the frame",
+	    frame_log, "no mouseup, no click");
 	expect_value(view, "nor the page", "ups()", "0,0,0");
 	end(view, BROWSER_DRAG_NONE);
 
@@ -657,7 +693,9 @@ cases_frame(
 	take(view, 30, 370);
 	expect_number("the program was asked", start_calls, 1);
 	release(view, 42, 370);
-	check(strstr(frame_log, "mouseup") == NULL, "after a refused drag, no release in the frame", frame_log, "no mouseup");
+	check(strstr(frame_log, "mouseup") == NULL && strstr(frame_log, "click") == NULL, "after a refused drag, no release in the frame",
+	    frame_log, "no mouseup, no click");
+	expect_value(view, "nor in the page", "ups()", "0,0,0");
 	wait_ms(view, 600);
 	frame_log[0] = '\0';
 	press(view, 200, 370);
@@ -671,30 +709,30 @@ static void
 cases_text_only(
 	struct browser_view *view)
 {
-	prepare(view, "act=card");
+	prepare(view, "act=give");
 	nothing_taken(view, "a card is not dragged", 20, 10);
 
-	prepare(view, "getSelection().setBaseAndExtent(card.firstChild,0,card.firstChild,4)");
-	take(view, 10, 10);
+	prepare(view, "getSelection().setBaseAndExtent(plain.firstChild,0,plain.firstChild,5)");
+	take(view, 10, 270);
 	expect_number("a selection is dragged", text_calls, 1);
 	expect_value(view, "with its dragstart", "count('dragstart')", "1");
 	end(view, BROWSER_DRAG_NONE);
 
 	/* Data all cleared: no drag, and the press is not the page's. */
 	prepare(view, "act=function(e){e.dataTransfer.clearData()}");
-	(void)value_of(view, "getSelection().setBaseAndExtent(card.firstChild,0,card.firstChild,4)");
-	take(view, 10, 10);
+	(void)value_of(view, "getSelection().setBaseAndExtent(plain.firstChild,0,plain.firstChild,5)");
+	take(view, 10, 270);
 	expect_number("no data drags nothing", text_calls, 0);
 	expect_value(view, "dragend at once", "count('dragend')+','+E", "1,none");
 	(void)value_of(view, "M.length=0");
-	move(view, 60, 10);
+	move(view, 60, 270);
 	expect_value(view, "a move has no button held", "M.join()", "0");
-	release(view, 60, 10);
+	release(view, 60, 270);
 	expect_value(view, "the release reaches nothing", "ups()", "0,0,0");
 	wait_ms(view, 600);
 	(void)value_of(view, "L.length=0");
-	press(view, 200, 10);
-	release(view, 200, 10);
+	press(view, 200, 270);
+	release(view, 200, 270);
 	expect_value(view, "the next press is a click", "ups()", "1,1,1");
 	wait_ms(view, 600);
 }
@@ -710,17 +748,24 @@ main(
 	int error;
 	int threaded;
 
-	/* The page. */
-	if (argc < 2) {
-		fprintf(stderr, "usage: %s BUILD_DIR\n", argv[0]);
+	/* The page and the frame the servers give. */
+	if (argc < 4) {
+		fprintf(stderr, "usage: %s BUILD_DIR PORT FRAME_PORT\n", argv[0]);
 		return 2;
+	}
+	snprintf(path, sizeof(path), "%s/frame.html", argv[1]);
+	page = fopen(path, "w");
+	if (page == NULL || fputs(frame_text, page) < 0 || fclose(page) != 0) {
+		printf("FAIL (the frame's page)\n");
+		return 1;
 	}
 	snprintf(path, sizeof(path), "%s/page.html", argv[1]);
 	page = fopen(path, "w");
-	if (page == NULL || fwrite(page_text, 1, sizeof(page_text) - 1, page) != sizeof(page_text) - 1 || fclose(page) != 0) {
+	if (page == NULL || fprintf(page, page_text, atoi(argv[3])) < 0 || fclose(page) != 0) {
 		printf("FAIL (the page)\n");
 		return 1;
 	}
+	snprintf(path, sizeof(path), "http://127.0.0.1:%d/page.html", atoi(argv[2]));
 	browser_threads_set(browser_threads_posix());
 
 	/* A view on the caller's thread, then one of its own threads; each with drag_start, then with drag_text alone. */
