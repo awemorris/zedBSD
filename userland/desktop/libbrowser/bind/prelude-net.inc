@@ -1057,7 +1057,7 @@ static const char prelude_net_source_3[] =
 	"      hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));\n"
 	"      // A request that may outlive its page has its whole body at once.\n";
 static const char prelude_net_source_4[] =
-	"      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)\n"
+	"      if (this._keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Keepalive request with a streaming body is not allowed.\");\n"
 	"      // Only after every check succeeds is the source Request's body marked used/transferred.\n"
 	"      if (src && src._body !== null) {\n"
