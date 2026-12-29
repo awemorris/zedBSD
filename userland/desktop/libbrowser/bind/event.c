@@ -25,6 +25,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,7 +55,11 @@ struct event_legacy {
 
 static void event_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void listeners_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void listeners_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
@@ -133,11 +138,37 @@ static int event_message_last_id(struct vm_realm *realm, vm_value this_value, co
 static int event_message_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_ports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+#if VM_HEAP_NEW
+/* Shared native bodies match the vm_native cell and object prefix layout. */
+_Static_assert(offsetof(struct bind_listeners, cell) == offsetof(struct vm_native, cell), "bind_listeners begins with vm_native cell");
+_Static_assert(offsetof(struct bind_listeners, native_object) == offsetof(struct vm_native, object), "bind_listeners native_object matches vm_native object");
+_Static_assert(offsetof(struct bind_event, cell) == offsetof(struct vm_native, cell), "bind_event begins with vm_native cell");
+_Static_assert(offsetof(struct bind_event, native_object) == offsetof(struct vm_native, object), "bind_event native_object matches vm_native object");
+
+/* The shared native body class of an event's state, which refers to its type, targets and detail. */
+static const struct vm_native_class event_class = {
+	{ "event", event_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* The shared native body class of a target's listeners, which refer to their types and callbacks and own their array. */
+static const struct vm_native_class listeners_class = {
+	{ "event-listeners", listeners_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	listeners_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* The state of an event, which refers to its type, targets and detail. */
 static const struct vm_cell_type event_type_cell = { "event", event_trace, NULL, VM_CELL_FIXED };
 
 /* The listeners of a target, which refer to their types and callbacks and own their array. */
 static const struct vm_cell_type listeners_type = { "event-listeners", listeners_trace, listeners_finalize, VM_CELL_PRETENURE };
+#endif
 
 /*
  * The operations of EventTarget.  The table is constant for the life of
@@ -400,8 +431,13 @@ bind_event_of(
 	if (!is_cell)
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &event_class.cell)
+		return NULL;
+#else
 	if (cell->type != &event_type_cell)
 		return NULL;
+#endif
 
 	/* The state. */
 	return (struct bind_event *)cell;
@@ -480,7 +516,11 @@ bind_event_create(
 	int status;
 
 	/* The state, zeroed: no flags, no phase. */
+#if VM_HEAP_NEW
+	state = (struct bind_event *)vm_native_new(window->realm->heap, &event_class, sizeof(*state));
+#else
 	state = vm_heap_alloc(window->realm->heap, &event_type_cell, sizeof(*state));
+#endif
 	if (state == NULL)
 		return ENOMEM;
 	state->type = type;
@@ -536,7 +576,11 @@ bind_event_create(
 
 	/* The wrapper now owns the event state through its internal slot. */
 	vm_object_of(object)->kind = VM_KIND_PLATFORM;
+#if VM_HEAP_NEW
+	vm_write(window->realm->heap, vm_object_of(object), &vm_object_of(object)->internal, vm_value_cell(state));
+#else
 	vm_object_of(object)->internal = vm_value_cell(state);
+#endif
 
 	/* isTrusted is the event's own property, which a script cannot redefine or remove. */
 	if (window->event_is_trusted != NULL) {
@@ -975,6 +1019,9 @@ bind_listeners_of(
 	struct vm_object *object;
 	struct vm_cell *cell;
 	struct vm_cell **slot;
+#if VM_HEAP_NEW
+	struct vm_native *native;
+#endif
 	vm_value global;
 	int is_object;
 	int is_cell;
@@ -997,10 +1044,17 @@ bind_listeners_of(
 		is_cell = vm_value_is_cell(object->internal);
 		if (object->kind == VM_KIND_PLATFORM && is_cell) {
 			cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+			if (cell->type == &listeners_class.cell) {
+				*listeners = (struct bind_listeners *)cell;
+				return 0;
+			}
+#else
 			if (cell->type == &listeners_type) {
 				*listeners = (struct bind_listeners *)cell;
 				return 0;
 			}
+#endif
 		}
 	}
 
@@ -1010,9 +1064,16 @@ bind_listeners_of(
 
 	/* A target without listeners gets an empty set when one is wanted. */
 	if (*slot == NULL && create) {
+#if VM_HEAP_NEW
+		native = vm_native_new(window->realm->heap, &listeners_class, sizeof(struct bind_listeners));
+		if (native == NULL)
+			return ENOMEM;
+		*slot = &native->cell;
+#else
 		*slot = vm_heap_alloc(window->realm->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (*slot == NULL)
 			return ENOMEM;
+#endif
 		if (node != NULL)
 			dom_node_barrier(node, *slot);
 	}
@@ -1032,11 +1093,22 @@ bind_node_listeners(
 	int create,
 	struct bind_listeners **listeners)
 {
+#if VM_HEAP_NEW
+	struct vm_native *native;
+#endif
+
 	/* A node without listeners gets an empty set in its document's heap when one is wanted. */
 	if (node->listeners == NULL && create) {
+#if VM_HEAP_NEW
+		native = vm_native_new(node->document->heap, &listeners_class, sizeof(struct bind_listeners));
+		if (native == NULL)
+			return ENOMEM;
+		node->listeners = &native->cell;
+#else
 		node->listeners = vm_heap_alloc(node->document->heap, &listeners_type, sizeof(struct bind_listeners));
 		if (node->listeners == NULL)
 			return ENOMEM;
+#endif
 		dom_node_barrier(node, node->listeners);
 	}
 
@@ -2407,6 +2479,32 @@ listeners_trace(
 	}
 }
 
+#if VM_HEAP_NEW
+/* Unwatches every listener signal and frees the array of a dead target's listeners. */
+static void
+listeners_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct bind_listeners *listeners;
+	size_t index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Removes this target from each watching signal before freeing the listener array. */
+	listeners = (struct bind_listeners *)native;
+	for (index = 0; index < listeners->count; index++) {
+		if (listeners->items[index].signal != NULL)
+			bind_abort_unwatch(listeners->items[index].signal, listeners);
+	}
+
+	/* Releases the array and leaves the finalized body empty. */
+	free(listeners->items);
+	listeners->items = NULL;
+	listeners->count = 0U;
+	listeners->capacity = 0U;
+}
+#else
 /* Frees the array of a dead target's listeners. */
 static void
 listeners_finalize(
@@ -2421,6 +2519,7 @@ listeners_finalize(
 	listeners = (struct bind_listeners *)cell;
 	free(listeners->items);
 }
+#endif
 
 /* Finds the event state a method's this value stands for, throwing a TypeError otherwise. */
 static int
@@ -2484,14 +2583,24 @@ bind_event_target_init(
 	struct vm_object *object)
 {
 	struct vm_cell *listeners;
+#if VM_HEAP_NEW
+	struct vm_native *native;
+#endif
 
 	/* The object in use: the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
 	/* The empty set of listeners. */
+#if VM_HEAP_NEW
+	native = vm_native_new(realm->heap, &listeners_class, sizeof(struct bind_listeners));
+	if (native == NULL)
+		return ENOMEM;
+	listeners = &native->cell;
+#else
 	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
 	if (listeners == NULL)
 		return ENOMEM;
+#endif
 
 	/* They keep the realm they are of. */
 	((struct bind_listeners *)listeners)->home = realm;
@@ -2499,8 +2608,12 @@ bind_event_target_init(
 
 	/* The wrapper owns the listener cell through its internal slot. */
 	object->kind = VM_KIND_PLATFORM;
+#if VM_HEAP_NEW
+	vm_write(realm->heap, object, &object->internal, vm_value_cell(listeners));
+#else
 	object->internal = vm_value_cell(listeners);
 	vm_heap_barrier(realm->heap, &object->cell, listeners);
+#endif
 
 	/* Succeeded: the object is an event target. */
 	return 0;
@@ -2531,8 +2644,13 @@ bind_event_target_payload(
 	if (object->kind != VM_KIND_PLATFORM || !is_cell)
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &listeners_class.cell)
+		return NULL;
+#else
 	if (cell->type != &listeners_type)
 		return NULL;
+#endif
 
 	/* The cell they keep, when it is of the type. */
 	listeners = (struct bind_listeners *)cell;

@@ -936,6 +936,9 @@ struct bind_csp_policy;
  */
 struct bind_style_sheet {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	/* The element of a <style>'s or <link>'s sheet; NULL for the sheet of an @import rule. */
 	struct dom_element *owner;
 	/* The sheet of an @import: the sheet that holds its rule, and the rule's identity there.  NULL and 0 for an element's sheet. */
@@ -1002,6 +1005,9 @@ struct bind_listener {
  */
 struct bind_abort {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	/* The signal's object, the target its abort event is fired at. */
 	struct vm_object *object;
 	/* The signal's own set of listeners. */
@@ -1024,6 +1030,9 @@ struct bind_abort {
  */
 struct bind_image_bitmap {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct img_bitmap bitmap;
 	int origin_clean;
 	/* Set once the picture was released (close, or a transfer). */
@@ -1037,6 +1046,9 @@ struct bind_image_bitmap {
  */
 struct bind_listeners {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
 	struct vm_realm *home;
 	/* The state of the AbortSignal these are the listeners of (NULL for any other target). */
@@ -1064,6 +1076,9 @@ struct bind_listeners {
  */
 struct bind_event {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct vm_string *type;
 	vm_value target;
 	vm_value current_target;

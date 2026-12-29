@@ -114,6 +114,9 @@ struct mutation_core {
  */
 struct mutation_observer {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct vm_object *wrapper;
 	vm_value callback;
 	/* The anchor of the window the observer was made in. */
@@ -125,6 +128,13 @@ struct mutation_observer {
 	struct vm_realm *incumbent;
 	int custom;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct mutation_observer, cell) == offsetof(struct vm_native, cell),
+	       "mutation_observer cell matches vm_native");
+_Static_assert(offsetof(struct mutation_observer, native_object) == offsetof(struct vm_native, object),
+	       "mutation_observer native_object matches vm_native");
+#endif
 
 /*
  * What the windows of one agent (the frames that share a heap and its queue of microtasks) share for their
@@ -169,9 +179,19 @@ struct mutation_registration {
  */
 struct mutation_list {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct dom_node *node;
 	struct wb_vector entries;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct mutation_list, cell) == offsetof(struct vm_native, cell),
+	       "mutation_list cell matches vm_native");
+_Static_assert(offsetof(struct mutation_list, native_object) == offsetof(struct vm_native, object),
+	       "mutation_list native_object matches vm_native");
+#endif
 
 /*
  * A child-list change as the custom elements' observers see it: its nodes, and whether it concerns the observer
@@ -201,6 +221,9 @@ struct mutation_nodes {
  */
 struct mutation_record {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	int kind;
 	int ns;
 	int old_wanted;
@@ -218,6 +241,13 @@ struct mutation_record {
 	struct vm_object *global;
 };
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct mutation_record, cell) == offsetof(struct vm_native, cell),
+	       "mutation_record cell matches vm_native");
+_Static_assert(offsetof(struct mutation_record, native_object) == offsetof(struct vm_native, object),
+	       "mutation_record native_object matches vm_native");
+#endif
+
 /* One observer a mutation reaches, and whether any of its registrations asks for the old value. */
 struct mutation_match {
 	struct mutation_observer *observer;
@@ -234,12 +264,46 @@ struct mutation_matches {
 
 /* The trace and finalize functions the cell types name (a constant table needs them declared first). */
 static void mutation_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void mutation_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void mutation_list_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void mutation_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void mutation_record_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void mutation_observer_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static void mutation_list_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static void mutation_record_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
+static void mutation_observer_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void mutation_list_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void mutation_record_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 
+#if VM_HEAP_NEW
+/* Shared native body class of observers: keeps callback, records and window, and never moves because the observer's C core keeps its address. */
+static const struct vm_native_class mutation_observer_class = {
+	{ "mutation-observer", mutation_observer_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	mutation_observer_finalize_native,
+	NULL,
+	0U
+};
+
+/* Shared native body class of a node's registrations: keeps observers and node, and never moves because an observer's C core lists their addresses. */
+static const struct vm_native_class mutation_list_class = {
+	{ "mutation-list", mutation_list_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	mutation_list_finalize_native,
+	NULL,
+	0U
+};
+
+/* Shared native body class of a record: keeps the nodes and strings it reports until delivered or collected. */
+static const struct vm_native_class mutation_record_class = {
+	{ "mutation-record", mutation_record_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	mutation_record_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* Observers keep their callback, records and window through this payload of their object (made old and never moved: the observer's C core keeps its address). */
 static const struct vm_cell_type mutation_observer_type = {
 	"mutation-observer", mutation_observer_trace, mutation_observer_finalize, VM_CELL_PRETENURE
@@ -254,6 +318,7 @@ static const struct vm_cell_type mutation_list_type = {
 static const struct vm_cell_type mutation_record_type = {
 	"mutation-record", mutation_record_trace, mutation_record_finalize, VM_CELL_FIXED
 };
+#endif
 
 /* Only the object an observer's constructor made carries this operation identity. */
 static const struct vm_native_operations mutation_observer_native = {
@@ -1679,6 +1744,30 @@ mutation_observer_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Lets the observer's core know the observer native body is gone, and frees its C storage. */
+static void
+mutation_observer_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct mutation_observer *observer;
+
+	UNUSED_PARAMETER(heap);
+
+	/* No other cell is read: the core is C memory the registrations still count. */
+	observer = (struct mutation_observer *)(void *)native;
+	wb_vector_release(&observer->records);
+	if (observer->core != NULL) {
+		observer->core->observer = NULL;
+		mutation_core_release(observer->core);
+		observer->core = NULL;
+	}
+
+	/* Succeeded: the dead observer owns no C storage. */
+	return;
+}
+#else
 /* Lets the observer's core know the observer is gone, and frees the observer's C storage. */
 static void
 mutation_observer_finalize(
@@ -1701,6 +1790,7 @@ mutation_observer_finalize(
 	/* Succeeded: the dead observer owns no C storage. */
 	return;
 }
+#endif
 
 /* Marks the node a list belongs to, and the observers and filters its registrations name. */
 static void
@@ -1730,6 +1820,30 @@ mutation_list_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Gives back what the registrations of a dead list native body counted, without reading its node or observers. */
+static void
+mutation_list_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct mutation_list *list;
+	struct mutation_registration *registrations;
+	size_t index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Each registration unnames the list from its core and gives back its reference. */
+	list = (struct mutation_list *)(void *)native;
+	registrations = list->entries.items;
+	for (index = 0; index < list->entries.count; index++)
+		mutation_registration_drop(list, &registrations[index]);
+	wb_vector_release(&list->entries);
+
+	/* Succeeded: the dead list owns no C storage. */
+	return;
+}
+#else
 /* Gives back what the registrations of a dead list counted, without reading its node or observers. */
 static void
 mutation_list_finalize(
@@ -1752,6 +1866,7 @@ mutation_list_finalize(
 	/* Succeeded: the dead list owns no C storage. */
 	return;
 }
+#endif
 
 /* Marks the nodes, strings and lists a record reports. */
 static void
@@ -1797,6 +1912,28 @@ mutation_record_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Frees the arrays of a record native body that named many nodes. */
+static void
+mutation_record_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct mutation_record *record;
+
+	UNUSED_PARAMETER(heap);
+
+	/* The inline single node needs nothing. */
+	record = (struct mutation_record *)(void *)native;
+	if (record->added.count > 1U)
+		free(record->added.many);
+	if (record->removed.count > 1U)
+		free(record->removed.many);
+
+	/* Succeeded: the dead record owns no C storage. */
+	return;
+}
+#else
 /* Frees the arrays of a record that named many nodes. */
 static void
 mutation_record_finalize(
@@ -1817,6 +1954,7 @@ mutation_record_finalize(
 	/* Succeeded: the dead record owns no C storage. */
 	return;
 }
+#endif
 
 /* Gives back one reference to a core, and frees it when the observer and every registration let go. */
 static void
@@ -1959,7 +2097,11 @@ mutation_list_attach(
 		return status;
 
 	/* The new list names its node and is published at once, so the node's trace finds it. */
+#if VM_HEAP_NEW
+	made = (struct mutation_list *)(void *)vm_native_new(node->document->heap, &mutation_list_class, sizeof(*made));
+#else
 	made = vm_heap_alloc(node->document->heap, &mutation_list_type, sizeof(*made));
+#endif
 	if (made == NULL) {
 		vm_heap_remove_root(node->document->heap, &root);
 		return ENOMEM;
@@ -2284,7 +2426,11 @@ mutation_record_create(
 	struct mutation_record *made;
 
 	/* The cell comes zeroed, so every other field starts empty. */
+#if VM_HEAP_NEW
+	made = (struct mutation_record *)(void *)vm_native_new(heap, &mutation_record_class, sizeof(*made));
+#else
 	made = vm_heap_alloc(heap, &mutation_record_type, sizeof(*made));
+#endif
 	if (made == NULL)
 		return ENOMEM;
 	made->kind = kind;
@@ -2423,7 +2569,11 @@ mutation_record_of(
 		return status;
 	}
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &mutation_record_class.cell) {
+#else
 	if (cell->type != &mutation_record_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -2455,7 +2605,11 @@ mutation_observer_of(
 		return status;
 	}
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &mutation_observer_class.cell) {
+#else
 	if (cell->type != &mutation_observer_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -2912,7 +3066,11 @@ mutation_observer_construct(
 			wb_vector_init(&core->lists, sizeof(struct mutation_list *));
 
 			/* The observer cell, complete before anything else is allocated. */
+#if VM_HEAP_NEW
+			observer = (struct mutation_observer *)(void *)vm_native_new(realm->heap, &mutation_observer_class, sizeof(*observer));
+#else
 			observer = vm_heap_alloc(realm->heap, &mutation_observer_type, sizeof(*observer));
+#endif
 			if (observer == NULL) {
 				wb_vector_release(&core->lists);
 				free(core);

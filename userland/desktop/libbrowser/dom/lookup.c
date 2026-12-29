@@ -456,8 +456,13 @@ dom_lookup_named_seen(
 	if (document->content != DOM_CONTENT_HTML)
 		return;
 	document->named_seen = 1;
+#if VM_HEAP_NEW
+	if (document->node.native_object != VM_VALUE_EMPTY && document->named_operations != NULL)
+		vm_object_of(document->node.native_object)->native_operations = document->named_operations;
+#else
 	if (document->node.wrapper != NULL && document->named_operations != NULL)
 		vm_object_now(document->node.wrapper)->native_operations = document->named_operations;
+#endif
 }
 
 /*

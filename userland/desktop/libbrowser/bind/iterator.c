@@ -24,6 +24,9 @@ struct iterator_pointer {
 /* Reachability retains node/filter graphs; a weak C token never retains this cell. */
 struct iterator_state {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct dom_node *root;
 	struct iterator_pointer reference;
 	struct iterator_pointer candidate;
@@ -33,6 +36,13 @@ struct iterator_state {
 	uint32_t mask;
 	int active;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct iterator_state, cell) == offsetof(struct vm_native, cell),
+	       "iterator_state cell matches vm_native");
+_Static_assert(offsetof(struct iterator_state, native_object) == offsetof(struct vm_native, object),
+	       "iterator_state native_object matches vm_native");
+#endif
 
 /* Reads a value as the iterator_state it is, until the next call that may collect. */
 static __inline struct iterator_state *
@@ -44,7 +54,11 @@ iterator_state_cast(
 }
 
 static void iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void iterator_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void iterator_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int iterator_root(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_reference(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -54,9 +68,24 @@ static int iterator_next(struct vm_realm *realm, vm_value this_value, const vm_v
 static int iterator_previous(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a NodeIterator: owns its weak token, traces
+ * every in-flight Node edge, and never moves because the document's removal
+ * registry keeps the state's address as a weak context.
+ */
+static const struct vm_native_class iterator_class = {
+	{ "node-iterator", iterator_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	iterator_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* The native state owns its weak token and traces every in-flight Node edge. */
 /* Made old and never moved: the document's removal registry keeps the state's address as a weak context. */
 static const struct vm_cell_type iterator_type = {"node-iterator", iterator_trace, iterator_finalize, VM_CELL_PRETENURE};
+#endif
 
 /* Every cursor attribute is readonly, including the permanent reference position. */
 static const struct bind_attribute iterator_attributes[] = {
@@ -180,7 +209,11 @@ bind_create_node_iterator(
 	}
 
 	/* Allocates a fully traced native graph before any weak token becomes visible. */
+#if VM_HEAP_NEW
+	state = (struct iterator_state *)(void *)vm_native_new(document->heap, &iterator_class, sizeof(*state));
+#else
 	state = vm_heap_alloc(document->heap, &iterator_type, sizeof(*state));
+#endif
 	if (state == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
@@ -223,8 +256,10 @@ iterator_trace(
 
 	/* Root and permanent reference retain their real Document and managed context. */
 	state = (struct iterator_state *)cell;
-	vm_visit_fixed(visitor, &state->root->cell);
-	vm_visit_fixed(visitor, &state->reference.node->cell);
+	if (state->root != NULL)
+		vm_visit_fixed(visitor, &state->root->cell);
+	if (state->reference.node != NULL)
+		vm_visit_fixed(visitor, &state->reference.node->cell);
 	VM_HEAP_TRACE_WORD(visitor->heap, state->filter);
 
 	/* A removal callback may adjust the candidate before user filtering finishes. */
@@ -239,6 +274,25 @@ iterator_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Unsubscribes using only separately allocated tokens during any heap teardown order. */
+static void
+iterator_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct iterator_state *state;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Neither Document nor neighbouring iterator GC cells are read by token cleanup. */
+	state = (struct iterator_state *)(void *)native;
+	dom_removal_unsubscribe(state->subscription);
+
+	/* Succeeded: no weak removal callback can reach this reclaimed native state. */
+	return;
+}
+#else
 /* Unsubscribes using only separately allocated tokens during any heap teardown order. */
 static void
 iterator_finalize(
@@ -256,6 +310,7 @@ iterator_finalize(
 	/* Succeeded: no weak removal callback can reach this reclaimed native state. */
 	return;
 }
+#endif
 
 /* Repairs both positions before original DOM links disappear, without running script. */
 static void
@@ -408,7 +463,11 @@ iterator_this(
 
 	/* Other native platform objects cannot substitute their own internal cell. */
 	cell = vm_value_as_cell(wrapper->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &iterator_class.cell) {
+#else
 	if (cell->type != &iterator_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		if (status != 0)
 			return status;

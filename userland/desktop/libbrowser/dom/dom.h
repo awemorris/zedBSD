@@ -346,6 +346,10 @@ enum dom_control_kind {
  */
 struct dom_node {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	/* The script wrapper tied by vm_native_tie; matches struct vm_native.object. */
+	vm_value native_object;
+#endif
 	uint16_t type;
 	uint32_t flags;	/* DOM_NODE_* */
 	/* What changed under the node since the style and layout last read it (DOM_CHANGED_*, change.c). */
@@ -359,7 +363,9 @@ struct dom_node {
 	struct dom_node *last_child;
 	struct dom_node *previous;
 	struct dom_node *next;
+#if !VM_HEAP_NEW
 	struct vm_object *wrapper;
+#endif
 	/* SameObject children survives while its actual node remains reachable. */
 	struct vm_object *children_collection;
 	/* SameObject childNodes survives while its actual node remains reachable. */
@@ -760,6 +766,17 @@ struct dom_element {
 	 */
 	int paint_seen_text;
 	const void *paint_seen_picture;
+#if VM_HEAP_NEW
+	/* The <source> a media record's choice last passed, kept while this element lives, and the hook telling the record when it dies. */
+	struct dom_node *media_source;
+	void *media_record;
+	void (*media_lost)(void *record);
+	/* The layout observers watching this element, kept alive by it and told when it dies. */
+	struct vm_cell **layout_observers;
+	size_t layout_observer_count;
+	size_t layout_observer_capacity;
+	void (*layout_observer_detach)(struct vm_cell *observer, struct dom_element *element);
+#endif
 };
 
 /*
@@ -1484,6 +1501,12 @@ int dom_element_add_attribute_uri(struct dom_element *element, struct vm_string 
 struct dom_attribute *dom_element_find_attribute_uri(const struct dom_element *element, const struct vm_string *uri, const struct vm_string *name);
 int dom_element_is(const struct dom_node *node, int ns, int tag);
 int dom_is_node(const struct vm_cell *cell);
+#if VM_HEAP_NEW
+extern const struct vm_native_class dom_node_class;
+int dom_element_watch_layout(struct dom_element *element, struct vm_cell *observer,
+    void (*detach)(struct vm_cell *observer, struct dom_element *element));
+void dom_element_unwatch_layout(struct dom_element *element, const struct vm_cell *observer);
+#endif
 int dom_element_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value);
 int dom_element_set_style_attribute(struct dom_element *element, struct vm_string *source, struct vm_string *value);
 int dom_element_remove_attribute(struct dom_element *element, struct vm_string *name);

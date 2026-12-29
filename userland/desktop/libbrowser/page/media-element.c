@@ -129,6 +129,12 @@ media_element_load(
 	media->select_pointer = NULL;
 	media->select_mode = ELEMENT_SELECT_NONE;
 	media->load_serial++;
+#if VM_HEAP_NEW
+
+	/* Clears the element's mirrored <source> edge so idle tracing releases it. */
+	if (media->element != NULL)
+		media->element->media_source = NULL;
+#endif
 
 	/* A load that was under way is aborted. */
 	if (media->network_state == BIND_MEDIA_NETWORK_LOADING ||
@@ -283,6 +289,14 @@ media_element_select_run(
 	if (mode == ELEMENT_SELECT_CHILDREN) {
 		wb_buffer_release(&text);
 		media->select_pointer = NULL;
+#if VM_HEAP_NEW
+
+		/* Clears the element's mirrored <source> edge before starting from the first child. */
+		if (media->element != NULL)
+			media->element->media_source = NULL;
+#endif
+
+		/* Starts trying <source> children from the beginning. */
 		media_element_select_child(media);
 		return;
 	}
@@ -1128,6 +1142,12 @@ media_element_select_child(
 
 		/* The record's cell holds it now (a DOM node is made old and never moved, so no other barrier is needed). */
 		vm_heap_barrier(media->page->heap, &media->keep->cell, node);
+#if VM_HEAP_NEW
+
+		/* Mirrors the chosen <source> child onto the element so idle tracing keeps it alive. */
+		if (media->element != NULL)
+			media->element->media_source = node;
+#endif
 		if (!media_element_is_source(node))
 			continue;
 		candidate = (struct dom_element *)node;

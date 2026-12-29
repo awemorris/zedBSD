@@ -110,12 +110,20 @@
 #define MEDIA_PRELOAD_METADATA	1U
 #define MEDIA_PRELOAD_AUTO	2U
 
+#if VM_HEAP_NEW
+/* A media keep cell begins with the header and tied-object slot of a native body. */
+_Static_assert(offsetof(struct media_keep, cell) == offsetof(struct vm_native, cell), "media_keep begins with its cell header");
+_Static_assert(offsetof(struct media_keep, native_object) == offsetof(struct vm_native, object), "media_keep native_object matches struct vm_native.object");
+#endif
+
 static int media_thread_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
 static void media_thread_join(void *context, void *thread);
 static void media_keep_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if !VM_HEAP_NEW
 static void media_keep_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_update(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 
 /*
  * How the engines' threads are made: through the program's threads
@@ -129,6 +137,20 @@ static const struct media_threads media_threads = {
 	media_thread_join
 };
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a record's hold on its element: a fixed cell
+ * kept alive by media->keep (a root).  The table is constant and lives as long
+ * as the program.
+ */
+static const struct vm_native_class media_keep_class = {
+	{ "media-keep", media_keep_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /*
  * The cell type of a record's hold on its element: made old and never moved,
  * as media->keep is a root the record removes by its address.  The table is
@@ -144,6 +166,7 @@ static const struct vm_cell_type media_keep_type = { "media-keep", media_keep_tr
 static const struct vm_weak_type media_keep_weak = {
 	media_keep_visit, media_keep_clear, media_keep_update
 };
+#endif
 
 /*
  * libmedia's log is the process's, read by every engine's thread: it is set
@@ -151,6 +174,9 @@ static const struct vm_weak_type media_keep_weak = {
  */
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
+#if VM_HEAP_NEW
+static void media_element_lost(void *record);
+#endif
 static int media_busy(const struct page_media *media);
 static void media_lose(struct page *page, struct page_media *media);
 static void media_heavy_release(struct page *page, struct page_media *media);
@@ -403,10 +429,16 @@ media_keep_trace(
 		return;
 	}
 
+#if !VM_HEAP_NEW
 	/* An idle one holds them only while something else reaches the element. */
 	vm_heap_add_weak(visitor->heap, cell, &media_keep_weak);
+#else
+	/* An idle media leaves reachability to the element, which traces media_source and notifies media_element_lost on finalization. */
+	return;
+#endif
 }
 
+#if !VM_HEAP_NEW
 /* Keeps the <source> the choice passed as long as the element is reached, and names the element. */
 static void
 media_keep_visit(
@@ -468,6 +500,26 @@ media_keep_update(
 	UNUSED_PARAMETER(heap);
 	UNUSED_PARAMETER(cell);
 }
+#else
+/*
+ * Drops a record's element when the collector finalizes the element.  The
+ * record is only marked lost by its NULL element: its engine and fetching are
+ * given up on the page's thread (media_lost_settle), never in a collection.
+ */
+static void
+media_element_lost(
+	void *record)
+{
+	struct page_media *media;
+
+	/* Marks the record lost without freeing, joining threads, or touching heap state. */
+	media = (struct page_media *)record;
+	if (media == NULL)
+		return;
+	media->element = NULL;
+	media->select_pointer = NULL;
+}
+#endif
 
 /*
  * Tells whether a media keeps its element alive on its own: work is under
@@ -549,6 +601,16 @@ media_lose(
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->keep);
 		media->keep = NULL;
 	}
+#if VM_HEAP_NEW
+	/* Detaches the element's finalizer hook before dropping the record's reference to it. */
+	if (media->element != NULL) {
+		media->element->media_record = NULL;
+		media->element->media_lost = NULL;
+		media->element->media_source = NULL;
+	}
+
+#endif
+	/* Clears the record's pointers to its element and chosen <source>. */
 	media->element = NULL;
 	media->select_pointer = NULL;
 
@@ -1740,7 +1802,11 @@ media_add(
 	 * record is in the table, so that a collection meanwhile reads nothing of
 	 * it; the element is the caller's until then.
 	 */
+#if VM_HEAP_NEW
+	keep = (struct media_keep *)(void *)vm_native_new(page->heap, &media_keep_class, sizeof(*keep));
+#else
 	keep = vm_heap_alloc(page->heap, &media_keep_type, sizeof(*keep));
+#endif
 	if (keep == NULL) {
 		media_element_release(media);
 		free(media);
@@ -1771,6 +1837,13 @@ media_add(
 	 */
 	keep->media = media;
 	vm_heap_barrier(page->heap, &keep->cell, element);
+#if VM_HEAP_NEW
+
+	/* Links the element to this record so finalization marks the record lost when collected. */
+	element->media_record = media;
+	element->media_lost = media_element_lost;
+	element->media_source = media->select_pointer;
+#endif
 
 	/* Succeeded: the entry. */
 	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, 1);

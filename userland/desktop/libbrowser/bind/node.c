@@ -265,10 +265,17 @@ bind_wrap(
 	int index;
 
 	/* A node keeps its object once it has one. */
+#if VM_HEAP_NEW
+	if (node->native_object != VM_VALUE_EMPTY) {
+		*value = vm_value_newest(node->native_object);
+		return 0;
+	}
+#else
 	if (node->wrapper != NULL) {
 		*value = vm_value_cell(node->wrapper);
 		return 0;
 	}
+#endif
 
 	/* Callee ownership retains the actual node, target and Document through wrapper allocation. */
 	heap = node->document->heap;
@@ -302,7 +309,9 @@ bind_wrap(
 
 	/* It stands for the node, and the node keeps it. */
 	vm_object_of(wrapper)->kind = VM_KIND_PLATFORM;
+#if !VM_HEAP_NEW
 	vm_object_of(wrapper)->internal = vm_value_cell(node);
+#endif
 	if (index == BIND_HTML_FORM_ELEMENT)
 		vm_object_of(wrapper)->native_operations = &bind_form_native;
 	if (index == BIND_HTML_SELECT_ELEMENT)
@@ -323,11 +332,20 @@ bind_wrap(
 		if (((struct dom_document *)node)->named_seen)
 			vm_object_now(vm_object_of(wrapper))->native_operations = &bind_document_named_native;
 	}
+
+#if VM_HEAP_NEW
+	/* Ties the DOM node body to the newest wrapper object so each retains the other. */
+	vm_native_tie(heap, (struct vm_native *)(void *)node, &vm_object_of(wrapper)->cell);
+
+	/* Succeeded: the value is the node's newest wrapper object. */
+	*value = vm_value_newest(node->native_object);
+#else
 	node->wrapper = vm_object_of(wrapper);
 	dom_node_barrier(node, vm_object_of(wrapper));
 
 	/* Succeeded: the value is the node's object. */
 	*value = wrapper;
+#endif
 	vm_heap_remove_root(heap, &node_root);
 	return vm_pin_return(heap, mark, 0);
 }
@@ -417,6 +435,17 @@ struct dom_node *
 bind_node_of(
 	vm_value value)
 {
+#if VM_HEAP_NEW
+	struct vm_native *native;
+
+	/* Follows any replaced wrapper and verifies that its body inherits from dom_node_class. */
+	native = vm_native_of(value, &dom_node_class);
+	if (native == NULL)
+		return NULL;
+
+	/* Succeeded: returns the DOM node behind the wrapper. */
+	return (struct dom_node *)(void *)native;
+#else
 	struct vm_object *object;
 	struct vm_cell *cell;
 	int is_object;
@@ -442,6 +471,7 @@ bind_node_of(
 
 	/* The node. */
 	return (struct dom_node *)cell;
+#endif
 }
 
 /*

@@ -50,11 +50,21 @@ struct range_point {
 /* Each native range retains its creator Document and both endpoint graphs without a raw realm. */
 struct range_state {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct dom_document *document;
 	struct range_point start;
 	struct range_point end;
 	struct dom_removal_subscription *subscription;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct range_state, cell) == offsetof(struct vm_native, cell),
+	       "range_state cell matches vm_native");
+_Static_assert(offsetof(struct range_state, native_object) == offsetof(struct vm_native, object),
+	       "range_state native_object matches vm_native");
+#endif
 
 /* One immutable contents interval refers only to source and destination graphs retained by callee roots. */
 struct range_clone_frame {
@@ -97,7 +107,11 @@ static int range_contained(struct dom_node *node, struct range_point start, stru
 static int range_clone_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_clone_frame *frame, struct dom_node **pending);
 static int range_clone_interval(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct dom_node **pending);
 static void range_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void range_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void range_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int range_commit(struct range_state *state, struct range_point start, struct range_point end);
 static void range_text_split(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
 static void range_repair_split(struct range_point *point, struct dom_node *node, struct dom_node *created, struct dom_node *parent, uint32_t offset);
@@ -158,9 +172,24 @@ static int range_contextual_fragment(struct vm_realm *realm, vm_value receiver, 
 static int range_append_text(struct range_state *state, struct dom_character_data *text, struct wb_units *units);
 static struct dom_node *range_next_node(struct dom_node *root, struct dom_node *node);
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a live Range: owns one weak removal token
+ * until arbitrary-order finalization and never moves because the document's
+ * removal registry keeps the state's address as a weak context.
+ */
+static const struct vm_native_class range_class = {
+	{ "range-state", range_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	range_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* Each collectible native state owns one weak token until its arbitrary-order finalization. */
 /* Made old and never moved: the document's removal registry keeps the state's address as a weak context. */
 static const struct vm_cell_type range_type = { "range-state", range_trace, range_finalize, VM_CELL_PRETENURE };
+#endif
 
 /* Boundary core accessors are inherited by the concrete native Range interface. */
 static const struct bind_attribute abstract_range_attributes[] = {
@@ -247,8 +276,13 @@ bind_range_points(
 	if (object->kind != VM_KIND_PLATFORM || !actual)
 		return 0;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &range_class.cell)
+		return 0;
+#else
 	if (cell->type != &range_type)
 		return 0;
+#endif
 
 	/* The two points. */
 	state = (struct range_state *)cell;
@@ -1785,9 +1819,12 @@ range_trace(
 
 	/* Each native endpoint can belong to an owner distinct from the range's original creator. */
 	state = (struct range_state *)cell;
-	vm_visit_fixed(visitor, &state->document->node.cell);
-	vm_visit_fixed(visitor, &state->start.node->cell);
-	vm_visit_fixed(visitor, &state->end.node->cell);
+	if (state->document != NULL)
+		vm_visit_fixed(visitor, &state->document->node.cell);
+	if (state->start.node != NULL)
+		vm_visit_fixed(visitor, &state->start.node->cell);
+	if (state->end.node != NULL)
+		vm_visit_fixed(visitor, &state->end.node->cell);
 	if (state->start.child != NULL)
 		vm_visit_fixed(visitor, &state->start.child->cell);
 	if (state->end.child != NULL)
@@ -1867,7 +1904,11 @@ range_create(
 	}
 
 	/* The initialized state becomes rooted before the wrapper allocation can collect. */
+#if VM_HEAP_NEW
+	state = (struct range_state *)(void *)vm_native_new(document->heap, &range_class, sizeof(*state));
+#else
 	state = vm_heap_alloc(document->heap, &range_type, sizeof(*state));
+#endif
 	if (state == NULL) {
 		range_unroot(realm->heap, roots, 2);
 		return vm_pin_return(realm->heap, mark, ENOMEM);
@@ -1965,7 +2006,11 @@ range_this(
 
 	/* A genuine Node or iterator cannot borrow native range accessors. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &range_class.cell) {
+#else
 	if (cell->type != &range_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -3083,6 +3128,26 @@ range_next_node(
 	return NULL;
 }
 
+#if VM_HEAP_NEW
+/* Releases only the independently owned C token without touching a possibly finalized Document. */
+static void
+range_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct range_state *state;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Unpublished allocation failures and fully constructed ranges share exact token cleanup. */
+	state = (struct range_state *)(void *)native;
+	dom_removal_unsubscribe(state->subscription);
+	state->subscription = NULL;
+
+	/* Succeeded: no weak Document callback can reach this reclaimed native state. */
+	return;
+}
+#else
 /* Releases only the independently owned C token without touching a possibly finalized Document. */
 static void
 range_finalize(
@@ -3101,6 +3166,7 @@ range_finalize(
 	/* Succeeded: no weak Document callback can reach this reclaimed native state. */
 	return;
 }
+#endif
 
 /* Inserts a typed native Node while retaining state and actual mutation participants through host GC. */
 static int

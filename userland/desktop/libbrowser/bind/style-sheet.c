@@ -21,9 +21,20 @@
 #include <string.h>
 
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct bind_style_sheet, cell) == offsetof(struct vm_native, cell),
+	       "bind_style_sheet cell matches vm_native");
+_Static_assert(offsetof(struct bind_style_sheet, native_object) == offsetof(struct vm_native, object),
+	       "bind_style_sheet native_object matches vm_native");
+#endif
+
 static int sheet_original(struct dom_element *element, struct wb_units *units);
 static void sheet_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void sheet_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void sheet_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int sheet_link_state(struct dom_element *element, struct bind_link_state *state);
 static int sheet_link_href(struct dom_element *element, struct vm_string **out);
 static int sheet_link_get(struct dom_element *element, struct bind_style_sheet **sheet);
@@ -32,8 +43,19 @@ static struct bind_style_sheet *sheet_import_find(const struct bind_style_sheet 
 static int sheet_import_ask(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, const char *url, struct bind_style_sheet **sheet);
 static int sheet_import_build(struct dom_document *document, struct bind_style_sheet *parent, uint32_t rule, const struct bind_link_state *state, const struct wb_buffer *href, struct bind_style_sheet **sheet);
 
+#if VM_HEAP_NEW
+/* This shared native body class owns traced state storage without registering a permanent root; <style>, <link> and @import sheets share it. */
+static const struct vm_native_class sheet_class = {
+	{ "inline-style-source", sheet_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	sheet_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* This descriptor owns traced state storage without registering a permanent root; <style> and <link> sheets share it. */
 static const struct vm_cell_type sheet_type = { "inline-style-source", sheet_trace, sheet_finalize, VM_CELL_FIXED };
+#endif
 
 /*
  * Obtains the actual current source state of a connected HTML style element.
@@ -95,7 +117,11 @@ bind_style_sheet_get(
 	}
 
 	/* Allocate traced source storage only after all fallible parser work succeeded. */
+#if VM_HEAP_NEW
+	made = (struct bind_style_sheet *)(void *)vm_native_new(heap, &sheet_class, sizeof(*made));
+#else
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
+#endif
 	if (made == NULL) {
 		css_rule_model_destroy(model);
 		wb_units_release(&units);
@@ -311,6 +337,28 @@ sheet_trace(
 	return;
 }
 
+#if VM_HEAP_NEW
+/* Frees C source storage without reading possibly finalized DOM or Window cells. */
+static void
+sheet_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct bind_style_sheet *sheet;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Finalizer order is irrelevant because only independently owned C buffers are destroyed. */
+	sheet = (struct bind_style_sheet *)(void *)native;
+	css_rule_model_destroy(sheet->model);
+	wb_units_release(&sheet->original);
+	wb_vector_release(&sheet->imports);
+	free(sheet->location);
+
+	/* Succeeded: no native source model or original Text buffer remains allocated. */
+	return;
+}
+#else
 /* Frees C source storage without reading possibly finalized DOM or Window cells. */
 static void
 sheet_finalize(
@@ -331,6 +379,7 @@ sheet_finalize(
 	/* Succeeded: no native source model or original Text buffer remains allocated. */
 	return;
 }
+#endif
 
 /* Gives the link's href against its document's base URL (the fragment kept), as an atom; NULL when it does not parse. */
 static int
@@ -456,14 +505,20 @@ sheet_link_get(
 	}
 
 	/* Allocate traced storage only after all fallible native work succeeded. */
+#if VM_HEAP_NEW
+	made = (struct bind_style_sheet *)(void *)vm_native_new(heap, &sheet_class, sizeof(*made));
+#else
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
+#endif
 	if (made == NULL) {
 		css_rule_model_destroy(model);
 		free(location);
 		vm_heap_remove_root(heap, &root);
 		return ENOMEM;
 	}
+#if !VM_HEAP_NEW
 	memset((char *)made + sizeof(made->cell), 0, sizeof(*made) - sizeof(made->cell));
+#endif
 	made->owner = element;
 	made->model = model;
 	wb_units_init(&made->original);
@@ -618,13 +673,19 @@ sheet_import_build(
 		return error;
 
 	/* Traced storage only after the fallible native work; nothing is allocated in the heap before the parent holds it. */
+#if VM_HEAP_NEW
+	made = (struct bind_style_sheet *)(void *)vm_native_new(heap, &sheet_class, sizeof(*made));
+#else
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
+#endif
 	if (made == NULL) {
 		css_rule_model_destroy(model);
 		free(location);
 		return ENOMEM;
 	}
+#if !VM_HEAP_NEW
 	memset((char *)made + sizeof(made->cell), 0, sizeof(*made) - sizeof(made->cell));
+#endif
 	made->parent = parent;
 	made->parent_rule = rule;
 	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));

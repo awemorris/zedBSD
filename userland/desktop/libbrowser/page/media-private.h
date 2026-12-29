@@ -131,6 +131,9 @@ struct page_media;
  */
 struct media_keep {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct page_media *media;
 };
 
