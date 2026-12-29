@@ -346,6 +346,10 @@ x64_mnemonic(
 		base = "sar";
 		first = x64_size_suffix(inst->op[0].size);
 		break;
+	case X64_ROL:
+		base = "rol";
+		first = x64_size_suffix(inst->op[0].size);
+		break;
 	case X64_CQTO:
 		return "cqto";
 	case X64_CLTD:

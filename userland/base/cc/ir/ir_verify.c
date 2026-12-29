@@ -508,6 +508,18 @@ verify_inst(
 		problems += verify_operand_type(module, func, inst, 1, IR_I64, diag);
 		break;
 
+	case IR_ROTL:
+		/* V8: bit rotation reads two operands of its I32 or I64 type and produces that type. */
+		if (type != IR_I32 && type != IR_I64) {
+			report_format(diag, &inst->loc, "V8", "%s requires type i32 or i64, not %s", ir_op_name(inst->op), ir_type_name(type));
+			problems++;
+		}
+
+		problems += verify_result(func, inst, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
+		break;
+
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

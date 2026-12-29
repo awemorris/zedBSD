@@ -5826,7 +5826,8 @@ test_pass_selection(void)
 		{ "loop-test", IR_PASS_LOOP_TEST },
 		{ "schedule", IR_PASS_SCHEDULE },
 		{ "place-order", IR_PASS_PLACE_ORDER },
-		{ "test-branch", IR_PASS_TEST_BRANCH }
+		{ "test-branch", IR_PASS_TEST_BRANCH },
+		{ "rotate", IR_PASS_ROTATE }
 	};
 	size_t index;
 	size_t other;
