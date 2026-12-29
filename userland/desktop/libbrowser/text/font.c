@@ -479,6 +479,9 @@ text_select_font(
 	/* The glyphs' ink, not an outline (a text stroke sets its own). */
 	font->stroke = 0;
 
+	/* Page text applies letter-spacing separately; control paths set their own. */
+	font->letter = 0;
+
 	/* Succeeded: the selected face and independent logical/raster sizes are ready. */
 	return;
 }

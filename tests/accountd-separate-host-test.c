@@ -73,7 +73,7 @@ run_net(
 		kept[1] = life[0];
 		ac_keep_only(kept, 2U);
 		ac_drop(ids.net_uid, ids.net_gid);
-		ac_net_run_with_store(kept[0], kept[1]);
+		ac_net_run_with_store(kept[0], kept[1], -1);
 		_exit(0);
 	}
 	(void)close(life[0]);

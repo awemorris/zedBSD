@@ -23,6 +23,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -55,6 +56,9 @@
 /* The most arguments of the cp that copies within this machine, the NULL counted. */
 #define SCP_CP_ARGUMENTS	7U
 
+/* Initial room in ssh_arguments when the first option is added. */
+#define SCP_SSH_ARGUMENTS_INITIAL	16U
+
 /* The exit statuses. */
 #define SCP_EXIT_SUCCESS	0
 #define SCP_EXIT_FAILURE	1
@@ -73,6 +77,7 @@ struct scp_options {
 	const char *server;
 	const char **ssh_arguments;
 	unsigned ssh_argument_count;
+	unsigned ssh_argument_capacity;
 	unsigned port;
 	uint64_t limit_bytes;
 	int recurse;
@@ -97,7 +102,7 @@ struct scp_run {
 };
 
 static int scp_parse_options(int argc, char *const *argv, struct scp_options *options);
-static void scp_add_ssh(struct scp_options *options, const char *argument);
+static int scp_add_ssh(struct scp_options *options, const char *argument);
 static int scp_parse_number(const char *text, unsigned long maximum, unsigned long *value);
 static void scp_usage(void);
 static int scp_copy_all(struct scp_run *run, const struct scp_options *options, const struct xfer_place *places, unsigned count);
@@ -122,22 +127,15 @@ main(
 	const char *reason;
 	unsigned count;
 	unsigned index;
-	size_t capacity;
 	int status;
 	int error;
 
 	/* The names a server sends are printed as the user's locale reads them. */
 	(void)setlocale(LC_CTYPE, "");
 
-	/* Room for every option that goes to ssh. */
+	/* Defaults; ssh_arguments grows as options are read. */
 	memset(&options, 0, sizeof(options));
 	options.ssh = SCP_SSH;
-	capacity = (size_t)argc * 2U + 1U;
-	options.ssh_arguments = calloc(capacity, sizeof(*options.ssh_arguments));
-	if (options.ssh_arguments == NULL) {
-		fprintf(stderr, "%s: %s\n", SCP_NAME, strerror(ENOMEM));
-		return SCP_EXIT_FAILURE;
-	}
 
 	/* The options, then at least one source and the destination. */
 	status = scp_parse_options(argc, argv, &options);
@@ -227,6 +225,7 @@ scp_parse_options(
 		letter = getopt(argc, argv, SCP_OPTIONS);
 		if (letter == -1)
 			break;
+		error = 0;
 		switch (letter) {
 		case 'r':
 			options->recurse = 1;
@@ -236,14 +235,14 @@ scp_parse_options(
 			break;
 		case 'q':
 			options->quiet = 1;
-			scp_add_ssh(options, "-q");
+			error = scp_add_ssh(options, "-q");
 			break;
 		case 'v':
 			options->verbose = 1;
-			scp_add_ssh(options, "-v");
+			error = scp_add_ssh(options, "-v");
 			break;
 		case 'B':
-			scp_add_ssh(options, "-oBatchMode=yes");
+			error = scp_add_ssh(options, "-oBatchMode=yes");
 			break;
 		case 'C':
 			options->compress = 1;
@@ -254,16 +253,19 @@ scp_parse_options(
 			/* Copies between servers go through here, over SFTP, and no name is taken that was not asked for. */
 			break;
 		case 'i':
-			scp_add_ssh(options, "-i");
-			scp_add_ssh(options, optarg);
+			error = scp_add_ssh(options, "-i");
+			if (error == 0)
+				error = scp_add_ssh(options, optarg);
 			break;
 		case 'o':
-			scp_add_ssh(options, "-o");
-			scp_add_ssh(options, optarg);
+			error = scp_add_ssh(options, "-o");
+			if (error == 0)
+				error = scp_add_ssh(options, optarg);
 			break;
 		case 'F':
-			scp_add_ssh(options, "-F");
-			scp_add_ssh(options, optarg);
+			error = scp_add_ssh(options, "-F");
+			if (error == 0)
+				error = scp_add_ssh(options, optarg);
 			break;
 		case 'S':
 			options->ssh = optarg;
@@ -310,21 +312,53 @@ scp_parse_options(
 			scp_usage();
 			return SCP_EXIT_FAILURE;
 		}
+
+		/* Growing ssh_arguments failed. */
+		if (error != 0) {
+			fprintf(stderr, "%s: %s\n", SCP_NAME, strerror(error));
+			return SCP_EXIT_FAILURE;
+		}
 	}
 
 	/* Succeeded: the options are read. */
 	return SCP_EXIT_SUCCESS;
 }
 
-/* Appends one argument of ssh; the array has room for every option of argv. */
-static void
+/* Appends one argument of ssh, growing the array as needed; returns 0 or ENOMEM. */
+static int
 scp_add_ssh(
 	struct scp_options *options,
 	const char *argument)
 {
+	const char **grown;
+	size_t capacity;
+	size_t limit;
+
+	/* Makes room when the array is full. */
+	if (options->ssh_argument_count >= options->ssh_argument_capacity) {
+		limit = (size_t)-1 / sizeof(*options->ssh_arguments);
+		if (limit > (size_t)UINT_MAX)
+			limit = (size_t)UINT_MAX;
+		if (options->ssh_argument_capacity == 0U) {
+			capacity = SCP_SSH_ARGUMENTS_INITIAL;
+		} else if ((size_t)options->ssh_argument_capacity > limit / 2U) {
+			if ((size_t)options->ssh_argument_capacity >= limit)
+				return ENOMEM;
+			capacity = limit;
+		} else {
+			capacity = (size_t)options->ssh_argument_capacity * 2U;
+		}
+		grown = realloc(options->ssh_arguments, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		options->ssh_arguments = grown;
+		options->ssh_argument_capacity = (unsigned)capacity;
+	}
+
 	/* The order written is the order ssh reads. */
 	options->ssh_arguments[options->ssh_argument_count] = argument;
 	options->ssh_argument_count++;
+	return 0;
 }
 
 /* Reads a decimal number from 1 to maximum; returns 0 or EINVAL. */

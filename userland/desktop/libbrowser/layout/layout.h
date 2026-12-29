@@ -67,13 +67,20 @@ enum layout_box_kind {
 };
 
 /*
+ * Special mask_layer value for layout_image_lookup: asks whether the element's
+ * picture is missing or failed (*density receives 1.0f when broken and 0.0f
+ * otherwise; the call always returns NULL).
+ */
+#define LAYOUT_IMAGE_BROKEN	(-1)
+
+/*
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
- */
-/*
- * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of
- * element that has none other than 1).  mask_layer is the number of the style's mask layer a <mask> element is asked for
- * (0 for any other element).
+ *
+ * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the
+ * element has no picture, or for a kind of element that has none other than 1).
+ * mask_layer is the number of the style's mask layer a <mask> element is asked
+ * for (0 for any other element, or LAYOUT_IMAGE_BROKEN to query broken state).
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
@@ -710,6 +717,8 @@ struct layout_box {
 	const struct img_bitmap *image;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
+	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
+	unsigned char broken;
 
 	/*
 	 * A form control's box (control.c): its kind (DOM_CONTROL_*, NONE for
@@ -1111,6 +1120,16 @@ struct layout_overlay_rect {
 	int width;
 	int height;
 	uint32_t color;
+	int radius;
+};
+
+/* One line of ASCII text drawn over a replaced element's overlay, in overlay pixels (x: left edge, y: vertical centre). */
+struct layout_overlay_text {
+	int x;
+	int y;
+	int size;
+	uint32_t color;
+	char text[32];
 };
 
 /* The most rectangles drawn over one picture. */
@@ -1118,9 +1137,10 @@ struct layout_overlay_rect {
 
 /*
  * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
- * controls), at most capacity, in painting order; the count (0: none).
+ * or audio's controls), at most capacity, in painting order, and an optional line of text in *text; dark is nonzero
+ * under a dark colour scheme.  Returns the count of rectangles (0: none).
  */
-typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
@@ -2273,6 +2293,7 @@ struct layout_range {
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
@@ -2290,14 +2311,26 @@ void layout_control_select_inset(const struct css_style *style, layout_unit *sta
  */
 #define LAYOUT_PEN_MAX		(((layout_unit)1 << 30) - ((layout_unit)1 << 24))
 
-/* Moves a pen over a control's text by an advance, no further than LAYOUT_PEN_MAX. */
+/* Moves a pen over a control's text by an advance, clamped to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
 static inline layout_unit
 layout_pen_advance(
 	layout_unit pen,
 	layout_unit advance)
 {
+	/* Clamps negative advances so signed subtraction and addition stay within bounds. */
+	if (advance < 0) {
+		if (pen < -LAYOUT_PEN_MAX - advance)
+			return -LAYOUT_PEN_MAX;
+
+		/* Applies the in-range negative advance. */
+		return pen + advance;
+	}
+
+	/* Clamps positive advances at the furthest pen position. */
 	if (pen > LAYOUT_PEN_MAX - advance)
 		return LAYOUT_PEN_MAX;
+
+	/* Applies the in-range advance. */
 	return pen + advance;
 }
 
@@ -2311,6 +2344,8 @@ struct layout_units_walk {
 	struct text_shape_walk shape;
 	/* Where the glyphs passed end. */
 	layout_unit pen;
+	/* Whether at least one glyph has been read and its cluster's trailing letter-spacing is pending. */
+	int seen;
 	/* The glyph held, with those drawn for the same characters: its first unit, its units and its advance. */
 	int held;
 	size_t offset;

@@ -89,6 +89,9 @@ rdp_server_create(
 	/* Rejects callers without a valid send_bytes transport callback. */
 	if (cb == NULL || cb->send_bytes == NULL)
 		return NULL;
+	if (cfg != NULL &&
+	    (cfg->width > RDP_MAX_DIMENSION || cfg->height > RDP_MAX_DIMENSION))
+		return NULL;
 
 	/* Allocates and zeroes the server state machine. */
 	s = (struct rdp_server *)calloc(1U, sizeof(*s));
@@ -139,6 +142,7 @@ rdp_server_destroy(
 	rdp_vc_reasm_reset(&server->vc_reasm);
 	rdp_dynvc_stream_reset(&server->gfx_stream);
 	rdp_dynvc_stream_reset(&server->disp_stream);
+	rdp_credssp_wipe(&server->credssp);
 	free(server->tls_pubkey);
 	free(server);
 }
@@ -463,8 +467,11 @@ rdp_server_resize(
 	uint32_t height)
 {
 	struct rdp_buf gfx;
+	int valid;
 	int error = RDP_OK;
-	if (server == NULL || width == 0U || height == 0U)
+
+	valid = rdp_dimensions_valid(width, height);
+	if (server == NULL || valid == 0)
 		return RDP_ERR_INVAL;
 	server->width = width;
 	server->height = height;
@@ -714,6 +721,8 @@ handle_tpkt_packet(
 	size_t dt_len;
 	struct rdp_buf out;
 	int error = RDP_OK;
+	if (s->state == RDP_SRV_DISCONNECTED)
+		return RDP_ERR_STATE;
 	error = rdp_x224_decode(tpdu, len, &neg, &dt_pay, &dt_len);
 	if (error != RDP_OK)
 		return error;
@@ -759,6 +768,7 @@ handle_mcs_pdu(
 	struct rdp_buf out;
 	const uint8_t *vc_msg;
 	size_t vc_len;
+	int valid;
 	int error = RDP_OK;
 	if (s->state == RDP_SRV_WAIT_MCS_CONNECT_INIT) {
 		error = rdp_mcs_decode_connect_initial(data, len, &ci);
@@ -766,7 +776,12 @@ handle_mcs_pdu(
 			return error;
 		s->has_drdynvc = ci.has_drdynvc;
 		s->drdynvc_channel = ci.has_drdynvc ? ci.drdynvc_channel : 0U;
-		if (ci.width > 0U && ci.height > 0U) {
+		if (ci.width != 0U || ci.height != 0U) {
+			valid = rdp_dimensions_valid(ci.width, ci.height);
+			if (valid == 0) {
+				s->state = RDP_SRV_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
 			s->width = ci.width;
 			s->height = ci.height;
 		}
@@ -855,6 +870,7 @@ handle_io_pdu(
 	uint32_t share_id;
 	const uint8_t *body;
 	size_t body_len;
+	int valid;
 	int error = RDP_OK;
 	if (s->state == RDP_SRV_WAIT_INFO_PKT) {
 		error = rdp_sec_decode_info_pkt(data, len, &info);
@@ -874,6 +890,13 @@ handle_io_pdu(
 						  &act);
 		if (error != RDP_OK)
 			return error;
+		if (act.width != 0U || act.height != 0U) {
+			valid = rdp_dimensions_valid(act.width, act.height);
+			if (valid == 0) {
+				s->state = RDP_SRV_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
+		}
 		s->state = RDP_SRV_WAIT_FINALIZE;
 		return RDP_OK;
 	}
@@ -947,6 +970,7 @@ handle_dynvc_pdu(
 	size_t slen;
 	uint32_t rw;
 	uint32_t rh;
+	int valid;
 	int error = RDP_OK;
 	error = rdp_dynvc_decode(data, len, &msg);
 	if (error != RDP_OK)
@@ -1004,8 +1028,13 @@ handle_dynvc_pdu(
 			if (sdata != NULL) {
 				error = rdp_disp_decode_monitor_layout(
 					sdata, slen, &rw, &rh);
-				if (error != RDP_OK)
-					return error;
+				valid = 0;
+				if (error == RDP_OK)
+					valid = rdp_dimensions_valid(rw, rh);
+				if (error != RDP_OK || valid == 0) {
+					s->state = RDP_SRV_DISCONNECTED;
+					return RDP_ERR_PROTO;
+				}
 				if (s->cb.on_resize != NULL)
 					s->cb.on_resize(s->user, rw, rh);
 			}

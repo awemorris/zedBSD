@@ -14,6 +14,7 @@
  *   rdp-tls-host-test CERTDIR LEAF_FINGERPRINT SELF_FINGERPRINT
  */
 
+#include "userland/desktop/librdp/rdp-internal.h"
 #include "userland/desktop/librdp/rdp-tls.h"
 
 #include <arpa/inet.h>
@@ -28,6 +29,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <crypto/err.h>
+#include <crypto/x509.h>
 #include <ssl/ssl.h>
 
 /* A fingerprint that neither certificate has. */
@@ -54,13 +57,21 @@ struct connection {
 /* How many checks have failed. */
 static unsigned failures;
 
+/* One DER-encoded test certificate loaded from disk. */
+struct der_blob {
+	uint8_t *data;
+	size_t len;
+};
+
 static void *serve(void *arg);
 static void read_sni(int socket, char *sni, size_t size);
 static void parse_sni(const unsigned char *hello, size_t length, char *sni, size_t size);
 static int listen_loopback(uint16_t *port);
 static int connect_loopback(uint16_t port);
 static SSL_CTX *server_context(const char *certs, const char *name);
-static void run(SSL_CTX *client, SSL_CTX *served, const struct connection *c);
+static int load_der_file(const char *certs, const char *name, struct der_blob *out);
+static void test_i2d_x509(const struct der_blob *der);
+static void run(SSL_CTX *client, SSL_CTX *served, const struct connection *c, const struct der_blob *want_der);
 static void refusals(SSL_CTX *client);
 
 /*
@@ -75,6 +86,8 @@ main(
 	SSL_CTX *signed_server;
 	SSL_CTX *self_server;
 	SSL_CTX *client;
+	struct der_blob leaf_der;
+	struct der_blob self_der;
 	const char *leaf;
 	const char *self;
 	int result;
@@ -87,6 +100,14 @@ main(
 	leaf = argv[2];
 	self = argv[3];
 	signal(SIGPIPE, SIG_IGN);
+
+	/* Loads the expected DER encodings of the leaf and self-signed certificates. */
+	if (load_der_file(argv[1], "leaf", &leaf_der) != 0 ||
+	    load_der_file(argv[1], "self", &self_der) != 0) {
+		printf("rdp-tls: FAIL (DER load)\n");
+		return 1;
+	}
+	test_i2d_x509(&leaf_der);
 
 	/* The two servers and the client, which trusts the test CA besides the system's roots. */
 	signed_server = server_context(argv[1], "leaf");
@@ -129,7 +150,7 @@ main(
 		size_t i;
 
 		for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
-			run(client, signed_server, &c[i]);
+			run(client, signed_server, &c[i], &leaf_der);
 	}
 
 	/* A self-signed certificate is judged by the remembered fingerprint. */
@@ -144,11 +165,13 @@ main(
 		size_t i;
 
 		for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
-			run(client, self_server, &c[i]);
+			run(client, self_server, &c[i], &self_der);
 	}
 
 	/* The refused arguments, and a judgement before any handshake. */
 	refusals(client);
+	free(leaf_der.data);
+	free(self_der.data);
 	SSL_CTX_free(client);
 	SSL_CTX_free(signed_server);
 	SSL_CTX_free(self_server);
@@ -335,21 +358,130 @@ server_context(
 	return context;
 }
 
-/* Makes one connection with the client's settings and checks the judgement. */
+/* Loads NAME.der from certs into out. */
+static int
+load_der_file(
+	const char *certs,
+	const char *name,
+	struct der_blob *out)
+{
+	char path[1024];
+	FILE *fp;
+	long size;
+	size_t got;
+
+	out->data = NULL;
+	out->len = 0U;
+	(void)snprintf(path, sizeof(path), "%s/%s.der", certs, name);
+	fp = fopen(path, "rb");
+	if (fp == NULL)
+		return -1;
+	if (fseek(fp, 0L, SEEK_END) != 0) {
+		fclose(fp);
+		return -1;
+	}
+	size = ftell(fp);
+	if (size <= 0L || fseek(fp, 0L, SEEK_SET) != 0) {
+		fclose(fp);
+		return -1;
+	}
+	out->data = (uint8_t *)malloc((size_t)size);
+	if (out->data == NULL) {
+		fclose(fp);
+		return -1;
+	}
+	got = fread(out->data, 1U, (size_t)size, fp);
+	fclose(fp);
+	if (got != (size_t)size) {
+		free(out->data);
+		out->data = NULL;
+		return -1;
+	}
+	out->len = got;
+	return 0;
+}
+
+/* Exercises all calling conventions of i2d_X509 against a known DER certificate. */
+static void
+test_i2d_x509(
+	const struct der_blob *der)
+{
+	const unsigned char *in;
+	unsigned char *alloc_buf;
+	unsigned char *fixed_buf;
+	unsigned char *cursor;
+	X509 *cert;
+	int len;
+
+	/* Null certificate must fail with -1 and leave an error queued. */
+	ERR_clear_error();
+	if (i2d_X509(NULL, NULL) != -1 || ERR_get_error() == 0UL) {
+		fprintf(stderr, "rdp-tls: i2d_X509(NULL, NULL) did not fail cleanly\n");
+		failures++;
+	}
+
+	/* Parses the DER via d2i_X509. */
+	in = der->data;
+	cert = d2i_X509(NULL, &in, (long)der->len);
+	if (cert == NULL) {
+		fprintf(stderr, "rdp-tls: d2i_X509 failed on test certificate\n");
+		failures++;
+		return;
+	}
+
+	/* Length query mode (out == NULL). */
+	len = i2d_X509(cert, NULL);
+	if (len != (int)der->len) {
+		fprintf(stderr, "rdp-tls: i2d_X509 length mismatch (%d != %zu)\n", len, der->len);
+		failures++;
+	}
+
+	/* Auto-allocating mode (*out == NULL): pointer stays at start of allocation. */
+	alloc_buf = NULL;
+	len = i2d_X509(cert, &alloc_buf);
+	if (len != (int)der->len || alloc_buf == NULL || memcmp(alloc_buf, der->data, der->len) != 0) {
+		fprintf(stderr, "rdp-tls: i2d_X509 auto-allocate mismatch\n");
+		failures++;
+	}
+	free(alloc_buf);
+
+	/* Caller-provided buffer mode (*out != NULL): pointer advances past DER. */
+	fixed_buf = (unsigned char *)malloc(der->len + 1U);
+	if (fixed_buf != NULL) {
+		cursor = fixed_buf;
+		len = i2d_X509(cert, &cursor);
+		if (len != (int)der->len || cursor != fixed_buf + der->len ||
+		    memcmp(fixed_buf, der->data, der->len) != 0) {
+			fprintf(stderr, "rdp-tls: i2d_X509 caller-buffer mismatch\n");
+			failures++;
+		}
+		free(fixed_buf);
+	}
+	X509_free(cert);
+}
+
+/* Makes one connection with the client's settings and checks the judgement and peer DER. */
 static void
 run(
 	SSL_CTX *client,
 	SSL_CTX *served,
-	const struct connection *c)
+	const struct connection *c,
+	const struct der_blob *want_der)
 {
 	struct server server;
 	enum rdp_tls_trust trust;
 	char fingerprint[65];
+	uint8_t *peer_der;
+	size_t peer_der_len;
+	const uint8_t *pubkey;
+	size_t pubkey_len;
 	uint16_t port;
 	SSL *ssl;
 	int socket;
 	int connected;
 	int error;
+	int der_error;
+	int pk_error;
 
 	/* The server waits for one connection. */
 	memset(&server, 0, sizeof(server));
@@ -358,30 +490,43 @@ run(
 	if (pthread_create(&server.thread, NULL, serve, &server) != 0)
 		exit(1);
 
-	/* The client connects and judges. */
+	/* The client connects, judges, and extracts the peer certificate DER and public key. */
 	socket = connect_loopback(port);
 	ssl = rdp_tls_new(client, c->host);
 	trust = RDP_TLS_TRUST_CA;
 	fingerprint[0] = 'x';
 	connected = 0;
 	error = -1;
+	der_error = -1;
+	pk_error = -1;
+	peer_der = NULL;
+	peer_der_len = 0U;
+	pubkey = NULL;
+	pubkey_len = 0U;
 	if (ssl != NULL && SSL_set_fd(ssl, socket) == 1 && SSL_connect(ssl) == 1) {
 		connected = 1;
 		error = rdp_tls_judge(ssl, c->pin, &trust, fingerprint, sizeof(fingerprint));
+		der_error = rdp_tls_peer_certificate(ssl, &peer_der, &peer_der_len);
+		if (der_error == 0)
+			pk_error = rdp_credssp_extract_pubkey(peer_der, peer_der_len, &pubkey, &pubkey_len);
 	}
 	SSL_free(ssl);
 	close(socket);
 	(void)pthread_join(server.thread, NULL);
 	close(server.listener);
 
-	/* Compares with what is expected. */
+	/* Compares judgement, DER bytes, and extracted P-256 public key with expectations. */
 	if (connected == 0 || server.failed != 0 || error != 0 || trust != c->trust ||
-	    strcmp(fingerprint, c->fingerprint) != 0 || strcmp(server.sni, c->sni) != 0) {
-		fprintf(stderr, "rdp-tls: host '%s' pin %.8s: connected %d error %d trust %d (want %d) fp %.8s sni '%s' (want '%s')\n",
+	    strcmp(fingerprint, c->fingerprint) != 0 || strcmp(server.sni, c->sni) != 0 ||
+	    der_error != 0 || peer_der == NULL || peer_der_len != want_der->len ||
+	    memcmp(peer_der, want_der->data, want_der->len) != 0 ||
+	    pk_error != RDP_OK || pubkey == NULL || pubkey_len != 65U || pubkey[0] != 0x04U) {
+		fprintf(stderr, "rdp-tls: host '%s' pin %.8s: connected %d error %d trust %d (want %d) fp %.8s sni '%s' (want '%s') der_err %d der_len %zu pk_err %d pk_len %zu\n",
 			c->host, c->pin == NULL ? "(null)" : c->pin, connected, error, (int)trust,
-			(int)c->trust, fingerprint, server.sni, c->sni);
+			(int)c->trust, fingerprint, server.sni, c->sni, der_error, peer_der_len, pk_error, pubkey_len);
 		failures++;
 	}
+	free(peer_der);
 }
 
 /* Refused hosts and arguments, and a judgement before the handshake. */
@@ -392,6 +537,8 @@ refusals(
 	char long_host[257];
 	enum rdp_tls_trust trust;
 	char fingerprint[65];
+	uint8_t *der;
+	size_t der_len;
 	SSL *ssl;
 
 	/* No connection is made for an empty, missing or over-long host, or without a context. */
@@ -419,6 +566,21 @@ refusals(
 	    rdp_tls_judge(ssl, NULL, &trust, fingerprint, 64U) != EINVAL ||
 	    rdp_tls_judge(NULL, NULL, &trust, fingerprint, sizeof(fingerprint)) != EINVAL) {
 		fprintf(stderr, "rdp-tls: a bad argument was taken\n");
+		failures++;
+	}
+
+	/* Peer certificate retrieval before a handshake or with missing arguments is refused. */
+	der = (uint8_t *)1;
+	der_len = 99U;
+	if (rdp_tls_peer_certificate(ssl, &der, &der_len) != EPROTO ||
+	    der != NULL || der_len != 0U) {
+		fprintf(stderr, "rdp-tls: peer cert before handshake was not refused\n");
+		failures++;
+	}
+	if (rdp_tls_peer_certificate(NULL, &der, &der_len) != EINVAL ||
+	    rdp_tls_peer_certificate(ssl, NULL, &der_len) != EINVAL ||
+	    rdp_tls_peer_certificate(ssl, &der, NULL) != EINVAL) {
+		fprintf(stderr, "rdp-tls: bad peer cert argument was taken\n");
 		failures++;
 	}
 	SSL_free(ssl);

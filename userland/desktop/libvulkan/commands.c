@@ -33,14 +33,6 @@ enum vulkan_command_state {
 	VULKAN_COMMAND_INVALID
 };
 
-/* Tracks a command pool's implicit command-buffer lifetime and native queue family. */
-struct vulkan_command_pool {
-	struct vulkan_object object;
-	struct VkDevice_T *device;
-	VkCommandPoolCreateFlags flags;
-	uint32_t family;
-};
-
 
 static VkBool32 command_record_begin(struct VkCommandBuffer_T *command, struct vulkan_writer *writer, uint32_t opcode);
 static void command_record_finish(struct VkCommandBuffer_T *command, struct vulkan_writer *writer);
@@ -426,6 +418,9 @@ vkBeginCommandBuffer(
 	command->record_count = 0U;
 	command->event_count = 0U;
 
+	/* No pipeline is bound to a recording that has not begun. */
+	command->native_bound.native = VK_FALSE;
+
 	/* The discarded recording's swapchain-image writes are never submitted. */
 	vulkan_content_clear(command);
 
@@ -648,7 +643,8 @@ vkResetCommandBuffer(
 }
 
 /*
- * Starts one video coding record with the ordinary recording framing.
+ * Starts one record of a command kept outside this file (video coding and
+ * native kernels) with the ordinary recording framing.
  */
 VkBool32
 vulkan_command_record_begin(
@@ -663,12 +659,13 @@ vulkan_command_record_begin(
 	if (!active)
 		return VK_FALSE;
 
-	/* Succeeded: the caller appends the video command's arguments. */
+	/* Succeeded: the caller appends the command's arguments. */
 	return VK_TRUE;
 }
 
 /*
- * Retains one complete video coding record in its command buffer.
+ * Retains one complete record, started by vulkan_command_record_begin, in its
+ * command buffer.
  */
 void
 vulkan_command_record_finish(
@@ -895,6 +892,13 @@ vkCmdDispatchBase(
 	active = command_record_begin(command, &writer, GPU_OP_CMD_DISPATCH_BASE);
 	if (!active)
 		return;
+
+	/* A native kernel takes vkCmdDispatchNativeZEDBSD alone, as for vkCmdDispatch. */
+	if (command->native_bound.native != VK_FALSE) {
+		writer.error = VK_ERROR_INITIALIZATION_FAILED;
+		command_record_finish(command, &writer);
+		return;
+	}
 
 	/* The base, then the counts. */
 	vulkan_record_u32(&writer, baseGroupX);
@@ -1765,6 +1769,7 @@ command_buffer_initial(
 	command->event_count = 0U;
 	command->error = VK_SUCCESS;
 	command->state = VULKAN_COMMAND_INITIAL;
+	command->native_bound.native = VK_FALSE;
 
 	/* The discarded recording's swapchain-image writes are never submitted. */
 	vulkan_content_clear(command);

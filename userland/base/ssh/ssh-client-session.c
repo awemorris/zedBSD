@@ -17,11 +17,13 @@
  * in the same loop; without a session (-N, SessionType none) the
  * connection lasts until a signal or the server ends it.
  *
- * Everything runs in one poll loop.  The socket does not block; the
- * standard streams keep their mode (they may be shared with other
- * processes) and are written in pieces poll says fit.  The engine does the
- * protocol: the transport, the order of the login, the channels, their
- * windows and ServerAliveInterval.
+ * Everything runs in one poll loop.  The socket does not block.  A
+ * standard output or error stream that is a pipe or a socket is set to
+ * non-blocking for the session (and restored at the end) so large writes
+ * do not stall the loop; a regular file takes large writes directly, and
+ * a terminal or other device keeps its mode and is written in pieces poll
+ * says fit.  The engine does the protocol: the transport, the order of
+ * the login, the channels, their windows and ServerAliveInterval.
  */
 
 #include <errno.h>
@@ -70,7 +72,10 @@
  * bytes before offset are removed in large steps, not after every small
  * write, so that writing costs no more than the bytes written); broken is
  * 1 after a write failed (later data is dropped); chunk is the most
- * written at once.
+ * written at once.  When the descriptor is a pipe or a socket that was
+ * not already non-blocking, client_stream_init adds O_NONBLOCK so large
+ * writes do not block, keeping the original status flags in saved_flags
+ * with flags_changed set to 1 so client_stream_finish puts them back.
  */
 struct client_stream {
 	struct ssh_buf queue;
@@ -78,6 +83,8 @@ struct client_stream {
 	int descriptor;
 	int broken;
 	size_t chunk;
+	int saved_flags;
+	int flags_changed;
 };
 
 /*
@@ -175,6 +182,7 @@ static void client_write_stream(struct client_session *session, struct client_st
 static void client_enter_raw(struct client_session *session);
 static void client_leave_raw(struct client_session *session);
 static void client_stream_init(struct client_stream *stream, int descriptor);
+static void client_stream_finish(struct client_stream *stream);
 static int client_finished(const struct client_session *session);
 static void client_quit(struct client_session *session);
 static void client_forward_failed(struct client_session *session);
@@ -351,10 +359,6 @@ client_session_setup(
 	if (args->null_stdin)
 		session->input_end = 1;
 
-	/* Starts the two output streams. */
-	client_stream_init(&session->output, STDOUT_FILENO);
-	client_stream_init(&session->error, STDERR_FILENO);
-
 	/* Starts the escapes at the start of a line. */
 	ssh_client_escape_init(&session->escape);
 
@@ -363,7 +367,8 @@ client_session_setup(
 }
 
 /*
- * Frees the loop's state and wipes the user's bytes it still holds.
+ * Frees the loop's state, restores any stream flags that were changed,
+ * and wipes the user's bytes it still holds.
  */
 static void
 client_session_finish(
@@ -375,9 +380,9 @@ client_session_finish(
 	/* Closes the forwardings' sockets. */
 	ssh_client_forwards_free(&session->forwards);
 
-	/* Wipes and frees the buffers. */
-	ssh_buf_free(&session->output.queue);
-	ssh_buf_free(&session->error.queue);
+	/* Restores error before output so a shared descriptor (2>&1) ends with output's saved flags. */
+	client_stream_finish(&session->error);
+	client_stream_finish(&session->output);
 	ssh_wipe(session->input, sizeof(session->input));
 }
 
@@ -798,11 +803,8 @@ client_take_event(
 		break;
 	case SSH_ENGINE_BANNER:
 		/* Shows the banner (made safe for the terminal) unless the user asked for quiet. */
-		if (client->log_level >= SSH_CLIENT_LOG_INFO) {
-			fwrite(event->bytes, 1, event->size, stderr);
-			fflush(stderr);
-		}
-
+		if (client->log_level >= SSH_CLIENT_LOG_INFO)
+			ssh_client_write_stderr(event->bytes, event->size);
 		break;
 	case SSH_ENGINE_PASSWORD:
 		error = client_take_password(session, event);
@@ -941,6 +943,12 @@ client_take_login(
 	/* Passes a failure of the forwardings back to the caller. */
 	if (error != 0)
 		return error;
+
+	/* Starts the two output streams now that ending signals are caught. */
+	if (session->want_session) {
+		client_stream_init(&session->output, STDOUT_FILENO);
+		client_stream_init(&session->error, STDERR_FILENO);
+	}
 
 	/* Every key goes to the remote terminal as it is typed from now on. */
 	if (session->pty)
@@ -1271,7 +1279,10 @@ client_read_input(
 
 	/* Reads what is there. */
 	count = read(STDIN_FILENO, chunk, sizeof(chunk));
-	if (count < 0 && (errno == EINTR || errno == EAGAIN))
+	if (count < 0 &&
+	    (errno == EINTR ||
+	     errno == EAGAIN ||
+	     errno == EWOULDBLOCK))
 		return;
 
 	/* Notes the end of the input (an error ends it too). */
@@ -1361,12 +1372,15 @@ client_write_stream(
 	ssize_t count;
 	size_t size;
 
-	/* Writes at most one piece that fits without blocking. */
+	/* Writes at most one piece (short writes and EAGAIN leave the rest queued). */
 	size = stream->queue.size - stream->offset;
 	if (size > stream->chunk)
 		size = stream->chunk;
 	count = write(stream->descriptor, stream->queue.data + stream->offset, size);
-	if (count < 0 && (errno == EINTR || errno == EAGAIN))
+	if (count < 0 &&
+	    (errno == EINTR ||
+	     errno == EAGAIN ||
+	     errno == EWOULDBLOCK))
 		return;
 
 	/* A stream that cannot be written drops everything from now on. */
@@ -1447,7 +1461,9 @@ client_leave_raw(
 
 /*
  * Starts an output stream on a descriptor: a regular file takes large
- * writes, anything else pieces poll guarantees to fit.
+ * writes, a pipe or a socket is made non-blocking for large writes (when
+ * it was not already, saving its flags to restore at the end), and a
+ * terminal or any other device stays on pieces poll guarantees to fit.
  */
 static void
 client_stream_init(
@@ -1455,6 +1471,7 @@ client_stream_init(
 	int descriptor)
 {
 	struct stat information;
+	int flags;
 	int status;
 
 	/* Starts an empty queue (the server's data may be secret to the user). */
@@ -1462,12 +1479,63 @@ client_stream_init(
 	stream->offset = 0;
 	stream->descriptor = descriptor;
 	stream->broken = 0;
-
-	/* Chooses the size of one write. */
 	stream->chunk = SSH_CLIENT_STREAM_CHUNK;
+	stream->saved_flags = 0;
+	stream->flags_changed = 0;
+
+	/* Leaves anything that cannot be described on the small safe piece. */
 	status = fstat(descriptor, &information);
-	if (status == 0 && S_ISREG(information.st_mode))
+	if (status != 0)
+		return;
+
+	/* A regular file takes large writes directly without changing its flags. */
+	if (S_ISREG(information.st_mode)) {
 		stream->chunk = SSH_CLIENT_FILE_CHUNK;
+		return;
+	}
+
+	/* Terminals and other devices keep their flags and stay on small pieces. */
+	if (!S_ISFIFO(information.st_mode) && !S_ISSOCK(information.st_mode))
+		return;
+
+	/* Reads the descriptor's current status flags. */
+	flags = fcntl(descriptor, F_GETFL);
+	if (flags < 0)
+		return;
+
+	/* A pipe or socket that is already non-blocking takes large writes as it is. */
+	if ((flags & O_NONBLOCK) != 0) {
+		stream->chunk = SSH_CLIENT_NONBLOCK_CHUNK;
+		return;
+	}
+
+	/* Adds O_NONBLOCK so large writes never block, keeping the original flags to restore. */
+	status = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
+	if (status < 0)
+		return;
+
+	/* Records the saved flags and raises the write size. */
+	stream->saved_flags = flags;
+	stream->flags_changed = 1;
+	stream->chunk = SSH_CLIENT_NONBLOCK_CHUNK;
+}
+
+/*
+ * Restores a stream's descriptor flags if they were changed and frees its
+ * queue.
+ */
+static void
+client_stream_finish(
+	struct client_stream *stream)
+{
+	/* Puts back the status flags that client_stream_init changed. */
+	if (stream->flags_changed) {
+		(void)fcntl(stream->descriptor, F_SETFL, stream->saved_flags);
+		stream->flags_changed = 0;
+	}
+
+	/* Wipes and frees the queued output. */
+	ssh_buf_free(&stream->queue);
 }
 
 /*

@@ -68,12 +68,21 @@
 #define SEEK_HOLE	4
 #endif
 
+/* Range-preparation modes passed to file_prepare() and file_content_get(). */
+#define FILE_PREPARE_NONE	0U
+#define FILE_PREPARE_READ	1U
+#define FILE_PREPARE_WRITE	2U
+#define FILE_PREPARE_MAP	3U
+#define FILE_PREPARE_MAP_WRITE	4U
+#define FILE_PREPARE_READDIR	5U
+
 #endif
 
 struct cwdinfo;
 struct ucred;
 struct process;
 struct file;
+struct file_keeper;
 struct vm_device_mapping;
 struct uaccess_pin;
 
@@ -243,6 +252,32 @@ struct file_readdir_window {
 	uint8_t fw_bytes[FILE_READDIR_WINDOW_BYTES];
 };
 
+/*
+ * Operations of a keeper attached to an inner backing file.
+ *
+ * A keeper reports which prefix of a byte range is ready now without sleeping,
+ * exposes a plain read-write handle the VM may retain independently of the
+ * inner file's lifetime, and drops the inner file's hold on its final close.
+ */
+struct file_keeper_ops {
+	/* How many of length bytes from offset may be moved now; never sleeps. */
+	size_t (*ready)(struct file_keeper *, off_t offset, size_t length);
+
+	/* A file of the same bytes, open for reading and writing, that the VM may keep for as long as it likes; not a new reference. */
+	struct file *(*plain)(struct file_keeper *);
+
+	/* Drops the file's hold.  Called at the end of its last close; no lock is held. */
+	void (*put)(struct file_keeper *);
+};
+
+/*
+ * Keeper header embedded in a filesystem's content record and pointed to by
+ * an inner backing file's f_keeper field.
+ */
+struct file_keeper {
+	const struct file_keeper_ops *ops;
+};
+
 struct file_ops {
 	int (*open)(struct file *);
 	ssize_t (*read)(struct file *, void *, size_t);
@@ -288,6 +323,21 @@ struct file_ops {
 	 * socket does only once something watches it.
 	 */
 	const void *(*async_key)(struct file *);
+
+	/*
+	 * Makes a range ready before a call takes any lock or pins any page.
+	 * It may sleep for long.  how is FILE_PREPARE_READ, _WRITE, _MAP,
+	 * _MAP_WRITE or _READDIR.  offset is -1 for the shared position,
+	 * and a length of SIZE_MAX reaches the end of the file.  NULL when
+	 * there is nothing to wait for.
+	 */
+	int (*prepare)(struct file *, unsigned how, off_t offset, size_t length);
+
+	/*
+	 * Changes the size through the description.  The caller holds no lock.
+	 * NULL uses the inode's truncate path.
+	 */
+	int (*truncate)(struct file *, const struct inode_truncate_request *, struct inode_truncate_result *);
 
 	/* Exec closes the file's descriptors even without FD_CLOEXEC. */
 	unsigned close_on_exec;
@@ -346,6 +396,18 @@ struct file {
 	uint64_t f_format_size;
 	/* The inode this open holds write access to; final close gives it back. */
 	struct inode *f_write_access;
+
+	/*
+	 * The file whose bytes this one shows; set once by the file system's
+	 * open, owned by this file, NULL for most files.
+	 */
+	struct file *f_inner;
+
+	/*
+	 * What must be told when this file closes, and asked before its bytes
+	 * are read; set only on an f_inner.
+	 */
+	struct file_keeper *f_keeper;
 };
 
 int file_format_reserve(struct file *, uint64_t);
@@ -618,6 +680,59 @@ file_status_flags_update(
 struct inode *
 file_vm_inode(
 	struct file *file);
+
+/*
+ * Gives a new reference to the file whose bytes a transfer moves, after
+ * making the range ready (which may sleep for long).  For most files that is
+ * the file itself.  FILE_PREPARE_NONE only finds the file.
+ */
+int
+file_content_get(
+	struct file *file,
+	unsigned how,
+	off_t offset,
+	size_t length,
+	struct file **result);
+
+/*
+ * Replaces the caller's reference in *filep with a reference to the file
+ * whose bytes a transfer moves, after making the range ready.  On an error
+ * *filep is as it was.
+ */
+int
+file_content_enter(
+	struct file **filep,
+	unsigned how,
+	off_t offset,
+	size_t length);
+
+/* Makes a range ready and changes nothing else. */
+int
+file_prepare(
+	struct file *file,
+	unsigned how,
+	off_t offset,
+	size_t length);
+
+/*
+ * The file the VM may keep for the bytes of file: its keeper's plain one,
+ * or the file itself.  Not a new reference.
+ */
+struct file *
+file_object_file(
+	struct file *file);
+
+/*
+ * Changes the size through an open description, by its own operation or by
+ * its inode's.
+ */
+int
+file_truncate_limited_cred(
+	struct file *file,
+	off_t length,
+	uint64_t limit,
+	const struct ucred *cred,
+	int *limit_exceeded);
 
 /*
  * Sets the pool of open files up for the machine's memory.  The first

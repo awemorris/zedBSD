@@ -1412,6 +1412,67 @@ candidate, history and emoji tabs are off; paste stays. The input method's
 language is not changed, and the keyboard's faces come back on leaving the
 field.
 
+## Panes whose widths the user chooses
+
+Mail (`folders`, `messages`), Calendar (`calendars`, right-hand `panel`), Music
+(`albums`), Photos (`lists`), Phone (`contacts`), and Files (`places`, pointer
+and touch only) let the user resize their side panes by dragging the gaps
+between cards, double-clicking or double-tapping a gap to return to the
+default, or moving a focused gap with the keyboard.
+
+- **Three widths per pane.** Each pane keeps `chosen` (the user's chosen width
+  in logical units, 0 when unset), `normal` (the default width the application
+  supplies on each layout), and `now` (the width used for the current frame).
+  Narrowing a window shrinks `now` without changing `chosen`, so widening the
+  window restores the chosen width.
+- **Shrinking order and limits.** When the window is narrower than the sum of
+  shown panes, their gaps, and the main content's minimum width, shown panes
+  shrink to their minimums in specification order (Mail: folders then messages;
+  Calendar: right panel then calendars) before the main content shrinks. While
+  dragging a gap, sibling panes stay at their current widths and the dragged
+  pane is bounded by its minimum and the narrower of its maximum and the room
+  left after siblings, gaps, and the main content's minimum (falling back to
+  the pane's minimum when room is tighter, so it stays still).
+- **Hit bands, fingers, and indicators.** At rest no handle is drawn. The mouse
+  band extends `(gap + 4) / 2` units on each side of the gap center (at least 5
+  units) and shows a centered 4×56 bar (`text_secondary`) on hover while no
+  button is held outside; grabbing draws a full-height 4-unit `accent` line
+  inset 16 units at top and bottom. The finger band is 32 units wide: a touch
+  inside the gap (or ±4 units when the gap is 0) grabs immediately; a touch in
+  the outer part of the band is passed to the application and watched until it
+  moves 6 units (before `kl_ui`'s 8-unit drag threshold), where `|dx| >= 2|dy|`
+  cancels the application's touch and takes over while vertical motion, a
+  second finger, or 500 ms without moving leaves it to scrolling and long
+  press. Double-click and double-tap (within 400 ms, moving less than 4 units)
+  reset to default; Escape and touch cancel restore the pre-drag width; focus
+  loss or a competing overlay finishes at the current width (`pn_let_go`).
+  Each visible gap registers a zero-width-clipped quiet button in `kl_ui` to
+  join Tab order and draws a 2-unit `accent` focus ring around the bar; Left
+  and Right move the seam by 8 units (40 with Shift, widening a right-hand pane
+  on Left), Home and End jump to the bounds, Enter and Space reset to default,
+  and Escape clears focus.
+- **Live and guide dragging.** On fast frames (last whole-window frame at most
+  40 ms), a drag updates pane widths live once per frame from the latest
+  pointer position. If the last whole-window frame exceeded 40 ms, or two
+  consecutive whole frames during a live drag exceed 40 ms, the drag runs in
+  guide mode: pane widths stay fixed while only the 4-unit line moves (damaging
+  the ±6 bands of the previously drawn line and the new line) and the new width
+  is applied once on release.
+- **Persistence.** Chosen widths are stored per application in
+  `~/.config/keiland/<app>.conf` through `kl_settings_*` (`<app>.pane.<name>`,
+  integer 0..2000, default 0; resetting removes the line). Changes are written
+  on drag release, 500 ms after the last keyboard adjustment, and on exit.
+- **Shared source rather than `libkeiland`.** The component lives in
+  `userland/desktop/panes/` (`panes.h`, `panes.c`, `panes-keep.c`) and is
+  compiled into the applications that use it, using only `<keiland/keiland.h>`
+  and libc (`panes.c` touches no settings or internal widget symbols so host
+  tests can link it alone). Keeping it out of `libkeiland` avoids freezing a
+  public API and foreign-platform stubs before the interaction settles.
+- **One place for gaps and corners.** Each application keeps its opaque and
+  glass gap width and card corner radius in a `struct pn_look` table and builds
+  its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
+  zero gaps only changes the look table and `pn_glass`.
+
 ## Titlebar and system bar
 
 The titlebar is Keiland's most visible feature.
@@ -1506,11 +1567,11 @@ Passwords are not saved: the desktop has no store of secrets for its application
 | Shared part | Where | Used by |
 | --- | --- | --- |
 | The list of saved connections and `[domain\]user@host:port` | `apps/terminal/common/rdp-hosts.c` | `rdp`, the terminal |
-| The remembered certificates' file format, without I/O | `librdp/rdp-known.[ch]` | `rdp` |
-| TLS and the judgement of the certificate | `librdp/rdp-tls.[ch]` | `rdp`, DisplaySync TV |
+| The remembered certificates' file format, without I/O | `librdp/rdp-known.[ch]` | `rdp`, the terminal |
+| TLS and the judgement of the certificate | `librdp/rdp-tls.[ch]` | `rdp`, the terminal, DisplaySync TV |
 | The session thread | `rdp/rdp-client.c` | `rdp`, DisplaySync TV (which does not check: it connects with a user made for that one connection) |
 
-The terminal's RDP tab has its own connection thread and does not check certificates yet. The clients' tables from evdev keys to scancodes (`rdp/input.c`, the terminal's `rdp-tab.c`) are separate and hold the same rows.
+The terminal's RDP tab (`apps/terminal/common/rdp-thread.c`, `ssh-thread.c`) probes the server's TLS certificate on the launch screen before recalling or asking for a password, stores accepted fingerprints in `rdp/known_hosts`, refuses a changed certificate, and verifies the accepted pin again in its worker thread (DisplaySync target mode skips the certificate judgement). The clients' tables from evdev keys to scancodes (`rdp/input.c`, the terminal's `rdp-tab.c`) are separate and hold the same rows.
 
 ## Login, sessions and the lock screen on zedBSD
 

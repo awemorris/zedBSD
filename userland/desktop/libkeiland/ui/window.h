@@ -98,6 +98,8 @@ struct zwp_tablet_seat_v2;
 struct zwp_tablet_tool_v2;
 struct wp_viewporter;
 struct wp_viewport;
+struct wp_cursor_shape_manager_v1;
+struct wp_cursor_shape_device_v1;
 struct kl_gpu_buffer_v1;
 struct wp_fractional_scale_manager_v1;
 struct wp_fractional_scale_v1;
@@ -703,6 +705,18 @@ struct kl_window {
 	/* The compositor's content type manager and the surface's content type object (ws122-p005b), NULL until bound and asked. */
 	struct wp_content_type_manager_v1 *content_manager;
 	struct wp_content_type_v1 *content_type;
+
+	/*
+	 * The pointer's cursor shape: the compositor's manager, the device
+	 * made for the seat's current pointer (destroyed when the pointer
+	 * goes or the window closes), the serial of the pointer's last enter
+	 * on this window's surface, and the cursor last requested
+	 * (KL_CURSOR_*; KL_CURSOR_ARROW by default).
+	 */
+	struct wp_cursor_shape_manager_v1 *cursor_manager;
+	struct wp_cursor_shape_device_v1 *cursor_device;
+	uint32_t pointer_enter_serial;
+	unsigned cursor_shape;
 
 	/* The primary selection (primary.c), the same parts as the clipboard's. */
 	struct zwp_primary_selection_device_manager_v1 *primary_manager;

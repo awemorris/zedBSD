@@ -1806,9 +1806,13 @@ apply_motion(
 	unsigned absolute,
 	uint32_t time)
 {
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 	int32_t old_x;
 	int32_t old_y;
+	int crossed;
 	int secret;
+	int hidden;
 
 	/* No write of the box (a report that did not move the pointer). */
 	if (motion->write_us == 0U)
@@ -1829,13 +1833,28 @@ apply_motion(
 	/* Where the pointer is set while a secret is typed stays unsaid (input-secret.c). */
 	secret = kwl_input_secret(server);
 
-	/* A crossing to another output is logged once, and the outputs are drawn again (ws113-p007). */
-	if (motion->output != server->pointer_output) {
+	/* The view moves before checking whether the new place stays unsaid. */
+	old_x = server->pointer_x;
+	old_y = server->pointer_y;
+	crossed = 0;
+	if (motion->output != server->pointer_output)
+		crossed = 1;
+	server->pointer_x = motion->x;
+	server->pointer_y = motion->y;
+	server->pointer_fraction_x = motion->fraction_x;
+	server->pointer_fraction_y = motion->fraction_y;
+	server->pointer_output = motion->output;
+	server->pointer_secret = (unsigned)secret;
+
+	/* A crossing to another output is logged once, and the outputs are drawn again. */
+	if (crossed) {
 		if (!secret) {
 			if (absolute) {
-				printf("KWL POINTER output=%u absolute\n", motion->output);
+				printf("KWL POINTER output=%u absolute\n", server->pointer_output);
 			} else {
-				printf("KWL POINTER output=%u x=%d y=%d\n", motion->output, motion->x, motion->y);
+				hidden = kwl_pointer_hidden(server);
+				at = kwl_secret_place(place, hidden, server->pointer_x, server->pointer_y);
+				printf("KWL POINTER output=%u%s\n", server->pointer_output, at);
 			}
 		}
 
@@ -1843,15 +1862,7 @@ apply_motion(
 		server->dirty = 1;
 	}
 
-	/* The view moves; the seat hears it, and window mode draws the cursor at its new place (and where it was, damage.c). */
-	old_x = server->pointer_x;
-	old_y = server->pointer_y;
-	server->pointer_x = motion->x;
-	server->pointer_y = motion->y;
-	server->pointer_fraction_x = motion->fraction_x;
-	server->pointer_fraction_y = motion->fraction_y;
-	server->pointer_output = motion->output;
-	server->pointer_secret = (unsigned)secret;
+	/* The seat hears it, and window mode draws the cursor at its new place (and where it was, damage.c). */
 	kwl_seat_motion(server, time);
 	kwl_damage_pointer(server, old_x, old_y);
 

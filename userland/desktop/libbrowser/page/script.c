@@ -333,6 +333,7 @@ static void script_share_symbols(struct page *page);
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
+static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
@@ -397,6 +398,7 @@ static int script_fetch_sync(void *context, const char *href, struct wb_buffer *
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
+static int script_blob_range(const char *value, size_t length, size_t *first, size_t *count);
 static int script_request_blob(struct page *page, const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
@@ -433,7 +435,7 @@ static int script_hop_init(struct script_hop *hop, const char *location, const s
 static void script_hop_release(struct script_hop *hop);
 static int script_hop_origin(struct page *page, const struct script_access *access, const struct script_hop *hop, struct wb_buffer *out);
 static int script_hop_build(struct page *page, const struct script_access *access, struct script_hop *hop, struct wb_buffer *lines, struct wb_buffer *names, struct net_send *send, int *preflight);
-static int script_hop_location(const char *headers, size_t length, struct wb_buffer *out);
+static int script_header_value(const char *headers, size_t length, const char *name, struct wb_buffer *out, int *found);
 static int script_lines_without(const char *lines, const char *list, struct wb_buffer *out);
 static int script_hop_redirect(struct page *page, const struct script_access *access, struct script_hop *hop, const struct net_response *response, int *follow);
 static int script_hops_now(struct page *page, const struct script_access *access, struct script_hop *hop, struct net_response *response);
@@ -2105,6 +2107,9 @@ page_start_scripts(
 	host.fonts_declare = page_fonts_declare;
 	host.fonts_drop = page_fonts_drop;
 	host.fonts_state = page_fonts_state;
+	host.fonts_list = page_fonts_list;
+	host.fonts_describe = page_fonts_describe;
+	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
@@ -3708,35 +3713,85 @@ script_hop_build(
 	return error;
 }
 
-/* Writes the value of the first Location line of a response's headers ("Name: value" lines, each ending in LF), without the white space around it ("" for none).  Returns 0 or ENOMEM. */
+/*
+ * Writes the value of the first header line naming name (in lower case) in
+ * headers ("Name: value" lines ending in LF or CR LF), trimmed of surrounding
+ * spaces and tabs, into out.  Sets *found (when non-NULL) to 1 if a line
+ * matched.  Returns 0 or ENOMEM.
+ */
 static int
-script_hop_location(
+script_header_value(
 	const char *headers,
 	size_t length,
-	struct wb_buffer *out)
+	const char *name,
+	struct wb_buffer *out,
+	int *found)
 {
 	const char *line;
 	const char *end;
+	size_t name_length;
 	size_t span;
 	size_t start;
 	size_t stop;
+	size_t step;
+	int listed;
+	int error;
 
+	/* No matching line has been seen yet. */
+	if (found != NULL)
+		*found = 0;
+
+	/* Empty header blocks match nothing. */
+	if (headers == NULL)
+		return 0;
+
+	/* Walks each line looking for the first matching header name. */
+	name_length = strlen(name);
 	line = headers;
-	while (length != 0) {
+	while (length != 0U) {
 		end = memchr(line, '\n', length);
 		span = end != NULL ? (size_t)(end - line) : length;
-		if (span > 9U && line[8] == ':' && script_cors_listed(line, 8U, "location", 8U)) {
-			start = 9U;
+		listed = 0;
+		if (span > name_length && line[name_length] == ':')
+			listed = script_cors_listed(line, name_length, name, name_length);
+
+		/* Extracts and trims the value when the header name matches. */
+		if (listed) {
+			/* Trims leading spaces and tabs from the header value. */
+			start = name_length + 1U;
 			stop = span;
 			while (start < stop && (line[start] == ' ' || line[start] == '\t'))
 				start++;
+
+			/* Trims trailing spaces, tabs, and CR from the header value. */
 			while (stop > start && (line[stop - 1U] == ' ' || line[stop - 1U] == '\t' || line[stop - 1U] == '\r'))
 				stop--;
-			return wb_buffer_append(out, line + start, stop - start);
+
+			/* Records that the header was present even if its trimmed value is empty. */
+			if (found != NULL)
+				*found = 1;
+
+			/* Appends the trimmed header value to out. */
+			error = wb_buffer_append(out, line + start, stop - start);
+			if (error != 0)
+				return error;
+
+			/* Succeeded: wrote the first matching header value. */
+			return 0;
 		}
-		line += end != NULL ? span + 1U : span;
-		length -= end != NULL ? span + 1U : span;
+
+		/* Advances past the current line and its newline if present. */
+		if (end != NULL)
+			step = span + 1U;
+		else
+			step = span;
+
+		/* Moves the cursor to the next header line. */
+		line += step;
+		length -= step;
 	}
+
+	/* Succeeded: no header line matched name. */
 	return 0;
 }
 
@@ -3806,7 +3861,7 @@ script_hop_redirect(
 	headers = wb_buffer_string(&response->headers);
 	length = response->headers.length;
 	wb_buffer_init(&target);
-	error = script_hop_location(headers, length, &target);
+	error = script_header_value(headers, length, "location", &target, NULL);
 	if (error != 0 || target.length == 0) {
 		wb_buffer_release(&target);
 		return error;
@@ -3973,10 +4028,150 @@ script_local_headers(
 }
 
 /*
+ * Parses a single byte Range header value against a Blob of length bytes:
+ * "bytes" OWS "=" OWS [start] OWS "-" OWS [end] OWS, with at least one
+ * number present.  Numbers saturate via strtoull without accepting signs.
+ * Writes the slice start and byte count into *first and *count.  Returns 0 on
+ * a satisfiable range, or ERANGE otherwise (including an empty Blob).
+ */
+static int
+script_blob_range(
+	const char *value,
+	size_t length,
+	size_t *first,
+	size_t *count)
+{
+	const char *cursor;
+	char *end;
+	unsigned long long start;
+	unsigned long long stop;
+	int has_start;
+	int has_end;
+	int differs;
+
+	/* Skips optional leading spaces or tabs before the unit. */
+	*first = 0U;
+	*count = 0U;
+	cursor = value;
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Requires the exact lower-case unit "bytes". */
+	differs = strncmp(cursor, "bytes", 5U);
+	if (differs != 0)
+		return ERANGE;
+
+	/* Skips optional spaces or tabs before '='. */
+	cursor += 5;
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Requires '=' separating the unit from the range specification. */
+	if (*cursor != '=')
+		return ERANGE;
+
+	/* Skips optional spaces or tabs before the optional start offset. */
+	cursor++;
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Reads the start offset only when an ASCII digit begins here, refusing signs. */
+	has_start = 0;
+	start = 0ULL;
+	if (*cursor >= '0' && *cursor <= '9') {
+		has_start = 1;
+		errno = 0;
+		start = strtoull(cursor, &end, 10);
+		cursor = end;
+	}
+
+	/* Skips optional spaces or tabs before '-'. */
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Requires '-' separating start and end positions. */
+	if (*cursor != '-')
+		return ERANGE;
+
+	/* Skips optional spaces or tabs before the optional end offset or suffix length. */
+	cursor++;
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Reads the end offset or suffix length only when an ASCII digit begins here. */
+	has_end = 0;
+	stop = 0ULL;
+	if (*cursor >= '0' && *cursor <= '9') {
+		has_end = 1;
+		errno = 0;
+		stop = strtoull(cursor, &end, 10);
+		cursor = end;
+	}
+
+	/* Skips trailing spaces or tabs after the range specification. */
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+
+	/* Refuses multiple ranges or any trailing characters. */
+	if (*cursor != '\0')
+		return ERANGE;
+
+	/* Refuses a range that omits both bounds. */
+	if (!has_start && !has_end)
+		return ERANGE;
+
+	/* Refuses any byte range on an empty Blob. */
+	if (length == 0U)
+		return ERANGE;
+
+	/* Suffix range ("bytes=-N"): takes the last N bytes (all if N >= length; 0 fails). */
+	if (!has_start) {
+		/* A zero-length suffix range is unsatisfiable. */
+		if (stop == 0ULL)
+			return ERANGE;
+
+		/* Clamps a suffix length past the Blob size to the full Blob. */
+		if (stop >= (unsigned long long)length) {
+			*first = 0U;
+			*count = length;
+		} else {
+			*count = (size_t)stop;
+			*first = length - *count;
+		}
+
+		/* Succeeded: computed suffix byte slice. */
+		return 0;
+	}
+
+	/* Explicit start must fall within the Blob. */
+	if (start >= (unsigned long long)length)
+		return ERANGE;
+
+	/* Clamps an absent or past-end upper bound to the last byte; refuses reversed ranges. */
+	if (has_end) {
+		/* A last byte position before the start position is invalid. */
+		if (stop < start)
+			return ERANGE;
+
+		/* Clamps an end position past the Blob end to the last byte. */
+		if (stop >= (unsigned long long)length)
+			stop = (unsigned long long)(length - 1U);
+	} else {
+		stop = (unsigned long long)(length - 1U);
+	}
+
+	/* Succeeded: computed bounded byte slice. */
+	*first = (size_t)start;
+	*count = (size_t)(stop - start) + 1U;
+	return 0;
+}
+
+/*
  * Answers a script's request of an object URL (blob:...) with the Blob it
- * names, read now: only a GET, which the connect-src of the document that
- * asks has to allow, and only of a Blob of its origin.  Any other location
- * is left to the caller.  Returns whether done was called.
+ * captured when the request was constructed: only a GET, which the connect-src
+ * of the document that asks has to allow, and with an optional single byte
+ * Range header answered as 206 Partial Content.  Any other location is left to
+ * the caller.  Returns whether done was called.
  */
 static int
 script_request_blob(
@@ -3988,15 +4183,26 @@ script_request_blob(
 {
 	struct bind_csp_request check;
 	struct bind_window *window;
-	struct net_response response;
+	struct wb_buffer headers;
+	struct wb_buffer range;
+	struct wb_buffer url;
+	const unsigned char *bytes;
+	const char *type;
+	size_t first;
+	size_t count;
+	size_t url_length;
+	int differs;
 	int allowed;
+	int ranged;
+	int status;
 	int error;
 
-	/* Another scheme's. */
-	if (strncmp(location, "blob:", 5U) != 0)
+	/* Leaves non-blob schemes to the caller. */
+	differs = strncmp(location, "blob:", 5U);
+	if (differs != 0)
 		return 0;
 
-	/* The policies of the document that asks. */
+	/* Checks the requesting document's connect-src policy. */
 	window = request->window != NULL ? request->window : page->window;
 	memset(&check, 0, sizeof(check));
 	check.kind = BIND_CSP_CONNECT;
@@ -4004,27 +4210,76 @@ script_request_blob(
 	error = bind_csp_check(window, &check, &allowed, NULL);
 	if (error == 0 && !allowed)
 		error = EACCES;
-	if (error == 0 && request->method != NULL && strcmp(request->method, "GET") != 0)
-		error = ENOTSUP;
 
-	/* The Blob, with its length and its type (one without a type has an empty Content-Type). */
-	net_response_init(&response);
-	if (error == 0)
-		error = page_script_fetch_blob(page, window, location, &response.body, &response.url, &response.content_type, &response.status);
-	if (error == 0)
-		error = wb_buffer_printf(&response.headers, "Content-Length: %lu\r\nContent-Type: %s\r\n",
-		    (unsigned long)response.body.length, wb_buffer_string(&response.content_type));
-
-	/* A response's URL has no fragment. */
-	if (error == 0) {
-		wb_buffer_clear(&response.url);
-		error = wb_buffer_append(&response.url, location, strcspn(location, "#"));
+	/* Only GET may read an object URL. */
+	if (error == 0 && request->method != NULL) {
+		differs = strcmp(request->method, "GET");
+		if (differs != 0)
+			error = ENOTSUP;
 	}
 
-	/* The binding copies the bytes before they go. */
-	done(done_context, error, response.status, wb_buffer_string(&response.url), wb_buffer_string(&response.headers),
-	    response.body.data, response.body.length, BIND_RESPONSE_BASIC);
-	net_response_release(&response);
+	/* A blob: URL with no captured record was revoked, never made, or of another origin. */
+	if (error == 0 && !request->blob)
+		error = ENOENT;
+
+	/* Parses an optional Range header against the captured Blob's length. */
+	wb_buffer_init(&headers);
+	wb_buffer_init(&range);
+	wb_buffer_init(&url);
+	first = 0U;
+	count = request->blob_length;
+	ranged = 0;
+	status = 200;
+	if (error == 0 && request->headers != NULL)
+		error = script_header_value(request->headers, strlen(request->headers), "range", &range, &ranged);
+
+	/* Slices the Blob when a Range header is present. */
+	if (error == 0 && ranged) {
+		error = script_blob_range(wb_buffer_string(&range), request->blob_length, &first, &count);
+		if (error == 0)
+			status = 206;
+	}
+
+	/* Formats the response headers (including Content-Range for 206 responses). */
+	type = "";
+	if (request->blob_type != NULL)
+		type = request->blob_type;
+
+	/* Writes Content-Length, optional Content-Range, and Content-Type. */
+	if (error == 0 && ranged) {
+		error = wb_buffer_printf(&headers, "Content-Length: %llu\r\nContent-Range: bytes %llu-%llu/%llu\r\nContent-Type: %s\r\n",
+		    (unsigned long long)count, (unsigned long long)first, (unsigned long long)(first + count - 1U),
+		    (unsigned long long)request->blob_length, type);
+	} else if (error == 0) {
+		error = wb_buffer_printf(&headers, "Content-Length: %llu\r\nContent-Type: %s\r\n",
+		    (unsigned long long)count, type);
+	}
+
+	/* Strips any fragment from the response URL. */
+	if (error == 0) {
+		url_length = strcspn(location, "#");
+		error = wb_buffer_append(&url, location, url_length);
+	}
+
+	/* Passes the Blob's bytes directly to the binding's completion callback without copying. */
+	bytes = NULL;
+	if (error != 0) {
+		status = 0;
+		count = 0U;
+	} else if (count != 0U) {
+		bytes = request->blob_bytes + first;
+	}
+
+	/* Delivers the response or error to the binding. */
+	done(done_context, error, status, wb_buffer_string(&url), wb_buffer_string(&headers),
+	    bytes, count, BIND_RESPONSE_BASIC);
+
+	/* Releases the temporary response header, range, and URL buffers. */
+	wb_buffer_release(&url);
+	wb_buffer_release(&range);
+	wb_buffer_release(&headers);
+
+	/* Succeeded: handled the blob: URL request. */
 	return 1;
 }
 
@@ -8120,6 +8375,36 @@ page_settle(
 	return error;
 }
 
+/* Reports whether the page or any live child frame has a running animation or transition. */
+static int
+script_motions_running(
+	const struct page *page)
+{
+	const struct bind_window *window;
+	int running;
+
+	/* Checks the page's own motions table first. */
+	if (page->motions != NULL) {
+		running = css_motions_running(page->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Checks each live child frame's motions table as well. */
+	for (window = page->windows;
+	     window != NULL;
+	     window = window->list_next) {
+		if (window->detached || window->motions_state == NULL)
+			continue;
+		running = css_motions_running(window->motions_state->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Succeeded: neither the page nor any child frame has a running motion. */
+	return 0;
+}
+
 /* Runs the rounds of page_settle. */
 static int
 script_settle_rounds(
@@ -8138,6 +8423,7 @@ script_settle_rounds(
 	int images;
 	int requests;
 	int opening;
+	int motions_running;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -8165,11 +8451,14 @@ script_settle_rounds(
 		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
 		 * of its own what a script set would wait for the next layout a script forces.  One whose last layout had
 		 * neither, with no @keyframes rule nor any rule inside @starting-style, is left to the layouts asked for, unless its sheets
-		 * changed or came since or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
+		 * changed or came since, a transition or animation is already running, or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
 		 * frames follow the presents of a drawing thread has its frames already.
 		 */
+		motions_running = 0;
+		if (!page->frames_presented && page->window != NULL && page->css != NULL)
+			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
-		    (!page->motions_none || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
+		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
 		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)

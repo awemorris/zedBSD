@@ -163,7 +163,22 @@ was called while a handler is still attached or a delivery is in progress;
 .B kern_irq_unregister_msi
 or
 .B kern_irq_detach_msi_sync
-was called from the handler that is being removed.
+was called from the handler that is being removed; or
+.B kern_irq_attach_msi
+or
+.B kern_irq_detach_msi_sync
+was called while a
+.B kern_irq_attach_msi
+of the same vector, handler and argument had not returned
+.RB ( EBUSY
+may also mean a concurrent call of the same driver).
+A concurrent
+.B kern_irq_attach_msi
+while
+.B kern_irq_detach_msi_sync
+waits is not refused with
+.B EBUSY
+by the kernel record table and makes a record of its own.
 .TP
 .B ENOTSUP
 The platform has no message-signalled vectors of this kind (arm64 and riscv64:

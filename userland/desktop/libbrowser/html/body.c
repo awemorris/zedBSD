@@ -354,7 +354,9 @@ body_start_tag(
 		if (element == NULL)
 			return;
 		tb_add_missing_attributes(p, element, token);
-		tb_insert_node(p, &element->node, NULL);
+
+		/* Inserts the img element without leaving it on the open stack. */
+		tb_insert_node(p, &element->node, NULL, 0);
 		p->frameset_ok = 0;
 		tb_image_inserted(p, element);
 		return;

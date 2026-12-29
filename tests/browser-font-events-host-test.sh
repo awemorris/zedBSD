@@ -3,8 +3,8 @@
 # loadingdone and loadingerror events (their order around document.fonts.ready, the faces they carry and the state of
 # the set while they are delivered), the handler attributes, the interfaces FontFaceSet and FontFaceSetLoadEvent, no
 # event when nothing loads, and delivery on a page that replaced the methods of EventTarget.
-# Each page logs lines; what they must be is what a Chromium of 2026 logs for the same page, except that the faces
-# of style sheets are not listed in an event (document.fonts does not list them either).
+# Each page logs lines; what they must be is what a Chromium of 2026 logs for the same page, including sheet
+# @font-face faces listed in loadingdone and loadingerror events.
 #   --run --async and --run --threads
 # Last line: browser-font-events-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-font-events-host-test.sh [WORK_DIR]
@@ -76,7 +76,7 @@ CYCLE = ["loading [] loading", "loadingdone [] loaded"]
 # Each page: its script and the lines it must log.
 PAGES = {
     "sheet": (later("LISTEN(); " + LATE + " L('sync ' + document.fonts.status); READY();"),
-              ["sync loaded"] + CYCLE + ["ready 950 loaded"]),
+              ["sync loaded", "loading [] loading", "loadingdone [F:loaded] loaded", "ready 950 loaded"]),
     "added": (later("LISTEN(); " + ADD % "held.ttf" + " READY();"),
               ["loading [] loading", "loadingdone [G:loaded] loaded", "ready 950 loaded"]),
     "added-missing": (later("LISTEN(); " + ADD % "slow-none.ttf" + " READY();"),
@@ -90,7 +90,7 @@ PAGES = {
                           ["face loaded", "ready 400 loaded"]),
     "set-load": (later("LISTEN(); CSS('@font-face{font-family:F;src:url(held.ttf)}'); "
                        "document.fonts.load('10px F').then(function () { L('load'); }); READY();"),
-                 ["loading [] loading", "load", "loadingdone [] loaded", "ready 400 loaded"]),
+                 ["loading [] loading", "load", "loadingdone [F:loaded] loaded", "ready 400 loaded"]),
     "nothing": (later("LISTEN(); t.style.color = 'red'; CSS('p{color:red}'); "
                       "document.fonts.add(new FontFace('G', 'url(held.ttf)')); READY(); setTimeout(READY, 300);"),
                 ["ready 400 loaded", "ready 400 loaded"]),
@@ -99,7 +99,8 @@ PAGES = {
                      ["sync loaded", "ready 400 loaded"]),
     "twice": (later("LISTEN(); " + LATE + " READY(); READY(); document.fonts.ready.then(function () { "
                     "CSS('@font-face{font-family:H;src:url(held.ttf?2)}#t{font-family:H,B}'); READY(); });"),
-              CYCLE + ["ready 950 loaded", "ready 950 loaded"] + CYCLE + ["ready 950 loaded"]),
+              ["loading [] loading", "loadingdone [F:loaded] loaded", "ready 950 loaded", "ready 950 loaded",
+               "loading [] loading", "loadingdone [H:loaded] loaded", "ready 950 loaded"]),
     "handlers": (later("document.fonts.onloading = function (e) { L('on ' + e.type + ' ' + (this === document.fonts) + ' ' + "
                        "(e.target === document.fonts) + ' ' + e.isTrusted + ' ' + Object.prototype.toString.call(e) + ' ' + "
                        "e.bubbles + ' ' + e.cancelable + ' ' + Object.isFrozen(e.fontfaces)); }; "
@@ -127,25 +128,28 @@ PAGES = {
                        "window.EventTarget = window.Event = window.FontFaceSetLoadEvent = window.FontFaceSet = null; "
                        "Array.prototype[Symbol.iterator] = function () { L('iterator'); return [][Symbol.iterator](); }; "
                        + LATE + " READY();"),
-                 ["on loading", "loadingdone [] loaded", "ready 950 loaded"]),
+                 ["on loading", "loadingdone [F:loaded] loaded", "ready 950 loaded"]),
     # A set that only listens hears of the fonts a layout asks for, without the page reading ready, status or load().
-    "listens": ("LISTEN(); " + END, CYCLE + ["end 950 loaded"], "held.ttf?b"),
-    "listens-ready": ("LISTEN(); READY(); " + END, CYCLE + ["ready 950 loaded", "end 950 loaded"], "held.ttf?b"),
+    "listens": ("LISTEN(); " + END, ["loading [] loading", "loadingdone [B:loaded] loaded", "end 950 loaded"], "held.ttf?b"),
+    "listens-ready": ("LISTEN(); READY(); " + END, ["loading [] loading", "loadingdone [B:loaded] loaded", "ready 950 loaded", "end 950 loaded"], "held.ttf?b"),
     # The font the page starts with is told of first, then the one the script brings in.
-    "style-after-load": ("LISTEN(); " + later(LATE) + END, CYCLE + CYCLE + ["end 950 loaded"]),
+    "style-after-load": ("LISTEN(); " + later(LATE) + END,
+                         ["loading [] loading", "loadingdone [B:loaded] loaded",
+                          "loading [] loading", "loadingdone [F:loaded] loaded", "end 950 loaded"]),
     "used-added": ("LISTEN(); " + later(ADD % "held.ttf") + END,
-                   CYCLE + ["loading [] loading", "loadingdone [G:loaded] loaded", "end 950 loaded"]),
-    # A face of a sheet that no source gives is an error of the set, though the event lists no face.
+                   ["loading [] loading", "loadingdone [B:loaded] loaded",
+                    "loading [] loading", "loadingdone [G:loaded] loaded", "end 950 loaded"]),
+    # A face of a sheet that no source gives is an error of the set and is listed in loadingerror.
     "first-missing": ("LISTEN(); document.fonts.ready.then(function () { L('ready ' + document.fonts.status); }); "
                       "setTimeout(function () { L('end ' + document.fonts.status); }, 2000);",
-                      CYCLE + ["loadingerror [] loaded", "ready loaded", "end loaded"], "none.ttf"),
+                      CYCLE + ["loadingerror [B:error] loaded", "ready loaded", "end loaded"], "none.ttf"),
     "late-missing": (later("LISTEN(); CSS('@font-face{font-family:F;src:url(none.ttf)}#t{font-family:F,B}'); READY();"),
-                     CYCLE + ["loadingerror [] loaded", "ready 400 loaded"]),
+                     CYCLE + ["loadingerror [F:error] loaded", "ready 400 loaded"]),
     # A page that changes what the event interface inherits from does not stop the events or ready.
     "changed-interface": (later("window.onerror = function () { L('error'); }; "
                                 "Object.setPrototypeOf(FontFaceSetLoadEvent, function () { throw new Error('changed'); }); "
                                 "LISTEN(); " + LATE + " READY();"),
-                          CYCLE + ["ready 950 loaded"]),
+                          ["loading [] loading", "loadingdone [F:loaded] loaded", "ready 950 loaded"]),
 }
 # A page is its script, the lines it must log and, when it is not base.ttf, the font its text starts with.
 for name, page in PAGES.items():

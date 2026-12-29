@@ -223,10 +223,24 @@ struct drv_gpu_compile_diagnostic {
 /* The features the GHCI backend lowers. */
 #define DRV_GPU_SPIRV_FEATURES_GHCI 0x7FU
 
+/*
+ * How a device gives a workgroup its shared memory
+ * (drv_gpu_shader_ir_clear_shared()).
+ *
+ * The caller supplies one descriptor for the duration of the call; the pass
+ * only reads it.
+ */
+struct drv_gpu_shader_shared_memory {
+	uint32_t unit;		/* the smallest amount, a power of two */
+	uint32_t power_of_two;	/* nonzero: amounts double from the unit; else they are multiples of it */
+	uint32_t contain;	/* nonzero: offsets past the memory wrap inside it (needs power_of_two) */
+};
+
 int drv_gpu_shader_parse(const uint32_t *words, size_t word_count, enum drv_gpu_shader_stage stage, struct drv_gpu_shader_ir **out, struct drv_gpu_compile_diagnostic *diagnostic);
 int drv_gpu_shader_parse_features(const uint32_t *words, size_t word_count, enum drv_gpu_shader_stage stage, uint32_t features, struct drv_gpu_shader_ir **out, struct drv_gpu_compile_diagnostic *diagnostic);
 void drv_gpu_shader_ir_free(struct drv_gpu_shader_ir *ir);
 void drv_gpu_shader_ir_bind_view(struct drv_gpu_shader_ir *ir, uint32_t view);
+int drv_gpu_shader_ir_clear_shared(struct drv_gpu_shader_ir *ir, const struct drv_gpu_shader_shared_memory *memory);
 int drv_gpu_spirv_lower_storage_images(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 int drv_gpu_spirv_lower_input_attachments(const uint32_t *words, size_t word_count, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);
 int drv_gpu_spirv_lower_input_attachments_unsigned(const uint32_t *words, size_t word_count, int unsigned_coordinates, uint32_t **out, size_t *out_count, struct drv_gpu_compile_diagnostic *diagnostic);

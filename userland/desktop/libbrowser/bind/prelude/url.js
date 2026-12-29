@@ -12,10 +12,11 @@
     var at = STRING_INDEX_OF(url, '#');
     return at < 0 ? url : STRING_SLICE(url, 0, at);
   }
-  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type'), or null (a MediaSource, a URL revoked or never made).
+  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type', its [bytes, type] record when what is 'record'), or null (a MediaSource, a URL revoked or never made).
   native.setObjectUrlReader(function (url, what) {
     var record = objectUrlBlobs[objectUrlName(url)];
     if (record === undefined) return null;
+    if (what === 'record') return record;
     return what === 'type' ? record[1] : record[0];
   });
   // A version 4 UUID in text, from the crypto's random bytes when there are some.

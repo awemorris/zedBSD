@@ -48,6 +48,10 @@
 #define MAIN_HITCH_MS		33.0
 #define MAIN_HITCH_LINES	20U
 
+/* The default and upper bound of the offscreen animation frame rate (--fps). */
+#define MAIN_FPS_DEFAULT	60U
+#define MAIN_FPS_MAX		240U
+
 /* Set by a signal that asks a direct run to end, so the display is given back. */
 static volatile sig_atomic_t main_stop;
 
@@ -149,6 +153,13 @@ struct main_options {
 
 	/* The text the physical device's name must contain (--device), NULL for the first usable device. */
 	const char *device;
+
+	/* The animation clip name (--animate=NAME), NULL for static bind-pose rendering. */
+	const char *animate;
+
+	/* Frames per second used to map offscreen frame numbers to animation time (--fps=N, default 60). */
+	uint32_t fps;
+	int fps_set;
 };
 
 /* The frame-rate measurement of the spin demonstration. */
@@ -178,6 +189,13 @@ struct main_spin {
 	int started;
 };
 
+/* Active animation clip and scratch pose buffer shared across render loops. */
+struct main_animation {
+	const struct mview_rig *rig;
+	uint32_t clip_index;
+	struct mview_bone_matrix *pose;
+};
+
 static int options_parse(int argc, char **argv, struct main_options *options);
 static int option_number(const char *text, uint32_t maximum, uint32_t *number);
 static int option_token(const char *token);
@@ -192,8 +210,8 @@ static double main_seconds(const struct timespec *from, const struct timespec *t
 static void main_spin_turn(struct main_spin *spin, struct mview_camera *camera);
 static int main_spin_presented(struct main_spin *spin, const char *token, uint32_t duration);
 static void main_device_log(const char *token, const struct mview_renderer *renderer);
-static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
-static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
+static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, const struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
+static VkResult main_direct(const struct main_options *options, const struct mview_model *model, const struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
 static void main_stop_signal(int number);
 static void main_gpu_frame(const struct main_options *options, struct mview_renderer *renderer, uint32_t frame, int counted, struct main_gpu *gpu);
 static void main_gpu_report(const struct main_options *options, const struct main_gpu *gpu);
@@ -211,17 +229,25 @@ main(
 {
 	struct main_options options;
 	struct mview_model model;
+	struct mview_rig rig;
+	struct main_animation animation;
 	struct mview_camera camera;
 	struct mview_input input;
 	struct mview_window window;
 	struct main_spin spin;
 	struct mview_renderer renderer;
 	struct timespec start;
+	struct timespec anim_start;
+	struct timespec now;
+	const struct main_animation *active_animation;
+	const struct mview_bone_matrix *bones;
 	const char *operation;
 	const char *reason;
 	uint32_t completed;
 	uint32_t hitches;
 	uint32_t stale;
+	int animate;
+	int anim_started;
 	int redraw;
 	int status;
 	VkResult result;
@@ -229,14 +255,20 @@ main(
 
 	/* Nothing is owned before the first step, so cleanup is always safe. */
 	memset(&model, 0, sizeof(model));
+	memset(&rig, 0, sizeof(rig));
+	memset(&animation, 0, sizeof(animation));
 	memset(&camera, 0, sizeof(camera));
 	memset(&window, 0, sizeof(window));
 	memset(&renderer, 0, sizeof(renderer));
+	memset(&anim_start, 0, sizeof(anim_start));
+	active_animation = NULL;
+	animate = 0;
+	anim_started = 0;
 
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--depth=clear|load] [--color=clear|load] [--gpu-times] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
+		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--animate=NAME] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--depth=clear|load] [--color=clear|load] [--gpu-times] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N] [--fps=N]]\n");
 		return 2;
 	}
 
@@ -254,9 +286,37 @@ main(
 		goto cleanup;
 	}
 
-	/* Publishes what is about to be shown; the per-pixel shading says so at the end. */
+	/* Loads the skeleton weights and clip only when animation was requested. */
+	if (options.animate != NULL) {
+		operation = "mview_rig_load";
+		status = mview_rig_load(&rig, options.model, model.vertex_count);
+		if (status != 0) {
+			fprintf(stderr, "MVIEW RIG ERROR run=%s %s\n", options.token, rig.error);
+			goto cleanup;
+		}
+
+		operation = "mview_rig_find_clip";
+		status = mview_rig_find_clip(&rig, options.animate, &animation.clip_index);
+		if (status != 0) {
+			fprintf(stderr, "MVIEW RIG ERROR run=%s clip '%s' not found\n", options.token, options.animate);
+			goto cleanup;
+		}
+
+		animation.pose = calloc(rig.bone_count, sizeof(*animation.pose));
+		if (animation.pose == NULL) {
+			operation = "calloc";
+			status = -1;
+			goto cleanup;
+		}
+
+		animation.rig = &rig;
+		active_animation = &animation;
+		animate = 1;
+	}
+
+	/* Publishes what is about to be shown; optional flags appear at the end. */
 	printf(
-		"MVIEW START run=%s model=%s vertices=%u triangles=%u materials=%u textures=%u%s%s\n",
+		"MVIEW START run=%s model=%s vertices=%u triangles=%u materials=%u textures=%u%s%s",
 		options.token,
 		options.model,
 		model.vertex_count,
@@ -265,6 +325,9 @@ main(
 		model.texture_count,
 		options.pixel_shading != 0 ? " shading=pixel" : "",
 		options.plain != 0 ? " texture=off" : "");
+	if (options.animate != NULL)
+		printf(" animate=%s", options.animate);
+	printf("\n");
 	fflush(stdout);
 
 	/* Input events apply to the camera from the first dispatch on. */
@@ -274,15 +337,15 @@ main(
 	if (options.offscreen) {
 		result = mview_renderer_open(&renderer, NULL, options.width, options.height, options.pixel_shading, options.present,
 					     options.copies, options.each_draw, options.submits, options.inflight, options.cull_all, options.images,
-					     options.plain, options.device, 0, options.depth_load, options.color_load, options.gpu_times);
+					     options.plain, options.device, 0, options.depth_load, options.color_load, options.gpu_times, animate);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
-			result = mview_renderer_load(&renderer, &model);
+			result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 			operation = renderer.operation;
 		}
 		if (result == VK_SUCCESS) {
-			result = main_offscreen(&options, &model, &camera, &renderer, &completed);
+			result = main_offscreen(&options, &model, active_animation, &camera, &renderer, &completed);
 			operation = renderer.operation;
 		}
 		if (result != VK_SUCCESS)
@@ -296,7 +359,7 @@ main(
 		result = mview_renderer_open(&renderer, NULL, options.size_set ? options.width : 0U, options.size_set ? options.height : 0U,
 					     options.pixel_shading, options.present, options.copies, options.each_draw, options.submits, options.inflight,
 					     options.cull_all, options.images, options.plain, options.device, 1, options.depth_load, options.color_load,
-					     options.gpu_times);
+					     options.gpu_times, animate);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
@@ -312,11 +375,11 @@ main(
 			    options.submits,
 			    options.inflight);
 			fflush(stdout);
-			result = mview_renderer_load(&renderer, &model);
+			result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 			operation = renderer.operation;
 		}
 		if (result == VK_SUCCESS) {
-			result = main_direct(&options, &model, &camera, &renderer, &completed, &reason);
+			result = main_direct(&options, &model, active_animation, &camera, &renderer, &completed, &reason);
 			operation = renderer.operation;
 		}
 		if (result != VK_SUCCESS)
@@ -336,7 +399,7 @@ main(
 
 	/* Creates renderer ownership only after the native surface is configured. */
 	result = mview_renderer_open(&renderer, &window, 0U, 0U, options.pixel_shading, options.present, options.copies, options.each_draw, options.submits,
-				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0, 0, 0, 0);
+				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0, 0, 0, 0, animate);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -363,7 +426,7 @@ main(
 	fflush(stdout);
 
 	/* Uploads geometry and textures. */
-	result = mview_renderer_load(&renderer, &model);
+	result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -376,7 +439,7 @@ main(
 
 	/*
 	 * Draws on demand: the first frame, after every view change and after a
-	 * resize.  A frame count makes every iteration draw so the count advances.
+	 * resize.  A frame count, spin or animation makes every iteration draw.
 	 */
 	redraw = 1;
 	stale = 0U;
@@ -384,7 +447,7 @@ main(
 	for (;;) {
 		/* An idle viewer sleeps on the connection instead of spinning. */
 		operation = "mview_window_dispatch";
-		if (redraw != 0 || options.frames != 0U || options.spin != 0U) {
+		if (redraw != 0 || options.frames != 0U || options.spin != 0U || animate != 0) {
 			status = mview_window_dispatch(&window, 0);
 		} else {
 			status = mview_window_dispatch(&window, MAIN_IDLE_WAIT);
@@ -447,11 +510,27 @@ main(
 		}
 
 		/* Nothing to draw: wait for the next event. */
-		if (redraw == 0 && options.frames == 0U)
+		if (redraw == 0 && options.frames == 0U && animate == 0)
 			continue;
 
+		/* Samples the current pose from monotonic elapsed time when animated. */
+		bones = NULL;
+		if (active_animation != NULL) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			if (anim_started == 0) {
+				anim_start = now;
+				anim_started = 1;
+			}
+			mview_rig_sample(
+				active_animation->rig,
+				active_animation->clip_index,
+				main_seconds(&anim_start, &now),
+				active_animation->pose);
+			bones = active_animation->pose;
+		}
+
 		/* Draws and presents the current view. */
-		result = mview_renderer_draw(&renderer, &model, &camera);
+		result = mview_renderer_draw(&renderer, &model, &camera, bones);
 		operation = renderer.operation;
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) {
 			/* Nothing was presented; a bounded number of replacements is tried. */
@@ -536,6 +615,8 @@ cleanup:
 	/* Cleanup never overwrites the operation that explains a failed step. */
 	cleanup = mview_renderer_close(&renderer);
 	mview_window_close(&window);
+	free(animation.pose);
+	mview_rig_free(&rig);
 	mview_model_free(&model);
 	if (status != 0 ||
 	    result != VK_SUCCESS ||
@@ -587,6 +668,7 @@ options_parse(
 	options->submits = 1U;
 	options->inflight = 1U;
 	options->zoom = 1U;
+	options->fps = MAIN_FPS_DEFAULT;
 
 	/* Applies each explicit option in command-line order. */
 	for (index = 1; index < argc; index++) {
@@ -609,6 +691,27 @@ options_parse(
 				return -1;
 
 			/* The directory is checked when the model is read. */
+			continue;
+		}
+
+		/* An explicit animation clip name cannot be empty. */
+		match = strncmp(argv[index], "--animate=", 10U);
+		if (match == 0) {
+			options->animate = argv[index] + 10U;
+			if (*options->animate == '\0')
+				return -1;
+
+			/* The clip is checked against rig.txt after the model is read. */
+			continue;
+		}
+
+		/* The offscreen frame rate mapping frame numbers to animation seconds. */
+		match = strncmp(argv[index], "--fps=", 6U);
+		if (match == 0) {
+			status = option_number(argv[index] + 6U, MAIN_FPS_MAX, &options->fps);
+			if (status != 0 || options->fps == 0U)
+				return -1;
+			options->fps_set = 1;
 			continue;
 		}
 
@@ -932,6 +1035,10 @@ options_parse(
 
 	/* Skipped frames are an offscreen run's, and fewer than it draws. */
 	if (options->first != 0U && (options->offscreen == 0 || options->first >= (options->frames != 0U ? options->frames : 1U)))
+		return -1;
+
+	/* Offscreen animation frame rate applies only to offscreen runs. */
+	if (options->fps_set != 0 && options->offscreen == 0)
 		return -1;
 
 	/* Succeeded: every option has a finite, understood meaning. */
@@ -1352,6 +1459,7 @@ static VkResult
 main_offscreen(
 	const struct main_options *options,
 	const struct mview_model *model,
+	const struct main_animation *animation,
 	struct mview_camera *camera,
 	struct mview_renderer *renderer,
 	uint32_t *completed)
@@ -1362,7 +1470,9 @@ main_offscreen(
 	double gap;
 	double shortest;
 	double longest;
+	double seconds;
 	struct main_gpu gpu;
+	const struct mview_bone_matrix *bones;
 	char path[MVIEW_PATH_MAX];
 	uint32_t frames;
 	uint32_t skipped;
@@ -1407,7 +1517,15 @@ main_offscreen(
 			mview_renderer_span(renderer, 0);
 		}
 
-		result = mview_renderer_draw(renderer, model, camera);
+		/* Offscreen animation derives time deterministically from the global frame number. */
+		bones = NULL;
+		if (animation != NULL) {
+			seconds = (double)(options->first + *completed) / (double)options->fps;
+			mview_rig_sample(animation->rig, animation->clip_index, seconds, animation->pose);
+			bones = animation->pose;
+		}
+
+		result = mview_renderer_draw(renderer, model, camera, bones);
 		if (result != VK_SUCCESS)
 			return result;
 
@@ -1557,6 +1675,7 @@ static VkResult
 main_direct(
 	const struct main_options *options,
 	const struct mview_model *model,
+	const struct main_animation *animation,
 	struct mview_camera *camera,
 	struct mview_renderer *renderer,
 	uint32_t *completed,
@@ -1564,6 +1683,7 @@ main_direct(
 {
 	struct main_spin spin;
 	struct timespec start;
+	struct timespec anim_start;
 	struct timespec first;
 	struct timespec previous;
 	struct timespec now;
@@ -1571,7 +1691,9 @@ main_direct(
 	double shortest;
 	double longest;
 	struct main_gpu gpu;
+	const struct mview_bone_matrix *bones;
 	uint32_t stale;
+	int anim_started;
 	int done;
 	VkResult result;
 
@@ -1593,11 +1715,13 @@ main_direct(
 	/* Draws until a bound is reached. */
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	memset(&spin, 0, sizeof(spin));
+	memset(&anim_start, 0, sizeof(anim_start));
 	memset(&first, 0, sizeof(first));
 	memset(&previous, 0, sizeof(previous));
 	shortest = 0.0;
 	longest = 0.0;
 	stale = 0U;
+	anim_started = 0;
 	done = 0;
 	*completed = 0U;
 	*reason = "quit";
@@ -1619,9 +1743,23 @@ main_direct(
 			mview_renderer_span(renderer, 0);
 		}
 
-		/* The model turns to where the clock puts it, then the frame is drawn and presented. */
+		/* The model turns to where the clock puts it, and animates from the same monotonic clock when requested. */
 		main_spin_turn(&spin, camera);
-		result = mview_renderer_draw(renderer, model, camera);
+		bones = NULL;
+		if (animation != NULL) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			if (anim_started == 0) {
+				anim_start = now;
+				anim_started = 1;
+			}
+			mview_rig_sample(
+				animation->rig,
+				animation->clip_index,
+				main_seconds(&anim_start, &now),
+				animation->pose);
+			bones = animation->pose;
+		}
+		result = mview_renderer_draw(renderer, model, camera, bones);
 
 		/* A chain the display no longer takes is replaced, a bounded number of times. */
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) {

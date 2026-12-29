@@ -521,6 +521,15 @@ expect 0 "a session through a fake ssh"
 printf '%s\n' -oPermitLocalCommand=no -oClearAllForwardings=yes -oRemoteCommand=none -oRequestTTY=no -oControlMaster=no -oForwardAgent=no \
 	-i /dev/null -o ConnectTimeout=5 -F /dev/null -v -q -p 2022 -l me -s -- example.test sftp > "$work/expected"
 same "$work/expected" "$work/arguments" "ssh's arguments in order"
+run -S "$work/fake-ssh" -vvvvvvvvvvvvvvvq example.test < /dev/null
+expect 0 "bundled ssh options through a fake ssh"
+printf '%s\n' -oPermitLocalCommand=no -oClearAllForwardings=yes -oRemoteCommand=none -oRequestTTY=no -oControlMaster=no -oForwardAgent=no \
+	-v -v -v -v -v -v -v -v -v -v -v -v -v -v -v -q -s -- example.test sftp > "$work/expected"
+same "$work/expected" "$work/arguments" "bundled ssh options in order"
+many_v=$(printf '%260s' '' | tr ' ' 'v')
+run -S "$work/fake-ssh" "-$many_v" example.test < /dev/null
+expect 255 "more ssh options than xfer_link allows"
+printed "Argument list too long" "too many ssh options says why"
 printf '' > "$work/empty-batch"
 run -S "$work/fake-ssh" -b "$work/empty-batch" -s /usr/x/sftp-server "sftp://example.test:2023"
 expect 0 "a batch through a fake ssh"

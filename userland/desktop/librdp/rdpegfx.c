@@ -14,6 +14,7 @@
 #include <string.h>
 
 static int encode_gfx_hdr(struct rdp_buf *out, uint16_t cmd_id, size_t body_len);
+static int rect_valid(uint16_t left, uint16_t top, uint16_t right, uint16_t bottom);
 static int encode_avc420_layer(struct rdp_buf *out, uint16_t width, uint16_t height, const struct rdp_avc_layer *layer);
 static int decode_avc420_layer(const uint8_t *data, size_t len, struct rdp_avc_layer *layer, struct rdp_avc_rect *rects, struct rdp_avc_quant *quants, uint32_t max_rects);
 
@@ -514,10 +515,15 @@ rdp_gfx_decode_avc_pdu(
 	struct rdp_reader r;
 	uint16_t surf_id;
 	uint8_t pix_fmt;
+	uint16_t dest_left;
+	uint16_t dest_top;
+	uint16_t dest_right;
+	uint16_t dest_bottom;
 	uint32_t bmp_len;
 	const uint8_t *bmp;
 	uint32_t lc;
 	uint32_t s1_len;
+	int valid;
 	int error;
 
 	/* Clears output stream structure and initializes reader. */
@@ -536,10 +542,22 @@ rdp_gfx_decode_avc_pdu(
 	UNUSED_PARAMETER(surf_id);
 	UNUSED_PARAMETER(pix_fmt);
 
-	/* Skips the 8-byte destRect and reads bitmapDataLength. */
-	error = rdp_skip_bytes(&r, 8U);
+	/* Reads and validates the 8-byte destRect, then reads bitmapDataLength. */
+	error = rdp_read_u16_le(&r, &dest_left);
 	if (error != RDP_OK)
 		return error;
+	error = rdp_read_u16_le(&r, &dest_top);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_read_u16_le(&r, &dest_right);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_read_u16_le(&r, &dest_bottom);
+	if (error != RDP_OK)
+		return error;
+	valid = rect_valid(dest_left, dest_top, dest_right, dest_bottom);
+	if (valid == 0)
+		return RDP_ERR_PROTO;
 	error = rdp_read_u32_le(&r, &bmp_len);
 	if (error != RDP_OK)
 		return error;
@@ -626,6 +644,24 @@ encode_gfx_hdr(
 	return rdp_buf_append_u32_le(out, (uint32_t)(8U + body_len));
 }
 
+/* Reports whether an inclusive-exclusive rectangle is non-empty and within pixel bounds. */
+static int
+rect_valid(
+	uint16_t left,
+	uint16_t top,
+	uint16_t right,
+	uint16_t bottom)
+{
+	/* Requires left < right and top < bottom within the maximum dimension. */
+	if (left >= right || top >= bottom)
+		return 0;
+	if (right > RDP_MAX_DIMENSION || bottom > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: rectangle bounds are valid. */
+	return 1;
+}
+
 /* Encodes an RDPGFX_AVC420_BITMAP_STREAM layer. */
 static int
 encode_avc420_layer(
@@ -704,6 +740,7 @@ decode_avc420_layer(
 	uint32_t count;
 	uint32_t i;
 	uint8_t qp_raw;
+	int valid;
 	int error;
 	rdp_reader_init(&r, data, len);
 	error = rdp_read_u32_le(&r, &count);
@@ -728,6 +765,10 @@ decode_avc420_layer(
 		error = rdp_read_u16_le(&r, &rects[i].bottom);
 		if (error != RDP_OK)
 			return error;
+		valid = rect_valid(rects[i].left, rects[i].top,
+				   rects[i].right, rects[i].bottom);
+		if (valid == 0)
+			return RDP_ERR_PROTO;
 	}
 	for (i = 0U; i < count; i++) {
 		error = rdp_read_u8(&r, &qp_raw);

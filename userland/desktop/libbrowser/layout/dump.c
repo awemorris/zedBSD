@@ -263,6 +263,8 @@ dump_box(
 	/* A replaced box's image, then the end of the line. */
 	if (box->replaced && box->image != NULL)
 		wb_buffer_printf(out, " image %dx%d", box->image->width, box->image->height);
+	if (box->broken != 0)
+		wb_buffer_append_string(out, " broken");
 	if (box->control != DOM_CONTROL_NONE)
 		wb_buffer_printf(out, " control %s", dump_control_names[box->control]);
 	dump_pictures(box, out);
@@ -392,6 +394,8 @@ dump_lines(
 				    (double)layout_to_px(fragment->width), (double)layout_to_px(fragment->ascent));
 				if (fragment->box->image != NULL)
 					wb_buffer_printf(out, " image %dx%d", fragment->box->image->width, fragment->box->image->height);
+				if (fragment->box->broken != 0)
+					wb_buffer_append_string(out, " broken");
 				if (fragment->box->control != DOM_CONTROL_NONE)
 					wb_buffer_printf(out, " control %s", dump_control_names[fragment->box->control]);
 				dump_shift(out, fragment);

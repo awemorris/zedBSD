@@ -528,6 +528,9 @@ struct ghci_vk_device {
 	int submitted;
 	int robust;
 	struct ghci_vk_meta_pipeline meta[GHCI_VK_META_KINDS];
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	struct ghci_vk_meta_pipeline native_clear;
+#endif
 	struct ghci_vk_hold *holds;
 	uint64_t hold_serial;
 	unsigned hold_count;
@@ -961,6 +964,12 @@ struct ghci_vk_pipeline {
 	uint64_t render_pass;
 	uint32_t subpass;
 	uint32_t dispatch_base;
+	uint32_t native;
+	uint32_t native_registers;
+	uint32_t native_flags;
+	uint32_t native_shared_bytes;
+	uint32_t native_push_bytes;
+	uint32_t native_required_local_size[3];
 	struct ghci_vk_static_state state;
 	uint64_t charged;
 };
@@ -983,11 +992,12 @@ struct ghci_vk_tables {
 	uint32_t bank_count;
 };
 
-/* One run of the data heap a submission's temporary memory takes, and its bytes. */
+/* One run of a heap a submission's temporary memory takes, its heap and its bytes. */
 struct ghci_vk_temp {
 	struct ghci_vk_heap_block *block;
 	uint32_t offset;
 	uint32_t bytes;
+	uint32_t heap;
 };
 
 /*
@@ -1023,6 +1033,8 @@ struct ghci_vk_submission {
 	uint32_t temp_capacity;
 	uint32_t chunk_used;
 	uint32_t chunk_bytes;
+	uint32_t code_chunk_used;
+	uint32_t code_chunk_bytes;
 	uint64_t temp_bytes;
 	uint64_t events[GHCI_VK_SUBMIT_EVENTS];
 	uint32_t event_first[GHCI_VK_SUBMIT_EVENTS];
@@ -1232,6 +1244,10 @@ int ghci_vk_queue_route(struct ghci_vk_session *session, uint32_t opcode, uint32
 int ghci_vk_layout_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int ghci_vk_pipeline_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
 int ghci_vk_query_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+int ghci_vk_native_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);
+void ghci_vk_native_record_check(struct ghci_vk_session *session, struct i915_wire_reader *reader);
+#endif
 
 /* vk-memory.c: memory, buffers, images and the executor heap. */
 struct ghci_allocation *ghci_vk_memory_blob(struct ghci_device *device, struct ghci_session *owner, uint64_t blob_id);

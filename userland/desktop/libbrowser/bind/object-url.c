@@ -7,14 +7,17 @@
 
 /*
  * The bytes behind an object URL, for the host: an <img> whose source is a
- * blob: URL made by URL.createObjectURL.  The table of object URLs is the
- * prelude's (prelude/url.js); it gives, with setObjectUrlReader, the one
- * function that answers a URL with the bytes of the Blob it names (null for
- * anything else: a MediaSource, a URL revoked, one never made).
- * bind_object_url_bytes calls it and copies the bytes out.  The tables are
- * per realm; the host asks the window it gives, then the in-process frames
- * below it whose origin that window may reach (an object URL names its Blob
- * for the documents of its own origin only).
+ * blob: URL made by URL.createObjectURL, or a fetch/XMLHttpRequest that
+ * captures the Blob's [bytes, type] record when constructed (objectUrlRecord).
+ * The table of object URLs is the prelude's (prelude/url.js); it gives, with
+ * setObjectUrlReader, the one function that answers a URL with the bytes,
+ * type, or [bytes, type] record of the Blob it names (null for anything else:
+ * a MediaSource, a URL revoked, one never made).  bind_object_url_bytes calls
+ * it and copies the bytes out.  The tables are per realm; the host asks the
+ * window it gives, then the in-process frames below it whose origin that
+ * window may reach (an object URL names its Blob for the documents of its own
+ * origin only), and objectUrlRecord also searches the page's top window and
+ * its reachable frames.
  *
  * A URL a script points something at is read as the script does it, not as it
  * is carried out: before one that names a Blob is revoked (native
@@ -37,14 +40,27 @@ struct object_url_question {
 	struct wb_buffer *out;
 };
 
+/* What each frame's window is asked when looking up a Blob's [bytes, type] record. */
+struct object_url_record_question {
+	struct bind_window *window;
+	struct bind_window *skip;
+	const char *url;
+	vm_value *record;
+};
+
 static int object_url_native_set_reader(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_url_native_leaves(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_url_native_record(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_url_leaves(struct vm_realm *realm, const char *url);
 static int object_url_names(const char *location, const char *url);
+static int object_url_read(struct bind_window *window, const char *url, const char *what, vm_value *returned);
 static int object_url_bytes_of(struct bind_window *window, const char *url, struct wb_buffer *out);
 static int object_url_type_of(struct bind_window *window, const char *url, struct wb_buffer *out);
+static int object_url_record_of(struct bind_window *window, const char *url, vm_value *out);
+static int object_url_record_find(struct bind_window *window, const char *url, vm_value *out);
 static int object_url_bytes_ask(struct bind_window *each, void *argument);
 static int object_url_type_ask(struct bind_window *each, void *argument);
+static int object_url_record_ask(struct bind_window *each, void *argument);
 
 /*
  * Adds the object URL natives (setObjectUrlReader, objectUrlLeaves) to the
@@ -80,6 +96,41 @@ bind_object_url_natives(
 	vm_pin_leave(realm->heap, mark);
 
 	return status;
+}
+
+/*
+ * Adds the object URL native (objectUrlRecord) to the object the network
+ * prelude is given.  Returns 0, or the error of making it.
+ */
+int
+bind_object_url_net_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
+
+	/* objectUrlRecord(url): the [bytes, type] record of the Blob the URL names, or null. */
+	status = js_builtin_function(realm, "objectUrlRecord", 1, object_url_native_record, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "objectUrlRecord", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports why the native could not be added. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the network prelude has objectUrlRecord. */
+	return 0;
 }
 
 /*
@@ -127,6 +178,75 @@ object_url_bytes_ask(
 }
 
 /*
+ * Calls a window's object URL reader with (url) or (url, what) and stores the
+ * returned value in *returned (which the caller keeps pinned).  Returns 0;
+ * ENOENT when the window has no reader or is detached; ENOMEM; or EIO when
+ * the reader threw (the exception is reported).
+ */
+static int
+object_url_read(
+	struct bind_window *window,
+	const char *url,
+	const char *what,
+	vm_value *returned)
+{
+	struct vm_realm *realm;
+	struct vm_string *string;
+	vm_value arguments[2];
+	vm_value answer;
+	unsigned argument_count;
+	size_t mark;
+	int status;
+
+	/* No reader, no Blob; a window that is gone has none either. */
+	*returned = VM_VALUE_NULL;
+	if (window->object_url_reader == NULL || window->detached)
+		return ENOENT;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &answer);
+
+	/* Converts the URL string for the reader call. */
+	string = vm_string_from_utf8(realm->heap, url, strlen(url));
+	if (string == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* Sets the first argument and converts the optional selector when given. */
+	arguments[0] = vm_value_cell((struct vm_cell *)string);
+	argument_count = 1U;
+	if (what != NULL) {
+		string = vm_string_from_utf8(realm->heap, what, strlen(what));
+		if (string == NULL)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+
+		/* Passes the requested selector as the second argument. */
+		arguments[1] = vm_value_cell((struct vm_cell *)string);
+		argument_count = 2U;
+	}
+
+	/* Calls the reader; an exception is reported and yields no Blob. */
+	status = vm_call(realm, vm_value_cell(window->object_url_reader), VM_VALUE_UNDEFINED, arguments, argument_count, &answer);
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		return vm_pin_return(realm->heap, mark, EIO);
+	}
+
+	/* Propagates non-exception VM errors such as out of memory. */
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: stores the reader's answer while still pinned. */
+	*returned = answer;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
  * Copies the bytes of the Blob an object URL names in the window's own table
  * into *out.  Returns 0; ENOENT when the table has no Blob for it (a
  * MediaSource, a URL revoked, one never made, or no reader yet); ENOMEM; or
@@ -138,52 +258,38 @@ object_url_bytes_of(
 	const char *url,
 	struct wb_buffer *out)
 {
-	struct vm_realm *realm;
-	struct vm_string *string;
-	vm_value argument;
+	struct vm_heap *heap;
 	vm_value returned;
 	unsigned char *bytes;
 	size_t length;
 	size_t mark;
+	int typed;
 	int status;
 
-	/* No reader, no bytes; a window that is gone has none either. */
-	realm = window->realm;
-	if (window->object_url_reader == NULL || window->detached)
-		return ENOENT;
+	/* Keeps the reader's answer pinned until its bytes are copied out. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &returned);
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &argument);
-	vm_pin_local(realm->heap, &returned);
-
-	/* The URL as a string for the call. */
-	string = vm_string_from_utf8(realm->heap, url, strlen(url));
-	if (string == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	argument = vm_value_cell((struct vm_cell *)string);
-
-	/* The call; a reader that throws is reported and has no bytes. */
-	status = vm_call(realm, vm_value_cell(window->object_url_reader), VM_VALUE_UNDEFINED, &argument, 1, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return vm_pin_return(realm->heap, mark, EIO);
-	}
+	/* Asks the window's reader for the Blob's bytes. */
+	status = object_url_read(window, url, NULL, &returned);
 	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* A typed array of bytes answers; anything else (null) is no Blob. */
 	bytes = NULL;
-	length = 0;
-	if (!js_typed_bytes(returned, &bytes, &length))
-		return vm_pin_return(realm->heap, mark, ENOENT);
+	length = 0U;
+	typed = js_typed_bytes(returned, &bytes, &length);
+	if (!typed)
+		return vm_pin_return(heap, mark, ENOENT);
 
-	/* Copied before anything else can run in the heap. */
+	/* Copies the bytes out before anything else can run in the heap. */
 	status = wb_buffer_append(out, bytes, length);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
 
-	/* Gives the answer back. */
-	return vm_pin_return(realm->heap, mark, status);
+	/* Succeeded: the Blob's bytes were appended to *out. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -242,52 +348,218 @@ object_url_type_of(
 	const char *url,
 	struct wb_buffer *out)
 {
-	struct vm_realm *realm;
-	struct vm_string *string;
-	vm_value arguments[2];
+	struct vm_heap *heap;
 	vm_value returned;
 	size_t mark;
+	int is_string;
 	int status;
 
-	/* No reader, no type; a window that is gone has none either. */
-	realm = window->realm;
-	if (window->object_url_reader == NULL || window->detached)
-		return ENOENT;
+	/* Keeps the reader's answer pinned until its UTF-8 text is copied out. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &returned);
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	arguments[0] = VM_VALUE_UNDEFINED;
-	arguments[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, arguments, 2U);
-	vm_pin_local(realm->heap, &returned);
-
-	/* The URL, and what is asked of it. */
-	string = vm_string_from_utf8(realm->heap, url, strlen(url));
-	if (string == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	arguments[0] = vm_value_cell((struct vm_cell *)string);
-	string = vm_string_from_utf8(realm->heap, "type", 4U);
-	if (string == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	arguments[1] = vm_value_cell((struct vm_cell *)string);
-
-	/* The call; a reader that throws is reported and has no type. */
-	status = vm_call(realm, vm_value_cell(window->object_url_reader), VM_VALUE_UNDEFINED, arguments, 2, &returned);
-	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
-		realm->exception = VM_VALUE_UNDEFINED;
-		return vm_pin_return(realm->heap, mark, EIO);
-	}
+	/* Asks the window's reader for the Blob's MIME type. */
+	status = object_url_read(window, url, "type", &returned);
 	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* A string answers; anything else (null) is no Blob. */
-	if (!vm_value_is_string(returned))
-		return vm_pin_return(realm->heap, mark, ENOENT);
-	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(returned), out);
+	is_string = vm_value_is_string(returned);
+	if (!is_string)
+		return vm_pin_return(heap, mark, ENOENT);
 
-	/* Gives the answer back. */
-	return vm_pin_return(realm->heap, mark, status);
+	/* Copies the MIME type string out as UTF-8. */
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(returned), out);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the Blob's type was appended to *out. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Finds the [bytes, type] record of an object URL in the window's own table (*out is pinned by caller). */
+static int
+object_url_record_of(
+	struct bind_window *window,
+	const char *url,
+	vm_value *out)
+{
+	struct vm_heap *heap;
+	vm_value returned;
+	size_t mark;
+	int is_object;
+	int status;
+
+	/* Keeps the reader's answer pinned until stored in *out. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &returned);
+
+	/* Asks the window's reader for the [bytes, type] record. */
+	status = object_url_read(window, url, "record", &returned);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* An array object answers; anything else (null) is no Blob. */
+	is_object = vm_value_is_object(returned);
+	if (!is_object)
+		return vm_pin_return(heap, mark, ENOENT);
+
+	/* Succeeded: stores the record into the caller's pinned slot. */
+	*out = returned;
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Asks one frame's window for the [bytes, type] record; unreachable or already-checked windows answer ENOENT. */
+static int
+object_url_record_ask(
+	struct bind_window *each,
+	void *argument)
+{
+	struct object_url_record_question *question;
+	struct vm_heap *heap;
+	vm_value found;
+	size_t mark;
+	int reachable;
+	int status;
+
+	/* Skips a window that was already checked directly. */
+	question = argument;
+	if (each == question->skip)
+		return ENOENT;
+
+	/* Another origin's object URLs name nothing here. */
+	reachable = bind_window_reachable(question->window, each);
+	if (!reachable)
+		return ENOENT;
+
+	/* Pins a local slot for the reader result before copying into the caller's slot. */
+	heap = each->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &found);
+
+	/* Asks this reachable frame's table for the record. */
+	status = object_url_record_of(each, question->url, &found);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: publishes the record into the caller's pinned slot. */
+	*question->record = found;
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Finds the [bytes, type] record across window, its frames, and the page's top window and frames (all reachable). */
+static int
+object_url_record_find(
+	struct bind_window *window,
+	const char *url,
+	vm_value *out)
+{
+	struct object_url_record_question question;
+	struct bind_window *top;
+	struct bind_window *parent;
+	unsigned depth;
+	int reachable;
+	int status;
+
+	/* Checks the calling window's own table first. */
+	status = object_url_record_of(window, url, out);
+	if (status != ENOENT)
+		return status;
+
+	/* Checks the frames below the calling window that share its origin. */
+	question.window = window;
+	question.skip = NULL;
+	question.url = url;
+	question.record = out;
+	status = bind_frames_ask(window, object_url_record_ask, &question);
+	if (status != ENOENT)
+		return status;
+
+	/* Climbs to the topmost window in this agent's heap. */
+	top = window;
+	for (depth = 0U; depth < 64U; depth++) {
+		parent = bind_window_frame_parent(top);
+		if (parent == NULL || parent->realm->heap != window->realm->heap)
+			break;
+
+		/* Moves one frame level upward toward the page's root window. */
+		top = parent;
+	}
+
+	/* Stops when the calling window is already the top window. */
+	if (top == window)
+		return ENOENT;
+
+	/* Checks the top window itself when it is reachable from the caller. */
+	reachable = bind_window_reachable(window, top);
+	if (reachable) {
+		status = object_url_record_of(top, url, out);
+		if (status != ENOENT)
+			return status;
+	}
+
+	/* Checks sibling and other reachable frames below the top window. */
+	question.skip = window;
+	status = bind_frames_ask(top, object_url_record_ask, &question);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: a reachable frame in the page holds the Blob record. */
+	return 0;
+}
+
+/* objectUrlRecord(url): returns the [bytes, type] record of the Blob the URL names, or null. */
+static int
+object_url_native_record(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer url;
+	struct bind_window *window;
+	vm_value argument;
+	vm_value record;
+	int is_string;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Keeps the found record pinned across the search. */
+	vm_pin_local(realm->heap, &record);
+
+	/* Returns null unless given a string URL. */
+	*result = VM_VALUE_NULL;
+	argument = js_argument(args, count, 0);
+	is_string = vm_value_is_string(argument);
+	if (!is_string)
+		return 0;
+
+	/* Copies the URL text to UTF-8 and looks up the Blob record. */
+	wb_buffer_init(&url);
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(argument), &url);
+	if (status == 0) {
+		window = bind_window_of(realm);
+		status = object_url_record_find(window, wb_buffer_string(&url), &record);
+	}
+
+	/* Releases the UTF-8 URL buffer. */
+	wb_buffer_release(&url);
+
+	/* Reports missing or throwing lookups as null. */
+	if (status == ENOENT || status == EIO)
+		return 0;
+
+	/* Propagates fatal errors such as out of memory. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: returns the [bytes, type] record. */
+	*result = record;
+	return 0;
 }
 
 /* setObjectUrlReader(function): the function bind_object_url_bytes and bind_object_url_type call (url, what). */

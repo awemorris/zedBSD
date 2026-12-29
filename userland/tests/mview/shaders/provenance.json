@@ -61,6 +61,22 @@
       "binary": "plain.frag.spv",
       "binary_sha256": "4201fb4c84401b9d56b8af9e159ef27c04240c17722b3335b3b90443b32da8b6",
       "bytes": 1012
+    },
+    "skin.vert": {
+      "stage": "vertex",
+      "array": "mview_skin_vertex_shader",
+      "source_sha256": "d2e4da9ec50332c472c6e8fa6bb58ef4dbb0973de2b1025ab1db2d297220a265",
+      "binary": "skin.vert.spv",
+      "binary_sha256": "1fb755c71c993c116cc8e10e7fef86ea53bfcd0e94c498298bf6d67416ff44c4",
+      "bytes": 5604
+    },
+    "pixel-skin.vert": {
+      "stage": "vertex",
+      "array": "mview_pixel_skin_vertex_shader",
+      "source_sha256": "5146304e7e703513186282e9bd3082161851001b35328255e8bf62bbc660fe9b",
+      "binary": "pixel-skin.vert.spv",
+      "binary_sha256": "2ab12b90f28ddbf34325653bbfa3a8c23c8ed07b30fe51b583014aa03f3e79a4",
+      "bytes": 5396
     }
   }
 }

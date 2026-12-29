@@ -124,7 +124,7 @@ alt true
 title true
 value true
 empty alt 0
-empty title 0
+empty title 16
 own true
 later true
 TEXT

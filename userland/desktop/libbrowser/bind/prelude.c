@@ -313,8 +313,12 @@ static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopted_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_canvas_font **font_out, uint32_t **points_out, size_t *used_out, int *valid_out);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_describe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_matching(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -325,6 +329,7 @@ static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned 
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
 static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -10139,21 +10144,17 @@ prelude_register_property(
 	return 0;
 }
 
-/*
- * fontsLoad(document, font, text, start): where the web faces of the
- * document that a font names for a text are (-1: the font is not one, else
- * an enum bind_fonts_state); start fetches the faces not asked for yet.
- */
+/* Parses the (font, text) arguments shared by fontsLoad and fontsMatching. */
 static int
-prelude_fonts_load(
+prelude_fonts_query(
 	struct vm_realm *realm,
-	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
-	vm_value *result)
+	struct css_canvas_font **font_out,
+	uint32_t **points_out,
+	size_t *used_out,
+	int *valid_out)
 {
-	struct bind_window *window;
-	struct dom_node *node;
 	struct vm_string *string;
 	struct css_canvas_font *font;
 	struct wb_units units;
@@ -10161,21 +10162,15 @@ prelude_fonts_load(
 	size_t used;
 	size_t index;
 	uint32_t code;
-	double start;
-	int state;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-	window = bind_window_of(realm);
-	*result = vm_value_number(0.0);
-	node = bind_node_of(js_argument(args, count, 0));
-	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_load == NULL)
-		return 0;
-	status = vm_to_number(realm, js_argument(args, count, 3), &start);
-	if (status != 0)
-		return status;
+	/* Initializes outputs to empty before reading arguments. */
+	*font_out = NULL;
+	*points_out = NULL;
+	*used_out = 0U;
+	*valid_out = 0;
 
-	/* The font, as a canvas's font is read; text that is not one is -1. */
+	/* Reads the CSS font shorthand as a canvas font; an unparseable font leaves *valid_out zero. */
 	status = bind_to_string(realm, js_argument(args, count, 1), &string);
 	if (status != 0)
 		return status;
@@ -10191,11 +10186,12 @@ prelude_fonts_load(
 		free(font);
 		if (status == ENOMEM)
 			return ENOMEM;
-		*result = vm_value_number(-1.0);
+
+		/* Reports an invalid font string without failing the call. */
 		return 0;
 	}
 
-	/* The text's code points (a surrogate pair is one). */
+	/* Reads the sample text and decodes UTF-16 code units (including surrogate pairs) to code points. */
 	status = bind_to_string(realm, js_argument(args, count, 2), &string);
 	if (status != 0) {
 		free(font);
@@ -10204,31 +10200,100 @@ prelude_fonts_load(
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 	points = NULL;
-	if (status == 0 && units.length != 0) {
+	if (status == 0 && units.length != 0U) {
 		points = malloc(units.length * sizeof(*points));
 		if (points == NULL)
 			status = ENOMEM;
 	}
-	used = 0;
-	for (index = 0; status == 0 && index < units.length; index++) {
+	used = 0U;
+	for (index = 0U; status == 0 && index < units.length; index++) {
 		code = units.data[index];
-		if (code >= 0xD800U && code <= 0xDBFFU && index + 1 < units.length &&
-		    units.data[index + 1] >= 0xDC00U && units.data[index + 1] <= 0xDFFFU) {
-			code = 0x10000U + ((code - 0xD800U) << 10) + (units.data[index + 1] - 0xDC00U);
+		if (code >= 0xD800U && code <= 0xDBFFU && index + 1U < units.length &&
+		    units.data[index + 1U] >= 0xDC00U && units.data[index + 1U] <= 0xDFFFU) {
+			code = 0x10000U + ((code - 0xD800U) << 10) + (units.data[index + 1U] - 0xDC00U);
 			index++;
 		}
-		points[used++] = code;
+		points[used] = code;
+		used++;
 	}
 	wb_units_release(&units);
+	if (status != 0) {
+		free(points);
+		free(font);
+		return status;
+	}
 
-	/* Where its faces are. */
+	/* Succeeded: publishes the parsed font and decoded code points. */
+	*font_out = font;
+	*points_out = points;
+	*used_out = used;
+	*valid_out = 1;
+	return 0;
+}
+
+/*
+ * fontsLoad(document, font, text, start): where the web faces of the
+ * document that a font names for a text are (-1: the font is not one, else
+ * an enum bind_fonts_state); start fetches the faces not asked for yet.
+ */
+static int
+prelude_fonts_load(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct css_canvas_font *font;
+	uint32_t *points;
+	size_t used;
+	double start;
+	int valid;
+	int state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Requires a document node and a host implementing fonts_load. */
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_load == NULL)
+		return 0;
+
+	/* Reads the start flag before parsing the font and text arguments. */
+	status = vm_to_number(realm, js_argument(args, count, 3), &start);
+	if (status != 0)
+		return status;
+
+	/* Parses the CSS font shorthand and text code points. */
+	status = prelude_fonts_query(realm, args, count, &font, &points, &used, &valid);
+	if (status != 0)
+		return status;
+	if (!valid) {
+		*result = vm_value_number(-1.0);
+		return 0;
+	}
+
+	/* Re-reads the document pointer after argument conversions that may collect. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT) {
+		free(points);
+		free(font);
+		return 0;
+	}
+
+	/* Queries where the matching faces stand and releases the parsed query buffers. */
 	state = BIND_FONTS_IN;
-	if (status == 0)
-		status = window->host.fonts_load(window->host.context, (struct dom_document *)node, font, points, used, start != 0.0, &state);
+	status = window->host.fonts_load(window->host.context, (struct dom_document *)node, font, points, used, start != 0.0, &state);
 	free(points);
 	free(font);
 	if (status != 0)
 		return status;
+
+	/* Succeeded: reports the enum bind_fonts_state value. */
 	*result = vm_value_number((double)state);
 	return 0;
 }
@@ -10286,7 +10351,7 @@ prelude_fonts_declare(
 	return 0;
 }
 
-/* fontsState(document, id): where the face of the document a script declared with a number is (0: any face of it), an enum bind_fonts_state. */
+/* fontsState(document, id, start): where the face of the document with a number is (0: any face of it), an enum bind_fonts_state; start begins fetching an idle sheet face. */
 static int
 prelude_fonts_state(
 	struct vm_realm *realm,
@@ -10297,7 +10362,9 @@ prelude_fonts_state(
 {
 	struct bind_window *window;
 	struct dom_node *node;
+	vm_value start_arg;
 	double id;
+	double start;
 	int state;
 	int status;
 
@@ -10313,6 +10380,15 @@ prelude_fonts_state(
 	if (status != 0)
 		return status;
 
+	/* Reads the optional start flag (0 when omitted or undefined). */
+	start = 0.0;
+	start_arg = js_argument(args, count, 2);
+	if (start_arg != VM_VALUE_UNDEFINED) {
+		status = vm_to_number(realm, start_arg, &start);
+		if (status != 0)
+			return status;
+	}
+
 	/* A window with no host keeps no faces: none of the document is on its way. */
 	if (window->host.fonts_state == NULL) {
 		if (id == 0.0)
@@ -10321,12 +10397,280 @@ prelude_fonts_state(
 	}
 
 	/* Only a number a face can have, or 0 for every face. */
-	if (id >= 0.0 && id <= 4294967295.0) {
-		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node != NULL && node->type == DOM_DOCUMENT && id >= 0.0 && id <= 4294967295.0) {
+		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id, start != 0.0);
 		*result = vm_value_number((double)state);
 	}
 
 	/* Succeeded: where the face is. */
+	return 0;
+}
+
+/* fontsList(document): flat array [id, state, id, state, ...] of active non-shadow sheet faces in cascade order. */
+static int
+prelude_fonts_list(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct wb_vector faces;
+	const struct bind_font_place *items;
+	vm_value small[128];
+	vm_value *parts;
+	size_t index;
+	size_t max_count;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Returns an empty array when no document or host callback is available. */
+	window = bind_window_of(realm);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_list == NULL) {
+		status = js_builtin_array(realm, NULL, 0U, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: empty list. */
+		return 0;
+	}
+
+	/* Queries the active sheet faces of the document. */
+	wb_vector_init(&faces, sizeof(struct bind_font_place));
+	status = window->host.fonts_list(window->host.context, (struct dom_document *)node, &faces);
+	if (status != 0) {
+		wb_vector_release(&faces);
+		return status;
+	}
+
+	/* Rejects lists whose flattened size would overflow allocation or JS array length limits. */
+	max_count = SIZE_MAX / 2U / sizeof(*parts);
+	if (faces.count > max_count || faces.count > (size_t)(UINT32_MAX / 2U)) {
+		wb_vector_release(&faces);
+		return ENOMEM;
+	}
+
+	/* Packs [id, state] number pairs using the stack buffer when small (numbers are not GC cells). */
+	parts = small;
+	if (faces.count > sizeof(small) / sizeof(small[0]) / 2U) {
+		parts = malloc(faces.count * 2U * sizeof(*parts));
+		if (parts == NULL) {
+			wb_vector_release(&faces);
+			return ENOMEM;
+		}
+	}
+	items = faces.items;
+	for (index = 0U; index < faces.count; index++) {
+		parts[index * 2U] = vm_value_number((double)items[index].id);
+		parts[index * 2U + 1U] = vm_value_number((double)items[index].state);
+	}
+
+	/* Builds the flat JS array and releases the temporary C buffers. */
+	status = js_builtin_array(realm, parts, (uint32_t)(faces.count * 2U), result);
+	if (parts != small)
+		free(parts);
+	wb_vector_release(&faces);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: flat [id, state, ...] array returned. */
+	return 0;
+}
+
+/* fontsDescribe(document, id): [descriptors, sources, family] strings for a sheet face id, or null when absent. */
+static int
+prelude_fonts_describe(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct wb_units family;
+	struct wb_units descriptors;
+	struct wb_units sources;
+	vm_value parts[3];
+	double id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Defaults to null when the face cannot be described. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_describe == NULL)
+		return 0;
+
+	/* Pins the three string elements across string and array allocations that may trigger GC. */
+	parts[0] = VM_VALUE_UNDEFINED;
+	parts[1] = VM_VALUE_UNDEFINED;
+	parts[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, parts, 3U);
+
+	/* Reads the sheet face identifier before resolving the document pointer across GC. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+	if (!(id >= 1.0 && id <= 4294967295.0))
+		return 0;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+
+	/* Fetches the family, non-src descriptors, and resolved CSS src list from the host. */
+	wb_units_init(&family);
+	wb_units_init(&descriptors);
+	wb_units_init(&sources);
+	status = window->host.fonts_describe(window->host.context,
+					     (struct dom_document *)node,
+					     (uint32_t)id,
+					     &family,
+					     &descriptors,
+					     &sources);
+	if (status == ENOENT) {
+		wb_units_release(&sources);
+		wb_units_release(&descriptors);
+		wb_units_release(&family);
+		return 0;
+	}
+	if (status != 0) {
+		wb_units_release(&sources);
+		wb_units_release(&descriptors);
+		wb_units_release(&family);
+		return status;
+	}
+
+	/* Converts the three UTF-16 buffers into pinned JS strings. */
+	status = bind_units(realm, descriptors.data, descriptors.length, &parts[0]);
+	if (status == 0)
+		status = bind_units(realm, sources.data, sources.length, &parts[1]);
+	if (status == 0)
+		status = bind_units(realm, family.data, family.length, &parts[2]);
+
+	/* Releases the temporary UTF-16 buffers before constructing the result array. */
+	wb_units_release(&sources);
+	wb_units_release(&descriptors);
+	wb_units_release(&family);
+	if (status != 0)
+		return status;
+
+	/* Constructs the [descriptors, sources, family] array. */
+	status = js_builtin_array(realm, parts, 3U, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: sheet face description returned. */
+	return 0;
+}
+
+/* fontsMatching(document, font, text): array of matching active non-quiet face ids. */
+static int
+prelude_fonts_matching(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct css_canvas_font *font;
+	struct wb_vector ids;
+	const uint32_t *items;
+	uint32_t *points;
+	vm_value small[64];
+	vm_value *parts;
+	size_t used;
+	size_t index;
+	size_t max_count;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Returns an empty array when no document or host callback is available. */
+	window = bind_window_of(realm);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_matching == NULL) {
+		status = js_builtin_array(realm, NULL, 0U, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: empty match list. */
+		return 0;
+	}
+
+	/* Parses the CSS font shorthand and text code points. */
+	status = prelude_fonts_query(realm, args, count, &font, &points, &used, &valid);
+	if (status != 0)
+		return status;
+	if (!valid) {
+		status = js_builtin_array(realm, NULL, 0U, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: unparseable font matches nothing. */
+		return 0;
+	}
+
+	/* Re-reads the document pointer after argument conversions that may collect. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT) {
+		free(points);
+		free(font);
+		status = js_builtin_array(realm, NULL, 0U, result);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* Collects matching face identifiers from the host. */
+	wb_vector_init(&ids, sizeof(uint32_t));
+	status = window->host.fonts_matching(window->host.context, (struct dom_document *)node, font, points, used, &ids);
+	free(points);
+	free(font);
+	if (status != 0) {
+		wb_vector_release(&ids);
+		return status;
+	}
+
+	/* Guards against allocation or array length overflow. */
+	max_count = SIZE_MAX / sizeof(*parts);
+	if (ids.count > max_count || ids.count > (size_t)UINT32_MAX) {
+		wb_vector_release(&ids);
+		return ENOMEM;
+	}
+
+	/* Packs numeric identifiers using the stack buffer when small (numbers are not GC cells). */
+	parts = small;
+	if (ids.count > sizeof(small) / sizeof(small[0])) {
+		parts = malloc(ids.count * sizeof(*parts));
+		if (parts == NULL) {
+			wb_vector_release(&ids);
+			return ENOMEM;
+		}
+	}
+	items = ids.items;
+	for (index = 0U; index < ids.count; index++)
+		parts[index] = vm_value_number((double)items[index]);
+
+	/* Constructs the JS array and releases temporary C buffers. */
+	status = js_builtin_array(realm, parts, (uint32_t)ids.count, result);
+	if (parts != small)
+		free(parts);
+	wb_vector_release(&ids);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: matching face identifiers returned. */
 	return 0;
 }
 
@@ -11345,6 +11689,70 @@ prelude_body_argument(
 }
 
 /*
+ * Reads a captured Blob [bytes, type] record argument (undefined or null:
+ * none): sets *has_blob to 1 with *bytes pointing at the record's typed
+ * array's backing storage (kept live by the caller's args across GC) and
+ * appends the MIME type to type; otherwise leaves *has_blob at 0.  Returns 0
+ * or ENOMEM.
+ */
+static int
+prelude_blob_argument(
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *type,
+	int *has_blob,
+	const unsigned char **bytes,
+	size_t *length)
+{
+	struct vm_object *record;
+	vm_value value;
+	vm_value first;
+	vm_value second;
+	unsigned char *raw;
+	size_t raw_length;
+	int is_object;
+	int typed;
+	int is_string;
+	int status;
+
+	/* Absent or not an object. */
+	*has_blob = 0;
+	*bytes = NULL;
+	*length = 0U;
+	value = js_argument(args, count, index);
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+
+	/* Must be an array holding at least [bytes, type]. */
+	record = vm_object_of(value);
+	if (record->kind != VM_KIND_ARRAY || record->element_capacity < 2U)
+		return 0;
+
+	/* Element 0 is the Blob's bytes (a typed array) and element 1 is its type string. */
+	first = vm_object_elements(record)[0];
+	second = vm_object_elements(record)[1];
+	raw = NULL;
+	raw_length = 0U;
+	typed = js_typed_bytes(first, &raw, &raw_length);
+	is_string = vm_value_is_string(second);
+	if (!typed || !is_string)
+		return 0;
+
+	/* Copies the MIME type string out as UTF-8. */
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(second), type);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: borrows the Blob's backing bytes while the caller holds args. */
+	*has_blob = 1;
+	*bytes = raw;
+	*length = raw_length;
+	return 0;
+}
+
+/*
  * Reads what a native's body and type arguments (at first and after it) post:
  * *post is NULL when there is no body.  The pending submission a window hands
  * on is a property a page can set itself, so only the types a form sends are
@@ -11963,7 +12371,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive): starts a
+ * keepalive, blob): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -11972,7 +12380,7 @@ prelude_request_headers(
  * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
- * the window that made it goes.
+ * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
  */
 static int
 prelude_send(
@@ -11993,6 +12401,9 @@ prelude_send(
 	struct wb_buffer lines;
 	struct wb_buffer referrer;
 	struct wb_buffer policy;
+	struct wb_buffer blob_type;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
 	vm_value callback;
 	vm_value progress;
 	vm_value upload;
@@ -12005,6 +12416,7 @@ prelude_send(
 	int has_href;
 	int has_headers;
 	int has_body;
+	int has_blob;
 	int credentials;
 	int mode;
 	int redirect;
@@ -12030,6 +12442,10 @@ prelude_send(
 	wb_buffer_init(&lines);
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&policy);
+	wb_buffer_init(&blob_type);
+	blob_bytes = NULL;
+	blob_length = 0U;
+	has_blob = 0;
 	status = prelude_utf8_argument(args, count, 0, &method, &has_method);
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 1, &href, &has_href);
@@ -12049,6 +12465,8 @@ prelude_send(
 		status = prelude_choice_argument(realm, args, count, 9, prelude_redirect_names, 3, &redirect);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 10, prelude_cache_names, 6, &cache);
+	if (status == 0)
+		status = prelude_blob_argument(args, count, 15, &blob_type, &has_blob, &blob_bytes, &blob_length);
 	if (status == 0 && has_referrer && strcmp(wb_buffer_string(&referrer), "about:client") == 0)
 		has_referrer = 0;
 	wb_buffer_init(&origin);
@@ -12118,6 +12536,10 @@ prelude_send(
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
+		request.blob = has_blob;
+		request.blob_bytes = blob_bytes;
+		request.blob_length = blob_length;
+		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -12158,6 +12580,7 @@ prelude_send(
 	wb_buffer_release(&lines);
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&policy);
+	wb_buffer_release(&blob_type);
 	return status;
 }
 
@@ -12287,10 +12710,10 @@ prelude_sync_done(
 }
 
 /*
- * syncSend(method, url, headers, body, credentials, mode): a blocking request
- * with its method, header lines and body (a string or bytes; undefined or null:
- * none) as [status, url, headerLines, body as an ArrayBuffer], or null when no
- * response came.
+ * syncSend(method, url, headers, body, credentials, mode, blob): a blocking
+ * request with its method, header lines, body (a string or bytes; undefined or
+ * null: none), and optional captured Blob [bytes, type] record as [status,
+ * url, headerLines, body as an ArrayBuffer], or null when no response came.
  */
 static int
 prelude_sync_send(
@@ -12309,6 +12732,9 @@ prelude_sync_send(
 	struct wb_buffer body;
 	struct wb_buffer origin;
 	struct wb_buffer lines;
+	struct wb_buffer blob_type;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
 	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
@@ -12316,6 +12742,7 @@ prelude_sync_send(
 	int has_href;
 	int has_headers;
 	int has_body;
+	int has_blob;
 	int credentials;
 	int mode;
 	size_t slot;
@@ -12334,6 +12761,10 @@ prelude_sync_send(
 	wb_buffer_init(&body);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&lines);
+	wb_buffer_init(&blob_type);
+	blob_bytes = NULL;
+	blob_length = 0U;
+	has_blob = 0;
 	has_origin = 0;
 
 	/* The arguments as UTF-8. */
@@ -12348,6 +12779,8 @@ prelude_sync_send(
 		status = prelude_choice_argument(realm, args, count, 4, prelude_credentials_names, 3, &credentials);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 5, prelude_mode_names, 4, &mode);
+	if (status == 0)
+		status = prelude_blob_argument(args, count, 6, &blob_type, &has_blob, &blob_bytes, &blob_length);
 	if (status == 0 && (!has_href || window->host.request_sync == NULL || window->detached))
 		status = ENOSYS;
 	if (status == 0)
@@ -12369,6 +12802,10 @@ prelude_sync_send(
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		request.window = window;
+		request.blob = has_blob;
+		request.blob_bytes = blob_bytes;
+		request.blob_length = blob_length;
+		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
 		got.error = ENOSYS;
 		if (status == 0)
 			status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
@@ -12411,6 +12848,7 @@ prelude_sync_send(
 	wb_buffer_release(&body);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&lines);
+	wb_buffer_release(&blob_type);
 	return status;
 }
 
@@ -13426,9 +13864,21 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "fontsState", 2, prelude_fonts_state, NULL, &function);
+		status = js_builtin_function(realm, "fontsState", 3, prelude_fonts_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsList", 1, prelude_fonts_list, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsList", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDescribe", 2, prelude_fonts_describe, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsDescribe", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsMatching", 3, prelude_fonts_matching, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fontsMatching", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fontsWatch", 2, prelude_fonts_watch, NULL, &function);
 	if (status == 0)
@@ -13817,6 +14267,8 @@ bind_install_prelude(
 		status = js_builtin_value(realm, vm_object_of(natives), "textareaWrapValue", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_implementation_natives(realm, vm_object_of(natives));
 	if (status == 0)

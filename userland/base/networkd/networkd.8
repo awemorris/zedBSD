@@ -85,6 +85,18 @@ The network configuration.
 .B /run/networkd.sock
 The control socket.
 .TP
+.B /run/networkd/wifi-state
+Runtime record of the enabled Wi-Fi policy, its owner account, whether the user
+left Wi-Fi enabled and unconnected, and open login sessions (mode 0600, owned by
+root).
+Written on policy and session changes and consulted after a restart when
+.B /var/db/wifi-off
+is absent; cleared on reboot because
+.B /run
+is memory-backed.
+An owner recorded in the open sessions who logged out while the daemon was
+stopped is replaced by the superuser on restore.
+.TP
 .B /etc/resolv.conf
 Written with the name servers of the active configuration.
 .TP

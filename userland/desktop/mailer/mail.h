@@ -98,14 +98,17 @@ struct ml_server {
 
 /*
  * An account as the user set it: the name shown, the address mail comes
- * to and is sent from, the user name and password the servers take, and
- * the two servers.
+ * to and is sent from, the user name and password the servers take,
+ * whether the saved password could not be read (leaving password empty so
+ * saves do not overwrite it and sync does not connect), and the two
+ * servers.
  */
 struct ml_account_config {
 	char name[64];
 	char address[ML_TEXT_MAX];
 	char user[ML_TEXT_MAX];
 	char password[ML_TEXT_MAX];
+	int password_unread;
 	struct ml_server imap;
 	struct ml_server smtp;
 };

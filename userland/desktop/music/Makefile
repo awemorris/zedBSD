@@ -12,6 +12,8 @@ MUSIC_SOURCES := \
 	userland/desktop/music/library.c \
 	userland/desktop/music/tags.c \
 	userland/desktop/music/cover.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c \
 	userland/desktop/picture/picture.c \
 	userland/desktop/videoplayer/audio.c
 

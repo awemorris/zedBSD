@@ -388,6 +388,8 @@ static int images_source_value(struct page *page, const struct dom_element *elem
 static const struct vm_string *images_attribute(const struct dom_element *element, const char *name, const struct vm_string *override_name, const struct vm_string *override_value);
 static int images_select(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, struct wb_buffer *location, float *density, int *found, int *responsive);
 static int images_picture(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, const struct img_bitmap **bitmap, float *density);
+static int images_element_broken(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, int *broken);
+static int images_url_failed(struct page *page, const struct dom_document *document, const struct vm_string *url);
 static int images_srcset_parse(const char *text, struct wb_vector *candidates);
 static int images_candidate_add(struct wb_vector *candidates, const char *url, size_t url_length, float density, int width);
 static void images_candidates_release(struct wb_vector *candidates);
@@ -728,9 +730,39 @@ page_image_of(
 	const struct vm_string *url;
 	const struct img_bitmap *bitmap;
 	int mask_named;
+	int broken;
+	int failed;
+	int error;
 
-	/* A <video>'s picture is its media's (ws121-p004). */
+	/* Answers broken-state queries before any mask-layer index is touched. */
 	page = context;
+	if (mask_layer == LAYOUT_IMAGE_BROKEN) {
+		*density = 0.0f;
+
+		/* An element replaced by content: url() is broken when that URL failed. */
+		url = layout_content_url(element, style);
+		if (url != NULL) {
+			failed = images_url_failed(page, element->node.document, url);
+			if (failed != 0)
+				*density = 1.0f;
+
+			/* Broken-state queries never return a bitmap. */
+			return NULL;
+		}
+
+		/* Only HTML <img> elements report broken-image state through their own source. */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
+			broken = 0;
+			error = images_element_broken(page, element, NULL, NULL, &broken);
+			if (error == 0 && broken != 0)
+				*density = 1.0f;
+		}
+
+		/* Broken-state queries never return a bitmap. */
+		return NULL;
+	}
+
+	/* A <video>'s picture is its media's. */
 	*density = 1.0f;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_bitmap(page, element);
@@ -791,8 +823,14 @@ page_image_source_moved(
 {
 	const struct img_bitmap *before;
 	const struct img_bitmap *after;
+	const struct dom_attribute *present;
 	float before_density;
 	float after_density;
+	int before_broken;
+	int after_broken;
+	int had_attribute;
+	int has_attribute;
+	int error;
 
 	/* Only the source of an HTML image: its src, srcset and sizes. */
 	if (attribute == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG ||
@@ -802,13 +840,48 @@ page_image_source_moved(
 	/* A value not known may have shown anything; none showed nothing. */
 	if (old_value == NULL)
 		return 1;
-	if (images_picture(page, element, attribute, old_value, &before, &before_density) != 0)
+	error = images_picture(page, element, attribute, old_value, &before, &before_density);
+	if (error != 0)
 		return 1;
 
 	/* The picture of the values it has now (none when it was removed); one that cannot be told is taken as another. */
-	if (images_picture(page, element, NULL, NULL, &after, &after_density) != 0)
+	error = images_picture(page, element, NULL, NULL, &after, &after_density);
+	if (error != 0)
 		return 1;
-	return before != after || (before != NULL && before_density != after_density);
+
+	/* A decoded bitmap change or density change always moves the box. */
+	if (before != after)
+		return 1;
+	if (before != NULL && before_density != after_density)
+		return 1;
+	if (before != NULL)
+		return 0;
+
+	/* Without a decoded bitmap, broken-state transitions also change the box. */
+	before_broken = 0;
+	error = images_element_broken(page, element, attribute, old_value, &before_broken);
+	if (error != 0)
+		return 1;
+	after_broken = 0;
+	error = images_element_broken(page, element, NULL, NULL, &after_broken);
+	if (error != 0)
+		return 1;
+	if (before_broken != after_broken)
+		return 1;
+
+	/* Adding or removing src or srcset distinguishes an empty source from no source at all. */
+	had_attribute = 0;
+	if (old_value != dom_attribute_absent)
+		had_attribute = 1;
+	present = dom_element_find_attribute(element, DOM_NS_NONE, attribute);
+	has_attribute = 0;
+	if (present != NULL)
+		has_attribute = 1;
+	if (had_attribute != has_attribute)
+		return 1;
+
+	/* Neither the picture nor the broken state changed. */
+	return 0;
 }
 
 /*
@@ -2254,6 +2327,148 @@ images_picture(
 		return error;
 	if (!refused)
 		*bitmap = &image->bitmap;
+	return 0;
+}
+
+/* Tells whether an HTML <img> has no selectable source or a failed entry in the image table. */
+static int
+images_element_broken(
+	struct page *page,
+	const struct dom_element *element,
+	const struct vm_string *override_name,
+	const struct vm_string *override_value,
+	int *broken)
+{
+	struct page_image *image;
+	struct wb_buffer location;
+	const struct bind_origin *requester;
+	uint64_t governed;
+	float density;
+	int found;
+	int waits;
+	int on_way;
+	int error;
+
+	/* Starts as not broken until missing source or failure is confirmed. */
+	*broken = 0;
+	wb_buffer_init(&location);
+	found = 0;
+	density = 1.0f;
+
+	/* Resolves the selected source candidate for the element. */
+	error = images_select(page, element, override_name, override_value, &location, &density, &found, NULL);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		return error;
+	}
+
+	/* No selectable source (missing, empty, or no matching candidate) is broken. */
+	if (!found) {
+		wb_buffer_release(&location);
+		*broken = 1;
+		return 0;
+	}
+
+	/* An unreleased lazy image has not started loading and is not yet broken. */
+	if (override_name == NULL) {
+		waits = images_lazy_waits(page, element, 0);
+		if (waits != 0) {
+			wb_buffer_release(&location);
+			return 0;
+		}
+	}
+
+	/* Looks up the selected source in the page image table. */
+	requester = images_element_origin(page, element);
+	governed = images_kept_governed(page, element, wb_buffer_string(&location));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), requester, governed);
+	wb_buffer_release(&location);
+
+	/* An unrequested entry is not broken yet. */
+	if (image == NULL)
+		return 0;
+
+	/* Only a settled failed entry reports broken. */
+	on_way = images_on_way(image);
+	if (image->failed && !on_way)
+		*broken = 1;
+
+	/* Succeeded: broken state is written. */
+	return 0;
+}
+
+/* Tells whether a CSS content: url() image has failed to load or cannot resolve to an image. */
+static int
+images_url_failed(
+	struct page *page,
+	const struct dom_document *document,
+	const struct vm_string *url)
+{
+	struct page_image *image;
+	const struct bind_origin *requester;
+	struct bind_window *window;
+	struct wb_buffer text;
+	struct wb_buffer location;
+	uint64_t governed;
+	int element_named;
+	int blank;
+	int on_way;
+	int error;
+
+	/* A page without a base URL has not attempted resolution. */
+	if (page->base == NULL)
+		return 0;
+
+	/* A fragment targeting an element in the document cannot load as an image. */
+	element_named = images_names_element(document, url);
+	if (element_named != 0)
+		return 1;
+
+	/* Converts the URL string to UTF-8 and resolves it against the page base. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(url, &text);
+	if (error == ENOMEM) {
+		wb_buffer_release(&text);
+		wb_buffer_release(&location);
+		return 0;
+	}
+	if (error != 0) {
+		wb_buffer_release(&text);
+		wb_buffer_release(&location);
+		return 1;
+	}
+	blank = page_url_blank(wb_buffer_string(&text));
+	if (blank != 0) {
+		wb_buffer_release(&text);
+		wb_buffer_release(&location);
+		return 1;
+	}
+	error = page_resolve_href(page, wb_buffer_string(&text), &location);
+	wb_buffer_release(&text);
+	if (error == ENOMEM) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+	if (error != 0) {
+		wb_buffer_release(&location);
+		return 1;
+	}
+
+	/* Looks up the resolved location in the page image table. */
+	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
+	governed = images_document_governed(page, document);
+	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, governed);
+	wb_buffer_release(&location);
+	if (image == NULL)
+		return 0;
+
+	/* Reports broken only after a fetch or decode failure has settled. */
+	on_way = images_on_way(image);
+	if (image->failed && !on_way)
+		return 1;
+
+	/* Pending or loaded URLs are not broken. */
 	return 0;
 }
 
@@ -4477,10 +4692,10 @@ images_note_settled(
 				continue;
 
 			/*
-			 * An <img> that had no picture is given the one that came where its box stands, when that moves no box
-			 * (page_img_patchable); any other element is laid out.
+			 * An <img> that decoded a picture is given it where its box stands when that moves no box
+			 * (page_img_patchable); a failed image or any other element is laid out anew.
 			 */
-			if (dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG))
+			if (dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG) && !image->failed)
 				dom_changes_mark_paint(&watch->element->node);
 			else
 				dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
@@ -5651,6 +5866,9 @@ page_image_host(
 	int responsive;
 	int known;
 	int found;
+	int connected;
+	int on_way;
+	int shows;
 	int error;
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
@@ -5722,6 +5940,10 @@ page_image_host(
 			if (error == 0 && state != NULL)
 				state->state = BIND_IMAGE_BROKEN;
 		}
+
+		/* A source update that leaves no candidate rebuilds the element's box. */
+		if (error == 0 && !svg_image && restart && dom_is_connected(&element->node))
+			images_box_changed(page, element);
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -5761,14 +5983,32 @@ page_image_host(
 		return error;
 
 	/*
-	 * A new source whose image is there shows it now: its box is laid out again, unless it shows that picture already (the
-	 * same source set again).  The recorder's scope, which ran when the source was set, did not see an image that came into
-	 * the table since: this call decoded it (data:, blob:, a page with no loader), or another element or a layout did.  In a
-	 * frame's document only the call that decodes it tells, which has that document laid out again.
+	 * A new source whose state settled (loaded or failed), or started loading over an existing
+	 * picture or broken box, lays its box out again.  In a frame's document, the document's own
+	 * layout is marked so the frame rebuilds.
 	 */
-	if (!svg_image && restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
-	    (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))))
-		images_box_changed(page, element);
+	connected = dom_is_connected(&element->node);
+	if (!svg_image && restart && connected != 0) {
+		on_way = images_on_way(image);
+		if (image->failed) {
+			/* Settled failures rebuild the box to show the broken placeholder or alt text. */
+			images_box_changed(page, element);
+		} else if (on_way != 0) {
+			/* Pending reloads over a previous picture or broken box drop the old box while fetching. */
+			shows = 0;
+			if (element->node.document == page->document)
+				shows = page_node_shows(page, &element->node, NULL, 1.0f);
+			if (shows == 0)
+				images_box_changed(page, element);
+		} else {
+			/* Already-decoded sources rebuild the box unless it already displays the same bitmap and density. */
+			shows = 0;
+			if (known != 0 && element->node.document == page->document)
+				shows = page_node_shows(page, &element->node, &image->bitmap, density);
+			if (shows == 0)
+				images_box_changed(page, element);
+		}
+	}
 
 	/* Succeeded: the state of the image. */
 	if (state != NULL) {

@@ -23,6 +23,7 @@
 		kl_edit_v1_*;
 		kl_theme_v1_*;
 		wp_content_type_*;
+		wp_cursor_shape_*;
 		kl_game_v1_*;
 		kl_game_surface_v1_*;
 		wp_viewporter_*;

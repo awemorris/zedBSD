@@ -590,6 +590,25 @@ kl_window_fullscreen(
 }
 
 /*
+ * Sets the pointer's cursor shape over the window.
+ *
+ * Validates the window and cursor value, then reports ENOTSUP because this
+ * backend does not support named cursor shapes yet.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	/* Refuses a missing window or an unknown cursor shape. */
+	if (window == NULL || cursor > KL_CURSOR_RESIZE_HEIGHT)
+		return EINVAL;
+
+	/* Named cursor shapes are not supported on Windows yet. */
+	return ENOTSUP;
+}
+
+/*
  * Puts a frame in the application's appearance: its dark title bar or not,
  * the system's backdrop, and its title bar drawn again.
  */

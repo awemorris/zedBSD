@@ -8,13 +8,18 @@
 /*
  * The table of the words and of their costs, read from the file ja.model.
  *
- * The file is a header of 128 bytes and ten parts that follow it in a
- * fixed order, each padded with zeros to a multiple of four bytes; every
- * number in it is little endian.  The parts hold a trie of the readings,
- * the (word, reading) pairs of each node, the words with their classes and
- * costs, the writings, the kind of each class, the costs of one class after
- * another, and, for each word, the words that follow it often enough to
- * have a cost of their own.
+ * The file is a header of 128 bytes and ten parts (version 1) or fourteen
+ * parts (version 2) that follow it in a fixed order, each padded with zeros
+ * to a multiple of four bytes; every number in it is little endian.  The
+ * first ten parts hold a trie of the readings, the (word, reading) pairs of
+ * each node, the words with their classes and costs, the writings, the kind
+ * of each class, the costs of one class after another, and, for each word,
+ * the words that follow it often enough to have a cost of their own.
+ * Version 2 appends four parts for costs across a particle: the listed
+ * particle word numbers in ascending order, the sorted (word before,
+ * particle index) keys, where each key's followers begin, and the
+ * (word after, cost) pairs; their counts and positions lie in bytes 96 to
+ * 123 of the header (bytes 124 to 127 are zero).
  *
  * The file is mapped read-only, or read whole into memory where it cannot
  * be mapped.  Opening checks the header and where the parts lie.  The
@@ -39,12 +44,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* The bytes a table begins with, how many they are, and the only version of the format read. */
+/* The bytes a table begins with, how many they are, and the versions of the format read. */
 #define MODEL_MAGIC		"ZJAMODEL"
 #define MODEL_MAGIC_SIZE	8U
-#define MODEL_VERSION		1U
+#define MODEL_VERSION_1		1U
+#define MODEL_VERSION_2		2U
 
-/* The header's size, and where its fields lie: the version, the file's size, the header's size, the six counts, the ten part positions and the end of the noun classes. */
+/* The header's size, and where its fields lie: the version, the file's size, the header's size, the six counts, the ten part positions, the end of the noun classes, and the version 2 counts and part positions. */
 #define MODEL_HEADER_SIZE	128U
 #define MODEL_VERSION_AT	8U
 #define MODEL_FILE_SIZE_AT	12U
@@ -52,9 +58,15 @@
 #define MODEL_COUNTS_AT		24U
 #define MODEL_PARTS_AT		48U
 #define MODEL_NOUN_END_AT	92U
+#define MODEL_ACROSS_COUNTS_AT	96U
+#define MODEL_ACROSS_PARTS_AT	108U
 
-/* The number of parts after the header. */
+/* The number of parts after the header in version 1, and the extra parts version 2 appends. */
 #define MODEL_PARTS		10U
+#define MODEL_ACROSS_PARTS	4U
+
+/* The most particles a version 2 table may list for costs across them. */
+#define MODEL_PARTICLE_MAX	16U
 
 /* The counts of nodes, pairs, words and word pairs are below this; the bytes of writings are at most this. */
 #define MODEL_COUNT_LIMIT	0x1000000U
@@ -678,6 +690,188 @@ ja_model_follower(
 }
 
 /*
+ * Says whether a word is a particle that costs are kept across, and gives
+ * its place in the list.
+ *
+ * Returns false, leaving *index as it was, when the table is closed, is
+ * version 1, or does not list the word.
+ */
+bool
+ja_model_particle(
+	const struct ja_model *model,
+	uint32_t lexeme,
+	uint32_t *index)
+{
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+	uint32_t entry;
+
+	/* Refuses a word outside the table and a table with no listed particles. */
+	if (lexeme >= model->lexeme_count || model->particle_count == 0U)
+		return false;
+
+	/* Searches the listed particles, which are in ascending order of word number. */
+	low = 0U;
+	high = model->particle_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		entry = model_read(model, model->particle_offset + (size_t)middle * 4U, 4U);
+		if (entry < lexeme) {
+			low = middle + 1U;
+		} else {
+			high = middle;
+		}
+	}
+
+	/* Every listed particle has a smaller number than this word. */
+	if (low >= model->particle_count)
+		return false;
+
+	/* The entry found is a later word, so this word is not listed. */
+	entry = model_read(model, model->particle_offset + (size_t)low * 4U, 4U);
+	if (entry != lexeme)
+		return false;
+
+	/* Records the particle's place when the caller asked for it. */
+	if (index != NULL)
+		*index = low;
+
+	/* Succeeded: the word is listed as a particle. */
+	return true;
+}
+
+/*
+ * Gives the number of the row for a word before a particle and the particle:
+ * 0 when there is none, the table is closed or version 1, before is 0 or
+ * outside the table, or the particle is not in the table's list.
+ */
+uint32_t
+ja_model_across_key(
+	const struct ja_model *model,
+	uint32_t before,
+	uint32_t particle)
+{
+	uint32_t particle_index;
+	uint32_t target;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+	uint32_t entry;
+	bool listed;
+
+	/* Refuses sentence edge, a word outside the table, and a table with no keys. */
+	if (before == 0U ||
+	    before >= model->lexeme_count ||
+	    model->across_key_count == 0U)
+		return 0U;
+
+	/* Finds the particle's place in the list; a word not listed has no row. */
+	listed = ja_model_particle(model, particle, &particle_index);
+	if (!listed)
+		return 0U;
+
+	/* Searches the keys, which are sorted by the word before over the particle's place. */
+	target = (before << 4) | particle_index;
+	low = 0U;
+	high = model->across_key_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		entry = model_read(model, model->across_key_offset + (size_t)middle * 4U, 4U);
+		if (entry < target) {
+			low = middle + 1U;
+		} else {
+			high = middle;
+		}
+	}
+
+	/* Every key in the table is below the pair wanted. */
+	if (low >= model->across_key_count)
+		return 0U;
+
+	/* The key found is for a later pair, so this pair has no row. */
+	entry = model_read(model, model->across_key_offset + (size_t)low * 4U, 4U);
+	if (entry != target)
+		return 0U;
+
+	/* Succeeded: rows are numbered from 1 so that 0 means none. */
+	return low + 1U;
+}
+
+/*
+ * Gives the range of a row's followers, from *first up to but not including
+ * *end, to be read with ja_model_across_follower; the range is empty for
+ * row 0, a closed or version 1 table, or a row whose numbers are not usable.
+ */
+void
+ja_model_across_row(
+	const struct ja_model *model,
+	uint32_t row,
+	uint32_t *first,
+	uint32_t *end)
+{
+	uint32_t entry;
+	uint32_t low;
+	uint32_t high;
+
+	/* The range stays empty unless the table gives a usable one. */
+	*first = 0U;
+	*end = 0U;
+
+	/* Refuses row 0 (meaning none) and any row past the table's keys. */
+	if (row == 0U || row > model->across_key_count)
+		return;
+
+	/* The row's followers are numbered from its entry up to the next row's. */
+	entry = row - 1U;
+	low = model_read(model, model->across_row_offset + (size_t)entry * 4U, 4U);
+	high = model_read(model, model->across_row_offset + (size_t)entry * 4U + 4U, 4U);
+
+	/* Refuses a range that runs backwards or past the last across-particle pair. */
+	if (low > high || high > model->across_count)
+		return;
+
+	/* Succeeded: the row's followers. */
+	*first = low;
+	*end = high;
+}
+
+/*
+ * Gives one entry of a row of followers across a particle: the word that
+ * follows and what it costs there.
+ *
+ * Returns false, leaving *right and *cost as they were, when the entry or
+ * its word is not in the table.
+ */
+bool
+ja_model_across_follower(
+	const struct ja_model *model,
+	uint32_t index,
+	uint32_t *right,
+	uint32_t *cost)
+{
+	uint32_t entry;
+	uint32_t number;
+
+	/* Refuses an entry the table does not have. */
+	if (index >= model->across_count)
+		return false;
+
+	/* An entry is the following word's number over its cost. */
+	entry = model_read(model, model->across_offset + (size_t)index * 4U, 4U);
+	number = entry >> 8;
+
+	/* Refuses a word the table does not have. */
+	if (number >= model->lexeme_count)
+		return false;
+
+	/* Succeeded: the follower and its cost. */
+	*right = number;
+	*cost = (entry & 0xffU) * MODEL_COST_STEP;
+	return true;
+}
+
+/*
  * Maps a table's file, or reads it whole where it cannot be mapped, and
  * sets the model's bytes, size and way of holding them.
  */
@@ -797,7 +991,9 @@ model_check(
 	struct ja_model *model)
 {
 	size_t sizes[MODEL_PARTS];
+	size_t across_sizes[MODEL_ACROSS_PARTS];
 	uint32_t parts[MODEL_PARTS];
+	uint32_t across_parts[MODEL_ACROSS_PARTS];
 	size_t position;
 	size_t i;
 	uint32_t version;
@@ -813,7 +1009,8 @@ model_check(
 	/* Refuses another version of the format, and a header of another size. */
 	version = model_read(model, MODEL_VERSION_AT, 4U);
 	header_size = model_read(model, MODEL_HEADER_SIZE_AT, 4U);
-	if (version != MODEL_VERSION || header_size != MODEL_HEADER_SIZE)
+	if ((version != MODEL_VERSION_1 && version != MODEL_VERSION_2) ||
+	    header_size != MODEL_HEADER_SIZE)
 		return EINVAL;
 
 	/* Refuses a file cut short or with bytes after its end. */
@@ -869,6 +1066,45 @@ model_check(
 		position = (position + sizes[i] + 3U) & ~(size_t)3U;
 	}
 
+	/* Version 2 appends four parts for costs across particles; version 1 leaves bytes 96 onward unread. */
+	if (version == MODEL_VERSION_2) {
+		/* Reads the three version 2 counts in the order the header has them. */
+		model->particle_count = model_read(model, MODEL_ACROSS_COUNTS_AT, 4U);
+		model->across_key_count = model_read(model, MODEL_ACROSS_COUNTS_AT + 4U, 4U);
+		model->across_count = model_read(model, MODEL_ACROSS_COUNTS_AT + 8U, 4U);
+
+		/* Refuses version 2 counts over the format's limits, so that the sizes below cannot overflow. */
+		if (model->particle_count > MODEL_PARTICLE_MAX ||
+		    model->across_key_count >= MODEL_COUNT_LIMIT ||
+		    model->across_count >= MODEL_COUNT_LIMIT)
+			return EINVAL;
+
+		/* Works out each version 2 part's size from its count. */
+		across_sizes[0] = (size_t)model->particle_count * 4U;
+		across_sizes[1] = (size_t)model->across_key_count * 4U;
+		across_sizes[2] = ((size_t)model->across_key_count + 1U) * 4U;
+		across_sizes[3] = (size_t)model->across_count * 4U;
+
+		/* Each version 2 part continues directly from where the previous part ended. */
+		for (i = 0; i < MODEL_ACROSS_PARTS; i++) {
+			across_parts[i] = model_read(model, MODEL_ACROSS_PARTS_AT + i * 4U, 4U);
+			if ((size_t)across_parts[i] != position)
+				return EINVAL;
+
+			/* The next part begins after this one and its padding. */
+			position = (position + across_sizes[i] + 3U) & ~(size_t)3U;
+		}
+	} else {
+		/* Version 1 has no across-particle table. */
+		model->particle_count = 0U;
+		model->across_key_count = 0U;
+		model->across_count = 0U;
+		across_parts[0] = 0U;
+		across_parts[1] = 0U;
+		across_parts[2] = 0U;
+		across_parts[3] = 0U;
+	}
+
 	/* Refuses parts that do not end exactly at the end of the file. */
 	if (position != model->size)
 		return EINVAL;
@@ -884,6 +1120,10 @@ model_check(
 	model->connect_offset = parts[7];
 	model->row_offset = parts[8];
 	model->bigram_offset = parts[9];
+	model->particle_offset = across_parts[0];
+	model->across_key_offset = across_parts[1];
+	model->across_row_offset = across_parts[2];
+	model->across_offset = across_parts[3];
 
 	/* Succeeded: every part lies inside the file. */
 	return 0;

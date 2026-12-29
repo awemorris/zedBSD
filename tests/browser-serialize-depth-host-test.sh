@@ -49,11 +49,11 @@ T('fragment xml', function () { var f = D.createDocumentFragment(); f.append('a'
 </script></body>
 PAGE
 
-# A deep page: joins trees of 5000 levels until the depth is reached, then compares the whole markup.
+# A deep page: joins trees of 500 levels until the depth is reached, then compares the whole markup.
 deep_page() {
 	cat <<PAGE
 <!doctype html><body><script>
-var depth = 100000, step = 5000, name = '$1', how = '$2', root = null, piece, leaf, i, got, inside, want;
+var depth = 100000, step = 500, name = '$1', how = '$2', root = null, piece, leaf, i, got, inside, want;
 function under(node) { return node.content ? node.content : node; }
 for (i = 0; i < depth; i += step) {
 	piece = document.createElement('div');

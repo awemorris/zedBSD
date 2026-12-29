@@ -78,6 +78,9 @@
 /* The program asks an image its sample count (texsz.s), which needs multisampling; not a PSO flag. */
 #define GHCI_GSI1_FLAG_SAMPLE_QUERY	(1U << 3)
 
+/* The native compute program uses workgroup shared memory (fixed or dynamic); not a PSO flag. */
+#define GHCI_GSI1_FLAG_NATIVE_SHARED	(1U << 4)
+
 /* A fragment program's colour outputs: bit k for attachment k, and the second colour of attachment 0. */
 #define GHCI_GSI1_OUTPUT_SECOND_COLOR	(1U << 8)
 

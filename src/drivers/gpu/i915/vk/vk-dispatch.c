@@ -24,6 +24,7 @@
 #include "vk-codec.h"
 #include "vk-gfx.h"
 #include "vk-instance.h"
+#include "vk-native.h"
 #include "vk-transport.h"
 #include "vk-video.h"
 
@@ -71,6 +72,10 @@ drv_i915_render_dispatch(
 	error = drv_i915_gfx_obj_dispatch(session, opcode, reader, reply, &handled);
 	if (handled == 0)
 		error = drv_i915_gfx_rec_dispatch(session, opcode, reader, reply, &handled);
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	if (handled == 0)
+		error = drv_i915_native_obj_dispatch(session, opcode, reader, reply, &handled);
+#endif
 
 	/* A command the graphics path owned is finished, whatever it reported. */
 	if (handled != 0) {

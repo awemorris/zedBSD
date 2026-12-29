@@ -1473,6 +1473,12 @@ static uint32_t drv_gpu_spirv_shared_bytes(struct drv_gpu_spirv_parser *parser, 
 static uint32_t drv_gpu_spirv_shared_bytes_of(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *type);
 static int drv_gpu_spirv_chain_shared(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_shared(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const uint32_t *scalars, uint32_t components, uint32_t opcode, uint32_t offset);
+static uint32_t drv_gpu_spirv_round_shared_bytes(uint32_t bytes, const struct drv_gpu_shader_shared_memory *memory);
+static int drv_gpu_spirv_shared_is_access(const struct drv_gpu_shader_ir_inst *inst);
+static int drv_gpu_spirv_shared_needs_mask(const struct drv_gpu_shader_ir_inst *inst, const uint8_t *safe_const, uint32_t value_count);
+static void drv_gpu_spirv_scan_shared(const struct drv_gpu_shader_ir *ir, uint32_t rounded_bytes, int contain, uint8_t *safe_const, int *reads, uint32_t *and_count);
+static void drv_gpu_spirv_write_clear_shared(struct drv_gpu_shader_ir_inst *out, uint32_t *cursor, uint32_t *next_value, uint32_t stride, uint32_t rounded_bytes);
+static void drv_gpu_spirv_copy_shared_body(const struct drv_gpu_shader_ir *ir, int contain, const uint8_t *safe_const, uint32_t mask_value, struct drv_gpu_shader_ir_inst *out, uint32_t *cursor, uint32_t *next_value);
 static int drv_gpu_spirv_semantics(struct drv_gpu_spirv_parser *parser, uint32_t semantics_id, uint32_t *fences, uint32_t opcode, uint32_t offset);
 static void drv_gpu_spirv_fence(struct drv_gpu_spirv_parser *parser, uint32_t fences);
 static int drv_gpu_spirv_lower_barrier(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);

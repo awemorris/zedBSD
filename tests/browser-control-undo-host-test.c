@@ -639,6 +639,39 @@ test_closing(void)
 	check("redo-cleared-before", "a=b|1,1" UNDONE);
 	redo();
 	check("redo-cleared", "a=b|1,1");
+
+	/* Moving focus to a button and back closes the step. */
+	load("a.focus();steps.F1=function(){btn.focus();};steps.F2=function(){a.focus();};");
+	type("a");
+	named("F1", 0U);
+	named("F2", 0U);
+	type("b");
+	undo();
+	check("focus-button-undo", "a=a|1,1" UNDONE);
+	undo();
+	check("focus-button-undo-2", "a=|0,0" UNDONE);
+
+	/* Blurring the field and focusing it again closes the step. */
+	load("a.focus();steps.F1=function(){a.blur();};steps.F2=function(){a.focus();};");
+	type("a");
+	named("F1", 0U);
+	named("F2", 0U);
+	type("b");
+	undo();
+	check("focus-blur-undo", "a=a|1,1" UNDONE);
+	undo();
+	check("focus-blur-undo-2", "a=|0,0" UNDONE);
+
+	/* Moving focus to another input and back closes the step. */
+	load("a.focus();steps.F1=function(){b.focus();};steps.F2=function(){a.focus();};");
+	type("a");
+	named("F1", 0U);
+	named("F2", 0U);
+	type("b");
+	undo();
+	check("focus-other-input-undo", "a=a|1,1" UNDONE);
+	undo();
+	check("focus-other-input-undo-2", "a=|0,0" UNDONE);
 }
 
 /* Tests the value a script changed: the older steps pass without changing it. */

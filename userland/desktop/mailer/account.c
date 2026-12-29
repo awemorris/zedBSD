@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -73,7 +74,6 @@ ml_accounts_load(
 	char *equals;
 	char *end;
 	FILE *file;
-	size_t index;
 	int same;
 	int error;
 
@@ -120,11 +120,68 @@ ml_accounts_load(
 	/* The file is read. */
 	fclose(file);
 
-	/* Each account's password. */
-	for (index = 0; index < *count; index++)
-		(void)ml_secret_load(folder, accounts[index].address, accounts[index].password, sizeof(accounts[index].password));
+	/* Loads each account's password and marks accounts whose password could not be read. */
+	error = ml_accounts_passwords(folder, accounts, *count);
+	if (error != 0)
+		return error;
 
-	/* Succeeded: the accounts are read. */
+	/* Succeeded: the accounts and their passwords are read. */
+	return 0;
+}
+
+/*
+ * Loads the saved password for each account.
+ *
+ * Accounts whose password loads or is absent (ENOENT) have password_unread
+ * cleared.  Any other error marks password_unread and empties the password;
+ * after the first ETIMEDOUT or EIO the remaining accounts are marked without
+ * querying further.  Returns 0 when no account is marked, or the last error.
+ */
+int
+ml_accounts_passwords(
+	const char *folder,
+	struct ml_account_config *accounts,
+	size_t count)
+{
+	size_t index;
+	int error;
+	int last_error;
+	int stopped_error;
+
+	/* Loads each account's password until a transport or timeout failure stops further queries. */
+	last_error = 0;
+	stopped_error = 0;
+	for (index = 0; index < count; index++) {
+		explicit_bzero(accounts[index].password, sizeof(accounts[index].password));
+		if (stopped_error != 0) {
+			/* Marks the remaining accounts unreadable without waiting on a broken store. */
+			accounts[index].password_unread = 1;
+			last_error = stopped_error;
+			continue;
+		}
+
+		error = ml_secret_load(folder, accounts[index].address, accounts[index].password, sizeof(accounts[index].password));
+		if (error == 0 || error == ENOENT) {
+			/* Clears the unreadable mark once the password is read or confirmed absent. */
+			accounts[index].password_unread = 0;
+			continue;
+		}
+
+		/* Keeps the password empty and marks the account so saves will not erase the secret. */
+		explicit_bzero(accounts[index].password, sizeof(accounts[index].password));
+		accounts[index].password_unread = 1;
+		last_error = error;
+
+		/* Stops querying further accounts once the daemon times out or hits I/O failure. */
+		if (error == ETIMEDOUT || error == EIO)
+			stopped_error = error;
+	}
+
+	/* Reports the last error when at least one account could not read its password. */
+	if (last_error != 0)
+		return last_error;
+
+	/* Succeeded: every account's password was read or confirmed absent. */
 	return 0;
 }
 
@@ -146,6 +203,7 @@ ml_accounts_save(
 	size_t index;
 	int status;
 	int error;
+	int last_error;
 
 	/* The new file. */
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, ACCOUNT_NAME);
@@ -176,12 +234,28 @@ ml_accounts_save(
 	if (status != 0)
 		return errno;
 
-	/* The passwords. */
+	/*
+	 * Saves each account's non-empty readable password so an empty entry
+	 * never erases a password saved by another window; explicit removal
+	 * calls ml_secret_save with an empty string directly.  Continues past
+	 * per-account errors, stopping immediately on transport or timeout
+	 * failures from the daemon.
+	 */
+	last_error = 0;
 	for (index = 0; index < count; index++) {
+		if (accounts[index].password_unread || accounts[index].password[0] == '\0')
+			continue;
 		error = ml_secret_save(folder, accounts[index].address, accounts[index].password);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			last_error = error;
+			if (error == ETIMEDOUT || error == EIO)
+				break;
+		}
 	}
+
+	/* Reports the last error when any account's password could not be saved. */
+	if (last_error != 0)
+		return last_error;
 
 	/* Succeeded: the accounts are kept. */
 	return 0;

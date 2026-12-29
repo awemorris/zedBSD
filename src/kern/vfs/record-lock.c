@@ -537,21 +537,33 @@ normalize_range(
 	int64_t *start,
 	int64_t *end)
 {
+	struct file *target;
 	int64_t base;
 	int64_t point;
 	int error;
+
+	/* Uses the inner backing file for position and size when present. */
+	target = file;
+	if (file->f_inner != NULL)
+		target = file->f_inner;
 
 	/* Takes the base the whence names. */
 	if (request->whence == SEEK_SET) {
 		base = 0;
 	} else if (request->whence == SEEK_CUR) {
-		mutex_lock(&file->f_lock);
-		base = file->f_offset;
-		mutex_unlock(&file->f_lock);
+		mutex_lock(&target->f_lock);
+
+		base = target->f_offset;
+
+		mutex_unlock(&target->f_lock);
 	} else if (request->whence == SEEK_END) {
-		mutex_lock(&file->f_inode->i_lock);
-		base = file->f_inode->i_size;
-		mutex_unlock(&file->f_inode->i_lock);
+		if (target->f_inode == NULL)
+			return EINVAL;
+		mutex_lock(&target->f_inode->i_lock);
+
+		base = target->f_inode->i_size;
+
+		mutex_unlock(&target->f_inode->i_lock);
 	} else {
 		return EINVAL;
 	}

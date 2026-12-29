@@ -209,6 +209,68 @@ udp6_error(
 	socket_release(&found->inet.socket);
 }
 
+/*
+ * Tells whether a Packet Too Big's quoted UDP datagram (its addresses and
+ * ports as sent) could have been sent by an open IPv6 UDP socket: one that
+ * takes IPv6 on the source port and on either the source address or [::],
+ * and, when connected, to the quoted destination address and port.
+ */
+int
+udp6_path_mtu_quotes_datagram(
+	const struct in6_addr *source,
+	const struct in6_addr *destination,
+	uint16_t source_port,
+	uint16_t destination_port)
+{
+	struct udp_endpoint *endpoint;
+	unsigned long irq;
+	int accepts;
+	int unspecified;
+	int same;
+	int found;
+
+	/* Unbound sockets carry local port 0, and UDP sends neither port as 0. */
+	if (source_port == 0 || destination_port == 0)
+		return 0;
+
+	/* Searches the UDP registry for an IPv6 socket that could have sent the datagram. */
+	found = 0;
+	irq = spin_lock_irqsave(&udp_registry_lock);
+
+	for (endpoint = udp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		/* Only an IPv6 UDP socket on the quoted source port can match. */
+		accepts = inet_socket_accepts_ipv6(&endpoint->inet);
+		if (!accepts || endpoint->inet.local_port != source_port)
+			continue;
+
+		/* Bound to the quoted source address or to [::]. */
+		unspecified = in6_is_unspecified(&endpoint->inet.local6);
+		same = in6_equal(&endpoint->inet.local6, source);
+		if (!unspecified && !same)
+			continue;
+
+		/* A connected socket sends only to its peer address and port. */
+		if ((endpoint->inet.inet_flags & INET_SOCKET_CONNECTED) != 0) {
+			same = in6_equal(&endpoint->inet.remote6, destination);
+			if (!same || endpoint->inet.remote_port != destination_port)
+				continue;
+		}
+
+		/* Matched: an open socket could have sent this datagram. */
+		found = 1;
+		break;
+	}
+
+	spin_unlock_irqrestore(&udp_registry_lock, irq);
+
+	/* Reports that no open IPv6 UDP socket matches the quoted datagram. */
+	if (!found)
+		return 0;
+
+	/* Succeeded: an open IPv6 UDP socket could have sent the datagram. */
+	return 1;
+}
+
 /* Converts a socket to its UDP endpoint. */
 static struct udp_endpoint *
 udp_endpoint(

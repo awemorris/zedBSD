@@ -624,8 +624,9 @@ enum css_float {
  * The values of vertical-align: the baseline, the line box's
  * top or bottom, the middle (the parent's baseline plus half its
  * x-height), the parent's text top or bottom, the parent's subscript or
- * superscript position, or a length (vertical_offset: pixels or a
- * percentage of the line height) above the baseline.
+ * superscript position, the legacy baseline middle (the box's middle
+ * aligned with the parent's baseline), or a length (vertical_offset:
+ * pixels or a percentage of the line height) above the baseline.
  */
 enum css_vertical_align {
 	CSS_VALIGN_BASELINE,
@@ -636,6 +637,7 @@ enum css_vertical_align {
 	CSS_VALIGN_TEXT_BOTTOM,
 	CSS_VALIGN_SUB,
 	CSS_VALIGN_SUPER,
+	CSS_VALIGN_WEBKIT_BASELINE_MIDDLE,
 	CSS_VALIGN_LENGTH
 };
 
@@ -1405,6 +1407,9 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
+	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
+	const uint16_t *descriptors;
+	size_t descriptors_length;
 };
 
 /* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
@@ -2752,6 +2757,8 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
+/* Tells whether one of the engine's sheets belongs to a shadow tree rather than the document tree. */
+int css_engine_sheet_in_shadow(const struct css_engine *engine, size_t index);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
@@ -3045,12 +3052,18 @@ void css_motions_rehold(struct css_motions *motions);
 int css_motions_calc_crowded(const struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
-/* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
-void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/* Whether every ancestor above an element is displayed, one is not, or one became displayed with this document change. */
+#define CSS_MOTION_SHOWN	0
+#define CSS_MOTION_HIDDEN	1
+#define CSS_MOTION_CAME		2
+/* Reports whether an element has a transition waiting for its first frame. */
+int css_motions_begun(struct css_motions *motions, const struct dom_element *element);
+/* Ends the transitions of an element that is not shown, and forgets the values a change would start from. */
+void css_motions_unshown(struct css_motions *motions, struct dom_element *element);
 /*
  * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
  * giving the values a first change starts from; gives ENOMEM when it cannot.  starting tells that before is the element's starting
- * style (@starting-style), which a change starts from whether or not the last layout showed the element.
+ * style (@starting-style).
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, int pseudo,
     const struct css_style *before, struct css_style *style, int ticked,
