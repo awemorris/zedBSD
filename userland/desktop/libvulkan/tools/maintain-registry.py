@@ -31,7 +31,11 @@ EXPECTED_SHA256 = {
     "video_309": "2b3958236872b5f29e257302653678b2c93d71e855bd89ccbc16b0a86acfc04c",
 }
 
-# Selection table for vulkan_core.h (from vk.xml v1.3.269).
+# ============================================================================
+# Selection tables (declarative list of what each generated header contains)
+# ============================================================================
+
+# 1. vulkan_core.h (from vk.xml v1.3.269)
 CORE_EXTENSIONS = [
     "VK_KHR_surface",
     "VK_KHR_swapchain",
@@ -40,7 +44,6 @@ CORE_EXTENSIONS = [
     "VK_KHR_incremental_present",
 ]
 
-# Device-group swapchain declarations excluded from vulkan_core.h.
 CORE_EXCLUDED_TYPES = {
     "VkDeviceGroupPresentModeFlagBitsKHR",
     "VkDeviceGroupPresentModeFlagsKHR",
@@ -59,7 +62,6 @@ CORE_EXCLUDED_COMMANDS = {
     "vkAcquireNextImage2KHR",
 }
 
-# Macros provided by the zedBSD preamble in vulkan_core.h rather than raw XML.
 CORE_PREAMBLE_TYPES = {
     "vk_platform",
     "VK_DEFINE_HANDLE",
@@ -80,6 +82,134 @@ CORE_PREAMBLE_TYPES = {
     "VK_API_VERSION_MINOR",
     "VK_API_VERSION_PATCH",
 }
+
+# 2. vulkan_external.h (from vk.xml v1.3.269)
+EXTERNAL_CONSTANTS = [
+    "VK_LUID_SIZE",
+]
+
+EXTERNAL_CORE11_TYPES = [
+    "VkExternalMemoryHandleTypeFlagBits",
+    "VkExternalMemoryHandleTypeFlags",
+    "VkExternalMemoryFeatureFlagBits",
+    "VkExternalMemoryFeatureFlags",
+    "VkExternalFenceHandleTypeFlagBits",
+    "VkExternalFenceHandleTypeFlags",
+    "VkExternalFenceFeatureFlagBits",
+    "VkExternalFenceFeatureFlags",
+    "VkFenceImportFlagBits",
+    "VkFenceImportFlags",
+    "VkMemoryDedicatedRequirements",
+    "VkMemoryDedicatedAllocateInfo",
+    "VkBufferMemoryRequirementsInfo2",
+    "VkImageMemoryRequirementsInfo2",
+    "VkImageSparseMemoryRequirementsInfo2",
+    "VkMemoryRequirements2",
+    "VkSparseImageMemoryRequirements2",
+    "VkPhysicalDeviceFeatures2",
+    "VkPhysicalDeviceProperties2",
+    "VkFormatProperties2",
+    "VkImageFormatProperties2",
+    "VkPhysicalDeviceImageFormatInfo2",
+    "VkQueueFamilyProperties2",
+    "VkPhysicalDeviceMemoryProperties2",
+    "VkSparseImageFormatProperties2",
+    "VkPhysicalDeviceSparseImageFormatInfo2",
+    "VkExternalMemoryProperties",
+    "VkPhysicalDeviceExternalImageFormatInfo",
+    "VkExternalImageFormatProperties",
+    "VkPhysicalDeviceExternalBufferInfo",
+    "VkExternalBufferProperties",
+    "VkPhysicalDeviceIDProperties",
+    "VkExternalMemoryImageCreateInfo",
+    "VkExternalMemoryBufferCreateInfo",
+    "VkExportMemoryAllocateInfo",
+    "VkPhysicalDeviceExternalFenceInfo",
+    "VkExternalFenceProperties",
+    "VkExportFenceCreateInfo",
+]
+
+EXTERNAL_EXTENSIONS = [
+    "VK_KHR_get_physical_device_properties2",
+    "VK_KHR_external_memory_capabilities",
+    "VK_KHR_external_memory",
+    "VK_KHR_external_memory_fd",
+    "VK_KHR_external_fence_capabilities",
+    "VK_KHR_external_fence",
+    "VK_KHR_external_fence_fd",
+    "VK_KHR_get_surface_capabilities2",
+    "VK_KHR_dedicated_allocation",
+    "VK_KHR_get_memory_requirements2",
+    "VK_EXT_surface_maintenance1",
+    "VK_EXT_swapchain_maintenance1",
+]
+
+# 3. vulkan_wayland.h (from vk.xml v1.3.269)
+WAYLAND_EXTENSIONS = [
+    "VK_KHR_wayland_surface",
+]
+
+# 4 & 5. vulkan_core11.h, vulkan_core12.h (from vk.xml v1.4.309)
+# Selected directly from feature VK_VERSION_1_1 / VK_VERSION_1_2 minus prior headers.
+
+# 6. vulkan_video.h (from vk.xml v1.4.309)
+VIDEO_SYNC2_CORE13_TYPES = [
+    "VkFlags64",
+    "VkPipelineStageFlags2",
+    "VkPipelineStageFlagBits2",
+    "VkAccessFlags2",
+    "VkAccessFlagBits2",
+    "VkSubmitFlagBits",
+    "VkSubmitFlags",
+    "VkMemoryBarrier2",
+    "VkBufferMemoryBarrier2",
+    "VkImageMemoryBarrier2",
+    "VkDependencyInfo",
+    "VkSemaphoreSubmitInfo",
+    "VkCommandBufferSubmitInfo",
+    "VkSubmitInfo2",
+    "VkPhysicalDeviceSynchronization2Features",
+]
+
+VIDEO_EXTENSIONS = [
+    "VK_KHR_video_queue",
+    "VK_KHR_video_decode_queue",
+    "VK_KHR_video_encode_h264",
+    "VK_KHR_video_decode_h264",
+    "VK_KHR_video_decode_h265",
+    "VK_KHR_video_encode_queue",
+    "VK_KHR_synchronization2",
+]
+
+VIDEO_EXTENSION_INCLUDES = {
+    "VK_KHR_video_encode_h264": [
+        '#include "vk_video/vulkan_video_codec_h264std.h"',
+        '#include "vk_video/vulkan_video_codec_h264std_encode.h"',
+    ],
+    "VK_KHR_video_decode_h264": [
+        '#include "vk_video/vulkan_video_codec_h264std_decode.h"',
+    ],
+    "VK_KHR_video_decode_h265": [
+        '#include "vk_video/vulkan_video_codec_h265std_decode.h"',
+    ],
+}
+
+# 7. vulkan_display_control.h (from vk.xml v1.4.309)
+DISPLAY_CONTROL_EXTENSIONS = [
+    "VK_EXT_display_surface_counter",
+    "VK_EXT_display_control",
+    "VK_KHR_get_display_properties2",
+]
+
+# 8. vk_video/*.h (from video.xml v1.4.309): (relpath, extension_name, guard_macro)
+VIDEO_STD_HEADERS = [
+    ("vk_video/vulkan_video_codecs_common.h", "vulkan_video_codecs_common", "VULKAN_VIDEO_CODECS_COMMON_H_"),
+    ("vk_video/vulkan_video_codec_h264std.h", "vulkan_video_codec_h264std", "VULKAN_VIDEO_CODEC_H264STD_H_"),
+    ("vk_video/vulkan_video_codec_h264std_decode.h", "vulkan_video_codec_h264std_decode", "VULKAN_VIDEO_CODEC_H264STD_DECODE_H_"),
+    ("vk_video/vulkan_video_codec_h264std_encode.h", "vulkan_video_codec_h264std_encode", "VULKAN_VIDEO_CODEC_H264STD_ENCODE_H_"),
+    ("vk_video/vulkan_video_codec_h265std.h", "vulkan_video_codec_h265std", "VULKAN_VIDEO_CODEC_H265STD_H_"),
+    ("vk_video/vulkan_video_codec_h265std_decode.h", "vulkan_video_codec_h265std_decode", "VULKAN_VIDEO_CODEC_H265STD_DECODE_H_"),
+]
 
 # Callback function pointer typedefs emitted across multiple lines.
 MULTILINE_FUNCPOINTERS = {
@@ -131,6 +261,46 @@ CORE_PREAMBLE = """#define VK_VERSION_1_0 1
 #else
 #define VK_NULL_HANDLE ((void *)0)
 #endif
+#endif"""
+
+# zedBSD compatibility macros supplying video-encode enumerants absent from
+# the 1.3.269 core enumerations when beta extensions are not enabled.
+VIDEO_ENCODE_COMPAT_ENUMS = """/* Video encode enumerants from Vulkan 1.4.309 absent from the 1.3.269 core header. */
+#ifndef VK_KHR_video_encode_queue_ENUMS
+#define VK_KHR_video_encode_queue_ENUMS 1
+#define VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR ((VkResult)(-1000299000))
+#define VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR ((VkQueryType)1000299000)
+#define VK_FORMAT_FEATURE_VIDEO_ENCODE_INPUT_BIT_KHR ((VkFormatFeatureFlagBits)0x08000000)
+#define VK_FORMAT_FEATURE_VIDEO_ENCODE_DPB_BIT_KHR ((VkFormatFeatureFlagBits)0x10000000)
+#define VK_IMAGE_USAGE_VIDEO_ENCODE_DST_BIT_KHR ((VkImageUsageFlagBits)0x00002000)
+#define VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR ((VkImageUsageFlagBits)0x00004000)
+#define VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR ((VkImageUsageFlagBits)0x00008000)
+#define VK_QUEUE_VIDEO_ENCODE_BIT_KHR ((VkQueueFlagBits)0x00000040)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR ((VkStructureType)1000299000)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR ((VkStructureType)1000299001)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR ((VkStructureType)1000299002)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR ((VkStructureType)1000299003)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR ((VkStructureType)1000299004)
+#define VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR ((VkStructureType)1000299005)
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR ((VkStructureType)1000299006)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES_KHR ((VkStructureType)1000299007)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR ((VkStructureType)1000299008)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR ((VkStructureType)1000299009)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR ((VkStructureType)1000299010)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR ((VkStructureType)1000038000)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR ((VkStructureType)1000038001)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR ((VkStructureType)1000038002)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PICTURE_INFO_KHR ((VkStructureType)1000038003)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR ((VkStructureType)1000038004)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_NALU_SLICE_INFO_KHR ((VkStructureType)1000038005)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_GOP_REMAINING_FRAME_INFO_KHR ((VkStructureType)1000038006)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR ((VkStructureType)1000038007)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_INFO_KHR ((VkStructureType)1000038008)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_LAYER_INFO_KHR ((VkStructureType)1000038009)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_CREATE_INFO_KHR ((VkStructureType)1000038010)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_QUALITY_LEVEL_PROPERTIES_KHR ((VkStructureType)1000038011)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR ((VkStructureType)1000038012)
+#define VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_FEEDBACK_INFO_KHR ((VkStructureType)1000038013)
 #endif"""
 
 
@@ -257,13 +427,11 @@ def format_decl_from_xml(elem, ptr_style="type", pad_col=0):
                 suffix_parts.append(child.tail)
 
     type_str = compact_ws("".join(prefix_parts))
-    # Normalize pointer spacing: 'const void *' -> 'const void*', 'const char * const *' -> 'const char* const*'
     type_str = re.sub(r"\s+\*", "*", type_str)
     type_str = re.sub(r"\*\s*const", "* const", type_str)
     type_str = re.sub(r"\*\s+\*", "**", type_str)
 
     suffix_str = compact_ws("".join(suffix_parts))
-    # Normalize bitfield spacing ':24' -> ' : 24', array spacing '[ 4 ]' -> '[4]'
     if suffix_str.startswith(":"):
         suffix_str = " : " + suffix_str[1:].strip()
     elif suffix_str:
@@ -306,7 +474,7 @@ def format_constant_value(type_str, val_str):
 
 
 class VkRegistry:
-    """Parsed view of a Khronos vk.xml registry for the Vulkan API."""
+    """Parsed view of a Khronos vk.xml or video.xml registry for Vulkan."""
 
     def __init__(self, xml_path):
         self.root = ET.parse(xml_path).getroot()
@@ -409,7 +577,6 @@ class VkRegistry:
         item = self._make_enum_entry(el, meta["bitwidth"], ext_number=ext_number)
         for existing in entries:
             if existing["name"] == item["name"]:
-                # If promoted to non-beta, drop beta guard.
                 if not item["beta"]:
                     existing["beta"] = False
                 return
@@ -490,6 +657,10 @@ class VkRegistry:
             base_t = el.findtext("type")
             if base_t:
                 deps.append(base_t)
+        elif cat == "enum":
+            meta = self.enum_meta.get(name)
+            if meta and meta["bitwidth"] == 64:
+                deps.append("VkFlags64")
         elif cat == "handle":
             parent = el.get("parent")
             if parent:
@@ -514,14 +685,25 @@ class VkRegistry:
                 tname = (t.text or "").strip()
                 if tname and tname != name:
                     deps.append(tname)
+        elif cat == "define":
+            req = el.get("requires")
+            if req:
+                deps.append(req)
         return deps
 
-    def order_types(self, requested, already_emitted, excluded=None):
+    def order_types(self, requested, already_emitted, excluded=None, preserve_input_order=False):
         """Topologically order requested types (plus transitive deps), deterministically."""
         excluded = excluded or set()
-        # Preserve registry document order as the deterministic base ordering.
-        doc_rank = {n: i for i, n in enumerate(self.type_order)}
-        ordered_req = sorted(set(requested), key=lambda n: doc_rank.get(n, 10**9))
+        if preserve_input_order:
+            seen = set()
+            ordered_req = []
+            for n in requested:
+                if n not in seen:
+                    seen.add(n)
+                    ordered_req.append(n)
+        else:
+            doc_rank = {n: i for i, n in enumerate(self.type_order)}
+            ordered_req = sorted(set(requested), key=lambda n: doc_rank.get(n, 10**9))
 
         result = []
         visiting = set()
@@ -568,7 +750,7 @@ class VkRegistry:
                     if item["name"] not in resolved and item["alias"] in resolved:
                         resolved[item["name"]] = resolved[item["alias"]]
                         changed = True
-            lines = []
+            lines = ["typedef VkFlags64 %s;" % ename]
             for item in entries:
                 val = resolved[item["name"]]
                 if item["beta"]:
@@ -612,7 +794,7 @@ class VkRegistry:
         lines.append("} %s;" % ename)
         return "\n".join(lines)
 
-    def emit_type(self, name, ptr_style="type"):
+    def emit_type(self, name, ptr_style="type", allow_define=False):
         """Emit the C declaration for a registry <type>."""
         el = self.types[name]
         alias = el.get("alias")
@@ -621,8 +803,7 @@ class VkRegistry:
 
         cat = el.get("category")
         if cat == "basetype":
-            raw = compact_ws(text_without_comments(el))
-            return raw
+            return compact_ws(text_without_comments(el))
 
         if cat == "handle":
             macro = el.findtext("type")
@@ -647,11 +828,9 @@ class VkRegistry:
         if cat == "funcpointer":
             raw = text_without_comments(el)
             if name in MULTILINE_FUNCPOINTERS:
-                # Preserve clean multi-line formatting for allocation callbacks.
                 raw_lines = [l.strip() for l in raw.strip().splitlines() if l.strip()]
                 out = [compact_ws(raw_lines[0])]
                 for pl in raw_lines[1:]:
-                    # Normalize pointer spacing and collapse interior alignment spaces.
                     p = compact_ws(pl)
                     p = re.sub(r"\s+\*", "*", p)
                     out.append("\t" + p)
@@ -659,6 +838,14 @@ class VkRegistry:
             one = compact_ws(raw)
             one = re.sub(r"\s+\*", "*", one)
             return one
+
+        if cat == "define":
+            if not allow_define:
+                return None
+            # Strip trailing '//' comments that may appear in registry define text.
+            raw = text_without_comments(el).strip()
+            clean_lines = [re.sub(r"//[^\n]*", "", l).rstrip() for l in raw.splitlines()]
+            return "\n".join(clean_lines)
 
         if cat is None or cat == "include":
             return None
@@ -717,7 +904,7 @@ class VkRegistry:
 
 
 def collect_extension_items(reg, ext_name, excluded_types=None, excluded_cmds=None):
-    """Collect extension macros, types, and commands from an XML extension."""
+    """Collect extension macros, types, commands, and includes from an XML extension."""
     excluded_types = excluded_types or set()
     excluded_cmds = excluded_cmds or set()
     ext = reg.extensions[ext_name]
@@ -755,6 +942,8 @@ def collect_extension_items(reg, ext_name, excluded_types=None, excluded_cmds=No
                 tel = reg.types.get(tname)
                 if tel is not None and tel.get("category") == "include":
                     inc = text_without_comments(tel).strip()
+                    if not inc and tname:
+                        inc = '#include "%s"' % tname
                     if inc:
                         includes.append(inc)
                     continue
@@ -767,6 +956,46 @@ def collect_extension_items(reg, ext_name, excluded_types=None, excluded_cmds=No
                 seen_cmds.add(cname)
                 cmds.append(cname)
     return macros, types, cmds, includes
+
+
+def emit_extension_block(reg, ext_name, emitted, emitted_consts=None, excluded_types=None, excluded_cmds=None,
+                         ptr_style="type", pad_col=0, one_line_proto=False, extra_includes=None):
+    """Emit a complete extension declaration block."""
+    macros, etypes, ecmds, _ = collect_extension_items(
+        reg, ext_name, excluded_types=excluded_types, excluded_cmds=excluded_cmds
+    )
+    out = ["#define %s 1" % ext_name]
+    if extra_includes:
+        for inc in extra_includes:
+            out.append(inc)
+    for m in macros:
+        mname = m.split()[1]
+        if emitted_consts is not None:
+            if mname in emitted_consts:
+                continue
+            emitted_consts.add(mname)
+        out.append(m)
+
+    ordered = reg.order_types(etypes, emitted, excluded=excluded_types)
+    for t in ordered:
+        code = reg.emit_type(t, ptr_style=ptr_style)
+        if code:
+            out.append(code)
+            out.append("")
+    emitted.update(ordered)
+
+    if ecmds:
+        for cname in ecmds:
+            out.append(reg.emit_command_pfn(cname, ptr_style=ptr_style))
+        out.append("")
+        out.append("#ifndef VK_NO_PROTOTYPES")
+        for cname in ecmds:
+            out.append(reg.emit_command_proto(cname, ptr_style=ptr_style, pad_col=pad_col, one_line=one_line_proto))
+            if not one_line_proto:
+                out.append("")
+        out.append("#endif")
+    out.append("")
+    return "\n".join(out)
 
 
 def generate_vulkan_core(reg269):
@@ -812,7 +1041,6 @@ def generate_vulkan_core(reg269):
                     seen_cmds.add(cname)
                     core_cmds.append(cname)
 
-    # Emit basetypes, handles, API constants, then remaining Vulkan 1.0 types in dependency order.
     emitted = set(CORE_PREAMBLE_TYPES)
     all_core_ordered = reg269.order_types(core_types, emitted)
 
@@ -836,7 +1064,6 @@ def generate_vulkan_core(reg269):
 
     emitted.update(all_core_ordered)
 
-    # Emit Vulkan 1.0 command PFNs and prototypes.
     for cname in core_cmds:
         out.append(reg269.emit_command_pfn(cname))
     out.append("")
@@ -847,44 +1074,297 @@ def generate_vulkan_core(reg269):
     out.append("#endif")
     out.append("")
 
-    # Emit selected WSI / direct-display extensions.
     for ext_name in CORE_EXTENSIONS:
-        macros, etypes, ecmds, _ = collect_extension_items(
+        out.append(emit_extension_block(
             reg269,
             ext_name,
+            emitted,
             excluded_types=CORE_EXCLUDED_TYPES,
             excluded_cmds=CORE_EXCLUDED_COMMANDS,
-        )
-        out.append("#define %s 1" % ext_name)
-        for m in macros:
-            out.append(m)
-        ordered = reg269.order_types(etypes, emitted, excluded=CORE_EXCLUDED_TYPES)
-        for t in ordered:
-            code = reg269.emit_type(t)
-            if code:
-                out.append(code)
-                out.append("")
-        emitted.update(ordered)
-        if ecmds:
-            for cname in ecmds:
-                out.append(reg269.emit_command_pfn(cname))
-            out.append("")
-            out.append("#ifndef VK_NO_PROTOTYPES")
-            for cname in ecmds:
-                out.append(reg269.emit_command_proto(cname))
-                out.append("")
-            out.append("#endif")
-        out.append("")
+        ))
 
     out.append('#include "vulkan_external.h"\n')
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return "\n".join(out), emitted, set(core_consts)
+
+
+def generate_vulkan_external(reg269, prior_types, prior_consts):
+    """Generate include/libc/vulkan/vulkan_external.h from vk.xml v1.3.269."""
+    emitted = set(prior_types)
+    emitted_consts = set(prior_consts)
+    out = [make_banner("vk.xml, v1.3.269", "2015-2023")]
     out.append(
-        "#ifdef __cplusplus\n"
-        "}\n"
-        "#endif\n"
+        "#ifndef VULKAN_EXTERNAL_H_\n"
+        "#define VULKAN_EXTERNAL_H_ 1\n"
         "\n"
+        '#include "vulkan_core.h"\n'
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
         "#endif\n"
     )
+
+    for cname in EXTERNAL_CONSTANTS:
+        out.append(reg269.emit_api_constant(cname))
+        emitted_consts.add(cname)
+    out.append("")
+
+    ordered = reg269.order_types(EXTERNAL_CORE11_TYPES, emitted, preserve_input_order=True)
+    for t in ordered:
+        code = reg269.emit_type(t)
+        if code:
+            out.append(code)
+            out.append("")
+    emitted.update(ordered)
+
+    for ext_name in EXTERNAL_EXTENSIONS:
+        out.append(emit_extension_block(reg269, ext_name, emitted, emitted_consts=emitted_consts, pad_col=44))
+
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return "\n".join(out), emitted, emitted_consts
+
+
+def generate_vulkan_wayland(reg269, prior_types):
+    """Generate include/libc/vulkan/vulkan_wayland.h from vk.xml v1.3.269."""
+    emitted = set(prior_types)
+    out = [make_banner("vk.xml, v1.3.269", "2015-2023")]
+    out.append(
+        "#ifndef KERN_VULKAN_WAYLAND_H\n"
+        "#define KERN_VULKAN_WAYLAND_H\n"
+        "\n"
+        '#include "vulkan_core.h"\n'
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+        "\n"
+        "struct wl_display;\n"
+        "struct wl_surface;\n"
+    )
+
+    for ext_name in WAYLAND_EXTENSIONS:
+        out.append(emit_extension_block(
+            reg269,
+            ext_name,
+            emitted,
+            ptr_style="name",
+            one_line_proto=True,
+        ))
+
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
     return "\n".join(out), emitted
+
+
+def generate_vulkan_core_version(reg309, feature_name, guard_name, include_header, prior_types, prior_consts):
+    """Generate vulkan_core11.h or vulkan_core12.h from vk.xml v1.4.309."""
+    emitted = set(prior_types)
+    emitted_consts = set(prior_consts)
+    feat = reg309.features[feature_name]
+
+    version_macro = "VK_API_" + feature_name[3:]  # VK_VERSION_1_1 -> VK_API_VERSION_1_1
+
+    feat_types = []
+    feat_consts = []
+    feat_cmds = []
+    seen_consts = set()
+    seen_cmds = set()
+    for req in feat.findall("require"):
+        if not api_matches(req):
+            continue
+        for child in req:
+            if not api_matches(child):
+                continue
+            if child.tag == "type":
+                tname = child.get("name")
+                if tname not in emitted:
+                    feat_types.append(tname)
+            elif child.tag == "enum":
+                if not child.get("extends"):
+                    ename = child.get("name")
+                    if ename not in seen_consts and ename not in emitted_consts and ename in reg309.api_constants:
+                        seen_consts.add(ename)
+                        feat_consts.append(ename)
+            elif child.tag == "command":
+                cname = child.get("name")
+                if cname not in seen_cmds:
+                    seen_cmds.add(cname)
+                    feat_cmds.append(cname)
+
+    out = [make_banner("vk.xml, v1.4.309", "2015-2025")]
+    out.append(
+        "#ifndef %s\n"
+        "#define %s 1\n"
+        "\n"
+        '#include "%s"\n'
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+        "\n"
+        "#define %s 1\n"
+        % (guard_name, guard_name, include_header, feature_name)
+    )
+    out.append(reg309.emit_type(version_macro, allow_define=True))
+    emitted.add(version_macro)
+    out.append("")
+
+    ordered = reg309.order_types(feat_types, emitted)
+    handles = [t for t in ordered if reg309.types[t].get("category") == "handle"]
+    rest = [t for t in ordered if t not in set(handles)]
+
+    for t in handles:
+        out.append(reg309.emit_type(t))
+    for cname in feat_consts:
+        out.append(reg309.emit_api_constant(cname))
+        emitted_consts.add(cname)
+    out.append("")
+
+    for t in rest:
+        code = reg309.emit_type(t)
+        if code:
+            out.append(code)
+            out.append("")
+    emitted.update(ordered)
+
+    for cname in feat_cmds:
+        out.append(reg309.emit_command_pfn(cname))
+    out.append("")
+    out.append("#ifndef VK_NO_PROTOTYPES")
+    for cname in feat_cmds:
+        out.append(reg309.emit_command_proto(cname, pad_col=44))
+        out.append("")
+    out.append("#endif")
+    out.append("")
+
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return "\n".join(out), emitted, emitted_consts
+
+
+def generate_vulkan_video(reg309, prior_types):
+    """Generate include/libc/vulkan/vulkan_video.h from vk.xml v1.4.309."""
+    emitted = set(prior_types)
+    # Mark external std video types (defined by vk_video/*.h) as already present.
+    for tname, tel in reg309.types.items():
+        if tname.startswith("StdVideo") and tel.get("requires", "").startswith("vk_video/"):
+            emitted.add(tname)
+
+    out = [make_banner("vk.xml, v1.4.309", "2015-2025")]
+    out.append(
+        "#ifndef VULKAN_VIDEO_H_\n"
+        "#define VULKAN_VIDEO_H_ 1\n"
+        "\n"
+        '#include "vulkan_core.h"\n'
+        '#include "vk_video/vulkan_video_codec_h264std_decode.h"\n'
+        '#include "vk_video/vulkan_video_codec_h264std_encode.h"\n'
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+    )
+
+    ordered = reg309.order_types(VIDEO_SYNC2_CORE13_TYPES, emitted, preserve_input_order=True)
+    for t in ordered:
+        code = reg309.emit_type(t)
+        if code:
+            out.append(code)
+            out.append("")
+    emitted.update(ordered)
+
+    for ext_name in VIDEO_EXTENSIONS:
+        out.append(emit_extension_block(
+            reg309,
+            ext_name,
+            emitted,
+            pad_col=44,
+            extra_includes=VIDEO_EXTENSION_INCLUDES.get(ext_name),
+        ))
+
+    out.append(VIDEO_ENCODE_COMPAT_ENUMS + "\n")
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return "\n".join(out), emitted
+
+
+def generate_vulkan_display_control(reg309, prior_types):
+    """Generate include/libc/vulkan/vulkan_display_control.h from vk.xml v1.4.309."""
+    emitted = set(prior_types)
+    out = [make_banner("vk.xml, v1.4.309", "2015-2025")]
+    out.append(
+        "#ifndef VULKAN_DISPLAY_CONTROL_H_\n"
+        "#define VULKAN_DISPLAY_CONTROL_H_ 1\n"
+        "\n"
+        '#include "vulkan_core.h"\n'
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+    )
+
+    for ext_name in DISPLAY_CONTROL_EXTENSIONS:
+        out.append(emit_extension_block(reg309, ext_name, emitted, pad_col=44))
+
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    return "\n".join(out), emitted
+
+
+def generate_video_std_header(vreg, ext_name, guard_name, header_emitted):
+    """Generate one vk_video/*.h standard header from video.xml v1.4.309."""
+    ext = vreg.extensions[ext_name]
+    out = [make_banner("video.xml, v1.4.309", "2021-2025")]
+    out.append(
+        "#ifndef %s\n"
+        "#define %s 1\n"
+        "\n"
+        "#ifdef __cplusplus\n"
+        'extern "C" {\n'
+        "#endif\n"
+        "\n"
+        "#define %s 1\n"
+        % (guard_name, guard_name, ext_name)
+    )
+
+    emitted = set()
+    own_emitted = set()
+    for req in ext.findall("require"):
+        if not api_matches(req):
+            continue
+        for child in req:
+            if not api_matches(child):
+                continue
+            if child.tag == "type":
+                tname = child.get("name")
+                tel = vreg.types.get(tname)
+                if tel is None:
+                    continue
+                cat = tel.get("category")
+                if cat == "include":
+                    out.append(text_without_comments(tel).strip())
+                    out.append("")
+                    # Record types already provided by the included std header.
+                    if tname.startswith("vk_video/") and tname.endswith(".h"):
+                        inc_ext = tname[len("vk_video/"):-2]
+                        emitted.update(header_emitted.get(inc_ext, ()))
+                elif cat == "define":
+                    out.append(vreg.emit_type(tname, allow_define=True))
+                    out.append("")
+                else:
+                    ordered = vreg.order_types([tname], emitted)
+                    for t in ordered:
+                        code = vreg.emit_type(t)
+                        if code:
+                            out.append(code)
+                            out.append("")
+                    emitted.update(ordered)
+                    own_emitted.update(ordered)
+            elif child.tag == "enum":
+                ename = child.get("name")
+                val = child.get("value")
+                if val is not None:
+                    out.append("#define %s %s" % (ename, val))
+        out.append("")
+
+    out.append("#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
+    header_emitted[ext_name] = emitted | own_emitted
+    return "\n".join(out)
 
 
 def write_text(path, content):
@@ -911,8 +1391,43 @@ def main():
         return 1
 
     reg269 = VkRegistry(args.registry_269)
-    core_text, _ = generate_vulkan_core(reg269)
-    write_text(os.path.join(args.output, "vulkan_core.h"), core_text)
+    reg309 = VkRegistry(args.registry_309)
+    vreg309 = VkRegistry(args.video_309)
+
+    outputs = {}
+
+    core_text, core_types, core_consts = generate_vulkan_core(reg269)
+    outputs["vulkan_core.h"] = core_text
+
+    ext_text, ext_types, ext_consts = generate_vulkan_external(reg269, core_types, core_consts)
+    outputs["vulkan_external.h"] = ext_text
+
+    wayland_text, _ = generate_vulkan_wayland(reg269, ext_types)
+    outputs["vulkan_wayland.h"] = wayland_text
+
+    core11_text, core11_types, core11_consts = generate_vulkan_core_version(
+        reg309, "VK_VERSION_1_1", "VULKAN_CORE11_H_", "vulkan_core.h", ext_types, ext_consts
+    )
+    outputs["vulkan_core11.h"] = core11_text
+
+    core12_text, _, _ = generate_vulkan_core_version(
+        reg309, "VK_VERSION_1_2", "VULKAN_CORE12_H_", "vulkan_core11.h", core11_types, core11_consts
+    )
+    outputs["vulkan_core12.h"] = core12_text
+
+    video_text, _ = generate_vulkan_video(reg309, ext_types)
+    outputs["vulkan_video.h"] = video_text
+
+    disp_text, _ = generate_vulkan_display_control(reg309, ext_types)
+    outputs["vulkan_display_control.h"] = disp_text
+
+    video_std_emitted = {}
+    for relpath, ext_name, guard_name in VIDEO_STD_HEADERS:
+        outputs[relpath] = generate_video_std_header(vreg309, ext_name, guard_name, video_std_emitted)
+
+    for relpath, text in outputs.items():
+        write_text(os.path.join(args.output, relpath), text)
+
     return 0
 
 
