@@ -897,6 +897,39 @@ struct page_picker {
 	long view_count;
 };
 
+/* The most units of a validation message a bubble keeps, and the most lines it shows. */
+#define PAGE_BUBBLE_UNITS	512
+#define PAGE_BUBBLE_LINES	8
+
+/*
+ * The bubble that tells why a form's control is invalid (page/bubble.c): the
+ * control it is open on (NULL: none), its message, the state of the control
+ * when it opened, when it closes, and where the last page_paint placed it in
+ * layout units of the page's document.
+ */
+struct page_bubble {
+	struct dom_element *owner;		/* traced; NULL: closed */
+	struct wb_units text;			/* the message */
+	struct wb_units value;			/* the control's value when it opened */
+	int checked;
+	const struct dom_element *chosen;	/* a select's chosen option, only compared */
+	double opened;				/* the page's time */
+	double due;				/* the page's time it closes at (0: none) */
+
+	/* Where the last page_paint put it (placed: it did). */
+	int placed;
+	layout_unit anchor_x, anchor_y;		/* the control in the view */
+	layout_unit x, y, width, height;	/* the card */
+	layout_unit row, pad, icon, gap;
+	layout_unit arrow, arrow_x;
+	int above;				/* the card is above the control */
+	float zoom;
+	uint32_t pin;
+	struct text_font font;
+	struct layout_text_line lines[PAGE_BUBBLE_LINES];
+	long line_count;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1447,6 +1480,8 @@ struct page {
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list (page/picker.c). */
 	struct page_picker picker;
+	/* The bubble of an invalid control's message (page/bubble.c). */
+	struct page_bubble bubble;
 	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
 	int picker_press;
 	uint32_t picker_touch;
@@ -2147,6 +2182,15 @@ struct dom_element *page_select_typeahead(struct page *page, struct dom_element 
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_select_typed(struct page *page, const char *text, size_t *length, int *repeated);
 int page_select_label_begins(const struct dom_element *option, const uint16_t *typed, size_t length);
+
+/* The bubble of an invalid control's message (bubble.c). */
+int page_bubble_shown(const struct page *page);
+int page_bubble_open(void *context, struct dom_element *element, const uint16_t *units, size_t length);
+void page_bubble_close(struct page *page);
+void page_bubble_key(struct page *page, const char *key, int pressed, int *taken);
+void page_bubble_place(struct page *page);
+int page_bubble_paint(struct page *page);
+void page_bubble_release(struct page *page);
 
 /* The picker of a select shown as a menu list (picker.c). */
 int page_picker_shown(const struct page *page);

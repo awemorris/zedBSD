@@ -1189,6 +1189,8 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* Opens the picker of a control, as its showPicker() asks; nothing opens for one that has none (may be NULL). */
 	int (*open_picker)(void *context, struct dom_element *element);
+	/* Shows why a control is invalid, by the control that a form's check focused (may be NULL: the host shows nothing). */
+	int (*validation_message)(void *context, struct dom_element *element, const uint16_t *units, size_t length);
 	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
 	int (*press_extends)(void *context, const struct dom_node *node);
 	/*

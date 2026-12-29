@@ -6781,7 +6781,7 @@ static const char prelude_source_23[] =
 	"      def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });\n"
 	"      def(P, 'reportValidity', function reportValidity() {\n"
 	"        var r = check(control(this, 'reportValidity'));\n"
-	"        if (r[1]) { try { this.focus(); } catch (e) { /* An element that cannot take the focus is only reported. */ } }\n"
+	"        if (r[1]) report([this]);\n"
 	"        return r[0];\n"
 	"      });\n"
 	"      def(P, 'setCustomValidity', function setCustomValidity(error) {\n"
@@ -6806,7 +6806,7 @@ static const char prelude_source_23[] =
 	"        if (native.fire(bad[i], new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')) unhandled[unhandled.length] = bad[i];\n"
 	"      return { __proto__: null, ok: bad.length === 0, unhandled: unhandled };\n"
 	"    }\n"
-	"    // Reports the first of the controls that takes the focus and brings it into view (one that is not drawn takes none).\n"
+	"    // Reports the first of the controls that takes the focus: brings it into view and shows its message by it (one that is not drawn takes none).\n"
 	"    function report(list) {\n"
 	"      var i, at;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
@@ -6814,11 +6814,13 @@ static const char prelude_source_23[] =
 	"        at = native.focused();\n"
 	"        if (at === undefined || at === list[i]) {\n"
 	"          try { list[i].scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }\n"
+	"          // The message is shown by the control.\n";
+static const char prelude_source_24[] =
+	"          native.showValidation(list[i], message(list[i]));\n"
 	"          return;\n"
 	"        }\n"
 	"      }\n"
-	"    }\n";
-static const char prelude_source_24[] =
+	"    }\n"
 	"    if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {\n"
 	"      var FORM_ELEMENTS = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLFormElement.prototype, 'elements').get);\n"
 	"      def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formInvalid(this).ok; });\n"
@@ -7096,12 +7098,12 @@ static const char prelude_source_24[] =
 	"    function painted(element) {\n"
 	"      var chain = [], n = 0, e, ok = true, known;\n"
 	"      for (e = element; e && e.nodeType === 1; e = e.parentElement) {\n"
-	"        if ((known = MAP_GET(paintedOnes, e)) !== undefined) { ok = known; break; }\n"
+	"        if ((known = MAP_GET(paintedOnes, e)) !== undefined) { ok = known; break; }\n";
+static const char prelude_source_25[] =
 	"        chain[n++] = e;\n"
 	"      }\n"
 	"      while (n > 0) {\n"
-	"        e = chain[--n];\n";
-static const char prelude_source_25[] =
+	"        e = chain[--n];\n"
 	"        ok = ok && css(e, 'display') !== 'none' && SAFE_NUMBER(css(e, 'opacity')) !== 0;\n"
 	"        MAP_SET(paintedOnes, e, ok);\n"
 	"      }\n"
@@ -7392,9 +7394,9 @@ static const char prelude_source_25[] =
 	"      }, true);\n"
 	"      schedule();\n"
 	"    }\n"
-	"    // The options of observe() as a dictionary of their own: each member is read and converted once, in Web IDL's order.\n"
-	"    function readOptions(options) {\n";
+	"    // The options of observe() as a dictionary of their own: each member is read and converted once, in Web IDL's order.\n";
 static const char prelude_source_26[] =
+	"    function readOptions(options) {\n"
 	"      var init = { __proto__: null }, value, iterator, next, step, list;\n"
 	"      value = options.buffered;\n"
 	"      if (value !== undefined) init.buffered = !!value;\n"
@@ -7649,9 +7651,9 @@ static const char prelude_source_26[] =
 	"    }\n"
 	"    function walk(root, visit) {\n"
 	"      var list, i;\n"
-	"      if (byName.size === 0) return;\n"
-	"      list = concerned(root, null, true);\n";
+	"      if (byName.size === 0) return;\n";
 static const char prelude_source_27[] =
+	"      list = concerned(root, null, true);\n"
 	"      for (i = 0; i < list.length; i++) visit(list[i]);\n"
 	"    }\n"
 	"    function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }\n"
@@ -7873,9 +7875,9 @@ static const char prelude_source_27[] =
 	"      try { type = nodeTypeGet(node); } catch (e) { return null; }\n"
 	"      if (where === 'inner') p = type === 1 && localNameGet(node) === 'template' && namespaceGet(node) === NS ? null : [node, null, null];\n"
 	"      else if (type !== 1) p = null;\n"
-	"      else if (where === 'outer') p = [parentGet(node), previousGet(node), nextGet(node)];\n"
-	"      else if (where === 'beforebegin') p = [parentGet(node), previousGet(node), node];\n";
+	"      else if (where === 'outer') p = [parentGet(node), previousGet(node), nextGet(node)];\n";
 static const char prelude_source_28[] =
+	"      else if (where === 'beforebegin') p = [parentGet(node), previousGet(node), node];\n"
 	"      else if (where === 'afterbegin') p = [node, null, firstGet(node)];\n"
 	"      else if (where === 'beforeend') p = [node, lastGet(node), null];\n"
 	"      else if (where === 'afterend') p = [parentGet(node), node, nextGet(node)];\n"
@@ -8111,9 +8113,9 @@ static const char prelude_source_28[] =
 	"    var RE_TEST = UNCURRY(RegExp.prototype.test);\n"
 	"    var CSS_DECL_PROTO = g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : null;\n"
 	"    var NATIVE_DECL_SET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.setProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.setProperty) : null;\n"
-	"    var NATIVE_DECL_GET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyValue === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyValue) : null;\n"
-	"    var NATIVE_DECL_REMOVE_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.removeProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.removeProperty) : null;\n";
+	"    var NATIVE_DECL_GET_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyValue === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyValue) : null;\n";
 static const char prelude_source_29[] =
+	"    var NATIVE_DECL_REMOVE_PROP = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.removeProperty === 'function' ? UNCURRY(CSS_DECL_PROTO.removeProperty) : null;\n"
 	"    var NATIVE_DECL_GET_PRIO = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.getPropertyPriority === 'function' ? UNCURRY(CSS_DECL_PROTO.getPropertyPriority) : null;\n"
 	"    var NATIVE_DECL_ITEM = CSS_DECL_PROTO && typeof CSS_DECL_PROTO.item === 'function' ? UNCURRY(CSS_DECL_PROTO.item) : null;\n"
 	"    var NATIVE_DECL_CSSTEXT_DESC = CSS_DECL_PROTO ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(CSS_DECL_PROTO, 'cssText') : null;\n"
@@ -8460,10 +8462,10 @@ static const char prelude_source_29[] =
 	"      if (src[j] === '{') {\n"
 	"        end = matchBlock(src, j);\n"
 	"        body = src.slice(j + 1, end);\n"
-	"      }\n"
-	"      return { at: at, prelude: keep(src.slice(i, j)), body: body };\n"
-	"    }\n";
+	"      }\n";
 static const char prelude_source_30[] =
+	"      return { at: at, prelude: keep(src.slice(i, j)), body: body };\n"
+	"    }\n"
 	"    // Declarations as written: [name, value, important] (for the kinds whose descriptors the engine's element style does not know).\n"
 	"    function rawDecls(text) {\n"
 	"      var out = [], i = 0, j, c, d, name, value, imp, m, isCustom, curly;\n"
@@ -8814,9 +8816,9 @@ static const char prelude_source_30[] =
 	"      var st = scratchOf(rule).style;\n"
 	"      return new SAFE_PROXY(st, {\n"
 	"        __proto__: null,\n"
-	"        get: function (t, k) {\n"
-	"          var v = REFLECT_GET(t, k, t);\n";
+	"        get: function (t, k) {\n";
 static const char prelude_source_31[] =
+	"          var v = REFLECT_GET(t, k, t);\n"
 	"          if (typeof v === 'function' && k !== 'constructor') {\n"
 	"            return function () {\n"
 	"              var r = REFLECT_APPLY(v, t, arguments);\n"

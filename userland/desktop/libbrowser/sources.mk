@@ -327,6 +327,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/datetime.c \
+	$(LIBBROWSER_DIR)/page/bubble.c \
 	$(LIBBROWSER_DIR)/page/picker.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \

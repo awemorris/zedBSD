@@ -260,7 +260,7 @@
       def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });
       def(P, 'reportValidity', function reportValidity() {
         var r = check(control(this, 'reportValidity'));
-        if (r[1]) { try { this.focus(); } catch (e) { /* An element that cannot take the focus is only reported. */ } }
+        if (r[1]) report([this]);
         return r[0];
       });
       def(P, 'setCustomValidity', function setCustomValidity(error) {
@@ -285,7 +285,7 @@
         if (native.fire(bad[i], new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')) unhandled[unhandled.length] = bad[i];
       return { __proto__: null, ok: bad.length === 0, unhandled: unhandled };
     }
-    // Reports the first of the controls that takes the focus and brings it into view (one that is not drawn takes none).
+    // Reports the first of the controls that takes the focus: brings it into view and shows its message by it (one that is not drawn takes none).
     function report(list) {
       var i, at;
       for (i = 0; i < list.length; i++) {
@@ -293,6 +293,8 @@
         at = native.focused();
         if (at === undefined || at === list[i]) {
           try { list[i].scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }
+          // The message is shown by the control.
+          native.showValidation(list[i], message(list[i]));
           return;
         }
       }
