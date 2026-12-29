@@ -1497,6 +1497,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
+/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
+int bind_frame_fragment(struct bind_window *window, const char *url);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
@@ -1602,7 +1604,9 @@ enum bind_csp_kind {
 	BIND_CSP_FORM,
 	BIND_CSP_JAVASCRIPT_URL,
 	/* The making of a Trusted Types policy: the text is its name. */
-	BIND_CSP_TRUSTED_POLICY
+	BIND_CSP_TRUSTED_POLICY,
+	/* A string given to a sink that takes a trusted value: the text is the string. */
+	BIND_CSP_TRUSTED_SINK
 };
 
 /*
@@ -1634,6 +1638,9 @@ struct bind_csp_request {
 	const char *nonce;
 	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
 	int duplicate;
+	/* For BIND_CSP_TRUSTED_SINK: the sink's name, and what the document requires as a sentence. */
+	const char *sink;
+	const char *requirement;
 };
 
 struct net_url;
@@ -1853,6 +1860,8 @@ int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 /* Tells whether an element is draggable, as its draggable property says (1), else 0. */
 int bind_element_draggable(const struct dom_element *element);
+/* Tells what an element's draggable attribute says: 1 for true, 0 for false, -1 for neither (images and links are then dragged by their own nature). */
+int bind_element_draggable_set(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
@@ -2059,6 +2068,22 @@ int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
 
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+struct bind_file {
+	const char *name;
+	const char *type;
+	int64_t modified_ms;
+	const void *data;
+	size_t length;
+};
+
+/*
+ * Puts the files the person chose (at least one) into a file input, in place
+ * of those it had (clipboard.c); *changed is 0 when they are the ones it had
+ * already.  Returns 0 or an error number.
+ */
+int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
+
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
@@ -2194,6 +2219,8 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_POINT	0x80
 #define BIND_SELECT_DRAG_PUT	0x100
 #define BIND_SELECT_DRAG_SPAN	0x200
+/* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
+#define BIND_SELECT_HOLDS	0x400
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

@@ -6548,6 +6548,9 @@ static const struct known_word known_words[] = {
 	{ 0x1E222020U, "fcmp s1, s2" },
 	{ 0x1E22C041U, "fcvt d1, s2" },
 	{ 0xD53BD040U, "mrs x0, s3_3_c13_c0_2" },
+	{ 0x1AC02C20U, "ror w0, w1, w0" },
+	{ 0x93C16420U, "ror x0, x1, #25" },
+	{ 0x93C32041U, "extr x1, x2, x3, #8" },
 	{ 0xD51BD040U, "msr s3_3_c13_c0_2, x0" },
 	{ 0xD503207FU, "wfi" },
 	{ 0xD503203FU, "yield" },
@@ -6595,7 +6598,6 @@ static const uint32_t unknown_words[] = {
 	0xCA200020U,	/* EON x0, x1, x0 */
 	0x9BA10C20U,	/* UMADDL x0, w1, w1, x3 */
 	0x9B028C20U,	/* MSUB x0, x1, x2, x3 */
-	0x1AC02C20U,	/* RORV w0, w1, w0 */
 	0x5AC00020U,	/* RBIT w0, w1 */
 	0xDAC00820U,	/* REV32 x0, x1 */
 	0x1A800020U,	/* CSEL w0, w1, w0, eq */

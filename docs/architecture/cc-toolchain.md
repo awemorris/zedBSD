@@ -177,9 +177,14 @@ non-volatile single-use loads folded into their consumer instructions and
 comparisons against zero lowered with `test`; on arm64, shifted and extended ALU
 second operands and small constant multiplications), `test-branch` (on arm64,
 zero comparisons, sign-bit tests and single-bit tests lowered with `cbz`/`cbnz`
-and `tbz`/`tbnz`), `place-order` (after the other
+and `tbz`/`tbnz`), `rotate` (shift-and-combine bit rotation idioms lowered to
+`IR_ROTL` on x86_64 and arm64), `wide-mul` (128-bit multiplication lowered with
+`IR_MULHU` and `IR_MULHS` on 64-bit targets with `__int128`), `place-order` (after the other
 passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
-keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
+keep loop bodies contiguous, and put loop tests at the bottom of loops), `compress`
+(on riscv64, when the target allows compressed instructions, the assembler encodes
+eligible instructions without fixups as 16-bit RV64C instructions and sets
+`EF_RISCV_RVC` on objects that contain at least one) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the
 end of the loop, at most twice, so that a round takes one conditional branch);
 `-Os` adds these but `loop-test`, which makes the code larger, and also
@@ -221,7 +226,7 @@ pairs it with. A function without a floating instruction is not touched.
 | --- | --- | --- | --- | --- | --- |
 | x86_64 | System V AMD64 psABI | signed | x87 80-bit extended, 16 bytes | AT&T syntax; SSE for `float` and `double`; position independent | `-march=` and `-mcpu=` accepted, no effect |
 | arm64 | AAPCS64 and ELF for the Arm 64-bit Architecture | unsigned | binary128, through run-time functions | fixed 4-byte instructions; position independent | `-march=` names `armv8-a` to `armv9.5-a`; `-mcpu=` names a core; the code is the same whatever the value |
-| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; `-mcpu=` names a core; the instructions are the same whatever the value (see "Compressed instructions on riscv64" below) |
+| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | RV64C compressed instructions at `-O2`/`-Os` when allowed; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; `-mcpu=` names a core; `-mcpu=sukuna` and `-march=` without `c`/`zc*` forbid compressed instructions (see "Compressed instructions on riscv64" below) |
 
 All three are LP64 and little endian, with 4096-byte pages, a 16-byte
 maximum fundamental alignment and a first address of `0x400000` for a static
@@ -246,8 +251,13 @@ On targets other than x86_64, `ir_align_slots` pads fixed-size local slots
 aligned above 16 bytes (up to 4096) and rounds each `IR_SLOTADDR` result in
 IR before instruction selection.
 
-**Compressed instructions on riscv64.** The compiler and the assembler emit
-none, whatever the architecture. The options can also say that the CPU does
+**Compressed instructions on riscv64.** At `-O2` and `-Os` (the `compress` pass),
+when the target allows compressed instructions, the assembler compresses eligible
+fixed 32-bit instructions from C translation units into 16-bit RV64C encodings,
+wraps inline assembly in `.option push` / `.option norvc` / `.option pop`, pads
+2-byte alignment gaps with `c.nop`, and sets `EF_RISCV_RVC` on objects that
+emit at least one 16-bit instruction. `-O0`, `-O1`, `.s`/`.S` inputs, and direct
+`as` invocations emit no compressed instructions. The options can also say that the CPU does
 not run them: the last `-march=` does with an ISA string that has neither `c`
 nor an extension whose name begins with `zc`, and without `-march=` the last
 `-mcpu=sukuna` does (with a `-march=` that has `c`, `sukuna` is an error).

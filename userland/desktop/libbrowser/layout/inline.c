@@ -418,6 +418,10 @@ static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *b
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static const struct layout_box *inline_table_edge(const struct layout_box *table, int last, int placed);
+static layout_unit inline_line_across(const struct layout_box *box, const struct layout_line *line, int logical);
+static int inline_item_line_baseline(const struct layout_box *container, const struct layout_box *item, int last, layout_unit total, layout_unit *offset);
+static layout_unit inline_item_made_baseline(const struct css_style *style, int across, layout_unit total);
 static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -2370,13 +2374,8 @@ inline_cut_text(
 	layout_font_of(cutter->tree, box->style, &font);
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
-	preserve = 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
-		preserve = 1;
-	wrap_lines = 1;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
-		wrap_lines = 0;
+	preserve = css_white_space_preserves(box->style->white_space);
+	wrap_lines = css_white_space_wraps(box->style->white_space);
 	break_flags = layout_break_flags(box->style, box->style->language);
 
 	/* A new box or font ends the word before it (pieces have one font). */
@@ -2404,7 +2403,7 @@ inline_cut_text(
 		space = text_is_space(code_point);
 
 		/* A line feed is a forced break where line breaks are kept. */
-		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
+		if (code_point == 0x0aU && css_white_space_breaks(box->style->white_space)) {
 			inline_flush_word(cutter);
 
 			/* A ruby's base or annotation is of one line: the line feed is a space there. */
@@ -2605,6 +2604,8 @@ inline_add_atomic(
 	int found;
 	int box_clips;
 	int clips;
+	int scrolls;
+	int first;
 	int error;
 	int wrap;
 
@@ -2623,21 +2624,30 @@ inline_add_atomic(
 	box->has_baseline = 0;
 	box->control_baseline = 0;
 	box_clips = layout_clips(box);
-	clips = 0;
+	scrolls = 0;
 	if (box_clips != 0 &&
 	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
 	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
-		clips = 1;
+		scrolls = 1;
+
+	/* An inline flex, grid, or table container stands on its first baseline, even when it is a scroll container. */
+	first = box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
+	    box->style->display == CSS_DISPLAY_INLINE_TABLE;
+	clips = scrolls && !first;
 	/* An orthogonal inline block has no baseline along the line: its bottom margin edge stands on it. */
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		/* An inline flex, grid, or table container stands on its first baseline instead. */
-		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
-		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
+		if (first && scrolls) {
+			/* One that scrolls stands no lower than its border box reaches. */
+			found = inline_border_baseline(box, &baseline, 0, 0);
+			if (found)
+				baseline -= box->border[CSS_TOP] + box->padding[CSS_TOP];
+		} else if (first) {
 			found = inline_first_baseline(box, &baseline, 0, 0);
-		else
+		} else {
 			found = inline_last_baseline(box, &baseline, 0, 0, 1);
+		}
 		if (found) {
 			box->has_baseline = 1;
 			box->control_baseline = baseline;
@@ -2805,6 +2815,18 @@ inline_last_baseline(
 			}
 		}
 		return 1;
+	}
+
+	/* A table's last baseline is its lowest row's, as the rows are seen. */
+	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
+		child = inline_table_edge(box, 1, placed);
+		if (child != NULL) {
+			found = inline_last_baseline(child, &inner, depth + 1, placed, atomic);
+			if (!found)
+				return 0;
+			*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			return 1;
+		}
 	}
 
 	/* A block of blocks: the last child in the flow that has a baseline, below where that child's content starts. */
@@ -3515,8 +3537,8 @@ static int
 inline_wraps(
 	const struct layout_box *box)
 {
-	/* pre and nowrap keep a line whole. */
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
+	/* text-wrap-mode: nowrap (pre and nowrap among them) keeps a line whole. */
+	if (!css_white_space_wraps(box->style->white_space))
 		return 0;
 
 	/* The others wrap. */
@@ -8718,6 +8740,7 @@ inline_items_baseline(
 	int wanted_row;
 	int flex;
 	int row;
+	int column;
 	int reversed;
 	int reversed_lines;
 	int last_line;
@@ -8736,8 +8759,10 @@ inline_items_baseline(
 	flex = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX;
 	reversed = 0;
 	reversed_lines = 0;
+	column = 0;
 	if (flex) {
 		row = box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE;
+		column = !row;
 		reversed = box->style->flex_direction == CSS_FLEX_ROW_REVERSE || box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
 		reversed_lines = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
 		if (row && box->style->direction == CSS_DIRECTION_RTL)
@@ -8778,6 +8803,10 @@ inline_items_baseline(
 			aligned = item_last == (last != 0) ? 2 : (child->item_row_span > 1 ? 0 : 1);
 		if (flex && last && item_last && align != CSS_ALIGN_BASELINE)
 			aligned = 2;
+
+		/* A column has no item aligned across it by a baseline: its end item is the one. */
+		if (column)
+			aligned = 0;
 		better = best == NULL || (last_item ? child->item_column > best->item_column : child->item_column < best->item_column);
 		if (best == NULL || aligned > best_aligned || (aligned == best_aligned && better)) {
 			best = child;
@@ -8841,7 +8870,7 @@ inline_cell_unaligned(
 	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
-/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box. */
+/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box, or the row's top edge without a cell. */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -8856,7 +8885,58 @@ inline_row_synthesized(
 		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
 		return 1;
 	}
-	return 0;
+	*baseline = 0;
+	return 1;
+}
+
+/*
+ * The row, or the group of rows, a table's first (or last) baseline comes
+ * from: the one seen highest (or lowest), whatever the order in the
+ * document.  NULL when the table has no row.
+ */
+static const struct layout_box *
+inline_table_edge(
+	const struct layout_box *table,
+	int last,
+	int placed)
+{
+	const struct layout_box *child;
+	const struct layout_box *row;
+	const struct layout_box *found;
+	layout_unit top;
+	layout_unit found_top;
+	int rows;
+	int better;
+
+	found = NULL;
+	found_top = 0;
+	for (child = table->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+
+		/* A row, or a group of rows with a row in it: a caption or an empty group has no baseline to give. */
+		rows = child->style->display == CSS_DISPLAY_TABLE_ROW;
+		if (child->style->display == CSS_DISPLAY_TABLE_ROW_GROUP) {
+			for (row = child->first_child; row != NULL; row = row->next) {
+				if (row->style->display == CSS_DISPLAY_TABLE_ROW)
+					rows = 1;
+			}
+		}
+		if (!rows)
+			continue;
+
+		/* The highest (or lowest) one; of two at one height, the first (or the last). */
+		top = inline_child_top(child, placed);
+		if (last)
+			better = found == NULL || top >= found_top;
+		else
+			better = found == NULL || top < found_top;
+		if (better) {
+			found = child;
+			found_top = top;
+		}
+	}
+	return found;
 }
 
 /* Finds a laid out box's first and last baselines below its content box's top: the result has bit 1 for the first, bit 2 for the last, and bit 4 (it was looked for, for a record of the answer). */
@@ -8949,6 +9029,18 @@ inline_first_baseline(
 			return 0;
 		*baseline = box->lines[0].y + box->lines[0].baseline;
 		return 1;
+	}
+
+	/* A table's first baseline is its highest row's, as the rows are seen. */
+	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
+		child = inline_table_edge(box, 0, placed);
+		if (child != NULL) {
+			found = inline_first_baseline(child, &inner, depth + 1, placed);
+			if (!found)
+				return 0;
+			*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			return 1;
+		}
 	}
 
 	/* A block of blocks: the first child in the flow that has one (of the replaced ones, a control), below where that child's content starts. */
@@ -9192,12 +9284,12 @@ inline_vertical_baseline(
 			return 0;
 	}
 
-	/* A block of lines: the line's centre (a vertical box's lines keep their physical offset from the content box's left edge). */
+	/* A block of lines: the line's baseline across it (a vertical box's lines keep their physical offset from the content box's left edge). */
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		centre = line->y + line->height / 2;
+		centre = line->y + inline_line_across(box, line, 0);
 		*offset = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + centre;
 		return 1;
 	}
@@ -9280,13 +9372,15 @@ inline_logical_central(
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + line->height / 2;
+		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + inline_line_across(box, line, 1);
 		if (last && layout_multicol_wanted(box)) {
+			layout_unit below;
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2 > *offset)
-					*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2;
+				below = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + inline_line_across(box, &box->lines[at], 1);
+				if (below > *offset)
+					*offset = below;
 			}
 		}
 		return 1;
@@ -9321,4 +9415,209 @@ layout_last_baseline(
 	layout_unit *baseline)
 {
 	return inline_border_baseline(box, baseline, 1, 0);
+}
+
+/*
+ * Finds where an item of a flex container (or a grid) has its first (or last)
+ * baseline across an axis of the container's coordinates (across is 1 for its
+ * horizontal one), as a distance from the item's border box's left (or top)
+ * edge, and whether its group is flush to the axis's end.  An axis across the
+ * item's lines takes the item's line; one along them, or an item without a
+ * line, takes a made baseline of the container's kind.
+ */
+void
+layout_item_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int across,
+	int last,
+	layout_unit *offset,
+	int *at_end)
+{
+	const struct css_style *style;
+	layout_unit total;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+	int physical_across;
+	int found;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* The item's length along the axis. */
+	total = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	if (across)
+		total = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+
+	/* Whether the physical axis aligned is the one the item's lines follow one another on. */
+	physical_across = across;
+	if (vertical)
+		physical_across = !across;
+
+	found = 0;
+	if (physical_across == item_vertical) {
+		/* The item's own line, its group at the item's block start. */
+		found = inline_item_line_baseline(container, item, last, total, offset);
+		if (!vertical)
+			*at_end = item_vertical && item_mode == CSS_WRITING_VERTICAL_RL;
+		else if (item_vertical)
+			*at_end = item_mode != style->writing_mode;
+		else
+			*at_end = style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1;
+	} else {
+		/* No line across: its group is at the container's start of the axis. */
+		*at_end = across && style->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* An item without a line there has a made baseline. */
+	if (!found)
+		*offset = inline_item_made_baseline(style, across, total);
+
+	/* The last baselines' group is at the other end. */
+	if (last)
+		*at_end = !*at_end;
+}
+
+/*
+ * The distance from a vertical line's box's start to its baseline: the middle
+ * of the line for upright text, the line's alphabetic baseline for sideways
+ * text (logical is 1 for a box laid out in the logical frame).
+ */
+static layout_unit
+inline_line_across(
+	const struct layout_box *box,
+	const struct layout_line *line,
+	int logical)
+{
+	const struct css_style *style;
+
+	/* The style of the box whose line it is. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* Upright text is centred on its line. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return line->height / 2;
+
+	/* In the frame the line's top is the glyphs' top. */
+	if (logical)
+		return line->baseline;
+
+	/* Turned clockwise, the glyphs' bottom is on the left. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
+ * The baseline of an item's own line across the axis aligned, as a distance
+ * from its border box's start (total long).  Reports whether it has one.
+ */
+static int
+inline_item_line_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int last,
+	layout_unit total,
+	layout_unit *offset)
+{
+	const struct css_style *style;
+	layout_unit first_inner;
+	layout_unit last_inner;
+	layout_unit inner;
+	unsigned found;
+	int central;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* A horizontal item of a horizontal container: its first or last line (a control's text too). */
+	if (!vertical && !item_vertical) {
+		if (last)
+			return layout_last_baseline(item, offset);
+		return layout_first_baseline(item, offset);
+	}
+
+	/* A replaced box has no line across. */
+	if (item->replaced)
+		return 0;
+
+	/* A vertical item of a horizontal container. */
+	if (!vertical)
+		return layout_vertical_baseline(item, last, offset);
+
+	/* A vertical item of a vertical container, measured from its own block start. */
+	if (item_vertical) {
+		central = layout_logical_central_baseline(item, last, offset);
+		if (!central)
+			return 0;
+		if (item_mode != style->writing_mode)
+			*offset = total - (*offset - item->border[CSS_TOP] - item->padding[CSS_TOP] +
+			    item->border[CSS_BOTTOM] + item->padding[CSS_BOTTOM]);
+		return 1;
+	}
+
+	/* A horizontal item of a vertical container: its content's top is the frame's left (its right in sideways-lr). */
+	found = layout_inner_baselines(item, &first_inner, &last_inner);
+	inner = first_inner;
+	if (last)
+		inner = last_inner;
+	if (last && (found & 2U) == 0U)
+		return 0;
+	if (!last && (found & 1U) == 0U)
+		return 0;
+	*offset = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + inner;
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+		*offset = total - (item->border[CSS_RIGHT] + item->padding[CSS_RIGHT] + inner);
+	return 1;
+}
+
+/*
+ * The baseline made for an item without one, by the container's writing mode:
+ * the middle of its border box for upright vertical text, else its left edge
+ * across a physical horizontal axis and its bottom edge along a vertical one.
+ */
+static layout_unit
+inline_item_made_baseline(
+	const struct css_style *style,
+	int across,
+	layout_unit total)
+{
+	/* A horizontal container: the left edge, or the bottom one. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (across)
+			return 0;
+		return total;
+	}
+
+	/* Upright vertical text is centred. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return total / 2;
+
+	/* The frame's horizontal axis is physical down (up in sideways-lr): its bottom edge. */
+	if (across) {
+		if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+			return 0;
+		return total;
+	}
+
+	/* The frame's vertical axis is physical across, from the right in vertical-rl: the left edge. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return total;
+	return 0;
 }

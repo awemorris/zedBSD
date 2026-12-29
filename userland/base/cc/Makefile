@@ -65,6 +65,7 @@ cc_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -103,6 +104,7 @@ cc_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -212,6 +214,7 @@ c89_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -250,6 +253,7 @@ c89_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -359,6 +363,7 @@ c99_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -397,6 +402,7 @@ c99_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -506,6 +512,7 @@ c17_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -544,6 +551,7 @@ c17_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -653,6 +661,7 @@ c11_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -691,6 +700,7 @@ c11_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -800,6 +810,7 @@ c23_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_rotl.c \
 	ir/ir_address.c \
 	ir/ir_place.c \
 	ir/ir_inline.c \
@@ -838,6 +849,7 @@ c23_SRCS := \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
 	riscv64/rv_abi.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_emit.c \
 	riscv64/rv_enc.c \
 	riscv64/rv_fp.c \
@@ -942,6 +954,7 @@ as_SRCS := \
 	x86_64/x64_enc.c \
 	arm64/a64_enc.c \
 	arm64/a64_vec.c \
+	riscv64/rv_compress.c \
 	riscv64/rv_enc.c \
 	i386/i386_enc.c \
 	ppc/ppc_bits.c \

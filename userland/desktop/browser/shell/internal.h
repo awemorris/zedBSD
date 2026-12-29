@@ -978,6 +978,20 @@ struct shell_keys {
 	struct shell_key_request requests[SHELL_KEYS_MAX];
 };
 
+/*
+ * A page's request for the person's files while the file chooser is open
+ * over the window (files.c): the chooser (NULL: none), the view that asked
+ * and its request's number, and the chooser's answer, taken in the main
+ * loop: whether it came, and the path (NULL: cancelled).
+ */
+struct shell_files {
+	struct kl_file_chooser *chooser;
+	struct browser_view *view;
+	uint64_t id;
+	int answered;
+	char *path;
+};
+
 /* Where the paste of one type of a read is (clipboard.c). */
 enum shell_clipboard_state {
 	SHELL_CLIPBOARD_NONE,		/* not asked for, or it could not be started */
@@ -1100,6 +1114,13 @@ void shell_keys_close(struct shell_keys *keys);
 void shell_keys_abort(struct shell_keys *keys, const struct browser_view *view);
 void shell_keys_drop(struct shell_keys *keys, const struct browser_view *view);
 enum browser_authenticator_status shell_keys_status(unsigned error);
+
+/* The page's requests for files (files.c). */
+void shell_files_start(struct shell_files *files, struct wl_display *display, struct xdg_toplevel *parent, struct browser_view *view, const struct browser_file_request *request);
+void shell_files_round(struct shell_files *files);
+void shell_files_abort(struct shell_files *files, const struct browser_view *view);
+void shell_files_drop(struct shell_files *files, const struct browser_view *view);
+int shell_files_open(const struct shell_files *files);
 
 /* The view's clipboard requests (clipboard.c). */
 int shell_clipboard_ask(struct shell_clipboard *clipboard, struct kl_window *window, struct browser_view *view, const struct browser_clipboard_request *request);

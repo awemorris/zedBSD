@@ -4698,13 +4698,18 @@ prelude_frame_attribute_navigate(
 	vm_value *result)
 {
 	struct bind_window *child;
+	struct dom_element *element;
+	struct vm_string *source;
 	vm_value url;
 	vm_value returned;
+	vm_value kept;
+	int unchanged;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &returned);
 	vm_pin_local(realm->heap, &url);
+	vm_pin_local(realm->heap, &kept);
 
 	/* A frame of another origin, or one without the function, navigates unseen, as does a javascript: URL. */
 	UNUSED_PARAMETER(this_value);
@@ -4717,6 +4722,12 @@ prelude_frame_attribute_navigate(
 	    !bind_window_reachable(bind_window_of(realm), child))
 		return 0;
 
+	/* The source the element has now: a listener that sets another one is obeyed. */
+	element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
+	source = dom_embedder_source(element);
+	if (source != NULL)
+		kept = vm_value_cell(source);
+
 	/* The frame's function fires the event; an exception it throws lets the navigation go on. */
 	status = vm_call(realm, vm_value_cell(child->attribute_navigator), VM_VALUE_UNDEFINED, &url, 1, &returned);
 	if (status == VM_THROWN) {
@@ -4726,9 +4737,62 @@ prelude_frame_attribute_navigate(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: false when a listener cancelled the navigation. */
-	*result = vm_value_boolean(vm_to_boolean(returned));
+	/* A fragment gone to in place (a number), or a listener's cancel, leaves nothing to load: the source is taken in. */
+	if (vm_value_is_number(returned) || !vm_to_boolean(returned)) {
+		element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
+		source = dom_embedder_source(element);
+		unchanged = source != NULL && vm_same_object(kept, vm_value_cell(source));
+		if (unchanged) {
+			element->child_attribute = source;
+			dom_node_barrier(&element->node, source);
+		}
+		*result = VM_VALUE_FALSE;
+	}
+
+	/* Succeeded: false when nothing is left to load. */
 	return 0;
+}
+
+/*
+ * Goes to a fragment of the document a frame's window shows, as an attribute
+ * that names it asks: url is that document's URL with the fragment.  A
+ * listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status.
+ */
+int
+bind_frame_fragment(
+	struct bind_window *window,
+	const char *url)
+{
+	struct vm_heap *heap;
+	struct vm_string *text;
+	vm_value argument;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window that is gone, or one without the function, has nothing to move. */
+	if (window->detached || window->attribute_navigator == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &argument);
+	vm_pin_local(heap, &returned);
+
+	/* The window's own function, as for an attribute that a script in the page sets. */
+	text = vm_string_from_utf8(heap, url, strlen(url));
+	if (text == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	argument = vm_value_cell(text);
+	status = vm_call(window->realm, vm_value_cell(window->attribute_navigator), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+
+	/* Succeeded: gone, or the status of the call. */
+	return vm_pin_return(heap, mark, status);
 }
 
 /* setJointHook(function): the function of this window's prelude that the joint session history's natives call. */

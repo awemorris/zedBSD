@@ -384,6 +384,7 @@
     // the dropEffect left and the operations allowed; and the store's forms, left through clipboardLeave.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     var DRAG_NEW = 8, DRAG_EVENT = 9, DRAG_END = 10, DRAG_FORMS = 11;
+    var FILE_ADD = 12, FILE_ABOUT = 13, FILES_SET = 14;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data, form) {
@@ -420,6 +421,18 @@
         return n | (EFFECT_BITS[data.allowed] << 4);
       }
       if (step === DRAG_FORMS) { leave(value); return null; }
+      if (step === FILE_ADD) {
+        n = value === undefined ? [] : value;
+        push(n, { __proto__: null, name: data, bytes: form, type: '', modified: 0 });
+        return n;
+      }
+      if (step === FILE_ABOUT) {
+        n = value[value.length - 1];
+        n.type = data;
+        n.modified = form;
+        return null;
+      }
+      if (step === FILES_SET) return chooseFiles(value, data);
       if (step === EVENT) {
         e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
         WEAK_MAP_SET(DATA, e, { data: data });
@@ -436,6 +449,21 @@
       if (step === TEXT) leaveSelection(g.document);
       return null;
     });
+    // Puts the Files of chosen files (their names, bytes, types and times) into a file input, and tells whether they differ from
+    // the ones it had: as many, with the same names, sizes and times, are the same, and then the input keeps its list.
+    function chooseFiles(input, chosen) {
+      var held = native.shared.inputFiles(input), same = held.length === chosen.length, files = [], i, one;
+      for (i = 0; same && i < chosen.length; i++) {
+        one = native.shared.clone.readBlob(held[i]);
+        same = one !== null && one.name === chosen[i].name && BYTES_LENGTH(one.bytes) === BYTES_LENGTH(chosen[i].bytes) &&
+          one.modified === chosen[i].modified;
+      }
+      if (same) return false;
+      for (i = 0; i < chosen.length; i++)
+        push(files, native.shared.clone.makeFile(chosen[i].bytes, chosen[i].name, chosen[i].type, chosen[i].modified));
+      native.setInputFiles(input, fileList(files), files.length, chosen[0].name);
+      return true;
+    }
     // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a
     // picture in it, and one whose text the clipboard does not take gives no HTML either.
     function leaveSelection(doc) {
@@ -838,6 +866,8 @@
       c = command(name);
       if (c === undefined || this !== g.document || running) return false;
       v = arguments.length >= 3 && arguments[2] !== undefined ? `${arguments[2]}` : '';
+      // The HTML to insert is judged before anything else is looked at; the default policy's script may run other commands.
+      if (c === INSERT_HTML) v = native.trustedString(arguments[2], v, 'Document execCommand');
       // Another value than the two elements changes nothing.
       if (c === SEPARATOR) {
         v = STRING_TO_LOWER_CASE(v);
