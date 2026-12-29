@@ -111,6 +111,7 @@ add_library(displaysink SHARED ${DISPSINK_JNI_SOURCES}
 	${MIKUTERM_COMMON_DIR}/rdp-tab.c
 	${MIKUTERM_COMMON_DIR}/rdp-thread.c
 	${MIKUTERM_COMMON_DIR}/rdp-h264sw.c
+	${DISPSINK_ROOT}/userland/desktop/librdp/rdp-tls.c
 	${DISPSINK_ROOT}/apps/terminal/android/native/rdp-mediacodec.c)
 target_include_directories(displaysink PRIVATE
 	${DISPSINK_ROOT}
