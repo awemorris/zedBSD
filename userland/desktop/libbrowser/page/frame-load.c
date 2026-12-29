@@ -4319,6 +4319,7 @@ frame_load_activate(
 							error = frame_load_object_leave(load);
 						goto release_roots;
 					}
+
 					/* Nothing shows it: an embed of a picture that cannot be read hears of it, of another type nothing. */
 					differs = strncmp(choice.type, "image/", 6U);
 					if (differs == 0)
