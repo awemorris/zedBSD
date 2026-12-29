@@ -1387,7 +1387,7 @@ daemon_sigkill_basic(
 	int status;
 
 	/* Prepares a fresh directory and starts the daemon. */
-	(void)snprintf(sub, sizeof(sub), "%s/kill1", base);
+	(void)snprintf(sub, sizeof(sub), "%s/1", base);
 	CHECK(mkdir(sub, 0700) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
@@ -1443,7 +1443,7 @@ daemon_sigkill_worker(
 	int status;
 
 	/* Prepares a fresh directory and starts the sleeping-worker daemon. */
-	(void)snprintf(sub, sizeof(sub), "%s/kill2", base);
+	(void)snprintf(sub, sizeof(sub), "%s/2", base);
 	CHECK(mkdir(sub, 0700) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
@@ -1519,7 +1519,7 @@ daemon_sigkill_restart(
 	int status;
 
 	/* Starts the first daemon and saves a named secret so user state is loaded. */
-	(void)snprintf(sub, sizeof(sub), "%s/kill3", base);
+	(void)snprintf(sub, sizeof(sub), "%s/3", base);
 	CHECK(mkdir(sub, 0700) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
@@ -1611,7 +1611,7 @@ daemon_sigkill_client(
 	int client_ended;
 
 	/* Starts the daemon and establishes a live client connection. */
-	(void)snprintf(sub, sizeof(sub), "%s/kill4", base);
+	(void)snprintf(sub, sizeof(sub), "%s/4", base);
 	CHECK(mkdir(sub, 0700) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);

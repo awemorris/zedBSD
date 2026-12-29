@@ -83,7 +83,7 @@ if ! timeout 60 "$OUT/accountd-process-host-test" daemon "$OUT/accountd" "$RUN";
 	echo "daemon: failed"
 	failed=$((failed + 1))
 fi
-if ! timeout 60 "$OUT/accountd-process-host-test" sigkill "$OUT/accountd" "$OUT/accountd-sleeping" "$RUN/sigkill"; then
+if ! timeout 60 "$OUT/accountd-process-host-test" sigkill "$OUT/accountd" "$OUT/accountd-sleeping" "$RUN/k"; then
 	echo "sigkill: failed"
 	failed=$((failed + 1))
 fi
