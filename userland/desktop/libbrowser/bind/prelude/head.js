@@ -64,6 +64,10 @@
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, SYMBOL_TO_STRING_TAG, { __proto__: null, value: name, configurable: true }); }
   var KEY = {};
+  // A dedicated worker's global has no document of its own: the preludes' members that need one take the one of its window, which
+  // worker-scope.js keeps before the name goes (null in a window).
+  var workerDocument = null;
+  function scopeDocument() { return workerDocument !== null ? workerDocument : g.document; }
 
   // The built-ins the window views use, taken before any script of the page runs (a page may replace the globals and the methods of the prototypes).
   var UNCURRY = Function.prototype.bind.bind(Function.prototype.call);

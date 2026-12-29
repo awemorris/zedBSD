@@ -15719,6 +15719,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = bind_worker_base_natives(realm, vm_object_of(natives));
+	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);

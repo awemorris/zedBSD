@@ -20,13 +20,21 @@
  * - workerShown(): whether the Worker interface is shown.
  * - workerOpen(): [number, stay, move] of a new worker (its number and the
  *   ends of its pair), or null when none can be made.
- * - workerStart(number, url, bytes): gives the worker its script, the bytes
- *   read from url (the last URL of its fetch); true when it was taken.
+ * - workerStart(number, url, bytes, name): gives the worker its script, the
+ *   bytes read from url (the last URL of its fetch), and its name; true when
+ *   it was taken.
  * - workerTerminate(number): ends a worker.
  * - workerClosing(): the close() of the worker the window is in.
  * - workerReport(text): writes an uncaught error of a worker of the window's
  *   that no one canceled to the console.
- * - workerHooks(hooks): the prelude's functions scope(end), open() and
+ * - workerStrip(name): takes a property of a worker's global away that a
+ *   script could not delete.
+ * - scopeBase(): a worker's script's URL, or null in a window that is no
+ *   worker's.
+ * - workerImport(url): reads a script a worker imports from url and runs it;
+ *   true when it ran, null when it could not be read or threw an error that
+ *   is hidden from the worker.
+ * - workerHooks(hooks): the prelude's functions scope(end, name), open() and
  *   error(message, filename, lineno, colno) of a worker's window.
  */
 
@@ -43,9 +51,13 @@ static int worker_start(struct vm_realm *realm, vm_value this_value, const vm_va
 static int worker_terminate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_strip(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_scope_base(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_import(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
-static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const unsigned char *bytes, size_t length, int *started);
+static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const char *name, const unsigned char *bytes, size_t length,
+    int *started);
 static int worker_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count, int report, int *ran);
 
 /* A native of the table below: its name, the arguments it takes and its function. */
@@ -59,10 +71,13 @@ struct worker_native {
 static const struct worker_native worker_natives[] = {
 	{ "workerShown", 0, worker_shown },
 	{ "workerOpen", 0, worker_open },
-	{ "workerStart", 3, worker_start },
+	{ "workerStart", 4, worker_start },
 	{ "workerTerminate", 1, worker_terminate },
 	{ "workerClosing", 0, worker_closing },
 	{ "workerReport", 1, worker_report },
+	{ "workerStrip", 1, worker_strip },
+	{ "scopeBase", 0, worker_scope_base },
+	{ "workerImport", 1, worker_import },
 	{ "workerHooks", 1, worker_hooks }
 };
 
@@ -95,6 +110,34 @@ bind_worker_natives(
 	vm_pin_leave(realm->heap, mark);
 
 	/* Reports why a native could not be added. */
+	return status;
+}
+
+/* Adds scopeBase to the natives of the network prelude, whose URLs a worker reads against its script's. */
+int
+bind_worker_base_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
+
+	/* scopeBase(). */
+	status = js_builtin_function(realm, "scopeBase", 0, worker_scope_base, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "scopeBase", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports why the native could not be added. */
 	return status;
 }
 
@@ -138,18 +181,57 @@ bind_worker_forget(
 	window->host.worker->forget(window->host.worker_context, window);
 }
 
-/* Makes a window a worker's global, whose end of the pair is move. */
+/* Makes a window a worker's global, whose end of the pair is move, with its name and its script's URL. */
 int
 bind_worker_scope(
 	struct bind_window *window,
-	uint64_t move)
+	uint64_t move,
+	const char *name,
+	const char *url)
 {
-	vm_value argument;
+	struct vm_string *string;
+	vm_value arguments[2];
+	size_t mark;
+	int status;
 
-	/* The prelude's scope hook takes the end. */
+	/* The window keeps the script's URL, which the worker's URLs are read against. */
 	window->worker = 1;
-	argument = vm_value_number((double)move);
-	return worker_call(window, "scope", &argument, 1, 1, NULL);
+	free(window->worker_url);
+	window->worker_url = strdup(url);
+	if (window->worker_url == NULL)
+		return ENOMEM;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_number((double)move);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+
+	/* The prelude's scope hook takes the end and the name. */
+	string = vm_string_from_utf8(window->realm->heap, name, strlen(name));
+	if (string == NULL)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	arguments[1] = vm_value_cell(string);
+	status = worker_call(window, "scope", arguments, 2U, 1, NULL);
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* A worker's script as UTF-16 units, without a byte order mark. */
+int
+bind_worker_script_units(
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_units *units)
+{
+	int error;
+
+	/* A byte order mark at the start is not part of the script. */
+	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
+		bytes += 3;
+		length -= 3U;
+	}
+	error = wb_utf8_to_units(bytes, length, units);
+	return error;
 }
 
 /* Lets the messages of a worker's end be delivered. */
@@ -346,7 +428,7 @@ worker_open(
 	return js_builtin_array(realm, numbers, 3, result);
 }
 
-/* workerStart(number, url, bytes): gives a worker its script; true when it was taken. */
+/* workerStart(number, url, bytes, name): gives a worker its script; true when it was taken. */
 static int
 worker_start(
 	struct vm_realm *realm,
@@ -358,6 +440,7 @@ worker_start(
 	struct bind_window *window;
 	struct vm_string *string;
 	struct wb_buffer address;
+	struct wb_buffer name;
 	unsigned char *bytes;
 	size_t length;
 	uint64_t number;
@@ -383,17 +466,30 @@ worker_start(
 		return status;
 	}
 
+	/* Its name. */
+	wb_buffer_init(&name);
+	status = bind_to_string(realm, js_argument(args, count, 3), &string);
+	if (status == 0)
+		status = vm_string_to_utf8(string, &name);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		wb_buffer_release(&address);
+		return status;
+	}
+
 	/* Its script's bytes, which stay with the arguments until they are copied (a detached buffer has none). */
 	bytes = NULL;
 	length = 0;
 	typed = js_typed_bytes(js_argument(args, count, 2), &bytes, &length);
 	if (!typed) {
+		wb_buffer_release(&name);
 		wb_buffer_release(&address);
 		return vm_throw_type_error(realm, "workerStart: the script is not bytes.");
 	}
 
 	/* The worker takes it. */
-	status = worker_start_bytes(window, number, wb_buffer_string(&address), bytes, length, &started);
+	status = worker_start_bytes(window, number, wb_buffer_string(&address), wb_buffer_string(&name), bytes, length, &started);
+	wb_buffer_release(&name);
 	wb_buffer_release(&address);
 	if (status != 0)
 		return status;
@@ -412,6 +508,7 @@ worker_start_bytes(
 	struct bind_window *window,
 	uint64_t number,
 	const char *url,
+	const char *name,
 	const unsigned char *bytes,
 	size_t length,
 	int *started)
@@ -429,6 +526,7 @@ worker_start_bytes(
 	/* A data: URL's script has an origin of its own; any other has the window's. */
 	memset(&script, 0, sizeof(script));
 	script.url = url;
+	script.name = name;
 	script.insecure = window->insecure;
 	script.bytes = bytes;
 	script.length = length;
@@ -529,6 +627,178 @@ worker_report(
 	if (status == 0)
 		bind_console(bind_window_of(realm), BIND_CONSOLE_ERROR, wb_buffer_string(&text));
 	wb_buffer_release(&text);
+	return status;
+}
+
+/*
+ * workerStrip(name): takes a property of a worker's global away that a script
+ * could not delete (the window's own unforgeable names).  Nothing in a window
+ * that is no worker's.
+ */
+static int
+worker_strip(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer name;
+	vm_value global;
+	vm_value key;
+	size_t mark;
+	int deleted;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a worker's global loses names this way. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (!window->worker)
+		return 0;
+
+	/* The name. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&name);
+	status = vm_string_to_utf8(string, &name);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		return status;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &global);
+	vm_pin_local(realm->heap, &key);
+	global = vm_value_cell(realm->global);
+
+	/* The property is made one that can be deleted, then deleted. */
+	key = vm_key_from_ascii(realm->heap, wb_buffer_string(&name));
+	wb_buffer_release(&name);
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(global), key, VM_VALUE_UNDEFINED, VM_PROPERTY_CONFIGURABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	deleted = 0;
+	status = vm_object_delete(realm->heap, vm_object_of(global), key, &deleted);
+	if (status == 0 && !deleted)
+		status = EINVAL;
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* scopeBase(): a worker's script's URL, which its URLs are read against, or null. */
+static int
+worker_scope_base(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window that is no worker's has no script of its own. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window->worker_url == NULL)
+		return 0;
+	string = vm_string_from_utf8(realm->heap, window->worker_url, strlen(window->worker_url));
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
+ * workerImport(url): reads a script a worker imports from url, waited for,
+ * and runs it.  True when it ran; null when it could not be read or when it
+ * threw an error that is hidden from the worker.  Its other errors are the
+ * caller's.
+ */
+static int
+worker_import(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *string;
+	struct wb_buffer href;
+	struct wb_buffer bytes;
+	struct wb_buffer final_url;
+	struct wb_buffer mime;
+	struct wb_units units;
+	int http_status;
+	int disclosure;
+	int muted;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a worker reads scripts this way. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (!window->worker || window->host.import_script == NULL)
+		return 0;
+
+	/* The URL, copied out of the heap at once. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&href);
+	status = vm_string_to_utf8(string, &href);
+	if (status != 0) {
+		wb_buffer_release(&href);
+		return status;
+	}
+
+	/* The script, read and waited for. */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final_url);
+	wb_buffer_init(&mime);
+	wb_units_init(&units);
+	http_status = 0;
+	disclosure = BIND_SCRIPT_BY_URL;
+	error = window->host.import_script(window->host.context, window, wb_buffer_string(&href), &bytes, &final_url, &mime,
+	    &http_status, &disclosure);
+	if (error == ENOMEM)
+		status = ENOMEM;
+
+	/* One that was read runs, its errors the caller's unless they are hidden. */
+	if (error == 0 && http_status >= 200 && http_status <= 299) {
+		status = bind_worker_script_units(bytes.data, bytes.length, &units);
+		if (status == 0) {
+			muted = 0;
+			status = bind_run_script_import(window, units.data, units.length, wb_buffer_string(&final_url), disclosure, &muted);
+			if (status == VM_THROWN && muted) {
+				realm->exception = VM_VALUE_UNDEFINED;
+				status = 0;
+			} else if (status == 0) {
+				*result = VM_VALUE_TRUE;
+			}
+		}
+	}
+
+	/* Gives the buffers back. */
+	wb_units_release(&units);
+	wb_buffer_release(&mime);
+	wb_buffer_release(&final_url);
+	wb_buffer_release(&bytes);
+	wb_buffer_release(&href);
 	return status;
 }
 
