@@ -1386,6 +1386,13 @@ int bind_window_request_origin(struct bind_window *window, struct wb_buffer *ori
 int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
+/*
+ * Ends the browsing context of an element that shows no document any more (an
+ * <object> or <embed> left showing none): its window is detached and the names
+ * and proxies of it are forgotten.  The source the element was loaded from is
+ * kept, so that the same failure is not loaded again.
+ */
+void bind_frame_discard(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
 void bind_frame_tally_retain(struct bind_frame_tally *tally);
 void bind_frame_tally_release(struct bind_frame_tally *tally);

@@ -82,6 +82,9 @@ static int frame_view_refused(struct vm_realm *realm);
 static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
 static void frame_remove_subtree(struct dom_node *root, int connected);
+static void frame_forget(struct dom_element *element);
+static void frame_drop_context(struct dom_element *element);
+static int frame_is_shown(const struct dom_node *node);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
@@ -1016,7 +1019,7 @@ frame_find_in(
 	if (depth > FRAME_MAX_DEPTH || window->detached || window->document == NULL)
 		return 0;
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
 		child = element->child_context != NULL ? ((const struct vm_realm *)element->child_context)->host : NULL;
@@ -1527,6 +1530,26 @@ bind_frame_initial(
 	return frame_create(parent->realm, parent, element, window);
 }
 
+/* Tells whether a node is one of a document's frames: an iframe, or an object or embed that shows a document. */
+static int
+frame_is_shown(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* An HTML element of one of the three. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED)
+		return 0;
+	return element->child_context != NULL;
+}
+
 /*
  * The index-th iframe of a window's document, in tree order (NULL: none).  One refused a browsing context is counted
  * too, as a frame whose window is null, so that the others keep their numbers whenever it is refused.
@@ -1549,7 +1572,7 @@ frame_nth(
 		return NULL;
 	}
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
 		if (seen == index && count == NULL)
@@ -1590,7 +1613,7 @@ bind_window_frame_each(
 	if (window->detached || window->document == NULL)
 		return 0;
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
+		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
 		status = visit(element, argument);
@@ -2356,8 +2379,6 @@ frame_remove_subtree(
 {
 	struct dom_node *walk;
 	struct dom_element *element;
-	struct vm_realm *realm;
-	struct bind_window *window;
 	struct bind_window *owner;
 
 	/* The root itself may be the iframe whose connection is disappearing. */
@@ -2377,19 +2398,8 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->object_data = NULL;
-			element->child_navigation = NULL;
-			free(element->child_post);
-			element->child_post = NULL;
-			bind_session_reset(element);
-			element->frame_listeners = NULL;
-			element->frame_listeners_origin = NULL;
-			element->frame_proxy = NULL;
-			element->frame_window = NULL;
 			element->frame_refused = 0;
-			element->frame_name = NULL;
-			element->frame_named = 0;
-			free(element->frame_blank);
-			element->frame_blank = NULL;
+			frame_forget(element);
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */
@@ -2401,25 +2411,7 @@ frame_remove_subtree(
 			if (owner != NULL && owner->host.frame_removed != NULL && dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 				owner->host.frame_removed(owner->host.context, element);
 
-			/* A frame this element shows again is a new browsing context: no window names it by the old number. */
-			element->frame_number = 0;
-
-			/* Only published child contexts participate in synchronous retirement. */
-			if (element->child_context != NULL) {
-				/* Clears connection ownership before descending into nested contexts. */
-				realm = (struct vm_realm *)element->child_context;
-				window = realm->host;
-				element->child_context = NULL;
-
-				/* A complete child host loses its connected element before detaching. */
-				if (window != NULL) {
-					window->frame = NULL;
-					owner = element->node.document->view;
-					if (owner != NULL)
-						window->realm->job_target = owner->realm;
-					bind_window_detach(window);
-				}
-			}
+			frame_drop_context(element);
 		}
 
 		/* Context retirement never changes the enclosing DOM traversal links. */
@@ -2428,6 +2420,72 @@ frame_remove_subtree(
 
 	/* Succeeded: every connected child edge in this subtree was retired. */
 	return;
+}
+
+/* Forgets what names the browsing context of an element and what waits to navigate it. */
+static void
+frame_forget(
+	struct dom_element *element)
+{
+	/* A navigation asked of it, its history, and the windows, proxies and names its scripts were given. */
+	element->child_navigation = NULL;
+	free(element->child_post);
+	element->child_post = NULL;
+	bind_session_reset(element);
+	element->frame_listeners = NULL;
+	element->frame_listeners_origin = NULL;
+	element->frame_proxy = NULL;
+	element->frame_window = NULL;
+	element->frame_name = NULL;
+	element->frame_named = 0;
+	free(element->frame_blank);
+	element->frame_blank = NULL;
+}
+
+/* Detaches the window an element's context shows, if it has one. */
+static void
+frame_drop_context(
+	struct dom_element *element)
+{
+	struct vm_realm *realm;
+	struct bind_window *window;
+	struct bind_window *owner;
+
+	/* A context shown again is a new one: no window names it by the old number. */
+	element->frame_number = 0;
+
+	/* Only published child contexts participate in synchronous retirement. */
+	if (element->child_context == NULL)
+		return;
+
+	/* Clears connection ownership before descending into nested contexts. */
+	realm = (struct vm_realm *)element->child_context;
+	window = realm->host;
+	element->child_context = NULL;
+	if (window == NULL)
+		return;
+
+	/* A complete child host loses its connected element before detaching. */
+	window->frame = NULL;
+	owner = element->node.document->view;
+	if (owner != NULL)
+		window->realm->job_target = owner->realm;
+	bind_window_detach(window);
+}
+
+/*
+ * Ends the browsing context of an element that shows no document any more.
+ */
+void
+bind_frame_discard(
+	struct bind_window *parent,
+	struct dom_element *element)
+{
+	/* A window of no parent left is not discarded here: it went with the parent's. */
+	if (parent == NULL || parent->detached)
+		return;
+	frame_forget(element);
+	frame_drop_context(element);
 }
 
 /* Reflects iframe src against its actual Document base. */
