@@ -76,6 +76,9 @@ void pdf_view_activate(struct page_pdf *pdf, struct dom_element *element);
 #define PDF_VIEW_FINGER_UP	2
 #define PDF_VIEW_FINGER_CANCEL	3
 
+/* The password field of a viewer of the page's own document that is to be focused (given once), or NULL. */
+struct dom_element *pdf_view_focus_take(struct page_pdf *first);
+
 /*
  * Takes what a finger did on a viewer's window, at a place of its viewport in
  * device pixels; on_pages says that one going down went down on the box of the
