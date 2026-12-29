@@ -92,6 +92,7 @@ extern int vm_object_discard_mount(struct mount *, uint64_t *) __attribute__((we
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
 extern int io_error_observe(const struct io_error_snapshot *, volatile uint64_t *) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 
 static struct mount mounts[MOUNT_MAX] __attribute__((section(".vfs_bss")));
 static uint8_t mount_used[MOUNT_MAX] __attribute__((section(".vfs_bss")));
@@ -128,7 +129,6 @@ static struct mount *mount_sync_target(struct mount *mountp);
 static int mount_sync_every(int final);
 static void mount_order_by_failure(struct mount **snapshot, unsigned count);
 static int mount_failed_before(struct mount *mountp);
-static int error_passes(int error);
 static void mount_leave_behind(struct mount *mountp, int medium_gone);
 static int mount_adopt_private(const char *type_name, int flags, void *data, const struct path *parent, const char *name);
 static void unlink_child(struct mount *mountp);
@@ -986,7 +986,9 @@ mount_sync_backend(
 	/* Retains failures without certifying VM data or consuming an observer cursor. */
 	if (error != 0) {
 		io_epoch_mark(&mountp->m_write_epoch);
-		passes = error_passes(error);
+		passes = 0;
+		if (io_error_passes != NULL)
+			passes = io_error_passes(error);
 		if (error != EINVAL && error != EBADF && error != EOPNOTSUPP &&
 		    !passes && io_error_record != NULL)
 			io_error_record(&mountp->m_write_error, error);
@@ -1082,7 +1084,9 @@ mount_sync_buffer(
 		io_epoch_complete(&mountp->m_write_epoch, target);
 	else {
 		io_epoch_mark(&mountp->m_write_epoch);
-		passes = error_passes(error);
+		passes = 0;
+		if (io_error_passes != NULL)
+			passes = io_error_passes(error);
 		if (error != EINVAL && error != EBADF && error != EOPNOTSUPP &&
 		    !passes && io_error_record != NULL)
 			io_error_record(&mountp->m_write_error, error);
@@ -3082,28 +3086,6 @@ mount_failed_before(
 		return 1;
 
 	/* Succeeded: nothing of it has failed. */
-	return 0;
-}
-
-/*
- * Tells whether an error passes by itself: it says that the sync could not be
- * made now, not that anything was lost.
- */
-static int
-error_passes(
-	int error)
-{
-	/* Want of memory, an interrupted call and a busy one are all over later. */
-	if (error == ENOMEM)
-		return 1;
-	if (error == EINTR)
-		return 1;
-	if (error == EBUSY)
-		return 1;
-	if (error == EAGAIN)
-		return 1;
-
-	/* Any other error stays. */
 	return 0;
 }
 

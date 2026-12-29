@@ -206,6 +206,15 @@ A tracer that ignores
 does not have such a process reaped for it.
 When the parent has ended meanwhile, the process with ID 1 takes its place.
 .SS Stops
+A signal that the traced process is about to take is reported to the tracer as
+a
+.B PTRACE_STOP_SIGNAL
+stop before its disposition acts, including a default-action stop signal taken
+inside a system call;
+.B PT_CONTINUE
+or
+.B PT_STEP
+then chooses whether to suppress, deliver or replace it.
 After the traced process calls
 .BR execve (2)
 successfully, it stops with the event

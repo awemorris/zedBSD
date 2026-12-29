@@ -115,10 +115,12 @@ if not fork_ok:
     bad += 1
 
 # A caller inside the metadata lock claims its page against the kernel's floor.
+# The same branch takes a thread that is marked as ending down to that floor.
 private_path = os.path.join(tree, "src/kern/vm/private-page.c")
 private_text = open(private_path, errors="replace").read()
 floor_ok = re.search(
-    r"if\s*\(vm_metadata_owned\(\)\)\s*floor\s*=\s*VM_PHYS_FLOOR_KERNEL\s*;", private_text) is not None
+    r"owned\s*=\s*vm_metadata_owned\(\)\s*;\s*if\s*\(owned\s*\|\|\s*ending\)\s*"
+    r"floor\s*=\s*VM_PHYS_FLOOR_KERNEL\s*;", private_text) is not None
 print("page claim inside the metadata lock uses the kernel floor: %s" %
       ("ok" if floor_ok else "MISSING"))
 if not floor_ok:

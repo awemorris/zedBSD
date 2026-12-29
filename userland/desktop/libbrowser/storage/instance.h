@@ -51,6 +51,7 @@
 struct wb_storage_queue;
 struct net_cookie_jar;
 struct net_cache;
+struct view_openers;
 
 /*
  * The Blob of an object URL a page asks to open in a new window: read while
@@ -103,6 +104,9 @@ struct wb_instance_blob {
  * cache:        the persistent HTTP cache, over queue (net/cache.c); NULL
  *                for an instance without a backend, which keeps nothing.
  * cache_limit:   bytes of the persistent HTTP cache.
+ * openers:       the registry of the top-level windows of its own-thread
+ *                views (view/opener.h), made with the instance and under a
+ *                lock of its own.
  * view_count:    the views made with it and not yet destroyed; an
  *                instance with views is not destroyed.
  * is_default:    1 for the process's default instance, which the program
@@ -116,6 +120,7 @@ struct browser_instance {
 	struct wb_storage_queue *queue;
 	struct net_cookie_jar *cookies;
 	struct net_cache *cache;
+	struct view_openers *openers;
 	struct wb_vector storage_areas;
 	struct wb_mutex storage_lock;
 	char *icons[WB_INSTANCE_ICONS];

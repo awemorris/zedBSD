@@ -95,8 +95,10 @@ build_run base "$PROCESS" "$SIGNAL" ||
 
 # pm1: the SIGSTOP of an attach is judged as any other stop signal.
 mutate pm1 process '	} else if (curthread->trace_attach_taken) {' '	} else if (0 && curthread->trace_attach_taken) {'
-# pm2: a stop that tells a tracer is judged as any other stop.
-mutate pm2 process '	} else if (for_tracer && process->traced) {' '	} else if (0 && for_tracer && process->traced) {'
+# pm2: a stop in a call for a traced process skips the tracer report.
+mutate pm2 signal '	/* A process nobody traces stops without a report. */
+	if (!process->traced) {' '	/* A process nobody traces stops without a report. */
+	if (1) {'
 # pm3: a SIGCONT that came after the signal was taken is not looked at.
 mutate pm3 process '	} else if (process->continue_sequence != continue_sequence) {' '	} else if (0 && process->continue_sequence != continue_sequence) {'
 # pm4: an orphaned group is stopped.
@@ -145,6 +147,10 @@ mutate pm13 process '		process_stop_begin_locked(process, signo,
 		    process->continue_sequence - 1U);'
 # pm14: a stop signal that is dropped makes an older stop as new as itself.
 mutate pm14 process '	if (start && process->continue_sequence == continue_sequence)' '	if (process->continue_sequence == continue_sequence)'
+# pm15: joining an open stop clears the attach mark before the signal is offered.
+mutate pm15 process '	if (signo != 0 && curthread->trace_attach_taken) {' '	if (curthread->trace_attach_taken) {'
+# pm16: a stop signal passed on by the tracer ignores a SIGCONT during the report.
+mutate pm16 signal '		process_stop_for_signal(delivered, continue_sequence);' '		process_stop_for_signal(delivered, process->continue_sequence);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

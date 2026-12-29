@@ -1,0 +1,87 @@
+{
+  "source": {
+    "file": "aurora_256.glb",
+    "path": "userland/tests/mview/models/aurora/source/aurora_256.glb",
+    "sha256": "9a48e36592360d7f3051d4cdb28d3ce60697fcada0638fdccd5265a563a32b98"
+  },
+  "converter": {
+    "path": "userland/tests/mview/tools/glb2mview.py",
+    "sha256": "a26352edfb78c9a3778db32c5e3474c3c089bbe415d341593aa2053960b77f6d"
+  },
+  "command": "python3 userland/tests/mview/tools/glb2mview.py userland/tests/mview/models/aurora/source/aurora_256.glb userland/tests/mview/models/aurora --max-texture-side 1024 --date 2026-12-29",
+  "date": "2026-12-29",
+  "license": "Zlib",
+  "copyright": "(C) 2026 Awe Morris; published under the Zlib license by the copyright holder",
+  "format": "mview 1 and mview-rig 2, userland/tests/mview/models/README.md",
+  "downscale": "an image whose longer side exceeds 1024 is resized so that side is 1024, keeping the aspect ratio (Pillow LANCZOS on RGBA); smaller images are kept at their size",
+  "model_txt_sha256": "7484168521a142406d7dbd5b4b43330eb64ae43d52db0f8413f2318d587cb864",
+  "rig_txt_sha256": "aea2533604f7f4335793e04b806ce77e25d99f5e34a731931fa3ec560b12c09c",
+  "counts": {
+    "meshes": 1,
+    "vertices": 141,
+    "triangles": 99,
+    "materials": 1,
+    "textures": 1,
+    "bones": 29,
+    "clips": 8
+  },
+  "clips": [
+    {
+      "name": "Idle",
+      "duration": 3.2,
+      "tracks": 31
+    },
+    {
+      "name": "Walk",
+      "duration": 0.933333,
+      "tracks": 29
+    },
+    {
+      "name": "Run",
+      "duration": 0.6,
+      "tracks": 29
+    },
+    {
+      "name": "Jump",
+      "duration": 1.533333,
+      "tracks": 31
+    },
+    {
+      "name": "Wave",
+      "duration": 2.4,
+      "tracks": 31
+    },
+    {
+      "name": "Dance",
+      "duration": 2.133333,
+      "tracks": 31
+    },
+    {
+      "name": "Twirl",
+      "duration": 2.0,
+      "tracks": 31
+    },
+    {
+      "name": "Cheer",
+      "duration": 1.333333,
+      "tracks": 31
+    }
+  ],
+  "textures": [
+    {
+      "index": 0,
+      "file": "tex/0.pam",
+      "source": "aurora_atlas",
+      "source_png_sha256": "e1876bb6ef1671d271cf1a489778e3ec3e6001ba034d653302bb1536e6c7e6b5",
+      "source_size": [
+        256,
+        256
+      ],
+      "size": [
+        256,
+        256
+      ],
+      "pam_sha256": "8ec9e8eed8150556804f39bffac073975491238355499b6b80854c77259afbc7"
+    }
+  ]
+}

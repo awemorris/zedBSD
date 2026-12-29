@@ -211,6 +211,7 @@ extern void disk_cache_release(struct disk *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
 extern int io_error_observe(const struct io_error_snapshot *, volatile uint64_t *) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 extern int writeback_mount_admit(struct mount *, struct writeback_ticket *) __attribute__((weak));
 extern void writeback_pressure(struct writeback_budget *) __attribute__((weak));
 extern void writeback_ticket_release(struct writeback_ticket *) __attribute__((weak));
@@ -3514,6 +3515,7 @@ file_fsync(
 	struct io_error_snapshot snapshot;
 	int error;
 	int observed;
+	int passes;
 
 	/* Serializes one open-description drain and its error acknowledgement. */
 	if (file == NULL)
@@ -3567,9 +3569,12 @@ file_fsync(
 	if (error == 0)
 		error = file_fsync_backend_locked(file);
 
-	/* Records storage failures without converting unsupported operations to history. */
+	/* Records storage failures without converting unsupported or passing errors to history. */
+	passes = 0;
+	if (error != 0 && io_error_passes != NULL)
+		passes = io_error_passes(error);
 	if (inode != NULL && error != 0 && error != EINVAL && error != EBADF &&
-	    error != EOPNOTSUPP && io_error_record != NULL) {
+	    error != EOPNOTSUPP && !passes && io_error_record != NULL) {
 		io_error_record(&inode->i_write_error, error);
 		if (inode->i_mount != NULL)
 			io_error_record(&inode->i_mount->m_write_error, error);
@@ -4759,9 +4764,17 @@ file_io_allocation_undo(
 	if (inode == NULL || inode->i_op == NULL || inode->i_op->truncate == NULL)
 		return;
 	error = inode->i_op->truncate(inode, old_size);
-	if (error != 0)
+	if (error != 0) {
 		kern_logf("file: a write that failed after allocating could not cut its file back (error %d)\n",
 		    error);
+
+		/*
+		 * The file ends where it did all the same, so that no block the
+		 * write never filled lies inside it.
+		 */
+		if (inode->i_size > old_size)
+			inode->i_size = old_size;
+	}
 }
 
 /*

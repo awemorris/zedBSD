@@ -3,8 +3,8 @@
 #
 #   sh tests/ufs-sync-stop-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/fs/ufs.c or of
-# src/kern/vfs/mount.c; the scenarios named for it must FAIL.  Prints
+# Each mutation changes one thing in a copy of src/kern/fs/ufs.c, of
+# src/kern/vfs/mount.c or of src/kern/block/buf.c; the scenarios named for it must FAIL.  Prints
 # `NAME: KILLED` or `NAME: SURVIVED` and a last line with the count; exits 1
 # if any mutation survived or did not apply.  The unmutated copy must PASS
 # first.
@@ -26,17 +26,21 @@ echo "work directory: $WORK"
 COPY=$WORK/copy
 U=src/kern/fs/ufs.c
 V=src/kern/vfs/mount.c
+B=src/kern/block/buf.c
 survived=0
 n=0
 
 # The copies the mutations are made in.
-mkdir -p "$COPY/src/kern/fs" "$COPY/src/kern/vfs"
+mkdir -p "$COPY/src/kern/fs" "$COPY/src/kern/vfs" "$COPY/src/kern/block"
 cp "$ROOT/$U" "$COPY/$U"
 cp "$ROOT/$V" "$COPY/$V"
+cp "$ROOT/$B" "$COPY/$B"
 
-# run_test NAME: runs the whole test against the copies; its status is the test's.
+# run_test NAME [SCENARIOS]: runs the test against the copies; its status is the test's.
 run_test() {
-	UFS=$COPY/$U MOUNT=$COPY/$V sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
+	name=$1
+	shift
+	SCENARIOS="$*" UFS=$COPY/$U MOUNT=$COPY/$V BUF=$COPY/$B sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$name" >"$WORK/$name.log" 2>&1
 }
 
 # mutate ID FILE PERL-EXPRESSION SCENARIO...: applies the expression to the
@@ -48,6 +52,12 @@ mutate() {
 	file=$2
 	expr=$3
 	shift 3
+	if [ -n "${MUTATIONS:-}" ]; then
+		case " $MUTATIONS " in
+		*" $id "*) ;;
+		*) return ;;
+		esac
+	fi
 	n=$((n + 1))
 	if ! perl -0pi -e "$expr" "$COPY/$file" || cmp -s "$ROOT/$file" "$COPY/$file"; then
 		echo "$id: NOT APPLIED"
@@ -55,7 +65,7 @@ mutate() {
 		cp "$ROOT/$file" "$COPY/$file"
 		return
 	fi
-	run_test "$id"
+	run_test "$id" "$@"
 	missed=""
 	for name in "$@"; do
 		grep -q "^$name: FAIL" "$WORK/$id.log" || missed="$missed $name"
@@ -138,11 +148,104 @@ mutate no-unmount-clean-stop $U 's/(\t\/\* A disk that refuses writes stops the 
 mutate map-discard-first $U 's/(\t\/\*\n\t \* A volume that takes no write refuses.*?return EROFS;\n\n)(\t\/\* A volume whose journal was discarded after a stop maps nothing.*?return EIO;\n\n)/$2$1/s' \
     discarded
 # Only a write-back, not an allocation, is refused as a write.
-mutate map-allocate-not-a-write $U 's/\(how == INODE_DATA_ALLOCATE \|\| how == INODE_DATA_WRITEBACK\)\)\n\t\treturn EROFS;/(how == INODE_DATA_WRITEBACK))\n\t\treturn EROFS;/' \
+mutate map-allocate-not-a-write $U 's/\(how == INODE_DATA_ALLOCATE \|\|\n\t     how == INODE_DATA_ALLOCATE_WRITEBACK \|\|\n\t     how == INODE_DATA_WRITEBACK\)\)\n\t\treturn EROFS;/(how == INODE_DATA_WRITEBACK))\n\t\treturn EROFS;/' \
     discarded
 # A volume that takes no write refuses a read of its maps as well.
-mutate map-read-refused $U 's/if \(!ms->writable &&\n\t    \(how == INODE_DATA_ALLOCATE \|\| how == INODE_DATA_WRITEBACK\)\)/if (!ms->writable)/' \
+mutate map-read-refused $U 's/if \(!ms->writable &&\n\t    \(how == INODE_DATA_ALLOCATE \|\|\n\t     how == INODE_DATA_ALLOCATE_WRITEBACK \|\|\n\t     how == INODE_DATA_WRITEBACK\)\)/if (!ms->writable)/' \
     discarded
+
+# Commits short of memory stop the volume after 120 seconds again.
+mutate short-stop-120s $U 's/(\t\/\* Says now and then that the commits still wait\. \*\/\n)/$1\tif (now + 1U - j3->short_since >= kern_ms_to_ticks(120000U))\n\t\tstop_writing(mountp, reason, error);\n/' \
+    short-long short-payload short-seal short-home
+# Commits short of memory never log periodic wait lines.
+mutate short-no-log $U 's/if \(now - j3->short_logged >= kern_ms_to_ticks\(J3_SHORT_LOG_MS\)\)/if (0 \&\& now - j3->short_logged >= kern_ms_to_ticks(J3_SHORT_LOG_MS))/' \
+    short-long short-payload short-seal short-home
+# A failure other than ENOMEM does not stop the volume either.
+mutate short-no-stop-other $U 's/if \(error != ENOMEM\) \{\n\t\tstop_writing\(mountp, reason, error\);/if (error != ENOMEM \&\& error != EIO) {\n\t\tstop_writing(mountp, reason, error);/' \
+    short-then-eio
+# An ordinary begin ignores the 2-second memory-shortage bound.
+mutate short-no-2s-bound $U 's/if \(clock_ticks\(\) - origin >= kern_ms_to_ticks\(bound\)\)\n\t\treturn ENOMEM;/if (0 \&\& clock_ticks() - origin >= kern_ms_to_ticks(bound))\n\t\treturn ENOMEM;/' \
+    short-retry-gap short-writeback short-truncate
+# Retry gap stays flat instead of backing off.
+mutate short-no-backoff $U 's/\t\t\tretry_ms \*= 2U;/\t\t\tretry_ms = J3_ROOM_RETRY_MS;/' \
+    short-retry-gap
+# A page write-back allocation waits like an ordinary begin.
+mutate short-no-writeback-noshort $U 's/if \(\(flags & J3_BEGIN_NOSHORT\) != 0\)\n\t\treturn ENOMEM;/if (0 \&\& (flags \& J3_BEGIN_NOSHORT) != 0)\n\t\treturn ENOMEM;/' \
+    short-writeback short-queue
+# A killed thread keeps waiting through a shortage.
+mutate short-no-kill-exit $U 's/if \(signal_fatal_pending\(curthread\) != SIGNAL_FATAL_NONE\)\n\t\treturn ENOMEM;/if (0 \&\& signal_fatal_pending(curthread) != SIGNAL_FATAL_NONE)\n\t\treturn ENOMEM;/' \
+    short-truncate-kill
+# The steps of one truncate do not share its ten-second budget.
+mutate short-no-truncate-total $U 's/\t\top->shortage_left -= slept;/\t\t(void)slept;/' \
+    short-truncate-total
+# An unlink waiting on the reclaim worker ignores the ten-second bound.
+mutate short-no-backpressure-bound $U 's/if \(clock_ticks\(\) - origin >= kern_ms_to_ticks\(J3_RECLAIM_SHORT_MS\)\)\n\t\treturn ENOMEM;/if (0 \&\& clock_ticks() - origin >= kern_ms_to_ticks(J3_RECLAIM_SHORT_MS))\n\t\treturn ENOMEM;/' \
+    short-backpressure short-unmount
+
+# Unwritten-block checks disabled.
+mutate unwritten-no-map $U 's/mutex_lock\(&j3->lock\);\n\tmap = j3_ordered_unwritten_map\(j3, sector, sectors\);\n\tmutex_unlock\(&j3->lock\);/mutex_lock(\&j3->lock);\n\tmap = 0; (void)sector; (void)sectors;\n\tmutex_unlock(\&j3->lock);/' \
+    unwritten-read unwritten-write unwritten-truncate unwritten-reload unwritten-seal-fail unwritten-readahead
+mutate unwritten-no-find $U 's/\tufs_ordered_unwritten_stretch\(j3->ordered, j3->ordered_count, sector, sectors, skip, length\);\n\tufs_ordered_unwritten_stretch\(j3->closed_ordered, j3->closed_ordered_count, sector, sectors, skip, length\);/\t(void)sector; (void)skip; (void)length;/' \
+    unwritten-read
+mutate unwritten-always-lock $U 's/if \(!__atomic_load_n\(&j3->ordered_pages, __ATOMIC_ACQUIRE\)\)\n\t\treturn 0;/if (0 \&\& !__atomic_load_n(\&j3->ordered_pages, __ATOMIC_ACQUIRE))\n\t\treturn 0;/' \
+    unwritten-fast
+
+# Unmount ordering, last-commit discard, and undo checks.
+mutate close-old-order $U 's/if \(!stopped\) \{\n(\t\t\t\terror = j3_record_applied)/if (!stopped \&\& 0) {\n$1/ or die "no match\n"; s/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/ or die "no match\n"' \
+    short-close-replay
+mutate close-no-stop $U 's/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/' \
+    short-close-replay
+mutate close-skips-late $U 's/j3->sequence == sequence &&\n\t    !j3_commit_pending\(j3\)\)\n/(j3->sequence == sequence || 1))\n/' \
+    short-close-replay
+mutate close-nomem-writes $U 's/stop_writing\(mountp, "the journal.s last commit failed", error\);/;/ or die "no match\n"; s/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/ or die "no match\n"' \
+    unwritten-close-nomem
+mutate close-waits-worker $U 's/(\t\terror = j3_reclaim_shortage\(j3, start\);\n\t\tif \(error != 0\)\n\t\t\tbreak;\n\t\tj3_gate_sleep\(j3, &j3->reclaim_idle, 0\);\n\t\}\n\n\tmutex_unlock\(&j3->lock\);\n\n\t\/\* Reports why the queue did not empty)/\t\t(void)start;\n\t\tj3_gate_sleep(j3, &j3->reclaim_idle, 0);\n\t}\n\n\tmutex_unlock(&j3->lock);\n\n\t\/* Reports why the queue did not empty/' \
+    short-unmount
+mutate close-no-discard $U 's/\t\t\tif \(j3_discard\(mountp, ms\) != 0\) \{\n\t\t\t\tbuf_reserve_leave\(&use\);\n\t\t\t\treturn error;\n\t\t\t\}\n/\t\t\tj3->read_poisoned = 1;\n/' \
+    close-fail-remount close-fail-busy
+mutate close-busy-down $U 's/if \(j3_discard\(mountp, ms\) != 0\) \{\n\t\t\t\tbuf_reserve_leave\(&use\);\n\t\t\t\treturn error;\n\t\t\t\}/(void)j3_discard(mountp, ms);/' \
+    close-fail-busy
+mutate record-no-stop $U 's/if \(error != ENOMEM\)\n\t\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/' \
+    record-applied-eio
+mutate hook-fail-commits $U 's/(error = buf_flusher_hook\(j3_hook, ms, 1\);\n\tif \(error != 0\) \{\n\t\t\(void\)j3_close\(mountp, ms, )0\)/${1}1)/' \
+    open-hook-fail
+mutate append-size-kept $U 's/\tinode->i_size = old_size;\n(\n\t\/\* Zeroes)/$1/' \
+    short-append-read
+mutate append-tail-kept $U 's/if \(grows && scratch != NULL && j3_writable\(ms\)\) \{/if (grows \&\& 0 \&\& scratch != NULL \&\& j3_writable(ms)) {/' \
+    short-append-read
+mutate allocate-size-kept $U 's/\t\tinode->i_size = before;\n(\t\tif \(published\))/$1/' \
+    short-allocate-size
+mutate rename-undo-ignored $U 's/if \(restored != 0\)\n\t\t\tstop_writing\(old_directory->i_mount, "a failed rename could not be undone", restored\);/(void)restored;/' \
+    rename-undo
+
+# The pointers of a journalled volume are waited for in the cache.
+mutate map-waits $U 's/\tpast_cache = state\(mountp\)->j3\.active;/\tpast_cache = 0;/' \
+    short-map
+# A volume with no way past the cache does not wait either.
+mutate map-plain-no-wait $U 's/\tpast_cache = state\(mountp\)->j3\.active;/\tpast_cache = 1;/ or die "no match\n"; s/if \(error == ENOMEM && past_cache\)/if (error == ENOMEM \&\& state(mountp)->j3.active)/ or die "no match\n"' \
+    short-map-plain
+# The mark is not left again.
+mutate map-mark-kept $U 's/\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);/\t;/' \
+    short-map-loop
+# The mark holds for every disk, also for the one under a disk made of a file.
+mutate no-wait-any-disk $B 's/thread->buf_reserve_use->no_wait == disk/thread->buf_reserve_use->no_wait != NULL/' \
+    short-map-loop
+
+# The mark names the partition, not the disk whose lines the cache holds.
+mutate no-wait-partition $B 's/\t\tuse->no_wait = leaf;/\t\tuse->no_wait = disk;/' \
+    short-map-partition
+# A thread that does not wait looks for a line for ever.
+mutate no-wait-looks-on $B 's/\t\t\*relief = BUF_NEEDED_RELIEF_TRIES;\n/\t\t(void)relief;\n/' \
+    short-map
+# The reserve of the operation before is not gone on with.
+mutate no-wait-no-reserve $B 's/\t\tuse->reserve = use->outer->reserve;\n/\t\t;\n/' \
+    map-reserve
+# The lines taken without waiting are not counted for the operation.
+mutate no-wait-not-counted $B 's/\t\tuse->outer->taken \+= use->taken;/\t\t;/' \
+    map-reserve
+# A pointer block that cannot be read is a hole.
+mutate map-error-hole $U 's/(\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);\n)/$1\tif (error == EIO) {\n\t\t*result = 0;\n\t\treturn 0;\n\t}\n/' \
+    map-read-error
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

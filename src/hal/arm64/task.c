@@ -64,12 +64,14 @@ static volatile unsigned task_list_lock;
 static size_t task_stack_high_water;
 
 /*
- * The floating-point state a new task starts with.
+ * The floating-point state a new task or newly exec'd program starts with.
  *
- * The boot CPU captures it once, from the state the firmware left, before
- * any task is made; every task made later starts from a copy.
+ * Every byte is zero (Q0-Q31 = 0, FPCR = 0 for round-to-nearest with traps
+ * masked, FPSR = 0 with all exception flags clear), so user processes begin
+ * in a deterministic default floating-point state rather than inheriting any
+ * flags or register values left behind by firmware or the boot loader.
  */
-static uint8_t initial_fpregs[ARM64_FPREGS_SIZE] __attribute__((aligned(16)));
+static const uint8_t initial_fpregs[ARM64_FPREGS_SIZE] __attribute__((aligned(16)));
 
 /*
  * The context self-test's own stack, the two saved stack pointers and the
@@ -108,10 +110,6 @@ hal_task_create_for_init_context(
 	cpu = arm64_percpu_current();
 	if (cpu->running_task != NULL)
 		HAL_FATAL("bootstrap task established twice");
-
-	/* The boot CPU captures the floating-point state new tasks start with. */
-	if (cpu->logical_id == 0)
-		arm64_fp_save(initial_fpregs);
 
 	/* Allocates the record; a failure is the kernel's to handle. */
 	task = kernel_alloc(sizeof(*task));

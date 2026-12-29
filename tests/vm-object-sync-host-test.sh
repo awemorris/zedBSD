@@ -19,10 +19,22 @@ WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vm-object-sync.XXXXXX")}
 mkdir -p "$WORK"
 echo "work directory: $WORK"
 
+IO_C=$TREE/src/kern/block/io.c
+if [ ! -f "$IO_C" ]; then
+	IO_C=$ROOT/src/kern/block/io.c
+fi
+awk '
+/^int$/ { held = $0; next }
+held != "" && /^io_error_passes\($/ { print held; printing = 1 }
+{ held = "" }
+printing { print }
+printing && /^}/ { exit }
+' "$IO_C" > "$WORK/io-error-passes.inc"
+
 if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" -I"$ROOT/src/kern/vm" \
+    -I"$WORK" -I"$ROOT/include" -I"$ROOT/include/libc" -I"$ROOT/src" -I"$ROOT/src/kern/vm" \
     "$TREE/tests/vm-object-sync-host-test.c" -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"
 	exit 1
