@@ -176,6 +176,9 @@
  *   range-discard-gone   a disk whose medium is gone keeps everything
  *   range-discard-journal  a journal discarded at unmount keeps a neighbour's block
  *   range-discard-journal-read  and reads a disk that stopped answering once
+ *   drop-range           invalidations of ranges, against a model of the lines
+ *   drop-range-wide      the same with ranges wider than the hash table
+ *   drop-range-many      many one-block ranges of a large cache, and its time
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -197,6 +200,50 @@
 
 /* The volume as it was after its last commit, for the journal scenarios. */
 static uint8_t range_before[64U * 1024U * 1024U];
+
+/* The lines of the invalidation model, from a block of the disk, and its operations. */
+#define DROP_LINES	48U
+#define DROP_BASE	800U
+#define DROP_BLOCKS	(DROP_LINES * TEST_LINE_BLOCKS)
+#define DROP_STEPS	4000U
+
+/* The wide disk has more lines than the cache's hash table has buckets. */
+#define WIDE_BLOCKS	(1U << 20)
+#define WIDE_STORED	(DROP_BASE + DROP_BLOCKS)
+
+/* The lines a scenario reads of a disk, as many as the volume has. */
+#define MANY_LINES	16128U
+#define MANY_RANGES	2048U
+
+/* What the model knows of one line. */
+struct drop_line {
+	int cached;
+	int dirty;
+	int pinned;
+	uint8_t cache_value;
+	uint8_t disk_value;
+	struct buf *held;
+};
+
+/* The model of the lines of one disk, whose blocks from block 0 are in stored. */
+struct drop_model {
+	struct disk *disk;
+	uint8_t *stored;
+	struct drop_line lines[DROP_LINES];
+	uint64_t other_buffers;
+	uint64_t other_dirty;
+	uint32_t random;
+	int wide;
+	uint8_t value;
+	unsigned busy_answers;
+	unsigned clean_answers;
+};
+
+/* The stored blocks of the wide disk; the rest of it reads as zero. */
+static uint8_t wide_stored[WIDE_STORED * TEST_SECTOR];
+
+/* The processor time used, in microseconds on the host. */
+long clock(void);
 
 static void scenario_line_mixed(void);
 static void scenario_line_skip(void);
@@ -347,6 +394,23 @@ static void scenario_range_discard_gone(void);
 static void scenario_range_discard_journal(void);
 static void scenario_range_discard_journal_read(void);
 static void journal_lines(uint64_t *blocks);
+static void scenario_drop_range(void);
+static void scenario_drop_range_wide(void);
+static void scenario_drop_range_many(void);
+static int wide_submit(struct disk *disk, struct bio *bio);
+static void wide_move(enum bio_op op, size_t offset, uint8_t *memory, size_t bytes);
+static struct disk *wide_disk(void);
+static unsigned drop_random(struct drop_model *model, unsigned limit);
+static void drop_run(struct drop_model *model);
+static void drop_start(struct drop_model *model);
+static void drop_step(struct drop_model *model);
+static void drop_read(struct drop_model *model, unsigned line);
+static void drop_write(struct drop_model *model, unsigned line, int pinned);
+static void drop_unpin(struct drop_model *model, unsigned line);
+static void drop_hold(struct drop_model *model, unsigned line);
+static void drop_invalidate(struct drop_model *model);
+static void drop_check(struct drop_model *model);
+static void drop_end(struct drop_model *model);
 static void range_disks(struct disk **own, struct disk **before, struct disk **after);
 static void line_image(struct disk *disk, uint64_t block, uint8_t *data);
 static void given_up_lost(struct disk *disk, struct buf_left *left, uint64_t dirty);
@@ -561,7 +625,10 @@ static const struct scenario scenarios[] = {
 	{ "range-discard-bad-read", scenario_range_discard_bad_read },
 	{ "range-discard-gone", scenario_range_discard_gone },
 	{ "range-discard-journal", scenario_range_discard_journal },
-	{ "range-discard-journal-read", scenario_range_discard_journal_read }
+	{ "range-discard-journal-read", scenario_range_discard_journal_read },
+	{ "drop-range", scenario_drop_range },
+	{ "drop-range-wide", scenario_drop_range_wide },
+	{ "drop-range-many", scenario_drop_range_many }
 };
 
 /*
@@ -5477,4 +5544,448 @@ scenario_range_discard_journal_read(void)
 	volume->m_type->unmount(volume);
 	CHECK(read_requests - reads == 1);
 	read_error = 0;
+}
+
+/* The driver of the wide disk: every request succeeds. */
+static const struct disk_ops wide_ops = {
+	.submit = wide_submit
+};
+
+/* Moves the data of a request of the wide disk. */
+static int
+wide_submit(
+	struct disk *disk,
+	struct bio *bio)
+{
+	uint8_t *memory;
+	size_t offset;
+	size_t bytes;
+	size_t done;
+	size_t part;
+	uint32_t index;
+
+	(void)disk;
+	bytes = 0;
+	if (bio->b_op != BIO_FLUSH) {
+		bytes = (size_t)bio->b_block_count * TEST_SECTOR;
+		offset = (size_t)bio->b_mapped_block * TEST_SECTOR;
+		if (bio->b_pages == NULL) {
+			wide_move(bio->b_op, offset, bio->b_data, bytes);
+		} else {
+			done = 0;
+			for (index = 0; index < bio->b_page_count; index++) {
+				memory = hal_pmem_to_kernel(bio->b_pages[index]);
+				part = bytes - done;
+				if (part > KERN_PAGE_SIZE)
+					part = KERN_PAGE_SIZE;
+				wide_move(bio->b_op, offset + done, memory, part);
+				done += part;
+			}
+		}
+	}
+	bio_complete(bio, 0, bytes);
+	return 0;
+}
+
+/* Copies between memory and the wide disk, whose blocks past the stored ones read as zero. */
+static void
+wide_move(
+	enum bio_op op,
+	size_t offset,
+	uint8_t *memory,
+	size_t bytes)
+{
+	size_t stored;
+
+	if (op == BIO_WRITE) {
+		CHECK(offset + bytes <= sizeof(wide_stored));
+		kern_memcpy(wide_stored + offset, memory, bytes);
+		return;
+	}
+
+	stored = 0;
+	if (offset < sizeof(wide_stored))
+		stored = sizeof(wide_stored) - offset;
+	if (stored > bytes)
+		stored = bytes;
+	kern_memset(memory, 0, bytes);
+	if (stored != 0)
+		kern_memcpy(memory, wide_stored + offset, stored);
+}
+
+/* Makes the wide disk, which writes through the cache. */
+static struct disk *
+wide_disk(void)
+{
+	struct disk *disk;
+
+	disk = disk_alloc();
+	CHECK(disk != NULL);
+	kern_strcpy(disk->d_name, "sdb");
+	disk->d_block_size = TEST_SECTOR;
+	disk->d_block_count = WIDE_BLOCKS;
+	disk->d_max_transfer_blocks = 128;
+	disk->d_ops = &wide_ops;
+	CHECK(disk_create(disk) == 0);
+	disk->d_flags |= DISK_WRITE_CACHED;
+	return disk;
+}
+
+/* The next number of a fixed sequence, below limit. */
+static unsigned
+drop_random(
+	struct drop_model *model,
+	unsigned limit)
+{
+	model->random = model->random * 1103515245U + 12345U;
+	return (model->random >> 16) % limit;
+}
+
+/* Starts the model on a disk whose lines it covers are clean and zero. */
+static void
+drop_start(
+	struct drop_model *model)
+{
+	struct bufcache_stats stats;
+
+	kern_memset(model->stored + DROP_BASE * TEST_SECTOR, 0, DROP_BLOCKS * TEST_SECTOR);
+	CHECK(buf_sync(model->disk) == 0);
+	CHECK(buf_invalidate(model->disk, DROP_BASE, DROP_BLOCKS, BUF_INVALIDATE_DISCARD) == 0);
+	buf_get_stats(&stats);
+	model->other_buffers = stats.buffers;
+	model->other_dirty = stats.dirty_bytes;
+	model->random = 20261230U;
+}
+
+/* Reads one block of a line through the cache. */
+static void
+drop_read(
+	struct drop_model *model,
+	unsigned line)
+{
+	struct drop_line *state;
+	struct buf *buffer;
+	uint64_t block;
+	unsigned offset;
+
+	state = &model->lines[line];
+	offset = drop_random(model, TEST_LINE_BLOCKS);
+	block = DROP_BASE + (uint64_t)line * TEST_LINE_BLOCKS;
+	CHECK(buf_get(model->disk, block, &buffer) == 0);
+	if (!state->cached) {
+		state->cached = 1;
+		state->cache_value = state->disk_value;
+	}
+	CHECK(((uint8_t *)buffer->b_data)[offset * TEST_SECTOR] == state->cache_value);
+	buf_release(buffer);
+}
+
+/* Writes a whole line through the cache, pinned by the journal's tag 7 or not. */
+static void
+drop_write(
+	struct drop_model *model,
+	unsigned line,
+	int pinned)
+{
+	static uint8_t data[TEST_LINE_BLOCKS * TEST_SECTOR];
+	struct drop_line *state;
+	uint64_t block;
+
+	state = &model->lines[line];
+	block = DROP_BASE + (uint64_t)line * TEST_LINE_BLOCKS;
+	model->value = (uint8_t)(model->value % 200U + 1U);
+	kern_memset(data, model->value, sizeof(data));
+	if (pinned) {
+		CHECK(buf_write_pinned(model->disk, block, TEST_LINE_BLOCKS, data, 7) == 0);
+		state->pinned = 1;
+	} else {
+		CHECK(disk_write(model->disk, block, TEST_LINE_BLOCKS, data) == 0);
+	}
+	state->cached = 1;
+	state->dirty = 1;
+	state->cache_value = model->value;
+}
+
+/* Lets the journal's pin of a line go. */
+static void
+drop_unpin(
+	struct drop_model *model,
+	unsigned line)
+{
+	uint64_t block;
+
+	block = DROP_BASE + (uint64_t)line * TEST_LINE_BLOCKS;
+	CHECK(buf_unpin(model->disk, block, TEST_LINE_BLOCKS, 7, NULL) == 0);
+	model->lines[line].pinned = 0;
+}
+
+/* Holds a line by a reference alone, or lets a held one go. */
+static void
+drop_hold(
+	struct drop_model *model,
+	unsigned line)
+{
+	struct drop_line *state;
+	uint64_t block;
+
+	state = &model->lines[line];
+	if (state->held != NULL) {
+		buf_release(state->held);
+		state->held = NULL;
+		return;
+	}
+
+	block = DROP_BASE + (uint64_t)line * TEST_LINE_BLOCKS;
+	CHECK(buf_get(model->disk, block, &state->held) == 0);
+	state->held->b_busy = 0;
+	if (!state->cached) {
+		state->cached = 1;
+		state->cache_value = state->disk_value;
+	}
+}
+
+/* Invalidates a range and works out from the model what must come of it. */
+static void
+drop_invalidate(
+	struct drop_model *model)
+{
+	struct drop_line *state;
+	uint64_t first;
+	uint64_t count;
+	uint64_t start;
+	unsigned flags;
+	unsigned line;
+	int busy;
+	int expected;
+
+	/*
+	 * A wide range covers so many lines that one of them is nearly always
+	 * held or pinned; half the time every one is let go first.
+	 */
+	if (model->wide && drop_random(model, 2) != 0) {
+		for (line = 0; line < DROP_LINES; line++) {
+			if (model->lines[line].held != NULL)
+				drop_hold(model, line);
+			drop_unpin(model, line);
+		}
+	}
+
+	/* Chooses the range: any blocks of the lines, or all from a line on. */
+	if (model->wide) {
+		first = 0;
+		if (drop_random(model, 2) != 0)
+			first = DROP_BASE + (uint64_t)drop_random(model, DROP_LINES) * TEST_LINE_BLOCKS;
+		count = WIDE_BLOCKS - first;
+	} else {
+		first = DROP_BASE + drop_random(model, DROP_BLOCKS);
+		count = 1U + drop_random(model, 100);
+		if (first + count > DROP_BASE + DROP_BLOCKS)
+			count = DROP_BASE + DROP_BLOCKS - first;
+	}
+	flags = 0;
+	if (drop_random(model, 2) != 0)
+		flags = BUF_INVALIDATE_DISCARD;
+
+	/* Without a discard every line but a pinned one is written first. */
+	for (line = 0; line < DROP_LINES && flags == 0; line++) {
+		state = &model->lines[line];
+		if (state->cached && state->dirty && !state->pinned) {
+			state->disk_value = state->cache_value;
+			state->dirty = 0;
+		}
+	}
+
+	/* A held line stays, and without a discard a dirty one. */
+	busy = 0;
+	for (line = 0; line < DROP_LINES; line++) {
+		state = &model->lines[line];
+		start = DROP_BASE + (uint64_t)line * TEST_LINE_BLOCKS;
+		if (!state->cached || start >= first + count || start + TEST_LINE_BLOCKS <= first)
+			continue;
+		if (state->held != NULL || (flags == 0 && state->dirty)) {
+			busy = 1;
+			continue;
+		}
+		state->cached = 0;
+		state->dirty = 0;
+		state->pinned = 0;
+	}
+
+	expected = 0;
+	if (busy)
+		expected = EBUSY;
+	ANSWER(buf_invalidate(model->disk, first, count, flags), expected);
+	if (busy)
+		model->busy_answers++;
+	else
+		model->clean_answers++;
+
+	/* What the disk holds is what the model says, whether written or given up. */
+	for (line = 0; line < DROP_LINES; line++)
+		CHECK(model->stored[(DROP_BASE + (size_t)line * TEST_LINE_BLOCKS) * TEST_SECTOR] ==
+		    model->lines[line].disk_value);
+}
+
+/* Compares the cache's counts with the model's lines. */
+static void
+drop_check(
+	struct drop_model *model)
+{
+	struct bufcache_stats stats;
+	uint64_t cached;
+	uint64_t dirty;
+	unsigned line;
+
+	cached = 0;
+	dirty = 0;
+	for (line = 0; line < DROP_LINES; line++) {
+		if (model->lines[line].cached)
+			cached++;
+		if (model->lines[line].dirty)
+			dirty += TEST_LINE_BLOCKS * TEST_SECTOR;
+	}
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == model->other_buffers + cached);
+	CHECK(stats.dirty_bytes == model->other_dirty + dirty);
+}
+
+/* One operation of the sequence on a line chosen at random. */
+static void
+drop_step(
+	struct drop_model *model)
+{
+	unsigned choice;
+	unsigned line;
+
+	choice = drop_random(model, 10);
+	line = drop_random(model, DROP_LINES);
+	if (choice < 2)
+		drop_read(model, line);
+	else if (choice < 4)
+		drop_write(model, line, 0);
+	else if (choice == 4)
+		drop_write(model, line, 1);
+	else if (choice == 5)
+		drop_unpin(model, line);
+	else if (choice == 6)
+		drop_hold(model, line);
+	else
+		drop_invalidate(model);
+	drop_check(model);
+}
+
+/* Lets everything go and sees every line written and dropped. */
+static void
+drop_end(
+	struct drop_model *model)
+{
+	unsigned line;
+
+	for (line = 0; line < DROP_LINES; line++) {
+		if (model->lines[line].held != NULL)
+			drop_hold(model, line);
+		drop_unpin(model, line);
+	}
+	ANSWER(buf_invalidate(model->disk, DROP_BASE, DROP_BLOCKS, 0), 0);
+	for (line = 0; line < DROP_LINES; line++) {
+		if (model->lines[line].dirty)
+			model->lines[line].disk_value = model->lines[line].cache_value;
+		model->lines[line].cached = 0;
+		model->lines[line].dirty = 0;
+		CHECK(model->stored[(DROP_BASE + (size_t)line * TEST_LINE_BLOCKS) * TEST_SECTOR] ==
+		    model->lines[line].disk_value);
+	}
+	drop_check(model);
+}
+
+/* Runs the whole sequence. */
+static void
+drop_run(
+	struct drop_model *model)
+{
+	unsigned step;
+
+	drop_start(model);
+	for (step = 0; step < DROP_STEPS; step++)
+		drop_step(model);
+	drop_end(model);
+	printf("invalidations: %u busy, %u clean\n", model->busy_answers, model->clean_answers);
+	CHECK(model->busy_answers > 100 && model->clean_answers > 100);
+}
+
+/* Ranges that begin and end anywhere in the lines. */
+static void
+scenario_drop_range(void)
+{
+	static struct drop_model model;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	model.disk = volume_disk;
+	model.stored = image;
+	drop_run(&model);
+}
+
+/* Ranges from the start of the disk, or from a line of it, to its end. */
+static void
+scenario_drop_range_wide(void)
+{
+	static struct drop_model model;
+
+	model.disk = wide_disk();
+	model.stored = wide_stored;
+	model.wide = 1;
+	drop_run(&model);
+}
+
+/* One-block ranges of a cache that holds a whole volume, and the whole of it. */
+static void
+scenario_drop_range_many(void)
+{
+	struct bufcache_stats stats;
+	struct disk *wide;
+	struct buf *buffer;
+	uint64_t before;
+	long began;
+	long ranges;
+	long whole;
+	unsigned n;
+
+	CHECK(buf_set_max_bytes(128U * 1024U * 1024U) == 0);
+	CHECK(image_bytes / (TEST_LINE_BLOCKS * TEST_SECTOR) == MANY_LINES);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+	buf_get_stats(&stats);
+	before = stats.buffers;
+
+	/* Every line of the volume, then every other one of the first 4096 is dropped. */
+	for (n = 0; n < MANY_LINES; n++) {
+		CHECK(buf_get(volume_disk, (uint64_t)n * TEST_LINE_BLOCKS, &buffer) == 0);
+		buf_release(buffer);
+	}
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == before + MANY_LINES);
+	began = clock();
+	for (n = 0; n < MANY_RANGES; n++)
+		CHECK(buf_invalidate(volume_disk, (uint64_t)n * 2U * TEST_LINE_BLOCKS, 1,
+		    BUF_INVALIDATE_DISCARD) == 0);
+	ranges = clock() - began;
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == before + MANY_LINES - MANY_RANGES);
+	began = clock();
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+	whole = clock() - began;
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == before);
+	printf("%u one-block ranges %ld us, the rest of the disk %ld us\n", MANY_RANGES, ranges, whole);
+
+	/* The wide disk's lines share buckets of the hash table. */
+	wide = wide_disk();
+	for (n = 0; n < MANY_LINES; n++) {
+		CHECK(buf_get(wide, (uint64_t)n * TEST_LINE_BLOCKS, &buffer) == 0);
+		buf_release(buffer);
+	}
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == before + MANY_LINES);
+	ANSWER(buf_invalidate_disk(wide, 0), 0);
+	buf_get_stats(&stats);
+	CHECK(stats.buffers == before);
 }
