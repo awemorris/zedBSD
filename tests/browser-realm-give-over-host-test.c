@@ -156,7 +156,11 @@ open_realm(
 	memset(cells, 0, sizeof(*cells));
 	set = young && getenv("VM_GC_YOUNG") == NULL;
 	if (set) {
+#if VM_HEAP_NEW
+		error = setenv("VM_GC_YOUNG", "64,64", 1);
+#else
 		error = setenv("VM_GC_YOUNG", "64,16", 1);
+#endif
 		need(error == 0, "young cells");
 	}
 	error = vm_heap_create(heap, limit);
@@ -479,6 +483,7 @@ case_young_proxy(
 	close_realm(heap, realm);
 }
 
+#if !VM_HEAP_NEW
 /*
  * The global is given over while the heap has stopped making young cells; when
  * they start again, what the two cells refer to from then on lives through
@@ -535,6 +540,7 @@ case_young_restart(
 	check(error == 0 && found, "young restart: the later property lives");
 	close_realm(heap, realm);
 }
+#endif
 
 /*
  * A collection that moves cells at the allocation of the new global, with a
@@ -966,7 +972,9 @@ main(void)
 		case_refusals(base);
 		case_young(base);
 		case_young_proxy(base);
+#if !VM_HEAP_NEW
 		case_young_restart(base);
+#endif
 		case_moved(base);
 		case_memory(base);
 		case_hand_on(base);

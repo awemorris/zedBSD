@@ -335,17 +335,20 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_image_bitmap_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
+static int window_script_run(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
     struct wb_units *made, int *string);
-static int window_script_classic(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
-static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
+static int window_script_classic(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
+static int window_checkpoint_run(struct vm_cover cover, struct bind_window *window);
+#if VM_HEAP_NEW
+static void window_callback_end(struct vm_cover cover, struct bind_window *window);
+#endif
+static int window_run_source(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url, int disclosure);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
+static int window_make_interface(struct bind_window *window, int index, const vm_value *constructors);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
 static int window_console_write(struct vm_realm *realm, int level, const vm_value *args, unsigned count, vm_value *result);
@@ -1442,6 +1445,15 @@ bind_window_update_ready_state(
 	struct bind_window *window,
 	const char *state)
 {
+	return bind_window_update_ready_state_covered(VM_COVER_NONE, window, state);
+}
+
+int
+bind_window_update_ready_state_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const char *state)
+{
 	int canceled;
 	int status;
 
@@ -1457,7 +1469,7 @@ bind_window_update_ready_state(
 		bind_performance_moment(window, BIND_MOMENT_DOM_COMPLETE);
 
 	/* The change is heard at the document. */
-	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
+	status = bind_fire_event_covered(cover, window, &window->document->node, "readystatechange", 0, &canceled);
 	if (status != 0)
 		return status;
 
@@ -1473,12 +1485,20 @@ int
 bind_fire_dom_content_loaded(
 	struct bind_window *window)
 {
+	return bind_fire_dom_content_loaded_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_fire_dom_content_loaded_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int canceled;
 	int status;
 
 	/* The dispatch between its two moments; the second is kept even when a listener fails. */
 	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_START);
-	status = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	status = bind_fire_event_covered(cover, window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_END);
 
 	/* Succeeded when the dispatch did. */
@@ -1493,6 +1513,14 @@ int
 bind_fire_window_load(
 	struct bind_window *window)
 {
+	return bind_fire_window_load_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_fire_window_load_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int canceled;
 	int status;
 	int loaded;
@@ -1504,7 +1532,7 @@ bind_fire_window_load(
 
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
-	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
+	status = bind_fire_event_covered(cover, window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	loaded = bind_performance_loaded(window);
 
 	/* The dispatch's failure comes first. */
@@ -1524,18 +1552,19 @@ window_fire_svg_loads(
 	struct dom_document *document;
 	struct dom_node *node;
 	struct dom_node *above;
-	struct vm_object *found;
+	struct vm_object *made;
+	vm_value found;
 	size_t index;
+	size_t mark;
 	int canceled;
 	int heard;
 	int status;
 
 	/* The elements are gathered before any listener changes the tree; the array keeps them. */
 	document = window->document;
-	found = NULL;
-	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&found);
-	if (status != 0)
-		return status;
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &found);
+	status = 0;
 	for (node = document->node.first_child; status == 0 && node != NULL; node = dom_shadow_following(node, &document->node)) {
 		above = node->parent;
 		if (!dom_element_is(node, DOM_NS_SVG, DOM_TAG_SVG) || (above->type == DOM_ELEMENT &&
@@ -1549,20 +1578,30 @@ window_fire_svg_loads(
 			for (index = 0; !heard && listeners != NULL && index < listeners->count; index++)
 				heard = (above == node || listeners->items[index].capture) && vm_string_equal_ascii(listeners->items[index].type, "load");
 		}
-		if (heard && found == NULL)
-			found = vm_array_create(window->realm->heap, window->realm->array_prototype);
-		if (heard)
-			status = found == NULL ? ENOMEM : bind_array_push_node(window, found, node);
+		if (heard && found == VM_VALUE_UNDEFINED) {
+			made = vm_array_create(window->realm->heap, window->realm->array_prototype);
+			if (made == NULL)
+				status = ENOMEM;
+			else
+				found = vm_value_cell(made);
+		}
+		if (heard && status == 0)
+			status = bind_array_push_node(window, vm_object_of(found), node);
 	}
 
 	/* Each hears it, unless a listener before took it or the document away. */
-	for (index = 0; status == 0 && found != NULL && index < vm_object_now(found)->length && !window->detached && window->document == document; index++) {
-		node = bind_node_of(vm_object_elements(vm_object_now(found))[index]);
+	for (index = 0; status == 0 && found != VM_VALUE_UNDEFINED && index < vm_object_of(found)->length && !window->detached && window->document == document; index++) {
+		node = bind_node_of(vm_object_elements(vm_object_of(found))[index]);
 		if (dom_is_connected(node) && node->document == document)
 			status = bind_fire_event(window, node, "load", 0, &canceled);
 	}
-	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&found);
-	return status;
+
+	/* Reports any collection or dispatch failure after releasing the array pin. */
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: every matching SVG element heard its load event. */
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -1632,10 +1671,21 @@ bind_run_script(
 	size_t length,
 	const char *name)
 {
+	return bind_run_script_covered(VM_COVER_NONE, window, source, length, name);
+}
+
+int
+bind_run_script_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name)
+{
 	int status;
 
 	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
-	status = bind_run_script_source(window, source, length, name, 1, 0);
+	status = bind_run_script_source_covered(cover, window, source, length, name, 1, 0);
 	if (status != 0)
 		return status;
 
@@ -1661,10 +1711,23 @@ bind_run_script_source(
 	int known_inline,
 	int trusted)
 {
+	return bind_run_script_source_covered(VM_COVER_NONE, window, source, length, name, known_inline, trusted);
+}
+
+int
+bind_run_script_source_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted)
+{
 	int status;
 
 	/* A source of its own: its places count from its first character. */
-	status = bind_run_script_at(window, source, length, name, known_inline, trusted, 1U, 1U);
+	status = bind_run_script_at_covered(cover, window, source, length, name, known_inline, trusted, 1U, 1U);
 	return status;
 }
 
@@ -1684,10 +1747,25 @@ bind_run_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	return bind_run_script_at_covered(VM_COVER_NONE, window, source, length, name, known_inline, trusted, line, column);
+}
+
+int
+bind_run_script_at_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted,
+	uint32_t line,
+	uint32_t column)
+{
 	int status;
 
 	/* Its completion value is not wanted. */
-	status = window_script_classic(window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
+	status = window_script_classic(cover, window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
 	return status;
 }
 
@@ -1706,13 +1784,14 @@ bind_run_script_made(
 {
 	int status;
 
-	status = window_script_classic(window, source, length, name, 1, 0, 1U, 1U, made, string);
+	status = window_script_classic(VM_COVER_NONE, window, source, length, name, 1, 0, 1U, 1U, made, string);
 	return status;
 }
 
 /* Carries out bind_run_script_at and bind_run_script_made: the sandbox's check, then the script and its checkpoint in a unit. */
 static int
 window_script_classic(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -1739,7 +1818,7 @@ window_script_classic(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
+	status = window_script_run(cover, window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1794,7 +1873,7 @@ bind_inline_source_flagged(
 		wb_buffer_release(&text);
 		return status;
 	}
-	url = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	url = vm_string_fixed_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 	if (url == NULL)
 		return ENOMEM;
@@ -1806,7 +1885,7 @@ bind_inline_source_flagged(
 		status = vm_heap_add_root(window->realm->heap, &root);
 		if (status != 0)
 			return status;
-		base = vm_string_from_utf8(window->realm->heap, base_text, strlen(base_text));
+		base = vm_string_fixed_utf8(window->realm->heap, base_text, strlen(base_text));
 		vm_heap_remove_root(window->realm->heap, &root);
 		if (base == NULL)
 			return ENOMEM;
@@ -1840,6 +1919,19 @@ bind_run_script_external(
 	int trusted,
 	int disclosure)
 {
+	return bind_run_script_external_covered(VM_COVER_NONE, window, source, length, url, trusted, disclosure);
+}
+
+int
+bind_run_script_external_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *url,
+	int trusted,
+	int disclosure)
+{
 	void *unit;
 	int status;
 
@@ -1849,7 +1941,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
+	status = window_script_run(cover, window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1875,6 +1967,18 @@ bind_run_script_prepared(
 	int trusted,
 	int disclosure)
 {
+	return bind_run_script_prepared_covered(VM_COVER_NONE, window, prepared, url, trusted, disclosure);
+}
+
+int
+bind_run_script_prepared_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct js_prepared *prepared,
+	const char *url,
+	int trusted,
+	int disclosure)
+{
 	void *unit;
 	int status;
 
@@ -1884,7 +1988,7 @@ bind_run_script_prepared(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
+	status = window_script_run(cover, window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1898,6 +2002,7 @@ bind_run_script_prepared(
 /* Runs a classic script's source text, or the script prepared ahead from it (NULL for none), and its checkpoint (bind_run_script_source), inside its unit. */
 static int
 window_script_run(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -1922,7 +2027,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
+	status = window_run_source(cover, window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
 
 	/* A string the script ended with is copied at once, before anything can collect it. */
 	if (status == 0 && made != NULL && vm_value_is_string(completion)) {
@@ -1957,7 +2062,7 @@ window_script_run(
 		window_report_internal(window, status, name);
 
 	/* The microtasks the script queued. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -2011,6 +2116,14 @@ int
 bind_checkpoint(
 	struct bind_window *window)
 {
+	return bind_checkpoint_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_checkpoint_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	struct bind_window *walk;
 	void *unit;
 	int depth;
@@ -2018,7 +2131,7 @@ bind_checkpoint(
 
 	/* The checkpoint is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_checkpoint_run(window);
+	status = window_checkpoint_run(cover, window);
 	bind_unit_end(unit);
 
 	/* A script that changed the document moves what an observer watches: its own, and the ones of the frames above it (their roots or targets may be in it). */
@@ -2032,6 +2145,11 @@ bind_checkpoint(
 		window->frames_generation = window->document->generation;
 		window->host.frames_note(window->host.context, window, BIND_FRAMES_CHANGED);
 	}
+
+#if VM_HEAP_NEW
+	/* The heap hears of the end of every callback. */
+	window_callback_end(cover, window);
+#endif
 
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
@@ -2071,12 +2189,49 @@ bind_unit_end(
 	vm_agent_unit_end(unit);
 }
 
+#if VM_HEAP_NEW
+/*
+ * Tells the heap that a callback and its microtasks have ended, when it was
+ * the outermost one.  The heap alone decides what there is to collect.
+ */
+static void
+window_callback_end(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	struct vm_heap *heap;
+	vm_value kept_realm;
+	unsigned depth;
+	size_t mark;
+	int running;
+
+	/* A script around the callback goes on, or the microtasks do. */
+	heap = window->realm->heap;
+	depth = vm_script_depth(heap);
+	running = vm_jobs_running(heap);
+	if (depth != 0U || running)
+		return;
+
+	/* The caller goes on with the window, which a script may have detached. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	vm_heap_callback_end(heap, cover);
+	vm_pin_leave(heap, mark);
+}
+#endif
+
 /* Runs a microtask checkpoint (bind_checkpoint), inside its unit. */
 static int
 window_checkpoint_run(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
+	struct vm_agent *agent;
+	struct vm_segment_call call;
 	struct vm_cell *realm_root;
+	int covered;
 	int registered;
 	int status;
 
@@ -2109,7 +2264,7 @@ window_checkpoint_run(
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
 	if (status == 0)
-		status = vm_run_jobs(window->realm, window_report_job, window_report_job_failure, window);
+		status = vm_run_jobs_covered(cover, window->realm, window_report_job, window_report_job_failure, window);
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
 	bind_mutation_dropped(window, 1);
@@ -2122,8 +2277,16 @@ window_checkpoint_run(
 	if (status == 0 &&
 	    !window->detached &&
 	    vm_script_depth(window->realm->heap) == 0 &&
-	    window->host.checkpoint != NULL)
+	    window->host.checkpoint != NULL) {
+		/* An uncovered checkpoint must keep host work from beginning a fresh covered task beneath unrooted callers. */
+		agent = vm_heap_agent(window->realm->heap);
+		covered = vm_cover_holds(agent, cover);
+		if (!covered)
+			vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 		status = window->host.checkpoint(window->host.context);
+		if (!covered)
+			vm_segment_leave(agent, &call);
+	}
 
 cleanup:
 	/* Every failure releases the same managed-owner edge. */
@@ -2272,7 +2435,7 @@ bind_report_exception_at(
 		goto leave;
 	if (bind_document_url(window->document, 0, &filename) != 0)
 		goto cleanup;
-	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	url = vm_string_fixed_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
 	if (url == NULL)
 		goto cleanup;
 	root = &url->cell;
@@ -2325,7 +2488,7 @@ bind_report_message(
 		goto release;
 	if (bind_document_url(window->document, 0, &filename) != 0)
 		goto cleanup;
-	url = vm_string_from_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
+	url = vm_string_fixed_utf8(realm->heap, wb_buffer_string(&filename), filename.length);
 	if (url == NULL)
 		goto cleanup;
 	root = &url->cell;
@@ -2685,7 +2848,7 @@ window_document_base(
 	}
 
 	/* The string. */
-	*base = vm_string_from_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
+	*base = vm_string_fixed_utf8(window->realm->heap, wb_buffer_string(&text), text.length);
 	wb_buffer_release(&text);
 	if (*base == NULL)
 		return ENOMEM;
@@ -2704,6 +2867,7 @@ window_document_base(
  */
 static int
 window_run_source(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -2718,6 +2882,8 @@ window_run_source(
 {
 	struct js_syntax_error syntax;
 	vm_value metadata;
+	vm_value callee;
+	vm_value this_value;
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_script_source *origin;
@@ -2728,6 +2894,7 @@ window_run_source(
 	struct wb_buffer document_url;
 	const char *text;
 	uint32_t flags;
+	size_t mark;
 	unsigned index;
 	unsigned registered;
 	int status;
@@ -2773,8 +2940,8 @@ window_run_source(
 		if (trusted)
 			flags |= VM_SOURCE_CSP_TRUSTED;
 
-		/* The newborn metadata remains rooted while it is attached; its URL is copied into managed storage first. */
-		filename = vm_string_from_utf8(realm->heap, text, strlen(text));
+		/* The newborn metadata remains rooted while it is attached; its URL is copied into fixed storage first. */
+		filename = vm_string_fixed_utf8(realm->heap, text, strlen(text));
 		if (filename == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -2820,8 +2987,14 @@ window_run_source(
 	vm_function_now(function)->source = metadata;
 	vm_heap_barrier_value(realm->heap, &vm_function_now(function)->object.cell, metadata);
 
-	/* Classic top-level this remains the real Window global. */
-	status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, completion);
+	/* Classic top-level this remains the real Window global, in pinned locals for covered call. */
+	mark = vm_pin_enter(realm->heap);
+	callee = vm_value_cell(function);
+	this_value = vm_value_cell(realm->global);
+	vm_pin_argument(realm->heap, &callee);
+	vm_pin_argument(realm->heap, &this_value);
+	status = vm_function_call_covered(cover, realm, &callee, &this_value, NULL, 0, completion);
+	vm_pin_leave(realm->heap, mark);
 
 cleanup:
 	/* Both a completed execution and an early parse/compile/allocation failure release temporary owners. */
@@ -3222,49 +3395,59 @@ int
 bind_window_install(
 	struct bind_window *window)
 {
-	struct vm_function *constructors[BIND_INTERFACES];
+	vm_value constructors;
+	struct vm_object *made;
 	struct vm_object *properties;
 	struct vm_object *global;
 	struct vm_object *anchor;
 	size_t name;
+	size_t mark;
 	int index;
 	int error;
 
 	/* The interfaces' prototypes take values made later, so the realm has their maker first. */
 	bind_surface_begin(window->realm);
 
+	/* An array, which no script sees, keeps the interface objects by their index until the window's own tables are made. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &constructors);
+	error = bind_array_create(window->realm, &made);
+	if (error != 0)
+		return vm_pin_return(window->realm->heap, mark, error);
+	constructors = vm_value_cell(made);
+
 	/* The interfaces, parents first. */
 	for (index = 0; index < BIND_INTERFACES; index++) {
-		error = window_make_interface(window, index, constructors);
+		error = window_make_interface(window, index, &constructors);
 		if (error != 0)
-			return error;
+			return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* The isTrusted accessor each event has of its own. */
 	error = bind_event_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The global object is a Window, whose prototype chain passes through the WindowProperties object. */
 	properties = vm_object_create(window->realm->heap, window->prototypes[BIND_EVENT_TARGET]);
 	if (properties == NULL)
-		return ENOMEM;
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	vm_object_put_prototype(window->realm->heap, vm_object_now(window->prototypes[BIND_WINDOW]), properties);
 	error = bind_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 	vm_object_put_prototype(window->realm->heap, vm_object_now(window->realm->global), window->prototypes[BIND_WINDOW]);
 
 	/* Its own properties: window, self, document and the console. */
 	error = window_define_globals(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The attributes a page may replace. */
 	for (name = 0; name < sizeof(window_replaceable_names) / sizeof(window_replaceable_names[0]); name++) {
 		error = window_make_replaceable(window->realm, window_replaceable_names[name]);
 		if (error != 0)
-			return error;
+			return vm_pin_return(window->realm->heap, mark, error);
 	}
 
 	/* The global object can find its owning realm during live named lookup. */
@@ -3280,25 +3463,25 @@ bind_window_install(
 	global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
 
 	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
-	error = bind_surface_install(window, constructors);
+	error = bind_surface_install(window, &constructors);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* DOMRect inherits from DOMRectReadOnly, which the table made at once. */
-	error = bind_geometry_inherit(window, constructors);
+	error = bind_geometry_inherit(window, &constructors);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
 	error = bind_subtle_install(window);
 	if (error != 0)
-		return error;
+		return vm_pin_return(window->realm->heap, mark, error);
 
 	/* The global object and the prototypes grew as they were filled. */
 	vm_realm_follow(window->realm);
 
 	/* Succeeded: the window is installed. */
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /*
@@ -3316,9 +3499,13 @@ window_named_get_own(
 	struct vm_realm *realm;
 	struct bind_window *window;
 	struct vm_string *name;
-	struct vm_function *getter;
 	struct vm_function *setter;
+	struct vm_function *made;
 	struct vm_accessor *accessor;
+	vm_value object_value;
+	vm_value getter;
+	size_t mark;
+	int indexed;
 	int found;
 	int hidden;
 	int status;
@@ -3326,91 +3513,104 @@ window_named_get_own(
 	/* The object in use: the caller may have one that was replaced. */
 	object = vm_object_now(object);
 
-	if (vm_value_is_int32(key) && vm_value_as_int32(key) >= 0 && vm_value_is_cell(object->internal)) {
-		realm = (struct vm_realm *)vm_value_as_cell(object->internal);
-		window = bind_window_of(realm);
-		if (window == NULL || window->detached || window->document == NULL)
+	/* Only an index and a name can stand for anything of the document. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	indexed = vm_value_is_int32(key) && vm_value_as_int32(key) >= 0;
+	name = NULL;
+	if (!indexed) {
+		if (!vm_value_is_string(key))
+			return 0;
+		name = (struct vm_string *)vm_value_as_cell(key);
+		if (name->length == 0U)
 			return 0;
 
-		/* An index past the frames may be the id or the name of an element: its property is as a name's is. */
-		if ((unsigned)vm_value_as_int32(key) >= bind_window_frame_count(window)) {
-			found = bind_window_named_items(window, key, &property->temporary);
-			if (found <= 0)
-				return found;
-			hidden = window_named_hidden(object, key);
-			if (hidden)
-				return 0;
-			property->holder = object;
-			property->value = &property->temporary;
-			property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
-			return 1;
-		}
-
-		/* The stack the collector scans keeps the new cells until the caller's property does. */
-		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &getter);
-		if (status != 0)
-			return -status;
-		getter->data = key;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
-		if (accessor == NULL)
-			return -ENOMEM;
-		property->temporary = vm_value_cell(accessor);
-		property->holder = object;
-		property->value = &property->temporary;
-		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-		return 1;
+		/* A stored property of the window comes first. */
+		found = vm_object_get_own_ordinary(object, key, property);
+		if (found != 0)
+			return found < 0 ? found : 0;
 	}
-	if (!vm_value_is_string(key) || !vm_value_is_cell(vm_object_now(object)->internal))
-		return 0;
-	name = (struct vm_string *)vm_value_as_cell(key);
-	if (name->length == 0U)
-		return 0;
-	found = vm_object_get_own_ordinary(object, key, property);
-	if (found != 0)
-		return found < 0 ? found : 0;
 
-	realm = (struct vm_realm *)vm_value_as_cell(vm_object_now(object)->internal);
+	/* The window, while it shows a document. */
+	object = vm_object_now(object);
+	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 	window = bind_window_of(realm);
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 
-	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
-	if (bind_window_frame_named(window, name) != NULL) {
-		hidden = window_named_hidden(object, key);
-		if (hidden)
-			return 0;
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+	vm_pin_argument(realm->heap, &key);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(realm->heap, &object_value);
 
-		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
-		if (status != 0)
-			return -status;
-		getter->data = key;
-		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
-		if (status != 0)
-			return -status;
-		setter->data = key;
-		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+	/* Nothing is found yet: what the look at the stored properties left goes. */
+	property->holder = NULL;
+	property->value = NULL;
+
+	/* An index of a frame is an accessor that finds the frame's window (one past the frames may be the id or the name of an element, as a name is). */
+	if (indexed && (unsigned)vm_value_as_int32(key) < bind_window_frame_count(window)) {
+		status = js_builtin_function(realm, "", 0, window_frame_get, NULL, &made);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		getter = vm_value_cell(made);
+		made->data = key;
+		accessor = vm_accessor_create(realm->heap, getter, VM_VALUE_UNDEFINED);
 		if (accessor == NULL)
-			return -ENOMEM;
+			return vm_pin_return(realm->heap, mark, -ENOMEM);
 		property->temporary = vm_value_cell(accessor);
-		property->holder = object;
+		property->holder = vm_object_of(object_value);
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+		return vm_pin_return(realm->heap, mark, 1);
+	}
+
+	/* A frame of the name comes before an element of it; it is an accessor, for the frame's window may take a context made now. */
+	if (!indexed && bind_window_frame_named(window, name) != NULL) {
+		hidden = window_named_hidden(vm_object_of(object_value), key);
+		if (hidden)
+			return vm_pin_return(realm->heap, mark, 0);
+
+		/* The two functions, which know the name. */
+		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &made);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		getter = vm_value_cell(made);
+		made->data = key;
+		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
+		if (status != 0) {
+			status = -status;
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		setter->data = key;
+		accessor = vm_accessor_create(realm->heap, getter, vm_value_cell(setter));
+		if (accessor == NULL)
+			return vm_pin_return(realm->heap, mark, -ENOMEM);
+		property->temporary = vm_value_cell(accessor);
+		property->holder = vm_object_of(object_value);
 		property->value = &property->temporary;
 		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE;
-		return 1;
+		return vm_pin_return(realm->heap, mark, 1);
 	}
 
 	/* The elements that have the name, as an element or a list of several. */
 	found = bind_window_named_items(window, key, &property->temporary);
 	if (found <= 0)
-		return found;
-	hidden = window_named_hidden(object, key);
+		return vm_pin_return(realm->heap, mark, found);
+	hidden = window_named_hidden(vm_object_of(object_value), key);
 	if (hidden)
-		return 0;
+		return vm_pin_return(realm->heap, mark, 0);
 
 	/* Succeeded: the window holds it as a property a page may write over. */
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(realm->heap, mark, 1);
 }
 
 /* Tells whether a prototype of the window has a property of the key; nothing of the page runs. */
@@ -3924,7 +4124,7 @@ static int
 window_make_interface(
 	struct bind_window *window,
 	int index,
-	struct vm_function **constructors)
+	const vm_value *constructors)
 {
 	const struct bind_interface *table;
 	const struct bind_attribute *attribute;
@@ -4029,11 +4229,13 @@ window_make_interface(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	constructor = vm_value_cell(made);
-	constructors[index] = vm_function_of(constructor);
+	error = vm_object_define(realm->heap, vm_object_of(*constructors), vm_value_int32((int32_t)index), constructor, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The interface object inherits from its parent's (Object.getPrototypeOf(HTMLElement) is Element). */
 	if (table->parent != BIND_NO_PARENT) {
-		vm_object_put_prototype(realm->heap, &vm_function_now(vm_function_of(constructor))->object, &constructors[table->parent]->object);
+		vm_object_put_prototype(realm->heap, vm_object_of(constructor), vm_object_of(vm_object_elements(vm_object_of(*constructors))[table->parent]));
 	}
 
 	/* The constants, on both the interface object and the prototype. */
@@ -4763,7 +4965,7 @@ bind_window_post(
 		status = 0;
 		goto cleanup;
 	}
-	origin = vm_string_from_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
+	origin = vm_string_fixed_utf8(realm->heap, window->origin.text, strlen(window->origin.text));
 	if (origin == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -4788,7 +4990,7 @@ bind_window_post(
 	/* The event names the sender's origin and its global. */
 	event->origin = origin;
 	if (sender != window) {
-		event->origin = vm_string_from_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
+		event->origin = vm_string_fixed_utf8(realm->heap, sender->origin.text, strlen(sender->origin.text));
 		if (event->origin == NULL) {
 			status = ENOMEM;
 			goto cleanup;
@@ -4804,14 +5006,12 @@ bind_window_post(
 	event->trusted = 1;
 
 	/* The ports transferred with the message (the second argument's transfer list, or the options' transfer). */
-	if (copied) {
-		event->ports = message_ports;
-	} else {
-		status = window_message_ports(realm, window->realm, list, &event->ports);
+	if (!copied) {
+		status = window_message_ports(realm, window->realm, list, &message_ports);
+		if (status != 0)
+			goto cleanup;
 	}
-	vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
-	if (status != 0)
-		goto cleanup;
+	vm_write(realm->heap, &event->cell, &event->ports, message_ports);
 
 	/* A zero-delay timer supplies the task boundary and keeps the event alive. */
 	deliver = vm_function_create_native(window->realm, "deliver message", 0, window_deliver_message);
@@ -5137,6 +5337,7 @@ window_trace(
 	vm_heap_visit(heap, &window->composition_range);
 	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->highlight_hook);
+	bind_highlights_trace(heap, window);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

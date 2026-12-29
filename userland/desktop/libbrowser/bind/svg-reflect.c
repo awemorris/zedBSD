@@ -417,7 +417,7 @@ bind_svg_reflect_write(
 	name = vm_atom_from_ascii(heap, state->attribute);
 	if (name == NULL)
 		return ENOMEM;
-	value = vm_string_from_utf8(heap, text, strlen(text));
+	value = vm_string_fixed_utf8(heap, text, strlen(text));
 	if (value == NULL)
 		return ENOMEM;
 

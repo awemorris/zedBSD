@@ -32,6 +32,7 @@ struct expr_reference {
 static const uint16_t expr_no_name[1] = { 0 };
 
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static vm_value expr_bigint_value(struct vm_heap *heap, const char *digits, size_t count, int radix, int *error);
 static void expr_function(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -2061,7 +2062,7 @@ expr_property_key(
 	struct js_function_compiler *fc,
 	const struct js_node *key)
 {
-	vm_value property_key;
+	vm_key property_key;
 	const uint16_t *numeral;
 	uint32_t constant;
 	size_t length;
@@ -2082,7 +2083,7 @@ expr_property_key(
 		return constant;
 	}
 
-	/* A number is its string's key. */
+	/* A number is its string's key, which never moves and needs no pin. */
 	if (key->kind != JS_NODE_NUMBER)
 		js_compile_unsupported(fc->compiler, key, "this kind of property key");
 	status = vm_to_key(fc->compiler->realm, vm_value_number(key->number), &property_key);
@@ -3999,6 +4000,34 @@ expr_unsupported(
 	js_compile_unsupported(fc->compiler, node, what);
 }
 
+/* Allocates a BigInt constant's value while keeping its pin outside compiler longjmp paths. */
+static vm_value
+expr_bigint_value(
+	struct vm_heap *heap,
+	const char *digits,
+	size_t count,
+	int radix,
+	int *error)
+{
+	vm_value value;
+	size_t mark;
+	int status;
+
+	/* Keeps the result slot registered while BigInt allocation may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	status = vm_bigint_from_digits(heap, digits, count, radix, 0, &value);
+	*error = status;
+	if (status != 0) {
+		vm_pin_leave(heap, mark);
+		return VM_VALUE_EMPTY;
+	}
+
+	/* Succeeded: returns the new BigInt before any further collection can run. */
+	vm_pin_leave(heap, mark);
+	return value;
+}
+
 /* Loads a BigInt literal: its digits (a 0x, 0o or 0b prefix, separators, the final n) become a BigInt constant. */
 static void
 expr_bigint(
@@ -4041,7 +4070,9 @@ expr_bigint(
 			continue;
 		digits[count++] = (char)node->text[index];
 	}
-	error = vm_bigint_from_digits(fc->compiler->realm->heap, digits, count, radix, 0, &value);
+
+	/* Allocates the BigInt value without pinning inside this longjmp-capable function. */
+	value = expr_bigint_value(fc->compiler->realm->heap, digits, count, radix, &error);
 	if (error == VM_TERMINATED) {
 		/* The task was asked to end: the compile stops with that, not as out of memory. */
 		fc->compiler->status = VM_TERMINATED;

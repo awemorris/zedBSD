@@ -60,14 +60,7 @@ spread_iterator_cast(
 	return (struct spread_iterator *)(void *)vm_value_as_cell(value);
 }
 
-/* The native argument buffer and the count already returned by indexed getters. */
-struct spread_call_args {
-	vm_value *values;
-	uint32_t filled;
-};
-
 static void spread_iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void spread_call_args_trace(struct vm_heap *heap, void *context);
 static int spread_length(struct vm_realm *realm, vm_value source, uint32_t *length);
 static int spread_iterable(vm_value value);
 static int spread_is_builtin(struct vm_realm *realm, vm_value value, vm_value method);
@@ -82,7 +75,6 @@ static const struct vm_cell_type spread_iterator_type = {
 };
 
 static int spread_copy(struct vm_realm *realm, struct vm_object *target, vm_value source, vm_value excluded);
-static void spread_trace_keys(struct vm_heap *heap, void *context);
 
 /*
  * Gets the iterator of a for await loop (GetIterator with the async kind):
@@ -237,9 +229,11 @@ vm_iter_start_method(
 	vm_value method,
 	vm_value *iterator)
 {
-	struct spread_iterator *state;
+	struct spread_iterator *created;
+	vm_value state;
 	struct vm_cell *roots[4];
 	vm_value made;
+	vm_value next;
 	vm_value key;
 	uint32_t length;
 	unsigned index;
@@ -255,6 +249,8 @@ vm_iter_start_method(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
 	vm_pin_argument(realm->heap, &method);
+	vm_pin_local(realm->heap, &next);
+	vm_pin_local(realm->heap, &state);
 	vm_pin_argument(realm->heap, &value);
 
 	/* Retain the collectible realm, direct input, method and unpublished state. */
@@ -283,20 +279,21 @@ vm_iter_start_method(
 		roots[2] = vm_value_as_cell(method);
 
 	/* The state, from the first element. */
-	state = vm_heap_alloc(realm->heap, &spread_iterator_type, sizeof(*state));
-	if (state == NULL) {
+	created = vm_heap_alloc(realm->heap, &spread_iterator_type, sizeof(*created));
+	if (created == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
 	/* Protect the newborn before any user iterator method can run. */
-	roots[3] = &state->cell;
-	state->source = value;
-	state->iterator = VM_VALUE_UNDEFINED;
-	state->next = VM_VALUE_UNDEFINED;
-	state->index = 0;
-	state->done = 0;
-	state->protocol = 0;
+	created->source = value;
+	created->iterator = VM_VALUE_UNDEFINED;
+	created->next = VM_VALUE_UNDEFINED;
+	created->index = 0;
+	created->done = 0;
+	created->protocol = 0;
+	state = vm_value_cell(created);
+	roots[3] = vm_value_as_cell(state);
 
 	/* A value iterated by the built-in iteration needs nothing more (a typed array's values validates it first). */
 	builtin = spread_is_builtin(realm, value, method);
@@ -306,7 +303,7 @@ vm_iter_start_method(
 			status = vm_throw_type_error(realm, "The typed array cannot be iterated, as its ArrayBuffer is detached or has become too small");
 			goto cleanup;
 		}
-		*iterator = vm_value_cell(state);
+		*iterator = state;
 		status = 0;
 		goto cleanup;
 	}
@@ -322,8 +319,7 @@ vm_iter_start_method(
 	status = vm_call(realm, method, value, NULL, 0, &made);
 	if (status != 0)
 		goto cleanup;
-	state->iterator = made;
-	vm_heap_barrier_value(realm->heap, &state->cell, made);
+	vm_write(realm->heap, spread_iterator_cast(state), &spread_iterator_cast(state)->iterator, made);
 	is_object = vm_value_is_object(made);
 	if (!is_object) {
 		status = vm_throw_type_error(realm, "The value is not iterable: its Symbol.iterator method returned no object");
@@ -338,14 +334,14 @@ vm_iter_start_method(
 	}
 
 	/* The state owns the returned iterator before reading its next method. */
-	state->protocol = 1;
-	status = vm_get(realm, made, key, &state->next);
+	spread_iterator_cast(state)->protocol = 1;
+	status = vm_get(realm, made, key, &next);
 	if (status != 0)
 		goto cleanup;
-	vm_heap_barrier_value(realm->heap, &state->cell, state->next);
+	vm_write(realm->heap, spread_iterator_cast(state), &spread_iterator_cast(state)->next, next);
 
 	/* Succeeded: the iteration's state. */
-	*iterator = vm_value_cell(state);
+	*iterator = state;
 
 cleanup:
 	/* Remove only acquired registrations before local slots expire. */
@@ -962,16 +958,16 @@ vm_call_array_from(
 {
 	struct vm_object *list;
 	struct vm_cell *roots[4];
-	struct spread_call_args held;
+	struct vm_pin_vector pin;
 	vm_value *args;
+	vm_value item;
+	size_t filled;
 	size_t mark;
 	uint32_t count;
 	uint32_t index;
 	unsigned registered;
 	int callable;
 	int is_cell;
-	int tracer_registered;
-	size_t height;
 	int status;
 
 	/* A value that is not a function cannot be called. */
@@ -994,11 +990,14 @@ vm_call_array_from(
 	if (args == NULL)
 		return ENOMEM;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	height = vm_pin_enter(realm->heap);
+	/* Keeps the inputs, the current element and every read argument in slots across getters and the call. */
+	filled = 0;
+	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &array);
 	vm_pin_argument(realm->heap, &function);
+	vm_pin_local(realm->heap, &item);
 	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_vector(realm->heap, &pin, &args, &filled);
 
 	/* Retain direct inputs before indexed getters or the call can collect. */
 	roots[0] = NULL;
@@ -1017,7 +1016,6 @@ vm_call_array_from(
 	if (is_cell)
 		roots[3] = vm_value_as_cell(array);
 	registered = 0;
-	tracer_registered = 0;
 	for (index = 0; index < 4U; index++) {
 		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
 		if (status != 0)
@@ -1027,55 +1025,41 @@ vm_call_array_from(
 		registered++;
 	}
 
-	/* One tracer marks every argument already returned by an indexed getter. */
-	held.values = args;
-	held.filled = 0;
-	status = vm_heap_add_tracer_fast(realm->heap, spread_call_args_trace, &held);
-	if (status != 0)
-		goto cleanup;
-	tracer_registered = 1;
-
-	/* Publish each successful native argument before the next getter can collect. */
+	/* Read each argument into a pinned slot, then publish it in the pinned argument buffer. */
 	for (index = 0; index < count; index++) {
-		status = vm_get(realm, array, vm_value_int32((int32_t)index), &args[index]);
+		status = vm_get(realm, array, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			goto cleanup;
-		held.filled = index + 1U;
+		args[index] = item;
+		filled = (size_t)index + 1U;
 	}
 
 	/* The call, or the construction, with the function, its receiver and the list itself pinned. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_argument(realm->heap, &function);
-	vm_pin_argument(realm->heap, &this_value);
-	vm_pin_local_values(realm->heap, args, count);
 	if (construct) {
 		status = vm_function_construct_from(cover, name, realm, &function, args, count, &function, result);
 	} else {
 		status = vm_function_call_from(cover, name, realm, &function, &this_value, args, count, result);
 	}
-	vm_pin_leave(realm->heap, mark);
 
 	/* Release the direct inputs and every argument on all outcomes. */
 cleanup:
-	/* The tracer must stop before its native argument buffer is freed. */
-	if (tracer_registered)
-		vm_heap_remove_tracer_fast(realm->heap, spread_call_args_trace, &held);
-
 	/* Release direct input roots after the last call or getter has returned. */
 	while (registered != 0) {
 		registered--;
 		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
 	}
 
-	/* No collector callback retains the native array after cleanup. */
+	/* Stop pinning the argument buffer before its memory is freed. */
+	filled = 0;
+	vm_pin_leave(realm->heap, mark);
 	free(args);
 
 	/* A getter or invocation error prevents successful publication. */
 	if (status != 0)
-		return vm_pin_return(realm->heap, height, status);
+		return status;
 
 	/* Succeeded: the call's result. */
-	return vm_pin_return(realm->heap, height, 0);
+	return 0;
 }
 
 /* Marks the value an iteration's state iterates. */
@@ -1091,21 +1075,6 @@ spread_iterator_trace(
 	vm_visit_value(visitor, &state->source);
 	vm_visit_value(visitor, &state->iterator);
 	vm_visit_value(visitor, &state->next);
-}
-
-/* Marks argument values already returned by array indexed getters. */
-static void
-spread_call_args_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct spread_call_args *held;
-	uint32_t index;
-
-	/* Only initialized arguments in the native buffer are live. */
-	held = context;
-	for (index = 0; index < held->filled; index++)
-		vm_heap_mark_value(heap, held->values[index]);
 }
 
 /* Reads the length of an array or an arguments object. */
@@ -1215,7 +1184,6 @@ spread_copy(
 	unsigned slot;
 	unsigned registered;
 	int is_cell;
-	int traced;
 	int present;
 	int found;
 	int accepted;
@@ -1252,7 +1220,6 @@ spread_copy(
 	if (is_cell)
 		roots[3] = vm_value_as_cell(excluded);
 	registered = 0;
-	traced = 0;
 	for (slot = 0; slot < 5U; slot++) {
 		status = vm_heap_add_root_fast(realm->heap, &roots[slot]);
 		if (status != 0)
@@ -1269,13 +1236,7 @@ spread_copy(
 	object = vm_value_cell(vm_object_of(source));
 	roots[2] = vm_value_as_cell(object);
 
-	/* Trace even unvisited fresh Symbols before the actual OwnPropertyKeys method returns its list. */
-	status = vm_heap_add_tracer_fast(realm->heap, spread_trace_keys, &keys);
-	if (status != 0)
-		goto cleanup;
-
-	/* Cleanup must retire the acquired vector tracer before releasing its storage. */
-	traced = 1;
+	/* Collect all own property keys into the pinned vector. */
 	status = vm_own_property_keys(realm, vm_object_of(object), &keys);
 	if (status != 0)
 		goto cleanup;
@@ -1329,8 +1290,6 @@ spread_copy(
 
 	/* Keys and every acquired direct-call root are retired on normal and abrupt paths. */
 cleanup:
-	if (traced)
-		vm_heap_remove_tracer_fast(realm->heap, spread_trace_keys, &keys);
 	wb_vector_release(&keys);
 	while (registered != 0U) {
 		registered--;
@@ -1343,24 +1302,6 @@ cleanup:
 
 	/* Succeeded: each selected own enumerable property has been copied. */
 	return vm_pin_return(realm->heap, mark, 0);
-}
-
-/* Keep every initialized native key entry live across later descriptor, exclusion and value callbacks. */
-static void
-spread_trace_keys(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct wb_vector *keys;
-	vm_value key;
-	size_t index;
-
-	/* The caller owns vector storage; only its published count contains valid values. */
-	keys = context;
-	for (index = 0; index < keys->count; index++) {
-		key = *(vm_value *)wb_vector_at(keys, index);
-		vm_heap_mark_value(heap, key);
-	}
 }
 
 /* Tells whether the array of excluded keys (undefined for none) lists a key. */
@@ -1495,28 +1436,30 @@ spread_iterators_intact(
 	unsigned next_index)
 {
 	struct vm_property property;
+	struct vm_object *current;
+	struct vm_object *prototype;
 	vm_value next;
-	struct vm_object *object;
+	vm_value object;
 	vm_value key;
 	size_t mark;
 	int found;
 
+	/* The iterators must exist. */
+	if (realm->intrinsics[next_index] == NULL || realm->intrinsics[prototype_index] == NULL)
+		return 0;
+
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &next);
-	next = VM_VALUE_EMPTY;
-
-	/* The iterators must exist. */
 	next = vm_value_cell(realm->intrinsics[next_index]);
-	object = realm->intrinsics[prototype_index];
-	if (next == VM_VALUE_EMPTY || object == NULL)
-		return vm_pin_return(realm->heap, mark, 0);
+	vm_pin_argument(realm->heap, &next);
+	object = vm_value_cell(realm->intrinsics[prototype_index]);
+	vm_pin_argument(realm->heap, &object);
 
 	/* Their own next, still the built-in one. */
 	key = vm_key_from_ascii(realm->heap, "next");
 	if (key == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, 0);
-	found = vm_object_get_own(realm->heap, object, key, &property);
+	found = vm_object_get_own(realm->heap, vm_object_of(object), key, &property);
 	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_same_object(*property.value, next))
 		return vm_pin_return(realm->heap, mark, 0);
 
@@ -1524,13 +1467,22 @@ spread_iterators_intact(
 	key = vm_key_from_ascii(realm->heap, "return");
 	if (key == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, 0);
-	for (; object != NULL; object = vm_object_prototype(vm_object_now(object))) {
-		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
+	while (object != VM_VALUE_EMPTY) {
+		current = vm_object_of(object);
+		if (current->kind == VM_KIND_PROXY || current->native_operations != NULL)
 			return vm_pin_return(realm->heap, mark, 0);
-		found = vm_object_get_own(realm->heap, object, key, &property);
+		found = vm_object_get_own(realm->heap, current, key, &property);
 		if (found != 0)
 			return vm_pin_return(realm->heap, mark, 0);
+		prototype = vm_object_prototype(vm_object_of(object));
+		if (prototype == NULL) {
+			object = VM_VALUE_EMPTY;
+		} else {
+			object = vm_value_cell(prototype);
+		}
 	}
+
+	/* Succeeded: the built-in iterators are unchanged. */
 	return vm_pin_return(realm->heap, mark, 1);
 }
 
