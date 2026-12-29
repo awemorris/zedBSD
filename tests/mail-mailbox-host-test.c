@@ -205,6 +205,8 @@ test_record_same(
 	char *text;
 	size_t text_length;
 	size_t expected_length;
+	int compare;
+	int same;
 	int error;
 
 	/* Writes the expected text the way records are written. */
@@ -223,7 +225,13 @@ test_record_same(
 		return;
 
 	/* The record is the same byte for byte. */
-	test_check(value != NULL && length == text_length && memcmp(value, text, length) == 0, line, expected);
+	same = 0;
+	if (value != NULL && length == text_length) {
+		compare = memcmp(value, text, length);
+		if (compare == 0)
+			same = 1;
+	}
+	test_check(same, line, expected);
 	free(text);
 }
 

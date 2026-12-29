@@ -156,6 +156,8 @@ mb_text_clean(
 		memcpy(clean + used, piece, piece_length);
 		used += piece_length;
 	}
+
+	/* Ends the text. */
 	clean[used] = '\0';
 
 	/* Succeeded: the caller owns the text. */
@@ -393,6 +395,7 @@ mb_item_clear(
 		free(item->labels[at]);
 	free(item->labels);
 
+	/* Leaves nothing behind that points at what was released. */
 	mb_item_init(item);
 }
 
@@ -621,6 +624,8 @@ mb_folders_put(
 	/* Removes the records of the folders that are gone. */
 	if (error == 0)
 		error = folders_remove_gone(db, batch, records, count);
+
+	/* Releases the records made here. */
 	for (at = 0U; at < count; at++)
 		free(records[at].value);
 	free(records);
@@ -1839,6 +1844,7 @@ folder_read_parent(
 		return EINVAL;
 	}
 
+	/* Keeps the name of the parent's stream. */
 	memcpy(folder->parent, parent, length + 1U);
 	free(parent);
 
@@ -1896,6 +1902,7 @@ folder_list_add(
 		*room = wanted;
 	}
 
+	/* Puts the folder at the end. */
 	(*list)[*used] = *folder;
 	(*used)++;
 
@@ -1908,6 +1915,7 @@ static void
 folder_clear(
 	struct mb_folder *folder)
 {
+	/* Releases the two texts and forgets them. */
 	free(folder->id);
 	free(folder->name);
 	folder->id = NULL;
