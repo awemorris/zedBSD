@@ -63,6 +63,12 @@ bind_style_sheet_get(
 	if (!connected)
 		return 0;
 
+	/* A style element refused or awaiting initial Content-Security-Policy judgment has no sheet and drops any prior one. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U) {
+		element->style_sheet = NULL;
+		return 0;
+	}
+
 	/* DOM-driven child and connection changes already retired any previous current identity. */
 	if (element->style_sheet != NULL) {
 		*sheet = (struct bind_style_sheet *)element->style_sheet;
@@ -146,6 +152,10 @@ bind_style_sheet_source(
 	struct bind_style_sheet *sheet;
 	int error;
 
+	/* A style element refused or awaiting initial Content-Security-Policy judgment contributes no rules or imports. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+		return 0;
+
 	/*
 	 * A style element whose sheet no script has asked for renders its own text; the sheet and its rule model are made
 	 * only when the CSSOM first reads them, and a new one would give the same text.
@@ -211,6 +221,9 @@ bind_style_sheet_note(
 	owner = sheet->owner;
 	if (owner->style_sheet != &sheet->cell)
 		return;
+
+	/* Discards remembered @import decisions because the owner's sheet rules changed. */
+	dom_element_reset_style_imports(owner);
 
 	/* A constructed sheet reaches the trees that adopted it, which are not told apart: none before one did. */
 	if (owner->constructed_sheet) {

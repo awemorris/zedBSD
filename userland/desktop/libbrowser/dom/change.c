@@ -444,15 +444,26 @@ change_record(
 		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
 			((struct dom_element *)node)->style_sheet = NULL;
 
-		/* A link whose rel, href or disabled changed fetches and processes its resource again: its load or error event comes once more. */
+		/* A link whose request attributes changed fetches and judges its resource again: its load or error event comes once more. */
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
-		    && attribute != NULL && (vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "href") || vm_string_equal_ascii(attribute, "disabled")))
+		    && attribute != NULL &&
+		    (vm_string_equal_ascii(attribute, "rel") ||
+		     vm_string_equal_ascii(attribute, "href") ||
+		     vm_string_equal_ascii(attribute, "as") ||
+		     vm_string_equal_ascii(attribute, "disabled") ||
+		     vm_string_equal_ascii(attribute, "crossorigin") ||
+		     vm_string_equal_ascii(attribute, "integrity") ||
+		     vm_string_equal_ascii(attribute, "referrerpolicy"))) {
 			node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+			dom_element_reset_link_judge((struct dom_element *)node);
+			dom_element_reset_style_imports((struct dom_element *)node);
+		}
 
 		/* A style element whose type changed has a new sheet (or none), made from its text when it is next read. */
 		if (change_is_sheet(node) && ((struct dom_element *)node)->tag == DOM_TAG_STYLE && attribute != NULL && vm_string_equal_ascii(attribute, "type")) {
 			((struct dom_element *)node)->style_sheet = NULL;
 			node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+			dom_element_reset_style_imports((struct dom_element *)node);
 		}
 	}
 
@@ -464,9 +475,17 @@ change_record(
 	if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_html_style(node->parent)) {
 		((struct dom_element *)node->parent)->url_epoch = document->url_epoch;
 		node->parent->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		dom_element_reset_style_imports((struct dom_element *)node->parent);
+	} else if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_sheet(node->parent) &&
+		   ((struct dom_element *)node->parent)->tag == DOM_TAG_STYLE) {
+		dom_element_reset_style_imports((struct dom_element *)node->parent);
 	} else if (kind == DOM_CHANGE_CHILDREN && change_is_html_style(node)) {
 		((struct dom_element *)node)->url_epoch = document->url_epoch;
 		node->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		dom_element_reset_style_imports((struct dom_element *)node);
+	} else if (kind == DOM_CHANGE_CHILDREN && change_is_sheet(node) &&
+		   ((struct dom_element *)node)->tag == DOM_TAG_STYLE) {
+		dom_element_reset_style_imports((struct dom_element *)node);
 	}
 
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
