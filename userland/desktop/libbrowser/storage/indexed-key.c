@@ -39,6 +39,8 @@ static int key_writer_can_value(const struct wb_idb_key_writer *writer);
 static void key_writer_fail_oom(struct wb_idb_key_writer *writer);
 static int key_writer_reserve_both(struct wb_idb_key_writer *writer, size_t extra);
 static int key_writer_enable_original(struct wb_idb_key_writer *writer);
+static int key_writer_put_string(struct wb_idb_key_writer *writer, const uint16_t *units, const unsigned char *data, size_t length, unsigned width);
+static uint16_t key_string_unit(const uint16_t *units, const unsigned char *data, unsigned width, size_t index);
 static size_t key_unit_encoded_size(uint16_t unit);
 static size_t key_encode_unit(uint16_t unit, unsigned char *out);
 static int key_scan_string(const unsigned char *bytes, size_t length, size_t start, size_t *end, size_t *unit_count);
@@ -232,12 +234,6 @@ wb_idb_key_writer_string(
 	const uint16_t *units,
 	size_t length)
 {
-	unsigned char encoded_unit[3];
-	size_t total;
-	size_t limit;
-	size_t start;
-	size_t index;
-	size_t step;
 	int allowed;
 	int error;
 
@@ -250,64 +246,10 @@ wb_idb_key_writer_string(
 		return EINVAL;
 	}
 
-	/* Computes the exact encoded byte length and checks the 1 MiB limit first. */
-	limit = WB_IDB_KEY_MAX - writer->key.length - writer->depth;
-	if (limit < 2U) {
-		writer->failed = 1;
-		return E2BIG;
-	}
-
-	total = 2U;
-	for (index = 0; index < length; index++) {
-		step = key_unit_encoded_size(units[index]);
-		if (step > limit - total) {
-			writer->failed = 1;
-			return E2BIG;
-		}
-
-		total += step;
-	}
-
-	/* Reserves exact room in all active buffers before writing. */
-	error = key_writer_reserve_both(writer, total);
+	/* Encodes the code units. */
+	error = key_writer_put_string(writer, units, NULL, length, 0U);
 	if (error != 0)
 		return error;
-
-	/* Writes the string tag, encoded UTF-16 units, and trailing zero terminator. */
-	start = writer->key.length;
-	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_STRING);
-	if (error != 0) {
-		key_writer_fail_oom(writer);
-		return error;
-	}
-
-	for (index = 0; index < length; index++) {
-		step = key_encode_unit(units[index], encoded_unit);
-		error = wb_buffer_append(&writer->key, encoded_unit, step);
-		if (error != 0) {
-			key_writer_fail_oom(writer);
-			return error;
-		}
-	}
-
-	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
-	if (error != 0) {
-		key_writer_fail_oom(writer);
-		return error;
-	}
-
-	/* Mirrors the newly encoded bytes into original when tracking -0. */
-	if (writer->minus_zero) {
-		error = wb_buffer_append(&writer->original, writer->key.data + start, total);
-		if (error != 0) {
-			key_writer_fail_oom(writer);
-			return error;
-		}
-	}
-
-	/* Marks a top-level value complete once written outside any array. */
-	if (writer->depth == 0)
-		writer->has_root = 1;
 
 	/* Succeeded: the string has been appended. */
 	return 0;
@@ -324,13 +266,6 @@ wb_idb_key_writer_string_raw(
 	size_t length,
 	unsigned width)
 {
-	unsigned char encoded_unit[3];
-	uint16_t unit;
-	size_t total;
-	size_t limit;
-	size_t start;
-	size_t index;
-	size_t step;
 	int allowed;
 	int error;
 
@@ -348,78 +283,10 @@ wb_idb_key_writer_string_raw(
 		return EINVAL;
 	}
 
-	/* Computes the exact encoded byte length and checks the 1 MiB limit first. */
-	limit = WB_IDB_KEY_MAX - writer->key.length - writer->depth;
-	if (limit < 2U) {
-		writer->failed = 1;
-		return E2BIG;
-	}
-
-	total = 2U;
-	for (index = 0; index < length; index++) {
-		if (width == 1U) {
-			unit = (uint16_t)data[index];
-		} else {
-			unit = (uint16_t)((uint16_t)data[index * 2U] |
-					  ((uint16_t)data[index * 2U + 1U] << 8));
-		}
-
-		step = key_unit_encoded_size(unit);
-		if (step > limit - total) {
-			writer->failed = 1;
-			return E2BIG;
-		}
-
-		total += step;
-	}
-
-	/* Reserves exact room in all active buffers before writing. */
-	error = key_writer_reserve_both(writer, total);
+	/* Encodes the stored code units. */
+	error = key_writer_put_string(writer, NULL, data, length, width);
 	if (error != 0)
 		return error;
-
-	/* Writes the string tag, encoded units, and trailing zero terminator. */
-	start = writer->key.length;
-	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_STRING);
-	if (error != 0) {
-		key_writer_fail_oom(writer);
-		return error;
-	}
-
-	for (index = 0; index < length; index++) {
-		if (width == 1U) {
-			unit = (uint16_t)data[index];
-		} else {
-			unit = (uint16_t)((uint16_t)data[index * 2U] |
-					  ((uint16_t)data[index * 2U + 1U] << 8));
-		}
-
-		step = key_encode_unit(unit, encoded_unit);
-		error = wb_buffer_append(&writer->key, encoded_unit, step);
-		if (error != 0) {
-			key_writer_fail_oom(writer);
-			return error;
-		}
-	}
-
-	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
-	if (error != 0) {
-		key_writer_fail_oom(writer);
-		return error;
-	}
-
-	/* Mirrors the newly encoded bytes into original when tracking -0. */
-	if (writer->minus_zero) {
-		error = wb_buffer_append(&writer->original, writer->key.data + start, total);
-		if (error != 0) {
-			key_writer_fail_oom(writer);
-			return error;
-		}
-	}
-
-	/* Marks a top-level value complete once written outside any array. */
-	if (writer->depth == 0)
-		writer->has_root = 1;
 
 	/* Succeeded: the string has been appended. */
 	return 0;
@@ -1183,6 +1050,116 @@ key_writer_enable_original(
 
 	/* Succeeded: original mirrors key up to the current byte. */
 	return 0;
+}
+
+/*
+ * Appends the string of length code units taken from units, or, when units is
+ * NULL, from data holding width bytes a unit.  The writer has been checked.
+ */
+static int
+key_writer_put_string(
+	struct wb_idb_key_writer *writer,
+	const uint16_t *units,
+	const unsigned char *data,
+	size_t length,
+	unsigned width)
+{
+	unsigned char encoded_unit[3];
+	uint16_t unit;
+	size_t total;
+	size_t limit;
+	size_t start;
+	size_t index;
+	size_t step;
+	int error;
+
+	/* Computes the exact encoded byte length and checks the 1 MiB limit first. */
+	limit = WB_IDB_KEY_MAX - writer->key.length - writer->depth;
+	if (limit < 2U) {
+		writer->failed = 1;
+		return E2BIG;
+	}
+
+	total = 2U;
+	for (index = 0; index < length; index++) {
+		unit = key_string_unit(units, data, width, index);
+		step = key_unit_encoded_size(unit);
+		if (step > limit - total) {
+			writer->failed = 1;
+			return E2BIG;
+		}
+
+		total += step;
+	}
+
+	/* Reserves exact room in all active buffers before writing. */
+	error = key_writer_reserve_both(writer, total);
+	if (error != 0)
+		return error;
+
+	/* Writes the string tag, encoded code units, and trailing zero terminator. */
+	start = writer->key.length;
+	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_STRING);
+	if (error != 0) {
+		key_writer_fail_oom(writer);
+		return error;
+	}
+
+	for (index = 0; index < length; index++) {
+		unit = key_string_unit(units, data, width, index);
+		step = key_encode_unit(unit, encoded_unit);
+		error = wb_buffer_append(&writer->key, encoded_unit, step);
+		if (error != 0) {
+			key_writer_fail_oom(writer);
+			return error;
+		}
+	}
+
+	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
+	if (error != 0) {
+		key_writer_fail_oom(writer);
+		return error;
+	}
+
+	/* Mirrors the newly encoded bytes into original when tracking -0. */
+	if (writer->minus_zero) {
+		error = wb_buffer_append(&writer->original, writer->key.data + start, total);
+		if (error != 0) {
+			key_writer_fail_oom(writer);
+			return error;
+		}
+	}
+
+	/* Marks a top-level value complete once written outside any array. */
+	if (writer->depth == 0)
+		writer->has_root = 1;
+
+	/* Succeeded: the string has been appended. */
+	return 0;
+}
+
+/* Gives the code unit at index of either form of a string. */
+static uint16_t
+key_string_unit(
+	const uint16_t *units,
+	const unsigned char *data,
+	unsigned width,
+	size_t index)
+{
+	uint16_t unit;
+
+	/* Host-order units, one Latin-1 byte, or two little-endian bytes. */
+	if (units != NULL) {
+		unit = units[index];
+	} else if (width == 1U) {
+		unit = (uint16_t)data[index];
+	} else {
+		unit = (uint16_t)((uint16_t)data[index * 2U] |
+				  ((uint16_t)data[index * 2U + 1U] << 8));
+	}
+
+	/* Succeeded: returns the unit. */
+	return unit;
 }
 
 /* Returns the encoded byte width (1, 2, or 3) of one UTF-16 code unit. */

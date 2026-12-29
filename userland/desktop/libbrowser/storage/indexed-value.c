@@ -196,19 +196,24 @@ static int val_write_node_key(const struct wb_idb_value *value, size_t pos, stru
 static int val_write_eval_key(const struct wb_idb_value *value, const struct val_eval_state *state, const struct val_inject_anchor *anchor, struct wb_idb_key_writer *writer, int *result);
 static int val_key_list_push(struct wb_idb_key_list *list, struct wb_idb_key_writer *writer);
 static int val_multi_compare(const void *left, const void *right);
-static int val_extract_multi_array(const struct wb_idb_value *value, size_t array_pos, struct wb_idb_key_list *out, int *result);
-static int val_extract_multi_injected_array(const struct val_inject_anchor *anchor, struct wb_idb_key_list *out, int *result);
+static int val_extract_multi(const struct wb_idb_value *value, size_t array_pos, const struct val_inject_anchor *anchor, struct wb_idb_key_list *out, int *result);
 
 /*
- * Appends the version-1 header byte for a new serialized value.
+ * Begins a serialized value: appends the version-1 header byte to out, which
+ * is to hold nothing but this value.
  */
 int
 wb_idb_value_begin(
+	struct wb_idb_value_writer *writer,
 	struct wb_buffer *out)
 {
 	int error;
 
-	/* Refuses a missing output buffer. */
+	/* Refuses a missing writer or output buffer, and leaves a failed writer unusable. */
+	if (writer == NULL)
+		return EINVAL;
+	writer->out = NULL;
+	writer->items = 0;
 	if (out == NULL)
 		return EINVAL;
 
@@ -221,18 +226,24 @@ wb_idb_value_begin(
 	if (error != 0)
 		return error;
 
+	writer->out = out;
+
 	/* Succeeded: the version byte is written. */
 	return 0;
 }
 
 /*
- * Appends one tape item in canonical serialized form to out.
+ * Appends one tape item in canonical serialized form.
+ *
+ * E2BIG, with nothing written, for an item past the count ceiling or one that
+ * would take the value past the byte ceiling.
  */
 int
 wb_idb_value_put(
-	struct wb_buffer *out,
+	struct wb_idb_value_writer *writer,
 	const struct wb_idb_item *item)
 {
+	struct wb_buffer *out;
 	unsigned char header[6];
 	unsigned char num_bytes[9];
 	uint64_t bits;
@@ -246,9 +257,14 @@ wb_idb_value_put(
 	int wide;
 	int error;
 
-	/* Refuses missing arguments. */
-	if (out == NULL || item == NULL)
+	/* Refuses missing arguments or a writer that was never begun. */
+	if (writer == NULL || writer->out == NULL || item == NULL)
 		return EINVAL;
+	out = writer->out;
+
+	/* Enforces the per-value item count ceiling before anything is written. */
+	if (writer->items >= WB_IDB_VALUE_ITEMS_MAX)
+		return E2BIG;
 
 	/* Dispatches on the item type to write its unique canonical encoding. */
 	switch (item->type) {
@@ -380,6 +396,8 @@ wb_idb_value_put(
 		return EINVAL;
 	}
 
+	writer->items++;
+
 	/* Succeeded: the item has been appended in canonical form. */
 	return 0;
 }
@@ -480,7 +498,9 @@ wb_idb_value_item_unit(
  * pre-order object span table.
  *
  * A value accepted here conforms to the structured-clone tape grammar and
- * guarantees every object reference and buffer view is well-formed.
+ * guarantees every object reference and buffer view is well-formed.  The one
+ * thing not checked is the grammar of a regular expression's source: a reader
+ * refuses such a value with an exception.
  */
 int
 wb_idb_value_open(
@@ -1377,7 +1397,7 @@ wb_idb_value_keys(
 		if (state.kind == VAL_EVAL_NODE) {
 			state.pos = val_resolve_ref(value, state.pos);
 			if (value->bytes[state.pos] == 'a') {
-				error = val_extract_multi_array(value, state.pos, out, result);
+				error = val_extract_multi(value, state.pos, NULL, out, result);
 				if (error != 0) {
 					wb_idb_key_list_release(out);
 					return error;
@@ -1387,7 +1407,7 @@ wb_idb_value_keys(
 			}
 		} else if (state.kind == VAL_EVAL_INJECTED_KEY &&
 			   anchor.key[0] == WB_IDB_KEY_TAG_ARRAY) {
-			error = val_extract_multi_injected_array(&anchor, out, result);
+			error = val_extract_multi(value, 0U, &anchor, out, result);
 			if (error != 0) {
 				wb_idb_key_list_release(out);
 				return error;
@@ -3035,11 +3055,20 @@ val_multi_compare(
 	return 0;
 }
 
-/* Extracts deduplicated, sorted multiEntry keys from an array node, rejecting any hole. */
+/*
+ * Extracts the sorted, unique multiEntry keys of an array: the array node at
+ * array_pos, or, when anchor is given, the anchor's injected array key.
+ *
+ * A hole refuses a real array.  An element naming an object that an earlier
+ * element already named is passed over: its key is gathered already, or it is
+ * no key.  Without that, a few bytes of references to one large buffer would
+ * cost a whole key each.
+ */
 static int
-val_extract_multi_array(
+val_extract_multi(
 	const struct wb_idb_value *value,
 	size_t array_pos,
+	const struct val_inject_anchor *anchor,
 	struct wb_idb_key_list *out,
 	int *result)
 {
@@ -3047,84 +3076,152 @@ val_extract_multi_array(
 	struct val_multi_entry *entries;
 	struct val_multi_entry *grown;
 	struct wb_idb_key_writer writer;
+	const unsigned char *source;
+	unsigned char *seen;
+	unsigned char seen_bit;
+	size_t source_length;
+	size_t source_at;
+	size_t used;
 	size_t at;
-	size_t first_elem;
+	size_t element;
+	size_t target;
+	size_t count;
+	size_t order;
 	size_t entry_count;
 	size_t entry_cap;
 	size_t next_cap;
 	size_t index;
-	uint64_t count;
-	uint64_t elem_index;
+	uint32_t obj_id;
+	int is_original;
+	int is_object;
 	int key_status;
 	int cmp;
 	int error;
 
-	/* Reads the array length and scans direct elements for holes before allocating. */
-	at = array_pos + 1U;
-	(void)val_read_item_at(value->bytes, value->length, &at, &len_item);
-	count = (uint64_t)len_item.number;
-	first_elem = at;
-	for (elem_index = 0; elem_index < count; elem_index++) {
-		if (value->bytes[at] == 'h') {
-			*result = WB_IDB_KEY_INVALID;
-			return 0;
+	source = NULL;
+	source_length = 0;
+	source_at = 0;
+	is_original = 0;
+	at = 0;
+	count = 0;
+	seen = NULL;
+	if (anchor != NULL) {
+		/* Takes the original bytes when there are any, so that -0 survives the splitting. */
+		source = anchor->key;
+		source_length = anchor->key_length;
+		if (anchor->original != NULL && anchor->original_length != 0) {
+			source = anchor->original;
+			source_length = anchor->original_length;
+			is_original = 1;
 		}
 
-		at = val_skip_node(value, at);
+		/* The elements lie inside the outer 0x50..0x00 envelope. */
+		source_at = 1U;
+	} else {
+		/* Reads the array length and looks for holes before allocating. */
+		at = array_pos + 1U;
+		(void)val_read_item_at(value->bytes, value->length, &at, &len_item);
+		count = (size_t)len_item.number;
+		element = at;
+		for (index = 0; index < count; index++) {
+			if (value->bytes[element] == 'h') {
+				*result = WB_IDB_KEY_INVALID;
+				return 0;
+			}
+
+			element = val_skip_node(value, element);
+		}
+
+		/* One bit a numbered object: which of them an element has named. */
+		seen = calloc(value->object_count / 8U + 1U, 1U);
+		if (seen == NULL)
+			return ENOMEM;
 	}
 
 	/* Converts every keyable element and ignores elements that are not valid keys. */
 	entries = NULL;
 	entry_count = 0;
 	entry_cap = 0;
-	at = first_elem;
-	for (elem_index = 0; elem_index < count; elem_index++) {
-		wb_idb_key_writer_begin(&writer);
-		error = val_write_node_key(value, at, &writer, &key_status);
+	for (order = 0; ; order++) {
+		if (anchor != NULL) {
+			/* Stops at the end of the injected array. */
+			if (source_at >= source_length || source[source_at] == WB_IDB_KEY_TAG_END)
+				break;
+
+			/* Converts the next element of the injected array. */
+			error = wb_idb_key_measure(source + source_at, source_length - source_at, is_original, &used);
+			if (error != 0)
+				goto fail;
+			wb_idb_key_writer_begin(&writer);
+			error = val_write_encoded_key(source + source_at, used, is_original, &writer, &key_status);
+			source_at += used;
+		} else {
+			/* Stops after the last element. */
+			if (order == count)
+				break;
+			element = at;
+			at = val_skip_node(value, at);
+
+			/* An object is converted the first time it is named only. */
+			target = val_resolve_ref(value, element);
+			is_object = val_tag_is_object(value->bytes[target]);
+			if (is_object) {
+				(void)val_find_object_id(value, target, &obj_id);
+				seen_bit = (unsigned char)(1U << (obj_id % 8U));
+				if ((seen[obj_id / 8U] & seen_bit) != 0U)
+					continue;
+				seen[obj_id / 8U] = (unsigned char)(seen[obj_id / 8U] | seen_bit);
+			}
+
+			/* Converts the element. */
+			wb_idb_key_writer_begin(&writer);
+			error = val_write_node_key(value, element, &writer, &key_status);
+		}
+
 		if (error != 0) {
 			wb_idb_key_writer_release(&writer);
 			goto fail;
 		}
 
-		if (key_status == WB_IDB_KEY_FOUND) {
-			error = wb_idb_key_writer_end(&writer);
-			if (error != 0) {
+		if (key_status != WB_IDB_KEY_FOUND) {
+			wb_idb_key_writer_release(&writer);
+			continue;
+		}
+
+		error = wb_idb_key_writer_end(&writer);
+		if (error != 0) {
+			wb_idb_key_writer_release(&writer);
+			goto fail;
+		}
+
+		/* Keeps the key with its place in the array. */
+		if (entry_count == entry_cap) {
+			next_cap = entry_cap * 2U;
+			if (next_cap < 8U)
+				next_cap = 8U;
+			if (next_cap > ((size_t)-1) / sizeof(*grown)) {
 				wb_idb_key_writer_release(&writer);
+				error = ENOMEM;
 				goto fail;
 			}
 
-			if (entry_count == entry_cap) {
-				next_cap = entry_cap * 2U;
-				if (next_cap < 8U)
-					next_cap = 8U;
-				if (next_cap > ((size_t)-1) / sizeof(*grown)) {
-					wb_idb_key_writer_release(&writer);
-					error = ENOMEM;
-					goto fail;
-				}
-
-				grown = realloc(entries, next_cap * sizeof(*grown));
-				if (grown == NULL) {
-					wb_idb_key_writer_release(&writer);
-					error = ENOMEM;
-					goto fail;
-				}
-
-				entries = grown;
-				entry_cap = next_cap;
+			grown = realloc(entries, next_cap * sizeof(*grown));
+			if (grown == NULL) {
+				wb_idb_key_writer_release(&writer);
+				error = ENOMEM;
+				goto fail;
 			}
 
-			entries[entry_count].writer = writer;
-			entries[entry_count].order = (size_t)elem_index;
-			entry_count++;
-		} else {
-			wb_idb_key_writer_release(&writer);
+			entries = grown;
+			entry_cap = next_cap;
 		}
 
-		at = val_skip_node(value, at);
+		entries[entry_count].writer = writer;
+		entries[entry_count].order = order;
+		entry_count++;
 	}
 
-	/* Sorts keys into canonical key order and deduplicates equal comparison keys. */
+	/* Sorts keys into canonical key order, and keeps the first of each run of equal ones. */
 	if (entry_count > 1U)
 		qsort(entries, entry_count, sizeof(*entries), val_multi_compare);
 	for (index = 0; index < entry_count; index++) {
@@ -3144,11 +3241,13 @@ val_extract_multi_array(
 			for (; index < entry_count; index++)
 				wb_idb_key_writer_release(&entries[index].writer);
 			free(entries);
+			free(seen);
 			return error;
 		}
 	}
 
 	free(entries);
+	free(seen);
 	*result = WB_IDB_KEY_FOUND;
 
 	/* Succeeded: out holds the sorted, unique multiEntry keys. */
@@ -3158,131 +3257,6 @@ fail:
 	for (index = 0; index < entry_count; index++)
 		wb_idb_key_writer_release(&entries[index].writer);
 	free(entries);
-	return error;
-}
-
-/* Extracts deduplicated, sorted multiEntry keys from an injected array key. */
-static int
-val_extract_multi_injected_array(
-	const struct val_inject_anchor *anchor,
-	struct wb_idb_key_list *out,
-	int *result)
-{
-	struct val_multi_entry *entries;
-	struct val_multi_entry *grown;
-	struct wb_idb_key_writer writer;
-	const unsigned char *source;
-	size_t source_length;
-	size_t at;
-	size_t used;
-	size_t entry_count;
-	size_t entry_cap;
-	size_t next_cap;
-	size_t index;
-	int is_original;
-	int key_status;
-	int cmp;
-	int error;
-
-	/* Uses original bytes when available so -0 survives element splitting. */
-	source = anchor->key;
-	source_length = anchor->key_length;
-	is_original = 0;
-	if (anchor->original != NULL && anchor->original_length != 0) {
-		source = anchor->original;
-		source_length = anchor->original_length;
-		is_original = 1;
-	}
-
-	/* Splits top-level elements inside the outer 0x50..0x00 envelope. */
-	entries = NULL;
-	entry_count = 0;
-	entry_cap = 0;
-	at = 1U;
-	index = 0;
-	while (at < source_length && source[at] != WB_IDB_KEY_TAG_END) {
-		error = wb_idb_key_measure(source + at, source_length - at, is_original, &used);
-		if (error != 0)
-			goto fail;
-		wb_idb_key_writer_begin(&writer);
-		error = val_write_encoded_key(source + at, used, is_original, &writer, &key_status);
-		if (error != 0) {
-			wb_idb_key_writer_release(&writer);
-			goto fail;
-		}
-
-		if (key_status == WB_IDB_KEY_FOUND) {
-			error = wb_idb_key_writer_end(&writer);
-			if (error != 0) {
-				wb_idb_key_writer_release(&writer);
-				goto fail;
-			}
-
-			if (entry_count == entry_cap) {
-				next_cap = entry_cap * 2U;
-				if (next_cap < 8U)
-					next_cap = 8U;
-				if (next_cap > ((size_t)-1) / sizeof(*grown)) {
-					wb_idb_key_writer_release(&writer);
-					error = ENOMEM;
-					goto fail;
-				}
-
-				grown = realloc(entries, next_cap * sizeof(*grown));
-				if (grown == NULL) {
-					wb_idb_key_writer_release(&writer);
-					error = ENOMEM;
-					goto fail;
-				}
-
-				entries = grown;
-				entry_cap = next_cap;
-			}
-
-			entries[entry_count].writer = writer;
-			entries[entry_count].order = index;
-			entry_count++;
-		} else {
-			wb_idb_key_writer_release(&writer);
-		}
-
-		at += used;
-		index++;
-	}
-
-	/* Sorts and deduplicates the extracted element keys. */
-	if (entry_count > 1U)
-		qsort(entries, entry_count, sizeof(*entries), val_multi_compare);
-	for (index = 0; index < entry_count; index++) {
-		if (out->count > 0) {
-			cmp = wb_idb_key_compare(out->items[out->count - 1U].key.data,
-						 out->items[out->count - 1U].key.length,
-						 entries[index].writer.key.data,
-						 entries[index].writer.key.length);
-			if (cmp == 0) {
-				wb_idb_key_writer_release(&entries[index].writer);
-				continue;
-			}
-		}
-
-		error = val_key_list_push(out, &entries[index].writer);
-		if (error != 0) {
-			for (; index < entry_count; index++)
-				wb_idb_key_writer_release(&entries[index].writer);
-			free(entries);
-			return error;
-		}
-	}
-
-	free(entries);
-	*result = WB_IDB_KEY_FOUND;
-
-	/* Succeeded: out holds the sorted, unique keys from the injected array. */
-	return 0;
-
-fail:
-	for (index = 0; index < entry_count; index++)
-		wb_idb_key_writer_release(&entries[index].writer);
-	free(entries);
+	free(seen);
 	return error;
 }

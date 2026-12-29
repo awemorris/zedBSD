@@ -80,6 +80,18 @@ struct wb_idb_item {
 };
 
 /*
+ * Encoder of one serialized value.
+ *
+ * out holds that value and nothing else: the 1 GiB ceiling is checked against
+ * the whole length of out.  items counts what was written, so that no value is
+ * made that wb_idb_value_open would refuse for having too many.
+ */
+struct wb_idb_value_writer {
+	struct wb_buffer *out;
+	size_t items;
+};
+
+/*
  * One tape item read in place by wb_idb_value_reader_next.
  *
  * For WB_IDB_ITEM_STRING, bytes borrows memory inside the serialized value
@@ -175,8 +187,8 @@ struct wb_idb_key_list {
 	size_t capacity;
 };
 
-int wb_idb_value_begin(struct wb_buffer *out);
-int wb_idb_value_put(struct wb_buffer *out, const struct wb_idb_item *item);
+int wb_idb_value_begin(struct wb_idb_value_writer *writer, struct wb_buffer *out);
+int wb_idb_value_put(struct wb_idb_value_writer *writer, const struct wb_idb_item *item);
 
 int wb_idb_value_reader_init(struct wb_idb_value_reader *reader, const unsigned char *bytes, size_t length);
 int wb_idb_value_reader_next(struct wb_idb_value_reader *reader, struct wb_idb_value_item *item);

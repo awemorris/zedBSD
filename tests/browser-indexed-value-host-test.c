@@ -70,6 +70,7 @@ static int alloc_hook_active;
 static size_t alloc_live_count;
 static size_t alloc_live_bytes;
 static size_t alloc_peak_bytes;
+static size_t alloc_total_bytes;
 static size_t alloc_call_count;
 static size_t alloc_fail_at;
 
@@ -85,6 +86,7 @@ alloc_reset(
 {
 	/* Clears counters while keeping any baseline live allocations unchanged. */
 	alloc_peak_bytes = alloc_live_bytes;
+	alloc_total_bytes = 0;
 	alloc_call_count = 0;
 	alloc_fail_at = fail_at;
 	alloc_hook_active = 1;
@@ -122,6 +124,7 @@ __wrap_malloc(
 	hdr->pad = 0x5a5a5a5aU;
 	alloc_live_count++;
 	alloc_live_bytes += size;
+	alloc_total_bytes += size;
 	if (alloc_live_bytes > alloc_peak_bytes)
 		alloc_peak_bytes = alloc_live_bytes;
 	return (void *)(hdr + 1);
@@ -174,6 +177,7 @@ __wrap_realloc(
 	if (new_hdr == NULL)
 		return NULL;
 	new_hdr->size = size;
+	alloc_total_bytes += size;
 	alloc_live_bytes = alloc_live_bytes - old_size + size;
 	if (alloc_live_bytes > alloc_peak_bytes)
 		alloc_peak_bytes = alloc_live_bytes;
@@ -355,6 +359,32 @@ load_hex_file(
 }
 
 #ifndef INDEXED_TEST_REAL_ENGINE
+/*
+ * Appends one item to the value a buffer holds.  The tests' values are far
+ * below the item ceiling, so each call may count from nothing.
+ */
+static int
+put_item(
+	struct wb_buffer *buf,
+	const struct wb_idb_item *item)
+{
+	struct wb_idb_value_writer writer;
+
+	writer.out = buf;
+	writer.items = 0;
+	return wb_idb_value_put(&writer, item);
+}
+
+/* Begins a value in a buffer. */
+static int
+put_begin(
+	struct wb_buffer *buf)
+{
+	struct wb_idb_value_writer writer;
+
+	return wb_idb_value_begin(&writer, buf);
+}
+
 /* Helper appending an ASCII string item to a serialized value buffer. */
 static int
 put_ascii(
@@ -376,7 +406,7 @@ put_ascii(
 	item.type = WB_IDB_ITEM_STRING;
 	item.units = units;
 	item.length = len;
-	return wb_idb_value_put(buf, &item);
+	return put_item(buf, &item);
 }
 
 /* Helper appending a raw Latin-1 byte string item to a serialized value buffer. */
@@ -399,7 +429,7 @@ put_latin1(
 	item.type = WB_IDB_ITEM_STRING;
 	item.units = units;
 	item.length = len;
-	return wb_idb_value_put(buf, &item);
+	return put_item(buf, &item);
 }
 
 /* Helper appending a UTF-16 string item to a serialized value buffer. */
@@ -416,7 +446,7 @@ put_units(
 	item.type = WB_IDB_ITEM_STRING;
 	item.units = units;
 	item.length = len;
-	return wb_idb_value_put(buf, &item);
+	return put_item(buf, &item);
 }
 
 /* Helper appending a numeric item to a serialized value buffer. */
@@ -431,7 +461,7 @@ put_number(
 	memset(&item, 0, sizeof(item));
 	item.type = WB_IDB_ITEM_NUMBER;
 	item.number = value;
-	return wb_idb_value_put(buf, &item);
+	return put_item(buf, &item);
 }
 
 /* Helper appending a boolean item to a serialized value buffer. */
@@ -445,7 +475,7 @@ put_bool(
 	/* Encodes true or false. */
 	memset(&item, 0, sizeof(item));
 	item.type = truth ? WB_IDB_ITEM_TRUE : WB_IDB_ITEM_FALSE;
-	return wb_idb_value_put(buf, &item);
+	return put_item(buf, &item);
 }
 
 /* Programmatically constructs the frozen version-1 golden sample containing all 28 letters. */
@@ -464,7 +494,7 @@ build_golden_sample(
 	/* Encodes version 1 and the root object with 30 properties covering every letter. */
 	minus_zero = double_from_bits(UINT64_C(0x8000000000000000));
 	nan_val = double_from_bits(UINT64_C(0x7ff8000000000001));
-	err = wb_idb_value_begin(buf);
+	err = put_begin(buf);
 	if (err == 0) err = put_ascii(buf, "o");
 	if (err == 0) err = put_number(buf, 30.0);
 	if (err == 0) err = put_ascii(buf, "u");
@@ -816,7 +846,7 @@ build_kinds_sample(
 {
 	int err;
 
-	err = wb_idb_value_begin(buf);
+	err = put_begin(buf);
 	if (err == 0)
 		err = put_ascii(buf, "o");
 	if (err == 0)
@@ -880,14 +910,14 @@ test_item_sample(
 	check(err == 0 && file_bytes.length > 0, "load the item sample");
 	for (i = 0; i < 129U; i++)
 		units[i] = 'b';
-	err = wb_idb_value_begin(&built);
+	err = put_begin(&built);
 	for (i = 0; err == 0 && i < sizeof(sample_items) / sizeof(sample_items[0]); i++) {
 		memset(&raw, 0, sizeof(raw));
 		raw.type = sample_items[i].type;
 		raw.number = double_from_bits(sample_items[i].bits);
 		raw.units = units;
 		raw.length = sample_items[i].length;
-		err = wb_idb_value_put(&built, &raw);
+		err = put_item(&built, &raw);
 	}
 
 	check(err == 0, "encode the item sample");
@@ -1758,21 +1788,21 @@ test_value_sample(
 
 	/* Verifies raw item round-trip for undefined, null, false, true, -0, NaN, small int, 128. */
 	wb_buffer_init(&tmp);
-	check(wb_idb_value_begin(&tmp) == 0, "raw begin");
+	check(put_begin(&tmp) == 0, "raw begin");
 	memset(&raw_item, 0, sizeof(raw_item));
 	raw_item.type = WB_IDB_ITEM_UNDEFINED;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put undefined");
+	check(put_item(&tmp, &raw_item) == 0, "put undefined");
 	raw_item.type = WB_IDB_ITEM_NULL;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put null");
+	check(put_item(&tmp, &raw_item) == 0, "put null");
 	raw_item.type = WB_IDB_ITEM_FALSE;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put false");
+	check(put_item(&tmp, &raw_item) == 0, "put false");
 	raw_item.type = WB_IDB_ITEM_TRUE;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put true");
+	check(put_item(&tmp, &raw_item) == 0, "put true");
 	raw_item.type = WB_IDB_ITEM_NUMBER;
 	raw_item.number = 127.0;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put 127");
+	check(put_item(&tmp, &raw_item) == 0, "put 127");
 	raw_item.number = 128.0;
-	check(wb_idb_value_put(&tmp, &raw_item) == 0, "put 128");
+	check(put_item(&tmp, &raw_item) == 0, "put 128");
 	check(wb_idb_value_reader_init(&reader, tmp.data, tmp.length) == 0, "raw reader init");
 	check(wb_idb_value_reader_next(&reader, &item) == 0 && item.type == WB_IDB_ITEM_UNDEFINED, "read undefined");
 	check(wb_idb_value_reader_next(&reader, &item) == 0 && item.type == WB_IDB_ITEM_NULL, "read null");
@@ -2507,7 +2537,7 @@ test_key_paths(void)
 
 	/* 1. path('length', 'abc') -> [3] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "s");
 	(void)put_ascii(&buf, "abc");
 	check(eval_path_ascii(&buf, "length", 0, NULL, &keys, &st) == 0 &&
@@ -2516,7 +2546,7 @@ test_key_paths(void)
 
 	/* 2. path('length', [1, 2]) -> [2] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "d");
@@ -2529,7 +2559,7 @@ test_key_paths(void)
 
 	/* 3 & 4. path('a.length', {a:'xy'}) -> [2]; path('a.length.b', {a:'xy'}) -> ABSENT */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2544,7 +2574,7 @@ test_key_paths(void)
 
 	/* 5. path('length', new String('abcd')) -> [4] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "S");
 	(void)put_ascii(&buf, "abcd");
 	check(eval_path_ascii(&buf, "length", 0, NULL, &keys, &st) == 0 &&
@@ -2555,7 +2585,7 @@ test_key_paths(void)
 
 	/* 6 & 7. path('message', new Error('m')) -> ['m']; path('name', new Error('m')) -> ABSENT */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "E");
 	(void)put_ascii(&buf, "Error");
 	(void)put_ascii(&buf, "m");
@@ -2567,7 +2597,7 @@ test_key_paths(void)
 
 	/* 8. path('lastIndex', /a/) -> [0] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "R");
 	(void)put_ascii(&buf, "a");
 	(void)put_ascii(&buf, "");
@@ -2577,7 +2607,7 @@ test_key_paths(void)
 
 	/* 9 & 10. Blob size & type */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "L");
 	(void)put_ascii(&buf, "t/x");
 	(void)put_ascii(&buf, "abc");
@@ -2588,7 +2618,7 @@ test_key_paths(void)
 
 	/* 11 & 12. File name & lastModified */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "F");
 	(void)put_ascii(&buf, "fn");
 	(void)put_number(&buf, 5.0);
@@ -2603,7 +2633,7 @@ test_key_paths(void)
 
 	/* 13. Map.size -> ABSENT */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "M");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "d");
@@ -2614,7 +2644,7 @@ test_key_paths(void)
 
 	/* 14. Uint8Array.byteLength -> ABSENT */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "V");
 	(void)put_ascii(&buf, "Uint8Array");
 	(void)put_ascii(&buf, "X");
@@ -2626,7 +2656,7 @@ test_key_paths(void)
 
 	/* 15. Shared object reference sh={x:o, y:o}, path('y.a', sh) -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "x");
@@ -2652,7 +2682,7 @@ test_key_paths(void)
 	kpath.multi_entry = 0;
 
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2668,7 +2698,7 @@ test_key_paths(void)
 	wb_idb_value_close(&val);
 
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "a");
@@ -2686,7 +2716,7 @@ test_key_paths(void)
 
 	/* 18. path('', 7) -> 7 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "d");
 	(void)put_number(&buf, 7.0);
 	check(eval_path_ascii(&buf, "", 0, NULL, &keys, &st) == 0 &&
@@ -2694,7 +2724,7 @@ test_key_paths(void)
 
 	/* 19. path('__proto__.a', {"__proto__":{"a":4}}) -> 4 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "__proto__");
@@ -2712,7 +2742,7 @@ test_key_paths(void)
 	 * ImageData.data is intentionally left out of the C path table).
 	 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "G");
 	(void)put_ascii(&buf, "DOMRect");
 	(void)put_number(&buf, 4.0);
@@ -2724,7 +2754,7 @@ test_key_paths(void)
 	      "DOMRect.width == ABSENT");
 
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "I");
 	(void)put_number(&buf, 1.0);
 	(void)put_number(&buf, 1.0);
@@ -2735,7 +2765,7 @@ test_key_paths(void)
 
 	/* 22. multiEntry [10, 20, null, 30, 20] -> [10, 20, 30] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 5.0);
 	(void)put_ascii(&buf, "d");
@@ -2756,7 +2786,7 @@ test_key_paths(void)
 
 	/* 23. multiEntry [[1], [1], {}, 'a'] -> ['a', [1]] */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 4.0);
 	(void)put_ascii(&buf, "a");
@@ -2779,7 +2809,7 @@ test_key_paths(void)
 
 	/* 24. multiEntry sparse array with hole -> INVALID */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 3.0);
 	(void)put_ascii(&buf, "d");
@@ -2794,7 +2824,7 @@ test_key_paths(void)
 
 	/* 25 & 26. multiEntry scalar 5 -> [5], empty array [] -> FOUND with 0 keys */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "d");
 	(void)put_number(&buf, 5.0);
 	check(eval_path_ascii(&buf, "", 1, NULL, &keys, &st) == 0 &&
@@ -2802,7 +2832,7 @@ test_key_paths(void)
 	      "multiEntry 5 -> [5]");
 
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 0.0);
 	check(eval_path_ascii(&buf, "", 1, NULL, &keys, &st) == 0 &&
@@ -2810,7 +2840,7 @@ test_key_paths(void)
 
 	/* 27-29. {a:[]}, {a:hole}, {a:-0} */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2824,7 +2854,7 @@ test_key_paths(void)
 
 	/* Shared non-cyclic array [a, a] -> FOUND; cyclic array c.push(c) -> INVALID. */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "a");
@@ -2837,7 +2867,7 @@ test_key_paths(void)
 	      "shared non-cyclic array [a, a] -> FOUND");
 
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "d");
@@ -2849,7 +2879,7 @@ test_key_paths(void)
 
 	/* Duplicate property name in 'o': later property wins. */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "a");
@@ -2865,7 +2895,7 @@ test_key_paths(void)
 	/* All 16 inject cases matching keys.out. */
 	/* 1, 2, 11: {} with 'a', 'a.b', 'length' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 0.0);
 	check(check_injectable_ascii(&buf, "a") == 1, "inject 'a' on {}");
@@ -2874,7 +2904,7 @@ test_key_paths(void)
 
 	/* 3: {a:1} with 'a.b' -> 0 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2884,7 +2914,7 @@ test_key_paths(void)
 
 	/* 4: {a:'s'} with 'a.b' -> 0 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2894,7 +2924,7 @@ test_key_paths(void)
 
 	/* 5: {a:new Date()} with 'a.b' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2904,7 +2934,7 @@ test_key_paths(void)
 
 	/* 6, 10: {a:[1]} with 'a.b' and 'a.length' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2918,14 +2948,14 @@ test_key_paths(void)
 
 	/* 7: new Date() with 'a' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "D");
 	(void)put_number(&buf, 0.0);
 	check(check_injectable_ascii(&buf, "a") == 1, "inject 'a' on Date -> 1");
 
 	/* 8, 16: new Blob([]) with 'a' and 'size' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "L");
 	(void)put_ascii(&buf, "");
 	(void)put_ascii(&buf, "");
@@ -2934,7 +2964,7 @@ test_key_paths(void)
 
 	/* 9, 13: [1] with 'length' and 'a' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "a");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "d");
@@ -2944,14 +2974,14 @@ test_key_paths(void)
 
 	/* 12: new Map() with 'a' -> 1 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "M");
 	(void)put_number(&buf, 0.0);
 	check(check_injectable_ascii(&buf, "a") == 1, "inject 'a' on Map -> 1");
 
 	/* 14: {a: undefined} -> key path 'a' returns INVALID before injectable is even called */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2962,7 +2992,7 @@ test_key_paths(void)
 
 	/* 15: {a: null} with 'a.b' -> 0 */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -2971,7 +3001,7 @@ test_key_paths(void)
 
 	/* Primitive root 5 -> not injectable */
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "d");
 	(void)put_number(&buf, 5.0);
 	check(check_injectable_ascii(&buf, "a") == 0, "inject 'a' on primitive 5 -> 0");
@@ -2991,7 +3021,7 @@ test_key_paths(void)
 	inj.key = inj_kw.key.data;
 	inj.key_length = inj_kw.key.length;
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 0.0);
 	check(eval_path_ascii(&buf, "a", 0, &inj, &keys, &st) == 0 && st == WB_IDB_KEY_INVALID,
@@ -3024,7 +3054,7 @@ test_key_paths(void)
 	inj.key = inj_kw.key.data;
 	inj.key_length = inj_kw.key.length;
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 2.0);
 	(void)put_ascii(&buf, "x");
@@ -3056,7 +3086,7 @@ test_key_paths(void)
 	inj.key = inj_kw.key.data;
 	inj.key_length = inj_kw.key.length;
 	wb_buffer_clear(&buf);
-	(void)wb_idb_value_begin(&buf);
+	(void)put_begin(&buf);
 	(void)put_ascii(&buf, "o");
 	(void)put_number(&buf, 1.0);
 	(void)put_ascii(&buf, "a");
@@ -3227,7 +3257,7 @@ test_depth_and_oom(
 
 		/* Also exercise multiEntry OOM on a fresh multi-element array. */
 		wb_buffer_init(&out_buf);
-		(void)wb_idb_value_begin(&out_buf);
+		(void)put_begin(&out_buf);
 		(void)put_ascii(&out_buf, "a");
 		(void)put_number(&out_buf, 4.0);
 		(void)put_ascii(&out_buf, "d");
@@ -3304,6 +3334,107 @@ test_depth_and_oom(
 #endif
 }
 
+#ifdef INDEXED_TEST_ALLOC_HOOK
+/*
+ * Runs multiEntry over a value and checks that everything it asked the
+ * allocator for, taken together, stays within 64 times the value plus 64 KiB.
+ */
+static void
+check_multi_cost(
+	const struct wb_buffer *buf,
+	size_t want_keys,
+	const char *what)
+{
+	struct wb_idb_value val;
+	struct wb_idb_key_list keys;
+	struct wb_idb_path_string path;
+	struct wb_idb_key_path kpath;
+	size_t cap;
+	size_t total;
+	int st;
+	int err;
+
+	/* Evaluates the root with multiEntry while the allocator counts. */
+	path.units = NULL;
+	path.length = 0;
+	kpath.items = &path;
+	kpath.count = 1U;
+	kpath.is_sequence = 0;
+	kpath.multi_entry = 1;
+	err = wb_idb_value_open(buf->data, buf->length, &val);
+	check(err == 0, what);
+	if (err != 0)
+		return;
+	wb_idb_key_list_init(&keys);
+	alloc_reset(0U);
+	err = wb_idb_value_keys(&val, &kpath, NULL, &keys, &st);
+	total = alloc_total_bytes;
+	alloc_pause();
+	cap = buf->length * 64U + 65536U;
+	printf("info: %s: input=%zu, allocated=%zu, cap=%zu\n", what, buf->length, total, cap);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == want_keys, what);
+	check(total <= cap, what);
+	wb_idb_key_list_release(&keys);
+	wb_idb_value_close(&val);
+}
+
+/*
+ * One object referred to many times must be converted once: a buffer whose
+ * key is large, and an array that fails to be a key only at its end.
+ */
+static void
+test_multi_entry_cost(void)
+{
+	static unsigned char body[500000];
+	static uint16_t units[500000];
+	struct wb_buffer buf;
+	struct wb_idb_item item;
+	size_t i;
+
+	/* [buffer, the same buffer 4,000 times]: one key. */
+	memset(body, 0, sizeof(body));
+	memset(units, 0, sizeof(units));
+	wb_buffer_init(&buf);
+	(void)put_begin(&buf);
+	(void)put_ascii(&buf, "a");
+	(void)put_number(&buf, 4001.0);
+	(void)put_ascii(&buf, "X");
+	memset(&item, 0, sizeof(item));
+	item.type = WB_IDB_ITEM_STRING;
+	item.units = units;
+	item.length = sizeof(body);
+	(void)put_item(&buf, &item);
+	for (i = 0; i < 4000U; i++) {
+		(void)put_ascii(&buf, "r");
+		(void)put_number(&buf, 1.0);
+	}
+
+	check_multi_cost(&buf, 1U, "multiEntry over 4,000 references to one buffer");
+
+	/* [array of 10,000 numbers and an object, the same array 4,000 times]: no key. */
+	wb_buffer_clear(&buf);
+	(void)put_begin(&buf);
+	(void)put_ascii(&buf, "a");
+	(void)put_number(&buf, 4001.0);
+	(void)put_ascii(&buf, "a");
+	(void)put_number(&buf, 10001.0);
+	for (i = 0; i < 10000U; i++) {
+		(void)put_ascii(&buf, "d");
+		(void)put_number(&buf, 1.0);
+	}
+
+	(void)put_ascii(&buf, "o");
+	(void)put_number(&buf, 0.0);
+	for (i = 0; i < 4000U; i++) {
+		(void)put_ascii(&buf, "r");
+		(void)put_number(&buf, 1.0);
+	}
+
+	check_multi_cost(&buf, 0U, "multiEntry over 4,000 references to an array that is no key");
+	wb_buffer_release(&buf);
+}
+#endif
+
 int
 main(
 	int argc,
@@ -3328,6 +3459,7 @@ main(
 	test_item_sample(hex_path);
 	test_corrupted_and_fuzz(&golden, NULL);
 	test_depth_and_oom(&golden);
+	test_multi_entry_cost();
 #else
 	test_key_order();
 	test_key_roundtrip();
@@ -3356,6 +3488,7 @@ tape_to_value_bytes(
 {
 	const struct bind_tape_item *head;
 	const struct bind_tape_item *src;
+	struct wb_idb_value_writer writer;
 	struct wb_idb_item dst;
 	size_t i;
 	int err;
@@ -3367,7 +3500,7 @@ tape_to_value_bytes(
 	head = (const struct bind_tape_item *)wb_vector_at(&tape->items, 0U);
 	if (head->type != BIND_TAPE_NUMBER || head->number != 0.0)
 		return EINVAL;
-	err = wb_idb_value_begin(out);
+	err = wb_idb_value_begin(&writer, out);
 	if (err != 0)
 		return err;
 	for (i = 1U; i < tape->items.count; i++) {
@@ -3398,7 +3531,7 @@ tape_to_value_bytes(
 		default:
 			return EINVAL;
 		}
-		err = wb_idb_value_put(out, &dst);
+		err = wb_idb_value_put(&writer, &dst);
 		if (err != 0)
 			return err;
 	}
