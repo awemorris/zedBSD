@@ -3,18 +3,24 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and the copy, cut and selectAll of
-  // execCommand.  What was pasted reaches a page through the clipboardData of the paste event the person's own paste fires: the browser
-  // calls the hook below for the event, with what was pasted in a read-only DataTransfer, and once the dispatch has returned the
-  // DataTransfer is emptied and stays so.  A script also reads the clipboard with navigator.clipboard.read and readText, once the person
-  // has let it (the native clipboardRead asks and gives what was read).
+  // execCommand; and DragEvent with a drag's data, which is a DataTransfer too.  What was pasted reaches a page through the
+  // clipboardData of the paste event the person's own paste fires: the browser calls the hook below for the event, with what was pasted
+  // in a read-only DataTransfer, and once the dispatch has returned the DataTransfer is emptied and stays so.  A script also reads the
+  // clipboard with navigator.clipboard.read and readText, once the person has let it (the native clipboardRead asks and gives what was
+  // read).
   // The system's clipboard has text/plain, text/html, image/png and image/svg+xml; every other type a page gives goes together into one
   // item of WEB_DATA (JSON: "event", what setData gave, by type; "web", the web custom formats of clipboard.write, one character for
   // each byte), so that a page cannot name a type of the system's own.
   if (g.navigator && typeof g.Document === 'function') (function () {
-    var OWN = 0, WRITE = 1, READ = 2, GONE = 3;      // what a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over
+    // What a script may do with a DataTransfer: its own, a copy's, a paste's, one whose event is over, a drag's while it is under way (only its
+    // types show).
+    var OWN = 0, WRITE = 1, READ = 2, GONE = 3, PROTECTED = 4;
     var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
-    var CLIPS = new SAFE_WEAK_MAP();
+    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP();
+    var MOUSE_EVENT = g.MouseEvent;
+    // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.
+    var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
     var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;
     // What decodes the picture of an image/png that clipboard.write is given.
@@ -126,15 +132,19 @@
       append(s, { kind: 'string', type: type, text: text, file: null, item: null });
       changed(s, i < 0 ? s.entries.length - 1 : undefined);
     }
+    // The state of a DataTransfer's data, which a drag also keeps alone, apart from any object a page has.
+    function state(mode) {
+      return { mode: mode, entries: [], index: null, types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' };
+    }
     function create(mode) {
       var dt = OBJECT_CREATE(DataTransfer.prototype);
-      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], index: null, types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
+      WEAK_MAP_SET(TRANSFERS, dt, state(mode));
       return dt;
     }
     // The end of the event: the data goes, for whoever kept the object, its list or an item.
     function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }
 
-    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], index: null, types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };
+    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, state(OWN)); } };
     function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }
     accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {
       var s = of(TRANSFERS, this);
@@ -168,7 +178,8 @@
       var s = of(TRANSFERS, this), i, a;
       if (!s.files) {
         a = [];
-        for (i = 0; i < s.entries.length; i++) {
+        // A drag under way shows no file.
+        for (i = 0; s.mode !== PROTECTED && i < s.entries.length; i++) {
           if (s.entries[i].kind === 'file') push(a, s.entries[i].file);
         }
         s.files = FREEZE(a);
@@ -190,7 +201,9 @@
     def(DataTransfer.prototype, 'getData', function getData(format) {
       var s = of(TRANSFERS, this), i;
       need(arguments, 1, 'getData', 'DataTransfer');
-      i = find(s, kind(format));
+      format = kind(format);
+      if (s.mode === PROTECTED) return '';
+      i = find(s, format);
       return i < 0 ? '' : s.entries[i].text;
     });
     def(DataTransfer.prototype, 'setData', function setData(format, data) {
@@ -212,12 +225,14 @@
     // An item answers while its entry is in the list of an event that lasts.
     function live(self) { var it = of(ITEMS, self), i; for (i = 0; i < it.of.entries.length; i++) if (it.of.entries[i] === it.entry) return it.entry; return null; }
     accessor(DataTransferItem, 'kind', function () { var e = live(this); return e ? e.kind : ''; }, undefined);
-    accessor(DataTransferItem, 'type', function () { var e = live(this); return e ? e.type : ''; }, undefined);
-    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { var e = live(this); return e && e.kind === 'file' ? e.file : null; });
+    // A drag under way tells an item's kind, but of a file neither its type nor its contents, and of a string not its text.
+    function hidden(self) { return of(ITEMS, self).of.mode === PROTECTED; }
+    accessor(DataTransferItem, 'type', function () { var e = live(this); return !e || (e.kind === 'file' && hidden(this)) ? '' : e.type; }, undefined);
+    def(DataTransferItem.prototype, 'getAsFile', function getAsFile() { var e = live(this); return e && e.kind === 'file' && !hidden(this) ? e.file : null; });
     def(DataTransferItem.prototype, 'getAsString', function getAsString(callback) {
       var e = live(this), text;
       need(arguments, 1, 'getAsString', 'DataTransferItem');
-      if (typeof callback !== 'function' || !e || e.kind !== 'string') return;
+      if (typeof callback !== 'function' || !e || e.kind !== 'string' || hidden(this)) return;
       text = e.text;
       SET_TIMEOUT(function () { callback(text); }, 0);
     });
@@ -272,17 +287,54 @@
     def(g, 'ClipboardEvent', ClipboardEvent);
     EVENT_INTERFACES.ClipboardEvent = ClipboardEvent;
 
+    var DragEvent = class DragEvent extends MOUSE_EVENT {
+      constructor(type, init = undefined) {
+        var d;
+        if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to construct 'DragEvent': 1 argument required, but only 0 present.");
+        super(type, init);
+        d = init === undefined || init === null ? null : init.dataTransfer;
+        if (d === undefined || d === null) d = null;
+        else if (WEAK_MAP_GET(TRANSFERS, d) === undefined) throw new SAFE_TYPE_ERROR("Failed to construct 'DragEvent': Failed to read the 'dataTransfer' property from 'DragEventInit': Failed to convert value to 'DataTransfer'.");
+        WEAK_MAP_SET(DRAGS, this, { data: d });
+      }
+    };
+    accessor(DragEvent, 'dataTransfer', function () { return of(DRAGS, this).data; }, undefined);
+    tag(DragEvent, 'DragEvent');
+    def(g, 'DragEvent', DragEvent);
+    EVENT_INTERFACES.DragEvent = DragEvent;
+
+    function effectName(n) {
+      if (n === 1) return 'copy';
+      if (n === 2) return 'move';
+      return n === 4 ? 'link' : 'none';
+    }
+    // A copy of the entries, for another state: an entry keeps the item made for it, which belongs to one state.
+    function copyEntries(entries) {
+      var i, e, a = [];
+      for (i = 0; i < entries.length; i++) {
+        e = entries[i];
+        push(a, { kind: e.kind, type: e.type, text: e.text, file: e.file, item: null });
+      }
+      return a;
+    }
+
     // What the browser asks for its own command, a step at a time (the browser fires the events itself, so that the jobs of each listener
     // run before the next one): where the event goes when no control has the focus, null for a cut or copy of nothing; the event's
     // DataTransfer, a paste's when null is given and a copy's otherwise, which the browser keeps; a form of a paste for it, its type and
     // what it holds (a string, or a Uint8Array for a picture); the event with it, made without looking at what a page put in the way of
     // the interfaces; the end of the event, which hands what a listener of a copy left there to clipboardLeave and empties the
     // DataTransfer; and the selection, left through clipboardLeave as its text and its HTML.
+    // A drag keeps a state of its own, the store, which no page is given and which the window of another frame also reads: a new one
+    // (a form is given to it as to a DataTransfer); one event of the drag, with a DataTransfer of its own that has the store's data,
+    // given what its listeners may do with it, the dropEffect it starts with and whether it goes to what the pointer is over (as one
+    // number); the end of that event, which keeps in the store what a listener of the start wrote, empties the DataTransfer and tells
+    // the dropEffect left and the operations allowed; and the store's forms, left through clipboardLeave.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
+    var DRAG_NEW = 8, DRAG_EVENT = 9, DRAG_END = 10, DRAG_FORMS = 11;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data, form) {
-      var n, s, e;
+      var n, s, e, d;
       if (step === TARGET) {
         n = SELECTION.focus(g.document);
         if (n && NODE_KIND(n) !== 1) n = NODE_PARENT(n);
@@ -290,7 +342,31 @@
         return n && NODE_KIND(n) === 1 ? n : g.document.activeElement || g.document.body || g.document.documentElement;
       }
       if (step === TRANSFER) return create(value === undefined ? WRITE : READ);
-      if (step === ADD) { addForm(WEAK_MAP_GET(TRANSFERS, value), data, form); return null; }
+      if (step === ADD) { addForm(WEAK_MAP_GET(TRANSFERS, value) || value, data, form); return null; }
+      if (step === DRAG_NEW) return state(WRITE);
+      if (step === DRAG_EVENT) {
+        d = create(form & 15);
+        s = WEAK_MAP_GET(TRANSFERS, d);
+        s.entries = copyEntries(data.entries);
+        s.drop = effectName((form >> 4) & 7);
+        s.allowed = (form & 256) && data.allowed === 'uninitialized' ? 'all' : data.allowed;
+        e = REFLECT_CONSTRUCT(MOUSE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: value !== 'dragleave' && value !== 'dragend', composed: true }], DragEvent);
+        WEAK_MAP_SET(DRAGS, e, { data: d });
+        return e;
+      }
+      if (step === DRAG_END) {
+        d = WEAK_MAP_GET(DRAGS, value).data;
+        s = WEAK_MAP_GET(TRANSFERS, d);
+        n = EFFECT_BITS[s.drop];
+        if (s.mode === WRITE) {
+          data.entries = copyEntries(s.entries);
+          data.index = null;
+          data.allowed = s.allowed;
+        }
+        end(d);
+        return n | (EFFECT_BITS[data.allowed] << 4);
+      }
+      if (step === DRAG_FORMS) { leave(value); return null; }
       if (step === EVENT) {
         e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
         WEAK_MAP_SET(DATA, e, { data: data });
