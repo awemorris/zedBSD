@@ -322,6 +322,7 @@ static int sheets_edited_entry(struct page *page, struct wb_units *units, const 
 static int sheets_add_edited_owned(struct page *page, struct css_engine *engine, struct dom_element *owner, const char *location, const struct wb_units *units, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom, struct bind_window *window);
 static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
 static int sheets_collect_frame_links(struct page *page);
+static int sheets_link_event_follows(const struct page *page, const struct dom_document *document, size_t left, size_t index, int loading);
 static int sheets_frame_links_scan(struct page *page, struct dom_document *document);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 static int sheets_start_imports(struct page *page, struct page_sheet *entry, struct dom_element *owner, struct bind_window *window, size_t depth);
@@ -4417,6 +4418,8 @@ page_sheets_fire_links(
 	int loading;
 	int canceled;
 	int dummy_refused;
+	int unheard;
+	const char *type;
 	int error;
 
 	/* This is not the time for a handler. */
@@ -4476,12 +4479,21 @@ page_sheets_fire_links(
 				/* Delivers any queued CSP violation events before the element's load or error event. */
 				if (error == 0 && !target_window->detached)
 					error = bind_run_style_violations(target_window);
-				if (error == 0 && !target_window->detached)
-					error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
-				if (error == 0 && !target_window->detached)
-					error = bind_checkpoint(target_window);
-				if (error == 0 && target_window != page->window && page->window != NULL && !page->window->detached)
-					error = bind_checkpoint(page->window);
+				unheard = 0;
+				if (error == 0 && !target_window->detached) {
+					type = event.failed ? "error" : "load";
+					unheard = bind_event_skip(target_window, &event.element->node, type);
+					if (!unheard)
+						error = bind_fire_event(target_window, &event.element->node, type, 0, &canceled);
+				}
+
+				/* An event nobody hears left no work: its checkpoint is the next event's of the same document, if one follows. */
+				if (!unheard || !sheets_link_event_follows(page, event.element->node.document, count, skip, loading)) {
+					if (error == 0 && !target_window->detached)
+						error = bind_checkpoint(target_window);
+					if (error == 0 && target_window != page->window && page->window != NULL && !page->window->detached)
+						error = bind_checkpoint(page->window);
+				}
 				vm_heap_remove_root(page->heap, &root);
 			}
 		}
@@ -4496,6 +4508,35 @@ page_sheets_fire_links(
 	return error;
 }
 
+/*
+ * Tells whether the next event of a pass over the page's link events (left
+ * of them, the one at index first) is fired in this pass and is of an
+ * element of document.
+ */
+static int
+sheets_link_event_follows(
+	const struct page *page,
+	const struct dom_document *document,
+	size_t left,
+	size_t index,
+	int loading)
+{
+	const struct page_link_event *next;
+
+	/* The pass ends with none left. */
+	if (left == 0U || index >= page->link_events.count)
+		return 0;
+
+	/* A preload's event waits for the end of the parse, and another document's is of another window. */
+	next = (const struct page_link_event *)page->link_events.items + index;
+	if (loading && sheets_is_style_preload(next->element))
+		return 0;
+	if (next->element->node.document != document)
+		return 0;
+
+	/* The next event is fired after this one. */
+	return 1;
+}
 
 /*
  * Tells the location a <link> of a document names against base (the
