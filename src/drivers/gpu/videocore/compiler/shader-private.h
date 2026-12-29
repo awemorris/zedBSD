@@ -181,6 +181,7 @@ struct bcm2711_shader_compiler {
 };
 
 int bcm2711_shader_analyze(struct bcm2711_shader_compiler *compiler);
+uint32_t bcm2711_shader_instruction_reads(const struct drv_gpu_shader_ir_inst *instruction, uint32_t value);
 int bcm2711_shader_lower(struct bcm2711_shader_compiler *compiler);
 int bcm2711_shader_finish(struct bcm2711_shader_compiler *compiler);
 int bcm2711_shader_append(struct bcm2711_shader_compiler *compiler, const struct bcm2711_qpu_instruction *instruction);

@@ -24,9 +24,15 @@
 #define RECORDED_OPS_START 256U
 #define RECORDED_OPS_STEP 1024U
 
+/* Bounds the forward scan and copy size when sinking indirect uniform block loads. */
+#define SINK_SCAN_LIMIT 1024U
+#define SINK_MAX_INSTRUCTIONS 8192U
+
 static int preflight_declaration(const uint32_t *instruction, uint32_t count, uint8_t *levels, uint32_t bound, uint32_t model, const char **reason);
 static int compile_program(struct bcm2711_shader_compiler *compiler);
 static void optimize_options(enum bcm2711_shader_stage stage, const struct bcm2711_shader_key *key, struct drv_gpu_shader_optimize_options *options);
+static void sink_block_loads(const struct drv_gpu_shader_ir *source, struct drv_gpu_shader_ir *sunk);
+static uint32_t sink_stops(const struct drv_gpu_shader_ir_inst *candidate, const struct drv_gpu_shader_ir_inst *load);
 static int compile_stage(const struct drv_gpu_shader_ir *ir, const struct bcm2711_shader_key *key, enum bcm2711_shader_stage stage, struct bcm2711_shader_diagnostic *diagnostic, struct bcm2711_shader_binary **binary);
 static int compile_threads(const struct drv_gpu_shader_ir *ir, const struct bcm2711_shader_key *key, enum bcm2711_shader_stage stage, uint32_t threads, struct bcm2711_shader_diagnostic *diagnostic, struct bcm2711_shader_binary **binary);
 static int encode_register(const struct bcm2711_shader_compiler *compiler, uint32_t *number);
@@ -50,6 +56,9 @@ bcm2711_shader_compile(
 	struct bcm2711_shader_binary *created;
 	struct drv_gpu_shader_ir *ir;
 	struct drv_gpu_shader_ir optimized;
+	struct drv_gpu_shader_ir sunk;
+	const struct drv_gpu_shader_ir *source;
+	const struct drv_gpu_shader_ir *compiled_ir;
 	struct drv_gpu_shader_optimize_options options;
 	struct drv_gpu_compile_diagnostic parse_diagnostic;
 	enum drv_gpu_shader_stage parse_stage;
@@ -105,26 +114,32 @@ bcm2711_shader_compile(
 		return error;
 	}
 
-	/* Lowers the rewritten program, or the source program when the optimizer left it alone. */
+	/* Moves each indirect uniform block load down to its first reader to shorten its register lifetime. */
+	source = ir;
+	if (optimized.instructions != NULL)
+		source = &optimized;
+	sink_block_loads(source, &sunk);
+	compiled_ir = source;
+	if (sunk.instructions != NULL)
+		compiled_ir = &sunk;
+
+	/* Lowers the rewritten program, or the source program when neither pass changed it. */
 	created = NULL;
-	if (optimized.instructions != NULL) {
-		error = compile_stage(&optimized, key, stage, diagnostic, &created);
-	} else {
-		error = compile_stage(ir, key, stage, diagnostic, &created);
-	}
+	error = compile_stage(compiled_ir, key, stage, diagnostic, &created);
 
 	/*
 	 * A rewritten program the native compiler refuses for any reason but
 	 * memory is lowered from its source, which keeps the source program's
 	 * own outcome and diagnostic.
 	 */
-	if (optimized.instructions != NULL && error != 0 && error != ENOMEM) {
+	if (compiled_ir != ir && error != 0 && error != ENOMEM) {
 		if (diagnostic != NULL)
 			kern_memset(diagnostic, 0, sizeof(*diagnostic));
 		error = compile_stage(ir, key, stage, diagnostic, &created);
 	}
 
 	/* Source IR and its rewritten instructions retire before the immutable native program becomes visible. */
+	kern_free(sunk.instructions);
 	kern_free(optimized.instructions);
 	drv_gpu_shader_ir_free(ir);
 
@@ -1151,6 +1166,119 @@ optimize_options(
 		if (varying->location < 16 && varying->component < 4)
 			options->needed[varying->location * 4U + varying->component] = 1;
 	}
+}
+
+/*
+ * Sinks each indirect uniform block load toward its first reader in a
+ * private copy of the instruction list.
+ *
+ * Uniform block contents are immutable across a draw or dispatch, so a
+ * load produces the same bits anywhere before its first reader, any loop
+ * or skippable-block boundary, any barrier, fence or discard, or a move
+ * redefining its offset.  Programs with no indirect block load, or when
+ * allocation fails, leave sunk->instructions NULL so the caller keeps the
+ * original program unchanged.
+ */
+static void
+sink_block_loads(
+	const struct drv_gpu_shader_ir *source,
+	struct drv_gpu_shader_ir *sunk)
+{
+	struct drv_gpu_shader_ir_inst *copy;
+	struct drv_gpu_shader_ir_inst load;
+	uint32_t count;
+	uint32_t index;
+	uint32_t current;
+	uint32_t target;
+	uint32_t limit;
+	uint32_t place;
+	uint32_t found;
+	uint32_t stopped;
+
+	/* Leaves sunk empty unless the program has an indirect block load and fits the bounded copy. */
+	kern_memset(sunk, 0, sizeof(*sunk));
+	count = source->instruction_count;
+	if (count == 0 || count > SINK_MAX_INSTRUCTIONS)
+		return;
+
+	/* Skips copying altogether when no indirect uniform block load appears. */
+	found = 0;
+	for (index = 0; index < count; index++) {
+		if (source->instructions[index].op == DRV_GPU_IR_LOAD_UBO_INDIRECT) {
+			found = 1;
+			break;
+		}
+	}
+	if (found == 0)
+		return;
+
+	/* Allocation failure falls back to the un-reordered program rather than failing the compile. */
+	copy = kern_malloc(count * sizeof(*copy));
+	if (copy == NULL)
+		return;
+	kern_memcpy(copy, source->instructions, count * sizeof(*copy));
+	*sunk = *source;
+	sunk->instructions = copy;
+
+	/* Walks backwards so chained loads sink together toward their consumers. */
+	for (index = count; index > 0; index--) {
+		current = index - 1U;
+		if (copy[current].op != DRV_GPU_IR_LOAD_UBO_INDIRECT)
+			continue;
+		load = copy[current];
+		limit = count;
+		if (count - current > SINK_SCAN_LIMIT + 1U)
+			limit = current + SINK_SCAN_LIMIT + 1U;
+
+		/* Scans forward up to the bounded window for the first instruction the load cannot cross. */
+		for (target = current + 1U; target < limit; target++) {
+			stopped = sink_stops(&copy[target], &load);
+			if (stopped != 0)
+				break;
+		}
+
+		/* Shifts the skipped instructions up and places the load right before the stopping instruction. */
+		place = target - 1U;
+		if (place > current) {
+			kern_memmove(&copy[current], &copy[current + 1U], (place - current) * sizeof(*copy));
+			copy[place] = load;
+		}
+	}
+
+	/* Succeeded: sunk->instructions holds the reordered instruction stream. */
+	return;
+}
+
+/* Reports whether an indirect uniform block load must stop before candidate. */
+static uint32_t
+sink_stops(
+	const struct drv_gpu_shader_ir_inst *candidate,
+	const struct drv_gpu_shader_ir_inst *load)
+{
+	uint32_t reads;
+
+	/* Loops, skippable blocks, discards, barriers and fences are hard boundaries. */
+	if (candidate->op == DRV_GPU_IR_LOOP_BEGIN ||
+	    candidate->op == DRV_GPU_IR_LOOP_END ||
+	    candidate->op == DRV_GPU_IR_SKIP_BEGIN ||
+	    candidate->op == DRV_GPU_IR_SKIP_END ||
+	    candidate->op == DRV_GPU_IR_KILL ||
+	    candidate->op == DRV_GPU_IR_BARRIER ||
+	    candidate->op == DRV_GPU_IR_FENCE)
+		return 1;
+
+	/* A loop-variable move that rewrites the offset or destination stops the load. */
+	if (candidate->op == DRV_GPU_IR_MOVE &&
+	    (candidate->dst == load->src[0] || candidate->dst == load->dst))
+		return 1;
+
+	/* Any instruction reading the loaded value stops the load immediately before it. */
+	reads = bcm2711_shader_instruction_reads(candidate, load->dst);
+	if (reads != 0)
+		return 1;
+
+	/* Succeeded: the load may move past candidate. */
+	return 0;
 }
 
 /*
