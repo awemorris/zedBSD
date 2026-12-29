@@ -4960,7 +4960,8 @@ page_svg_element_geometry(
 	const struct layout_box **svg_box,
 	layout_unit *left,
 	layout_unit *top,
-	struct page_svg_place *place)
+	struct page_svg_place *place,
+	struct bind_svg_chars *chars)
 {
 	const struct dom_node *up;
 	const struct dom_element *holder;
@@ -4986,7 +4987,7 @@ page_svg_element_geometry(
 	shown = images_svg_shown(tree, holder, &box, left, top, &paint);
 	if (!shown)
 		return 0;
-	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place);
+	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place, chars);
 	if (!known)
 		return 0;
 	*svg_box = box;

@@ -120,6 +120,8 @@ struct geometry_svg_query {
 	double near[6];
 	double screen[6];
 	double box[4];
+	/* Where the characters of a text go (bind_host.node_svg_text), NULL when only the place is asked. */
+	struct bind_svg_chars *chars;
 };
 
 /* A layout of a frame's document lent to a reader: a reference to the record it is in, and its tree. */
@@ -522,6 +524,62 @@ page_node_svg_matrix(
 }
 
 /*
+ * Gives the characters of the <text> an SVG element is in for
+ * bind_host.node_svg_text, in the page's layout made current or in its
+ * frame's, with the range of those inside the element.  Returns 0, with no
+ * characters, when the element is in no text of a shown svg; the caller frees
+ * the items either way.
+ */
+int
+page_node_svg_text(
+	void *context,
+	struct dom_node *node,
+	struct bind_svg_chars *chars)
+{
+	struct page *page;
+	struct geometry_svg_query query;
+	struct bind_box unused;
+	struct dom_node *text;
+	const struct dom_element *element;
+	int same;
+	int found;
+
+	/* The <text> the element is or is in, through SVG elements only. */
+	memset(chars, 0, sizeof(*chars));
+	for (text = node; text != NULL && text->type == DOM_ELEMENT; text = text->parent) {
+		element = (const struct dom_element *)text;
+		if (element->ns != DOM_NS_SVG)
+			return 0;
+		same = vm_string_equal_ascii(element->local_name, "text");
+		if (same)
+			break;
+	}
+	if (text == NULL || text->type != DOM_ELEMENT)
+		return 0;
+
+	/* The text is laid out as for its place, its characters recorded on the way. */
+	page = page_of_document(context, text->document);
+	chars->reader = (const struct dom_element *)node;
+	memset(&query, 0, sizeof(query));
+	query.chars = chars;
+	if (text->document != page->document) {
+		memset(&unused, 0, sizeof(unused));
+		found = geometry_child_box(page, text, 0, &unused, 0, &query);
+	} else {
+		found = geometry_layout(page) && geometry_svg_query(&page->layout, text, &query);
+	}
+	if (!found) {
+		chars->count = 0U;
+		chars->first = 0U;
+		chars->last = 0U;
+		return 0;
+	}
+
+	/* Succeeded: the characters are recorded. */
+	return 1;
+}
+
+/*
  * Works out an SVG element's matrices in a layout: the picture's pixels are
  * placed by its svg's content box and mapped as the painting maps the box and
  * its ancestors, then given in CSS pixels.
@@ -552,7 +610,7 @@ geometry_svg_query(
 	element = (const struct dom_element *)node;
 	if (element->ns != DOM_NS_SVG)
 		return 0;
-	known = page_svg_element_geometry(tree, element, &box, &left, &top, &place);
+	known = page_svg_element_geometry(tree, element, &box, &left, &top, &place, query->chars);
 	if (!known)
 		return 0;
 
