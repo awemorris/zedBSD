@@ -117,6 +117,8 @@ struct frame_load {
 	char *inherited;
 	/* The load whose activation this load's runs inside, while it is in page->frame_activating. */
 	struct frame_load *outer;
+	/* The address of a fragment of the document shown, which is gone to in place (NULL: a load). */
+	char *fragment_url;
 };
 
 /*
@@ -239,6 +241,8 @@ static int frame_load_send(struct page *page, struct dom_element *element, struc
 static int frame_load_blob(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static struct bind_window *frame_load_blob_reader(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_load_queue(struct page *page, struct dom_element *element, struct frame_load **made);
+static int frame_load_fragment(struct page *page, struct dom_element *element, struct vm_string *target, int attribute, int *taken);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
@@ -1716,6 +1720,7 @@ frame_load_release(
 	wb_buffer_release(&load->stopped);
 	free(load->rules);
 	free(load->inherited);
+	free(load->fragment_url);
 	free(load->referrer);
 	free(load->made_base);
 	free(load->made_referrer);
@@ -1828,6 +1833,7 @@ frame_load_scan(
 {
 	struct vm_string *target;
 	int starts;
+	int taken;
 	int asks;
 	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
@@ -1845,6 +1851,15 @@ frame_load_scan(
 	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
 		/* What a load of the element would start from now, if one would. */
 		starts = frame_load_due(element, &source, &target, &same);
+
+		/* A fragment of the document shown is gone to in place: nothing loads, and nothing is left. */
+		if (starts && element->child_load_seen) {
+			error = frame_load_fragment(page, element, target, !same, &taken);
+			if (error != 0)
+				return error;
+			if (taken)
+				starts = 0;
+		}
 
 		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
 		if (starts && asked != NULL) {
@@ -2046,12 +2061,16 @@ frame_load_leaving(
 	}
 }
 
-/* Makes the task that fires the load of a written document whose stream was closed. */
+/*
+ * Queues a record of an element that fetches nothing and is ready, which the
+ * next checkpoint activates; *made is it, for the caller to say what it does.
+ * Returns 0 or an errno value.
+ */
 static int
-frame_load_stream_queue(
+frame_load_queue(
 	struct page *page,
 	struct dom_element *element,
-	struct bind_window *window)
+	struct frame_load **made)
 {
 	struct frame_load *load;
 	int error;
@@ -2061,11 +2080,10 @@ frame_load_stream_queue(
 	if (load == NULL)
 		return ENOMEM;
 
-	/* It takes the generation of the written document, and has nothing to wait for. */
+	/* It takes the element's generation, and has nothing to wait for. */
 	load->page = page;
 	load->element = element;
 	load->epoch = element->child_epoch;
-	load->stream = 1;
 	load->ready = 1;
 	load->navigation_type = "navigate";
 
@@ -2089,6 +2107,144 @@ frame_load_stream_queue(
 		frame_load_release(load);
 		return error;
 	}
+
+	/* Succeeded: the task is queued. */
+	*made = load;
+	return 0;
+}
+
+/*
+ * Queues the going to a fragment of the document an element shows, when target
+ * names one (the address of that document but for what follows "#"): nothing is
+ * fetched and the document stays.  attribute says that target is the element's
+ * attribute, not where a script in its child went.  *taken is 1 when it was
+ * queued.  Returns 0 or ENOMEM.
+ */
+static int
+frame_load_fragment(
+	struct page *page,
+	struct dom_element *element,
+	struct vm_string *target,
+	int attribute,
+	int *taken)
+{
+	struct frame_load *load;
+	struct bind_window *child;
+	struct vm_string *srcdoc;
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	struct wb_buffer now;
+	struct wb_buffer location;
+	const char *hash;
+	char *fragment;
+	size_t length;
+	int traversing;
+	int differs;
+	int error;
+
+	/* Only a document this page's thread shows is moved in place (one of a fallback base of its own is loaded). */
+	*taken = 0;
+	if (target == NULL || element->frame_remote != NULL)
+		return 0;
+	child = bind_frame_child(&element->node);
+	if (child == NULL || child->detached || child->base_url != NULL || child->document->resource_url == NULL)
+		return 0;
+
+	/* A form's POST, a revalidating reload and a traversal load. */
+	if (element->child_post != NULL || element->child_revalidate)
+		return 0;
+	traversing = bind_session_traversing(element);
+	if (traversing)
+		return 0;
+
+	/* An iframe's srcdoc stands over its src. */
+	if (attribute && element->tag == DOM_TAG_IFRAME) {
+		srcdoc = dom_attribute_ascii(element, "srcdoc");
+		if (srcdoc != NULL)
+			return 0;
+	}
+	wb_buffer_init(&raw);
+	wb_buffer_init(&now);
+	wb_buffer_init(&location);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+
+	/* The address target names, and that of the document shown. */
+	error = vm_string_to_utf8(target, &raw);
+	if (error != 0)
+		goto done;
+	error = bind_reflection_base(element->node.document, &base);
+	if (error != 0)
+		goto done;
+	error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error != 0)
+		goto done;
+	error = net_url_serialize(&parsed, 0, &location);
+	if (error != 0)
+		goto done;
+	error = bind_document_url(child->document, 0, &now);
+	if (error != 0)
+		goto done;
+
+	/* Only the fragment may differ. */
+	hash = strchr(wb_buffer_string(&location), '#');
+	if (hash == NULL)
+		goto done;
+	length = strcspn(wb_buffer_string(&now), "#");
+	if ((size_t)(hash - wb_buffer_string(&location)) != length)
+		goto done;
+	differs = strncmp(wb_buffer_string(&location), wb_buffer_string(&now), length);
+	if (differs != 0)
+		goto done;
+
+	/* The record keeps the address, and the source is taken in so that the next scan loads nothing. */
+	fragment = strdup(wb_buffer_string(&location));
+	if (fragment == NULL) {
+		error = ENOMEM;
+		goto done;
+	}
+	error = frame_load_queue(page, element, &load);
+	if (error != 0) {
+		free(fragment);
+		goto done;
+	}
+	load->fragment_url = fragment;
+	if (attribute)
+		element->child_attribute = target;
+	else
+		element->child_source = target;
+	dom_node_barrier(&element->node, target);
+	*taken = 1;
+
+done:
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	wb_buffer_release(&now);
+	wb_buffer_release(&location);
+
+	/* An address that does not resolve is left to the load. */
+	if (error == ENOMEM)
+		return ENOMEM;
+	return 0;
+}
+
+/* Makes the task that fires the load of a written document whose stream was closed. */
+static int
+frame_load_stream_queue(
+	struct page *page,
+	struct dom_element *element,
+	struct bind_window *window)
+{
+	struct frame_load *load;
+	int error;
+
+	/* It takes the generation of the written document. */
+	error = frame_load_queue(page, element, &load);
+	if (error != 0)
+		return error;
+	load->stream = 1;
 
 	/* The page holds the load now, so no scan makes another. */
 	window->stream_ended = 2;
@@ -3961,6 +4117,7 @@ frame_load_activate(
 	unsigned policy;
 	int permitted;
 	int current;
+	int reached;
 	int gone;
 	int remote;
 	int told;
@@ -3986,6 +4143,24 @@ frame_load_activate(
 		error = frame_load_stream(load);
 		if (error != 0)
 			return error;
+		return 0;
+	}
+
+	/* A fragment of the document shown is gone to inside it; an element whose document the page cannot reach hears load. */
+	if (load->fragment_url != NULL) {
+		parent = load->element->node.document->view;
+		window = bind_frame_child(&load->element->node);
+		if (parent == NULL || window == NULL)
+			return 0;
+		error = bind_frame_fragment(window, load->fragment_url);
+		if (error != 0)
+			return error;
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
+		reached = bind_window_reachable(parent, window);
+		if (!reached)
+			return frame_load_tell_element(parent, load->element);
 		return 0;
 	}
 
