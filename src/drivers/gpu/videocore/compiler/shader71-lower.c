@@ -47,6 +47,16 @@ static int arithmetic_operation(enum drv_gpu_shader_ir_op operation, enum bcm271
 static void retire_values(struct bcm2711_shader_compiler *compiler);
 
 /*
+ * Reports the SPIR-V frontend feature flags supported by V3D 7.1.
+ */
+uint32_t
+bcm2711_shader_spirv_features(void)
+{
+	/* V3D 7.1 reads dynamically indexed uniform blocks directly through the general TMU. */
+	return BCM2711_SHADER_SPIRV_FEATURES | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS;
+}
+
+/*
  * Lowers checked scalar instructions into a conservatively scheduled native graphics program.
  */
 int

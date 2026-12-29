@@ -52,8 +52,8 @@ struct refusal {
  * a <filter> program's blur and transfer passes.
  */
 static const struct refusal refusals[] = {
-	{"paint_blur_frag", TEST_V3D_42 | TEST_V3D_71},
-	{"paint_filter_blur_frag", TEST_V3D_42 | TEST_V3D_71},
+	{"paint_blur_frag", TEST_V3D_42},
+	{"paint_filter_blur_frag", TEST_V3D_42},
 	{"paint_filter_transfer_frag", TEST_V3D_42 | TEST_V3D_71},
 	{"paint_blend_frag", TEST_V3D_42 | TEST_V3D_71},
 	{"paint_mirror_frag", TEST_V3D_42}
@@ -233,6 +233,7 @@ pair_key(
 	uint32_t location;
 	uint32_t index;
 	uint32_t component;
+	uint32_t features;
 	int error;
 
 	/* The fragment's interface, as the driver reads it. */
@@ -240,7 +241,8 @@ pair_key(
 	key->swap_red_blue = swap;
 	memset(&diagnostic, 0, sizeof(diagnostic));
 	ir = NULL;
-	error = drv_gpu_shader_parse_features(fragment, count, DRV_GPU_STAGE_FRAGMENT, BCM2711_SHADER_SPIRV_FEATURES, &ir, &diagnostic);
+	features = bcm2711_shader_spirv_features();
+	error = drv_gpu_shader_parse_features(fragment, count, DRV_GPU_STAGE_FRAGMENT, features, &ir, &diagnostic);
 	if (error != 0) {
 		printf("  fragment not parsed (%d): %s\n", error, diagnostic.reason != NULL ? diagnostic.reason : "no reason");
 		return 1;

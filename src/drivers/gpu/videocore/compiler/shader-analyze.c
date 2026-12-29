@@ -766,6 +766,9 @@ compute_shape(
 		if (instruction->component == 1)
 			*sources = 2;
 		break;
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
+		*sources = 1;
+		break;
 	case DRV_GPU_IR_STORE_STORAGE:
 		*sources = 2;
 		if (instruction->component == 1)
@@ -827,14 +830,15 @@ compute_shape(
 
 /*
  * Checks an operation of the compute lowering in a graphics program: the
- * integer operations and loops in every stage (a fragment program with a
- * loop keeps its source-order words, as the scheduler places no branch;
- * the 4.2 lowering refuses loops in every stage); storage buffer accesses
- * in a vertex program only (a fragment program's stores would need its
- * coverage); nothing of a workgroup (built-in ids, shared memory,
- * barriers).  Storage buffer accesses also run in the coordinate variant,
- * so every vertex is stored by the bin, and again by the render for the
- * vertices of drawn primitives, which Vulkan permits.
+ * integer operations, indirect uniform block reads and loops in every
+ * stage (a fragment program with a loop or indirect block read keeps its
+ * source-order words, as the scheduler does not model branches or general
+ * TMU sequences; the 4.2 lowering refuses them in every stage); storage
+ * buffer accesses in a vertex program only (a fragment program's stores
+ * would need its coverage); nothing of a workgroup (built-in ids, shared
+ * memory, barriers).  Storage buffer accesses also run in the coordinate
+ * variant, so every vertex is stored by the bin, and again by the render
+ * for the vertices of drawn primitives, which Vulkan permits.
  */
 static int
 graphics_shape(
@@ -906,6 +910,19 @@ storage_check(
 		return 0;
 	if (instruction->op == DRV_GPU_IR_ATOMIC && (instruction->image_shape & DRV_GPU_IR_IMAGE_TEXEL) != 0)
 		return 0;
+
+	/* An indirect uniform block read names a checked uniform block and an aligned place inside its declared range. */
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT) {
+		if (instruction->location >= compiler->ir->uniform_count || (instruction->immediate & 3U) != 0)
+			return EINVAL;
+		uniform = &compiler->ir->uniforms[instruction->location];
+		if (uniform->kind != DRV_GPU_IR_UNIFORM_BLOCK ||
+		    uniform->size < 4U ||
+		    instruction->immediate < uniform->offset ||
+		    instruction->immediate - uniform->offset > uniform->size - 4U)
+			return EINVAL;
+		return 0;
+	}
 
 	/* Only the storage operations name a storage buffer. */
 	if (instruction->op != DRV_GPU_IR_LOAD_STORAGE &&

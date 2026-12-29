@@ -53,6 +53,7 @@ bcm2711_shader_compile(
 	struct drv_gpu_shader_optimize_options options;
 	struct drv_gpu_compile_diagnostic parse_diagnostic;
 	enum drv_gpu_shader_stage parse_stage;
+	uint32_t features;
 	int error;
 
 	/* A refused compile never publishes a partial program or leaves an old output pointer live. */
@@ -84,7 +85,8 @@ bcm2711_shader_compile(
 	}
 	parse_diagnostic.reason = NULL;
 	ir = NULL;
-	error = drv_gpu_shader_parse_features(words, word_count, parse_stage, BCM2711_SHADER_SPIRV_FEATURES, &ir, &parse_diagnostic);
+	features = bcm2711_shader_spirv_features();
+	error = drv_gpu_shader_parse_features(words, word_count, parse_stage, features, &ir, &parse_diagnostic);
 	if (error != 0) {
 		if (diagnostic != NULL) {
 			diagnostic->instruction = parse_diagnostic.word_offset;
