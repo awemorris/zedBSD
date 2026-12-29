@@ -42,7 +42,7 @@ static const char *const opcode_names[A64_OP_LIMIT] = {
 	"CMP", "CSET", "REV16", "REV",
 	"ADRP", "ADD_LO12", "LDR_GOT",
 	"LDR", "STR", "LDR_FP", "STR_FP", "LDP", "STP",
-	"B", "BCOND", "CBNZ", "BL", "RET", "JMP_TABLE", "JT_TARGET",
+	"B", "BCOND", "CBZ", "CBNZ", "TBZ", "TBNZ", "BL", "RET", "JMP_TABLE", "JT_TARGET",
 	"SUB_SP", "ALLOCA_ADDR", "MOV_FROM_SP", "MOV_TO_SP",
 	"FMOV", "FMOV_TO_GPR", "FMOV_FROM_GPR", "FMOV_ZERO",
 	"FADD", "FSUB", "FMUL", "FDIV", "FNEG", "FCMP",

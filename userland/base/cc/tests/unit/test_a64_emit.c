@@ -1307,6 +1307,140 @@ test_a64_emit_asm_words(void)
 	}
 }
 
+/* Checks cbz/cbnz/tbz/tbnz emission, fallthrough inversion and the +-32 KiB TBZ reach boundary (4095, 4096, 4097 words). */
+static void
+test_a64_emit_test_branch(void)
+{
+	static const char *const inverted_text[] = {
+		".L@F.0:",
+		"\tcbnz\tw0, .L@F.2",
+		".L@F.1:",
+		"\tcbz\tx1, .L@F.3",
+		".L@F.2:",
+		"\ttbnz\tw2, #5, .L@F.4",
+		".L@F.3:",
+		"\ttbz\tx3, #40, .L@F.0",
+		".L@F.4:",
+		"\tret",
+		NULL
+	};
+	static const char *const tbz_near_tail[] = {
+		"\ttbz\tw0, #3, .L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const tbz_far_tail[] = {
+		"\ttbnz\tw0, #3, .L@F.c0",
+		"\tb\t.L@F.2",
+		".L@F.c0:",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const cbz_near_tail[] = {
+		"\tcbz\tw0, .L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const cbz_far_tail[] = {
+		"\tcbnz\tw0, .L@F.c0",
+		"\tb\t.L@F.2",
+		".L@F.c0:",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_block *b1;
+	struct cg_block *b2;
+	struct cg_block *b3;
+	struct cg_block *b4;
+	struct zc_buf text;
+	struct zc_buf tail;
+	unsigned padding;
+	unsigned n;
+	int ends;
+
+	/* Inversion across all four test/compare branches when the fallthrough block is the branch target. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_TEST_BRANCH;
+	b1 = cg_block_new(&fx.func);
+	b2 = cg_block_new(&fx.func);
+	b3 = cg_block_new(&fx.func);
+	b4 = cg_block_new(&fx.func);
+	add2(fx.block, A64_CBZ, cg_opd_reg(A64_X0, 4), cg_opd_block(1));
+	add_inst(fx.block, A64_B, 1, cg_opd_block(2), cg_opd_none(), cg_opd_none());
+	add2(b1, A64_CBNZ, cg_opd_reg(A64_X1, 8), cg_opd_block(2));
+	add_inst(b1, A64_B, 1, cg_opd_block(3), cg_opd_none(), cg_opd_none());
+	add3(b2, A64_TBZ, cg_opd_reg(A64_X2, 4), cg_opd_imm(5, 4), cg_opd_block(3));
+	add_inst(b2, A64_B, 1, cg_opd_block(4), cg_opd_none(), cg_opd_none());
+	add3(b3, A64_TBNZ, cg_opd_reg(A64_X3, 8), cg_opd_imm(40, 4), cg_opd_block(4));
+	add_inst(b3, A64_B, 1, cg_opd_block(0), cg_opd_none(), cg_opd_none());
+	add_return(b4);
+	expect_text("inverted test-branch", &fx, inverted_text);
+	fixture_close(&fx);
+
+	/* TBZ boundary: 4095, 4096 (near) and 4097 (far). Padding + TBZ(2) + B(1) + RET(1) + RET(1) = padding + 5. */
+	for (padding = 4090;
+	     padding <= 4092;
+	     padding++) {
+		fixture_open(&fx);
+		for (n = 0;
+		     n < padding;
+		     n++)
+			add2(fx.block, A64_MOV, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8));
+		add3(fx.block, A64_TBZ, cg_opd_reg(A64_X0, 4), cg_opd_imm(3, 4), cg_opd_block(2));
+		add_inst(fx.block, A64_B, 1, cg_opd_block(1), cg_opd_none(), cg_opd_none());
+		add_return(cg_block_new(&fx.func));
+		add_return(cg_block_new(&fx.func));
+
+		zc_buf_init(&text);
+		a64_emit_body(&fx.func, &fx.module, &text);
+		zc_buf_init(&tail);
+		expand_lines(&tail, padding <= 4091 ? tbz_near_tail : tbz_far_tail, fx.function_symbol);
+		ends = text_ends_with(&text, (const char *)tail.data);
+		CHECK(ends);
+		zc_buf_free(&tail);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+
+	/* CBZ boundary around 1 MiB limit: 245760 (near) and 245761 (far). Padding + CBZ(2) + B(1) + RET(1) + RET(1) = padding + 5. */
+	for (padding = 245755;
+	     padding <= 245756;
+	     padding++) {
+		fixture_open(&fx);
+		for (n = 0;
+		     n < padding;
+		     n++)
+			add2(fx.block, A64_MOV, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8));
+		add2(fx.block, A64_CBZ, cg_opd_reg(A64_X0, 4), cg_opd_block(2));
+		add_inst(fx.block, A64_B, 1, cg_opd_block(1), cg_opd_none(), cg_opd_none());
+		add_return(cg_block_new(&fx.func));
+		add_return(cg_block_new(&fx.func));
+
+		zc_buf_init(&text);
+		a64_emit_body(&fx.func, &fx.module, &text);
+		zc_buf_init(&tail);
+		expand_lines(&tail, padding == 245755 ? cbz_near_tail : cbz_far_tail, fx.function_symbol);
+		ends = text_ends_with(&text, (const char *)tail.data);
+		CHECK(ends);
+		zc_buf_free(&tail);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1329,6 +1463,7 @@ main(void)
 	test_a64_emit_c17_forms();
 	test_a64_emit_asm();
 	test_a64_emit_asm_words();
+	test_a64_emit_test_branch();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_a64_emit");

@@ -101,7 +101,10 @@ opcode_name(
 	case A64_STP: return "STP";
 	case A64_B: return "B";
 	case A64_BCOND: return "BCOND";
+	case A64_CBZ: return "CBZ";
 	case A64_CBNZ: return "CBNZ";
+	case A64_TBZ: return "TBZ";
+	case A64_TBNZ: return "TBNZ";
 	case A64_BL: return "BL";
 	case A64_RET: return "RET";
 	case A64_JMP_TABLE: return "JMP_TABLE";
@@ -3946,7 +3949,10 @@ static const struct info_row info_rows[] = {
 	{ A64_STP, "RRM", CG_USE, CG_USE, 0, 0, 0 },
 	{ A64_B, "B", 0, 0, 0, 1, 0 },
 	{ A64_BCOND, "IB", 0, 0, 0, 1, 0 },
+	{ A64_CBZ, "WB", CG_USE, 0, 0, 1, 0 },
 	{ A64_CBNZ, "WB", CG_USE, 0, 0, 1, 0 },
+	{ A64_TBZ, "WIB", CG_USE, 0, 0, 1, 0 },
+	{ A64_TBNZ, "WIB", CG_USE, 0, 0, 1, 0 },
 	{ A64_JMP_TABLE, "RI", CG_USE, 0, 0, 1, 0 },
 	{ A64_JT_TARGET, "B", 0, 0, 0, 1, 0 },
 	{ A64_SUB_SP, "R", CG_USE, 0, 0, 0, 0 },
@@ -4350,6 +4356,19 @@ test_a64_successors(void)
 	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
 	inst.op[1] = cg_opd_block(5);
 	a64_successors(&inst, &succs);
+	inst.opcode = A64_CBZ;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_block(6);
+	a64_successors(&inst, &succs);
+	inst.opcode = A64_TBZ;
+	inst.operand_count = 3;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_imm(3, 4);
+	inst.op[2] = cg_opd_block(8);
+	a64_successors(&inst, &succs);
+	inst.opcode = A64_TBNZ;
+	inst.op[2] = cg_opd_block(10);
+	a64_successors(&inst, &succs);
 
 	/* The table jump and the return add nothing. */
 	inst.opcode = A64_JMP_TABLE;
@@ -4357,12 +4376,15 @@ test_a64_successors(void)
 	inst.opcode = A64_RET;
 	a64_successors(&inst, &succs);
 
-	CHECK_U64(succs.count, 4);
+	CHECK_U64(succs.count, 7);
 	items = (uint32_t *)succs.items;
 	CHECK_U64(items[0], 7);
 	CHECK_U64(items[1], 9);
 	CHECK_U64(items[2], 3);
 	CHECK_U64(items[3], 5);
+	CHECK_U64(items[4], 6);
+	CHECK_U64(items[5], 8);
+	CHECK_U64(items[6], 10);
 
 	zc_vec_free(&succs);
 }
@@ -5362,6 +5384,304 @@ test_a64_lower_wide_copy(void)
 	fixture_close(&fx);
 }
 
+/* Checks test-branch lowering: cbz/cbnz for zero compares, tbz/tbnz for sign bits and single-bit AND tests, and all rejection guards. */
+static void
+test_a64_lower_test_branch(void)
+{
+	static const char *const ir_cbz[] = {
+		"func $f global (i32 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  v4 = icmp.ne.i64 v2, 0",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  ret 1",
+		"b3:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_cbz[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: CBZ v0.4, b2",
+		"1: B b3",
+		"2: CBNZ v1.8, b3",
+		"2: B b4",
+		"3: MOVZ %x0.4, $1, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $0, $0",
+		"4: RET mask=1",
+		NULL
+	};
+	static const char *const ir_i8[] = {
+		"func $f global (i8 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.eq.i8 v1, 0",
+		"  cbr v2, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_i8_no_cbz[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: UXTB v2.4, v0.4",
+		"1: CMP v2.4, $0",
+		"1: BCOND eq, b2",
+		"1: B b3",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const ir_i8_load[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = icmp.eq.i8 v2, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_i8_load_cbz[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v1.4, [v0+0].1",
+		"1: CBZ v1.4, b2",
+		"1: B b3",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const ir_sign_and_bit[] = {
+		"func $f global (i32 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.slt.i32 v1, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  v4 = icmp.sge.i64 v2, 0",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  v5 = and.i64 v2, 1099511627776",
+		"  v6 = icmp.ne.i64 v5, 0",
+		"  cbr v6, b3, b4",
+		"b3:",
+		"  v7 = and.i32 v1, 32",
+		"  v8 = icmp.eq.i32 v7, 0",
+		"  cbr v8, b4, b5",
+		"b4:",
+		"  ret 1",
+		"b5:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_sign_and_bit[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: TBNZ v0.4, $31, b2",
+		"1: B b3",
+		"2: TBZ v1.8, $63, b3",
+		"2: B b4",
+		"3: TBNZ v1.8, $40, b4",
+		"3: B b5",
+		"4: TBZ v0.4, $5, b5",
+		"4: B b6",
+		"5: MOVZ %x0.4, $1, $0",
+		"5: RET mask=1",
+		"6: MOVZ %x0.4, $0, $0",
+		"6: RET mask=1",
+		NULL
+	};
+	static const char *const ir_and_multi_use[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = and.i32 v1, 8",
+		"  v3 = icmp.ne.i32 v2, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  ret v2",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const ir_and_not_adjacent[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = and.i32 v1, 8",
+		"  v3 = add.i32 v1, 1",
+		"  v4 = icmp.ne.i32 v2, 0",
+		"  cbr v4, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	uint32_t b;
+	uint32_t i;
+	int status;
+	int saw_tb;
+
+	/* CBZ/CBNZ for I32 and I64 zero comparisons when test-branch is active. */
+	fixture_parse(&fx, ir_cbz);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("cbz/cbnz", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* I8 parameter with unknown upper bits must NOT lower to CBZ. */
+	fixture_parse(&fx, ir_i8);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_i8_no_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("i8 parameter stays cmp", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* I8 load with drop-extend width <= 8 may lower to CBZ w. */
+	fixture_parse(&fx, ir_i8_load);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_i8_load_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("i8 load with width", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Signed < 0 / >= 0 and (x & 2^k) == 0 / != 0 lower to TBZ/TBNZ. */
+	fixture_parse(&fx, ir_sign_and_bit);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_sign_and_bit);
+			zc_buf_putc(&expected, 0);
+			compare_text("tbz/tbnz", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Multi-use AND result does not fuse into TBZ/TBNZ. */
+	fixture_parse(&fx, ir_and_multi_use);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			saw_tb = 0;
+			for (b = 0; b < cg_block_count(&fx.func); b++) {
+				block = cg_block_at(&fx.func, b);
+				for (i = 0; i < cg_inst_count(block); i++) {
+					inst = cg_inst_at(block, i);
+					if (inst->opcode == A64_TBZ || inst->opcode == A64_TBNZ)
+						saw_tb = 1;
+				}
+			}
+			CHECK_I64(saw_tb, 0);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Non-adjacent AND and ICMP do not fuse into TBZ/TBNZ. */
+	fixture_parse(&fx, ir_and_not_adjacent);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			saw_tb = 0;
+			for (b = 0; b < cg_block_count(&fx.func); b++) {
+				block = cg_block_at(&fx.func, b);
+				for (i = 0; i < cg_inst_count(block); i++) {
+					inst = cg_inst_at(block, i);
+					if (inst->opcode == A64_TBZ || inst->opcode == A64_TBNZ)
+						saw_tb = 1;
+				}
+			}
+			CHECK_I64(saw_tb, 0);
+		}
+	}
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5432,6 +5752,7 @@ main(void)
 	test_a64_lower_wide_copy();
 	test_a64_lower_drop_extend();
 	test_a64_lower_load_extend_fusion();
+	test_a64_lower_test_branch();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

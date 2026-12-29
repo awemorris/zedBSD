@@ -229,6 +229,9 @@ static void a64_lower_binary(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_division(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_shift(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
+static int a64_lower_test_branch_icmp(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
+static int a64_test_branch_and_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next, const struct ir_inst *third, const struct ir_operand **val_op_out, unsigned *bit_out, uint32_t *opcode_out);
+static void a64_lower_test_branch_and(struct a64_isel *isel, const struct ir_operand *val_op, enum ir_type type, unsigned bit, uint32_t opcode, const struct ir_inst *branch);
 static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
 static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
@@ -523,7 +526,10 @@ a64_operand_info(
 	case A64_STLR:
 	case A64_SUB_SP:
 	case A64_MOV_TO_SP:
+	case A64_CBZ:
 	case A64_CBNZ:
+	case A64_TBZ:
+	case A64_TBNZ:
 	case A64_JMP_TABLE:
 		info->flags[0] = CG_USE;
 		break;
@@ -617,7 +623,10 @@ a64_operand_info(
 	switch (inst->opcode) {
 	case A64_B:
 	case A64_BCOND:
+	case A64_CBZ:
 	case A64_CBNZ:
+	case A64_TBZ:
+	case A64_TBNZ:
 	case A64_RET:
 	case A64_JMP_TABLE:
 	case A64_JT_TARGET:
@@ -648,8 +657,14 @@ a64_successors(
 		break;
 
 	case A64_BCOND:
+	case A64_CBZ:
 	case A64_CBNZ:
 		position = 1;
+		break;
+
+	case A64_TBZ:
+	case A64_TBNZ:
+		position = 2;
 		break;
 
 	case A64_JMP_TABLE:
@@ -1123,6 +1138,10 @@ a64_lower_block(
 {
 	const struct ir_inst *inst;
 	const struct ir_inst *next;
+	const struct ir_inst *third;
+	const struct ir_operand *tb_val;
+	unsigned tb_bit;
+	uint32_t tb_opcode;
 	uint32_t inst_count;
 	uint32_t inst_number;
 	int fused;
@@ -1139,6 +1158,17 @@ a64_lower_block(
 		next = NULL;
 		if (inst_number + 1 < inst_count)
 			next = ir_inst_at(block, inst_number + 1);
+
+		third = NULL;
+		if (inst_number + 2 < inst_count)
+			third = ir_inst_at(block, inst_number + 2);
+
+		/* Fuses (x & 2^k) == 0 / != 0 immediately before a conditional branch into TBZ / TBNZ. */
+		if (a64_test_branch_and_fused(isel, inst, next, third, &tb_val, &tb_bit, &tb_opcode)) {
+			a64_lower_test_branch_and(isel, tb_val, inst->type, tb_bit, tb_opcode, third);
+			inst_number += 2;
+			continue;
+		}
 
 		a64_lower_inst(isel, inst, next);
 
@@ -2407,6 +2437,177 @@ a64_extend_for_compare(
 	}
 }
 
+/*
+ * Tells whether an IR_AND, the following IR_ICMP against zero, and the
+ * following IR_CBR fuse into a single TBZ or TBNZ instruction.
+ *
+ * Values referenced: [ARMARM] "TBZ" and "TBNZ" (single-bit test and branch).
+ */
+static int
+a64_test_branch_and_fused(
+	const struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next,
+	const struct ir_inst *third,
+	const struct ir_operand **val_op_out,
+	unsigned *bit_out,
+	uint32_t *opcode_out)
+{
+	const struct ir_operand *val_op;
+	uint64_t mask;
+	uint64_t bits;
+	unsigned bit;
+	int has_zero;
+
+	if ((isel->func->passes & IR_PASS_TEST_BRANCH) == 0)
+		return 0;
+
+	if (inst->op != IR_AND || (inst->type != IR_I32 && inst->type != IR_I64) || inst->result == 0)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	if (next == NULL || next->op != IR_ICMP || next->type != inst->type)
+		return 0;
+
+	if (next->cond != IR_EQ && next->cond != IR_NE)
+		return 0;
+
+	if (!a64_branch_fused(isel, next, third))
+		return 0;
+
+	/* Finds the power-of-two mask operand in the AND. */
+	mask = a64_type_mask(inst->type);
+	bits = 0;
+	val_op = NULL;
+	if (inst->a[1].kind == IR_OPD_IMM) {
+		bits = inst->a[1].u.imm & mask;
+		val_op = &inst->a[0];
+	} else if (inst->a[0].kind == IR_OPD_IMM) {
+		bits = inst->a[0].u.imm & mask;
+		val_op = &inst->a[1];
+	}
+
+	if (bits == 0 || (bits & (bits - 1)) != 0 || val_op == NULL)
+		return 0;
+
+	/* Verifies the comparison tests the AND result against zero. */
+	has_zero = 0;
+	if (next->a[0].kind == IR_OPD_VREG && next->a[0].u.vreg == inst->result &&
+	    next->a[1].kind == IR_OPD_IMM && (next->a[1].u.imm & mask) == 0)
+		has_zero = 1;
+	else if (next->a[1].kind == IR_OPD_VREG && next->a[1].u.vreg == inst->result &&
+		 next->a[0].kind == IR_OPD_IMM && (next->a[0].u.imm & mask) == 0)
+		has_zero = 1;
+
+	if (!has_zero)
+		return 0;
+
+	bit = 0;
+	while ((bits >> bit) > 1)
+		bit++;
+
+	*val_op_out = val_op;
+	*bit_out = bit;
+	*opcode_out = (next->cond == IR_EQ) ? A64_TBZ : A64_TBNZ;
+	return 1;
+}
+
+/* Lowers a fused (x & 2^k) == 0 / != 0 branch using TBZ or TBNZ. */
+static void
+a64_lower_test_branch_and(
+	struct a64_isel *isel,
+	const struct ir_operand *val_op,
+	enum ir_type type,
+	unsigned bit,
+	uint32_t opcode,
+	const struct ir_inst *branch)
+{
+	cg_reg reg;
+	unsigned reg_size;
+
+	reg = a64_value(isel, val_op, type);
+	reg_size = (bit >= 32) ? 8U : 4U;
+	a64_emit3(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_imm((int64_t)bit, 4), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+	a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+}
+
+/*
+ * Tries lowering a fused comparison against zero directly to CBZ/CBNZ or sign-bit TBZ/TBNZ.
+ *
+ * Values referenced: [ARMARM] "CBZ", "CBNZ", "TBZ" and "TBNZ".
+ */
+static int
+a64_lower_test_branch_icmp(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *branch)
+{
+	const struct ir_operand *val_op;
+	enum ir_cond cond;
+	uint64_t mask;
+	cg_reg reg;
+	uint32_t opcode;
+	unsigned reg_size;
+	unsigned bit;
+
+	if (branch == NULL || (isel->func->passes & IR_PASS_TEST_BRANCH) == 0)
+		return 0;
+
+	mask = a64_type_mask(inst->type);
+	val_op = NULL;
+	cond = inst->cond;
+	if (inst->a[1].kind == IR_OPD_IMM && (inst->a[1].u.imm & mask) == 0) {
+		val_op = &inst->a[0];
+	} else if (inst->a[0].kind == IR_OPD_IMM && (inst->a[0].u.imm & mask) == 0 && inst->a[1].kind == IR_OPD_VREG) {
+		val_op = &inst->a[1];
+		if (cond == IR_SLT)
+			cond = IR_SGT;
+		else if (cond == IR_SGE)
+			cond = IR_SLE;
+		else if (cond == IR_SGT)
+			cond = IR_SLT;
+		else if (cond == IR_SLE)
+			cond = IR_SGE;
+	}
+
+	if (val_op == NULL)
+		return 0;
+
+	/* x == 0 / x != 0 uses CBZ/CBNZ for I32/I64, and for I8/I16 only when upper bits are known zero. */
+	if (cond == IR_EQ || cond == IR_NE) {
+		if (inst->type == IR_I32 || inst->type == IR_I64) {
+			reg_size = a64_reg_size(inst->type);
+		} else if (isel->vreg_widths != NULL &&
+			   val_op->kind == IR_OPD_VREG &&
+			   isel->vreg_widths[val_op->u.vreg] <= ir_type_size(inst->type) * 8U) {
+			reg_size = 4U;
+		} else {
+			return 0;
+		}
+
+		reg = a64_value(isel, val_op, inst->type);
+		opcode = (cond == IR_EQ) ? A64_CBZ : A64_CBNZ;
+		a64_emit2(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+		return 1;
+	}
+
+	/* Signed x < 0 / x >= 0 on I32/I64 tests the sign bit directly with TBNZ/TBZ. */
+	if ((cond == IR_SLT || cond == IR_SGE) && (inst->type == IR_I32 || inst->type == IR_I64)) {
+		bit = (inst->type == IR_I64) ? 63U : 31U;
+		reg_size = (inst->type == IR_I64) ? 8U : 4U;
+		reg = a64_value(isel, val_op, inst->type);
+		opcode = (cond == IR_SLT) ? A64_TBNZ : A64_TBZ;
+		a64_emit3(isel, opcode, cg_opd_reg(reg, reg_size), cg_opd_imm((int64_t)bit, 4), cg_opd_block(a64_ir_block(isel, branch->a[1].u.block)));
+		a64_emit1(isel, A64_B, cg_opd_block(a64_ir_block(isel, branch->a[2].u.block)));
+		return 1;
+	}
+
+	return 0;
+}
+
 /* Lowers an integer comparison, fused with its branch when it is next. */
 static void
 a64_lower_icmp(
@@ -2421,6 +2622,9 @@ a64_lower_icmp(
 	unsigned cond;
 	int is_signed;
 	int64_t value;
+
+	if (a64_lower_test_branch_icmp(isel, inst, branch))
+		return;
 
 	size = a64_reg_size(inst->type);
 	cond = a64_icmp_condition[inst->cond - IR_EQ];

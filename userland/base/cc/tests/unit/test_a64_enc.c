@@ -6548,6 +6548,8 @@ static const struct known_word known_words[] = {
 	{ 0xB0000000U, "adrp x0, .+4096" },
 	{ 0x1100003FU, "mov wsp, w1" },
 	{ 0xCB2F63FFU, "sub sp, sp, x15" },
+	{ 0x36000000U, "tbz w0, #0, .+0" },
+	{ 0xB7400043U, "tbnz x3, #40, .+8" },
 	{ 0x91400441U, "add x1, x2, #1, lsl #12" },
 };
 
@@ -6599,7 +6601,6 @@ static const uint32_t unknown_words[] = {
 	0xD5280000U,	/* SYSL: op0 = 1 with L = 1 */
 	0x54000010U,	/* B.cond with bit 4 set (BC.cond) */
 	0x54FFFFEFU,	/* B.cond with the condition NV */
-	0x36000000U,	/* TBZ: not in the subset */
 	0x1B008000U | (31U << 10) | (1U << 15),	/* MSUB w0, w0, w0, wzr */
 	0x0B206000U | (2U << 16) | (1U << 5)	/* ADD (extended register) 32-bit with option 011: only the 64-bit form is in the subset */
 };

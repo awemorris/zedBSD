@@ -770,6 +770,21 @@ a64dec_branch_system(
 		return 0;
 	}
 
+	/* TBZ and TBNZ: b5 at bit 31, b40 at 23:19, 14-bit signed offset in words. */
+	if (a64dec_field(word, 30, 25) == 27) {
+		size = 4;
+		if (a64dec_field(word, 31, 31))
+			size = 8;
+		a64dec_start(out, "tbz");
+		if (a64dec_field(word, 24, 24))
+			a64dec_start(out, "tbnz");
+		a64dec_register(&out->op[0], a64dec_field(word, 4, 0), size, A64DEC_ZR);
+		a64dec_immediate(&out->op[1], (int64_t)((a64dec_field(word, 31, 31) << 5) | a64dec_field(word, 23, 19)));
+		a64dec_target(&out->op[2], 4 * a64dec_sign_extend(a64dec_field(word, 18, 5), 14));
+		out->operand_count = 3;
+		return 0;
+	}
+
 	/* B.cond: bit 24 and bit 4 are zero, and the condition is bits 3:0. */
 	if (a64dec_field(word, 31, 25) == 42) {
 		if (a64dec_field(word, 24, 24) != 0 || a64dec_field(word, 4, 4) != 0)

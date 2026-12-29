@@ -364,7 +364,8 @@ static const struct {
 	{ "fold-load", IR_PASS_FOLD_LOAD },
 	{ "loop-test", IR_PASS_LOOP_TEST },
 	{ "schedule", IR_PASS_SCHEDULE },
-	{ "place-order", IR_PASS_PLACE_ORDER }
+	{ "place-order", IR_PASS_PLACE_ORDER },
+	{ "test-branch", IR_PASS_TEST_BRANCH }
 };
 
 /*
