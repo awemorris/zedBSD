@@ -1638,12 +1638,13 @@ static int cascade_write_number(struct wb_units *out, double value);
 static int cascade_write_token(struct wb_units *out, const struct css_token *token);
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
-static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, uint32_t parent_color, struct wb_vector *list, struct wb_arena *scratch);
 static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
 static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
 static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static int cascade_scheme_tokens(const struct css_style *style, const struct css_declaration *declaration, struct wb_arena *texts, struct wb_vector *tokens);
 static int cascade_color_scheme_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
+static int cascade_color_early(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
@@ -8308,9 +8309,11 @@ cascade_compute(
 	if (error == 0)
 		error = cascade_color_scheme_early(engine, style, parent, matches, list.count, &scratch);
 	if (error == 0)
+		error = cascade_color_early(engine, style, parent, matches, list.count, &scratch);
+	if (error == 0)
 		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
 	if (error == 0)
-		error = cascade_resolve_pending(engine, style, &list, &scratch);
+		error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, &list, &scratch);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
 		engine->work.times->custom_ns += now - mark;
@@ -17031,6 +17034,82 @@ cascade_color_scheme_early(
 }
 
 /*
+ * Gives a style the color its winning declaration says (the one the later cascade applies again), when a declaration
+ * waits that may compute with it: currentcolor inside color-mix(), contrast-color() and the relative colors is the
+ * element's color, whichever declaration comes first.  In color itself currentcolor is the parent's.
+ */
+static int
+cascade_color_early(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct cascade_match *matches,
+	size_t count,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_declaration *declaration;
+	struct css_parse parse;
+	struct wb_vector tokens;
+	struct cascade_subst_ctx ctx;
+	uint32_t parent_color;
+	size_t index;
+	size_t made;
+	size_t winner;
+	int waits;
+	int error;
+
+	/* Only a declaration that waits and takes colors can compute with the color; the last one of color wins. */
+	waits = 0;
+	winner = count;
+	for (index = 0; index < count; index++) {
+		declaration = matches[index].declaration;
+		if (declaration->property == CSS_PROP_PENDING && declaration->scheme_colors)
+			waits = 1;
+		if (declaration->property == CSS_PROP_COLOR ||
+		    (declaration->property == CSS_PROP_PENDING && declaration->pending_property == CSS_PROP_COLOR))
+			winner = index;
+	}
+	if (!waits || winner >= count)
+		return 0;
+
+	/* A color that does not wait is applied as it is. */
+	declaration = cascade_reverted(style, matches, winner)->declaration;
+	if (declaration->property != CSS_PROP_PENDING) {
+		cascade_apply(engine, style, parent, declaration);
+		return 0;
+	}
+
+	/* One that waits is read with the element's custom properties and scheme, currentcolor in it the parent's color. */
+	parent_color = 0xff000000U;
+	if (parent != NULL)
+		parent_color = parent->color;
+	parse.heap = engine->heap;
+	parse.arena = scratch;
+	parse.quirks = declaration->quirks;
+	memset(&ctx, 0, sizeof(ctx));
+	wb_vector_init(&tokens, sizeof(struct css_token));
+	made = 0;
+	error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &ctx, &tokens);
+	if (error == 0)
+		error = cascade_scheme_tokens(style, declaration, scratch, &tokens);
+	if (error == 0)
+		error = css_current_color_tokens(scratch, tokens.items, tokens.count, parent_color, NULL);
+	if (error == 0)
+		error = css_parse_property(&parse, CSS_PROP_COLOR, tokens.items, tokens.count, expanded, &made);
+	wb_vector_release(&tokens);
+	if (error == ENOMEM)
+		return error;
+
+	/* One that is invalid then leaves the inherited color, as the later cascade's unset does. */
+	if (error == 0 && made > 0)
+		cascade_apply(engine, style, parent, &expanded[0]);
+
+	/* Succeeded: the style's color is the element's. */
+	return 0;
+}
+
+/*
  * Reads the values that wait for an element's color scheme in the substituted tokens of a declaration: each light-dark() becomes the
  * color of the scheme the style is used in, and, in a declaration of a property that takes colors, each system color's name
  * becomes its color in that scheme (#rrggbbaa).  EINVAL for a light-dark() that is not two arguments.
@@ -17042,12 +17121,8 @@ cascade_scheme_tokens(
 	struct wb_arena *texts,
 	struct wb_vector *tokens)
 {
-	static const char digits[] = "0123456789abcdef";
 	struct css_token *items;
-	struct css_token hash;
-	uint16_t *text;
 	uint32_t argb;
-	uint32_t channels[4];
 	size_t index;
 	size_t end;
 	size_t comma;
@@ -17057,7 +17132,7 @@ cascade_scheme_tokens(
 	size_t at;
 	int depth;
 	int type;
-	int pair;
+	int error;
 
 	/* light-dark(a, b): the argument of the scheme, which may hold another. */
 	index = 0;
@@ -17110,24 +17185,9 @@ cascade_scheme_tokens(
 	for (index = 0; index < tokens->count; index++) {
 		if (items[index].type != CSS_TOKEN_IDENT || css_system_color(&items[index], style->scheme_dark, &argb) != 0)
 			continue;
-		text = wb_arena_alloc(texts, 8U * sizeof(*text));
-		if (text == NULL)
-			return ENOMEM;
-		channels[0] = (argb >> 16) & 0xffU;
-		channels[1] = (argb >> 8) & 0xffU;
-		channels[2] = argb & 0xffU;
-		channels[3] = argb >> 24;
-		for (pair = 0; pair < 4; pair++) {
-			text[pair * 2] = (uint16_t)digits[channels[pair] >> 4];
-			text[pair * 2 + 1] = (uint16_t)digits[channels[pair] & 0xfU];
-		}
-		memset(&hash, 0, sizeof(hash));
-		hash.type = CSS_TOKEN_HASH;
-		hash.text = text;
-		hash.length = 8U;
-		hash.source_start = items[index].source_start;
-		hash.source_end = items[index].source_end;
-		items[index] = hash;
+		error = css_color_hash_token(texts, argb, &items[index], &items[index]);
+		if (error != 0)
+			return error;
 	}
 	return 0;
 }
@@ -17252,12 +17312,13 @@ cascade_svg_side_taken(
  * matches by the declarations its value makes once the element's custom
  * properties are substituted (in the scratch arena), in the same place of
  * the cascade; a value that cannot be substituted or parsed makes the
- * property unset.
+ * property unset.  parent_color is what currentcolor in color stands for.
  */
 static int
 cascade_resolve_pending(
 	struct css_engine *engine,
 	const struct css_style *style,
+	uint32_t parent_color,
 	struct wb_vector *list,
 	struct wb_arena *scratch)
 {
@@ -17274,6 +17335,7 @@ cascade_resolve_pending(
 	size_t index;
 	size_t item;
 	size_t made;
+	uint32_t color;
 	int pending;
 	int error;
 
@@ -17315,6 +17377,14 @@ cascade_resolve_pending(
 		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &ctx, &tokens);
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
+
+		/* currentcolor in a color function is the element's color; in color itself, the parent's. */
+		if (error == 0 && matches[index].declaration->scheme_colors) {
+			color = style->color;
+			if (matches[index].declaration->pending_property == CSS_PROP_COLOR)
+				color = parent_color;
+			error = css_current_color_tokens(scratch, tokens.items, tokens.count, color, NULL);
+		}
 		if (error == 0) {
 			parse.quirks = 0;
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
@@ -32106,7 +32176,7 @@ cascade_keyframes_resolved(
 				break;
 		}
 		declarations = NULL;
-		if (at == rule->frames[index].declaration_count && cascade_resolve_pending(engine, style, &list, arena) == 0)
+		if (at == rule->frames[index].declaration_count && cascade_resolve_pending(engine, style, style->color_target, &list, arena) == 0)
 			declarations = wb_arena_alloc(arena, list.count * sizeof(*declarations) + 1U);
 		if (declarations == NULL) {
 			wb_vector_release(&list);
