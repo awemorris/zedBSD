@@ -87,6 +87,8 @@ HEAD = (
     'function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }\n'
     'function P(p) { return p.then(function (v) { return "ok " + (Array.isArray(v) ? "[" + v.map(S).join(",") + "]" : v && v.family); }, '
     'function (e) { return "rej " + e.name + ": " + e.message; }); }\n'
+    'function FRAME(html) { return new Promise(function (resolve) { var m = document.createElement("iframe"); '
+    'm.onload = function () { resolve(m); }; m.srcdoc = html; document.body.appendChild(m); }); }\n'
     '</script><body><span id="t">aaaaaaaaaa</span><script>var t = document.getElementById("t"), F = document.fonts;\n'
 )
 
@@ -485,9 +487,7 @@ PAGES = {
     "detach-tamper": (
         "",
         later(
-            "var m = document.createElement('iframe');"
-            "m.srcdoc = '<style>@font-face{font-family:K;src:url(now.ttf?dt1)}</style><p>a</p>';"
-            "document.body.appendChild(m); await wait(300);"
+            "var m = await FRAME('<style>@font-face{font-family:K;src:url(now.ttf?dt1)}</style><p>a</p>');"
             "var d = m.contentDocument;"
             "d.fonts.add(new m.contentWindow.FontFace('X1', 'url(now.ttf?dt2)'));"
             "d.fonts.add(new m.contentWindow.FontFace('X2', 'url(now.ttf?dt3)'));"
@@ -517,9 +517,7 @@ PAGES = {
     "cross-doc-add": (
         "",
         later(
-            "var m = document.createElement('iframe');"
-            "m.srcdoc = '<p id=p style=\"font-size:100px\">aaaa</p>';"
-            "document.body.appendChild(m); await wait(200);"
+            "var m = await FRAME('<p id=p style=\"font-size:100px\">aaaa</p>');"
             "var g = m.contentDocument, dEv = [], gEv = [];"
             "['loading', 'loadingdone', 'loadingerror'].forEach(function (n) {"
             "  F.addEventListener(n, function (e) { dEv.push(e.type + ':' + Array.prototype.map.call(e.fontfaces, S).join(',')); });"
@@ -557,14 +555,14 @@ PAGES = {
     "cross-doc-counted": (
         "",
         later(
-            "var m1 = document.createElement('iframe'); m1.srcdoc = '<p>1</p>'; document.body.appendChild(m1);"
-            "var m2 = document.createElement('iframe');"
-            "m2.srcdoc = '<style>@font-face{font-family:D2;src:url(held.ttf?cc2)}</style><p>2</p>';"
-            "document.body.appendChild(m2);"
-            "var m3 = document.createElement('iframe'); m3.srcdoc = '<p>3</p>'; document.body.appendChild(m3);"
-            "var m4 = document.createElement('iframe'); m4.srcdoc = '<p>4</p>'; document.body.appendChild(m4);"
-            "var m5 = document.createElement('iframe'); m5.srcdoc = '<p>5</p>'; document.body.appendChild(m5);"
-            "await wait(250);"
+            "var frames = await Promise.all(["
+            "  FRAME('<p>1</p>'),"
+            "  FRAME('<style>@font-face{font-family:D2;src:url(held.ttf?cc2)}</style><p>2</p>'),"
+            "  FRAME('<p>3</p>'),"
+            "  FRAME('<p>4</p>'),"
+            "  FRAME('<p>5</p>')"
+            "]);"
+            "var m1 = frames[0], m2 = frames[1], m3 = frames[2], m4 = frames[3], m5 = frames[4];"
             "CSS('@font-face{font-family:D1;src:url(held.ttf?cc1)}');"
             "var f1 = G('D1'); f1.load(); m1.contentDocument.fonts.add(f1);"
             "var st1 = m1.contentDocument.fonts.status;"
