@@ -404,6 +404,17 @@ kwl_clipboard_offer_write(
 }
 
 /*
+ * Keeps a reader that closed its end from ending the compositor.
+ */
+int
+kwl_clipboard_pipe_guard(
+	void)
+{
+	/* Nothing is guarded yet. */
+	return 0;
+}
+
+/*
  * Empties the history, wiping each text (the lock screen, Log Out).  The
  * compositor's own text stays while it is the selection (a client's selection
  * stays over a lock too); Log Out wipes it (kwl_clipboard_offer_clear).
