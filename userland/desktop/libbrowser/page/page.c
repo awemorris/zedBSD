@@ -4739,6 +4739,12 @@ page_layout_work(
 			return error;
 	}
 
+	/*
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
+	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 */
+	page_box_index_release(page);
+
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
 		error = page_layout_parallel_verify(page, args);
