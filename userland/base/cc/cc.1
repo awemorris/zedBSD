@@ -1101,9 +1101,10 @@ The names are
 .BR fold\-load ,
 .BR test\-branch ,
 .BR loop\-test ,
-.BR schedule
+.BR schedule ,
+.BR place\-order
 and
-.BR place\-order ;
+.BR compress ;
 .B \-O2
 runs
 .B short\-branch
@@ -1142,12 +1143,14 @@ tests at the bottom of loops),
 .B loop\-test
 (the test of a short loop is copied to the end of the loop, so that a round
 takes one conditional branch)
-and
 .B schedule
 (on riscv64, for a CPU whose issue rules
 .B cc
 knows, the instructions inside a block may be put in another order; see
-.BR \-mtune= );
+.BR \-mtune= )
+and
+.B compress
+(on riscv64, when the target allows compressed instructions, eligible fixed instructions are encoded in their 16-bit RV64C forms);
 .B \-Os
 runs these but
 .BR loop\-test ,
@@ -1797,7 +1800,9 @@ An ISA string without the
 .B c
 extension (and without an extension whose name begins with
 .BR zc )
-says that the CPU does not run compressed instructions: none is used, the
+says that the CPU does not run compressed instructions: none is used (even when
+.B compress
+is active), the
 sections that hold code are aligned to 4 bytes, and
 .B .option rvc
 (or an

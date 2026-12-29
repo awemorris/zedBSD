@@ -130,7 +130,7 @@ struct rv_subword_form {
 };
 
 static void rv_emit_inst(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, int long_branch, struct zc_buf *out, unsigned *label_count);
-static void rv_emit_asm(const struct cg_asm *inline_asm, struct zc_buf *out);
+static void rv_emit_asm(const struct cg_asm *inline_asm, int protect_rvc, struct zc_buf *out);
 static unsigned rv_asm_length(const struct cg_asm *inline_asm);
 static void rv_emit_memory(const struct cg_operand *operand, struct zc_buf *out);
 static void rv_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, struct zc_buf *out);
@@ -1495,6 +1495,7 @@ rv_asm_length(
 static void
 rv_emit_asm(
 	const struct cg_asm *inline_asm,
+	int protect_rvc,
 	struct zc_buf *out)
 {
 	const char *text;
@@ -1510,6 +1511,10 @@ rv_emit_asm(
 	/* An empty text writes nothing at all. */
 	if (length == 0)
 		return;
+
+	/* Keeps inline assembly uncompressed when instruction compression is enabled. */
+	if (protect_rvc != 0)
+		zc_buf_puts(out, "\t.option\tpush\n\t.option\tnorvc\n");
 
 	/* The text starts on its own line, indented like an instruction. */
 	zc_buf_putc(out, '\t');
@@ -1580,6 +1585,10 @@ rv_emit_asm(
 	/* The statement ends its line. */
 	if (last != '\n')
 		zc_buf_putc(out, '\n');
+
+	/* Restores the enclosing compression state after the inline assembly. */
+	if (protect_rvc != 0)
+		zc_buf_puts(out, "\t.option\tpop\n");
 }
 
 /* Writes one instruction line, or the few lines of an instruction that expands. */
@@ -1683,7 +1692,9 @@ rv_emit_inst(
 		return;
 
 	case RV_ASM:
-		rv_emit_asm(inst->inline_asm, out);
+		rv_emit_asm(inst->inline_asm,
+			    (func->passes & IR_PASS_COMPRESS) != 0 && (module->features & ZC_FEAT_RISCV_NO_C) == 0,
+			    out);
 		return;
 
 	case RV_TLS_LE:

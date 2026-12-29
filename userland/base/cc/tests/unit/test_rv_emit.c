@@ -2124,6 +2124,36 @@ test_rv_emit_asm(void)
 		CHECK_U64(rv_inst_length(inst), cases[number].length);
 		fixture_close(&fx);
 	}
+
+	/* When IR_PASS_COMPRESS is active (and C is allowed), non-empty inline asm is wrapped in .option push/.option norvc/.option pop. */
+	memset(&description, 0, sizeof(description));
+	description.text = "nop";
+	description.is_basic = 1;
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_COMPRESS;
+	inst = cg_append(fx.block, RV_ASM, 0, NULL);
+	inst->inline_asm = &description;
+	add_inst(fx.block, RV_RET, 0, cg_opd_none(), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	zc_buf_init(&expected);
+	zc_buf_puts(&expected, ".L@F.0:\n\t.option\tpush\n\t.option\tnorvc\n\tnop\n\t.option\tpop\n\tret\n");
+	zc_buf_putc(&expected, 0);
+	expect_buffer("inline asm with compress", &fx, &expected);
+	zc_buf_free(&expected);
+	fixture_close(&fx);
+
+	/* When ZC_FEAT_RISCV_NO_C is set, inline asm is not wrapped even if IR_PASS_COMPRESS is set. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_COMPRESS;
+	fx.module.features = ZC_FEAT_RISCV_NO_C;
+	inst = cg_append(fx.block, RV_ASM, 0, NULL);
+	inst->inline_asm = &description;
+	add_inst(fx.block, RV_RET, 0, cg_opd_none(), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	zc_buf_init(&expected);
+	zc_buf_puts(&expected, ".L@F.0:\n\tnop\n\tret\n");
+	zc_buf_putc(&expected, 0);
+	expect_buffer("inline asm with no-c feature", &fx, &expected);
+	zc_buf_free(&expected);
+	fixture_close(&fx);
 }
 
 /* The body of a case that must stop: the name of a register that does not exist. */
