@@ -32,6 +32,7 @@ int kwl_field_text_line(char *line, size_t room, const char *text, size_t length
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* The request opcodes the test sends (data.c). */
@@ -192,6 +193,8 @@ static void test_undo(void);
 static void test_composed(void);
 static void test_lines(void);
 static void test_log(const char *path);
+static void test_pipe_guard(void);
+static int test_child_pipe_status(void);
 static void test_teardown(void);
 
 /* clipboard.c's read, close and free, under these names (the script builds it so), and ASan's size of a block. */
@@ -688,6 +691,7 @@ main(
 	test_wiped();
 	test_tools();
 	test_composed();
+	test_pipe_guard();
 	test_teardown();
 	test_check(test_chunks_seen > 0U && test_blocks_seen > 0U && test_lines_seen > 0U, "wiped: the buffers were looked at");
 	test_check(test_secrets_left == 0U, "wiped: no buffer keeps a text once it is used");
@@ -784,6 +788,114 @@ test_reset(void)
 	shell_titlebar.clip_key = 0U;
 	test_text_count = 0U;
 	test_text_done_count = 0U;
+}
+
+/*
+ * The compositor's answer to a reader that closes its pipe: the guard puts a handler on SIGPIPE, the write fails
+ * with EPIPE and only that paste ends; a signal ignored before stays ignored; a started program keeps its own setting.
+ */
+static void
+test_pipe_guard(void)
+{
+	struct sigaction before;
+	struct sigaction action;
+	struct kwl_object *offer;
+	unsigned char payload[64];
+	const char *type;
+	uint32_t length;
+	char received[64];
+	ssize_t wrote;
+	size_t got;
+	int status;
+	int error;
+	int pipes[2];
+	unsigned spins;
+
+	(void)sigaction(SIGPIPE, NULL, &before);
+
+	/* The default setting becomes a handler that does nothing, with the calls restarted. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = SIG_DFL;
+	(void)sigemptyset(&action.sa_mask);
+	(void)sigaction(SIGPIPE, &action, NULL);
+	error = kwl_clipboard_pipe_guard();
+	test_check(error == 0, "pipe guard: carried out");
+	(void)sigaction(SIGPIPE, NULL, &action);
+	test_check(action.sa_handler != SIG_DFL && action.sa_handler != SIG_IGN, "pipe guard: a handler");
+	test_check((action.sa_flags & SA_RESTART) != 0, "pipe guard: calls restart");
+
+	/* A write into a pipe with no reader fails, and the process goes on. */
+	if (action.sa_handler != SIG_DFL && pipe(pipes) == 0) {
+		(void)close(pipes[0]);
+		wrote = write(pipes[1], "x", 1U);
+		test_check(wrote == -1 && errno == EPIPE, "pipe guard: EPIPE");
+		(void)close(pipes[1]);
+	}
+
+	/* A started program gets the signal's default back. */
+	status = test_child_pipe_status();
+	test_check(WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE, "pipe guard: a child ends by SIGPIPE");
+
+	/* A reader that closed its end: only that paste ends, and the next one arrives. */
+	test_reset();
+	(void)test_select("text/plain", NULL);
+	test_field("https://MARK.example/");
+	test_cursor(8, 12);
+	test_key(FIELD_KEY_C, SEAT_CTRL);
+	offer = test_last_offer(&test_window_client);
+	test_check(offer != NULL, "pipe guard: the window is offered the selection");
+	if (offer != NULL && action.sa_handler != SIG_DFL && pipe(pipes) == 0) {
+		type = "text/plain;charset=utf-8";
+		length = (uint32_t)strlen(type) + 1U;
+		memset(payload, 0, sizeof(payload));
+		memcpy(payload, &length, sizeof(length));
+		memcpy(payload + 4, type, length);
+		(void)close(pipes[0]);
+		test_take = pipes[1];
+		error = kwl_data_request(offer, TEST_OFFER_RECEIVE, payload, 4U + ((length + 3U) & ~3U));
+		test_check(error == 0, "pipe guard: receive into a closed pipe carried out");
+		for (spins = 0U; spins < 10U; spins++)
+			test_pass();
+		test_check(fcntl(pipes[1], F_GETFD) == -1 && errno == EBADF, "pipe guard: the write end is closed");
+		got = test_receive(offer, received, sizeof(received));
+		test_check(got == 4U && memcmp(received, "MARK", 4) == 0, "pipe guard: the next paste arrives");
+	}
+
+	/* An ignored signal stays ignored, and a started program inherits it. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = SIG_IGN;
+	(void)sigemptyset(&action.sa_mask);
+	(void)sigaction(SIGPIPE, &action, NULL);
+	error = kwl_clipboard_pipe_guard();
+	test_check(error == 0, "pipe guard: ignored, carried out");
+	(void)sigaction(SIGPIPE, NULL, &action);
+	test_check(action.sa_handler == SIG_IGN, "pipe guard: stays ignored");
+	status = test_child_pipe_status();
+	test_check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "pipe guard: a child goes on");
+
+	(void)sigaction(SIGPIPE, &before, NULL);
+}
+
+/* The wait status of a shell that sends itself SIGPIPE and then exits 0. */
+static int
+test_child_pipe_status(void)
+{
+	pid_t child;
+	pid_t waited;
+	int status;
+
+	child = fork();
+	if (child == 0) {
+		(void)execl("/bin/sh", "sh", "-c", "kill -PIPE $$; exit 0", (char *)NULL);
+		_exit(127);
+	}
+	test_check(child > 0, "pipe guard: child started");
+	status = 0;
+	if (child > 0) {
+		waited = waitpid(child, &status, 0);
+		test_check(waited == child, "pipe guard: child reaped");
+	}
+	return status;
 }
 
 /* Frees what the run holds, so that the leak check sees what the compositor kept. */
