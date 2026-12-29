@@ -351,6 +351,169 @@ PAGES = {
         ],
         {"/now.ttf?fr": 1},
     ),
+    "shadow-load": (
+        "",
+        later(
+            "var d = document.createElement('div'); document.body.appendChild(d);"
+            "var r = d.attachShadow({mode: 'open'});"
+            "CSS('@font-face{font-family:F;font-weight:400;src:url(now.ttf?sl1)}');"
+            "var sh = document.createElement('style');"
+            "sh.textContent = '@font-face{font-family:F;font-weight:700;src:url(two.ttf?sl2)}"
+            "@font-face{font-family:S;src:url(none.ttf?sl3)}"
+            "@font-face{font-family:T;src:url(two.ttf?sl4)}';"
+            "r.appendChild(sh);"
+            "L('chk ' + F.check('16px S') + ' ' + F.check('16px T') + ' ' + F.check('700 16px F'));"
+            "L('lF ' + await P(F.load('700 16px F', 'a')));"
+            "L('lS ' + await P(F.load('16px S', 'a')));"
+            "L('lT ' + await P(F.load('16px T', 'a')));"
+            "L('after ' + G('F').weight + ':' + G('F').status + ' ' + F.check('700 16px F'));"
+            "CSS('@font-face{font-family:A;src:url(now.ttf?sl5)}@font-face{font-family:O;src:url(now.ttf?sl6)}');"
+            "L('ord1 ' + A());"
+            "var sh2 = document.createElement('style');"
+            "sh2.textContent = '@font-face{font-family:A;src:url(now.ttf?sl5)}';"
+            "r.appendChild(sh2);"
+            "L('ord2 ' + A());"
+            "L('empty ' + await P(F.load('16px A', '')) + ' ' + F.check('16px O', ''));"
+        ),
+        [
+            "chk true true false",
+            "lF ok [F:loaded]",
+            "lS ok []",
+            "lT ok []",
+            "after 400:loaded true",
+            "ord1 [B:loaded,F:loaded,A:unloaded,O:unloaded]",
+            "ord2 [B:loaded,F:loaded,A:unloaded,O:unloaded]",
+            "empty ok [] true",
+            "END",
+        ],
+        {"/now.ttf?sl1": 1, "/two.ttf?sl2": 0, "/none.ttf?sl3": 0, "/two.ttf?sl4": 0, "/now.ttf?sl5": 0},
+    ),
+    "reenable-event": (
+        "",
+        later(
+            "LISTEN();"
+            "var s = CSS('@font-face{font-family:A;src:url(now.ttf?re1)}');"
+            "await F.load('16px A', 'a'); await wait(250);"
+            "var f0 = G('A');"
+            "s.disabled = true; L('dis ' + F.size + ' ' + S(f0));"
+            "await wait(50);"
+            "s.disabled = false; var f1 = G('A'); L('en ' + A() + ' same ' + (f0 === f1));"
+            "CSS('@font-face{font-family:C;src:url(held.ttf?re2)}#t{font-family:C,B}');"
+            "W(); await wait(1000); L('done ' + A());"
+        ),
+        [
+            "loading [] loading",
+            "loadingdone [A:loaded] loaded",
+            "dis 1 A:loaded",
+            "en [B:loaded,A:loaded] same false",
+            "loading [] loading",
+            "loadingdone [C:loaded] loaded",
+            "done [B:loaded,A:loaded,C:loaded]",
+            "END",
+        ],
+        {"/now.ttf?re1": 1, "/held.ttf?re2": 1},
+    ),
+    "desc-parse": (
+        "",
+        later(
+            "var s1 = CSS('@font-face{font-family:C;src:url(now.ttf?dp1);"
+            "font-weight:400 /* m */ 700;font-style:italic;"
+            "unicode-range:U+41/*A*/,U+42;font-display:swap;"
+            "font-feature-settings:\"a/*b\" /* mid */ 1}');"
+            "var fc = G('C');"
+            "L('cm ' + fc.weight + '|' + fc.style + '|' + fc.unicodeRange + '|' + fc.display + '|' + fc.featureSettings);"
+            "s1.remove();"
+            "var sBase = CSS('@font-face{font-family:P;font-weight:400;src:url(base.ttf?dp3)}');"
+            "var cases = ["
+            "  ['paren', 'foo:(a;font-weight:700'],"
+            "  ['bracket', 'foo:[a;font-weight:700'],"
+            "  ['curly', 'foo:{a;font-weight:700'],"
+            "  ['closed', 'foo:(a);font-weight:700'],"
+            "  ['extra', 'foo:a);font-weight:700']"
+            "];"
+            "for (var i = 0; i < cases.length; i++) {"
+            "  var st = CSS('@font-face{font-family:P;src:url(now.ttf?dp2);' + cases[i][1] + '}', true);"
+            "  var fp = Array.from(F).filter(function (x) { return x.family === 'P'; })[0];"
+            "  t.style.fontFamily = 'P'; t.style.fontWeight = '700'; W(); await wait(150);"
+            "  L(cases[i][0] + ' ' + fp.weight + ' ' + fp.style + ' w=' + W());"
+            "  st.remove();"
+            "}"
+            "sBase.remove();"
+        ),
+        [
+            'cm 400 700|italic|U+41, U+42|swap|"a/*b" 1',
+            "paren normal normal w=400",
+            "bracket normal normal w=400",
+            "curly normal normal w=400",
+            "closed 700 normal w=950",
+            "extra 700 normal w=950",
+            "END",
+        ],
+        {"/now.ttf?dp2": 1},
+    ),
+    "stretch-edit": (
+        "",
+        later(
+            "LISTEN();"
+            "var s = CSS('@font-face{font-family:A;src:url(now.ttf?nostore=1&se=1)}#t{font-family:A,B}');"
+            "await F.load('16px A', 'a'); await wait(250);"
+            "var r = s.sheet.cssRules[0];"
+            "var vals = ['condensed', 'expanded', 'normal'];"
+            "for (var i = 0; i < vals.length; i++) {"
+            "  r.style.setProperty('font-stretch', vals[i]);"
+            "  W(); await wait(80);"
+            "  L(vals[i] + ' ' + A() + ' ' + G('A').stretch);"
+            "}"
+            "CSS('@font-face{font-family:D;src:url(held.ttf?se2)}#t{font-family:D,B}');"
+            "W(); await wait(1000);"
+            "CSS('@font-face{font-family:A;src:url(now.ttf?nostore=1&se=1);font-stretch:ultra-expanded}');"
+            "L('two ' + Array.from(F).filter(function (x) { return x.family === 'A'; }).map(function (x) { return x.stretch; }).join(','));"
+        ),
+        [
+            "loading [] loading",
+            "loadingdone [A:loaded] loaded",
+            "condensed [B:loaded,A:loaded] condensed",
+            "expanded [B:loaded,A:loaded] expanded",
+            "normal [B:loaded,A:loaded] normal",
+            "loading [] loading",
+            "loadingdone [D:loaded] loaded",
+            "two normal,ultra-expanded",
+            "END",
+        ],
+        {"/now.ttf?nostore=1&se=1": 1, "/held.ttf?se2": 1},
+    ),
+    "detach-tamper": (
+        "",
+        later(
+            "var m = document.createElement('iframe');"
+            "m.srcdoc = '<style>@font-face{font-family:K;src:url(now.ttf?dt1)}</style><p>a</p>';"
+            "document.body.appendChild(m); await wait(300);"
+            "var d = m.contentDocument;"
+            "d.fonts.add(new m.contentWindow.FontFace('X1', 'url(now.ttf?dt2)'));"
+            "d.fonts.add(new m.contentWindow.FontFace('X2', 'url(now.ttf?dt3)'));"
+            "L('before ' + d.fonts.size);"
+            "var st = d.querySelector('style');"
+            "m.remove();"
+            "L('det ' + d.fonts.size);"
+            "st.remove();"
+            "L('det2 ' + d.fonts.size);"
+            "var s = CSS('@font-face{font-family:M;src:url(now.ttf?dt4)}');"
+            "var fm = G('M');"
+            "var orig = Object.getOwnPropertyDescriptor(Map.prototype, 'size');"
+            "Object.defineProperty(Map.prototype, 'size', { get: function () { return 0; }, configurable: true });"
+            "s.remove();"
+            "L('tamper ' + F.size + ' ' + F.has(fm));"
+            "Object.defineProperty(Map.prototype, 'size', orig);"
+        ),
+        [
+            "before 3",
+            "det 2",
+            "det2 2",
+            "tamper 1 false",
+            "END",
+        ],
+        {"/now.ttf?dt1": 0, "/now.ttf?dt4": 0},
+    ),
 }
 
 for name, (extra, js, _want, _reqs) in PAGES.items():
@@ -365,7 +528,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def end_headers(self):
-        self.send_header("Cache-Control", "max-age=60")
+        if "nostore=1" in self.path:
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "max-age=60")
         super().end_headers()
 
     def do_GET(self):

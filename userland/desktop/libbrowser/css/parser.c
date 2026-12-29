@@ -5885,6 +5885,8 @@ parser_font_face(
 	size_t value_end;
 	size_t span_start;
 	size_t span_end;
+	int depth;
+	int type;
 	int is_src;
 	int error;
 
@@ -5903,12 +5905,27 @@ parser_font_face(
 	/* Gathers non-src descriptors as written so FontFace objects can expose them. */
 	wb_units_init(&descriptors);
 
-	/* Each descriptor runs to a semicolon. */
+	/* Each descriptor runs to a top-level semicolon outside (), [] and {} blocks. */
 	start = 0;
 	while (start < count) {
-		index = start;
-		while (index < count && tokens[index].type != CSS_TOKEN_SEMICOLON)
-			index++;
+		/* Tracks block nesting so semicolons inside unclosed blocks stay in the descriptor. */
+		depth = 0;
+		for (index = start; index < count; index++) {
+			type = tokens[index].type;
+			if (type == CSS_TOKEN_FUNCTION ||
+			    type == CSS_TOKEN_OPEN_PAREN ||
+			    type == CSS_TOKEN_OPEN_SQUARE ||
+			    type == CSS_TOKEN_OPEN_CURLY) {
+				depth++;
+			} else if ((type == CSS_TOKEN_CLOSE_PAREN ||
+				    type == CSS_TOKEN_CLOSE_SQUARE ||
+				    type == CSS_TOKEN_CLOSE_CURLY) &&
+				   depth > 0) {
+				depth--;
+			} else if (depth == 0 && type == CSS_TOKEN_SEMICOLON) {
+				break;
+			}
+		}
 
 		/* Its name, a colon, then its value. */
 		name = start;

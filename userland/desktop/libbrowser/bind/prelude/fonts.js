@@ -23,6 +23,7 @@
     var TYPED = REFLECT_GET_PROTOTYPE_OF(Uint8Array.prototype), SUBARRAY = UNCURRY(TYPED.subarray);
     var SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries);
     var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
+    var MAP_SIZE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Map.prototype, 'size').get);
     var ROOT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get);
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     var count = 0;
@@ -93,6 +94,38 @@
     function replaceAll(text, from, to) {
       var i, out = '';
       for (i = 0; i < text.length; i++) out += text[i] === from ? to : text[i];
+      return out;
+    }
+    // Collapses runs of ASCII whitespace outside quoted strings into single spaces after stripping CSS comments.
+    function collapseDescriptorSpaces(text) {
+      var i = 0, out = '', q = '', c, space = false;
+      while (i < text.length) {
+        c = text[i];
+        if (q !== '') {
+          out += c;
+          if (c === '\\' && i + 1 < text.length) { out += text[i + 1]; i += 2; continue; }
+          if (c === q) q = '';
+          i++;
+          continue;
+        }
+        if (c === '"' || c === '\'') {
+          if (space && out !== '') out += ' ';
+          space = false;
+          q = c;
+          out += c;
+          i++;
+          continue;
+        }
+        if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f') {
+          space = true;
+          i++;
+          continue;
+        }
+        if (space && out !== '') out += ' ';
+        space = false;
+        out += c;
+        i++;
+      }
       return out;
     }
     // The value of a descriptor as the face keeps it, or null when it is not one the descriptor takes.
@@ -629,9 +662,9 @@
           var sheetFaces = new SAFE_MAP(), sheetTold = new SAFE_SET();
           var waiting = [], pending = 0, announced = false, holding = false, watchingCss = false, ready, release = null;
           var stRef = null;
-          // Advances a CSS-connected face's status and promise from its native enum bind_fonts_state.
+          // Advances a CSS-connected face's status and promise from its native enum bind_fonts_state (4 is IN_BEFORE).
           var applyCssState = function (s, state) {
-            if (state === 0) {
+            if (state === 0 || state === 4) {
               if (s.status !== 'loaded' && s.status !== 'error') {
                 s.status = 'loaded';
                 s.resolve(s.face);
@@ -664,7 +697,7 @@
           };
           // Materializes or returns the FontFace object for an active sheet face id.
           var faceOf = function (id, state) {
-            var existing = MAP_GET(sheetFaces, id), info, face, s, i, decls, prop, checked;
+            var existing = MAP_GET(sheetFaces, id), info, face, s, i, decls, prop, rawVal, checked;
             if (existing !== undefined) {
               applyCssState(existing, state);
               return existing.face;
@@ -681,7 +714,8 @@
                 if (decls[i][2]) continue;
                 prop = CSS_DESCRIPTORS[decls[i][0]];
                 if (prop === undefined) continue;
-                checked = check(prop, decls[i][1]);
+                rawVal = fontStripComments !== null ? collapseDescriptorSpaces(fontStripComments(decls[i][1])) : decls[i][1];
+                checked = check(prop, rawVal);
                 if (checked !== null) s.values[prop] = checked;
               }
             }
@@ -695,7 +729,7 @@
           // Reconciles materialized CSS faces against the document's current active sheet face list and returns that list.
           var sync = function () {
             var list = fontsList(doc), present, gone, i;
-            if (sheetFaces.size === 0) return list;
+            if (MAP_SIZE(sheetFaces) === 0) return list;
             present = new SAFE_MAP();
             for (i = 0; i < list.length; i += 2) MAP_SET(present, list[i], list[i + 1]);
             gone = [];
@@ -806,6 +840,7 @@
             for (i = 0; i < list.length; i += 2) {
               id = list[i];
               state = list[i + 1];
+              if (state === 4) { SET_ADD(sheetTold, id); continue; }
               if ((state !== 0 && state !== 3) || SET_HAS(sheetTold, id)) continue;
               SET_ADD(sheetTold, id);
               append(state === 0 ? arrived : failed, faceOf(id, state));
@@ -943,7 +978,7 @@
           fontsWatch(doc, started);
           var initList = fontsList(doc), initIdx;
           for (initIdx = 0; initIdx < initList.length; initIdx += 2) {
-            if (initList[initIdx + 1] === 0 || initList[initIdx + 1] === 3)
+            if (initList[initIdx + 1] === 0 || initList[initIdx + 1] === 3 || initList[initIdx + 1] === 4)
               SET_ADD(sheetTold, initList[initIdx]);
           }
           coming();
