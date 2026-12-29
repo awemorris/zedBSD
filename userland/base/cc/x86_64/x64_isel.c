@@ -2128,6 +2128,7 @@ x64_lower_copy(
 	struct cg_operand source_memory;
 	cg_reg result;
 	unsigned size;
+	unsigned move_size;
 
 	/* A long double is copied between its two slots. */
 	if (inst->type == IR_F80) {
@@ -2161,9 +2162,13 @@ x64_lower_copy(
 		return;
 	}
 
-	/* A register is moved unless it is the result itself. */
+	/* A register is moved unless it is the result itself; with wide-copy the move spans all 64 bits so allocation may drop it. */
+	move_size = size;
+	if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+		move_size = 8;
+
 	if (source.u.reg != result)
-		x64_emit2(isel, X64_MOV, cg_opd_reg(result, size), source);
+		x64_emit2(isel, X64_MOV, cg_opd_reg(result, move_size), cg_opd_reg(source.u.reg, move_size));
 }
 
 /* Lowers an integer constant: xor for zero, an immediate move otherwise. */
@@ -2590,6 +2595,7 @@ x64_lower_int_conversion(
 	unsigned to_size;
 	unsigned from_size;
 	unsigned wide_size;
+	unsigned move_size;
 	int64_t value;
 
 	result = isel->vreg_map[inst->result];
@@ -2611,7 +2617,11 @@ x64_lower_int_conversion(
 	if (inst->op == IR_SEXT) {
 		x64_emit2(isel, X64_MOVSX, cg_opd_reg(result, to_size), source);
 	} else if (inst->op == IR_TRUNC) {
-		x64_emit2(isel, X64_MOV, cg_opd_reg(result, to_size), cg_opd_reg(source.u.reg, to_size));
+		move_size = to_size;
+		if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+			move_size = 8;
+
+		x64_emit2(isel, X64_MOV, cg_opd_reg(result, move_size), cg_opd_reg(source.u.reg, move_size));
 	} else if (from_size == 4) {
 		/* A 32-bit move clears the upper half, so this is the zero extension; it is not a copy that may be dropped. */
 		x64_emit2(isel, X64_ZEXT32, cg_opd_reg(result, 4), source);

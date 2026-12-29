@@ -1991,8 +1991,11 @@ a64_lower_copy(
 	result = isel->vreg_map[inst->result];
 	size = a64_reg_size(inst->type);
 
-	/* A register is copied; a constant or an address is made in the result directly. */
+	/* A register is copied; with wide-copy the move spans all 64 bits so allocation may drop it. */
 	if (inst->a[0].kind == IR_OPD_VREG) {
+		if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+			size = 8;
+
 		source = isel->vreg_map[inst->a[0].u.vreg];
 		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(source, size));
 	} else if (inst->a[0].kind == IR_OPD_IMM) {
@@ -2443,6 +2446,7 @@ a64_lower_int_conversion(
 	cg_reg result;
 	cg_reg source;
 	unsigned size;
+	unsigned move_size;
 	uint64_t bits;
 	uint32_t opcode;
 
@@ -2461,9 +2465,13 @@ a64_lower_int_conversion(
 
 	source = a64_value(isel, &inst->a[0], inst->from_type);
 
-	/* A truncation is a copy of the low bits. */
+	/* A truncation is a copy of the low bits; with wide-copy the move spans all 64 bits so allocation may drop it. */
 	if (inst->op == IR_TRUNC) {
-		a64_emit2(isel, A64_MOV, cg_opd_reg(result, 4), cg_opd_reg(source, 4));
+		move_size = 4;
+		if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+			move_size = 8;
+
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, move_size), cg_opd_reg(source, move_size));
 		return;
 	}
 

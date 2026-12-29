@@ -4929,6 +4929,139 @@ test_every_ir_opcode_covered(void)
 	}
 }
 
+/* Checks wide-copy: narrow copy and trunc become full-width copies, and an int loop drops same-register moves after allocation. */
+static void
+test_lower_wide_copy(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i32 v2) -> i8 {",
+		"b0:",
+		"  v3 = trunc.i32.i64 v1",
+		"  v4 = copy.i32 v3",
+		"  v5 = trunc.i8.i32 v4",
+		"  v6 = copy.i8 v5",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const loop_ir[] = {
+		"func $g global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = copy.i32 0",
+		"  v3 = copy.i32 0",
+		"  br b1",
+		"b1:",
+		"  v4 = icmp.slt.i32 v3, v1",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  v5 = add.i32 v2, v3",
+		"  v6 = copy.i32 v5",
+		"  v7 = add.i32 v3, 1",
+		"  v8 = copy.i32 v7",
+		"  v2 = copy.i32 v6",
+		"  v3 = copy.i32 v8",
+		"  br b1",
+		"b3:",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct cg_operand_info info;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned copy_count;
+	unsigned self_mov_count;
+	int status;
+
+	/* Without the pass, narrow moves keep their narrow width. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		block = cg_block_at(&fx.func, 1);
+		inst = cg_inst_at(block, 0);
+		CHECK_U64(inst->opcode, X64_MOV);
+		CHECK_U64(inst->op[0].size, 4);
+		x64_operand_info(inst, &info);
+		CHECK_U64(info.is_copy, 0);
+	}
+
+	fixture_close(&fx);
+
+	/* With wide-copy, narrow copy and trunc emit 8-byte register moves that operand_info marks as copies. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			copy_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode != X64_MOV)
+					continue;
+
+				x64_operand_info(inst, &info);
+				if (info.is_copy) {
+					CHECK_U64(inst->op[0].size, 8);
+					CHECK_U64(inst->op[1].size, 8);
+					copy_count++;
+				}
+			}
+
+			CHECK_U64(copy_count, 4);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* An int loop compiled with wide-copy leaves no same-register mov after allocation. */
+	fixture_parse(&fx, loop_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_WIDE_COPY;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			cg_func_compute_cfg(&fx.func, &x64_cg_target_ops);
+			status = cg_allocate(&fx.func, &x64_cg_target_ops, 1, &fx.diag);
+			CHECK_I64(status, 0);
+			self_mov_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == X64_MOV &&
+					    inst->op[0].kind == CG_OPD_REG &&
+					    inst->op[1].kind == CG_OPD_REG &&
+					    inst->op[0].u.reg == inst->op[1].u.reg)
+						self_mov_count++;
+				}
+			}
+
+			CHECK_U64(self_mov_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -4984,6 +5117,7 @@ main(void)
 	test_lower_retaddr();
 	test_lower_mulh();
 	test_lower_asm();
+	test_lower_wide_copy();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
