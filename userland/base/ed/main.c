@@ -26,54 +26,94 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-struct editor {
-	struct ed_buffer buffer;
-	struct ed_buffer undo;
-	int have_undo;
-	int modified;
-	int error;
-	int verbose;
-	int silent;
-	const char *prompt;
-	char *filename;
-	regex_t pattern;
-	int pattern_valid;
-};
-
-struct range {
-	size_t first;
-	size_t last;
-	int addressed;
-};
-
-struct text_builder {
-	char *text;
-	size_t length;
-	size_t capacity;
-};
-
 static void usage(void);
-static int read_file_at(struct editor *editor, const char *path, size_t position);
-static void print_byte_count(const struct editor *editor, size_t bytes);
-static int editor_loop(struct editor *editor, FILE *stream);
-static int execute_command(struct editor *editor, FILE *stream, char *line, int *quit);
-static int parse_range(struct editor *editor, const char **cursor, struct range *range);
-static int parse_address(struct editor *editor, const char **cursor, size_t *address);
+static int read_file_at(struct ed_editor *editor, const char *path, size_t after_line);
+static void print_byte_count(const struct ed_editor *editor, size_t bytes);
+static int editor_loop(struct ed_editor *editor, struct ed_input *input);
+static int execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
+static int parse_range(struct ed_editor *editor, const char **cursor, struct ed_range *range);
+static int parse_address(struct ed_editor *editor, const char **cursor, size_t *address);
 static int parse_number(const char **cursor, size_t *value);
-static int compile_pattern(struct editor *editor, const char *text);
-static int search_address(struct editor *editor, int backward, size_t *address);
-static int editor_snapshot(struct editor *editor);
-static void editor_error(struct editor *editor, const char *message);
-static int read_input_lines(struct editor *editor, FILE *stream, size_t position);
-static int print_range(struct editor *editor, size_t first, size_t last, int numbered);
-static int print_line_number(const struct editor *editor, struct range range);
-static int substitute_range(struct editor *editor, struct range range, const char *command, int snapshot, int in_global);
+static int compile_pattern(struct ed_editor *editor, const char *text);
+static int search_address(struct ed_editor *editor, int backward, size_t *address);
+static int editor_snapshot(struct ed_editor *editor);
+static void editor_report_error(struct ed_editor *editor);
+static int read_input_lines(struct ed_editor *editor, struct ed_input *input, size_t after_line);
+static int print_range(struct ed_editor *editor, size_t first, size_t last, int numbered);
+static int print_line_number(const struct ed_editor *editor, struct ed_range range);
+static int substitute_range(struct ed_editor *editor, struct ed_range range, const char *command, int snapshot, int in_global);
 static char *delimited_copy(const char **cursor, char delimiter, int is_pattern, int may_end);
-static int builder_append(struct text_builder *builder, const char *text, size_t length);
-static int substitute_line(struct editor *editor, size_t index, regex_t *expression, const char *replacement, int global);
-static int append_replacement(struct text_builder *builder, const char *replacement, const char *source, const regmatch_t matches[10]);
-static int global_command(struct editor *editor, struct range range, const char *command, int invert);
-static int write_file(struct editor *editor, const char *path, size_t first, size_t last);
+static int builder_append(struct ed_text_builder *builder, const char *text, size_t length);
+static int substitute_line(struct ed_editor *editor, size_t line_no, regex_t *expression, const char *replacement, int global);
+static int append_replacement(struct ed_text_builder *builder, const char *replacement, const char *source, const regmatch_t matches[10]);
+static int global_command(struct ed_editor *editor, struct ed_range range, const char *command, int invert);
+static int write_file(struct ed_editor *editor, const char *path, size_t first, size_t last);
+
+/*
+ * Records an error message on editor and returns -1.
+ */
+int
+ed_editor_fail(
+	struct ed_editor *editor,
+	const char *message)
+{
+	/* Falls back to a generic message when none was supplied. */
+	if (message == NULL)
+		message = "invalid command";
+
+	snprintf(editor->last_error, sizeof(editor->last_error), "%s", message);
+
+	/* Reports command failure. */
+	return -1;
+}
+
+/*
+ * Reads the next line from input (either a FILE stream or an in-memory string).
+ */
+long
+ed_input_line(
+	struct ed_input *input,
+	char **line,
+	size_t *capacity)
+{
+	const char *start;
+	const char *newline;
+	size_t length;
+	char *grown;
+
+	/* Reads from a FILE stream using command_read_line so NUL bytes survive. */
+	if (input->stream != NULL)
+		return command_read_line(input->stream, line, capacity);
+
+	/* Returns EOF when an in-memory command list has been exhausted. */
+	if (input->text == NULL || input->text[input->offset] == '\0')
+		return 0;
+
+	/* Measures up to and including the next newline in the in-memory string. */
+	start = input->text + input->offset;
+	newline = strchr(start, '\n');
+	if (newline != NULL)
+		length = (size_t)(newline - start) + 1;
+	else
+		length = strlen(start);
+
+	/* Grows the caller's line buffer if the next line does not fit. */
+	if (length + 1 > *capacity) {
+		grown = realloc(*line, length + 1);
+		if (grown == NULL)
+			return -1;
+		*line = grown;
+		*capacity = length + 1;
+	}
+
+	/* Copies the line into *line and advances the input offset. */
+	memcpy(*line, start, length);
+	(*line)[length] = '\0';
+	input->offset += length;
+
+	/* Reports the number of bytes read. */
+	return (long)length;
+}
 
 /*
  * Runs the ed command.
@@ -83,7 +123,8 @@ main(
 	int argc,
 	char **argv)
 {
-	struct editor editor;
+	struct ed_editor editor;
+	struct ed_input input;
 	const char *initial;
 	int index;
 	int status;
@@ -100,19 +141,20 @@ main(
 
 	/* Process each remaining command-line operand. */
 	while (index < argc && argv[index][0] == '-') {
-		/* Handles the selected command-line operation. */
+		/* Stops option parsing at --. */
 		if (strcmp(argv[index], "--") == 0) {
 			index++;
 			break;
 		}
 
-		/* Handles the selected command-line operation. */
+		/* Handles -s, -, and -p options. */
 		if (strcmp(argv[index], "-s") == 0 ||
 		    strcmp(argv[index], "-") == 0) {
 			editor.silent = 1;
 			index++;
 		} else if (strcmp(argv[index], "-p") == 0 && index + 1 < argc) {
 			editor.prompt = argv[index + 1];
+			editor.prompt_enabled = 1;
 			index += 2;
 		} else {
 			usage();
@@ -126,7 +168,7 @@ main(
 	if (index < argc)
 		initial = argv[index++];
 
-	/* Validates the command-line arguments. */
+	/* Rejects unexpected extra operands. */
 	if (index != argc) {
 		usage();
 
@@ -134,11 +176,11 @@ main(
 		return 2;
 	}
 
-	/* Handles the initial availability. */
+	/* Loads the initial file when one was specified on the command line. */
 	if (initial != NULL) {
 		editor.filename = strdup(initial);
 
-		/* Handles a failed read file at operation. */
+		/* Fails startup when the initial file cannot be read. */
 		if (editor.filename == NULL ||
 		    read_file_at(&editor, initial, 0) != 0) {
 			fprintf(stderr, "ed: %s: %s\n", initial,
@@ -151,7 +193,10 @@ main(
 		}
 		editor.modified = 0;
 	}
-	status = editor_loop(&editor, stdin);
+
+	memset(&input, 0, sizeof(input));
+	input.stream = stdin;
+	status = editor_loop(&editor, &input);
 
 	/* Releases the remembered regular expression when one was compiled. */
 	if (editor.pattern_valid)
@@ -170,7 +215,7 @@ main(
 	return 0;
 }
 
-/* Supports the usage operation. */
+/* Prints command-line usage to stderr. */
 static void
 usage(
 	void)
@@ -178,12 +223,12 @@ usage(
 	fprintf(stderr, "usage: ed [-s] [-p string] [file]\n");
 }
 
-/* Supports the read file at operation. */
+/* Reads path into the buffer after 1-based line after_line. */
 static int
 read_file_at(
-	struct editor *editor,
+	struct ed_editor *editor,
 	const char *path,
-	size_t position)
+	size_t after_line)
 {
 	FILE *stream;
 	char *line;
@@ -200,21 +245,21 @@ read_file_at(
 	bytes = 0;
 	status = 0;
 
-	/* Handles the stream availability. */
+	/* Fails when the file cannot be opened. */
 	if (stream == NULL)
 		return -1;
 
-	/* Process each remaining element. */
+	/* Reads and inserts each line while preserving embedded NUL bytes. */
 	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
 		/* Counts what the file holds, its newlines included. */
 		bytes += (size_t)length;
 
-		/* Handles the line condition. */
+		/* Strips the trailing newline before storing the line. */
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
 
 		/* Inserts the line with its exact byte length, preserving NULs. */
-		if (ed_buffer_insert(&editor->buffer, position++, line, (size_t)length) != 0) {
+		if (ed_buffer_insert(&editor->buffer, after_line++, line, (size_t)length) != 0) {
 			status = -1;
 			break;
 		}
@@ -245,7 +290,7 @@ read_file_at(
 /* Writes the number of bytes read or written, unless -s was given. */
 static void
 print_byte_count(
-	const struct editor *editor,
+	const struct ed_editor *editor,
 	size_t bytes)
 {
 	/* With -s nothing is reported. */
@@ -255,11 +300,11 @@ print_byte_count(
 	printf("%zu\n", bytes);
 }
 
-/* Supports the editor loop operation. */
+/* Runs the main command read-eval loop. */
 static int
 editor_loop(
-	struct editor *editor,
-	FILE *stream)
+	struct ed_editor *editor,
+	struct ed_input *input)
 {
 	char *line;
 	size_t capacity;
@@ -270,79 +315,82 @@ editor_loop(
 	capacity = 0;
 	quit = 0;
 
-	/* Continue while the operation condition remains true. */
+	/* Reads and executes command lines until quit or end of input. */
 	while (!quit) {
-		/* Handles the prompt availability. */
-		if (editor->prompt != NULL) {
+		/* Writes the command prompt when enabled. */
+		if (editor->prompt_enabled && editor->prompt != NULL) {
 			fputs(editor->prompt, stdout);
 			fflush(stdout);
 		}
-		length = command_read_line(stream, &line, &capacity);
+		length = ed_input_line(input, &line, &capacity);
 
-		/* Checks the current data length. */
+		/* Stops on EOF or read error. */
 		if (length <= 0)
 			break;
 
-		/* Handles the line condition. */
+		/* Strips the trailing newline from the command line. */
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Handles a failed execute command operation. */
-		if (execute_command(editor, stream, line, &quit) != 0)
-			editor_error(editor, strerror(errno));
+		/* Executes the command and reports any failure. */
+		editor->last_error[0] = '\0';
+		if (execute_command(editor, input, line, &quit) != 0) {
+			if (editor->last_error[0] == '\0')
+				(void)ed_editor_fail(editor, strerror(errno));
+			editor_report_error(editor);
+		}
 	}
 	free(line);
 
-	/* Checks the current data length. */
-	if (length < 0)
-		editor_error(editor, strerror(errno));
+	/* Reports a stream read error if the loop exited with length < 0. */
+	if (length < 0) {
+		(void)ed_editor_fail(editor, strerror(errno));
+		editor_report_error(editor);
+	}
 
-	/* Returns the computed result. */
+	/* Returns 1 if any command error occurred during the session. */
 	return editor->error ? 1 : 0;
 }
 
-/* Supports the execute command operation. */
+/* Executes one parsed command line. */
 static int
 execute_command(
-	struct editor *editor,
-	FILE *stream,
+	struct ed_editor *editor,
+	struct ed_input *input,
 	char *line,
 	int *quit)
 {
-	int function_result;
-	size_t position_local;
-	size_t position_local1;
-	const char *path_local;
-	size_t position_local2;
-	const char *path_local3;
+	int result;
+	size_t after_line;
+	const char *path;
 	struct ed_buffer previous;
 	size_t first;
 	size_t last;
 	char *name;
 	const char *cursor;
-	struct range range;
+	struct ed_range range;
 	char command;
 
 	cursor = line;
 
-	/* Handles a failed parse range operation. */
+	/* Parses any optional leading address range. */
 	if (parse_range(editor, &cursor, &range) != 0)
 		return -1;
 
 	/* An empty line prints the line after the current one. */
 	if (!range.addressed && *cursor == '\0') {
-		if (editor->buffer.current == SIZE_MAX ||
-		    editor->buffer.current + 1 >= editor->buffer.count) {
+		if (editor->buffer.current == 0 ||
+		    editor->buffer.current >= editor->buffer.count) {
 			errno = EINVAL;
 			return -1;
 		}
 
-		function_result = print_range(editor,
-					      editor->buffer.current + 1,
-					      editor->buffer.current + 1,
-					      0);
-		if (function_result != 0)
-			return function_result;
+		result = print_range(editor,
+				     editor->buffer.current + 1,
+				     editor->buffer.current + 1,
+				     0);
+		if (result != 0)
+			return result;
 
 		/* Succeeded: the next line was written. */
 		return 0;
@@ -361,234 +409,197 @@ execute_command(
 	while (*cursor == ' ' || *cursor == '\t')
 		cursor++;
 
-	/* Handles a failed strchr operation. */
-	if (!range.addressed && editor->buffer.current == SIZE_MAX &&
+	/* Rejects unaddressed commands that require a non-empty buffer. */
+	if (!range.addressed && editor->buffer.current == 0 &&
 	    strchr("aiQqHhfrweE", command) == NULL)
-
-		/* Reports operation failure. */
 		return -1;
 
-	/* Dispatch the selected operation case. */
+	/* Dispatches the command letter. */
 	switch (command) {
 	case 'a':
-				position_local = editor->buffer.current == SIZE_MAX ? 0 : range.last + 1;
+		after_line = editor->buffer.current == 0 ? 0 : range.last;
 
-	/* Handles a failed editor snapshot operation. */
-	if (editor_snapshot(editor) != 0 ||
-		    read_input_lines(editor, stream, position_local) != 0)
+		/* Snapshots undo state and reads appended lines. */
+		if (editor_snapshot(editor) != 0 ||
+		    read_input_lines(editor, input, after_line) != 0)
+			return -1;
+		editor->modified = 1;
 
-		/* Reports operation failure. */
-		return -1;
-	editor->modified = 1;
-
-	/* Reports successful completion. */
-	return 0;
+		/* Reports successful completion. */
+		return 0;
 	case 'i':
-				position_local1 = editor->buffer.current == SIZE_MAX ? 0 : range.first;
+		after_line = editor->buffer.current == 0 ? 0 : range.first - 1;
 
-	/* Handles a failed editor snapshot operation. */
-	if (editor_snapshot(editor) != 0 ||
-		    read_input_lines(editor, stream, position_local1) != 0)
+		/* Snapshots undo state and reads inserted lines. */
+		if (editor_snapshot(editor) != 0 ||
+		    read_input_lines(editor, input, after_line) != 0)
+			return -1;
+		editor->modified = 1;
 
-		/* Reports operation failure. */
-		return -1;
-	editor->modified = 1;
-
-	/* Reports successful completion. */
-	return 0;
+		/* Reports successful completion. */
+		return 0;
 	case 'c':
 		/* Takes the old lines out, keeping them for u. */
 		if (editor_snapshot(editor) != 0 ||
 		    ed_buffer_delete(&editor->buffer, range.first,
 				     range.last) != 0)
-
-			/* Reports operation failure. */
 			return -1;
 
 		/* The buffer has changed, also when the new lines cannot be read. */
 		editor->modified = 1;
 
 		/* Reads the new lines into their place. */
-		if (read_input_lines(editor, stream, range.first) != 0)
+		if (read_input_lines(editor, input, range.first - 1) != 0)
 			return -1;
 
 		/* Reports successful completion. */
 		return 0;
 	case 'd':
-		/* Handles a failed editor snapshot operation. */
+		/* Snapshots undo state and deletes the addressed range. */
 		if (editor_snapshot(editor) != 0 ||
 		    ed_buffer_delete(&editor->buffer, range.first,
 				     range.last) != 0)
-
-			/* Reports operation failure. */
 			return -1;
 		editor->modified = 1;
 
 		/* Reports successful completion. */
 		return 0;
 	case 'p':
-		/* Obtains the print range result. */
-		function_result = print_range(editor, range.first, range.last, 0);
-
-		/* Returns the computed result. */
-		return function_result;
+		result = print_range(editor, range.first, range.last, 0);
+		return result;
 	case 'n':
-		/* Obtains the print range result. */
-		function_result = print_range(editor, range.first, range.last, 1);
-
-		/* Returns the computed result. */
-		return function_result;
+		result = print_range(editor, range.first, range.last, 1);
+		return result;
 	case '=':
 		/* Writes the addressed line number or the last line number. */
-		function_result = print_line_number(editor, range);
-		if (function_result != 0)
-			return function_result;
+		result = print_line_number(editor, range);
+		if (result != 0)
+			return result;
 
 		/* Succeeded: the line number was written. */
 		return 0;
 	case 's':
-		/* Obtains the substitute range result. */
-		function_result = substitute_range(editor, range, cursor, 1, 0);
-
-		/* Returns the computed result. */
-		return function_result;
+		result = substitute_range(editor, range, cursor, 1, 0);
+		return result;
 	case 'g':
 		/* Runs the global command over the addressed range. */
-		function_result = global_command(editor, range, cursor, 0);
-		if (function_result != 0)
-			return function_result;
+		result = global_command(editor, range, cursor, 0);
+		if (result != 0)
+			return result;
 
 		/* Succeeded: the global command completed. */
 		return 0;
 	case 'v':
 		/* Runs the inverted global command over the addressed range. */
-		function_result = global_command(editor, range, cursor, 1);
-		if (function_result != 0)
-			return function_result;
+		result = global_command(editor, range, cursor, 1);
+		if (result != 0)
+			return result;
 
 		/* Succeeded: the inverted global command completed. */
 		return 0;
 	case 'u':
+		/* Requires an undo snapshot from a previous mutating command. */
+		if (!editor->have_undo)
+			return -1;
+		ed_buffer_init(&previous);
 
-	/* Handles the editor condition. */
-	if (!editor->have_undo)
-		return -1;
-	ed_buffer_init(&previous);
+		/* Copies current buffer so a second u restores it. */
+		if (ed_buffer_copy(&previous, &editor->buffer) != 0)
+			return -1;
+		ed_buffer_move(&editor->buffer, &editor->undo);
+		ed_buffer_move(&editor->undo, &previous);
+		editor->modified = 1;
 
-	/* Handles a failed ed buffer copy operation. */
-	if (ed_buffer_copy(&previous, &editor->buffer) != 0)
-		return -1;
-	ed_buffer_move(&editor->buffer, &editor->undo);
-	ed_buffer_move(&editor->undo, &previous);
-	editor->modified = 1;
-
-	/* Reports successful completion. */
-	return 0;
+		/* Reports successful completion. */
+		return 0;
 	case 'r':
 		/* A shell command in the place of the file is not supported. */
 		if (*cursor == '!') {
 			errno = EINVAL;
 			return -1;
 		}
-				path_local = *cursor == '\0' ? editor->filename : cursor;
-				position_local2 = editor->buffer.current == SIZE_MAX ? 0 : range.last + 1;
+		path = *cursor == '\0' ? editor->filename : cursor;
+		after_line = editor->buffer.current == 0 ? 0 : range.last;
 
-		/* Handles a failed editor snapshot operation. */
-		if (path_local == NULL || editor_snapshot(editor) != 0 ||
-		    read_file_at(editor, path_local, position_local2) != 0)
+		/* Snapshots undo state and reads path after the addressed line. */
+		if (path == NULL || editor_snapshot(editor) != 0 ||
+		    read_file_at(editor, path, after_line) != 0)
+			return -1;
+		editor->modified = 1;
 
-		/* Reports operation failure. */
-		return -1;
-	editor->modified = 1;
-
-	/* Reports successful completion. */
-	return 0;
+		/* Reports successful completion. */
+		return 0;
 	case 'w':
 		/* A shell command in the place of the file is not supported. */
 		if (*cursor == '!') {
 			errno = EINVAL;
 			return -1;
 		}
-				path_local3 = *cursor == '\0' ? editor->filename : cursor;
-			first = range.addressed ? range.first : 0;
-			last = range.addressed ? range.last : editor->buffer.count - 1;
+		path = *cursor == '\0' ? editor->filename : cursor;
+		first = range.addressed ? range.first : 1;
+		last = range.addressed ? range.last : editor->buffer.count;
 
-		/* Handles a failed write file operation. */
-		if (path_local3 == NULL || editor->buffer.count == 0 ||
-		    write_file(editor, path_local3, first, last) != 0)
-
-		/* Reports operation failure. */
-		return -1;
-
-	/* Handles the range condition. */
-	if (!range.addressed) {
-		name = strdup(path_local3);
-
-		/* Handles the name availability. */
-		if (name == NULL)
+		/* Writes the selected range to path. */
+		if (path == NULL || editor->buffer.count == 0 ||
+		    write_file(editor, path, first, last) != 0)
 			return -1;
 
-		/* The path may be the old name, so that is freed last. */
-		free(editor->filename);
-		editor->filename = name;
-		editor->modified = 0;
-	}
+		/* Updates the remembered filename and clears modified when unaddressed. */
+		if (!range.addressed) {
+			name = strdup(path);
+			if (name == NULL)
+				return -1;
 
-	/* Reports successful completion. */
-	return 0;
+			/* The path may be the old name, so that is freed last. */
+			free(editor->filename);
+			editor->filename = name;
+			editor->modified = 0;
+		}
+
+		/* Reports successful completion. */
+		return 0;
 	case 'f':
-		/* Checks the current cursor position. */
+		/* Updates the remembered filename when an argument was given. */
 		if (*cursor != '\0') {
 			name = strdup(cursor);
-
-			/* Handles the name availability. */
 			if (name == NULL)
 				return -1;
 			free(editor->filename);
 			editor->filename = name;
 		}
 
-		/* Handles the filename availability. */
+		/* Prints the current filename or fails when none is set. */
 		if (editor->filename == NULL)
 			return -1;
 		puts(editor->filename);
 
-		/* Computes the function result. */
-		function_result = ferror(stdout) ? -1 : 0;
-
-		/* Returns the computed result. */
-		return function_result;
+		result = ferror(stdout) ? -1 : 0;
+		return result;
 	case 'H':
 		editor->verbose = !editor->verbose;
-
-		/* Reports successful completion. */
 		return 0;
 	case 'h':
-		/* Reports successful completion. */
 		return 0;
 	case 'q':
-		/* Handles the editor condition. */
+		/* Refuses to quit while unsaved changes remain. */
 		if (editor->modified)
 			return -1;
 		*quit = 1;
-		/* Reports successful completion. */
 		return 0;
 	case 'Q':
 		*quit = 1;
-		/* Reports successful completion. */
 		return 0;
 	default:
-		/* Reports operation failure. */
 		return -1;
 	}
 }
 
-/* Parses a comma- or semicolon-separated address range into *range. */
+/* Parses a comma- or semicolon-separated 1-based address range into *range. */
 static int
 parse_range(
-	struct editor *editor,
+	struct ed_editor *editor,
 	const char **cursor,
-	struct range *range)
+	struct ed_range *range)
 {
 	const char *text;
 	size_t saved_current;
@@ -614,8 +625,8 @@ parse_range(
 			errno = EINVAL;
 			return -1;
 		}
-		range->first = 0;
-		range->last = editor->buffer.count - 1;
+		range->first = 1;
+		range->last = editor->buffer.count;
 		range->addressed = 1;
 		*cursor = text + 1;
 
@@ -647,9 +658,9 @@ parse_range(
 					errno = EINVAL;
 					goto fail;
 				}
-				last = 0;
+				last = 1;
 			} else {
-				if (editor->buffer.current == SIZE_MAX) {
+				if (editor->buffer.current == 0) {
 					errno = EINVAL;
 					goto fail;
 				}
@@ -674,7 +685,7 @@ parse_range(
 					errno = EINVAL;
 					goto fail;
 				}
-				address = editor->buffer.count - 1;
+				address = editor->buffer.count;
 			}
 		}
 
@@ -720,10 +731,10 @@ fail:
 	return -1;
 }
 
-/* Parses one line address with optional offsets; returns 1, 0 if absent, or -1 on error. */
+/* Parses one 1-based line address with optional offsets; returns 1, 0 if absent, or -1 on error. */
 static int
 parse_address(
-	struct editor *editor,
+	struct ed_editor *editor,
 	const char **cursor,
 	size_t *address)
 {
@@ -748,11 +759,11 @@ parse_address(
 
 	/* Parses the optional base address: current, last, line number, or search. */
 	if (*text == '.') {
-		if (editor->buffer.current == SIZE_MAX) {
+		if (editor->buffer.current == 0) {
 			errno = EINVAL;
 			return -1;
 		}
-		line = editor->buffer.current + 1;
+		line = editor->buffer.current;
 		text++;
 		have = 1;
 	} else if (*text == '$') {
@@ -789,7 +800,7 @@ parse_address(
 		if (status != 0)
 			return -1;
 
-		line = found + 1;
+		line = found;
 		have = 1;
 	}
 
@@ -810,11 +821,11 @@ parse_address(
 
 			/* An offset without a base starts from the current line. */
 			if (!have) {
-				if (editor->buffer.current == SIZE_MAX) {
+				if (editor->buffer.current == 0) {
 					errno = EINVAL;
 					return -1;
 				}
-				line = editor->buffer.current + 1;
+				line = editor->buffer.current;
 				have = 1;
 			}
 
@@ -861,10 +872,10 @@ parse_address(
 		return -1;
 	}
 
-	*address = line - 1;
+	*address = line;
 	*cursor = text;
 
-	/* Succeeded: one address was parsed. */
+	/* Succeeded: one 1-based address was parsed. */
 	return 1;
 }
 
@@ -902,7 +913,7 @@ parse_number(
 /* Compiles a BRE into editor->pattern, or reuses the previous one when text is empty. */
 static int
 compile_pattern(
-	struct editor *editor,
+	struct ed_editor *editor,
 	const char *text)
 {
 	regex_t compiled;
@@ -936,48 +947,49 @@ compile_pattern(
 	return 0;
 }
 
-/* Searches forward or backward from the current line with wrap-around. */
+/* Searches forward or backward from the current line with wrap-around, returning a 1-based line number. */
 static int
 search_address(
-	struct editor *editor,
+	struct ed_editor *editor,
 	int backward,
 	size_t *address)
 {
 	regmatch_t match;
-	size_t index;
+	size_t line_no;
 	size_t step;
 	int status;
 
 	/* Refuses a search when the buffer has no lines. */
-	if (editor->buffer.count == 0 || editor->buffer.current == SIZE_MAX) {
+	if (editor->buffer.count == 0 || editor->buffer.current == 0) {
 		errno = EINVAL;
 		return -1;
 	}
 
 	/* Steps through every line once, ending on the current line last. */
-	index = editor->buffer.current;
+	line_no = editor->buffer.current;
 	for (step = 0; step < editor->buffer.count; step++) {
 		if (backward) {
-			if (index == 0)
-				index = editor->buffer.count - 1;
+			if (line_no == 1)
+				line_no = editor->buffer.count;
 			else
-				index--;
+				line_no--;
 		} else {
-			index++;
-			if (index == editor->buffer.count)
-				index = 0;
+			if (line_no == editor->buffer.count)
+				line_no = 1;
+			else
+				line_no++;
 		}
 
 		/* Passes the full byte span so embedded NULs do not truncate matching. */
 		match.rm_so = 0;
-		match.rm_eo = (regoff_t)editor->buffer.line[index].length;
+		match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
 		status = regexec(&editor->pattern,
-				 editor->buffer.line[index].text,
+				 editor->buffer.lines[line_no - 1].text,
 				 1,
 				 &match,
 				 REG_STARTEND);
 		if (status == 0) {
-			*address = index;
+			*address = line_no;
 
 			/* Succeeded: found a matching line. */
 			return 0;
@@ -989,22 +1001,18 @@ search_address(
 	return -1;
 }
 
-/* Supports the editor snapshot operation. */
+/* Saves a copy of the current buffer for undo. */
 static int
 editor_snapshot(
-	struct editor *editor)
+	struct ed_editor *editor)
 {
 	struct ed_buffer snapshot;
 
 	ed_buffer_init(&snapshot);
 
-	/* Handles a failed ed buffer copy operation. */
-	if (ed_buffer_copy(&snapshot, &editor->buffer) != 0) {
-		editor_error(editor, "out of memory");
-
-		/* Reports operation failure. */
-		return -1;
-	}
+	/* Copies the buffer; reports out of memory on allocation failure. */
+	if (ed_buffer_copy(&snapshot, &editor->buffer) != 0)
+		return ed_editor_fail(editor, "out of memory");
 	ed_buffer_move(&editor->undo, &snapshot);
 	editor->have_undo = 1;
 
@@ -1012,26 +1020,25 @@ editor_snapshot(
 	return 0;
 }
 
-/* Supports the editor error operation. */
+/* Writes the ? error indicator and optional verbose message. */
 static void
-editor_error(
-	struct editor *editor,
-	const char *message)
+editor_report_error(
+	struct ed_editor *editor)
 {
 	puts("?");
 
-	/* Handles the message availability. */
-	if (editor->verbose && message != NULL)
-		fprintf(stderr, "ed: %s\n", message);
+	/* Prints the diagnostic message on stderr when verbose mode is active. */
+	if (editor->verbose && editor->last_error[0] != '\0')
+		fprintf(stderr, "ed: %s\n", editor->last_error);
 	editor->error = 1;
 }
 
 /* Reads input lines for a, i, or c until a lone dot or end of file. */
 static int
 read_input_lines(
-	struct editor *editor,
-	FILE *stream,
-	size_t position)
+	struct ed_editor *editor,
+	struct ed_input *input,
+	size_t after_line)
 {
 	char *line;
 	size_t capacity;
@@ -1042,7 +1049,7 @@ read_input_lines(
 	capacity = 0;
 
 	/* Reads and inserts each input line until a lone dot or EOF. */
-	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
+	while ((length = ed_input_line(input, &line, &capacity)) > 0) {
 		/* Strips the line terminator before storing the payload bytes. */
 		if (length != 0 && line[length - 1] == '\n')
 			line[--length] = '\0';
@@ -1053,7 +1060,7 @@ read_input_lines(
 
 		/* Inserts the line with its exact byte length, preserving NULs. */
 		status = ed_buffer_insert(&editor->buffer,
-					  position++,
+					  after_line++,
 					  line,
 					  (size_t)length);
 		if (status != 0) {
@@ -1067,8 +1074,8 @@ read_input_lines(
 	free(line);
 
 	/* Forgets that the input ended, so that commands follow ^D at a terminal. */
-	if (length == 0)
-		clearerr(stream);
+	if (length == 0 && input->stream != NULL)
+		clearerr(input->stream);
 
 	/* Reports a read error from the command stream. */
 	if (length < 0)
@@ -1078,37 +1085,37 @@ read_input_lines(
 	return 0;
 }
 
-/* Writes the inclusive range [first, last] to standard output, optionally numbered. */
+/* Writes the inclusive 1-based range [first, last] to standard output, optionally numbered. */
 static int
 print_range(
-	struct editor *editor,
+	struct ed_editor *editor,
 	size_t first,
 	size_t last,
 	int numbered)
 {
-	size_t index;
+	size_t line_no;
 	size_t written;
 	int status;
 
-	/* Refuses an empty buffer or an invalid range. */
-	if (editor->buffer.count == 0 || first > last ||
-	    last >= editor->buffer.count)
+	/* Refuses an empty buffer or an invalid 1-based range. */
+	if (editor->buffer.count == 0 || first == 0 || first > last ||
+	    last > editor->buffer.count)
 		return -1;
 
 	/* Writes each line's exact bytes followed by a newline. */
-	for (index = first; index <= last; index++) {
+	for (line_no = first; line_no <= last; line_no++) {
 		if (numbered) {
-			status = printf("%zu\t", index + 1);
+			status = printf("%zu\t", line_no);
 			if (status < 0)
 				return -1;
 		}
 
-		if (editor->buffer.line[index].length != 0) {
-			written = fwrite(editor->buffer.line[index].text,
+		if (editor->buffer.lines[line_no - 1].length != 0) {
+			written = fwrite(editor->buffer.lines[line_no - 1].text,
 					 1,
-					 editor->buffer.line[index].length,
+					 editor->buffer.lines[line_no - 1].length,
 					 stdout);
-			if (written != editor->buffer.line[index].length)
+			if (written != editor->buffer.lines[line_no - 1].length)
 				return -1;
 		}
 
@@ -1125,15 +1132,15 @@ print_range(
 /* Writes the addressed line number, or the last line number when unaddressed. */
 static int
 print_line_number(
-	const struct editor *editor,
-	struct range range)
+	const struct ed_editor *editor,
+	struct ed_range range)
 {
 	size_t number;
 	int status;
 
 	/* Uses the last line of the buffer when no address was given. */
 	if (range.addressed)
-		number = range.last + 1;
+		number = range.last;
 	else
 		number = editor->buffer.count;
 
@@ -1146,11 +1153,11 @@ print_line_number(
 	return 0;
 }
 
-/* Supports the substitute range operation. */
+/* Applies a substitution over the 1-based range. */
 static int
 substitute_range(
-	struct editor *editor,
-	struct range range,
+	struct ed_editor *editor,
+	struct ed_range range,
 	const char *command,
 	int snapshot,
 	int in_global)
@@ -1161,7 +1168,7 @@ substitute_range(
 	int global;
 	int print;
 	int status;
-	size_t index;
+	size_t line_no;
 	size_t last_changed;
 	int changed;
 
@@ -1169,14 +1176,14 @@ substitute_range(
 	changed = 0;
 	last_changed = range.last;
 
-	/* Handles the delimiter condition. */
+	/* Rejects an empty, backslash, or newline delimiter. */
 	if (delimiter == '\0' || delimiter == '\\' || delimiter == '\n')
 		return -1;
 	pattern = delimited_copy(&command, delimiter, 1, 0);
 	replacement =
 	    pattern == NULL ? NULL : delimited_copy(&command, delimiter, 0, 0);
 
-	/* Handles the pattern availability. */
+	/* Fails when either pattern or replacement could not be parsed. */
 	if (pattern == NULL || replacement == NULL) {
 		free(pattern);
 		free(replacement);
@@ -1197,7 +1204,7 @@ substitute_range(
 		return -1;
 	}
 
-	/* Handles a failed editor snapshot operation. */
+	/* Takes an undo snapshot when requested before modifying lines. */
 	if (snapshot && editor_snapshot(editor) != 0) {
 		free(replacement);
 
@@ -1205,24 +1212,23 @@ substitute_range(
 		return -1;
 	}
 
-	/* Process each remaining element. */
-	for (index = range.first; index <= range.last; index++) {
-		status = substitute_line(editor, index, &editor->pattern,
+	/* Substitutes across each line in the 1-based range. */
+	status = 0;
+	for (line_no = range.first; line_no <= range.last; line_no++) {
+		status = substitute_line(editor, line_no, &editor->pattern,
 					 replacement, global);
-
-		/* Checks the operation status. */
 		if (status < 0)
 			break;
 
 		/* Marks the buffer modified as soon as a line changes. */
 		if (status > 0) {
 			changed = 1;
-			last_changed = index;
+			last_changed = line_no;
 			editor->modified = 1;
 
 			/* Prints the substituted line when the p flag was given. */
 			if (print &&
-			    print_range(editor, index, index, 0) != 0) {
+			    print_range(editor, line_no, line_no, 0) != 0) {
 				status = -1;
 				break;
 			}
@@ -1253,10 +1259,11 @@ delimited_copy(
 	int is_pattern,
 	int may_end)
 {
-	struct text_builder builder = {0};
+	struct ed_text_builder builder;
 	const char *text;
 	int status;
 
+	memset(&builder, 0, sizeof(builder));
 	text = *cursor;
 
 	/* Copies characters until the closing delimiter or end of line. */
@@ -1304,10 +1311,10 @@ fail:
 	return NULL;
 }
 
-/* Supports the builder append operation. */
+/* Appends length bytes from text to builder. */
 static int
 builder_append(
-	struct text_builder *builder,
+	struct ed_text_builder *builder,
 	const char *text,
 	size_t length)
 {
@@ -1315,7 +1322,7 @@ builder_append(
 	size_t needed;
 	char *grown;
 
-	/* Checks the current data length. */
+	/* Guards against overflow when adding payload and NUL terminator. */
 	if (length > SIZE_MAX - builder->length - 1) {
 		errno = EOVERFLOW;
 
@@ -1324,13 +1331,10 @@ builder_append(
 	}
 	needed = builder->length + length + 1;
 
-	/* Handles the needed condition. */
+	/* Grows builder->text exponentially to fit needed bytes. */
 	if (needed > builder->capacity) {
 		capacity = builder->capacity == 0 ? 128 : builder->capacity;
-
-		/* Continue while the operation condition remains true. */
 		while (capacity < needed) {
-			/* Handles the capacity condition. */
 			if (capacity > SIZE_MAX / 2) {
 				capacity = needed;
 				break;
@@ -1338,13 +1342,12 @@ builder_append(
 			capacity *= 2;
 		}
 		grown = realloc(builder->text, capacity);
-
-		/* Handles the grown availability. */
 		if (grown == NULL)
 			return -1;
 		builder->text = grown;
 		builder->capacity = capacity;
 	}
+
 	memcpy(builder->text + builder->length, text, length);
 	builder->length += length;
 	builder->text[builder->length] = '\0';
@@ -1353,11 +1356,11 @@ builder_append(
 	return 0;
 }
 
-/* Supports the substitute line operation. */
+/* Substitutes matches on 1-based line_no; returns 1 if changed, 0 if not, -1 on error. */
 static int
 substitute_line(
-	struct editor *editor,
-	size_t index,
+	struct ed_editor *editor,
+	size_t line_no,
 	regex_t *expression,
 	const char *replacement,
 	int global)
@@ -1365,21 +1368,28 @@ substitute_line(
 	int flags;
 	regmatch_t matches[10];
 	int status;
-	const char *line = editor->buffer.line[index].text;
-	size_t offset = 0;
+	const char *line;
+	size_t offset;
 	size_t length;
 	size_t match_start;
 	size_t match_end;
-	size_t previous_end = 0;
+	size_t previous_end;
 	size_t next;
-	struct text_builder output = {0};
-	int have_previous = 0;
-	int changed = 0;
+	struct ed_text_builder output;
+	int have_previous;
+	int changed;
+
+	line = editor->buffer.lines[line_no - 1].text;
+	offset = 0;
+	previous_end = 0;
+	memset(&output, 0, sizeof(output));
+	have_previous = 0;
+	changed = 0;
 
 	/* Uses the stored byte length so embedded NULs remain part of the line. */
-	length = editor->buffer.line[index].length;
+	length = editor->buffer.lines[line_no - 1].length;
 
-	/* Continue until the operation reaches a terminal state. */
+	/* Matches and replaces from left to right across the line. */
 	for (;;) {
 		/*
 		 * The next match; ^ matches only at the start of the line.  The
@@ -1427,7 +1437,7 @@ substitute_line(
 		have_previous = 1;
 		previous_end = match_end;
 
-		/* Handles the global condition. */
+		/* Stops after the first replacement unless g was given. */
 		if (!global)
 			break;
 
@@ -1458,11 +1468,11 @@ substitute_line(
 		goto fail;
 
 	/* Replaces the line with the built output bytes. */
-	if (ed_buffer_replace(&editor->buffer, index, output.text, output.length) != 0)
+	if (ed_buffer_replace(&editor->buffer, line_no, output.text, output.length) != 0)
 		goto fail;
 	free(output.text);
 
-	/* Reports operation failure. */
+	/* Succeeded: one or more substitutions were made on this line. */
 	return 1;
 
 fail:
@@ -1472,10 +1482,10 @@ fail:
 	return -1;
 }
 
-/* Supports the append replacement operation. */
+/* Appends an expanded replacement string to builder. */
 static int
 append_replacement(
-	struct text_builder *builder,
+	struct ed_text_builder *builder,
 	const char *replacement,
 	const char *source,
 	const regmatch_t matches[10])
@@ -1485,11 +1495,10 @@ append_replacement(
 
 	cursor = replacement;
 
-	/* Continue while the operation condition remains true. */
+	/* Expands &, \0..\9, and escaped characters in replacement. */
 	while (*cursor != '\0') {
 		group = -1;
 
-		/* Checks the current cursor position. */
 		if (*cursor == '&')
 			group = 0;
 		else if (*cursor == '\\' && cursor[1] >= '0' &&
@@ -1499,39 +1508,34 @@ append_replacement(
 		} else if (*cursor == '\\' && cursor[1] != '\0') {
 			cursor++;
 
-			/* Handles a failed builder append operation. */
 			if (builder_append(builder, cursor++, 1) != 0)
 				return -1;
 			continue;
 		}
 
-		/* Handles the group condition. */
+		/* Copies the matched subexpression bytes or literal character. */
 		if (group >= 0) {
-			/* Handles a failed builder append operation. */
 			if (matches[group].rm_so >= 0 &&
 			    builder_append(builder,
 					   source + matches[group].rm_so,
 					   (size_t)(matches[group].rm_eo -
 						    matches[group].rm_so)) != 0)
-
-				/* Reports operation failure. */
 				return -1;
 			cursor++;
-		} else if (builder_append(builder, cursor++, 1) != 0)
-
-			/* Reports operation failure. */
+		} else if (builder_append(builder, cursor++, 1) != 0) {
 			return -1;
+		}
 	}
 
 	/* Reports successful completion. */
 	return 0;
 }
 
-/* Marks matching lines in range and runs the subcommand on each one. */
+/* Marks matching 1-based lines in range and runs the subcommand on each one. */
 static int
 global_command(
-	struct editor *editor,
-	struct range range,
+	struct ed_editor *editor,
+	struct ed_range range,
 	const char *command,
 	int invert)
 {
@@ -1544,10 +1548,11 @@ global_command(
 	size_t end;
 	size_t count;
 	size_t index;
+	size_t line_no;
 	int matched;
 	int status;
 	regmatch_t match;
-	struct range subrange;
+	struct ed_range subrange;
 
 	delimiter = *command++;
 	count = 0;
@@ -1568,30 +1573,31 @@ global_command(
 	/* Selects the addressed range, or the entire buffer when unaddressed. */
 	if (range.addressed) {
 		if (editor->buffer.count == 0 ||
+		    range.first == 0 ||
 		    range.first > range.last ||
-		    range.last >= editor->buffer.count) {
+		    range.last > editor->buffer.count) {
 			errno = EINVAL;
 			return -1;
 		}
 		start = range.first;
 		end = range.last;
 	} else {
-		start = 0;
-		end = editor->buffer.count > 0 ? editor->buffer.count - 1 : 0;
+		start = 1;
+		end = editor->buffer.count;
 	}
 
-	/* Allocates the list of marked line indices before running any subcommand. */
+	/* Allocates the list of marked 1-based line numbers before running any subcommand. */
 	selected = calloc(editor->buffer.count, sizeof(*selected));
 	if (selected == NULL && editor->buffer.count != 0)
 		return -1;
 
 	/* Marks every matching (or non-matching for v) line in the range. */
 	if (editor->buffer.count != 0) {
-		for (index = start; index <= end; index++) {
+		for (line_no = start; line_no <= end; line_no++) {
 			match.rm_so = 0;
-			match.rm_eo = (regoff_t)editor->buffer.line[index].length;
+			match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
 			status = regexec(&editor->pattern,
-					 editor->buffer.line[index].text,
+					 editor->buffer.lines[line_no - 1].text,
 					 1,
 					 &match,
 					 REG_STARTEND);
@@ -1599,7 +1605,7 @@ global_command(
 			if (status == 0)
 				matched = 1;
 			if (matched != invert)
-				selected[count++] = index;
+				selected[count++] = line_no;
 		}
 	}
 
@@ -1626,7 +1632,7 @@ global_command(
 		if (status != 0)
 			goto fail;
 
-		/* Deletes marked lines from bottom to top so indices stay valid. */
+		/* Deletes marked lines from bottom to top so line numbers stay valid. */
 		index = count;
 		while (index != 0) {
 			index--;
@@ -1689,7 +1695,7 @@ fail:
 }
 
 /*
- * Writes a range of lines to a file and reports the number of bytes.
+ * Writes a 1-based inclusive range of lines to a file and reports the number of bytes.
  *
  * The file itself is opened and truncated, not replaced by a new one, so that
  * its owner, mode and links stay as they are and a device can be written.  A
@@ -1703,7 +1709,7 @@ fail:
  */
 static int
 write_file(
-	struct editor *editor,
+	struct ed_editor *editor,
 	const char *path,
 	size_t first,
 	size_t last)
@@ -1722,7 +1728,7 @@ write_file(
 	int fresh;
 	int flags;
 	off_t offset;
-	size_t index;
+	size_t line_no;
 	size_t length;
 	size_t bytes;
 
@@ -1786,9 +1792,9 @@ write_file(
 
 	/* Writes each line and its newline, as long as nothing failed. */
 	bytes = 0;
-	for (index = first; error == 0 && index <= last; index++) {
-		length = editor->buffer.line[index].length;
-		error = command_write_all(descriptor, editor->buffer.line[index].text, length);
+	for (line_no = first; error == 0 && line_no <= last; line_no++) {
+		length = editor->buffer.lines[line_no - 1].length;
+		error = command_write_all(descriptor, editor->buffer.lines[line_no - 1].text, length);
 		if (error == 0)
 			error = command_write_all(descriptor, "\n", 1);
 		bytes += length + 1;
