@@ -9,6 +9,8 @@ files \- file manager of the desktop
 The sidebar can be resized by dragging the gap between the sidebar and the content pane with the mouse or a finger; a double click or double tap on the gap returns the sidebar to its default width. The chosen width is kept in \fB~/.config/keiland/files.conf\fR (\fBfiles.pane.places\fR).
 .PP
 The Trash follows the freedesktop.org trash specification: \fB$XDG_DATA_HOME/Trash\fR (or \fB~/.local/share/Trash\fR) holds the files and their information, and on another file system the trash is made on it, in \fB.Trash/\fR\fIuid\fR (if the administrator made a sticky \fB.Trash\fR) or \fB.Trash\-\fR\fIuid\fR.
+.PP
+When \fBcloudsync\fR is running, mounted cloud storage folders appear at the top of Locations in the sidebar. Files in cloud folders carry a badge when not on this computer yet (regular files with positive size and zero allocated blocks), when syncing, or when synchronization failed. Files that are not on this computer yet are never opened automatically for thumbnails, previews, or type sniffing; selecting one in the preview pane offers a \fBDownload Now\fR button.
 .SH OPTIONS
 .TP
 \fB\-\-display=\fR\fIname\fR

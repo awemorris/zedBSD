@@ -93,3 +93,9 @@ msg	This can't be undone.	此操作无法撤销。
 msg	Delete and Replace	删除并替换
 msg	Keep Both	两者都保留
 msg	Skip	跳过
+msg	Not on this computer yet	尚未下载到此计算机
+msg	Syncing	正在同步
+msg	Could not be synced	无法同步
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	此文件尚未下载到此计算机。打开时将从云端下载。
+msg	Download Now	立即下载
+msg	Could not download this file.	无法下载此文件。

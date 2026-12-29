@@ -86,3 +86,9 @@ msg	This can't be undone.	この操作は取り消せません。
 msg	Delete and Replace	削除して置き換える
 msg	Keep Both	両方残す
 msg	Skip	スキップ
+msg	Not on this computer yet	まだ手元にありません
+msg	Syncing	同期中
+msg	Could not be synced	同期できません
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	このファイルはまだ手元にありません。開くとクラウドから取ります。
+msg	Download Now	今すぐダウンロード
+msg	Could not download this file.	このファイルをダウンロードできませんでした。

@@ -93,3 +93,9 @@ msg	This can't be undone.	Dies kann nicht rückgängig gemacht werden.
 msg	Delete and Replace	Löschen und ersetzen
 msg	Keep Both	Beide behalten
 msg	Skip	Überspringen
+msg	Not on this computer yet	Noch nicht auf diesem Computer
+msg	Syncing	Wird synchronisiert
+msg	Could not be synced	Konnte nicht synchronisiert werden
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	Diese Datei befindet sich noch nicht auf diesem Computer. Beim Öffnen wird sie aus der Cloud heruntergeladen.
+msg	Download Now	Jetzt herunterladen
+msg	Could not download this file.	Diese Datei konnte nicht heruntergeladen werden.

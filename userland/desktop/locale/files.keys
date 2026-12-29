@@ -15,3 +15,10 @@ msg	Computer
 msg	Favorites
 msg	Locations
 msg	Devices
+# Cloud synchronization labels.
+msg	Not on this computer yet
+msg	Syncing
+msg	Could not be synced
+msg	This file is not on this computer yet. Opening it will download it from the cloud.
+msg	Download Now
+msg	Could not download this file.

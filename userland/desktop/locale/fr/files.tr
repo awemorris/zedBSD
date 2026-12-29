@@ -93,3 +93,9 @@ msg	This can't be undone.	Cette action est irréversible.
 msg	Delete and Replace	Supprimer et remplacer
 msg	Keep Both	Conserver les deux
 msg	Skip	Ignorer
+msg	Not on this computer yet	Pas encore sur cet ordinateur
+msg	Syncing	Synchronisation
+msg	Could not be synced	Impossible de synchroniser
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	Ce fichier n'est pas encore sur cet ordinateur. Son ouverture le téléchargera depuis le nuage.
+msg	Download Now	Télécharger maintenant
+msg	Could not download this file.	Impossible de télécharger ce fichier.

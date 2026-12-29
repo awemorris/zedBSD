@@ -93,3 +93,9 @@ msg	This can't be undone.	Esta acción no se puede deshacer.
 msg	Delete and Replace	Eliminar y reemplazar
 msg	Keep Both	Conservar ambos
 msg	Skip	Omitir
+msg	Not on this computer yet	Aún no está en este equipo
+msg	Syncing	Sincronizando
+msg	Could not be synced	No se pudo sincronizar
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	Este archivo aún no está en este equipo. Al abrirlo, se descargará de la nube.
+msg	Download Now	Descargar ahora
+msg	Could not download this file.	No se pudo descargar este archivo.
