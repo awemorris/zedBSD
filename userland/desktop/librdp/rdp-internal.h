@@ -13,6 +13,8 @@
 #define LIBRDP_RDP_INTERNAL_H
 
 #include "rdp.h"
+#include "ntlm.h"
+#include "credssp-wire.h"
 
 #define UNUSED_PARAMETER(x)	((void)(x))
 
@@ -257,13 +259,9 @@ enum rdp_server_state {
 	RDP_SRV_DISCONNECTED
 };
 
-/* RC4 stream cipher state and CredSSP/NTLM session state (credssp.c). */
-struct rdp_rc4 {
-	uint8_t s[256];
-	uint8_t i;
-	uint8_t j;
-};
-
+/*
+ * Per-connection CredSSP/NTLM server state machine context (credssp.c).
+ */
 struct rdp_credssp {
 	uint32_t version;
 	uint32_t ntlm_flags;
@@ -271,18 +269,11 @@ struct rdp_credssp {
 	uint8_t server_challenge[8];
 	uint8_t client_nonce[32];
 	int has_client_nonce;
-	uint8_t cli_sign_key[16];
-	uint8_t srv_sign_key[16];
-	struct rdp_rc4 seal_rx;
-	struct rdp_rc4 seal_tx;
-	uint32_t rx_seq;
-	uint32_t tx_seq;
+	struct rdp_ntlm_seal seal_rx;
+	struct rdp_ntlm_seal seal_tx;
 	int keys_ready;
 };
 
-int rdp_credssp_pdu_len(const uint8_t *data, size_t len, size_t *out_pdu_len);
-int rdp_credssp_extract_pubkey(const uint8_t *cert_der, size_t cert_len,
-			       const uint8_t **out_pk, size_t *out_pk_len);
 int rdp_credssp_handle_pdu(
 	struct rdp_credssp *cs, enum rdp_server_state *state,
 	const uint8_t *pdu, size_t pdu_len,
