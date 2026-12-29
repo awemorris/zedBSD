@@ -163,6 +163,8 @@ struct sheets_pending {
 	/* Set for an adopted sheet, and the shadow root that adopted it (NULL: the document did). */
 	int adopted;
 	struct dom_node *scope;
+	/* The tree root the sheet was gathered from (the document node or a shadow root). */
+	struct dom_node *root;
 };
 
 /*
@@ -569,6 +571,8 @@ sheets_walk(
 {
 	struct dom_element *element;
 	struct dom_node *child;
+	struct dom_shadow_root *shadow;
+	int saved_shadow;
 	int is_style;
 	int is_link;
 	int css;
@@ -618,7 +622,14 @@ sheets_walk(
 
 		/* Its sheet, in a new engine. */
 		if (gathering->before == NULL) {
+			/* Marks shadow-tree links so their @font-face rules stay out of document.fonts. */
+			saved_shadow = gathering->page->fonts_in_shadow;
+			shadow = dom_shadow_of(gathering->root);
+			gathering->page->fonts_in_shadow = 0;
+			if (shadow != NULL)
+				gathering->page->fonts_in_shadow = 1;
 			error = sheets_add_link(gathering->page, element);
+			gathering->page->fonts_in_shadow = saved_shadow;
 			if (error != 0)
 				return error;
 		}
@@ -769,6 +780,7 @@ sheets_add_style(
 	pending.element = element;
 	pending.adopted = adopted;
 	pending.scope = NULL;
+	pending.root = gathering->root;
 	if (adopted && dom_shadow_of(gathering->root) != NULL)
 		pending.scope = gathering->root;
 
@@ -791,8 +803,10 @@ sheets_put_style(
 {
 	struct dom_element *element;
 	struct page_sheet *entry;
+	struct dom_shadow_root *shadow;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	size_t first;
+	int saved_shadow;
 	int error;
 
 	/* The sheet after its imports. */
@@ -800,7 +814,17 @@ sheets_put_style(
 	entry = pending->entry;
 	chain[0] = pending->media;
 	first = css_engine_sheet_count(page->css);
+
+	/* Marks whether this style sheet belongs to a shadow tree while recording its web fonts. */
+	saved_shadow = page->fonts_in_shadow;
+	shadow = NULL;
+	if (pending->root != NULL)
+		shadow = dom_shadow_of(pending->root);
+	page->fonts_in_shadow = 0;
+	if (shadow != NULL)
+		page->fonts_in_shadow = 1;
 	error = sheets_add_loaded(page, page->css, entry, chain, 1, 0, 0, NULL, (struct bind_style_sheet *)element->style_sheet);
+	page->fonts_in_shadow = saved_shadow;
 	if (error != 0)
 		return error;
 

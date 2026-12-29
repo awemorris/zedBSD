@@ -536,6 +536,9 @@ bind_frame_install(
 		host.fonts_declare = parent->host.fonts_declare;
 		host.fonts_drop = parent->host.fonts_drop;
 		host.fonts_state = parent->host.fonts_state;
+		host.fonts_list = parent->host.fonts_list;
+		host.fonts_describe = parent->host.fonts_describe;
+		host.fonts_matching = parent->host.fonts_matching;
 		host.fonts_watch = parent->host.fonts_watch;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;

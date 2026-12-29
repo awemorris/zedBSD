@@ -3550,6 +3550,25 @@ css_engine_sheet(
 }
 
 /*
+ * Tells whether one of the engine's sheets belongs to a shadow tree.
+ */
+int
+css_engine_sheet_in_shadow(
+	const struct css_engine *engine,
+	size_t index)
+{
+	const struct cascade_sheet *entry;
+
+	/* Reads the sheet's tree scope (non-NULL only for a shadow root). */
+	entry = wb_vector_at(&engine->sheets, index);
+	if (entry->scope != NULL)
+		return 1;
+
+	/* Reports a document-tree sheet. */
+	return 0;
+}
+
+/*
  * Tells whether a sheet of the engine may name an attribute: one of its
  * identifiers that may name a data-*, aria-*, role or tabindex attribute
  * has the name's text (ASCII letters in any case).  Only such names are
