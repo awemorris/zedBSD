@@ -1786,7 +1786,8 @@ test_logon(void)
 		{ "error 0 then closed", LOGON_ERROR_ZERO, 0U, RDP_END_AUTH, 0U },
 		{ "closed after logon", LOGON_CLOSE, 0U, RDP_END_AUTH, 0U },
 		{ "other connection (5)", LOGON_REJECT, 5U, RDP_END_CLOSED, 5U },
-		{ "number 0x100", LOGON_REJECT, 0x100U, RDP_END_CLOSED, 0x100U },
+		{ "license number 0x100", LOGON_REJECT, 0x100U, RDP_END_LICENSE, 0x100U },
+		{ "fresh credentials (0xA)", LOGON_REJECT, 0xAU, RDP_END_AUTH, 0xAU },
 		{ "no answer to the logon", LOGON_HOLD, 0U, RDP_END_TIMEOUT, 0U },
 	};
 	static struct server server;
@@ -1806,16 +1807,33 @@ test_logon(void)
 static void
 test_connected(void)
 {
+	/* The number a connected server gives when it ends the session. */
+	static const struct {
+		const char *name;
+		uint32_t code;
+		enum rdp_end_reason reason;
+	} disconnects[] = {
+		{ "disconnect with 1", 0x1U, RDP_END_CLOSED },
+		{ "disconnect with 5", 0x5U, RDP_END_CLOSED },
+		{ "disconnect with 9", 0x9U, RDP_END_DENIED },
+		{ "disconnect with 0xC", 0xCU, RDP_END_CLOSED },
+		{ "disconnect with 0x19", 0x19U, RDP_END_CLOSED },
+		{ "disconnect with 0x100", 0x100U, RDP_END_LICENSE },
+	};
 	static struct server server;
 	struct rdp_app_target target;
 	struct rdp_app_session *session;
 	struct rdp_app_end end;
+	size_t at;
 
-	memset(&server, 0, sizeof(server));
-	server.mode = SERVER_SESSION;
-	server.after = AFTER_DISCONNECT;
-	server.code = 0x100U;
-	run_case("disconnect with 0x100", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_CLOSED, 0x100U);
+	for (at = 0U; at < sizeof(disconnects) / sizeof(disconnects[0]); at++) {
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.after = AFTER_DISCONNECT;
+		server.code = disconnects[at].code;
+		run_case(disconnects[at].name, &server, RDP_VERIFY_PIN, certificate_fingerprint,
+			 disconnects[at].reason, disconnects[at].code);
+	}
 
 	/* A server that never activates again ends by the reactivation's limit. */
 	memset(&server, 0, sizeof(server));
