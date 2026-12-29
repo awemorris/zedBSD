@@ -497,7 +497,7 @@ surface_group_run(
 {
 	struct vm_pin_vector pin;
 	vm_value fixed[SURFACE_GROUP_ARGUMENTS];
-	vm_value *list;
+	vm_value *allocated;
 	size_t filled;
 	unsigned total;
 	unsigned index;
@@ -509,33 +509,42 @@ surface_group_run(
 	offset = 0;
 	if (first != NULL)
 		offset = 1U;
-	if (count > UINT32_MAX / sizeof(*list) - 1U)
+	if (count > UINT32_MAX / sizeof(*allocated) - 1U)
 		return ENOMEM;
 	total = count + offset;
 
 	/* Takes the C stack's list, or allocates one that is long enough. */
-	list = fixed;
-	if (total > SURFACE_GROUP_ARGUMENTS) {
-		list = malloc((size_t)total * sizeof(*list));
-		if (list == NULL)
+	if (total <= SURFACE_GROUP_ARGUMENTS) {
+		if (first != NULL)
+			fixed[0] = *first;
+		for (index = 0; index < count; index++)
+			fixed[offset + index] = args[index];
+		for (index = total; index < SURFACE_GROUP_ARGUMENTS; index++)
+			fixed[index] = VM_VALUE_UNDEFINED;
+
+		/* Pins the C stack's argument array across the call. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, fixed, total, result);
+		vm_pin_leave(realm->heap, mark);
+	} else {
+		allocated = malloc((size_t)total * sizeof(*allocated));
+		if (allocated == NULL)
 			return ENOMEM;
+		if (first != NULL)
+			allocated[0] = *first;
+		for (index = 0; index < count; index++)
+			allocated[offset + index] = args[index];
+
+		/* Pins the allocated argument list across the call and clears it before freeing. */
+		filled = (size_t)total;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_vector(realm->heap, &pin, &allocated, &filled);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, allocated, total, result);
+		filled = 0U;
+		vm_pin_leave(realm->heap, mark);
+		free(allocated);
 	}
-
-	/* The first value and the arguments, in order. */
-	if (first != NULL)
-		list[0] = *first;
-	for (index = 0; index < count; index++)
-		list[offset + index] = args[index];
-
-	/* Pins the argument list across the call and clears the pin before freeing. */
-	filled = (size_t)total;
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_vector(realm->heap, &pin, &list, &filled);
-	error = vm_call(realm, function, VM_VALUE_UNDEFINED, list, total, result);
-	filled = 0U;
-	vm_pin_leave(realm->heap, mark);
-	if (list != fixed)
-		free(list);
 	if (error != 0)
 		return error;
 

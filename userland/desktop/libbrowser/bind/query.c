@@ -1448,6 +1448,8 @@ token_list_remove_at(
 		return status;
 	for (at = index; at + 1U < tokens->length; at++)
 		vm_object_elements(tokens)[at] = vm_object_elements(tokens)[at + 1U];
+	if (index + 1U < tokens->length)
+		vm_write_range(realm->heap, tokens, vm_object_elements(tokens) + index, tokens->length - 1U - index);
 
 	/* The set is one shorter. */
 	status = vm_array_set_length(realm->heap, tokens, vm_object_now(tokens)->length - 1U);
