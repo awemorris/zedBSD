@@ -1733,12 +1733,11 @@ static const struct values_keyword values_units[] = {
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_CH },
 	{ "rex", CSS_DUNIT_REX },
-	{ "rch", CSS_DUNIT_REX },
+	{ "rch", CSS_DUNIT_RCH },
 	{ "cap", CSS_DUNIT_CAP },
 	{ "rcap", CSS_DUNIT_RCAP },
 	{ "ic", CSS_DUNIT_IC },
-	/* A root ideograph's advance is taken as a rem, as when a font does not have one. */
-	{ "ric", CSS_DUNIT_REM },
+	{ "ric", CSS_DUNIT_RIC },
 	{ "lh", CSS_DUNIT_LH },
 	{ "rlh", CSS_DUNIT_RLH },
 	{ "pt", CSS_DUNIT_PT },
@@ -16820,7 +16819,7 @@ css_calc_unit(
 		sum->ch += number;
 		break;
 	case CSS_DUNIT_REX:
-		sum->rem += number * CSS_FONT_EX_RATIO;
+		sum->rex += number;
 		break;
 	case CSS_DUNIT_CAP:
 		sum->cap += number;
@@ -16829,7 +16828,13 @@ css_calc_unit(
 		sum->ic += number;
 		break;
 	case CSS_DUNIT_RCAP:
-		sum->rem += number * CSS_FONT_CAP_RATIO;
+		sum->rcap += number;
+		break;
+	case CSS_DUNIT_RCH:
+		sum->rch += number;
+		break;
+	case CSS_DUNIT_RIC:
+		sum->ric += number;
 		break;
 	case CSS_DUNIT_REM:
 		sum->rem += number;
@@ -16890,7 +16895,8 @@ values_calc_sum_has_length(
 	const struct css_calc_sum *sum)
 {
 	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f ||
-	    sum->rem != 0.0f || sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	    sum->rem != 0.0f || sum->rex != 0.0f || sum->rcap != 0.0f || sum->rch != 0.0f || sum->ric != 0.0f ||
+	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
@@ -16904,6 +16910,7 @@ values_calc_sum_only_px(
 	const struct css_calc_sum *sum)
 {
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
+	    sum->rex != 0.0f || sum->rcap != 0.0f || sum->rch != 0.0f || sum->ric != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
@@ -16937,6 +16944,10 @@ values_calc_scale(
 	sum->cap = values_calc_times(sum->cap, factor, &held);
 	sum->ic = values_calc_times(sum->ic, factor, &held);
 	sum->rem = values_calc_times(sum->rem, factor, &held);
+	sum->rex = values_calc_times(sum->rex, factor, &held);
+	sum->rcap = values_calc_times(sum->rcap, factor, &held);
+	sum->rch = values_calc_times(sum->rch, factor, &held);
+	sum->ric = values_calc_times(sum->ric, factor, &held);
 	sum->lh = values_calc_times(sum->lh, factor, &held);
 	sum->rlh = values_calc_times(sum->rlh, factor, &held);
 	sum->vw = values_calc_times(sum->vw, factor, &held);
@@ -17113,6 +17124,10 @@ values_calc_add(
 	sum->cap += sign * other->cap;
 	sum->ic += sign * other->ic;
 	sum->rem += sign * other->rem;
+	sum->rex += sign * other->rex;
+	sum->rcap += sign * other->rcap;
+	sum->rch += sign * other->rch;
+	sum->ric += sign * other->ric;
 	sum->lh += sign * other->lh;
 	sum->rlh += sign * other->rlh;
 	sum->vw += sign * other->vw;
@@ -25516,6 +25531,7 @@ static const uint16_t values_computed_calc[] = { 'c', 'a', 'l', 'c' };
 static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e', 'n', 't', 'c', 'o', 'l', 'o', 'r' };
 
 static double values_computed_measure(const struct css_custom_metrics *metrics, int measure);
+static double values_computed_root_measure(const struct css_custom_metrics *metrics, int measure);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
 static int values_computed_resolution(const struct css_token *in, size_t count, struct css_token *out, size_t *out_count);
@@ -25594,6 +25610,41 @@ values_computed_measure(
 	return (double)(measured / metrics->zoom);
 }
 
+/*
+ * The CSS pixels of one rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) for a computed value: that measure of the root
+ * element's font, or a ratio of its font size when there is no engine to ask.
+ */
+static double
+values_computed_root_measure(
+	const struct css_custom_metrics *metrics,
+	int measure)
+{
+	float measured;
+	float ratio;
+
+	/* Without an engine there is no font to ask. */
+	if (metrics->engine == NULL) {
+		switch (measure) {
+		case CSS_FONT_MEASURE_CAP:
+			ratio = CSS_FONT_CAP_RATIO;
+			break;
+		case CSS_FONT_MEASURE_IDEOGRAPH:
+			ratio = CSS_FONT_IC_RATIO;
+			break;
+		default:
+			ratio = CSS_FONT_EX_RATIO;
+			break;
+		}
+		return metrics->root_font_size * (double)ratio;
+	}
+
+	/* The engine measures in CSS pixels already. */
+	measured = css_engine_root_measure(metrics->engine, measure);
+
+	/* Succeeded: the measure. */
+	return (double)measured;
+}
+
 /* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
 static int
 values_computed_unit(
@@ -25645,13 +25696,19 @@ values_computed_unit(
 		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
 		return 1;
 	case CSS_DUNIT_REX:
-		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
+		*px = number * values_computed_root_measure(metrics, CSS_FONT_MEASURE_X);
 		return 1;
 	case CSS_DUNIT_CAP:
 		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_CAP);
 		return 1;
 	case CSS_DUNIT_RCAP:
-		*px = number * metrics->root_font_size * (double)CSS_FONT_CAP_RATIO;
+		*px = number * values_computed_root_measure(metrics, CSS_FONT_MEASURE_CAP);
+		return 1;
+	case CSS_DUNIT_RCH:
+		*px = number * values_computed_root_measure(metrics, CSS_FONT_MEASURE_ZERO);
+		return 1;
+	case CSS_DUNIT_RIC:
+		*px = number * values_computed_root_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
 		return 1;
 	case CSS_DUNIT_REM:
 		*px = number * metrics->root_font_size;
@@ -25703,6 +25760,7 @@ values_computed_sum(
 		return 0;
 	*px = sum->px;
 	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
+	    sum->rex != 0.0f || sum->rcap != 0.0f || sum->rch != 0.0f || sum->ric != 0.0f ||
 	    sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
 	    sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f) {
 		if (metrics == NULL)
@@ -25725,6 +25783,16 @@ values_computed_sum(
 			*px += (double)sum->cap * values_computed_measure(metrics, CSS_FONT_MEASURE_CAP);
 		if (sum->ic != 0.0f)
 			*px += (double)sum->ic * values_computed_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
+
+		/* The same units of the root's font. */
+		if (sum->rch != 0.0f)
+			*px += (double)sum->rch * values_computed_root_measure(metrics, CSS_FONT_MEASURE_ZERO);
+		if (sum->rex != 0.0f)
+			*px += (double)sum->rex * values_computed_root_measure(metrics, CSS_FONT_MEASURE_X);
+		if (sum->rcap != 0.0f)
+			*px += (double)sum->rcap * values_computed_root_measure(metrics, CSS_FONT_MEASURE_CAP);
+		if (sum->ric != 0.0f)
+			*px += (double)sum->ric * values_computed_root_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
 	}
 	*percent = sum->percent;
 	*has_percent = sum->has_percent || sum->percent != 0.0f;

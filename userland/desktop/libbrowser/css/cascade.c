@@ -798,6 +798,8 @@ struct cascade_work {
 	float root_kept_zoom;
 	float root_kept_line;
 	int root_kept_moved;
+	struct css_zero_font root_kept_key;
+	int root_kept_known;
 	/* Where the cascades add their times (NULL: none). */
 	struct css_cascade_times *times;
 	/*
@@ -906,6 +908,9 @@ struct css_engine {
 	struct vm_string *atom_style;
 	struct vm_string *atom_href;
 	float root_font_size;
+	/* What picks the root's font, which rex, rcap, rch and ric are measured by (its measure and size are 0); root_font_known once it is. */
+	struct css_zero_font root_font;
+	int root_font_known;
 	/* The line height in pixels of the root (the rlh unit). */
 	float root_line_px;
 	/*
@@ -1216,6 +1221,13 @@ struct cascade_container_use {
 	const struct dom_element *element;
 	float width;
 	float height;
+};
+
+/* What the font units of one container condition are measured by: the container's style and zoom. */
+struct cascade_container_font {
+	struct css_engine *engine;
+	const struct css_style *style;
+	float zoom;
 };
 
 /*
@@ -1643,6 +1655,7 @@ static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
+static float cascade_container_measure(void *context, int measure, int root);
 static uint64_t cascade_container_key(struct css_engine *engine, struct dom_element *element, uint32_t reach, css_container_lookup lookup, void *context);
 static uint64_t cascade_container_mix(uint64_t hash, uint64_t value);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
@@ -1962,6 +1975,7 @@ static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
 static int cascade_zero_same(const struct css_zero_font *a, const struct css_zero_font *b);
 static float cascade_measure_ratio(int measure);
+static float cascade_measure(struct css_engine *engine, const struct css_zero_font *key, float fallback);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
@@ -2115,6 +2129,77 @@ cascade_measure_ratio(
 
 	/* Succeeded: half an em. */
 	return CSS_FONT_EX_RATIO;
+}
+
+/*
+ * The width a font tells for a key: the one kept, or one the page measures now (a lane, which may not ask the text, gives
+ * its style up).  The fallback stands where no font tells it.
+ */
+static float
+cascade_measure(
+	struct css_engine *engine,
+	const struct css_zero_font *key,
+	float fallback)
+{
+	struct css_engine *home;
+	unsigned index;
+	float width;
+	int found;
+	int same;
+
+	/* The home engine keeps the widths for itself and its lanes. */
+	home = engine->home;
+
+	/* The width measured before, if it is kept; the home engine's table is shared by its lanes. */
+	cascade_lock_enter(engine);
+
+	found = 0;
+	width = -1.0f;
+	for (index = 0; index < home->zero_count; index++) {
+		same = cascade_zero_same(&home->zeros[index].font, key);
+		if (same) {
+			width = home->zeros[index].width;
+			found = 1;
+			break;
+		}
+	}
+
+	cascade_lock_leave(engine);
+
+	/* A new font and size is measured by the walk that keeps the styles: a lane does not ask the text. */
+	if (!found) {
+		if (engine->work.ahead) {
+			cascade_stop(engine, CSS_STOP_READONLY);
+			return fallback;
+		}
+
+		/* The page measures it outside the lock. */
+		width = engine->zero_lookup(engine->zero_context, engine->work.current->node.document, key);
+
+		/* The width is kept, a negative one too, so that the faces that open later are noticed. */
+		cascade_lock_enter(engine);
+
+		if (home->zero_count < CASCADE_ZEROS) {
+			home->zeros[home->zero_count].font = *key;
+			home->zeros[home->zero_count].width = width;
+			home->zero_count++;
+		} else {
+			/* The one that came first gives its place: sizes that change over time (a zoom, an animation) leave theirs behind. */
+			home->zeros[home->zero_next].font = *key;
+			home->zeros[home->zero_next].width = width;
+			home->zero_next = (home->zero_next + 1U) % CASCADE_ZEROS;
+			home->zero_crowded = 1;
+		}
+
+		cascade_lock_leave(engine);
+	}
+
+	/* A font that told no measure leaves the ratio. */
+	if (width < 0.0f)
+		return fallback;
+
+	/* Succeeded: the measure. */
+	return width;
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -4070,6 +4155,8 @@ cascade_media_env(
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
 	env->vertical = 0;
+	env->measure = NULL;
+	env->measure_context = NULL;
 }
 
 /*
@@ -4277,13 +4364,9 @@ css_engine_font_measure(
 	float font_size)
 {
 	const struct css_style *style;
-	struct css_engine *home;
 	struct css_zero_font key;
-	unsigned index;
-	float width;
 	float fallback;
-	int found;
-	int same;
+	float measured;
 
 	/* What stands for the measure where no font tells it. */
 	fallback = font_size * cascade_measure_ratio(measure);
@@ -4297,58 +4380,47 @@ css_engine_font_measure(
 
 	/* What picks the font and the size it is measured at. */
 	cascade_zero_key(style, measure, font_size, &key);
-	home = engine->home;
 
-	/* The width measured before, if it is kept; the home engine's table is shared by its lanes. */
-	cascade_lock_enter(engine);
-
-	found = 0;
-	width = -1.0f;
-	for (index = 0; index < home->zero_count; index++) {
-		same = cascade_zero_same(&home->zeros[index].font, &key);
-		if (same) {
-			width = home->zeros[index].width;
-			found = 1;
-			break;
-		}
-	}
-
-	cascade_lock_leave(engine);
-
-	/* A new font and size is measured by the walk that keeps the styles: a lane does not ask the text. */
-	if (!found) {
-		if (engine->work.ahead) {
-			cascade_stop(engine, CSS_STOP_READONLY);
-			return fallback;
-		}
-
-		/* The page measures it outside the lock. */
-		width = engine->zero_lookup(engine->zero_context, engine->work.current->node.document, &key);
-
-		/* The width is kept, a negative one too, so that the faces that open later are noticed. */
-		cascade_lock_enter(engine);
-
-		if (home->zero_count < CASCADE_ZEROS) {
-			home->zeros[home->zero_count].font = key;
-			home->zeros[home->zero_count].width = width;
-			home->zero_count++;
-		} else {
-			/* The one that came first gives its place: sizes that change over time (a zoom, an animation) leave theirs behind. */
-			home->zeros[home->zero_next].font = key;
-			home->zeros[home->zero_next].width = width;
-			home->zero_next = (home->zero_next + 1U) % CASCADE_ZEROS;
-			home->zero_crowded = 1;
-		}
-
-		cascade_lock_leave(engine);
-	}
-
-	/* A font that told no measure leaves the ratio. */
-	if (width < 0.0f)
-		return fallback;
+	/* Measured before, or now. */
+	measured = cascade_measure(engine, &key, fallback);
 
 	/* Succeeded: the measure. */
-	return width;
+	return measured;
+}
+
+/* One rex, rcap, rch or ric (measure) in CSS pixels, measured by the root element's font. */
+float
+css_engine_root_measure(
+	struct css_engine *engine,
+	int measure)
+{
+	struct css_zero_font key;
+	float zoom;
+	float size;
+	float fallback;
+	float measured;
+
+	/* The root's font size is kept at its zoom, which the unit is not in. */
+	zoom = engine->root_zoom;
+	if (zoom <= 0.0f)
+		zoom = 1.0f;
+	size = engine->root_font_size;
+	fallback = size * cascade_measure_ratio(measure);
+
+	/* Without a font to ask (the root has none yet, no element is styled, no lookup, or no size) the unit is its ratio. */
+	if (!engine->root_font_known || engine->zero_lookup == NULL || engine->work.current == NULL)
+		return fallback / zoom;
+	if (!isfinite(size) || size <= 0.0f)
+		return fallback / zoom;
+
+	/* What picks the root's font, for this measure at its size. */
+	key = engine->root_font;
+	key.measure = measure;
+	key.size = size;
+	measured = cascade_measure(engine, &key, fallback);
+
+	/* Succeeded: the measure without the root's zoom. */
+	return measured / zoom;
 }
 
 /*
@@ -4991,6 +5063,8 @@ cascade_font_shown(
 		engine->root_zoom = engine->work.root_kept_zoom;
 		engine->root_line_px = engine->work.root_kept_line;
 		engine->root_moved = engine->work.root_kept_moved;
+		engine->root_font = engine->work.root_kept_key;
+		engine->root_font_known = engine->work.root_kept_known;
 	}
 	engine->work.font_forced = 1;
 	engine->work.font_shown = style->font_size;
@@ -5033,6 +5107,8 @@ cascade_starting_style(
 	float root_font;
 	float root_zoom;
 	float root_line;
+	struct css_zero_font root_key;
+	int root_known;
 	int root_moved;
 	int visited_looked;
 	int error;
@@ -5049,6 +5125,8 @@ cascade_starting_style(
 	root_font = engine->root_font_size;
 	root_zoom = engine->root_zoom;
 	root_line = engine->root_line_px;
+	root_key = engine->root_font;
+	root_known = engine->root_font_known;
 	root_moved = engine->root_moved;
 	engine->work.share_rec = NULL;
 	engine->work.starting = 1;
@@ -5062,6 +5140,8 @@ cascade_starting_style(
 	engine->root_font_size = root_font;
 	engine->root_zoom = root_zoom;
 	engine->root_line_px = root_line;
+	engine->root_font = root_key;
+	engine->root_font_known = root_known;
 	engine->root_moved = root_moved;
 	if (error != 0 || !engine->work.starting_matched || starting_record.stop != CSS_STOP_NONE || starting_record.container_missed) {
 		free(starting);
@@ -7290,6 +7370,8 @@ cascade_compute_painted(
 	float root_font_size;
 	float root_zoom;
 	float root_line_px;
+	struct css_zero_font root_key;
+	int root_known;
 	int root_vertical;
 	int root_moved;
 	int animated;
@@ -7309,6 +7391,8 @@ cascade_compute_painted(
 	root_font_size = engine->root_font_size;
 	root_zoom = engine->root_zoom;
 	root_line_px = engine->root_line_px;
+	root_key = engine->root_font;
+	root_known = engine->root_font_known;
 	root_vertical = engine->root_vertical;
 	root_moved = engine->root_moved;
 	outer_pseudo = engine->work.pseudo_styled;
@@ -7332,6 +7416,8 @@ cascade_compute_painted(
 		engine->root_font_size = root_font_size;
 		engine->root_zoom = root_zoom;
 		engine->root_line_px = root_line_px;
+		engine->root_font = root_key;
+		engine->root_font_known = root_known;
 		engine->root_vertical = root_vertical;
 		engine->root_moved = root_moved;
 		engine->work.anim_custom_again = 1;
@@ -7389,6 +7475,8 @@ cascade_paint_color(
 	float root_font_size;
 	float root_zoom;
 	float root_line_px;
+	struct css_zero_font root_key;
+	int root_known;
 	size_t container_uses;
 	int container_missed;
 	int error;
@@ -7420,6 +7508,8 @@ cascade_paint_color(
 	root_font_size = engine->root_font_size;
 	root_zoom = engine->root_zoom;
 	root_line_px = engine->root_line_px;
+	root_key = engine->root_font;
+	root_known = engine->root_font_known;
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
 	engine->work.visited_pass = 1;
@@ -7430,6 +7520,8 @@ cascade_paint_color(
 	engine->root_font_size = root_font_size;
 	engine->root_zoom = root_zoom;
 	engine->root_line_px = root_line_px;
+	engine->root_font = root_key;
+	engine->root_font_known = root_known;
 	engine->container_uses.count = container_uses;
 	engine->container_missed = container_missed;
 	if (error != 0)
@@ -7911,6 +8003,10 @@ cascade_compute(
 	float root_zoom;
 	float root_line;
 	float root_line_had;
+	struct css_zero_font root_key_had;
+	struct css_zero_font root_font_now;
+	int root_known_had;
+	int root_key_same;
 	const struct css_style *body;
 	float resolved_zoom;
 	float zoom_scale;
@@ -8364,6 +8460,8 @@ cascade_compute(
 	root_font = engine->root_font_size;
 	root_zoom = engine->root_zoom;
 	root_line_had = engine->root_line_px;
+	root_key_had = engine->root_font;
+	root_known_had = engine->root_font_known;
 	if (is_root && !engine->work.ahead) {
 		if (!engine->work.font_forced && !engine->work.visited_pass) {
 			engine->work.root_kept = element;
@@ -8371,9 +8469,13 @@ cascade_compute(
 			engine->work.root_kept_zoom = root_zoom;
 			engine->work.root_kept_line = engine->root_line_px;
 			engine->work.root_kept_moved = engine->root_moved;
+			engine->work.root_kept_key = root_key_had;
+			engine->work.root_kept_known = root_known_had;
 		}
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
+		cascade_zero_key(style, CSS_FONT_MEASURE_ZERO, 0.0f, &engine->root_font);
+		engine->root_font_known = 1;
 	}
 
 	/*
@@ -8713,6 +8815,12 @@ cascade_compute(
 		else if (root_line_had != root_line)
 			engine->root_moved = 1;
 
+		/* A new font of the root does too: rex, rcap, rch and ric are measured by it. */
+		cascade_zero_key(style, CSS_FONT_MEASURE_ZERO, 0.0f, &root_font_now);
+		root_key_same = cascade_zero_same(&root_key_had, &root_font_now);
+		if (!root_known_had || !root_key_same)
+			engine->root_moved = 1;
+
 		/* What the others were given was measured from the root's values: a root computed again, whatever its values, ends it. */
 		engine->share_epoch++;
 
@@ -8720,6 +8828,8 @@ cascade_compute(
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
 		engine->root_line_px = root_line;
+		engine->root_font = root_font_now;
+		engine->root_font_known = 1;
 		engine->root_vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->font_size = font_base;
 	}
@@ -17296,6 +17406,16 @@ cascade_calc_sum_pixels(
 	if (sum->ic != 0.0f)
 		pixels += sum->ic * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, font_size);
 
+	/* The same of the root's font. */
+	if (sum->rch != 0.0f)
+		pixels += sum->rch * css_engine_root_measure(engine, CSS_FONT_MEASURE_ZERO) * engine->work.zoom_eff;
+	if (sum->rex != 0.0f)
+		pixels += sum->rex * css_engine_root_measure(engine, CSS_FONT_MEASURE_X) * engine->work.zoom_eff;
+	if (sum->rcap != 0.0f)
+		pixels += sum->rcap * css_engine_root_measure(engine, CSS_FONT_MEASURE_CAP) * engine->work.zoom_eff;
+	if (sum->ric != 0.0f)
+		pixels += sum->ric * css_engine_root_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH) * engine->work.zoom_eff;
+
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
 	if (sum->cqw != 0 || (engine->work.vertical ? sum->cqb != 0 : sum->cqi != 0))
@@ -17872,6 +17992,7 @@ cascade_container_layer_holds(
 	const struct css_container_query *query;
 	struct cascade_cached *cached;
 	struct dom_element *container;
+	struct cascade_container_font font;
 	struct css_media_env env;
 	float width;
 	float height;
@@ -17927,6 +18048,13 @@ cascade_container_layer_holds(
 		env.rem = engine->root_font_size / engine->root_zoom;
 		env.lh = cascade_line_pixels(cached->style) / zoom;
 		env.rlh = engine->root_line_px / engine->root_zoom;
+
+		/* The font units are measured in the container's font when a condition asks for one. */
+		font.engine = engine;
+		font.style = cached->style;
+		font.zoom = zoom;
+		env.measure = cascade_container_measure;
+		env.measure_context = &font;
 		holds = css_container_condition_holds(query->condition, &env);
 		if (holds)
 			return 1;
@@ -17934,6 +18062,34 @@ cascade_container_layer_holds(
 
 	/* None of them holds. */
 	return 0;
+}
+
+/* One font unit of a container condition: of the root's font, or of the container's own (css_media_env's measure). */
+static float
+cascade_container_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	const struct cascade_container_font *font;
+	const struct css_style *outer;
+	float measured;
+
+	/* The units of the root's font are the same in every condition. */
+	font = context;
+	if (root) {
+		measured = css_engine_root_measure(font->engine, measure);
+		return measured;
+	}
+
+	/* The others are measured in the container's font, at its size in device pixels. */
+	outer = font->engine->work.zero_style;
+	font->engine->work.zero_style = font->style;
+	measured = css_engine_font_measure(font->engine, measure, font->style->font_size);
+	font->engine->work.zero_style = outer;
+
+	/* Succeeded: the measure without the container's zoom. */
+	return measured / font->zoom;
 }
 
 /*
@@ -17960,10 +18116,12 @@ cascade_container_key(
 	uint32_t font_bits;
 	uint32_t line_bits;
 	uint32_t zoom_bits;
+	uint32_t weight_bits;
 	float width;
 	float height;
 	float line;
 	int known;
+	int index;
 	unsigned vertical;
 
 	/* The FNV-1a offset. */
@@ -18010,6 +18168,15 @@ cascade_container_key(
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
 		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
 		hash = cascade_container_mix(hash, (uint64_t)zoom_bits);
+
+		/* The font of one that has a size picks how large its font units are. */
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL) {
+			for (index = 0; index < cached->style->family_count; index++)
+				hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->families[index]);
+			hash = cascade_container_mix(hash, ((uint64_t)cached->style->family_generics << 32) | (uint32_t)cached->style->generic_family);
+			weight_bits = (uint32_t)(int)cached->style->font_weight;
+			hash = cascade_container_mix(hash, ((uint64_t)weight_bits << 32) | (uint32_t)cached->style->font_italic);
+		}
 	}
 
 	/* Reports the key. */
@@ -35080,6 +35247,14 @@ cascade_anchor_resolve(
 		resolved.px += expr->cap * css_engine_font_measure(engine, CSS_FONT_MEASURE_CAP, style->font_size);
 	if (expr->ic != 0.0f)
 		resolved.px += expr->ic * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, style->font_size);
+	if (expr->rch != 0.0f)
+		resolved.px += expr->rch * css_engine_root_measure(engine, CSS_FONT_MEASURE_ZERO) * zoom;
+	if (expr->rex != 0.0f)
+		resolved.px += expr->rex * css_engine_root_measure(engine, CSS_FONT_MEASURE_X) * zoom;
+	if (expr->rcap != 0.0f)
+		resolved.px += expr->rcap * css_engine_root_measure(engine, CSS_FONT_MEASURE_CAP) * zoom;
+	if (expr->ric != 0.0f)
+		resolved.px += expr->ric * css_engine_root_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH) * zoom;
 	axes = 0U;
 	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
@@ -35675,13 +35850,19 @@ cascade_length_resolve(
 		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, font_size);
 		break;
 	case CSS_DUNIT_REX:
-		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
+		length.value = value->number * css_engine_root_measure(engine, CSS_FONT_MEASURE_X) * engine->work.zoom_eff;
+		break;
+	case CSS_DUNIT_RCH:
+		length.value = value->number * css_engine_root_measure(engine, CSS_FONT_MEASURE_ZERO) * engine->work.zoom_eff;
+		break;
+	case CSS_DUNIT_RIC:
+		length.value = value->number * css_engine_root_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH) * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_CAP:
 		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_CAP, font_size);
 		break;
 	case CSS_DUNIT_RCAP:
-		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_CAP_RATIO;
+		length.value = value->number * css_engine_root_measure(engine, CSS_FONT_MEASURE_CAP) * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_LH:
 		length.value = value->number * engine->work.line_px;
@@ -35894,19 +36075,23 @@ cascade_root_font_size(
 	float root_font_size;
 	float root_zoom;
 	float root_line_px;
+	int root_known;
 	float size;
 
 	/* The initial font, at the base zoom, stands in for the root's while the size is computed. */
 	root_font_size = engine->root_font_size;
 	root_zoom = engine->root_zoom;
 	root_line_px = engine->root_line_px;
+	root_known = engine->root_font_known;
 	engine->root_font_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
 	engine->root_zoom = engine->base_zoom;
 	engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->base_zoom;
+	engine->root_font_known = 0;
 	size = cascade_font_size(engine, value, CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom);
 	engine->root_font_size = root_font_size;
 	engine->root_zoom = root_zoom;
 	engine->root_line_px = root_line_px;
+	engine->root_font_known = root_known;
 	return size;
 }
 
