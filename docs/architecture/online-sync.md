@@ -78,6 +78,57 @@ Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
   though their clean keep-alive connections may remain in the pool for later
   reads.
 
+### Account cache and service sessions (`accounts.[ch]` and `session.[ch]`)
+
+`ol_accounts` (`userland/desktop/libonline/accounts.[ch]`) holds one process-wide
+connection to `accountd` over `kl_online_accounts_*`.  A single dedicated
+worker thread runs `kl_online_accounts_wait` and `kl_online_accounts_take`
+and dispatches replies to callers waiting on a `CLOCK_MONOTONIC` condition
+variable:
+
+- **Last-known-good snapshot**: `known` remains `0` until at least one `LIST`
+  completes with `KL_ONLINE_OK`.  Across `LOST` and failed `LIST` replies, the
+  prior account snapshot is retained rather than cleared to empty, and
+  `LOST` wakes every in-flight `ol_accounts_token` waiter immediately with
+  `KL_ONLINE_FAILED`.  The caller's `changed` callback runs outside internal
+  locks only when the snapshot actually differs.
+- **Bounded token waits**: `ol_accounts_token` waits up to 40 seconds and
+  invokes `kl_online_accounts_cancel` if the caller's `ol_cancel` or the
+  deadline fires.
+
+`ol_session` (`userland/desktop/libonline/session.[ch]`) coordinates all
+requests for one account and one use across threads:
+
+- **FIFO gating and leaky budget**: callers enter in FIFO arrival order,
+  waiting on the session's shared `wait_until` deadline, `parallel` active
+  request limit, and a 60-second per-minute `budget` bucket capped at `budget
+  / 6` at any instant.  Requests whose `cost` exceeds the bucket capacity pass
+  once the bucket is full so they never starve indefinitely.
+- **Credentials and 401 refresh**: non-`OL_CALL_PLAIN` calls check
+  `ol_http_host_allowed` before requesting credentials or sending bytes,
+  failing immediately with `OL_BROKEN` if the URL leaves the allowlist.
+  Bearer tokens are cached in memory while more than 60 seconds remain and
+  wiped on `ol_session_stop`, `CHANGED`, disabled use, or `401`.  Passwords
+  (`password == 1`) are never cached (`until == 0`), are fetched per call, and
+  select either the `user` string (`OL_NAME_USER`) or full account address
+  (`OL_NAME_ADDRESS`) for HTTP Basic.  An authenticated `401` refreshes once
+  with the rejected `serial` and retries the request; a second `401` returns
+  `OL_SERVER` and delays the session for 5 minutes.
+- **Outcome classification and backoff**: `OL_CALL_WRITE` failures after
+  `sent == 1` (including `0`, `5xx` other than `503`, and truncated `2xx`
+  bodies) map to `OL_UNKNOWN` and are never retried inside the session.
+  `OL_WAIT`, `OL_SERVER` and `OL_OFFLINE` extend the shared `wait_until` with
+  0 to 20 percent jitter (`423` Locked returns `OL_REFUSED` with `word`
+  `"locked"` without delaying the session); read calls retry internally up to
+  twice when the wait is 60 seconds or less.
+- **Sanitized details and logging**: error codes and `error.message` are
+  extracted from JSON (`error.innerError.code`, `error.code`,
+  `error.errors[0].reason`, `error.status`, or string `error`) or XML
+  (`valid-sync-token`), scrubbed with `ol_detail_clean` against the sent
+  secret, URL and query string, and never logged.  `ol_log_call()` emits one
+  line containing only service kind, method, status, classification, sanitized
+  word, elapsed milliseconds and byte count.
+
 ## The store
 
 Each account stores its offline state in one file (`data.db`, mode `0600` in a
@@ -351,3 +402,25 @@ caller text:
   `HH:MM` / HTTP status / code, quoted message text, decimal byte progress and
   attempt count, and request ID), omitting empty lines so on-screen display and
   clipboard copy produce the exact same text.
+
+## Tests
+
+Host test suites validate `libonline` under AddressSanitizer,
+UndefinedBehaviorSanitizer and ThreadSanitizer using local `127.0.0.1`
+loopback servers and `tests/accountd-fake.c`:
+
+- `tests/online-fake/server.py` and `tests/online-fake/sample.py` (sourced via
+  `tests/online-fake.sh`) provide a modular TLS 1.2+ fake service with a
+  plain HTTP control port (`/plan`, `/tokens`, `/change`, `/stats`, `/data`)
+  for fault injection (`status`, `retry_after`, `reason`, `delay_ms`,
+  `cut_before`, `cut_after`, `cut_body`, `bad_json`, `expire_mark`,
+  `wrong_host_next`) without logging or recording tokens, bodies or queries.
+- `tests/online-session-host-test.sh` exercises the classification table,
+  `401` refresh and `serial` handling, shared `Retry-After` gating across
+  threads, `parallel` and `budget` bounds, `cut_after` non-retry semantics,
+  `accountd` loss/restart recovery, `wrong_host_next` and `EINVAL` handling,
+  Basic `OL_NAME_USER`/`OL_NAME_ADDRESS` switching, per-call password fetching,
+  200 ms cancellation/stop bounds, secret/query scrubbing in `outcome.text`,
+  and log confidentiality.
+- `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
+  `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.
