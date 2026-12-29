@@ -156,12 +156,16 @@ over the next character instead, so that the user sees before typing that kana
 will come.  The other values keep the bar.  The rules, which every program that
 draws its own caret follows:
 
-- The block is drawn only where a bar would be, with nothing composed and
-  nothing selected, and never in a field that takes no input method (a secret
-  or a plain one).
-- It covers what one press of the Right key moves over, as far as that
-  character is drawn; at the end of the text or of a line it is one full-width
-  character (1 em).  A character of no width keeps the bar.
+- The block is drawn where a bar would be: with nothing composed and nothing
+  selected, and while a text is composed, at the input method's cursor (which
+  takes the selection's place). A segment being converted has no caret, and a
+  field that takes no input method (a secret or a plain one) never has a
+  block.
+- It covers what one press of the Right key moves over in the text as shown
+  (the composed one in it), as far as that character is drawn; at the end of
+  the text or of a line it is one full-width character (1 em).  A character of
+  no width keeps the bar.  So the block keeps its size from one letter typed
+  to the next.
 - It is filled with the caret's colour, and the character shows in it in the
   ground's colour.  Its top and height are the bar's.
 
@@ -173,7 +177,9 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   starts again when the mode changes.
 - The compositor's own fields, from the mode kept for its drawing: a title
   bar's field in the ink, the character in the ink's opposite; App Home's
-  search, one full-width block after the text typed.
+  search, one full-width block after the text typed and composed.
+  `wayland/compose-text.c` draws the block over a composed character, and the
+  caller the one after the last.
 - Browser: a page's text field, text area and editing host.  The block is of
   the caret's colour (`caret-color`, none when it does not show), the
   character in black or white, whichever contrasts more, and the line of a
@@ -181,9 +187,13 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   tells its view with `browser_view_text_mode`, and no page script hears of
   it.
 - Terminal: the block cursor turns blue and covers the next character, two
-  cells where only blanks follow (one at the right edge).  It stays the
-  ordinary cursor while text is composed, something is selected or the search
-  bar takes the keys.
+  cells where only blanks follow (one at the right edge).  While text is
+  composed the block is at the input method's cursor: over the composed
+  character there, or after the last over the grid's cells (two blank cells
+  over the right half of a full-width character and in the search bar; a thin
+  bar past the grid's right edge).  It stays the ordinary cursor while
+  something is selected or the search bar takes the keys with nothing
+  composed.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -376,7 +386,8 @@ Every program and the compositor show composed text on a background colour,
 with no underline: one ground for the reading being typed and for the segments
 not being converted, a deeper one for the segment being converted (the range
 between `begin` and `end`; `begin` equal to `end` is the input method's cursor,
-a thin bar, and negative offsets hide it). The ground and the ink of a state
+a thin bar or a kana block, and negative offsets hide it). The ground and the
+ink of a state
 are always used together, so that a theme's or a page's own text colour never
 stays on them:
 
@@ -395,6 +406,15 @@ bar's text field and Home's search) with `wayland/compose-text.c`, which turns
 the choice over where the dark appearance turns a grey ink over. Terminal's
 high-contrast theme keeps its own colours (the selection's background, the
 segment reversed).
+
+A text may also stand on **no ground**: an `end` of -2 (`KA_COMPOSE_BARE`,
+`KL_WINDOW_PREEDIT_BARE` since `KL_VERSION` 139) is a cursor at `begin` in a
+text written in the field's own ink, with no ground and no underline. SKK's
+engine sends it, since its reading's and candidate's marks already show what
+is composed, and its letters of a kana come and go with each key. The
+compositor gives the mark only to a client that has a mode object
+(`kl_input_mode_v1`, so a Keiland one); another client hears `end = begin`.
+The on-screen keyboard's own reading keeps its ground.
 
 ### Clipboard
 
