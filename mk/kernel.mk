@@ -241,7 +241,9 @@ KERN_SOURCES += \
 	src/kern/fs/userfs-queue.c \
 	src/kern/fs/userfs-channel.c \
 	src/kern/fs/userfs-mount.c \
-	src/kern/fs/userfs-node.c
+	src/kern/fs/userfs-node.c \
+	src/kern/fs/userfs-file.c
+KERN_MANPAGES += userfs
 endif
 
 # [Network Stack]

@@ -10005,6 +10005,17 @@ allocation_run_abort(
 	if (error != 0)
 		return error;
 
+	/* The running transaction orders nothing over the blocks given back. */
+	mutex_lock(&ms->j3.lock);
+
+	if (ms->j3.active) {
+		ufs_ordered_settle(ms->j3.ordered, ms->j3.ordered_count,
+				   run->first << ms->super.fsbtodb,
+				   (uint64_t)run->count * (ms->super.bsize / UFS_SECTOR_SIZE));
+	}
+
+	mutex_unlock(&ms->j3.lock);
+
 	/* Succeeded. */
 	return 0;
 }
@@ -26749,8 +26760,12 @@ j3_freed_add(
 	j3 = &ms->j3;
 	mutex_lock(&j3->lock);
 
-	/* A freed block needs neither data nor zeroes from an ordered run before a seal. */
-	j3_ordered_settle_all(j3, fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
+	/*
+	 * Only the running transaction's ordered runs give a freed block up.
+	 * A closed transaction's runs keep it until that transaction is sealed.
+	 */
+	ufs_ordered_settle(j3->ordered, j3->ordered_count,
+			   fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
 
 	/* A journal out of service tracks nothing. */
 	if (!j3->active || j3->freed == NULL) {
@@ -27735,7 +27750,9 @@ j3_ordered_flush_run(
 		amount = (uint32_t)(count - done);
 		if (count - done > J3_ORDERED_FLUSH_SECTORS)
 			amount = J3_ORDERED_FLUSH_SECTORS;
-		error = ufs_buf_writeback_range(mountp->m_disk, sector + done, amount);
+
+		/* Writes the run's unjournaled blocks too from a line the journal pins. */
+		error = ufs_buf_writeback_cached(mountp->m_disk, sector + done, amount);
 		if (error != 0)
 			return error;
 	}
@@ -28043,10 +28060,6 @@ j3_write(
 		return 0;
 	}
 
-	/* Content the journal carries takes the place of the zeroes at once. */
-	if (ordered)
-		j3_ordered_settle_all(j3, lba, count);
-
 	/* Charges the write's new room; past the physical room the volume stops (without the gate, a commit in place makes room). */
 	error = j3_write_room(ms, mountp, lba, count, hold, content);
 
@@ -28066,6 +28079,10 @@ j3_write(
 		mutex_unlock(&j3->lock);
 		return error;
 	}
+
+	/* Settles the pages of the ordered runs under them, whose bytes are in the cache now. */
+	if (ordered)
+		j3_ordered_settle_all(j3, lba, count);
 
 	/* Records the pinned sectors in the running transaction. */
 	io_stats_record(IO_UFS_WRITE, bytes);
@@ -28952,23 +28969,30 @@ j3_finish_commit(
 			if (kept != 0U)
 				any_kept = 1;
 
+			/* Writes home through the cache the lines nothing holds. */
+			if (kept == 0 && home_error == 0) {
+				home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
+
+				/* The write-back skips a line pinned since the unpin; a second unpin counts it. */
+				if (ufs_buf_unpin(mountp->m_disk, range->lba, range->count, j3->closed_sequence, &kept) != 0)
+					kept++;
+				if (kept != 0U)
+					any_kept = 1;
+			}
+
 			/*
 			 * A held range is pinned content with no copy in the slot; the
 			 * cache writes it when it can, and a sync waits for the line's
 			 * next owner to write it when that is later.
 			 */
 			if (range->hold) {
-				if (kept == 0 && home_error == 0)
-					home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
-				else if (kept != 0U)
+				if (kept != 0U)
 					held_kept = 1;
 				continue;
 			}
 
-			/* Writes a logged range home through the cache, or from the slot when the cache holds its line. */
-			if (home_error == 0 && kept == 0)
-				home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
-			else if (home_error == 0)
+			/* Writes a logged range home from the slot when the cache holds its line. */
+			if (home_error == 0 && kept != 0U)
 				home_error = j3_home_direct(mountp, j3, range, cursor);
 
 			/* Steps past the range's copy in the slot. */
@@ -33191,8 +33215,10 @@ j3_gate_close(
  * one that stays in use reports EBUSY, the tables kept for a later try.
  * From the first try on, the volume's metadata reads and data maps are
  * refused (read_poisoned): the cache may hold some of the discarded lines
- * and not others.  No lock of the volume is held, and no operation is in
- * flight.
+ * and not others.  A line that still waits to write a block of the
+ * neighbouring partition, or of an earlier commit, stays unpinned, and only
+ * the transactions' blocks in it are given up (buf_discard_range).  No lock
+ * of the volume is held, and no operation is in flight.
  */
 static int
 j3_discard(
@@ -33201,6 +33227,7 @@ j3_discard(
 {
 	struct ufs_j3 *j3;
 	const struct ufs_j3_range *range;
+	struct buf_left left;
 	uint64_t block;
 	uint32_t blocks;
 	unsigned attempt;
@@ -33225,7 +33252,12 @@ j3_discard(
 	ms->cg_valid = 0;
 	mutex_unlock(&ms->lock);
 
-	/* Drops the lines of both transactions, trying again a while while some are in use. */
+	/*
+	 * Drops the lines of both transactions, trying again a while while some
+	 * are in use.  One record serves every call, so that a disk that stopped
+	 * answering is read once.
+	 */
+	kern_memset(&left, 0, sizeof(left));
 	busy = 0;
 	for (attempt = 0; attempt < J3_DISCARD_RETRY; attempt++) {
 		busy = 0;
@@ -33234,7 +33266,7 @@ j3_discard(
 		for (n = 0; j3->ranges != NULL && n < j3->range_count; n++) {
 			range = &j3->ranges[n];
 			ufs_sector_blocks(mountp->m_disk, range->lba, range->count, &block, &blocks);
-			error = buf_invalidate(mountp->m_disk, block, blocks, BUF_INVALIDATE_DISCARD);
+			error = buf_discard_range(mountp->m_disk, block, blocks, &left);
 			if (error == EBUSY)
 				busy++;
 		}
@@ -33243,7 +33275,7 @@ j3_discard(
 		for (n = 0; j3->closed_ranges != NULL && n < j3->closed_count; n++) {
 			range = &j3->closed_ranges[n];
 			ufs_sector_blocks(mountp->m_disk, range->lba, range->count, &block, &blocks);
-			error = buf_invalidate(mountp->m_disk, block, blocks, BUF_INVALIDATE_DISCARD);
+			error = buf_discard_range(mountp->m_disk, block, blocks, &left);
 			if (error == EBUSY)
 				busy++;
 		}
@@ -33264,6 +33296,15 @@ j3_discard(
 			  busy);
 		return EBUSY;
 	}
+
+	/*
+	 * Lets go of the lines that stay for other blocks, as a commit would.  A
+	 * pin left behind holds back what an earlier commit left in the line,
+	 * and the next mount's replay of it: no sync writes a pinned line, and
+	 * the replay would be recorded as applied without being on the disk.
+	 */
+	j3_unpin_ranges(mountp, j3->ranges, j3->range_count, j3->sequence);
+	j3_unpin_ranges(mountp, j3->closed_ranges, j3->closed_count, j3->closed_sequence);
 
 	/* Empties both transactions. */
 	mutex_lock(&j3->lock);

@@ -59,8 +59,10 @@ static int userfs_channel_poll(struct file *file, short requested, short *return
 static const void *userfs_channel_async_key(struct file *file);
 static int userfs_ioctl_receive(struct file *file, uintptr_t argument);
 static int userfs_ioctl_reply(struct file *file, uintptr_t argument);
-static int userfs_ioctl_check_mounted(struct file *file);
+static int userfs_ioctl_fill(struct file *file, uintptr_t argument);
 static int userfs_room_ready(void *context, int *error);
+static int userfs_enqueue(struct userfs_connection *connection, struct userfs_pending *pending);
+static int userfs_call_common(struct userfs_connection *connection, const struct userfs_request *request, const char *name, const char *name2, const struct userfs_late *late, struct userfs_result *result, int *kept);
 static int userfs_request_done(void *context, int *error);
 static int userfs_validate_request_name(const char *name, size_t *length_out);
 static int userfs_build_request_body(const struct userfs_request *request, const char *name, const char *name2, void **body_out, uint32_t *size_out);
@@ -90,6 +92,9 @@ userfs_init(
 	error = userfs_mount_init();
 	if (error != 0)
 		return error;
+
+	/* Initializes the list of the local files in use. */
+	userfs_file_init();
 
 	/* Registers the external filesystem type before publishing its device node. */
 	error = filesystem_register(&userfs_fs_type);
@@ -406,47 +411,17 @@ userfs_wait(
 }
 
 /*
- * Sends one request to the daemon and waits for its reply, timeout, signal
- * or connection teardown.
- *
- * Caller holds no VFS or userfs locks.
+ * Tells whether the calling thread may wait for the daemon: EACCES under an
+ * external-wait guard, EDEADLK for the daemon itself, 0 otherwise.
  */
 int
-userfs_call(
-	struct userfs_connection *connection,
-	const struct userfs_request *request,
-	const char *name,
-	const char *name2,
-	struct userfs_result *result)
+userfs_may_wait(
+	struct userfs_connection *connection)
 {
 	struct thread *thread;
 	struct process *caller;
-	struct userfs_pending *pending;
-	struct userfs_waiting waiting;
-	struct userfs_request *wire_req;
-	void *body;
-	void *free_body;
-	uint32_t body_size;
-	uint64_t room_deadline;
-	uint64_t now_ticks;
-	uint64_t rem_ticks;
-	uint64_t rem_ms;
-	uint64_t now_ms;
-	uint64_t oldest_ms;
 	unsigned long irq;
 	int is_daemon;
-	int error;
-	int put_error;
-	int wait_error;
-	int abandon_rc;
-	int reply_error;
-
-	/* Refuses missing mandatory parameters. */
-	if (connection == NULL || request == NULL || result == NULL)
-		return EINVAL;
-
-	/* Clears the output result before any fallible step. */
-	kern_memset(result, 0, sizeof(*result));
 
 	/* Refuses daemon waits while the thread holds an external-wait guard. */
 	thread = curthread;
@@ -470,6 +445,100 @@ userfs_call(
 
 	if (is_daemon != 0)
 		return EDEADLK;
+
+	/* Succeeded: this thread may wait. */
+	return 0;
+}
+
+/*
+ * Sends one request to the daemon and waits for its reply, timeout, signal
+ * or connection teardown.
+ *
+ * Caller holds no VFS or userfs locks.
+ */
+int
+userfs_call(
+	struct userfs_connection *connection,
+	const struct userfs_request *request,
+	const char *name,
+	const char *name2,
+	struct userfs_result *result)
+{
+	int kept;
+	int error;
+
+	/* Nothing is left behind for a request that only answers its caller. */
+	error = userfs_call_common(connection, request, name, name2, NULL, result, &kept);
+
+	/* Reports the outcome of the request. */
+	return error;
+}
+
+/*
+ * Sends a request whose late answer must still be seen to, as an OPEN's must.
+ *
+ * *kept is set to 1 when the caller gave up after the daemon had the request:
+ * the request then owns everything late names, and the caller must not touch
+ * any of it.  Otherwise the caller keeps it all.  Caller holds no lock.
+ */
+int
+userfs_call_late(
+	struct userfs_connection *connection,
+	const struct userfs_request *request,
+	const struct userfs_late *late,
+	struct userfs_result *result,
+	int *kept)
+{
+	int error;
+
+	/* Refuses missing parameters. */
+	if (late == NULL || kept == NULL)
+		return EINVAL;
+
+	/* Reports the outcome of the request. */
+	error = userfs_call_common(connection, request, NULL, NULL, late, result, kept);
+	return error;
+}
+
+/* The body of userfs_call() and userfs_call_late(). */
+static int
+userfs_call_common(
+	struct userfs_connection *connection,
+	const struct userfs_request *request,
+	const char *name,
+	const char *name2,
+	const struct userfs_late *late,
+	struct userfs_result *result,
+	int *kept)
+{
+	struct userfs_pending *pending;
+	struct userfs_waiting waiting;
+	void *body;
+	void *free_body;
+	uint32_t body_size;
+	uint64_t room_deadline;
+	uint64_t now_ticks;
+	uint64_t rem_ticks;
+	uint64_t rem_ms;
+	unsigned long irq;
+	int error;
+	int put_error;
+	int wait_error;
+	int abandon_rc;
+	int reply_error;
+
+	/* Refuses missing mandatory parameters. */
+	if (connection == NULL || request == NULL || result == NULL || kept == NULL)
+		return EINVAL;
+
+	/* Clears the outputs before any fallible step. */
+	kern_memset(result, 0, sizeof(*result));
+	*kept = 0;
+
+	/* Refuses the daemon and a thread that must not wait. */
+	error = userfs_may_wait(connection);
+	if (error != 0)
+		return error;
 
 	/* Allocates and serializes the request message body before queuing. */
 	body = NULL;
@@ -495,6 +564,14 @@ userfs_call(
 	else
 		pending->timeout_ms = USERFS_REQUEST_TIMEOUT_MS;
 
+	/* What a late answer needs is set before anything can see the request. */
+	if (late != NULL) {
+		pending->late_open = late->open;
+		pending->late_release = late->release;
+		pending->late_context = late->context;
+		pending->late_has_content = late->has_content;
+	}
+
 	/* Computes an overall 30-second deadline for waiting on queue capacity. */
 	now_ticks = clock_ticks_ceil();
 	rem_ticks = kern_ms_to_ticks(USERFS_REQUEST_TIMEOUT_MS);
@@ -505,41 +582,9 @@ userfs_call(
 
 	/* Waits for room if needed, verifies liveness and freshness, and enqueues once. */
 	for (;;) {
-		/* Enqueues under connection->lock when state is LIVE and queue is healthy. */
-		irq = spin_lock_irqsave(&connection->lock);
-
-		if (connection->state != USERFS_CONNECTION_LIVE) {
-			spin_unlock_irqrestore(&connection->lock, irq);
-			kern_free(body);
-			kern_free(pending);
-			return EIO;
-		}
-
-		now_ms = clock_milliseconds(NULL);
-		oldest_ms = userfs_queue_oldest(&connection->queue);
-		if (oldest_ms != UINT64_MAX &&
-		    now_ms > oldest_ms &&
-		    (now_ms - oldest_ms) > USERFS_REQUEST_TIMEOUT_MS) {
-			spin_unlock_irqrestore(&connection->lock, irq);
-			kern_free(body);
-			kern_free(pending);
-			return ETIMEDOUT;
-		}
-
-		put_error = userfs_queue_put_request(&connection->queue,
-						     &pending->event,
-						     now_ms);
-		if (put_error == 0) {
-			wire_req = (struct userfs_request *)body;
-			wire_req->id = pending->event.id;
-			pending->result.sequence = connection->change_sequence;
-			waitq_wake_all(&connection->arrival);
-			poll_notify_object(connection);
-			spin_unlock_irqrestore(&connection->lock, irq);
+		put_error = userfs_enqueue(connection, pending);
+		if (put_error == 0)
 			break;
-		}
-
-		spin_unlock_irqrestore(&connection->lock, irq);
 
 		/* Stops on unexpected enqueue failure other than full queue. */
 		if (put_error != EAGAIN) {
@@ -616,11 +661,13 @@ userfs_call(
 
 	if (pending->event.state == USERFS_EVENT_COPYING) {
 		/* RECEIVE copyout is still reading body; finish_take or untake owns cleanup. */
+		*kept = 1;
 		spin_unlock_irqrestore(&connection->lock, irq);
 		return wait_error;
 	}
 
 	/* Request transitioned DELIVERED -> ABANDONED: free body now and leave header queued. */
+	*kept = 1;
 	free_body = pending->body;
 	pending->body = NULL;
 
@@ -631,6 +678,129 @@ userfs_call(
 
 	/* Reports the signal or timeout that ended the caller's wait. */
 	return wait_error;
+}
+
+/*
+ * Puts one request on the queue: EIO when the mount is over, ETIMEDOUT when
+ * the daemon takes nothing, EAGAIN when 256 requests are unfinished.
+ */
+static int
+userfs_enqueue(
+	struct userfs_connection *connection,
+	struct userfs_pending *pending)
+{
+	struct userfs_request *wire;
+	uint64_t now_ms;
+	uint64_t oldest_ms;
+	unsigned long irq;
+	int error;
+
+	/* Enqueues under connection->lock when state is LIVE and queue is healthy. */
+	irq = spin_lock_irqsave(&connection->lock);
+
+	if (connection->state != USERFS_CONNECTION_LIVE) {
+		spin_unlock_irqrestore(&connection->lock, irq);
+		return EIO;
+	}
+
+	now_ms = clock_milliseconds(NULL);
+	oldest_ms = userfs_queue_oldest(&connection->queue);
+	if (oldest_ms != UINT64_MAX &&
+	    now_ms > oldest_ms &&
+	    (now_ms - oldest_ms) > USERFS_REQUEST_TIMEOUT_MS) {
+		spin_unlock_irqrestore(&connection->lock, irq);
+		return ETIMEDOUT;
+	}
+
+	error = userfs_queue_put_request(&connection->queue, &pending->event, now_ms);
+	if (error == 0) {
+		wire = (struct userfs_request *)pending->body;
+		wire->id = pending->event.id;
+		pending->result.sequence = connection->change_sequence;
+		waitq_wake_all(&connection->arrival);
+		poll_notify_object(connection);
+	}
+
+	spin_unlock_irqrestore(&connection->lock, irq);
+
+	/* Reports 0 once the daemon can take it. */
+	return error;
+}
+
+/*
+ * Waits until a request can be queued, for a caller that may not put one
+ * before it is ready to.
+ */
+int
+userfs_wait_room(
+	struct userfs_connection *connection)
+{
+	struct userfs_waiting waiting;
+	int error;
+
+	waiting.condition_lock = &connection->lock;
+	waiting.waitq = &connection->room;
+	waiting.done = userfs_room_ready;
+	waiting.context = connection;
+	waiting.timeout_ms = USERFS_REQUEST_TIMEOUT_MS;
+	error = userfs_wait(&waiting);
+
+	/* Reports 0 once fewer than 256 requests are unfinished. */
+	return error;
+}
+
+/*
+ * Queues a request nobody waits for: late_open is called, outside the
+ * connection's lock, when it is answered or dropped.  Never sleeps; EAGAIN
+ * when the queue is full.  On an error late_open is not called.
+ */
+int
+userfs_send_detached(
+	struct userfs_connection *connection,
+	const struct userfs_request *request,
+	const struct userfs_late *late)
+{
+	struct userfs_pending *pending;
+	void *body;
+	uint32_t body_size;
+	int error;
+
+	/* Refuses a request without somebody to tell. */
+	if (connection == NULL || request == NULL || late == NULL || late->open == NULL)
+		return EINVAL;
+
+	/* Builds the message and its header, which the queue then owns. */
+	body = NULL;
+	body_size = 0U;
+	error = userfs_build_request_body(request, NULL, NULL, &body, &body_size);
+	if (error != 0)
+		return error;
+
+	pending = kern_calloc(1U, sizeof(*pending));
+	if (pending == NULL) {
+		kern_free(body);
+		return ENOMEM;
+	}
+
+	waitq_init(&pending->waitq, "userfs req");
+	pending->kind = request->kind;
+	pending->body_size = body_size;
+	pending->body = body;
+	pending->late_open = late->open;
+	pending->late_release = late->release;
+	pending->late_context = late->context;
+	pending->late_has_content = late->has_content;
+	pending->detached = 1U;
+
+	error = userfs_enqueue(connection, pending);
+	if (error != 0) {
+		kern_free(body);
+		kern_free(pending);
+		return error;
+	}
+
+	/* Succeeded: the answer will call late_open. */
+	return 0;
 }
 
 /*
@@ -713,9 +883,9 @@ userfs_connection_unmount(
 		if (event == NULL)
 			break;
 
-		if (event->state == USERFS_EVENT_DONE) {
+		pending = (struct userfs_pending *)event;
+		if (event->state == USERFS_EVENT_DONE && pending->detached == 0U) {
 			/* Wakes the live waiter inside the lock and does not touch event afterward. */
-			pending = (struct userfs_pending *)event;
 			waitq_wake_all(&pending->waitq);
 		} else {
 			/* Links retired abandoned headers onto the local cleanup list. */
@@ -993,7 +1163,7 @@ userfs_channel_ioctl(
 		error = userfs_ioctl_reply(file, argument);
 		return error;
 	case USERFS_IOC_FILL:
-		error = userfs_ioctl_check_mounted(file);
+		error = userfs_ioctl_fill(file, argument);
 		return error;
 	case USERFS_IOC_SPACE:
 		error = userfs_ioctl_space(file, argument);
@@ -1104,6 +1274,7 @@ userfs_ioctl_receive(
 	int nonblock;
 	int error;
 	int copy_error;
+	int drained_error;
 	int sleep_error;
 	int finish_rc;
 	int untake_rc;
@@ -1229,6 +1400,8 @@ userfs_ioctl_receive(
 				pending = (struct userfs_pending *)event;
 				waitq_wake_all(&pending->waitq);
 				waitq_wake_all(&conn->room);
+				if (pending->detached != 0U)
+					free_pending = pending;
 				loop_drained = 1;
 			} else if (finish_rc == 2) {
 				/* Drained abandoned request: reclaim outside lock and loop. */
@@ -1250,6 +1423,8 @@ userfs_ioctl_receive(
 				pending = (struct userfs_pending *)event;
 				waitq_wake_all(&pending->waitq);
 				waitq_wake_all(&conn->room);
+				if (pending->detached != 0U)
+					free_pending = pending;
 			} else if (untake_rc == 2) {
 				if (event->id == 0ULL) {
 					finish_notice = (struct userfs_notice *)event;
@@ -1275,9 +1450,13 @@ userfs_ioctl_receive(
 		if (finish_notice != NULL && finish_notice->finish != NULL)
 			finish_notice->finish(conn, finish_notice);
 		if (free_pending != NULL) {
+			/* A detached request is only drained when the mount is over, which is EIO. */
+			drained_error = EIO;
+			if (copy_error != 0 && free_pending->detached == 0U)
+				drained_error = copy_error;
 			userfs_cleanup_abandoned_pending(conn,
 							 free_pending,
-							 copy_error != 0 ? copy_error : EIO,
+							 drained_error,
 							 NULL);
 		} else if (free_body != NULL) {
 			kern_free(free_body);
@@ -1443,7 +1622,7 @@ userfs_ioctl_reply(
 
 	/* Wakes room waiters whenever an outstanding request slot is freed. */
 	waitq_wake_all(&conn->room);
-	if (finish_rc == 0) {
+	if (finish_rc == 0 && pending->detached == 0U) {
 		/* Wakes the live waiter inside the lock and never touches pending afterward. */
 		waitq_wake_all(&pending->waitq);
 
@@ -1453,7 +1632,7 @@ userfs_ioctl_reply(
 		return 0;
 	}
 
-	/* Handles an abandoned request: queue RELEASE_UNUSED for succeeded OPEN before unlocking. */
+	/* Handles an abandoned or detached request: queue RELEASE_UNUSED for succeeded OPEN before unlocking. */
 	if (pending->late_release != NULL && mapped_error == 0) {
 		userfs_queue_put_notice(&conn->queue,
 					&pending->late_release->event,
@@ -1488,12 +1667,14 @@ userfs_ioctl_reply(
 	return 0;
 }
 
-/* Validates mount and live generation for unimplemented FILL/SPACE ioctls. */
+/* Takes one FILL from the daemon that answers for a live mount. */
 static int
-userfs_ioctl_check_mounted(
-	struct file *file)
+userfs_ioctl_fill(
+	struct file *file,
+	uintptr_t argument)
 {
 	struct userfs_connection *conn;
+	struct userfs_fill fill;
 	uint64_t generation;
 	unsigned long irq;
 	int error;
@@ -1504,7 +1685,7 @@ userfs_ioctl_check_mounted(
 	if (error != 0)
 		return error;
 
-	/* Returns ENODEV if superseded or no longer LIVE, and ENXIO otherwise. */
+	/* Returns ENODEV if superseded or no longer LIVE. */
 	irq = spin_lock_irqsave(&conn->lock);
 
 	dead = 0;
@@ -1514,12 +1695,22 @@ userfs_ioctl_check_mounted(
 
 	spin_unlock_irqrestore(&conn->lock, irq);
 
-	userfs_connection_release(conn);
-	if (dead != 0)
+	if (dead != 0) {
+		userfs_connection_release(conn);
 		return ENODEV;
+	}
 
-	/* Reports unimplemented operation for this stage. */
-	return ENXIO;
+	/* Copies the record; its address must be one a pointer of this machine holds. */
+	error = copyin(argument, &fill, sizeof(fill));
+	if (error == 0 && fill.address > (uint64_t)UINTPTR_MAX)
+		error = EFAULT;
+	if (error == 0)
+		error = userfs_content_fill(conn, generation, &fill);
+
+	userfs_connection_release(conn);
+
+	/* Reports how the FILL went. */
+	return error;
 }
 
 /*
@@ -1786,7 +1977,8 @@ userfs_connection_gone_locked(
 		if (event->id == 0ULL) {
 			event->next = cleanup_head;
 			cleanup_head = event;
-		} else if (event->state == USERFS_EVENT_DONE) {
+		} else if (event->state == USERFS_EVENT_DONE &&
+		    ((struct userfs_pending *)event)->detached == 0U) {
 			/* Wakes live waiter inside the lock and never touches event afterward. */
 			pending = (struct userfs_pending *)event;
 			waitq_wake_all(&pending->waitq);

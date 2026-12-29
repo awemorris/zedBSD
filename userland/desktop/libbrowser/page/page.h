@@ -616,6 +616,8 @@ struct page_modules {
 	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
+	/* What the module script of a worker says of the credentials of its imports (a BIND_CREDENTIALS_*); the same-origin ones for any other. */
+	int import_credentials;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
@@ -804,6 +806,7 @@ struct page_editing {
 	size_t cursor_begin;
 	size_t cursor;
 	int caret;
+	int bare;
 };
 
 /*
@@ -845,8 +848,8 @@ struct page_selecting {
  * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
  * pointer is over (NULL: none); and the operation the last move over the page
  * answered.  A drag from outside (outside) has no source node, and moved says
- * it has moved over the page.  source, node, store and target are roots of the
- * heap.
+ * it has moved over the page; its files are read at its drop (file.c).
+ * source, node, store and target are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -865,6 +868,11 @@ struct page_drag {
 	unsigned action;
 	int outside;
 	int moved;
+	/* Of a drag from outside: "Files" shows, the last dragover was canceled, the files dropped being read (NULL: none), and whether the drop waits for them. */
+	int has_files;
+	int claimed;
+	struct page_file_job *job;
+	int waiting;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -1126,14 +1134,13 @@ struct page_file_calls {
 	void (*cancel)(void *context, uint64_t id);
 };
 
-/* The reading of the files of an answer (file.c). */
+/* The reading of the files of an answer or a drop (file.c). */
 struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether a folder was asked for, whether the answer came,
- * the reading of its paths (NULL: none) and why they are not read at all (0
- * when they are).
+ * none), its number, whether a folder was asked for, whether the answer came
+ * and the reading of its paths (NULL: none).
  */
 struct page_files {
 	const struct page_file_calls *calls;
@@ -1143,7 +1150,23 @@ struct page_files {
 	int folder;
 	int answered;
 	struct page_file_job *job;
-	int error;
+};
+
+/* What a document's Cross-Origin-Opener-Policy says (frame-policy.c). */
+enum page_opener_policy {
+	PAGE_OPENER_NONE,
+	PAGE_OPENER_SAME_ORIGIN,
+	PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS,
+	PAGE_OPENER_NOOPENER_ALLOW_POPUPS
+};
+
+/* What the window registry is told of a page's document: its policy, its origin's text (empty: one of its own), whether a redirect led to it and a response on the way had a policy, and whether it is about:blank. */
+struct page_opener {
+	enum page_opener_policy policy;
+	char origin[BIND_ORIGIN_TEXT_MAX];
+	int redirected;
+	int hop_policy;
+	int blank;
 };
 
 struct page {
@@ -1261,6 +1284,8 @@ struct page {
 	int media_document;
 	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
 	struct bind_origin origin;
+	/* What the window registry is told of the document, fixed when its load starts (view.c). */
+	struct page_opener opener;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
@@ -2098,6 +2123,8 @@ enum page_frame_verdict {
 int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
+/* The Cross-Origin-Opener-Policy a document's response headers give it; none unless the response came from a secure context (frame-policy.c). */
+enum page_opener_policy page_policy_opener(const char *headers, size_t headers_length, int secure);
 /* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
@@ -2122,6 +2149,8 @@ int page_nosniff_refuses(int kind, const char *type, size_t type_length, const c
 /* The same, saying on a window's console why one is refused (frame-policy.c). */
 int page_nosniff_judge(struct bind_window *window, int kind, const char *url, const char *type, size_t type_length, const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Tells whether a document at a URL is in a secure context (page.c). */
+int page_url_trustworthy(const struct net_url *url);
 /* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
 int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
@@ -2169,7 +2198,7 @@ void page_script_left_move(struct script_left *from, struct script_left *to, str
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
-int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url, const struct wb_units *given);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
 /* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: none (module.c). */
@@ -2195,7 +2224,7 @@ int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
 /* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
-int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script, const struct wb_units *given);
 /* Writes the serialized base URL of a module state's document (module.c). */
 int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
 /* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */
@@ -2708,6 +2737,14 @@ int page_drag_drop(struct page *page, const struct page_pointer *pointer, const 
  */
 int page_drag_offer_types(struct page *page, const char *const *types, size_t count, int *taken);
 int page_drag_offer_items(struct page *page, const struct browser_clipboard_item *items, size_t count);
+/*
+ * The files dropped, in place of items: read from now on off the page's thread,
+ * and the drop that follows waits for them.  page_drag_ready tells that it may
+ * be carried out, and page_drag_process carries it out.
+ */
+int page_drag_offer_files(struct page *page, const char *const *paths, size_t count);
+int page_drag_process(struct page *page);
+int page_drag_ready(const struct page *page);
 const char *page_drag_type(const char *name);
 
 /*
@@ -2794,6 +2831,14 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
+/*
+ * Loads and runs the module script a worker was given (its text; mime is its
+ * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
+ * *loaded says whether it and all it imports came and linked: when not,
+ * nothing ran, and the console was told why.  An exception of a script is
+ * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
@@ -3087,6 +3132,18 @@ int page_files_ready(const struct page *page);
 int page_files_process(struct page *page);
 void page_files_abandon(struct page *page);
 const char *page_file_type(const char *name);
+/*
+ * The reading of files off the page's thread (file.c), which the request for
+ * files and a drop of files share: page_file_job_files gives what was read, in
+ * the order of the paths, or the errno that stopped it, with the console told,
+ * and the job keeps it until page_file_job_drop.  page_file_put puts files into
+ * a file input and tells it input and change when they differ.
+ */
+int page_file_job_start(struct page *page, const char *const *paths, size_t count, int folder, struct page_file_job **job);
+int page_file_job_done(struct page_file_job *job);
+int page_file_job_files(struct page_file_job *job, const struct bind_file **files, size_t *count);
+void page_file_job_drop(struct page_file_job *job);
+int page_file_put(struct page *page, struct dom_element *element, const struct bind_file *files, size_t count);
 int page_media_type_at(size_t index, const char **extension, const char **type);
 
 /* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */

@@ -1072,7 +1072,7 @@ view_front_cancel_press(
 	return 0;
 }
 
-/* Queues a copy of what a drag from outside brings (browser_view_drag_offer); the files are not taken yet. */
+/* Queues a copy of what a drag from outside brings (browser_view_drag_offer). */
 int
 view_front_drag_offer(
 	struct browser_view *view,
@@ -4276,7 +4276,7 @@ front_note_free(
 	note->image = NULL;
 }
 
-/* Copies a drag from outside into one block: the record, the list of names, the items, then the names and the bytes; NULL for no room. */
+/* Copies a drag from outside into one block: the record, the lists of type names and paths, the items, then the names and the bytes; NULL for no room. */
 static struct browser_drop *
 front_drop_copy(
 	const struct browser_drop *drop)
@@ -4284,17 +4284,20 @@ front_drop_copy(
 	struct browser_drop *copy;
 	struct browser_clipboard_item *items;
 	const char **types;
+	const char **files;
 	char *bytes;
 	size_t size;
 	size_t length;
 	size_t index;
 
 	/* How much the whole takes. */
-	size = sizeof(*copy) + drop->type_count * sizeof(types[0]) + drop->count * sizeof(items[0]);
+	size = sizeof(*copy) + (drop->type_count + drop->file_count) * sizeof(types[0]) + drop->count * sizeof(items[0]);
 	for (index = 0; index < drop->type_count; index++)
 		size += strlen(drop->types[index]) + 1U;
 	for (index = 0; index < drop->count; index++)
 		size += strlen(drop->items[index].type) + 1U + drop->items[index].length;
+	for (index = 0; index < drop->file_count; index++)
+		size += strlen(drop->files[index]) + 1U;
 
 	/* The block. */
 	copy = malloc(size);
@@ -4302,10 +4305,13 @@ front_drop_copy(
 		return NULL;
 	memset(copy, 0, sizeof(*copy));
 	types = (const char **)(copy + 1);
-	items = (struct browser_clipboard_item *)(types + drop->type_count);
+	files = types + drop->type_count;
+	items = (struct browser_clipboard_item *)(files + drop->file_count);
 	bytes = (char *)(items + drop->count);
 	copy->types = types;
 	copy->type_count = drop->type_count;
+	copy->files = files;
+	copy->file_count = drop->file_count;
 	copy->items = items;
 	copy->count = drop->count;
 
@@ -4314,6 +4320,14 @@ front_drop_copy(
 		length = strlen(drop->types[index]) + 1U;
 		memcpy(bytes, drop->types[index], length);
 		types[index] = bytes;
+		bytes += length;
+	}
+
+	/* The paths of the files. */
+	for (index = 0; index < drop->file_count; index++) {
+		length = strlen(drop->files[index]) + 1U;
+		memcpy(bytes, drop->files[index], length);
+		files[index] = bytes;
 		bytes += length;
 	}
 

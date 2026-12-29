@@ -45,7 +45,7 @@ PARTS = [
     "caret", "selection", "dom-parser", "html-unsafe", "iframe", "image-decode", "storage-access", "frames", "close-watcher", "popover", "document-misc", "xpath", "inner-text", "selection-html", "selection-modify",
     "selection-pointer",
     "editing", "editing-blocks", "editing-undo", "editing-format", "editing-paste", "highlight", "canvas", "image-bitmap",
-    "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "locks", "tail",
+    "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "locks", "scheduler", "tail",
 ]
 
 LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))

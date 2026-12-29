@@ -717,6 +717,7 @@ X	InputEvent	lazy	event:UIEvent	wrap
 X	ContentVisibilityAutoStateChangeEvent	lazy	event:Event	wrap
 X	CompositionEvent	lazy	event:UIEvent	wrap
 X	CommandEvent	lazy	event:Event	wrap
+X	PromiseRejectionEvent	lazy	event:Event	wrap
 X	CloseEvent	lazy	event:Event	wrap
 X	BeforeUnloadEvent	lazy	illegal	wrap
 R	ToggleEvent	bind:BIND_EVENT
@@ -725,6 +726,7 @@ R	InputEvent	bind:BIND_UI_EVENT
 R	ContentVisibilityAutoStateChangeEvent	bind:BIND_EVENT
 R	CompositionEvent	bind:BIND_UI_EVENT
 R	CommandEvent	bind:BIND_EVENT
+R	PromiseRejectionEvent	bind:BIND_EVENT
 R	CloseEvent	bind:BIND_EVENT
 R	BeforeUnloadEvent	bind:BIND_EVENT
 M	ToggleEvent	oldState	native:bind_surface_event_get
@@ -742,6 +744,8 @@ M	CompositionEvent	data	native:bind_surface_event_get
 M	CompositionEvent	initCompositionEvent	native:bind_surface_event_init_composition
 M	CommandEvent	source	native:bind_surface_event_get
 M	CommandEvent	command	native:bind_surface_event_get
+M	PromiseRejectionEvent	promise	native:bind_surface_event_get
+M	PromiseRejectionEvent	reason	native:bind_surface_event_get
 M	CloseEvent	wasClean	native:bind_surface_event_get
 M	CloseEvent	code	native:bind_surface_event_get
 M	CloseEvent	reason	native:bind_surface_event_get
@@ -993,6 +997,23 @@ X	Lock	lazy	illegal	wrap
 R	Lock	object
 M	Lock	name	script:locks
 M	Lock	mode	script:locks
+
+# Prioritized task scheduling: window.scheduler is made by the script group "scheduler" (bind/surface-js/scheduler.js).
+X	Scheduler	lazy	script:scheduler	wrap
+R	Scheduler	object
+M	Scheduler	postTask	script:scheduler
+M	Scheduler	yield	script:scheduler
+X	TaskSignal	lazy	script:scheduler	wrap
+R	TaskSignal	global:AbortSignal
+M	TaskSignal	priority	script:scheduler
+M	TaskSignal	onprioritychange	script:scheduler
+M	TaskSignal	any	script:scheduler
+X	TaskController	lazy	script:scheduler	wrap
+R	TaskController	global:AbortController
+M	TaskController	setPriority	script:scheduler
+X	TaskPriorityChangeEvent	lazy	event:Event	wrap
+R	TaskPriorityChangeEvent	bind:BIND_EVENT
+M	TaskPriorityChangeEvent	previousPriority	native:bind_surface_event_get
 
 # Byte streams: the controller, the BYOB reader and its request are made by the script group "streams-bytes" (bind/surface-js/streams-bytes.js).
 X	ReadableByteStreamController	lazy	script:streams-bytes	wrap

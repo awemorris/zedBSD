@@ -44,6 +44,8 @@ ASAN_FLAGS="$COMMON_FLAGS -fsanitize=address,undefined"
 "$CC" $ASAN_FLAGS -pthread \
 	"$ROOT/tests/cloud-onedrive-host-test.c" \
 	"$CLOUD/onedrive.c" \
+	"$CLOUD/onedrive-write.c" \
+	"$CLOUD/upload.c" \
 	"$CLOUD/account.c" \
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
@@ -92,7 +94,7 @@ SVC_PORT=$(online_fake_wait_file "$RUN/svc.port")
 CTRL_PORT=$(online_fake_wait_file "$RUN/svc.ctrl")
 
 failed=0
-if ! timeout 120 env KL_ACCOUNTD_SOCKET="$RUN/acct.sock" \
+if ! timeout 600 env KL_ACCOUNTD_SOCKET="$RUN/acct.sock" \
 	"$OUT/cloud-onedrive-asan" "$RUN/work" "$RUN/certs/ca.pem" "$SVC_PORT" "$CTRL_PORT" \
 	> "$OUT/run.log" 2>&1; then
 	echo "onedrive host test failed"

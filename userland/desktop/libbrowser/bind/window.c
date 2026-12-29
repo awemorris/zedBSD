@@ -112,7 +112,7 @@ static const struct bind_attribute window_attributes[] = {
  */
 static const char *const window_replaceable_names[] = {
 	"parent", "frames", "length", "origin", "navigation", "innerWidth", "innerHeight", "scrollX", "scrollY", "pageXOffset",
-	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio"
+	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio", "scheduler"
 };
 
 /*
@@ -359,6 +359,14 @@ static int window_console_error(struct vm_realm *realm, vm_value this_value, con
 static int window_console_debug(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_deliver_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void window_report_job(struct vm_realm *realm, vm_value exception, void *context);
+static void window_rejections_ready(struct vm_realm *realm);
+static int window_notify_rejections(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void window_take_notice(struct vm_realm *realm, struct vm_rejection *record);
+static int window_notify_unhandled(struct bind_window *window, const struct vm_rejection *record);
+static int window_notify_handled(struct bind_window *window, const struct vm_rejection *record);
+static struct bind_window *window_rejection_target(struct bind_window *window, uint32_t number);
+static int window_rejection_fire(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, int *canceled);
+static void window_rejection_console(struct bind_window *window, vm_value reason, const struct vm_rejection *record);
 static void window_report_job_failure(struct vm_realm *realm, int status, void *context);
 static void window_report_internal(struct bind_window *window, int status, const char *name);
 static void window_report_stop(struct bind_window *window, int status);
@@ -487,6 +495,7 @@ bind_window_create(
 	made->device_scale = 1.0;
 	made->ready_state = "loading";
 	wb_vector_init(&made->timers, sizeof(struct bind_timer));
+	wb_vector_init(&made->tasks, sizeof(struct bind_task));
 	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->shared_sheets, sizeof(struct bind_shared_sheet));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
@@ -506,6 +515,10 @@ bind_window_create(
 
 	/* The natives find the window through the realm. */
 	realm->host = made;
+
+	/* The window takes its realm's rejections in a task of its own; its number tells it from the heap's other windows. */
+	realm->rejections_ready = window_rejections_ready;
+	made->rejection_number = vm_heap_rejection_number(realm->heap);
 
 	/* The interfaces and the window's own properties. */
 	error = bind_window_install(made);
@@ -718,6 +731,7 @@ bind_window_detach(
 	bind_webauthn_end(window, 1);
 	bind_clipboard_end(window);
 	bind_timers_drop(window);
+	bind_scheduler_drop(window);
 	vm_jobs_retire(window->realm);
 	bind_environment_disconnect(window);
 
@@ -4345,6 +4359,11 @@ window_define_globals(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
+	/* scheduler. */
+	error = bind_scheduler_install(window);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
 	/* The callback-interface namespace supplies unsigned traversal constants. */
 	error = bind_traversal_install(window);
 	if (error != 0)
@@ -5233,6 +5252,335 @@ window_report_job(
 	bind_report_exception(window, exception);
 }
 
+/*
+ * Hears, at the end of a checkpoint, that the realm has rejections for the
+ * window, and queues the task that tells the page of them, ahead of the
+ * timers queued before it.  No script runs here.
+ */
+static void
+window_rejections_ready(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+	struct bind_window *queue;
+	struct vm_function *function;
+	struct vm_rejection record;
+	vm_value reason;
+	void *runner;
+	size_t mark;
+	int status;
+
+	/* A window that is gone hears nothing. */
+	window = realm->host;
+	if (window == NULL || window->detached) {
+		wb_vector_clear(&realm->notices);
+		return;
+	}
+
+	/* One task takes all that waits when it runs. */
+	if (window->rejection_task)
+		return;
+
+	/*
+	 * On the page's thread it waits on the timers of the page's own window, so that the tasks of the windows run in the
+	 * order they were asked for, whichever threads their frames have (a round of timers runs the frames' timers first).  A
+	 * frame's thread keeps it on the frame's own timers, which that thread looks at.
+	 */
+	queue = window;
+	runner = bind_thread_runner();
+	if (runner == NULL)
+		queue = window_top(window);
+
+	/* The task, a function of the browser's own on the timers, which runs in the window's realm. */
+	status = js_builtin_function(realm, "", 0, window_notify_rejections, NULL, &function);
+	if (status == 0)
+		status = bind_timer_start(queue->realm, vm_value_cell(function), 0.0, BIND_TIMER_OWN | BIND_TIMER_FRONT);
+	if (status == 0) {
+		window->rejection_task = 1;
+		return;
+	}
+
+	/* Without memory for it, the unhandled ones are only written to the console. */
+	record.promise = VM_VALUE_UNDEFINED;
+	record.source = VM_VALUE_UNDEFINED;
+	reason = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &record.promise);
+	vm_pin_local(realm->heap, &record.source);
+	vm_pin_local(realm->heap, &reason);
+	while (realm->notices.count != 0 && !window->detached) {
+		window_take_notice(realm, &record);
+		if (record.kind == VM_REJECTION_UNHANDLED) {
+			(void)vm_promise_state(record.promise, &reason);
+			window_rejection_console(window, reason, &record);
+		}
+	}
+	vm_pin_leave(realm->heap, mark);
+}
+
+/*
+ * The task that tells a window's page of the rejections waiting: of each
+ * promise still unhandled unhandledrejection is fired (and, unless it is
+ * canceled, its line written to the console), of each handled one that was
+ * told of rejectionhandled.  Those that come while it runs wait for the next
+ * one.
+ */
+static int
+window_notify_rejections(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_rejection record;
+	size_t left;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window that let its record go has nothing to tell. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	window->rejection_task = 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	record.promise = VM_VALUE_UNDEFINED;
+	record.source = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &record.promise);
+	vm_pin_local(realm->heap, &record.source);
+
+	/* Each of those waiting now, in order, while the window lives. */
+	status = 0;
+	for (left = realm->notices.count; left != 0 && realm->notices.count != 0 && status == 0; left--) {
+		if (window->detached)
+			break;
+		window_take_notice(realm, &record);
+		if (record.kind == VM_REJECTION_UNHANDLED) {
+			status = window_notify_unhandled(window, &record);
+		} else {
+			status = window_notify_handled(window, &record);
+		}
+	}
+
+	/* The rest of a window that is gone is forgotten. */
+	if (window->detached)
+		wb_vector_clear(&realm->notices);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the page heard of them. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Takes the first record off a realm's notices; the caller keeps what it holds alive. */
+static void
+window_take_notice(
+	struct vm_realm *realm,
+	struct vm_rejection *record)
+{
+	struct vm_rejection *first;
+
+	/* A copy, and the rest moved down a place. */
+	first = wb_vector_at(&realm->notices, 0);
+	*record = *first;
+	memmove(first, first + 1, (realm->notices.count - 1U) * sizeof(*first));
+	wb_vector_pop(&realm->notices);
+}
+
+/* Tells a window's page of one rejection that is still unhandled. */
+static int
+window_notify_unhandled(
+	struct bind_window *window,
+	const struct vm_rejection *record)
+{
+	struct vm_heap *heap;
+	vm_value reason;
+	int handled;
+	int canceled;
+	size_t mark;
+	int status;
+
+	/* One a handler came to meanwhile is not told of. */
+	handled = vm_promise_handled(record->promise);
+	if (handled)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &reason);
+	(void)vm_promise_state(record->promise, &reason);
+
+	/* The event; a rejection from a script whose errors are muted gives the page none. */
+	canceled = 0;
+	if (record->muted == 0U) {
+		status = window_rejection_fire(window, "unhandledrejection", 1, record->promise, reason, &canceled);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
+
+	/* The console's line, unless the page took it. */
+	if (!canceled && !window->detached)
+		window_rejection_console(window, reason, record);
+
+	/* A handler that comes later is told of too. */
+	if (record->muted == 0U) {
+		handled = vm_promise_handled(record->promise);
+		if (!handled)
+			vm_promise_reported(record->promise, window->rejection_number);
+	}
+
+	/* Succeeded: the page heard of it. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Tells of a handler that came to a promise a window had told of as unhandled: rejectionhandled, at that window. */
+static int
+window_notify_handled(
+	struct bind_window *window,
+	const struct vm_rejection *record)
+{
+	struct bind_window *target;
+	struct vm_heap *heap;
+	vm_value reason;
+	int canceled;
+	size_t mark;
+	int status;
+
+	/* A window that is gone hears nothing. */
+	target = window_rejection_target(window, record->window);
+	if (target == NULL || target->detached)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &reason);
+	(void)vm_promise_state(record->promise, &reason);
+
+	/* The event, which nothing cancels. */
+	canceled = 0;
+	status = window_rejection_fire(target, "rejectionhandled", 0, record->promise, reason, &canceled);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the window heard of it. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Finds the window of a number among the window's page's (its own and those of its host's list, in its heap), or NULL. */
+static struct bind_window *
+window_rejection_target(
+	struct bind_window *window,
+	uint32_t number)
+{
+	struct bind_window *other;
+
+	/* The window itself, which a worker's is alone. */
+	if (window->rejection_number == number)
+		return window;
+	if (window->host.windows == NULL)
+		return NULL;
+
+	/* Those of the page, the frames' among them. */
+	for (other = *window->host.windows; other != NULL; other = other->list_next) {
+		if (other->rejection_number == number && other->realm->heap == window->realm->heap)
+			return other;
+	}
+
+	/* It is gone. */
+	return NULL;
+}
+
+/* Fires a trusted PromiseRejectionEvent at a window; *canceled says whether a listener canceled it. */
+static int
+window_rejection_fire(
+	struct bind_window *window,
+	const char *type,
+	int cancelable,
+	vm_value promise,
+	vm_value reason,
+	int *canceled)
+{
+	struct bind_event *event;
+	struct vm_realm *realm;
+	vm_value event_value;
+	vm_value kept_realm;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect; a listener may take the frame out. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &event_value);
+	vm_pin_local(realm->heap, &kept_realm);
+	if (realm->managed)
+		vm_keep(&kept_realm, realm);
+
+	/* The event, at the window. */
+	status = bind_surface_rejection_event(window, type, cancelable, promise, reason, &event_value, &event);
+	if (status == 0)
+		status = bind_dispatch(window, vm_value_cell(realm->global), event_value, canceled);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the listeners have run. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Writes the console's line of an unhandled rejection, from the place its reason was thrown at. */
+static void
+window_rejection_console(
+	struct bind_window *window,
+	vm_value reason,
+	const struct vm_rejection *record)
+{
+	struct vm_realm *realm;
+	vm_value saved_throw;
+	vm_value saved_source;
+	uint32_t saved_line;
+	uint32_t saved_column;
+	char saved_stack[sizeof(realm->throw_stack)];
+	size_t mark;
+
+	/* The realm's place of a throw is kept while the record's takes it. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &saved_throw);
+	vm_pin_local(realm->heap, &saved_source);
+	saved_throw = realm->throw_value;
+	saved_source = realm->throw_source;
+	saved_line = realm->throw_line;
+	saved_column = realm->throw_column;
+	memcpy(saved_stack, realm->throw_stack, sizeof(saved_stack));
+	realm->throw_value = reason;
+	realm->throw_source = record->source;
+	realm->throw_line = record->line;
+	realm->throw_column = record->column;
+	realm->throw_stack[0] = '\0';
+
+	/* Reported as a promise's, which gives the page no error event. */
+	realm->reporting_rejection = 1;
+	window_report_exception(window, reason);
+	realm->reporting_rejection = 0;
+
+	/* What it was before. */
+	realm->throw_value = saved_throw;
+	realm->throw_source = saved_source;
+	realm->throw_line = saved_line;
+	realm->throw_column = saved_column;
+	memcpy(realm->throw_stack, saved_stack, sizeof(saved_stack));
+	vm_pin_leave(realm->heap, mark);
+}
+
 /* Says that a microtask ended with an error that is not an exception (the checkpoint's failure report). */
 static void
 window_report_job_failure(
@@ -5273,6 +5621,7 @@ window_release(
 	wb_vector_release(&window->fullscreen_elements);
 	if (window->realm->host == window)
 		window->realm->host = NULL;
+	window->realm->rejections_ready = NULL;
 	window->realm->host_trace = NULL;
 	window->realm->host_release = NULL;
 	vm_heap_remove_tracer(window->realm->heap, window_trace, window);
@@ -5280,6 +5629,7 @@ window_release(
 	/* Timer storage contains values, but releasing it reads none of them. */
 	wb_vector_release(&window->timers);
 	free(window->timer_buckets);
+	wb_vector_release(&window->tasks);
 	wb_vector_release(&window->port_carried);
 	for (index = 0; index < window->bytes_carried.count; index++)
 		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
@@ -5307,7 +5657,7 @@ window_release(
 	return;
 }
 
-/* Marks the cells the window holds: the prototypes, the console, its listeners and the timers. */
+/* Marks the cells the window holds: the prototypes, the console, its listeners, the timers and the scheduled tasks. */
 static void
 window_trace(
 	struct vm_heap *heap,
@@ -5392,6 +5742,7 @@ window_trace(
 	bind_remote_trace(heap, window);
 	vm_heap_visit(heap, &window->listeners);
 	bind_timers_trace(heap, window);
+	bind_scheduler_trace(heap, window);
 
 	/* The lists kept for the named properties. */
 	VM_HEAP_VISIT_FIELD(heap, window->named_lists);

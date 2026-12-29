@@ -115,6 +115,7 @@ const char css_user_agent_sheet[] =
 	" padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }\n"
 	"legend { padding-inline-start: 2px; padding-inline-end: 2px; }\n"
 	"iframe { border: 2px inset; }\n"
+	"video { object-fit: contain; }\n"
 	"iframe[frameborder=\"0\"], iframe[frameborder=\"no\" i] { border: none; }\n"
 	"@media (scripting) { noscript { display: none !important; } }\n"
 	/* A progress bar and a meter are drawn by the boxes inside them, or a progress bar in the theme's look by the painting (as Chromium's sheet). */

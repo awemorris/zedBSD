@@ -5925,7 +5925,7 @@ frame_load_inline(
 			return 0;
 		}
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-		error = page_import_map_prepare(window->host.context, window, script);
+		error = page_import_map_prepare(window->host.context, window, script, NULL);
 		return error == ENOMEM ? error : 0;
 	}
 

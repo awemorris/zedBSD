@@ -39,19 +39,17 @@
 /* The mode bits a node may show: its type and the permissions, without set-id and sticky. */
 #define USERFS_NODE_MODE_MASK		(S_IFMT | 0777U)
 
-/* The largest size off_t holds, and the largest block count stat(2) can report. */
+/* The largest block count stat(2) can report. */
 #ifdef KERN_USER_ABI_LP64
-#define USERFS_NODE_SIZE_MAX		((uint64_t)INT64_MAX)
 #define USERFS_NODE_BLOCKS_MAX		((uint64_t)INT64_MAX)
 #else
-#define USERFS_NODE_SIZE_MAX		((uint64_t)INT32_MAX)
 #define USERFS_NODE_BLOCKS_MAX		((uint64_t)INT32_MAX)
 #endif
 
 static int userfs_node_lookup(struct inode *directory, const struct componentname *name, struct inode **result);
 static int userfs_node_getattr(struct inode *inode, struct stat *status);
 static void userfs_node_reclaim(struct inode *inode);
-static int userfs_reg_open(struct file *file);
+static int userfs_node_truncate(struct inode *inode, const struct inode_truncate_request *request, struct inode_truncate_result *result);
 static int userfs_node_make(struct mount *mountp, const struct userfs_attr *attr, uint64_t sequence, enum inode_type type, struct inode **result);
 static enum inode_type userfs_node_type(const struct userfs_attr *attr);
 static void userfs_node_store(struct inode *inode, const struct userfs_attr *attr, uint64_t sequence, unsigned fresh, uint64_t now);
@@ -69,16 +67,7 @@ const struct inode_ops userfs_node_ops = {
 	.lookup = userfs_node_lookup,
 	.getattr = userfs_node_getattr,
 	.reclaim = userfs_node_reclaim,
-};
-
-/* The file operations of a directory; open is NULL so that the owner's O_DIRECTORY open needs no daemon. */
-const struct file_ops userfs_dir_file_ops = {
-	.open = NULL,
-};
-
-/* The file operations of a regular file. */
-const struct file_ops userfs_reg_file_ops = {
-	.open = userfs_reg_open,
+	.truncate_unlocked = userfs_node_truncate,
 };
 
 /*
@@ -193,6 +182,43 @@ userfs_node_take(
 	spin_unlock_irqrestore(&node->lock, irq);
 }
 
+/*
+ * Takes the size and the blocks of a local file that is no longer in use into
+ * its node, so that stat(2) right after the last close shows them.
+ *
+ * sequence is the change_sequence the end of the content made.
+ */
+void
+userfs_node_take_local(
+	struct inode *inode,
+	uint64_t size,
+	uint64_t blocks,
+	uint64_t sequence)
+{
+	struct userfs_node *node;
+	struct userfs_attr attr;
+	uint64_t now;
+	unsigned long irq;
+
+	/* The root has no node of its own. */
+	node = (struct userfs_node *)inode->i_data;
+	if (node == NULL)
+		return;
+
+	/* Publishes the figures unless the node already holds a newer answer. */
+	irq = spin_lock_irqsave(&node->lock);
+
+	if (sequence >= node->attr_sequence) {
+		attr = node->attr;
+		attr.size = size;
+		attr.blocks = blocks;
+		now = clock_milliseconds(NULL);
+		userfs_node_store(inode, &attr, sequence, 1U, now);
+	}
+
+	spin_unlock_irqrestore(&node->lock, irq);
+}
+
 /* Looks a name up by asking the daemon; "." and the root's ".." need no daemon. */
 static int
 userfs_node_lookup(
@@ -266,6 +292,7 @@ userfs_node_getattr(
 	struct userfs_node *node;
 	struct userfs_attr attr;
 	struct userfs_content *content;
+	int held;
 	int error;
 
 	/* Refuses missing operands. */
@@ -279,16 +306,28 @@ userfs_node_getattr(
 		return 0;
 	}
 
-	/* A local file in use knows better than the daemon; the file layer that attaches one merges its figures here. */
+	/*
+	 * A local file in use knows the size and the blocks better than the
+	 * daemon, which is not asked; the lock keeps the content while its
+	 * file is read.
+	 */
+	held = 0;
+	error = 0;
 	mutex_lock(&node->content_lock);
+
 	content = node->content;
+	if (content != NULL) {
+		held = 1;
+		error = userfs_content_attr(content, &attr);
+	}
+
 	mutex_unlock(&node->content_lock);
 
-	if (content != NULL)
-		return EIO;
+	if (error != 0)
+		return error;
 
 	/* Uses the attributes of a recent answer, or asks for new ones. */
-	if (userfs_node_cached(inode, &attr) == 0) {
+	if (held == 0 && userfs_node_cached(inode, &attr) == 0) {
 		error = userfs_node_ask_attr(inode, &attr);
 		if (error != 0)
 			return error;
@@ -320,34 +359,22 @@ userfs_node_reclaim(
 	kern_free(node);
 }
 
-/* Refuses a regular file: one too large for off_t as such, the others until a local file can be given. */
+/*
+ * Refuses a change of size: the bytes of a mount cannot be written yet, and
+ * without this operation the generic code would change the inode's own size.
+ */
 static int
-userfs_reg_open(
-	struct file *file)
+userfs_node_truncate(
+	struct inode *inode,
+	const struct inode_truncate_request *request,
+	struct inode_truncate_result *result)
 {
-	struct userfs_node *node;
-	uint64_t size;
-	unsigned long irq;
+	(void)inode;
+	(void)request;
+	(void)result;
 
-	/* Refuses a file without a node. */
-	if (file == NULL || file->f_inode == NULL || file->f_inode->i_data == NULL)
-		return EINVAL;
-
-	node = (struct userfs_node *)file->f_inode->i_data;
-
-	/* Takes the size the daemon last gave. */
-	irq = spin_lock_irqsave(&node->lock);
-
-	size = node->attr.size;
-
-	spin_unlock_irqrestore(&node->lock, irq);
-
-	/* Reports a size that off_t cannot hold. */
-	if (size > USERFS_NODE_SIZE_MAX)
-		return EOVERFLOW;
-
-	/* The bytes of a file are not served yet. */
-	return EOPNOTSUPP;
+	/* Reports that nothing can be written. */
+	return EROFS;
 }
 
 /*
@@ -379,6 +406,7 @@ userfs_node_make(
 		return ENOMEM;
 
 	spin_init(&node->lock, LOCK_RANK_USERFS_STATE, "userfs node");
+	waitq_init(&node->opened, "userfs opened");
 	error = mutex_init(&node->content_lock, LOCK_RANK_USERFS_NODE, "userfs content");
 	if (error != 0) {
 		kern_free(node);

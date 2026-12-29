@@ -963,8 +963,8 @@ struct bind_worker_script {
  * (copied); it runs when there is room.  terminate ends one, whatever it
  * does, and one that never started; it never waits.  forget ends those of a
  * window that goes.  closing is the close() of the worker the window is in.
- * The url_* keep the Blobs of object URLs that other agents of the view may
- * name.  Each is called on the window's thread.
+ * The url_* keep copies of the Blobs of object URLs that other agents of the
+ * view may name.  Each is called on the window's thread.
  */
 struct bind_worker_calls {
 	int (*open)(void *context, struct bind_window *owner, uint64_t *worker, uint64_t *stay, uint64_t *move);
@@ -972,9 +972,12 @@ struct bind_worker_calls {
 	void (*terminate)(void *context, uint64_t worker);
 	void (*forget)(void *context, struct bind_window *owner);
 	void (*closing)(void *context);
+	/* Keeps a copy of a Blob's bytes and type for the URL that owner made of it.  EAGAIN: too much is kept already. */
 	int (*url_put)(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
-	void (*url_drop)(void *context, const char *url);
-	int (*url_get)(void *context, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+	/* Lets go of the copy a URL names, when it is of the origin of window. */
+	void (*url_drop)(void *context, struct bind_window *window, const char *url);
+	/* Appends the bytes and the type a URL names to the buffers (either may be NULL), when it is of the origin of window; ENOENT: none is. */
+	int (*url_get)(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
 };
 
 /*
@@ -1502,7 +1505,7 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
  */
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
-int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url);
+int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url, int module);
 /* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
 int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
@@ -2006,6 +2009,8 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
+/* Judges the text a script element is about to run, when it is not the text that was judged or parsed: puts the text to run in text, or clears *allowed.  Script may run; the caller has rooted the element. */
+int bind_trusted_script_text(struct bind_window *window, struct dom_element *script, struct wb_units *text, int *allowed);
 
 /* What a window's close hook has to close: something a close request (Escape) closes, something a press outside does. */
 #define BIND_CLOSE_REQUEST	1U
@@ -2115,6 +2120,8 @@ struct bind_file {
  * already.  Returns 0 or an error number.
  */
 int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
+/* Gives a drag's data a file (NULL: one whose name and contents are not known yet), which DataTransfer.files and "Files" then show. */
+int bind_drag_add_file(struct bind_window *window, struct vm_cell *store, const struct bind_file *file);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).

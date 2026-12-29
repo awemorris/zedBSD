@@ -93,6 +93,7 @@ void userfs_stub_thread_join(void *handle);
 void userfs_stub_barrier_init(void **handle_out, unsigned count);
 void userfs_stub_barrier_wait(void *handle);
 void userfs_stub_barrier_destroy(void *handle);
+void userfs_stub_sleep_ms(unsigned milliseconds);
 void userfs_stub_printf(const char *fmt, ...);
 void userfs_stub_abort(void);
 

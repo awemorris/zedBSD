@@ -68,7 +68,7 @@ compile kl "$base" \
 	$kl/scroll.c $kl/recent.c userland/desktop/settings-keys/settings-keys.c
 compile thr "$base -std=gnu17" $kl/platform/thread-posix.c
 compile ol "-O1 -g -std=gnu11 -Wall -Werror -D_GNU_SOURCE -I$out/include -I. -include tests/accountd-peer-host.h" \
-	userland/desktop/libonline/control.c userland/desktop/libonline/words.c
+	userland/desktop/libonline/control.c userland/desktop/libonline/words.c userland/desktop/libonline/detail.c
 compile oljson "-O1 -g -std=gnu11 -Wall -Werror -D_GNU_SOURCE -I$out/include -I." userland/desktop/libonline/json.c
 compile mjson "-O1 -g -std=gnu11 -Wall -Werror -D_GNU_SOURCE -I$out/include -I." userland/desktop/mediastorage/json.c
 compile pic "$base" \
@@ -80,7 +80,7 @@ compile pic "$base" \
 se_flags="-O1 -g -std=gnu89 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format-truncation -D_GNU_SOURCE -I$out/include -I$src -I. ${EXTRA_CFLAGS:-}"
 for file in $src/*.c; do
 	case $(basename "$file") in
-	main.c|window.c|present.c|menu.c|titlebar.c|glass.c|network.c|cloud-sync-none.c|cloud-leave-none.c) continue ;;
+	main.c|window.c|present.c|menu.c|titlebar.c|glass.c|network.c|cloud-sync-none.c|cloud-leave-none.c|cloud-files-none.c) continue ;;
 	esac
 	compile se "$se_flags" "$file"
 done

@@ -1524,6 +1524,7 @@ I	PresentationConnectionCloseEvent	Event	2	new
 I	PresentationConnectionList	EventTarget	0	illegal
 I	PresentationReceiver	Object	0	illegal
 I	PresentationRequest	EventTarget	1	new
+I	PromiseRejectionEvent	Event	2	new
 I	Serial	EventTarget	0	illegal
 I	SerialPort	EventTarget	0	illegal
 I	SpeechRecognitionPhrase	Object	1	new
@@ -3350,6 +3351,9 @@ P	PresentationRequest	getAvailability	op	0	-
 P	PresentationRequest	reconnect	op	1	-
 P	PresentationRequest	start	op	0	-
 P	PresentationRequest	constructor	op	1	-
+P	PromiseRejectionEvent	promise	attr	-	Promise<any>
+P	PromiseRejectionEvent	reason	attr	-	any
+P	PromiseRejectionEvent	constructor	op	2	-
 P	Serial	onconnect	attr-rw	-	EventHandler
 P	Serial	ondisconnect	attr-rw	-	EventHandler
 P	Serial	getPorts	op	0	-
