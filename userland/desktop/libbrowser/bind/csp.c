@@ -1893,15 +1893,34 @@ bind_csp_compile_strings(
 	struct wb_units units;
 	struct wb_buffer directive;
 	struct wb_buffer message;
+	vm_value kept;
+	size_t mark;
+	int function;
 	int allowed;
 	int error;
-
-	UNUSED_PARAMETER(how);
 
 	/* A realm with no window, or a window under no policy, makes code of any string. */
 	window = realm->host;
 	if (window == NULL || window->csp_count == 0)
 		return 0;
+
+	/* A document that requires trusted values judges the string first. */
+	if (window->trusted_required && (how & VM_COMPILE_TRUSTED) == 0U) {
+		function = (how & VM_COMPILE_FUNCTION) != 0U;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &kept);
+		kept = vm_value_cell(source);
+		error = bind_trusted_compile(realm, window->document, source, function);
+		source = (const struct vm_string *)vm_value_as_cell(kept);
+		vm_pin_leave(realm->heap, mark);
+		if (error != 0)
+			return error;
+
+		/* The default policy's script may have taken the window away. */
+		window = realm->host;
+		if (window == NULL || window->csp_count == 0)
+			return 0;
+	}
 
 	/* The source's characters, which the sample and the hashes read. */
 	wb_units_init(&units);

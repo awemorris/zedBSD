@@ -42,13 +42,6 @@ enum trusted_namespace {
 	TRUSTED_NAMESPACE_OTHER
 };
 
-/* Why a sink's value was given no string by the default policy, which the message of a refusal says. */
-enum trusted_refusal {
-	TRUSTED_NO_POLICY,
-	TRUSTED_NO_CALLBACK,
-	TRUSTED_CALLBACK_FAILED
-};
-
 /*
  * One attribute or property that takes a trusted value: the element's local
  * name and namespace, the member's name, whether it is a property, and the
@@ -73,6 +66,14 @@ struct trusted_value {
 	vm_value string;
 };
 
+/* The two sinks of a string that is made into code; eval words their refusal itself, so they have no message. */
+static const struct bind_trusted_sink trusted_eval_sink = {
+	BIND_TRUSTED_SCRIPT, "", "eval", 0
+};
+static const struct bind_trusted_sink trusted_function_sink = {
+	BIND_TRUSTED_SCRIPT, "", "Function", 0
+};
+
 /* The sinks the prelude judges, which it names. */
 static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
@@ -81,6 +82,9 @@ static const struct bind_trusted_sink trusted_named_sinks[] = {
 };
 
 static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
+static int trusted_ask_default(struct vm_realm *realm, struct bind_window *window, const struct bind_trusted_sink *sink, const vm_value *text, vm_value *returned);
+static size_t trusted_after_anonymous(const struct vm_string *source);
+static int trusted_violation(struct dom_document *document, const struct bind_trusted_sink *sink, vm_value returned, const vm_value *text, size_t skip, int *allowed, struct wb_buffer *requirement);
 static int trusted_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int trusted_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int trusted_attribute_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -387,6 +391,87 @@ bind_trusted_string(
 }
 
 /*
+ * Judges a string that eval or (with function) a Function constructor makes
+ * into code, for a document that requires trusted values.  A default policy
+ * may only give back the string as it was; a policy's exception, another
+ * string or no string refuses it (which a report-only policy lets through
+ * when the default gave no string).  Returns 0 to let the string be compiled,
+ * VM_THROWN with the EvalError thrown, or an error number.  It may run script.
+ */
+int
+bind_trusted_compile(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const struct vm_string *source,
+	int function)
+{
+	const struct bind_trusted_sink *sink;
+	struct bind_window *window;
+	struct wb_buffer requirement;
+	vm_value keeper;
+	vm_value text;
+	vm_value returned;
+	size_t skip;
+	size_t mark;
+	int is_string;
+	int equal;
+	int allowed;
+	int status;
+
+	/* A document with no window takes any string. */
+	window = bind_document_window(document);
+	if (window == NULL)
+		return 0;
+	sink = &trusted_eval_sink;
+	if (function)
+		sink = &trusted_function_sink;
+
+	/* The document and the strings live across the default policy's script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &keeper);
+	vm_pin_local(realm->heap, &text);
+	vm_pin_local(realm->heap, &returned);
+	keeper = vm_value_cell(&document->node.cell);
+	text = vm_value_cell(source);
+	wb_buffer_init(&requirement);
+
+	/* The default policy's own exception is not the one eval throws. */
+	status = trusted_ask_default(realm, window, sink, &text, &returned);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		goto refuse;
+	}
+	if (status != 0)
+		goto cleanup;
+
+	/* A string from the default policy must be the one it was given. */
+	is_string = vm_value_is_string(returned);
+	if (is_string) {
+		equal = vm_string_equal((const struct vm_string *)vm_value_as_cell(returned), (const struct vm_string *)vm_value_as_cell(text));
+		if (equal)
+			goto cleanup;
+		goto refuse;
+	}
+
+	/* The violation, whose sample of a function begins after its name; a report-only policy lets the string through. */
+	skip = 0;
+	if (function)
+		skip = trusted_after_anonymous((const struct vm_string *)vm_value_as_cell(text));
+	status = trusted_violation(document, sink, returned, &text, skip, &allowed, &requirement);
+	if (status != 0)
+		goto cleanup;
+	if (allowed)
+		goto cleanup;
+
+refuse:
+	status = vm_throw_error(realm, VM_ERROR_EVAL, "Evaluating a string as JavaScript violates this document's Trusted Type assignment requirements.");
+
+cleanup:
+	wb_buffer_release(&requirement);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
  * Judges a value that is no trusted value of the sink's kind: its string goes
  * to the window's default policy, and without a string from that, the
  * document's policies are told of the violation and may refuse it.  Returns 0
@@ -399,18 +484,12 @@ trusted_judge(
 	const struct bind_trusted_sink *sink,
 	vm_value *value)
 {
-	struct bind_csp_request request;
 	struct bind_window *window;
-	struct wb_units units;
 	struct wb_buffer requirement;
 	struct wb_buffer message;
-	enum trusted_refusal why;
-	const char *type;
-	vm_value arguments[3];
 	vm_value keeper;
 	vm_value text;
 	vm_value returned;
-	vm_value function;
 	size_t mark;
 	int is_string;
 	int allowed;
@@ -421,12 +500,7 @@ trusted_judge(
 	vm_pin_local(realm->heap, &keeper);
 	vm_pin_local(realm->heap, &text);
 	vm_pin_local(realm->heap, &returned);
-	arguments[0] = VM_VALUE_UNDEFINED;
-	arguments[1] = VM_VALUE_UNDEFINED;
-	arguments[2] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, arguments, 3U);
 	keeper = vm_value_cell(&document->node.cell);
-	wb_units_init(&units);
 	wb_buffer_init(&requirement);
 	wb_buffer_init(&message);
 
@@ -446,58 +520,19 @@ trusted_judge(
 	}
 
 	/* The default policy, when it has a callback of the kind, gives the string. */
-	why = TRUSTED_NO_POLICY;
-	if (window->trusted_default != NULL) {
-		arguments[0] = vm_value_int32(sink->kind);
-		arguments[1] = text;
-		status = bind_string(realm, sink->name, &arguments[2]);
-		if (status != 0)
-			goto cleanup;
-		function = vm_value_cell(window->trusted_default);
-		status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 3U, &returned);
-		if (status != 0)
-			goto cleanup;
-		is_string = vm_value_is_string(returned);
-		if (is_string) {
-			*value = returned;
-			goto cleanup;
-		}
-		why = TRUSTED_CALLBACK_FAILED;
-		if (returned == VM_VALUE_UNDEFINED)
-			why = TRUSTED_NO_CALLBACK;
-	}
-
-	/* What the document requires, which says why the default policy did not give it. */
-	type = trusted_kind_name(sink->kind);
-	if (why == TRUSTED_NO_POLICY)
-		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment.", type);
-	else if (why == TRUSTED_NO_CALLBACK)
-		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment and no 'default' policy for '%s' has been defined.", type, type);
-	else
-		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment and the 'default' policy failed to execute.", type);
+	status = trusted_ask_default(realm, window, sink, &text, &returned);
 	if (status != 0)
 		goto cleanup;
-
-	/* The policies are told of the violation and say whether it is refused; a frame the default policy removed refuses it. */
-	window = bind_document_window(document);
-	allowed = 0;
-	if (window != NULL) {
-		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(text), &units);
-		if (status != 0)
-			goto cleanup;
-		memset(&request, 0, sizeof(request));
-		request.kind = BIND_CSP_TRUSTED_SINK;
-		request.text = units.data;
-		request.text_length = units.length;
-		request.sink = sink->name;
-		request.requirement = wb_buffer_string(&requirement);
-		allowed = 1;
-		status = bind_csp_check(window, &request, &allowed, NULL);
-		if (status != 0)
-			goto cleanup;
+	is_string = vm_value_is_string(returned);
+	if (is_string) {
+		*value = returned;
+		goto cleanup;
 	}
 
-	/* A report-only policy lets the string through. */
+	/* The violation; a report-only policy lets the string through. */
+	status = trusted_violation(document, sink, returned, &text, 0U, &allowed, &requirement);
+	if (status != 0)
+		goto cleanup;
 	if (allowed) {
 		*value = text;
 		goto cleanup;
@@ -511,8 +546,141 @@ trusted_judge(
 cleanup:
 	wb_buffer_release(&message);
 	wb_buffer_release(&requirement);
-	wb_units_release(&units);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Asks a window's default policy for the string to use of a sink's text;
+ * without a default policy *returned is VM_VALUE_EMPTY.  text and returned are
+ * slots the caller has pinned.  Returns 0, VM_THROWN or an error number.
+ */
+static int
+trusted_ask_default(
+	struct vm_realm *realm,
+	struct bind_window *window,
+	const struct bind_trusted_sink *sink,
+	const vm_value *text,
+	vm_value *returned)
+{
+	vm_value arguments[3];
+	vm_value function;
+	size_t mark;
+	int status;
+
+	/* A window without a default policy gives nothing. */
+	*returned = VM_VALUE_EMPTY;
+	if (window->trusted_default == NULL)
+		return 0;
+
+	/* The callback of the sink's kind, told the string and the sink's name. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	arguments[0] = vm_value_int32(sink->kind);
+	arguments[1] = *text;
+	status = bind_string(realm, sink->name, &arguments[2]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	function = vm_value_cell(window->trusted_default);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 3U, returned);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Finds where the text of a function a constructor made ends its name, just
+ * after "anonymous", which comes within its first words; 0 when it is not
+ * there.
+ */
+static size_t
+trusted_after_anonymous(
+	const struct vm_string *source)
+{
+	static const char name[] = "anonymous";
+	size_t length;
+	size_t start;
+	size_t index;
+
+	/* The first place the word is found, past "(async function* " at most. */
+	length = sizeof(name) - 1U;
+	for (start = 0; start + length <= source->length && start < 32U; start++) {
+		for (index = 0; index < length; index++) {
+			if (vm_string_at(source, (uint32_t)(start + index)) != (uint16_t)name[index])
+				break;
+		}
+		if (index == length)
+			return start + length;
+	}
+
+	/* Succeeded in looking: there is no name to leave out. */
+	return 0;
+}
+
+/*
+ * Tells a document's policies that a sink was given a string it may not use,
+ * and reports in *allowed whether they let it through (a document that lost its
+ * window refuses).  returned is what the default policy gave instead (empty
+ * without one), which the requirement's words say; they are stored in
+ * requirement.  The sample leaves out the first skip units of text, which the
+ * caller has pinned.  Returns 0 or an error number.
+ */
+static int
+trusted_violation(
+	struct dom_document *document,
+	const struct bind_trusted_sink *sink,
+	vm_value returned,
+	const vm_value *text,
+	size_t skip,
+	int *allowed,
+	struct wb_buffer *requirement)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_units units;
+	const char *type;
+	int status;
+
+	/* What the document requires, which says why the default policy did not give it. */
+	*allowed = 0;
+	type = trusted_kind_name(sink->kind);
+	if (returned == VM_VALUE_EMPTY)
+		status = wb_buffer_printf(requirement, "This document requires '%s' assignment.", type);
+	else if (returned == VM_VALUE_UNDEFINED)
+		status = wb_buffer_printf(requirement, "This document requires '%s' assignment and no 'default' policy for '%s' has been defined.", type, type);
+	else
+		status = wb_buffer_printf(requirement, "This document requires '%s' assignment and the 'default' policy failed to execute.", type);
+	if (status != 0)
+		return status;
+
+	/* A frame the default policy removed has no window to ask, and refuses. */
+	window = bind_document_window(document);
+	if (window == NULL)
+		return 0;
+
+	/* The characters the sample is taken from. */
+	wb_units_init(&units);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(*text), &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The policies are told of the violation and say whether it is refused. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_TRUSTED_SINK;
+	request.text = units.data;
+	request.text_length = units.length;
+	if (skip != 0U && skip <= units.length) {
+		request.text = units.data + skip;
+		request.text_length = units.length - skip;
+	}
+	request.sink = sink->name;
+	request.requirement = wb_buffer_string(requirement);
+	*allowed = 1;
+	status = bind_csp_check(window, &request, allowed, NULL);
+	wb_units_release(&units);
+	return status;
 }
 
 /*
