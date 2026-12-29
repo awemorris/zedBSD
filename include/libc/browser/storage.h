@@ -7,7 +7,7 @@
 
 /*
  * The storage backend of the Web browser engine: what keeps cookies, the
- * HTTP cache and localStorage across runs of a program.
+ * HTTP cache, localStorage and IndexedDB across runs of a program.
  *
  * A program that wants the engine to remember anything gives an instance
  * of the engine (struct browser_instance of <browser/browser.h>) a table of
@@ -64,6 +64,7 @@ extern "C" {
 #define BROWSER_STORAGE_COOKIES		1U	/* cookies that have an expiry (persistent cookies) */
 #define BROWSER_STORAGE_CACHE		2U	/* responses of the HTTP cache */
 #define BROWSER_STORAGE_LOCAL		3U	/* one origin's localStorage area per record */
+#define BROWSER_STORAGE_INDEXED		4U	/* IndexedDB records */
 
 /*
  * Where a backend's read puts a record's bytes: the engine's buffer,
