@@ -14665,6 +14665,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "highlightRange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "surfacePrototype", 1, bind_surface_group_prototype, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "surfacePrototype", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);

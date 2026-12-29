@@ -1882,6 +1882,8 @@ void bind_highlights_release(struct bind_window *window);
 /* The script groups of the table (surface-group.c). */
 /* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */
 int bind_surface_group(struct bind_window *window, unsigned group, struct vm_object **object);
+/* The native that gives the prototype of the table's interface of a name (EINVAL for a name the table has not). */
+int bind_surface_group_prototype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* What the getters, the setters, the operations and the static operations of a member the group implements call. */
 int bind_surface_script_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_surface_script_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -121,17 +121,29 @@ R	InteractionContentfulPaint	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceLongAnimationFrameTiming	bind:BIND_PERFORMANCE_ENTRY
 R	PerformanceScriptTiming	bind:BIND_PERFORMANCE_ENTRY
 
+# CSSOM: the rules of @font-palette-values and @font-feature-values, whose members the script group "fontrules" gives
+# (bind/surface-js/fontrules.js); the prelude makes their objects when it reads a sheet.
+X	CSSFontPaletteValuesRule	lazy	illegal	wrap
+R	CSSFontPaletteValuesRule	global:CSSRule
+M	CSSFontPaletteValuesRule	name	script:fontrules
+M	CSSFontPaletteValuesRule	fontFamily	script:fontrules
+M	CSSFontPaletteValuesRule	basePalette	script:fontrules
+M	CSSFontPaletteValuesRule	overrideColors	script:fontrules
+X	CSSFontFeatureValuesRule	lazy	illegal	wrap
+R	CSSFontFeatureValuesRule	global:CSSRule
+M	CSSFontFeatureValuesRule	fontFamily	script:fontrules
+M	CSSFontFeatureValuesRule	annotation	script:fontrules
+M	CSSFontFeatureValuesRule	ornaments	script:fontrules
+M	CSSFontFeatureValuesRule	stylistic	script:fontrules
+M	CSSFontFeatureValuesRule	swash	script:fontrules
+M	CSSFontFeatureValuesRule	characterVariant	script:fontrules
+M	CSSFontFeatureValuesRule	styleset	script:fontrules
+
 # CSSOM: interfaces only; nothing in the page creates an object of them.
 X	CSSTransition	lazy	illegal	none
-X	CSSMarginRule	lazy	illegal	none
-X	CSSFontPaletteValuesRule	lazy	illegal	none
 X	CSSAnimation	lazy	illegal	none
-X	CSSFontFeatureValuesRule	lazy	illegal	none
 R	CSSTransition	global:Animation
-R	CSSMarginRule	global:CSSRule
-R	CSSFontPaletteValuesRule	global:CSSRule
 R	CSSAnimation	global:Animation
-R	CSSFontFeatureValuesRule	global:CSSRule
 
 # SVG value types: interfaces only; nothing in the page creates an object of them.
 X	SVGUnitTypes	lazy	illegal	none

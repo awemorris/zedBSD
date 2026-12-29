@@ -98,7 +98,7 @@ check('iterator-descriptor', (function () {
 
 // What a name of an interface made when first used is: a writable, configurable, not enumerable data property
 // that holds a function, which a name test finds without making anything.
-var NAMES = ['PerformanceTiming', 'SVGAngle', 'FileList', 'EventCounts', 'CSSMarginRule', 'PerformanceNavigationTiming'];
+var NAMES = ['PerformanceTiming', 'SVGAngle', 'FileList', 'EventCounts', 'CSSTransition', 'PerformanceNavigationTiming'];
 NAMES.forEach(function (name) {
   var d = getOwn(window, name);
   check('descriptor-' + name, d !== undefined && d.writable === true && d.enumerable === false && d.configurable === true &&
