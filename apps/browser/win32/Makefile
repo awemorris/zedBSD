@@ -55,6 +55,10 @@ WIN32_COMMON_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -MMD -MP \
 	-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE \
 	-I. -Iapps/keiland/include -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	-I$(MIKUSCAPE_WIN32_OBJ)/include
+# LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
+ifneq ($(LIBBROWSER_HEAP),old)
+WIN32_COMMON_CFLAGS += -DVM_HEAP_NEW=1
+endif
 WIN32_CFLAGS := $(WIN32_COMMON_CFLAGS) -Wno-unknown-warning-option -Wno-maybe-uninitialized -Werror
 WIN32_COMPAT_CFLAGS := $(WIN32_COMMON_CFLAGS)
 
@@ -402,10 +406,6 @@ $(LIBMEDIA_CORE_OBJECTS): | $(WIN32_VULKAN_HEADERS) $(WIN32_MEDIA_HEADER_COPIES)
 # Windows has no <sys/ioctl.h>, so the uapi headers use their own ioctl macros.
 $(LIBMEDIA_CORE_OBJECTS): WIN32_CFLAGS += -DKERN_UAPI_NATIVE
 
-# libbrowser's video layer names a GPU image's descriptor, so it reads the same <uapi/gpu.h> as libmedia.
-$(MIKUSCAPE_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: | $(WIN32_MEDIA_HEADER_COPIES)
-$(MIKUSCAPE_WIN32_OBJ)/userland/desktop/libbrowser/view/video.o: WIN32_CFLAGS += -DKERN_UAPI_NATIVE
-
 $(WIN32_TLS_OBJECTS): | $(WIN32_COMPAT_HEADER_COPIES)
 
 $(LIBKEILAND_WIN32_OBJECTS) $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILAND_WIN32_STUB_SOURCES)): | \
@@ -591,6 +591,13 @@ $(MIKUSCAPE_ABOUT_OBJECT): $(MIKUSCAPE_WIN32_OBJ)/build-commit
 $(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
 	@mkdir -p $(dir $@)
 	@printf '%s\n' '$(MIKUSCAPE_COMMIT)' > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+$(LIBBROWSER_CORE_OBJECTS) $(JIT_UNWIND_TEST_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/engine-heap
+$(MIKUSCAPE_WIN32_OBJ)/engine-heap: FORCE
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),old,new)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 -include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \

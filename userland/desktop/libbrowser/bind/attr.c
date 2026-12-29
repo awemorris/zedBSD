@@ -396,6 +396,8 @@ bind_set_attribute_ns(
 	struct vm_string *value;
 	struct vm_string *prefix;
 	struct vm_string *local;
+	struct vm_string *fixed_prefix;
+	struct vm_string *fixed_local;
 	struct vm_cell *roots[5];
 	vm_value given;
 	unsigned registered;
@@ -445,12 +447,26 @@ bind_set_attribute_ns(
 	status = bind_validate_and_extract(realm, uri, qualified, 2, &prefix, &local);
 	if (status != 0)
 		goto cleanup;
-	if (prefix != NULL)
-		roots[3] = &prefix->cell;
-	roots[4] = &local->cell;
+
+	/* Keeps the extracted prefix and local name fixed across the DOM mutation. */
+	fixed_prefix = NULL;
+	if (prefix != NULL) {
+		fixed_prefix = vm_string_fix(realm->heap, vm_value_cell(prefix));
+		if (fixed_prefix == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[3] = &fixed_prefix->cell;
+	}
+	fixed_local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (fixed_local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+	roots[4] = &fixed_local->cell;
 
 	/* The attribute is set, or added with the prefix. */
-	status = dom_element_set_attribute_uri(element, uri, prefix, local, value);
+	status = dom_element_set_attribute_uri(element, uri, fixed_prefix, fixed_local, value);
 
 cleanup:
 	/* No temporary root outlives this call. */
@@ -479,6 +495,8 @@ bind_remove_attribute_ns(
 	struct dom_element *element;
 	struct vm_string *uri;
 	struct vm_string *local;
+	struct vm_string *fixed_uri;
+	struct vm_string *fixed_local;
 	int status;
 
 	/* The element, the namespace and the local name. */
@@ -490,8 +508,19 @@ bind_remove_attribute_ns(
 	if (status != 0)
 		return status;
 
+	/* Ensures both names stay fixed across attribute removal and mutation observers. */
+	fixed_uri = NULL;
+	if (uri != NULL) {
+		fixed_uri = vm_string_fix(realm->heap, vm_value_cell(uri));
+		if (fixed_uri == NULL)
+			return ENOMEM;
+	}
+	fixed_local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (fixed_local == NULL)
+		return ENOMEM;
+
 	/* The attribute goes, if the element has it. */
-	status = dom_element_remove_attribute_uri(element, uri, local);
+	status = dom_element_remove_attribute_uri(element, fixed_uri, fixed_local);
 	if (status != 0)
 		return status;
 
@@ -831,11 +860,10 @@ attr_qualified(
 	struct vm_string **qualified)
 {
 	struct vm_string *prefix;
-	struct vm_string *colon;
 	struct vm_string *joined;
-	struct vm_cell *roots[2];
+	struct wb_units units;
 	const char *fixed;
-	unsigned registered;
+	size_t index;
 	int status;
 
 	/* The prefix the attribute is written with, if any. */
@@ -847,52 +875,37 @@ attr_qualified(
 		return 0;
 	}
 
-	/* The built-in prefixes are atoms. */
-	if (fixed != NULL) {
-		prefix = vm_atom_from_ascii(heap, fixed);
-		if (prefix == NULL)
-			return ENOMEM;
-	}
-
-	/* The prefix, the colon and the local name are joined. */
-	registered = 0U;
-	roots[0] = &prefix->cell;
-	roots[1] = NULL;
-	status = vm_heap_add_root(heap, &roots[0]);
-	if (status != 0)
-		return status;
-	registered++;
-	colon = vm_atom_from_ascii(heap, ":");
-	if (colon == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[1] = &colon->cell;
-	status = vm_heap_add_root(heap, &roots[1]);
-	if (status != 0)
-		goto cleanup;
-	registered++;
-	joined = vm_string_concat(heap, prefix, colon);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[0] = &joined->cell;
-	joined = vm_string_concat(heap, joined, attribute->name);
-	if (joined == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	*qualified = joined;
+	/* Joins the prefix, the colon and the local name in UTF-16 storage. */
+	wb_units_init(&units);
 	status = 0;
-
-cleanup:
-	/* No temporary root outlives this call. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root(heap, &roots[registered]);
+	if (fixed != NULL) {
+		/* Appends each ASCII byte of the built-in prefix. */
+		for (index = 0; fixed[index] != '\0'; index++) {
+			status = wb_units_append_code_point(&units, (unsigned char)fixed[index]);
+			if (status != 0)
+				break;
+		}
+	} else {
+		status = vm_string_append_units(prefix, &units);
 	}
-	return status;
+	if (status == 0)
+		status = wb_units_append_code_point(&units, ':');
+	if (status == 0)
+		status = vm_string_append_units(attribute->name, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* Allocates a fixed string from the assembled qualified name. */
+	joined = vm_string_fixed_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (joined == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the caller receives the qualified name. */
+	*qualified = joined;
+	return 0;
 }
 
 /* Finds the element a method was called on. */
@@ -1135,52 +1148,60 @@ map_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct vm_heap *heap;
 	struct dom_element *element;
 	struct dom_attribute *record;
 	struct vm_string *name;
+	vm_value object_value;
 	uint32_t index;
 	uint32_t attributes;
+	size_t mark;
 	int visible;
 	int status;
 
 	/* An index takes precedence; a missing one never falls through to the names. */
-	element = (struct dom_element *)vm_value_as_cell(vm_object_now(object)->internal);
+	object = vm_object_now(object);
+	element = (struct dom_element *)vm_value_as_cell(object->internal);
+	heap = element->node.document->heap;
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
 	attributes = VM_PROPERTY_CONFIGURABLE;
 	if (bind_legacy_index_key(key, &index)) {
 		if ((size_t)index >= element->attribute_count)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 		record = &element->attributes[index];
 		attributes |= VM_PROPERTY_ENUMERABLE;
 	} else {
 		/* Symbols and other keys are ordinary expandos. */
 		if (!vm_value_is_string(key))
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 		name = (struct vm_string *)vm_value_as_cell(key);
 		if (name->length == 0)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 
 		/* The first attribute whose qualified name this is (an HTML element folds the key's case). */
 		record = dom_element_find_attribute_qualified(element, name,
 		    element->ns == DOM_NS_HTML && element->node.document->content == DOM_CONTENT_HTML);
 		if (record == NULL)
-			return 0;
+			return vm_pin_return(heap, mark, 0);
 
 		/* A property of the object or its prototypes hides the name. */
-		visible = bind_legacy_name_visible(element->node.document->heap, object, key);
+		visible = bind_legacy_name_visible(heap, vm_object_of(object_value), key);
 		if (visible <= 0)
-			return visible;
+			return vm_pin_return(heap, mark, visible);
 	}
 
 	/* The Attr and its object. */
 	status = attr_wrap_record(NULL, element, record, NULL, &property->temporary);
 	if (status != 0)
-		return -status;
-	property->holder = object;
+		return vm_pin_return(heap, mark, -status);
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = attributes;
 
 	/* Succeeded: the descriptor owns its value until the caller consumes it. */
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the attributes, then their qualified names. */

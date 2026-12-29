@@ -45,6 +45,8 @@
  * chunk (vm/heap-space.c, vm/heap-fixed.c).
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-system.h"
 
@@ -935,3 +937,5 @@ region_chunks_release(
 		chunk = next;
 	}
 }
+
+#endif

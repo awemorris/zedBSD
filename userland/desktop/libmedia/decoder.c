@@ -800,6 +800,8 @@ media_decoder_gpu_status(
 
 #include "picture.h"
 
+_Static_assert(sizeof(struct gpu_image_descriptor) <= MEDIA_GPU_DESCRIPTION_MAX, "a kernel image description fits media_gpu_description");
+
 /*
  * Describes scanout image capability fd and Y/UV plane layout of a GPU picture.
  */
@@ -820,18 +822,27 @@ media_frame_gpu_scanout(
 int
 media_frame_gpu_scanout_image(
 	const struct media_frame *frame,
-	struct gpu_image_descriptor *image)
+	struct media_gpu_description *description)
 {
+	struct gpu_image_descriptor image;
 	int error;
 
+	/* Leaves the output empty until a description is copied. */
+	if (description != NULL)
+		memset(description, 0, sizeof(*description));
+
 	/* A back end without GPU pictures has no capability to describe. */
-	if (frame == NULL || frame->ops->picture_gpu == NULL || image == NULL)
+	if (frame == NULL || frame->ops->picture_gpu == NULL || description == NULL)
 		return ENOTSUP;
 
 	/* The kernel's description. */
-	error = media_picture_gpu_scanout_image(frame->picture, image);
+	error = media_picture_gpu_scanout_image(frame->picture, &image);
 	if (error != 0)
 		return error;
+
+	/* Hands the kernel's bytes on unchanged. */
+	memcpy(description->data, &image, sizeof(image));
+	description->size = sizeof(image);
 
 	/* Succeeded: the description. */
 	return 0;

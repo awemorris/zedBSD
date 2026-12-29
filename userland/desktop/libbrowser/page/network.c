@@ -778,6 +778,8 @@ page_document_set_referrer(
 		document->referrer = vm_string_from_utf8(page->heap, wb_buffer_string(&text), text.length);
 		if (document->referrer == NULL)
 			error = ENOMEM;
+		else
+			dom_node_barrier(&document->node, document->referrer);
 	}
 	net_url_release(&target);
 	wb_buffer_release(&text);

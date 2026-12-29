@@ -3813,7 +3813,7 @@ csp_event_string(
 	return 0;
 }
 
-/* Marks the values an event has so far. */
+/* Visits the values an event has so far. */
 static void
 csp_event_trace(
 	struct vm_heap *heap,
@@ -3825,7 +3825,7 @@ csp_event_trace(
 	/* Each value made. */
 	event = context;
 	for (index = 0; index < event->filled; index++)
-		vm_heap_mark_value(heap, event->values[index]);
+		vm_heap_visit_value(heap, &event->values[index]);
 }
 
 /*

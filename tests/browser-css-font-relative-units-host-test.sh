@@ -4,7 +4,8 @@
 # font-size updates, root font-size self-reference, zoom, @media / matchMedia,
 # uppercase unit names, unknown unit rejection, and canvas font parsing.  ch is
 # the advance of the digit 0 of the element's font (as wide as zeros set in it);
-# ex and cap are the heights of that font's x and capitals.
+# ex and cap are the heights of that font's x and capitals; rex, rcap and rch
+# are those of the root element's font, while @media keeps ratios of them.
 # Last line: browser-css-font-relative-units-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-css-font-relative-units-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -76,6 +77,9 @@ html { font-size: 16px; }
 <div id="mq-bad"></div>
 <canvas id="cv" width="40" height="40"></canvas>
 <div style="font-size:100px"><div id="ref-ex" style="width:100ex"></div><div id="ref-cap" style="width:100cap"></div></div>
+<div style="font-family:initial;font-size:100px"><div id="ref-rex" style="width:100ex"></div><div id="ref-rcap" style="width:100cap"></div></div>
+<div style="font-family:initial;font-size:16px"><div id="ref-rch-16" style="width:10ch"></div></div>
+<div style="font-family:initial;font-size:25px"><div id="ref-rch-25" style="width:10ch"></div></div>
 <script>
 var failed = 0;
 function check(label, got, expected) {
@@ -100,6 +104,10 @@ function px(id, prop) {
 
 // The ex and cap of 1em of the page's font.
 var EX = px('ref-ex') / 10000, CAP = px('ref-cap') / 10000;
+// The rex and rcap of 1rem: the same of the root's font.  A zero's advance need
+// not grow exactly with the size, so ten rch are taken at each root size.
+var REX = px('ref-rex') / 10000, RCAP = px('ref-rcap') / 10000;
+var RCH16 = px('ref-rch-16'), RCH25 = px('ref-rch-25');
 
 // 1. CSS.supports (lowercase, uppercase, calc, unknown units).
 ['cap', 'rcap', 'rex', 'rch', 'ex', 'ch', 'CAP', 'RCAP', 'REX', 'RCH'].forEach(function (u) {
@@ -113,22 +121,22 @@ var EX = px('ref-ex') / 10000, CAP = px('ref-cap') / 10000;
 
 // 2. Declarations with root font-size 16px, element font-size 20px.
 checkNear('decl:cap', px('d-cap'), 200 * CAP);
-checkNear('decl:rcap', px('d-rcap'), 105.6);
-checkNear('decl:rex', px('d-rex'), 80.0);
-checkNear('decl:rch', px('d-rch'), 80.0);
+checkNear('decl:rcap', px('d-rcap'), 160 * RCAP);
+checkNear('decl:rex', px('d-rex'), 160 * REX);
+checkNear('decl:rch', px('d-rch'), RCH16);
 checkNear('decl:ex', px('d-ex'), 200 * EX);
 checkNear('decl:ch', px('d-ch'), document.getElementById('zeros').getBoundingClientRect().width);
 
 // 3. Uppercase declarations and unknown-unit fallback.
 checkNear('upper:CAP', px('d-upper', 'width'), 200 * CAP);
-checkNear('upper:RCAP', px('d-upper', 'height'), 105.6);
-checkNear('upper:REX', px('d-upper', 'marginLeft'), 80.0);
-checkNear('upper:RCH', px('d-upper', 'marginTop'), 80.0);
+checkNear('upper:RCAP', px('d-upper', 'height'), 160 * RCAP);
+checkNear('upper:REX', px('d-upper', 'marginLeft'), 160 * REX);
+checkNear('upper:RCH', px('d-upper', 'marginTop'), RCH16);
 checkNear('reject:decl', px('d-bad'), 42.0);
 
 // 4. Mixed calc() (lowercase and uppercase).
-checkNear('calc:mixed', px('d-calc'), 200 * CAP + 105.6 + 80.0 + 80.0 + 10.0);
-checkNear('calc:upper', px('d-calc-upper'), 200 * CAP + 105.6 + 80.0 + 80.0);
+checkNear('calc:mixed', px('d-calc'), 200 * CAP + 160 * RCAP + 160 * REX + RCH16 + 10.0);
+checkNear('calc:upper', px('d-calc-upper'), 200 * CAP + 160 * RCAP + 160 * REX + RCH16);
 
 // 5. @media and matchMedia (viewport width 400px, root font-size 16px -> 1rcap=10.56, 1rex=8).
 checkNear('media:30rcap-match', px('mq-rcap-pass'), 100.0);
@@ -143,19 +151,19 @@ check('matchMedia:40rex', matchMedia('(min-width: 40rex)').matches, true);
 check('matchMedia:60rex', matchMedia('(min-width: 60rex)').matches, false);
 check('matchMedia:10foo', matchMedia('(min-width: 10foo)').matches, false);
 
-// 6. Zoom parity: cap matches ex ratio, rcap/rex match rem ratio.
+// 6. Zoom parity: cap to ex keeps the font's ratio, rcap and rex to rem the root font's.
 checkNear('zoom:cap-vs-ex', px('z-cap') / px('z-ex'), CAP / EX);
-checkNear('zoom:rcap-vs-rem', px('z-rcap') / px('z-rem'), 0.66);
-checkNear('zoom:rex-vs-rem', px('z-rex') / px('z-rem'), 0.5);
+checkNear('zoom:rcap-vs-rem', px('z-rcap') / px('z-rem'), RCAP);
+checkNear('zoom:rex-vs-rem', px('z-rex') / px('z-rem'), REX);
 
 // 7. Root font-size change recalculates rcap/rex/rch and calc(), keeps cap/ex.
 document.documentElement.style.fontSize = '25px';
-checkNear('root-update:rcap', px('d-rcap'), 165.0);
-checkNear('root-update:rex', px('d-rex'), 125.0);
-checkNear('root-update:rch', px('d-rch'), 125.0);
+checkNear('root-update:rcap', px('d-rcap'), 250 * RCAP);
+checkNear('root-update:rex', px('d-rex'), 250 * REX);
+checkNear('root-update:rch', px('d-rch'), RCH25);
 checkNear('root-update:cap-unchanged', px('d-cap'), 200 * CAP);
 checkNear('root-update:ex-unchanged', px('d-ex'), 200 * EX);
-checkNear('root-update:calc', px('d-calc'), 200 * CAP + 165.0 + 125.0 + 125.0 + 10.0);
+checkNear('root-update:calc', px('d-calc'), 200 * CAP + 250 * RCAP + 250 * REX + RCH25 + 10.0);
 
 // 8. Root font-size itself using rex / rcap resolves against initial 16px (like rem).
 document.documentElement.style.fontSize = '2rex';

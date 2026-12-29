@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		15
+#define BROWSER_API_VERSION		18
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -703,6 +703,34 @@ struct browser_clipboard_request {
 	size_t limit;
 };
 
+/* What the choose_file callback is asked (struct browser_file_request's operation). */
+enum browser_file_operation {
+	/* Let the person choose a file to give the page (more than one when multiple is set and the program can). */
+	BROWSER_FILE_OPEN,
+	/* Let the person choose a folder, whose files are given: the answer is the folder's path. */
+	BROWSER_FILE_FOLDER,
+	/* The request of that number is over without its answer (the page went away); this is not answered. */
+	BROWSER_FILE_CANCEL
+};
+
+/*
+ * A page's request for the person's files (an <input type=file> was
+ * pressed).  Every pointer is valid during the call only.
+ *
+ * - id: the request's number, which its answer names (never 0).  A view has
+ *   one request out at a time.
+ * - multiple: nonzero when the page takes more than one file.
+ * - extensions: the file name extensions the page would like, in lower case
+ *   without their dots, separated by spaces ("png jpg"); NULL for any file.
+ *   It is a hint: the person may choose any other file.
+ */
+struct browser_file_request {
+	uint64_t id;
+	enum browser_file_operation operation;
+	int multiple;
+	const char *extensions;
+};
+
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
@@ -782,6 +810,11 @@ struct browser_clipboard_request {
  *   pointer is (a BROWSER_DRAG_*), after browser_view_drag_over; in a view
  *   of its own threads, only when it changed.  (BROWSER_API_VERSION 15: the
  *   callbacks gained drag_answer.)
+ * - choose_file: a page asks for the person's files (see struct
+ *   browser_file_request): the program answers with
+ *   browser_view_files_answer, from inside the callback or later.  NULL:
+ *   pressing a file input does nothing.  (BROWSER_API_VERSION 18: the
+ *   callbacks gained choose_file.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -807,6 +840,7 @@ struct browser_callbacks {
 	void (*focus_left)(void *context, struct browser_view *view, int backward);
 	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
+	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
 };
 
 /*
@@ -1167,6 +1201,17 @@ int browser_view_request_image(struct browser_view *view, float x, float y);
  * are unchanged but for the callbacks' new member (BROWSER_API_VERSION 6).
  */
 int browser_view_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
+
+/*
+ * Answers a request of the choose_file callback: id is the request's
+ * number, paths the count absolute paths chosen (the folder's alone for a
+ * BROWSER_FILE_FOLDER), copied; count 0 says that the person cancelled.  The
+ * page reads the files, and learns no more of a path than the file's name.
+ * In a view of its own threads the answer is queued and returns at once.
+ * Reports 0, ENOENT for a number the view does not wait for, EINVAL (count
+ * is not 0 and a path is NULL or not absolute), or ENOMEM.
+ */
+int browser_view_files_answer(struct browser_view *view, uint64_t id, const char *const *paths, size_t count);
 
 /*
  * Answers a request of the clipboard callback, on the program's thread: id

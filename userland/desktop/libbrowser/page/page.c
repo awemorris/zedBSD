@@ -588,7 +588,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 
@@ -961,6 +969,9 @@ page_destroy(
 	/* A document that stays in a shared heap keeps its URL as its own record. */
 	if (page->shared != NULL)
 		page_record_url(page);
+
+	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
+	page_files_abandon(page);
 
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
@@ -4740,6 +4751,12 @@ page_layout_work(
 		if (error != 0)
 			return error;
 	}
+
+	/*
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
+	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 */
+	page_box_index_release(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {

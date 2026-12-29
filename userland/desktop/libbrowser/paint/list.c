@@ -214,6 +214,19 @@ struct list_control_colors {
 	uint32_t row_active_text;
 };
 
+/* The colors of a file input's button: its ground, its frame and its label. */
+struct list_file_colors {
+	uint32_t ground;
+	uint32_t frame;
+	uint32_t label;
+};
+
+/* Those colors in the light and in the dark scheme, then the same ones disabled (at three tenths of their alpha). */
+static const struct list_file_colors list_file_palette[2][2] = {
+	{ { 0xffefefefU, 0xff767676U, 0xff000000U }, { 0xff6b6b6bU, 0xff6b6b6bU, 0xffffffffU } },
+	{ { 0x4defefefU, 0x4d767676U, 0x4d101010U }, { 0x4d6b6b6bU, 0x4d6b6b6bU, 0x4dffffffU } }
+};
+
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
 	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
@@ -681,6 +694,8 @@ static void list_suggest_indicator(struct list_walk *walk, const struct layout_b
     struct list_area *content);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static int list_file(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static void list_file_text(struct list_walk *walk, const struct text_font *font, const struct wb_units *units, int rtl, uint32_t color, layout_unit x, layout_unit baseline);
 static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static void list_clock_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
@@ -9819,6 +9834,7 @@ list_control_text(
 	int grounded;
 	int blocked;
 	int hinted;
+	int drawn;
 	int empty;
 	int rtl;
 	int error;
@@ -9850,6 +9866,13 @@ list_control_text(
 	if (box->control == DOM_CONTROL_TEXT) {
 		input_type = list_datetime(walk, box, element, &content, &font, list_control_color(box->style));
 		if (input_type != 0)
+			return;
+	}
+
+	/* A file input draws its button and what is chosen. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		drawn = list_file(walk, box, element, &content, &font, list_control_color(box->style));
+		if (drawn != 0)
 			return;
 	}
 
@@ -10375,6 +10398,109 @@ list_datetime(
 
 	/* Succeeded: the input is drawn. */
 	return 1;
+}
+
+/*
+ * Draws a file input: its button with its label, and beside it the chosen
+ * file's name or the words for none, all cut to the content box.  Returns 0
+ * when the box is not a file input (it is then drawn as a text field), and 1
+ * when it is drawn.
+ */
+static int
+list_file(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content,
+	const struct text_font *font,
+	uint32_t color)
+{
+	const struct list_file_colors *colors;
+	struct layout_file file;
+	layout_unit left;
+	layout_unit baseline;
+	layout_unit pixel;
+	int disabled;
+	int dark;
+	int pixels;
+	int rtl;
+	int error;
+
+	/* Where the layout puts everything. */
+	error = layout_control_file(walk->source != NULL ? walk->source : walk->tree, walk->text, box, &file);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0) {
+		walk->error = error;
+		return 1;
+	}
+
+	/* The button's colors, by the scheme and whether the input can be used. */
+	disabled = dom_element_disabled(element);
+	if (disabled != 0)
+		disabled = 1;
+	dark = 0;
+	if (box->style->scheme_dark)
+		dark = 1;
+	colors = &list_file_palette[disabled][dark];
+
+	/* The frame is a whole number of pixels, one at least, at the box's zoom. */
+	pixels = (int)box->style->zoom_eff;
+	if (pixels < 1)
+		pixels = 1;
+	pixel = (layout_unit)pixels * LAYOUT_UNIT;
+
+	/* Nothing shows past the content box. */
+	list_clip_rect(walk, content);
+
+	/* The button's ground, then its frame: the top and bottom whole, the sides between them. */
+	left = content->x + file.button_x;
+	list_rect(walk, left, content->y, file.button_width, file.button_height, colors->ground);
+	list_rect(walk, left, content->y, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + file.button_height - pixel, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+	list_rect(walk, left + file.button_width - pixel, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+
+	/* The label on the button and the name beside it, on one baseline. */
+	rtl = 0;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		rtl = 1;
+	baseline = content->y + file.baseline;
+	list_file_text(walk, font, &file.label, rtl, colors->label, content->x + file.label_x, baseline);
+	list_file_text(walk, font, &file.shown, rtl, color, content->x + file.shown_x, baseline);
+	list_unclip(walk);
+	layout_file_release(&file);
+
+	/* Succeeded: the input is drawn. */
+	return 1;
+}
+
+/* Draws one text of a file input at a place, its runs in the order they show for the input's direction. */
+static void
+list_file_text(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct wb_units *units,
+	int rtl,
+	uint32_t color,
+	layout_unit x,
+	layout_unit baseline)
+{
+	struct layout_units_line ordered;
+	int error;
+
+	/* Nothing to add after an error. */
+	if (walk->error != 0)
+		return;
+
+	/* The runs of the line, then their glyphs. */
+	error = layout_units_line_begin(&ordered, walk->text, font, units->data, units->length, 0, units->length, rtl);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	list_units_line(walk, &ordered, color, x, baseline);
+	layout_units_line_end(&ordered);
 }
 
 /* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */

@@ -149,8 +149,7 @@ vm_jit_put_prop(
 				plain = vm_cache_plain(object);
 				if (plain && object->kind != VM_KIND_TYPED_ARRAY && (object->flags & VM_OBJECT_ARRAY) == 0U) {
 					value = regs[source];
-					*vm_cache_slot(object, cache) = value;
-					vm_heap_barrier_value(run->realm->heap, &object->cell, value);
+					vm_write(run->realm->heap, object, vm_cache_slot(object, cache), value);
 					return 0;
 				}
 			}
@@ -239,16 +238,14 @@ vm_jit_put_global(
 			place = vm_cache_slot(lexicals, cache);
 			if (*place != VM_VALUE_EMPTY) {
 				value = regs[operands];
-				*place = value;
-				vm_heap_barrier_value(run->realm->heap, &lexicals->cell, value);
+				vm_write(run->realm->heap, lexicals, place, value);
 				return 0;
 			}
 		} else if (cache->depth == 0U && global->shape == cache->shapes[1]) {
 			plain = vm_cache_global_plain(global);
 			if (plain) {
 				value = regs[operands];
-				*vm_cache_slot(global, cache) = value;
-				vm_heap_barrier_value(run->realm->heap, &global->cell, value);
+				vm_write(run->realm->heap, global, vm_cache_slot(global, cache), value);
 				return 0;
 			}
 		}

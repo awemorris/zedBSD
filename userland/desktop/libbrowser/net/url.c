@@ -29,9 +29,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__linux__)
-#include <sys/utsname.h>
-#endif
 
 /* The end of the input, as the parser's current character. */
 #define URL_EOF			(-1)
@@ -902,25 +899,19 @@ net_agent_platform_version(
 	char *out,
 	size_t size)
 {
-	out[0] = '\0';
-#if defined(__linux__)
-	{
-		struct utsname name;
-		int major;
-		int minor;
-		int patch;
-		int found;
+	int error;
 
-		if (uname(&name) == 0) {
-			patch = 0;
-			found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
-			if (found >= 2)
-				snprintf(out, size, "%d.%d.%d", major, minor, patch);
-		}
-	}
-#else
-	snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
-#endif
+	/* Refuses a call with no room for even an empty string. */
+	if (out == NULL || size == 0U)
+		return;
+
+	/* Leaves an empty string if the operating system fails to report a release. */
+	out[0] = '\0';
+
+	/* Asks the OS layer for a Linux kernel release number. */
+	error = wb_os_system_release(out, size);
+	if (error == ENOTSUP)
+		snprintf(out, size, "%s", WB_AGENT_PLATFORM_VERSION);
 }
 
 /*

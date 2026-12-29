@@ -50,11 +50,21 @@ struct range_point {
 /* Each native range retains its creator Document and both endpoint graphs without a raw realm. */
 struct range_state {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct dom_document *document;
 	struct range_point start;
 	struct range_point end;
 	struct dom_removal_subscription *subscription;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct range_state, cell) == offsetof(struct vm_native, cell),
+	       "range_state cell matches vm_native");
+_Static_assert(offsetof(struct range_state, native_object) == offsetof(struct vm_native, object),
+	       "range_state native_object matches vm_native");
+#endif
 
 /* One immutable contents interval refers only to source and destination graphs retained by callee roots. */
 struct range_clone_frame {
@@ -73,33 +83,42 @@ struct range_extract_frame {
 	struct dom_node *stop;
 };
 
+/* Fixed DOM nodes kept alive across allocations in one Range mutation or extraction. */
+struct range_node_roots {
+	struct dom_node *nodes[6];
+};
+
 static int range_surround(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_surround_native(struct vm_realm *realm, struct range_state *state, struct dom_node *parent, struct vm_cell **roots);
+static int range_surround_native(struct vm_realm *realm, struct range_state *state, struct dom_node *parent, struct range_node_roots *roots);
 static int range_surround_partial(struct vm_realm *realm, struct range_state *state);
 static int range_extract(struct vm_realm *realm, struct range_state *state, vm_value *fragment);
 static int range_extract_contents(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_extract_interval(struct vm_realm *realm, struct range_state *state, struct range_point start, struct range_point end, struct dom_node *output, struct vm_cell **roots);
+static int range_extract_interval(struct vm_realm *realm, struct range_state *state, struct range_point start, struct range_point end, struct dom_node *output, struct dom_node **pending);
 static int range_extract_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_extract_frame *frame);
 static int range_extract_collapse(struct range_state *state, struct range_point start, struct range_point end);
-static int range_extract_move(struct vm_realm *realm, struct dom_node *node, struct dom_node *output, struct vm_cell **pending);
+static int range_extract_move(struct vm_realm *realm, struct dom_node *node, struct dom_node *output, struct dom_node **pending);
 static int range_delete_contents(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_delete_apply(struct vm_realm *realm, struct range_state *state, struct vm_cell **roots);
+static int range_delete_apply(struct vm_realm *realm, struct range_state *state, struct dom_node **pending);
 static int range_delete_collect(struct range_point start, struct range_point end, struct wb_vector *nodes);
 static struct dom_node *range_after_subtree(struct dom_node *root, struct dom_node *node);
 static int range_clone_contents(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_clone_slice(struct vm_realm *realm, struct dom_node *source, uint32_t begin, uint32_t end, struct dom_node *output, struct vm_cell **pending);
+static int range_clone_slice(struct vm_realm *realm, struct dom_node *source, uint32_t begin, uint32_t end, struct dom_node *output, struct dom_node **pending);
 static int range_contained(struct dom_node *node, struct range_point start, struct range_point end);
-static int range_clone_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_clone_frame *frame, struct vm_cell **pending);
-static int range_clone_interval(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct vm_cell **pending);
+static int range_clone_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_clone_frame *frame, struct dom_node **pending);
+static int range_clone_interval(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct dom_node **pending);
 static void range_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void range_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void range_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int range_commit(struct range_state *state, struct range_point start, struct range_point end);
 static void range_text_split(void *context, struct dom_node *node, struct dom_node *created, uint32_t offset);
 static void range_repair_split(struct range_point *point, struct dom_node *node, struct dom_node *created, struct dom_node *parent, uint32_t offset);
 static void range_text_merge(void *context, struct dom_node *node, struct dom_node *merged, size_t offset);
 static void range_repair_merge(struct range_point *point, struct dom_node *node, struct dom_node *merged, struct dom_node *parent, size_t offset);
 static int range_insert(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_insert_native(struct vm_realm *realm, struct range_state *state, struct dom_node *node, struct vm_cell **roots);
+static int range_insert_native(struct vm_realm *realm, struct range_state *state, struct dom_node *node, struct range_node_roots *roots);
 static void range_removed(void *context, struct dom_node *node);
 static void range_inserted(void *context, struct dom_node *node);
 static void range_repair_insert(struct range_point *point, struct dom_node *node, struct dom_node *parent);
@@ -122,6 +141,7 @@ static int range_child_known(const struct range_point *point);
 static int range_precedes(const struct range_point *point, struct dom_node *node);
 static int range_compare(struct range_point left, struct range_point right);
 static void range_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
+static void range_nodes_visit(struct vm_visitor *visitor, void *context);
 static int range_startContainer(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_endContainer(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_startOffset(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -152,9 +172,24 @@ static int range_contextual_fragment(struct vm_realm *realm, vm_value receiver, 
 static int range_append_text(struct range_state *state, struct dom_character_data *text, struct wb_units *units);
 static struct dom_node *range_next_node(struct dom_node *root, struct dom_node *node);
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a live Range: owns one weak removal token
+ * until arbitrary-order finalization and never moves because the document's
+ * removal registry keeps the state's address as a weak context.
+ */
+static const struct vm_native_class range_class = {
+	{ "range-state", range_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	range_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* Each collectible native state owns one weak token until its arbitrary-order finalization. */
 /* Made old and never moved: the document's removal registry keeps the state's address as a weak context. */
 static const struct vm_cell_type range_type = { "range-state", range_trace, range_finalize, VM_CELL_PRETENURE };
+#endif
 
 /* Boundary core accessors are inherited by the concrete native Range interface. */
 static const struct bind_attribute abstract_range_attributes[] = {
@@ -241,8 +276,13 @@ bind_range_points(
 	if (object->kind != VM_KIND_PLATFORM || !actual)
 		return 0;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &range_class.cell)
+		return 0;
+#else
 	if (cell->type != &range_type)
 		return 0;
+#endif
 
 	/* The two points. */
 	state = (struct range_state *)cell;
@@ -304,8 +344,8 @@ range_surround(
 	struct range_state *state;
 	struct dom_node *parent;
 	struct dom_node *source;
-	struct vm_cell *roots[8];
-	unsigned index;
+	struct vm_cell *state_root;
+	struct range_node_roots node_roots;
 	int status;
 
 	/* Receiver branding precedes required typed argument conversion. */
@@ -329,27 +369,28 @@ range_surround(
 	if (parent->document->heap != realm->heap)
 		return EINVAL;
 
-	/* Slots zero through four satisfy the existing native Range insertion contract. */
+	/* Retains the Range state and all fixed DOM nodes across surround and insertion. */
 	source = range_root(state->start.node);
-	roots[0] = &state->cell;
-	roots[1] = &parent->cell;
-	roots[2] = &state->start.node->cell;
-	roots[3] = NULL;
-	roots[4] = NULL;
-	roots[5] = NULL;
-	roots[6] = NULL;
-	roots[7] = &source->cell;
-	for (index = 0; index < 8U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			range_unroot(realm->heap, roots, index);
-			return status;
-		}
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+	node_roots.nodes[0] = parent;
+	node_roots.nodes[1] = state->start.node;
+	node_roots.nodes[2] = NULL;
+	node_roots.nodes[3] = NULL;
+	node_roots.nodes[4] = NULL;
+	node_roots.nodes[5] = source;
+	status = vm_root_add(realm->heap, range_nodes_visit, &node_roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &state_root);
+		return status;
 	}
 
 	/* Output ownership stays separate from insertion scratch and current removed-child slots. */
-	status = range_surround_native(realm, state, parent, roots);
-	range_unroot(realm->heap, roots, 8);
+	status = range_surround_native(realm, state, parent, &node_roots);
+	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
 		return status;
 
@@ -363,7 +404,7 @@ range_surround_native(
 	struct vm_realm *realm,
 	struct range_state *state,
 	struct dom_node *parent,
-	struct vm_cell **roots)
+	struct range_node_roots *roots)
 {
 	struct dom_node *fragment;
 	vm_value extracted;
@@ -396,7 +437,7 @@ range_surround_native(
 		return vm_pin_return(realm->heap, mark, EINVAL);
 
 	/* The output remains alive even when insertion overwrites its reference and parent scratch roots. */
-	roots[5] = &fragment->cell;
+	roots->nodes[4] = fragment;
 
 	/* Clear ordinary children using real removal, frame retirement, weak repair and one owner notice. */
 	status = bind_replace_all(realm, parent, NULL);
@@ -404,7 +445,7 @@ range_surround_native(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* The current start may differ after extraction and clearing an ancestor parent. */
-	roots[2] = &state->start.node->cell;
+	roots->nodes[1] = state->start.node;
 	status = range_insert_native(realm, state, parent, roots);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
@@ -490,51 +531,56 @@ range_extract(
 	vm_value *result)
 {
 	struct dom_node *fragment;
-	struct vm_cell *roots[6];
+	struct vm_cell *state_root;
+	struct range_node_roots node_roots;
 	struct bind_window *window;
-	unsigned index;
 	int status;
 
 	/* Original endpoints survive collapse, and the complete source root owns unvisited nodes. */
-	roots[0] = &state->cell;
-	roots[1] = &state->start.node->cell;
-	roots[2] = &state->end.node->cell;
-	roots[3] = &range_root(state->start.node)->cell;
-	roots[4] = NULL;
-	roots[5] = NULL;
-	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			range_unroot(realm->heap, roots, index);
-			return status;
-		}
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+	node_roots.nodes[0] = state->start.node;
+	node_roots.nodes[1] = state->end.node;
+	node_roots.nodes[2] = range_root(state->start.node);
+	node_roots.nodes[3] = NULL;
+	node_roots.nodes[4] = NULL;
+	node_roots.nodes[5] = NULL;
+	status = vm_root_add(realm->heap, range_nodes_visit, &node_roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &state_root);
+		return status;
 	}
 
 	/* The actual current start owner, not Range creator or calling realm, owns the Fragment. */
 	fragment = dom_fragment_create(state->start.node->document);
 	if (fragment == NULL) {
-		range_unroot(realm->heap, roots, 6);
+		vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+		vm_heap_remove_root(realm->heap, &state_root);
 		return ENOMEM;
 	}
 
 	/* The output root owns all subsequent shells and moved native children. */
-	roots[4] = &fragment->cell;
+	node_roots.nodes[3] = fragment;
 
 	/* What leaves a template's contents stays of their inert document. */
 	if (bind_template_inert(state->start.node))
 		fragment->flags |= DOM_NODE_TEMPLATE_INERT;
 
 	/* Equivalent nested intervals transfer original identities into the rooted output graph. */
-	status = range_extract_interval(realm, state, state->start, state->end, fragment, roots);
+	status = range_extract_interval(realm, state, state->start, state->end, fragment, &node_roots.nodes[4]);
 	if (status != 0) {
-		range_unroot(realm->heap, roots, 6);
+		vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+		vm_heap_remove_root(realm->heap, &state_root);
 		return status;
 	}
 
 	/* Only a complete Fragment gets wrapped and published in the actual owner realm. */
 	window = bind_window_of(realm);
 	status = bind_wrap(window, fragment, result);
-	range_unroot(realm->heap, roots, 6);
+	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
 		return status;
 
@@ -550,7 +596,7 @@ range_extract_interval(
 	struct range_point start,
 	struct range_point end,
 	struct dom_node *output,
-	struct vm_cell **roots)
+	struct dom_node **pending)
 {
 	struct wb_vector frames;
 	struct range_extract_frame initial;
@@ -575,7 +621,7 @@ range_extract_interval(
 	        start.node->type == DOM_CDATA_SECTION ||
 	        start.node->type == DOM_PROCESSING_INSTRUCTION ||
 	        start.node->type == DOM_COMMENT)) {
-		status = range_clone_slice(realm, start.node, start.offset, end.offset, output, &roots[5]);
+		status = range_clone_slice(realm, start.node, start.offset, end.offset, output, pending);
 		if (status != 0)
 			return status;
 		status = bind_character_data_replace(start.node, start.offset, end.offset - start.offset, NULL, 0);
@@ -644,7 +690,7 @@ range_extract_interval(
 			    child->type == DOM_CDATA_SECTION ||
 			    child->type == DOM_PROCESSING_INSTRUCTION ||
 			    child->type == DOM_COMMENT) {
-				status = range_clone_slice(realm, child, child_start.offset, child_end.offset, frame->output, &roots[5]);
+				status = range_clone_slice(realm, child, child_start.offset, child_end.offset, frame->output, pending);
 				if (status != 0) {
 					wb_vector_release(&frames);
 					return status;
@@ -669,7 +715,7 @@ range_extract_interval(
 			}
 
 			/* The complete shell joins the output graph before its nested selected interval; a copied image starts loading. */
-			roots[5] = &copy->cell;
+			*pending = copy;
 			dom_append_child(frame->output, copy);
 			status = bind_images_adopted(copy);
 			if (status != 0) {
@@ -694,7 +740,7 @@ range_extract_interval(
 		}
 
 		/* Every remaining child inside the frozen interval was fully contained before earlier moves changed indexes. */
-		status = range_extract_move(realm, child, frame->output, &roots[5]);
+		status = range_extract_move(realm, child, frame->output, pending);
 		if (status != 0) {
 			wb_vector_release(&frames);
 			return status;
@@ -824,7 +870,7 @@ range_extract_move(
 	struct vm_realm *realm,
 	struct dom_node *node,
 	struct dom_node *output,
-	struct vm_cell **pending)
+	struct dom_node **pending)
 {
 	struct dom_node *parent;
 	struct bind_window *window;
@@ -836,7 +882,7 @@ range_extract_move(
 		return EINVAL;
 
 	/* The pending slot protects a detached node through frame teardown and record allocation. */
-	*pending = &node->cell;
+	*pending = node;
 	window = bind_window_of(realm);
 	if (parent->document->view != NULL)
 		window = parent->document->view;
@@ -862,8 +908,8 @@ range_delete_contents(
 	vm_value *result)
 {
 	struct range_state *state;
-	struct vm_cell *roots[5];
-	unsigned index;
+	struct vm_cell *state_root;
+	struct range_node_roots node_roots;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -875,22 +921,26 @@ range_delete_contents(
 		return status;
 
 	/* The original endpoint graphs and ordinary source root outlive live point collapse. */
-	roots[0] = &state->cell;
-	roots[1] = &state->start.node->cell;
-	roots[2] = &state->end.node->cell;
-	roots[3] = NULL;
-	roots[4] = &range_root(state->start.node)->cell;
-	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			range_unroot(realm->heap, roots, index);
-			return status;
-		}
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+	node_roots.nodes[0] = state->start.node;
+	node_roots.nodes[1] = state->end.node;
+	node_roots.nodes[2] = NULL;
+	node_roots.nodes[3] = range_root(state->start.node);
+	node_roots.nodes[4] = NULL;
+	node_roots.nodes[5] = NULL;
+	status = vm_root_add(realm->heap, range_nodes_visit, &node_roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &state_root);
+		return status;
 	}
 
 	/* Native removal and observer allocation run under callee-owned participants. */
-	status = range_delete_apply(realm, state, roots);
-	range_unroot(realm->heap, roots, 5);
+	status = range_delete_apply(realm, state, &node_roots.nodes[2]);
+	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
 		return status;
 
@@ -904,7 +954,7 @@ static int
 range_delete_apply(
 	struct vm_realm *realm,
 	struct range_state *state,
-	struct vm_cell **roots)
+	struct dom_node **pending)
 {
 	struct wb_vector nodes;
 	struct range_point start;
@@ -1020,7 +1070,7 @@ range_delete_apply(
 		}
 
 		/* The removed graph remains alive through iframe teardown and observer allocations. */
-		roots[3] = &node->cell;
+		*pending = node;
 		window = bind_window_of(realm);
 		if (parent->document->view != NULL)
 			window = parent->document->view;
@@ -1031,7 +1081,7 @@ range_delete_apply(
 		}
 
 		/* A complete observer record now owns any detached node it reports. */
-		roots[3] = NULL;
+		*pending = NULL;
 	}
 
 	/* Remove the original end prefix after contained children have detached. */
@@ -1132,9 +1182,9 @@ range_clone_contents(
 {
 	struct range_state *state;
 	struct dom_node *fragment;
-	struct vm_cell *roots[3];
+	struct vm_cell *state_root;
+	struct range_node_roots node_roots;
 	struct bind_window *window;
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -1146,29 +1196,36 @@ range_clone_contents(
 		return status;
 
 	/* State retains the complete original graph; output and pending copies retain new participants. */
-	roots[0] = &state->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			range_unroot(realm->heap, roots, index);
-			return status;
-		}
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+	node_roots.nodes[0] = NULL;
+	node_roots.nodes[1] = NULL;
+	node_roots.nodes[2] = NULL;
+	node_roots.nodes[3] = NULL;
+	node_roots.nodes[4] = NULL;
+	node_roots.nodes[5] = NULL;
+	status = vm_root_add(realm->heap, range_nodes_visit, &node_roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &state_root);
+		return status;
 	}
 
 	/* The actual current start Document supplies Fragment ownership independently of the creator. */
 	fragment = dom_fragment_create(state->start.node->document);
 	if (fragment == NULL) {
-		range_unroot(realm->heap, roots, 3);
+		vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+		vm_heap_remove_root(realm->heap, &state_root);
 		return ENOMEM;
 	}
 
 	/* Retain every copied shell and linked descendant before further allocation. */
-	roots[1] = &fragment->cell;
-	status = range_clone_interval(realm, state->start, state->end, fragment, &roots[2]);
+	node_roots.nodes[0] = fragment;
+	status = range_clone_interval(realm, state->start, state->end, fragment, &node_roots.nodes[1]);
 	if (status != 0) {
-		range_unroot(realm->heap, roots, 3);
+		vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+		vm_heap_remove_root(realm->heap, &state_root);
 		return status;
 	}
 
@@ -1177,14 +1234,16 @@ range_clone_contents(
 		fragment->flags |= DOM_NODE_TEMPLATE_INERT;
 	status = bind_images_adopted(fragment);
 	if (status != 0) {
-		range_unroot(realm->heap, roots, 3);
+		vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+		vm_heap_remove_root(realm->heap, &state_root);
 		return status;
 	}
 
 	/* Wrapping chooses the Fragment's actual owner and retains it through wrapper allocation. */
 	window = bind_window_of(realm);
 	status = bind_wrap(window, fragment, result);
-	range_unroot(realm->heap, roots, 3);
+	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
 		return status;
 
@@ -1200,7 +1259,7 @@ range_clone_slice(
 	uint32_t begin,
 	uint32_t end,
 	struct dom_node *output,
-	struct vm_cell **pending)
+	struct dom_node **pending)
 {
 	struct dom_node *copy;
 	int status;
@@ -1209,7 +1268,7 @@ range_clone_slice(
 	status = bind_clone_node(realm, source->document, source, 0, &copy);
 	if (status != 0)
 		return status;
-	*pending = &copy->cell;
+	*pending = copy;
 
 	/* Prefix deletion and retained suffix truncation do not allocate after copying. */
 	status = dom_text_replace(copy, 0, begin, NULL, 0);
@@ -1265,7 +1324,7 @@ range_clone_prepare(
 	struct range_point end,
 	struct dom_node *output,
 	struct range_clone_frame *frame,
-	struct vm_cell **pending)
+	struct dom_node **pending)
 {
 	struct dom_node *ancestor;
 	struct dom_node *child;
@@ -1322,7 +1381,7 @@ range_clone_interval(
 	struct range_point start,
 	struct range_point end,
 	struct dom_node *output,
-	struct vm_cell **pending)
+	struct dom_node **pending)
 {
 	struct wb_vector frames;
 	struct range_clone_frame initial;
@@ -1411,7 +1470,7 @@ range_clone_interval(
 			}
 
 			/* Output ownership protects the shell through preparation, allocation and subsequent descent. */
-			*pending = &copy->cell;
+			*pending = copy;
 			dom_append_child(frame->output, copy);
 			status = range_clone_prepare(realm, child_start, child_end, copy, &child_frame, pending);
 			if (status != 0) {
@@ -1440,7 +1499,7 @@ range_clone_interval(
 			}
 
 			/* Retain the complete deep copy before its native link joins the output graph. */
-			*pending = &copy->cell;
+			*pending = copy;
 			dom_append_child(frame->output, copy);
 		}
 	}
@@ -1760,9 +1819,12 @@ range_trace(
 
 	/* Each native endpoint can belong to an owner distinct from the range's original creator. */
 	state = (struct range_state *)cell;
-	vm_visit_fixed(visitor, &state->document->node.cell);
-	vm_visit_fixed(visitor, &state->start.node->cell);
-	vm_visit_fixed(visitor, &state->end.node->cell);
+	if (state->document != NULL)
+		vm_visit_fixed(visitor, &state->document->node.cell);
+	if (state->start.node != NULL)
+		vm_visit_fixed(visitor, &state->start.node->cell);
+	if (state->end.node != NULL)
+		vm_visit_fixed(visitor, &state->end.node->cell);
 	if (state->start.child != NULL)
 		vm_visit_fixed(visitor, &state->start.child->cell);
 	if (state->end.child != NULL)
@@ -1842,7 +1904,11 @@ range_create(
 	}
 
 	/* The initialized state becomes rooted before the wrapper allocation can collect. */
+#if VM_HEAP_NEW
+	state = (struct range_state *)(void *)vm_native_new(document->heap, &range_class, sizeof(*state));
+#else
 	state = vm_heap_alloc(document->heap, &range_type, sizeof(*state));
+#endif
 	if (state == NULL) {
 		range_unroot(realm->heap, roots, 2);
 		return vm_pin_return(realm->heap, mark, ENOMEM);
@@ -1940,7 +2006,11 @@ range_this(
 
 	/* A genuine Node or iterator cannot borrow native range accessors. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &range_class.cell) {
+#else
 	if (cell->type != &range_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -3058,6 +3128,26 @@ range_next_node(
 	return NULL;
 }
 
+#if VM_HEAP_NEW
+/* Releases only the independently owned C token without touching a possibly finalized Document. */
+static void
+range_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct range_state *state;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Unpublished allocation failures and fully constructed ranges share exact token cleanup. */
+	state = (struct range_state *)(void *)native;
+	dom_removal_unsubscribe(state->subscription);
+	state->subscription = NULL;
+
+	/* Succeeded: no weak Document callback can reach this reclaimed native state. */
+	return;
+}
+#else
 /* Releases only the independently owned C token without touching a possibly finalized Document. */
 static void
 range_finalize(
@@ -3076,6 +3166,7 @@ range_finalize(
 	/* Succeeded: no weak Document callback can reach this reclaimed native state. */
 	return;
 }
+#endif
 
 /* Inserts a typed native Node while retaining state and actual mutation participants through host GC. */
 static int
@@ -3088,8 +3179,8 @@ range_insert(
 {
 	struct range_state *state;
 	struct dom_node *node;
-	struct vm_cell *roots[5];
-	unsigned index;
+	struct vm_cell *state_root;
+	struct range_node_roots node_roots;
 	int status;
 
 	/* Genuine Range branding precedes required arguments and typed Node conversion. */
@@ -3114,22 +3205,26 @@ range_insert(
 		return EINVAL;
 
 	/* Native state and snapshots remain owned even after split or removal changes the current endpoints. */
-	roots[0] = &state->cell;
-	roots[1] = &node->cell;
-	roots[2] = &state->start.node->cell;
-	roots[3] = NULL;
-	roots[4] = NULL;
-	for (index = 0; index < 5U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			range_unroot(realm->heap, roots, index);
-			return status;
-		}
+	state_root = &state->cell;
+	status = vm_heap_add_root(realm->heap, &state_root);
+	if (status != 0)
+		return status;
+	node_roots.nodes[0] = node;
+	node_roots.nodes[1] = state->start.node;
+	node_roots.nodes[2] = NULL;
+	node_roots.nodes[3] = NULL;
+	node_roots.nodes[4] = NULL;
+	node_roots.nodes[5] = NULL;
+	status = vm_root_add(realm->heap, range_nodes_visit, &node_roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &state_root);
+		return status;
 	}
 
 	/* Shared actual DOM mutation hooks may collect without an outer VM receiver call frame. */
-	status = range_insert_native(realm, state, node, roots);
-	range_unroot(realm->heap, roots, 5);
+	status = range_insert_native(realm, state, node, &node_roots);
+	vm_root_remove(realm->heap, range_nodes_visit, &node_roots);
+	vm_heap_remove_root(realm->heap, &state_root);
 	if (status != 0)
 		return status;
 
@@ -3143,7 +3238,7 @@ range_insert_native(
 	struct vm_realm *realm,
 	struct range_state *state,
 	struct dom_node *node,
-	struct vm_cell **roots)
+	struct range_node_roots *roots)
 {
 	struct dom_node *container;
 	struct dom_node *reference;
@@ -3183,11 +3278,11 @@ range_insert_native(
 	parent = container;
 	if (reference != NULL) {
 		parent = reference->parent;
-		roots[3] = &reference->cell;
+		roots->nodes[2] = reference;
 	}
 
 	/* The actual parent remains alive even if split or removal changes all current endpoint containers. */
-	roots[4] = &parent->cell;
+	roots->nodes[3] = parent;
 
 	/* Whole pre-insertion validity must succeed before the original Text can be split. */
 	status = bind_validate_insert(realm, parent, node, reference);
@@ -3199,15 +3294,13 @@ range_insert_native(
 		status = bind_split_text(realm, container, state->start.offset, &reference);
 		if (status != 0)
 			return status;
-		roots[3] = &reference->cell;
+		roots->nodes[2] = reference;
 	}
 
 	/* Moving a node before itself uses its next sibling before original removal occurs. */
 	if (reference == node) {
 		reference = node->next;
-		roots[3] = NULL;
-		if (reference != NULL)
-			roots[3] = &reference->cell;
+		roots->nodes[2] = reference;
 	}
 
 	/* Checked adoption prepares destination ownership before original removal, then detaches exactly once. */
@@ -3888,4 +3981,19 @@ range_unroot(
 	/* Temporary slots retain nothing after normal, conversion or allocation-error exits. */
 	for (index = 0; index < count; index++)
 		vm_heap_remove_root(heap, &roots[index]);
+}
+
+/* Visits the fixed DOM nodes kept alive during a Range mutation or extraction. */
+static void
+range_nodes_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	struct range_node_roots *roots;
+	unsigned index;
+
+	/* Every slot holds either NULL or a fixed DOM node. */
+	roots = context;
+	for (index = 0; index < 6U; index++)
+		vm_visit_fixed(visitor, roots->nodes[index]);
 }

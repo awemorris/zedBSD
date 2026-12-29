@@ -205,6 +205,10 @@ MIKUSCAPE_LINUX_ENGINE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.
 MIKUSCAPE_LINUX_ENGINE_WARNINGS := $(if $(MIKUSCAPE_LINUX_CC_IS_CLANG),,-Wno-maybe-uninitialized)
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+# LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
+ifneq ($(LIBBROWSER_HEAP),old)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
+endif
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
 
 # The program; its entry sets the host's allocator up, then calls the one the POSIX systems share under another name.
@@ -226,6 +230,16 @@ $(MIKUSCAPE_LINUX_BUILD)/build-commit: MIKUSCAPE_LINUX_FORCE
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): $(MIKUSCAPE_LINUX_BUILD)/build-commit
 $(MIKUSCAPE_LINUX_ABOUT_OBJECT): private KEILAND_LINUX_CPPFLAGS += -DSHELL_BUILD_COMMIT=\"$(MIKUSCAPE_LINUX_COMMIT)\"
+
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+# A header beside the build's headers lets any host test compiled against them fail at compile time if its VM_HEAP_NEW disagrees.
+$(MIKUSCAPE_LINUX_BUILD)/engine-heap: MIKUSCAPE_LINUX_FORCE
+	@mkdir -p $(dir $@) $(MIKUSCAPE_LINUX_BUILD)/include
+	@printf '%s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),old,new)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+	@printf '#define VM_HEAP_BUILT_NEW %s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),0,1)' > $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp
+	@if cmp -s $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; then rm -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp; else mv -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; fi
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): $(MIKUSCAPE_LINUX_BUILD)/engine-heap
 
 $(eval $(call KEILAND_LINUX_DATA,share/browser/start.html,$(KEILAND_BROWSER_DIR)/data/start.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)/data/about.html))

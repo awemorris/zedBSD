@@ -855,6 +855,7 @@ svg_convert_units(
 	double from;
 	double to;
 	int current;
+	int readonly;
 	int unit;
 	int error;
 
@@ -870,6 +871,11 @@ svg_convert_units(
 		return error;
 	}
 
+	/* Records whether this wrapper is the read-only animVal before conversion can collect. */
+	readonly = 0;
+	if (vm_same_object_at(object, state->animation))
+		readonly = 1;
+
 	/* The unit, whose conversion may run a page's script, which the record lives through. */
 	root = &state->cell;
 	error = vm_heap_add_root(realm->heap, &root);
@@ -880,7 +886,7 @@ svg_convert_units(
 	number = 0;
 	current = 1;
 	error = svg_length_unit_argument(realm, args[0], &unit);
-	if (error == 0 && vm_same_object_at(object, state->animation))
+	if (error == 0 && readonly)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
@@ -928,6 +934,7 @@ svg_new_value(
 	struct vm_object *object;
 	struct vm_cell *root;
 	double number;
+	int readonly;
 	int unit;
 	int error;
 
@@ -943,6 +950,11 @@ svg_new_value(
 		return error;
 	}
 
+	/* Records whether this wrapper is the read-only animVal before conversion can collect. */
+	readonly = 0;
+	if (vm_same_object_at(object, state->animation))
+		readonly = 1;
+
 	/* The conversions, which may run a page's script, which the record lives through. */
 	root = &state->cell;
 	error = vm_heap_add_root(realm->heap, &root);
@@ -954,7 +966,7 @@ svg_new_value(
 	error = svg_length_unit_argument(realm, args[0], &unit);
 	if (error == 0)
 		error = svg_length_float_argument(realm, args[1], &number);
-	if (error == 0 && vm_same_object_at(object, state->animation))
+	if (error == 0 && readonly)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 	if (error == 0 && (unit < 1 || unit > SVG_LENGTH_UNIT_LAST))
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length unit is not one that can be set.");
@@ -1106,6 +1118,7 @@ svg_length_write(
 	double number;
 	double previous;
 	double factor;
+	int readonly;
 	int unit;
 	size_t mark;
 	int error;
@@ -1120,6 +1133,11 @@ svg_length_write(
 	error = svg_length_this(realm, receiver, 0, &state, &object);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
+
+	/* Records whether this wrapper is the read-only animVal before conversion can collect. */
+	readonly = 0;
+	if (vm_same_object_at(object, state->animation))
+		readonly = 1;
 
 	/* The record lives while a page's script converts the value. */
 	root = &state->cell;
@@ -1137,7 +1155,7 @@ svg_length_write(
 		error = svg_length_float_argument(realm, argument, &number);
 
 	/* The animVal length is read-only. */
-	if (error == 0 && vm_same_object_at(object, state->animation))
+	if (error == 0 && readonly)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG length is read-only.");
 
 	/* A string is one number with its unit; a function is not written this way. */

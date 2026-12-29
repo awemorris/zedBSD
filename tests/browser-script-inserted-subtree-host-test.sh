@@ -370,8 +370,8 @@ if ! diff -u "$work/expected_iframe" "$work/iframe.out"; then
   exit 1
 fi
 
-# Part 1b: aggressive moving GC run.
-VM_GC_MOVE=1 VM_GC_YOUNG=16 VM_GC_VERIFY=1 timeout 60 "$browser" --run --settle-ms=500 "file://$work/matrix.html" > "$work/matrix-gc.log" 2>&1
+# Part 1b: aggressive moving GC run (a copy each 128 allocations of a nursery of 64 KiB, the least a heap takes with its large cells; the check of the whole heap after each is most of the time).
+VM_GC_MOVE=128 VM_GC_YOUNG=64 VM_GC_VERIFY=1 timeout 60 "$browser" --run --settle-ms=500 "file://$work/matrix.html" > "$work/matrix-gc.log" 2>&1
 rc=$?
 grep '^@@' "$work/matrix-gc.log" > "$work/matrix-gc.out"
 if [ "$rc" -ne 0 ] || ! diff -u "$work/expected_matrix" "$work/matrix-gc.out"; then

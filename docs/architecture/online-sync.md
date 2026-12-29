@@ -318,6 +318,78 @@ modifying the underlying parser:
   clamping leap second `:60` to `59`, and rejecting timestamps without an
   offset.
 
+## Marks and pages
+
+Incremental synchronization (`sync.h`, `sync-core.c`, `sync.c`) keeps an
+opaque per-stream mark under `m/<stream>` and individual items under
+`i/<stream>/<id>` (percent-encoded for `%`, `/` and control bytes via
+`ol_key`, capped at 512 bytes).  Every stored item begins with a 12-byte
+header (`L` or `X`, 10-digit decimal generation, and `\n`).
+
+- **Atomic page commits**: each fetched page is committed in a single database
+  transaction alongside `m/<stream>` and optional `page.extra` keys under the
+  queue lock.  Empty pages with a `next` token continue; duplicate consecutive
+  `next` tokens, missing both `next` and `done`, or exceeding 10,000 pages
+  report `OL_BROKEN` without advancing the saved mark.  If a `next` cursor is
+  older than 24 hours, it is discarded back to `done` (or triggers a full sync
+  when no `done` exists).
+- **Full resync and sweep**: scope changes, missing marks, or `OL_MARK_GONE`
+  increment the stream generation strictly above both `m/<stream>` and all
+  existing `i/<stream>/` headers, keep prior items readable while paging in
+  `FULL` phase, and then delete stale-generation items in 1,000-item `SWEEP`
+  batches.  Items touched by waiting queue changes are preserved as `'X'`
+  placeholders until those changes settle or are discarded.  More than three
+  `OL_MARK_GONE` resets within 24 hours pause that stream for 6 hours.
+- **Page-versus-queue overlap**: if a page contains an item settled in the
+  queue after the page request began and its content differs from the store,
+  the page is discarded and refetched with the same mark up to three times; on
+  the fourth overlap the page is committed and `*again` is set to 1.  While
+  any queue change is in flight, committed/deleted page item keys are tracked
+  in memory so queue completion skips overwriting newer service state.
+
+## Waiting changes
+
+Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
+(20-digit zero-padded sequence) with monotonic sequence numbers tracked in
+`n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
+older queued changes finish), created-object ID mappings in `a/<new-UUID>`,
+and kind-owned multi-step send checkpoints in `k/send/<uuid>`.
+
+- **Application spool (`incoming/`)**: applications write optional `.data`
+  then `.json` atomically (`temp -> fsync -> rename -> dir fsync`, strictly
+  increasing nanosecond prefixes even across backward clock jumps) and
+  re-`stat` via the account path before reporting success.  The daemon links
+  `.data` into `payload/<uuid>`, commits `q/` + `u/` = `"queued"` + `n/last`
+  atomically, and only then unlinks the `incoming/` files; corrupt or missing
+  spool files become `blocked` (`unreadable`).
+- **Three states and pre-send checks**: only `waiting`, `sending` and
+  `blocked` are persisted.  Entering `sending` commits `tried = 1` and
+  `first_sent` (when `unsure == 0`), clearing `restart` and `twice` on disk.
+  Uncertain outcomes (`OL_UNKNOWN`, 2xx `OL_BROKEN`, `sending` at open, or
+  `damaged`) set `unsure = 1`, cleared only by `OL_PROBE_NOT_DONE`.  Before
+  sending, `OL_HOW_PROBE` (and `OL_HOW_KEYED` when `restart == 1` or
+  `first_sent` is absent, future, or over 1 hour old) runs `probe`; `restart
+  == 1` runs `now` -> `same` before re-sending.  `twice == 1` is honored only
+  for `blocked` (`unknown`) user retries and cleared on `sending`, `blocked`,
+  or damaged reopens.
+- **Dependencies, joining and isolation**: same-object changes run strictly
+  in sequence order; `after[]` waits on `u/` (`"needs"` if discarded); and
+  `waits` handles dynamic dependencies without cycles (`"failing"` after five
+  invalid answers).  `join` merges eligible trailing edits (`waiting` with
+  `tried == 0`), stuck `blocked` items (U8), and failing sends with waiting
+  followers (U11), respecting `OL_HOW_JOINS` when `unsure == 1`.  `OL_FULL`
+  pauses only payload-bearing changes for 30 minutes, `outcome->apart != 0`
+  pauses only that `op`, and `ENOSPC` result commits stay save-pending in
+  memory without resending over the network.
+- **Known limits**: (1) if the database is lost completely and the system wall
+  clock also moved backward, newly generated sequence numbers cannot be
+  guaranteed to exceed previously reported `n/last` values; (2) if the wall
+  clock moves backward while the daemon is stopped, elapsed time against
+  `first_sent` may appear shorter than 1 hour; (3) on a damaged database
+  where `q/` deletion frames were lost, resurrected `OL_HOW_REPEAT` changes
+  re-apply their stored value (and if later edits were lost, an older value
+  can win).
+
 ## When a change cannot be saved
 
 When a local change cannot be applied at the service, one stuck item must not
@@ -422,5 +494,14 @@ loopback servers and `tests/accountd-fake.c`:
   Basic `OL_NAME_USER`/`OL_NAME_ADDRESS` switching, per-call password fetching,
   200 ms cancellation/stop bounds, secret/query scrubbing in `outcome.text`,
   and log confidentiality.
+- `tests/online-sync-host-test.sh` exercises incremental page fetches, empty
+  and 10,000-page bounds, `extra` atomic commits, `OL_MARK_GONE` 6-hour
+  throttling, `SWEEP` and `'X'` preservation, overlap retries, and `ol_key`
+  encoding under ASan+UBSan.
+- `tests/online-queue-host-test.sh` verifies CORE-only linking (no TLS or
+  OpenSSL dependencies), all transition/crash rows (`T`, `S`, `R`, `O`, `U`,
+  `A`, `W`, `J`, `C`), `OL_HOW_JOINS`, `apart` isolation, 2,000 randomized
+  scenarios, and concurrent `ol_db_watch` operation under ASan+UBSan and
+  TSan.
 - `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
   `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.

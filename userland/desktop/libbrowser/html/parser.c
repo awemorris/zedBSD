@@ -1622,8 +1622,8 @@ tb_create_element(
 			goto cleanup;
 		}
 
-		/* Makes the value. */
-		value = vm_string_from_units(p->heap, attribute->value.data, attribute->value.length);
+		/* Makes the fixed value string for DOM attribute storage. */
+		value = vm_string_fixed_units(p->heap, attribute->value.data, attribute->value.length);
 		if (value == NULL) {
 			parser_nomem(p);
 			goto cleanup;
@@ -1928,8 +1928,8 @@ tb_add_missing_attributes(
 		if (existing != NULL)
 			continue;
 
-		/* Adds it. */
-		value = vm_string_from_units(p->heap, attribute->value.data, attribute->value.length);
+		/* Makes the fixed value string for DOM attribute storage. */
+		value = vm_string_fixed_units(p->heap, attribute->value.data, attribute->value.length);
 		if (value == NULL) {
 			parser_nomem(p);
 			return;

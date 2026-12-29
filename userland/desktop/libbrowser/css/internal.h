@@ -258,13 +258,17 @@ enum css_declared_unit {
 	CSS_DUNIT_VB,
 	CSS_DUNIT_Q,
 	/* The advance of an ideograph of the font the text is drawn with (CSS Values 4). */
-	CSS_DUNIT_IC
+	CSS_DUNIT_IC,
+	/* The advances of the digit zero and of an ideograph of the root's font. */
+	CSS_DUNIT_RCH,
+	CSS_DUNIT_RIC
 };
 
 /*
- * Fallback ratios of font-relative length units to an em when font metrics are
- * not queried: rex/rch use half an em and rcap 0.66 of an em.  ex and ch use
- * half an em, cap 0.66 and ic one only where no font tells the measure.
+ * Ratios of the font-relative length units to an em, used only where no font
+ * tells the measure (as in @media, a canvas font and the root's own font
+ * size): ex, ch, rex and rch are half an em, cap and rcap 0.66, ic and ric
+ * one.
  */
 #define CSS_FONT_EX_RATIO	0.5f
 #define CSS_FONT_CAP_RATIO	0.66f
@@ -768,6 +772,10 @@ struct css_calc_sum {
 	float cap;
 	float ic;
 	float rem;
+	float rex;
+	float rcap;
+	float rch;
+	float ric;
 	float lh;
 	float rlh;
 	float vw;
@@ -1751,7 +1759,7 @@ struct css_custom_metrics {
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
 	int vertical;
-	/* The engine that measures a font for ch, ex, cap and ic (NULL: ratios of the em), and the zoom the lengths above are divided by. */
+	/* The engine that measures a font for ch, ex, cap and ic and the root's for rch, rex, rcap and ric (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;
 };

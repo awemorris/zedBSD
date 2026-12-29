@@ -473,12 +473,10 @@ bind_cssom_insert(
 	struct cssom_state *state;
 	struct vm_heap *heap;
 	struct vm_cell *roots[3];
-	struct vm_string *string;
 	struct wb_units units;
 	uint32_t index;
 	unsigned registered;
 	unsigned slot;
-	size_t offset;
 	int cell;
 	int status;
 
@@ -521,24 +519,15 @@ bind_cssom_insert(
 	index = 0;
 	if (status == 0) {
 		do {
-			/* WebIDL converts the rule before the optional index; retain the actual returned string. */
-			status = vm_to_string(realm, args[0], &string);
+			/* WebIDL converts the rule before the optional index, copying exact UTF-16 units. */
+			status = bind_value_to_units(realm, args[0], &units);
 			if (status != 0)
 				break;
-			roots[1] = &string->cell;
 			if (count > 1U) {
 				status = vm_to_uint32(realm, args[1], &index);
 				if (status != 0)
 					break;
 			}
-
-			/* Copy exact UTF16 independently of whether the native string stores Latin1 or wide units. */
-			status = wb_units_reserve(&units, string->length);
-			if (status != 0)
-				break;
-			for (offset = 0; offset < string->length; offset++)
-				units.data[offset] = vm_string_at(string, offset);
-			units.length = string->length;
 
 			/* Validate before committing to this actual saved source, even if conversion retired its owner. */
 			status = cssom_insert_text(state, units.data, units.length, index);
@@ -1237,33 +1226,43 @@ cssom_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct vm_heap *heap;
 	struct cssom_state *state;
 	struct dom_element *element;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int indexed;
 	int status;
 
 	/* Sheet and rule-count wrappers have no virtual own properties in this bounded core. */
-	state = (struct cssom_state *)vm_value_as_cell(vm_object_now(object)->internal);
+	object = vm_object_now(object);
+	state = (struct cssom_state *)vm_value_as_cell(object->internal);
 	if (state->kind != CSSOM_SHEETS)
 		return 0;
 	indexed = cssom_key(key, &index);
 	if (!indexed)
 		return 0;
+
+	/* Keeps the object in a slot across calls that may collect. */
+	heap = state->document->heap;
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
 	element = cssom_index(state->root != NULL ? state->root : &state->document->node, index);
 	if (element == NULL)
-		return 0;
+		return vm_pin_return(heap, mark, 0);
 
 	/* Source and actual Document roots in the factory retain this current query during allocations. */
 	status = cssom_wrap(NULL, element, &property->temporary);
 	if (status != 0)
-		return -status;
-	property->holder = object;
+		return vm_pin_return(heap, mark, -status);
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_ENUMERABLE;
 
 	/* Succeeded: the native descriptor exposes the actual current source wrapper. */
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Enumerates current supported indices before the VM appends ordinary string and symbol expandos. */
