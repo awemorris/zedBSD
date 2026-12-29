@@ -20,6 +20,7 @@
 
 static uint32_t load32_le(const uint8_t *p);
 static void credssp_wipe_secrets(struct rdp_credssp *cs);
+static int ntlm_av_has_mic(const uint8_t *av, size_t av_len);
 static int ntlm_build_challenge(struct rdp_credssp *cs, uint32_t cli_flags, struct rdp_buf *out_ntlm);
 static int ntlm_verify_authenticate(struct rdp_credssp *cs, const uint8_t *msg, size_t len, int (*lookup_cb)(void *, const char *, const char *, uint8_t[16]), void *cb_user);
 
@@ -101,11 +102,22 @@ rdp_credssp_handle_pdu(
 		}
 		cli_flags = load32_le(ntlm + 12U);
 
+		/* Retains raw NEGOTIATE and CHALLENGE bytes for NTLM MIC verification. */
+		rdp_buf_wipe(&cs->neg_msg);
+		rdp_buf_wipe(&cs->chal_msg);
+		error = rdp_buf_append(&cs->neg_msg, ntlm, ntlm_len);
+		if (error != RDP_OK) {
+			credssp_wipe_secrets(cs);
+			return error;
+		}
+
 		/* Builds the CHALLENGE message, wraps it if SPNEGO was used, and sends TSRequest. */
 		rdp_buf_init(&chal);
 		rdp_buf_init(&spnego);
 		rdp_buf_init(&out);
 		error = ntlm_build_challenge(cs, cli_flags, &chal);
+		if (error == RDP_OK)
+			error = rdp_buf_append(&cs->chal_msg, chal.data, chal.len);
 		if (error == RDP_OK) {
 			if (cs->use_spnego != 0) {
 				error = rdp_spnego_wrap_challenge(&spnego,
@@ -372,15 +384,48 @@ static void
 credssp_wipe_secrets(
 	struct rdp_credssp *cs)
 {
-	/* Wipes challenges, nonces, and NTLM seal contexts; keeps version intact. */
+	/* Wipes challenges, nonces, saved NTLM messages, and seal contexts; keeps version intact. */
 	if (cs == NULL)
 		return;
 	OPENSSL_cleanse(cs->server_challenge, sizeof(cs->server_challenge));
 	OPENSSL_cleanse(cs->client_nonce, sizeof(cs->client_nonce));
 	cs->has_client_nonce = 0;
+	rdp_buf_wipe(&cs->neg_msg);
+	rdp_buf_wipe(&cs->chal_msg);
 	rdp_ntlm_seal_wipe(&cs->seal_rx);
 	rdp_ntlm_seal_wipe(&cs->seal_tx);
 	cs->keys_ready = 0;
+}
+
+/* Reports whether a validated AV_PAIR list carries MsvAvFlags with the MIC bit (0x2) set. */
+static int
+ntlm_av_has_mic(
+	const uint8_t *av,
+	size_t av_len)
+{
+	size_t off;
+	uint16_t av_id;
+	uint16_t pair_len;
+	uint32_t av_flags;
+
+	/* Scans validated AV_PAIR entries until MsvAvEOL. */
+	off = 0U;
+	while (av_len - off >= 4U) {
+		av_id = (uint16_t)av[off] | ((uint16_t)av[off + 1U] << 8);
+		pair_len = (uint16_t)av[off + 2U] | ((uint16_t)av[off + 3U] << 8);
+		off += 4U;
+		if (av_len - off < (size_t)pair_len)
+			return 0;
+		if (av_id == RDP_NTLM_AV_EOL)
+			return 0;
+		if (av_id == RDP_NTLM_AV_FLAGS && pair_len == 4U) {
+			av_flags = load32_le(av + off);
+			if ((av_flags & 0x00000002U) != 0U)
+				return 1;
+		}
+		off += (size_t)pair_len;
+	}
+	return 0;
 }
 
 /* Builds an NTLMv2 CHALLENGE_MESSAGE into out_ntlm and stores server_challenge. */
@@ -580,9 +625,12 @@ ntlm_verify_authenticate(
 	uint8_t expected_proof[16];
 	uint8_t base_key[16];
 	uint8_t exported_key[16];
-	struct rdp_ntlm_part parts[2];
+	uint8_t expected_mic[16];
+	static const uint8_t mic_zeros[16] = { 0U };
+	struct rdp_ntlm_part parts[5];
 	struct rdp_rc4 rc4;
 	uint32_t msg_type;
+	int has_mic;
 	int diff;
 	int key_exch;
 	int lookup_rc;
@@ -596,7 +644,10 @@ ntlm_verify_authenticate(
 	memset(expected_proof, 0, sizeof(expected_proof));
 	memset(base_key, 0, sizeof(base_key));
 	memset(exported_key, 0, sizeof(exported_key));
+	memset(expected_mic, 0, sizeof(expected_mic));
 	memset(&rc4, 0, sizeof(rc4));
+	has_mic = 0;
+	av_consumed = 0U;
 
 	/* Checks the NTLMSSP signature, minimum header size, and AUTHENTICATE type. */
 	if (len < 64U || memcmp(msg, "NTLMSSP\0", 8U) != 0)
@@ -614,6 +665,7 @@ ntlm_verify_authenticate(
 		error = rdp_ntlm_validate_av_pairs(nt_resp + 44U, nt_len - 44U, &av_consumed);
 		if (error != RDP_OK)
 			return error;
+		has_mic = ntlm_av_has_mic(nt_resp + 44U, av_consumed);
 	}
 	error = rdp_ntlm_read_secbuf(msg, len, 28U, &dom_raw, &dom_len);
 	if (error != RDP_OK)
@@ -664,12 +716,41 @@ ntlm_verify_authenticate(
 	key_exch = 0;
 	if ((cs->ntlm_flags & RDP_NTLM_FLAG_KEY_EXCH) != 0U)
 		key_exch = 1;
-	if (key_exch != 0 && sess_len == 16U) {
+	if (key_exch != 0) {
+		/* MS-NLMP 3.2.5.1.2 requires a 16-byte EncryptedRandomSessionKey when KEY_EXCH is negotiated. */
+		if (sess_len != 16U) {
+			error = RDP_ERR_PROTO;
+			goto cleanup;
+		}
 		rdp_rc4_init(&rc4, base_key, sizeof(base_key));
 		rdp_rc4_crypt(&rc4, sess_raw, exported_key, sizeof(exported_key));
 		rdp_rc4_wipe(&rc4);
 	} else {
 		memcpy(exported_key, base_key, sizeof(exported_key));
+	}
+
+	/* Verifies the 16-byte NTLM MIC at offset 72 whenever MsvAvFlags bit 0x2 is set (MS-NLMP 3.2.5.1.2). */
+	if (has_mic != 0) {
+		if (len < 88U || cs->neg_msg.len == 0U || cs->chal_msg.len == 0U) {
+			error = RDP_ERR_PROTO;
+			goto cleanup;
+		}
+		parts[0].data = cs->neg_msg.data;
+		parts[0].len = cs->neg_msg.len;
+		parts[1].data = cs->chal_msg.data;
+		parts[1].len = cs->chal_msg.len;
+		parts[2].data = msg;
+		parts[2].len = 72U;
+		parts[3].data = mic_zeros;
+		parts[3].len = sizeof(mic_zeros);
+		parts[4].data = msg + 88U;
+		parts[4].len = len - 88U;
+		rdp_hmac_md5(exported_key, sizeof(exported_key), parts, 5U, expected_mic);
+		diff = CRYPTO_memcmp(expected_mic, msg + 72U, sizeof(expected_mic));
+		if (diff != 0) {
+			error = RDP_ERR_AUTH;
+			goto cleanup;
+		}
 	}
 
 	/* Initializes both NTLM2 session sealing directions from exported_key. */
@@ -688,6 +769,7 @@ cleanup:
 	OPENSSL_cleanse(expected_proof, sizeof(expected_proof));
 	OPENSSL_cleanse(base_key, sizeof(base_key));
 	OPENSSL_cleanse(exported_key, sizeof(exported_key));
+	OPENSSL_cleanse(expected_mic, sizeof(expected_mic));
 	rdp_rc4_wipe(&rc4);
 	if (error != RDP_OK)
 		return error;

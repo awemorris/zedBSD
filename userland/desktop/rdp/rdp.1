@@ -12,7 +12,7 @@ Without \fB\-\-password\-stdin\fR the window first asks for the password (and fo
 .PP
 The server's certificate is checked before the name and password are sent. A certificate that no authority vouches for is shown with its SHA\-256 fingerprint and remembered when the user agrees; a certificate other than the remembered one is warned about. When the session cannot start or ends, the window says why.
 .PP
-A server that requires Network Level Authentication (NLA), as Windows does by default, cannot be connected to yet; the window says so. The server must send its screen as H.264 video.
+Connections use Network Level Authentication (CredSSP with NTLMv2; Kerberos is not supported) when the server offers it, and fall back to TLS after verifying the server's certificate when the server has NLA disabled. This version does not connect to an older zedBSD \fBrdpd\fR(8); update both together. The server must send its screen as H.264 video.
 .SH SAVED CONNECTIONS
 The window titled Remote Desktop lists the saved connections on the left and shows the fields of the chosen one, or of a new one, on the right. Ctrl+N starts a new connection. Connect opens a window for the connection the fields describe; up to 8 can be open at once, and each remains when the list is closed. A password typed there is passed to that window and erased; when it is left empty, the window asks for it. Passwords are never saved. Save Changes and Delete write the file of connections, changing only the one shown. A file that cannot be read, or that holds more than 32 connections, is not changed; connections can still be made.
 .SH OPTIONS

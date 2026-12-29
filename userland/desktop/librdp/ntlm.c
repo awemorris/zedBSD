@@ -17,9 +17,15 @@
 #include <crypto/rand.h>
 
 #include <string.h>
+#include <time.h>
 
 /* Chunk size in bytes for in-place UTF-16LE uppercasing on the stack. */
 #define NTLM_UPPER_CHUNK		64U
+
+/* Client NTLMSSP Version structure (Windows 10.0 build 0, revision 15). */
+static const uint8_t NTLM_CLIENT_VERSION[8] = {
+	0x0AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU
+};
 
 /*
  * Incremental MD5 digest state (RFC 1321).
@@ -40,6 +46,8 @@ static const char NTLM_MAGIC_S_SEAL[] = "session key to server-to-client sealing
 static uint32_t rotl32(uint32_t x, uint32_t n);
 static uint32_t load32_le(const uint8_t *p);
 static void store32_le(uint8_t *p, uint32_t v);
+static int append_secbuf_hdr(struct rdp_buf *out, size_t len, uint32_t off);
+static int build_client_av_pairs(const struct rdp_ntlm_challenge *chal, const char *server_name, const uint8_t channel_binding[16], struct rdp_buf *av_buf);
 static void md4_block(uint32_t st[4], const uint8_t blk[64]);
 static void md5_block(uint32_t st[4], const uint8_t blk[64]);
 static void md5_init(struct ntlm_md5_ctx *c);
@@ -299,6 +307,21 @@ rdp_ntlm_upper_utf16(
 		} else if (ch >= 0x03B1U && ch <= 0x03C9U && ch != 0x03C2U) {
 			/* Greek lowercase letters excluding final sigma U+03C2. */
 			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch == 0x03ACU) {
+			/* Greek small letter alpha with tonos -> U+0386. */
+			up = 0x0386U;
+		} else if (ch >= 0x03ADU && ch <= 0x03AFU) {
+			/* Greek small letters epsilon/eta/iota with tonos -> U+0388..038A. */
+			up = (uint16_t)(ch - 0x0025U);
+		} else if (ch == 0x03CAU || ch == 0x03CBU) {
+			/* Greek small letters iota/upsilon with dialytika -> U+03AA..03AB. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch == 0x03CCU) {
+			/* Greek small letter omicron with tonos -> U+038C. */
+			up = 0x038CU;
+		} else if (ch == 0x03CDU || ch == 0x03CEU) {
+			/* Greek small letters upsilon/omega with tonos -> U+038E..038F. */
+			up = (uint16_t)(ch - 0x003FU);
 		} else if (ch >= 0x0430U && ch <= 0x044FU) {
 			/* Basic Cyrillic lowercase letters. */
 			up = (uint16_t)(ch - 0x0020U);
@@ -509,6 +532,9 @@ rdp_ntlm_seal_message(
 
 /*
  * Unseals and authenticates an NTLM2 sealed message into plain.
+ *
+ * Callers should pass a freshly initialized rdp_buf (rdp_buf_init) and erase
+ * it with rdp_buf_wipe after use so no growth leaves prior plaintext behind.
  */
 int
 rdp_ntlm_unseal_message(
@@ -542,7 +568,9 @@ rdp_ntlm_unseal_message(
 	if (sig_ver != 1U || sig_seq != seal->seq)
 		return RDP_ERR_PROTO;
 
-	/* Allocates exact plaintext room up front so no growth leaves copies behind. */
+	/* Clears any prior bytes and allocates exact plaintext room up front so no growth leaves copies behind. */
+	if (plain->data != NULL)
+		OPENSSL_cleanse(plain->data, plain->cap);
 	rdp_buf_clear(plain);
 	if (ct_len > 0U) {
 		error = rdp_buf_reserve(plain, ct_len);
@@ -714,6 +742,671 @@ rdp_ntlm_nt_hash(
 
 	/* Wipes and frees the UTF-16LE password buffer. */
 	rdp_buf_wipe(&u16);
+}
+
+/*
+ * Encodes an NTLMv2 client NEGOTIATE_MESSAGE (MS-NLMP 2.2.1.1) into out.
+ */
+int
+rdp_ntlm_encode_negotiate(
+	struct rdp_buf *out)
+{
+	int error;
+
+	/* Validates output buffer pointer. */
+	if (out == NULL)
+		return RDP_ERR_INVAL;
+
+	/* Writes the 40-byte NEGOTIATE header with empty domain/workstation and Version. */
+	rdp_buf_clear(out);
+	error = rdp_buf_reserve(out, 40U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append(out, "NTLMSSP\0", 8U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(out, RDP_NTLM_MSG_NEGOTIATE);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(out, RDP_NTLM_CLIENT_NEG_FLAGS);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_zeros(out, 16U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append(out, NTLM_CLIENT_VERSION, sizeof(NTLM_CLIENT_VERSION));
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: 40-byte NEGOTIATE_MESSAGE written to out. */
+	return RDP_OK;
+}
+
+/*
+ * Decodes and strictly validates an NTLMv2 CHALLENGE_MESSAGE (MS-NLMP 2.2.1.2).
+ */
+int
+rdp_ntlm_decode_challenge(
+	const uint8_t *msg,
+	size_t len,
+	struct rdp_ntlm_challenge *out)
+{
+	const uint8_t *tname;
+	const uint8_t *tinfo;
+	size_t tname_len;
+	size_t tinfo_len;
+	size_t off;
+	size_t count;
+	size_t i;
+	uint32_t msg_type;
+	uint32_t flags;
+	uint16_t av_id;
+	uint16_t pair_len;
+	uint16_t seen_ids[RDP_NTLM_AV_MAX_COUNT];
+	int has_nb_comp;
+	int has_nb_dom;
+	int error;
+
+	/* Validates pointers and overall message bounds. */
+	if (msg == NULL || out == NULL)
+		return RDP_ERR_INVAL;
+	memset(out, 0, sizeof(*out));
+	if (len < 48U || len > RDP_CREDSSP_TOKEN_MAX)
+		return RDP_ERR_PROTO;
+	if (memcmp(msg, "NTLMSSP\0", 8U) != 0)
+		return RDP_ERR_PROTO;
+	msg_type = load32_le(msg + 8U);
+	if (msg_type != RDP_NTLM_MSG_CHALLENGE)
+		return RDP_ERR_PROTO;
+
+	/* Verifies required security flags and optional Version header length. */
+	flags = load32_le(msg + 20U);
+	if ((flags & RDP_NTLM_REQUIRED_CHAL_FLAGS) != RDP_NTLM_REQUIRED_CHAL_FLAGS)
+		return RDP_ERR_PROTO;
+	if ((flags & RDP_NTLM_FLAG_VERSION) != 0U && len < 56U)
+		return RDP_ERR_PROTO;
+
+	/* Bounds-checks TargetName and extracts TargetInfo AV_PAIR bytes. */
+	error = rdp_ntlm_read_secbuf(msg, len, 12U, &tname, &tname_len);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_ntlm_read_secbuf(msg, len, 40U, &tinfo, &tinfo_len);
+	if (error != RDP_OK)
+		return error;
+	if (tinfo_len > RDP_NTLM_AV_MAX_BYTES)
+		return RDP_ERR_PROTO;
+
+	/* Walks AV pairs to MsvAvEOL, enforcing limits, uniqueness, and required IDs. */
+	off = 0U;
+	count = 0U;
+	has_nb_comp = 0;
+	has_nb_dom = 0;
+	while (tinfo_len - off >= 4U) {
+		av_id = (uint16_t)tinfo[off] | ((uint16_t)tinfo[off + 1U] << 8);
+		pair_len = (uint16_t)tinfo[off + 2U] | ((uint16_t)tinfo[off + 3U] << 8);
+		off += 4U;
+		if (tinfo_len - off < (size_t)pair_len)
+			return RDP_ERR_PROTO;
+		if (av_id == RDP_NTLM_AV_EOL) {
+			if (pair_len != 0U)
+				return RDP_ERR_PROTO;
+			if (has_nb_comp == 0 || has_nb_dom == 0)
+				return RDP_ERR_PROTO;
+			out->flags = flags;
+			memcpy(out->server_challenge, msg + 24U, sizeof(out->server_challenge));
+			out->target_info = tinfo;
+			out->target_info_len = off;
+
+			/* Succeeded: validated CHALLENGE_MESSAGE decoded into out. */
+			return RDP_OK;
+		}
+		if (count >= RDP_NTLM_AV_MAX_COUNT)
+			return RDP_ERR_PROTO;
+		for (i = 0U; i < count; i++) {
+			if (seen_ids[i] == av_id)
+				return RDP_ERR_PROTO;
+		}
+		seen_ids[count++] = av_id;
+		if (av_id == RDP_NTLM_AV_NB_COMPUTER) {
+			has_nb_comp = 1;
+		} else if (av_id == RDP_NTLM_AV_NB_DOMAIN) {
+			has_nb_dom = 1;
+		} else if (av_id == RDP_NTLM_AV_TIMESTAMP) {
+			if (pair_len != 8U)
+				return RDP_ERR_PROTO;
+			memcpy(out->timestamp, tinfo + off, 8U);
+			out->has_timestamp = 1;
+		}
+		off += (size_t)pair_len;
+	}
+
+	/* Missing MsvAvEOL terminator. */
+	return RDP_ERR_PROTO;
+}
+
+/*
+ * Splits a DOMAIN\user string when domain is empty and user contains exactly one backslash.
+ */
+void
+rdp_ntlm_split_user(
+	const char *domain,
+	const char *user,
+	char *out_domain,
+	size_t domain_cap,
+	char *out_user,
+	size_t user_cap)
+{
+	const char *first_slash;
+	const char *second_slash;
+	size_t dlen;
+	size_t ulen;
+
+	/* Clears outputs safely when capacity permits. */
+	if (out_domain != NULL && domain_cap > 0U)
+		out_domain[0] = '\0';
+	if (out_user != NULL && user_cap > 0U)
+		out_user[0] = '\0';
+	if (out_domain == NULL || domain_cap == 0U || out_user == NULL || user_cap == 0U)
+		return;
+
+	/* Preserves an explicit domain without splitting user. */
+	if (domain != NULL && domain[0] != '\0') {
+		dlen = strlen(domain);
+		if (dlen >= domain_cap)
+			dlen = domain_cap - 1U;
+		memcpy(out_domain, domain, dlen);
+		out_domain[dlen] = '\0';
+		if (user != NULL) {
+			ulen = strlen(user);
+			if (ulen >= user_cap)
+				ulen = user_cap - 1U;
+			memcpy(out_user, user, ulen);
+			out_user[ulen] = '\0';
+		}
+		return;
+	}
+
+	/* Splits on a single backslash when no explicit domain was provided; '@' is never split. */
+	if (user == NULL)
+		return;
+	first_slash = strchr(user, '\\');
+	second_slash = NULL;
+	if (first_slash != NULL)
+		second_slash = strchr(first_slash + 1, '\\');
+	if (first_slash != NULL && second_slash == NULL) {
+		dlen = (size_t)(first_slash - user);
+		if (dlen >= domain_cap)
+			dlen = domain_cap - 1U;
+		memcpy(out_domain, user, dlen);
+		out_domain[dlen] = '\0';
+
+		ulen = strlen(first_slash + 1);
+		if (ulen >= user_cap)
+			ulen = user_cap - 1U;
+		memcpy(out_user, first_slash + 1, ulen);
+		out_user[ulen] = '\0';
+		return;
+	}
+
+	/* Copies the unsplit user name with empty domain. */
+	ulen = strlen(user);
+	if (ulen >= user_cap)
+		ulen = user_cap - 1U;
+	memcpy(out_user, user, ulen);
+	out_user[ulen] = '\0';
+}
+
+/*
+ * Encodes an NTLMv2 client AUTHENTICATE_MESSAGE (MS-NLMP 2.2.1.3 / 3.1.5.1.2 / 3.3.2)
+ * and outputs the newly generated 16-byte ExportedSessionKey.
+ */
+int
+rdp_ntlm_encode_authenticate(
+	const struct rdp_ntlm_challenge *chal,
+	const char *domain,
+	const char *user,
+	const char *password,
+	const char *server_name,
+	const uint8_t channel_binding[16],
+	const uint8_t *neg_msg,
+	size_t neg_len,
+	const uint8_t *chal_msg,
+	size_t chal_len,
+	struct rdp_buf *out,
+	uint8_t out_exported_key[16])
+{
+	struct rdp_buf pw_u16;
+	struct rdp_buf dom_u16;
+	struct rdp_buf usr_u16;
+	struct rdp_buf av_buf;
+	struct rdp_buf temp;
+	uint8_t nt_hash[16];
+	uint8_t ntowf[16];
+	uint8_t ntproof[16];
+	uint8_t base_key[16];
+	uint8_t exported_key[16];
+	uint8_t enc_sess[16];
+	uint8_t lm_resp[24];
+	uint8_t cli_chal[8];
+	uint8_t ts_bytes[8];
+	uint8_t mic[16];
+	struct rdp_rc4 rc4;
+	struct rdp_ntlm_part parts[3];
+	uint64_t win_time;
+	uint32_t flags;
+	uint32_t off_dom;
+	uint32_t off_usr;
+	uint32_t off_ws;
+	uint32_t off_lm;
+	uint32_t off_nt;
+	uint32_t off_sess;
+	size_t plen;
+	size_t nt_len;
+	size_t total_len;
+	int rand_ok;
+	int error;
+
+	/* Validates required pointers. */
+	if (chal == NULL || out == NULL || out_exported_key == NULL)
+		return RDP_ERR_INVAL;
+	if (chal->has_timestamp != 0 &&
+	    (neg_msg == NULL || neg_len == 0U || chal_msg == NULL || chal_len == 0U))
+		return RDP_ERR_INVAL;
+
+	/* Initializes secret buffers so cleanup wipes every exit path safely. */
+	rdp_buf_init(&pw_u16);
+	rdp_buf_init(&dom_u16);
+	rdp_buf_init(&usr_u16);
+	rdp_buf_init(&av_buf);
+	rdp_buf_init(&temp);
+	memset(nt_hash, 0, sizeof(nt_hash));
+	memset(ntowf, 0, sizeof(ntowf));
+	memset(ntproof, 0, sizeof(ntproof));
+	memset(base_key, 0, sizeof(base_key));
+	memset(exported_key, 0, sizeof(exported_key));
+	memset(enc_sess, 0, sizeof(enc_sess));
+	memset(lm_resp, 0, sizeof(lm_resp));
+	memset(cli_chal, 0, sizeof(cli_chal));
+	memset(ts_bytes, 0, sizeof(ts_bytes));
+	memset(mic, 0, sizeof(mic));
+	memset(&rc4, 0, sizeof(rc4));
+
+	/* Computes NT hash = MD4(UTF16LE(password)) with exact pre-reservation. */
+	plen = 0U;
+	if (password != NULL)
+		plen = strlen(password);
+	if (plen > (RDP_CREDSSP_PDU_MAX - 2U) / 2U) {
+		error = RDP_ERR_INVAL;
+		goto cleanup;
+	}
+	error = rdp_buf_reserve(&pw_u16, plen * 2U + 2U);
+	if (error != RDP_OK)
+		goto cleanup;
+	if (password != NULL) {
+		error = rdp_utf8_to_utf16le(&pw_u16, password);
+		if (error != RDP_OK)
+			goto cleanup;
+	}
+	rdp_md4(pw_u16.data, pw_u16.len, nt_hash);
+	rdp_buf_wipe(&pw_u16);
+
+	/* Encodes domain and user to UTF-16LE (preserving case on the wire). */
+	if (domain != NULL && domain[0] != '\0') {
+		error = rdp_utf8_to_utf16le(&dom_u16, domain);
+		if (error != RDP_OK)
+			goto cleanup;
+	}
+	if (user != NULL && user[0] != '\0') {
+		error = rdp_utf8_to_utf16le(&usr_u16, user);
+		if (error != RDP_OK)
+			goto cleanup;
+	}
+
+	/* Derives NTOWFv2 (uppercasing user internally while leaving domain intact). */
+	rdp_ntlm_ntowf_v2(nt_hash, usr_u16.data, usr_u16.len,
+			  dom_u16.data, dom_u16.len, ntowf);
+	OPENSSL_cleanse(nt_hash, sizeof(nt_hash));
+
+	/* Builds the client AV_PAIR list from the server's TargetInfo. */
+	error = build_client_av_pairs(chal, server_name, channel_binding, &av_buf);
+	if (error != RDP_OK)
+		goto cleanup;
+
+	/* Chooses the timestamp and draws an 8-byte client challenge from the CSPRNG. */
+	if (chal->has_timestamp != 0) {
+		memcpy(ts_bytes, chal->timestamp, sizeof(ts_bytes));
+	} else {
+		win_time = ((uint64_t)time(NULL) + 11644473600ULL) * 10000000ULL;
+		store32_le(ts_bytes, (uint32_t)(win_time & 0xFFFFFFFFULL));
+		store32_le(ts_bytes + 4U, (uint32_t)(win_time >> 32));
+	}
+	rand_ok = RAND_bytes(cli_chal, (int)sizeof(cli_chal));
+	if (rand_ok != 1) {
+		error = RDP_ERR_IO;
+		goto cleanup;
+	}
+
+	/* Assembles temp = 01 01 00*6 || time(8) || client_challenge(8) || 00*4 || AVpairs || 00*4. */
+	error = rdp_buf_reserve(&temp, 28U + av_buf.len + 4U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_u8(&temp, 0x01U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_u8(&temp, 0x01U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_zeros(&temp, 6U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(&temp, ts_bytes, sizeof(ts_bytes));
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(&temp, cli_chal, sizeof(cli_chal));
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_zeros(&temp, 4U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(&temp, av_buf.data, av_buf.len);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_zeros(&temp, 4U);
+	if (error != RDP_OK)
+		goto cleanup;
+
+	/* Computes NTProofStr = HMAC_MD5(NTOWFv2, server_challenge || temp). */
+	parts[0].data = chal->server_challenge;
+	parts[0].len = sizeof(chal->server_challenge);
+	parts[1].data = temp.data;
+	parts[1].len = temp.len;
+	rdp_hmac_md5(ntowf, sizeof(ntowf), parts, 2U, ntproof);
+
+	/* Computes SessionBaseKey = HMAC_MD5(NTOWFv2, NTProofStr). */
+	parts[0].data = ntproof;
+	parts[0].len = sizeof(ntproof);
+	rdp_hmac_md5(ntowf, sizeof(ntowf), parts, 1U, base_key);
+
+	/* Computes LMv2 response (24 zeros when Timestamp is present). */
+	if (chal->has_timestamp != 0) {
+		memset(lm_resp, 0, sizeof(lm_resp));
+	} else {
+		parts[0].data = chal->server_challenge;
+		parts[0].len = sizeof(chal->server_challenge);
+		parts[1].data = cli_chal;
+		parts[1].len = sizeof(cli_chal);
+		rdp_hmac_md5(ntowf, sizeof(ntowf), parts, 2U, lm_resp);
+		memcpy(lm_resp + 16U, cli_chal, sizeof(cli_chal));
+	}
+
+	/* Generates ExportedSessionKey and encrypts it under SessionBaseKey with RC4. */
+	rand_ok = RAND_bytes(exported_key, (int)sizeof(exported_key));
+	if (rand_ok != 1) {
+		error = RDP_ERR_IO;
+		goto cleanup;
+	}
+	rdp_rc4_init(&rc4, base_key, sizeof(base_key));
+	rdp_rc4_crypt(&rc4, exported_key, enc_sess, sizeof(enc_sess));
+	rdp_rc4_wipe(&rc4);
+
+	/* Checks payload bounds and computes offsets from the 88-byte header. */
+	nt_len = 16U + temp.len;
+	if (dom_u16.len > 0xFFFFU || usr_u16.len > 0xFFFFU || nt_len > 0xFFFFU) {
+		error = RDP_ERR_INVAL;
+		goto cleanup;
+	}
+	total_len = 88U + dom_u16.len + usr_u16.len + sizeof(lm_resp) + nt_len + sizeof(enc_sess);
+	if (total_len > RDP_CREDSSP_TOKEN_MAX) {
+		error = RDP_ERR_PROTO;
+		goto cleanup;
+	}
+	off_dom = 88U;
+	off_usr = off_dom + (uint32_t)dom_u16.len;
+	off_ws = off_usr + (uint32_t)usr_u16.len;
+	off_lm = off_ws;
+	off_nt = off_lm + (uint32_t)sizeof(lm_resp);
+	off_sess = off_nt + (uint32_t)nt_len;
+	flags = (RDP_NTLM_CLIENT_NEG_FLAGS & chal->flags) | RDP_NTLM_FLAG_TARGET_INFO;
+
+	/* Serializes the 88-byte header (MIC zeroed) and payload in Domain/User/WS/LM/NT/Key order. */
+	rdp_buf_clear(out);
+	error = rdp_buf_reserve(out, total_len);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, "NTLMSSP\0", 8U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_u32_le(out, RDP_NTLM_MSG_AUTHENTICATE);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, sizeof(lm_resp), off_lm);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, nt_len, off_nt);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, dom_u16.len, off_dom);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, usr_u16.len, off_usr);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, 0U, off_ws);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = append_secbuf_hdr(out, sizeof(enc_sess), off_sess);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_u32_le(out, flags);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, NTLM_CLIENT_VERSION, sizeof(NTLM_CLIENT_VERSION));
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append_zeros(out, 16U);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, dom_u16.data, dom_u16.len);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, usr_u16.data, usr_u16.len);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, lm_resp, sizeof(lm_resp));
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, ntproof, sizeof(ntproof));
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, temp.data, temp.len);
+	if (error != RDP_OK)
+		goto cleanup;
+	error = rdp_buf_append(out, enc_sess, sizeof(enc_sess));
+	if (error != RDP_OK)
+		goto cleanup;
+
+	/* Computes the 16-byte MIC at offset 72 when MsvAvTimestamp was present. */
+	if (chal->has_timestamp != 0) {
+		parts[0].data = neg_msg;
+		parts[0].len = neg_len;
+		parts[1].data = chal_msg;
+		parts[1].len = chal_len;
+		parts[2].data = out->data;
+		parts[2].len = out->len;
+		rdp_hmac_md5(exported_key, sizeof(exported_key), parts, 3U, mic);
+		memcpy(out->data + 72U, mic, sizeof(mic));
+	}
+
+	/* Publishes ExportedSessionKey for the caller's CredSSP sealing contexts. */
+	memcpy(out_exported_key, exported_key, sizeof(exported_key));
+	error = RDP_OK;
+
+cleanup:
+	rdp_buf_wipe(&pw_u16);
+	rdp_buf_wipe(&dom_u16);
+	rdp_buf_wipe(&usr_u16);
+	rdp_buf_wipe(&av_buf);
+	rdp_buf_wipe(&temp);
+	OPENSSL_cleanse(nt_hash, sizeof(nt_hash));
+	OPENSSL_cleanse(ntowf, sizeof(ntowf));
+	OPENSSL_cleanse(ntproof, sizeof(ntproof));
+	OPENSSL_cleanse(base_key, sizeof(base_key));
+	OPENSSL_cleanse(exported_key, sizeof(exported_key));
+	OPENSSL_cleanse(enc_sess, sizeof(enc_sess));
+	OPENSSL_cleanse(lm_resp, sizeof(lm_resp));
+	OPENSSL_cleanse(cli_chal, sizeof(cli_chal));
+	OPENSSL_cleanse(ts_bytes, sizeof(ts_bytes));
+	OPENSSL_cleanse(mic, sizeof(mic));
+	rdp_rc4_wipe(&rc4);
+	if (error != RDP_OK) {
+		if (out->data != NULL)
+			OPENSSL_cleanse(out->data, out->cap);
+		rdp_buf_clear(out);
+		return error;
+	}
+
+	/* Succeeded: AUTHENTICATE_MESSAGE written to out and ExportedSessionKey populated. */
+	return RDP_OK;
+}
+
+/* Appends an 8-byte NTLM security buffer descriptor (len, maxlen=len, offset). */
+static int
+append_secbuf_hdr(
+	struct rdp_buf *out,
+	size_t len,
+	uint32_t off)
+{
+	int error;
+
+	/* Writes Len, MaxLen, and BufferOffset in little-endian order. */
+	error = rdp_buf_append_u16_le(out, (uint16_t)len);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(out, (uint16_t)len);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(out, off);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: security buffer header appended. */
+	return RDP_OK;
+}
+
+/* Builds client AV_PAIRs from the server's TargetInfo plus Flags, ChannelBindings, TargetName, and EOL. */
+static int
+build_client_av_pairs(
+	const struct rdp_ntlm_challenge *chal,
+	const char *server_name,
+	const uint8_t channel_binding[16],
+	struct rdp_buf *av_buf)
+{
+	static const uint8_t zero_cb[16] = { 0U };
+	struct rdp_buf spn_u16;
+	const uint8_t *cb_bytes;
+	size_t off;
+	uint16_t av_id;
+	uint16_t pair_len;
+	int error;
+
+	/* Copies server AV pairs in their original order, discarding 6, 9, 10, and EOL. */
+	rdp_buf_init(&spn_u16);
+	off = 0U;
+	while (chal->target_info_len - off >= 4U) {
+		av_id = (uint16_t)chal->target_info[off] |
+			((uint16_t)chal->target_info[off + 1U] << 8);
+		pair_len = (uint16_t)chal->target_info[off + 2U] |
+			   ((uint16_t)chal->target_info[off + 3U] << 8);
+		off += 4U;
+		if (chal->target_info_len - off < (size_t)pair_len) {
+			error = RDP_ERR_PROTO;
+			goto fail;
+		}
+		if (av_id == RDP_NTLM_AV_EOL)
+			break;
+		if (av_id != RDP_NTLM_AV_FLAGS &&
+		    av_id != RDP_NTLM_AV_TARGET_NAME &&
+		    av_id != RDP_NTLM_AV_CHANNEL_BINDINGS) {
+			error = rdp_buf_append_u16_le(av_buf, av_id);
+			if (error != RDP_OK)
+				goto fail;
+			error = rdp_buf_append_u16_le(av_buf, pair_len);
+			if (error != RDP_OK)
+				goto fail;
+			error = rdp_buf_append(av_buf, chal->target_info + off, (size_t)pair_len);
+			if (error != RDP_OK)
+				goto fail;
+		}
+		off += (size_t)pair_len;
+	}
+
+	/* Adds MsvAvFlags = 0x00000002 (MIC present) only when the server sent MsvAvTimestamp. */
+	if (chal->has_timestamp != 0) {
+		error = rdp_buf_append_u16_le(av_buf, RDP_NTLM_AV_FLAGS);
+		if (error != RDP_OK)
+			goto fail;
+		error = rdp_buf_append_u16_le(av_buf, 4U);
+		if (error != RDP_OK)
+			goto fail;
+		error = rdp_buf_append_u32_le(av_buf, 0x00000002U);
+		if (error != RDP_OK)
+			goto fail;
+	}
+
+	/* Adds MsvAvChannelBindings (16 bytes, or all zeros when no binding was provided). */
+	cb_bytes = zero_cb;
+	if (channel_binding != NULL)
+		cb_bytes = channel_binding;
+	error = rdp_buf_append_u16_le(av_buf, RDP_NTLM_AV_CHANNEL_BINDINGS);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_append_u16_le(av_buf, 16U);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_append(av_buf, cb_bytes, 16U);
+	if (error != RDP_OK)
+		goto fail;
+
+	/* Adds MsvAvTargetName = UTF-16LE("TERMSRV/" || server_name). */
+	error = rdp_utf8_to_utf16le(&spn_u16, "TERMSRV/");
+	if (error != RDP_OK)
+		goto fail;
+	if (server_name != NULL && server_name[0] != '\0') {
+		error = rdp_utf8_to_utf16le(&spn_u16, server_name);
+		if (error != RDP_OK)
+			goto fail;
+	}
+	if (spn_u16.len > 0xFFFFU) {
+		error = RDP_ERR_INVAL;
+		goto fail;
+	}
+	error = rdp_buf_append_u16_le(av_buf, RDP_NTLM_AV_TARGET_NAME);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_append_u16_le(av_buf, (uint16_t)spn_u16.len);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_append(av_buf, spn_u16.data, spn_u16.len);
+	if (error != RDP_OK)
+		goto fail;
+
+	/* Terminates the AV_PAIR list with MsvAvEOL and verifies total size ceiling. */
+	error = rdp_buf_append_u16_le(av_buf, RDP_NTLM_AV_EOL);
+	if (error != RDP_OK)
+		goto fail;
+	error = rdp_buf_append_u16_le(av_buf, 0U);
+	if (error != RDP_OK)
+		goto fail;
+	rdp_buf_free(&spn_u16);
+	if (av_buf->len > RDP_NTLM_AV_MAX_BYTES)
+		return RDP_ERR_PROTO;
+
+	/* Succeeded: client AV_PAIR list assembled in av_buf. */
+	return RDP_OK;
+
+fail:
+	rdp_buf_free(&spn_u16);
+	return error;
 }
 
 /* Rotates a 32-bit word left by n bits. */

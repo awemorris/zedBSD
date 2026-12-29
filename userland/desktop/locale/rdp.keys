@@ -7,8 +7,19 @@ msg	{1} refused the connection to port {2}. Check that its Remote Desktop is run
 msg	{1} cannot be reached. Check the network.
 msg	{1} did not answer.
 msg	A secure connection to {1} could not be made.
-msg	{1} asks for Network Level Authentication, which this version does not support yet.
+msg	{1} asks for a sign-in method this program does not support.
 msg	{1} does not offer a secure connection, so nothing was sent to it.
+msg	Your password on {1} has expired. Change it on that computer, then connect again.
+msg	Your account on {1} is locked. Wait a while or ask its administrator.
+msg	Your account on {1} is disabled or has expired.
+msg	{1} does not let this account sign in this way. An account without a password cannot be used.
+msg	{1} did not accept the sign-in.
+msg	This account is not allowed to use Remote Desktop on {1}.
+msg	{1} uses an old, unsafe sign-in method. Update that computer. Your password was not sent.
+msg	The connection to {1} may have been tampered with. Your password was not sent.
+msg	The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.
+msg	{1} needs a Remote Desktop license that this program cannot provide.
+msg	{1} sends its screen in a form this program does not support.
 msg	This computer could not start its video decoder.
 msg	{1} sent something this program does not understand.
 msg	There is not enough memory.
