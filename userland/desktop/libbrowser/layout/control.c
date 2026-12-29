@@ -101,6 +101,23 @@ static void list_group_close(struct list_state *state);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
+ * Picks the font a form control measures, wraps, and draws its text with.
+ *
+ * The style's letter-spacing is stored on the font so control text paths
+ * share one spacing value without affecting page inline fragments.
+ */
+void
+layout_control_font(
+	const struct layout_tree *tree,
+	const struct css_style *style,
+	struct text_font *font)
+{
+	/* Selects the style's faces, size, and language, then records its letter-spacing. */
+	layout_font_of(tree, style, font);
+	font->letter = (int)layout_letter_spacing(style);
+}
+
+/*
  * Measures a form control's box: its natural width and height and the
  * baseline of its text from its content box's top.  A box that is not a
  * control is left as it is.
@@ -112,6 +129,7 @@ layout_control_measure(
 {
 	struct dom_element *element;
 	struct text_font font;
+	struct text_font zero_font;
 	struct wb_units label;
 	struct layout_shown shown;
 	struct layout_range range;
@@ -168,7 +186,7 @@ layout_control_measure(
 	}
 
 	/* The text's font, its line and where its baseline is in the line. */
-	layout_font_of(tree, box->style, &font);
+	layout_control_font(tree, box->style, &font);
 	error = layout_control_text_line(tree, box, &line, &ascent);
 	if (error != 0)
 		return error;
@@ -185,7 +203,10 @@ layout_control_measure(
 		average = (layout_unit)average_pixels * LAYOUT_UNIT;
 		extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
 	} else {
-		error = layout_units_width(tree->text, &font, control_zero, 1, &average);
+		/* Intrinsic size and cols widths measure the digit zero without letter-spacing. */
+		zero_font = font;
+		zero_font.letter = 0;
+		error = layout_units_width(tree->text, &zero_font, control_zero, 1, &average);
 		if (error != 0)
 			return error;
 	}
@@ -205,6 +226,10 @@ layout_control_measure(
 		wb_units_release(&label);
 		if (error != 0)
 			return error;
+
+		/* Negative letter-spacing cannot give a button a negative natural width. */
+		if (width < 0)
+			width = 0;
 		box->natural_width = width;
 		box->natural_height = line;
 		box->control_baseline = ascent;
@@ -1093,11 +1118,13 @@ layout_units_width(
 	struct text_glyph glyph;
 	struct text_shape_walk walk;
 	struct text_shaped shaped;
+	layout_unit letter;
 	int more;
 	int error;
 
-	/* Each glyph's advance, added up. */
+	/* Each glyph's advance, plus letter-spacing once per grapheme cluster. */
 	*width = 0;
+	letter = (layout_unit)font->letter;
 	text_shape_begin(&walk, text, font, units, length, 0, length, 0);
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0;
@@ -1106,6 +1133,10 @@ layout_units_width(
 		if (error != 0)
 			return error;
 		*width = layout_pen_advance(*width, (layout_unit)glyph.advance_units);
+
+		/* Adds the cluster's trailing letter-spacing at its first glyph. */
+		if (letter != 0 && shaped.starts)
+			*width = layout_pen_advance(*width, letter);
 	}
 
 	/* Succeeded: the run's width. */
@@ -1130,8 +1161,9 @@ layout_units_begin(
 	size_t start,
 	size_t end)
 {
-	/* Stands at the line's start, with no glyph held. */
+	/* Stands at the line's start, with no glyph read or held. */
 	walk->pen = 0;
+	walk->seen = 0;
 	walk->held = 0;
 	walk->offset = 0;
 	walk->units = 0;
@@ -1156,6 +1188,7 @@ layout_units_to(
 {
 	struct text_glyph glyph;
 	struct text_shaped shaped;
+	layout_unit letter;
 	layout_unit share;
 	int more;
 	int tail;
@@ -1163,6 +1196,7 @@ layout_units_to(
 
 	/* Nothing is measured until the glyphs before the place are passed. */
 	*x = 0;
+	letter = (layout_unit)walk->shape.font->letter;
 
 	/* Passes each glyph that ends at or before the place; the one that does not stays held for the next place. */
 	for (;;) {
@@ -1170,8 +1204,19 @@ layout_units_to(
 		if (!walk->held) {
 			/* The next glyph of the line, when there is one. */
 			more = text_shape_next(&walk->shape, &shaped);
-			if (more == 0)
+			if (more == 0) {
+				/* Trailing letter-spacing follows the last cluster at the end of the line. */
+				if (letter != 0 && walk->seen) {
+					walk->pen = layout_pen_advance(walk->pen, letter);
+					walk->seen = 0;
+				}
 				break;
+			}
+
+			/* A new cluster finishes the preceding one, whose letter-spacing precedes this glyph. */
+			if (letter != 0 && walk->seen && shaped.starts)
+				walk->pen = layout_pen_advance(walk->pen, letter);
+			walk->seen = 1;
 			walk->held = 1;
 			walk->offset = shaped.offset;
 			walk->units = shaped.units;
@@ -1881,7 +1926,7 @@ layout_list_rows_build(
 		free(own);
 		return ENOMEM;
 	}
-	layout_font_of(tree, style, &select_font);
+	layout_control_font(tree, style, &select_font);
 	unit = layout_from_px(style->zoom_eff);
 	rows->faces = text_select_serial(tree->text);
 	memset(&state, 0, sizeof(state));
@@ -2112,6 +2157,7 @@ layout_list_row_font(
 		monospace = 1;
 	text_select_font(text, monospace, row->font_size, row->font_weight, font);
 	layout_font_language(select_style, font);
+	font->letter = select_font->letter;
 }
 /* Measures the widest option label of a select (through its optgroups). */
 static int
@@ -2253,8 +2299,8 @@ layout_text_lines_begin(
 	const uint16_t *units,
 	size_t length)
 {
-	/* The face the text is drawn in. */
-	layout_font_of(tree, style, &lines->font);
+	/* The face and letter-spacing the text is drawn with. */
+	layout_control_font(tree, style, &lines->font);
 
 	/* The text, the room, and how its lines may wrap. */
 	lines->text = tree->text;
@@ -2290,6 +2336,8 @@ layout_text_lines_next(
 	uint32_t previous;
 	layout_unit pen;
 	layout_unit advance;
+	layout_unit next_pen;
+	layout_unit letter;
 	int more;
 	int tail;
 	size_t start;
@@ -2324,6 +2372,7 @@ layout_text_lines_next(
 	/* Where a line that wraps breaks: before the word that passes the room, or inside one that cannot fit. */
 	if (lines->wrap) {
 		pen = 0;
+		letter = (layout_unit)lines->font.letter;
 		wrap_at = start;
 		over = 0;
 		previous = 0;
@@ -2363,18 +2412,22 @@ layout_text_lines_next(
 			 */
 			advance = 0;
 			if (more > 0 && shaped.offset == index) {
+				/* Includes letter-spacing once for the glyph starting each grapheme cluster. */
+				if (letter != 0 && shaped.starts)
+					advance = layout_pen_advance(advance, letter);
 				do {
 					error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
 					if (error != 0)
 						return error;
-					advance += (layout_unit)glyph.advance_units;
+					advance = layout_pen_advance(advance, (layout_unit)glyph.advance_units);
 					tail = shaped.tail;
 					more = text_shape_next(&walk, &shaped);
 				} while (more > 0 && tail);
 			}
 
 			/* A character other than a space that passes the room wraps the line. */
-			if (index > start && !space && !joined && pen + advance > lines->room) {
+			next_pen = layout_pen_advance(pen, advance);
+			if (index > start && !space && !joined && next_pen > lines->room) {
 				if (wrap_at > start) {
 					line->end = wrap_at;
 					line->soft = 1;
@@ -2387,7 +2440,7 @@ layout_text_lines_next(
 				}
 				over = 1;
 			}
-			pen = layout_pen_advance(pen, advance);
+			pen = next_pen;
 			previous = text_break_previous(previous, code_point);
 			index += used;
 		}

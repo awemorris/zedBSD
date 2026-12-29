@@ -9010,6 +9010,7 @@ list_control_text(
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
+	font.letter = (int)layout_letter_spacing(box->style);
 	error = layout_control_text_line(walk->source != NULL ? walk->source : walk->tree, box, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
@@ -9052,6 +9053,7 @@ list_control_text(
 	if (error == 0 && hinted) {
 		shown_style = list_placeholder_style(box);
 		list_style_font(walk, shown_style, &shown_font);
+		shown_font.letter = (int)layout_letter_spacing(shown_style);
 	}
 
 	if (error == 0)
@@ -9468,6 +9470,7 @@ list_textarea(
 		color = list_placeholder_color(box);
 		shown_style = list_placeholder_style(box);
 		list_style_font(walk, shown_style, &shown_font);
+		shown_font.letter = (int)layout_letter_spacing(shown_style);
 
 		/* Its lines are as tall as its own style's. */
 		if (box->placeholder != NULL) {
@@ -10333,6 +10336,7 @@ list_text_run(
 	struct text_shaped shaped;
 	layout_unit *ends;
 	layout_unit pen;
+	layout_unit letter;
 	float larger;
 	float reach;
 	size_t count;
@@ -10363,6 +10367,7 @@ list_text_run(
 	}
 
 	/* Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own). */
+	letter = (layout_unit)font->letter;
 	count = 0;
 	pen = 0;
 	reach = 0.0f;
@@ -10372,6 +10377,10 @@ list_text_run(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
+		/* Inserts letter-spacing before each grapheme cluster after the first. */
+		if (letter != 0 && shaped.starts && count > 0U)
+			pen = layout_pen_advance(pen, letter);
+
 		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
@@ -10395,6 +10404,10 @@ list_text_run(
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* Adds trailing letter-spacing after the last cluster for item width and turned runs. */
+	if (letter != 0 && count > 0U)
+		pen = layout_pen_advance(pen, letter);
 
 	/* A run in a web font still on its way is not shown for now. */
 	if (hidden)

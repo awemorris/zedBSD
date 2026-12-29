@@ -2273,6 +2273,7 @@ struct layout_range {
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
@@ -2290,14 +2291,26 @@ void layout_control_select_inset(const struct css_style *style, layout_unit *sta
  */
 #define LAYOUT_PEN_MAX		(((layout_unit)1 << 30) - ((layout_unit)1 << 24))
 
-/* Moves a pen over a control's text by an advance, no further than LAYOUT_PEN_MAX. */
+/* Moves a pen over a control's text by an advance, clamped to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
 static inline layout_unit
 layout_pen_advance(
 	layout_unit pen,
 	layout_unit advance)
 {
+	/* Clamps negative advances so signed subtraction and addition stay within bounds. */
+	if (advance < 0) {
+		if (pen < -LAYOUT_PEN_MAX - advance)
+			return -LAYOUT_PEN_MAX;
+
+		/* Applies the in-range negative advance. */
+		return pen + advance;
+	}
+
+	/* Clamps positive advances at the furthest pen position. */
 	if (pen > LAYOUT_PEN_MAX - advance)
 		return LAYOUT_PEN_MAX;
+
+	/* Applies the in-range advance. */
 	return pen + advance;
 }
 
@@ -2311,6 +2324,8 @@ struct layout_units_walk {
 	struct text_shape_walk shape;
 	/* Where the glyphs passed end. */
 	layout_unit pen;
+	/* Whether at least one glyph has been read and its cluster's trailing letter-spacing is pending. */
+	int seen;
 	/* The glyph held, with those drawn for the same characters: its first unit, its units and its advance. */
 	int held;
 	size_t offset;
