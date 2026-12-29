@@ -47,8 +47,6 @@ static int is_unreserved(unsigned char byte);
 static int ascii_lower(int ch);
 static int ascii_equal_ci(const char *left, const char *right);
 static int text_valid_utf8(const char *text, size_t length);
-static int error_word_valid(const char *text, size_t length);
-static int extract_aadsts(const char *description, char out[129]);
 static void wipe_json_tree(struct mj_value *value);
 static int parse_json_object(const char *body, size_t length, struct mj_value **out_root);
 static int parse_expires_number(const char *text, uint32_t *out_expires);
@@ -124,6 +122,81 @@ ac_form_free(
 
 	/* Clears the form state. */
 	pk_crypto_wipe(form, sizeof(*form));
+}
+
+/*
+ * Reports whether text is a valid OAuth error code.
+ *
+ * A valid code is 1 to 64 ASCII letters, digits or '_', and is safe to keep
+ * and to log.
+ */
+int
+ac_error_word_valid(
+	const char *text,
+	size_t length)
+{
+	size_t index;
+	unsigned char byte;
+
+	/* Enforces length bounds. */
+	if (length == 0U || length > AC_ERROR_WORD_MAX)
+		return 0;
+
+	/* Checks each byte is ASCII alphanumeric or underscore. */
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)text[index];
+		if (byte >= 'A' && byte <= 'Z')
+			continue;
+		if (byte >= 'a' && byte <= 'z')
+			continue;
+		if (byte >= '0' && byte <= '9')
+			continue;
+		if (byte == '_')
+			continue;
+		return 0;
+	}
+
+	/* Succeeded: error word is safe to inspect and log. */
+	return 1;
+}
+
+/*
+ * Reads the service's numbered code out of an error description.
+ *
+ * Only "AADSTS" and the digits after it are copied; no other character of the
+ * description leaves this function.  Returns 1 when a code is found, 0 when
+ * there is none.
+ */
+int
+ac_aadsts_read(
+	const char *description,
+	char out[129])
+{
+	const char *cursor;
+	size_t digits;
+	int match;
+
+	/* Walks description looking for "AADSTS" followed by at least one ASCII digit. */
+	for (cursor = description; *cursor != '\0'; cursor++) {
+		if (*cursor != 'A')
+			continue;
+		match = strncmp(cursor, "AADSTS", 6U);
+		if (match != 0)
+			continue;
+		digits = 0U;
+		while (cursor[6U + digits] >= '0' &&
+		       cursor[6U + digits] <= '9' &&
+		       digits < AC_AADSTS_DIGITS_MAX)
+			digits++;
+		if (digits == 0U)
+			continue;
+		memcpy(out, cursor, 6U + digits);
+		out[6U + digits] = '\0';
+		return 1;
+	}
+
+	/* Reports that no AADSTS code appeared. */
+	return 0;
 }
 
 /*
@@ -329,7 +402,7 @@ ac_refresh_classify(
 			item = mj_get(root, "error");
 			if (item != NULL && item->type == MJ_STRING && item->text != NULL) {
 				length = strlen(item->text);
-				valid = error_word_valid(item->text, length);
+				valid = ac_error_word_valid(item->text, length);
 				if (valid != 0)
 					memcpy(error_word, item->text, length + 1U);
 			}
@@ -337,7 +410,7 @@ ac_refresh_classify(
 			/* Scans error_description solely for an AADSTS numeric code; no other character is kept. */
 			item = mj_get(root, "error_description");
 			if (item != NULL && item->type == MJ_STRING && item->text != NULL)
-				found_aadsts = extract_aadsts(item->text, aadsts);
+				found_aadsts = ac_aadsts_read(item->text, aadsts);
 
 			/* Keeps claims up to 4096 bytes regardless of error word, discarding oversized or invalid ones. */
 			item = mj_get(root, "claims");
@@ -725,70 +798,6 @@ text_valid_utf8(
 
 	/* Succeeded: plain UTF-8 without controls. */
 	return 1;
-}
-
-/* Reports whether text is a valid OAuth error code (1..64 ASCII letters, digits or '_'). */
-static int
-error_word_valid(
-	const char *text,
-	size_t length)
-{
-	size_t index;
-	unsigned char byte;
-
-	/* Enforces length bounds. */
-	if (length == 0U || length > AC_ERROR_WORD_MAX)
-		return 0;
-
-	/* Checks each byte is ASCII alphanumeric or underscore. */
-	for (index = 0U; index < length; index++) {
-		byte = (unsigned char)text[index];
-		if (byte >= 'A' && byte <= 'Z')
-			continue;
-		if (byte >= 'a' && byte <= 'z')
-			continue;
-		if (byte >= '0' && byte <= '9')
-			continue;
-		if (byte == '_')
-			continue;
-		return 0;
-	}
-
-	/* Succeeded: error word is safe to inspect and log. */
-	return 1;
-}
-
-/* Scans description for "AADSTS" followed by digits and copies only that code into out; 1 found, 0 none. */
-static int
-extract_aadsts(
-	const char *description,
-	char out[129])
-{
-	const char *cursor;
-	size_t digits;
-	int match;
-
-	/* Walks description looking for "AADSTS" followed by at least one ASCII digit. */
-	for (cursor = description; *cursor != '\0'; cursor++) {
-		if (*cursor != 'A')
-			continue;
-		match = strncmp(cursor, "AADSTS", 6U);
-		if (match != 0)
-			continue;
-		digits = 0U;
-		while (cursor[6U + digits] >= '0' &&
-		       cursor[6U + digits] <= '9' &&
-		       digits < AC_AADSTS_DIGITS_MAX)
-			digits++;
-		if (digits == 0U)
-			continue;
-		memcpy(out, cursor, 6U + digits);
-		out[6U + digits] = '\0';
-		return 1;
-	}
-
-	/* Reports that no AADSTS code appeared. */
-	return 0;
 }
 
 /* Recursively wipes every string and key owned by a JSON tree before mj_free releases it. */

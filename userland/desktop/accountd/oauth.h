@@ -76,6 +76,12 @@ int ac_form_add(struct ac_form *form, const char *name, const char *value);
 /* Wipes and frees a form body. */
 void ac_form_free(struct ac_form *form);
 
+/* 1 with "AADSTS" and its digits from description, 0 when there is none. */
+int ac_aadsts_read(const char *description, char out[129]);
+
+/* 1 for 1 to 64 letters, digits or '_', 0 otherwise. */
+int ac_error_word_valid(const char *text, size_t length);
+
 /* Parses an OAuth 2.0 JSON token reply into grant; 0 or EINVAL/ENOMEM. */
 int ac_grant_parse(const char *body, size_t length, struct ac_grant *grant);
 
