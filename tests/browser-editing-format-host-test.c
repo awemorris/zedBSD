@@ -435,6 +435,10 @@ test_shapes(void)
 	check("bold-italic", "<p>a<b><i>bc</i></b>d</p> \"bc\"@0..\"bc\"@2" ITALIC);
 	underline();
 	check("bold-italic-underline", "<p>a<b><i><u>bc</u></i></b>d</p> \"bc\"@0..\"bc\"@2" UNDERLINE);
+	underline();
+	check("underline-off", "<p>a<b><i>bc</i></b>d</p> \"bc\"@0..\"bc\"@2" UNDERLINE);
+	italic();
+	check("italic-off", "<p>a<b>bc</b>d</p> \"bc\"@0..\"bc\"@2" ITALIC);
 
 	/* The same key twice takes it off again; the split text stays. */
 	load("start('<p>a[bc]d</p>');");
