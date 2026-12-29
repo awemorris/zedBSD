@@ -849,8 +849,9 @@ struct vm_proxy {
  *
  * A generator object (VM_KIND_GENERATOR) holds one as its internal value;
  * an async function's is held by the reaction that resumes it and by its
- * frame while it runs.  registers is malloc'd with register_count values
- * (the code's) when the run first suspends and freed when the run ends;
+ * frame while it runs.  registers holds a moving vm_generator_registers
+ * cell of register_count values (the code's) allocated when the run first
+ * suspends, or VM_VALUE_EMPTY before suspension and after the run ends;
  * pc is where the run goes on, and value_register and how_register are
  * the suspend instruction's registers that take what the resumption
  * brings.  promise is an async function's promise (undefined for a
@@ -863,7 +864,7 @@ struct vm_generator {
 	vm_value new_target;
 	vm_value argument_count;
 	vm_value promise;
-	vm_value *registers;
+	vm_value registers;
 	uint32_t register_count;
 	uint32_t state;
 	uint32_t pc;
@@ -874,6 +875,29 @@ struct vm_generator {
 	struct vm_async_request *queue_first; /* An async generator's waiting requests, in the order they came. */
 	struct vm_async_request *queue_last;
 };
+
+/*
+ * The saved register array of a suspended generator or async function.
+ *
+ * count vm_value slots follow the header (vm_generator_registers_values).
+ * raw is nonzero when the code stores untagged raw words in its registers
+ * (VM_CODE_RAW), so tracing marks words pointing into cells instead of
+ * visiting tagged values.
+ */
+struct vm_generator_registers {
+	struct vm_cell cell;
+	uint32_t count;
+	uint32_t raw;
+};
+
+/* Reports the register slots following a generator register cell's header. */
+static __inline vm_value *
+vm_generator_registers_values(
+	struct vm_generator_registers *regs)
+{
+	/* The register array immediately follows the header. */
+	return (vm_value *)(void *)(regs + 1);
+}
 
 /*
  * A promise: an object with its state (VM_PROMISE_*), its value or reason
@@ -1243,6 +1267,7 @@ void vm_natives_trace(struct vm_heap *heap, struct vm_realm *realm);
 
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
+struct vm_generator_registers *vm_generator_registers_alloc(struct vm_heap *heap, uint32_t count, int raw);
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 
 /* Promises (promise.c). */

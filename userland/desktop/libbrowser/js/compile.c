@@ -120,11 +120,15 @@ struct module_names {
 
 /* A namespace object's exports in order: each one's key and the environment slot that holds its value. */
 struct module_namespace_table {
+#if VM_HEAP_NEW
+	struct vm_native native;
+#else
 	struct vm_cell cell;
+#endif
 	uint32_t count;
 	struct module_namespace_entry {
 		vm_value key;
-		struct vm_env *env;
+		vm_value env;
 		uint32_t slot;
 	} entries[];
 };
@@ -176,8 +180,19 @@ static int module_namespace_delete(struct vm_heap *heap, struct vm_object *objec
 static int module_namespace_prevent_extensions(struct vm_object *object, int *allowed);
 static const struct module_namespace_entry *module_namespace_find(struct vm_object *object, vm_value key);
 
+#if VM_HEAP_NEW
+/* A namespace object's table is an owned body that dies with its namespace object. */
+static const struct vm_native_class module_namespace_class = {
+	{ "module-namespace", module_namespace_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	VM_NATIVE_OWNED
+};
+#else
 /* A namespace object's table is a cell the object's internal value holds. */
 static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED };
+#endif
 
 /* A namespace object shows its exports as writable, enumerable, unconfigurable data and refuses every change. */
 static const struct vm_native_operations module_namespace_native = {
@@ -1700,6 +1715,7 @@ module_namespace_env(
 	struct module_names names;
 	vm_value object;
 	vm_value target;
+	vm_value key;
 	struct vm_string *text;
 	struct vm_heap *heap;
 	struct vm_env *namespace_env;
@@ -1709,6 +1725,9 @@ module_namespace_env(
 	int kind;
 	size_t mark;
 	int status;
+#if VM_HEAP_NEW
+	int room_reserved;
+#endif
 
 	/* Made already. */
 	if (module->namespace_env != VM_VALUE_EMPTY) {
@@ -1716,36 +1735,18 @@ module_namespace_env(
 		return 0;
 	}
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(module->realm->heap);
-	vm_pin_local(module->realm->heap, &object);
-	vm_pin_local(module->realm->heap, &target);
-
-	/* The environment (rooted by the module), then the object in it. */
-	heap = module->realm->heap;
-	namespace_env = vm_env_create(heap, NULL, 1);
-	if (namespace_env == NULL)
-		return vm_pin_return(module->realm->heap, mark, ENOMEM);
-	module->namespace_env = vm_value_cell(namespace_env);
-	object = vm_value_cell(vm_object_create(heap, NULL));
-	if (object == VM_VALUE_EMPTY) {
-		module->namespace_env = VM_VALUE_EMPTY;
-		return vm_pin_return(module->realm->heap, mark, ENOMEM);
-	}
-	namespace_env = vm_env_of(module->namespace_env);
-	vm_env_slots(namespace_env)[0] = object;
-	vm_heap_barrier(heap, &namespace_env->cell, vm_value_as_cell(object));
-
-	/* The names that resolve to one binding, in code unit order. */
+	/* Collects the names that resolve to one binding, in code unit order. */
 	memset(&names, 0, sizeof(names));
-	status = module_exported_names(module, &names);
 	sorted = NULL;
 	count = 0;
+	status = module_exported_names(module, &names);
 	if (status == 0 && names.count != 0) {
 		sorted = calloc(names.count, sizeof(*sorted));
 		if (sorted == NULL)
 			status = ENOMEM;
 	}
+
+	/* Keeps only exported names that resolve unambiguously. */
 	for (index = 0; index < names.count && status == 0; index++) {
 		status = module_resolve(module, names.names[index], names.lengths[index], &found, &kind);
 		if (status == 0 && kind == MODULE_RESOLVED) {
@@ -1755,67 +1756,152 @@ module_namespace_env(
 			count++;
 		}
 	}
+
+	/* Orders resolved export names by UTF-16 code units. */
 	if (status == 0 && count > 1)
 		qsort(sorted, count, sizeof(*sorted), module_name_compare);
 
-	/* The table, which the object holds before any key is made. */
-	table = NULL;
-	if (status == 0) {
-		table = vm_heap_alloc(heap, &module_namespace_type, sizeof(*table) + count * sizeof(table->entries[0]));
-		if (table == NULL)
-			status = ENOMEM;
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &object);
+	vm_pin_local(heap, &target);
+#if VM_HEAP_NEW
+	room_reserved = 0;
+#endif
+	/* Aborts before heap allocation if export collection or resolution failed. */
+	if (status != 0)
+		goto cleanup;
+
+	/* Creates the environment rooted by the module so cyclic namespaces find it. */
+	namespace_env = vm_env_create(heap, NULL, 1);
+	if (namespace_env == NULL) {
+		status = ENOMEM;
+		goto cleanup;
 	}
-	if (status == 0) {
-		table->count = 0;
-		vm_object_now(vm_object_of(object))->internal = vm_value_cell(table);
-		vm_heap_barrier(heap, &vm_object_now(vm_object_of(object))->cell, &table->cell);
+
+	/* Publishes the environment on the module before any recursive lookup. */
+	module->namespace_env = vm_value_cell(namespace_env);
+
+#if VM_HEAP_NEW
+	/* Reserves an owned-body slot before allocating the namespace object. */
+	status = vm_native_room(heap);
+	if (status != 0)
+		goto cleanup;
+
+	/* Tracks the reservation so cleanup releases it on failure before the tie. */
+	room_reserved = 1;
+#endif
+
+	/* Allocates the prototype-less namespace object. */
+	object = vm_value_cell(vm_object_create(heap, NULL));
+	if (object == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto cleanup;
 	}
-	for (index = 0; index < count && status == 0; index++) {
+
+	/* Publishes the namespace object in the module's one-slot environment. */
+	namespace_env = vm_env_of(module->namespace_env);
+	vm_write(heap, namespace_env, &vm_env_slots(namespace_env)[0], object);
+
+#if VM_HEAP_NEW
+	/* Allocates the owned export table before tying it to the namespace object. */
+	table = (struct module_namespace_table *)vm_native_new(heap, &module_namespace_class, sizeof(*table) + count * sizeof(table->entries[0]));
+	if (table == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Ties the empty table to the object before any entry allocation may collect. */
+	table->count = 0;
+	vm_native_tie(heap, &table->native, &vm_object_of(object)->cell);
+	room_reserved = 0;
+#else
+	/* Allocates the fixed export table cell for the namespace object. */
+	table = vm_heap_alloc(heap, &module_namespace_type, sizeof(*table) + count * sizeof(table->entries[0]));
+	if (table == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Attaches the empty table to the object before any entry allocation may collect. */
+	table->count = 0;
+	vm_write(heap, vm_object_now(vm_object_of(object)), &vm_object_now(vm_object_of(object))->internal, vm_value_cell(table));
+#endif
+
+	/* Populates each export entry with its atom key and target binding environment. */
+	for (index = 0; index < count; index++) {
 		status = module_resolve(module, sorted[index].name, sorted[index].length, &found, &kind);
 		if (status != 0)
-			break;
+			goto cleanup;
+
+		/* Resolves either the exporting module's environment or a re-exported namespace environment. */
 		target_env = vm_env_of(found.module->env);
 		if (found.namespace) {
 			status = module_namespace_env(found.module, &target_env);
 			if (status != 0)
-				break;
+				goto cleanup;
 		}
+
+		/* Converts the export name to its interned property key. */
 		target = vm_value_cell(target_env);
 		text = vm_string_from_units(heap, sorted[index].name, sorted[index].length);
 		if (text == NULL) {
 			status = ENOMEM;
-			break;
+			goto cleanup;
 		}
-		status = vm_key_from_string(heap, text, &table->entries[index].key);
+
+		status = vm_key_from_string(heap, text, &key);
 		if (status != 0)
-			break;
-		table->entries[index].env = vm_env_of(target);
-		vm_heap_barrier_value(heap, &table->cell, table->entries[index].key);
-		vm_heap_barrier_value(heap, &table->cell, target);
+			goto cleanup;
+
+		/* Stores the entry fields and publishes the new count to the tracer. */
+#if VM_HEAP_NEW
+		vm_native_write(heap, &table->native, &table->entries[index].key, key);
+		vm_native_write(heap, &table->native, &table->entries[index].env, target);
+#else
+		vm_write(heap, table, &table->entries[index].key, key);
+		vm_write(heap, table, &table->entries[index].env, target);
+#endif
 		table->entries[index].slot = found.namespace ? 0 : found.slot;
 		table->count = (uint32_t)index + 1U;
 	}
+
+	/* Creates the "Module" string for @@toStringTag. */
+	text = vm_string_from_utf8(heap, "Module", 6);
+	if (text == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Defines @@toStringTag before sealing the namespace object. */
+	status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
+	if (status != 0)
+		goto cleanup;
+
+	/* Installs the namespace native operations and seals extensibility. */
+	vm_object_now(vm_object_of(object))->native_operations = &module_namespace_native;
+	vm_object_now(vm_object_of(object))->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+
+cleanup:
+#if VM_HEAP_NEW
+	if (room_reserved)
+		vm_native_room_end(heap);
+#endif
 	free(sorted);
 	free(names.names);
 	free(names.lengths);
 	free(names.modules);
 
-	/* @@toStringTag, then the object is closed: its own changes go through the native operations. */
-	if (status == 0) {
-		text = vm_string_from_utf8(heap, "Module", 6);
-		if (text == NULL)
-			status = ENOMEM;
-		else
-			status = vm_object_define(heap, vm_object_of(object), vm_symbol_key(module->realm, VM_SYMBOL_TO_STRING_TAG), vm_value_cell(text), 0);
-	}
+	/* Rolls back the partial namespace environment on failure. */
 	if (status != 0) {
 		module->namespace_env = VM_VALUE_EMPTY;
-		return vm_pin_return(module->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 	}
-	vm_object_now(vm_object_of(object))->native_operations = &module_namespace_native;
-	vm_object_now(vm_object_of(object))->flags |= VM_OBJECT_NOT_EXTENSIBLE;
+
+	/* Succeeded: the module's namespace environment and object are ready. */
 	*env = vm_env_of(module->namespace_env);
-	return vm_pin_return(module->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Throws the SyntaxError of an import or re-export whose name the requested module does not give (or gives ambiguously). */
@@ -1861,10 +1947,11 @@ module_namespace_trace(
 	struct module_namespace_table *table;
 	uint32_t index;
 
+	/* Visits each export key and binding environment slot in place. */
 	table = (struct module_namespace_table *)cell;
 	for (index = 0; index < table->count; index++) {
-		vm_heap_mark_value(visitor->heap, table->entries[index].key);
-		VM_HEAP_TRACE_FIELD(visitor->heap, table->entries[index].env);
+		vm_visit_value(visitor, &table->entries[index].key);
+		vm_visit_value(visitor, &table->entries[index].env);
 	}
 }
 
@@ -1877,11 +1964,21 @@ module_namespace_find(
 	const struct module_namespace_table *table;
 	uint32_t index;
 
+#if VM_HEAP_NEW
+	table = (const struct module_namespace_table *)vm_native_of(vm_value_cell(object), &module_namespace_class);
+	if (table == NULL)
+		return NULL;
+#else
 	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
+#endif
+
+	/* Searches the namespace export table for a matching key. */
 	for (index = 0; index < table->count; index++) {
 		if (table->entries[index].key == key)
 			return &table->entries[index];
 	}
+
+	/* Not found among the namespace exports. */
 	return NULL;
 }
 
@@ -1902,7 +1999,7 @@ module_namespace_get_own(
 	entry = module_namespace_find(object, key);
 	if (entry == NULL)
 		return 0;
-	value = vm_env_slots(entry->env)[entry->slot];
+	value = vm_env_slots(vm_env_of(entry->env))[entry->slot];
 	if (value == VM_VALUE_EMPTY)
 		value = VM_VALUE_UNDEFINED;
 	property->holder = object;
@@ -1923,13 +2020,24 @@ module_namespace_own_keys(
 	uint32_t index;
 	int status;
 
-	(void)heap;
+	UNUSED_PARAMETER(heap);
+
+#if VM_HEAP_NEW
+	table = (const struct module_namespace_table *)vm_native_of(vm_value_cell(object), &module_namespace_class);
+	if (table == NULL)
+		return 0;
+#else
 	table = (const struct module_namespace_table *)vm_value_as_cell(vm_object_now(object)->internal);
+#endif
+
+	/* Appends each export key in sorted code-unit order. */
 	for (index = 0; index < table->count; index++) {
 		status = wb_vector_push(keys, &table->entries[index].key);
 		if (status != 0)
 			return status;
 	}
+
+	/* Succeeded: all namespace export keys were appended. */
 	return 0;
 }
 
@@ -1955,7 +2063,7 @@ module_namespace_define(
 		return 0;
 
 	/* The fields given must agree with the property as it is now. */
-	value = vm_env_slots(entry->env)[entry->slot];
+	value = vm_env_slots(vm_env_of(entry->env))[entry->slot];
 	if (value == VM_VALUE_EMPTY)
 		value = VM_VALUE_UNDEFINED;
 	same = (descriptor->has & (VM_HAS_GET | VM_HAS_SET)) == 0U;

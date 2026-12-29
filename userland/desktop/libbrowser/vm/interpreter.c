@@ -512,6 +512,7 @@ vm_interpret_resume(
 {
 	struct interpreter run;
 	struct vm_generator *kept;
+	struct vm_generator_registers *regs;
 	struct vm_code *code;
 	vm_value *frame;
 	size_t mark;
@@ -558,12 +559,13 @@ vm_interpret_resume(
 
 	/* A generator that never suspended has no frame to go back to. */
 	kept = vm_generator_of(run.generator);
-	if (kept->registers == NULL || kept->register_count != code->register_count) {
+	if (kept->registers == VM_VALUE_EMPTY || kept->register_count != code->register_count) {
 		status = EINVAL;
 		goto cleanup;
 	}
 
 	/* The entry frame as it was when it suspended. */
+	regs = (struct vm_generator_registers *)(void *)vm_value_as_cell(kept->registers);
 	run.realm = realm;
 	run.result = VM_VALUE_UNDEFINED;
 	run.entry = realm->stack_top;
@@ -577,7 +579,7 @@ vm_interpret_resume(
 	frame[FRAME_THIS] = kept->this_value;
 	frame[FRAME_ARGC] = FRAME_WORD_TAG | (uint32_t)kept->argument_count;
 	frame[FRAME_NEW_TARGET] = kept->new_target;
-	memcpy(&frame[FRAME_HEADER], kept->registers, (size_t)code->register_count * sizeof(vm_value));
+	memcpy(&frame[FRAME_HEADER], vm_generator_registers_values(regs), (size_t)code->register_count * sizeof(vm_value));
 
 	/* What the resumption brings, in the suspend instruction's registers. */
 	frame[FRAME_HEADER + kept->value_register] = interpreter_take(&run, 0U);
@@ -4271,34 +4273,54 @@ interpreter_suspend(
 	vm_value *registers,
 	uint32_t next)
 {
+	struct vm_realm *realm;
 	struct vm_generator *generator;
+	struct vm_generator_registers *regs;
 	vm_value *frame;
+	vm_value *values;
 	uint32_t count;
+	int raw;
 
 	/* Only the entry frame of a generator's run can suspend (the compiler writes the instruction nowhere else). */
-	frame = &run->realm->stack[run->base];
+	realm = run->realm;
+	frame = &realm->stack[run->base];
 	if (run->generator == VM_VALUE_EMPTY || run->base != run->entry)
 		return EINVAL;
 	generator = vm_generator_of(run->generator);
 
-	/* The place for the registers, made when the run first suspends. */
+	/* The register cell, allocated when the run first suspends and reused thereafter. */
 	count = run->code->register_count;
-	if (generator->registers == NULL) {
-		generator->registers = malloc((size_t)count * sizeof(vm_value) + 1U);
-		if (generator->registers == NULL)
+	if (generator->registers == VM_VALUE_EMPTY) {
+		/* Determines whether the frame stores untagged raw words. */
+		raw = 0;
+		if ((run->code->flags & VM_CODE_RAW) != 0U)
+			raw = 1;
+
+		/* Allocates the moving cell that holds the frame's registers. */
+		regs = vm_generator_registers_alloc(realm->heap, count, raw);
+		if (regs == NULL)
 			return ENOMEM;
+
+		/* Allocation may have collected and moved the generator, so reload it from the pinned run slot. */
+		generator = vm_generator_of(run->generator);
+		vm_write(realm->heap, generator, &generator->registers, vm_value_cell(regs));
 		generator->register_count = count;
+	} else {
+		regs = (struct vm_generator_registers *)(void *)vm_value_as_cell(generator->registers);
 	}
 
-	/* The frame: its registers, its header's values and where it goes on. */
-	memcpy(generator->registers, registers, (size_t)count * sizeof(vm_value));
-	generator->this_value = frame[FRAME_THIS];
+	/* Copies the frame's registers into the moving register cell and notifies the write barrier. */
+	values = vm_generator_registers_values(regs);
+	memcpy(values, registers, (size_t)count * sizeof(vm_value));
+	vm_write_range(realm->heap, regs, values, count);
+
+	/* Saves the frame header values and resumption point on the generator. */
+	vm_write(realm->heap, generator, &generator->this_value, frame[FRAME_THIS]);
 	generator->argument_count = (uint32_t)frame[FRAME_ARGC];
-	generator->new_target = frame[FRAME_NEW_TARGET];
+	vm_write(realm->heap, generator, &generator->new_target, frame[FRAME_NEW_TARGET]);
 	generator->pc = next;
 	generator->value_register = words[2];
 	generator->how_register = words[3];
-	vm_heap_barrier_owner(run->realm->heap, &generator->cell);
 
 	/* Only delegated results bypass the built-in generator method's result wrapper. */
 	generator->direct_result = 0;
@@ -4313,7 +4335,7 @@ interpreter_suspend(
 	/* The frame is popped, and the run ends with the value. */
 	run->result = registers[words[1]];
 	run->suspended = 1;
-	run->realm->stack_top = run->base;
+	realm->stack_top = run->base;
 
 	/* Succeeded: the run is over until the generator is resumed. */
 	return INTERPRETER_DONE;

@@ -48,7 +48,11 @@
  * source and flags it reports come from them), and its compiled program.
  */
 struct regexp_state {
+#if VM_HEAP_NEW
+	struct vm_native native;
+#else
 	struct vm_cell cell;
+#endif
 	struct vm_string *source;
 	struct vm_string *flags;
 	struct js_regexp_program *program;
@@ -79,7 +83,11 @@ struct regexp_spans {
 };
 
 static void regexp_state_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void regexp_state_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void regexp_state_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int regexp_symbol_method(struct vm_realm *realm, struct vm_object *prototype, int which, const char *name, unsigned length, vm_native native);
 static int regexp_symbol_match_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_symbol_replace_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -159,12 +167,23 @@ static int regexp_split_plain(struct vm_realm *realm, vm_value regexp, vm_value 
 static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value limit, vm_value *result, int *generic);
 static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups, vm_value key, vm_value value);
 
+#if VM_HEAP_NEW
+/* The shared native body class of the compiled regular expression states. */
+static const struct vm_native_class regexp_state_class = {
+	{ "regexp", regexp_state_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	regexp_state_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* The type of the state cells. */
 static const struct vm_cell_type regexp_state_type = {
 	"regexp",
 	regexp_state_trace,
 	regexp_state_finalize, VM_CELL_FIXED
 };
+#endif
 
 /* The flag getters, in the flags getter's order (d g i m s u v y). */
 static const struct regexp_flag regexp_flags[] = {
@@ -2231,6 +2250,23 @@ regexp_state_trace(
 		VM_HEAP_VISIT_FIELD(visitor->heap, state->flags);
 }
 
+#if VM_HEAP_NEW
+/* Frees a dead state body's compiled program. */
+static void
+regexp_state_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct regexp_state *state;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Releases the compiled matcher program owned outside the heap. */
+	state = (struct regexp_state *)native;
+	js_regexp_free(state->program);
+	state->program = NULL;
+}
+#else
 /* Frees a dead state cell's program. */
 static void
 regexp_state_finalize(
@@ -2245,6 +2281,7 @@ regexp_state_finalize(
 	js_regexp_free(state->program);
 	state->program = NULL;
 }
+#endif
 
 /*
  * RegExp called as a function: a regular expression (IsRegExp) given
@@ -2854,6 +2891,9 @@ regexp_state_of(
 	vm_value value)
 {
 	struct vm_object *object;
+#if VM_HEAP_NEW
+	struct vm_cell *cell;
+#endif
 	int is_regexp;
 	int initialized;
 
@@ -2865,9 +2905,20 @@ regexp_state_of(
 	initialized = vm_value_is_cell(object->internal);
 	if (!initialized)
 		return NULL;
+#if VM_HEAP_NEW
+
+	/* Confirms the internal cell is a shared regular expression state body. */
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &regexp_state_class.cell)
+		return NULL;
+
+	/* Succeeded: its state. */
+	return (struct regexp_state *)cell;
+#else
 
 	/* Succeeded: its state. */
 	return (struct regexp_state *)vm_value_as_cell(object->internal);
+#endif
 }
 
 /*
@@ -3026,8 +3077,7 @@ regexp_literal(
 	if (object == VM_VALUE_EMPTY)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	vm_object_of(object)->kind = VM_KIND_REGEXP;
-	vm_object_of(object)->internal = *compiled;
-	vm_heap_barrier(realm->heap, vm_value_as_cell(object), &state->cell);
+	vm_write(realm->heap, vm_object_of(object), &vm_object_of(object)->internal, *compiled);
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LAST_INDEX);
 	error = vm_object_define(realm->heap, vm_object_of(object), key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 	if (error != 0)
@@ -3176,8 +3226,13 @@ regexp_initialize(
 	}
 	flags_value = vm_value_cell(flags_fixed);
 
+#if VM_HEAP_NEW
+	/* The shared native state holds the program (freed with the body). */
+	state = (struct regexp_state *)vm_native_new(realm->heap, &regexp_state_class, sizeof(*state));
+#else
 	/* The state holds the program (freed with the cell). */
 	state = vm_heap_alloc(realm->heap, &regexp_state_type, sizeof(*state));
+#endif
 	if (state == NULL) {
 		js_regexp_free(program);
 		return vm_pin_return(realm->heap, mark, ENOMEM);

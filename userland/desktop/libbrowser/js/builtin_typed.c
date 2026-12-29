@@ -59,10 +59,18 @@ static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 
 
 /* A byte buffer: the bytes follow in their own allocation. */
 struct typed_buffer {
+#if VM_HEAP_NEW
+	struct vm_native native;
+#else
 	struct vm_cell cell;
+#endif
 	size_t length;
 	/* The most bytes a resizable buffer may grow to (its length for a fixed-length one); data holds this many. */
 	size_t max_length;
+#if VM_HEAP_NEW
+	/* The external bytes currently accounted for in the heap for this buffer. */
+	size_t tracked_bytes;
+#endif
 	/* The bytes, freed with the cell; or typed_no_bytes, once a detached buffer gave them up. */
 	unsigned char *data;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
@@ -104,10 +112,24 @@ typed_view_cast(
 static unsigned char typed_no_bytes[1];
 
 static void typed_view_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void typed_buffer_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t typed_buffer_external(const struct vm_native *native);
+
+/* A buffer body dies with its ArrayBuffer object and accounts for its external bytes. */
+static const struct vm_native_class typed_buffer_class = {
+	{ "buffer", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	typed_buffer_finalize_native,
+	typed_buffer_external,
+	VM_NATIVE_OWNED
+};
+#else
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
 /* A buffer is made old and never moved: a view keeps its address (view->buffer) besides the object that holds it. */
 static const struct vm_cell_type typed_buffer_type = {"buffer", NULL, typed_buffer_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF};
+#endif
 static const struct vm_cell_type typed_view_type = {"typed-view", typed_view_trace, NULL, 0};
 
 static int typed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -308,6 +330,41 @@ typed_view_trace(
 		vm_visit_fixed(visitor, &view->realm->cell);
 }
 
+#if VM_HEAP_NEW
+/* Frees a dead buffer body's bytes and releases any external bytes still charged to the heap. */
+static void
+typed_buffer_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct typed_buffer *buffer;
+
+	/* Releases the owned backing bytes unless they were already handed off on detach. */
+	buffer = (struct typed_buffer *)native;
+	if (buffer->data != NULL && buffer->data != typed_no_bytes) {
+		free(buffer->data);
+		buffer->data = NULL;
+	}
+
+	/* Subtracts the exact external bytes still charged to this buffer. */
+	if (buffer->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)buffer->tracked_bytes);
+		buffer->tracked_bytes = 0U;
+	}
+}
+
+/* Reports the external bytes this buffer body currently owns outside the heap. */
+static size_t
+typed_buffer_external(
+	const struct vm_native *native)
+{
+	const struct typed_buffer *buffer;
+
+	/* Reads the tracked external byte count without modifying heap state. */
+	buffer = (const struct typed_buffer *)native;
+	return buffer->tracked_bytes;
+}
+#else
 /* Frees a buffer's bytes, unless it gave them up when it was detached. */
 static void
 typed_buffer_finalize(
@@ -325,6 +382,7 @@ typed_buffer_finalize(
 	free(buffer->data);
 	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
+#endif
 
 /* The number a binary16 value (IEEE 754 half precision) stands for. */
 double
@@ -614,6 +672,9 @@ static struct typed_buffer *
 typed_buffer_of(
 	vm_value value)
 {
+#if VM_HEAP_NEW
+	return (struct typed_buffer *)vm_native_of(value, &typed_buffer_class);
+#else
 	struct vm_object *object;
 
 	if (!vm_value_is_object(value))
@@ -622,6 +683,7 @@ typed_buffer_of(
 	if (object->kind != VM_KIND_ARRAY_BUFFER)
 		return NULL;
 	return (struct typed_buffer *)vm_value_as_cell(object->internal);
+#endif
 }
 
 /*
@@ -661,7 +723,14 @@ js_typed_detach(
 	if (error != 0)
 		return;
 	buffer->data = typed_no_bytes;
+#if VM_HEAP_NEW
+	if (buffer->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)buffer->tracked_bytes);
+		buffer->tracked_bytes = 0U;
+	}
+#else
 	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
+#endif
 }
 
 /* Tells whether a typed array has a detached buffer. */
@@ -1106,6 +1175,10 @@ typed_alloc_buffer(
 	vm_value prototype_value;
 	size_t mark;
 	struct vm_object *object;
+#if VM_HEAP_NEW
+	vm_value object_value;
+	int error;
+#endif
 
 	/* The result is defined on every path (undefined when the buffer is not made). */
 	*result = VM_VALUE_UNDEFINED;
@@ -1116,6 +1189,9 @@ typed_alloc_buffer(
 	mark = vm_pin_enter(realm->heap);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
+#if VM_HEAP_NEW
+	vm_pin_local(realm->heap, &object_value);
+#endif
 
 	/* Allocates the backing bytes first; on failure, collects dead buffers and retries once. */
 	data = calloc(max_length == 0 ? 1U : max_length, 1U);
@@ -1126,15 +1202,52 @@ typed_alloc_buffer(
 	if (data == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
+#if VM_HEAP_NEW
+	/* Reserves an owned-body slot before allocating the wrapper object. */
+	error = vm_native_room(realm->heap);
+	if (error != 0) {
+		free(data);
+		return vm_pin_return(realm->heap, mark, error);
+	}
+#endif
+
 	/* Creates the wrapper object before allocating the fixed body so no collection sees an unowned body. */
 	if (prototype_value == VM_VALUE_EMPTY)
 		prototype_value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
 	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
 	if (object == NULL) {
 		free(data);
+#if VM_HEAP_NEW
+		vm_native_room_end(realm->heap);
+#endif
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
 
+#if VM_HEAP_NEW
+	/* Allocates the owned buffer body before tying it to the wrapper object. */
+	object_value = vm_value_cell(object);
+	buffer = (struct typed_buffer *)vm_native_new(realm->heap, &typed_buffer_class, sizeof(*buffer));
+	if (buffer == NULL) {
+		free(data);
+		vm_native_room_end(realm->heap);
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	}
+
+	/* Initializes the buffer body, ties it to the wrapper, and charges its external bytes. */
+	buffer->length = length;
+	buffer->max_length = max_length;
+	buffer->tracked_bytes = 0U;
+	buffer->detached = 0;
+	buffer->resizable = resizable;
+	buffer->data = data;
+	object = vm_object_of(object_value);
+	object->kind = VM_KIND_ARRAY_BUFFER;
+	vm_native_tie(realm->heap, &buffer->native, &object->cell);
+	buffer->tracked_bytes = max_length;
+	if (max_length != 0U)
+		vm_heap_external(realm->heap, (ptrdiff_t)max_length);
+	*result = object_value;
+#else
 	/* Allocates the fixed buffer body and accounts for its external byte storage. */
 	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
 	if (buffer == NULL) {
@@ -1150,6 +1263,7 @@ typed_alloc_buffer(
 	object->kind = VM_KIND_ARRAY_BUFFER;
 	object->internal = vm_value_cell(buffer);
 	*result = vm_value_cell(object);
+#endif
 
 	/* Succeeded: the new ArrayBuffer object owns its body and bytes. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -2985,26 +3099,46 @@ buffer_resize(struct vm_realm *realm, vm_value this_value, const vm_value *args,
 {
 	struct typed_buffer *buffer;
 	double length;
+	size_t mark;
 	int thrown;
 	int status;
 
+	/* Keeps the ArrayBuffer object pinned while converting the new length may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+
+	/* Rejects non-ArrayBuffer or non-resizable receivers before converting the argument. */
 	buffer = typed_buffer_of(this_value);
-	if (buffer == NULL || !buffer->resizable)
-		return vm_throw_type_error(realm, "Method ArrayBuffer.prototype.resize called on incompatible receiver");
+	if (buffer == NULL || !buffer->resizable) {
+		status = vm_throw_type_error(realm, "Method ArrayBuffer.prototype.resize called on incompatible receiver");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Converts the target length, which may run script that detaches this buffer. */
 	status = typed_to_index(realm, js_argument(args, count, 0), &length, &thrown);
 	if (status != 0)
-		return status;
-	if (buffer->detached)
-		return vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
-	if (length > (double)buffer->max_length)
-		return vm_throw_range_error(realm, "ArrayBuffer.prototype.resize: Invalid length parameter");
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Rejects buffers detached during argument conversion. */
+	if (buffer->detached) {
+		status = vm_throw_type_error(realm, "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* Rejects target lengths above the buffer's maximum byte length. */
+	if (length > (double)buffer->max_length) {
+		status = vm_throw_range_error(realm, "ArrayBuffer.prototype.resize: Invalid length parameter");
+		return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* The bytes a shrink lets go are cleared now, so a later grow shows zeros there. */
 	if ((size_t)length < buffer->length)
 		memset(buffer->data + (size_t)length, 0, buffer->length - (size_t)length);
 	buffer->length = (size_t)length;
 	*result = VM_VALUE_UNDEFINED;
-	return 0;
+
+	/* Succeeded: the buffer reports its updated byte length. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 static int

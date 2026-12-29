@@ -55,11 +55,16 @@ struct vm_async_request {
 static void generator_delegate_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void async_request_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void generator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void generator_finalize(struct vm_heap *heap, struct vm_cell *cell);
+static void generator_registers_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
-/* The cell type of a generator's run: it holds its function, its frame's values and its promise. */
+/* The cell type of a generator's run: it holds its function, its saved registers, its frame values and its promise. */
 const struct vm_cell_type vm_generator_type = {
-	"generator", generator_trace, generator_finalize, VM_CELL_LAZY_SWEEP
+	"generator", generator_trace, NULL, 0
+};
+
+/* The cell type of a suspended generator's saved register array. */
+static const struct vm_cell_type generator_registers_type = {
+	"generator registers", generator_registers_trace, NULL, VM_CELL_SIZED
 };
 
 /* The delegate record keeps protocol values alive across suspension and reentrant collection. */
@@ -85,6 +90,45 @@ static int generator_object(struct vm_realm *realm, struct vm_function *function
 static int generator_settle(struct vm_realm *realm, struct vm_generator *generator, int status, vm_value value, int suspended);
 static void generator_end(struct vm_generator *generator);
 static int generator_run(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how, vm_value *result, int *suspended);
+
+/*
+ * Allocates a moving cell that holds a suspended generator's register slots.
+ *
+ * Returns the initialized cell, or NULL if the requested count overflows or
+ * the heap cannot satisfy the allocation.
+ */
+struct vm_generator_registers *
+vm_generator_registers_alloc(
+	struct vm_heap *heap,
+	uint32_t count,
+	int raw)
+{
+	struct vm_generator_registers *regs;
+	size_t slot_count;
+	size_t capacity;
+	size_t bytes;
+
+	/* Rejects a register count whose byte size would overflow size_t. */
+	slot_count = count;
+	capacity = (SIZE_MAX - sizeof(*regs)) / sizeof(vm_value);
+	if (slot_count > capacity)
+		return NULL;
+
+	/* Allocates the zeroed moving cell for the header and register slots. */
+	bytes = sizeof(*regs) + slot_count * sizeof(vm_value);
+	regs = vm_heap_alloc(heap, &generator_registers_type, bytes);
+	if (regs == NULL)
+		return NULL;
+
+	/* Records the register count and whether the slots hold untagged raw words. */
+	regs->count = count;
+	regs->raw = 0U;
+	if (raw != 0)
+		regs->raw = 1U;
+
+	/* Succeeded: the caller owns the initialized register array cell. */
+	return regs;
+}
 
 /*
  * Tells whether a function's code is a generator's or an async function's,
@@ -796,57 +840,50 @@ cleanup:
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks what a generator's run refers to: its function, its frame's values and its promise. */
+/* Marks what a generator's run refers to: its function, its frame's values, its saved registers and its promise. */
 static void
 generator_trace(
 	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct vm_generator *generator;
-	uint32_t index;
-	int raw;
 
-	/* The function and the header's values. */
+	/* The function, the header's values, the promise and the saved register array cell. */
 	generator = (struct vm_generator *)cell;
 	if (generator->function != NULL)
 		VM_HEAP_VISIT_FIELD(visitor->heap, generator->function);
 	vm_visit_value(visitor, &generator->this_value);
 	vm_visit_value(visitor, &generator->new_target);
 	vm_visit_value(visitor, &generator->promise);
+	vm_visit_value(visitor, &generator->registers);
 
 	/* An async generator's waiting requests (each marks the next), and the last. */
 	if (generator->queue_first != NULL)
 		VM_HEAP_VISIT_FIELD(visitor->heap, generator->queue_first);
 	if (generator->queue_last != NULL)
 		VM_HEAP_VISIT_FIELD(visitor->heap, generator->queue_last);
-
-	/* The registers kept while it is suspended: values, unless its code keeps raw numbers in them (then each word that points into a cell pins it). */
-	if (generator->registers == NULL)
-		return;
-	raw = generator->function != NULL && (generator->function->code->flags & VM_CODE_RAW) != 0U;
-	for (index = 0; index < generator->register_count; index++) {
-		if (raw) {
-			vm_heap_mark_word(visitor->heap, (uintptr_t)generator->registers[index]);
-			continue;
-		}
-		vm_visit_value(visitor, &generator->registers[index]);
-	}
 }
 
-/* Frees the registers a dead generator kept. */
+/* Marks the saved register slots of a suspended generator. */
 static void
-generator_finalize(
-	struct vm_heap *heap,
+generator_registers_trace(
+	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
-	struct vm_generator *generator;
+	struct vm_generator_registers *regs;
+	vm_value *values;
+	uint32_t index;
 
-	UNUSED_PARAMETER(heap);
-
-	/* The registers, when it still had them. */
-	generator = (struct vm_generator *)cell;
-	free(generator->registers);
-	generator->registers = NULL;
+	/* Raw-word frames pin words pointing into cells; ordinary frames visit tagged values. */
+	regs = (struct vm_generator_registers *)cell;
+	values = vm_generator_registers_values(regs);
+	if (regs->raw != 0U) {
+		/* Marks each raw register word that points into a cell. */
+		for (index = 0; index < regs->count; index++)
+			vm_heap_mark_word(visitor->heap, (uintptr_t)values[index]);
+	} else {
+		vm_visit_values(visitor, values, regs->count);
+	}
 }
 
 /* Makes the cell of a run of a function, running; NULL when out of memory. */
@@ -874,6 +911,8 @@ generator_create(
 	generator->new_target = VM_VALUE_UNDEFINED;
 	generator->argument_count = 0;
 	generator->promise = VM_VALUE_UNDEFINED;
+	generator->registers = VM_VALUE_EMPTY;
+	generator->register_count = 0;
 	generator->state = VM_GENERATOR_RUNNING;
 	generator->direct_result = 0;
 	generator->suspend_kind = VM_SUSPEND_YIELD;
@@ -1065,9 +1104,8 @@ generator_end(
 	/* Done, which no resumption changes. */
 	generator->state = VM_GENERATOR_DONE;
 
-	/* The frame's registers are no longer needed. */
-	free(generator->registers);
-	generator->registers = NULL;
+	/* Drops the register cell reference so the collector can reclaim it. */
+	generator->registers = VM_VALUE_EMPTY;
 	generator->register_count = 0;
 }
 
