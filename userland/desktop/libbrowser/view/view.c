@@ -12005,8 +12005,10 @@ browser_view_files_answer(
 
 	/* A view of its own threads: the program's thread only queues the answer. */
 	windowed = view_front_window(view);
-	if (windowed)
-		return ENOTSUP;
+	if (windowed) {
+		error = view_front_files_answer(view, id, paths, count);
+		return error;
+	}
 
 	/* The page shown keeps the request. */
 	if (view->page == NULL)
