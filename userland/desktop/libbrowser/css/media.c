@@ -280,6 +280,7 @@ static int media_calc_choice(const struct css_token *tokens, size_t count, size_
 static int media_calc_product(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
 static int media_calc_sum(const struct css_token *tokens, size_t count, size_t *index, int depth, const struct css_media_env *env, float *value, int *kind);
 static int media_calc_close(const struct css_token *tokens, size_t count, size_t *index);
+static float media_font_measure(const struct css_media_env *env, int measure, int root);
 static int media_length_unit(const struct css_token *token, const struct css_media_env *env, float *value);
 static int media_resolution_unit(const struct css_token *token, float *value);
 
@@ -1841,7 +1842,7 @@ static int
 media_font_unit(
 	const struct css_token *token)
 {
-	static const char *const units[] = {"em", "rem", "ex", "ch", "rex", "rch", "cap", "rcap", "ic", "lh", "rlh"};
+	static const char *const units[] = {"em", "rem", "ex", "ch", "rex", "rch", "cap", "rcap", "ic", "ric", "lh", "rlh"};
 	size_t index;
 	int same;
 
@@ -2385,10 +2386,57 @@ media_depth_after(
 }
 
 /*
+ * The pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's
+ * font): what the environment measures, else a ratio of its em or rem, or of
+ * the initial font without an environment.
+ */
+static float
+media_font_measure(
+	const struct css_media_env *env,
+	int measure,
+	int root)
+{
+	float measured;
+	float size;
+	float ratio;
+
+	/* The environment's own measure, where it has a font to ask. */
+	if (env != NULL && env->measure != NULL) {
+		measured = env->measure(env->measure_context, measure, root);
+		return measured;
+	}
+
+	/* The size the unit is a ratio of. */
+	size = CSS_MEDIA_EM_PIXELS;
+	if (env != NULL) {
+		size = env->em;
+		if (root)
+			size = env->rem;
+	}
+
+	/* Each measure's own ratio; the digit 0 and the letter x share one. */
+	switch (measure) {
+	case CSS_FONT_MEASURE_CAP:
+		ratio = CSS_FONT_CAP_RATIO;
+		break;
+	case CSS_FONT_MEASURE_IDEOGRAPH:
+		ratio = CSS_FONT_IC_RATIO;
+		break;
+	default:
+		ratio = CSS_FONT_EX_RATIO;
+		break;
+	}
+
+	/* Succeeded: the ratio of the size. */
+	return size * ratio;
+}
+
+/*
  * Reads a dimension token as a length in pixels: the absolute units, the units
- * of the environment's font, or of the initial font without one (ex, ch and
- * rch are half an em, cap 0.66 of an em, ic an em), and, with an environment,
- * the viewport units.  Returns EINVAL for any other unit.
+ * of the environment's font and of the root's (ex, ch, cap, ic and rex, rch,
+ * rcap, ric: measured where the environment has a font to ask, else ratios of
+ * its em and rem, or of the initial font without one), and, with an
+ * environment, the viewport units.  Returns EINVAL for any other unit.
  */
 static int
 media_length_unit(
@@ -2434,24 +2482,36 @@ media_length_unit(
 		*value = number * rem;
 		return 0;
 	}
-	if (css_ident_equal(token, "ex") || css_ident_equal(token, "ch")) {
-		*value = number * em * CSS_FONT_EX_RATIO;
+	if (css_ident_equal(token, "ex")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_X, 0);
 		return 0;
 	}
-	if (css_ident_equal(token, "rex") || css_ident_equal(token, "rch")) {
-		*value = number * rem * CSS_FONT_EX_RATIO;
+	if (css_ident_equal(token, "ch")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_ZERO, 0);
 		return 0;
 	}
 	if (css_ident_equal(token, "cap")) {
-		*value = number * em * CSS_FONT_CAP_RATIO;
-		return 0;
-	}
-	if (css_ident_equal(token, "rcap")) {
-		*value = number * rem * CSS_FONT_CAP_RATIO;
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_CAP, 0);
 		return 0;
 	}
 	if (css_ident_equal(token, "ic")) {
-		*value = number * em;
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_IDEOGRAPH, 0);
+		return 0;
+	}
+	if (css_ident_equal(token, "rex")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_X, 1);
+		return 0;
+	}
+	if (css_ident_equal(token, "rch")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_ZERO, 1);
+		return 0;
+	}
+	if (css_ident_equal(token, "rcap")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_CAP, 1);
+		return 0;
+	}
+	if (css_ident_equal(token, "ric")) {
+		*value = number * media_font_measure(env, CSS_FONT_MEASURE_IDEOGRAPH, 1);
 		return 0;
 	}
 	if (css_ident_equal(token, "lh")) {

@@ -7856,6 +7856,8 @@ bind_window_media_env(
 	env->rem = CSS_MEDIA_EM_PIXELS;
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
+	env->measure = NULL;
+	env->measure_context = NULL;
 }
 
 /*

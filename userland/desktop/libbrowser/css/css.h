@@ -2901,6 +2901,12 @@ struct css_media_env {
 	float viewport_height;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
+	/*
+	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
+	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 */
+	float (*measure)(void *context, int measure, int root);
+	void *measure_context;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*

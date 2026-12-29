@@ -1222,6 +1222,13 @@ struct cascade_container_use {
 	float height;
 };
 
+/* What the font units of one container condition are measured by: the container's style and zoom. */
+struct cascade_container_font {
+	struct css_engine *engine;
+	const struct css_style *style;
+	float zoom;
+};
+
 /*
  * One element's computed style, kept by the engine so that a
  * layout again (an image or a font arrived) does not run the cascade for
@@ -1647,6 +1654,7 @@ static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
+static float cascade_container_measure(void *context, int measure, int root);
 static uint64_t cascade_container_key(struct css_engine *engine, struct dom_element *element, uint32_t reach, css_container_lookup lookup, void *context);
 static uint64_t cascade_container_mix(uint64_t hash, uint64_t value);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
@@ -4140,6 +4148,8 @@ cascade_media_env(
 	env->lh = 0.0f;
 	env->rlh = 0.0f;
 	env->vertical = 0;
+	env->measure = NULL;
+	env->measure_context = NULL;
 }
 
 /*
@@ -17901,6 +17911,7 @@ cascade_container_layer_holds(
 	const struct css_container_query *query;
 	struct cascade_cached *cached;
 	struct dom_element *container;
+	struct cascade_container_font font;
 	struct css_media_env env;
 	float width;
 	float height;
@@ -17956,6 +17967,13 @@ cascade_container_layer_holds(
 		env.rem = engine->root_font_size / engine->root_zoom;
 		env.lh = cascade_line_pixels(cached->style) / zoom;
 		env.rlh = engine->root_line_px / engine->root_zoom;
+
+		/* The font units are measured in the container's font when a condition asks for one. */
+		font.engine = engine;
+		font.style = cached->style;
+		font.zoom = zoom;
+		env.measure = cascade_container_measure;
+		env.measure_context = &font;
 		holds = css_container_condition_holds(query->condition, &env);
 		if (holds)
 			return 1;
@@ -17963,6 +17981,34 @@ cascade_container_layer_holds(
 
 	/* None of them holds. */
 	return 0;
+}
+
+/* One font unit of a container condition: of the root's font, or of the container's own (css_media_env's measure). */
+static float
+cascade_container_measure(
+	void *context,
+	int measure,
+	int root)
+{
+	const struct cascade_container_font *font;
+	const struct css_style *outer;
+	float measured;
+
+	/* The units of the root's font are the same in every condition. */
+	font = context;
+	if (root) {
+		measured = css_engine_root_measure(font->engine, measure);
+		return measured;
+	}
+
+	/* The others are measured in the container's font, at its size in device pixels. */
+	outer = font->engine->work.zero_style;
+	font->engine->work.zero_style = font->style;
+	measured = css_engine_font_measure(font->engine, measure, font->style->font_size);
+	font->engine->work.zero_style = outer;
+
+	/* Succeeded: the measure without the container's zoom. */
+	return measured / font->zoom;
 }
 
 /*
@@ -17989,10 +18035,12 @@ cascade_container_key(
 	uint32_t font_bits;
 	uint32_t line_bits;
 	uint32_t zoom_bits;
+	uint32_t weight_bits;
 	float width;
 	float height;
 	float line;
 	int known;
+	int index;
 	unsigned vertical;
 
 	/* The FNV-1a offset. */
@@ -18039,6 +18087,15 @@ cascade_container_key(
 		hash = cascade_container_mix(hash, ((uint64_t)width_bits << 32) | height_bits);
 		hash = cascade_container_mix(hash, ((uint64_t)font_bits << 32) | line_bits);
 		hash = cascade_container_mix(hash, (uint64_t)zoom_bits);
+
+		/* The font of one that has a size picks how large its font units are. */
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL) {
+			for (index = 0; index < cached->style->family_count; index++)
+				hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->families[index]);
+			hash = cascade_container_mix(hash, ((uint64_t)cached->style->family_generics << 32) | (uint32_t)cached->style->generic_family);
+			weight_bits = (uint32_t)(int)cached->style->font_weight;
+			hash = cascade_container_mix(hash, ((uint64_t)weight_bits << 32) | (uint32_t)cached->style->font_italic);
+		}
 	}
 
 	/* Reports the key. */
