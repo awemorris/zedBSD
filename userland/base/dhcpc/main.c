@@ -109,6 +109,7 @@ static int deadline_check(uint64_t deadline);
 static int set_receive_deadline(int descriptor, uint64_t deadline);
 static void sockaddr_value(struct sockaddr *address, uint32_t value);
 static int write_resolver(const char *interface, const struct dhcp_lease *lease);
+static void install_timeout_signals(void);
 static void timeout_handler(int signal_number);
 static int obtain_lease(const char *interface, uint32_t timeout_seconds, int verbose);
 static int refresh_lease(const struct refresh_request *request);
@@ -365,7 +366,6 @@ obtain_lease(
 	deadline =
 	    netutil_monotonic_us() + (uint64_t)timeout_seconds * 1000000U;
 	timed_out = 0;
-	(void)signal(SIGALRM, timeout_handler);
 
 	/*
 	 * Being asked to stop ends the transaction as its timeout does: the
@@ -374,7 +374,7 @@ obtain_lease(
 	 * kill that left the address cleared mid-transaction would leave the
 	 * interface as neither had it (BUG-298).
 	 */
-	(void)signal(SIGTERM, timeout_handler);
+	install_timeout_signals();
 	(void)alarm(timeout_seconds);
 	failure_stage = "carrier";
 
@@ -801,8 +801,7 @@ refresh_lease(
 	deadline = netutil_monotonic_us() +
 	    (uint64_t)request->timeout_seconds * 1000000U;
 	timed_out = 0;
-	(void)signal(SIGALRM, timeout_handler);
-	(void)signal(SIGTERM, timeout_handler);
+	install_timeout_signals();
 	(void)alarm(request->timeout_seconds);
 
 	/* Asks, and waits for an ACK or a NAK. */
@@ -1909,6 +1908,22 @@ write_resolver(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/* Installs SIGALRM and SIGTERM without SA_RESTART so blocking waits return EINTR. */
+static void
+install_timeout_signals(
+	void)
+{
+	struct sigaction action;
+
+	/* Leaves sa_flags zero so recvfrom and other waits fail with EINTR. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = timeout_handler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(SIGALRM, &action, NULL);
+	(void)sigaction(SIGTERM, &action, NULL);
 }
 
 /* Supports the timeout handler operation. */

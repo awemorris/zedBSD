@@ -60,7 +60,7 @@ gate_mutate() {
 }
 
 # M1: SIGUSR1 is not taken.
-mutate M1 's/\t\(void\)signal\(SIGUSR1, signal_handler\);\n//'
+mutate M1 's/\t\(void\)sigaction\(SIGUSR1, &action, NULL\);\n//'
 # M2: SIGUSR1 halts instead of powering off.
 mutate M2 's/(else if \(number == SIGUSR1\)\n\t\taction_requested = )INIT_ACTION_POWEROFF;/$1INIT_ACTION_HALT;/'
 # M3: SIGUSR1 is answered before the emergency's return, so it changes what init does then.
@@ -73,6 +73,8 @@ mutate M5 's/\t\tif \(system_descriptor < 0\)\n\t\t\tsync\(\);\n/\t\tsync();\n/'
 mutate M6 's/if \(system_descriptor < 0\)\n\t\t\tsync\(\);/if (system_descriptor == -2)\n\t\t\tsync();/'
 # M7: the sync for a device that did not open comes before the message, which loses the error.
 mutate M7 's/\t\tif \(system_descriptor < 0\)\n\t\t\tsync\(\);\n\n// or die "no match\n"; s/(system_descriptor = open\("\/dev\/system", O_RDONLY\);\n)/$1\t\tif (system_descriptor < 0)\n\t\t\tsync();\n/ or die "no match\n"'
+# M8: SA_RESTART is set on the signal action.
+mutate M8 's/action\.sa_flags = 0;/action.sa_flags = SA_RESTART;/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

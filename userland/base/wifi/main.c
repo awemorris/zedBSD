@@ -127,8 +127,9 @@ main(int argc, char **argv)
 	char escaped_interface[WIFI_ESCAPED_INTERFACE_SIZE];
 	char machine_passphrase[WLAN_PASSPHRASE_STORAGE];
 	char *passphrase = NULL;
-	sighandler_t previous_interrupt = SIG_ERR;
-	sighandler_t previous_terminate = SIG_ERR;
+	struct sigaction interrupt_action;
+	struct sigaction previous_interrupt;
+	struct sigaction previous_terminate;
 	size_t interface_length = 0U;
 	size_t ssid_length = 0U;
 	size_t passphrase_length = 0U;
@@ -321,15 +322,17 @@ main(int argc, char **argv)
 	case WIFI_OPERATION_CONNECT:
 	case WIFI_OPERATION_DISCONNECT:
 		wifi_interrupted = 0;
-		previous_interrupt = signal(SIGINT, interrupt_handler);
-		if (previous_interrupt == SIG_ERR) {
+		memset(&interrupt_action, 0, sizeof(interrupt_action));
+		interrupt_action.sa_handler = interrupt_handler;
+		sigemptyset(&interrupt_action.sa_mask);
+		interrupt_action.sa_flags = 0;
+		if (sigaction(SIGINT, &interrupt_action, &previous_interrupt) != 0) {
 			error = errno != 0 ? errno : EIO;
 			break;
 		}
-		previous_terminate = signal(SIGTERM, interrupt_handler);
-		if (previous_terminate == SIG_ERR) {
+		if (sigaction(SIGTERM, &interrupt_action, &previous_terminate) != 0) {
 			error = errno != 0 ? errno : EIO;
-			(void)signal(SIGINT, previous_interrupt);
+			(void)sigaction(SIGINT, &previous_interrupt, NULL);
 			break;
 		}
 		if (operation == WIFI_OPERATION_CONNECT)
@@ -339,9 +342,9 @@ main(int argc, char **argv)
 		else
 			error = disconnect_command(descriptor, argv[1],
 			    interface_length);
-		if (signal(SIGTERM, previous_terminate) == SIG_ERR && error == 0)
+		if (sigaction(SIGTERM, &previous_terminate, NULL) != 0 && error == 0)
 			error = errno != 0 ? errno : EIO;
-		if (signal(SIGINT, previous_interrupt) == SIG_ERR && error == 0)
+		if (sigaction(SIGINT, &previous_interrupt, NULL) != 0 && error == 0)
 			error = errno != 0 ? errno : EIO;
 		break;
 	case WIFI_OPERATION_NONE:
