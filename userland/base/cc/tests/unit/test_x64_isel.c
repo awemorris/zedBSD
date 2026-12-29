@@ -5618,6 +5618,30 @@ test_lower_fold_load(void)
 	    "  v4 = add.i32 v2, v3\n"
 	    "  ret v4\n"
 	    "}\n";
+	static const char neg_load_base_for_mem_form_ir[] =
+	    "func $neg_load_base global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = load.i64 [v1+8] align 8\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  v5 = sext.i64.i32 v4\n"
+	    "  v6 = mul.i64 v5, 8\n"
+	    "  v7 = add.i64 v6, v3\n"
+	    "  store.i64 [v7+0], v2 align 8\n"
+	    "  ret 0\n"
+	    "}\n";
+	static const char neg_mem_form_extra_use_ir[] =
+	    "func $neg_extra_use global (i64 v1, i64 v2, i64 v3) -> i64 {\n"
+	    "b0:\n"
+	    "  v4 = load.i64 [v1+8] align 8\n"
+	    "  v5 = add.i64 v2, v4\n"
+	    "  v6 = load.i32 [v5+0] align 4\n"
+	    "  v7 = load.i32 [v5+4] align 4\n"
+	    "  v8 = add.i64 v3, v4\n"
+	    "  v9 = add.i32 v6, v7\n"
+	    "  v10 = sext.i64.i32 v9\n"
+	    "  v11 = add.i64 v8, v10\n"
+	    "  ret v11\n"
+	    "}\n";
 	struct fixture fx;
 	const struct cg_block *block;
 	const struct cg_inst *inst;
@@ -5631,8 +5655,8 @@ test_lower_fold_load(void)
 	unsigned divsd_mem_count;
 	unsigned test_count;
 	unsigned cmp_count;
-	const char *neg_cases[6];
-	const char *neg_names[6];
+	const char *neg_cases[8];
+	const char *neg_names[8];
 	size_t idx;
 
 	/* 1. x += p[i] folds both address and load into ADD reg, [base+index*4]. */
@@ -5782,8 +5806,12 @@ test_lower_fold_load(void)
 	neg_names[4] = "neg_sub_left";
 	neg_cases[5] = neg_two_loads_ir;
 	neg_names[5] = "neg_two_loads";
+	neg_cases[6] = neg_load_base_for_mem_form_ir;
+	neg_names[6] = "neg_load_base";
+	neg_cases[7] = neg_mem_form_extra_use_ir;
+	neg_names[7] = "neg_extra_use";
 
-	for (idx = 0; idx < 6; idx++) {
+	for (idx = 0; idx < 8; idx++) {
 		zc_diag_init(&fx.diag, "test_x64_isel", stderr);
 		zc_arena_init(&fx.arena, 0);
 		ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
@@ -5808,12 +5836,24 @@ test_lower_fold_load(void)
 					add_mem_count += 100;
 			}
 		}
-		if (idx < 5) {
+		if (idx < 5 || idx >= 6) {
 			CHECK_U64(add_mem_count, 0);
 			CHECK_U64(sub_mem_count, 0);
 		} else {
 			/* At most one load folds into add; never two memory operands. */
 			CHECK_U64(add_mem_count, 1);
+		}
+		if (idx >= 6) {
+			/* Base/index load must stay emitted alongside the indexed accesses. */
+			block = cg_block_at(&fx.func, 1);
+			cmp_mem_count = 0;
+			for (inst_number = 0; inst_number < cg_inst_count(block); inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == X64_MOV && inst->op[0].kind == CG_OPD_REG &&
+				    inst->op[1].kind == CG_OPD_MEM && inst->op[1].u.mem.disp == 8)
+					cmp_mem_count++;
+			}
+			CHECK_U64(cmp_mem_count, 1);
 		}
 		cg_func_free(&fx.func);
 		zc_arena_free(&fx.arena);

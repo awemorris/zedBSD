@@ -1373,11 +1373,13 @@ x64_find_folded_loads(
 	uint32_t load_pos;
 	uint32_t pos;
 	uint32_t load_id;
+	uint32_t mid_id;
 	uint32_t use_id;
 	ir_vreg val_vreg;
 	ir_vreg addr_base;
 	ir_vreg addr_index;
 	int blocked;
+	int uses_val;
 
 	func = isel->func;
 	block_count = ir_block_count(func);
@@ -1428,8 +1430,19 @@ x64_find_folded_loads(
 			for (;
 			     pos < inst_count;
 			     pos++) {
+				mid_id = isel->block_inst_base[block_number] + pos;
+				if (isel->folded_inst != NULL && isel->folded_inst[mid_id] != 0)
+					continue;
+
 				mid_inst = ir_inst_at(block, pos);
-				if (x64_inst_uses_vreg(mid_inst, val_vreg)) {
+				uses_val = x64_inst_uses_vreg(mid_inst, val_vreg);
+				if (!uses_val && isel->mem_form != NULL && isel->mem_form[mid_id].scale != 0) {
+					if (isel->mem_form[mid_id].base == val_vreg ||
+					    isel->mem_form[mid_id].index == val_vreg)
+						uses_val = 1;
+				}
+
+				if (uses_val) {
 					use_inst = mid_inst;
 					break;
 				}
