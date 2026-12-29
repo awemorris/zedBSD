@@ -15,8 +15,9 @@
  * the public wrappers name which descriptor to use.
  *
  * Arithmetic runs on a significand shifted left by three guard bits, the
- * lowest of which is sticky.  Rounding is round-to-nearest-even, and the
- * floating-point exception flags are raised through <fenv.h>.
+ * lowest of which is sticky.  Rounding follows the floating-point
+ * environment's current rounding direction, and the floating-point exception
+ * flags are raised through <fenv.h>.
  */
 
 #include <fenv.h>
@@ -89,6 +90,19 @@ static const struct zsf_format zsf_binary32 = { 23U, 8U, 127 };
  */
 static const struct zsf_format zsf_binary64 = { 52U, 11U, 1023 };
 
+/*
+ * Rounding directions supported by the integer packer.
+ *
+ * Targets without directed rounding in <fenv.h> support only round-to-nearest,
+ * so zsf_round_mode() always returns ZSF_ROUND_NEAREST there.
+ */
+enum zsf_round_direction {
+	ZSF_ROUND_NEAREST = 0,
+	ZSF_ROUND_TOWARDZERO = 1,
+	ZSF_ROUND_DOWNWARD = 2,
+	ZSF_ROUND_UPWARD = 3
+};
+
 static uint64_t zsf_mask(unsigned int bits);
 static uint64_t zsf_shift_right_jam(uint64_t value, unsigned int distance);
 static uint64_t zsf_u128_shift_right_jam(struct zsf_u128 value, unsigned int distance);
@@ -97,6 +111,7 @@ static struct zsf_number zsf_unpack(uint64_t bits, const struct zsf_format *form
 static uint64_t zsf_default_nan(const struct zsf_format *format);
 static uint64_t zsf_propagate_nan(uint64_t left, uint64_t right, const struct zsf_format *format);
 static void zsf_normalize(struct zsf_number *number, const struct zsf_format *format);
+static int zsf_should_increment(int mode, unsigned int sign, uint64_t round_bits, uint64_t lsb);
 static uint64_t zsf_round_pack(unsigned int sign, int exponent, uint64_t significand, const struct zsf_format *format);
 static uint64_t zsf_add(uint64_t left_bits, uint64_t right_bits, const struct zsf_format *format);
 static uint64_t zsf_multiply(uint64_t left_bits, uint64_t right_bits, const struct zsf_format *format);
@@ -573,12 +588,63 @@ zsf_normalize(
 	}
 }
 
+/* Reads the current rounding direction from the environment. */
+static __inline int
+zsf_round_mode(void)
+{
+#ifdef __ZED_FENV_HARDWARE
+	int direction;
+
+	/* Translates hardware directions; unknown modes stay nearest. */
+	direction = fegetround();
+	if (direction == FE_TOWARDZERO)
+		return ZSF_ROUND_TOWARDZERO;
+	if (direction == FE_DOWNWARD)
+		return ZSF_ROUND_DOWNWARD;
+	if (direction == FE_UPWARD)
+		return ZSF_ROUND_UPWARD;
+#endif
+
+	/* Reports round-to-nearest-even when no directed mode is active. */
+	return ZSF_ROUND_NEAREST;
+}
+
+/* Decides whether a rounding step adds one to the kept significand. */
+static int
+zsf_should_increment(
+	int mode,
+	unsigned int sign,
+	uint64_t round_bits,
+	uint64_t lsb)
+{
+	/* Nothing dropped means the value is already exact. */
+	if (round_bits == 0U)
+		return 0;
+
+	/* Applies the IEEE 754 nearest-even or directed rounding rule. */
+	if (mode == ZSF_ROUND_NEAREST) {
+		if (round_bits > 4U)
+			return 1;
+		if (round_bits == 4U && (lsb & 1U) != 0U)
+			return 1;
+
+		return 0;
+	}
+	if (mode == ZSF_ROUND_UPWARD)
+		return sign == 0U;
+	if (mode == ZSF_ROUND_DOWNWARD)
+		return sign != 0U;
+
+	/* Rounding towards zero never increments the magnitude. */
+	return 0;
+}
+
 /*
  * Rounds a guarded significand and packs it into a representation.
  *
  * The significand arrives shifted left by three bits: a guard bit, a round
- * bit, and a sticky bit.  Rounding is to nearest, ties to even, and every
- * flag IEEE 754 requires is raised here.
+ * bit, and a sticky bit.  Rounding follows the active environment direction,
+ * and every flag IEEE 754 requires is raised here.
  */
 static uint64_t
 zsf_round_pack(
@@ -592,8 +658,12 @@ zsf_round_pack(
 	uint64_t rounded;
 	uint64_t round_bits;
 	uint64_t exponent_field;
+	uint64_t unbounded;
 	int minimum_exponent;
 	int maximum_exponent;
+	int mode;
+	int tiny;
+	int overflow_to_max;
 
 	/* Names the places the significand may not cross. */
 	hidden = UINT64_C(1) << format->fraction_bits;
@@ -606,6 +676,9 @@ zsf_round_pack(
 		return (uint64_t)sign <<
 	    (format->fraction_bits + format->exponent_bits);
 
+	/* Reads the rounding direction once for tininess and final packing. */
+	mode = zsf_round_mode();
+
 	/* Brings the significand back inside the guarded range. */
 	while (significand >= (overflow_bit << 3)) {
 		significand = zsf_shift_right_jam(significand, 1U);
@@ -616,6 +689,36 @@ zsf_round_pack(
 		exponent--;
 	}
 
+	/*
+	 * Tests tininess after rounding: a value below 2^emin before rounding
+	 * is tiny unless rounding to full precision with an unbounded exponent
+	 * reaches 2^emin.  Only values in [2^(emin - 1), 2^emin) can reach it.
+	 */
+	tiny = 0;
+	if (exponent < minimum_exponent ||
+	    (exponent == minimum_exponent && significand < (hidden << 3))) {
+		tiny = 1;
+		unbounded = 0U;
+		if (exponent == minimum_exponent - 1 &&
+		    significand >= (hidden << 3)) {
+			unbounded = significand;
+		} else if (exponent == minimum_exponent &&
+		    significand >= (hidden << 2)) {
+			unbounded = significand << 1;
+		}
+
+		/* Checks whether unbounded-exponent rounding carries up to 2^emin. */
+		if (unbounded != 0U) {
+			rounded = unbounded >> 3;
+			round_bits = unbounded & 7U;
+			if (zsf_should_increment(mode, sign, round_bits,
+			    rounded) != 0)
+				rounded++;
+			if (rounded >= overflow_bit)
+				tiny = 0;
+		}
+	}
+
 	/* An exponent below the range is represented by shifting instead. */
 	if (exponent < minimum_exponent) {
 		significand = zsf_shift_right_jam(significand,
@@ -623,10 +726,10 @@ zsf_round_pack(
 		exponent = minimum_exponent;
 	}
 
-	/* Rounds to nearest, breaking a tie towards an even significand. */
+	/* Rounds according to the active direction. */
 	round_bits = significand & 7U;
 	rounded = significand >> 3;
-	if (round_bits > 4U || (round_bits == 4U && (rounded & 1U) != 0U))
+	if (zsf_should_increment(mode, sign, round_bits, rounded) != 0)
 		rounded++;
 
 	/* Anything dropped makes the result inexact. */
@@ -639,27 +742,49 @@ zsf_round_pack(
 		exponent++;
 	}
 
-	/* An exponent past the range becomes a signed infinity. */
+	/*
+	 * An exponent past the range overflows to signed infinity or the
+	 * largest finite value depending on the direction and sign.
+	 */
 	if (exponent > maximum_exponent) {
 		(void)feraiseexcept(FE_OVERFLOW | FE_INEXACT);
 
+		overflow_to_max = 0;
+		if (mode == ZSF_ROUND_TOWARDZERO)
+			overflow_to_max = 1;
+		else if (mode == ZSF_ROUND_UPWARD && sign != 0U)
+			overflow_to_max = 1;
+		else if (mode == ZSF_ROUND_DOWNWARD && sign == 0U)
+			overflow_to_max = 1;
+
+		/* Returns the bounded maximum or infinity as required. */
+		if (overflow_to_max != 0) {
+			return ((uint64_t)sign <<
+			    (format->fraction_bits + format->exponent_bits)) |
+			    ((uint64_t)(maximum_exponent + format->bias) <<
+			    format->fraction_bits) |
+			    (hidden - 1U);
+		}
+
 		return ((uint64_t)sign <<
-	    (format->fraction_bits + format->exponent_bits)) |
-	    (zsf_mask(format->exponent_bits) << format->fraction_bits);
+		    (format->fraction_bits + format->exponent_bits)) |
+		    (zsf_mask(format->exponent_bits) << format->fraction_bits);
 	}
 
 	/*
 	 * A result that stayed below the hidden bit at the smallest exponent
-	 * is subnormal, and is encoded with a zero exponent field.  Losing
-	 * bits there is an underflow as well as an inexact result.
+	 * is subnormal, and is encoded with a zero exponent field.  Tiny
+	 * inexact results raise underflow even when subnormal rounding
+	 * carries up to the smallest normal.
 	 */
-	if (exponent == minimum_exponent && rounded < hidden) {
+	if (exponent == minimum_exponent && rounded < hidden)
 		exponent_field = 0U;
-		if (round_bits != 0U)
-			(void)feraiseexcept(FE_UNDERFLOW);
-	} else {
+	else
 		exponent_field = (uint64_t)(exponent + format->bias);
-	}
+
+	/* Raises underflow whenever a tiny result lost bits. */
+	if (tiny != 0 && round_bits != 0U)
+		(void)feraiseexcept(FE_UNDERFLOW);
 
 	/* Assembles the three fields. */
 	return ((uint64_t)sign <<
@@ -706,10 +831,19 @@ zsf_add(
 		    left_bits : right_bits;
 	}
 
-	/* Two zeroes of unlike sign make a positive zero. */
+	/*
+	 * Two zeroes of unlike sign make a positive zero, except towards
+	 * minus infinity.
+	 */
 	if (left.classification == ZSF_ZERO &&
-	    right.classification == ZSF_ZERO)
-		return left.sign == right.sign ? left_bits : 0U;
+	    right.classification == ZSF_ZERO) {
+		if (left.sign == right.sign)
+			return left_bits;
+
+		return zsf_round_mode() == ZSF_ROUND_DOWNWARD ?
+		    (UINT64_C(1) <<
+		    (format->fraction_bits + format->exponent_bits)) : 0U;
+	}
 
 	/* Adding a zero to anything reports that other operand unchanged. */
 	if (left.classification == ZSF_ZERO)
@@ -739,8 +873,12 @@ zsf_add(
 		result = left_significand + right_significand;
 	} else {
 		result = left_significand - right_significand;
-		if (result == 0U)
-			return 0U;
+		if (result == 0U) {
+			return zsf_round_mode() == ZSF_ROUND_DOWNWARD ?
+			    (UINT64_C(1) <<
+			    (format->fraction_bits + format->exponent_bits)) :
+			    0U;
+		}
 	}
 
 	/* Rounds the guarded result into the format. */
