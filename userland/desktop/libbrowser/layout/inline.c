@@ -330,6 +330,7 @@ struct inline_bidi_context {
 /* The one space a collapsed run of whitespace is drawn as. */
 static const uint16_t inline_space[1] = { 0x20U };
 
+static int inline_cut(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter);
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
 static void inline_add_lone(struct inline_cutter *cutter, struct layout_box *box, int brk, int wbr);
@@ -485,7 +486,6 @@ layout_inline(
 	struct layout_box *box)
 {
 	struct inline_cutter cutter;
-	struct layout_box *child;
 	const struct inline_piece *pieces;
 	layout_unit room;
 	layout_unit advance;
@@ -534,26 +534,9 @@ layout_inline(
 	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
 	/* Cuts the content into pieces. */
-	memset(&cutter, 0, sizeof(cutter));
-	cutter.tree = tree;
-	cutter.block = box;
-	cutter.width = box->width;
-	cutter.after_space = 1;
-	cutter.open_edge = SIZE_MAX;
-	cutter.bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
-	wb_vector_init(&cutter.pieces, sizeof(struct inline_piece));
-	wb_vector_init(&cutter.lone, sizeof(struct inline_lone));
-	wb_vector_init(&cutter.floats, sizeof(struct inline_lone));
-	for (child = box->first_child; child != NULL; child = child->next)
-		inline_collect(&cutter, child);
-	inline_flush_word(&cutter);
-	if (cutter.error != 0) {
-		wb_vector_release(&cutter.pieces);
-		wb_vector_release(&cutter.lone);
-		wb_vector_release(&cutter.floats);
-		return cutter.error;
-	}
-	inline_ruby_overhang(cutter.pieces.items, cutter.pieces.count);
+	error = inline_cut(tree, box, &cutter);
+	if (error != 0)
+		return error;
 
 	/* Only lines that fit a definite physical inline room use this unwrapped mapping. */
 	if (vertical) {
@@ -1002,6 +985,48 @@ inline_vertical_room(
 	if (room < 0)
 		room = 0;
 	return room;
+}
+
+/*
+ * Cuts a block's content into pieces, with the boxes and floats noted beside them.  The vectors of the cutter are the
+ * caller's to release; after a failure they are released already.  Returns 0 or the failure.
+ */
+static int
+inline_cut(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter)
+{
+	struct layout_box *child;
+
+	/* The cutter starts at the block's start, where a space is dropped and no edge is open. */
+	memset(cutter, 0, sizeof(*cutter));
+	cutter->tree = tree;
+	cutter->block = box;
+	cutter->width = box->width;
+	cutter->after_space = 1;
+	cutter->open_edge = SIZE_MAX;
+	cutter->bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
+	wb_vector_init(&cutter->pieces, sizeof(struct inline_piece));
+	wb_vector_init(&cutter->lone, sizeof(struct inline_lone));
+	wb_vector_init(&cutter->floats, sizeof(struct inline_lone));
+
+	/* Cuts the content of each child in turn, and ends the word the last one left open. */
+	for (child = box->first_child; child != NULL; child = child->next)
+		inline_collect(cutter, child);
+	inline_flush_word(cutter);
+	if (cutter->error != 0) {
+		wb_vector_release(&cutter->pieces);
+		wb_vector_release(&cutter->lone);
+		wb_vector_release(&cutter->floats);
+		return cutter->error;
+	}
+
+	/* How far annotations reach over what is beside their bases. */
+	inline_ruby_overhang(cutter->pieces.items, cutter->pieces.count);
+
+	/* Succeeded: the pieces are cut. */
+	return 0;
 }
 
 /* Cuts an inline-level box's content: text, a line break, or an inline box's children. */
