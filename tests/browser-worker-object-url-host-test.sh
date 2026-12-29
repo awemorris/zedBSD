@@ -32,7 +32,8 @@ function mk(t, o) {
 	return w;
 }
 async function f(u) { try { var r = await fetch(u); return await r.text() + '|' + r.headers.get('content-type') + '|' + r.status; } catch (e) { return String(e); } }
-function img(u) { return new Promise(function (r) { var i = new Image; i.onload = function () { r('load ' + i.width); }; i.onerror = function () { r('error'); }; i.src = u; }); }
+// The timer keeps the page running while the picture is on its way.
+function img(u) { return new Promise(function (r) { var i = new Image; i.onload = function () { r('load ' + i.width); }; i.onerror = function () { r('error'); }; i.src = u; setTimeout(function () { r('no event'); }, 10000); }); }
 var F = 'async function f(u){try{var r=await fetch(u);return await r.text()+"|"+r.headers.get("content-type")+"|"+r.status}catch(e){return String(e)}};';
 (async function () {
 	var w = mk('postMessage(URL.createObjectURL(new Blob(["gone"])))'), u = await w.next();
