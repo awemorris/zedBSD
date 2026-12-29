@@ -300,6 +300,13 @@ struct socket *socket_from_file(struct file *file);
  */
 int socket_file_takes_pinned(struct file *file);
 ssize_t socket_file_write_pinned(struct file *file, const struct uaccess_pin *pin, size_t length);
+/*
+ * Whether read(2) on the file goes straight into the caller's user buffer
+ * from the protocol (socket_file_read_user), and the read itself.
+ */
+int socket_file_takes_user_reads(struct file *file);
+ssize_t socket_file_read_user(struct file *file, uintptr_t address,
+			      size_t length);
 int socket_file_ref_get(struct filedesc *fd, int descriptor,
 			struct socket_file_ref *reference);
 void socket_file_ref_put(struct socket_file_ref *reference);
