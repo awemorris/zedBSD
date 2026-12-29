@@ -406,9 +406,10 @@ fail:
 /*
  * Clears the persistent damage marker once the caller has saved recovery work.
  *
- * Removes "<path>.damaged" and flushes the parent directory without taking
- * the table lock.  Returns 0 when no marker is present, EROFS on a reader
- * handle, or an errno if unlinking or flushing fails.
+ * Removes "<path>.damaged" if present and always flushes the parent directory
+ * without taking the table lock, so retrying after a failed directory fsync
+ * still makes an earlier unlink durable.  Returns 0 on success, EROFS on a
+ * reader handle, or an errno if unlinking or flushing fails.
  */
 int
 ol_db_damage_done(
@@ -429,15 +430,13 @@ ol_db_damage_done(
 	if (dmg_path == NULL)
 		return ENOMEM;
 
-	/* Removes the marker if present; an absent marker is already clear. */
+	/* Removes the marker if present; ENOENT still proceeds to flush the directory. */
 	unlink_result = unlink(dmg_path);
 	error = 0;
 	if (unlink_result != 0)
 		error = errno;
 	free(dmg_path);
-	if (error == ENOENT)
-		return 0;
-	if (error != 0)
+	if (error != 0 && error != ENOENT)
 		return error;
 
 	/* Flushes the parent directory so marker removal survives power loss. */

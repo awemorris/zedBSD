@@ -1969,6 +1969,7 @@ scenario_p2_damage_done(
 	pid_t child;
 	int status;
 	int mode;
+	int dir_fsync_before;
 	int error;
 
 	/* Builds a damaged fixture once. */
@@ -2120,6 +2121,75 @@ scenario_p2_damage_done(
 		return 1;
 	}
 	free(val);
+	ol_db_close(db);
+
+	/*
+	 * Case 4: Directory fsync fails on the first ol_db_damage_done call (after unlink),
+	 * so the second call sees ENOENT and must still fsync the directory before returning 0.
+	 */
+	(void)snprintf(work_dir, sizeof(work_dir), "%s/eio_retry", dir);
+	(void)snprintf(pl_dir, sizeof(pl_dir), "%s/eio_retry_pl", dir);
+	(void)mkdir(work_dir, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", work_dir);
+	(void)snprintf(pl_path, sizeof(pl_path), "%s/data.db", pl_dir);
+	error = copy_file_raw(src_path, path);
+	if (error != 0)
+		return 1;
+
+	/* Syncs the initial damaged file into the power-loss disk image. */
+	error = disk_sync_existing_dir(work_dir);
+	if (error != 0)
+		return 1;
+
+	/* Opens the damaged database so the persistent ".damaged" marker exists. */
+	disk_reset_controls();
+	db = NULL;
+	damaged = 0U;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0 || damaged != 1U) {
+		ol_db_close(db);
+		return 1;
+	}
+
+	/* Injects EIO on the first directory fsync only; the second call must still fsync. */
+	disk_reset_controls();
+	g_disk->fail_dir_fsync_at = 1;
+	g_disk->fail_dir_fsync_errno = EIO;
+	error = ol_db_damage_done(db);
+	if (error != EIO || g_disk->dir_fsync_calls != 1) {
+		fprintf(stderr, "crash [damage_done_retry]: first call err=%d dir_fsync=%d\n",
+			error, g_disk->dir_fsync_calls);
+		ol_db_close(db);
+		return 1;
+	}
+
+	/* Retries after unlink already removed the marker (ENOENT); must call directory fsync and return 0. */
+	dir_fsync_before = g_disk->dir_fsync_calls;
+	error = ol_db_damage_done(db);
+	if (error != 0 || g_disk->dir_fsync_calls != dir_fsync_before + 1) {
+		fprintf(stderr, "crash [damage_done_retry]: second call err=%d dir_fsync=%d expected=%d\n",
+			error, g_disk->dir_fsync_calls, dir_fsync_before + 1);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* Power loss after the second call must see the marker durably gone (damaged = 0). */
+	error = disk_materialize(pl_dir);
+	if (error != 0)
+		return 1;
+
+	/* Reopens the post-power-loss image and confirms damage is cleared. */
+	disk_reset_controls();
+	db = NULL;
+	damaged = 99U;
+	error = ol_db_open(pl_path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0 || damaged != 0U) {
+		fprintf(stderr, "crash [damage_done_retry]: pl reopen err=%d dm=%u expected 0\n",
+			error, damaged);
+		ol_db_close(db);
+		return 1;
+	}
 	ol_db_close(db);
 
 	/* Succeeded: all ol_db_damage_done edge cases passed. */
