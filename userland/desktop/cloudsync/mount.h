@@ -20,6 +20,7 @@
 
 struct cl_account;
 struct cl_fetch;
+struct cl_fetch_state;
 struct cl_mount;
 struct cl_store_options;
 struct userfs_operations;
@@ -48,6 +49,7 @@ struct cl_open {
 	int gone;			/* a request to this mount took its name away; the writing part sets it */
 	unsigned users;			/* threads of fetch that work with it; freed when 0 and released */
 	int released;
+	struct cl_fetch_state *fetching;	/* fetch.c's; NULL until the first FETCH */
 	struct cl_open *next;
 };
 

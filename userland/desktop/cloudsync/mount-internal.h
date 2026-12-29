@@ -40,7 +40,19 @@ struct cl_mount {
 	struct cl_open *opens;		/* the contents the kernel has, newest first */
 };
 
+struct cl_fetch_want;			/* one waiting request; fetch.c's */
+
+/* mount-read.c, for the other files of the mount. */
 int cl_mount_errno(int error);
 struct cl_open *cl_mount_find_locked(struct cl_mount *mount, uint64_t content);
+void cl_mount_content_record(struct cl_mount *mount, struct cl_open *open_content);	/* tells the store the parts that are there */
+void cl_mount_content_finish(struct cl_mount *mount, struct cl_open *open_content);	/* released and no thread of fetch uses it: frees it */
+
+/* fetch.c, for the mount.  The _locked ones are called with mount->lock held. */
+int cl_fetch_want_locked(struct cl_fetch *fetch, struct cl_open *open_content, uint64_t offset, uint64_t length, void (*done)(void *context, int error), void *context);
+struct cl_fetch_want *cl_fetch_release_locked(struct cl_fetch *fetch, struct cl_open *open_content);	/* cancels its transfer; the wants go to cl_fetch_fail */
+void cl_fetch_fail(struct cl_fetch_want *wants, int error);	/* without the lock */
+int cl_fetch_advanced_locked(const struct cl_open *open_content);	/* 1: parts came that the store may not know */
+void cl_fetch_state_free(struct cl_open *open_content);
 
 #endif
