@@ -113,6 +113,7 @@ static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
 static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
 static void task_finish_folder(const struct fm_task *task, const struct fm_step *step);
+static void task_rmdir_empty(const char *path);
 static void task_remove_moved(struct fm_task *task, struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
@@ -1064,6 +1065,40 @@ fm_task_set_folder(
 	/* Succeeded: it replaces the one the source had. */
 	free(task->folders[index]);
 	task->folders[index] = copy;
+	return 0;
+}
+
+/*
+ * Adds a folder to remove at the end of a move task when empty (deepest
+ * first when added in creation order).  Returns 0, or an errno value.
+ */
+int
+fm_task_add_empty_folder(
+	struct fm_task *task,
+	const char *folder)
+{
+	char **grown;
+	char *copy;
+
+	/* Copies the path first so the task's table is left intact on failure. */
+	if (task == NULL || folder == NULL)
+		return EINVAL;
+	copy = strdup(folder);
+	if (copy == NULL)
+		return ENOMEM;
+
+	/* Appends the folder to the empty-folder cleanup list. */
+	grown = realloc(task->merged, (task->merged_count + 1U) * sizeof(task->merged[0]));
+	if (grown == NULL) {
+		free(copy);
+		return ENOMEM;
+	}
+
+	task->merged = grown;
+	task->merged[task->merged_count] = copy;
+	task->merged_count++;
+
+	/* Succeeded: the folder will be removed if empty when the task ends. */
 	return 0;
 }
 
@@ -2633,8 +2668,8 @@ task_run_step(
 		status = unlink(step->source);
 		break;
 	case FM_STEP_RMDIR_EMPTY:
-		/* A merged folder something stayed in (skipped, or failed to move) stays too; that is no failure. */
-		(void)rmdir(step->source);
+		/* Removes the folder when empty (ignoring non-empty/missing) and drops any matching trash record. */
+		task_rmdir_empty(step->source);
 		return 0;
 	default:
 		break;
@@ -2712,6 +2747,26 @@ task_finish_folder(
 	status = fchmod(out, step->mode);
 	(void)status;
 	(void)close(out);
+}
+
+/* Removes an empty folder created during a move without failing if non-empty, and cleans up any trash record. */
+static void
+task_rmdir_empty(
+	const char *path)
+{
+	char trash[FM_OPS_PATH_MAX];
+	char record[2 * FM_OPS_PATH_MAX + 32];
+	int status;
+
+	/* Leaves a non-empty or already-removed folder alone without reporting an error. */
+	status = rmdir(path);
+	if (status != 0)
+		return;
+
+	/* If this was a top-level folder inside a Trash, removes its .trashinfo file too. */
+	if (fm_trash_of(path, trash, sizeof(trash)) == 0 &&
+	    task_trash_record(trash, task_base(path), record, sizeof(record)) == 0)
+		(void)unlink(record);
 }
 
 /* Tells whether the step after this one copies something of the same source. */

@@ -44,9 +44,11 @@ static void actions_collision_ask(struct fm_app *app);
 static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
 static unsigned actions_collision_default(const struct fm_app *app);
 static void actions_collision_go_on(struct fm_app *app, struct fm_task *task, size_t next);
-static void actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
+static struct fm_task *actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
 static void actions_finish(struct fm_app *app, struct fm_task *task);
 static void actions_record(struct fm_app *app, struct fm_task *task);
+static void actions_record_folders(struct fm_app *app, const struct fm_task *task, size_t owner, int all_failed);
+static void actions_drop_empty_folder(const char *path);
 static void actions_select_after(struct fm_app *app, char *const *paths, size_t count);
 static void actions_ask(struct fm_app *app, unsigned dialog, char **paths, size_t count);
 static void actions_clear_recents_now(struct fm_app *app);
@@ -1010,6 +1012,7 @@ actions_record(
 				continue;
 			if (task->kind == FM_TASK_TRASH) {
 				fm_undo_push(&app->undo, FM_UNDO_MOVE, part_count, part_from, part_to);
+				actions_record_folders(app, task, index, 0);
 			} else {
 				for (part_at = 0U; part_at < part_count && count < capacity; part_at++) {
 					from[count] = part_from[part_at];
@@ -1044,17 +1047,67 @@ actions_record(
 		count++;
 	}
 
-	/* A change with something in it is recorded, with the replaced items when there are any. */
+	/* A change with something in it is recorded, with the replaced items and partial-move folders when any. */
 	if (count != 0) {
 		fm_undo_push(&app->undo, kind, count, from, to);
 		if (replacing != 0)
 			fm_undo_set_replaced(&app->undo, replaced, count);
+		if (task->kind == FM_TASK_MOVE)
+			actions_record_folders(app, task, 0U, 1);
 	}
 
 	/* The tables; the paths in them are the task's. */
 	free(from);
 	free(to);
 	free(replaced);
+}
+
+/* Collects destination folders created by a partially-failed move or trash and attaches them to the newest undo item. */
+static void
+actions_record_folders(
+	struct fm_app *app,
+	const struct fm_task *task,
+	size_t owner,
+	int all_failed)
+{
+	char **folders;
+	size_t folder_count;
+	size_t capacity;
+	size_t index;
+
+	/* Allocates pointer storage bounded by the per-item limit. */
+	capacity = task->step_count;
+	if (capacity > FM_UNDO_FOLDERS_MAX)
+		capacity = FM_UNDO_FOLDERS_MAX;
+	if (capacity == 0U)
+		return;
+	folders = calloc(capacity, sizeof(char *));
+	if (folders == NULL)
+		return;
+
+	/* Records created destination folders in creation order up to FM_UNDO_FOLDERS_MAX. */
+	folder_count = 0U;
+	for (index = 0U; index < task->step_count && folder_count < FM_UNDO_FOLDERS_MAX; index++) {
+		if (task->steps[index].kind != FM_STEP_MKDIR || task->steps[index].done == 0)
+			continue;
+		if (task->steps[index].target == NULL)
+			continue;
+		if (all_failed == 0) {
+			if (task->steps[index].owner != owner)
+				continue;
+		} else {
+			if (fm_task_done(task, task->steps[index].owner) != 0)
+				continue;
+		}
+
+		/* Keeps the step's target pointer until fm_undo_set_folders copies it. */
+		folders[folder_count] = task->steps[index].target;
+		folder_count++;
+	}
+
+	if (folder_count != 0U)
+		fm_undo_set_folders(&app->undo, folders, folder_count);
+	free(folders);
 }
 
 /* Keeps paths to select once the folder is read again (NULL entries are left out). */
@@ -1113,6 +1166,7 @@ actions_undo_item(
 	struct fm_undo_item *item,
 	int redo)
 {
+	struct fm_task *task;
 	char trash[FM_PATH_MAX];
 	char parent[FM_PATH_MAX];
 	char **exdev_from;
@@ -1197,8 +1251,17 @@ actions_undo_item(
 		}
 
 		/* Starts one move task for every cross-device item, regardless of FM_TASKS. */
-		if (exdev_count != 0U)
-			actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+		if (exdev_count != 0U) {
+			task = actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+			if (task != NULL && redo == 0) {
+				for (index = 0U; index < item->folder_count; index++)
+					(void)fm_task_add_empty_folder(task, item->folders[index]);
+			}
+		} else if (redo == 0 && item->folder_count != 0U) {
+			/* Removes empty created folders deepest-first when all items moved back synchronously. */
+			for (index = item->folder_count; index > 0U; index--)
+				actions_drop_empty_folder(item->folders[index - 1U]);
+		}
 		free(exdev_from);
 		free(exdev_to);
 
@@ -1905,12 +1968,35 @@ actions_collision_default(
 	return FM_COLLISION_KEEP_BOTH;
 }
 
+/* Removes an empty folder left after synchronous undo and drops its trashinfo record if in a Trash. */
+static void
+actions_drop_empty_folder(
+	const char *path)
+{
+	char trash[FM_PATH_MAX];
+	char record[2 * FM_PATH_MAX];
+	const char *slash;
+	const char *base;
+
+	/* Ignores non-empty or already-removed folders. */
+	if (rmdir(path) != 0)
+		return;
+
+	/* Removes the corresponding .trashinfo when the folder was top-level in a Trash. */
+	if (fm_trash_of(path, trash, sizeof(trash)) == 0) {
+		slash = strrchr(path, '/');
+		base = slash != NULL ? slash + 1 : path;
+		if (snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, base) < (int)sizeof(record))
+			(void)unlink(record);
+	}
+}
+
 /*
  * Redoes a copy or a move as one task that puts each item where it went
- * the first time: the items of a merge went into several folders
- * (ws035-p115).  The task is not recorded again.
+ * the first time: the items of a merge went into several folders.  The
+ * task is not recorded again; returns the queued task or NULL on failure.
  */
-static void
+static struct fm_task *
 actions_redo_pairs(
 	struct fm_app *app,
 	unsigned kind,
@@ -1929,7 +2015,7 @@ actions_redo_pairs(
 	actions_parent(to[0], destination, sizeof(destination));
 	error = actions_start(app, kind, from, count, destination, 1);
 	if (error != 0)
-		return;
+		return NULL;
 
 	/* The task just queued (an undo or a redo never asks first); each other item into its own folder. */
 	task = app->tasks[app->task_count - 1U];
@@ -1939,6 +2025,9 @@ actions_redo_pairs(
 		if (same != 0)
 			(void)fm_task_set_folder(task, index, parent);
 	}
+
+	/* Succeeded: returns the queued task. */
+	return task;
 }
 
 /*

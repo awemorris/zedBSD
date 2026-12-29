@@ -25,9 +25,10 @@
 /* The longest path the operations handle, with the terminating NUL (FM_PATH_MAX of files.h). */
 #define FM_OPS_PATH_MAX		1024
 
-/* How many tasks run or wait at once, and how many steps of undo are kept. */
+/* How many tasks run or wait at once, how many steps of undo are kept, and how many empty folders an undo tracks. */
 #define FM_TASKS		8
 #define FM_UNDO_DEPTH		64
+#define FM_UNDO_FOLDERS_MAX	4096U
 
 /* How many bytes of a file one step of a copy moves. */
 #define FM_TASK_CHUNK		(256U * 1024U)
@@ -300,6 +301,8 @@ struct fm_undo_item {
 	char **from;
 	char **to;
 	char **replaced;
+	char **folders;
+	size_t folder_count;
 };
 
 /*
@@ -340,6 +343,7 @@ int fm_task_done(const struct fm_task *task, size_t index);
 int fm_task_moved(const struct fm_task *task, size_t index, char ***from, char ***to, size_t *count);
 const char *fm_task_folder(const struct fm_task *task, size_t index);
 int fm_task_set_folder(struct fm_task *task, size_t index, const char *folder);
+int fm_task_add_empty_folder(struct fm_task *task, const char *folder);
 int fm_ops_mkdir_parents(const char *path);
 int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
@@ -357,6 +361,7 @@ int fm_trash_list(char ***trashes, size_t *count);
 /* The undo history (undo.c). */
 void fm_undo_push(struct fm_undo *history, unsigned kind, size_t count, char *const *from, char *const *to);
 void fm_undo_set_replaced(struct fm_undo *history, char *const *replaced, size_t count);
+void fm_undo_set_folders(struct fm_undo *history, char *const *folders, size_t count);
 void fm_undo_push_item(struct fm_undo *history, struct fm_undo_item *item);
 void fm_undo_push_redo(struct fm_undo *history, struct fm_undo_item *item);
 int fm_undo_take(struct fm_undo *history, int redo, struct fm_undo_item *item);
