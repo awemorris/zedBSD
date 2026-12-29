@@ -453,6 +453,7 @@ vm_agent_task_begin(
 {
 	uint64_t since;
 	uint32_t task;
+	uint32_t next;
 
 	/* The process's next number; 0 means no task and the deadline and look marks are no task's, so the count skips them when it wraps. */
 	do {
@@ -467,9 +468,12 @@ vm_agent_task_begin(
 	/*
 	 * The old request goes before the new number is seen: a thread that
 	 * reads the new number (acquire) and asks for it stores after this
-	 * clearing, so its request stays.
+	 * clearing, so its request stays.  Pending collection signals remain set.
 	 */
-	portable_atomic_store(&agent->terminate, 0U, PORTABLE_RELAXED);
+	next = 0U;
+	if (agent->due_heaps != 0U || (agent->body_heaps != 0U && agent->uncovered == 0U))
+		next = VM_AGENT_LOOK;
+	portable_atomic_store(&agent->terminate, next, PORTABLE_RELAXED);
 	portable_atomic_store(&agent->task, task, PORTABLE_RELEASE);
 
 	/* Succeeded: the task runs under its number. */
@@ -680,10 +684,10 @@ vm_agent_clear_deadline(
 	uint32_t expected;
 	uint32_t next;
 
-	/* No deadline, and the mark goes unless a request replaced it; restore LOOK if covered bodies wait. */
+	/* No deadline, and the mark goes unless a request replaced it; restore LOOK if collection work waits. */
 	agent->deadline_ns = 0;
 	next = 0U;
-	if (agent->body_heaps != 0U && agent->uncovered == 0U)
+	if (agent->due_heaps != 0U || (agent->body_heaps != 0U && agent->uncovered == 0U))
 		next = VM_AGENT_LOOK;
 	expected = VM_AGENT_DEADLINE;
 	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, next, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
@@ -723,6 +727,9 @@ vm_heap_set_agent(
 	struct vm_agent *agent)
 {
 	struct vm_agent *target;
+#if VM_HEAP_NEW
+	uint32_t expected;
+#endif
 
 	/* The shared agent, or the heap's own. */
 	target = &heap->own_agent;
@@ -730,11 +737,23 @@ vm_heap_set_agent(
 		target = agent;
 
 #if VM_HEAP_NEW
-	/* Moves any pending body-collection count from the old agent to the new one. */
-	if (heap->body_counted && heap->agent != target) {
-		if (heap->agent->body_heaps != 0U)
-			heap->agent->body_heaps--;
-		target->body_heaps++;
+	/* Moves any pending collection counts from the old agent to the new one. */
+	if (heap->agent != target) {
+		if (heap->body_counted) {
+			if (heap->agent->body_heaps != 0U)
+				heap->agent->body_heaps--;
+			target->body_heaps++;
+		}
+		if (heap->due_counted) {
+			if (heap->agent->due_heaps != 0U)
+				heap->agent->due_heaps--;
+			target->due_heaps++;
+		}
+		if (target->due_heaps != 0U || (target->body_heaps != 0U && target->uncovered == 0U)) {
+			expected = 0U;
+			(void)portable_atomic_compare_exchange(&target->terminate, &expected, VM_AGENT_LOOK, 0, PORTABLE_RELAXED,
+			    PORTABLE_RELAXED);
+		}
 	}
 #endif
 	heap->agent = target;

@@ -759,9 +759,10 @@ struct vm_heap {
 	size_t later_bytes;
 
 #if VM_HEAP_NEW
-	/* Whether the place that asks now may free fixed cells, and whether this heap is counted in agent->body_heaps. */
+	/* Whether the place that asks now may free fixed cells, and whether this heap is counted in agent->body_heaps or agent->due_heaps. */
 	int release;
 	int body_counted;
+	int due_counted;
 
 	/* What the space had counted when the process's counters were last brought up to it. */
 	struct heap_counts counted;

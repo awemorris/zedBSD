@@ -150,11 +150,16 @@ vm_heap_destroy(
 	/* A realm that its owner has not ended would be left without its record. */
 	assert(heap->realms_owned == 0U);
 
-	/* Releases any body-collection count this heap still held on its agent. */
+	/* Releases any pending collection counts this heap still held on its agent. */
 	if (heap->body_counted) {
 		heap->body_counted = 0;
 		if (heap->agent != NULL && heap->agent->body_heaps != 0U)
 			heap->agent->body_heaps--;
+	}
+	if (heap->due_counted) {
+		heap->due_counted = 0;
+		if (heap->agent != NULL && heap->agent->due_heaps != 0U)
+			heap->agent->due_heaps--;
 	}
 
 	/* The cells go first: a finalize may give back what the engine keeps for it below. */
@@ -280,8 +285,8 @@ vm_loop_look(
 		engine_count_collections(heap, 0);
 	}
 
-	/* Clears LOOK unless another eligible reason or covered pending bodies remain. */
-	if (!heap_due_look(&heap->space, release) && !(agent->uncovered == 0U && agent->body_heaps != 0U)) {
+	/* Clears LOOK unless another eligible reason or another heap's pending work remains. */
+	if (!heap_due_look(&heap->space, release) && agent->due_heaps == 0U && !(agent->uncovered == 0U && agent->body_heaps != 0U)) {
 		expected = VM_AGENT_LOOK;
 		(void)portable_atomic_compare_exchange(&agent->terminate, &expected, 0U, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 	}
@@ -452,6 +457,7 @@ vm_heap_stats(
 	stats->heap_bytes = stats->live_bytes;
 	stats->live_cells = stats->live_bytes / 64U;
 	stats->collections = (size_t)(heap->space.counts.olds + heap->space.counts.copies);
+	stats->old_collections = (size_t)heap->space.counts.olds;
 	stats->freed_cells = (size_t)heap->space.counts.freed_fixed;
 
 	/* The large ones are in a list. */
@@ -623,8 +629,9 @@ engine_due(
 	struct vm_heap *heap;
 	uint32_t expected;
 	int has_body;
+	int has_other;
 
-	/* Tracks whether this heap holds deferred dead fixed cells for its agent. */
+	/* Tracks whether this heap holds pending fixed-body or general collection reasons for its agent. */
 	heap = context;
 	if (heap->agent == NULL)
 		return;
@@ -636,6 +643,15 @@ engine_due(
 		heap->body_counted = 0;
 		if (heap->agent->body_heaps != 0U)
 			heap->agent->body_heaps--;
+	}
+	has_other = (heap->space.due & ~(uint32_t)HEAP_DUE_BODY) != 0U;
+	if (has_other && !heap->due_counted) {
+		heap->due_counted = 1;
+		heap->agent->due_heaps++;
+	} else if (!has_other && heap->due_counted) {
+		heap->due_counted = 0;
+		if (heap->agent->due_heaps != 0U)
+			heap->agent->due_heaps--;
 	}
 
 	/* Only a raise asks running code to look; deferred bodies alone wait until uncovered drops to zero. */

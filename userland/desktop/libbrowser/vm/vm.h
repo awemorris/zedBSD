@@ -174,6 +174,7 @@ struct vm_agent {
 	uint32_t uncovered;
 	uint32_t calls;
 	uint32_t body_heaps;
+	uint32_t due_heaps;
 	const char *blocker;
 	const void *began_on;
 };
@@ -735,6 +736,7 @@ struct vm_heap_stats {
 	size_t live_cells;
 	size_t heap_bytes;
 	size_t collections;
+	size_t old_collections;
 	size_t freed_cells;
 	size_t large_cells;
 };

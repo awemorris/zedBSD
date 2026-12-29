@@ -1996,6 +1996,7 @@ vm_heap_stats(
 	stats->live_cells = heap->live_cells;
 	stats->heap_bytes = heap->block_count * (size_t)VM_BLOCK_SIZE;
 	stats->collections = heap->collections;
+	stats->old_collections = heap->collections;
 	stats->freed_cells = heap->freed_cells;
 	stats->large_cells = heap->large_count;
 }
