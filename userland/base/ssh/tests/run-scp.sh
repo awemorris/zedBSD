@@ -389,6 +389,15 @@ expect 0 "upload through a fake ssh"
 printf '%s\n' -oPermitLocalCommand=no -oClearAllForwardings=yes -oRemoteCommand=none -oRequestTTY=no -oControlMaster=no -oForwardAgent=no \
 	-q -i /dev/null -o ConnectTimeout=5 -F /dev/null -v -oBatchMode=yes -p 2022 -l me -s -- example.test sftp > "$work/expected"
 same "$work/expected" "$work/arguments" "ssh's arguments in order"
+run -S "$work/fake-ssh" -vvvvvvvvvvvvvvqB "$C/a" "example.test:$C/sent"
+expect 0 "bundled ssh options through a fake ssh"
+printf '%s\n' -oPermitLocalCommand=no -oClearAllForwardings=yes -oRemoteCommand=none -oRequestTTY=no -oControlMaster=no -oForwardAgent=no \
+	-v -v -v -v -v -v -v -v -v -v -v -v -v -v -q -oBatchMode=yes -s -- example.test sftp > "$work/expected"
+same "$work/expected" "$work/arguments" "bundled ssh options in order"
+many_v=$(printf '%260s' '' | tr ' ' 'v')
+run -S "$work/fake-ssh" "-$many_v" "$C/a" "example.test:$C/sent"
+expect 255 "more ssh options than xfer_link allows"
+printed "Argument list too long" "too many ssh options says why"
 run -q -S "$work/fake-ssh" -P 1 "$C/a" "scp://example.test:2022/$C/sent"
 expect 0 "upload to a URI"
 check "the port of a URI wins over -P" $(grep -x -A1 -- -p "$work/arguments" | grep -qx 2022 && echo 0 || echo 1)
