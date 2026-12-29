@@ -3788,6 +3788,7 @@ computed_write_used(
 	double height;
 	double value;
 	int has_used;
+	int side;
 	int used;
 	int error;
 
@@ -3820,10 +3821,19 @@ computed_write_used(
 	case COMPUTED_RIGHT:
 	case COMPUTED_BOTTOM:
 	case COMPUTED_LEFT:
-		/* A box out of the flow's insets are its used ones. */
-		has_used = found && box->inset_known &&
-		    (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED);
-		value = box->inset[property - COMPUTED_TOP];
+		/* A positioned box resolves non-auto insets against its containing block (exact pixels keep full float precision). */
+		side = property - COMPUTED_TOP;
+		if (found && box->inset_known &&
+		    (style->position == CSS_POSITION_ABSOLUTE ||
+		     style->position == CSS_POSITION_FIXED ||
+		     style->position == CSS_POSITION_RELATIVE ||
+		     style->position == CSS_POSITION_STICKY))
+			has_used = 1;
+		if (has_used && style->position == CSS_POSITION_STICKY && style->offset[side].unit == CSS_UNIT_AUTO)
+			has_used = 0;
+		if (has_used && style->offset[side].unit == CSS_UNIT_PX && style->position_try == NULL)
+			has_used = 0;
+		value = box->inset[side];
 		break;
 	case COMPUTED_MARGIN_TOP:
 		has_used = found && !box->spacing_styled;

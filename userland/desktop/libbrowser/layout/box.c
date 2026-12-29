@@ -139,7 +139,9 @@ static struct layout_box *box_marker_target(struct layout_box *item);
 static void box_marker_drop(struct layout_box *box);
 static void box_marker_changed(struct layout_box *target, struct layout_box *top);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
+static void box_relative_basis(const struct layout_box *box, const struct layout_box *containing, layout_unit *width, layout_unit *height, int *definite);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
+static void box_relative_insets(struct layout_box *box, const struct layout_box *containing);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
 static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
@@ -1187,6 +1189,7 @@ layout_absolute(
 	/* A block that kept what it was laid out with has its content moved to where it is. */
 	if (box->reuse_skipped) {
 		box_relative_offset(box, &dx, &dy);
+		box_relative_insets(box, box->parent);
 		box->transform_dx = 0;
 		box->transform_dy = 0;
 		box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
@@ -1196,6 +1199,7 @@ layout_absolute(
 
 	/* The box's border box moves by the parent's content origin, and by its offsets when it is relative. */
 	box_relative_offset(box, &dx, &dy);
+	box_relative_insets(box, box->parent);
 	box->transform_dx = 0;
 	box->transform_dy = 0;
 	box_transform_offset(box, box->x + x + dx, box->y + y + dy, &box->transform_dx, &box->transform_dy);
@@ -1301,14 +1305,16 @@ box_containment_applies(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
-/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed), an inline box with a filter. */
+/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed), an inline box with a filter or will-change naming one. */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
 	/* Transforms and containment do not apply to an inline box: only a filter or a backdrop filter makes one. */
 	if (box->kind == LAYOUT_INLINE) {
-		if (box->style->filter_count != 0 || box->style->backdrop_filter_count != 0)
+		if (box->style->filter_count != 0 ||
+		    box->style->backdrop_filter_count != 0 ||
+		    (box->style->will_change_contains & CSS_WILL_CHANGE_FILTER) != 0)
 			return 1;
 		return 0;
 	}
@@ -8390,6 +8396,46 @@ box_piece_place(
 	}
 }
 
+/* Finds the containing block size and height definiteness used for relative inset percentages. */
+static void
+box_relative_basis(
+	const struct layout_box *box,
+	const struct layout_box *containing,
+	layout_unit *width,
+	layout_unit *height,
+	int *definite)
+{
+	const struct layout_box *parent;
+	int rel_height;
+
+	/* Percentages are of the containing block's width, and of its height when definite. */
+	*width = 0;
+	*height = 0;
+	*definite = 0;
+	parent = containing;
+	if (parent != NULL) {
+		*width = parent->width;
+		*height = parent->height;
+		rel_height = css_length_relative(&parent->style->height);
+		if (parent->style->height.unit == CSS_UNIT_PX || rel_height)
+			*definite = 1;
+		if (parent->parent != NULL && !parent->out_of_flow &&
+		    (parent->parent->style->display == CSS_DISPLAY_FLEX ||
+		     parent->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		     parent->parent->style->display == CSS_DISPLAY_GRID ||
+		     parent->parent->style->display == CSS_DISPLAY_INLINE_GRID))
+			*definite = 1;
+	}
+
+	/* A grid item's containing block is its grid area. */
+	if (box->grid_area_set && !box->out_of_flow && box->parent != NULL && box->parent == containing &&
+	    (containing->style->display == CSS_DISPLAY_GRID || containing->style->display == CSS_DISPLAY_INLINE_GRID)) {
+		*width = box->grid_area_width;
+		*height = box->grid_area_height;
+		*definite = 1;
+	}
+}
+
 /* Resolves a relatively positioned box's offsets against a containing block; zero for another box. */
 static void
 box_relative_within(
@@ -8399,7 +8445,6 @@ box_relative_within(
 	layout_unit *dy)
 {
 	const struct css_length *offset;
-	const struct layout_box *parent;
 	layout_unit width;
 	layout_unit height;
 	int definite;
@@ -8410,32 +8455,9 @@ box_relative_within(
 	if (box->style->position != CSS_POSITION_RELATIVE)
 		return;
 
-	/*
-	 * Percentages are of the containing block's width, and of its height when
-	 * that is definite (a height of its own, or a flex or grid item's).
-	 */
-	width = 0;
-	height = 0;
-	definite = 0;
-	parent = containing;
-	if (parent != NULL) {
-		width = parent->width;
-		height = parent->height;
-		definite = parent->style->height.unit == CSS_UNIT_PX || css_length_relative(&parent->style->height);
-		if (parent->parent != NULL && !parent->out_of_flow &&
-		    (parent->parent->style->display == CSS_DISPLAY_FLEX || parent->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
-		    parent->parent->style->display == CSS_DISPLAY_GRID || parent->parent->style->display == CSS_DISPLAY_INLINE_GRID))
-			definite = 1;
-	}
+	/* Resolves the containing block's dimensions for percentage offsets. */
+	box_relative_basis(box, containing, &width, &height, &definite);
 	offset = box->style->offset;
-
-	/* A grid item's containing block is its grid area. */
-	if (box->grid_area_set && !box->out_of_flow && box->parent != NULL && box->parent == containing &&
-	    (containing->style->display == CSS_DISPLAY_GRID || containing->style->display == CSS_DISPLAY_INLINE_GRID)) {
-		width = box->grid_area_width;
-		height = box->grid_area_height;
-		definite = 1;
-	}
 
 	/* Horizontally: left wins over right. */
 	if (offset[CSS_LEFT].unit == CSS_UNIT_PX) {
@@ -8458,6 +8480,108 @@ box_relative_within(
 	} else if (css_length_relative(&offset[CSS_BOTTOM]) && definite) {
 		*dy = -(layout_length_percent(height, &offset[CSS_BOTTOM]));
 	}
+}
+
+/* Records a relatively positioned box's resolved pixel insets against its containing block. */
+static void
+box_relative_insets(
+	struct layout_box *box,
+	const struct layout_box *containing)
+{
+	const struct css_length *offset;
+	layout_unit width;
+	layout_unit height;
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	layout_unit bottom;
+	int definite;
+	int has_left;
+	int has_right;
+	int has_top;
+	int has_bottom;
+	int rel;
+
+	/* Only in-flow relatively positioned boxes resolve insets here. */
+	if (box->out_of_flow || box->style->position != CSS_POSITION_RELATIVE)
+		return;
+
+	/* Resolves the containing block's dimensions for percentage insets. */
+	box_relative_basis(box, containing, &width, &height, &definite);
+	offset = box->style->offset;
+
+	/* Resolves the horizontal insets (each specified side keeps its own pixel length). */
+	has_left = 0;
+	left = 0;
+	rel = css_length_relative(&offset[CSS_LEFT]);
+	if (offset[CSS_LEFT].unit == CSS_UNIT_PX) {
+		left = layout_from_px(offset[CSS_LEFT].value);
+		has_left = 1;
+	} else if (rel) {
+		left = layout_length_percent(width, &offset[CSS_LEFT]);
+		has_left = 1;
+	}
+	has_right = 0;
+	right = 0;
+	rel = css_length_relative(&offset[CSS_RIGHT]);
+	if (offset[CSS_RIGHT].unit == CSS_UNIT_PX) {
+		right = layout_from_px(offset[CSS_RIGHT].value);
+		has_right = 1;
+	} else if (rel) {
+		right = layout_length_percent(width, &offset[CSS_RIGHT]);
+		has_right = 1;
+	}
+	if (has_left && has_right) {
+		box->used_inset[CSS_LEFT] = left;
+		box->used_inset[CSS_RIGHT] = right;
+	} else if (has_left) {
+		box->used_inset[CSS_LEFT] = left;
+		box->used_inset[CSS_RIGHT] = -left;
+	} else if (has_right) {
+		box->used_inset[CSS_LEFT] = -right;
+		box->used_inset[CSS_RIGHT] = right;
+	} else {
+		box->used_inset[CSS_LEFT] = 0;
+		box->used_inset[CSS_RIGHT] = 0;
+	}
+
+	/* Resolves the vertical insets (percentages against an indefinite height behave as auto). */
+	has_top = 0;
+	top = 0;
+	rel = css_length_relative(&offset[CSS_TOP]);
+	if (offset[CSS_TOP].unit == CSS_UNIT_PX) {
+		top = layout_from_px(offset[CSS_TOP].value);
+		has_top = 1;
+	} else if (rel && definite) {
+		top = layout_length_percent(height, &offset[CSS_TOP]);
+		has_top = 1;
+	}
+	has_bottom = 0;
+	bottom = 0;
+	rel = css_length_relative(&offset[CSS_BOTTOM]);
+	if (offset[CSS_BOTTOM].unit == CSS_UNIT_PX) {
+		bottom = layout_from_px(offset[CSS_BOTTOM].value);
+		has_bottom = 1;
+	} else if (rel && definite) {
+		bottom = layout_length_percent(height, &offset[CSS_BOTTOM]);
+		has_bottom = 1;
+	}
+	if (has_top && has_bottom) {
+		box->used_inset[CSS_TOP] = top;
+		box->used_inset[CSS_BOTTOM] = bottom;
+	} else if (has_top) {
+		box->used_inset[CSS_TOP] = top;
+		box->used_inset[CSS_BOTTOM] = -top;
+	} else if (has_bottom) {
+		box->used_inset[CSS_TOP] = -bottom;
+		box->used_inset[CSS_BOTTOM] = bottom;
+	} else {
+		box->used_inset[CSS_TOP] = 0;
+		box->used_inset[CSS_BOTTOM] = 0;
+	}
+
+	/* Marks the resolved insets available for style queries. */
+	box->used_inset_known = 1;
 }
 
 /*
@@ -8536,6 +8660,10 @@ box_static_inline(
 		if (child->kind == LAYOUT_LINE_BREAK)
 			walk->breaks++;
 
+		/* Records resolved insets for a relatively positioned inline box against its holding block. */
+		if (child->kind == LAYOUT_INLINE && child->style->position == CSS_POSITION_RELATIVE)
+			box_relative_insets(child, block);
+
 		/* An inline box's content; the box itself is what comes before when it held some. */
 		inside = walk->before;
 		inside_solid = walk->solid;
@@ -8578,12 +8706,14 @@ box_static_line(
 	const struct layout_box *before;
 	const struct layout_box *solid;
 	const struct layout_box *owner;
+	const struct layout_box *own_inline;
 	const struct layout_box *mine;
 	layout_unit along;
 	layout_unit along_solid;
 	layout_unit edge;
 	layout_unit limit;
 	layout_unit pos;
+	layout_unit own_pos;
 	layout_unit dx;
 	layout_unit dy;
 	size_t found;
@@ -8592,6 +8722,8 @@ box_static_line(
 	size_t first_solid;
 	size_t index;
 	size_t at;
+	size_t own_first;
+	size_t own_last;
 	size_t count;
 	int depth;
 	int after;
@@ -8601,6 +8733,10 @@ box_static_line(
 	int inline_level;
 	int hit;
 	int rtl;
+	int own_rtl;
+	int own_hit;
+	int mine_in_own;
+	int within;
 	int opened;
 	int end;
 	int bottom;
@@ -8784,20 +8920,100 @@ box_static_line(
 	else if (!end)
 		pos = line->left + along;
 
+	/* Finds the nearest inline ancestor's direction, falling back to the block's direction. */
+	own_inline = NULL;
+	for (owner = child->parent, depth = 0;
+	     owner != NULL && owner != block && depth < 64;
+	     owner = owner->parent, depth++) {
+		if (owner->kind == LAYOUT_INLINE) {
+			own_inline = owner;
+			break;
+		}
+	}
+	own_rtl = rtl;
+	if (own_inline != NULL) {
+		own_rtl = 0;
+		if (own_inline->style->direction == CSS_DIRECTION_RTL)
+			own_rtl = 1;
+	}
+
+	/*
+	 * When the nearest inline ancestor runs opposite to its block and holds
+	 * the preceding content on this line, place the static position at that
+	 * content's end edge in the inline ancestor's direction.
+	 */
+	fragments = line->fragments;
+	count = line->fragment_count;
+	own_hit = 0;
+	own_pos = 0;
+	own_first = 0;
+	own_last = 0;
+	if (inline_level && !after && !empty && !broke && !end &&
+	    own_inline != NULL && own_rtl != rtl &&
+	    mine != NULL && mine->kind != LAYOUT_LINE_BREAK && count != 0) {
+		mine_in_own = box_static_within(mine, own_inline, block);
+		if (mine_in_own) {
+			/* Measures the far edge of the preceding content's fragments on this line. */
+			for (at = 0; at < count; at++) {
+				fragment = &fragments[at];
+				within = box_static_within(fragment->box, mine, block);
+				if (!within)
+					continue;
+				if (!own_hit)
+					own_first = at;
+				own_last = at;
+				layout_inline_offset(fragment->box, block, &dx, &dy);
+				if (own_rtl) {
+					edge = line->left + fragment->x - dx;
+					if (!own_hit || edge < own_pos) {
+						own_pos = edge;
+						own_hit = 1;
+					}
+				} else {
+					edge = line->left + fragment->x - dx + fragment->width;
+					if (!own_hit || edge > own_pos) {
+						own_pos = edge;
+						own_hit = 1;
+					}
+				}
+			}
+
+			/* Leaves a continuing opposite-direction bidi run inside the inline box at its interior boundary. */
+			if (own_hit && own_rtl &&
+			    fragments[own_last].level != 0 &&
+			    (fragments[own_last].level & 1) == 0 &&
+			    own_last + 1U < count &&
+			    fragments[own_last + 1U].level != 0 &&
+			    (fragments[own_last + 1U].level & 1) == 0) {
+				within = box_static_within(fragments[own_last + 1U].box, own_inline, block);
+				if (within)
+					own_hit = 0;
+			} else if (own_hit && !own_rtl &&
+			    (fragments[own_first].level & 1) != 0 &&
+			    own_first > 0 &&
+			    (fragments[own_first - 1U].level & 1) != 0) {
+				within = box_static_within(fragments[own_first - 1U].box, own_inline, block);
+				if (within)
+					own_hit = 0;
+			}
+		}
+	}
+
 	/*
 	 * After content in a right to left line put in the bidirectional order:
 	 * at the left-to-right level when the content before it ends a
 	 * left-to-right run that goes on after it (or ends the line, and what
 	 * follows the line is left-to-right), else at the right-to-left level.
 	 */
-	fragments = line->fragments;
-	count = line->fragment_count;
 	if (!inline_level) {
 		/* A box that was block-level starts at the content's start edge, whatever the alignment. */
 		end = rtl;
 		pos = line->column_x;
 		if (rtl)
 			pos += block->vertical_inline == 0 ? block->width : block->height;
+	} else if (own_hit) {
+		pos = own_pos;
+		end = own_rtl;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
 		if ((fragments[at].level & 1) == 0) {

@@ -9553,8 +9553,11 @@ values_single(
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "contain"))
 				value->keyword |= CSS_WILL_CHANGE_CONTAIN | CSS_WILL_CHANGE_CONTEXT;
-			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
-				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "filter") ||
+			    css_ident_equal(&tokens[at], "backdrop-filter") ||
+			    css_ident_equal(&tokens[at], "-webkit-filter") ||
+			    css_ident_equal(&tokens[at], "-webkit-backdrop-filter"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT | CSS_WILL_CHANGE_FILTER;
 			if (css_ident_equal(&tokens[at], "opacity"))
 				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||

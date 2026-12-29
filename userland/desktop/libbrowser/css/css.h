@@ -3519,8 +3519,11 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
  * filter, opacity, a clip-path, a mask, a blend mode), a stacking context of
  * an inline box (opacity, a filter, a backdrop filter: what gives one its
  * layer), a stacking context of a block (all of those, isolation, a
- * position, a view transition name), and a containing block of absolute
- * boxes only (a position; the fixed ones contain those too).
+ * position, a view transition name), a containing block of absolute
+ * boxes only (a position; the fixed ones contain those too), containment
+ * (contain, which only applies where containment does), and a filter or
+ * backdrop filter (which also makes an inline box a containing block of
+ * fixed and absolute boxes).
  */
 #define CSS_WILL_CHANGE_FIXED 0x01
 #define CSS_WILL_CHANGE_BACKDROP 0x02
@@ -3528,6 +3531,7 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
 #define CSS_WILL_CHANGE_CONTAIN 0x20
+#define CSS_WILL_CHANGE_FILTER 0x40
 
 /* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
 #define CSS_SNAP_NONE 0
