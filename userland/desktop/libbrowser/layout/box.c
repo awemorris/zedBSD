@@ -1299,14 +1299,16 @@ box_containment_applies(
 	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
-/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed), an inline box with a filter. */
+/* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed), an inline box with a filter or will-change naming one. */
 int
 layout_contains_fixed(
 	const struct layout_box *box)
 {
 	/* Transforms and containment do not apply to an inline box: only a filter or a backdrop filter makes one. */
 	if (box->kind == LAYOUT_INLINE) {
-		if (box->style->filter_count != 0 || box->style->backdrop_filter_count != 0)
+		if (box->style->filter_count != 0 ||
+		    box->style->backdrop_filter_count != 0 ||
+		    (box->style->will_change_contains & CSS_WILL_CHANGE_FILTER) != 0)
 			return 1;
 		return 0;
 	}
