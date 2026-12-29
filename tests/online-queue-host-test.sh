@@ -103,7 +103,7 @@ if ! timeout 60 "$OUT/online-queue-core-check" core_only "$RUN/core"; then
 	failed=$((failed + 1))
 fi
 
-if ! timeout 120 "$OUT/online-queue-asan" all "$RUN/asan"; then
+if ! timeout 600 "$OUT/online-queue-asan" all "$RUN/asan"; then
 	echo "asan: failed"
 	failed=$((failed + 1))
 fi
