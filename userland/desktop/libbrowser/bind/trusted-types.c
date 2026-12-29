@@ -84,7 +84,7 @@ static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 }
 };
 
-/* The properties that reflect an attribute that takes a trusted value, and their sinks.  Constant for the life of the program. */
+/* The properties of an element that take a trusted value, by the name they are asked for (an attribute's, or the property's own), and their sinks.  Constant for the life of the program. */
 static const struct trusted_reflection {
 	int tag;
 	const char *attribute;
@@ -94,7 +94,10 @@ static const struct trusted_reflection {
 	{ DOM_TAG_SCRIPT, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLScriptElement'", "HTMLScriptElement src", 0 } },
 	{ DOM_TAG_EMBED, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLEmbedElement'", "HTMLEmbedElement src", 0 } },
 	{ DOM_TAG_OBJECT, "data", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'data' property on 'HTMLObjectElement'", "HTMLObjectElement data", 0 } },
-	{ DOM_TAG_OBJECT, "codebase", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'codeBase' property on 'HTMLObjectElement'", "HTMLObjectElement codeBase", 0 } }
+	{ DOM_TAG_OBJECT, "codebase", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'codeBase' property on 'HTMLObjectElement'", "HTMLObjectElement codeBase", 0 } },
+	{ DOM_TAG_SCRIPT, "text", { BIND_TRUSTED_SCRIPT, "Failed to set the 'text' property on 'HTMLScriptElement'", "HTMLScriptElement text", 0 } },
+	{ DOM_TAG_SCRIPT, "textContent", { BIND_TRUSTED_SCRIPT, "Failed to set the 'textContent' property on 'HTMLScriptElement'", "HTMLScriptElement textContent", 1 } },
+	{ DOM_TAG_SCRIPT, "innerText", { BIND_TRUSTED_SCRIPT, "Failed to set the 'innerText' property on 'HTMLScriptElement'", "HTMLScriptElement innerText", 1 } }
 };
 
 static int trusted_dom_namespace(int ns);
@@ -526,6 +529,51 @@ bind_trusted_string(
 	status = bind_trusted_apply(realm, window->document, sink, &made);
 	if (status == 0)
 		*result = made;
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * The native trustedInnerText(element, value): what innerText puts in the
+ * element, from the value the page gave.  Only an HTML script in a document
+ * that requires trusted values takes another; any other element gets the value
+ * as it is.  Throws when the document refuses it.
+ */
+int
+bind_trusted_inner_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	vm_value given;
+	size_t mark;
+	int is_script;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The value is used as it is, unless the element is an HTML script. */
+	*result = js_argument(args, count, 1);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL)
+		return 0;
+	is_script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (!is_script)
+		return 0;
+	element = (struct dom_element *)node;
+
+	/* The value is judged in a slot, which keeps it while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = *result;
+	status = bind_trusted_property(realm, element, DOM_TAG_SCRIPT, "innerText", &given);
+	if (status == 0)
+		*result = given;
+
+	/* Succeeded or not: the judgement's status is reported. */
 	return vm_pin_return(realm->heap, mark, status);
 }
 
