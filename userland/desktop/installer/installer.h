@@ -26,14 +26,16 @@
 #ifndef USERLAND_DESKTOP_INSTALLER_INSTALLER_H
 #define USERLAND_DESKTOP_INSTALLER_INSTALLER_H
 
+#include "userland/desktop/paths.h"
+
 #include <keiland/keiland.h>
 
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 
-/* The helper, the index and the licences of the system it downloaded, klsudo and the files of the running system. */
-#define INST_HELPER		"/usr/libexec/installer-helper"
+/* The helper, the index and the licences of the system it downloaded, and klsudo. */
+#define INST_HELPER		KEILAND_LIBEXECDIR "/installer-helper"
 #ifndef INST_INDEX
 #define INST_INDEX		"/run/installer-helper/index"
 #endif
@@ -41,19 +43,18 @@
 #ifndef INST_LICENSES
 #define INST_LICENSES		"/run/installer-helper/licenses"
 #endif
-#define INST_KLSUDO		"/usr/bin/klsudo"
+#define INST_KLSUDO		KEILAND_BINDIR "/klsudo"
 #define INST_ACTION		"installer"
-#define INST_OS_RELEASE		"/etc/os-release"
-#define INST_PASSWD		"/etc/passwd"
 
 /* The most releases offered, and the longest tag and date of one (with its NUL). */
 #define INST_RELEASES_MAX	32U
 #define INST_TAG_MAX		128U
 #define INST_DATE_MAX		32U
 
-/* The most disks, partitions, units, items and licences the installer keeps. */
+/* The most disks, partitions, accounts, units, items and licences the installer keeps. */
 #define INST_DISKS_MAX		32U
 #define INST_PARTS_MAX		256U
+#define INST_ACCOUNTS_MAX	128U
 #define INST_UNITS_MAX		128U
 #define INST_ITEMS_MAX		192U
 #define INST_LICENSES_MAX	32U
@@ -210,10 +211,19 @@ struct inst_disk {
 	unsigned part_count;
 };
 
-/* What one probe found: the firmware, the memory, the disks and their partitions. */
+/* One account of the running system, as the probe told it. */
+struct inst_account {
+	char name[INST_NAME_MAX];
+	long uid;
+};
+
+/* What one probe found: the firmware, the memory, the system's name, its accounts, the disks and their partitions. */
 struct inst_probe {
 	int uefi;
 	uint64_t memory;
+	char system_name[INST_NAME_MAX];
+	struct inst_account account[INST_ACCOUNTS_MAX];
+	unsigned account_count;
 	struct inst_disk disk[INST_DISKS_MAX];
 	unsigned disk_count;
 	struct inst_part part[INST_PARTS_MAX];
