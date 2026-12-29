@@ -202,7 +202,10 @@ struct lattice_word {
  */
 struct lattice_item {
 	int32_t cost;
+
+	/* The cost of what is right of the word next to this one, without the step from this word to it. */
 	int32_t rest;
+
 	uint32_t order;
 	uint16_t entry;
 	uint16_t link;
@@ -304,6 +307,7 @@ static bool lattice_follower(const struct ja_lattice *lattice, bool across, uint
 static uint32_t lattice_before_lexeme(const struct ja_lattice *lattice, const struct lattice_entry *entry);
 static bool lattice_across(const struct ja_lattice *lattice, uint32_t row, uint32_t right, uint32_t *cost);
 static int32_t lattice_step(const struct ja_lattice *lattice, uint16_t left, const struct lattice_entry *right);
+static int32_t lattice_step_right(const struct ja_lattice *lattice, uint16_t index, uint16_t link, uint32_t right, bool across);
 static void lattice_second(struct ja_lattice *lattice, size_t position, const struct lattice_word *word);
 static void lattice_keep_second(struct ja_lattice *lattice, const struct lattice_entry *entry);
 static void lattice_offer(struct lattice_word *word, int32_t cost, uint16_t left);
@@ -1808,6 +1812,49 @@ lattice_step(
 }
 
 /*
+ * Gives what it costs from a word to the one next to it on the right: the
+ * word the link starts with, or with no link the word after the range (none
+ * when it is not decided).  across takes the lower cost across the particle
+ * the word is, when the table keeps one.
+ */
+static int32_t
+lattice_step_right(
+	const struct ja_lattice *lattice,
+	uint16_t index,
+	uint16_t link,
+	uint32_t right,
+	bool across)
+{
+	const struct lattice_entry *next;
+	uint32_t own;
+	int32_t cost;
+	bool found;
+
+	/* A word of the way to the right. */
+	if (link != LATTICE_NONE) {
+		next = &lattice->entries[lattice->links[link].entry];
+		if (across)
+			return lattice_step(lattice, index, next);
+
+		return lattice_connect(lattice, &lattice->entries[index], next);
+	}
+
+	/* The word after the range, when it is decided. */
+	if (right == UINT32_MAX)
+		return 0;
+
+	cost = lattice_connect_word(lattice, &lattice->entries[index], right);
+	if (across) {
+		found = lattice_across(lattice, lattice->across_row[index], right, &own);
+		if (found && (int32_t)own < cost)
+			cost = (int32_t)own;
+	}
+
+	/* The step to the word after the range. */
+	return cost;
+}
+
+/*
  * Keeps a second way to a listed particle whose word before is another one
  * than on the way it took; the word still has its cost without its reading.
  */
@@ -2742,8 +2789,11 @@ lattice_search(
 	uint16_t index;
 	uint16_t link;
 	int32_t rest;
-	int32_t step;
+	int32_t cost;
+	int32_t plain;
+	int32_t own;
 	int32_t discount;
+	uint32_t lexeme;
 	bool fits;
 	bool surface_fits;
 	bool first;
@@ -2756,11 +2806,9 @@ lattice_search(
 	for (i = 0; i < lattice->entry_count[position]; i++) {
 		index = (uint16_t)(position * LATTICE_KEPT + i);
 		entry = &lattice->entries[index];
-		rest = 0;
-		if (right != UINT32_MAX)
-			rest = lattice_connect_word(lattice, entry, right);
+		cost = entry->cost + lattice_step_right(lattice, index, LATTICE_NONE, right, true);
 
-		lattice_push(lattice, entry->cost + rest, rest, order, index, LATTICE_NONE);
+		lattice_push(lattice, cost, 0, order, index, LATTICE_NONE);
 		order++;
 	}
 
@@ -2813,14 +2861,30 @@ lattice_search(
 				discount = lattice_rank(reading_choices, entry_surface, entry_length, LATTICE_USER_READING);
 		}
 
+		/*
+		 * The step from this word to the one right of it, both as it is and
+		 * with the costs across the particle it is for its own word before.
+		 */
+		plain = lattice_step_right(lattice, item.entry, item.link, right, false);
+		own = lattice_step_right(lattice, item.entry, item.link, right, true);
+		lexeme = lattice_before_lexeme(lattice, entry);
+
 		/* Puts each word before this one on the queue with the way so far. */
 		position = entry->start;
 		for (i = 0; i < lattice->entry_count[position]; i++) {
 			index = (uint16_t)(position * LATTICE_KEPT + i);
 			previous = &lattice->entries[index];
-			step = lattice_connect(lattice, previous, entry) + (int32_t)entry->reading_cost;
-			rest = item.rest + step - discount;
-			lattice_push(lattice, previous->cost + rest, rest, order, index, link);
+			rest = item.rest + (int32_t)entry->reading_cost - discount;
+
+			/* The row of costs is this word's only after its own word before. */
+			if (previous->lexeme == lexeme) {
+				rest += own;
+			} else {
+				rest += plain;
+			}
+
+			cost = previous->cost + rest + lattice_step(lattice, index, entry);
+			lattice_push(lattice, cost, rest, order, index, link);
 			order++;
 		}
 	}

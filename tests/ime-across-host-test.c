@@ -9,8 +9,9 @@
  * Host test of the kana-kanji conversion with a small table of words: the
  * number of the word before the last one, as the candidates of the lattice,
  * the candidates written from outside it and the context kept after a
- * partial commit carry it, and the clauses a reading is split into when a
- * particle's costs depend on the word before it.  The words and their
+ * partial commit carry it, and the clauses a reading is split into and the
+ * order of its candidates when a particle's costs depend on the word before
+ * it.  The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
  * in the working directory.
@@ -29,6 +30,7 @@
 /* The numbers of the table's words. */
 #define LEXEME_FUKU_CLOTHES	16U
 #define LEXEME_WO		17U
+#define LEXEME_KIRU_WEAR	18U
 #define LEXEME_KIRU_CUT		19U
 #define LEXEME_FUKU_LUCK	20U
 #define LEXEME_MO		23U
@@ -45,6 +47,17 @@
 #define WORD_CUT		"\xe5\x88\x87\xe3\x82\x8b"
 #define WORD_LUCK_WO_CUT	WORD_LUCK_WO WORD_CUT
 #define WORD_FUKUWO_CUT		KANA_FUKUWO WORD_CUT
+#define KANA_KIRU		"\xe3\x81\x8d\xe3\x82\x8b"
+#define WORD_WEAR		"\xe7\x9d\x80\xe3\x82\x8b"
+#define WORD_CLOTHES_WO_WEAR	WORD_CLOTHES_WO WORD_WEAR
+#define WORD_CLOTHES_WO_CUT	WORD_CLOTHES_WO WORD_CUT
+#define WORD_LUCK_WO_WEAR	WORD_LUCK_WO WORD_WEAR
+#define WORD_LUCK_MO_CUT	"\xe7\xa6\x8f\xe3\x82\x82" WORD_CUT
+#define WORD_PAPER_WO_CUT	"\xe7\xb4\x99\xe3\x82\x92" WORD_CUT
+#define WORD_LUCK_NI_CUT	"\xe7\xa6\x8f\xe3\x81\xab" WORD_CUT
+
+/* The most candidates a case of their order looks at. */
+#define ORDER_MAX		4U
 
 /* The most code points of a reading and clauses of a split case. */
 #define SPLIT_UNITS_MAX		8U
@@ -106,6 +119,56 @@ static const struct split_case split_cases[] = {
 	  { { 0U, 2U, 19U, 19U } }, 1U }
 };
 
+/*
+ * A reading's candidates, the first of them in order, after an optional word
+ * and before another (its number), for each version of the table.
+ */
+struct order_case {
+	const char *what;
+	uint32_t codes[SPLIT_UNITS_MAX];
+	size_t count;
+	bool has_left;
+	uint32_t left_before;
+	uint32_t right;
+	const char *plain[ORDER_MAX];
+	const char *across[ORDER_MAX];
+};
+
+/* The readings of the order cases; a list ends at its first NULL. */
+static const struct order_case order_cases[] = {
+	{ "C1 clothes to wear", { 0x3075U, 0x304fU, 0x3092U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { WORD_LUCK_WO_CUT, WORD_CLOTHES_WO_CUT, WORD_LUCK_WO_WEAR, WORD_CLOTHES_WO_WEAR },
+	  { WORD_CLOTHES_WO_WEAR, WORD_LUCK_WO_CUT, WORD_LUCK_WO_WEAR, WORD_CLOTHES_WO_CUT } },
+	{ "C2 twice", { 0x3075U, 0x304fU, 0x3092U, 0x3075U, 0x304fU, 0x3092U, 0x304dU, 0x308bU }, 8U, false, 0U, 0U,
+	  { WORD_LUCK_WO WORD_LUCK_WO_CUT },
+	  { WORD_LUCK_WO WORD_CLOTHES_WO_WEAR, WORD_CLOTHES_WO WORD_CLOTHES_WO_WEAR,
+	    WORD_LUCK_WO WORD_LUCK_WO_CUT, WORD_CLOTHES_WO WORD_LUCK_WO_CUT } },
+	{ "C3 after clothes kept", { 0x304dU, 0x308bU }, 2U, true, 16U, 0U,
+	  { WORD_CUT, WORD_WEAR, KANA_KIRU },
+	  { WORD_WEAR, WORD_CUT, KANA_KIRU } },
+	{ "C4 after luck kept", { 0x304dU, 0x308bU }, 2U, true, 20U, 0U,
+	  { WORD_CUT, WORD_WEAR, KANA_KIRU },
+	  { WORD_CUT, WORD_WEAR, KANA_KIRU } },
+	{ "C5 before wearing", { 0x3075U, 0x304fU, 0x3092U }, 3U, false, 0U, LEXEME_KIRU_WEAR,
+	  { WORD_LUCK_WO, WORD_CLOTHES_WO, KANA_FUKUWO },
+	  { WORD_CLOTHES_WO, WORD_LUCK_WO, KANA_FUKUWO } },
+	{ "C6 before cutting", { 0x3075U, 0x304fU, 0x3092U }, 3U, false, 0U, LEXEME_KIRU_CUT,
+	  { WORD_LUCK_WO, WORD_CLOTHES_WO, KANA_FUKUWO },
+	  { WORD_LUCK_WO, WORD_CLOTHES_WO, KANA_FUKUWO } },
+	{ "N1 costs as usual", { 0x3075U, 0x304fU, 0x3082U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { WORD_LUCK_MO_CUT },
+	  { WORD_LUCK_MO_CUT } },
+	{ "N1 a costly word before", { 0x304bU, 0x307fU, 0x3092U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { WORD_PAPER_WO_CUT },
+	  { WORD_PAPER_WO_CUT } },
+	{ "N1 a particle not listed", { 0x3075U, 0x304fU, 0x306bU, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { WORD_LUCK_NI_CUT },
+	  { WORD_LUCK_NI_CUT } }
+};
+
+/* The table the engine's cases open, in the working directory. */
+static const char *test_table = "v1.model";
+
 /* Working directory passed by the runner script. */
 static const char *test_workdir;
 
@@ -125,6 +188,9 @@ static void case_lattice_left(struct ja_lattice *lattice);
 static void case_described_words(struct ja_lattice *lattice);
 static void case_described_attached(struct ja_lattice *lattice);
 static void case_splits(struct ja_lattice *lattice, bool across);
+static void case_orders(struct ja_lattice *lattice, bool across);
+static void case_engine_across(const char *user_name, const char *first, const char *second, uint32_t before);
+static void case_engine_across_character(void);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -180,6 +246,7 @@ main(
 	case_described_words(lattice);
 	case_described_attached(lattice);
 	case_splits(lattice, false);
+	case_orders(lattice, false);
 	ja_lattice_free(lattice);
 	ja_model_close(&model);
 
@@ -202,6 +269,7 @@ main(
 		return 2;
 	}
 	case_splits(lattice, true);
+	case_orders(lattice, true);
 	ja_lattice_free(lattice);
 	ja_model_close(&model);
 
@@ -213,6 +281,12 @@ main(
 	case_engine_commit_character();
 	case_engine_without_learning();
 	case_engine_long();
+	case_engine_across("user-plain", WORD_LUCK_WO, WORD_CUT, LEXEME_FUKU_LUCK);
+
+	/* The same with the table's costs across particles. */
+	test_table = "v2.model";
+	case_engine_across("user-across", WORD_CLOTHES_WO, WORD_WEAR, LEXEME_FUKU_CLOTHES);
+	case_engine_across_character();
 
 	/* Says how the run went. */
 	printf("%u checks, %u failed\n", test_checks, test_failures);
@@ -511,6 +585,141 @@ case_splits(
 	}
 }
 
+/* The first candidates of every order case, with or without the costs across particles. */
+static void
+case_orders(
+	struct ja_lattice *lattice,
+	bool across)
+{
+	static struct ja_segment segment;
+	const struct order_case *one;
+	const char *const *expected;
+	struct ja_text text;
+	struct ja_left left;
+	const struct ja_left *before;
+	size_t index;
+	size_t at;
+	int differs;
+	bool same;
+
+	/* Each reading in turn. */
+	for (index = 0; index < sizeof(order_cases) / sizeof(order_cases[0]); index++) {
+		one = &order_cases[index];
+		expected = one->plain;
+		if (across)
+			expected = one->across;
+
+		/* The particle left of the reading, when the case has one. */
+		memset(&left, 0, sizeof(left));
+		before = NULL;
+		if (one->has_left) {
+			left.lexeme = LEXEME_WO;
+			left.before = one->left_before;
+			left.surface = KANA_WO;
+			left.clause = KANA_WO;
+			before = &left;
+		}
+
+		build_text(&text, one->codes, one->count);
+		list_candidates(lattice, &text, before, one->right, 12U, &segment);
+
+		/* The first candidates as expected. */
+		same = true;
+		for (at = 0; same && at < ORDER_MAX && expected[at] != NULL; at++) {
+			if (at >= segment.candidate_count) {
+				same = false;
+				break;
+			}
+			differs = strcmp(segment.candidates[at], expected[at]);
+			if (differs != 0)
+				same = false;
+		}
+		if (!same) {
+			for (at = 0; at < segment.candidate_count && at < ORDER_MAX; at++)
+				fprintf(stderr, "  %s\n", segment.candidates[at]);
+			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
+		}
+		check(same, one->what);
+	}
+}
+
+/* The engine's first conversion, the kept context after its first clause, and the conversion again. */
+static void
+case_engine_across(
+	const char *user_name,
+	const char *first,
+	const char *second,
+	uint32_t before)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	/* Fuku wo kiru, as the table orders it. */
+	ready = open_core(&core, user_name, true);
+	check(ready, "across: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	check(ready && core.segment_count == 2U, "across: two segments");
+	if (!ready || core.segment_count != 2U) {
+		ja_core_close(&core);
+		return;
+	}
+	segment = &core.segments[0];
+	differs = strcmp(segment->candidates[segment->selected], first);
+	check(differs == 0, "across: the first clause");
+	segment = &core.segments[1];
+	differs = strcmp(segment->candidates[segment->selected], second);
+	check(differs == 0, "across: the second clause");
+
+	/* Committing the first clause keeps the word before the particle. */
+	ime_output_clear(&out);
+	ja_core_commit_focus(&core, &out);
+	check(core.left.lexeme == LEXEME_WO, "across: the particle is kept");
+	check(core.left.before == before, "across: the word before the particle is kept");
+
+	/* The rest converted again still has it. */
+	ja_core_cancel_conversion(&core);
+	ready = ja_core_convert(&core);
+	check(ready && core.segment_count == 1U, "across: converted again");
+	if (ready && core.segment_count == 1U) {
+		segment = &core.segments[0];
+		differs = strcmp(segment->candidates[segment->selected], second);
+		if (differs != 0)
+			fprintf(stderr, "again: %s\n", segment->candidates[segment->selected]);
+		check(differs == 0, "across: the second clause again");
+	}
+
+	ja_core_close(&core);
+}
+
+/* One character committed after the conversion keeps no word before it. */
+static void
+case_engine_across_character(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	bool ready;
+
+	/* The first character of the first clause. */
+	ready = open_core(&core, "user-across-character", true);
+	check(ready, "across character: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	check(ready, "across character: convert");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit_char(&core, &out);
+		check(core.left.before == 0U, "across character: nothing is before it");
+	}
+
+	ja_core_close(&core);
+}
+
 /* Opens a core over the table and the dictionary, with a user dictionary of its own. */
 static bool
 open_core(
@@ -527,7 +736,7 @@ open_core(
 	/* The files of the working directory. */
 	(void)snprintf(dictionary, sizeof(dictionary), "%s/dict.skk", test_workdir);
 	(void)snprintf(user, sizeof(user), "%s/%s", test_workdir, user_name);
-	(void)snprintf(table, sizeof(table), "%s/v1.model", test_workdir);
+	(void)snprintf(table, sizeof(table), "%s/%s", test_workdir, test_table);
 
 	memset(&config, 0, sizeof(config));
 	config.system_dictionary = dictionary;
