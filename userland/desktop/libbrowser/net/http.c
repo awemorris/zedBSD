@@ -781,6 +781,8 @@ http_fetch_lines(
 		mode = "cors";
 		break;
 	}
+	if (send != NULL && send->worker)
+		destination = "worker";
 	if (send != NULL && send->mode != 0) {
 		switch (send->mode) {
 		case NET_MODE_CORS:

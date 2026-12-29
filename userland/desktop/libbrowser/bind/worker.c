@@ -20,17 +20,18 @@
  * - workerShown(): whether the Worker interface is shown.
  * - workerOpen(): [number, stay, move] of a new worker (its number and the
  *   ends of its pair), or null when none can be made.
- * - workerStart(number, url): gives the worker its script; true when it was
- *   taken.
+ * - workerStart(number, url, bytes): gives the worker its script, the bytes
+ *   read from url (the last URL of its fetch); true when it was taken.
  * - workerTerminate(number): ends a worker.
  * - workerClosing(): the close() of the worker the window is in.
- * - workerHooks(hooks): the prelude's functions scope(end) and open() of a
- *   worker's window.
+ * - workerReport(text): writes an uncaught error of a worker of the window's
+ *   that no one canceled to the console.
+ * - workerHooks(hooks): the prelude's functions scope(end), open() and
+ *   error(message, filename, lineno, colno) of a worker's window.
  */
 
 #include "bind/internal.h"
 #include "js/builtin.h"
-#include "net/net.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -41,10 +42,11 @@ static int worker_open(struct vm_realm *realm, vm_value this_value, const vm_val
 static int worker_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_terminate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int worker_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
-static int worker_start_url(struct bind_window *window, uint64_t number, const char *address, size_t length, int *started);
-static int worker_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count);
+static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const unsigned char *bytes, size_t length, int *started);
+static int worker_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count, int report, int *ran);
 
 /* A native of the table below: its name, the arguments it takes and its function. */
 struct worker_native {
@@ -57,9 +59,10 @@ struct worker_native {
 static const struct worker_native worker_natives[] = {
 	{ "workerShown", 0, worker_shown },
 	{ "workerOpen", 0, worker_open },
-	{ "workerStart", 2, worker_start },
+	{ "workerStart", 3, worker_start },
 	{ "workerTerminate", 1, worker_terminate },
 	{ "workerClosing", 0, worker_closing },
+	{ "workerReport", 1, worker_report },
 	{ "workerHooks", 1, worker_hooks }
 };
 
@@ -146,7 +149,7 @@ bind_worker_scope(
 	/* The prelude's scope hook takes the end. */
 	window->worker = 1;
 	argument = vm_value_number((double)move);
-	return worker_call(window, "scope", &argument, 1);
+	return worker_call(window, "scope", &argument, 1, 1, NULL);
 }
 
 /* Lets the messages of a worker's end be delivered. */
@@ -155,19 +158,82 @@ bind_worker_open(
 	struct bind_window *window)
 {
 	/* The prelude's open hook starts the port. */
-	return worker_call(window, "open", NULL, 0);
+	return worker_call(window, "open", NULL, 0, 1, NULL);
+}
+
+/* Tells a worker's owner of an uncaught exception its global did not cancel. */
+void
+bind_worker_error(
+	struct bind_window *window,
+	const struct wb_buffer *message,
+	vm_value source,
+	uint32_t line,
+	uint32_t column,
+	int *told)
+{
+	const struct vm_script_source *origin;
+	struct vm_realm *realm;
+	struct vm_string *converted;
+	vm_value arguments[4];
+	size_t mark;
+	int ran;
+	int status;
+
+	/* What is disclosed is what the error event discloses: nothing of a muted script or of one of unknown source. */
+	*told = 0;
+	realm = window->realm;
+	origin = vm_script_source_of(source);
+	if (origin != NULL && (origin->url == NULL || (origin->flags & VM_SOURCE_MUTED) != 0U))
+		origin = NULL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = vm_value_number(origin != NULL ? (double)line : 0.0);
+	arguments[3] = vm_value_number(origin != NULL ? (double)column : 0.0);
+	vm_pin_local_values(realm->heap, arguments, 4U);
+
+	/* The URL and the message. */
+	status = 0;
+	if (origin != NULL) {
+		arguments[1] = vm_value_cell(origin->url);
+		converted = vm_string_from_utf8(realm->heap, wb_buffer_string(message), message->length);
+		if (converted == NULL)
+			status = ENOMEM;
+		else
+			arguments[0] = vm_value_cell(converted);
+	} else {
+		status = bind_string(realm, "Script error.", &arguments[0]);
+		if (status == 0)
+			status = bind_string(realm, "", &arguments[1]);
+	}
+
+	/* The prelude's error hook sends them to the owner; one that throws is not reported, which would come back here. */
+	ran = 0;
+	if (status == 0)
+		status = worker_call(window, "error", arguments, 4U, 0, &ran);
+	if (status == 0 && ran)
+		*told = 1;
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
 }
 
 /*
  * Calls one of the hooks a worker's prelude gave (nothing when the window
- * has none: its prelude did not run).  An exception is reported.
+ * has none: its prelude did not run).  An exception is reported when report
+ * is set, and only cleared otherwise.  *ran (may be NULL) says whether the
+ * hook ran without one.
  */
 static int
 worker_call(
 	struct bind_window *window,
 	const char *name,
 	const vm_value *args,
-	unsigned count)
+	unsigned count,
+	int report,
+	int *ran)
 {
 	struct vm_realm *realm;
 	vm_value function;
@@ -177,6 +243,8 @@ worker_call(
 	int status;
 
 	/* No hooks, nothing to call. */
+	if (ran != NULL)
+		*ran = 0;
 	if (window->worker_hooks == NULL)
 		return 0;
 
@@ -195,7 +263,8 @@ worker_call(
 		return vm_pin_return(window->realm->heap, mark, 0);
 	status = vm_call(realm, function, vm_value_cell(window->worker_hooks), args, count, &ignored);
 	if (status == VM_THROWN) {
-		bind_report_exception(window, realm->exception);
+		if (report)
+			bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
 		return vm_pin_return(window->realm->heap, mark, 0);
 	}
@@ -203,6 +272,8 @@ worker_call(
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the hook ran. */
+	if (ran != NULL)
+		*ran = 1;
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -275,7 +346,7 @@ worker_open(
 	return js_builtin_array(realm, numbers, 3, result);
 }
 
-/* workerStart(number, url): gives a worker its script; true when it was taken. */
+/* workerStart(number, url, bytes): gives a worker its script; true when it was taken. */
 static int
 worker_start(
 	struct vm_realm *realm,
@@ -287,7 +358,10 @@ worker_start(
 	struct bind_window *window;
 	struct vm_string *string;
 	struct wb_buffer address;
+	unsigned char *bytes;
+	size_t length;
 	uint64_t number;
+	int typed;
 	int started;
 	int status;
 
@@ -309,8 +383,17 @@ worker_start(
 		return status;
 	}
 
-	/* Its script. */
-	status = worker_start_url(window, number, wb_buffer_string(&address), address.length, &started);
+	/* Its script's bytes, which stay with the arguments until they are copied (a detached buffer has none). */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(js_argument(args, count, 2), &bytes, &length);
+	if (!typed) {
+		wb_buffer_release(&address);
+		return vm_throw_type_error(realm, "workerStart: the script is not bytes.");
+	}
+
+	/* The worker takes it. */
+	status = worker_start_bytes(window, number, wb_buffer_string(&address), bytes, length, &started);
 	wb_buffer_release(&address);
 	if (status != 0)
 		return status;
@@ -320,25 +403,22 @@ worker_start(
 }
 
 /*
- * Gives a worker the script of a data: or blob: URL.  *started says whether
- * it was taken; a URL that cannot be read, another scheme and a window
- * whose policies are not looked at yet are not.  Reports 0, or ENOMEM.
+ * Gives a worker the script read from url.  *started says whether it was
+ * taken; a window that can make none, or one whose policies are not looked
+ * at yet, gives none.  Reports 0, or ENOMEM.
  */
 static int
-worker_start_url(
+worker_start_bytes(
 	struct bind_window *window,
 	uint64_t number,
-	const char *address,
+	const char *url,
+	const unsigned char *bytes,
 	size_t length,
 	int *started)
 {
 	struct bind_worker_script script;
 	struct bind_origin opaque;
-	struct net_url url;
-	struct net_data data;
-	struct wb_buffer bytes;
-	int is_data;
-	int is_blob;
+	int differs;
 	int error;
 
 	/* A window that can make none, or one with policies (worker-src is not looked at yet), starts none. */
@@ -346,57 +426,26 @@ worker_start_url(
 	if (window->host.worker == NULL || window->host.worker->start == NULL || window->csp_count != 0)
 		return 0;
 
-	/* The URL. */
-	memset(&url, 0, sizeof(url));
-	error = net_url_parse(address, length, NULL, &url);
-	if (error == ENOMEM)
-		return error;
-	if (error != 0)
-		return 0;
-
-	/* Its scheme names where the bytes are. */
-	is_data = strcmp(url.scheme, "data") == 0;
-	is_blob = strcmp(url.scheme, "blob") == 0;
+	/* A data: URL's script has an origin of its own; any other has the window's. */
 	memset(&script, 0, sizeof(script));
-	script.url = address;
+	script.url = url;
 	script.insecure = window->insecure;
-	wb_buffer_init(&bytes);
-	memset(&data, 0, sizeof(data));
-	if (is_data) {
-		/* A data: URL carries its bytes and has an origin of its own. */
-		error = net_data_parse(&url, &data);
-		if (error == 0) {
-			bind_origin_opaque(&opaque);
-			script.origin = &opaque;
-			script.bytes = (const unsigned char *)data.body.data;
-			script.length = data.body.length;
-		}
-	} else if (is_blob) {
-		/* A blob: URL names bytes of the window's own documents, of its origin. */
-		error = bind_object_url_bytes(window, address, &bytes);
-		if (error == 0) {
-			script.origin = bind_window_origin(window);
-			script.bytes = (const unsigned char *)bytes.data;
-			script.length = bytes.length;
-		}
+	script.bytes = bytes;
+	script.length = length;
+	differs = strncmp(url, "data:", 5U);
+	if (differs == 0) {
+		bind_origin_opaque(&opaque);
+		script.origin = &opaque;
 	} else {
-		error = ENOENT;
+		script.origin = bind_window_origin(window);
 	}
 
 	/* The embedder copies the script and takes it. */
-	if (error == 0) {
-		error = window->host.worker->start(window->host.worker_context, window, number, &script);
-		if (error == 0)
-			*started = 1;
-	}
-
-	/* What was made goes. */
-	if (is_data)
-		net_data_release(&data);
-	wb_buffer_release(&bytes);
-	net_url_release(&url);
+	error = window->host.worker->start(window->host.worker_context, window, number, &script);
 	if (error == ENOMEM)
 		return error;
+	if (error == 0)
+		*started = 1;
 
 	/* Succeeded: taken or not, as *started says. */
 	return 0;
@@ -453,6 +502,34 @@ worker_closing(
 	if (window->host.worker != NULL && window->host.worker->closing != NULL)
 		window->host.worker->closing(window->host.worker_context);
 	return 0;
+}
+
+/* workerReport(text): writes a worker's uncaught error that no one canceled to the console. */
+static int
+worker_report(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct wb_buffer text;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The line, copied out of the heap at once. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = vm_string_to_utf8(string, &text);
+	if (status == 0)
+		bind_console(bind_window_of(realm), BIND_CONSOLE_ERROR, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	return status;
 }
 
 /* workerHooks(hooks): the prelude's functions of a worker's window. */

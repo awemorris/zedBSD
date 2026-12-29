@@ -498,6 +498,8 @@ struct bind_request {
 	const unsigned char *blob_bytes;
 	size_t blob_length;
 	const char *blob_type;
+	/* Whether it is for a dedicated worker's script: no connect-src is asked, and Sec-Fetch-Dest says so. */
+	int worker;
 };
 
 /* The type of a request's response (as Response.type names it). */
