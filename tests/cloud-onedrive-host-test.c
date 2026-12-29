@@ -26,6 +26,7 @@
 #include "userland/desktop/libonline/http.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/libonline/queue-internal.h"
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/tls.h"
@@ -85,6 +86,9 @@ static const char *g_ca_file;
 static unsigned g_svc_port;
 static unsigned g_ctrl_port;
 static struct ol_accounts *g_accounts;
+
+/* Replaces the adapter in od_env_open when a test watches its calls. */
+static const struct cl_remote *g_remote_override;
 
 static pthread_mutex_t g_clock_lock = PTHREAD_MUTEX_INITIALIZER;
 static int64_t g_fake_mono_ms = 100000LL;
@@ -500,7 +504,7 @@ od_env_open(
 	memset(&aopts, 0, sizeof(aopts));
 	aopts.db = env->db;
 	aopts.directory = env->dir;
-	aopts.remote = cl_onedrive_remote();
+	aopts.remote = g_remote_override != NULL ? g_remote_override : cl_onedrive_remote();
 	aopts.remote_ctx = env->od;
 	aopts.root_id = "R1";
 	if (use_fake_clock != 0)
@@ -1073,14 +1077,16 @@ test_unknown_and_same_mark_other_bytes(void)
 	} while (again != 0);
 	cl_engine_set_line(NULL);
 
+	/* The folder turned out not to be empty: the change is dropped and it shows again. */
 	{
 		struct ol_change qch;
 
 		memset(&qch, 0, sizeof(qch));
-		CHECK(ol_queue_next(env.queue, NULL, seq - 1ULL, &qch) == 0);
-		CHECK(qch.seq == seq && qch.state == OL_CHANGE_BLOCKED);
-		ol_change_clear(&qch);
+		CHECK(ol_queue_next(env.queue, NULL, seq - 1ULL, &qch) == ENOENT);
 	}
+	cl_account_lock(env.acct);
+	CHECK(cl_tree_get(env.acct->tree, "UDIR", &seen) == 0);
+	cl_account_unlock(env.acct);
 
 	/* Caches all 3 twin A copies locally in cl_store, then replaces server files with twin B (same QuickXorHash, different mtime and bytes). */
 	for (p = 0U; p < 3U; p++) {
@@ -1410,6 +1416,1042 @@ test_retry_after_and_logs(void)
 	check_zero_auth_leaks();
 }
 
+/* ---- Writing: the adapter's make, content, change and bin. ---- */
+
+#define WR_TWO_SEEDS		12U
+#define WR_TWO_STEPS		14U
+#define WR_BIG_BYTES		(100U * 1024U * 1024U)
+
+/*
+ * What a test does while the adapter is sending: stop the upload at a byte
+ * count, or change the service once.
+ */
+struct wr_hooks {
+	int (*progress)(void *context, uint64_t confirmed);
+	int (*last)(void *context);
+	struct ol_cancel *cancel;
+	uint64_t cancel_at;
+	const char *change_on_progress;
+	const char *change_after_last;
+	uint64_t confirmed;
+};
+
+static struct wr_hooks g_hooks;
+
+static int
+wr_hook_progress(void *context, uint64_t confirmed)
+{
+	g_hooks.confirmed = confirmed;
+	if (g_hooks.cancel != NULL && confirmed >= g_hooks.cancel_at)
+		ol_cancel_set(g_hooks.cancel);
+	if (g_hooks.change_on_progress != NULL) {
+		ctrl_call("POST", "/change", g_hooks.change_on_progress, NULL);
+		g_hooks.change_on_progress = NULL;
+	}
+	return g_hooks.progress(context, confirmed);
+}
+
+static int
+wr_hook_last(void *context)
+{
+	int error;
+
+	error = g_hooks.last(context);
+	if (error == 0 && g_hooks.change_after_last != NULL) {
+		ctrl_call("POST", "/change", g_hooks.change_after_last, NULL);
+		g_hooks.change_after_last = NULL;
+	}
+	return error;
+}
+
+static void
+wr_content(void *remote, struct cl_line *line, const char *id, const struct cl_item *seen, struct cl_send *send, struct cl_item *item, struct ol_outcome *outcome)
+{
+	struct cl_send hooked;
+
+	hooked = *send;
+	g_hooks.progress = send->progress;
+	g_hooks.last = send->last;
+	hooked.progress = wr_hook_progress;
+	hooked.last = wr_hook_last;
+	cl_onedrive_remote()->content(remote, line, id, seen, &hooked, item, outcome);
+}
+
+static void
+wr_make(void *remote, struct cl_line *line, const struct cl_edit *edit, struct cl_send *send, char id[1025], struct cl_item *item, struct ol_outcome *outcome)
+{
+	struct cl_send hooked;
+
+	hooked = *send;
+	g_hooks.progress = send->progress;
+	hooked.progress = wr_hook_progress;
+	cl_onedrive_remote()->make(remote, line, edit, &hooked, id, item, outcome);
+}
+
+/* Sets the fake's rules for the next requests. */
+static void
+wr_plan(const char *rules)
+{
+	ctrl_call("POST", "/plan", rules, NULL);
+}
+
+static void
+wr_server_change(const char *json)
+{
+	ctrl_call("POST", "/change", json, NULL);
+}
+
+/* Lets every waiting change run again now, as if its wait had passed. */
+static void
+wr_fast_forward(struct od_env *env)
+{
+	char cursor[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	int has_cursor;
+	int dirty;
+
+	ol_queue_lock(env->queue);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	dirty = 0;
+	has_cursor = 0;
+	for (;;) {
+		char qkey[OL_DB_KEY_MAX + 1U];
+		struct ol_change ch;
+		int unread;
+
+		if (ol_db_next(env->db, "q/", has_cursor != 0 ? cursor : NULL, qkey, sizeof(qkey)) != 0)
+			break;
+		(void)snprintf(cursor, sizeof(cursor), "%s", qkey);
+		has_cursor = 1;
+		memset(&ch, 0, sizeof(ch));
+		unread = 0;
+		if (ol_queue_db_read_change(env->db, qkey, &ch, &unread) == 0 && unread == 0 &&
+		    ch.state == OL_CHANGE_WAITING && ch.next_time > 1) {
+			ch.next_time = 1;
+			CHECK(ol_queue_db_put_change(batch, &ch) == 0);
+			dirty = 1;
+		}
+		ol_change_clear(&ch);
+	}
+	if (dirty != 0) {
+		CHECK(ol_db_commit(env->db, batch) == 0);
+		ol_queue_note_db_commit_locked(env->queue);
+	}
+	ol_batch_free(batch);
+	ol_queue_unlock(env->queue);
+}
+
+/* One pass of the sender: everything that can run now runs. */
+static void
+wr_step(struct od_env *env)
+{
+	int64_t next_time;
+	int again;
+
+	cl_engine_set_line(&env->line);
+	do {
+		test_mono_advance(15000LL);
+		next_time = 0;
+		again = 0;
+		CHECK(cl_engine_sender_step(env->acct, &env->line, &next_time, &again) == 0);
+	} while (again != 0);
+	cl_engine_set_line(NULL);
+}
+
+/* Sends until nothing waits (blocked changes may remain). */
+static void
+wr_send(struct od_env *env)
+{
+	size_t waiting;
+	size_t blocked;
+	unsigned pass;
+
+	for (pass = 0U; pass < 12U; pass++) {
+		/* A pause the service asked for is over, as far as the test goes. */
+		ol_queue_wake(env->queue);
+		wr_fast_forward(env);
+		wr_step(env);
+		waiting = 0U;
+		blocked = 0U;
+		ol_queue_counts(env->queue, &waiting, &blocked);
+		if (waiting == 0U)
+			return;
+		sleep_ms(20);
+	}
+}
+
+static void
+wr_expect_counts(struct od_env *env, size_t want_waiting, size_t want_blocked)
+{
+	size_t waiting;
+	size_t blocked;
+
+	waiting = 0U;
+	blocked = 0U;
+	ol_queue_counts(env->queue, &waiting, &blocked);
+	CHECK(waiting == want_waiting && blocked == want_blocked);
+}
+
+/* The word of the first blocked change, "" when there is none. */
+static void
+wr_blocked_word(struct od_env *env, char word[65], char *detail, size_t room)
+{
+	struct ol_change ch;
+	uint64_t after;
+
+	word[0] = '\0';
+	if (detail != NULL)
+		detail[0] = '\0';
+	after = 0ULL;
+	for (;;) {
+		memset(&ch, 0, sizeof(ch));
+		if (ol_queue_next(env->queue, NULL, after, &ch) != 0)
+			break;
+		after = ch.seq;
+		if (ch.state == OL_CHANGE_BLOCKED && word[0] == '\0') {
+			(void)snprintf(word, 65U, "%s", ch.error);
+			if (detail != NULL && ch.detail != NULL)
+				(void)snprintf(detail, room, "%s", ch.detail);
+		}
+		ol_change_clear(&ch);
+	}
+}
+
+static void
+wr_fill(uint8_t *bytes, size_t len, unsigned seed)
+{
+	size_t i;
+	unsigned state;
+
+	state = seed * 2654435761U + 1U;
+	for (i = 0U; i < len; i++) {
+		state = state * 1103515245U + 12345U;
+		bytes[i] = (uint8_t)(state >> 16);
+	}
+}
+
+static void
+wr_write_fd(int fd, const uint8_t *bytes, size_t len)
+{
+	size_t off;
+	ssize_t wrote;
+
+	off = 0U;
+	while (off < len) {
+		wrote = write(fd, bytes + off, len - off);
+		CHECK(wrote > 0);
+		off += (size_t)wrote;
+	}
+}
+
+/* A program writes a new file called name in parent and closes it. */
+static void
+wr_create(struct od_env *env, const char *object, const char *parent, const char *name, const uint8_t *bytes, size_t len)
+{
+	struct cl_write w;
+	struct cl_store_result res;
+	int fd;
+
+	fd = -1;
+	CHECK(cl_store_create(env->store, object, parent, name, &fd, &w) == 0);
+	wr_write_fd(fd, bytes, len);
+	(void)close(fd);
+	CHECK(cl_store_finish(env->store, w.file, 0, NULL, &res) == 0);
+	cl_write_clear(&w);
+}
+
+/* A program rewrites a file it sees as old (version base, bytes old). */
+static void
+wr_modify(struct od_env *env, const char *object, const char *base, const uint8_t *old, size_t old_len, const char *name, const uint8_t *bytes, size_t len)
+{
+	struct cl_write as;
+	struct cl_write w;
+	struct cl_copy copy;
+	struct cl_ranges r;
+	struct cl_store_result res;
+	char sha[65];
+	uint64_t file_num;
+	int fd;
+	int shared;
+
+	compute_sha256_hex(old, old_len, sha);
+	file_num = 0ULL;
+	memset(&copy, 0, sizeof(copy));
+	if (cl_store_copy(env->store, object, &copy) == 0) {
+		fd = -1;
+		shared = 0;
+		if (cl_store_open_copy(env->store, object, &copy, &fd, &shared) == 0) {
+			(void)close(fd);
+			if (shared == 0)
+				file_num = copy.file;
+		}
+		cl_copy_clear(&copy);
+	}
+	if (file_num == 0ULL) {
+		fd = -1;
+		CHECK(cl_store_new_copy(env->store, object, base, 0ULL, &fd, &copy) == 0);
+		(void)close(fd);
+		memset(&r, 0, sizeof(r));
+		CHECK(cl_store_filled(env->store, object, copy.file, &r, sha) == 0);
+		cl_ranges_clear(&r);
+		file_num = copy.file;
+		cl_copy_clear(&copy);
+	}
+
+	memset(&as, 0, sizeof(as));
+	as.file = file_num;
+	as.object = (char *)object;
+	as.base = (char *)base;
+	(void)snprintf(as.base_sha256, sizeof(as.base_sha256), "%s", sha);
+	as.parent = "R1";
+	as.name = (char *)name;
+	as.modified = -1;
+	CHECK(cl_store_modify(env->store, &as, &w) == 0);
+	fd = -1;
+	shared = 0;
+	CHECK(cl_store_open_write(env->store, w.file, &fd, &shared) == 0);
+	CHECK(ftruncate(fd, 0) == 0);
+	wr_write_fd(fd, bytes, len);
+	(void)close(fd);
+	CHECK(cl_store_finish(env->store, w.file, 0, NULL, &res) == 0);
+	cl_write_clear(&w);
+}
+
+/* A change with no bytes: rename, remove or folder creation. */
+static void
+wr_add(struct od_env *env, const char *object, unsigned op, int folder, const char *parent, const char *name, const char *base)
+{
+	struct ol_change ch;
+	struct cl_edit ed;
+	uint64_t seq;
+
+	memset(&ch, 0, sizeof(ch));
+	ch.object = (char *)object;
+	ch.base = (char *)base;
+	memset(&ed, 0, sizeof(ed));
+	ed.op = op;
+	ed.folder = folder;
+	ed.parent = (char *)parent;
+	ed.name = (char *)name;
+	ed.modified = -1;
+	cl_account_lock(env->acct);
+	CHECK(cl_engine_add(env->acct, &ch, &ed, &seq) == 0);
+	cl_account_unlock(env->acct);
+}
+
+/* The id and version this machine sees for object (a placeholder follows its item). */
+static void
+wr_seen(struct od_env *env, const char *object, char id[1025], char version[513])
+{
+	struct cl_seen seen;
+
+	cl_account_lock(env->acct);
+	CHECK(cl_tree_get(env->acct->tree, object, &seen) == 0);
+	if (id != NULL)
+		(void)snprintf(id, 1025U, "%s", seen.object);
+	if (version != NULL)
+		(void)snprintf(version, 513U, "%s", seen.version != NULL ? seen.version : "");
+	cl_account_unlock(env->acct);
+}
+
+/* Counts live items at the service whose name contains part. */
+static unsigned
+wr_count_named(const char *part)
+{
+	struct mj_value *data;
+	struct mj_value *items;
+	struct mj_value *rec;
+	const char *name;
+	int deleted;
+	unsigned count;
+
+	data = ctrl_get_json("/data");
+	items = ol_json_object(data, "items");
+	CHECK(items != NULL);
+	count = 0U;
+	for (rec = items->child; rec != NULL; rec = rec->next) {
+		deleted = 0;
+		(void)ol_json_boolean(rec, "deleted", &deleted);
+		name = ol_json_text(rec, "name");
+		if (deleted == 0 && name != NULL && strstr(name, part) != NULL)
+			count++;
+	}
+	mj_free(data);
+	return count;
+}
+
+#define WR_CONFLICT_MARK	"\xe7\xab\xb6\xe5\x90\x88"
+
+/* Finds a live item holding exactly bytes; id and name are filled when found. */
+static int
+wr_holds(const uint8_t *bytes, size_t len, char id_out[1025], char name_out[1025])
+{
+	struct mj_value *data;
+	struct mj_value *items;
+	struct mj_value *rec;
+	const char *quick;
+	char want[65];
+	int64_t size;
+	int deleted;
+	int found;
+
+	compute_quickxor_str(bytes, len, want);
+	data = ctrl_get_json("/data");
+	items = ol_json_object(data, "items");
+	found = 0;
+	for (rec = items->child; rec != NULL && found == 0; rec = rec->next) {
+		deleted = 0;
+		(void)ol_json_boolean(rec, "deleted", &deleted);
+		quick = ol_json_text(rec, "quickxor");
+		size = -1;
+		(void)ol_json_integer(rec, "size", &size);
+		if (deleted == 0 && quick != NULL && quick[0] != '\0' &&
+		    strcmp(quick, want + 2) == 0 && size == (int64_t)len) {
+			found = 1;
+			if (id_out != NULL)
+				(void)snprintf(id_out, 1025U, "%s", ol_json_text(rec, "id"));
+			if (name_out != NULL)
+				(void)snprintf(name_out, 1025U, "%s", ol_json_text(rec, "name"));
+		}
+	}
+	mj_free(data);
+	return found;
+}
+
+static int64_t
+wr_stat(const char *key)
+{
+	struct mj_value *data;
+	int64_t number;
+
+	data = ctrl_get_json("/data");
+	number = -1;
+	CHECK(ol_json_integer(data, key, &number) == 0);
+	mj_free(data);
+	return number;
+}
+
+/* A fresh service with one file F1 "base.bin" holding old. */
+static void
+wr_reset_with_file(const uint8_t *old, size_t len)
+{
+	char *b64;
+	char *cmd;
+
+	reset_server(NULL);
+	b64 = malloc(((len + 2U) / 3U) * 4U + 1U);
+	cmd = malloc(((len + 2U) / 3U) * 4U + 256U);
+	CHECK(b64 != NULL && cmd != NULL);
+	b64_encode(old, len, b64, ((len + 2U) / 3U) * 4U + 1U);
+	(void)snprintf(cmd, ((len + 2U) / 3U) * 4U + 256U,
+		       "{\"op\":\"put\",\"id\":\"F1\",\"parent\":\"R1\",\"name\":\"base.bin\",\"content_b64\":\"%s\"}", b64);
+	wr_server_change(cmd);
+	free(cmd);
+	free(b64);
+}
+
+/* Test: a write applied and then cut off is neither repeated nor forked. */
+static void
+test_write_cut_after(void)
+{
+	static const struct {
+		const char *label;
+		const char *rules;
+		unsigned op;
+		size_t size;
+	} cases[] = {
+		{ "folder", "[{\"when\":{\"method\":\"POST\",\"path\":\"/children$\",\"count\":1},\"do\":{\"cut_after\":true}}]", 0U, 0U },
+		{ "session", "[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":1},\"do\":{\"cut_after\":true}}]", 1U, 3000U },
+		{ "middle", "[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"from\":2,\"count\":1},\"do\":{\"cut_after\":true}}]", 1U, 20000000U },
+		{ "last", "[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"from\":3,\"count\":1},\"do\":{\"cut_after\":true}}]", 1U, 20000000U },
+		{ "empty", "[{\"when\":{\"method\":\"PUT\",\"path\":\"/content$\",\"count\":1},\"do\":{\"cut_after\":true}}]", 1U, 0U },
+	};
+	struct od_env env;
+	uint8_t *bytes;
+	char sub[64];
+	size_t i;
+
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		reset_server(NULL);
+		(void)snprintf(sub, sizeof(sub), "wr_cut_%s", cases[i].label);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		bytes = malloc(cases[i].size + 1U);
+		CHECK(bytes != NULL);
+		wr_fill(bytes, cases[i].size, (unsigned)i + 7U);
+		wr_plan(cases[i].rules);
+		if (cases[i].op == 0U)
+			wr_add(&env, "new-dir", CL_MAKE, 1, "R1", "made_dir", "");
+		else
+			wr_create(&env, "new-file", "R1", "made.bin", bytes, cases[i].size);
+		wr_send(&env);
+		wr_expect_counts(&env, 0U, 0U);
+		CHECK(wr_count_named(WR_CONFLICT_MARK) == 0U);
+		CHECK(wr_count_named("made") == 1U);
+		if (cases[i].op != 0U)
+			CHECK(wr_holds(bytes, cases[i].size, NULL, NULL) == 1);
+		free(bytes);
+		od_env_close(&env);
+		printf("write cut_after %s: ok\n", cases[i].label);
+	}
+	check_zero_auth_leaks();
+}
+
+/* Test: rename and delete applied and then cut off; replacing a file, too. */
+static void
+test_write_cut_after_existing(void)
+{
+	static const char *rules[] = {
+		"[{\"when\":{\"method\":\"PATCH\",\"path\":\"/items/F1$\",\"count\":1},\"do\":{\"cut_after\":true}}]",
+		"[{\"when\":{\"method\":\"DELETE\",\"path\":\"/items/F1$\",\"count\":1},\"do\":{\"cut_after\":true}}]",
+		"[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":1},\"do\":{\"cut_after\":true}}]",
+	};
+	uint8_t old[5000];
+	uint8_t fresh[6000];
+	struct od_env env;
+	char version[513];
+	char sub[64];
+	size_t i;
+
+	wr_fill(old, sizeof(old), 101U);
+	wr_fill(fresh, sizeof(fresh), 102U);
+	for (i = 0U; i < 3U; i++) {
+		wr_reset_with_file(old, sizeof(old));
+		(void)snprintf(sub, sizeof(sub), "wr_cutx_%zu", i);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		wr_seen(&env, "F1", NULL, version);
+		wr_plan(rules[i]);
+		if (i == 0U)
+			wr_add(&env, "F1", CL_MOVE, 0, "R1", "renamed.bin", version);
+		else if (i == 1U)
+			wr_add(&env, "F1", CL_REMOVE, 0, NULL, NULL, version);
+		else
+			wr_modify(&env, "F1", version, old, sizeof(old), "base.bin", fresh, sizeof(fresh));
+		wr_send(&env);
+		wr_expect_counts(&env, 0U, 0U);
+		CHECK(wr_count_named(WR_CONFLICT_MARK) == 0U);
+		if (i == 0U)
+			CHECK(wr_count_named("renamed.bin") == 1U && wr_holds(old, sizeof(old), NULL, NULL) == 1);
+		else if (i == 1U)
+			CHECK(wr_count_named("base.bin") == 0U);
+		else
+			CHECK(wr_count_named("base.bin") == 1U && wr_holds(fresh, sizeof(fresh), NULL, NULL) == 1);
+		od_env_close(&env);
+		printf("write cut_after existing %zu: ok\n", i);
+	}
+	check_zero_auth_leaks();
+}
+
+/* Test: the service's file changes first; both versions survive. */
+static void
+test_write_changed_there_first(void)
+{
+	uint8_t *old;
+	uint8_t *mine;
+	uint8_t *theirs;
+	char *theirs_b64;
+	char *change;
+	struct od_env env;
+	struct cl_remote hooked;
+	char version[513];
+	char sub[64];
+	const size_t size = 12000000U;
+	const size_t theirs_len = 900U;
+	unsigned point;
+
+	old = malloc(size);
+	mine = malloc(size);
+	theirs = malloc(theirs_len);
+	theirs_b64 = malloc(4000U);
+	change = malloc(4400U);
+	CHECK(old != NULL && mine != NULL && theirs != NULL && theirs_b64 != NULL && change != NULL);
+	wr_fill(old, size, 201U);
+	wr_fill(mine, size, 202U);
+	wr_fill(theirs, theirs_len, 203U);
+	b64_encode(theirs, theirs_len, theirs_b64, 4000U);
+	(void)snprintf(change, 4400U, "{\"op\":\"update\",\"id\":\"F1\",\"content_b64\":\"%s\"}", theirs_b64);
+
+	hooked = *cl_onedrive_remote();
+	hooked.content = wr_content;
+
+	/* 0: before sending, 1: during the session, 2: after the last check, 3: name only. */
+	for (point = 0U; point < 4U; point++) {
+		wr_reset_with_file(old, size);
+		memset(&g_hooks, 0, sizeof(g_hooks));
+		g_remote_override = &hooked;
+		(void)snprintf(sub, sizeof(sub), "wr_changed_%u", point);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		wr_seen(&env, "F1", NULL, version);
+		wr_modify(&env, "F1", version, old, size, "base.bin", mine, size);
+		if (point == 0U)
+			wr_server_change(change);
+		else if (point == 1U)
+			g_hooks.change_on_progress = change;
+		else if (point == 2U)
+			g_hooks.change_after_last = change;
+		else
+			g_hooks.change_on_progress = "{\"op\":\"move\",\"id\":\"F1\",\"name\":\"their_name.bin\"}";
+		wr_send(&env);
+		env_round_ok(&env);
+		wr_send(&env);
+		wr_expect_counts(&env, 0U, 0U);
+		if (point < 3U) {
+			CHECK(wr_holds(theirs, theirs_len, NULL, NULL) == 1);
+			CHECK(wr_holds(mine, size, NULL, NULL) == 1);
+			CHECK(wr_count_named(WR_CONFLICT_MARK) == 1U);
+		} else {
+			CHECK(wr_holds(mine, size, NULL, NULL) == 1);
+			CHECK(wr_count_named(WR_CONFLICT_MARK) == 0U);
+			CHECK(wr_count_named("their_name.bin") == 1U);
+		}
+		od_env_close(&env);
+		g_remote_override = NULL;
+		printf("write changed there first %u: ok\n", point);
+	}
+	check_zero_auth_leaks();
+	free(change);
+	free(theirs_b64);
+	free(theirs);
+	free(mine);
+	free(old);
+}
+
+/* Test: deletions at the service, a vanished folder and a folder that filled up. */
+static void
+test_write_gone(void)
+{
+	uint8_t old[4000];
+	uint8_t mine[4100];
+	uint8_t other[300];
+	char b64[1000];
+	char change[1400];
+	struct od_env env;
+	char version[513];
+	char word[65];
+
+	wr_fill(old, sizeof(old), 301U);
+	wr_fill(mine, sizeof(mine), 302U);
+	wr_fill(other, sizeof(other), 303U);
+
+	/* Deleted at the service while changed here: the change makes it again. */
+	wr_reset_with_file(old, sizeof(old));
+	od_env_open(&env, "wr_deleted", 1);
+	env_round_ok(&env);
+	wr_seen(&env, "F1", NULL, version);
+	wr_modify(&env, "F1", version, old, sizeof(old), "base.bin", mine, sizeof(mine));
+	wr_server_change("{\"op\":\"delete\",\"id\":\"F1\"}");
+	wr_send(&env);
+	env_round_ok(&env);
+	wr_send(&env);
+	wr_expect_counts(&env, 0U, 0U);
+	CHECK(wr_holds(mine, sizeof(mine), NULL, NULL) == 1);
+	od_env_close(&env);
+
+	/* The parent is gone: the file waits with its bytes, a move delivers it. */
+	reset_server(NULL);
+	wr_server_change("{\"op\":\"put\",\"id\":\"D1\",\"parent\":\"R1\",\"name\":\"dir\",\"kind\":\"folder\"}");
+	od_env_open(&env, "wr_folder_gone", 1);
+	env_round_ok(&env);
+	wr_create(&env, "new-orphan", "D1", "orphan.bin", mine, sizeof(mine));
+	wr_server_change("{\"op\":\"delete\",\"id\":\"D1\"}");
+	wr_send(&env);
+	wr_blocked_word(&env, word, NULL, 0U);
+	CHECK(strcmp(word, "gone") == 0);
+	CHECK(wr_holds(mine, sizeof(mine), NULL, NULL) == 0);
+	wr_add(&env, "new-orphan", CL_MOVE, 0, "R1", "orphan.bin", "");
+	wr_send(&env);
+	wr_expect_counts(&env, 0U, 0U);
+	CHECK(wr_holds(mine, sizeof(mine), NULL, NULL) == 1);
+	od_env_close(&env);
+
+	/* A folder removed here but filled there stays, with its file. */
+	reset_server(NULL);
+	wr_server_change("{\"op\":\"put\",\"id\":\"D2\",\"parent\":\"R1\",\"name\":\"keep\",\"kind\":\"folder\"}");
+	od_env_open(&env, "wr_folder_filled", 1);
+	env_round_ok(&env);
+	wr_add(&env, "D2", CL_REMOVE, 1, NULL, NULL, "");
+	b64_encode(other, sizeof(other), b64, sizeof(b64));
+	(void)snprintf(change, sizeof(change), "{\"op\":\"put\",\"id\":\"IN\",\"parent\":\"D2\",\"name\":\"inside.bin\",\"content_b64\":\"%s\"}", b64);
+	wr_server_change(change);
+	wr_send(&env);
+	wr_expect_counts(&env, 0U, 0U);
+	CHECK(wr_holds(other, sizeof(other), NULL, NULL) == 1);
+	CHECK(wr_count_named("keep") == 1U);
+	od_env_close(&env);
+	printf("write gone: ok\n");
+	check_zero_auth_leaks();
+}
+
+/* Test: refused names and the other refusals leave the bytes in the queue. */
+static void
+test_write_refused(void)
+{
+	static const char *bad[] = {
+		"a:b", "a*b", "a?b", "a<b", "a>b", "a|b", "a\"b", "a\\b", " lead", "trail ",
+		"con", "PRN", "aux.txt", "nul", "com1", "lpt9.log", "desktop.ini", ".lock", "~$doc", "x_vti_y"
+	};
+	static const struct {
+		const char *label;
+		const char *rules;
+		const char *word;
+	} refusals[] = {
+		{ "large", "[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":null},\"do\":{\"status\":413,\"reason\":\"invalidRequest\"}}]", "large" },
+		{ "full", "[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":null},\"do\":{\"status\":507,\"reason\":\"quotaLimitReached\"}}]", "full" },
+		{ "locked", "[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":null},\"do\":{\"status\":423,\"reason\":\"resourceLocked\"}}]", "locked" },
+		{ "read_only", "[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":null},\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}]", "read_only" },
+		{ "refused", "[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":null},\"do\":{\"status\":400,\"reason\":\"invalidRequest\"}}]", "refused" },
+	};
+	uint8_t bytes[2000];
+	uint8_t good[2100];
+	struct od_env env;
+	char word[65];
+	char object[32];
+	char sub[64];
+	size_t i;
+
+	wr_fill(good, sizeof(good), 401U);
+
+	/* Twenty names the service cannot hold block, the next file still goes. */
+	reset_server(NULL);
+	od_env_open(&env, "wr_names", 1);
+	env_round_ok(&env);
+	for (i = 0U; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		wr_fill(bytes, sizeof(bytes), (unsigned)i + 410U);
+		(void)snprintf(object, sizeof(object), "new-bad%zu", i);
+		wr_create(&env, object, "R1", bad[i], bytes, sizeof(bytes));
+	}
+	wr_create(&env, "new-good", "R1", "fine.bin", good, sizeof(good));
+	wr_send(&env);
+	wr_expect_counts(&env, 0U, sizeof(bad) / sizeof(bad[0]));
+	wr_blocked_word(&env, word, NULL, 0U);
+	CHECK(strcmp(word, "name") == 0);
+	CHECK(wr_holds(good, sizeof(good), NULL, NULL) == 1);
+	wr_add(&env, "new-bad0", CL_MOVE, 0, "R1", "renamed_ok", "");
+	wr_send(&env);
+	wr_fill(bytes, sizeof(bytes), 410U);
+	CHECK(wr_holds(bytes, sizeof(bytes), NULL, NULL) == 1);
+	od_env_close(&env);
+
+	for (i = 0U; i < sizeof(refusals) / sizeof(refusals[0]); i++) {
+		reset_server(NULL);
+		(void)snprintf(sub, sizeof(sub), "wr_ref_%s", refusals[i].label);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		wr_plan(refusals[i].rules);
+		wr_create(&env, "new-r", "R1", "r.bin", good, sizeof(good));
+		wr_step(&env);
+		wr_blocked_word(&env, word, NULL, 0U);
+		if (strcmp(refusals[i].word, "full") == 0 && word[0] == '\0') {
+			struct ol_change ch;
+
+			memset(&ch, 0, sizeof(ch));
+			CHECK(ol_queue_next(env.queue, NULL, 0ULL, &ch) == 0);
+			(void)snprintf(word, sizeof(word), "%s", ch.error);
+			ol_change_clear(&ch);
+		}
+		CHECK(strcmp(word, refusals[i].word) == 0);
+		od_env_close(&env);
+		printf("write refusal %s: ok\n", refusals[i].label);
+	}
+
+	/* A service that refuses the file time is asked again without it. */
+	reset_server(NULL);
+	wr_server_change("{\"op\":\"config\",\"reject_file_time\":true}");
+	od_env_open(&env, "wr_no_time", 1);
+	env_round_ok(&env);
+	wr_create(&env, "new-t", "R1", "t.bin", good, sizeof(good));
+	wr_send(&env);
+	wr_expect_counts(&env, 0U, 0U);
+	CHECK(wr_holds(good, sizeof(good), NULL, NULL) == 1);
+	od_env_close(&env);
+	wr_server_change("{\"op\":\"config\",\"reject_file_time\":false}");
+	printf("write refused: ok\n");
+	check_zero_auth_leaks();
+}
+
+/* Test: an interrupted large upload goes on, or starts again when it must. */
+static void
+test_write_resume(void)
+{
+	struct od_env env;
+	struct cl_remote hooked;
+	struct ol_change ch;
+	struct ol_cancel *cancel;
+	uint8_t *bytes;
+	uint64_t seq;
+	int64_t sent;
+	char sub[64];
+	size_t size;
+	unsigned mode;
+
+	bytes = malloc(WR_BIG_BYTES);
+	CHECK(bytes != NULL);
+	hooked = *cl_onedrive_remote();
+	hooked.make = wr_make;
+
+	/* 0: resume, 1: the session expired, 2: the change starts over. */
+	for (mode = 0U; mode < 3U; mode++) {
+		size = mode == 0U ? WR_BIG_BYTES : 30000000U;
+		wr_fill(bytes, size, 500U + mode);
+		reset_server(NULL);
+		memset(&g_hooks, 0, sizeof(g_hooks));
+		g_remote_override = &hooked;
+		(void)snprintf(sub, sizeof(sub), "wr_resume_%u", mode);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		cancel = NULL;
+		CHECK(ol_cancel_new(&cancel) == 0);
+		env.line.cancel = cancel;
+		g_hooks.cancel = cancel;
+		g_hooks.cancel_at = mode == 0U ? 40000000U : 8000000U;
+		wr_create(&env, "new-big", "R1", "big.bin", bytes, size);
+		wr_step(&env);
+		CHECK(ol_cancel_is_set(cancel) != 0);
+		sent = wr_stat("upload_bytes");
+		CHECK(sent > 0 && sent < (int64_t)size);
+		g_hooks.cancel = NULL;
+		od_env_close(&env);
+		ol_cancel_free(cancel);
+
+		od_env_open(&env, sub, 1);
+		if (mode == 1U) {
+			wr_server_change("{\"op\":\"expire_upload_sessions\"}");
+		} else if (mode == 2U) {
+			memset(&ch, 0, sizeof(ch));
+			CHECK(ol_queue_next(env.queue, NULL, 0ULL, &ch) == 0);
+			seq = ch.seq;
+			ol_change_clear(&ch);
+			CHECK(ol_queue_retry(env.queue, seq, 0) == 0);
+		}
+		wr_send(&env);
+		wr_expect_counts(&env, 0U, 0U);
+		CHECK(wr_holds(bytes, size, NULL, NULL) == 1);
+		CHECK(wr_count_named("big.bin") == 1U);
+		sent = wr_stat("upload_bytes");
+		printf("write resume %u: %lld bytes sent for %zu\n", mode, (long long)sent, size);
+		if (mode == 0U) {
+			CHECK(sent <= (int64_t)size + 10LL * 1024LL * 1024LL);
+			CHECK(wr_stat("sessions_opened") == 1);
+		} else {
+			CHECK(sent >= (int64_t)size + 8000000LL);
+			CHECK(wr_stat("sessions_opened") == 2);
+		}
+		od_env_close(&env);
+		g_remote_override = NULL;
+	}
+	free(bytes);
+	printf("write resume: ok\n");
+	check_zero_auth_leaks();
+}
+
+/* Test: a service that rewrites what it stores does not fork the file. */
+static void
+test_write_rewriting(void)
+{
+	static const char suffix[] = "REWRITTEN_16BYTE";
+	uint8_t old[1000];
+	uint8_t next[1100 + 16];
+	uint8_t seen[1100 + 16];
+	size_t seen_len;
+	struct od_env env;
+	char version[513];
+	unsigned turn;
+
+	wr_fill(old, sizeof(old), 601U);
+	wr_reset_with_file(old, sizeof(old));
+	wr_server_change("{\"op\":\"config\",\"rewrite\":true}");
+	od_env_open(&env, "wr_rewrite", 1);
+	env_round_ok(&env);
+	memcpy(seen, old, sizeof(old));
+	seen_len = sizeof(old);
+	for (turn = 0U; turn < 3U; turn++) {
+		wr_fill(next, 1100U, 610U + turn);
+		wr_seen(&env, "F1", NULL, version);
+		wr_modify(&env, "F1", version, seen, seen_len, "base.bin", next, 1100U);
+		wr_send(&env);
+		env_round_ok(&env);
+		wr_expect_counts(&env, 0U, 0U);
+		memcpy(seen, next, 1100U);
+		seen_len = 1100U;
+		CHECK(wr_count_named(WR_CONFLICT_MARK) == 0U);
+		memcpy(next + 1100U, suffix, 16U);
+		CHECK(wr_holds(next, 1116U, NULL, NULL) == 1);
+	}
+	od_env_close(&env);
+	wr_server_change("{\"op\":\"config\",\"rewrite\":false}");
+	printf("write rewriting: ok\n");
+	check_zero_auth_leaks();
+}
+
+/* Test: an error message that echoes the upload URL or the token is not kept. */
+static void
+test_write_secrets(void)
+{
+	uint8_t bytes[3000];
+	struct od_env env;
+	char word[65];
+	char detail[4096];
+	char sub[64];
+	unsigned mode;
+
+	wr_fill(bytes, sizeof(bytes), 701U);
+	for (mode = 0U; mode < 2U; mode++) {
+		reset_server(NULL);
+		(void)snprintf(sub, sizeof(sub), "wr_secrets_%u", mode);
+		od_env_open(&env, sub, 1);
+		env_round_ok(&env);
+		if (mode == 0U)
+			wr_server_change("{\"op\":\"config\",\"echo_upload_url\":true}");
+		else
+			wr_plan("[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":null},\"do\":{\"status\":400,\"reason\":\"invalidRequest\",\"message\":\"saw " TOK_SECRET "\"}}]");
+		wr_create(&env, "new-s", "R1", "s.bin", bytes, sizeof(bytes));
+		wr_send(&env);
+		wr_blocked_word(&env, word, detail, sizeof(detail));
+		CHECK(strcmp(word, "refused") == 0);
+		CHECK(detail[0] != '\0');
+		CHECK(strstr(detail, "/up/") == NULL);
+		CHECK(strstr(detail, TOK_SECRET) == NULL);
+		od_env_close(&env);
+		wr_server_change("{\"op\":\"config\",\"echo_upload_url\":false}");
+	}
+	printf("write secrets: ok\n");
+	check_zero_auth_leaks();
+}
+
+/*
+ * Test: two machines write and replace the same files while replies are lost.
+ * Every saved content must be at the service at the end unless a later save
+ * was made by a program that saw it.
+ */
+static void
+test_write_two_machines(void)
+{
+	static const char *lost[] = {
+		"[]",
+		"[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":1},\"do\":{\"cut_after\":true}}]",
+		"[{\"when\":{\"method\":\"POST\",\"path\":\"/createUploadSession$\",\"count\":1},\"do\":{\"cut_after\":true}}]",
+		"[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":1},\"do\":{\"status\":503,\"reason\":\"serviceNotAvailable\",\"retry_after\":0}}]",
+		"[{\"when\":{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":1},\"do\":{\"cut_before\":true}}]",
+	};
+	struct od_env env[2];
+	struct save {
+		uint8_t bytes[64];
+		int superseded;
+	} saves[WR_TWO_STEPS];
+	uint8_t current[64];
+	unsigned saved;
+	unsigned seed;
+	unsigned step;
+	unsigned state;
+	unsigned which;
+	unsigned kind;
+	unsigned i;
+	unsigned total_saves;
+	unsigned total_copies;
+	unsigned seeds;
+	const char *wanted;
+	char version[513];
+	char sub[64];
+	uint8_t first[64];
+
+	total_saves = 0U;
+	total_copies = 0U;
+	seeds = WR_TWO_SEEDS;
+	wanted = getenv("CLOUD_ONEDRIVE_TWO_SEEDS");
+	if (wanted != NULL)
+		seeds = (unsigned)strtoul(wanted, NULL, 10);
+
+	wr_fill(first, sizeof(first), 800U);
+	for (seed = 0U; seed < seeds; seed++) {
+		wr_reset_with_file(first, sizeof(first));
+		for (i = 0U; i < 2U; i++) {
+			(void)snprintf(sub, sizeof(sub), "wr_two_%u_%u", seed, i);
+			od_env_open(&env[i], sub, 1);
+			env_round_ok(&env[i]);
+		}
+		memset(saves, 0, sizeof(saves));
+		saved = 0U;
+		state = seed * 7919U + 17U;
+		for (step = 0U; step < WR_TWO_STEPS; step++) {
+			state = state * 1103515245U + 12345U;
+			which = (state >> 16) & 1U;
+			kind = (state >> 17) % 3U;
+			if (kind == 0U) {
+				const uint8_t *seen_bytes;
+				char want[65];
+
+				/* The program sees what the tree shows: find those bytes. */
+				wr_seen(&env[which], "F1", NULL, version);
+				seen_bytes = NULL;
+				compute_quickxor_str(first, sizeof(first), want);
+				if (strcmp(want, version) == 0)
+					seen_bytes = first;
+				for (i = 0U; i < saved && seen_bytes == NULL; i++) {
+					compute_quickxor_str(saves[i].bytes, sizeof(saves[i].bytes), want);
+					if (strcmp(want, version) == 0) {
+						seen_bytes = saves[i].bytes;
+						saves[i].superseded = 1;
+					}
+				}
+				/* A file that is still waiting here is left alone. */
+				{
+					size_t waiting;
+					size_t blocked;
+
+					ol_queue_counts(env[which].queue, &waiting, &blocked);
+					if (seen_bytes == NULL || waiting + blocked != 0U) {
+						for (i = 0U; i < saved; i++) {
+							if (seen_bytes == saves[i].bytes)
+								saves[i].superseded = 0;
+						}
+						continue;
+					}
+				}
+				memcpy(current, seen_bytes, sizeof(current));
+				wr_fill(saves[saved].bytes, sizeof(saves[saved].bytes), seed * 100U + step + 900U);
+				wr_modify(&env[which], "F1", version, current, sizeof(current), "base.bin",
+					  saves[saved].bytes, sizeof(saves[saved].bytes));
+				saved++;
+			} else if (kind == 1U) {
+				env_round_ok(&env[which]);
+			} else {
+				wr_plan(lost[(state >> 20) % 5U]);
+				wr_send(&env[which]);
+				wr_plan("[]");
+			}
+		}
+
+		/* Everything settles without failures. */
+		wr_plan("[]");
+		for (step = 0U; step < 3U; step++) {
+			for (i = 0U; i < 2U; i++) {
+				env_round_ok(&env[i]);
+				wr_send(&env[i]);
+			}
+		}
+		for (i = 0U; i < 2U; i++) {
+			wr_expect_counts(&env[i], 0U, 0U);
+			od_env_close(&env[i]);
+		}
+		total_saves += saved;
+		total_copies += wr_count_named(WR_CONFLICT_MARK);
+		for (i = 0U; i < saved; i++) {
+			if (saves[i].superseded == 0 &&
+			    wr_holds(saves[i].bytes, sizeof(saves[i].bytes), NULL, NULL) != 1) {
+				fprintf(stderr, "two machines: seed %u lost save %u of %u\n", seed, i, saved);
+				exit(1);
+			}
+		}
+	}
+	CHECK(total_saves >= seeds && total_copies > 0U);
+	printf("write two machines: %u seeds, %u saves, %u conflict copies, none lost\n",
+	       seeds, total_saves, total_copies);
+	check_zero_auth_leaks();
+}
+
 int
 main(
 	int argc,
@@ -1453,6 +2495,15 @@ main(
 	test_unknown_and_same_mark_other_bytes();
 	test_read_faults_and_auth_isolation();
 	test_retry_after_and_logs();
+	test_write_cut_after();
+	test_write_cut_after_existing();
+	test_write_changed_there_first();
+	test_write_gone();
+	test_write_refused();
+	test_write_resume();
+	test_write_rewriting();
+	test_write_secrets();
+	test_write_two_machines();
 
 	ol_accounts_close(g_accounts);
 	printf("cloud-onedrive: all tests passed\n");
