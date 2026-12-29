@@ -13,6 +13,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 ```
 /usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
+/bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --animate=walk
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --token=run1 --timeout-s=300
 /bin/mview --direct --model=/usr/share/mview/qs40 --frames=600
 ```
@@ -22,7 +23,8 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | Option | Meaning |
 | --- | --- |
 | `--display=NAME` | Wayland display; without it the standard environment selects one |
-| `--model=DIR` | directory holding `model.txt` and its textures (default `/usr/share/mview/qs40`) |
+| `--model=DIR` | directory holding `model.txt`, its textures and optional `rig.txt` (default `/usr/share/mview/qs40`) |
+| `--animate=NAME` | play the named clip from `rig.txt` (for example `walk`) using GPU vertex skinning; omitting it keeps the static bind-pose path unchanged |
 | `--token=NAME` | label of every log line (1–64 of `A-Z a-z 0-9 - _`, default `manual`) |
 | `--frames=N` | stop after N presented frames and draw continuously; `0` (default) draws on demand until quit |
 | `--timeout-s=N` | stop normally after N seconds; `0` (default) means no deadline |
@@ -49,6 +51,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--turn=DEG` | with `--offscreen`, turns the view DEG degrees about the vertical axis after each frame (-360 to 360, default 0) |
 | `--pitch=DEG` | with `--offscreen`, tilts the first view DEG degrees, positive looking down (-89 to 89, default 0) |
 | `--first=N` | with `--offscreen`, starts at frame N (0 to one less than `--frames`): the view is turned by `--turn` N times first, only the frames from N on are drawn, and `--shots` files and lines are numbered from N, so a run that failed can go on from the next frame |
+| `--fps=N` | with `--offscreen`, frames per second (1–240, default 60) used to map global frame numbers deterministically to animation time (`frame / fps`) |
 | `--texture=on\|off` | `off` draws without sampling any texture, for a device that cannot (see Rendering); not with `--shading=pixel` (default `on`) |
 | `--device=TEXT` | uses the first physical device whose name contains TEXT (default: the first one that can draw) |
 
@@ -76,7 +79,7 @@ synthesized. Without a `wl_seat` the viewer still renders, without input.
 ## Log
 
 ```
-MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel][ texture=off]
+MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel][ texture=off][ animate=<clip>]
 MVIEW DEVICE run=<t> name=<deviceName> format=<VkFormat> depth=<VkFormat>
 MVIEW PRESENT run=<t> asked=<mode> mode=<mode> format=<VkFormat> images=<n> copies=<n> draws=instanced|each submits=<n> inflight=<n> content=<type> content_manager=0|1
 MVIEW INPUT run=<t> kind=motion|button|axis|key <event fields> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
@@ -155,13 +158,23 @@ pixel for pixel.
   texture coordinates) is transparent is left out of the index list instead of
   being discarded per fragment.  No texture is uploaded; every draw binds one
   white texel.
+- `--animate=NAME` loads `rig.txt` (`mview-rig 1`, see
+  [`models/README.md`](models/README.md)), uploads per-vertex bone indices and
+  weights to vertex binding 2 (locations 4 and 5, `R32G32B32A32_SFLOAT`), and
+  draws with separate skinned vertex shaders (`shaders/skin.vert` or
+  `shaders/pixel-skin.vert`) and pipelines.  Each in-flight slot owns a
+  host-visible `std140` uniform buffer (`mat3x4 bone[256]`, set 1 binding 0)
+  written on the CPU after that slot's fence completes.  Without `--animate`,
+  none of the skinning resources are created and the static shaders, pipelines
+  and push constants run unchanged.
 - Shaders are `shaders/*.vert|frag`, compiled offline by
   `shaders/regenerate.py` (glslc, spirv-val) into `shaders/*.spv` and
   `shaders.h`; `shaders/provenance.json` records tool versions and hashes.
 
 ## Limits
 
-- Bind pose only: no skinning, bones or blend shapes.
+- Skeletal skinning supports linear-blend skinning (up to four bones per vertex
+  and 256 bones per rig) without blend shapes.
 - Simple lighting: no normal maps, shadows or MToon-style shading; specular
   highlights only with `--shading=pixel`.
 - Textures are sampled as UNORM because the surface is UNORM; the stored
@@ -178,3 +191,9 @@ input handling on the host (ASan/UBSan) and checks the fixture in
 second mesh), malformed models, the initial fit, the front-face winding, and
 that `R` restores the view bit for bit. It also loads `models/qs40/` when
 present.
+
+`tests/run-rig-host-test.sh` builds the `rig.txt` reader and CPU skinning
+reference on the host (ASan/UBSan) and checks valid rigs, malformed inputs
+(truncated files, out-of-range indices, non-finite values, unnormalized weights
+and trailing lines), CPU-vs-tool vertex agreement across all keys, and walk
+cycle ground/slide/wrap bounds.
