@@ -33,6 +33,7 @@
 
 /* Test sequence length for power-loss and failure sweeps. */
 #define SWEEP_OPS		300U
+#define SWEEP_RETRY_OPS		120U
 #define SWEEP_COOKIES		20U
 #define SWEEP_LOCAL		3U
 #define SWEEP_CACHE		10U
@@ -65,7 +66,40 @@ struct sweep_op {
 struct flush_job {
 	struct wb_storage_queue *queue;
 	struct wb_crash_store *store;
+	pthread_mutex_t lock;
+	pthread_cond_t ready;
+	int started;
 	int saw_all_before;
+};
+
+/*
+ * Arguments passed to the helper thread waiting on a user-space read or list
+ * while the main thread queues a superseding write, remove, or clear.
+ */
+struct waiter_job {
+	struct wb_storage_queue *queue;
+	pthread_mutex_t lock;
+	pthread_cond_t ready;
+	int started;
+	int is_list;
+	unsigned space;
+	const char *key;
+	int error;
+	int found;
+	int saw_key;
+	size_t value_length;
+	char value[32];
+};
+
+/*
+ * Arguments passed to the helper thread that closes a gated queue.
+ */
+struct close_job {
+	struct wb_storage_queue *queue;
+	pthread_mutex_t lock;
+	pthread_cond_t ready;
+	int started;
+	uint64_t elapsed_ms;
 };
 
 /*
@@ -98,10 +132,14 @@ static void sleep_ms(unsigned ms);
 static uint64_t prng_next(uint64_t *state);
 static void set_short_retry(struct wb_storage_queue *queue, uint32_t initial_ms, uint32_t max_ms);
 static void build_sweep_ops(struct sweep_op *ops);
+static void build_retry_sweep_ops(struct sweep_op *ops);
 static void run_sweep_sequence(struct wb_storage_queue *queue, struct wb_crash_store *store, const struct sweep_op *ops, int *last_pre_stop_flush);
 static int parse_step_value(const unsigned char *bytes, size_t length, int *step_out);
 static void wait_fail_burst_or_idle(struct wb_crash_store *store, size_t trigger_index, size_t burst);
 static void *flush_thread_main(void *argument);
+static void *flush_only_thread_main(void *argument);
+static void *waiter_thread_main(void *argument);
+static void *close_thread_main(void *argument);
 static void *conc_thread_main(void *argument);
 static int test_limits_split(void);
 static int test_priority_over_cache(void);
@@ -111,9 +149,14 @@ static int test_retry_superseded(void);
 static int test_retry_read_and_list(void);
 static int test_flush_barrier(void);
 static int test_power_loss_300(void);
+static int test_power_loss_with_retry(void);
 static int test_fail_sweep_300(void);
 static int test_random_100k(void);
 static int test_concurrent_4threads(void);
+static int test_waiter_retry_supersede(void);
+static int test_flush_no_merge(void);
+static int test_accounting_refill(void);
+static int test_close_retry_order(void);
 
 /*
  * Runs the storage queue host tests.
@@ -189,6 +232,12 @@ main(
 		else
 			printf("FAIL power_loss_300\n");
 	}
+	if (only == NULL || strcmp(only, "power_loss_with_retry") == 0) {
+		if (test_power_loss_with_retry() == 0)
+			printf("PASS power_loss_with_retry\n");
+		else
+			printf("FAIL power_loss_with_retry\n");
+	}
 	if (only == NULL || strcmp(only, "fail_sweep_300") == 0) {
 		if (test_fail_sweep_300() == 0)
 			printf("PASS fail_sweep_300\n");
@@ -206,6 +255,30 @@ main(
 			printf("PASS concurrent_4threads\n");
 		else
 			printf("FAIL concurrent_4threads\n");
+	}
+	if (only == NULL || strcmp(only, "waiter_retry_supersede") == 0) {
+		if (test_waiter_retry_supersede() == 0)
+			printf("PASS waiter_retry_supersede\n");
+		else
+			printf("FAIL waiter_retry_supersede\n");
+	}
+	if (only == NULL || strcmp(only, "flush_no_merge") == 0) {
+		if (test_flush_no_merge() == 0)
+			printf("PASS flush_no_merge\n");
+		else
+			printf("FAIL flush_no_merge\n");
+	}
+	if (only == NULL || strcmp(only, "accounting_refill") == 0) {
+		if (test_accounting_refill() == 0)
+			printf("PASS accounting_refill\n");
+		else
+			printf("FAIL accounting_refill\n");
+	}
+	if (only == NULL || strcmp(only, "close_retry_order") == 0) {
+		if (test_close_retry_order() == 0)
+			printf("PASS close_retry_order\n");
+		else
+			printf("FAIL close_retry_order\n");
 	}
 
 	/* Confirms every storage thread started by the queue was joined cleanly. */
@@ -329,6 +402,10 @@ test_limits_split(void)
 	check_cond(error == 0, "limits_split", "create store", __LINE__);
 	error = wb_storage_queue_open(wb_crash_store_calls(), store, &queue);
 	check_cond(error == 0, "limits_split", "open queue", __LINE__);
+
+	/* A cache record larger than the 48 MiB cache cap is rejected with EFBIG even when the queue is empty. */
+	error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "cc0", chunk, WB_STORAGE_QUEUE_CACHE_LIMIT + 1UL);
+	check_cond(error == EFBIG, "limits_split", "cache record above 48 MiB returns EFBIG", __LINE__);
 
 	/* Holds the storage thread in one 0-byte cache write so queued writes pile up. */
 	wb_crash_store_set_gate(store, 1);
@@ -1108,9 +1185,14 @@ test_power_loss_300(void)
 				    ops[step].is_flush == 0 && ops[step].is_remove == 0 &&
 				    ops[step].key_index == k,
 				    "power_loss", "stored value is one written to this key", __LINE__);
-				if (last_flush >= 0 && flush_state[last_flush][k] >= 0) {
-					check_cond(step >= flush_state[last_flush][k],
-					    "power_loss", "value did not revert before last completed FLUSH", __LINE__);
+				if (last_flush >= 0) {
+					if (flush_state[last_flush][k] >= 0) {
+						check_cond(step >= flush_state[last_flush][k],
+						    "power_loss", "value did not revert before last completed FLUSH", __LINE__);
+					} else {
+						check_cond(step > (int)flush_op_index[last_flush],
+						    "power_loss", "key absent at last completed FLUSH did not revert to pre-flush value", __LINE__);
+					}
 				}
 			} else if (last_flush >= 0 && flush_state[last_flush][k] >= 0) {
 				/* Absent after a flush that held a value is valid only if a later op removed this key. */
@@ -1523,5 +1605,1045 @@ test_concurrent_4threads(void)
 	}
 
 	wb_crash_store_destroy(store);
+	return test_failures == before_failures ? 0 : 1;
+}
+
+/* Helper thread that signals readiness and calls wb_storage_queue_flush. */
+static void *
+flush_only_thread_main(
+	void *argument)
+{
+	struct flush_job *job;
+
+	/* Signals that the thread is about to link its flush barrier. */
+	job = argument;
+	pthread_mutex_lock(&job->lock);
+
+	job->started = 1;
+	pthread_cond_signal(&job->ready);
+
+	pthread_mutex_unlock(&job->lock);
+
+	/* Waits on the flush barrier. */
+	wb_storage_queue_flush(job->queue);
+	return NULL;
+}
+
+/* Helper thread that signals readiness and performs a synchronous read or list. */
+static void *
+waiter_thread_main(
+	void *argument)
+{
+	struct waiter_job *job;
+	struct wb_buffer buffer;
+	const char *cursor;
+	size_t count;
+	size_t index;
+	int found;
+	int error;
+
+	/* Signals the main thread immediately before entering the queue wait. */
+	job = argument;
+	pthread_mutex_lock(&job->lock);
+
+	job->started = 1;
+	pthread_cond_signal(&job->ready);
+
+	pthread_mutex_unlock(&job->lock);
+
+	/* Executes either a read or a list and captures what the waiter observed. */
+	wb_buffer_init(&buffer);
+	if (job->is_list == 0) {
+		found = 0;
+		error = wb_storage_queue_read(job->queue, job->space, job->key, &buffer, &found);
+		job->error = error;
+		job->found = found;
+		if (error == 0 && found != 0 && buffer.length < sizeof(job->value)) {
+			memcpy(job->value, buffer.data, buffer.length);
+			job->value[buffer.length] = '\0';
+			job->value_length = buffer.length;
+		}
+	} else {
+		count = 0;
+		error = wb_storage_queue_list(job->queue, job->space, &buffer, &count);
+		job->error = error;
+		job->saw_key = 0;
+		cursor = (const char *)buffer.data;
+		for (index = 0; index < count && error == 0; index++) {
+			if (strcmp(cursor, job->key) == 0)
+				job->saw_key = 1;
+			cursor += strlen(cursor) + 1U;
+		}
+	}
+	wb_buffer_release(&buffer);
+	return NULL;
+}
+
+/* Helper thread that signals readiness and closes a queue. */
+static void *
+close_thread_main(
+	void *argument)
+{
+	struct close_job *job;
+	uint64_t start;
+
+	/* Signals that this thread is entering wb_storage_queue_close. */
+	job = argument;
+	pthread_mutex_lock(&job->lock);
+
+	job->started = 1;
+	pthread_cond_signal(&job->ready);
+
+	pthread_mutex_unlock(&job->lock);
+
+	/* Closes the queue and measures elapsed time. */
+	start = now_ms();
+	wb_storage_queue_close(job->queue);
+	job->elapsed_ms = now_ms() - start;
+	return NULL;
+}
+
+/*
+ * Verifies all 12 combinations of another thread waiting on a read or list
+ * while the main thread queues a superseding write, remove, or clear for the
+ * same key (both when the older value is already on the retry list and when
+ * an in-flight write fails after the waiter and superseding mutation are queued).
+ * In every case the waiting reader/lister sees the older value, and the final
+ * store holds the newer state.
+ */
+static int
+test_waiter_retry_supersede(void)
+{
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	struct waiter_job job;
+	pthread_t thread;
+	unsigned char *got;
+	size_t got_length;
+	size_t attempts_before;
+	int mode;
+	int waiter_kind;
+	int mutation_kind;
+	int created;
+	int found;
+	int before_failures;
+	int error;
+
+	/* Runs all 2 x 2 x 3 = 12 combinations. */
+	before_failures = test_failures;
+	for (mode = 0; mode < 2; mode++) {
+		for (waiter_kind = 0; waiter_kind < 2; waiter_kind++) {
+			for (mutation_kind = 0; mutation_kind < 3; mutation_kind++) {
+				store = NULL;
+				queue = NULL;
+				check_cond(wb_crash_store_create(&store) == 0,
+				    "waiter_retry_supersede", "create store", __LINE__);
+				check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+				    "waiter_retry_supersede", "open queue", __LINE__);
+
+				if (mode == 0) {
+					/* Mode 0: older write fails onto retry list first, then gate holds a cache write. */
+					wb_crash_store_fail_always(store, EIO);
+					error = wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "old", 3);
+					check_cond(error == 0, "waiter_retry_supersede", "queue failing old write", __LINE__);
+					wb_storage_queue_flush(queue);
+
+					attempts_before = wb_crash_store_attempts(store);
+					wb_crash_store_set_gate(store, 1);
+					error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", "g", 1);
+					check_cond(error == 0, "waiter_retry_supersede", "queue gate holder", __LINE__);
+					wb_crash_store_wait_entered(store, attempts_before + 1U);
+				} else {
+					/* Mode 1: older write is in flight at the gate and will fail on release. */
+					wb_crash_store_set_gate(store, 1);
+					wb_crash_store_fail_at(store, 0, 1, EIO);
+					error = wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "old", 3);
+					check_cond(error == 0, "waiter_retry_supersede", "queue in-flight old write", __LINE__);
+					wb_crash_store_wait_entered(store, 1U);
+				}
+
+				/* Starts the waiter thread and waits until it has queued its read or list. */
+				memset(&job, 0, sizeof(job));
+				job.queue = queue;
+				job.is_list = waiter_kind;
+				job.space = BROWSER_STORAGE_COOKIES;
+				job.key = "a1";
+				pthread_mutex_init(&job.lock, NULL);
+				pthread_cond_init(&job.ready, NULL);
+				created = pthread_create(&thread, NULL, waiter_thread_main, &job);
+				check_cond(created == 0, "waiter_retry_supersede", "start waiter thread", __LINE__);
+				if (created == 0) {
+					pthread_mutex_lock(&job.lock);
+
+					while (job.started == 0)
+						pthread_cond_wait(&job.ready, &job.lock);
+
+					pthread_mutex_unlock(&job.lock);
+					sleep_ms(30);
+				}
+
+				/* Queues the superseding write, remove, or clear while the waiter is blocked. */
+				if (mutation_kind == 0) {
+					error = wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "new", 3);
+				} else if (mutation_kind == 1) {
+					error = wb_storage_queue_remove(queue, BROWSER_STORAGE_COOKIES, "a1");
+				} else {
+					error = wb_storage_queue_clear(queue, BROWSER_STORAGE_COOKIES);
+				}
+				check_cond(error == 0, "waiter_retry_supersede", "queue superseding mutation", __LINE__);
+
+				/* Clears persistent failure, opens gate, joins waiter, and closes queue. */
+				wb_crash_store_fail_always(store, 0);
+				wb_crash_store_set_gate(store, 0);
+				if (created == 0)
+					pthread_join(thread, NULL);
+				pthread_cond_destroy(&job.ready);
+				pthread_mutex_destroy(&job.lock);
+				wb_storage_queue_close(queue);
+
+				/* Verifies the waiter observed the older state before the superseding mutation. */
+				check_cond(job.error == 0, "waiter_retry_supersede", "waiter succeeded", __LINE__);
+				if (waiter_kind == 0) {
+					check_cond(job.found == 1 && job.value_length == 3U &&
+					    memcmp(job.value, "old", 3U) == 0,
+					    "waiter_retry_supersede", "waiting read saw older pending value", __LINE__);
+				} else {
+					check_cond(job.saw_key == 1,
+					    "waiter_retry_supersede", "waiting list included pending key", __LINE__);
+				}
+
+				/* Verifies the final store holds the newer state. */
+				got = NULL;
+				got_length = 0;
+				found = 0;
+				(void)wb_crash_store_get(store, BROWSER_STORAGE_COOKIES, "a1", &got, &got_length, &found);
+				if (mutation_kind == 0) {
+					check_cond(found == 1 && got_length == 3U && memcmp(got, "new", 3U) == 0,
+					    "waiter_retry_supersede", "final value is new after write", __LINE__);
+				} else {
+					check_cond(found == 0,
+					    "waiter_retry_supersede", "final key absent after remove or clear", __LINE__);
+				}
+				free(got);
+				wb_crash_store_destroy(store);
+			}
+		}
+	}
+
+	return test_failures == before_failures ? 0 : 1;
+}
+
+/*
+ * Verifies that writes of the same key separated by a FLUSH barrier are never
+ * coalesced across the barrier, for both user-space and cache lanes.
+ */
+static int
+test_flush_no_merge(void)
+{
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	struct flush_job job;
+	pthread_t thread;
+	unsigned char *got;
+	size_t got_length;
+	size_t log_count;
+	size_t idx;
+	size_t user_writes;
+	size_t cache_writes;
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	char kind;
+	unsigned space;
+	int created;
+	int found;
+	int before_failures;
+
+	/* Part 1: checks that both pre-flush and post-flush writes reach the backend separately. */
+	before_failures = test_failures;
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "flush_no_merge", "create store 1", __LINE__);
+	wb_crash_store_enable_log(store, 1);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "flush_no_merge", "open queue 1", __LINE__);
+
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", "g", 1) == 0,
+	    "flush_no_merge", "queue gate holder", __LINE__);
+	wb_crash_store_wait_entered(store, 1U);
+
+	/* Queues pre-flush writes in both lanes. */
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "v1", 2) == 0,
+	    "flush_no_merge", "queue pre-flush a1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", "v1", 2) == 0,
+	    "flush_no_merge", "queue pre-flush c1", __LINE__);
+
+	/* Inserts a FLUSH barrier via a helper thread before queueing the post-flush writes. */
+	memset(&job, 0, sizeof(job));
+	job.queue = queue;
+	pthread_mutex_init(&job.lock, NULL);
+	pthread_cond_init(&job.ready, NULL);
+	created = pthread_create(&thread, NULL, flush_only_thread_main, &job);
+	check_cond(created == 0, "flush_no_merge", "start flush thread 1", __LINE__);
+	if (created == 0) {
+		pthread_mutex_lock(&job.lock);
+
+		while (job.started == 0)
+			pthread_cond_wait(&job.ready, &job.lock);
+
+		pthread_mutex_unlock(&job.lock);
+		sleep_ms(30);
+	}
+
+	/* Queues same-key writes after the FLUSH barrier. */
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "v2", 2) == 0,
+	    "flush_no_merge", "queue post-flush a1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", "v2", 2) == 0,
+	    "flush_no_merge", "queue post-flush c1", __LINE__);
+
+	wb_crash_store_set_gate(store, 0);
+	if (created == 0)
+		pthread_join(thread, NULL);
+	pthread_cond_destroy(&job.ready);
+	pthread_mutex_destroy(&job.lock);
+	wb_storage_queue_close(queue);
+
+	user_writes = 0;
+	cache_writes = 0;
+	log_count = wb_crash_store_log_count(store);
+	for (idx = 0; idx < log_count; idx++) {
+		if (!wb_crash_store_log_entry(store, idx, &kind, &space, key, sizeof(key)))
+			continue;
+		if (kind == 'W' && space == BROWSER_STORAGE_COOKIES && strcmp(key, "a1") == 0)
+			user_writes++;
+		if (kind == 'W' && space == BROWSER_STORAGE_CACHE && strcmp(key, "c1") == 0)
+			cache_writes++;
+	}
+	check_cond(user_writes == 2U, "flush_no_merge", "user write was not merged across FLUSH", __LINE__);
+	check_cond(cache_writes == 2U, "flush_no_merge", "cache write was not merged across FLUSH", __LINE__);
+	wb_crash_store_destroy(store);
+
+	/* Part 2: power loss immediately after the pre-flush epoch preserves v1 rather than v2. */
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "flush_no_merge", "create store 2", __LINE__);
+	wb_crash_store_stop_at(store, 3U);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "flush_no_merge", "open queue 2", __LINE__);
+
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", "g", 1) == 0,
+	    "flush_no_merge", "queue gate holder 2", __LINE__);
+	wb_crash_store_wait_entered(store, 1U);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "v1", 2) == 0,
+	    "flush_no_merge", "queue pre-flush a1 (stop)", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", "v1", 2) == 0,
+	    "flush_no_merge", "queue pre-flush c1 (stop)", __LINE__);
+
+	memset(&job, 0, sizeof(job));
+	job.queue = queue;
+	pthread_mutex_init(&job.lock, NULL);
+	pthread_cond_init(&job.ready, NULL);
+	created = pthread_create(&thread, NULL, flush_only_thread_main, &job);
+	check_cond(created == 0, "flush_no_merge", "start flush thread 2", __LINE__);
+	if (created == 0) {
+		pthread_mutex_lock(&job.lock);
+
+		while (job.started == 0)
+			pthread_cond_wait(&job.ready, &job.lock);
+
+		pthread_mutex_unlock(&job.lock);
+		sleep_ms(30);
+	}
+
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "v2", 2) == 0,
+	    "flush_no_merge", "queue post-flush a1 (stop)", __LINE__);
+	wb_crash_store_set_gate(store, 0);
+	if (created == 0)
+		pthread_join(thread, NULL);
+	pthread_cond_destroy(&job.ready);
+	pthread_mutex_destroy(&job.lock);
+	wb_storage_queue_close(queue);
+
+	got = NULL;
+	got_length = 0;
+	found = 0;
+	(void)wb_crash_store_get(store, BROWSER_STORAGE_COOKIES, "a1", &got, &got_length, &found);
+	check_cond(found == 1 && got_length == 2U && memcmp(got, "v1", 2U) == 0,
+	    "flush_no_merge", "stop right after pre-flush epoch kept v1", __LINE__);
+	free(got);
+	wb_crash_store_destroy(store);
+
+	return test_failures == before_failures ? 0 : 1;
+}
+
+/* Builds a 120-op deterministic mixed sequence with FLUSH barriers at ops 39, 79, and 119. */
+static void
+build_retry_sweep_ops(
+	struct sweep_op *ops)
+{
+	uint64_t rng;
+	unsigned i;
+	unsigned pick;
+	unsigned key_idx;
+
+	/* Uses a fixed seed distinct from build_sweep_ops. */
+	rng = UINT64_C(0x987654321fedcba1);
+	for (i = 0; i < SWEEP_RETRY_OPS; i++) {
+		memset(&ops[i], 0, sizeof(ops[i]));
+		if (i == 39U || i == 79U || i == 119U) {
+			ops[i].is_flush = 1;
+			continue;
+		}
+		pick = (unsigned)(prng_next(&rng) % 100U);
+		if (pick < 50U) {
+			ops[i].space = BROWSER_STORAGE_COOKIES;
+			key_idx = (unsigned)(prng_next(&rng) % SWEEP_COOKIES);
+			ops[i].key_index = key_idx;
+			snprintf(ops[i].key, sizeof(ops[i].key), "c%02x", key_idx);
+		} else if (pick < 80U) {
+			ops[i].space = BROWSER_STORAGE_LOCAL;
+			key_idx = (unsigned)(prng_next(&rng) % SWEEP_LOCAL);
+			ops[i].key_index = SWEEP_COOKIES + key_idx;
+			snprintf(ops[i].key, sizeof(ops[i].key), "a%02x", key_idx);
+		} else {
+			ops[i].space = BROWSER_STORAGE_CACHE;
+			key_idx = (unsigned)(prng_next(&rng) % SWEEP_CACHE);
+			ops[i].key_index = SWEEP_COOKIES + SWEEP_LOCAL + key_idx;
+			snprintf(ops[i].key, sizeof(ops[i].key), "d%02x", key_idx);
+		}
+		if ((prng_next(&rng) % 4U) == 0U) {
+			ops[i].is_remove = 1;
+		} else {
+			snprintf(ops[i].value, sizeof(ops[i].value), "v%04u", i);
+		}
+	}
+}
+
+/*
+ * Combines transient backend failures (retries) with abrupt power loss across
+ * every mutation attempt index: verifies valid per-key values at every cut
+ * point and post-recovery FLUSH durability without pre-flush resurrection.
+ */
+static int
+test_power_loss_with_retry(void)
+{
+	struct sweep_op ops[SWEEP_RETRY_OPS];
+	int flush0_state[SWEEP_KEYS];
+	int cur_state[SWEEP_KEYS];
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	unsigned char *got;
+	size_t got_length;
+	size_t total_attempts;
+	size_t stop_n;
+	unsigned k;
+	unsigned i;
+	unsigned space;
+	unsigned wait_loops;
+	char key[16];
+	int drained_flush0;
+	int all_match;
+	int step;
+	int found;
+	int had_remove_after;
+	int before_failures;
+	int error;
+
+	/* Computes the exact user-space state expected after ops 0..38 and their retries finish. */
+	before_failures = test_failures;
+	build_retry_sweep_ops(ops);
+	for (k = 0; k < SWEEP_KEYS; k++)
+		cur_state[k] = -1;
+	for (i = 0; i < 39U; i++) {
+		if (ops[i].is_remove != 0)
+			cur_state[ops[i].key_index] = -1;
+		else
+			cur_state[ops[i].key_index] = (int)i;
+	}
+	for (k = 0; k < SWEEP_KEYS; k++)
+		flush0_state[k] = cur_state[k];
+
+	/* Baseline run with failures measures the total number of attempts including retries. */
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "power_loss_retry", "create baseline", __LINE__);
+	wb_crash_store_fail_rate(store, 40U, UINT64_C(0x1122334455667788), EIO);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "power_loss_retry", "open baseline", __LINE__);
+	set_short_retry(queue, 1, 1);
+	for (i = 0; i < SWEEP_RETRY_OPS; i++) {
+		if (ops[i].is_flush != 0) {
+			wb_storage_queue_flush(queue);
+			if (i == 39U) {
+				wb_crash_store_fail_rate(store, 0, 0, 0);
+				sleep_ms(15);
+				wb_storage_queue_flush(queue);
+				wb_crash_store_fail_rate(store, 40U, UINT64_C(0x8877665544332211), EIO);
+			}
+		} else if (ops[i].is_remove != 0) {
+			error = wb_storage_queue_remove(queue, ops[i].space, ops[i].key);
+			check_cond(error == 0, "power_loss_retry", "baseline remove", __LINE__);
+		} else {
+			error = wb_storage_queue_write(queue, ops[i].space, ops[i].key, ops[i].value, strlen(ops[i].value));
+			check_cond(error == 0, "power_loss_retry", "baseline write", __LINE__);
+		}
+	}
+	wb_crash_store_fail_rate(store, 0, 0, 0);
+	wb_storage_queue_close(queue);
+	total_attempts = wb_crash_store_attempts(store);
+	wb_crash_store_destroy(store);
+	check_cond(total_attempts > 60U, "power_loss_retry", "baseline executed attempts with retries", __LINE__);
+
+	/* Sweeps every stop index N = 0..total_attempts while transient failures and retries occur. */
+	for (stop_n = 0; stop_n <= total_attempts; stop_n++) {
+		store = NULL;
+		queue = NULL;
+		check_cond(wb_crash_store_create(&store) == 0, "power_loss_retry", "create store", __LINE__);
+		wb_crash_store_stop_at(store, stop_n);
+		wb_crash_store_fail_rate(store, 40U, UINT64_C(0x1122334455667788), EIO);
+		check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+		    "power_loss_retry", "open queue", __LINE__);
+		set_short_retry(queue, 1, 1);
+
+		drained_flush0 = 0;
+		for (i = 0; i < SWEEP_RETRY_OPS; i++) {
+			if (ops[i].is_flush != 0) {
+				wb_storage_queue_flush(queue);
+				if (i == 39U) {
+					/* Recovers the disk and lets all user retries from ops 0..38 complete before re-injecting failures. */
+					wb_crash_store_fail_rate(store, 0, 0, 0);
+					for (wait_loops = 0; wait_loops < 200U; wait_loops++) {
+						if (wb_crash_store_stopped(store) != 0)
+							break;
+						all_match = 1;
+						for (k = 0; k < SWEEP_COOKIES + SWEEP_LOCAL; k++) {
+							if (k < SWEEP_COOKIES) {
+								space = BROWSER_STORAGE_COOKIES;
+								snprintf(key, sizeof(key), "c%02x", k);
+							} else {
+								space = BROWSER_STORAGE_LOCAL;
+								snprintf(key, sizeof(key), "a%02x", k - SWEEP_COOKIES);
+							}
+							got = NULL;
+							got_length = 0;
+							found = 0;
+							(void)wb_crash_store_get(store, space, key, &got, &got_length, &found);
+							if (flush0_state[k] < 0) {
+								if (found != 0)
+									all_match = 0;
+							} else {
+								step = -1;
+								if (found == 0 || !parse_step_value(got, got_length, &step) ||
+								    step != flush0_state[k])
+									all_match = 0;
+							}
+							free(got);
+							if (all_match == 0)
+								break;
+						}
+						if (all_match != 0) {
+							wb_storage_queue_flush(queue);
+							if (wb_crash_store_stopped(store) == 0)
+								drained_flush0 = 1;
+							break;
+						}
+						sleep_ms(2);
+					}
+					wb_crash_store_fail_rate(store, 40U, UINT64_C(0x8877665544332211), EIO);
+				}
+			} else if (ops[i].is_remove != 0) {
+				error = wb_storage_queue_remove(queue, ops[i].space, ops[i].key);
+				check_cond(error == 0, "power_loss_retry", "sweep remove", __LINE__);
+			} else {
+				error = wb_storage_queue_write(queue, ops[i].space, ops[i].key, ops[i].value, strlen(ops[i].value));
+				check_cond(error == 0, "power_loss_retry", "sweep write", __LINE__);
+			}
+		}
+		wb_storage_queue_close(queue);
+
+		/* Verifies every key holds a valid written value and respects the post-recovery FLUSH barrier. */
+		for (k = 0; k < SWEEP_KEYS; k++) {
+			if (k < SWEEP_COOKIES) {
+				space = BROWSER_STORAGE_COOKIES;
+				snprintf(key, sizeof(key), "c%02x", k);
+			} else if (k < SWEEP_COOKIES + SWEEP_LOCAL) {
+				space = BROWSER_STORAGE_LOCAL;
+				snprintf(key, sizeof(key), "a%02x", k - SWEEP_COOKIES);
+			} else {
+				space = BROWSER_STORAGE_CACHE;
+				snprintf(key, sizeof(key), "d%02x", k - SWEEP_COOKIES - SWEEP_LOCAL);
+			}
+
+			got = NULL;
+			got_length = 0;
+			found = 0;
+			(void)wb_crash_store_get(store, space, key, &got, &got_length, &found);
+			if (found != 0) {
+				step = -1;
+				check_cond(parse_step_value(got, got_length, &step) &&
+				    step >= 0 && step < (int)SWEEP_RETRY_OPS &&
+				    ops[step].is_flush == 0 && ops[step].is_remove == 0 &&
+				    ops[step].key_index == k,
+				    "power_loss_retry", "stored value belongs to this key", __LINE__);
+				if (drained_flush0 != 0 && k < SWEEP_COOKIES + SWEEP_LOCAL) {
+					if (flush0_state[k] >= 0) {
+						check_cond(step >= flush0_state[k],
+						    "power_loss_retry", "user key did not revert before recovered FLUSH", __LINE__);
+					} else {
+						check_cond(step > 39,
+						    "power_loss_retry", "deleted user key did not resurrect from before recovered FLUSH", __LINE__);
+					}
+				}
+			} else if (drained_flush0 != 0 && k < SWEEP_COOKIES + SWEEP_LOCAL && flush0_state[k] >= 0) {
+				had_remove_after = 0;
+				for (i = 40U; i < SWEEP_RETRY_OPS; i++) {
+					if (ops[i].is_flush == 0 && ops[i].is_remove != 0 && ops[i].key_index == k) {
+						had_remove_after = 1;
+						break;
+					}
+				}
+				check_cond(had_remove_after != 0,
+				    "power_loss_retry", "user key present at recovered FLUSH was not lost", __LINE__);
+			}
+			free(got);
+		}
+		wb_crash_store_destroy(store);
+		if (test_failures != before_failures)
+			break;
+	}
+
+	return test_failures == before_failures ? 0 : 1;
+}
+
+/*
+ * Exercises every path that adds and removes pending bytes and items (normal
+ * writes, write merges, retries dropped on enqueue, retries dropped on dequeue
+ * behind a waiter, and retries succeeding automatically), then proves the queue
+ * refills to the exact 48 MiB / 128 MiB byte caps and 49,152 / 65,536 item caps.
+ */
+static int
+test_accounting_refill(void)
+{
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	struct waiter_job job;
+	pthread_t thread;
+	unsigned char *chunk;
+	char key[16];
+	size_t attempts_before;
+	size_t completed_before;
+	unsigned i;
+	int created;
+	int before_failures;
+	int error;
+
+	/* Allocates one 8 MiB payload reused across all phases. */
+	before_failures = test_failures;
+	chunk = malloc(8UL * 1024UL * 1024UL);
+	check_cond(chunk != NULL, "accounting_refill", "allocate 8 MiB chunk", __LINE__);
+	if (chunk == NULL)
+		return 1;
+	memset(chunk, 'A', 8UL * 1024UL * 1024UL);
+
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "accounting_refill", "create store", __LINE__);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "accounting_refill", "open queue", __LINE__);
+
+	/* Phase 1: normal cache writes, normal user writes, and an in-queue write merge. */
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", NULL, 0) == 0,
+	    "accounting_refill", "phase 1 gate", __LINE__);
+	wb_crash_store_wait_entered(store, 1U);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "cache write c1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", chunk, 2UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "cache merge c1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "u1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "user write u1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "u1", chunk, 1UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "user merge u1", __LINE__);
+	wb_crash_store_set_gate(store, 0);
+	wb_storage_queue_flush(queue);
+
+	/* Phase 2: failed retries dropped immediately in queue_add (write, remove, clear). */
+	wb_crash_store_fail_always(store, EIO);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "r1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "fail r1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "r2", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "fail r2", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "r3", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "fail r3", __LINE__);
+	wb_storage_queue_flush(queue);
+	wb_crash_store_fail_always(store, 0);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "r1", "x", 1) == 0,
+	    "accounting_refill", "drop retry r1 on enqueue", __LINE__);
+	check_cond(wb_storage_queue_remove(queue, BROWSER_STORAGE_LOCAL, "r2") == 0,
+	    "accounting_refill", "drop retry r2 on enqueue", __LINE__);
+	check_cond(wb_storage_queue_clear(queue, BROWSER_STORAGE_LOCAL) == 0,
+	    "accounting_refill", "drop retry r3 on enqueue clear", __LINE__);
+	wb_storage_queue_flush(queue);
+
+	/* Phase 3: failed retries dropped on dequeue in queue_thread_main while a waiter is pending. */
+	wb_crash_store_fail_always(store, EIO);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "w1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "fail w1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "w2", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "fail w2", __LINE__);
+	wb_storage_queue_flush(queue);
+
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", NULL, 0) == 0,
+	    "accounting_refill", "phase 3 gate", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+
+	memset(&job, 0, sizeof(job));
+	job.queue = queue;
+	job.is_list = 0;
+	job.space = BROWSER_STORAGE_COOKIES;
+	job.key = "w1";
+	pthread_mutex_init(&job.lock, NULL);
+	pthread_cond_init(&job.ready, NULL);
+	created = pthread_create(&thread, NULL, waiter_thread_main, &job);
+	check_cond(created == 0, "accounting_refill", "start waiter thread", __LINE__);
+	if (created == 0) {
+		pthread_mutex_lock(&job.lock);
+
+		while (job.started == 0)
+			pthread_cond_wait(&job.ready, &job.lock);
+
+		pthread_mutex_unlock(&job.lock);
+		sleep_ms(30);
+	}
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "w1", "y", 1) == 0,
+	    "accounting_refill", "drop retry w1 on dequeue", __LINE__);
+	check_cond(wb_storage_queue_clear(queue, BROWSER_STORAGE_LOCAL) == 0,
+	    "accounting_refill", "drop retry w2 on dequeue clear", __LINE__);
+	wb_crash_store_fail_always(store, 0);
+	wb_crash_store_set_gate(store, 0);
+	if (created == 0)
+		pthread_join(thread, NULL);
+	pthread_cond_destroy(&job.ready);
+	pthread_mutex_destroy(&job.lock);
+	wb_storage_queue_flush(queue);
+
+	/* Phase 4: retry succeeds automatically after a single failure. */
+	set_short_retry(queue, 5, 10);
+	attempts_before = wb_crash_store_attempts(store);
+	completed_before = wb_crash_store_completed(store);
+	wb_crash_store_fail_at(store, attempts_before, 1, EIO);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "t1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	    "accounting_refill", "single-fail write t1", __LINE__);
+	wb_storage_queue_flush(queue);
+	wb_crash_store_wait_completed(store, completed_before + 1U, 1500);
+	wb_storage_queue_flush(queue);
+
+	/* Check 1: byte counters returned to 0 -> cache accepts full 48 MiB and user accepts full 80 MiB more (128 MiB total). */
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "00", NULL, 0) == 0,
+	    "accounting_refill", "byte refill gate", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+
+	for (i = 0; i < 6U; i++) {
+		snprintf(key, sizeof(key), "bc%u", i);
+		error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, key, chunk, 8UL * 1024UL * 1024UL);
+		check_cond(error == 0, "accounting_refill", "cache accepts full 48 MiB after drain", __LINE__);
+	}
+	error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "bc9", chunk, 1U);
+	check_cond(error == EAGAIN, "accounting_refill", "1 byte past 48 MiB cache cap returns EAGAIN", __LINE__);
+
+	for (i = 0; i < 10U; i++) {
+		snprintf(key, sizeof(key), "bu%u", i);
+		error = wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, key, chunk, 8UL * 1024UL * 1024UL);
+		check_cond(error == 0, "accounting_refill", "user accepts remaining 80 MiB up to 128 MiB", __LINE__);
+	}
+	error = wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "bu99", chunk, 1U);
+	check_cond(error == EAGAIN, "accounting_refill", "1 byte past 128 MiB total cap returns EAGAIN", __LINE__);
+
+	wb_crash_store_set_gate(store, 0);
+	wb_storage_queue_flush(queue);
+
+	/* Check 2: item counters returned to 0 -> cache accepts 49,152 items and user accepts 16,384 more (65,536 total). */
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_remove(queue, BROWSER_STORAGE_CACHE, "00") == 0,
+	    "accounting_refill", "item refill gate", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+
+	error = 0;
+	for (i = 0; i < 49151U; i++) {
+		snprintf(key, sizeof(key), "c%x", i);
+		error = wb_storage_queue_remove(queue, BROWSER_STORAGE_CACHE, key);
+		if (error != 0)
+			break;
+	}
+	check_cond(i == 49151U && error == 0,
+	    "accounting_refill", "cache accepts all 49,152 items after drain", __LINE__);
+	error = wb_storage_queue_remove(queue, BROWSER_STORAGE_CACHE, "cfffff");
+	check_cond(error == EAGAIN, "accounting_refill", "49,153rd cache item returns EAGAIN", __LINE__);
+
+	error = 0;
+	for (i = 0; i < 16384U; i++) {
+		snprintf(key, sizeof(key), "a%x", i);
+		error = wb_storage_queue_remove(queue, BROWSER_STORAGE_COOKIES, key);
+		if (error != 0)
+			break;
+	}
+	check_cond(i == 16384U && error == 0,
+	    "accounting_refill", "user accepts remaining 16,384 items up to 65,536 total", __LINE__);
+	error = wb_storage_queue_remove(queue, BROWSER_STORAGE_COOKIES, "afffff");
+	check_cond(error == EAGAIN, "accounting_refill", "65,537th total item returns EAGAIN", __LINE__);
+
+	wb_crash_store_set_gate(store, 0);
+	wb_storage_queue_close(queue);
+	wb_crash_store_destroy(store);
+	free(chunk);
+
+	return test_failures == before_failures ? 0 : 1;
+}
+
+/*
+ * Verifies retry execution priority:
+ *   1. On close, once active user requests finish, pending failed user retries
+ *      run ahead of queued HTTP cache writes.
+ *   2. During normal operation, due retries run ahead of queued HTTP cache writes.
+ *   3. On close with a still-failing backend, retries run once ahead of cache
+ *      and close finishes promptly without sleeping.
+ */
+static int
+test_close_retry_order(void)
+{
+	struct wb_crash_store *store;
+	struct wb_storage_queue *queue;
+	struct close_job job;
+	pthread_t thread;
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	char expected[16];
+	char kind;
+	unsigned space;
+	size_t attempts_before;
+	size_t log_count;
+	size_t idx;
+	size_t pos_c0;
+	size_t pos_c1;
+	size_t pos_u1;
+	size_t pos_u2;
+	size_t pos_u3;
+	size_t pos_r1;
+	size_t f1_count;
+	size_t pos_f1_second;
+	unsigned i;
+	int created;
+	int before_failures;
+
+	/* Part 1: on close, pending retries (u1, u2) run after active user u3 and ahead of cache c1..c5. */
+	before_failures = test_failures;
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "close_retry_order", "create store 1", __LINE__);
+	wb_crash_store_enable_log(store, 1);
+	wb_crash_store_fail_always(store, EIO);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "close_retry_order", "open queue 1", __LINE__);
+
+	/* Fails u1 and u2 onto retry_head with default 5-second backoff (not due). */
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a1", "v1", 2) == 0,
+	    "close_retry_order", "write failing a1", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "a2", "v2", 2) == 0,
+	    "close_retry_order", "write failing a2", __LINE__);
+	wb_storage_queue_flush(queue);
+
+	/* Recovers backend, gates on cache c0, queues c1..c5 and active user a3, then starts close. */
+	wb_crash_store_fail_always(store, 0);
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c0", "0", 1) == 0,
+	    "close_retry_order", "queue gate c0", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+
+	for (i = 1U; i <= 5U; i++) {
+		snprintf(expected, sizeof(expected), "c%u", i);
+		check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, expected, "x", 1) == 0,
+		    "close_retry_order", "queue cache", __LINE__);
+	}
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "a3", "v3", 2) == 0,
+	    "close_retry_order", "queue active a3", __LINE__);
+
+	memset(&job, 0, sizeof(job));
+	job.queue = queue;
+	pthread_mutex_init(&job.lock, NULL);
+	pthread_cond_init(&job.ready, NULL);
+	created = pthread_create(&thread, NULL, close_thread_main, &job);
+	check_cond(created == 0, "close_retry_order", "start close thread 1", __LINE__);
+	if (created == 0) {
+		pthread_mutex_lock(&job.lock);
+
+		while (job.started == 0)
+			pthread_cond_wait(&job.ready, &job.lock);
+
+		pthread_mutex_unlock(&job.lock);
+		sleep_ms(30);
+	}
+
+	wb_crash_store_set_gate(store, 0);
+	if (created == 0)
+		pthread_join(thread, NULL);
+	pthread_cond_destroy(&job.ready);
+	pthread_mutex_destroy(&job.lock);
+	check_cond(job.elapsed_ms < 1000U, "close_retry_order", "close did not wait for 5s timer", __LINE__);
+
+	/* Locates the post-c0 log positions of a3, retry a1/a2, and cache c1. */
+	pos_c0 = 999U;
+	pos_c1 = 999U;
+	pos_u1 = 999U;
+	pos_u2 = 999U;
+	pos_u3 = 999U;
+	log_count = wb_crash_store_log_count(store);
+	for (idx = 0; idx < log_count; idx++) {
+		if (!wb_crash_store_log_entry(store, idx, &kind, &space, key, sizeof(key)))
+			continue;
+		if (kind != 'W')
+			continue;
+		if (strcmp(key, "c0") == 0)
+			pos_c0 = idx;
+		else if (strcmp(key, "c1") == 0 && pos_c1 == 999U)
+			pos_c1 = idx;
+		else if (strcmp(key, "a3") == 0)
+			pos_u3 = idx;
+		else if (pos_c0 != 999U && strcmp(key, "a1") == 0)
+			pos_u1 = idx;
+		else if (pos_c0 != 999U && strcmp(key, "a2") == 0)
+			pos_u2 = idx;
+	}
+	check_cond(pos_c0 < pos_u3 && pos_u3 < pos_u1 && pos_u1 < pos_u2 && pos_u2 < pos_c1,
+	    "close_retry_order", "close ran a3, then retries a1/a2, ahead of queued cache c1..c5", __LINE__);
+	wb_crash_store_destroy(store);
+
+	/* Part 2: during normal operation, a due retry runs ahead of queued cache c1..c5. */
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "close_retry_order", "create store 2", __LINE__);
+	wb_crash_store_enable_log(store, 1);
+	wb_crash_store_fail_always(store, EIO);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "close_retry_order", "open queue 2", __LINE__);
+	set_short_retry(queue, 15, 60);
+
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "b1", "v1", 2) == 0,
+	    "close_retry_order", "write failing b1", __LINE__);
+	wb_storage_queue_flush(queue);
+
+	wb_crash_store_fail_always(store, 0);
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c0", "0", 1) == 0,
+	    "close_retry_order", "queue gate c0 (normal)", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+
+	for (i = 1U; i <= 5U; i++) {
+		snprintf(expected, sizeof(expected), "c%u", i);
+		check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, expected, "x", 1) == 0,
+		    "close_retry_order", "queue cache (normal)", __LINE__);
+	}
+
+	/* Waits while gated so b1's retry timer is due before c0 finishes. */
+	sleep_ms(30);
+	wb_crash_store_set_gate(store, 0);
+	wb_storage_queue_flush(queue);
+	wb_storage_queue_close(queue);
+
+	pos_c0 = 999U;
+	pos_c1 = 999U;
+	pos_r1 = 999U;
+	log_count = wb_crash_store_log_count(store);
+	for (idx = 0; idx < log_count; idx++) {
+		if (!wb_crash_store_log_entry(store, idx, &kind, &space, key, sizeof(key)))
+			continue;
+		if (kind != 'W')
+			continue;
+		if (strcmp(key, "c0") == 0)
+			pos_c0 = idx;
+		else if (strcmp(key, "c1") == 0 && pos_c1 == 999U)
+			pos_c1 = idx;
+		else if (pos_c0 != 999U && strcmp(key, "b1") == 0 && pos_r1 == 999U)
+			pos_r1 = idx;
+	}
+	check_cond(pos_c0 < pos_r1 && pos_r1 < pos_c1,
+	    "close_retry_order", "due retry b1 ran ahead of queued cache c1..c5", __LINE__);
+	wb_crash_store_destroy(store);
+
+	/* Part 3: on close while backend stays failing, retry runs once ahead of cache and returns promptly. */
+	store = NULL;
+	queue = NULL;
+	check_cond(wb_crash_store_create(&store) == 0, "close_retry_order", "create store 3", __LINE__);
+	wb_crash_store_enable_log(store, 1);
+	wb_crash_store_fail_always(store, EIO);
+	check_cond(wb_storage_queue_open(wb_crash_store_calls(), store, &queue) == 0,
+	    "close_retry_order", "open queue 3", __LINE__);
+
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "f1", "v1", 2) == 0,
+	    "close_retry_order", "write failing f1", __LINE__);
+	wb_storage_queue_flush(queue);
+
+	attempts_before = wb_crash_store_attempts(store);
+	wb_crash_store_set_gate(store, 1);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c0", "0", 1) == 0,
+	    "close_retry_order", "queue gate c0 (still failing)", __LINE__);
+	wb_crash_store_wait_entered(store, attempts_before + 1U);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", "x", 1) == 0,
+	    "close_retry_order", "queue c1 (still failing)", __LINE__);
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c2", "x", 1) == 0,
+	    "close_retry_order", "queue c2 (still failing)", __LINE__);
+
+	memset(&job, 0, sizeof(job));
+	job.queue = queue;
+	pthread_mutex_init(&job.lock, NULL);
+	pthread_cond_init(&job.ready, NULL);
+	created = pthread_create(&thread, NULL, close_thread_main, &job);
+	check_cond(created == 0, "close_retry_order", "start close thread 3", __LINE__);
+	if (created == 0) {
+		pthread_mutex_lock(&job.lock);
+
+		while (job.started == 0)
+			pthread_cond_wait(&job.ready, &job.lock);
+
+		pthread_mutex_unlock(&job.lock);
+		sleep_ms(30);
+	}
+
+	wb_crash_store_set_gate(store, 0);
+	if (created == 0)
+		pthread_join(thread, NULL);
+	pthread_cond_destroy(&job.ready);
+	pthread_mutex_destroy(&job.lock);
+	check_cond(job.elapsed_ms < 1000U, "close_retry_order", "still-failing close returned promptly", __LINE__);
+
+	pos_c0 = 999U;
+	pos_c1 = 999U;
+	pos_f1_second = 999U;
+	f1_count = 0;
+	log_count = wb_crash_store_log_count(store);
+	for (idx = 0; idx < log_count; idx++) {
+		if (!wb_crash_store_log_entry(store, idx, &kind, &space, key, sizeof(key)))
+			continue;
+		if (kind != 'W')
+			continue;
+		if (strcmp(key, "c0") == 0)
+			pos_c0 = idx;
+		else if (strcmp(key, "c1") == 0 && pos_c1 == 999U)
+			pos_c1 = idx;
+		else if (strcmp(key, "f1") == 0) {
+			f1_count++;
+			if (pos_c0 != 999U)
+				pos_f1_second = idx;
+		}
+	}
+	check_cond(f1_count == 2U && pos_c0 < pos_f1_second && pos_f1_second < pos_c1,
+	    "close_retry_order", "still-failing retry tried once ahead of cache and stopped", __LINE__);
+	wb_crash_store_destroy(store);
+
 	return test_failures == before_failures ? 0 : 1;
 }

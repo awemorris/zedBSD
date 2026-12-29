@@ -5,7 +5,10 @@
 #      persist all values to the next run.
 #   2. Unreadable (mode 000) cookie and localStorage files are not deleted or
 #      overwritten with empty data; when readability returns, localStorage
-#      merges existing disk keys with keys written in memory.
+#      merges existing disk keys with keys written in memory (including a page
+#      that calls setItem only once before clean exit, and a read-only refresh
+#      after five seconds), and deleting or replacing an unreadable cookie
+#      with a session cookie removes its disk record so it does not return.
 #   3. Slow disk throttling (RATE=10 and RATE=30, 40 cache responses, 2M char
 #      localStorage) keeps the new localStorage value and does not evict
 #      already-written HTTP cache responses.
@@ -407,6 +410,181 @@ def test_mode000_preserved():
         srv.server_close()
 
 
+# Test 2b: Single setItem while localStorage is mode 000 persists on clean exit after recovery,
+# and storage_area_of refreshes an unread area on getItem after 5 seconds.
+def test_mode000_local_single_set():
+    if os.geteuid() == 0:
+        print("SKIP mode000_local_single_set: running as root")
+        return
+
+    home = os.path.join(WORK, "home-m000-single")
+    store_root = os.path.join(home, "data", "keiland", "browser")
+    told = []
+    ev = threading.Event()
+    init_page = (
+        b"<!doctype html><script>"
+        b"localStorage.setItem('oldk','oldv');"
+        b"fetch('/told?init');"
+        b"</script>"
+    )
+    single_page = (
+        b"<!doctype html><script>"
+        b"localStorage.setItem('only1','val1');"
+        b"fetch('/told?single');"
+        b"</script>"
+    )
+    refresh_page = (
+        b"<!doctype html><script>"
+        b"localStorage.setItem('rkey','rval');"
+        b"fetch('/told?rset').then(function(){"
+        b"  setTimeout(function(){"
+        b"    fetch('/told?rgot:' + localStorage.getItem('oldk') + '|' + localStorage.getItem('rkey'));"
+        b"  }, 5600);"
+        b"});"
+        b"</script>"
+    )
+    check_page = (
+        b"<!doctype html><script>"
+        b"fetch('/told?'+encodeURIComponent('old='+localStorage.getItem('oldk')+'|only1='+localStorage.getItem('only1')+'|rkey='+localStorage.getItem('rkey')));"
+        b"</script>"
+    )
+    srv = start_server({
+        "/init": (init_page, "text/html", "no-store"),
+        "/single": (single_page, "text/html", "no-store"),
+        "/refresh": (refresh_page, "text/html", "no-store"),
+        "/check": (check_page, "text/html", "no-store"),
+    }, told, ev)
+    port = srv.server_port
+    ls_files = []
+    try:
+        rc1, _ = run_browser(home, "m000-s-init", f"http://127.0.0.1:{port}/init", 1500)
+        ldir = os.path.join(store_root, "local-storage")
+        ls_files = [os.path.join(ldir, x) for x in os.listdir(ldir)] if os.path.isdir(ldir) else []
+        if not (rc1 == 0 and len(ls_files) == 1):
+            check(False, "mode000_local_single_set", f"setup failed rc1={rc1} files={len(ls_files)}")
+            return
+
+        # Single setItem while unreadable, disk recovers before 5s throttle, then clean exit.
+        for f in ls_files:
+            os.chmod(f, 0o000)
+        told.clear()
+        ev.clear()
+
+        def restore_single():
+            ev.wait(timeout=20)
+            time.sleep(0.5)
+            for f in ls_files:
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+
+        rc2, _ = run_browser(home, "m000-s-set", f"http://127.0.0.1:{port}/single", 1500, on_running=restore_single)
+        told.clear()
+        rc3, _ = run_browser(home, "m000-s-check", f"http://127.0.0.1:{port}/check", 1500)
+        ans = told[-1] if told else ""
+        ok_single = (rc2 == 0 and rc3 == 0 and "old=oldv" in ans and "only1=val1" in ans)
+        check(ok_single, "mode000_local_single_set", f"rc2={rc2} rc3={rc3} readback={ans!r}")
+
+        # Refresh on getItem after 5s once readable again (without a second setItem).
+        for f in ls_files:
+            os.chmod(f, 0o000)
+        told.clear()
+        ev.clear()
+
+        def restore_refresh():
+            ev.wait(timeout=20)
+            for f in ls_files:
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+
+        rc4, _ = run_browser(home, "m000-s-refresh", f"http://127.0.0.1:{port}/refresh", 7000, on_running=restore_refresh)
+        seen = told[-1] if told else ""
+        told.clear()
+        rc5, _ = run_browser(home, "m000-s-check2", f"http://127.0.0.1:{port}/check", 1500)
+        ans2 = told[-1] if told else ""
+        ok_refresh = (rc4 == 0 and rc5 == 0 and seen == "rgot:oldv|rval" and "old=oldv" in ans2 and "rkey=rval" in ans2)
+        check(ok_refresh, "mode000_local_get_refresh", f"rc4={rc4} rc5={rc5} seen={seen!r} readback={ans2!r}")
+    finally:
+        for f in ls_files:
+            if os.path.exists(f):
+                os.chmod(f, 0o600)
+        srv.shutdown()
+        srv.server_close()
+
+
+# Test 2c: Deleting or replacing an unreadable startup cookie with a session cookie
+# removes its disk record so the old persistent value does not return on next startup.
+def test_mode000_cookie_remove_and_session():
+    if os.geteuid() == 0:
+        print("SKIP mode000_cookie_remove_and_session: running as root")
+        return
+
+    for case_name, mut_path, mut_script, expect_live in (
+        ("mode000_cookie_delete", "/del",
+         b"<!doctype html><script>document.cookie='keep=; max-age=0';fetch('/told?done');</script>",
+         None),
+        ("mode000_cookie_session", "/sess",
+         b"<!doctype html><script>document.cookie='keep=temp';fetch('/told?'+encodeURIComponent('live='+document.cookie));</script>",
+         "keep=temp"),
+    ):
+        home = os.path.join(WORK, "home-" + case_name)
+        store_root = os.path.join(home, "data", "keiland", "browser")
+        told = []
+        ev = threading.Event()
+        init_page = (
+            b"<!doctype html><script>"
+            b"document.cookie='keep=orig; max-age=3600';"
+            b"fetch('/told?init');"
+            b"</script>"
+        )
+        check_page = (
+            b"<!doctype html><script>"
+            b"fetch('/told?'+encodeURIComponent('c='+document.cookie));"
+            b"</script>"
+        )
+        srv = start_server({
+            "/init": (init_page, "text/html", "no-store"),
+            mut_path: (mut_script, "text/html", "no-store"),
+            "/check": (check_page, "text/html", "no-store"),
+        }, told, ev)
+        port = srv.server_port
+        cfiles = []
+        try:
+            rc1, _ = run_browser(home, case_name + "-init", f"http://127.0.0.1:{port}/init", 1500)
+            cdir = os.path.join(store_root, "cookies")
+            cfiles = [os.path.join(cdir, x) for x in os.listdir(cdir)] if os.path.isdir(cdir) else []
+            if not (rc1 == 0 and len(cfiles) == 1):
+                check(False, case_name, f"setup failed rc1={rc1} files={len(cfiles)}")
+                continue
+
+            for f in cfiles:
+                os.chmod(f, 0o000)
+            told.clear()
+            ev.clear()
+
+            def restore_cfiles():
+                ev.wait(timeout=20)
+                time.sleep(0.5)
+                for f in cfiles:
+                    if os.path.exists(f):
+                        os.chmod(f, 0o600)
+
+            rc2, _ = run_browser(home, case_name + "-mut", f"http://127.0.0.1:{port}{mut_path}", 1500, on_running=restore_cfiles)
+            live = told[-1] if told else ""
+            told.clear()
+            rc3, _ = run_browser(home, case_name + "-check", f"http://127.0.0.1:{port}/check", 1500)
+            ans = told[-1] if told else ""
+            ok = (rc2 == 0 and rc3 == 0 and "keep=" not in ans)
+            if expect_live is not None:
+                ok = ok and (expect_live in live)
+            check(ok, case_name, f"rc2={rc2} rc3={rc3} live={live!r} readback={ans!r}")
+        finally:
+            for f in cfiles:
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+            srv.shutdown()
+            srv.server_close()
+
+
 # Test 3: Slow disk (RATE=10 and RATE=30) with LS=2000000 NN=40 keeps new value and preserves cache files.
 def preload_with_asan(slow_so):
     try:
@@ -484,6 +662,8 @@ def test_slow_disk(rate):
 
 test_unwritable_dir()
 test_mode000_preserved()
+test_mode000_local_single_set()
+test_mode000_cookie_remove_and_session()
 test_slow_disk(10)
 test_slow_disk(30)
 
