@@ -1650,7 +1650,13 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_INSERT_TEXT &&
 	    command != BIND_CLIPBOARD_INSERT_HTML &&
 	    command != BIND_CLIPBOARD_UNDO &&
-	    command != BIND_CLIPBOARD_REDO)
+	    command != BIND_CLIPBOARD_REDO &&
+	    command != BIND_CLIPBOARD_BOLD &&
+	    command != BIND_CLIPBOARD_ITALIC &&
+	    command != BIND_CLIPBOARD_UNDERLINE &&
+	    command != BIND_CLIPBOARD_STRIKE &&
+	    command != BIND_CLIPBOARD_PARAGRAPH &&
+	    command != BIND_CLIPBOARD_LINE_BREAK)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -1733,7 +1739,13 @@ clipboard_selected(
 		   command != BIND_CLIPBOARD_INSERT_TEXT &&
 		   command != BIND_CLIPBOARD_INSERT_HTML &&
 		   command != BIND_CLIPBOARD_UNDO &&
-		   command != BIND_CLIPBOARD_REDO) {
+		   command != BIND_CLIPBOARD_REDO &&
+		   command != BIND_CLIPBOARD_BOLD &&
+		   command != BIND_CLIPBOARD_ITALIC &&
+		   command != BIND_CLIPBOARD_UNDERLINE &&
+		   command != BIND_CLIPBOARD_STRIKE &&
+		   command != BIND_CLIPBOARD_PARAGRAPH &&
+		   command != BIND_CLIPBOARD_LINE_BREAK) {
 		return 0;
 	}
 
