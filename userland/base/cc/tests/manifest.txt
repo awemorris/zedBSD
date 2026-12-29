@@ -30,6 +30,7 @@ cg/cg_main.c
 cg/cg_mir.c
 cg/cg_pair.c
 cg/cg_ra.c
+cg/cg_width.c
 cpp.1
 cpp/pp.h
 cpp/pp_dir.c
@@ -486,6 +487,7 @@ tests/unit/test_cg_main.c
 tests/unit/test_cg_mir.c
 tests/unit/test_cg_pair.c
 tests/unit/test_cg_ra.c
+tests/unit/test_cg_width.c
 tests/unit/test_driver.c
 tests/unit/test_driver_omp.c
 tests/unit/test_elfdump.c

@@ -5062,6 +5062,71 @@ test_lower_wide_copy(void)
 	fixture_close(&fx);
 }
 
+/* Checks drop-extend: redundant zext/sext become 8-byte copies, while boundary sext stays. */
+static void
+test_lower_drop_extend(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = icmp.slt.i32 v1, 10",
+		"  v4 = zext.i64.i32 v3",
+		"  v5 = trunc.i8.i64 v4",
+		"  v6 = sext.i64.i8 v5",
+		"  v7 = and.i64 v2, 255",
+		"  v8 = trunc.i8.i64 v7",
+		"  v9 = sext.i64.i8 v8",
+		"  v10 = add.i64 v4, v6",
+		"  v11 = add.i64 v10, v9",
+		"  ret v11",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	unsigned movzx_count;
+	unsigned movsx_count;
+	unsigned zext32_count;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t inst_number;
+	int status;
+
+	/* With drop-extend and wide-copy: v4 and v6 drop, while v9 (8 bits > 7) keeps movsbq. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			movzx_count = 0;
+			movsx_count = 0;
+			zext32_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == X64_MOVZX)
+					movzx_count++;
+				else if (inst->opcode == X64_MOVSX)
+					movsx_count++;
+				else if (inst->opcode == X64_ZEXT32)
+					zext32_count++;
+			}
+
+			/* Only icmp's SETCC+MOVZX remains; zext.i64.i32 and sext(v5) are gone, sext(v8) keeps movsbq. */
+			CHECK_U64(movzx_count, 1);
+			CHECK_U64(zext32_count, 0);
+			CHECK_U64(movsx_count, 1);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5118,6 +5183,7 @@ main(void)
 	test_lower_mulh();
 	test_lower_asm();
 	test_lower_wide_copy();
+	test_lower_drop_extend();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

@@ -5028,6 +5028,65 @@ test_a64_lower_asm_no_register(void)
 	fixture_close(&fx);
 }
 
+/* Checks drop-extend: redundant zext/sext become 8-byte copies, while boundary sext stays. */
+static void
+test_a64_lower_drop_extend(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = icmp.slt.i32 v1, 10",
+		"  v4 = zext.i64.i32 v3",
+		"  v5 = trunc.i8.i64 v4",
+		"  v6 = sext.i64.i8 v5",
+		"  v7 = and.i64 v2, 255",
+		"  v8 = trunc.i8.i64 v7",
+		"  v9 = sext.i64.i8 v8",
+		"  v10 = add.i64 v4, v6",
+		"  v11 = add.i64 v10, v9",
+		"  ret v11",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	unsigned uxtw_count;
+	unsigned sxtb_count;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t inst_number;
+	int status;
+
+	/* With drop-extend and wide-copy: v4 and v6 drop, while v9 (8 bits > 7) keeps sxtb. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			uxtw_count = 0;
+			sxtb_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == A64_UXTW)
+					uxtw_count++;
+				else if (inst->opcode == A64_SXTB)
+					sxtb_count++;
+			}
+
+			CHECK_U64(uxtw_count, 0);
+			CHECK_U64(sxtb_count, 1);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks every ir opcode covered: every operation has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
@@ -5246,6 +5305,7 @@ main(void)
 	test_a64_lower_retaddr();
 	test_a64_lower_mulh();
 	test_a64_lower_wide_copy();
+	test_a64_lower_drop_extend();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

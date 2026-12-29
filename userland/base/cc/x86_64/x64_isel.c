@@ -26,6 +26,7 @@
  * the machine register; the size of an operand is the width of the access.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -354,6 +355,7 @@ x64_lower_function(
 	struct zc_diag *diag)
 {
 	struct x64_isel isel;
+	struct cg_width_rules width_rules;
 	unsigned long errors_before;
 	uint32_t block_count;
 	uint32_t block_number;
@@ -381,6 +383,16 @@ x64_lower_function(
 	x64_count_uses(&isel);
 	x64_map_registers(&isel);
 
+	/* Computes bit widths when drop-extend is active. */
+	if ((func->passes & IR_PASS_DROP_EXTEND) != 0) {
+		width_rules.load_bits_8 = 64;
+		width_rules.load_bits_16 = 64;
+		width_rules.load_bits_32 = 32;
+		width_rules.narrow_bits = 32;
+		width_rules.subword_bits = 64;
+		isel.vreg_widths = cg_width_compute(func, &width_rules);
+	}
+
 	/* Creates the entry block and then one block for each IR block, so that IR block n is block n + 1. */
 	cg_block_new(out);
 	isel.block_base = 1;
@@ -399,6 +411,9 @@ x64_lower_function(
 	     block_number < block_count;
 	     block_number++)
 		x64_lower_block(&isel, ir_block_at(func, block_number));
+
+	free(isel.vreg_widths);
+	isel.vreg_widths = NULL;
 
 	/* Reports a function that had a form this lowering cannot do. */
 	if (diag->error_count != errors_before)
@@ -2596,6 +2611,8 @@ x64_lower_int_conversion(
 	unsigned from_size;
 	unsigned wide_size;
 	unsigned move_size;
+	unsigned from_bits;
+	unsigned src_width;
 	int64_t value;
 
 	result = isel->vreg_map[inst->result];
@@ -2613,6 +2630,20 @@ x64_lower_int_conversion(
 		return;
 	}
 
+	/* Drops extensions whose input already has all upper bits zero. */
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) != 0 &&
+	    isel->vreg_widths != NULL &&
+	    inst->a[0].kind == IR_OPD_VREG &&
+	    (inst->op == IR_ZEXT || inst->op == IR_SEXT)) {
+		from_bits = from_size * 8;
+		src_width = isel->vreg_widths[inst->a[0].u.vreg];
+		if ((inst->op == IR_ZEXT && src_width <= from_bits) ||
+		    (inst->op == IR_SEXT && src_width <= from_bits - 1)) {
+			x64_emit2(isel, X64_MOV, cg_opd_reg(result, 8), cg_opd_reg(source.u.reg, 8));
+			return;
+		}
+	}
+
 	/* Converts a register by the kind of conversion. */
 	if (inst->op == IR_SEXT) {
 		x64_emit2(isel, X64_MOVSX, cg_opd_reg(result, to_size), source);
@@ -2628,7 +2659,7 @@ x64_lower_int_conversion(
 	} else {
 		/* Writing 32 bits clears the upper half of a 64-bit result as well. */
 		wide_size = to_size;
-		if (to_size == 8)
+		if (to_size == 8 || ((isel->func->passes & IR_PASS_DROP_EXTEND) != 0 && to_size < 4))
 			wide_size = 4;
 
 		x64_emit2(isel, X64_MOVZX, cg_opd_reg(result, wide_size), source);

@@ -21,6 +21,7 @@
  * has size 0 and is placed by the frame layout.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -292,6 +293,7 @@ a64_lower_function(
 	struct zc_diag *diag)
 {
 	struct a64_isel isel;
+	struct cg_width_rules width_rules;
 	unsigned long errors_before;
 	uint32_t block_count;
 	uint32_t block_number;
@@ -316,6 +318,16 @@ a64_lower_function(
 	a64_count_uses(&isel);
 	a64_map_registers(&isel);
 
+	/* Computes bit widths when drop-extend is active. */
+	if ((func->passes & IR_PASS_DROP_EXTEND) != 0) {
+		width_rules.load_bits_8 = 8;
+		width_rules.load_bits_16 = 16;
+		width_rules.load_bits_32 = 32;
+		width_rules.narrow_bits = 32;
+		width_rules.subword_bits = 32;
+		isel.vreg_widths = cg_width_compute(func, &width_rules);
+	}
+
 	/* Creates the entry block and then one block for each IR block, so that IR block n is block n + 1. */
 	cg_block_new(out);
 	isel.block_base = 1;
@@ -334,6 +346,9 @@ a64_lower_function(
 	     block_number < block_count;
 	     block_number++)
 		a64_lower_block(&isel, ir_block_at(func, block_number));
+
+	free(isel.vreg_widths);
+	isel.vreg_widths = NULL;
 
 	/* Reports a function that had a form this lowering cannot do. */
 	if (diag->error_count != errors_before)
@@ -2447,6 +2462,8 @@ a64_lower_int_conversion(
 	cg_reg source;
 	unsigned size;
 	unsigned move_size;
+	unsigned from_bits;
+	unsigned src_width;
 	uint64_t bits;
 	uint32_t opcode;
 
@@ -2473,6 +2490,20 @@ a64_lower_int_conversion(
 
 		a64_emit2(isel, A64_MOV, cg_opd_reg(result, move_size), cg_opd_reg(source, move_size));
 		return;
+	}
+
+	/* Drops extensions whose input already has all upper bits zero. */
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) != 0 &&
+	    isel->vreg_widths != NULL &&
+	    inst->a[0].kind == IR_OPD_VREG &&
+	    (inst->op == IR_ZEXT || inst->op == IR_SEXT)) {
+		from_bits = ir_type_size(inst->from_type) * 8;
+		src_width = isel->vreg_widths[inst->a[0].u.vreg];
+		if ((inst->op == IR_ZEXT && src_width <= from_bits) ||
+		    (inst->op == IR_SEXT && src_width <= from_bits - 1)) {
+			a64_emit2(isel, A64_MOV, cg_opd_reg(result, 8), cg_opd_reg(source, 8));
+			return;
+		}
 	}
 
 	/* An extension is the instruction for the width of the source. */
