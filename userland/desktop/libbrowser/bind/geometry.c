@@ -202,7 +202,7 @@ static const struct vm_native_operations geometry_rect_list_native = {
 	NULL,
 	geometry_rect_list_define,
 	geometry_rect_list_delete,
-	geometry_rect_list_prevent_extensions
+	geometry_rect_list_prevent_extensions, NULL, NULL
 };
 
 /*

@@ -257,12 +257,12 @@ static const struct vm_cell_type mutation_record_type = {
 
 /* Only the object an observer's constructor made carries this operation identity. */
 static const struct vm_native_operations mutation_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the object a record was published as carries this operation identity. */
 static const struct vm_native_operations mutation_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static int mutation_observer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

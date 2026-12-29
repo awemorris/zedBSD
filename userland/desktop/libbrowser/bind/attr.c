@@ -57,7 +57,7 @@ static const struct vm_native_operations map_native = {
 	map_own_keys,
 	map_define,
 	map_delete,
-	map_prevent_extensions
+	map_prevent_extensions, NULL, NULL
 };
 
 /*

@@ -832,7 +832,7 @@ cssom_native(
 {
 	/* Only Document sheet lists use indices; sheet and rule-count states fall through ordinary keys. */
 	static const struct vm_native_operations operations = {
-		cssom_get_own, cssom_own_keys, cssom_define, cssom_delete, cssom_prevent_extensions
+		cssom_get_own, cssom_own_keys, cssom_define, cssom_delete, cssom_prevent_extensions, NULL, NULL
 	};
 
 	/* Succeeded: callbacks share a native brand without public expando metadata. */

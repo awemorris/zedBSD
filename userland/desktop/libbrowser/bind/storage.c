@@ -58,7 +58,7 @@ static const struct vm_native_operations storage_native = {
 	storage_native_own_keys,
 	storage_native_define,
 	storage_native_delete,
-	storage_native_prevent_extensions
+	storage_native_prevent_extensions, NULL, NULL
 };
 
 /*

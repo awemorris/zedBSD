@@ -552,17 +552,17 @@ static const struct vm_cell_type environment_performance_list_type = {
 
 /* Only genuine native observer wrappers carry this private operation identity. */
 static const struct vm_native_operations environment_performance_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* EntryList identity is independent of mutable JS prototypes and constructor properties. */
 static const struct vm_native_operations environment_performance_list_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the window's navigator carries this operation identity, which its members' natives check. */
 static const struct vm_native_operations environment_navigator_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /*
@@ -585,7 +585,7 @@ static const struct vm_weak_type environment_layout_weak_part = {
 
 /* Only the object a layout observer's constructor made carries this operation identity. */
 static const struct vm_native_operations environment_layout_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* An entry keeps its target and rectangles through this payload of its object. */
@@ -595,7 +595,7 @@ static const struct vm_cell_type environment_intersection_entry_type = {
 
 /* Only the object an observer's update made carries this operation identity. */
 static const struct vm_native_operations environment_intersection_entry_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* IntersectionObserver reports a target when the threshold its share of the root has reached changes (and once at first); unobserve and disconnect stop it. */
@@ -640,12 +640,12 @@ static const struct vm_cell_type environment_resize_size_type = {
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
 static const struct vm_native_operations environment_resize_entry_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the object a ResizeObserver's update made carries this operation identity. */
 static const struct vm_native_operations environment_resize_size_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* The members of a ResizeObserverEntry; only an update of an observer makes one. */
@@ -736,27 +736,27 @@ static const struct vm_cell_type environment_mark_type = {
 
 /* Distinct private native-operation identities brand ordinary extensible wrappers without virtual properties. */
 static const struct vm_native_operations environment_timeline_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Entry branding cannot be obtained through a mutable JS prototype or constructor property. */
 static const struct vm_native_operations environment_mark_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* The brands of performance.timing and performance.navigation, whose state is the timeline of their window. */
 static const struct vm_native_operations environment_timing_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* performance.navigation's, apart from performance.timing's so that neither passes for the other. */
 static const struct vm_native_operations environment_navigation_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* performance.eventCounts's brand, whose state is the timeline of its window. */
 static const struct vm_native_operations environment_event_counts_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Getter part order is shared only by native installation and the immutable entry reader. */
