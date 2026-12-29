@@ -687,6 +687,12 @@ protocol is involved.
   the primary selection, whoever holds them (a drag's data still goes where it
   is dropped). No paste happens while the lock screen, the login screen or App
   Home takes the keys.
+- **A reader that closes early**: when the program that receives the
+  compositor's text closes its pipe before reading it all, only that write
+  ends and the compositor goes on. At start the compositor gives SIGPIPE a
+  handler that does nothing, so the write fails with EPIPE; it does not ignore
+  the signal, which the programs it starts would inherit, and leaves a signal
+  already ignored as it is.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
@@ -1455,7 +1461,8 @@ one piece over process separation, so that the keyboard, the windows and the
 gestures share one notion of where a finger is.
 
 The input method is one program (`keiland-ime`) that the compositor starts
-and supervises. It speaks the standard `zwp_input_method_v2` and virtual
+and supervises. What it set and had not committed is thrown away when its
+connection or its input method object goes. It speaks the standard `zwp_input_method_v2` and virtual
 keyboard protocols, and applications receive text through the standard
 `zwp_text_input_v3`. Standard Wayland input methods are built around a
 hardware keyboard. They make touch input hard to do well, in particular
