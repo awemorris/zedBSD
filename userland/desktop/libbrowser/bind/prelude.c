@@ -202,6 +202,7 @@ static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value,
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_unchanged(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_layout_waiting(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -11615,6 +11616,37 @@ prelude_paint_unchanged(
 }
 
 /*
+ * layoutWaiting(): reports true when the page that shows the window's document
+ * is to be laid out again.  It makes neither styles nor layout.
+ */
+static int
+prelude_layout_waiting(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int waiting;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window without a document or a page that does not say has nothing waiting. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window == NULL || window->document == NULL || window->host.layout_waiting == NULL)
+		return 0;
+	waiting = window->host.layout_waiting(window->host.context, window->document);
+
+	/* Succeeded: the page's answer. */
+	*result = vm_value_boolean(waiting);
+	return 0;
+}
+
+/*
  * The names of a request's credentials mode, in the order of the BIND_CREDENTIALS_* values (a name's position is its
  * value).  Read only, for the life of the program.
  */
@@ -13754,6 +13786,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "paintUnchanged", 0, prelude_paint_unchanged, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "paintUnchanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "layoutWaiting", 0, prelude_layout_waiting, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "layoutWaiting", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)

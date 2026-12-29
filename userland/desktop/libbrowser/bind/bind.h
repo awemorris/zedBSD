@@ -960,6 +960,11 @@ struct bind_host {
 	 */
 	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 	/*
+	 * Tells whether the page that shows document is to be laid out again (a change of its own document or of a
+	 * frame's).  It only reads: neither styles nor layout are made.  NULL: the page does not say.
+	 */
+	int (*layout_waiting)(void *context, const struct dom_document *document);
+	/*
 	 * The caret's rectangle at a boundary point, in the page's pixels, where the layout places it or (painted) where the
 	 * transforms of its boxes draw it; 0 when it has none.
 	 */

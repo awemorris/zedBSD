@@ -343,6 +343,26 @@ page_node_box(
 	return geometry_node_box(page_of_document(context, node->document), node, box, 0);
 }
 
+/*
+ * Tells for bind_host.layout_waiting whether the page that shows the document
+ * is to be laid out again.  Nothing is styled or laid out to answer.
+ */
+int
+page_layout_waiting(
+	void *context,
+	const struct dom_document *document)
+{
+	struct page *page;
+	int waiting;
+
+	/* A frame's document is shown by its own page. */
+	page = page_of_document(context, document);
+	waiting = page_needs_layout(page);
+
+	/* Succeeded: whether a layout is still to be done. */
+	return waiting;
+}
+
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
 int
 page_node_scroll_box(
