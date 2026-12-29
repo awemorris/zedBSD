@@ -5,7 +5,18 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Native graphics lowering reuses the device-independent Zlib frontend without linking a Gen12 backend. */
+/*
+ * Native VideoCore shader compilation reuses the device-independent Zlib
+ * SPIR-V frontend without linking a Gen12 backend.
+ *
+ * Parsing requests the version-specific feature set from
+ * bcm2711_shader_spirv_features().  After shared IR optimization, any
+ * indirect uniform block loads (V3D 7.1) are sunk in a bounded pass toward
+ * their first readers to shorten register lifetimes.  Fragment and compute
+ * programs try four threads per QPU (24 expression registers) and fall back
+ * to two threads (56 expression registers); the compiler has no register
+ * spiller and refuses programs that still do not fit with E2BIG.
+ */
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>

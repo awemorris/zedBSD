@@ -6,16 +6,18 @@
  */
 
 /*
- * The lowering of a compute program's own operations, shared by the V3D
- * versions: the invocation's built-in values, storage buffer loads and
- * stores through the general memory TMU, and the integer multiply,
- * comparisons and divisions its addressing needs.
+ * The lowering of compute and general memory operations shared by the V3D
+ * versions: invocation built-in values, storage buffer loads and stores,
+ * indirect uniform block loads (DRV_GPU_IR_LOAD_UBO_INDIRECT, V3D 7.1)
+ * through the general memory TMU, loops, and the integer multiply,
+ * comparisons and divisions their addressing needs.
  *
  * Every operation is written with the semantic instruction interface of
  * qpu.h; the version's lowering file supplies only the payload registers.
- * Every address a program computes is clamped into its buffer
- * (base + umin(offset, limit)), because one GPU page table serves every
- * session: an unclamped offset would reach another session's memory.
+ * Every storage and indirect uniform block address a program computes is
+ * clamped into its bound descriptor range (base + umin(offset, limit)),
+ * because one GPU page table serves every session: an unclamped offset
+ * would reach another session's memory.
  *
  * Included by shader.c, which both versions build.
  */
