@@ -2398,7 +2398,7 @@ inline_cut_text(
 	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
-	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, layout_shape_joins(letter));
+	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, layout_shape_joins(letter, layout_stands_upright(box)));
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -3062,7 +3062,7 @@ inline_advance(
 	}
 
 	/* Reports the advance in layout units. */
-	return (layout_unit)glyph.advance_units;
+	return layout_glyph_advance(cutter->tree->text, cutter->box, &cutter->font, code_point, &glyph);
 }
 
 /*
@@ -3492,7 +3492,7 @@ inline_tab_width(
 	/* The space's advance, with the spacing after it, makes the stops' interval. */
 	if (text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph) != 0)
 		return piece->width;
-	space = (layout_unit)glyph.advance_units;
+	space = layout_glyph_advance(tree->text, piece->box, &piece->font, 0x20U, &glyph);
 	interval = inline_tab_interval(piece->box->style, space);
 	if (interval <= 0)
 		return 0;
@@ -3639,7 +3639,7 @@ inline_split_point(
 		base = piece->unit;
 	}
 	letter = layout_letter_spacing(piece->box->style);
-	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter));
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter, layout_stands_upright(piece->box)));
 	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
@@ -3668,14 +3668,14 @@ inline_split_point(
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
-			advance = (layout_unit)glyph.advance_units;
+			advance = layout_glyph_advance(tree->text, piece->box, &piece->font, code_point, &glyph);
 			if (covered)
 				advance = 0;
 			if (code_point == 0x09U) {
 				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance = inline_tab_interval(piece->box->style, (layout_unit)glyph.advance_units);
+				advance = inline_tab_interval(piece->box->style, layout_glyph_advance(tree->text, piece->box, &piece->font, 0x20U, &glyph));
 			}
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) take their room with it. */
@@ -3683,7 +3683,7 @@ inline_split_point(
 				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance = inline_pen_add(advance, (layout_unit)glyph.advance_units);
+				advance = inline_pen_add(advance, layout_glyph_advance(tree->text, piece->box, &piece->font, shaped.code_point, &glyph));
 				tail = shaped.tail;
 				more = text_shape_next(&shape, &shaped);
 			}
@@ -4728,7 +4728,7 @@ inline_finish_pieces(
 			}
 
 			/* The character widens the marker. */
-			fragment->width = layout_pen_advance(fragment->width, (layout_unit)glyph.advance_units);
+			fragment->width = layout_pen_advance(fragment->width, layout_glyph_advance(tree->text, box, &font, box->marker[index], &glyph));
 		}
 
 		/* It ends a space's width before the content's start edge. */
@@ -4737,7 +4737,7 @@ inline_finish_pieces(
 			free(reach);
 			return error;
 		}
-		marker_gap = glyph.advance_units;
+		marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
 		fragment->x = -inline_pen_add(fragment->width, marker_gap);
@@ -8177,19 +8177,74 @@ layout_letter_spacing(
 }
 
 /*
- * Gives the joins text_shape_begin takes for text set with a letter-spacing: a
- * spacing other than none takes the face's optional ligatures apart.  Every
- * walk that measures or draws CSS text asks here, so that they agree.
+ * Gives the joins text_shape_begin takes for text set with a letter-spacing or
+ * standing upright in a vertical line: either takes the face's optional
+ * ligatures apart.  Every walk that measures or draws CSS text asks here, so
+ * that they agree.
  * https://drafts.csswg.org/css-text-3/#letter-spacing-property
  */
 unsigned
 layout_shape_joins(
-	layout_unit letter)
+	layout_unit letter,
+	int upright)
 {
 	/* The letters kept apart form no optional ligature. */
-	if (letter != 0)
+	if (letter != 0 || upright)
 		return TEXT_SHAPE_NO_OPTIONAL_LIGATURES;
 	return 0U;
+}
+
+/*
+ * Tells whether a box's characters all stand upright: it is in a vertical line
+ * whose glyphs may stand and its text-orientation is upright.
+ * https://drafts.csswg.org/css-writing-modes-4/#text-orientation
+ */
+int
+layout_stands_upright(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	/* A box of a vertical domain is laid out with a horizontal style; its own is kept. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* A horizontal line has no upright text, and a sideways mode turns every glyph. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB || style->writing_sideways != 0)
+		return 0;
+	if (style->text_orientation != CSS_TEXT_ORIENTATION_UPRIGHT)
+		return 0;
+
+	/* Succeeded: every glyph stands. */
+	return 1;
+}
+
+/*
+ * Gives how far the pen moves past a glyph of a box's text: the glyph's own
+ * advance, or an em for a character standing upright in a vertical line (the
+ * faces read here have no vertical metrics).  A mark of no advance adds none,
+ * and an emoji's picture keeps its own.
+ */
+layout_unit
+layout_glyph_advance(
+	struct text_system *text,
+	const struct layout_box *box,
+	const struct text_font *font,
+	uint32_t code_point,
+	const struct text_glyph *glyph)
+{
+	int upright;
+
+	/* Only an upright character advances by the em. */
+	if (glyph->advance_units == 0 || TEXT_GLYPH_IS_EMOJI(code_point))
+		return (layout_unit)glyph->advance_units;
+	upright = layout_stands_upright(box);
+	if (!upright)
+		return (layout_unit)glyph->advance_units;
+
+	/* The em of the face that draws the glyph. */
+	return (layout_unit)(text_face_size(text, glyph->face, font) * 64.0f + 0.5f);
 }
 
 /*

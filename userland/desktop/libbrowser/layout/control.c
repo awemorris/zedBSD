@@ -1317,7 +1317,7 @@ layout_units_width(
 	/* Each glyph's advance, plus letter-spacing once per grapheme cluster. */
 	*width = 0;
 	letter = (layout_unit)font->letter;
-	text_shape_begin(&walk, text, font, units, length, 0, length, layout_shape_joins(letter));
+	text_shape_begin(&walk, text, font, units, length, 0, length, layout_shape_joins(letter, 0));
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0;
 	     more = text_shape_next(&walk, &shaped)) {
@@ -1362,7 +1362,7 @@ layout_units_begin(
 	walk->advance = 0;
 
 	/* The glyphs of the line, as the drawing walks them. */
-	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter));
+	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter, 0));
 }
 
 /*
@@ -2588,7 +2588,7 @@ layout_text_lines_next(
 		index = start;
 
 		/* The glyphs of the line, as the drawing walks them. */
-		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter));
+		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter, 0));
 		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);

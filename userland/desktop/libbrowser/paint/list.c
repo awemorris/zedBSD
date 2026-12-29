@@ -625,8 +625,8 @@ static void list_fragment_marks(struct list_walk *walk, const struct layout_frag
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
-static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, const struct text_glyph *measured);
-static uint32_t list_vertical_glyph(struct list_walk *walk, const struct layout_fragment *fragment, const struct text_shaped *shaped, const struct text_glyph *measured);
+static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point);
+static uint32_t list_vertical_glyph(struct list_walk *walk, const struct layout_fragment *fragment, const struct text_shaped *shaped);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
 static const struct layout_box *list_deco_box(const struct layout_fragment *fragment, int line);
@@ -5647,12 +5647,12 @@ list_fit_prefix(
 			error = text_glyph(walk->text, &fragment->font, shaped.code_point, 0, &glyph);
 			if (error != 0)
 				return error;
-			advance = (layout_unit)glyph.advance_units;
+			advance = layout_glyph_advance(walk->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 			if (shaped.code_point == 0x09U) {
 				error = text_glyph(walk->text, &fragment->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance = list_pen_clamp((int64_t)glyph.advance_units * (int64_t)LIST_TAB_SPACES);
+				advance = list_pen_clamp((int64_t)layout_glyph_advance(walk->text, fragment->box, &fragment->font, 0x20U, &glyph) * (int64_t)LIST_TAB_SPACES);
 			}
 			cluster = list_pen_add(cluster, advance);
 			if (layout_word_separator(shaped.code_point))
@@ -6101,7 +6101,7 @@ list_block_marker(
 			walk->error = error;
 			return;
 		}
-		width += glyph.advance_units;
+		width += layout_glyph_advance(walk->text, box, &font, box->marker[index], &glyph);
 	}
 
 	/* Measures the space separating the outside marker from the content edge. */
@@ -6110,7 +6110,7 @@ list_block_marker(
 		walk->error = error;
 		return;
 	}
-	gap = glyph.advance_units;
+	gap = layout_glyph_advance(walk->text, box, &font, 0x20U, &glyph);
 
 	/* Reads the font metrics for the marker fragment and empty-item fallback. */
 	error = text_font_metrics(walk->text, &font, &metrics);
@@ -6741,9 +6741,6 @@ list_larger_size(
  * Tells whether a character of a fragment of a clockwise vertical line stands
  * upright: by text-orientation, and when mixed by its Vertical_Orientation
  * (a rotated one that its face has a vertical form of stands as that form).
- * The layout does not yet advance an upright character by an em, so a rotated
- * one narrower than most of an em stays turned even in upright text (standing,
- * it would overlap the next).  measured is the character's own glyph.
  * https://drafts.csswg.org/css-writing-modes-4/#text-orientation
  * https://www.unicode.org/reports/tr50/
  */
@@ -6751,8 +6748,7 @@ static int
 list_upright(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
-	uint32_t code_point,
-	const struct text_glyph *measured)
+	uint32_t code_point)
 {
 	const struct css_style *style;
 	struct text_glyph plain;
@@ -6766,10 +6762,10 @@ list_upright(
 		return 0;
 
 	/* upright stands every character that is as wide as it needs, and mixed those by their orientation. */
-	orientation = text_orientation(code_point);
+	/* upright stands every character (the layout advances each by an em), and mixed those by their orientation. */
 	if (style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
-		return orientation != TEXT_ORIENTATION_R ||
-		    (float)measured->advance_units >= text_face_size(walk->text, measured->face, &fragment->font) * 64.0f * 0.9f;
+		return 1;
+	orientation = text_orientation(code_point);
 	switch (orientation) {
 	case TEXT_ORIENTATION_U:
 	case TEXT_ORIENTATION_TU:
@@ -6794,8 +6790,7 @@ static uint32_t
 list_vertical_glyph(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
-	const struct text_shaped *shaped,
-	const struct text_glyph *measured)
+	const struct text_shaped *shaped)
 {
 	const struct css_style *style;
 	uint32_t code_point;
@@ -6814,7 +6809,7 @@ list_vertical_glyph(
 
 	/* A character asked for in its text form stands as it would by its code point. */
 	if (TEXT_GLYPH_IS_PLAIN(code_point)) {
-		upright = list_upright(walk, fragment, shaped->character, measured);
+		upright = list_upright(walk, fragment, shaped->character);
 		if (upright)
 			return TEXT_GLYPH_UPRIGHT + shaped->character;
 		return code_point;
@@ -6823,7 +6818,7 @@ list_vertical_glyph(
 	/* A ligature turns with the line; a character stands when its orientation says so. */
 	if (code_point >= TEXT_GLYPH_NUMBERED)
 		return code_point;
-	upright = list_upright(walk, fragment, code_point, measured);
+	upright = list_upright(walk, fragment, code_point);
 	if (upright)
 		return TEXT_GLYPH_UPRIGHT + code_point;
 
@@ -6905,6 +6900,7 @@ list_fragment(
 	uint32_t code_point;
 	layout_unit *ends;
 	layout_unit pen;
+	layout_unit advance;
 	layout_unit letter;
 	layout_unit word;
 	uint8_t *starts;
@@ -7002,7 +6998,7 @@ list_fragment(
 			}
 
 			/* Moves the pen past the tab. */
-			pen = layout_pen_advance(pen, list_pen_clamp((int64_t)glyph.advance_units * (int64_t)LIST_TAB_SPACES));
+			pen = layout_pen_advance(pen, list_pen_clamp((int64_t)layout_glyph_advance(walk->text, fragment->box, &fragment->font, 0x20U, &glyph) * (int64_t)LIST_TAB_SPACES));
 			continue;
 		}
 
@@ -7013,15 +7009,19 @@ list_fragment(
 			return;
 		}
 
-		/* Places it and moves the pen on (by its own advance, which the layout measured, also when it stands upright). */
+		/*
+		 * Places it and moves the pen on by the advance the layout measured.  The painting centres an upright glyph's
+		 * em box on its own advance: a glyph whose pen advances further is set in the middle of that room.
+		 */
+		advance = layout_glyph_advance(walk->text, fragment->box, &fragment->font, code_point, &glyph);
 		glyphs[count].code_point = code_point;
 		if (vertical == 1)
-			glyphs[count].code_point = list_vertical_glyph(walk, fragment, &shaped, &glyph);
-		glyphs[count].x = pen;
+			glyphs[count].code_point = list_vertical_glyph(walk, fragment, &shaped);
+		glyphs[count].x = pen + (advance - (layout_unit)glyph.advance_units) / 2;
 		if (starts != NULL)
 			starts[count] = (uint8_t)shaped.starts;
 		count++;
-		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
+		pen = layout_pen_advance(pen, advance);
 		if (ends != NULL)
 			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
@@ -11181,7 +11181,7 @@ list_text_run(
 	reach = 0.0f;
 	colored = 0;
 	hidden = 0;
-	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter));
+	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter, 0));
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
