@@ -116,6 +116,7 @@
 #include "wire.h"
 #include <kern/kcrt.h>
 
+#include <hal/hal.h>
 #include <uapi/netinet.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
@@ -1516,6 +1517,9 @@ static int tcp_accept(struct socket *socket, struct socket **result, struct sock
 static int tcp_connect(struct socket *socket, const struct sockaddr *address, socklen_t length, unsigned io_flags);
 static ssize_t tcp_sendto(struct socket *socket, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
 static ssize_t tcp_recvfrom(struct socket *socket, void *buffer, size_t length, int flags, struct sockaddr *address, socklen_t *address_length);
+static ssize_t tcp_recv_user(struct socket *socket, uintptr_t address, size_t length, int flags);
+static int tcp_receive_at_end(const struct tcp_endpoint *endpoint);
+static void tcp_receive_room_told(struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_window(struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_offered(const struct tcp_endpoint *endpoint);
 static uint32_t tcp_receive_sws_step(const struct tcp_endpoint *endpoint);
@@ -1596,6 +1600,7 @@ static const struct socket_ops tcp_ops = {
 	.sendto = tcp_sendto,
 	.send_pinned = tcp_send_pinned,
 	.recvfrom = tcp_recvfrom,
+	.recv_user = tcp_recv_user,
 	.shutdown = tcp_shutdown,
 	.getsockname = tcp_getsockname,
 	.getpeername = tcp_getpeername,
@@ -13515,15 +13520,7 @@ tcp_recvfrom(
 	struct packet_buf *packet;
 	size_t copied;
 	size_t take;
-	uint32_t window;
-	uint32_t mss;
-	uint32_t offered;
-	uint32_t opened;
-	uint32_t step;
-	unsigned long irq;
 	int dequeue_flags;
-	int update;
-	int sent;
 	int error;
 
 	endpoint = tcp_endpoint(socket);
@@ -13532,26 +13529,7 @@ tcp_recvfrom(
 	(void)address_length;
 
 	/* A shut-down or drained closing connection reports end of file. */
-	if (socket->read_shutdown)
-		return 0;
-	if (endpoint->tcp.state == TCP_CLOSE_WAIT && socket->receive_head == NULL)
-		return 0;
-
-	/*
-	 * After the peer's FIN was read once (its end-of-file marker taken),
-	 * every later read reports the end again instead of waiting for data
-	 * that cannot come (a client that shut its own side first
-	 * reaches TIME_WAIT, and its second read slept for ever).
-	 */
-	if ((endpoint->tcp.state == TCP_LAST_ACK ||
-	     endpoint->tcp.state == TCP_CLOSING ||
-	     endpoint->tcp.state == TCP_TIME_WAIT) &&
-	    socket->receive_head == NULL)
-		return 0;
-	if (endpoint->tcp.state == TCP_CLOSED &&
-	    (endpoint->tcp.inet.inet_flags & INET_SOCKET_CONNECTED) != 0 &&
-	    socket->error == 0 &&
-	    socket->receive_head == NULL)
+	if (tcp_receive_at_end(endpoint))
 		return 0;
 
 	/*
@@ -13611,6 +13589,221 @@ tcp_recvfrom(
 	if ((flags & MSG_PEEK) != 0)
 		return (ssize_t)copied;
 
+	/* Tells the peer when the read opened enough receive window. */
+	tcp_receive_room_told(endpoint);
+
+	/* Reports the bytes received. */
+	return (ssize_t)copied;
+}
+
+/* Receives directly into a user buffer, pinning only the bytes being copied. */
+static ssize_t
+tcp_recv_user(
+	struct socket *socket,
+	uintptr_t address,
+	size_t length,
+	int flags)
+{
+	struct tcp_endpoint *endpoint;
+	struct uaccess_pin pin;
+	struct packet_buf *list;
+	struct packet_buf *packet;
+	struct packet_buf *next;
+	size_t copied;
+	size_t queued;
+	size_t count;
+	size_t pin_offset;
+	size_t take;
+	int wait_flags;
+	int partial;
+	int error;
+
+	endpoint = tcp_endpoint(socket);
+
+	/* Rejects unsupported receive flags. */
+	if ((flags & ~MSG_DONTWAIT) != 0)
+		return -EINVAL;
+
+	/* A zero-length receive transfers nothing. */
+	if (length == 0)
+		return 0;
+
+	/* A shut-down or drained closing connection reports end of file. */
+	if (tcp_receive_at_end(endpoint))
+		return 0;
+
+	/*
+	 * Waits until data is queued, pins only the user pages needed for what
+	 * is queued up to the remaining request, then takes and copies out the
+	 * packets in one batch without holding socket->lock during pin or copy.
+	 */
+	copied = 0;
+	while (copied < length) {
+		if (copied != 0)
+			wait_flags = MSG_DONTWAIT;
+		else
+			wait_flags = flags & MSG_DONTWAIT;
+
+		/* Waits for data or an end-of-stream marker to reach the queue. */
+		error = socket_wait_stream(socket, wait_flags, &queued);
+		if (error != 0) {
+			if (copied != 0)
+				break;
+			return -error;
+		}
+
+		/* Handles an empty end-of-stream marker at the queue head. */
+		if (queued == 0) {
+			if (copied != 0)
+				break;
+
+			list = socket_take_stream(socket, 0, &partial);
+			if (list == NULL)
+				continue;
+			if (list->length == 0) {
+				packet_buf_free(list);
+				return 0;
+			}
+			socket_return_stream(socket, list);
+			continue;
+		}
+
+		/* Pins only the bytes currently queued, capped by the remaining request. */
+		count = length - copied;
+		if (queued < count)
+			count = queued;
+		error = uaccess_pin(address + copied, count, HAL_SPACE_WRITE, &pin);
+		if (error != 0) {
+			if (copied != 0)
+				break;
+			return -error;
+		}
+
+		/* Takes up to count bytes; retries the wait if another reader drained first. */
+		list = socket_take_stream(socket, count, &partial);
+		(void)partial;
+		if (list == NULL) {
+			uaccess_unpin(&pin);
+			continue;
+		}
+
+		/* Copies each packet directly into the pinned user pages. */
+		pin_offset = 0;
+		for (packet = list; packet != NULL; packet = next) {
+			next = packet->next;
+
+			/* An end-of-stream marker stops a concurrent read cleanly. */
+			if (packet->length == 0) {
+				if (copied == 0) {
+					packet->next = NULL;
+					packet_buf_free(packet);
+					if (next != NULL)
+						socket_return_stream(socket, next);
+					uaccess_unpin(&pin);
+					return 0;
+				}
+				socket_return_stream(socket, packet);
+				uaccess_unpin(&pin);
+				goto done;
+			}
+
+			/* Copies what fits in this pinned range, returning any unread suffix. */
+			take = packet->length;
+			if (take > count - pin_offset)
+				take = count - pin_offset;
+			if (take == 0) {
+				socket_return_stream(socket, packet);
+				break;
+			}
+
+			error = copyout_pinned(&pin, pin_offset, packet->data, take);
+			if (error != 0) {
+				socket_return_stream(socket, packet);
+				uaccess_unpin(&pin);
+				if (copied != 0)
+					goto done;
+				return -error;
+			}
+
+			pin_offset += take;
+			copied += take;
+			if (take < packet->length) {
+				(void)packet_buf_pull(packet, take);
+				socket_return_stream(socket, packet);
+				break;
+			}
+
+			packet->next = NULL;
+			packet_buf_free(packet);
+		}
+
+		uaccess_unpin(&pin);
+	}
+
+done:
+	if (copied == 0)
+		return 0;
+
+	/* Tells the peer when the read opened enough receive window. */
+	tcp_receive_room_told(endpoint);
+
+	/* Reports the bytes received. */
+	return (ssize_t)copied;
+}
+
+/* Reports whether a TCP endpoint has already reached end of stream. */
+static int
+tcp_receive_at_end(
+	const struct tcp_endpoint *endpoint)
+{
+	const struct socket *socket;
+
+	socket = &endpoint->tcp.inet.socket;
+
+	/* A shut-down or drained closing connection reports end of file. */
+	if (socket->read_shutdown)
+		return 1;
+	if (endpoint->tcp.state == TCP_CLOSE_WAIT && socket->receive_head == NULL)
+		return 1;
+
+	/*
+	 * After the peer's FIN was read once (its end-of-file marker taken),
+	 * every later read reports the end again instead of waiting for data
+	 * that cannot come (a client that shut its own side first
+	 * reaches TIME_WAIT, and its second read slept for ever).
+	 */
+	if ((endpoint->tcp.state == TCP_LAST_ACK ||
+	     endpoint->tcp.state == TCP_CLOSING ||
+	     endpoint->tcp.state == TCP_TIME_WAIT) &&
+	    socket->receive_head == NULL)
+		return 1;
+	if (endpoint->tcp.state == TCP_CLOSED &&
+	    (endpoint->tcp.inet.inet_flags & INET_SOCKET_CONNECTED) != 0 &&
+	    socket->error == 0 &&
+	    socket->receive_head == NULL)
+		return 1;
+
+	/* Otherwise data may still arrive or a pending error remains. */
+	return 0;
+}
+
+/* Sends a window update when a receive opened a nearly closed window. */
+static void
+tcp_receive_room_told(
+	struct tcp_endpoint *endpoint)
+{
+	struct socket *socket;
+	uint32_t window;
+	uint32_t mss;
+	uint32_t offered;
+	uint32_t opened;
+	uint32_t step;
+	unsigned long irq;
+	int update;
+	int sent;
+
+	socket = &endpoint->tcp.inet.socket;
+
 	/*
 	 * Tells the peer about room the read has made (RFC 1122 4.2.3.3) when
 	 * the window it was told of was nearly closed: too small for a full
@@ -13658,9 +13851,6 @@ tcp_recvfrom(
 			spin_unlock_irqrestore(&socket->lock, irq);
 		}
 	}
-
-	/* Reports the bytes received. */
-	return (ssize_t)copied;
 }
 
 /*

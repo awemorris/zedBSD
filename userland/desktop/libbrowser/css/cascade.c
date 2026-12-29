@@ -92,8 +92,8 @@
 /* The proximity of a declaration outside @scope: farther than any scope root. */
 #define CASCADE_UNSCOPED	0xffffffffU
 
-/* The most widths of the digit 0 an engine keeps (fonts and sizes a page asks a ch of). */
-#define CASCADE_ZEROS		32U
+/* The most measures of fonts an engine keeps (fonts and sizes a page asks a ch, ex, cap or ic of, up to four of each). */
+#define CASCADE_ZEROS		64U
 
 /* The slots of the table that remembers which elements are roots of which @scope, and the most it probes. */
 #define CASCADE_SCOPE_MEMO	65536U
@@ -622,9 +622,9 @@ enum cascade_hint_kind {
 };
 
 /*
- * The width of the digit 0 a font and a size were measured to have, which
- * the engine keeps for the ch unit until the faces of the text change it.
- * The width is negative when no font told it.
+ * A measure a font and a size were found to have (the key says which), which
+ * the engine keeps for the ch, ex, cap and ic units until the faces of the
+ * text change it.  The width is negative when no font told it.
  */
 struct cascade_zero {
 	struct css_zero_font font;
@@ -641,8 +641,8 @@ struct cascade_work {
 	/* The line height in pixels of the element being styled (the lh unit). */
 	float line_px;
 	/*
-	 * The style whose font a ch of the declarations being applied is measured with: the parent's while the font size and
-	 * family are applied, then the style's own (NULL: none, so half an em).
+	 * The style whose font a ch, ex, cap or ic of the declarations being applied is measured with: the parent's while the
+	 * font size and family are applied, then the style's own (NULL: none, so a ratio of the em).
 	 */
 	const struct css_style *zero_style;
 	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
@@ -1057,7 +1057,7 @@ struct css_engine {
 	css_container_lookup container_lookup;
 	void *container_context;
 	/*
-	 * How the digit 0 of a font is measured for the ch unit (NULL: ch is half an em), the widths measured (the first
+	 * How a font is measured for the ch, ex, cap and ic units (NULL: they are ratios of the em), the widths measured (the first
 	 * zero_count places), the place the next one takes when all are taken, whether one a kept style may have been
 	 * measured with lost its place so, and the serial of the text's faces they were last checked against.
 	 * The home engine's are read and added under its lock; a lane reads them and adds none, and they are emptied when
@@ -1959,8 +1959,9 @@ static int cascade_run(struct css_engine *engine, struct dom_element *element, c
 static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, float start);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
-static void cascade_zero_key(const struct css_style *style, float size, struct css_zero_font *key);
+static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
 static int cascade_zero_same(const struct css_zero_font *a, const struct css_zero_font *b);
+static float cascade_measure_ratio(int measure);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
 static void cascade_work_init(struct cascade_work *work);
 static void cascade_work_release(struct cascade_work *work);
@@ -2047,10 +2048,11 @@ cascade_work_release(
 	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE_QUIRKS]);
 }
 
-/* Makes the key of the width of the 0 from a style's font and a size. */
+/* Makes the key of a measure from a style's font and a size. */
 static void
 cascade_zero_key(
 	const struct css_style *style,
+	int measure,
 	float size,
 	struct css_zero_font *key)
 {
@@ -2061,7 +2063,8 @@ cascade_zero_key(
 	for (index = 0; index < style->family_count; index++)
 		key->families[index] = style->families[index];
 
-	/* The rest of what picks the font, and the size. */
+	/* Which measure, the rest of what picks the font, and the size. */
+	key->measure = measure;
 	key->family_count = style->family_count;
 	key->family_generics = style->family_generics;
 	key->generic_family = style->generic_family;
@@ -2071,7 +2074,7 @@ cascade_zero_key(
 	key->size = size;
 }
 
-/* Tells whether two keys pick the same font at the same size. */
+/* Tells whether two keys ask the same measure of the same font at the same size. */
 static int
 cascade_zero_same(
 	const struct css_zero_font *a,
@@ -2079,8 +2082,8 @@ cascade_zero_same(
 {
 	int index;
 
-	/* The size and the choice of face. */
-	if (a->size != b->size || a->weight != b->weight || a->italic != b->italic || a->language != b->language)
+	/* The measure, the size and the choice of face. */
+	if (a->measure != b->measure || a->size != b->size || a->weight != b->weight || a->italic != b->italic || a->language != b->language)
 		return 0;
 	if (a->generic_family != b->generic_family || a->family_generics != b->family_generics || a->family_count != b->family_count)
 		return 0;
@@ -2093,6 +2096,25 @@ cascade_zero_same(
 
 	/* Succeeded: the same. */
 	return 1;
+}
+
+/* Gives the ratio of the em that stands for a measure where no font tells it. */
+static float
+cascade_measure_ratio(
+	int measure)
+{
+	/* Each measure's own ratio; the digit 0 and the letter x share one. */
+	switch (measure) {
+	case CSS_FONT_MEASURE_CAP:
+		return CSS_FONT_CAP_RATIO;
+	case CSS_FONT_MEASURE_IDEOGRAPH:
+		return CSS_FONT_IC_RATIO;
+	default:
+		break;
+	}
+
+	/* Succeeded: half an em. */
+	return CSS_FONT_EX_RATIO;
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -4171,8 +4193,8 @@ css_engine_set_container_lookup(
 }
 
 /*
- * Sets how the engine measures the digit 0 of a font for the ch unit; without
- * one ch is half an em.
+ * Sets how the engine measures a font for the ch, ex, cap and ic units;
+ * without one they are ratios of the em.
  */
 void
 css_engine_set_zero_lookup(
@@ -4193,10 +4215,10 @@ css_engine_set_zero_lookup(
 }
 
 /*
- * Measures the widths of the digit 0 the engine keeps again, when the text's
- * faces (serial) moved since they were last checked, and forgets every kept
- * style when one changed: a ch in them was measured with the old one.  Reports
- * 1 when it forgot the styles, else 0.  No lane may be open.
+ * Measures again what the engine keeps of fonts, when the text's faces
+ * (serial) moved since they were last checked, and forgets every kept style
+ * when a measure changed: a font-relative length in them was measured with the
+ * old one.  Reports 1 when it forgot the styles, else 0.  No lane may be open.
  */
 int
 css_engine_zero_refresh(
@@ -4243,13 +4265,15 @@ css_engine_zero_refresh(
 }
 
 /*
- * Tells the width of one ch in pixels for the style being computed, at a font
- * size in device pixels: the width of the digit 0 of the font the text would
- * be drawn with, or half of the size when no font tells it.
+ * Tells one ch, ex, cap or ic in pixels (measure, CSS_FONT_MEASURE_*) for the
+ * style being computed, at a font size in device pixels: that measure of the
+ * font the text would be drawn with, or a ratio of the size when no font
+ * tells it.
  */
 float
-css_engine_zero_width(
+css_engine_font_measure(
 	struct css_engine *engine,
+	int measure,
 	float font_size)
 {
 	const struct css_style *style;
@@ -4257,18 +4281,22 @@ css_engine_zero_width(
 	struct css_zero_font key;
 	unsigned index;
 	float width;
+	float fallback;
 	int found;
 	int same;
 
-	/* Without a font to ask (no element is styled, no lookup, or no size) a ch is half an em. */
+	/* What stands for the measure where no font tells it. */
+	fallback = font_size * cascade_measure_ratio(measure);
+
+	/* Without a font to ask (no element is styled, no lookup, or no size) the unit is its ratio of the em. */
 	style = engine->work.zero_style;
 	if (style == NULL || engine->zero_lookup == NULL || engine->work.current == NULL)
-		return font_size * CSS_FONT_EX_RATIO;
+		return fallback;
 	if (!isfinite(font_size) || font_size <= 0.0f)
-		return font_size * CSS_FONT_EX_RATIO;
+		return fallback;
 
 	/* What picks the font and the size it is measured at. */
-	cascade_zero_key(style, font_size, &key);
+	cascade_zero_key(style, measure, font_size, &key);
 	home = engine->home;
 
 	/* The width measured before, if it is kept; the home engine's table is shared by its lanes. */
@@ -4291,7 +4319,7 @@ css_engine_zero_width(
 	if (!found) {
 		if (engine->work.ahead) {
 			cascade_stop(engine, CSS_STOP_READONLY);
-			return font_size * CSS_FONT_EX_RATIO;
+			return fallback;
 		}
 
 		/* The page measures it outside the lock. */
@@ -4315,11 +4343,11 @@ css_engine_zero_width(
 		cascade_lock_leave(engine);
 	}
 
-	/* A font that told no width leaves half an em. */
+	/* A font that told no measure leaves the ratio. */
 	if (width < 0.0f)
-		return font_size * CSS_FONT_EX_RATIO;
+		return fallback;
 
-	/* Succeeded: the width of the 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
@@ -17253,15 +17281,20 @@ cascade_calc_sum_pixels(
 		   cascade_calc_term(sum->vmax, vmax / 100.0f);
 	pixels = cascade_calc_term(sum->px, engine->work.zoom_eff) +
 		 cascade_calc_term(sum->em, font_size) +
-		 cascade_calc_term(sum->ex, font_size * CSS_FONT_EX_RATIO) +
 		 cascade_calc_term(sum->rem, engine->root_font_size / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(sum->lh, engine->work.line_px) +
 		 cascade_calc_term(sum->rlh, engine->root_line_px / engine->root_zoom * engine->work.zoom_eff) +
 		 cascade_calc_term(viewport, engine->work.zoom_eff);
 
-	/* A ch asks the font only when the sum has one. */
+	/* A ch, ex, cap or ic asks the font only when the sum has one. */
 	if (sum->ch != 0.0f)
-		pixels += sum->ch * css_engine_zero_width(engine, font_size);
+		pixels += sum->ch * css_engine_font_measure(engine, CSS_FONT_MEASURE_ZERO, font_size);
+	if (sum->ex != 0.0f)
+		pixels += sum->ex * css_engine_font_measure(engine, CSS_FONT_MEASURE_X, font_size);
+	if (sum->cap != 0.0f)
+		pixels += sum->cap * css_engine_font_measure(engine, CSS_FONT_MEASURE_CAP, font_size);
+	if (sum->ic != 0.0f)
+		pixels += sum->ic * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, font_size);
 
 	/* Resolves container-relative terms only when the expression needs them. */
 	axes = 0U;
@@ -35033,14 +35066,20 @@ cascade_anchor_resolve(
 	vmax = engine->viewport_width > engine->viewport_height ? engine->viewport_width : engine->viewport_height;
 
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->ex * style->font_size * CSS_FONT_EX_RATIO + expr->rem * rem +
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->rem * rem +
 	    expr->lh * engine->work.line_px + expr->rlh * engine->root_line_px / engine->root_zoom * zoom +
 	    (expr->vw * engine->viewport_width + expr->vh * engine->viewport_height +
 	     expr->vi * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_height : engine->viewport_width) +
 	     expr->vb * (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? engine->viewport_width : engine->viewport_height) +
 	     expr->vmin * vmin + expr->vmax * vmax) / 100.0f * zoom;
 	if (expr->ch != 0.0f)
-		resolved.px += expr->ch * css_engine_zero_width(engine, style->font_size);
+		resolved.px += expr->ch * css_engine_font_measure(engine, CSS_FONT_MEASURE_ZERO, style->font_size);
+	if (expr->ex != 0.0f)
+		resolved.px += expr->ex * css_engine_font_measure(engine, CSS_FONT_MEASURE_X, style->font_size);
+	if (expr->cap != 0.0f)
+		resolved.px += expr->cap * css_engine_font_measure(engine, CSS_FONT_MEASURE_CAP, style->font_size);
+	if (expr->ic != 0.0f)
+		resolved.px += expr->ic * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, style->font_size);
 	axes = 0U;
 	if (expr->cqw != 0.0f || (style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? expr->cqb != 0.0f : expr->cqi != 0.0f))
 		axes |= CSS_CONTAINER_AXIS_INLINE;
@@ -35627,16 +35666,19 @@ cascade_length_resolve(
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EX:
-		length.value = value->number * font_size * CSS_FONT_EX_RATIO;
+		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_X, font_size);
 		break;
 	case CSS_DUNIT_CH:
-		length.value = value->number * css_engine_zero_width(engine, font_size);
+		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_ZERO, font_size);
+		break;
+	case CSS_DUNIT_IC:
+		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_IDEOGRAPH, font_size);
 		break;
 	case CSS_DUNIT_REX:
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_EX_RATIO;
 		break;
 	case CSS_DUNIT_CAP:
-		length.value = value->number * font_size * CSS_FONT_CAP_RATIO;
+		length.value = value->number * css_engine_font_measure(engine, CSS_FONT_MEASURE_CAP, font_size);
 		break;
 	case CSS_DUNIT_RCAP:
 		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff * CSS_FONT_CAP_RATIO;
