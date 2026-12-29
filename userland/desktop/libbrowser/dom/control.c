@@ -775,6 +775,122 @@ dom_input_datalist(
 }
 
 /*
+ * Tells whether a text field shows the indicator of its suggestions: a text,
+ * search, URL, telephone, e-mail or number input whose datalist has an option
+ * with a value that is not disabled.
+ */
+int
+dom_input_suggests(
+	const struct dom_element *input)
+{
+	struct dom_element *list;
+	const struct dom_element *option;
+	struct dom_node *node;
+	struct wb_units value;
+	int type;
+	int found;
+
+	/* Only the typed types that offer suggestions. */
+	list = dom_input_datalist(input);
+	if (list == NULL)
+		return 0;
+	type = dom_input_type(input);
+	if (type != DOM_INPUT_TEXT && type != DOM_INPUT_SEARCH && type != DOM_INPUT_URL && type != DOM_INPUT_TEL &&
+	    type != DOM_INPUT_EMAIL && type != DOM_INPUT_NUMBER)
+		return 0;
+
+	/* Any option with something to give. */
+	wb_units_init(&value);
+	found = 0;
+	node = list->node.first_child;
+	while (node != NULL && !found) {
+		option = node->type == DOM_ELEMENT ? (const struct dom_element *)node : NULL;
+		if (option != NULL && option->ns == DOM_NS_HTML && option->tag == DOM_TAG_OPTION &&
+		    dom_attribute_ascii(option, "disabled") == NULL)
+			found = dom_option_value(option, &value) == 0 && value.length != 0U;
+
+		/* The next node in tree order within the list. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != &list->node && node->next == NULL)
+			node = node->parent;
+		node = node == &list->node ? NULL : node->next;
+	}
+	wb_units_release(&value);
+	return found;
+}
+
+/*
+ * Finds the places of a slider's ticks, the values of its datalist's options
+ * within its ends, as parts of the way from its least to its most (0 to 1).
+ * At most max of them go into ratios; *count says how many.  Returns 0 or an
+ * error number.
+ */
+int
+dom_range_ticks(
+	const struct dom_element *input,
+	double *ratios,
+	size_t max,
+	size_t *count)
+{
+	struct dom_element *list;
+	const struct dom_element *option;
+	struct dom_node *node;
+	struct dom_range range;
+	struct wb_units value;
+	double number;
+	double span;
+	size_t found;
+	int error;
+
+	/* Only a slider with a list, whose ends are apart, has any. */
+	*count = 0;
+	list = dom_input_datalist(input);
+	if (list == NULL || dom_input_type(input) != DOM_INPUT_RANGE)
+		return 0;
+	error = dom_input_range(input, &range);
+	if (error != 0)
+		return error;
+	span = range.maximum - range.minimum;
+	if (!(span > 0.0))
+		return 0;
+
+	/* Each option in tree order, a value that is a number between the ends. */
+	wb_units_init(&value);
+	found = 0;
+	node = list->node.first_child;
+	while (node != NULL && found < max && error == 0) {
+		option = node->type == DOM_ELEMENT ? (const struct dom_element *)node : NULL;
+		if (option != NULL && option->ns == DOM_NS_HTML && option->tag == DOM_TAG_OPTION &&
+		    dom_attribute_ascii(option, "disabled") == NULL) {
+			error = dom_option_value(option, &value);
+			if (error == 0 && value.length != 0U &&
+			    dom_input_number(DOM_INPUT_RANGE, value.data, value.length, &number) == 0 &&
+			    number >= range.minimum && number <= range.maximum)
+				ratios[found++] = (number - range.minimum) / span;
+		}
+
+		/* The next node in tree order within the list. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != &list->node && node->next == NULL)
+			node = node->parent;
+		node = node == &list->node ? NULL : node->next;
+	}
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the places are written. */
+	*count = found;
+	return 0;
+}
+
+/*
  * Writes an optgroup's label attribute into cleared output storage; an
  * optgroup without one has an empty label.
  */
