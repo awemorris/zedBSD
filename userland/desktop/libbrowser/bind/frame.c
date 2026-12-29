@@ -926,15 +926,7 @@ bind_frame_source_take(
 		return;
 
 	/* The attribute the scan reads for the element. */
-	if (element->tag == DOM_TAG_IFRAME) {
-		source = dom_attribute_ascii(element, "srcdoc");
-		if (source == NULL)
-			source = dom_attribute_ascii(element, "src");
-	} else if (element->tag == DOM_TAG_EMBED) {
-		source = dom_attribute_ascii(element, "src");
-	} else {
-		source = dom_attribute_ascii(element, "data");
-	}
+	source = dom_embedder_source(element);
 	element->child_attribute = source;
 	dom_node_barrier(&element->node, source);
 }

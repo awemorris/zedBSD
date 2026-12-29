@@ -1328,6 +1328,7 @@ void dom_removal_release(struct dom_document *document);
 /* The lookups the tree's shape allows to remember (lookup.c). */
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
+struct vm_string *dom_embedder_source(const struct dom_element *element);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **first, unsigned *count);
 /* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
@@ -1795,6 +1796,7 @@ struct dom_datetime_words {
 	const char *today;
 	const char *clear;
 	const char *now;
+	const char *other;
 };
 
 void dom_datetime_words(unsigned long language, struct dom_datetime_words *words);
@@ -1846,6 +1848,8 @@ int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 int dom_option_value(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_input_datalist(const struct dom_element *input);
+int dom_range_ticks(const struct dom_element *input, double *ratios, size_t max, size_t *count);
+int dom_input_suggests(const struct dom_element *input);
 struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);

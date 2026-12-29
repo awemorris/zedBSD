@@ -361,6 +361,43 @@ that every calendar shares and what the table adds to it.
 | `turns` | 1 when the turns come as items of their own (`spread` in `ce_item`). | 0. | When 1. |
 | `alarm_default` | 1 when the calendar's alarms stand; `alarms` is then not read. | 0. | When the event takes them. |
 | `alarms` | Minutes before the start, at most 10, each within 1,666,666. | With no `alarm_default`, the event rings nothing (`CE_ALARM_NONE`); so does an empty list. | When there are any. |
+| `people` | The people of a meeting, at most 200 objects, below. | Nobody. | The first 200. |
+| `people_count` | How many there are in all, at most 1,000,000; never below the number in `people`. | The number in `people`. | When above the number written. |
+| `answer` | One's own answer: `none`, `yes`, `maybe`, `no`, `host`. | `none`. | When not `none`. |
+| `show` | How the time shows: `busy`, `free`, `tentative`, `away`, `elsewhere`. | `busy`. | When not `busy`. |
+| `private` | 1 when the event is private (`CE_PRIVATE`; not the `private` of `more`). | 0. | When 1. |
+| `can` | What may be done: `change`, `when`, `notes`, `delete`, `answer`, `alarm`, `quiet`, `quiet_one`. | Nothing: the event is only looked at. | When anything may be. |
+| `more` | What the event holds that the record does not: `attachments`, `online`, `categories`, `color`, `private`, `show`, `rich`, `other`. | Nothing. | When anything. |
+| `tells` | Which changes the service tells the others about: `change`, `delete`, `alarm`. | None. | When any. |
+| `zones` | `VTIMEZONE` components for zone names nobody knows, at most 64 KiB; may hold CR LF. | None. | When within the limit. |
+| `raw` | The whole iCalendar object, at most 512 KiB; may hold CR LF. | None. | When within the limit and the record's size, below. |
+| `svc` | The daemon's own part, an object, at most 64 KiB written. | None. | When set; a larger one refuses the write. |
+
+A person is an object of `name` (at most 256 bytes, cut when written), `mail`
+(at most 320 bytes; a longer one is left out and the person stays), `answer`
+(as above), `part` (`must`, `may`, `room`; `must` when missing) and `self` and
+`host` (0 or 1).  A set of words holds at most 64 of them.  An unknown word in
+`can`, `more` or `tells` is passed over, and an unknown `show`, `answer` or
+`part` takes the usual value, so that words can be added without raising `v`;
+an unknown `can` word then allows nothing.
+
+### The size of an item
+
+A value of the table is at most 1 MiB, and a written item is at most 900 KiB.
+A larger one leaves things out, level by level, until it fits:
+
+1. The notes; `notes_cut` is set and `can` loses `notes`, so that an empty
+   body is not written back over the service's.
+2. All people but oneself, the host and the first 10 others (ten stay so that
+   a meeting does not look like an event of oneself alone); `people_count`
+   keeps the number of all.
+3. `raw`, and with it `can`: an event that is written back from its whole
+   object cannot be changed without it.
+
+A record that is still too large gives `EMSGSIZE`.  A `raw` over 512 KiB is
+left out at every level, with `can`.  The size is that of the written text, in
+which a line break takes six bytes and a quote two.  The item given to
+`ce_item_write` is not changed.
 
 A value of another type or shape refuses the whole item, and a greater `v`
 gives `ENOTSUP`.  A service's event that tells no alarm rings nothing, unlike
