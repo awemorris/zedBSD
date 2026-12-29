@@ -9,9 +9,9 @@
  * Text an input method is composing, in a field the compositor draws: the
  * characters on a tinted ground, the segment being converted on a deeper one
  * (artwork/compose.h), and the input method's cursor (in kana input a block
- * over a character).  The text may be what
- * a secret field holds, so it is measured and drawn a character at a time
- * from one small array, which is wiped; no copy of the text is made.
+ * over a character).  The text may be what a secret field holds, so it is
+ * measured and drawn a character at a time from one small array, which is
+ * wiped; no copy of the text is made.
  *
  * Only as many whole characters as fit the room are drawn, with no dots.  A
  * text wider than the room is drawn from the first character that keeps the
