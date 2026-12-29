@@ -511,8 +511,9 @@ page_editing_commit(
  * plain text), or moves the caret or, with Shift, the selection's focus (the
  * arrows, Home, End, Page Up, Page Down; with Control the arrows to the sides
  * go by words, those up and down by paragraphs, and Home and End to the
- * host's ends).  The other keys held with Control, those
- * held with Alt or Meta and the rest are not the host's.  A composition of the
+ * host's ends).  With Control, B, I and U (letter, the Latin letter at the
+ * key's place) format what is selected in rich text.  The other keys held with
+ * Control, those held with Alt or Meta and the rest are not the host's.  A composition of the
  * input method ends before the key is carried out, so an Enter that reaches
  * the page during one keeps the composed text and then splits after it (an
  * input method that takes Enter to commit passes none on).  *handled says
@@ -522,6 +523,7 @@ int
 page_editing_key(
 	struct page *page,
 	const char *key,
+	int letter,
 	const char *text,
 	unsigned modifiers,
 	int *handled)
@@ -529,6 +531,8 @@ page_editing_key(
 	struct dom_element *host;
 	struct wb_units typed;
 	int control;
+	int shifted;
+	int format;
 	int typing;
 	int enter;
 	int plain;
@@ -547,10 +551,27 @@ page_editing_key(
 	if ((modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return 0;
 
-	/* The move of the selection a key makes; with Control a key does nothing else here but delete a word (not with Shift). */
+	/* The formatting the key asks for, which Control and no Shift give the letters B, I and U. */
 	control = (modifiers & BIND_MOD_CTRL) != 0U;
+	shifted = (modifiers & BIND_MOD_SHIFT) != 0U;
+	format = -1;
+	if (control && !shifted && letter == 'b')
+		format = BIND_EDIT_BOLD;
+	if (control && !shifted && letter == 'i')
+		format = BIND_EDIT_ITALIC;
+	if (control && !shifted && letter == 'u')
+		format = BIND_EDIT_UNDERLINE;
+
+	/* A host of plain text has no formatting: the key is left alone, what is composed with it. */
+	if (format >= 0) {
+		plain = dom_element_editing_plain(host);
+		if (plain)
+			return 0;
+	}
+
+	/* The move of the selection a key makes; with Control a key does nothing else here but format or delete a word (not with Shift). */
 	move = editing_move_of(key, control);
-	if (control && move < 0) {
+	if (control && move < 0 && format < 0) {
 		differs = strcmp(key, "Backspace");
 		if (differs != 0)
 			differs = strcmp(key, "Delete");
@@ -559,7 +580,7 @@ page_editing_key(
 	}
 
 	/* A key that types: its text, which Enter, Tab and a control character are not. */
-	typing = move < 0 && text != NULL && text[0] != '\0';
+	typing = move < 0 && format < 0 && text != NULL && text[0] != '\0';
 	if (typing && ((unsigned char)text[0] < 0x20U || (unsigned char)text[0] == 0x7fU))
 		typing = 0;
 	enter = 0;
@@ -588,6 +609,8 @@ page_editing_key(
 		edit = BIND_EDIT_WORD_FORWARD;
 	if (enter)
 		edit = BIND_EDIT_PARAGRAPH;
+	if (format >= 0)
+		edit = format;
 	if (edit < 0 && move < 0)
 		return 0;
 
@@ -3506,6 +3529,16 @@ editing_input_type(
 		return "insertFromDrop";
 	if (edit == BIND_EDIT_DRAG)
 		return "deleteByDrag";
+
+	/* The formatting of what is selected. */
+	if (edit == BIND_EDIT_BOLD)
+		return "formatBold";
+	if (edit == BIND_EDIT_ITALIC)
+		return "formatItalic";
+	if (edit == BIND_EDIT_UNDERLINE)
+		return "formatUnderline";
+	if (edit == BIND_EDIT_STRIKE)
+		return "formatStrikeThrough";
 
 	/* insertHTML reports an empty inputType. */
 	if (edit == BIND_EDIT_INSERT_HTML)
