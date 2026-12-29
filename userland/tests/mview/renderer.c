@@ -24,6 +24,7 @@
 
 #include "userland/tests/vkdemo/display.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +104,11 @@ static VkResult renderer_pass_kind(struct mview_renderer *renderer, uint32_t kin
 static void renderer_instances(struct mview_renderer *renderer, const struct mview_camera *view, uint32_t columns, uint32_t rows, float spacing);
 static uint32_t renderer_levels(uint32_t width, uint32_t height);
 static VkDeviceSize renderer_chain_bytes(uint32_t width, uint32_t height, uint32_t levels);
+static int renderer_is_srgb(VkFormat format);
+static float renderer_srgb_to_linear(float channel);
+static uint8_t renderer_linear_to_srgb_byte(float channel);
 static void renderer_downsample(const uint8_t *source, uint32_t width, uint32_t height, uint8_t *destination);
+static void renderer_downsample_srgb(const uint8_t *source, uint32_t width, uint32_t height, uint8_t *destination);
 static void renderer_image_free(struct mview_renderer *renderer, struct mview_image *image);
 static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_buffer *buffer);
 
@@ -167,7 +172,12 @@ mview_renderer_open(
 		renderer->extent.width = window->width;
 		renderer->extent.height = window->height;
 	}
-	renderer->pixel_shading = pixel_shading;
+	if (pixel_shading == MVIEW_SHADING_UNLIT) {
+		renderer->unlit = 1;
+		renderer->pixel_shading = 0;
+	} else {
+		renderer->pixel_shading = pixel_shading;
+	}
 	renderer->wanted_present = present_mode;
 	renderer->copies = copies;
 	renderer->each_draw = each_draw;
@@ -1076,8 +1086,13 @@ renderer_formats(
 	if (renderer->depth_format == VK_FORMAT_UNDEFINED)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
+	/* The texture format matches the target's encoding so sRGB texels decode properly. */
+	renderer->texture_format = VK_FORMAT_R8G8B8A8_UNORM;
+	if (renderer_is_srgb(renderer->format) != 0)
+		renderer->texture_format = VK_FORMAT_R8G8B8A8_SRGB;
+
 	/* The texture format must be sampleable. */
-	vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_UNORM, &properties);
+	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->texture_format, &properties);
 	renderer->operation = "texture format";
 	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0U)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -1105,10 +1120,12 @@ renderer_swapchain(
 {
 	VkSurfaceCapabilitiesKHR capabilities;
 	VkSurfaceFormatKHR *formats;
+	VkFormatProperties srgb_properties;
 	VkSwapchainCreateInfoKHR create;
 	VkPresentModeKHR *modes;
 	uint32_t count;
 	uint32_t index;
+	int srgb_textures;
 	VkResult error;
 
 	/* The surface's formats first. */
@@ -1131,11 +1148,33 @@ renderer_swapchain(
 	}
 
 	/*
+	 * Unlit models prefer an sRGB swapchain when the device also samples
+	 * sRGB textures, so linear filtering and mipmaps operate in linear
+	 * space and match the source viewer's colour encoding.
+	 */
+	renderer->format = VK_FORMAT_UNDEFINED;
+	if (renderer->unlit != 0) {
+		vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &srgb_properties);
+		srgb_textures = 0;
+		if ((srgb_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U)
+			srgb_textures = 1;
+		for (index = 0U; srgb_textures != 0 && index < count; index++) {
+			if (formats[index].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+				continue;
+			if (formats[index].format == VK_FORMAT_B8G8R8A8_SRGB) {
+				renderer->format = formats[index].format;
+				break;
+			}
+			if (formats[index].format == VK_FORMAT_R8G8B8A8_SRGB && renderer->format == VK_FORMAT_UNDEFINED)
+				renderer->format = formats[index].format;
+		}
+	}
+
+	/*
 	 * Selects a BGRA UNORM format in the standard sRGB colour space, the
 	 * displays' own (a compositor can show it straight), or else RGBA.
 	 */
-	renderer->format = VK_FORMAT_UNDEFINED;
-	for (index = 0U; index < count; index++) {
+	for (index = 0U; renderer->format == VK_FORMAT_UNDEFINED && index < count; index++) {
 		if (formats[index].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
 			continue;
 		if (formats[index].format == VK_FORMAT_B8G8R8A8_UNORM) {
@@ -1260,15 +1299,34 @@ renderer_offscreen_images(
 	struct mview_renderer *renderer)
 {
 	VkFormatProperties properties;
+	VkFormatProperties srgb_properties;
 	uint32_t index;
 	VkResult error;
 
-	/* The viewer's preferred swapchain format when it can be drawn into, else the same bytes in the other order. */
-	renderer->format = VK_FORMAT_B8G8R8A8_UNORM;
-	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
-	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U) {
-		renderer->format = VK_FORMAT_R8G8B8A8_UNORM;
+	/* Unlit models prefer sRGB offscreen targets when sRGB textures can be sampled too. */
+	renderer->format = VK_FORMAT_UNDEFINED;
+	if (renderer->unlit != 0) {
+		vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &srgb_properties);
+		if ((srgb_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U) {
+			vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_B8G8R8A8_SRGB, &properties);
+			if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U) {
+				renderer->format = VK_FORMAT_B8G8R8A8_SRGB;
+			} else {
+				vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &properties);
+				if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U)
+					renderer->format = VK_FORMAT_R8G8B8A8_SRGB;
+			}
+		}
+	}
+
+	/* The viewer's preferred UNORM swapchain format when sRGB is unused or unsupported. */
+	if (renderer->format == VK_FORMAT_UNDEFINED) {
+		renderer->format = VK_FORMAT_B8G8R8A8_UNORM;
 		vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+		if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U) {
+			renderer->format = VK_FORMAT_R8G8B8A8_UNORM;
+			vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+		}
 	}
 
 	/* Neither order can be drawn into. */
@@ -1536,7 +1594,10 @@ mview_renderer_read(
 	hash = 2166136261U;
 
 	/* B8G8R8A8 holds blue first; R8G8B8A8 holds red first. */
-	swapped = renderer->format != VK_FORMAT_R8G8B8A8_UNORM;
+	swapped = 0;
+	if (renderer->format == VK_FORMAT_B8G8R8A8_UNORM ||
+	    renderer->format == VK_FORMAT_B8G8R8A8_SRGB)
+		swapped = 1;
 	for (row = 0U; row < renderer->extent.height; row++) {
 		pixel = (const uint8_t *)rows + (VkDeviceSize)row * stride;
 		for (index = 0U; index < renderer->extent.width; index++, pixel += 4) {
@@ -2132,8 +2193,15 @@ renderer_pipelines(
 	uint32_t cull;
 	VkResult error;
 
-	/* The per-vertex shading's modules, or the per-pixel shading's. */
-	if (renderer->pixel_shading != 0) {
+	/* The unlit, per-pixel or per-vertex shading's shader modules. */
+	if (renderer->unlit != 0) {
+		vertex_words = mview_unlit_vertex_shader;
+		vertex_bytes = sizeof(mview_unlit_vertex_shader);
+		fragment_words = mview_unlit_fragment_shader;
+		fragment_bytes = sizeof(mview_unlit_fragment_shader);
+		cutout_words = mview_unlit_cutout_shader;
+		cutout_bytes = sizeof(mview_unlit_cutout_shader);
+	} else if (renderer->pixel_shading != 0) {
 		vertex_words = mview_pixel_vertex_shader;
 		vertex_bytes = sizeof(mview_pixel_vertex_shader);
 		fragment_words = mview_pixel_fragment_shader;
@@ -2151,10 +2219,17 @@ renderer_pipelines(
 
 	/* The plain colouring samples no texture, so opaque, blended and cut-out materials share one fragment stage. */
 	if (renderer->plain != 0) {
-		fragment_words = mview_plain_fragment_shader;
-		fragment_bytes = sizeof(mview_plain_fragment_shader);
-		cutout_words = mview_plain_fragment_shader;
-		cutout_bytes = sizeof(mview_plain_fragment_shader);
+		if (renderer->unlit != 0) {
+			fragment_words = mview_unlit_plain_fragment_shader;
+			fragment_bytes = sizeof(mview_unlit_plain_fragment_shader);
+			cutout_words = mview_unlit_plain_fragment_shader;
+			cutout_bytes = sizeof(mview_unlit_plain_fragment_shader);
+		} else {
+			fragment_words = mview_plain_fragment_shader;
+			fragment_bytes = sizeof(mview_plain_fragment_shader);
+			cutout_words = mview_plain_fragment_shader;
+			cutout_bytes = sizeof(mview_plain_fragment_shader);
+		}
 	}
 
 	/* The vertex stage is shared by every pipeline. */
@@ -2500,8 +2575,11 @@ renderer_skin_pipelines(
 	uint32_t cull;
 	VkResult error;
 
-	/* Selects the skinned vertex shader matching the active lighting mode. */
-	if (renderer->pixel_shading != 0) {
+	/* Selects the skinned vertex shader matching the active shading mode. */
+	if (renderer->unlit != 0) {
+		vertex_words = mview_unlit_skin_vertex_shader;
+		vertex_bytes = sizeof(mview_unlit_skin_vertex_shader);
+	} else if (renderer->pixel_shading != 0) {
 		vertex_words = mview_pixel_skin_vertex_shader;
 		vertex_bytes = sizeof(mview_pixel_skin_vertex_shader);
 	} else {
@@ -3130,8 +3208,8 @@ renderer_upload_texture(
 	if (renderer->blit_mipmaps != 0)
 		usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
-	/* Creates the device-local image with every level. */
-	error = renderer_image(renderer, image, VK_FORMAT_R8G8B8A8_UNORM, width, height, levels, usage, VK_IMAGE_ASPECT_COLOR_BIT);
+	/* Creates the device-local image with every level in the chosen texture encoding. */
+	error = renderer_image(renderer, image, renderer->texture_format, width, height, levels, usage, VK_IMAGE_ASPECT_COLOR_BIT);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -3153,7 +3231,11 @@ renderer_upload_texture(
 		level_width = width;
 		level_height = height;
 		for (level = 1U; level < levels; level++) {
-			renderer_downsample(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			if (renderer_is_srgb(renderer->texture_format) != 0) {
+				renderer_downsample_srgb(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			} else {
+				renderer_downsample(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			}
 			source += (size_t)level_width * level_height * 4U;
 			if (level_width > 1U)
 				level_width /= 2U;
@@ -3578,16 +3660,20 @@ renderer_record(
 	uint32_t first;
 	uint32_t last;
 	float spacing;
+	float clear_level;
 	int skinned;
 
 	/* Selects the skinned path only when animation is active and a pose was supplied. */
 	skinned = renderer->animate != 0 && bones != NULL;
 
-	/* A neutral dark grey background and the far depth plane. */
+	/* A neutral dark grey background (identical sRGB byte on UNORM and sRGB targets) and far depth. */
 	memset(clear, 0, sizeof(clear));
-	clear[0].color.float32[0] = 0.2f;
-	clear[0].color.float32[1] = 0.2f;
-	clear[0].color.float32[2] = 0.2f;
+	clear_level = 0.2f;
+	if (renderer_is_srgb(renderer->format) != 0)
+		clear_level = renderer_srgb_to_linear(0.2f);
+	clear[0].color.float32[0] = clear_level;
+	clear[0].color.float32[1] = clear_level;
+	clear[0].color.float32[2] = clear_level;
 	clear[0].color.float32[3] = 1.0f;
 	clear[1].depthStencil.depth = 1.0f;
 
@@ -3737,10 +3823,12 @@ renderer_record(
 			/* Binds the material's texture. */
 			vkCmdBindDescriptorSets(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0U, 1U, &renderer->sets[texture], 0U, NULL);
 
-			/* Pushes the transforms with this material's colour, which the plain colouring has already mixed with its texture's. */
+			/* Pushes the transforms with this material's colour and optional unlit cutoff. */
 			color = material->color;
 			if (renderer->plain != 0)
 				color = renderer->plain_colors[group->material];
+			if (renderer->unlit != 0)
+				push.normal[11] = material->alpha_cutoff;
 			memcpy(push.color, color, sizeof(push.color));
 			vkCmdPushConstants(
 				renderer->command,
@@ -3882,6 +3970,63 @@ renderer_chain_bytes(
 	return bytes;
 }
 
+/* Reports nonzero when format applies sRGB transfer encoding. */
+static int
+renderer_is_srgb(
+	VkFormat format)
+{
+	/* Recognizes the two 8-bit sRGB surface and texture formats. */
+	if (format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB)
+		return 1;
+
+	/* Any other format is linear or UNORM. */
+	return 0;
+}
+
+/* Converts one sRGB channel in [0, 1] to linear light. */
+static float
+renderer_srgb_to_linear(
+	float channel)
+{
+	/* Applies the IEC 61966-2-1 sRGB inverse transfer function. */
+	if (channel <= 0.04045f)
+		return channel / 12.92f;
+
+	return powf((channel + 0.055f) / 1.055f, 2.4f);
+}
+
+/* Converts one linear-light channel in [0, 1] to an 8-bit sRGB byte. */
+static uint8_t
+renderer_linear_to_srgb_byte(
+	float channel)
+{
+	float encoded;
+	int value;
+
+	/* Clamps the linear input into [0, 1]. */
+	if (channel <= 0.0f)
+		return 0U;
+	if (channel >= 1.0f)
+		return 255U;
+
+	/* Applies the IEC 61966-2-1 sRGB transfer function. */
+	if (channel <= 0.0031308f) {
+		encoded = channel * 12.92f;
+	} else {
+		encoded = 1.055f * powf(channel, 1.0f / 2.4f) - 0.055f;
+	}
+
+	/* Rounds to the nearest 8-bit byte. */
+	value = (int)(encoded * 255.0f + 0.5f);
+	if (value < 0)
+		value = 0;
+	if (value > 255)
+		value = 255;
+
+	/* Reports the sRGB byte. */
+	return (uint8_t)value;
+}
+
 /*
  * Box-filters one RGBA8 level into the next smaller one.
  *
@@ -3944,6 +4089,70 @@ renderer_downsample(
 	}
 
 	/* Succeeded: the smaller level is written. */
+	return;
+}
+
+/*
+ * Box-filters one sRGB RGBA8 level in linear RGB space (alpha linearly).
+ */
+static void
+renderer_downsample_srgb(
+	const uint8_t *source,
+	uint32_t width,
+	uint32_t height,
+	uint8_t *destination)
+{
+	uint32_t next_width;
+	uint32_t next_height;
+	uint32_t x;
+	uint32_t y;
+	uint32_t x0;
+	uint32_t x1;
+	uint32_t y0;
+	uint32_t y1;
+	uint32_t channel;
+	uint32_t alpha_sum;
+	float linear_sum;
+
+	/* The next level halves each side, never below one texel. */
+	next_width = width / 2U;
+	if (next_width == 0U)
+		next_width = 1U;
+
+	next_height = height / 2U;
+	if (next_height == 0U)
+		next_height = 1U;
+
+	/* Averages each 2x2 source block in linear light for RGB and directly for alpha. */
+	for (y = 0U; y < next_height; y++) {
+		y0 = y * 2U;
+		y1 = y0 + 1U;
+		if (y1 >= height)
+			y1 = height - 1U;
+
+		for (x = 0U; x < next_width; x++) {
+			x0 = x * 2U;
+			x1 = x0 + 1U;
+			if (x1 >= width)
+				x1 = width - 1U;
+
+			for (channel = 0U; channel < 3U; channel++) {
+				linear_sum = renderer_srgb_to_linear((float)source[((size_t)y0 * width + x0) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y0 * width + x1) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y1 * width + x0) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y1 * width + x1) * 4U + channel] / 255.0f);
+				destination[((size_t)y * next_width + x) * 4U + channel] = renderer_linear_to_srgb_byte(linear_sum * 0.25f);
+			}
+
+			alpha_sum = source[((size_t)y0 * width + x0) * 4U + 3U];
+			alpha_sum += source[((size_t)y0 * width + x1) * 4U + 3U];
+			alpha_sum += source[((size_t)y1 * width + x0) * 4U + 3U];
+			alpha_sum += source[((size_t)y1 * width + x1) * 4U + 3U];
+			destination[((size_t)y * next_width + x) * 4U + 3U] = (uint8_t)((alpha_sum + 2U) / 4U);
+		}
+	}
+
+	/* Succeeded: the linear-filtered sRGB level is written. */
 	return;
 }
 

@@ -15,6 +15,7 @@
  */
 
 #include <kern/io-error.h>
+#include <uapi/errno.h>
 #include <hal/hal.h>
 #include <kern/cache-memory.h>
 #include <kern/io-scratch.h>
@@ -146,6 +147,28 @@ io_error_observe(
 	}
 
 	/* Reports nothing for a failure this observer already acknowledged. */
+	return 0;
+}
+
+/*
+ * Reports whether an error passes by itself: it says that the sync could not
+ * be made now, not that anything was lost.
+ */
+int
+io_error_passes(
+	int error)
+{
+	/* Want of memory, an interrupted call, and a busy one are all over later. */
+	if (error == ENOMEM)
+		return 1;
+	if (error == EINTR)
+		return 1;
+	if (error == EBUSY)
+		return 1;
+	if (error == EAGAIN)
+		return 1;
+
+	/* Any other error stays. */
 	return 0;
 }
 

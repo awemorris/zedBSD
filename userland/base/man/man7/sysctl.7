@@ -358,7 +358,7 @@ How the memory that the file caches share is owned, as
 .I reserve_bytes
 (what is kept back),
 .I target_bytes
-(the most that the caches may own),
+(the soft target for what the caches own together),
 .I pending_target_bytes
 (a new target that is being applied),
 .I resident_bytes
@@ -382,7 +382,9 @@ for each of the seven users of the memory: file data, file metadata, buffer
 data, buffer metadata, the I/O pool, DMA and the worker threads.
 .TP
 .BR vfs.cache_memory.target_bytes " (unsigned 64-bit integer)"
-The most memory in bytes that the caches may own together.
+The soft target in bytes for the memory that the caches own together;
+mandatory requests and the buffer cache's minimum share (for data and
+metadata, bounded by the physical reserve) may exceed it.
 The superuser may write a new target, of 8 bytes, a multiple of the page size
 and no larger than the managed memory less the reserve, else
 .BR EINVAL ;

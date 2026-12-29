@@ -17,6 +17,10 @@
  * on that thread (signal_interrupted); a question about another thread notes
  * nothing.
  *
+ * It also runs signal_deliver_on_user_return() for a handled signal whose
+ * frame the copy to user memory cannot write for a while for lack of memory,
+ * and signal_copy_again(), which tells whether such a copy is made again.
+ *
  * It also checks the lines written for a thread a fault killed: the registers
  * for every process, and the words of the user stack, which are read from its
  * memory, only for a process that is not init.
@@ -55,6 +59,9 @@ static struct spinlock *held_lock;
 static unsigned lock_takes;
 static unsigned lock_releases;
 
+/* A pending set whose kill another thread takes at the next unlock. */
+static sigset_t *take_kill_from;
+
 unsigned long
 spin_lock_irqsave(struct spinlock *lock)
 {
@@ -71,6 +78,10 @@ spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 	CHECK(irq == 0x5aUL);
 	held_lock = NULL;
 	lock_releases++;
+	if (take_kill_from != NULL) {
+		*take_kill_from &= ~SIGNAL_BIT(SIGKILL);
+		take_kill_from = NULL;
+	}
 }
 
 void
@@ -83,15 +94,12 @@ hal_fatal(const char *file, int line, const char *message)
 /* Symbols signal.c names that these paths never call. */
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
-UNUSED_STUB(copyout);
 UNUSED_STUB(cred_is_superuser);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
-UNUSED_STUB(exit1_signal);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_signal_discard);
-UNUSED_STUB(hal_task_signal_enter);
 UNUSED_STUB(kern_freeze_user_return);
 UNUSED_STUB(kern_thread_sleep_signal_locked);
 UNUSED_STUB(process0);
@@ -138,6 +146,77 @@ kern_logf(const char *format, ...)
 	log_lines++;
 }
 
+/* What the copy of a signal frame answers, call by call, and what happens. */
+#define COPY_ANSWERS 4
+static int copy_answers[COPY_ANSWERS];
+static unsigned copy_calls;
+static void (*copy_hook)(void);
+static unsigned handler_entries;
+static int exit_signal_seen;
+static void *exit_jump[5];
+
+/*
+ * A copy that stands for the kernel's wait for memory: it sleeps in steps of
+ * 10 ms until the memory is back, and is refused once the sleeps counted for
+ * the thread come to 10 seconds, after one sleep at least.
+ */
+#define SHORTAGE_STEP_MS 10U
+#define SHORTAGE_LIMIT_MS 10000U
+static uint64_t shortage_left;
+static unsigned shortage_refusals;
+
+int
+copyout(const void *source, uintptr_t destination, size_t size)
+{
+	int answer;
+
+	(void)source;
+	(void)destination;
+	(void)size;
+	CHECK(held_lock == NULL);
+	if (shortage_left != 0) {
+		do {
+			thread.vm_shortage_slept += SHORTAGE_STEP_MS;
+			shortage_left -= SHORTAGE_STEP_MS;
+		} while (shortage_left != 0 &&
+		    thread.vm_shortage_slept < SHORTAGE_LIMIT_MS);
+		if (shortage_left == 0)
+			return 0;
+		shortage_refusals++;
+		return ENOMEM;
+	}
+	CHECK(copy_calls < COPY_ANSWERS);
+	answer = copy_answers[copy_calls];
+	copy_calls++;
+	if (copy_hook != NULL)
+		copy_hook();
+	return answer;
+}
+
+/* A thread that exits here does not come back. */
+void
+exit1_signal(int signo)
+{
+	exit_signal_seen = signo;
+	__builtin_longjmp(exit_jump, 1);
+}
+
+int
+hal_task_signal_enter(uintptr_t handler, uintptr_t stack_pointer, int signo,
+    uintptr_t info_pointer, uintptr_t context_pointer, uintptr_t restorer,
+    uint32_t token)
+{
+	(void)handler;
+	(void)stack_pointer;
+	(void)signo;
+	(void)info_pointer;
+	(void)context_pointer;
+	(void)restorer;
+	(void)token;
+	handler_entries++;
+	return 0;
+}
+
 int
 copyin(uintptr_t source, void *destination, size_t size)
 {
@@ -166,11 +245,78 @@ reset(void)
 	held_lock = NULL;
 	lock_takes = 0;
 	lock_releases = 0;
+	take_kill_from = NULL;
+}
+
+static void
+hook_kill_arrives(void)
+{
+	thread.signal_pending |= SIGNAL_BIT(SIGKILL);
+}
+
+static void
+hook_kill_taken(void)
+{
+	process.signal_pending |= SIGNAL_BIT(SIGKILL);
+	take_kill_from = &process.signal_pending;
+}
+
+static void
+hook_retire_arrives(void)
+{
+	thread.terminate_requested = 1;
+}
+
+/*
+ * Delivers SIGUSR1 to a handler with the copy of the frame answering as given,
+ * and reports whether the thread exited.
+ */
+static int
+deliver(int first, int second, int third, void (*hook)(void))
+{
+	reset();
+	process.signal_actions[SIGUSR1].handler = 0x3000U;
+	thread.signal_pending = SIGNAL_BIT(SIGUSR1);
+	copy_answers[0] = first;
+	copy_answers[1] = second;
+	copy_answers[2] = third;
+	copy_answers[3] = 0;
+	copy_calls = 0;
+	copy_hook = hook;
+	handler_entries = 0;
+	exit_signal_seen = 0;
+	if (__builtin_setjmp(exit_jump) != 0)
+		return 1;
+	signal_deliver_on_user_return();
+	return 0;
+}
+
+/*
+ * Delivers SIGUSR1 while the memory comes back after the given time, in a
+ * thread whose system call before this has slept as given.
+ */
+static void
+deliver_short(uint64_t memory_back_ms, uint64_t slept_before)
+{
+	reset();
+	process.signal_actions[SIGUSR1].handler = 0x3000U;
+	thread.signal_pending = SIGNAL_BIT(SIGUSR1);
+	thread.vm_shortage_slept = slept_before;
+	shortage_left = memory_back_ms;
+	shortage_refusals = 0;
+	copy_hook = NULL;
+	handler_entries = 0;
+	exit_signal_seen = 0;
+	if (__builtin_setjmp(exit_jump) != 0)
+		return;
+	signal_deliver_on_user_return();
 }
 
 int
 main(void)
 {
+	enum signal_fatal fatal;
+
 	/* S1: nothing pending. */
 	reset();
 	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_NONE);
@@ -325,6 +471,68 @@ main(void)
 	signal_log_fault_context(&process, &thread);
 	CHECK(log_lines == 3);
 	CHECK(copyins == 1);
+
+	/* S22: a frame that runs short of memory twice is written the third time. */
+	CHECK(deliver(ENOMEM, ENOMEM, 0, NULL) == 0);
+	CHECK(copy_calls == 3);
+	CHECK(handler_entries == 1);
+
+	/*
+	 * S22a: a frame whose copy waits 25 seconds, after a system call that
+	 * used all of its 10 seconds, is refused once each 10 seconds of them.
+	 */
+	deliver_short(25000U, SHORTAGE_LIMIT_MS);
+	CHECK(exit_signal_seen == 0);
+	CHECK(handler_entries == 1);
+	CHECK(shortage_refusals == 2);
+
+	/* S23: a kill that comes while it runs short ends the process by it. */
+	CHECK(deliver(ENOMEM, 0, 0, hook_kill_arrives) == 1);
+	CHECK(copy_calls == 1);
+	CHECK(exit_signal_seen == SIGKILL);
+	CHECK(handler_entries == 0);
+
+	/*
+	 * S23a: a kill of the process that another thread takes right after
+	 * the one judgment still ends the process by it.
+	 */
+	CHECK(deliver(ENOMEM, 0, 0, hook_kill_taken) == 1);
+	CHECK(copy_calls == 1);
+	CHECK(exit_signal_seen == SIGKILL);
+	CHECK(handler_entries == 0);
+
+	/* S24: a retiring thread returns without entering the handler. */
+	CHECK(deliver(ENOMEM, 0, 0, hook_retire_arrives) == 0);
+	CHECK(copy_calls == 1);
+	CHECK(exit_signal_seen == 0);
+	CHECK(handler_entries == 0);
+
+	/* S25: a frame that cannot be written is fatal at once. */
+	CHECK(deliver(EFAULT, 0, 0, NULL) == 1);
+	CHECK(copy_calls == 1);
+	CHECK(exit_signal_seen == SIGSEGV);
+
+	/* S26: which failed copies are made again. */
+	reset();
+	fatal = SIGNAL_FATAL_KILL;
+	CHECK(signal_copy_again(0, &fatal) == 0);
+	CHECK(fatal == SIGNAL_FATAL_NONE);
+	fatal = SIGNAL_FATAL_KILL;
+	CHECK(signal_copy_again(EFAULT, &fatal) == 0);
+	CHECK(fatal == SIGNAL_FATAL_NONE);
+	thread.vm_shortage_slept = SHORTAGE_LIMIT_MS;
+	CHECK(signal_copy_again(ENOMEM, &fatal) == 1);
+	CHECK(fatal == SIGNAL_FATAL_NONE);
+	CHECK(thread.vm_shortage_slept == 0);
+	thread.signal_pending = SIGNAL_BIT(SIGKILL);
+	thread.vm_shortage_slept = SHORTAGE_LIMIT_MS;
+	CHECK(signal_copy_again(ENOMEM, &fatal) == 0);
+	CHECK(fatal == SIGNAL_FATAL_KILL);
+	CHECK(thread.vm_shortage_slept == SHORTAGE_LIMIT_MS);
+	reset();
+	thread.terminate_requested = 1;
+	CHECK(signal_copy_again(ENOMEM, &fatal) == 0);
+	CHECK(fatal == SIGNAL_FATAL_RETIRE);
 
 	printf("signal-fatal-host-test: PASS\n");
 	return 0;

@@ -834,6 +834,46 @@ test_pch_dmic_render(void)
 	nhlt_dmic = 0;
 }
 
+/*
+ * Switching routes on jack plug and unplug while no stream runs starts the
+ * codec's clock for the amplifier transition and stops it again afterwards.
+ */
+static void
+test_jack_route_idle(void)
+{
+	struct snapshot s;
+
+	up();
+
+	/* Initial route reaches the speaker with no clock reference left behind. */
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
+	CHECK_EQ_U32(codec_word(0x10124) & 3U, 3);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+
+	/* Plugging a headphone switches the route while idle and stops the clock again. */
+	jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
+	CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 20000));
+	CHECK(wait_route_out(ACE_OUT_HEADPHONE, 20000));
+	CHECK_EQ_U32(codec_word(0x1011C) & 1U, 1);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+
+	/* Unplugging returns to the speaker while idle and stops the clock again. */
+	jack_event(0, 0, MSM_UNPLUG);
+	CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 20000));
+	CHECK_EQ_U32(codec_word(0x10124) & 3U, 3);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+
+	down();
+}
+
 /* The name of the entry point, which a test that includes this one replaces. */
 #ifndef JACK_MAIN
 #define JACK_MAIN main
@@ -849,6 +889,7 @@ JACK_MAIN(void)
 	test_capture_start_failure();
 	test_capture_park();
 	test_jack_route();
+	test_jack_route_idle();
 	test_jack_headphone_input();
 	test_jack_detect_done();
 	test_jack_read_failure();

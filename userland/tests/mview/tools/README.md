@@ -1,5 +1,45 @@
 # mview build-host tools
 
+## glb2mview.py
+
+Converts a binary glTF 2.0 (`.glb`) file into `model.txt` (`mview 1`),
+`rig.txt` (`mview-rig 2`), uncompressed PAM textures (`tex/*.pam`) and
+`provenance.json` as described in `../models/README.md`. It runs on the build
+host only using Python 3 standard library modules and Pillow; nothing it uses
+enters the OS image.
+
+```
+python3 userland/tests/mview/tools/glb2mview.py <file.glb> <model directory> \
+    [--max-texture-side 1024] [--date <YYYY-MM-DD>] [--keep-source]
+```
+
+Regenerating the committed `aurora` model (the exact command is also recorded
+in `models/aurora/provenance.json`):
+
+```
+python3 userland/tests/mview/tools/glb2mview.py \
+    userland/tests/mview/models/aurora/source/aurora_256.glb \
+    userland/tests/mview/models/aurora \
+    --max-texture-side 1024 --date 2026-12-29 --keep-source
+```
+
+What the converter does:
+
+- Parses the glTF 2.0 JSON and binary chunks, reads mesh positions, normals,
+  UVs, triangle indices, per-vertex `JOINTS_0` / `WEIGHTS_0`, materials
+  (`KHR_materials_unlit`, `alphaMode`, `alphaCutoff`, `doubleSided`,
+  `baseColorFactor`, `baseColorTexture`), embedded PNG textures, skin
+  hierarchies (in topological parent order with rest TRS and inverse bind
+  matrices) and all animation clips (`LINEAR` and `STEP` tracks for
+  translation, rotation and scale).
+- Computes the union axis-aligned bounding box across the bind pose and every
+  animation clip sample so the viewer's initial camera fit keeps the character
+  inside the viewport through every animation.
+- Decodes embedded textures to RGBA PAM (optionally downscaling with Pillow
+  LANCZOS if a side exceeds `--max-texture-side`) and writes `model.txt`,
+  `rig.txt`, `tex/*.pam` and `provenance.json` atomically. Repeated runs on the
+  same input produce byte-identical output.
+
 ## fbx2mview.py
 
 Converts a binary FBX 7.x file (7.4 32-bit and 7.5+ 64-bit record headers,

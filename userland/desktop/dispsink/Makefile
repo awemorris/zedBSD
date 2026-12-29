@@ -8,6 +8,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 DISPSINK_SOURCES := \
 	userland/desktop/dispsink/main.c \
+	userland/desktop/dispsink/identity.c \
 	userland/desktop/rdp/rdp-client.c \
 	userland/desktop/rdp/input.c \
 	apps/terminal/common/netdisp-proto.c \

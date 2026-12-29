@@ -225,6 +225,118 @@ crst_stuck_set(
 }
 
 static void
+spk_silent_set(
+	unsigned on)
+{
+	pthread_mutex_lock(&world_mutex);
+	sim.spk_silent = on;
+	pthread_mutex_unlock(&world_mutex);
+}
+
+static void
+pll_silent_set(
+	unsigned on)
+{
+	pthread_mutex_lock(&world_mutex);
+	sim.pll_silent = on;
+	pthread_mutex_unlock(&world_mutex);
+}
+
+static void
+nak_after_chen_set(
+	unsigned count)
+{
+	pthread_mutex_lock(&world_mutex);
+	sim.nak_after_chen = count;
+	pthread_mutex_unlock(&world_mutex);
+}
+
+static enum ace_out
+route_out_now(void)
+{
+	struct ace_controller *ctl;
+	enum ace_out out;
+
+	ctl = controller();
+	mutex_lock(&ctl->ctl_mutex);
+	out = ctl->route_out;
+	mutex_unlock(&ctl->ctl_mutex);
+	return out;
+}
+
+static int
+wait_route_out(
+	enum ace_out want,
+	unsigned ms)
+{
+	unsigned waited;
+
+	for (waited = 0; waited < ms; waited++) {
+		if (route_out_now() == want)
+			return 1;
+		usleep(1000);
+	}
+	return route_out_now() == want;
+}
+
+/* Holds the worker once the tweeter amplifiers are enabled during route restore. */
+static void
+route_gate_hook(void)
+{
+	if (pthread_equal(pthread_self(), main_thread))
+		return;
+	if (A_GET(gate_armed) == 0)
+		return;
+	if ((codec_word(0x10124) & 3U) != 3U)
+		return;
+
+	pthread_mutex_lock(&gate_mutex);
+	if (A_GET(gate_armed) != 0) {
+		A_SET(gate_armed, 0);
+		A_SET(gate_held, 1);
+		pthread_cond_broadcast(&gate_cond);
+		while (A_GET(gate_released) == 0)
+			pthread_cond_wait(&gate_cond, &gate_mutex);
+		A_SET(gate_held, 0);
+		pthread_cond_broadcast(&gate_cond);
+	}
+	pthread_mutex_unlock(&gate_mutex);
+}
+
+static void
+route_gate_arm(void)
+{
+	pthread_mutex_lock(&gate_mutex);
+	A_SET(gate_released, 0);
+	A_SET(gate_held, 0);
+	A_SET(gate_armed, 1);
+	fake_usleep_hook = route_gate_hook;
+	pthread_mutex_unlock(&gate_mutex);
+}
+
+static void
+route_gate_unblock(void)
+{
+	pthread_mutex_lock(&gate_mutex);
+	A_SET(gate_released, 1);
+	pthread_cond_broadcast(&gate_cond);
+	pthread_mutex_unlock(&gate_mutex);
+}
+
+static int quiesce_result;
+
+static void *
+quiesce_main(
+	void *argument)
+{
+	struct ace_controller *ctl;
+
+	ctl = argument;
+	quiesce_result = ace_setup_quiesce(ctl, 5000);
+	return NULL;
+}
+
+static void
 link_pending_set(
 	unsigned value)
 {
@@ -275,6 +387,7 @@ test_suspend_running(void)
 	ctl = controller();
 
 	CHECK_EQ_INT(fake_audio_open(0), 0);
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
 
 	/* The application has written far ahead, so the hardware never overtakes it. */
 	fake_audio_application_advance(0, 64U * RING_BYTES);
@@ -322,6 +435,8 @@ test_suspend_running(void)
 	CHECK_EQ_U32(s.pll_refs, 1);
 	CHECK_EQ_U32(s.irq_running, 1);
 	CHECK_EQ_U32(s.port_state, PORT_ENABLED);
+	CHECK_EQ_INT(route_out_now(), ACE_OUT_SPEAKER);
+	CHECK_EQ_U32(codec_word(0x10124) & 3U, 3);
 	CHECK_EQ_U32(sim.run_rises, runs + 1U);
 	CHECK(sim.entry0 == fake_audio_ring_bus(0) + 5U * FRAGMENT);
 	CHECK_EQ_U32(reg16(PCMSYCM), 0x0110);
@@ -660,9 +775,12 @@ test_lost_gives_up(void)
 static void
 test_rebuild_failure_recovers(void)
 {
+	struct snapshot s;
+
 	up();
 
 	CHECK_EQ_INT(fake_audio_open(0), 0);
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
 	fragments(2);
 	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
 
@@ -677,11 +795,180 @@ test_rebuild_failure_recovers(void)
 	CHECK_EQ_INT(fake_log_count("ace: rebuild done"), 0);
 	CHECK_EQ_INT(fake_log_count("ace: recover lost"), 0);
 	CHECK(wait_running(5000));
+	snap(&s);
+	CHECK_EQ_INT(s.state, ACE_STREAM_RUNNING);
+	CHECK_EQ_U32(s.pll_held, 1);
+	CHECK_EQ_U32(s.pll_refs, 1);
+	CHECK_EQ_INT(route_out_now(), ACE_OUT_SPEAKER);
+	CHECK_EQ_U32(codec_word(0x10124) & 3U, 3);
 	CHECK(sim.entry0 == fake_audio_ring_bus(0) + 2U * FRAGMENT);
 	fake_audio_check_position(0);
 
 	fake_audio_close(0);
 	check_idle_hw();
+	down();
+}
+
+/*
+ * A controller routed to the speaker with no stream running survives a
+ * suspend and a resume: the route is restored under a temporary clock
+ * reference and the clock is stopped again once the rebuild finishes.
+ */
+static void
+test_suspend_idle_speaker(void)
+{
+	up();
+
+	/* Ensures the speaker route is established and then drops all streams. */
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
+	fake_audio_close(0);
+	check_idle_hw();
+	CHECK_EQ_INT(route_out_now(), ACE_OUT_SPEAKER);
+
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	CHECK_EQ_INT(state_now(), ACE_STATE_SUSPENDED);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	settle_rebuild();
+	CHECK_EQ_INT(fake_log_count("ace: rebuild failed"), 0);
+	CHECK_EQ_INT(fake_log_count("ace: recover "), 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+	CHECK_EQ_INT(route_out_now(), ACE_OUT_SPEAKER);
+	CHECK_EQ_U32(codec_word(0x10124) & 3U, 3);
+	check_idle_hw();
+
+	/* Playback works after the idle resume. */
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	hw_fragment();
+	fake_audio_check_position(0);
+	fake_audio_close(0);
+	check_idle_hw();
+	down();
+}
+
+/*
+ * The temporary clock reference taken during revive is skipped when there is
+ * no route, reports stage "clock" when acquiring it fails, and is always
+ * dropped on route failure, route cancellation and unpark failure.
+ */
+static void
+test_revive_clock_balance(void)
+{
+	struct ace_controller *ctl;
+	struct snapshot s;
+	pthread_t thread;
+	unsigned waited;
+
+	up();
+	ctl = controller();
+
+	/* With no route set, revive does not start the PLL. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	mutex_lock(&ctl->ctl_mutex);
+	ctl->route_out = ACE_OUT_NONE;
+	ctl->route_in = ACE_IN_NONE;
+	mutex_unlock(&ctl->ctl_mutex);
+	pll_silent_set(1);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_log("ace: rebuild done in", 10000));
+	CHECK(wait_state(ACE_STATE_READY, 10000));
+	CHECK(wait_jack(10000));
+	CHECK_EQ_INT(fake_log_count("ace: rebuild failed"), 0);
+	CHECK_EQ_INT(route_out_now(), ACE_OUT_NONE);
+	pll_silent_set(0);
+	ace_setup_request(ctl, 0);
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
+	check_idle_hw();
+
+	/* A clock start failure reports stage "clock" and leaves no reference. */
+	CHECK_EQ_INT(fake_audio_open(0), 0);
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
+	fragments(2);
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	pll_silent_set(1);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_state(ACE_STATE_BROKEN, 10000));
+	CHECK_EQ_INT(log_error_count("ace: rebuild failed at clock", ETIMEDOUT), 1);
+	CHECK_EQ_INT(log_error_count("ace: recover failed at clock", ETIMEDOUT), 1);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+	pll_silent_set(0);
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	settle_rebuild();
+	CHECK(wait_running(5000));
+
+	/* A route failure drops the clock reference before returning. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	spk_silent_set(1);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_state(ACE_STATE_BROKEN, 10000));
+	CHECK_EQ_INT(log_error_count("ace: rebuild failed at route", ETIMEDOUT), 1);
+	CHECK_EQ_INT(log_error_count("ace: recover failed at route", ETIMEDOUT), 1);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+	spk_silent_set(0);
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	settle_rebuild();
+	CHECK(wait_running(5000));
+
+	/* A cancel during route restore drops the clock reference without power_off. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	spk_silent_set(1);
+	route_gate_arm();
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(gate_wait(10000));
+	quiesce_result = -1;
+	CHECK_EQ_INT(pthread_create(&thread, NULL, quiesce_main, ctl), 0);
+	for (waited = 0; waited < 5000U && (ace_pci_flags(ctl) & ACE_FLAG_SUSPENDING) == 0U; waited++)
+		usleep(1000);
+	CHECK((ace_pci_flags(ctl) & ACE_FLAG_SUSPENDING) != 0U);
+	route_gate_unblock();
+	CHECK_EQ_INT(pthread_join(thread, NULL), 0);
+	CHECK_EQ_INT(quiesce_result, 0);
+	fake_usleep_hook = NULL;
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+	CHECK_EQ_INT(fake_log_count("ace: rebuild failed"), 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+	spk_silent_set(0);
+	mutex_lock(&ctl->ctl_mutex);
+	ace_setup_unquiesce(ctl, ACE_JOB_NONE);
+	mutex_unlock(&ctl->ctl_mutex);
+	CHECK(wait_state(ACE_STATE_READY, 10000));
+	CHECK(wait_running(5000));
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 1);
+
+	/* An unpark failure drops the clock reference before returning. */
+	CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+	nak_after_chen_set(2);
+	fake_log_clear();
+	CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+	CHECK(wait_state(ACE_STATE_BROKEN, 10000));
+	nak_after_chen_set(0);
+	nak_off();
+	CHECK_EQ_INT(fake_log_count("ace: rebuild failed at unpark:"), 1);
+	CHECK_EQ_INT(fake_log_count("ace: recover failed at unpark:"), 1);
+	snap(&s);
+	CHECK_EQ_U32(s.pll_refs, 0);
+	CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+
+	fake_audio_close(0);
 	down();
 }
 
@@ -780,6 +1067,8 @@ main(void)
 	test_lost_recovers();
 	test_lost_gives_up();
 	test_rebuild_failure_recovers();
+	test_suspend_idle_speaker();
+	test_revive_clock_balance();
 	test_requeue();
 	test_detach_broken();
 	return fake_kern_finish() != 0;

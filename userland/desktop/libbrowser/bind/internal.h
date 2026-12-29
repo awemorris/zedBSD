@@ -274,6 +274,8 @@ struct bind_timer {
 	int own;
 	/* A timer a page's script made (setTimeout or setInterval), which a page that is not seen runs less often. */
 	int script;
+	/* The event of a violation by a style element or a style sheet's link, which goes before that element's load or error. */
+	int style_violation;
 };
 
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
@@ -2177,6 +2179,7 @@ int bind_insert_nodes(struct bind_window *window, struct dom_node *parent, struc
 int bind_insert_finish(struct bind_window *window, const struct bind_node_snapshot *inserted);
 int bind_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_replace_child(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
+int bind_notify_style_parent(struct dom_node *parent);
 
 /*
  * The nodes of the arguments of append, prepend and replaceChildren, converted to one node: a node as it is, any other value

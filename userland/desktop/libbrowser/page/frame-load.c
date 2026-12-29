@@ -4363,6 +4363,7 @@ page_frame_stream_start(
 
 	/* Its scripts go as the frame's parse runs them. */
 	html_parser_set_script_hook(parser, frame_load_inline, window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 
 	/* Succeeded: the stream parses as the frame's own parser does. */
 	return 0;
@@ -4422,6 +4423,7 @@ frame_load_html(
 	html_parser_transfer_ownership(parser);
 	html_parser_set_script_hook(parser, frame_load_inline, window);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
+	html_parser_set_style_hook(parser, page_style_parsed, window->host.context);
 
 	/* The element made around a picture is given the bytes that came, not a fetch, and its markup keeps its own style. */
 	if (choice == NULL || choice->kind != PAGE_DOCUMENT_IMAGE)

@@ -203,7 +203,7 @@ int vm_object_sync_range_internal(struct vm_object *object, off_t offset, size_t
 int vm_object_unlink_locked(struct vm_object *object) { (void)object; unexpected(__func__); return 0; }
 int vm_object_unlink_page_locked(struct vm_object_page **head, struct vm_object_page *page) { (void)head; (void)page; unexpected(__func__); return 0; }
 unsigned vm_reclaim_object_fault_reserve(void) { unexpected(__func__); return 0; }
-int vm_reclaim_one(struct vm_page *avoid) { (void)avoid; unexpected(__func__); return 0; }
+int vm_reclaim_direct(struct vm_page *avoid) { (void)avoid; unexpected(__func__); return 0; }
 void vm_reclaim_wait_free(void) { unexpected(__func__); }
 uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; unexpected(__func__); return 0; }
 int waitq_sleep(struct wait_queue *queue, struct spinlock *condition_lock, uint64_t observed, uint64_t deadline, unsigned flags) { (void)queue; (void)condition_lock; (void)observed; (void)deadline; (void)flags; unexpected(__func__); return 0; }

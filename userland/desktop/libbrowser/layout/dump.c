@@ -169,6 +169,7 @@ dump_deep_box(
 	const struct layout_memo_entry *entry;
 	const struct layout_box *child;
 	const struct layout_kept_width *kept;
+	const struct layout_kept_narrow *narrow;
 	const struct css_length *sizes;
 	int index;
 
@@ -204,14 +205,14 @@ dump_deep_box(
 
 	/* The kept measurements, and what the min-content one was made under. */
 	kept = &box->max_content[0];
-	wb_buffer_printf(out, " max %d %d min %d %d box %d", kept->known, kept->width, box->min_content_known,
-	    box->min_content, box->min_content_box);
-	if (box->min_content_known) {
-		sizes = box->min_content_sizes;
+	narrow = &box->min_content[0];
+	wb_buffer_printf(out, " max %d %d min %d %d box %d", kept->known, kept->width, narrow->known, narrow->width, narrow->box);
+	if (narrow->known) {
+		sizes = narrow->sizes;
 		for (index = 0; index < 5; index++)
 			wb_buffer_printf(out, " s%d %d/%.3f/%.3f", index, (int)sizes[index].unit, (double)sizes[index].value, (double)sizes[index].offset);
-		wb_buffer_printf(out, " sizing %d ratio %.4f containing %d definite %d indefinite %d", box->min_content_sizing,
-		    (double)box->min_content_ratio, box->min_content_containing, box->min_content_definite, box->min_content_indefinite);
+		wb_buffer_printf(out, " sizing %d ratio %.4f containing %d definite %d indefinite %d", narrow->sizing,
+		    (double)narrow->ratio, narrow->containing, narrow->definite, narrow->indefinite);
 	}
 
 	/* What a later tree would take it by; whether it is as a build of the tree laid it out (born) is told, not the number. */

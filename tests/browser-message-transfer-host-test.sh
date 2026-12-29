@@ -170,6 +170,9 @@ node | DataCloneError 4 | nothing
 once | 4 1 | once [1,2,3,4]
 EOT
 done
+# A port's message is copied whatever it transfers, so the function it holds is refused; a window's message with a
+# transfer list that is no array and names no buffer goes as it is.
+sed -i 's/^CASE channel iterable | .*/CASE channel iterable | sentDataCloneError | nothing/' "$work/want.txt"
 cat >> "$work/want.txt" <<'EOT'
 CASE worker plain | 0
 CASE worker bitmap | DataCloneError 4

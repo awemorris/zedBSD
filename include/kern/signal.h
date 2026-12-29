@@ -200,6 +200,21 @@ signal_terminating_pending(
 	const struct thread *thread);
 
 /*
+ * Reports nonzero when a copy to or from user memory failed with ENOMEM and
+ * the current thread may go on, so that the copy is worth making again.  The
+ * copy has waited for memory itself.  *fatal gets what signal_fatal_pending()
+ * answered for a copy that failed with ENOMEM, and SIGNAL_FATAL_NONE for any
+ * other result; the caller acts on it and does not ask again, since another
+ * thread may take a kill of the process in between.  When the copy is worth
+ * making again, the current thread's count of its waits for memory
+ * (vm_shortage_slept) starts over, so that the next try waits its whole time.
+ */
+int
+signal_copy_again(
+	int error,
+	enum signal_fatal *fatal);
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  * Caller holds process->lock.
  */
@@ -241,6 +256,32 @@ enum signal_stop_return_result {
 enum signal_stop_return_result
 signal_stop_before_return(
 	struct thread *thread);
+
+enum signal_job_stop_result {
+	SIGNAL_JOB_STOP_DONE = 0,
+	SIGNAL_JOB_STOP_INTERRUPT,
+};
+
+/*
+ * Stops the calling thread's process for a default-action stop signal that
+ * was taken inside a system call.  The thread is curthread, signo is a stop
+ * signal already taken from the pending set, continue_sequence is the
+ * process's SIGCONT count noted when the signal was taken, and the process
+ * lock is not held.  An untraced process stops through
+ * process_stop_for_signal().  A traced process finishes any open stop,
+ * reports the signal to its tracer, and acts on what the tracer chooses to
+ * deliver the way the return to user mode does.
+ *
+ * DONE means the stop is over and the call may go on.  INTERRUPT means the
+ * tracer replaced the signal with one that must reach user mode, or a kill
+ * or retirement ended the stop, so the call returns EINTR.
+ */
+enum signal_job_stop_result
+signal_job_stop_current(
+	struct thread *thread,
+	int signo,
+	const struct signal_info *info,
+	unsigned continue_sequence);
 
 /*
  * Job-control generation decision: 0=default stop, EINTR=caught,

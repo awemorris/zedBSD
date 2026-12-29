@@ -120,6 +120,16 @@ static size_t image_bytes;
 static struct disk *volume_disk;
 
 /*
+ * The blocks of the request the disk has now, and the first blocks it read
+ * while learn_reads was set: a test finds the blocks of a file's pointers.
+ */
+static __attribute__((unused)) uint64_t request_block;
+static __attribute__((unused)) uint32_t request_blocks;
+static __attribute__((unused)) uint64_t learned_table[8];
+static __attribute__((unused)) unsigned learned_tables;
+static __attribute__((unused)) unsigned learn_reads;
+
+/*
  * What the disk answers: the errno of a flush and of a write (0: they
  * work), and whether the first failure of a flush turns into EROFS for every
  * write and flush after it, as a driver that gave the medium up answers.
@@ -222,6 +232,9 @@ static unsigned stopped_syncs_said;
 /* How many lines said that commits have waited for memory, and that one went through again. */
 static unsigned short_said;
 static unsigned short_over_said;
+static unsigned payload_short_said;
+static unsigned seal_short_said;
+static unsigned home_short_said;
 /* How many lines said that the reclaim worker left an inode for the next mount. */
 static unsigned given_up_said;
 static unsigned readonly_syncs_said;
@@ -729,6 +742,12 @@ image_submit(
 		during_flush = NULL;
 		run();
 	}
+
+	/* Notes the request, and the blocks of a read a test learns. */
+	request_block = bio->b_mapped_block;
+	request_blocks = bio->b_op == BIO_FLUSH ? 0 : bio->b_block_count;
+	if (bio->b_op == BIO_READ && learn_reads != 0 && learned_tables < 8U)
+		learned_table[learned_tables++] = bio->b_mapped_block;
 
 	/* The same for a write. */
 	run = during_write;
@@ -1353,6 +1372,19 @@ kern_logf(
 		writing_through_said++;
 
 	/* Counts the lines about a want of memory. */
+	if (strstr(format, "for want of memory") != NULL) {
+		char line[256];
+
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(line, sizeof(line), format, arguments);
+		__builtin_va_end(arguments);
+		if (strstr(line, "a j3 transaction could not be committed") != NULL)
+			payload_short_said++;
+		if (strstr(line, "a j3 commit did not complete") != NULL)
+			seal_short_said++;
+		if (strstr(line, "a j3 home block could not be written") != NULL)
+			home_short_said++;
+	}
 	if (strstr(format, "commits have waited") != NULL)
 		short_said++;
 	if (strstr(format, "went through again after memory ran short") != NULL) {

@@ -39,6 +39,8 @@
 #include <kern/resource-limit.h>
 #include <kern/vm-commit.h>
 
+void vm_reclaim_copy_scan_stats(struct vm_shortage_stats *output);
+
 char *strstr(const char *, const char *);
 void __asan_poison_memory_region(const volatile void *, size_t);
 void __asan_unpoison_memory_region(const volatile void *, size_t);
@@ -52,9 +54,22 @@ void __asan_unpoison_memory_region(const volatile void *, size_t);
 /* The sleeps a case may take before it is taken to be stuck. */
 #define SLEEP_LIMIT	1000U
 
+/* The paths of a fault that the shortage cases walk. */
+enum short_path {
+	SHORT_ANON,
+	SHORT_SWAPPED,
+	SHORT_COPY,
+	SHORT_FILE,
+	SHORT_CACHE_COPY,
+	SHORT_OBJECT,
+	SHORT_TABLES,
+	SHORT_PATHS,
+};
+
 /* The depths of the VM lock and of the reclaim lock. */
 static int vm_depth;
 static int reclaim_depth;
+static unsigned reclaim_locks;
 
 /* The commit books, in pages: committed, locked, and the anonymous ones locked. */
 static uint64_t committed;
@@ -110,7 +125,30 @@ static struct vm_private_page *hook_saved_backing;
 static int hook_error;
 
 /* A thread for the code that asks which one it is. */
-static unsigned char fake_thread[64];
+static struct thread fake_thread;
+
+/*
+ * The waits for memory a fault makes: how many, how the last was asked for,
+ * what they answer, what a hook does while one sleeps, and the space whose
+ * mappings must hold nothing then.
+ */
+static unsigned short_waits;
+static unsigned short_fresh;
+static unsigned short_refused;
+static unsigned short_flags;
+static int short_answer = ENOMEM;
+static void (*short_hook)(void);
+static struct vmspace *short_vm;
+static unsigned short_outer_active;
+
+/* The waits left before a hook gives the memory back, and what gave it. */
+static unsigned short_left;
+
+/* The calls to write a file's page back. */
+static unsigned object_reclaims;
+
+/* Whether a refused frame was asked for with the thread marked as faulting. */
+static unsigned short_active_seen;
 
 static struct vmspace *setup(size_t pages);
 static void fault_pages(struct vmspace *vm, unsigned first, unsigned past);
@@ -128,6 +166,9 @@ static uint32_t stats_wired(void);
 static void expect_range(struct vmspace *vm, size_t index, uintptr_t start, uintptr_t end, int line);
 static void at_batch(unsigned number, void (*hook)(void));
 static void wire_by_hand(struct vmspace *vm, struct vm_page *page, int wire);
+static void short_begin(struct vmspace *vm, int answer);
+static void hook_give_memory(void);
+static struct vmspace *short_path_begin(enum short_path path);
 
 #define EXPECT_RANGE(vm, index, first, past) \
 	expect_range(vm, index, AT(first), AT(past), __LINE__)
@@ -138,6 +179,25 @@ static void wire_by_hand(struct vmspace *vm, struct vm_page *page, int wire);
 	} while (0)
 
 /* The stubs replaced. */
+
+void
+rwlock_rlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+
+	/* The VM lock is taken under the metadata lock, or for a read of the mappings. */
+	vm_depth++;
+}
+
+void
+rwlock_runlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+	CHECK(vm_depth > 0);
+	vm_depth--;
+}
 
 void
 rwlock_wlock(
@@ -169,6 +229,7 @@ mutex_lock(
 	CHECK(metadata_depth > 0);
 	CHECK(reclaim_depth == 0);
 	reclaim_depth++;
+	reclaim_locks++;
 }
 
 void
@@ -254,7 +315,7 @@ struct thread *
 thread_current(
 	void)
 {
-	return (struct thread *)(void *)fake_thread;
+	return &fake_thread;
 }
 
 int
@@ -274,8 +335,10 @@ hal_pmem_alloc(
 		alloc_hook = NULL;
 		if (hook != NULL)
 			hook();
-		if (alloc_refuse)
+		if (alloc_refuse) {
+			short_active_seen |= fake_thread.vm_fault_active;
 			return HAL_ERR_NOMEM;
+		}
 	}
 
 	frame = frame_new();
@@ -471,7 +534,6 @@ vm_object_page_count(
 	return 0;
 }
 
-/* A wait for a free frame ends at once: the thread counts as killed. */
 uint64_t
 kern_ms_to_ticks(
 	uint64_t milliseconds)
@@ -479,19 +541,12 @@ kern_ms_to_ticks(
 	return milliseconds;
 }
 
-/* Nothing is killed for memory. */
-int
-vm_oom_kill(
-	void)
-{
-	return 0;
-}
-
-/* No object page can be reclaimed. */
+/* No object page can be reclaimed, and the calls are counted. */
 int
 vm_object_reclaim_one(
 	void)
 {
+	object_reclaims++;
 	return EAGAIN;
 }
 
@@ -511,6 +566,56 @@ kern_logf(
 {
 	if (strstr(format, "statistics counters disagree") != NULL)
 		stats_disagreements++;
+}
+
+/* A wait for memory is made with nothing held, and answers as the case says. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	struct vm_region *region;
+	struct vm_page *page;
+
+	CHECK(vm_depth == 0);
+	CHECK(metadata_depth == 0);
+	CHECK(reclaim_depth == 0);
+
+	/* The kernel refuses a thread that is inside a fault. */
+	CHECK(fake_thread.vm_fault_active == short_outer_active);
+	if (fake_thread.vm_fault_active != 0) {
+		short_refused++;
+		return ENOMEM;
+	}
+
+	CHECK(site == VM_STALL_ANON_FRAME);
+	if (*started == 0)
+		short_fresh++;
+	*started = 1;
+	short_waits++;
+	CHECK(short_waits < SLEEP_LIMIT);
+	short_flags = flags;
+
+	/* No mapping is BUSY, no region held, and no backing owned. */
+	if (short_vm != NULL) {
+		for (region = short_vm->regions; region != NULL; region = region->next) {
+			CHECK(region->hold_count == 0);
+			for (page = region->pages; page != NULL; page = page->next) {
+				CHECK((page->flags & VM_MAPPING_BUSY) == 0);
+				if (page->object_page != NULL)
+					CHECK(page->object_page->hold_count == 0);
+				if (page->private_page == NULL)
+					continue;
+				CHECK((page->private_page->flags & VM_PAGE_BUSY) == 0);
+				CHECK(page->private_page->active_operations == 0);
+			}
+		}
+	}
+
+	if (short_hook != NULL)
+		short_hook();
+	return short_answer;
 }
 
 /* Hooks. */
@@ -2226,6 +2331,562 @@ run_random(
 	CHECK(committed == 0);
 }
 
+/* Takes memory away: no frame, and no swap to make one with. */
+static void
+short_begin(
+	struct vmspace *vm,
+	int answer)
+{
+	short_vm = vm;
+	short_answer = answer;
+	short_waits = 0;
+	short_fresh = 0;
+	short_refused = 0;
+	short_flags = 0;
+	short_active_seen = 0;
+	short_left = 0;
+	short_hook = NULL;
+}
+
+/* Gives everything back once the waits left are over. */
+static void
+hook_give_memory(
+	void)
+{
+	if (short_left == 0 || --short_left != 0)
+		return;
+	alloc_refuse = 0;
+	swap_absent = 0;
+	only_space_maps = NULL;
+}
+
+/* Builds the mapping one path of a fault needs, and starts the shortage. */
+static struct vmspace *
+short_path_begin(
+	enum short_path path)
+{
+	struct vm_region *region;
+	struct vmspace *vm;
+	void *source;
+	int error;
+
+	switch (path) {
+	case SHORT_ANON:
+		vm = setup(1);
+		alloc_refuse = 1;
+		swap_absent = 1;
+		break;
+	case SHORT_SWAPPED:
+		vm = setup(1);
+		fault_pages(vm, 0, 1);
+		reclaim_all();
+		CHECK((backing_at(vm, 0)->flags & VM_PAGE_SWAPPED) != 0);
+		/* The swap stays, to be read from: nothing is left to take. */
+		alloc_refuse = 1;
+		break;
+	case SHORT_COPY:
+		vm = setup(1);
+		fault_pages(vm, 0, 1);
+		(void)tail_fork(vm);
+		alloc_refuse = 1;
+		swap_absent = 1;
+		break;
+	case SHORT_FILE:
+		file_uncached = 1;
+		vm = space_new();
+		error = vmspace_map_file(vm, AT(0), PAGE_SIZE, HAL_SPACE_READ,
+		    &fake_file, 0, AT(0), PAGE_SIZE, &region);
+		CHECK(error == 0);
+		pread_error = ENOMEM;
+		break;
+	case SHORT_CACHE_COPY:
+		source = frame_new();
+		file_page.owner = &file_object;
+		file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)source;
+		file_page.pmem.size = PAGE_SIZE;
+		vm = space_new();
+		error = vmspace_map_file(vm, AT(0), PAGE_SIZE,
+		    HAL_SPACE_READ | HAL_SPACE_WRITE, &fake_file, 0, AT(0),
+		    PAGE_SIZE, &region);
+		CHECK(error == 0);
+		fault(vm, AT(0), HAL_SPACE_READ);
+		alloc_refuse = 1;
+		swap_absent = 1;
+		break;
+	case SHORT_OBJECT:
+		vm = space_new();
+		(void)map_shared(vm, AT(0), 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+		object_fault_shortage = 1;
+		break;
+	default:
+		vm = setup(1);
+		only_space_maps = (hal_space_t)(uintptr_t)1;
+		break;
+	}
+	return vm;
+}
+
+/* A user fault waits until memory comes back and then maps the page. */
+static void
+run_short_user_waits(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	short_begin(vm, 0);
+	alloc_refuse = 1;
+	swap_absent = 1;
+	short_left = 3;
+	short_hook = hook_give_memory;
+	CHECK(vmspace_fault_user(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	CHECK(short_waits == 3);
+	/* One clock times the whole fault. */
+	CHECK(short_fresh == 1);
+	CHECK(short_flags == WAITQ_INTERRUPTIBLE);
+	CHECK(short_active_seen == 1);
+	CHECK(fake_thread.vm_fault_active == 0);
+	CHECK(page_at(vm, AT(0)) != NULL && page_at(vm, AT(0))->private_page != NULL);
+}
+
+/* Every path of a fault lets go of everything before it waits. */
+static void
+run_short_nothing_held(
+	void)
+{
+	struct vmspace *vm;
+	enum short_path path;
+	int write;
+
+	for (path = SHORT_ANON; path < SHORT_PATHS; path++) {
+		vm = short_path_begin(path);
+		short_vm = vm;
+		short_answer = 0;
+		short_waits = 0;
+		short_left = 1;
+		short_hook = hook_give_memory;
+		write = path != SHORT_FILE;
+		CHECK(vmspace_fault_user(vm, AT(0),
+		    write ? HAL_SPACE_WRITE : HAL_SPACE_READ) == 0);
+		CHECK(short_waits == 1);
+		CHECK(page_at(vm, AT(0)) != NULL);
+		CHECK(vm_depth == 0 && metadata_depth == 0 && reclaim_depth == 0);
+		CHECK(alloc_refuse == 0 && only_space_maps == NULL);
+		short_vm = NULL;
+		short_hook = NULL;
+		file_uncached = 0;
+	}
+}
+
+/* A wait cut short by a signal or given up returns with nothing mapped. */
+static void
+run_short_user_eintr(
+	void)
+{
+	struct vmspace *vm;
+	int answers[2];
+	unsigned index;
+
+	answers[0] = EINTR;
+	answers[1] = ENOMEM;
+	for (index = 0; index < 2; index++) {
+		vm = setup(1);
+		short_begin(vm, answers[index]);
+		alloc_refuse = 1;
+		swap_absent = 1;
+		CHECK(vmspace_fault_user(vm, AT(0), HAL_SPACE_WRITE) == 0);
+		CHECK(short_waits == 1);
+		CHECK(page_at(vm, AT(0)) == NULL);
+		alloc_refuse = 0;
+		swap_absent = 0;
+		vmspace_put(vm);
+	}
+}
+
+/* A kernel path waits and then gets ENOMEM, and a copy reports it as such. */
+static void
+run_short_copy_enomem(
+	void)
+{
+	struct vmspace *vm;
+	char bytes[16];
+
+	vm = setup(1);
+	short_begin(vm, ENOMEM);
+	alloc_refuse = 1;
+	swap_absent = 1;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == ENOMEM);
+	CHECK(short_waits == 1);
+	CHECK(short_flags == 0);
+	kern_memset(bytes, 1, sizeof(bytes));
+	CHECK(vmspace_copy_to(vm, AT(0), bytes, sizeof(bytes)) == ENOMEM);
+	CHECK(vmspace_copy_from(vm, bytes, AT(0), sizeof(bytes)) == ENOMEM);
+
+	/* Memory that comes back lets the same call through. */
+	short_begin(vm, 0);
+	short_left = 2;
+	short_hook = hook_give_memory;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	CHECK(short_waits == 2);
+	CHECK(vmspace_copy_to(vm, AT(0), bytes, sizeof(bytes)) == 0);
+}
+
+/* Only a lack of memory at a map is waited for. */
+static void
+run_map_other_error(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(1);
+	short_begin(vm, 0);
+	fail_map_address = AT(0);
+	fail_map_status = HAL_ERR_INVALID;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == EFAULT);
+	CHECK(short_waits == 0);
+	CHECK(fail_map_address == 0);
+	CHECK(page_at(vm, AT(0)) == NULL);
+	vmspace_put(vm);
+
+	/* The map of a page of an object. */
+	vm = space_new();
+	(void)map_shared(vm, AT(0), 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	short_begin(vm, 0);
+	fail_map_address = AT(0);
+	fail_map_status = HAL_ERR_INVALID;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == EFAULT);
+	CHECK(short_waits == 0);
+	CHECK(fail_map_address == 0);
+	CHECK(page_at(vm, AT(0)) == NULL);
+}
+
+/* A fault inside a fault gives up at once and leaves the outer mark as it was. */
+static void
+run_fault_flag_nested(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(1);
+	short_begin(vm, 0);
+	fake_thread.vm_fault_active = 1;
+	short_outer_active = 1;
+	alloc_refuse = 1;
+	swap_absent = 1;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == ENOMEM);
+	CHECK(short_refused == 1);
+	CHECK(fake_thread.vm_fault_active == 1);
+	alloc_refuse = 0;
+	swap_absent = 0;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	CHECK(fake_thread.vm_fault_active == 1);
+}
+
+/* A file read that comes back short is read on, and only a lack of memory is retried. */
+static void
+run_short_file_read(
+	void)
+{
+	struct vm_region *region;
+	struct vmspace *vm;
+	struct fake_pte *pte;
+	const unsigned char *frame;
+	size_t index;
+	int error;
+
+	file_uncached = 1;
+	vm = space_new();
+	error = vmspace_map_file(vm, AT(0), 4U * PAGE_SIZE, HAL_SPACE_READ,
+	    &fake_file, 0, AT(0), 4U * PAGE_SIZE, &region);
+	CHECK(error == 0);
+
+	/* The rest of a short read is read for. */
+	short_begin(vm, 0);
+	pread_short = 100;
+	CHECK(vmspace_fault(vm, AT(1), HAL_SPACE_READ) == 0);
+	pte = pte_find(vm->space, AT(1));
+	CHECK(pte != NULL);
+	frame = (const unsigned char *)(uintptr_t)pte->paddr;
+	for (index = 0; index < PAGE_SIZE; index++)
+		CHECK(frame[index] == 1);
+	CHECK(short_waits == 0);
+	pread_short = 0;
+
+	/* A read short of memory is waited for and made again. */
+	pread_error = ENOMEM;
+	short_answer = 0;
+	CHECK(vmspace_fault(vm, AT(2), HAL_SPACE_READ) == 0);
+	CHECK(short_waits == 1);
+
+	/* A read that fails for another reason is an error at once. */
+	pread_error = EIO;
+	CHECK(vmspace_fault(vm, AT(3), HAL_SPACE_READ) == EIO);
+	CHECK(short_waits == 1);
+	file_uncached = 0;
+}
+
+/* A fault that finds no frame never writes a file's page back. */
+static void
+run_short_no_object_reclaim(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	short_begin(vm, EINTR);
+	alloc_refuse = 1;
+	swap_absent = 1;
+	CHECK(vmspace_fault_user(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	CHECK(short_waits == 1);
+	CHECK(object_reclaims == 0);
+}
+
+/*
+ * A fork that copies a pinned page at once holds the locks, and takes a
+ * frame or gives up without reclaiming.
+ */
+static void
+run_short_fork_owned(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	int error;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	backing_at(vm, 0)->pin_count = 1;
+	short_begin(vm, ENOMEM);
+	phys_modelled = 1;
+	phys_free_pages = 0;
+	child = NULL;
+	error = vmspace_fork(vm, &child);
+	CHECK(error == ENOMEM);
+	CHECK(child == NULL);
+	CHECK(swap_writes == 0);
+	CHECK(object_reclaims == 0);
+	CHECK(vm_depth == 0 && metadata_depth == 0 && reclaim_depth == 0);
+	phys_modelled = 0;
+	backing_at(vm, 0)->pin_count = 0;
+}
+
+/* A page that cannot be written is passed over by the next reclaim. */
+static void
+run_write_fails_moves_on(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	swap_write_error = EIO;
+	CHECK(vm_reclaim_private_one(NULL) == EIO);
+	swap_write_error = 0;
+	CHECK(vm_reclaim_private_one(NULL) == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_RESIDENT) != 0);
+	CHECK((backing_at(vm, 1)->flags & VM_PAGE_SWAPPED) != 0);
+}
+
+/* A frame allocation with nothing to take back reports it and never sleeps. */
+static void
+run_short_frame_no_sleep(
+	void)
+{
+	struct kern_pmem memory;
+	unsigned sleeps;
+
+	(void)setup(2);
+	swap_absent = 1;
+	alloc_refuse = 1;
+	sleeps = sleep_calls;
+	CHECK(vm_reclaim_frame(&memory, NULL) == ENOMEM);
+	CHECK(sleep_calls == sleeps);
+	alloc_refuse = 0;
+}
+
+/* Inside the metadata lock a frame allocation takes no page back. */
+static void
+run_short_frame_metadata_owned(
+	void)
+{
+	struct kern_pmem memory;
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	phys_modelled = 1;
+	phys_free_pages = 0;
+	vm_metadata_enter();
+	CHECK(vm_reclaim_frame(&memory, NULL) == ENOMEM);
+	vm_metadata_leave();
+	CHECK(swap_writes == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_RESIDENT) != 0);
+	phys_modelled = 0;
+}
+
+/*
+ * With no swap the page-out worker goes on to a file's object page and takes
+ * no anonymous page back; it goes on too when a write to swap fails.
+ */
+static void
+run_no_swap_file_page(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	swap_absent = 1;
+	object_reclaims = 0;
+	CHECK(vm_reclaim_one() == ENOMEM);
+	CHECK(object_reclaims == 1);
+	CHECK(swap_writes == 0);
+	CHECK(pte_find(vm->space, AT(0)) != NULL);
+	CHECK(pte_find(vm->space, AT(1)) != NULL);
+
+	swap_absent = 0;
+	swap_write_error = EIO;
+	CHECK(vm_reclaim_one() == ENOMEM);
+	CHECK(object_reclaims == 2);
+	swap_write_error = 0;
+}
+
+/* How many anonymous pages stand before the one that can be given back. */
+#define SCAN_ANONYMOUS	1000U
+
+/*
+ * With no swap one walk looks at a few pages and the next goes on from
+ * there, until the clean page is reached; with no clean page there is no
+ * walk.  With a swap the oldest page is taken, as before.
+ */
+static void
+run_no_swap_scan_bound(
+	void)
+{
+	struct vm_shortage_stats before;
+	struct vm_shortage_stats after;
+	struct vm_region *region;
+	struct vmspace *vm;
+	unsigned locks;
+	unsigned tries;
+	int result;
+
+	file_uncached = 1;
+	vm = setup(SCAN_ANONYMOUS);
+	fault_pages(vm, 0, SCAN_ANONYMOUS);
+	result = vmspace_map_file(vm, AT(SCAN_ANONYMOUS), PAGE_SIZE,
+	    HAL_SPACE_READ, &fake_file, 0, AT(SCAN_ANONYMOUS), PAGE_SIZE,
+	    &region);
+	CHECK(result == 0);
+	CHECK(vmspace_fault(vm, AT(SCAN_ANONYMOUS), HAL_SPACE_READ) == 0);
+
+	/* With a swap the oldest page goes to it. */
+	CHECK(vm_reclaim_private_one(NULL) == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_SWAPPED) != 0);
+	CHECK(swap_writes == 1);
+
+	/* Without one a walk is short, and the clean page is reached. */
+	swap_absent = 1;
+	result = EAGAIN;
+	for (tries = 0; tries < 16 && result != 0; tries++) {
+		vm_reclaim_copy_scan_stats(&before);
+		result = vm_reclaim_private_one(NULL);
+		vm_reclaim_copy_scan_stats(&after);
+		CHECK(after.scans == before.scans + 1);
+		CHECK(after.scanned - before.scanned <= 128U);
+		CHECK(after.scan_us > before.scan_us);
+	}
+
+	CHECK(result == 0);
+	CHECK(tries >= 8);
+	CHECK(pte_find(vm->space, AT(SCAN_ANONYMOUS)) == NULL);
+	CHECK(pte_find(vm->space, AT(1)) != NULL);
+	CHECK(pte_find(vm->space, AT(SCAN_ANONYMOUS - 1U)) != NULL);
+	CHECK(swap_writes == 1);
+
+	/* With nothing clean left nothing is walked and no lock is taken. */
+	locks = reclaim_locks;
+	vm_reclaim_copy_scan_stats(&before);
+	CHECK(vm_reclaim_private_one(NULL) == EAGAIN);
+	vm_reclaim_copy_scan_stats(&after);
+	CHECK(reclaim_locks == locks);
+	CHECK(after.scans == before.scans);
+	swap_absent = 0;
+	file_uncached = 0;
+}
+
+/* How many pinned pages a short walk is filled with. */
+#define SCAN_PINNED	128U
+
+/*
+ * With no swap, pinned clean pages at the old end are passed over and the
+ * clean page beyond them is reached.
+ */
+static void
+run_no_swap_pinned_clean(
+	void)
+{
+	struct vm_region *region;
+	struct vmspace *vm;
+	unsigned index;
+	unsigned tries;
+	int result;
+
+	file_uncached = 1;
+	vm = space_new();
+	result = vmspace_map_file(vm, AT(0), (SCAN_PINNED + 1U) * PAGE_SIZE,
+	    HAL_SPACE_READ, &fake_file, 0, AT(0),
+	    (SCAN_PINNED + 1U) * PAGE_SIZE, &region);
+	CHECK(result == 0);
+	for (index = 0; index <= SCAN_PINNED; index++)
+		CHECK(vmspace_fault(vm, AT(index), HAL_SPACE_READ) == 0);
+	for (index = 0; index < SCAN_PINNED; index++)
+		backing_at(vm, index)->pin_count = 1;
+
+	swap_absent = 1;
+	result = EAGAIN;
+	for (tries = 0; tries < 4 && result != 0; tries++)
+		result = vm_reclaim_private_one(NULL);
+	CHECK(result == 0);
+	CHECK(pte_find(vm->space, AT(SCAN_PINNED)) == NULL);
+
+	for (index = 0; index < SCAN_PINNED; index++)
+		backing_at(vm, index)->pin_count = 0;
+	swap_absent = 0;
+	file_uncached = 0;
+}
+
+/*
+ * A thread marked as ending takes a page under the floor of the frames, down
+ * to the floor of the kernel, and no other thread does.
+ */
+static void
+run_short_ending_floor(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	short_begin(vm, ENOMEM);
+	swap_absent = 1;
+	/*
+	 * Under the floor of the frames, and under the count the reclaim
+	 * takes a frame at (vm_free_min_pages()), with room for the page
+	 * tables above the floor of the kernel.
+	 */
+	phys_floor_frame = 20;
+	phys_floor_kernel = 2;
+	phys_free_pages = 15;
+	phys_modelled = 1;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == ENOMEM);
+	fake_thread.vm_exit_deadline = UINT64_MAX;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	phys_free_pages = 2;
+	CHECK(vmspace_fault(vm, AT(1), HAL_SPACE_WRITE) == ENOMEM);
+	fake_thread.vm_exit_deadline = 0;
+	phys_modelled = 0;
+}
+
 static const struct test_case lock_cases[] = {
 	{ "queue_skips_wired", run_queue_skips_wired },
 	{ "two_mappings", run_two_mappings },
@@ -2272,6 +2933,22 @@ static const struct test_case lock_cases[] = {
 	{ "refused_destroy", run_refused_destroy },
 	{ "over_room", run_over_room },
 	{ "random", run_random },
+	{ "short_user_waits", run_short_user_waits },
+	{ "short_nothing_held", run_short_nothing_held },
+	{ "short_user_eintr", run_short_user_eintr },
+	{ "short_copy_enomem", run_short_copy_enomem },
+	{ "map_other_error", run_map_other_error },
+	{ "fault_flag_nested", run_fault_flag_nested },
+	{ "short_file_read", run_short_file_read },
+	{ "short_no_object_reclaim", run_short_no_object_reclaim },
+	{ "short_fork_owned", run_short_fork_owned },
+	{ "write_fails_moves_on", run_write_fails_moves_on },
+	{ "short_ending_floor", run_short_ending_floor },
+	{ "short_frame_no_sleep", run_short_frame_no_sleep },
+	{ "short_frame_metadata_owned", run_short_frame_metadata_owned },
+	{ "no_swap_file_page", run_no_swap_file_page },
+	{ "no_swap_scan_bound", run_no_swap_scan_bound },
+	{ "no_swap_pinned_clean", run_no_swap_pinned_clean },
 };
 
 /*

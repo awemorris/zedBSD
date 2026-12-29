@@ -1,6 +1,8 @@
 #!/bin/sh
-# Checks structuredClone, Worker.postMessage, MessageChannel.postMessage (with a
-# transferred ArrayBuffer in one heap) and history.state across built-in types,
+# Checks structuredClone, Worker.postMessage, MessageChannel.postMessage (in one
+# heap: with and without a transferred ArrayBuffer, through a port given to a
+# same-origin frame, with transferred ports, on a view with and without threads
+# of its own) and history.state across built-in types,
 # platform types, plain objects with spoofed toStringTag or DOM-like methods,
 # proxies, cross-origin windows, and after the page overwrites prototype methods
 # and Symbol.toStringTag.
@@ -355,6 +357,161 @@ function runPhase(phase, xwin, worker, tamperTags, done) {
   if (pending === 0) done(failures);
 }
 
+// A port's message is copied as it is sent: on one page, through a port given to a same-origin frame, with ports
+// transferred, and after the page replaces the built-ins the ports are kept with.
+function runPorts(xwin, done) {
+  var failures = [], ORIG_PUSH = Function.prototype.call.bind(Array.prototype.push);
+  function fail(name, detail) { ORIG_PUSH(failures, 'port:' + name + ':' + detail); }
+  function refused(name, send) {
+    try { send(); fail(name, 'ALLOWED'); }
+    catch (e) { if (errName(e) !== 'DataCloneError') fail(name, 'WRONG_ERR:' + errName(e)); }
+  }
+  // The values of both tables, sent in turn over a port, with primitives and a value that changes after it is sent.
+  function tables(where, port, listen, next) {
+    var set = makeCases(xwin, false), checks = Object.create(null), want = [], got = [], primitives = [null, true, 7, 'text', 10n];
+    var seen = [], value = { n: 'change', v: { k: 1 }, list: [1] };
+    listen(function (d) {
+      if (d === null || typeof d !== 'object') { ORIG_PUSH(seen, d); return; }
+      if (d.n === 'end') {
+        if (got.join() !== want.join()) fail(where, 'order:' + got.join());
+        if (seen.length !== primitives.length || !primitives.every(function (x, i) { return seen[i] === x; })) fail(where, 'primitives');
+        if (value.v.k !== 2) fail(where, 'sender-changed');
+        next();
+        return;
+      }
+      ORIG_PUSH(got, d.n);
+      if (d.n === 'change') {
+        if (d.v.k !== 1 || d.list.length !== 1) fail(where, 'change-seen');
+        d.v.k = 3;
+      } else if (!checks[d.n](d.v)) {
+        fail(where, d.n + ':mismatch');
+      }
+    });
+    set.clonable.forEach(function (entry, i) {
+      checks[entry[0]] = entry[2];
+      ORIG_PUSH(want, entry[0]);
+      try { port.postMessage({ n: entry[0], v: entry[1] }); } catch (e) { fail(where, entry[0] + ':THREW:' + errName(e)); }
+      if (i < set.unclonable.length) {
+        refused(where + ':' + set.unclonable[i][0], function () { port.postMessage({ n: 'bad', v: set.unclonable[i][1] }); });
+      }
+    });
+    set.unclonable.slice(set.clonable.length).forEach(function (entry) {
+      refused(where + ':' + entry[0], function () { port.postMessage({ n: 'bad', v: entry[1] }); });
+    });
+    refused(where + ':symbol', function () { port.postMessage(Symbol('s')); });
+    refused(where + ':function', function () { port.postMessage(function () {}); });
+    primitives.forEach(function (x) { port.postMessage(x); });
+    ORIG_PUSH(want, 'change');
+    port.postMessage(value);
+    value.v.k = 2;
+    value.list.push(2);
+    port.postMessage({ n: 'end' });
+  }
+  function onePage(next) {
+    var c = new MessageChannel();
+    tables('page', c.port1, function (handler) { c.port2.onmessage = function (e) { handler(e.data); }; }, next);
+  }
+  function sameOriginFrame(next) {
+    var c = new MessageChannel(), child = document.createElement('iframe');
+    child.srcdoc = '<script>var port = null;' +
+      'onmessage = function (e) { port = e.ports[0]; port.onmessage = function (m) { parent.__portGot(m.data); }; parent.__portReady(); };' +
+      'function reply() { var o = { k: "before" }; port.postMessage(o); o.k = "after";' +
+      ' try { port.postMessage(function () {}); return "sent"; } catch (e) { return e; } }' +
+      '<\/script>';
+    window.__portReady = function () {
+      tables('frame', c.port1, function (handler) { window.__portGot = handler; }, function () {
+        c.port1.onmessage = function (e) {
+          if (e.data.k !== 'before') fail('frame', 'reply-change-seen');
+          next();
+        };
+        var thrown = child.contentWindow.reply();
+        if (errName(thrown) !== 'DataCloneError') fail('frame', 'reply-function:' + errName(thrown));
+      });
+    };
+    child.onload = function () { child.contentWindow.postMessage('port', '*', [c.port2]); };
+    document.body.append(child);
+  }
+  // A transferred port is another object for the receiver, and the value beside it is a copy.
+  function moved(next) {
+    var c = new MessageChannel(), d = new MessageChannel(), value = { k: 1, p: d.port2 };
+    c.port2.onmessage = function (e) {
+      var p = e.data.p, later = { k: 1 };
+      if (e.data.k !== 1) fail('moved', 'change-seen');
+      if (e.ports.length !== 1 || p !== e.ports[0]) fail('moved', 'ports');
+      if (p === d.port2) fail('moved', 'same-port');
+      p.onmessage = function (m) {
+        if (m.data.k !== 1) fail('moved', 'later-change-seen');
+        next();
+      };
+      d.port1.postMessage(later);
+      later.k = 2;
+    };
+    c.port1.postMessage(value, [d.port2]);
+    value.k = 2;
+    refused('moved:twice', function () { c.port1.postMessage(1, [d.port2]); });
+  }
+  // A message waiting in a port that was not started goes on with the port when it is transferred.
+  function waiting(next) {
+    var a = new MessageChannel(), carrier = new MessageChannel(), inner = new MessageChannel(), sent = { k: 1, p: inner.port2 };
+    a.port1.postMessage(sent, [inner.port2]);
+    sent.k = 2;
+    carrier.port2.onmessage = function (e) {
+      e.ports[0].onmessage = function (m) {
+        if (m.data.k !== 1) fail('waiting', 'change-seen');
+        if (m.ports.length !== 1 || m.data.p !== m.ports[0]) { fail('waiting', 'ports'); next(); return; }
+        m.ports[0].onmessage = function (x) {
+          if (x.data !== 'through') fail('waiting', 'through');
+          next();
+        };
+        inner.port1.postMessage('through');
+      };
+    };
+    carrier.port1.postMessage('carry', [a.port2]);
+  }
+  // A port may not send itself; one that sends the other port to it sends nothing and does not throw.
+  function own(next) {
+    var c = new MessageChannel(), got = false;
+    refused('own:source', function () { c.port1.postMessage(1, [c.port1]); });
+    c.port2.onmessage = function () { got = true; };
+    try { c.port1.postMessage({ k: 1 }, [c.port2]); } catch (e) { fail('own', 'THREW:' + errName(e)); }
+    setTimeout(function () {
+      if (got) fail('own', 'delivered');
+      next();
+    }, 100);
+  }
+  function replaced(next) {
+    var c = new MessageChannel(), push = Array.prototype.push, shift = Array.prototype.shift, each = Map.prototype.forEach,
+        Made = window.MessageEvent, clone = window.structuredClone, value = { k: 1 }, got = null;
+    Array.prototype.push = function () { return 0; };
+    Array.prototype.shift = function () { return undefined; };
+    Map.prototype.forEach = function () {};
+    window.MessageEvent = function () { throw new Error('replaced'); };
+    window.structuredClone = function (x) { return x; };
+    c.port2.onmessage = function (e) { got = e.data; };
+    c.port1.postMessage(value);
+    value.k = 2;
+    setTimeout(function () {
+      Array.prototype.push = push;
+      Array.prototype.shift = shift;
+      Map.prototype.forEach = each;
+      window.MessageEvent = Made;
+      window.structuredClone = clone;
+      if (got === null || got.k !== 1) fail('replaced', 'mismatch');
+      next();
+    }, 200);
+  }
+  var steps = [onePage, sameOriginFrame, moved, waiting, own, replaced];
+  (function next() {
+    var step = steps.shift();
+    if (!step) { done(failures); return; }
+    step(next);
+  })();
+  // A step whose message never arrives is reported, not waited for.
+  setTimeout(function () {
+    if (steps.length !== 0) { fail('steps', 'stopped-before-' + steps[0].name); steps = []; done(failures); }
+  }, 3000);
+}
+
 var frame = document.createElement('iframe');
 frame.setAttribute('sandbox', 'allow-scripts');
 frame.srcdoc = '<body>';
@@ -461,19 +618,45 @@ frame.onload = function () {
           } catch (e) {
             f3.push('extra:bitmap:THREW:' + errName(e));
           }
-          var all = f1.concat(f2, f3);
-          if (all.length === 0) {
-            console.log('CLONE_TYPES_OK');
-          } else {
-            console.log('CLONE_TYPES_FAIL ' + all.length + ' ' + all.join(' '));
-          }
-          worker.terminate();
+          runPorts(xwin, function (f4) {
+            var all = f1.concat(f2, f3, f4);
+            if (all.length === 0) {
+              console.log('CLONE_TYPES_OK');
+            } else {
+              console.log('CLONE_TYPES_FAIL ' + all.length + ' ' + all.join(' '));
+            }
+            worker.terminate();
+          });
         });
       }, 300);
     });
   });
 };
 document.body.append(frame);
+</script>
+HTML
+
+# A view without threads of its own cannot carry a port to another agent: a transfer of ports alone goes through there,
+# with the value checked, and a message without a port is copied.
+cat > "$work/nothreads.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><body><script>
+var a = new MessageChannel(), b = new MessageChannel(), result = [], refused = 'sent', value = { k: 1 };
+a.port2.onmessage = function (e) {
+  if (e.data.n === 'port') {
+    result.push('ports=' + e.ports.length);
+    e.ports[0].onmessage = function (m) {
+      result.push('through=' + m.data);
+      console.log('NOTHREADS refused=' + refused + ' ' + result.join(' '));
+    };
+    b.port1.postMessage('yes');
+  } else {
+    result.push('copied=' + e.data.k);
+  }
+};
+a.port1.postMessage(value);
+value.k = 2;
+try { a.port1.postMessage({ n: 'bad', f: function () {} }, [b.port2]); } catch (e) { refused = e.name; }
+a.port1.postMessage({ n: 'port', p: b.port2 }, [b.port2]);
 </script>
 HTML
 
@@ -510,10 +693,17 @@ PY
 out=$(/usr/bin/python3 "$work/run.py" "$work" "$browser" 2>&1)
 status=$?
 printf '%s\n' "$out" > "$work/out.txt"
-if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -qxF 'CLONE_TYPES_OK'; then
+single=$(timeout 60 "$browser" --run --settle-ms=3000 "file://$work/nothreads.html" 2>&1)
+single_status=$?
+printf '%s\n' "$single" > "$work/nothreads.txt"
+ok=1
+[ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -qxF 'CLONE_TYPES_OK' || ok=0
+[ "$single_status" -eq 0 ] && printf '%s\n' "$single" | grep -qxF 'NOTHREADS refused=DataCloneError copied=1 ports=1 through=yes' || ok=0
+if [ "$ok" -eq 1 ]; then
 	echo "$name: PASS"
 	exit 0
 fi
+printf '%s\n' "$single" | tail -n 5
 printf '%s\n' "$out" | tail -n 30
 echo "$name: FAIL"
 exit 1

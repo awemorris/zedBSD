@@ -156,6 +156,9 @@ struct html_parser {
 	/* What reads the pragma of a meta element when it is inserted (NULL: nothing). */
 	html_meta_hook meta_hook;
 	void *meta_context;
+	/* What updates a style element's block when it is closed (NULL: nothing). */
+	html_style_hook style_hook;
+	void *style_context;
 	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
 	uint32_t script_line;
 	uint32_t script_column;
@@ -193,6 +196,7 @@ void tb_script_started(struct html_parser *p);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
+void tb_style_opened(struct html_parser *p, struct dom_element *element);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);

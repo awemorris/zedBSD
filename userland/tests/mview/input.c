@@ -16,10 +16,15 @@
 
 /* Linux evdev key codes, which the compositor forwards unchanged with no keymap. */
 #define INPUT_KEY_ESC		1U
+#define INPUT_KEY_1		2U
+#define INPUT_KEY_8		9U
 #define INPUT_KEY_MINUS		12U
 #define INPUT_KEY_EQUAL		13U
 #define INPUT_KEY_Q		16U
 #define INPUT_KEY_R		19U
+#define INPUT_KEY_LEFTBRACE	26U
+#define INPUT_KEY_RIGHTBRACE	27U
+#define INPUT_KEY_SPACE		57U
 #define INPUT_KEY_KPMINUS	74U
 #define INPUT_KEY_KPPLUS	78U
 #define INPUT_KEY_UP		103U
@@ -289,8 +294,9 @@ mview_input_axis(
 }
 
 /*
- * Applies one key press: R resets, arrows orbit, plus and minus zoom, Q and
- * Escape quit.  Releases and unknown keys are ignored.
+ * Applies one key press: R resets, arrows orbit, plus and minus zoom, 1-8
+ * select animation clips, [ and ] step clips, Space returns to sequential
+ * playback, and Q and Escape quit.  Releases and unknown keys are ignored.
  */
 void
 mview_input_key(
@@ -306,6 +312,16 @@ mview_input_key(
 
 	/* A drag in progress is logged before the key. */
 	mview_input_flush(input);
+
+	/* Number keys 1 through 8 select the matching animation clip. */
+	if (key >= INPUT_KEY_1 && key <= INPUT_KEY_8) {
+		input->clip_command = MVIEW_CLIP_CMD_SELECT;
+		input->clip_index = key - INPUT_KEY_1;
+		input->changed = 1;
+		snprintf(detail, sizeof(detail), "key=%u state=pressed", key);
+		input_log(input, "key", detail);
+		return;
+	}
 
 	/* Maps the evdev key to its viewer command. */
 	switch (key) {
@@ -331,6 +347,18 @@ mview_input_key(
 	case INPUT_KEY_MINUS:
 	case INPUT_KEY_KPMINUS:
 		mview_camera_zoom(input->camera, 1);
+		break;
+	case INPUT_KEY_LEFTBRACE:
+		/* Steps to the previous animation clip without colliding with arrow orbit. */
+		input->clip_command = MVIEW_CLIP_CMD_PREV;
+		break;
+	case INPUT_KEY_RIGHTBRACE:
+		/* Steps to the next animation clip without colliding with arrow orbit. */
+		input->clip_command = MVIEW_CLIP_CMD_NEXT;
+		break;
+	case INPUT_KEY_SPACE:
+		/* Returns to sequential playback of all animation clips. */
+		input->clip_command = MVIEW_CLIP_CMD_TOUR;
 		break;
 	case INPUT_KEY_Q:
 	case INPUT_KEY_ESC:

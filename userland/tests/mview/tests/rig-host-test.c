@@ -32,6 +32,33 @@ struct bad_rig_case {
 	const char *reason;
 };
 
+/* Valid minimal two-bone, two-vertex, two-clip v2 rig testing LINEAR, STEP and crossfading. */
+static const char valid_rig_v2_body[] =
+	"mview-rig 2\n"
+	"bones 2\n"
+	"b 0 root parent -1\n"
+	"rest 0 0.000000 0.000000 0.000000 0.000000 0.000000 0.000000 1.000000 1.000000 1.000000 1.000000\n"
+	"inv 0 1.000000 0.000000 0.000000 0.000000 0.000000 1.000000 0.000000 0.000000 0.000000 0.000000 1.000000 0.000000\n"
+	"b 1 child parent 0\n"
+	"rest 1 0.000000 1.000000 0.000000 0.000000 0.000000 0.000000 1.000000 1.000000 1.000000 1.000000\n"
+	"inv 1 1.000000 0.000000 0.000000 0.000000 0.000000 1.000000 0.000000 -1.000000 0.000000 0.000000 1.000000 0.000000\n"
+	"weights 2\n"
+	"w 1 0 1.000000\n"
+	"w 1 1 1.000000\n"
+	"clip poseA duration 1.000000 tracks 3\n"
+	"track 0 t linear keys 2\n"
+	"k 0.000000 0.000000 0.000000 0.000000\n"
+	"k 1.000000 2.000000 0.000000 0.000000\n"
+	"track 1 r linear keys 2\n"
+	"k 0.000000 0.000000 0.000000 0.000000 1.000000\n"
+	"k 1.000000 0.000000 0.000000 -0.707107 -0.707107\n"
+	"track 1 s step keys 2\n"
+	"k 0.000000 1.000000 1.000000 1.000000\n"
+	"k 1.000000 2.000000 2.000000 2.000000\n"
+	"clip poseB duration 1.000000 tracks 1\n"
+	"track 1 r linear keys 1\n"
+	"k 0.000000 0.000000 0.000000 0.707107 0.707107\n";
+
 /* Valid minimal two-bone, two-vertex, two-key rig used as a positive check. */
 static const char valid_rig_body[] =
 	"mview-rig 1\n"
@@ -59,9 +86,9 @@ static const struct bad_rig_case bad_rig_cases[] = {
 	},
 	{
 		"bad-version",
-		"mview-rig 2\n",
+		"mview-rig 3\n",
 		0U,
-		"expected '1'"
+		"expected '1' or '2'"
 	},
 	{
 		"zero-bones",
@@ -236,6 +263,126 @@ static const struct bad_rig_case bad_rig_cases[] = {
 		"mview-rig 1\n\nbones 1\nb 0 a\nweights 1\nw 1 0 1.0\nclip walk period 1.0 keys 1\nkey 0\nm 0 1 0 0 0 0 1 0 0 0 0 1 0\n",
 		1U,
 		"empty line"
+	},
+	{
+		"v2-truncated-in-bones",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\n",
+		1U,
+		"incomplete section"
+	},
+	{
+		"v2-truncated-in-rest",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\n",
+		1U,
+		"incomplete section"
+	},
+	{
+		"v2-parent-self",
+		"mview-rig 2\nbones 1\nb 0 root parent 0\n",
+		1U,
+		"must precede"
+	},
+	{
+		"v2-parent-forward",
+		"mview-rig 2\nbones 2\nb 0 root parent 1\n",
+		1U,
+		"must precede"
+	},
+	{
+		"v2-parent-out-of-range",
+		"mview-rig 2\nbones 2\nb 0 root parent 5\n",
+		1U,
+		"exceeds"
+	},
+	{
+		"v2-rest-nan",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 nan 0 0 0 0 0 1 1 1 1\n",
+		1U,
+		"finite"
+	},
+	{
+		"v2-rest-zero-quat",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 0 1 1 1\n",
+		1U,
+		"zero length"
+	},
+	{
+		"v2-inv-nan",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 nan 0 0 0 0 1 0 0 0 0 1 0\n",
+		1U,
+		"finite"
+	},
+	{
+		"v2-clip-duration-zero",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 0.0 tracks 0\n",
+		1U,
+		"positive"
+	},
+	{
+		"v2-clip-duration-nan",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration nan tracks 0\n",
+		1U,
+		"finite"
+	},
+	{
+		"v2-track-bone-out-of-range",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 1 t linear keys 1\n",
+		1U,
+		"exceeds"
+	},
+	{
+		"v2-track-duplicate",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 2\ntrack 0 t linear keys 1\nk 0.0 0 0 0\ntrack 0 t linear keys 1\nk 0.0 0 0 0\n",
+		1U,
+		"duplicate track"
+	},
+	{
+		"v2-track-bad-path",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 x linear keys 1\n",
+		1U,
+		"unknown track path"
+	},
+	{
+		"v2-track-bad-interp",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 t cubic keys 1\n",
+		1U,
+		"unknown track interpolation"
+	},
+	{
+		"v2-key-decreasing-time",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 t linear keys 2\nk 0.5 0 0 0\nk 0.2 0 0 0\n",
+		1U,
+		"non-decreasing"
+	},
+	{
+		"v2-key-nan",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 t linear keys 1\nk 0.0 nan 0 0\n",
+		1U,
+		"finite"
+	},
+	{
+		"v2-key-zero-quat",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 r linear keys 1\nk 0.0 0 0 0 0\n",
+		1U,
+		"zero length"
+	},
+	{
+		"v2-truncated-in-tracks",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 2\ntrack 0 t linear keys 1\nk 0.0 0 0 0\n",
+		1U,
+		"incomplete section"
+	},
+	{
+		"v2-truncated-in-keys",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 t linear keys 2\nk 0.0 0 0 0\n",
+		1U,
+		"incomplete section"
+	},
+	{
+		"v2-trailing-line",
+		"mview-rig 2\nbones 1\nb 0 root parent -1\nrest 0 0 0 0 0 0 0 1 1 1 1\ninv 0 1 0 0 0 0 1 0 0 0 0 1 0\nweights 1\nw 1 0 1.0\nclip idle duration 1.0 tracks 1\ntrack 0 t linear keys 1\nk 0.0 0 0 0\njunk 1 2 3\n",
+		1U,
+		"expected 'clip'"
 	}
 };
 
@@ -246,8 +393,10 @@ static int checks;
 static void check(int condition, const char *what);
 static int write_text(const char *path, const char *body, size_t bytes);
 static void test_valid_rig(const char *scratch);
+static void test_valid_rig_v2(const char *scratch);
 static void test_bad_rigs(const char *scratch);
 static void test_model_rig(const char *label, const char *model_dir, const char *ref_dump_path, uint32_t max_triangles, uint32_t max_influences, uint32_t expected_bones);
+static void test_aurora_rig(const char *model_dir, const char *ref_samples_path);
 
 /*
  * Runs all rig reader, sampling, walk metric and CPU-vs-tool checks.
@@ -260,10 +409,12 @@ main(
 	const char *ref_dump;
 	const char *lite_dir;
 	const char *lite_ref;
+	const char *aurora_dir;
+	const char *aurora_ref;
 
-	/* Requires a scratch directory and qs40 directory; reference dump and qs40-lite are optional. */
-	if (argc < 3 || argc > 6) {
-		fprintf(stderr, "usage: rig-host-test SCRATCH_DIR QS40_DIR [REF_KEYS.bin [QS40_LITE_DIR [LITE_REF_KEYS.bin]]]\n");
+	/* Requires a scratch directory and qs40 directory; remaining assets are optional. */
+	if (argc < 3 || argc > 8) {
+		fprintf(stderr, "usage: rig-host-test SCRATCH_DIR QS40_DIR [REF_KEYS.bin [QS40_LITE_DIR [LITE_REF_KEYS.bin [AURORA_DIR [AURORA_REF.bin]]]]]\n");
 		return 2;
 	}
 
@@ -273,20 +424,29 @@ main(
 	ref_dump = NULL;
 	lite_dir = NULL;
 	lite_ref = NULL;
+	aurora_dir = NULL;
+	aurora_ref = NULL;
 	if (argc >= 4 && argv[3][0] != '\0')
 		ref_dump = argv[3];
 	if (argc >= 5 && argv[4][0] != '\0')
 		lite_dir = argv[4];
 	if (argc >= 6 && argv[5][0] != '\0')
 		lite_ref = argv[5];
+	if (argc >= 7 && argv[6][0] != '\0')
+		aurora_dir = argv[6];
+	if (argc >= 8 && argv[7][0] != '\0')
+		aurora_ref = argv[7];
 
 	/* Runs each independent test suite. */
 	mkdir(argv[1], 0755);
 	test_valid_rig(argv[1]);
+	test_valid_rig_v2(argv[1]);
 	test_bad_rigs(argv[1]);
 	test_model_rig("qs40", argv[2], ref_dump, 0U, MVIEW_RIG_INFLUENCE_MAX, 87U);
 	if (lite_dir != NULL)
 		test_model_rig("qs40-lite", lite_dir, lite_ref, 9000U, 2U, 0U);
+	if (aurora_dir != NULL)
+		test_aurora_rig(aurora_dir, aurora_ref);
 
 	/* Reports a single machine-readable verdict line. */
 	if (failures != 0) {
@@ -802,5 +962,392 @@ test_model_rig(
 	mview_model_free(&model);
 
 	/* Succeeded: model rig checks completed. */
+	return;
+}
+
+/* Exercises a valid synthetic mview-rig 2 file: LINEAR, STEP, shortest-arc quat and blend. */
+static void
+test_valid_rig_v2(
+	const char *scratch)
+{
+	struct mview_rig rig;
+	struct mview_rig_transform pose_a[2];
+	struct mview_rig_transform pose_b[2];
+	struct mview_bone_matrix mats[2];
+	struct mview_vertex vertex;
+	float out_pos[3];
+	float out_nrm[3];
+	float length;
+	char path[1024];
+	uint32_t clip_index;
+	int status;
+
+	/* Writes the minimal valid v2 rig into scratch/rig.txt. */
+	snprintf(path, sizeof(path), "%s/rig.txt", scratch);
+	status = write_text(path, valid_rig_v2_body, sizeof(valid_rig_v2_body) - 1U);
+	check(status == 0, "valid v2 rig file written");
+
+	/* Loads and checks metadata, hierarchy and operations table. */
+	status = mview_rig_load(&rig, scratch, 2U);
+	if (status != 0)
+		printf("valid v2 rig error: %s\n", rig.error);
+	check(status == 0, "valid v2 rig loads");
+	if (status != 0) {
+		mview_rig_free(&rig);
+		return;
+	}
+
+	check(rig.version == 2U, "valid v2 rig version is 2");
+	check(rig.bone_count == 2U, "valid v2 rig has 2 bones");
+	check(rig.clip_count == 2U, "valid v2 rig has 2 clips");
+	check(rig.parents[0] == -1 && rig.parents[1] == 0, "valid v2 parent hierarchy matches");
+	check(rig.ops != NULL, "valid v2 rig populates ops table");
+
+	/* Case-insensitive clip lookup. */
+	status = mview_rig_find_clip(&rig, "POSEA", &clip_index);
+	check(status == 0 && clip_index == 0U, "v2 clip lookup is case-insensitive (poseA)");
+	status = mview_rig_find_clip(&rig, "poseb", &clip_index);
+	check(status == 0 && clip_index == 1U, "v2 clip lookup is case-insensitive (poseB)");
+
+	/* Checks LINEAR translation, shortest-arc rotation and STEP scale at t=0.5. */
+	mview_rig_sample_pose(&rig, 0U, 0.5, pose_a);
+	check(fabsf(pose_a[0].translation[0] - 1.0f) < 1.0e-5f, "v2 LINEAR translation midpoint is 1.0");
+	check(fabsf(pose_a[1].scale[0] - 1.0f) < 1.0e-5f, "v2 STEP scale holds key 0 before t=1.0");
+	check(pose_a[1].rotation[2] > 0.35f && pose_a[1].rotation[3] > 0.90f,
+	      "v2 rotation takes shortest arc despite negated quaternion");
+
+	/* Checks STEP scale snaps at t=1.0. */
+	mview_rig_sample_pose(&rig, 0U, 1.0, pose_a);
+	check(fabsf(pose_a[1].scale[0] - 2.0f) < 1.0e-5f, "v2 STEP scale snaps to key 1 at t=1.0");
+
+	/* Checks hierarchical skinning and non-shrinking quaternion crossfade between poseA(0) and poseB(0). */
+	mview_rig_sample_pose(&rig, 0U, 0.0, pose_a);
+	mview_rig_sample_pose(&rig, 1U, 0.0, pose_b);
+	mview_rig_blend_pose(&rig, pose_a, 0.5f, pose_b);
+	mview_rig_skin_pose(&rig, pose_b, mats);
+
+	/* Child vertex at bind (0, 2, 0) sits 1.0 m above child pivot (0, 1, 0); a 45-degree Z rotation preserves radius 1.0. */
+	memset(&vertex, 0, sizeof(vertex));
+	vertex.position[1] = 2.0f;
+	vertex.normal[1] = 1.0f;
+	mview_rig_skin_vertex(&vertex, &rig.vertices[1], mats, out_pos, out_nrm);
+	length = sqrtf(out_pos[0] * out_pos[0] + (out_pos[1] - 1.0f) * (out_pos[1] - 1.0f) + out_pos[2] * out_pos[2]);
+	check(fabsf(length - 1.0f) < 1.0e-4f, "v2 TRS crossfade preserves bone length without shrinking");
+
+	/* Double free must remain safe. */
+	mview_rig_free(&rig);
+	mview_rig_free(&rig);
+	check(rig.clips == NULL, "v2 mview_rig_free clears state");
+
+	/* Succeeded: synthetic v2 rig checks completed. */
+	return;
+}
+
+/* Computes the maximum Euclidean displacement across all vertices between two poses. */
+static float
+max_pose_step(
+	const struct mview_model *model,
+	const struct mview_rig *rig,
+	const struct mview_bone_matrix *prev_mats,
+	const struct mview_bone_matrix *next_mats)
+{
+	float p0[3];
+	float p1[3];
+	float ntmp[3];
+	float dx;
+	float dy;
+	float dz;
+	float dist;
+	float max_dist;
+	uint32_t vi;
+
+	/* Evaluates every vertex under both matrix sets and tracks the peak jump. */
+	max_dist = 0.0f;
+	for (vi = 0U; vi < model->vertex_count; vi++) {
+		mview_rig_skin_vertex(&model->vertices[vi], &rig->vertices[vi], prev_mats, p0, ntmp);
+		mview_rig_skin_vertex(&model->vertices[vi], &rig->vertices[vi], next_mats, p1, ntmp);
+		dx = p1[0] - p0[0];
+		dy = p1[1] - p0[1];
+		dz = p1[2] - p0[2];
+		dist = sqrtf(dx * dx + dy * dy + dz * dz);
+		if (dist > max_dist)
+			max_dist = dist;
+	}
+
+	/* Returns the peak vertex displacement in metres. */
+	return max_dist;
+}
+
+/* Validates Aurora's model.txt, mview-rig 2 rig.txt, tool vertex agreement and crossfade continuity. */
+static void
+test_aurora_rig(
+	const char *model_dir,
+	const char *ref_samples_path)
+{
+	static const char *const expected_clips[8] = {
+		"Idle", "Walk", "Run", "Jump", "Wave", "Dance", "Twirl", "Cheer"
+	};
+	struct mview_model model;
+	struct mview_rig rig;
+	struct mview_rig_transform trs_pose[MVIEW_RIG_BONE_MAX];
+	struct mview_rig_transform trs_from[MVIEW_RIG_BONE_MAX];
+	struct mview_bone_matrix mats[MVIEW_RIG_BONE_MAX];
+	struct mview_bone_matrix prev_mats[MVIEW_RIG_BONE_MAX];
+	float *ref_verts;
+	FILE *ref_file;
+	char what[256];
+	float out_pos[3];
+	float out_nrm[3];
+	float sample_time;
+	float max_ref_err;
+	float normal_max_step;
+	float tour_fade_max_step;
+	float switch_frame_max_step;
+	float midfade_max_step;
+	float step;
+	float fade_f;
+	float amount;
+	double dt;
+	double clip_time;
+	double fade;
+	double duration;
+	double target;
+	double wrapped;
+	uint32_t header[2];
+	uint32_t sample_count;
+	uint32_t sample_idx;
+	uint32_t clip_idx;
+	uint32_t cur_clip;
+	uint32_t frame;
+	uint32_t total_frames;
+	uint32_t vi;
+	uint32_t slot;
+	uint32_t used;
+	uint32_t max_used;
+	uint32_t found;
+	int switched;
+	int parents_ok;
+	int status;
+
+	/* Loads Aurora's model.txt and checks unlit cutout geometry properties. */
+	status = mview_model_load(&model, model_dir);
+	check(status == 0, "aurora model.txt loads");
+	if (status != 0) {
+		mview_model_free(&model);
+		return;
+	}
+
+	check(model.vertex_count == 141U, "aurora has 141 vertices");
+	check(model.triangle_count == 99U, "aurora has 99 triangles");
+	check(model.material_count == 1U, "aurora has 1 material");
+	check(model.texture_count == 1U, "aurora has 1 texture");
+	check(model.textures[0].width == 256U && model.textures[0].height == 256U, "aurora texture is 256x256");
+	check(model.materials[0].unlit == 1, "aurora material is unlit");
+	check(model.materials[0].alpha == MVIEW_ALPHA_CUTOUT, "aurora material is alpha cutout");
+	check(fabsf(model.materials[0].alpha_cutoff - 0.5f) < 1.0e-6f, "aurora material cutoff is 0.5");
+	check(model.materials[0].cull == MVIEW_CULL_NONE, "aurora material is double-sided");
+
+	/* Loads Aurora's mview-rig 2 skeleton and eight clips. */
+	status = mview_rig_load(&rig, model_dir, model.vertex_count);
+	if (status != 0)
+		printf("aurora rig error: %s\n", rig.error);
+	check(status == 0, "aurora rig.txt loads");
+	if (status != 0) {
+		mview_rig_free(&rig);
+		mview_model_free(&model);
+		return;
+	}
+
+	check(rig.version == 2U, "aurora rig version is 2");
+	check(rig.bone_count == 29U, "aurora has 29 bones");
+	check(rig.vertex_count == 141U, "aurora rig has 141 vertices");
+	check(rig.clip_count == 8U, "aurora has 8 clips");
+	check(rig.ops != NULL, "aurora rig ops table is set");
+
+	/* Checks topological parent ordering and 1 bone per vertex. */
+	parents_ok = 1;
+	for (vi = 0U; vi < rig.bone_count; vi++) {
+		if (rig.parents[vi] < -1 || rig.parents[vi] >= (int32_t)vi)
+			parents_ok = 0;
+	}
+	check(parents_ok != 0, "aurora bone parents precede children");
+
+	max_used = 0U;
+	for (vi = 0U; vi < rig.vertex_count; vi++) {
+		used = 0U;
+		for (slot = 0U; slot < MVIEW_RIG_INFLUENCE_MAX; slot++) {
+			if (rig.vertices[vi].weights[slot] > 0.0f)
+				used++;
+		}
+		if (used > max_used)
+			max_used = used;
+	}
+	check(max_used == 1U, "aurora uses exactly 1 bone per vertex");
+
+	/* Checks all eight clip names in tour order and case-insensitive lookup. */
+	for (clip_idx = 0U; clip_idx < 8U; clip_idx++) {
+		snprintf(what, sizeof(what), "aurora clip %u is %s", clip_idx, expected_clips[clip_idx]);
+		check(strcmp(rig.clips[clip_idx].name, expected_clips[clip_idx]) == 0, what);
+		status = mview_rig_find_clip(&rig, expected_clips[clip_idx], &found);
+		check(status == 0 && found == clip_idx, "aurora clip lookup matches index");
+	}
+	status = mview_rig_find_clip(&rig, "twirl", &found);
+	check(status == 0 && found == 6U, "aurora lowercase clip lookup finds Twirl");
+
+	/* Compares CPU-skinned vertices against glb2mview.py reference across all 8 clips' keys and midpoints. */
+	if (ref_samples_path != NULL) {
+		ref_file = fopen(ref_samples_path, "rb");
+		check(ref_file != NULL, "aurora tool reference samples file opens");
+		if (ref_file != NULL) {
+			status = fread(header, sizeof(header[0]), 2U, ref_file) == 2U ? 0 : -1;
+			check(status == 0 && header[0] > 0U && header[1] == model.vertex_count, "aurora reference header matches");
+			sample_count = header[0];
+			ref_verts = malloc((size_t)model.vertex_count * 3U * sizeof(*ref_verts));
+			max_ref_err = 0.0f;
+			if (status == 0 && ref_verts != NULL) {
+				for (sample_idx = 0U; sample_idx < sample_count; sample_idx++) {
+					if (fread(&clip_idx, sizeof(clip_idx), 1U, ref_file) != 1U ||
+					    fread(&sample_time, sizeof(sample_time), 1U, ref_file) != 1U ||
+					    fread(ref_verts, sizeof(*ref_verts), (size_t)model.vertex_count * 3U, ref_file) != (size_t)model.vertex_count * 3U) {
+						check(0, "aurora reference sample record read");
+						break;
+					}
+					mview_rig_sample_pose(&rig, clip_idx, (double)sample_time, trs_pose);
+					mview_rig_skin_pose(&rig, trs_pose, mats);
+					for (vi = 0U; vi < model.vertex_count; vi++) {
+						mview_rig_skin_vertex(&model.vertices[vi], &rig.vertices[vi], mats, out_pos, out_nrm);
+						step = sqrtf(
+							(out_pos[0] - ref_verts[vi * 3U + 0U]) * (out_pos[0] - ref_verts[vi * 3U + 0U]) +
+							(out_pos[1] - ref_verts[vi * 3U + 1U]) * (out_pos[1] - ref_verts[vi * 3U + 1U]) +
+							(out_pos[2] - ref_verts[vi * 3U + 2U]) * (out_pos[2] - ref_verts[vi * 3U + 2U]));
+						if (step > max_ref_err)
+							max_ref_err = step;
+					}
+				}
+				printf("aurora CPU vs tool max vertex error across %u key/midpoint samples (8 clips, 141 verts): %.6f mm\n",
+				       sample_count,
+				       (double)(max_ref_err * 1000.0f));
+				check(max_ref_err <= 0.0001f, "aurora CPU skinned vertices match tool within 0.1 mm across all keys and midpoints");
+			}
+			free(ref_verts);
+			fclose(ref_file);
+		}
+	}
+
+	/* Measures maximum normal 60 Hz per-frame vertex motion across all 8 clips without crossfading. */
+	dt = 1.0 / 60.0;
+	normal_max_step = 0.0f;
+	for (clip_idx = 0U; clip_idx < rig.clip_count; clip_idx++) {
+		duration = (double)rig.clips[clip_idx].period;
+		total_frames = (uint32_t)ceil(duration * 60.0) + 1U;
+		for (frame = 0U; frame <= total_frames; frame++) {
+			wrapped = duration > 0.0 ? fmod((double)frame * dt, duration) : 0.0;
+			mview_rig_sample_pose(&rig, clip_idx, wrapped, trs_pose);
+			mview_rig_skin_pose(&rig, trs_pose, mats);
+			if (frame > 0U) {
+				step = max_pose_step(&model, &rig, prev_mats, mats);
+				if (step > normal_max_step)
+					normal_max_step = step;
+			}
+			memcpy(prev_mats, mats, (size_t)rig.bone_count * sizeof(*mats));
+		}
+	}
+
+	/* Simulates a full 8-clip sequential tour at 60 Hz and checks every crossfade frame for jumps. */
+	cur_clip = 0U;
+	clip_time = 0.0;
+	fade = 1.0;
+	tour_fade_max_step = 0.0f;
+	switch_frame_max_step = 0.0f;
+	memcpy(trs_pose, rig.rest, (size_t)rig.bone_count * sizeof(*trs_pose));
+	memcpy(trs_from, rig.rest, (size_t)rig.bone_count * sizeof(*trs_from));
+	for (frame = 0U; frame < 1950U; frame++) {
+		switched = 0;
+		if (frame > 0U)
+			clip_time += dt;
+		duration = (double)rig.clips[cur_clip].period;
+		target = duration * ceil(3.0 / (duration > 0.1 ? duration : 0.1));
+		if (clip_time >= target) {
+			memcpy(trs_from, trs_pose, (size_t)rig.bone_count * sizeof(*trs_from));
+			cur_clip = (cur_clip + 1U) % rig.clip_count;
+			clip_time = 0.0;
+			fade = 0.0;
+			switched = 1;
+		}
+		duration = (double)rig.clips[cur_clip].period;
+		wrapped = duration > 0.0 ? fmod(clip_time, duration) : 0.0;
+		mview_rig_sample_pose(&rig, cur_clip, wrapped, trs_pose);
+		if (fade < 1.0) {
+			fade += dt / 0.2;
+			if (fade > 1.0)
+				fade = 1.0;
+			fade_f = (float)fade;
+			amount = fade_f * fade_f * (3.0f - 2.0f * fade_f);
+			mview_rig_blend_pose(&rig, trs_from, amount, trs_pose);
+		}
+		mview_rig_skin_pose(&rig, trs_pose, mats);
+		if (frame > 0U) {
+			step = max_pose_step(&model, &rig, prev_mats, mats);
+			if (switched != 0 && step > switch_frame_max_step)
+				switch_frame_max_step = step;
+			if ((switched != 0 || fade < 1.0) && step > tour_fade_max_step)
+				tour_fade_max_step = step;
+		}
+		memcpy(prev_mats, mats, (size_t)rig.bone_count * sizeof(*mats));
+	}
+
+	/* Simulates mid-crossfade switches (Idle -> Jump -> Cheer -> Twirl while fade < 1). */
+	cur_clip = 0U;
+	clip_time = 0.0;
+	fade = 1.0;
+	midfade_max_step = 0.0f;
+	for (frame = 0U; frame < 45U; frame++) {
+		if (frame > 0U)
+			clip_time += dt;
+		if (frame == 10U || frame == 15U || frame == 20U) {
+			memcpy(trs_from, trs_pose, (size_t)rig.bone_count * sizeof(*trs_from));
+			if (frame == 10U)
+				cur_clip = 3U;
+			else if (frame == 15U)
+				cur_clip = 7U;
+			else
+				cur_clip = 6U;
+			clip_time = 0.0;
+			fade = 0.0;
+		}
+		duration = (double)rig.clips[cur_clip].period;
+		wrapped = duration > 0.0 ? fmod(clip_time, duration) : 0.0;
+		mview_rig_sample_pose(&rig, cur_clip, wrapped, trs_pose);
+		if (fade < 1.0) {
+			fade += dt / 0.2;
+			if (fade > 1.0)
+				fade = 1.0;
+			fade_f = (float)fade;
+			amount = fade_f * fade_f * (3.0f - 2.0f * fade_f);
+			mview_rig_blend_pose(&rig, trs_from, amount, trs_pose);
+		}
+		mview_rig_skin_pose(&rig, trs_pose, mats);
+		if (frame > 0U) {
+			step = max_pose_step(&model, &rig, prev_mats, mats);
+			if (step > midfade_max_step)
+				midfade_max_step = step;
+		}
+		memcpy(prev_mats, mats, (size_t)rig.bone_count * sizeof(*mats));
+	}
+
+	printf("aurora 60Hz motion check: normal_max=%.2fmm tour_fade_max=%.2fmm switch_frame_max=%.2fmm midfade_switch_max=%.2fmm\n",
+	       (double)(normal_max_step * 1000.0f),
+	       (double)(tour_fade_max_step * 1000.0f),
+	       (double)(switch_frame_max_step * 1000.0f),
+	       (double)(midfade_max_step * 1000.0f));
+	check(switch_frame_max_step <= normal_max_step + 0.03f, "aurora crossfade switch frame does not jump");
+	check(tour_fade_max_step <= normal_max_step * 1.5f + 0.03f, "aurora tour crossfade stays smooth");
+	check(midfade_max_step <= normal_max_step * 1.5f + 0.03f, "aurora mid-crossfade switch stays smooth");
+
+	/* Releases Aurora model and rig. */
+	mview_rig_free(&rig);
+	mview_model_free(&model);
+
+	/* Succeeded: Aurora checks completed. */
 	return;
 }

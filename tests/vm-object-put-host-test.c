@@ -251,7 +251,7 @@ begin_sync(struct vm_object *object)
  * vm_object_sync_inode_end(), and leaves the writer handle to it.
  */
 int
-vm_object_sync_inode(struct inode *inode)
+vm_object_sync_inode_background(struct inode *inode)
 {
 	(void)inode;
 	sync_inode_calls++;
@@ -1925,6 +1925,29 @@ test_sync_overlap_real_failure(void)
 }
 
 /*
+ * R21a: a sync whose failure nobody is told of keeps the object for another
+ * pass as a failed one, and records nothing.
+ */
+static void
+test_sync_unrecorded_failure(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 0);
+	make_unnamed(object);
+	begin_sync(object);
+	stub_dirty = 1;
+	vm_object_put(object);
+	vm_object_sync_inode_end_unrecorded(object, ENOMEM);
+	CHECK(freed_objects == 0);
+	CHECK(object->writeback_error == 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+}
+
+/*
  * R22: an object without the mark that a writer dirtied again before the end
  * of a successful sync is retained without a failure, and the next sync that
  * leaves it clean takes it out.
@@ -2719,6 +2742,7 @@ main(void)
 	test_sync_overlap_busy();
 	test_idle_end_with_work();
 	test_sync_overlap_real_failure();
+	test_sync_unrecorded_failure();
 	test_sync_unmarked_retained();
 	test_sync_cached_retained();
 	test_sync_real_failure_kept();

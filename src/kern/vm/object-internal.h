@@ -67,8 +67,28 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 #define VM_OBJECT_HASH_BITS		10U
 #define VM_OBJECT_HASH_BUCKETS		(1U << VM_OBJECT_HASH_BITS)
 
-/* How many VM_FREE_WAIT_MS waits an object-page fault makes before it gives up, ten seconds. */
-#define VM_OBJECT_FAULT_WAITS		1000U
+/* How many resident pages one hold of the object lock marks or unmarks for a locked range. */
+#define VM_OBJECT_LOCK_BATCH		512U
+
+/* How many pages an object-page fault reclaims for its frame before it reports the shortage. */
+#define VM_OBJECT_FAULT_ALLOC_RECLAIMS	16U
+
+/* How many busy files one reclaim of an object page passes over before it gives up. */
+#define VM_OBJECT_RECLAIM_BUSY_MAX	16U
+
+/*
+ * Internal sync flag, above the msync() flags: no wait for the inode's I/O
+ * lock or a transaction (EBUSY instead).
+ */
+#define VM_OBJECT_SYNC_TRY		0x20000000
+
+/*
+ * Internal sync flag: a write-back nobody waits for (reclaim, the writers
+ * that run by themselves).  A lack of memory it runs into leaves the pages
+ * dirty to be written again, and is not recorded against the file or its
+ * mount, where a later fsync() would report it.
+ */
+#define VM_OBJECT_SYNC_BACKGROUND	0x08000000
 
 /*
  * The registry of shared objects, in most-recently-published order.
@@ -177,6 +197,8 @@ int vm_object_cache_retainable(struct vm_object *object);
  * counted one operation and taken one reference, which this call uses up.
  */
 void vm_object_sync_inode_end(struct vm_object *object, int error);
+void vm_object_sync_inode_end_unrecorded(struct vm_object *object, int error);
+int vm_object_sync_inode_background(struct inode *inode);
 int vm_object_inode_unnamed(const struct inode *inode);
 int vm_object_inode_cacheable(const struct inode *inode);
 
@@ -202,6 +224,18 @@ struct vm_object_page *vm_object_page_after(const struct vm_object *object, cons
 void vm_object_page_touch(struct vm_object_page *page);
 int vm_object_clock_offer_locked(size_t *budget, struct vm_object_page **page, struct vm_object **owner, off_t *offset);
 size_t vm_object_clock_count(void);
+
+/*
+ * The pages of an object that the locked ranges keep (object-page.c).  The
+ * caller holds the metadata lock and the lock of the address space the range
+ * belongs to; the functions take the object lock.  cut() takes [low, high) of
+ * the range's addresses away and is called before the caller changes the
+ * start or the size; right is the record of the second part, passed only when
+ * something stays on both sides.
+ */
+void vm_object_lock_extend(struct vm_lock_range *range);
+void vm_object_lock_cut(struct vm_lock_range *range, uintptr_t low, uintptr_t high, struct vm_lock_range *right);
+void vm_object_lock_join(struct vm_lock_range *left, struct vm_lock_range *right);
 
 /*
  * Defined in object-content.c, part of changes to an object's content and

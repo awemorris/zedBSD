@@ -52,6 +52,8 @@
  * terminal draws with (empty: its own), terminal.columns and
  * terminal.rows the grid its window opens with, and terminal.term the
  * TERM its shells are given (empty: xterm).
+ * dispsink.device_id holds Display Sink's persistent 16-byte peer
+ * identifier formatted as 32 lowercase hexadecimal digits.
  */
 static const struct kl_settings_key settings_keys[] = {
 	{ "wallpaper", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_PATH, 0, 0, 0, KL_SETTINGS_KEY_KEPT },
@@ -116,7 +118,8 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "calendar.pane.panel", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "music.pane.albums", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "photos.pane.lists", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
-	{ "phone.pane.contacts", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U }
+	{ "phone.pane.contacts", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "dispsink.device_id", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_TEXT, 0, 0, 0, 0U }
 };
 
 static int keys_parse(const char *value, long *parsed);

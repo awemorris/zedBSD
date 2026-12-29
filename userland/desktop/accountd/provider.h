@@ -18,12 +18,14 @@
 #ifndef ACCOUNTD_PROVIDER_H
 #define ACCOUNTD_PROVIDER_H
 
+#include "userland/desktop/paths.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* The default path of the providers' setting file. */
-#define AC_PROVIDERS_CONF	"/etc/keiland/account-providers.conf"
+#define AC_PROVIDERS_CONF	KEILAND_SYSCONFDIR "/keiland/account-providers.conf"
 
 /* The longest client identifier or client secret value accepted from the file. */
 #define AC_CLIENT_VALUE_MAX	256U
