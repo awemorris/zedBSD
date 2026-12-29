@@ -92,8 +92,11 @@ struct as_section_default {
 /* The argument of .word, whose size depends on the target. */
 #define AS_DATA_WORD		0U
 
-/* The largest file .incbin takes in: 64 MiB. */
+/* The largest file .incbin or .include takes in: 64 MiB. */
 #define AS_INCBIN_MAX		0x4000000UL
+
+/* The deepest nesting of .include directives. */
+#define AS_INCLUDE_DEPTH_MAX	64U
 
 static int as_dir_section_switch(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_section(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -110,6 +113,7 @@ static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct a
 static int as_dir_org(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_fill(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_string(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_include(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_incbin(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_set(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -168,6 +172,7 @@ static const struct as_directive_entry as_directives[] = {
 	{ "ascii", as_dir_string, AS_STRING_PLAIN },
 	{ "asciz", as_dir_string, AS_STRING_TERMINATED },
 	{ "string", as_dir_string, AS_STRING_TERMINATED },
+	{ "include", as_dir_include, 0 },
 	{ "incbin", as_dir_incbin, 0 },
 	{ "comm", as_dir_comm, AS_COMM_COMMON },
 	{ "lcomm", as_dir_comm, AS_COMM_LOCAL },
@@ -230,7 +235,7 @@ static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, u
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
 static int as_read_float(struct as_ctx *ctx, const char *text, size_t length, enum zc_fp_format format, struct zc_fp *value);
 static int as_float_word(const char *text, size_t length, const char *word);
-static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
+static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path, struct zc_buf *opened_path);
 static FILE *as_incbin_try(const char *path);
 static int as_incbin_emit(struct as_ctx *ctx, const char *path, int64_t skip, int has_count, int64_t count);
 
@@ -1749,6 +1754,124 @@ as_dir_string(
 	return 0;
 }
 
+/* .include "file". */
+static int
+as_dir_include(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct as_token token;
+	struct zc_buf path;
+	struct zc_buf opened_path;
+	struct zc_loc saved_loc;
+	FILE *file;
+	unsigned char *bytes;
+	long file_size;
+	size_t size;
+	size_t read_count;
+	int at_end;
+	int status;
+
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Reads the file name and keeps a terminated copy, because the lexer frees its string at the next token. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind != AS_TOK_STRING) {
+		zc_error(ctx->diag, &ctx->loc, "expected a quoted file name");
+		return -1;
+	}
+	zc_buf_init(&path);
+	zc_buf_append(&path, token.string, token.string_length);
+	zc_buf_putc(&path, 0);
+
+	/* Nothing else may follow the file name on the statement. */
+	at_end = as_lex_at_end(lex);
+	if (at_end == 0) {
+		zc_error(ctx->diag, &ctx->loc, ".include: unexpected trailing tokens");
+		zc_buf_free(&path);
+		return -1;
+	}
+
+	/* Limits nesting so a file that includes itself stops cleanly. */
+	if (ctx->include_depth >= AS_INCLUDE_DEPTH_MAX) {
+		zc_error(ctx->diag, &ctx->loc, ".include: nested too deeply");
+		zc_buf_free(&path);
+		return -1;
+	}
+
+	/* Opens the file in the current directory or the -I directories. */
+	zc_buf_init(&opened_path);
+	file = as_incbin_open(ctx, (const char *)path.data, &opened_path);
+	if (file == NULL) {
+		zc_error(ctx->diag, &ctx->loc, ".include: cannot open '%s' (searched the current directory and %lu include directories)", (const char *)path.data, (unsigned long)ctx->include_dir_count);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return -1;
+	}
+
+	/* Measures the file, and refuses one too large to hold in memory. */
+	status = fseek(file, 0, SEEK_END);
+	file_size = -1;
+	if (status == 0)
+		file_size = ftell(file);
+	if (file_size < 0) {
+		zc_error(ctx->diag, &ctx->loc, ".include: cannot read '%s'", (const char *)path.data);
+		fclose(file);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return -1;
+	}
+	if ((unsigned long)file_size > AS_INCBIN_MAX) {
+		zc_error(ctx->diag, &ctx->loc, ".include: file is too large");
+		fclose(file);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return -1;
+	}
+	size = (size_t)file_size;
+
+	/* Reads the whole file; an empty file adds nothing. */
+	if (size == 0) {
+		fclose(file);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return 0;
+	}
+	status = fseek(file, 0, SEEK_SET);
+	if (status != 0) {
+		zc_error(ctx->diag, &ctx->loc, ".include: cannot read '%s'", (const char *)path.data);
+		fclose(file);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return -1;
+	}
+	bytes = zc_xmalloc(size);
+	read_count = fread(bytes, 1, size, file);
+	fclose(file);
+	if (read_count != size) {
+		zc_error(ctx->diag, &ctx->loc, ".include: cannot read '%s'", (const char *)path.data);
+		free(bytes);
+		zc_buf_free(&opened_path);
+		zc_buf_free(&path);
+		return -1;
+	}
+
+	/* Assembles the included file while keeping the caller's location. */
+	saved_loc = ctx->loc;
+	ctx->include_depth++;
+	status = as_include_text(ctx, (const char *)opened_path.data, (const char *)bytes, size);
+	ctx->include_depth--;
+	ctx->loc = saved_loc;
+
+	free(bytes);
+	zc_buf_free(&opened_path);
+	zc_buf_free(&path);
+	return status;
+}
+
 /* .incbin "file"[, skip[, count]]. */
 static int
 as_dir_incbin(
@@ -1840,28 +1963,41 @@ as_incbin_try(
 }
 
 /*
- * Opens the file of an .incbin, in the order of the other assemblers: a path
- * that starts with '/' as it is, otherwise the current directory and then the
- * include directories in order.  Returns the open file, or NULL when none of
- * the places has it.
+ * Opens the file of an .incbin or .include, in the order of the other
+ * assemblers: a path that starts with '/' as it is, otherwise the current
+ * directory and then the include directories in order.  When opened_path is
+ * not NULL, stores the NUL-terminated path that opened.  Returns the open
+ * file, or NULL when none of the places has it.
  */
 static FILE *
 as_incbin_open(
 	const struct as_ctx *ctx,
-	const char *path)
+	const char *path,
+	struct zc_buf *opened_path)
 {
 	struct zc_buf candidate;
 	FILE *file;
 	size_t index;
 
 	/* A path from the root is the only place to look. */
-	if (path[0] == '/')
-		return as_incbin_try(path);
+	if (path[0] == '/') {
+		file = as_incbin_try(path);
+		if (file != NULL && opened_path != NULL) {
+			zc_buf_puts(opened_path, path);
+			zc_buf_putc(opened_path, 0);
+		}
+		return file;
+	}
 
 	/* The current directory comes first. */
 	file = as_incbin_try(path);
-	if (file != NULL)
+	if (file != NULL) {
+		if (opened_path != NULL) {
+			zc_buf_puts(opened_path, path);
+			zc_buf_putc(opened_path, 0);
+		}
 		return file;
+	}
 
 	/* Looks in each include directory in the order given. */
 	for (index = 0;
@@ -1873,9 +2009,13 @@ as_incbin_open(
 		zc_buf_puts(&candidate, path);
 		zc_buf_putc(&candidate, 0);
 		file = as_incbin_try((const char *)candidate.data);
-		zc_buf_free(&candidate);
-		if (file != NULL)
+		if (file != NULL) {
+			if (opened_path != NULL)
+				zc_buf_append(opened_path, candidate.data, candidate.length);
+			zc_buf_free(&candidate);
 			return file;
+		}
+		zc_buf_free(&candidate);
 	}
 
 	/* Not found anywhere. */
@@ -1900,7 +2040,7 @@ as_incbin_emit(
 	int status;
 
 	/* Opens the file, in the places the directive searches. */
-	file = as_incbin_open(ctx, path);
+	file = as_incbin_open(ctx, path, NULL);
 	if (file == NULL) {
 		zc_error(ctx->diag, &ctx->loc, ".incbin: cannot open '%s' (searched the current directory and %lu include directories)", path, (unsigned long)ctx->include_dir_count);
 		return -1;

@@ -573,6 +573,7 @@ ccd_options_init(
 	zc_vec_init(&options->library_dirs, sizeof(const char *));
 	zc_vec_init(&options->runpath_dirs, sizeof(const char *));
 	zc_vec_init(&options->assembler_words, sizeof(const char *));
+	zc_vec_init(&options->assembler_include_dirs, sizeof(const char *));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
 	zc_arena_init(&options->arena, 0);
 }
@@ -595,6 +596,7 @@ ccd_options_free(
 	zc_vec_free(&options->library_dirs);
 	zc_vec_free(&options->runpath_dirs);
 	zc_vec_free(&options->assembler_words);
+	zc_vec_free(&options->assembler_include_dirs);
 	zc_vec_free(&options->defines);
 	zc_arena_free(&options->arena);
 }

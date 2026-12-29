@@ -1128,6 +1128,121 @@ test_triple_and_response_file(void)
 	zc_buf_free(&result.messages);
 }
 
+/* Checks -I dir / -Idir for .include and .incbin, and --32 target checks. */
+static void
+test_include_dirs_and_32(void)
+{
+	char dir1[PATH_MAX_TEST];
+	char dir2[PATH_MAX_TEST];
+	char inc1[PATH_MAX_TEST];
+	char inc2[PATH_MAX_TEST];
+	char bin2[PATH_MAX_TEST];
+	char src[PATH_MAX_TEST];
+	char out[PATH_MAX_TEST];
+	char flag_attached[PATH_MAX_TEST + 4];
+	struct run_result result;
+	struct zc_obj obj;
+	const struct zc_obj_section *data;
+	const char *words[10];
+	FILE *file;
+	int status;
+
+	work_setup();
+	work_path(dir1, sizeof(dir1), "inc1");
+	work_path(dir2, sizeof(dir2), "inc2");
+	mkdir(dir1, 0755);
+	mkdir(dir2, 0755);
+	work_path(inc1, sizeof(inc1), "inc1/first.inc");
+	work_path(inc2, sizeof(inc2), "inc2/second.inc");
+	work_path(bin2, sizeof(bin2), "inc2/blob.bin");
+	work_path(src, sizeof(src), "main.s");
+	work_path(out, sizeof(out), "out.o");
+
+	file = fopen(inc1, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fputs("\t.byte 0x11\n", file);
+		fclose(file);
+	}
+	file = fopen(inc2, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fputs("\t.byte 0x22\n", file);
+		fclose(file);
+	}
+	file = fopen(bin2, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fputs("\x33\x44", file);
+		fclose(file);
+	}
+	work_write("main.s",
+		   "\t.data\n"
+		   "\t.include \"first.inc\"\n"
+		   "\t.include \"second.inc\"\n"
+		   "\t.incbin \"blob.bin\"\n");
+
+	/* Finds .include and .incbin from both -I dir and -Idir, including the 2nd directory. */
+	sprintf(flag_attached, "-I%s", dir2);
+	words[0] = "-I";
+	words[1] = dir1;
+	words[2] = flag_attached;
+	words[3] = "-o";
+	words[4] = out;
+	words[5] = src;
+	run_as(words, 6, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	status = read_object("out.o", &obj);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		data = zc_obj_section_at(&obj, 2);
+		CHECK_U64(data->data.length, 4);
+		if (data->data.length == 4) {
+			CHECK_U64(data->data.data[0], 0x11);
+			CHECK_U64(data->data.data[1], 0x22);
+			CHECK_U64(data->data.data[2], 0x33);
+			CHECK_U64(data->data.data[3], 0x44);
+		}
+		zc_obj_free(&obj);
+	}
+
+	/* Missing argument to -I is a usage error. */
+	words[0] = "-I";
+	run_as(words, 1, NULL, &result);
+	CHECK_I64(result.status, 2);
+	CHECK(has_message(&result, "option -I needs an argument"));
+	zc_buf_free(&result.messages);
+
+	/* --32 is accepted for i386 and refused on default x86_64 and arm64. */
+	work_write("i386.s", "\t.text\n\tnop\n");
+	work_path(src, sizeof(src), "i386.s");
+	words[0] = "--target=i386";
+	words[1] = "--32";
+	words[2] = "-o";
+	words[3] = out;
+	words[4] = src;
+	run_as(words, 5, NULL, &result);
+	CHECK_I64(result.status, 0);
+	zc_buf_free(&result.messages);
+
+	words[0] = "--32";
+	words[1] = src;
+	run_as(words, 2, NULL, &result);
+	CHECK_I64(result.status, 2);
+	CHECK(has_message(&result, "option --32 needs the i386 target"));
+	zc_buf_free(&result.messages);
+
+	words[0] = "--target=arm64";
+	words[1] = "--32";
+	words[2] = src;
+	run_as(words, 3, NULL, &result);
+	CHECK_I64(result.status, 2);
+	CHECK(has_message(&result, "option --32 needs the i386 target"));
+	zc_buf_free(&result.messages);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1146,6 +1261,7 @@ main(void)
 	test_main_target_option();
 	test_instruction_alignment();
 	test_triple_and_response_file();
+	test_include_dirs_and_32();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_main");
