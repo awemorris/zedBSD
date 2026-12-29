@@ -5,7 +5,6 @@
   // ---- Worker (dedicated workers)
   // The owner and its worker talk over a hidden pair of message ports, each end with a sink of its own: a message is
   // [0, value], and a note of the embedder's says that the worker ended or failed.
-  var MESSAGE_EVENT = g.MessageEvent;
   // The workers this window made that may still run, by the number the embedder gave each (the map keeps each while it runs).
   var workers = new SAFE_MAP();
   function workerErrorEvent() { return new SAFE_EVENT('error', { __proto__: null, cancelable: true }); }
