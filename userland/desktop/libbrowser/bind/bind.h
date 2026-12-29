@@ -2095,6 +2095,8 @@ struct bind_drag_event {
 int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+/* Gives a drag's data one form more, of any type but the picture, unless it has that type already (bytes of text as UTF-8; NULs are left out). */
+int bind_drag_add(struct bind_window *window, struct vm_cell *store, const char *type, const void *data, size_t length);
 
 /* A file the person chose, read: its name and type as UTF-8, when it was changed, its bytes, and where it was in the folder chosen. */
 struct bind_file {

@@ -6,12 +6,15 @@
  */
 
 /*
- * A host test of the Browser App's drags of a page's own
+ * A host test of the Browser App's drags
  * (userland/desktop/browser/shell/drag.c) with stand-ins for libkeiland's
- * drag and drop and the view's: what a drag offers the system, what it
+ * drag and drop and the view's: what a page's drag offers the system, what it
  * allows, what goes back to the page as it moves and drops, and what the
- * page is told the drag ended with.  Each call of a stand-in adds to one line
- * (the trace), which the checks compare.
+ * page is told the drag ended with; and what a drag from outside tells a
+ * page, what is read of its drop and what the system is answered.  Each call
+ * of a stand-in adds to one line (the trace), which the checks compare: the
+ * view's calls name the other view "2", and those with no BROWSER_DRAG_OWN
+ * end in "0".
  *
  * Run it with browser-shell-drag-host-test.sh.
  */
@@ -41,6 +44,20 @@ struct fake_drag {
 static struct fake_drag fake_last;
 static int fake_start_error;
 
+/* What one type of the drag over the window gives when it is read. */
+struct fake_read {
+	const char *type;
+	const char *data;
+	int error;
+};
+
+/* The types the drag over the window offers, what reading them gives, and what the view was last given of them. */
+static const char *fake_types[FAKE_TYPES];
+static size_t fake_type_count;
+static struct fake_read fake_reads[FAKE_TYPES];
+static size_t fake_read_count;
+static struct fake_drag fake_offered;
+
 /* The answer the stand-in view gives from inside browser_view_drag_over (-1: none then). */
 static int fake_over_answer;
 static struct shell_drag *fake_drag_of_over;
@@ -66,6 +83,14 @@ static void test_start(void);
 static void test_drop(void);
 static void test_off_page(void);
 static void test_others(void);
+static void test_outside(void);
+static void test_answers(void);
+static void test_pages(void);
+static void test_reads(void);
+static void test_views(void);
+static void offer_text(void);
+static void read_type(const char *type, const char *data, int error);
+static void reset_reads(void);
 
 /* Adds one call to the trace. */
 static void
@@ -210,8 +235,8 @@ browser_view_drag_over(
 	unsigned flags)
 {
 	(void)modifiers;
-	check(flags == BROWSER_DRAG_OWN, "the drag over is the view's own");
-	note("over %u %u;", (unsigned)x, (unsigned)y);
+	note(view == fake_view ? "over" : "over2", 0U, 0U);
+	note(flags == BROWSER_DRAG_OWN ? " %u %u;" : "0 %u %u;", (unsigned)x, (unsigned)y);
 	if (fake_over_answer >= 0)
 		shell_drag_answer(fake_drag_of_over, fake_window, view, (unsigned)fake_over_answer);
 	return 0;
@@ -222,8 +247,7 @@ int
 browser_view_drag_leave(
 	struct browser_view *view)
 {
-	(void)view;
-	note("leave;", 0U, 0U);
+	note(view == fake_view ? "leave;" : "leave2;", 0U, 0U);
 	return 0;
 }
 
@@ -236,10 +260,9 @@ browser_view_drag_drop(
 	uint32_t modifiers,
 	unsigned flags)
 {
-	(void)view;
 	(void)modifiers;
-	check(flags == BROWSER_DRAG_OWN, "the drop is of the view's own drag");
-	note("drop %u %u;", (unsigned)x, (unsigned)y);
+	note(view == fake_view ? "drop" : "drop2", 0U, 0U);
+	note(flags == BROWSER_DRAG_OWN ? " %u %u;" : "0 %u %u;", (unsigned)x, (unsigned)y);
 	return 0;
 }
 
@@ -252,6 +275,74 @@ browser_view_drag_end(
 	(void)view;
 	note("end %u;", action, 0U);
 	return 0;
+}
+
+/* The stand-in of browser_view_drag_offer: the types' count, or the items kept. */
+int
+browser_view_drag_offer(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	struct kl_drag_data data[FAKE_TYPES];
+	size_t index;
+
+	note(view == fake_view ? "offer " : "offer2 ", 0U, 0U);
+	if (drop->type_count != 0U) {
+		note("t%u;", (unsigned)drop->type_count, 0U);
+		return 0;
+	}
+	note("i%u;", (unsigned)drop->count, 0U);
+	for (index = 0; index < drop->count && index < FAKE_TYPES; index++) {
+		data[index].type = drop->items[index].type;
+		data[index].data = drop->items[index].data;
+		data[index].length = drop->items[index].length;
+	}
+	record(data, drop->count, 0U, 0U);
+	fake_offered = fake_last;
+	return 0;
+}
+
+/* The stand-in of kl_window_drop_offer_types. */
+const char *const *
+kl_window_drop_offer_types(
+	struct kl_window *window,
+	size_t *count)
+{
+	(void)window;
+	*count = fake_type_count;
+	if (fake_type_count == 0U)
+		return NULL;
+	return fake_types;
+}
+
+/* The stand-in of kl_window_receive_drop_type: what the test says the type gives. */
+int
+kl_window_receive_drop_type(
+	struct kl_window *window,
+	const char *type,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	size_t index;
+	size_t at;
+
+	(void)window;
+	check(limit == 1024U * 1024U, "a read's limit");
+	at = strlen(fake_trace);
+	snprintf(fake_trace + at, sizeof(fake_trace) - at, "read %s;", type);
+	*data = NULL;
+	*length = 0U;
+	for (index = 0; index < fake_read_count; index++) {
+		if (strcmp(fake_reads[index].type, type) != 0)
+			continue;
+		if (fake_reads[index].error != 0)
+			return fake_reads[index].error;
+		*data = strdup(fake_reads[index].data);
+		*length = strlen(fake_reads[index].data);
+		return 0;
+	}
+	return ENOENT;
 }
 
 /* Gives the drag one input of the window, over the view under the pointer. */
@@ -493,6 +584,186 @@ test_others(void)
 	check_trace("answer 0;", "a forgotten drag is told of nothing");
 }
 
+/* A drag from outside that offers text and HTML, both readable. */
+static void
+offer_text(void)
+{
+	reset_reads();
+	fake_types[0] = "text/plain;charset=utf-8";
+	fake_types[1] = "text/html";
+	fake_type_count = 2U;
+	read_type("text/plain;charset=utf-8", "words", 0);
+	read_type("text/html", "<b>w</b>", 0);
+}
+
+/* Says what reading a type gives. */
+static void
+read_type(
+	const char *type,
+	const char *data,
+	int error)
+{
+	fake_reads[fake_read_count].type = type;
+	fake_reads[fake_read_count].data = data;
+	fake_reads[fake_read_count].error = error;
+	fake_read_count++;
+}
+
+/* No type offered, nothing to read. */
+static void
+reset_reads(void)
+{
+	fake_type_count = 0U;
+	fake_read_count = 0U;
+	fake_trace[0] = '\0';
+}
+
+/* Another program's drag over a page and dropped into it. */
+static void
+test_outside(void)
+{
+	struct shell_drag drag;
+
+	memset(&drag, 0, sizeof(drag));
+	fake_drag_of_over = &drag;
+	offer_text();
+	fake_over_answer = BROWSER_DRAG_COPY;
+	input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+	input(&drag, fake_view, SHELL_EVENT_DRAG_MOTION, 3, 4.0f, 0, 0);
+	check_trace("offer t2;over0 1 2;answer 1;over0 3 4;answer 1;", "the types, then the place, and a copy");
+	fake_over_answer = -1;
+	input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 3, 4.0f, 0, 0);
+	check_trace("read text/plain;charset=utf-8;read text/html;offer i2;drop0 3 4;finish 1;", "read, given, dropped and finished");
+	check(strcmp(fake_offered.types[0], "text/plain") == 0 && strcmp(fake_offered.data[0], "words") == 0, "the text under the engine's name");
+	check(strcmp(fake_offered.types[1], "text/html") == 0 && strcmp(fake_offered.data[1], "<b>w</b>") == 0, "the HTML");
+	check(drag.over == NULL && !drag.on_page, "the page is let go");
+}
+
+/* What the system is answered for each answer of the page, and a drop answered with nothing. */
+static void
+test_answers(void)
+{
+	static const unsigned answers[] = { BROWSER_DRAG_MOVE, BROWSER_DRAG_LINK, BROWSER_DRAG_NONE };
+	static const char *const expected[] = { "offer t2;over0 1 2;answer 1;", "offer t2;over0 1 2;answer 1;", "offer t2;over0 1 2;answer 0;" };
+	struct shell_drag drag;
+	size_t index;
+
+	for (index = 0; index < 3U; index++) {
+		memset(&drag, 0, sizeof(drag));
+		fake_drag_of_over = &drag;
+		offer_text();
+		fake_over_answer = (int)answers[index];
+		input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+		check_trace(expected[index], "a move and a link are copies, nothing is nothing");
+	}
+	fake_over_answer = -1;
+	input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+	check_trace("leave;finish 0;", "a drop with no answer reads nothing");
+}
+
+/* The pointer leaving the page for the row and coming back, and another tab coming in front under it. */
+static void
+test_pages(void)
+{
+	struct shell_drag drag;
+
+	memset(&drag, 0, sizeof(drag));
+	fake_drag_of_over = &drag;
+	fake_over_answer = -1;
+	offer_text();
+	input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+	input(&drag, NULL, SHELL_EVENT_DRAG_MOTION, 1, 3.0f, 0, 0);
+	input(&drag, fake_view, SHELL_EVENT_DRAG_MOTION, 1, 4.0f, 0, 0);
+	check_trace("offer t2;over0 1 2;leave;answer 0;offer t2;over0 1 4;", "off the page and back: offered again");
+	input(&drag, fake_other_view, SHELL_EVENT_DRAG_MOTION, 1, 5.0f, 0, 0);
+	check_trace("leave;offer2 t2;over20 1 5;", "another tab: the old page is left, the new one offered");
+	input(&drag, NULL, SHELL_EVENT_DRAG_LEAVE, 0, 0.0f, 0, 0);
+	check_trace("leave2;", "out of the window");
+
+	/* A drag with no type is refused, and so is its drop. */
+	reset_reads();
+	input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+	input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+	check_trace("answer 0;finish 0;", "no type, no page told");
+}
+
+/* Reads that fail: one too big, one that waits too long, all of them, and lists of files. */
+static void
+test_reads(void)
+{
+	static const struct {
+		int text_error;
+		int html_error;
+		const char *list;
+		const char *expected;
+	} cases[] = {
+		{ E2BIG, 0, NULL, "read text/plain;charset=utf-8;read text/html;offer i1;drop0 1 2;finish 1;" },
+		{ ETIMEDOUT, 0, NULL, "read text/plain;charset=utf-8;leave;finish 0;" },
+		{ E2BIG, E2BIG, NULL, "read text/plain;charset=utf-8;read text/html;leave;finish 0;" },
+		{ ENOENT, ENOENT, "# files\r\nFILE:///home/a\r\n\r\nfile:///home/b\r\n",
+		    "read text/plain;charset=utf-8;read text/html;read text/uri-list;leave;finish 0;" },
+		{ ENOENT, ENOENT, "file:///home/a\r\nhttps://a/\r\n",
+		    "read text/plain;charset=utf-8;read text/html;read text/uri-list;offer i1;drop0 1 2;finish 1;" }
+	};
+	struct shell_drag drag;
+	size_t index;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		memset(&drag, 0, sizeof(drag));
+		fake_drag_of_over = &drag;
+		offer_text();
+		fake_read_count = 0U;
+		read_type("text/plain;charset=utf-8", "words", cases[index].text_error);
+		read_type("text/html", "<b>w</b>", cases[index].html_error);
+		if (cases[index].list != NULL) {
+			fake_types[2] = "text/uri-list";
+			fake_type_count = 3U;
+			read_type("text/uri-list", cases[index].list, 0);
+		}
+		fake_over_answer = BROWSER_DRAG_COPY;
+		input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+		fake_trace[0] = '\0';
+		fake_over_answer = -1;
+		input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+		check_trace(cases[index].expected, "what a drop reads and does");
+	}
+}
+
+/* The window's own drag over another tab's page, and views closed while it is under way. */
+static void
+test_views(void)
+{
+	struct shell_drag drag;
+
+	memset(&drag, 0, sizeof(drag));
+	fake_drag_of_over = &drag;
+	fake_over_answer = -1;
+	(void)begin(&drag, NULL, 0U, BROWSER_DRAG_MOVE);
+	offer_text();
+	fake_over_answer = BROWSER_DRAG_MOVE;
+	input(&drag, fake_other_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 1, 0);
+	fake_over_answer = -1;
+	input(&drag, fake_other_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+	input(&drag, NULL, SHELL_EVENT_DRAG_DONE, 0, 0.0f, 1, KL_DND_COPY);
+	check_trace("offer2 t2;over20 1 2;answer 1;read text/plain;charset=utf-8;read text/html;offer2 i2;drop20 1 2;finish 1;end 1;",
+	    "another tab is outside the drag, and the drag's page hears a copy");
+
+	/* The page under the drag is closed: nothing more is called on it. */
+	(void)begin(&drag, NULL, 0U, BROWSER_DRAG_COPY);
+	offer_text();
+	input(&drag, fake_other_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 1, 0);
+	fake_trace[0] = '\0';
+	shell_drag_view_gone(&drag, fake_other_view);
+	input(&drag, NULL, SHELL_EVENT_DRAG_MOTION, 1, 3.0f, 0, 0);
+	input(&drag, NULL, SHELL_EVENT_DRAG_DROP, 1, 3.0f, 0, 0);
+	check_trace("answer 0;finish 0;", "no call on a closed view");
+
+	/* The page it was taken from is closed: its end is told to nobody. */
+	shell_drag_view_gone(&drag, fake_view);
+	input(&drag, NULL, SHELL_EVENT_DRAG_DONE, 0, 0.0f, 1, KL_DND_COPY);
+	check_trace("", "no end for a closed view");
+}
+
 /* Runs the tests. */
 int
 main(void)
@@ -503,6 +774,11 @@ main(void)
 	test_drop();
 	test_off_page();
 	test_others();
+	test_outside();
+	test_answers();
+	test_pages();
+	test_reads();
+	test_views();
 
 	printf("%d of %d checks failed\n", failures, checks);
 	if (failures != 0) {

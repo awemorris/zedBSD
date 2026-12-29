@@ -836,9 +836,11 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback. The program
   answers the system with the page's own action (a link as a copy) and tells
   the page the action its drag ended with. The window hears a drag of any type
-  (`KL_DROP_ANY`), since a page's own drag may hold only types of its own;
-  another program's drag, a dragged picture and another tab's page are
-  answered with no action. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  (`KL_DROP_ANY`). One from another program, another window or another tab is
+  told to the page with the names of its types (`browser_view_drag_offer`),
+  and with its text, HTML, URLs and web data once it was dropped; its source is
+  told of a copy, whatever the page answers. A drop of files or of a picture
+  alone is refused. The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a
