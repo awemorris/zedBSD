@@ -2931,12 +2931,91 @@ test_split_interrupting_errors(
 	CHECK(pages[0].write_failures == 1U);
 	CHECK(pages[1].write_failures == 0U);
 
-	/* Very slow full volume still makes progress and terminates. */
+	/*
+	 * Very slow full volume still makes progress and terminates: after the
+	 * 60 s failure exceeds the 10 s limit, each pass probes only the
+	 * leading page and marks that single page, so dropping all TEST_PAGES
+	 * takes VM_OBJECT_WRITE_FAILURES_MAX * TEST_PAGES failed syncs plus 1
+	 * final clean sync.
+	 */
 	setup(0);
 	write_error = error;
 	failing_takes = 60000;
-	CHECK(syncs_to_end() <= 3U * (TEST_PAGES / BATCH_PAGES) + 1U);
+	CHECK(syncs_to_end() == VM_OBJECT_WRITE_FAILURES_MAX * TEST_PAGES + 1U);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0U);
+}
+
+/*
+ * Slow ENOSPC/EDQUOT failures (400, 1000, 1500, and 5000 ms) with one hole at
+ * the start, middle, or end of a 16-page scratch batch or 2048-page run lose
+ * only the single hole page in both background and waited syncs.
+ */
+static void
+test_split_slow_single_hole(
+	int error)
+{
+	static const uint64_t delays[] = { 400U, 1000U, 1500U, 5000U };
+	static const unsigned sizes[] = { BATCH_PAGES, VM_OBJECT_WRITE_RUN_PAGES };
+	static const unsigned holes_small[] = { 0U, BATCH_PAGES / 2U, BATCH_PAGES - 1U };
+	static const unsigned holes_large[] = { 0U, 1500U, VM_OBJECT_WRITE_RUN_PAGES - 1U };
+	unsigned delay_index;
+	unsigned size_index;
+	unsigned hole_index;
+	unsigned background;
+	unsigned total;
+	unsigned hole;
+	unsigned syncs;
+	unsigned index;
+
+	/* Tests every combination of delay, size, hole position, and sync mode. */
+	for (size_index = 0; size_index < sizeof(sizes) / sizeof(sizes[0]); size_index++) {
+		total = sizes[size_index];
+		for (delay_index = 0; delay_index < sizeof(delays) / sizeof(delays[0]); delay_index++) {
+			for (hole_index = 0; hole_index < 3U; hole_index++) {
+				if (size_index == 0U)
+					hole = holes_small[hole_index];
+				else
+					hole = holes_large[hole_index];
+
+				for (background = 0; background < 2U; background++) {
+					lay_out((int)size_index, total);
+					page_error[hole] = error;
+					failing_takes = delays[delay_index];
+
+					/* Drives the write-back to completion in background or sync mode. */
+					if (background != 0U)
+						syncs = background_syncs_to_end();
+					else
+						syncs = syncs_to_end();
+
+					CHECK(syncs < 10000U);
+					CHECK(dirty_pages(0, total) == 0U);
+					CHECK(written_pages() == total - 1U);
+					CHECK(page_written[hole] == 0U);
+
+					/* Verifies every page with room was written to the volume. */
+					for (index = 0; index < total; index++) {
+						if (index != hole)
+							CHECK(page_written[index] != 0U);
+					}
+				}
+			}
+		}
+	}
+
+	/*
+	 * Once a single slow refusal already exhausts the failure budget, the
+	 * pass jumps directly to a 1-page probe (2 writes total) and marks
+	 * only the leading hole page instead of halving through the whole run.
+	 */
+	lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+	page_error[0] = error;
+	failing_takes = 1000;
+	CHECK(write_behind() == error);
+	CHECK(writes == 2U);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[1].write_failures == 0U);
+	CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == VM_OBJECT_WRITE_RUN_PAGES);
 }
 
 /* Hook state for concurrent modification during split. */
@@ -3210,6 +3289,8 @@ main(void)
 	test_split_room_returns(EDQUOT, 1);
 	test_split_interrupting_errors(ENOSPC);
 	test_split_interrupting_errors(EDQUOT);
+	test_split_slow_single_hole(ENOSPC);
+	test_split_slow_single_hole(EDQUOT);
 	test_split_repeat_and_concurrent(ENOSPC);
 	test_split_repeat_and_concurrent(EDQUOT);
 	test_split_keeps_other_limits(ENOSPC);

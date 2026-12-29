@@ -2491,6 +2491,7 @@ write_dirty_pages(
 	int split_retry;
 	int stop_pass;
 	int marked_failed;
+	int last_try;
 	int first_error;
 	int error;
 
@@ -2674,26 +2675,32 @@ write_dirty_pages(
 			}
 
 			/*
+			 * Measures the failed write and checks whether the pass
+			 * must still probe the leading page alone before stopping:
+			 * when a slow split refusal reaches the time limit with
+			 * nothing resolved yet, trying one page resolves at least
+			 * that page without marking pages that still have room.
+			 */
+			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
+			last_try = 0;
+			if (split_retry && pages_written == 0 && !marked_failed)
+				last_try = 1;
+
+			/*
 			 * Time-limit exit: on a split retry, [batch_start, position)
 			 * has not been resolved yet, so *written_end stops at
 			 * batch_start (every page before batch_start was written or
-			 * marked failed), or marks this batch and stops at 0 if no
-			 * page has progressed yet; otherwise [batch_start, position)
-			 * was just marked failed, so every page before position is
-			 * written or marked failed.
+			 * marked failed); otherwise [batch_start, position) was just
+			 * marked failed, so every page before position is written or
+			 * marked failed.
 			 */
-			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
-			if (failing_ms >= failing_limit_ms) {
-				if (split_retry) {
-					if (pages_written == 0 && !marked_failed) {
-						mark_write_failed(object, generation, batch_start, position, last_end, error, 0);
-						*written_end = 0;
-					} else {
-						*written_end = batch_start;
-					}
-				} else {
+			if (failing_ms >= failing_limit_ms && !last_try) {
+				/* Keeps *written_end before an unresolved split retry. */
+				if (split_retry)
+					*written_end = batch_start;
+				else
 					*written_end = position;
-				}
+
 				break;
 			}
 
@@ -2706,6 +2713,11 @@ write_dirty_pages(
 					split_wrote = 0;
 				}
 				split_limit = (unsigned)(batch_pages / 2U);
+
+				/* Probes only the leading page once the failure budget is spent. */
+				if (failing_ms >= failing_limit_ms)
+					split_limit = 1U;
+
 				position = batch_start;
 			}
 
