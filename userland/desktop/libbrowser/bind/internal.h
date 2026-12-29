@@ -1585,6 +1585,9 @@ int bind_run_inline_script_at(struct bind_window *window, struct dom_element *sc
 void bind_stream_script_begin(struct bind_window *window);
 int bind_stream_script_end(struct bind_window *window);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The base element under base-uri: settled before a new policy, and a violation told on the page's thread. */
+int bind_base_policy_settle(struct bind_window *window);
+int bind_base_policy_tell(struct bind_window *window);
 int bind_resolve_css_url(struct vm_heap *heap, const struct net_url *base, const struct vm_string *url, struct vm_string **resolved);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);

@@ -167,6 +167,8 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
+	/* The redirect of this fetching was told to the policies already (a ranged fetching is redirected at every block). */
+	int policy_told;
 	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, muted, size, played, quarter-second tick, and displayed time seconds. */
 	int overlay_shown;
 	int overlay_usable;
@@ -316,6 +318,8 @@ int media_attribute(struct page *page, const struct dom_element *element, const 
 struct bind_window *media_window(const struct page_media *media);
 int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
+/* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
+int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);
 void media_fetch_clear(struct page_media *media);
 int media_sound_open(struct page_media *media);

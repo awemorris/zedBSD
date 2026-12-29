@@ -999,6 +999,7 @@ media_element_select_resource(
 {
 	struct wb_buffer location;
 	int answer;
+	int refused;
 	int error;
 
 	/* An element of a template's inert contents fetches nothing: its source fails. */
@@ -1030,8 +1031,14 @@ media_element_select_resource(
 		return;
 	}
 
-	/* A blob: URL is a MediaSource's, if the script's side has one for it. */
+	/* A blob: URL is a MediaSource's, if the script's side has one for it and the window's media-src takes it. */
 	if (strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
+		refused = media_policy_refused(media, wb_buffer_string(&location), NULL);
+		if (refused) {
+			wb_buffer_release(&location);
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return;
+		}
 		answer = 0;
 		if (media_window(media) != NULL)
 			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);

@@ -911,4 +911,8 @@ dom_lookup_release(
 	document->named_slots = NULL;
 	document->named_slot_capacity = 0;
 	document->named_slot_used = 0;
+	free(document->base_judged);
+	document->base_judged = NULL;
+	free(document->base_violation);
+	document->base_violation = NULL;
 }

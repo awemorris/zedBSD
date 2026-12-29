@@ -11,6 +11,7 @@
 #include "net/net.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Native function names must be declared before registry initializers use them. */
@@ -28,6 +29,8 @@ static int object_data_set(struct vm_realm *realm, vm_value this_value, const vm
 
 static void reflection_url_release(struct net_url *base, struct net_url *parsed, struct wb_buffer *raw, struct wb_buffer *serialized);
 static int reflection_fallback_base(struct dom_document *document, struct net_url *base);
+static int reflection_base_record(struct dom_document *document, const struct dom_element *element, const char *href, int refused, const char *violation);
+static int reflection_base_policy(struct dom_document *document, const struct dom_element *element, const char *href, const struct net_url *url, int *refused);
 static int reflection_url_text(struct vm_realm *realm, struct dom_element *element, struct vm_string *attribute, int fallback, vm_value *result);
 static int reflection_scalar(struct vm_realm *realm, struct vm_string *text, struct vm_string **scalar);
 static int reflection_this(struct vm_realm *realm, vm_value receiver, int tag, struct dom_element **element);
@@ -764,6 +767,7 @@ bind_reflection_base(
 	struct vm_string *attribute;
 	struct net_url candidate;
 	struct wb_buffer text;
+	int refused;
 	int forbidden;
 	int javascript;
 	int data;
@@ -818,12 +822,14 @@ bind_reflection_base(
 
 	/* A syntax failure in this first href keeps the document's fallback URL. */
 	error = net_url_parse(wb_buffer_string(&text), text.length, base, &candidate);
-	wb_buffer_release(&text);
-	if (error == EINVAL)
+	if (error == EINVAL) {
+		wb_buffer_release(&text);
 		return 0;
+	}
 
 	/* Memory failure is not a successful fallback. */
 	if (error != 0) {
+		wb_buffer_release(&text);
 		net_url_release(base);
 		return error;
 	}
@@ -835,8 +841,21 @@ bind_reflection_base(
 	if (javascript == 0 || data == 0)
 		forbidden = 1;
 
+	/* Nor may a base the window's base-uri refuses; no later base takes its place. */
+	refused = 0;
+	if (!forbidden) {
+		error = reflection_base_policy(document, element, wb_buffer_string(&text), &candidate, &refused);
+		if (error != 0) {
+			wb_buffer_release(&text);
+			net_url_release(&candidate);
+			net_url_release(base);
+			return error;
+		}
+	}
+	wb_buffer_release(&text);
+
 	/* Transfers the parsed candidate only when its scheme may act as an HTML base (later bases never override the first href in tree order). */
-	if (forbidden) {
+	if (forbidden || refused) {
 		net_url_release(&candidate);
 	} else {
 		net_url_release(base);
@@ -845,6 +864,186 @@ bind_reflection_base(
 
 	/* Succeeded: the caller owns either its document URL or its first usable base. */
 	return 0;
+}
+
+/*
+ * Keeps what the policies said of the first base element of a document: its
+ * href, and the URL of a violation still to be told (NULL: none).  0 or
+ * ENOMEM.
+ */
+static int
+reflection_base_record(
+	struct dom_document *document,
+	const struct dom_element *element,
+	const char *href,
+	int refused,
+	const char *violation)
+{
+	char *judged;
+	char *told;
+
+	/* The copies, before the old ones go. */
+	judged = strdup(href);
+	told = NULL;
+	if (violation != NULL)
+		told = strdup(violation);
+	if (judged == NULL || (violation != NULL && told == NULL)) {
+		free(judged);
+		free(told);
+		return ENOMEM;
+	}
+
+	/* They take the place of the earlier ones. */
+	free(document->base_judged);
+	free(document->base_violation);
+	document->base_judged = judged;
+	document->base_judged_element = element;
+	document->base_refused = refused;
+	document->base_violation = told;
+	return 0;
+}
+
+/*
+ * Asks the base-uri of a document's window whether its first base element
+ * may set the base URL to url, once for the element and its href.  It asks
+ * quietly, as a layout may be asking; a violation is kept to be told on the
+ * page's thread (bind_base_policy_tell).  *refused is 1 when the base URL
+ * stays the document's own.  0 or ENOMEM.
+ */
+static int
+reflection_base_policy(
+	struct dom_document *document,
+	const struct dom_element *element,
+	const char *href,
+	const struct net_url *url,
+	int *refused)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	struct wb_buffer text;
+	int allowed;
+	int violated;
+	int differs;
+	int error;
+
+	/* A window with no policy takes any base. */
+	*refused = 0;
+	window = document->view;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The element and href asked about before keep their answer. */
+	differs = 1;
+	if (document->base_judged != NULL && document->base_judged_element == element)
+		differs = strcmp(document->base_judged, href);
+	if (!differs) {
+		*refused = document->base_refused;
+		return 0;
+	}
+
+	/* The policies judge the URL the base would give. */
+	wb_buffer_init(&text);
+	error = net_url_serialize(url, 0, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return error;
+	}
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_BASE;
+	request.url = wb_buffer_string(&text);
+	request.quiet = 1;
+	violated = 0;
+	request.violated = &violated;
+	allowed = 0;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	if (error == 0) {
+		*refused = !allowed;
+		error = reflection_base_record(document, element, href, *refused, violated ? wb_buffer_string(&text) : NULL);
+	}
+	wb_buffer_release(&text);
+	return error;
+}
+
+/*
+ * Judges a window's base element before a <meta> gives the window a policy:
+ * a base already in place keeps the answer of the policies it came under,
+ * which the new one does not change.  0 or ENOMEM.
+ */
+int
+bind_base_policy_settle(
+	struct bind_window *window)
+{
+	struct dom_document *document;
+	struct vm_string *attribute;
+	struct wb_buffer href;
+	struct net_url url;
+	int error;
+
+	/* A document that never held a base has none to settle. */
+	document = window->document;
+	if (document->base_generation == 0)
+		return 0;
+
+	/* Under the policies there are, asking for the base judges it. */
+	error = bind_reflection_base(document, &url);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return 0;
+	net_url_release(&url);
+	if (window->csp_count != 0 || document->base_element == NULL)
+		return 0;
+
+	/* Under none, the base in place was let in. */
+	attribute = dom_attribute_ascii(document->base_element, "href");
+	if (attribute == NULL)
+		return 0;
+	wb_buffer_init(&href);
+	error = vm_string_to_utf8(attribute, &href);
+	if (error == 0)
+		error = reflection_base_record(document, document->base_element, wb_buffer_string(&href), 0, NULL);
+	wb_buffer_release(&href);
+	return error;
+}
+
+/*
+ * Tells a window's page and console of a violation its base element caused,
+ * once, on the page's thread; a base nothing has resolved against yet is
+ * judged first.  0 or ENOMEM.
+ */
+int
+bind_base_policy_tell(
+	struct bind_window *window)
+{
+	struct bind_csp_request request;
+	struct dom_document *document;
+	struct net_url url;
+	char *told;
+	int allowed;
+	int error;
+
+	/* Only a live window under a policy, whose document holds or held a base. */
+	if (window == NULL || window->detached || window->csp_count == 0 || window->document == NULL || window->document->base_generation == 0)
+		return 0;
+	document = window->document;
+	error = bind_reflection_base(document, &url);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == 0)
+		net_url_release(&url);
+	if (document->base_violation == NULL)
+		return 0;
+
+	/* The violation is told where the event can be queued. */
+	told = document->base_violation;
+	document->base_violation = NULL;
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_BASE;
+	request.url = told;
+	allowed = 0;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	free(told);
+	return error;
 }
 
 /* Reports the form an exact tagged element's form attribute names, or null (form). */

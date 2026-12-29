@@ -587,6 +587,13 @@ bind_csp_meta(
 		return error;
 	}
 
+	/* A base element already in place was taken under the policies before this one. */
+	error = bind_base_policy_settle(window);
+	if (error != 0) {
+		wb_buffer_release(&content);
+		return error;
+	}
+
 	/* Freezes existing connected <link> elements under the policies in force before this meta policy takes effect. */
 	if (window->host.links_before_meta != NULL) {
 		error = window->host.links_before_meta(window->host.context, window->document, meta);
