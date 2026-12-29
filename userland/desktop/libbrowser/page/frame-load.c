@@ -72,6 +72,8 @@ struct frame_load {
 	int nothing;
 	/* The URL does not parse: nothing is fetched. */
 	int malformed;
+	/* An object or embed asked another origin for its data: only a PDF of it is shown. */
+	int foreign_object;
 	/* The child document shown when a javascript: task was queued (rooted when asked_rooted is set; NULL for none). */
 	struct dom_document *asked_document;
 	int asked_rooted;
@@ -234,6 +236,7 @@ static int frame_load_made(struct page *page, struct dom_element *element, struc
 static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
+static int frame_load_viewer_allowed(struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
 static int frame_ancestor_urls(struct page *page, struct dom_element *element, struct wb_buffer *out);
@@ -1889,15 +1892,7 @@ frame_load_due(
 	int script;
 
 	/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
-	if (element->tag == DOM_TAG_IFRAME) {
-		attribute = dom_attribute_ascii(element, "srcdoc");
-		if (attribute == NULL)
-			attribute = dom_attribute_ascii(element, "src");
-	} else if (element->tag == DOM_TAG_EMBED) {
-		attribute = dom_attribute_ascii(element, "src");
-	} else {
-		attribute = dom_attribute_ascii(element, "data");
-	}
+	attribute = dom_embedder_source(element);
 
 	/* String equality prevents reloading when an unchanged attribute has a new allocation. */
 	*same = 0;
@@ -2200,6 +2195,7 @@ frame_load_send(
 	int object_url;
 	int nothing;
 	int object;
+	int foreign_object;
 	int error;
 
 	/* Whether this load is a reload, taken by it alone. */
@@ -2270,6 +2266,7 @@ frame_load_send(
 	error = 0;
 	permitted = 1;
 	malformed = 0;
+	foreign_object = 0;
 
 	/*
 	 * A javascript: URL of the element's own attribute runs in the frame on
@@ -2316,6 +2313,14 @@ frame_load_send(
 		error = frame_load_allowed(element->node.document, &location, element->tag == DOM_TAG_IFRAME, &allowed);
 		if (error != 0)
 			goto release_urls;
+
+		/* An object or embed may ask another origin for a PDF. */
+		if (!allowed && object) {
+			error = frame_load_viewer_allowed(element, &location, &allowed);
+			if (error != 0)
+				goto release_urls;
+			foreign_object = allowed;
+		}
 
 		/* A document the frame would show for a second time among its ancestors is not loaded. */
 		if (allowed) {
@@ -2380,6 +2385,7 @@ release_urls:
 	load->script = script;
 	load->nothing = nothing;
 	load->malformed = malformed;
+	load->foreign_object = foreign_object;
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -3205,6 +3211,39 @@ frame_load_refuse(
 }
 
 /*
+ * Tells whether an object or embed may ask a web page of another origin for a
+ * PDF its viewer shows: only where PDFs are shown, only a web page, and only
+ * from a web page (as an iframe may).
+ */
+static int
+frame_load_viewer_allowed(
+	struct dom_element *element,
+	const struct wb_buffer *location,
+	int *allowed)
+{
+	int web;
+	int available;
+	int error;
+
+	/* Only an address on the web, and only where a viewer can be made. */
+	*allowed = 0;
+	web = strncmp(wb_buffer_string(location), "http:", 5U) == 0 ||
+	    strncmp(wb_buffer_string(location), "https:", 6U) == 0;
+	if (!web)
+		return 0;
+	available = page_pdf_available();
+	if (!available)
+		return 0;
+
+	error = frame_load_allowed(element->node.document, location, 1, allowed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: allowed tells whether it may be asked. */
+	return 0;
+}
+
+/*
  * Asks the policies of the document that embeds an iframe or an object whether it may show a URL (frame-src, else
  * child-src, else default-src; of an object, object-src, else default-src).  document says an object's data turned out
  * to be a document, which is asked of as an iframe's.  asked is the URL first asked for when a redirect led to url
@@ -3421,15 +3460,7 @@ frame_load_current(
 		return 0;
 
 	/* Attribute edits during completion events invalidate the remaining work immediately. */
-	if (element->tag == DOM_TAG_IFRAME) {
-		source = dom_attribute_ascii(element, "srcdoc");
-		if (source == NULL)
-			source = dom_attribute_ascii(element, "src");
-	} else if (element->tag == DOM_TAG_EMBED) {
-		source = dom_attribute_ascii(element, "src");
-	} else {
-		source = dom_attribute_ascii(element, "data");
-	}
+	source = dom_embedder_source(element);
 
 	/* Absence remains a real distinct source state. */
 	if (source == element->child_attribute)
@@ -3968,6 +3999,7 @@ frame_load_activate(
 	const char *kept;
 	int differs;
 	int shown;
+	int viewed;
 	int image_shown;
 	int image_waiting;
 	int opaque;
@@ -4061,6 +4093,11 @@ frame_load_activate(
 		policy = load->made_sandbox;
 	if (!load->blank && !load->srcdoc && !load->blocked && !load->made) {
 		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
+		if (error == 0 && !allowed && frame_load_is_object(load->element)) {
+			error = frame_load_viewer_allowed(load->element, &load->response.url, &allowed);
+			if (error == 0 && allowed)
+				load->foreign_object = 1;
+		}
 		if (error == 0 && allowed)
 			error = frame_load_mixed(load->page, load->element, &load->response.url, &allowed);
 		if (error != 0)
@@ -4088,6 +4125,22 @@ frame_load_activate(
 			if (!permitted && frame_load_is_object(load->element))
 				return frame_load_object_failed(load);
 		}
+
+		/* Whether the response is a PDF an object or embed shows in the viewer. */
+		viewed = 0;
+		if (frame_load_is_object(load->element)) {
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+			viewed = choice.pdf;
+		}
+
+		/*
+		 * Another origin's data that is no PDF, or one not to be shown, is a load that failed: the page is told the
+		 * same whatever the other origin answered.
+		 */
+		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
+		if (load->foreign_object && (!viewed || attachment))
+			return frame_load_object_failed(load);
 
 		/* An object's data that is a document is asked of the policies on frames too, first where it was asked for and then where a redirect ended. */
 		framed = load->element->tag == DOM_TAG_IFRAME;
@@ -4120,8 +4173,7 @@ frame_load_activate(
 		}
 
 		/* Nor is a document sent as an attachment shown, which would be saved as a file (an object's picture still is). */
-		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
-		if (framed && attachment) {
+		if ((framed || viewed) && attachment) {
 			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return frame_load_object_leave(load);
@@ -4809,9 +4861,15 @@ frame_load_parse(
 	content = DOM_CONTENT_HTML;
 	if (!load->blank && !load->srcdoc && !load->made) {
 		if (frame_load_is_object(load->element)) {
-			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-			if (error != 0)
-				return error;
+			/* A PDF is shown in the viewer, which writes an HTML document; other data is a document only of a type that says so. */
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
+			if (!choice->pdf) {
+				memset(choice, 0, sizeof(*choice));
+				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+				if (error != 0)
+					return error;
+			}
 		} else {
 			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
@@ -7711,7 +7769,7 @@ frame_hit_node(
 		if (node->type != DOM_ELEMENT)
 			break;
 		element = (struct dom_element *)node;
-		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+		if (!page_frame_holds(element))
 			break;
 		frame_tree = frame_cache_tree(page, frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
@@ -7949,6 +8007,29 @@ page_frame_document(
 	if (!shown)
 		return NULL;
 	return window->document;
+}
+
+/*
+ * Tells whether the user's input goes into the document an element shows: an
+ * iframe's, or the viewer of a PDF an object or embed holds.
+ */
+int
+page_frame_holds(
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED)
+		return 0;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->document == NULL || window->document->pdf == NULL)
+		return 0;
+
+	return 1;
 }
 
 /*

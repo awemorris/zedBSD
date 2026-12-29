@@ -610,7 +610,7 @@ input_focus_node(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	shown = NULL;
-	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (node != NULL && node->type == DOM_ELEMENT && page_frame_holds((const struct dom_element *)node))
 		shown = page_frame_document(page, (const struct dom_element *)node);
 	if (shown != NULL) {
 		document = shown;
@@ -1377,10 +1377,10 @@ input_scope_order(
 		/* An element that is not an iframe is a stop, and so is an iframe of another agent's document; an iframe's document of the page's agent stands for its own order, or for itself when that is empty. */
 		if ((own[index].kind & INPUT_STOP_FOCUS) != 0) {
 			child = NULL;
-			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+			if (page_frame_holds(element))
 				child = page_frame_document(page, element);
 			if (child == NULL) {
-				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) || input_shows_remote(element)) {
+				if (!page_frame_holds(element) || input_shows_remote(element)) {
 					stops[*count] = own[index];
 					(*count)++;
 				}
@@ -2168,7 +2168,7 @@ page_focus_host(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	document = NULL;
-	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (page_frame_holds(element))
 		document = page_frame_document(page, element);
 	if (document != NULL) {
 		if (input_focused(page) == NULL && input_focus_document(page) == document)
@@ -4994,8 +4994,8 @@ input_focusable_kind(
 		return present;
 	}
 
-	/* An iframe (page_focus_move goes into its document), and the summary that opens its details. */
-	if (element->tag == DOM_TAG_IFRAME)
+	/* An iframe or a PDF's viewer (page_focus_move goes into its document), and the summary that opens its details. */
+	if (page_frame_holds(element))
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)
 		return input_details_summary(element);

@@ -544,6 +544,32 @@ dom_embedder_next(
 	return NULL;
 }
 
+/*
+ * Gives the attribute an iframe, object or embed loads what it shows from:
+ * an iframe's srcdoc and else its src, an embed's src, an object's data
+ * (NULL when it has none).
+ */
+struct vm_string *
+dom_embedder_source(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	/* An iframe's srcdoc stands over its src. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source != NULL)
+			return source;
+		return dom_attribute_ascii(element, "src");
+	}
+
+	/* An embed names its resource as an iframe does, an object as its data. */
+	if (element->tag == DOM_TAG_EMBED)
+		return dom_attribute_ascii(element, "src");
+
+	return dom_attribute_ascii(element, "data");
+}
+
 /* Hashes the units of a string. */
 static uint32_t
 lookup_hash(
