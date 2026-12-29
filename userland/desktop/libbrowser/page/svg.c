@@ -3485,15 +3485,16 @@ svg_text_font(
 
 /*
  * Writes the characters a text node draws into units (UTF-16, room for one
- * unit more than the node has), its white space collapsed as the text's: a
- * run of spaces is one, written only before a character that follows it,
- * unless xml:space preserves each space (and makes newlines and tabs
- * spaces).  Returns the number of units written.
+ * unit more than the node has), its white space collapsed as the text's:
+ * newlines and tabs are spaces, and a run of spaces is one, written only
+ * before a character that follows it, unless preserve keeps each space.
+ * Returns the number of units written.
  */
 static size_t
 svg_text_collapse(
 	struct svg_text *text,
 	const struct wb_units *data,
+	int preserve,
 	uint16_t *units)
 {
 	uint32_t code_point;
@@ -3505,11 +3506,9 @@ svg_text_collapse(
 	count = 0;
 	for (index = 0; index < data->length; index += used) {
 		used = wb_utf16_decode(data->data + index, data->length - index, &code_point);
-		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
+		if (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U)
 			code_point = 0x20U;
-		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
-			continue;
-		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
+		if (!preserve && code_point == 0x20U) {
 			text->space = text->started;
 			continue;
 		}
@@ -3529,10 +3528,11 @@ svg_text_collapse(
 /*
  * Lays out the characters of a text node with an element's style (the
  * element the text is in: a <text>, <tspan> or <a>), and draws them with its
- * paints.  White space is collapsed as XML's default space handling does:
- * newlines go, tabs are spaces, spaces in a row are one, and those at the
- * start and the end of the whole text go.  The characters left are drawn by
- * the glyphs a walk over them gives (a ligature of the font's one glyph).
+ * paints.  White space is collapsed: newlines and tabs are spaces, spaces in
+ * a row are one, and those at the start and the end of the whole text go,
+ * unless xml:space or CSS white-space preserves them.  The characters left are
+ * drawn by the glyphs a walk over them gives (a ligature of the font's one
+ * glyph).
  */
 static int
 svg_text_chars(
@@ -3550,6 +3550,7 @@ svg_text_chars(
 	struct text_system *system;
 	uint16_t *units;
 	size_t count;
+	int preserve;
 	int more;
 	int error;
 
@@ -3574,7 +3575,13 @@ svg_text_chars(
 	units = malloc((data->length + 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
-	count = svg_text_collapse(text, data, units);
+	preserve = text->preserve;
+	if (style->css != NULL &&
+	    (style->css->white_space == CSS_WHITE_SPACE_PRE ||
+	     style->css->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	     style->css->white_space == CSS_WHITE_SPACE_BREAK_SPACES))
+		preserve = 1;
+	count = svg_text_collapse(text, data, preserve, units);
 
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
