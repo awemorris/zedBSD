@@ -77,7 +77,7 @@ static int window_make_replaceable(struct vm_realm *realm, const char *name);
  * does, the window refuses to define any array index, to delete the index of a frame it has and to prevent extensions.
  */
 static const struct vm_native_operations window_named_native = {
-	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, window_prevent_extensions
+	window_named_get_own, window_frame_keys, window_index_define, window_index_delete, window_prevent_extensions, NULL, NULL
 };
 
 /*

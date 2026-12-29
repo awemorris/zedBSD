@@ -874,6 +874,9 @@ struct vm_descriptor {
  *   and so collect.
  * - prevent_extensions says whether it is allowed, and nothing else: it makes
  *   nothing and never collects, so its caller goes on with the pointer it has.
+ * - get_index and put_index (each may be NULL) are the interpreter's short way
+ *   to an element at a non-negative int32 index: they run no script, make
+ *   nothing and never collect.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -881,6 +884,10 @@ struct vm_native_operations {
 	int (*define)(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 	int (*delete)(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 	int (*prevent_extensions)(struct vm_object *object, int *allowed);
+	/* The element at an index, for a[i] without a key, script or an allocation: 1 with the answer (undefined past the elements), 0 for the ordinary way. */
+	int (*get_index)(struct vm_object *object, uint32_t index, vm_value *value);
+	/* A value written to the element at an index the same way: 1 when done (nothing is written past the elements), 0 for the ordinary way with nothing written. */
+	int (*put_index)(struct vm_object *object, uint32_t index, vm_value value);
 };
 
 /*

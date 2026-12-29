@@ -406,7 +406,7 @@ static const struct vm_native_operations computed_native = {
 	computed_own_keys,
 	computed_define,
 	computed_delete,
-	computed_prevent_extensions
+	computed_prevent_extensions, NULL, NULL
 };
 static void computed_join_sides(const char *const sides[4], char *text, size_t size);
 static void computed_join_corners(char corners[4][160], char *text, size_t size);

@@ -143,6 +143,9 @@ static PORTABLE_NOINLINE int interpreter_join(struct interpreter *run, const uin
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(struct vm_heap *heap, vm_value *base, vm_value key, uint32_t *index);
+static struct vm_object *interpreter_hooked(struct vm_heap *heap, vm_value *base, vm_value key, uint32_t *index);
+static int interpreter_get_index(struct vm_heap *heap, vm_value *base, vm_value key, vm_value *result);
+static int interpreter_put_index(struct vm_heap *heap, vm_value *base, vm_value key, vm_value value);
 static int interpreter_step(struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -207,7 +210,7 @@ static const struct vm_cell_type interpreter_arguments_map_type = {
 };
 
 static const struct vm_native_operations interpreter_arguments_operations = {
-	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL
+	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL, NULL, NULL
 };
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
@@ -2431,6 +2434,107 @@ again:
 }
 
 /*
+ * Finds the object whose own index operations may serve an access with an
+ * int32 key: an object with native operations and a non-negative key, with the
+ * index, or NULL for anything else.  The base's register gets the object in use before
+ * its operations are looked at.
+ */
+static struct vm_object *
+interpreter_hooked(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	uint32_t *index)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int32_t number;
+	int is_cell;
+	int stale;
+
+	/* A non-negative key on an ordinary object's cell. */
+	number = vm_value_as_int32(key);
+	if (number < 0)
+		return NULL;
+	is_cell = vm_value_is_cell(*base);
+	if (!is_cell)
+		return NULL;
+	cell = vm_value_as_cell(*base);
+	if (cell->type != &vm_object_type)
+		return NULL;
+
+	/* Only the object in use may be read past its header. */
+	stale = vm_value_is_stale(*base);
+	if (stale) {
+		vm_heap_followed(heap);
+		vm_object_fix(base);
+	}
+	object = (struct vm_object *)vm_value_as_cell(*base);
+	if (object->native_operations == NULL)
+		return NULL;
+
+	/* Succeeded: the object and the index. */
+	*index = (uint32_t)number;
+	return object;
+}
+
+/* Reads base[key] by the object's index operation: 0 with the value in result, INTERPRETER_SLOW with nothing written when the ordinary way has to. */
+static int
+interpreter_get_index(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	vm_value *result)
+{
+	struct vm_object *object;
+	uint32_t index;
+	int handled;
+
+	/* An object that has the operation. */
+	object = interpreter_hooked(heap, base, key, &index);
+	if (object == NULL)
+		return INTERPRETER_SLOW;
+	if (object->native_operations->get_index == NULL)
+		return INTERPRETER_SLOW;
+
+	/* The operation may leave the access to the ordinary way. */
+	handled = object->native_operations->get_index(object, index, result);
+	if (!handled)
+		return INTERPRETER_SLOW;
+
+	/* Succeeded: the access is done. */
+	return 0;
+}
+
+/* Writes value to base[key] by the object's index operation: 0 when done, INTERPRETER_SLOW with nothing written when the ordinary way has to. */
+static int
+interpreter_put_index(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	vm_value value)
+{
+	struct vm_object *object;
+	uint32_t index;
+	int handled;
+
+	/* An object that has the operation. */
+	object = interpreter_hooked(heap, base, key, &index);
+	if (object == NULL)
+		return INTERPRETER_SLOW;
+	if (object->native_operations->put_index == NULL)
+		return INTERPRETER_SLOW;
+
+	/* The operation may leave the access to the ordinary way. */
+	handled = object->native_operations->put_index(object, index, value);
+	if (!handled)
+		return INTERPRETER_SLOW;
+
+	/* Succeeded: the access is done. */
+	return 0;
+}
+
+/*
  * Runs one instruction: the shared ones and those that jump here, the others
  * by their group.  interpreter_loop finishes the common instructions itself
  * when it can; what it gives must stay what this step gives, so a change to
@@ -2910,6 +3014,7 @@ interpreter_property_body(
 	vm_key key;
 	int strict;
 	int is_object;
+	int is_index;
 	int status;
 
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
@@ -2937,6 +3042,14 @@ interpreter_property_body(
 			return status;
 		}
 
+		/* An element an object reads by its own index operation (a typed array) needs no key. */
+		is_index = vm_value_is_int32(registers[words[3]]);
+		if (is_index) {
+			status = interpreter_get_index(realm->heap, &registers[words[2]], registers[words[3]], &registers[words[1]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
+		}
+
 		/* The key, converted, then the read. */
 		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
@@ -2948,6 +3061,14 @@ interpreter_property_body(
 		if (registers[words[1]] == VM_VALUE_UNDEFINED || registers[words[1]] == VM_VALUE_NULL) {
 			status = interpreter_nullish_element(run, &registers[words[1]], registers[words[2]], 1);
 			return status;
+		}
+
+		/* An element an object writes by its own index operation needs no key. */
+		is_index = vm_value_is_int32(registers[words[2]]);
+		if (is_index) {
+			status = interpreter_put_index(realm->heap, &registers[words[1]], registers[words[2]], registers[words[3]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
 		}
 
 		/* The key, converted, then the write. */

@@ -393,7 +393,7 @@ static const struct vm_native_operations style_native = {
 	style_own_keys,
 	style_define,
 	style_delete,
-	style_prevent_extensions
+	style_prevent_extensions, NULL, NULL
 };
 
 /* Reports whether the style engine reads a property of this CSS name. */

@@ -141,7 +141,7 @@ static const struct vm_native_operations collection_native = {
 	collection_own_keys,
 	collection_define,
 	collection_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* A form's wrapper shows its controls by index and its controls and images by name, before its prototype's members. */
@@ -150,7 +150,7 @@ const struct vm_native_operations bind_form_native = {
 	form_own_keys,
 	form_define,
 	form_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* A select's wrapper shows its options by index, as its options collection does, before its prototype's members. */
@@ -159,7 +159,7 @@ const struct vm_native_operations bind_select_native = {
 	select_own_keys,
 	select_define,
 	select_delete,
-	collection_prevent_extensions
+	collection_prevent_extensions, NULL, NULL
 };
 
 /* An HTML document's object shows the names of its images, forms, embeds, frames and objects before its prototype's members. */
@@ -168,7 +168,7 @@ const struct vm_native_operations bind_document_named_native = {
 	document_named_own_keys,
 	document_named_define,
 	document_named_delete,
-	NULL
+	NULL, NULL, NULL
 };
 
 /* Length is inherited, leaving named-member visibility to the legacy algorithm. */

@@ -177,7 +177,7 @@ static const struct vm_native_operations token_list_native = {
 	token_list_own_keys,
 	token_list_define,
 	token_list_delete,
-	token_list_prevent_extensions
+	token_list_prevent_extensions, NULL, NULL
 };
 static int token_list_token(struct vm_realm *realm, vm_value value, struct vm_string **token);
 static int string_map_name(struct vm_heap *heap, const struct vm_string *attribute, struct vm_string **name);
@@ -197,7 +197,7 @@ static const struct vm_native_operations string_map_native = {
 	string_map_own_keys,
 	string_map_define,
 	string_map_delete,
-	string_map_prevent_extensions
+	string_map_prevent_extensions, NULL, NULL
 };
 static int query_is_space(uint16_t unit);
 static int query_has_prefix(const struct vm_string *string, const char *ascii);
