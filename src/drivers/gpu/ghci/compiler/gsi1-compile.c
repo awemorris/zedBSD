@@ -129,6 +129,7 @@ static int compile_parsed(const struct drv_gpu_shader_ir *parsed, const struct g
 static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
 static int prepare(struct gsi1_lowering *lowering);
+static int native_uses_shared(const struct drv_gpu_shader_ir *ir);
 static int group_is_padded(const struct gsi1_lowering *lowering);
 static int barrier_in_loop(const struct drv_gpu_shader_ir *ir);
 static int padded_in_loops(const struct gsi1_lowering *lowering);
@@ -1697,6 +1698,42 @@ compile_once(
 }
 
 /*
+ * Reports whether a native compute program uses workgroup shared memory,
+ * either via a fixed allocation (shared_bytes) or via any instruction
+ * targeting shared memory.
+ */
+static int
+native_uses_shared(
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *instruction;
+	uint32_t index;
+
+	/* Fixed workgroup local memory always marks the program as shared. */
+	if (ir->shared_bytes != 0U)
+		return 1;
+
+	/* Scans for any instruction that accesses workgroup shared memory. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		if (instruction->op == DRV_GPU_IR_LOAD_SHARED ||
+		    instruction->op == DRV_GPU_IR_STORE_SHARED)
+			return 1;
+		if (instruction->op == DRV_GPU_IR_ATOMIC &&
+		    instruction->location == DRV_GPU_IR_LOCATION_SHARED)
+			return 1;
+		if ((instruction->op == DRV_GPU_IR_LOAD_RAW ||
+		     instruction->op == DRV_GPU_IR_STORE_RAW ||
+		     instruction->op == DRV_GPU_IR_ATOMIC_RAW) &&
+		    instruction->location == DRV_GPU_IR_SPACE_SHARED)
+			return 1;
+	}
+
+	/* No fixed shared bytes and no shared-memory instructions. */
+	return 0;
+}
+
+/*
  * Reports whether a compute program runs in a group larger than its own
  * workgroup: one with shared memory whose invocations leave a warp of the
  * shader unit free (unit_lanes - 32 or fewer).  The shared memory is
@@ -1710,12 +1747,16 @@ group_is_padded(
 	const struct drv_gpu_shader_ir *ir;
 	uint64_t invocations;
 	uint32_t unit;
+	int uses_shared;
 
 	/* A native compute program with shared memory is always prepared for a padded group. */
 	ir = lowering->ir;
 	if (ir->native_abi != 0U) {
-		if (ir->stage == DRV_GPU_STAGE_COMPUTE && ir->shared_bytes != 0U)
-			return 1;
+		if (ir->stage == DRV_GPU_STAGE_COMPUTE) {
+			uses_shared = native_uses_shared(ir);
+			if (uses_shared != 0)
+				return 1;
+		}
 		return 0;
 	}
 
@@ -2240,10 +2281,14 @@ classify_values(
 	int defines;
 	int known;
 	int padded_loops;
+	int native_shared;
 
 	/* Names the module being classified, and whether its extra invocations wrap their index. */
 	ir = lowering->ir;
 	padded_loops = padded_in_loops(lowering);
+	native_shared = 0;
+	if (ir->native_abi != 0U)
+		native_shared = native_uses_shared(ir);
 
 	/* Each instruction that defines one value. */
 	for (index = 0U; index < ir->instruction_count; index++) {
@@ -2296,7 +2341,7 @@ classify_values(
 					 * per-axis operands match; with shared memory they are computed from
 					 * lidn and c2.
 					 */
-					if (ir->shared_bytes == 0U) {
+					if (native_shared == 0) {
 						if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X)
 							special = GSI1_LIDX;
 						else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
@@ -4531,6 +4576,7 @@ build_program(
 	uint32_t registers;
 	uint32_t need;
 	int padded;
+	int uses_shared;
 	int error;
 
 	/* Names the module being written. */
@@ -4614,6 +4660,9 @@ build_program(
 		uint32_t lds = ir->shared_bytes;
 
 		if (ir->native_abi != 0U) {
+			uses_shared = native_uses_shared(ir);
+			if (uses_shared != 0)
+				program->flags |= GHCI_GSI1_FLAG_NATIVE_SHARED;
 			program->lds_bytes = lds;
 			program->local_size[0] = 0U;
 			program->local_size[1] = 0U;
