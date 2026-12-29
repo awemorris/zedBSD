@@ -2844,8 +2844,10 @@ control_datetime_icon(
 		return;
 	edit->icon_size = layout_from_px(side);
 	*box_size = edit->icon_size + 2 * layout_from_px(margin);
+	edit->icon_pad = layout_from_px(margin);
 	if (style != NULL && style->position == CSS_POSITION_ABSOLUTE) {
 		*box_size = 0;
+		edit->icon_whole = 1;
 		return;
 	}
 	*room = *box_size + layout_from_px(gap);

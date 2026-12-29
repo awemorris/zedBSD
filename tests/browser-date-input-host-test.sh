@@ -82,13 +82,13 @@ lines = run('<input type=date id=a value="2026-01-15">', '$("a").focus()',
             ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowUp", "Backspace"])
 expect("arrows and Backspace", values(lines, "change a"), ["2026-02-15", "2026-02-14", "2027-02-14", ""])
 
-# Tab goes through the fields before it leaves; Shift+Tab comes back at the last one.
+# Tab goes through the fields and the indicator before it leaves; Shift+Tab comes back to the last field.
 body = '<input type=date id=a value="2026-01-15"><input type=date id=b>'
 watch = '$("a").focus();document.addEventListener("keyup",function(){L("at "+document.activeElement.id)})'
 lines = run(body, watch, ["Tab", "ArrowUp"])
 expect("Tab inside", values(lines, "change a") + values(lines, "at"), ["2026-01-16", "a", "a"])
-lines = run(body, watch, ["Tab", "Tab", "Tab"])
-expect("Tab out at the last field", values(lines, "at"), ["a", "a", "b"])
+lines = run(body, watch, ["Tab", "Tab", "Tab", "Tab"])
+expect("Tab out after the indicator", values(lines, "at"), ["a", "a", "a", "b"])
 lines = run(body, watch, ["Tab", "Tab", "Tab", "shift+Tab", "ArrowUp"])
 expect("Shift+Tab back to the year", values(lines, "change a"), ["2027-01-15"])
 

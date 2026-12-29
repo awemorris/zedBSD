@@ -1615,6 +1615,16 @@ double dom_input_month_ms(double months);
 double dom_input_ms_month(double ms);
 int dom_input_step(const struct dom_element *element, const struct wb_units *value, int32_t count, int up, struct wb_units *out, int *outcome);
 
+/* Whether min, max and step allow a number of an input's number view, or any number from one to another. */
+int dom_input_number_fits(const struct dom_element *element, double number);
+int dom_input_span_fits(const struct dom_element *element, double from, double to);
+
+/* The days of the Gregorian calendar, counted from January 1, 1970 (weekday 0 is Sunday). */
+double dom_date_days(long year, long month, long day);
+int dom_date_weekday(double days);
+void dom_date_civil(double days, long *year, long *month, long *day);
+long dom_date_month_days(long year, long month);
+
 /* The flags of a control's constraint validation (dom_control_validity), one for each of ValidityState's, in its order. */
 #define DOM_VALIDITY_VALUE_MISSING	0x001U
 #define DOM_VALIDITY_TYPE_MISMATCH	0x002U
@@ -1720,6 +1730,21 @@ struct dom_datetime_piece {
 	int field;
 	char literal[12];
 };
+
+/* The names and words of a language that a calendar shows (datetime.c's table). */
+struct dom_datetime_words {
+	const char *const *months;	/* 12 */
+	const char *const *weekdays;	/* 7, Sunday first */
+	const char *month_pattern;	/* %M month, %Y year */
+	int month_numeric;
+	int week_start;			/* 0 Sunday, 1 Monday */
+	const char *today;
+	const char *clear;
+	const char *now;
+};
+
+void dom_datetime_words(unsigned long language, struct dom_datetime_words *words);
+void dom_datetime_month_title(unsigned long language, long year, int month, char *text, size_t size);
 
 /* The fields of an input as they are now, made or remade from its value as needed; NULL for another type, or without memory. */
 struct dom_datetime *dom_datetime_of(struct dom_element *element);
