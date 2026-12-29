@@ -298,15 +298,20 @@ include:
 | Input | The keyboard inset of the on-screen keyboard, editing operations |
 | Widgets | The widgets' input (`kl_ui_*`): each frame records the parts that take input. A change of the widget under the pointer names only the widget lit when the last frame was drawn and the one lit now, however many the pointer crossed in between; with the application's own changes (`kl_ui_damage`) they are taken as a few parts of the window to draw and show (`kl_ui_take_frame`, `kl_window_present_parts`). A part that draws the same with the pointer on it, such as a picture a press drags, is recorded with `kl_ui_hit_still` and asks for no drawing |
 | Video | A video shown under a window (`kl_video_*`, `kl_window_video_caps`, `KL_WINDOW_VIDEO_CAPS`): the window's frame has a see-through hole, and the decoded picture of the GPU is shown below it in a surface of its own, so that the compositor's overlay plane can show it without a copy. The compositor's `kl_gpu_buffer_v1` tells what the overlay can show; a program offers its pictures, and cuts the hole, only while it tells NV12. Where the compositor has no such overlay (Linux, FreeBSD, an ordinary Wayland compositor, Windows, Android) the calls answer `ENOTSUP` and the program draws its video itself |
-| System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`); sign-in and registration with security keys (`kl_security_key_*`); the user's external online accounts and named secrets (`kl_online_accounts_*`, `kl_secret_*`, [Online accounts](online-accounts.md); not implemented yet) |
+| System | The network, including Wi-Fi control, saved keys, links and DNS (`kl_system_network_*`); the sound output's devices, volume and mute (`kl_system_audio_*`) and audio streams (`kl_audio_*`); the desktop's settings (`kl_settings_*`); recent files (`kl_recent_*`); sign-in and registration with security keys (`kl_security_key_*`); the user's external online accounts and named secrets (`kl_online_accounts_*`, `kl_secret_*`, [Online accounts](online-accounts.md)) |
 
-A call is handled in one of two places, and the application does not need to
+A call is handled in one of three places, and the application does not need to
 know which:
 
 - **In libkeiland itself**, for example the touch motion and scroller
   calculations, or reading the desktop's preferences.
 - **Bridged to the compositor** through the internal extensions, for example
   a menu the compositor draws, or a system setting the compositor owns.
+- **Sent to the account daemon**, for the external online accounts and the
+  named secrets alone. libkeiland talks to `accountd` over its local socket and
+  not through the compositor, so that a stored secret or a token given to a
+  program does not pass through it; see [Online accounts](online-accounts.md).
+  This is the only daemon libkeiland connects to on zedBSD.
 
 How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
