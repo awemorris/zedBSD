@@ -313,6 +313,17 @@
         watchPaint();
         return;
       }
+      // A layout still to be done is not forced for this measure: the scan waits past the next frame, which lays the
+      // page out, at most four times or half a second, after which it reads as before.
+      if (native.layoutWaiting()) {
+        if (!deferrals) deferredAt = PERFORMANCE_NOW();
+        if (deferrals < 4 && PERFORMANCE_NOW() - deferredAt < 500) {
+          deferrals++;
+          schedule();
+          return;
+        }
+      }
+      deferrals = 0;
       var began = PERFORMANCE_NOW();
       var candidates = [], found = native.paintCandidates(largest), waiting = false;
       if (!found && !DOCUMENT_BODY(document)) {
@@ -394,6 +405,8 @@
     // A scan holds the page's thread: the next one starts no sooner than three times the last one's length after it ended
     // (the scans take at most a quarter of the thread).
     var rested = 0;
+    // The times in a row a scan was put off for a layout still to be done, and when the first of them was.
+    var deferrals = 0, deferredAt = 0;
     function schedule() {
       if (scheduled || !active || ended) return;
       if (DOCUMENT_HIDDEN(document)) { watchVisible(); return; }
