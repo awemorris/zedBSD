@@ -11903,6 +11903,23 @@ browser_view_authenticator_answer(
 	return error;
 }
 
+/* Answers a request for files: none is made yet (browser.h). */
+int
+browser_view_files_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const char *const *paths,
+	size_t count)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(paths);
+	UNUSED_PARAMETER(count);
+
+	/* Nothing asks for files yet. */
+	return ENOTSUP;
+}
+
 /* The clipboard of a view (clipboard.h). */
 struct view_clipboard *
 view_clipboard_of(
