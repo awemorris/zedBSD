@@ -13,11 +13,13 @@ mkdir -p "$work"
 SRC=$sysctl_src OUT=$work/fdt-sanitize.inc /usr/bin/python3 -I -c '
 import os, re
 s = open(os.environ["SRC"]).read()
+m0 = re.search(r"^#define SYSCTL_FDT_MAX\b.*$", s, re.M)
 m1 = re.search(r"^/\* Decodes one big-endian.*?\nstatic uint32_t\nsysctl_fdt_be32\(\n.*?^}\n", s, re.S | re.M)
 m2 = re.search(r"^/\*\n \* Validates a copied device tree blob.*?\nstatic int\nsysctl_fdt_sanitize\(\n.*?^}\n", s, re.S | re.M)
-if m1 is None or m2 is None:
-    raise SystemExit("sysctl_fdt_sanitize definition not found")
-open(os.environ["OUT"], "w").write(m1.group(0) + "\n" + m2.group(0))
+m3 = re.search(r"^/\* Locates the boot FDT physical address.*?\nstatic int\nsysctl_fdt_handoff\(\n.*?^}\n", s, re.S | re.M)
+if m0 is None or m1 is None or m2 is None or m3 is None:
+    raise SystemExit("sysctl_fdt definitions not found")
+open(os.environ["OUT"], "w").write(m0.group(0) + "\n\n" + m1.group(0) + "\n" + m2.group(0) + "\n" + m3.group(0))
 ' || { echo "FAIL (extract)"; exit 1; }
 
 ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror \

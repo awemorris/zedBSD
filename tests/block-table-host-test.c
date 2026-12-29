@@ -6,12 +6,13 @@
  */
 
 /*
- * Host unit test for src/kern/block/block-table.c and the FDT seed-scrubbing
- * function (sysctl_fdt_sanitize) extracted from src/kern/sysctl.c.
+ * Host unit test for src/kern/block/block-table.c and the FDT helpers
+ * (sysctl_fdt_sanitize, sysctl_fdt_handoff) extracted from src/kern/sysctl.c.
  *
  * Tests index walks, disappearing disks mid-walk, partition parent transport
  * inheritance, missing/present cached identities, zeroed unused/padding bytes,
- * and complete removal of /chosen/rng-seed and /chosen/kaslr-seed bytes.
+ * complete removal of /chosen/rng-seed and /chosen/kaslr-seed bytes, and the
+ * 1 MiB sysctl_fdt() handoff and sanitize size bound.
  */
 
 #include <errno.h>
@@ -38,7 +39,6 @@
 #define DISK_PARTITION		0x00000004U
 #define DISK_FILE_BACKED	0x00000010U
 
-#define SYSCTL_FDT_MAX		(2U * 1024U * 1024U)
 #define SYSCTL_FDT_HEADER_SIZE	40U
 #define SYSCTL_FDT_MAGIC	0xd00dfeedU
 #define SYSCTL_FDT_OLDEST_VER	17U
@@ -75,12 +75,15 @@ struct disk {
 static struct disk mock_disks[MOCK_DISK_MAX];
 static unsigned int mock_disk_count;
 static uint32_t mock_generation = 1U;
+static const char *mock_handoff_key;
+static uint64_t mock_handoff_values[2];
 static int failures;
 
 static struct disk *disk_at_generation(unsigned index, uint32_t *generation);
 static void disk_release(struct disk *disk);
 static int disk_block_info(struct disk *disk, struct kern_block_info *info);
 static int block_identity_get_cached(struct disk *disk, struct block_identity *identity);
+static void *hal_get_arch_handoff(const char *name);
 static void check(int condition, const char *what);
 static void put_be32(uint8_t *dst, uint32_t value);
 static int memmem_check(const uint8_t *haystack, size_t haystack_len, const void *needle, size_t needle_len);
@@ -155,6 +158,17 @@ block_identity_get_cached(
 		return ENOENT;
 	*identity = disk->d_cached_id;
 	return 0;
+}
+
+/* Mock hal_get_arch_handoff returning the active test handoff entry. */
+static void *
+hal_get_arch_handoff(
+	const char *name)
+{
+	/* Matches the configured handoff key when present. */
+	if (mock_handoff_key != NULL && name != NULL && strcmp(name, mock_handoff_key) == 0)
+		return mock_handoff_values;
+	return NULL;
 }
 
 /* Pull in the real kernel block-table implementation and FDT sanitizer. */
@@ -476,8 +490,65 @@ test_fdt_seed_scrubbing(void)
 	check(memmem_check(b.blob, total, "SN987654", 9U) != 0, "serial-number preserved");
 	check(memmem_check(b.blob, total, mac, sizeof(mac)) != 0, "MAC address preserved");
 
-	/* Rejects a truncated blob cleanly. */
+	/* Rejects a truncated blob and sizes above the 1 MiB sysctl limit. */
 	check(sysctl_fdt_sanitize(b.blob, total - 4U) == EINVAL, "truncated blob rejected");
+	check(sysctl_fdt_sanitize(b.blob, (1U * 1024U * 1024U) + 4U) == EINVAL, "over-1MiB blob rejected");
+	check(sysctl_fdt_sanitize(b.blob, 2U * 1024U * 1024U) == EINVAL, "2MiB blob rejected");
+}
+
+/* Verifies sysctl_fdt_handoff bounds all platform handoff limits to 1 MiB. */
+static void
+test_fdt_handoff_limit(void)
+{
+	uint64_t physical_address;
+	size_t limit;
+
+	/* Missing handoff returns ENOENT. */
+	mock_handoff_key = NULL;
+	check(sysctl_fdt_handoff(&physical_address, &limit) == ENOENT, "missing handoff ENOENT");
+
+	/* rpi5.fdt caps limit at 1 MiB. */
+	mock_handoff_key = "rpi5.fdt";
+	mock_handoff_values[0] = 0x100000ULL;
+	mock_handoff_values[1] = 0ULL;
+	physical_address = 0ULL;
+	limit = 0U;
+	check(sysctl_fdt_handoff(&physical_address, &limit) == 0 &&
+	    physical_address == 0x100000ULL &&
+	    limit == (1U * 1024U * 1024U),
+	    "rpi5 handoff limit is 1 MiB");
+
+	/* rpi4.fdt caps limit at 1 MiB. */
+	mock_handoff_key = "rpi4.fdt";
+	mock_handoff_values[0] = 0x200000ULL;
+	physical_address = 0ULL;
+	limit = 0U;
+	check(sysctl_fdt_handoff(&physical_address, &limit) == 0 &&
+	    physical_address == 0x200000ULL &&
+	    limit == (1U * 1024U * 1024U),
+	    "rpi4 handoff limit is 1 MiB");
+
+	/* riscv64.fdt clamps ranges larger than 1 MiB down to 1 MiB. */
+	mock_handoff_key = "riscv64.fdt";
+	mock_handoff_values[0] = 0x80200000ULL;
+	mock_handoff_values[1] = 2U * 1024U * 1024U;
+	physical_address = 0ULL;
+	limit = 0U;
+	check(sysctl_fdt_handoff(&physical_address, &limit) == 0 &&
+	    physical_address == 0x80200000ULL &&
+	    limit == (1U * 1024U * 1024U),
+	    "riscv64 handoff clamps 2 MiB to 1 MiB");
+
+	/* riscv64.fdt preserves ranges smaller than 1 MiB. */
+	mock_handoff_values[1] = 65536ULL;
+	physical_address = 0ULL;
+	limit = 0U;
+	check(sysctl_fdt_handoff(&physical_address, &limit) == 0 &&
+	    physical_address == 0x80200000ULL &&
+	    limit == 65536U,
+	    "riscv64 handoff preserves sub-1MiB size");
+
+	mock_handoff_key = NULL;
 }
 
 /* Searches haystack for needle without relying on GNU memmem. */
@@ -505,6 +576,7 @@ main(void)
 {
 	test_block_table();
 	test_fdt_seed_scrubbing();
+	test_fdt_handoff_limit();
 
 	if (failures != 0) {
 		printf("FAIL (%d)\n", failures);
