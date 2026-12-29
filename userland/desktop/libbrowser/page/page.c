@@ -3637,6 +3637,9 @@ page_layout(
 	if (page->laying_out)
 		return 0;
 
+	/* The boxes of objects and embeds that show SVG documents are sized by what the documents tell now. */
+	page_frame_shapes_sync(page);
+
 	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
 	page_turn_measure_check(page);
 	started = wb_stats_now_us();

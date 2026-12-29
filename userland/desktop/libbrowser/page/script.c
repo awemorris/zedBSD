@@ -9015,6 +9015,9 @@ script_needs_layout(
 	uint32_t generation;
 	int pending;
 
+	/* The sizes the SVG documents of objects and embeds give their boxes are current before the generations are compared. */
+	page_frame_shapes_sync(page);
+
 	/* A page never laid out needs it. */
 	if (!page->laid_out)
 		return 1;

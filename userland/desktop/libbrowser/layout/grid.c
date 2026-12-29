@@ -4497,6 +4497,7 @@ grid_lay_item(
 	int right_auto;
 	int side;
 	int error;
+	const struct img_bitmap *picture;
 
 	/* An item with a width of its own is laid out in the area as a block is. */
 	if (item->style->width.unit != CSS_UNIT_AUTO) {
@@ -4664,9 +4665,10 @@ grid_lay_item(
 
 		ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 		ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
-		if (item->image != NULL) {
-			ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
-			ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
+		picture = layout_replaced_picture(item);
+		if (picture != NULL) {
+			ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
+			ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
 			own->height.unit = CSS_UNIT_PX;
@@ -5166,6 +5168,7 @@ grid_relay_item(
 	int fit;
 	int has_intrinsic_ratio;
 	int error;
+	const struct img_bitmap *picture;
 
 	/* The target content height: the whole area for a subgrid in rows, else from the percentage or the area's stretch. */
 	frame = item->border[CSS_TOP] + item->padding[CSS_TOP] +
@@ -5269,9 +5272,10 @@ grid_relay_item(
 	own->width.value = layout_to_px(item->width);
 	ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 	ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
-	if (item->image != NULL) {
-		ratio_width = item->image->no_ratio ? 0 : (layout_unit)item->image->width;
-		ratio_height = item->image->no_ratio ? 0 : (layout_unit)item->image->height;
+	picture = layout_replaced_picture(item);
+	if (picture != NULL) {
+		ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
+		ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
 	}
 
 	/* The columns and rows of a vertical grid are turned, and so are the two sides of the item's own size. */
@@ -5290,7 +5294,7 @@ grid_relay_item(
 	if (own->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || own->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
 		justify = CSS_ALIGN_START;
 	has_intrinsic_ratio = ratio_width > 0 && ratio_height > 0 &&
-	    !(item->image == NULL && item->node != NULL && item->node->type == DOM_ELEMENT &&
+	    !(picture == NULL && item->node != NULL && item->node->type == DOM_ELEMENT &&
 	    ((const struct dom_element *)item->node)->ns == DOM_NS_HTML &&
 	    ((const struct dom_element *)item->node)->tag == DOM_TAG_IFRAME);
 	if (item->replaced && saved.width.unit == CSS_UNIT_AUTO &&
