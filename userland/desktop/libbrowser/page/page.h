@@ -1291,6 +1291,15 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/*
+	 * Sequential focus navigation starting point (input.c), roots of the heap
+	 * (NULL: none): when tab_from_gap is 0, tab_from itself; when 1, the child
+	 * position in tab_from right after tab_from_prev (or before its first child
+	 * when tab_from_prev is NULL).
+	 */
+	struct dom_node *tab_from;
+	struct dom_node *tab_from_prev;
+	int tab_from_gap;
 	/* What an input method composes in an editing host (its host a root of the heap). */
 	struct page_editing editing;
 	/* What the pointer selects now. */
@@ -1382,6 +1391,15 @@ struct page {
 	uint64_t radio_entered;
 	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
 	const struct dom_element *tab_start;
+	/*
+	 * While Tab's order is gathered for a starting point (input.c): the node
+	 * marking the starting position (NULL otherwise), whether the mark stands
+	 * strictly before that node rather than at it, and whether sorting stays
+	 * disabled because the starting element has a negative tabindex.
+	 */
+	const struct dom_node *tab_mark;
+	int tab_mark_before;
+	int tab_mark_tree;
 	/*
 	 * The input method's session (page_compose_session): the count it reports,
 	 * and what it was last made of: the document that had the focus (only

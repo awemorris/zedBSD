@@ -1,8 +1,9 @@
 #!/bin/sh
-# Checks typing and deletion at link (<a href>) and inline element boundaries
-# in contenteditable, including <a> without href, nested <a><b>mid</b></a>,
-# empty <a>, <a> as editing host, editing host inside <a>, full-link selection
-# replacement, partial selection replacement, and unchanged Backspace/Delete.
+# Checks typing and deletion at link (<a href>), inline element, and void unit
+# (<br>, <hr>) boundaries in contenteditable, including <a> without href,
+# nested <a><b>mid</b></a>, empty <a>, <a> as editing host, editing host inside
+# <a>, full-link selection replacement, partial selection replacement, caret
+# and range ends placed inside <br>/<hr>, and unchanged Backspace/Delete.
 # Last line: browser-editing-link-boundary-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-link-boundary-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -91,7 +92,24 @@ var cases = [
 	['partial-end-alone', function () { var ed = mkDiv('<a href="#x">mid</a>'); setSpan(ed.firstChild.firstChild, 2, ed.firstChild.firstChild, 3); return ed; }, '<div id="ed" contenteditable="true"><a href="#x">miX</a></div>'],
 	// deletion at link boundary stays unchanged
 	['backspace-a-end', function () { var ed = mkDiv('<a href="#x">mid</a>'); setCaret(ed.firstChild.firstChild, 3); return ed; }, '<div id="ed" contenteditable="true"><a href="#x">mi</a></div>'],
-	['delete-a-start', function () { var ed = mkDiv('<a href="#x">mid</a>'); setCaret(ed.firstChild.firstChild, 0); return ed; }, '<div id="ed" contenteditable="true"><a href="#x">id</a></div>']
+	['delete-a-start', function () { var ed = mkDiv('<a href="#x">mid</a>'); setCaret(ed.firstChild.firstChild, 0); return ed; }, '<div id="ed" contenteditable="true"><a href="#x">id</a></div>'],
+	// caret and selection ends placed inside void unit elements (<br>, <hr>)
+	['br-empty-two-keys', function () { var ed = mkDiv('<p><br></p>'); setCaret(ed.querySelector('br'), 0); return ed; }, '<div id="ed" contenteditable="true"><p>xy</p></div>', 2],
+	['br-before-text', function () { var ed = mkDiv('<p><br>cd</p>'); setCaret(ed.querySelector('br'), 0); return ed; }, '<div id="ed" contenteditable="true"><p>x<br>cd</p></div>'],
+	['br-span-to-after', function () { var ed = mkDiv('<p>ab<br>cd</p>'); var r = ed.querySelector('br'); setSpan(r, 0, r.nextSibling, 1); return ed; }, '<div id="ed" contenteditable="true"><p>abxd</p></div>'],
+	['br-span-from-before', function () {
+		var ed = mkDiv('<p>ab<br>cd</p>');
+		var r = ed.querySelector('br');
+		var ab = r.previousSibling;
+		setSpan(ab, 1, r, 0);
+		ed.addEventListener('beforeinput', function (e) {
+			var ranges = e.getTargetRanges();
+			var got = ranges.length === 1 ? ((ranges[0].startContainer === ab ? 'ab' : ranges[0].startContainer.nodeName) + ',' + ranges[0].startOffset + '-' + (ranges[0].endContainer === ab ? 'ab' : ranges[0].endContainer.nodeName) + ',' + ranges[0].endOffset) : ('len=' + ranges.length);
+			check('br-span-from-before-target-range', got, 'ab,1-ab,2');
+		});
+		return ed;
+	}, '<div id="ed" contenteditable="true"><p>ax<br>cd</p></div>'],
+	['hr-caret', function () { var ed = mkDiv('<p>ab</p><hr><p>cd</p>'); setCaret(ed.querySelector('hr'), 0); return ed; }, '<div id="ed" contenteditable="true"><p>ab</p>x<hr><p>cd</p></div>']
 ];
 var idx = 0;
 function setup() {
@@ -100,7 +118,10 @@ function setup() {
 		return;
 	}
 	var ed = cases[idx][1]();
+	var left = cases[idx][3] || 1;
 	ed.addEventListener('keyup', function () {
+		left--;
+		if (left > 0) return;
 		check(cases[idx][0], box.innerHTML, cases[idx][2]);
 		idx++;
 		setup();
@@ -110,7 +131,7 @@ setup();
 </script>
 HTML
 
-keys="X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,Backspace,Delete"
+keys="X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,X,Backspace,Delete,x,y,x,x,x,x"
 timeout 60 "$browser" --run --settle-ms=600 --key="$keys" --width=400 --height=300 "$work/test.html" > "$work/test.out" 2>&1
 grep -E '^(PASS|FAIL|DONE) ' "$work/test.out"
 if grep -q '^DONE PASS$' "$work/test.out"; then
