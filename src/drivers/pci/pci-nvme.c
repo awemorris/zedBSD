@@ -5676,6 +5676,15 @@ nvme_io_wait_completion(
 	if (slot->state == NVME_IO_SLOT_CQ_DONE ||
 	    slot->state == NVME_IO_SLOT_FAULTED) {
 		error = slot->error;
+
+		/*
+		 * An error the device answered to a flush is a failed flush,
+		 * whatever its status says: it must not read as a queue that was
+		 * reset, which is tried again, nor as a flush never given.
+		 */
+		if (error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&
+		    operation == BIO_FLUSH)
+			error = EIO;
 		slot->state = NVME_IO_SLOT_COPYING;
 	} else if (error == 0) {
 		error = EIO;

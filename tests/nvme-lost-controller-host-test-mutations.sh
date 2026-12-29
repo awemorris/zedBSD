@@ -144,6 +144,12 @@ mutate no-second-try 's/controller->io_recovery_retry = retry;/controller->io_re
 # The bound taken before waiting out a recovery is kept.
 mutate stale-admission-bound 's/\t\tdeadline = clock_ticks\(\) \+ controller->command_timeout_ticks;\n(\t\tirq = spin_lock_irqsave)/$1/' \
     late-gate
+# The errno a status stands for elsewhere is what a flush fails with.
+mutate flush-status-errno 's/operation == BIO_FLUSH\)\n\t\t\terror = EIO;/operation == BIO_FLUSH)\n\t\t\terror = slot->error;/' \
+    flush-answered
+# A flush the controller never answered fails as one it did.
+mutate flush-lost-final 's/error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&\n\t\t    operation/error != 0 && operation/' \
+    flush-lost
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then
