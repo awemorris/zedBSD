@@ -623,6 +623,9 @@ struct browser_view {
 	float scroll_begin_dy;
 	float press_x;
 	float press_y;
+	/* The view's place of the last press of the secondary button, which the program is told for its menu. */
+	float menu_x;
+	float menu_y;
 	/* The mouse's last press (its button, modifiers, place and time), the count of the clicks in a row it made, and the count the press or release under way tells the page. */
 	int clicks_button;
 	uint32_t clicks_modifiers;
@@ -872,6 +875,7 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static void view_menu_tell(struct browser_view *view, unsigned edits);
 static int view_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
 static void view_drag_forget(struct browser_view *view);
 static int view_drag_at(struct browser_view *view, float x, float y, uint32_t modifiers, struct page_pointer *pointer);
@@ -2860,9 +2864,16 @@ view_pointer_button_run(
 	int held;
 	int menu;
 	int taken;
+	unsigned edits;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
+
+	/* The place of a press that may ask for a menu, kept before the press is routed to a frame. */
+	if (pressed && button == BROWSER_BUTTON_SECONDARY) {
+		view->menu_x = x;
+		view->menu_y = y;
+	}
 
 	/* The buttons held, as the events of this press or release see them. */
 	bit = view_button_bit(button);
@@ -3001,6 +3012,24 @@ view_pointer_button_run(
 			return error;
 	}
 
+	/* The press of the secondary button places the focus and the selection for a menu, unless mousedown was canceled. */
+	if (pressed &&
+	    !canceled &&
+	    button == BROWSER_BUTTON_SECONDARY &&
+	    view->page != NULL) {
+		error = view_update_page(view);
+		if (error != 0)
+			return error;
+		error = page_menu_press(view->page, &pointer);
+
+		/* The keys go where the press left the focus, whatever a frame says of a press before. */
+		if (view->front != NULL)
+			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
+		view_focus_chosen(view, 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* The main button's release after a press that changed a list box's selection fires input and change, unless mouseup was canceled. */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
 		error = page_list_box_release(view->page, canceled);
@@ -3017,7 +3046,7 @@ view_pointer_button_run(
 
 	/*
 	 * The press of the secondary button is followed by contextmenu, even when mousedown was canceled (as on the
-	 * desktops that show their menu on the press); the program shows no menu of its own, so its cancel changes nothing.
+	 * desktops that show their menu on the press); a contextmenu the page did not cancel lets the program show its menu.
 	 */
 	if (pressed && button == BROWSER_BUTTON_SECONDARY && view->page != NULL) {
 		error = view_update(view);
@@ -3028,6 +3057,14 @@ view_pointer_button_run(
 		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
 		if (error != 0)
 			return error;
+
+		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
+		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
+			error = page_menu_edits(view->page, &edits);
+			if (error != 0)
+				return error;
+			view_menu_tell(view, edits);
+		}
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
@@ -12034,6 +12071,18 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+static void
+view_menu_tell(
+	struct browser_view *view,
+	unsigned edits)
+{
+	/* A program without the callback shows no menu. */
+	if (view->callbacks.context_menu == NULL)
+		return;
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+}
+
 /* Gives the program the selected text the page's pointer drags out (page_set_drag_text). */
 static int
 view_drag_text(
@@ -12075,6 +12124,22 @@ view_drag_text(
 
 	/* Succeeded: the program has the forms. */
 	return 0;
+}
+
+/*
+ * Tells the program of a menu asked for in a frame of another agent.
+ *
+ * Called on the page's own thread when the frame's word of it is delivered.
+ */
+void
+view_remote_menu(
+	struct browser_view *view,
+	struct page *page,
+	unsigned edits)
+{
+	/* A frame of a page the view shows no more asks for no menu. */
+	if (page == view->page)
+		view_menu_tell(view, edits);
 }
 
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */

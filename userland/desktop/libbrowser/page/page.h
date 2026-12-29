@@ -2591,6 +2591,7 @@ int page_selecting_press(struct page *page, const struct page_pointer *pointer, 
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
+int page_menu_press(struct page *page, const struct page_pointer *pointer);
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
 
 /*
@@ -2945,13 +2946,15 @@ extern const struct bind_authenticator_calls page_authenticator_calls;
  * The clipboard (clipboard.c).  page_clipboard_command carries out a BIND_CLIPBOARD_* of the person's (not a paste) in
  * the document with the focus.  A paste takes two calls: page_clipboard_expect notes the document with the focus, and
  * page_clipboard_paste gives it the forms the program read (NULL: none), unless the focus has left it;
- * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*).  A cut is two as well: the command writes the
+ * page_clipboard_wants_paste tells before what anybody there takes (a PAGE_CLIPBOARD_WANTS_*), and page_menu_edits which BROWSER_EDIT_* a menu
+ * can offer now.  A cut is two as well: the command writes the
  * text, and page_clipboard_cut_finish, once the program has it, takes it out of the control when it is the text (UTF-8)
  * that is selected there still.  page_clipboard_drop forgets either (page_destroy does too).
  */
 void page_set_clipboard(struct page *page, const struct page_clipboard_host *host, void *context);
 int page_clipboard_command(struct page *page, int command);
 int page_clipboard_wants_paste(struct page *page, int *wanted);
+int page_menu_edits(struct page *page, unsigned *edits);
 int page_clipboard_expect(struct page *page);
 int page_clipboard_paste(struct page *page, const struct bind_clipboard_data *data);
 int page_clipboard_cut_finish(struct page *page, const char *text, size_t length);

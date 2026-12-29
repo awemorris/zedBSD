@@ -131,14 +131,52 @@ page_selecting_press(
 			how |= BIND_SELECT_PARAGRAPH;
 	}
 
-	/* The selection begins where the press landed; a plain press inside it keeps it. */
-	if (how == BIND_SELECT_START)
+	/* The selection begins where the press landed; a plain press inside it keeps it, and so does one that asks for a menu. */
+	if (how == BIND_SELECT_START || pointer->button == BROWSER_BUTTON_SECONDARY)
 		how |= BIND_SELECT_KEEP;
 	error = selecting_begin(page, how);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the press is carried out. */
+	return 0;
+}
+
+/*
+ * Places the focus and the selection for a press of the secondary button, or
+ * a finger's long press, before the program shows a menu: as the main
+ * button's press does, but a press inside the selection keeps it and no drag
+ * follows.  A finger takes the word at the point.  Returns 0, or an errno
+ * value.
+ */
+int
+page_menu_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct page_pointer placed;
+	int error;
+
+	/* One plain press of its own: no finger, no key, one click; a finger takes the word as a second click does. */
+	placed = *pointer;
+	placed.contact = 0U;
+	placed.modifiers = 0U;
+	placed.clicks = 1;
+	if (pointer->contact != 0U)
+		placed.clicks = 2;
+
+	/* The focus and the selection go where a press of the main button would put them. */
+	if (pointer->contact == 0U)
+		error = page_focus_pressed(page, &placed);
+	else
+		error = page_focus_at(page, &placed);
+
+	/* No drag follows the press, whatever came of it: the selection stays as the press left it. */
+	page_selecting_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is placed. */
 	return 0;
 }
 
