@@ -19,4 +19,5 @@ CALENDAR_CORE_SOURCES := \
 CALENDAR_CORE_JSON_SOURCES := \
 	userland/desktop/calendar/core/record.c \
 	userland/desktop/calendar/core/item.c \
-	userland/desktop/calendar/core/item-group.c
+	userland/desktop/calendar/core/item-group.c \
+	userland/desktop/calendar/core/compare.c

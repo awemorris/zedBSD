@@ -2555,6 +2555,26 @@ layout_element_loaded_object(
 }
 
 /*
+ * Tells whether an element is an <embed> with something to embed, which is a
+ * box of 300 by 150 whatever comes of it, so that a PDF and a load that
+ * failed leave the page as it was.  Only where PDFs are shown.
+ */
+int
+layout_element_sized_embed(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	if (WB_PDF_ENTRY == 0 || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
+		return 0;
+	source = dom_attribute_ascii(element, "src");
+	if (source == NULL || source->length == 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Tells whether the box of an element has no boxes of its children's: an
  * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
  * and a loaded <object> (box_build_element makes them replaced; a replaced
@@ -2722,7 +2742,7 @@ layout_kind_of(
 
 	/* An <iframe> or loaded <object>/<embed> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	kind->is_loaded_object = layout_element_loaded_object(element);
+	kind->is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 	if ((kind->is_iframe || kind->is_loaded_object) && !kind->replaced) {
 		kind->replaced = 1;
 		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -2958,7 +2978,7 @@ box_build_element(
 
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	is_loaded_object = layout_element_loaded_object(element);
+	is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {

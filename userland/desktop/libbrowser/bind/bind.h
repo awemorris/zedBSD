@@ -2034,6 +2034,13 @@ int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bi
  */
 #define BIND_EDIT_DROP		13
 #define BIND_EDIT_DRAG		14
+
+/* The formatting of what is selected in a rich editing host, each put on or taken off. */
+#define BIND_EDIT_BOLD		15
+#define BIND_EDIT_ITALIC	16
+#define BIND_EDIT_UNDERLINE	17
+#define BIND_EDIT_STRIKE	18
+
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
