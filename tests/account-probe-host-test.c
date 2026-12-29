@@ -571,4 +571,11 @@ test_process_selection(
 	list.count = 3U;
 	error = probe_find_service_store(&list, 200, 82U, &store_pid, &parent_pid, &matches);
 	test_check(error == ENOENT && store_pid == -1 && matches == 0U, "no system store returns ENOENT");
+
+	/* Cleanup signal reset restores positive wait budgets after a caught signal. */
+	probe_caught_signal = SIGTERM;
+	test_check(probe_time_left_ms(NULL, probe_clock_ms() + 1000) == 0, "caught signal aborts normal waits");
+	probe_ignore_signals();
+	test_check(probe_caught_signal == 0, "cleanup signal ignore clears caught signal");
+	test_check(probe_time_left_ms(NULL, probe_clock_ms() + 1000) > 0, "cleanup waits have positive budget after signal");
 }

@@ -377,12 +377,13 @@ static void
 probe_ignore_signals(
 	void)
 {
-	/* Clears the alarm and ignores interrupt signals during teardown. */
+	/* Clears the alarm, ignores interrupt signals and resets the flag for cleanup waits. */
 	(void)alarm(0U);
 	(void)signal(SIGINT, SIG_IGN);
 	(void)signal(SIGTERM, SIG_IGN);
 	(void)signal(SIGHUP, SIG_IGN);
 	(void)signal(SIGALRM, SIG_IGN);
+	probe_caught_signal = 0;
 }
 
 /* Restores default signal dispositions inside a forked child process. */
