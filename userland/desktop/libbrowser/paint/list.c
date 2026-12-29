@@ -8024,6 +8024,8 @@ list_highlight_of(
 		if (layers[layer].rank == rank)
 			return (const struct layout_highlight_style *)highlights->styles.items + layers[layer].style;
 	}
+
+	/* The highlight of the rank is not over the span. */
 	return NULL;
 }
 
@@ -8047,6 +8049,8 @@ list_highlight_ink(
 			return 1;
 		}
 	}
+
+	/* No highlight over the span declares a color. */
 	return 0;
 }
 
