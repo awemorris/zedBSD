@@ -8,14 +8,13 @@
 /*
  * Declarations shared by the files of the mathematical library.
  *
- * The library assumes binary64 doubles and binary32 floats rounded to
- * nearest, which every configured target provides: SSE2 on amd64, the
- * soft-float runtime on i386, and the hardware on arm64, riscv64, and
- * sparcv9.  On x86_64, arm64, and riscv64 the floating-point environment
- * uses the hardware registers, while on other targets it is kept in
- * software (src/libc/fenv.c); fesetround currently accepts only
- * round-to-nearest, and exceptions are raised here explicitly for domain,
- * pole, and range errors.
+ * The library computes in binary64 doubles and binary32 floats.  Functions
+ * that round or narrow read the active rounding direction through
+ * __libm_round_mode(), while transcendental functions run their core in
+ * round-to-nearest inside a __libm_guard_enter/__libm_guard_leave pair.  On
+ * x86_64, arm64, and riscv64 the floating-point environment uses the hardware
+ * registers, while on other targets it is kept in software (src/libc/fenv.c)
+ * and only round-to-nearest exists.
  */
 
 #ifndef LIBC_MATH_INTERNAL_H
@@ -124,6 +123,22 @@ struct libm_dd {
 };
 
 /*
+ * Compiler barriers that keep floating-point operations inside a rounding
+ * guard when the compiler does not track the floating-point environment.
+ */
+#define LIBM_OPT_BARRIER(x) __asm__ volatile("" : "+m"(x))
+#define LIBM_FORCE_EVAL(x)  __asm__ volatile("" : : "m"(x) : "memory")
+
+/*
+ * Saved floating-point environment for a function whose core runs in
+ * round-to-nearest.
+ */
+struct libm_guard {
+	fenv_t env;
+	int mode;
+};
+
+/*
  * One interval of a piecewise polynomial approximation.
  *
  * On the interval up to upper the polynomial is in t = (x - centre) *
@@ -145,6 +160,8 @@ LIBM_HIDDEN double __libm_underflow(unsigned int sign);
 LIBM_HIDDEN double __libm_check_underflow(double value);
 LIBM_HIDDEN float __libm_narrow(double value);
 LIBM_HIDDEN double __libm_pack(unsigned int sign, int exponent, uint64_t significand);
+LIBM_HIDDEN int __libm_guard_enter(struct libm_guard *guard);
+LIBM_HIDDEN double __libm_guard_leave(struct libm_guard *guard, double result);
 LIBM_HIDDEN void __libm_unpack(double value, struct libm_unpacked *unpacked);
 LIBM_HIDDEN double __libm_scale(struct libm_dd value, int exponent);
 LIBM_HIDDEN struct libm_dd __libm_exp_reduced(int index, struct libm_dd reduced);
@@ -173,6 +190,32 @@ LIBM_HIDDEN extern const double __libm_lgamma_two_coefficients[8];
 LIBM_HIDDEN extern const double __libm_erf_coefficients[16];
 LIBM_HIDDEN extern const double __libm_erfc_coefficients[246];
 LIBM_HIDDEN extern const struct libm_polynomial_interval __libm_erfc_intervals[15];
+
+/*
+ * Reads the current rounding direction as one of the four IEEE modes.
+ *
+ * Targets without directed rounding, or a hardware mode outside those
+ * four (such as RISC-V ties-to-max-magnitude), fall back to nearest.
+ */
+static __inline int
+__libm_round_mode(void)
+{
+#ifdef __ZED_FENV_HARDWARE
+	int direction;
+
+	/* Reads the hardware rounding direction. */
+	direction = fegetround();
+	if (direction == FE_TOWARDZERO)
+		return FE_TOWARDZERO;
+	if (direction == FE_DOWNWARD)
+		return FE_DOWNWARD;
+	if (direction == FE_UPWARD)
+		return FE_UPWARD;
+#endif
+
+	/* Default and unknown modes round to nearest. */
+	return FE_TONEAREST;
+}
 
 /*
  * Returns the encoding of a binary64 value.
