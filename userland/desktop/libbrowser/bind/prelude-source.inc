@@ -13799,8 +13799,13 @@ static const char prelude_source_47[] =
 	"      blur: 0, brightness: 1, contrast: 1, grayscale: 0, invert: 0, opacity: 1, saturate: 1, sepia: 0, 'hue-rotate': 0\n"
 	"    };\n"
 	"    function parseColor(text) {\n"
-	"      var m = /^rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*(?:,\\s*([\\d.]+)\\s*)?\\)$/.exec(text.trim());\n"
-	"      return m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] } : null;\n"
+	"      var t = text.trim(), m = /^rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*(?:,\\s*([\\d.]+)\\s*)?\\)$/.exec(t), packed;\n"
+	"      if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };\n"
+	"      // A color written in a space of its own (lab(), oklch(), color()) blends as the 8-bit color it draws with.\n"
+	"      if (!/^(?:lab|lch|oklab|oklch|color)\\(/.test(t) || typeof native.cssColor !== 'function') return null;\n"
+	"      packed = native.cssColor(t);\n"
+	"      if (packed === undefined) return null;\n"
+	"      return { r: (packed >>> 16) & 255, g: (packed >>> 8) & 255, b: packed & 255, a: (packed >>> 24) / 255 };\n"
 	"    }\n"
 	"    // The text of a color as the engine writes a computed one (the alpha as the shortest fraction of up to three decimals with its byte).\n"
 	"    function colorText(c) {\n"
@@ -13954,7 +13959,8 @@ static const char prelude_source_47[] =
 	"    var canonCache = new Map();\n"
 	"    // The text the engine serializes for a specified value of a property (a scratch element reads it).\n"
 	"    function canonical(prop, text) {\n"
-	"      var key = prop + '\\n' + text, held = canonCache.get(key), holder, e, v;\n"
+	"      var key = prop + '\\n' + text, held = canonCache.get(key), holder, e, v;\n";
+static const char prelude_source_48[] =
 	"      if (held !== undefined) return held;\n"
 	"      holder = document.body || document.documentElement;\n"
 	"      v = text;\n"
@@ -13966,8 +13972,7 @@ static const char prelude_source_47[] =
 	"        holder.removeChild(e);\n"
 	"      }\n"
 	"      canonCache.set(key, v);\n"
-	"      return v;\n";
-static const char prelude_source_48[] =
+	"      return v;\n"
 	"    }\n"
 	"    function blendText(type, aText, bText, p, prop) {\n"
 	"      var a = parseValue(type, aText), b = parseValue(type, bText), r, chosen;\n"
@@ -14230,12 +14235,12 @@ static const char prelude_source_48[] =
 	"        for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;\n"
 	"        if (index >= 0 && props[0] !== 'none') {\n"
 	"          dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));\n"
-	"          delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));\n"
+	"          delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));\n";
+static const char prelude_source_49[] =
 	"          behavior = nth(cs.getPropertyValue('transition-behavior'), index);\n"
 	"          timing = nth(cs.getPropertyValue('transition-timing-function'), index);\n"
 	"          if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {\n"
-	"            from = last;\n";
-static const char prelude_source_49[] =
+	"            from = last;\n"
 	"            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: now, type: type, discrete: type === 'discrete' };\n"
 	"            current = transitionAt(tr, el, prop, now);\n"
 	"            if (current === null) { delete st.trans[prop]; current = base; }\n"
@@ -14495,15 +14500,15 @@ static const char prelude_source_49[] =
 	"    }\n"
 	"    // The value of a descriptor as the face keeps it, or null when it is not one the descriptor takes.\n"
 	"    function check(name, text) {\n"
-	"      var v = TRIM(text), parts, i, n;\n"
+	"      var v = TRIM(text), parts, i, n;\n";
+static const char prelude_source_50[] =
 	"      if (name === 'unicodeRange') return unicodeRange(v);\n"
 	"      if (!REGEXP_TEST(RULES[name], v)) return null;\n"
 	"      if (name === 'featureSettings') return v;\n"
 	"      v = STRING_TO_LOWER_CASE(v);\n"
 	"      if (name === 'weight') {\n"
 	"        parts = [];\n"
-	"        parts[0] = REGEXP_EXEC(/^\\S+/, v)[0];\n";
-static const char prelude_source_50[] =
+	"        parts[0] = REGEXP_EXEC(/^\\S+/, v)[0];\n"
 	"        parts[1] = REGEXP_EXEC(/\\S+$/, v)[0];\n"
 	"        for (i = 0; i < 2; i++) {\n"
 	"          n = PARSE_FLOAT(parts[i]);\n"
@@ -14849,14 +14854,14 @@ static const char prelude_source_50[] =
 	"    });\n"
 	"    tag(FontFace, 'FontFace');\n"
 	"    def(g, 'FontFace', FontFace);\n"
-	"    // The event a set fires as its fonts load: fontfaces are the settled faces (sheet and script) it tells of.\n"
+	"    // The event a set fires as its fonts load: fontfaces are the settled faces (sheet and script) it tells of.\n";
+static const char prelude_source_51[] =
 	"    var OBJECT_FREEZE = Object.freeze, EVENT_FACES = new SAFE_WEAK_MAP();\n"
 	"    function append(list, value) {\n"
 	"      REFLECT_DEFINE_PROPERTY(list, list.length, { __proto__: null, value: value, writable: true, enumerable: true, configurable: true });\n"
 	"    }\n"
 	"    class FontFaceSetLoadEvent extends SAFE_EVENT {\n"
-	"      constructor(type) {\n";
-static const char prelude_source_51[] =
+	"      constructor(type) {\n"
 	"        var init = arguments[1], faces = [], list, face;\n"
 	"        if (arguments.length < 1)\n"
 	"          throw contextTypeError(\"Failed to construct 'FontFaceSetLoadEvent': \", '1 argument required, but only 0 present.');\n"
@@ -15188,13 +15193,13 @@ static const char prelude_source_51[] =
 	"            for (i = 0; i < list.length; i += 2) append(out, faceOf(list[i], list[i + 1]));\n"
 	"            membersList = setValues(members);\n"
 	"            for (i = 0; i < membersList.length; i++) append(out, membersList[i]);\n"
-	"            return out;\n"
+	"            return out;\n";
+static const char prelude_source_52[] =
 	"          };\n"
 	"          // Returns the FontFace objects matching a document.fonts.load() query.\n"
 	"          var matchedFaces = function (f, t) {\n"
 	"            var list = sync(), ids = fontsMatching(doc, f, t), states, out = [], mList = null, i, j, id, mFace, rec;\n"
-	"            if (ids.length === 0) return out;\n";
-static const char prelude_source_52[] =
+	"            if (ids.length === 0) return out;\n"
 	"            states = new SAFE_MAP();\n"
 	"            for (i = 0; i < list.length; i += 2) MAP_SET(states, list[i], list[i + 1]);\n"
 	"            for (i = 0; i < ids.length; i++) {\n"
@@ -15504,12 +15509,12 @@ static const char prelude_source_52[] =
 	"    ALLOWED_ROOTS = function (options, name, type) {\n"
 	"      var allowed = new SAFE_SET(), roots, root;\n"
 	"      if (options === undefined || options === null) return allowed;\n"
-	"      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(name + \"The provided value is not of type '\" + type + \"'.\");\n"
+	"      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(name + \"The provided value is not of type '\" + type + \"'.\");\n";
+static const char prelude_source_53[] =
 	"      roots = options.shadowRoots;\n"
 	"      if (roots === undefined) return allowed;\n"
 	"      if (roots === null || (typeof roots !== 'object' && typeof roots !== 'function')) throw new TypeError(name + 'The provided value cannot be converted to a sequence.');\n"
-	"      for (root of roots) {\n";
-static const char prelude_source_53[] =
+	"      for (root of roots) {\n"
 	"        if (!isShadowRoot(root)) throw new TypeError(name + \"Failed to convert value to 'ShadowRoot'.\");\n"
 	"        for (; isShadowRoot(root); root = ROOT(SHADOW_HOST(root))) SET_ADD(allowed, root);\n"
 	"      }\n"
@@ -15743,12 +15748,12 @@ static const char prelude_source_53[] =
 	"      if (!holdsNode(st, START_NODE(range)) || live(st)) return;\n"
 	"      set(st, range, false);\n"
 	"    });\n"
-	"    function empty(sel) { var st = state(sel); if (live(st)) set(st, null, false); }\n"
+	"    function empty(sel) { var st = state(sel); if (live(st)) set(st, null, false); }\n";
+static const char prelude_source_54[] =
 	"    def(Selection.prototype, 'removeAllRanges', function removeAllRanges() { empty(this); });\n"
 	"    def(Selection.prototype, 'empty', function empty_() { empty(this); });\n"
 	"    function collapse(sel, node, off) {\n"
-	"      var st = state(sel), r;\n";
-static const char prelude_source_54[] =
+	"      var st = state(sel), r;\n"
 	"      if (node === null || node === undefined) { empty(sel); return; }\n"
 	"      r = point(st, node, offset(off));\n"
 	"      if (holdsNode(st, node)) set(st, r, false);\n"
@@ -16003,12 +16008,12 @@ static const char prelude_source_54[] =
 	"    })();\n"
 	"\n"
 	"  // ---- getHTML() of Element and ShadowRoot: their children's markup, with the shadow trees asked for as declarative shadow roots\n"
-	"  (function () {\n"
+	"  (function () {\n";
+static const char prelude_source_55[] =
 	"    if (typeof native.getHTML !== 'function') return;\n"
 	"    function serialize(node, name, options) {\n"
 	"      var list = [node, false], given, root;\n"
-	"      if (options !== undefined && options !== null) {\n";
-static const char prelude_source_55[] =
+	"      if (options !== undefined && options !== null) {\n"
 	"        if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(\"Failed to execute 'getHTML' on '\" + name + \"': The provided value is not of type 'GetHTMLOptions'.\");\n"
 	"        list[1] = !!options.serializableShadowRoots;\n"
 	"        given = options.shadowRoots;\n"
@@ -16289,14 +16294,14 @@ static const char prelude_source_55[] =
 	"  function closeWatch(cancel, action, enabled, valid) {\n"
 	"    var watcher = { __proto__: null, cancel: cancel, action: action, enabled: enabled, valid: valid, active: true, running: false }, group;\n"
 	"    closeNoteActivation();\n"
-	"    closePrune();\n"
+	"    closePrune();\n";
+static const char prelude_source_56[] =
 	"    if (closeGroups.length < closeAllowed) {\n"
 	"      closeGroups[closeGroups.length] = [watcher];\n"
 	"    } else {\n"
 	"      group = closeGroups[closeGroups.length - 1];\n"
 	"      group[group.length] = watcher;\n"
-	"    }\n";
-static const char prelude_source_56[] =
+	"    }\n"
 	"    closeNextActivationAllows = true;\n"
 	"    closeSync();\n"
 	"    return watcher;\n"
@@ -16596,12 +16601,12 @@ static const char prelude_source_56[] =
 	"      id = ELEMENT_GET_ATTRIBUTE(invoker, name);\n"
 	"      // An element set as the target holds until the attribute it left empty is changed or removed.\n"
 	"      if (ref !== undefined && id === '') return ref && NODE_ROOT(ref) === NODE_ROOT(invoker) ? ref : null;\n"
-	"      if (ref !== undefined) WEAK_MAP_DELETE(map, invoker);\n"
+	"      if (ref !== undefined) WEAK_MAP_DELETE(map, invoker);\n";
+static const char prelude_source_57[] =
 	"      if (id === null || id === '') return null;\n"
 	"      root = NODE_ROOT(invoker);\n"
 	"      return root && typeof root.getElementById === 'function' ? root.getElementById(id) : null;\n"
-	"    }\n";
-static const char prelude_source_57[] =
+	"    }\n"
 	"    function targetOf(invoker) { return associated(invoker, 'popovertarget', TARGET_ELEM); }\n"
 	"    function commandTargetOf(invoker) { return associated(invoker, 'commandfor', COMMAND_ELEM); }\n"
 	"    // The command a button's command attribute names: a custom one (--name) as written, a known one in lower case, else ''.\n"
@@ -16905,10 +16910,10 @@ static const char prelude_source_57[] =
 	"        default: return false;\n"
 	"      }\n"
 	"    }\n"
-	"    function positional(e) { return numeric(e) || usesPosition(e); }\n"
-	"    // //name is descendant-or-self::node()/child::name; when no predicate is positional it is the one step descendant::name.\n"
-	"    function fuse(steps) {\n";
+	"    function positional(e) { return numeric(e) || usesPosition(e); }\n";
 static const char prelude_source_58[] =
+	"    // //name is descendant-or-self::node()/child::name; when no predicate is positional it is the one step descendant::name.\n"
+	"    function fuse(steps) {\n"
 	"      var out = [], i, k, a, b, ok;\n"
 	"      for (i = 0; i < steps.length; i++) {\n"
 	"        a = steps[i];\n"
@@ -17294,9 +17299,9 @@ static const char prelude_source_58[] =
 	"          set = a.length ? nodeSetArg(arg(0)) : [ctx.node];\n"
 	"          if (!set.length) return '';\n"
 	"          s = set[0];\n"
-	"          if (e.name === 'local-name') return s.nodeType === 7 ? s.target : (s.nodeType === 1 || s.nodeType === 2 ? s.localName : '');\n"
-	"          if (s.nodeType === 7) return s.target;\n";
+	"          if (e.name === 'local-name') return s.nodeType === 7 ? s.target : (s.nodeType === 1 || s.nodeType === 2 ? s.localName : '');\n";
 static const char prelude_source_59[] =
+	"          if (s.nodeType === 7) return s.target;\n"
 	"          if (s.nodeType === 1) return ctx.shared.html && s.namespaceURI === HTML_NS ? s.nodeName.toLowerCase() : s.nodeName;\n"
 	"          return s.nodeType === 2 ? s.name : '';\n"
 	"      }\n"
