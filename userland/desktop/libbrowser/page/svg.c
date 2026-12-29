@@ -106,6 +106,9 @@
 /* Sub-scanlines of one pixel row. */
 #define SVG_SUBLINES		5
 
+/* The largest size a text's font is selected at (a larger text's outlines are that font's scaled up). */
+#define SVG_FONT_MAX		400.0f
+
 /* The deepest element nesting drawn. */
 #define SVG_DEPTH		64
 
@@ -512,6 +515,8 @@ struct svg_run {
 	int placed;
 	/* Set when the search also gives the element's matrices, whether or not it is drawn (page_svg_geometry). */
 	int matrices;
+	/* Where the search records the characters of the text it looks for (page_svg_geometry), or NULL. */
+	struct bind_svg_chars *chars;
 };
 
 struct svg_canvas;
@@ -905,6 +910,16 @@ static int svg_use_circular(const struct svg_run *run, const struct dom_element 
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
 struct svg_text;
+struct svg_text_lists;
+static int svg_text_list_read(const struct dom_element *element, const char *name, int rotate, float font_size, struct wb_vector *values);
+static int svg_text_lists_enter(struct svg_text *text, const struct dom_element *element, float font_size, struct svg_text_lists *lists);
+static void svg_text_lists_leave(struct svg_text *text, struct svg_text_lists *lists);
+static int svg_text_list_find(const struct svg_text *text, int which, float *value);
+static int svg_text_step(struct svg_text *text, const struct svg_style *style);
+static int svg_text_chunk_begin(struct svg_text *text, int anchor, float x);
+static int svg_text_record(struct svg_text *text, size_t units, float advance, float ascent, float descent);
+static void svg_text_turn(const struct svg_text *text, struct svg_matrix *around);
+static int svg_text_glyph_place(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, const struct text_metrics *vertical, float size, uint32_t code_point, const struct text_glyph *glyph, float advance, const struct svg_matrix *around);
 static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -1112,7 +1127,8 @@ page_svg_geometry(
 	int width,
 	int height,
 	const struct dom_element *element,
-	struct page_svg_place *place)
+	struct page_svg_place *place,
+	struct bind_svg_chars *chars)
 {
 	struct svg_run hit;
 	float device_scale;
@@ -1124,6 +1140,7 @@ page_svg_geometry(
 	hit.find = element;
 	hit.place = place;
 	hit.matrices = 1;
+	hit.chars = chars;
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
 	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return 0;
@@ -2256,6 +2273,12 @@ svg_find_place(
 		memcpy(run->place->box, box, sizeof(box));
 		if (gone)
 			memset(run->place->box, 0, sizeof(run->place->box));
+		/* An element that is not shown has no characters either. */
+		if (gone && run->chars != NULL) {
+			run->chars->count = 0U;
+			run->chars->first = 0U;
+			run->chars->last = 0U;
+		}
 		if (drawn)
 			run->placed = 1;
 	}
@@ -2804,14 +2827,36 @@ struct svg_glyphs {
 	unsigned contour_capacity;
 };
 
-/* The chunks (runs of characters that an absolute x or y starts) of a text that are anchored on their own; later chunks use the last one's. */
-#define SVG_TEXT_CHUNKS 64
+/* The lists an element of a text gives its characters. */
+enum { SVG_TEXT_X, SVG_TEXT_Y, SVG_TEXT_DX, SVG_TEXT_DY, SVG_TEXT_ROTATE, SVG_TEXT_LISTS };
 
-/* A <text> being laid out: the pen in its user space, a collapsed space waiting for the next character, and whether only the pen moves. */
+/* An element's lists: the values of each, the number of its first character in the text, and the element around it. */
+struct svg_text_lists {
+	struct wb_vector values[SVG_TEXT_LISTS];
+	size_t first;
+	const struct svg_text_lists *outer;
+};
+
+/* One chunk of a text (the characters from one given an x or y to the next): where it starts, how wide it is, and how it is anchored. */
+struct svg_text_chunk {
+	float start;
+	float width;
+	int anchor;
+};
+
+/*
+ * A <text> being laid out: the pen in its user space, a collapsed space
+ * waiting for the next character, the lists of the elements it is in, the
+ * number of the next character, its turn in degrees, the chunks and how many
+ * have started, and whether only the pen moves.  matrix places the character
+ * being drawn (turned about its origin); base is the text's own, which its
+ * paints are measured in.
+ */
 struct svg_text {
 	struct svg_canvas *canvas;
 	struct svg_run *run;
 	const struct svg_matrix *matrix;
+	const struct svg_matrix *base;
 	struct svg_glyphs glyphs;
 	float x;
 	float y;
@@ -2824,17 +2869,16 @@ struct svg_text {
 	int box_mode;
 	float box_bounds[4];
 	int box_has;
-	unsigned chunk;
-	float chunk_start[SVG_TEXT_CHUNKS];
-	float chunk_width[SVG_TEXT_CHUNKS];
-	int chunk_anchor[SVG_TEXT_CHUNKS];
+	struct wb_vector chunks;
+	size_t chunk;
+	const struct svg_text_lists *lists;
+	size_t index;
+	float turn;
+	/* Where a box records its characters, or NULL; spill is set when a space held on leaving the element asked for is its. */
+	struct bind_svg_chars *chars;
+	int spill;
 };
 
-/*
- * Reads the first length of an attribute's list (x, y, dx, dy); 0 when it has
- * none, or when any length of the list is not valid (the list is then
- * ignored).
- */
 /*
  * Reads one length of a text's list at the cursor and moves past it: a number
  * with a unit as svg_length takes, or a percentage of the viewport's width
@@ -2864,61 +2908,239 @@ svg_text_length(
 	return 1;
 }
 
+/*
+ * Reads every value of an attribute's list (x, y, dx, dy, or rotate, which
+ * takes numbers alone) into values, floats; a list with a value that cannot
+ * be read is left empty, as no list.  Returns 0 or ENOMEM.
+ */
 static int
-svg_text_number(
+svg_text_list_read(
 	const struct dom_element *element,
 	const char *name,
+	int rotate,
 	float font_size,
-	float *value)
+	struct wb_vector *values)
 {
 	struct wb_buffer buffer;
 	const char *text;
-	float first;
-	float rest;
-	int found;
+	const char *after;
+	float value;
+	int good;
+	int error;
 
-	found = 0;
+	/* No attribute, no values. */
+	error = 0;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, name, &buffer);
-	if (text != NULL && svg_text_length(&text, name, font_size, &first)) {
-		found = 1;
-		svg_skip(&text);
-		while (found && *text != '\0') {
-			found = svg_text_length(&text, name, font_size, &rest);
-			svg_skip(&text);
+
+	/* One value after the other, each followed by white space, a comma or the end. */
+	while (text != NULL) {
+		if (rotate) {
+			good = svg_number(&text, &value);
+			if (good) {
+				after = strchr(" \t\n\f\r,", *text);
+				if (after == NULL)
+					good = 0;
+			}
+		} else {
+			good = svg_text_length(&text, name, font_size, &value);
 		}
-		if (found)
-			*value = first;
+		if (!good) {
+			wb_vector_clear(values);
+			break;
+		}
+		error = wb_vector_push(values, &value);
+		if (error != 0)
+			break;
+		svg_skip(&text);
+		if (*text == '\0')
+			break;
 	}
 	wb_buffer_release(&buffer);
-	return found;
+	return error;
 }
 
 /*
- * Starts a chunk of a text at the pen's new x: the measuring pass closes the
- * chunk before it (its width is what the anchor shifts by) and opens this
- * one; the drawing pass takes this chunk's shift.
+ * Makes an element's lists the innermost ones of a text, its first character
+ * being the next one (after a space still held, which is the outer
+ * element's).  svg_text_lists_leave takes them out again, after a failure
+ * too.  Returns 0 or ENOMEM.
  */
+static int
+svg_text_lists_enter(
+	struct svg_text *text,
+	const struct dom_element *element,
+	float font_size,
+	struct svg_text_lists *lists)
+{
+	static const char *const names[SVG_TEXT_LISTS] = { "x", "y", "dx", "dy", "rotate" };
+	int which;
+	int error;
+
+	/* The lists, inside the ones of the element around. */
+	for (which = 0; which < SVG_TEXT_LISTS; which++)
+		wb_vector_init(&lists->values[which], sizeof(float));
+	lists->first = text->index;
+	if (text->space)
+		lists->first++;
+	lists->outer = text->lists;
+	text->lists = lists;
+
+	/* Their values. */
+	for (which = 0; which < SVG_TEXT_LISTS; which++) {
+		error = svg_text_list_read(element, names[which], which == SVG_TEXT_ROTATE, font_size, &lists->values[which]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the lists are the innermost ones. */
+	return 0;
+}
+
+/* Takes an element's lists out of a text again. */
 static void
-svg_text_chunk(
+svg_text_lists_leave(
+	struct svg_text *text,
+	struct svg_text_lists *lists)
+{
+	int which;
+
+	/* The outer element's lists are the innermost ones again. */
+	text->lists = lists->outer;
+	for (which = 0; which < SVG_TEXT_LISTS; which++)
+		wb_vector_release(&lists->values[which]);
+}
+
+/*
+ * Finds the value a list gives the next character: the innermost element's
+ * that reaches it, numbered from that element's first character; the last
+ * angle of a rotate goes on for the characters after it.  Returns 0 when no
+ * list has one.
+ */
+static int
+svg_text_list_find(
+	const struct svg_text *text,
+	int which,
+	float *value)
+{
+	const struct svg_text_lists *lists;
+	const float *found;
+	size_t count;
+	size_t at;
+
+	/* From the innermost element outward. */
+	for (lists = text->lists; lists != NULL; lists = lists->outer) {
+		if (text->index < lists->first)
+			continue;
+		at = text->index - lists->first;
+		count = lists->values[which].count;
+		if (which == SVG_TEXT_ROTATE && count != 0U && at >= count)
+			at = count - 1U;
+		if (at < count) {
+			found = wb_vector_at(&lists->values[which], at);
+			*value = *found;
+			return 1;
+		}
+	}
+
+	/* No list has a value for it. */
+	return 0;
+}
+
+/*
+ * Puts the pen where the lists place the next character, and reads its turn: a
+ * character given an x or a y, and the first one, start a chunk.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+svg_text_step(
+	struct svg_text *text,
+	const struct svg_style *style)
+{
+	float value;
+	float x;
+	int absolute_x;
+	int absolute_y;
+	int found;
+	int error;
+
+	/* An absolute x and y, then the moves. */
+	x = text->x;
+	absolute_x = svg_text_list_find(text, SVG_TEXT_X, &value);
+	if (absolute_x)
+		x = value;
+	absolute_y = svg_text_list_find(text, SVG_TEXT_Y, &value);
+	if (absolute_y)
+		text->y = value;
+	found = svg_text_list_find(text, SVG_TEXT_DX, &value);
+	if (found)
+		x += value;
+	found = svg_text_list_find(text, SVG_TEXT_DY, &value);
+	if (found)
+		text->y += value;
+
+	/* A new chunk, measured up to the pen before it moves. */
+	if (absolute_x || absolute_y || text->chunk == 0U) {
+		error = svg_text_chunk_begin(text, style->anchor, x);
+		if (error != 0)
+			return error;
+	}
+	text->x = x;
+
+	/* The character's turn. */
+	text->turn = 0.0f;
+	found = svg_text_list_find(text, SVG_TEXT_ROTATE, &value);
+	if (found)
+		text->turn = value;
+
+	/* Succeeded: the pen is at the character. */
+	return 0;
+}
+
+/*
+ * Starts a chunk of a text at x: the measuring pass closes the chunk before it
+ * at the pen (its width is what the anchor shifts by) and adds this one; the
+ * drawing pass takes this chunk's shift, none when nothing was measured.
+ * Returns 0 or ENOMEM.
+ */
+static int
+svg_text_chunk_begin(
 	struct svg_text *text,
 	int anchor,
 	float x)
 {
-	unsigned index;
+	struct svg_text_chunk *measured;
+	struct svg_text_chunk chunk;
+	int error;
 
-	if (text->measure && text->chunk < SVG_TEXT_CHUNKS)
-		text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
-	text->chunk++;
-	index = text->chunk < SVG_TEXT_CHUNKS ? text->chunk : SVG_TEXT_CHUNKS - 1U;
+	/* The measuring pass records the chunk; the drawing pass takes its shift. */
 	if (text->measure) {
-		if (text->chunk < SVG_TEXT_CHUNKS) {
-			text->chunk_start[index] = x;
-			text->chunk_anchor[index] = anchor;
+		/* The chunk before ends at the pen. */
+		if (text->chunk > 0U) {
+			measured = wb_vector_at(&text->chunks, text->chunk - 1U);
+			measured->width = text->x - measured->start;
 		}
-		return;
+		chunk.start = x;
+		chunk.width = 0.0f;
+		chunk.anchor = anchor;
+		error = wb_vector_push(&text->chunks, &chunk);
+		if (error != 0)
+			return error;
+	} else {
+		/* Its anchor moves it back by half or the whole of its width. */
+		text->shift = 0.0f;
+		if (text->chunk < text->chunks.count) {
+			measured = wb_vector_at(&text->chunks, text->chunk);
+			if (measured->anchor == 1)
+				text->shift = -measured->width * 0.5f;
+			else if (measured->anchor == 2)
+				text->shift = -measured->width;
+		}
 	}
-	text->shift = -text->chunk_width[index] * (text->chunk_anchor[index] == 1 ? 0.5f : (text->chunk_anchor[index] == 2 ? 1.0f : 0.0f));
+	text->chunk++;
+
+	/* Succeeded: the chunk has started. */
+	return 0;
 }
 
 /* Reads a glyph's outline into the scratch, growing it when the glyph needs more.  Returns 0, ENOMEM, or an error for a glyph without an outline. */
@@ -3149,7 +3371,7 @@ svg_text_color_glyph(
 	if (shape->count >= 2U) {
 		filled = *style;
 		filled.rule = SVG_NONZERO;
-		error = svg_paint_shape(text->canvas, element, shape, text->matrix, &filled);
+		error = svg_paint_shape(text->canvas, element, shape, text->base, &filled);
 		shape->count = 0U;
 		if (error != 0)
 			return error;
@@ -3234,10 +3456,8 @@ svg_text_color_glyph(
 }
 
 /*
- * Places one character at the pen and moves the pen by its advance: its
- * outline goes into the shape, or for a hit test its cell (the advance
- * across, the font's ascent and descent up and down), which is what a
- * point on text hits.
+ * Places one character at the pen, turned about its origin when the lists turn
+ * it, and moves the pen by its advance, which a turn leaves as it is.
  */
 static int
 svg_text_glyph(
@@ -3248,18 +3468,170 @@ svg_text_glyph(
 	const struct text_font *font,
 	const struct text_metrics *vertical,
 	float size,
-	uint32_t code_point)
+	uint32_t code_point,
+	size_t units)
+{
+	struct text_system *system;
+	struct text_glyph glyph;
+	struct svg_matrix around;
+	struct svg_matrix turned;
+	const struct svg_matrix *turn;
+	float advance;
+	float scale;
+	int error;
+
+	/* The advance, at the font's size scaled to the text's. */
+	system = text->run->text;
+	error = text_glyph(system, font, code_point, 0, &glyph);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	advance = (float)glyph.advance_units / 64.0f * size / font->size;
+	if (text->measure) {
+		text->x += advance;
+		return 0;
+	}
+
+	/* A box that records its characters keeps this one where the pen is. */
+	if (text->chars != NULL) {
+		scale = size / font->size;
+		error = svg_text_record(text, units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
+		if (error != 0)
+			return error;
+	}
+
+	/* A turned character is placed through the turn, then the text's matrix (a box has none). */
+	turn = NULL;
+	if (text->turn != 0.0f) {
+		svg_text_turn(text, &around);
+		turn = &around;
+		if (text->base != NULL) {
+			svg_matrix_multiply(&turned, text->base, &around);
+			text->matrix = &turned;
+		}
+	}
+	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, code_point, &glyph, advance, turn);
+	text->matrix = text->base;
+	text->x += advance;
+	return error;
+}
+
+/*
+ * Records a character for script: units entries (its UTF-16 units) of the
+ * same place, the first of them the lead.  A glyph of no units, left over
+ * from the characters before it, widens the last of them.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+svg_text_record(
+	struct svg_text *text,
+	size_t units,
+	float advance,
+	float ascent,
+	float descent)
+{
+	struct bind_svg_chars *chars;
+	struct bind_svg_char *items;
+	struct bind_svg_char entry;
+	size_t capacity;
+	size_t index;
+
+	/* A glyph of no characters moves the pen further over the one before. */
+	chars = text->chars;
+	if (units == 0U) {
+		for (index = chars->count; index > 0U; index--) {
+			chars->items[index - 1U].advance += advance;
+			if (chars->items[index - 1U].lead)
+				break;
+		}
+		return 0;
+	}
+
+	/* The array grows to hold them, twice as large each time. */
+	while (units > chars->capacity - chars->count) {
+		capacity = chars->capacity * 2U;
+		if (capacity == 0U)
+			capacity = 64U;
+		if (capacity > SIZE_MAX / sizeof(*items))
+			return ENOMEM;
+		items = realloc(chars->items, capacity * sizeof(*items));
+		if (items == NULL)
+			return ENOMEM;
+		chars->items = items;
+		chars->capacity = capacity;
+	}
+
+	/* One entry for each unit, at the pen before it moves. */
+	entry.x = text->x + text->shift;
+	entry.y = text->y;
+	entry.advance = advance;
+	entry.ascent = ascent;
+	entry.descent = descent;
+	entry.drop = text->drop;
+	entry.turn = text->turn;
+	entry.lead = 1;
+	for (index = 0; index < units; index++) {
+		chars->items[chars->count++] = entry;
+		entry.lead = 0;
+	}
+
+	/* Succeeded: the character is recorded. */
+	return 0;
+}
+
+/* Gives the turn of the next character: about its origin on the baseline, before the baseline is moved. */
+static void
+svg_text_turn(
+	const struct svg_text *text,
+	struct svg_matrix *around)
+{
+	float radians;
+	float cosine;
+	float sine;
+	float x;
+	float y;
+
+	/* Moves the origin to zero, turns, and moves it back. */
+	x = text->x + text->shift;
+	y = text->y;
+	radians = text->turn * 3.14159265f / 180.0f;
+	cosine = cosf(radians);
+	sine = sinf(radians);
+	around->a = cosine;
+	around->b = sine;
+	around->c = -sine;
+	around->d = cosine;
+	around->e = x - cosine * x + sine * y;
+	around->f = y - sine * x - cosine * y;
+}
+
+/*
+ * Puts one character's mark at the pen: its cell in the box, for a box (around
+ * turns it, NULL for none); else its outline or its picture into the drawing
+ * through text->matrix, or for a hit test its cell (the advance across, the
+ * font's ascent and descent up and down), which is what a point on text hits.
+ */
+static int
+svg_text_glyph_place(
+	struct svg_text *text,
+	const struct dom_element *element,
+	const struct svg_style *style,
+	struct svg_shape *shape,
+	const struct text_font *font,
+	const struct text_metrics *vertical,
+	float size,
+	uint32_t code_point,
+	const struct text_glyph *glyph,
+	float advance,
+	const struct svg_matrix *around)
 {
 	struct truetype_glyph_outline outline;
 	struct text_system *system;
-	struct text_glyph glyph;
 	size_t begin;
 	unsigned units_per_em;
 	unsigned contour;
 	unsigned from;
 	float place[3];
 	float rect[4];
-	float advance;
 	float ascent;
 	float descent;
 	float scale;
@@ -3274,16 +3646,8 @@ svg_text_glyph(
 	int hidden;
 	int error;
 
-	/* The advance, at the font's size scaled to the text's. */
+	/* The fonts, for the glyph's picture or outline. */
 	system = text->run->text;
-	error = text_glyph(system, font, code_point, 0, &glyph);
-	if (error != 0)
-		return error == ENOMEM ? ENOMEM : 0;
-	advance = (float)glyph.advance_units / 64.0f * size / font->size;
-	if (text->measure) {
-		text->x += advance;
-		return 0;
-	}
 
 	/* Bounding box collection: unions each character's cell and ink overhang in user space. */
 	if (text->box_mode) {
@@ -3294,12 +3658,12 @@ svg_text_glyph(
 		right = advance;
 		top = -ascent;
 		bottom = descent;
-		if (glyph.width > 0 && glyph.height > 0) {
+		if (glyph->width > 0 && glyph->height > 0) {
 			/* Coverage bitmaps carry one extra stride column; color bitmaps use exact pixel width. */
-			ink_left = (float)glyph.left * scale;
-			ink_right = (float)(glyph.left + glyph.width - (glyph.colored ? 0 : 1)) * scale;
-			ink_top = -(float)glyph.top * scale;
-			ink_bottom = (float)(glyph.height - glyph.top) * scale;
+			ink_left = (float)glyph->left * scale;
+			ink_right = (float)(glyph->left + glyph->width - (glyph->colored ? 0 : 1)) * scale;
+			ink_top = -(float)glyph->top * scale;
+			ink_bottom = (float)(glyph->height - glyph->top) * scale;
 			if (ink_left < left)
 				left = ink_left;
 			if (ink_right > right)
@@ -3313,8 +3677,7 @@ svg_text_glyph(
 		rect[1] = text->y + text->drop + top;
 		rect[2] = right - left;
 		rect[3] = bottom - top;
-		svg_bounds_union(text->box_bounds, &text->box_has, rect);
-		text->x += advance;
+		svg_bounds_transform(text->box_bounds, &text->box_has, rect, around);
 		return 0;
 	}
 
@@ -3326,23 +3689,19 @@ svg_text_glyph(
 		error = svg_shape_rect(shape, text->matrix, text->x + text->shift, text->y + text->drop - ascent, advance, ascent + descent, 0.0f, 0.0f);
 		if (error == 0 && begin < shape->count)
 			shape->points[begin].closed = 1;
-		text->x += advance;
 		return error;
 	}
 
 	/* A character whose web font is loading in its block period takes its place without showing. */
 	hidden = 0;
-	if (glyph.waiting != 0)
-		hidden = text_glyph_hidden(system, &glyph);
-	if (hidden) {
-		text->x += advance;
+	if (glyph->waiting != 0)
+		hidden = text_glyph_hidden(system, glyph);
+	if (hidden)
 		return 0;
-	}
 
 	/* Color bitmap glyphs (such as color emoji) composite as bitmaps instead of vector outlines. */
-	if (glyph.colored) {
+	if (glyph->colored) {
 		error = svg_text_color_glyph(text, element, style, shape, font, size, code_point);
-		text->x += advance;
 		return error;
 	}
 
@@ -3363,7 +3722,6 @@ svg_text_glyph(
 			from = outline.contour_ends[contour] + 1U;
 		}
 	}
-	text->x += advance;
 	return error == ENOMEM ? ENOMEM : 0;
 }
 
@@ -3452,12 +3810,16 @@ svg_text_font(
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
 	uint64_t serial;
+	float size;
 	int language;
 	int count;
 	int index;
 
 	/* The default face of the style's size and weight. */
-	text_select_font(run->text, style->monospace, style->font_size, style->font_weight, font);
+	size = style->font_size;
+	if (size > SVG_FONT_MAX)
+		size = SVG_FONT_MAX;
+	text_select_font(run->text, style->monospace, size, style->font_weight, font);
 
 	/* The language picks the forms of the kanji: the computed style's (it inherits from the page), else the picture's own. */
 	language = style->language;
@@ -3485,15 +3847,16 @@ svg_text_font(
 
 /*
  * Writes the characters a text node draws into units (UTF-16, room for one
- * unit more than the node has), its white space collapsed as the text's: a
- * run of spaces is one, written only before a character that follows it,
- * unless xml:space preserves each space (and makes newlines and tabs
- * spaces).  Returns the number of units written.
+ * unit more than the node has), its white space collapsed as the text's:
+ * newlines and tabs are spaces, and a run of spaces is one, written only
+ * before a character that follows it, unless preserve keeps each space.
+ * Returns the number of units written.
  */
 static size_t
 svg_text_collapse(
 	struct svg_text *text,
 	const struct wb_units *data,
+	int preserve,
 	uint16_t *units)
 {
 	uint32_t code_point;
@@ -3505,11 +3868,9 @@ svg_text_collapse(
 	count = 0;
 	for (index = 0; index < data->length; index += used) {
 		used = wb_utf16_decode(data->data + index, data->length - index, &code_point);
-		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
+		if (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U)
 			code_point = 0x20U;
-		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
-			continue;
-		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
+		if (!preserve && code_point == 0x20U) {
 			text->space = text->started;
 			continue;
 		}
@@ -3529,10 +3890,11 @@ svg_text_collapse(
 /*
  * Lays out the characters of a text node with an element's style (the
  * element the text is in: a <text>, <tspan> or <a>), and draws them with its
- * paints.  White space is collapsed as XML's default space handling does:
- * newlines go, tabs are spaces, spaces in a row are one, and those at the
- * start and the end of the whole text go.  The characters left are drawn by
- * the glyphs a walk over them gives (a ligature of the font's one glyph).
+ * paints.  White space is collapsed: newlines and tabs are spaces, spaces in
+ * a row are one, and those at the start and the end of the whole text go,
+ * unless xml:space or CSS white-space preserves them.  The characters left are
+ * drawn by the glyphs a walk over them gives (a ligature of the font's one
+ * glyph).
  */
 static int
 svg_text_chars(
@@ -3550,6 +3912,8 @@ svg_text_chars(
 	struct text_system *system;
 	uint16_t *units;
 	size_t count;
+	size_t at;
+	int preserve;
 	int more;
 	int error;
 
@@ -3574,7 +3938,13 @@ svg_text_chars(
 	units = malloc((data->length + 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
-	count = svg_text_collapse(text, data, units);
+	preserve = text->preserve;
+	if (style->css != NULL &&
+	    (style->css->white_space == CSS_WHITE_SPACE_PRE ||
+	     style->css->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	     style->css->white_space == CSS_WHITE_SPACE_BREAK_SPACES))
+		preserve = 1;
+	count = svg_text_collapse(text, data, preserve, units);
 
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
@@ -3584,7 +3954,19 @@ svg_text_chars(
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)
 			break;
-		error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point);
+
+		/* A glyph of characters is placed by the lists; one left over from them follows the pen. */
+		if (shaped.units > 0U)
+			error = svg_text_step(text, style);
+		if (error == 0)
+			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point, shaped.units);
+
+		/* The characters it covers, a surrogate pair as one. */
+		for (at = shaped.offset; at < shaped.offset + shaped.units; at++) {
+			if (at > 0U && units[at] >= 0xdc00U && units[at] <= 0xdfffU && units[at - 1U] >= 0xd800U && units[at - 1U] <= 0xdbffU)
+				continue;
+			text->index++;
+		}
 	}
 
 	/* Drawn with the element's paints. */
@@ -3611,11 +3993,13 @@ svg_text_children(
 	const struct css_style *computed;
 	struct css_style *copy;
 	struct svg_style own;
-	float value;
-	float x;
-	int absolute;
+	struct svg_text_lists lists;
+	size_t begin;
 	int preserve;
 	int hidden;
+	int tspan;
+	int reading;
+	int held;
 	int error;
 
 	if (depth > SVG_DEPTH)
@@ -3644,7 +4028,7 @@ svg_text_children(
 		if (inner->ns != DOM_NS_SVG || !(svg_name_is(inner, "tspan") || svg_name_is(inner, "a")))
 			continue;
 
-		/* Its style over the text's; its position, absolute or moved from the pen. */
+		/* Its style over the text's. */
 		own = *style;
 		hidden = 0;
 		svg_style_read(inner, &own, &hidden, 0);
@@ -3659,31 +4043,36 @@ svg_text_children(
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
 		if (own.baseline == SVG_BASELINE_AUTO)
 			own.baseline = style->baseline;
-		x = text->x;
-		absolute = 0;
-		if (svg_text_number(inner, "x", own.font_size, &value)) {
-			x = value;
-			absolute = 1;
+		/* A tspan's lists place its characters; an <a> has none. */
+		tspan = svg_name_is(inner, "tspan");
+		if (tspan)
+			error = svg_text_lists_enter(text, inner, own.font_size, &lists);
+		/* The element script asks about: its characters are those recorded while it is laid out. */
+		reading = 0;
+		begin = 0U;
+		held = 0;
+		if (text->chars != NULL && !text->measure && inner == text->chars->reader) {
+			reading = 1;
+			begin = text->chars->count;
+			held = text->space;
 		}
-		if (svg_text_number(inner, "y", own.font_size, &value)) {
-			text->y = value;
-			absolute = 1;
+		if (error == 0) {
+			preserve = text->preserve;
+			text->preserve = svg_text_preserve(inner, preserve);
+			error = svg_text_children(text, inner, &own, depth + 1);
+			text->preserve = preserve;
 		}
-		if (svg_text_number(inner, "dx", own.font_size, &value))
-			x += value;
-		if (svg_text_number(inner, "dy", own.font_size, &value))
-			text->y += value;
 
-		/* An absolute position starts a chunk: a space before it belongs to the chunk before. */
-		if (absolute) {
-			text->space = 0;
-			svg_text_chunk(text, own.anchor, x);
+		/* A space held on the way in is the element's before; one held on the way out is this one's, written before the next character. */
+		if (reading) {
+			text->chars->first = begin;
+			text->chars->last = text->chars->count;
+			if (held && text->chars->count > begin)
+				text->chars->first = begin + 1U;
+			text->spill = text->space && (!held || text->chars->count > begin);
 		}
-		text->x = x;
-		preserve = text->preserve;
-		text->preserve = svg_text_preserve(inner, preserve);
-		error = svg_text_children(text, inner, &own, depth + 1);
-		text->preserve = preserve;
+		if (tspan)
+			svg_text_lists_leave(text, &lists);
 		if (error != 0)
 			break;
 	}
@@ -3691,64 +4080,85 @@ svg_text_children(
 	return error;
 }
 
-/* Runs the two-pass layout (anchor measurement and main pass) of a <text> element. */
+/*
+ * Lays out a <text> element: a pass that measures the chunks, when
+ * text-anchor may move one, then the pass that draws, boxes or hits it.
+ * Returns 0 or an errno.
+ */
 static int
 svg_text_layout(
 	struct svg_text *text,
 	const struct dom_element *element,
 	const struct svg_style *style)
 {
-	float x;
-	float y;
-	float value;
+	const struct dom_node *child;
+	struct svg_text_lists lists;
+	struct svg_text_chunk *last;
 	int error;
 
-	/* Reads the starting pen position from x, y, dx, and dy. */
-	x = 0.0f;
-	y = 0.0f;
-	svg_text_number(element, "x", style->font_size, &x);
-	svg_text_number(element, "y", style->font_size, &y);
-	if (svg_text_number(element, "dx", style->font_size, &value))
-		x += value;
-	if (svg_text_number(element, "dy", style->font_size, &value))
-		y += value;
-
-	/* Measures the advance of each chunk when text-anchor shifts the text. */
-	text->x = x;
-	text->y = y;
+	/* The element's lists, and the white space it keeps. */
+	wb_vector_init(&text->chunks, sizeof(struct svg_text_chunk));
 	text->preserve = svg_text_preserve(element, 0);
-	text->chunk_start[0] = x;
-	text->chunk_anchor[0] = style->anchor;
-	if (style->anchor != 0) {
-		text->measure = 1;
-		error = svg_text_children(text, element, style, 0);
-		if (error != 0)
-			return error;
-		if (text->chunk < SVG_TEXT_CHUNKS)
-			text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
+	error = svg_text_lists_enter(text, element, style->font_size, &lists);
+
+	/* An element child may anchor a chunk of its own. */
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT)
+			break;
 	}
 
-	/* Runs the main pass with chunk anchor shifts applied. */
-	text->measure = 0;
-	text->x = x;
-	text->y = y;
-	text->started = 0;
-	text->space = 0;
-	text->chunk = 0;
-	text->shift = -text->chunk_width[0] * (style->anchor == 1 ? 0.5f : (style->anchor == 2 ? 1.0f : 0.0f));
-	error = svg_text_children(text, element, style, 0);
+	/* Measures the advance of each chunk when text-anchor may shift the text. */
+	if (error == 0 && (style->anchor != 0 || child != NULL)) {
+		text->measure = 1;
+		error = svg_text_children(text, element, style, 0);
+		if (error == 0 && text->chunk > 0U) {
+			last = wb_vector_at(&text->chunks, text->chunk - 1U);
+			last->width = text->x - last->start;
+		}
+	}
+
+	/* Runs the main pass from the start again, with the chunks' shifts applied. */
+	if (error == 0) {
+		text->measure = 0;
+		text->x = 0.0f;
+		text->y = 0.0f;
+		text->shift = 0.0f;
+		text->started = 0;
+		text->space = 0;
+		text->chunk = 0U;
+		text->index = 0U;
+		/* Only this pass records; a text laid out again records afresh. */
+		if (text->chars != NULL) {
+			text->chars->count = 0U;
+			text->chars->first = 0U;
+			text->chars->last = 0U;
+		}
+		error = svg_text_children(text, element, style, 0);
+	}
+
+	/* The range of the characters asked for: all of them for the <text>, else its element's with a space of its that came after it. */
+	if (error == 0 && text->chars != NULL) {
+		if (text->chars->reader == element) {
+			text->chars->first = 0U;
+			text->chars->last = text->chars->count;
+		} else if (text->spill && text->chars->count > text->chars->last) {
+			text->chars->last++;
+		}
+	}
+	svg_text_lists_leave(text, &lists);
+	wb_vector_release(&text->chunks);
 	return error;
 }
 
 /*
- * Draws a <text>: its characters from its x and y (the first of each list,
- * moved by the first dx and dy), in the font its style gives, placed along
- * the baseline by text-anchor (the whole text's advance), filled and stroked
- * with its paints.  The baseline is moved by dominant-baseline and
+ * Draws a <text>: its characters in the font its style gives, each placed by
+ * the x, y, dx, dy and rotate lists of the <text> and its <tspan> (else after
+ * the one before), each chunk moved along the baseline by text-anchor, filled
+ * and stroked with its paints.  The baseline is moved by dominant-baseline and
  * alignment-baseline; spaces are kept when xml:space of the <text> or of a
- * <tspan> is "preserve" (a <g>'s is not inherited), and folded otherwise;
- * CDATA sections are text.  Positions per character, text on a path, kerning
- * and shaping are not done; a <tspan> with its own x or y starts there.
+ * <tspan> is "preserve" (a <g>'s is not inherited) or CSS white-space keeps
+ * them, and folded otherwise; CDATA sections are text.  Text on a path,
+ * kerning and shaping are not done.
  */
 static int
 svg_draw_text(
@@ -3772,6 +4182,7 @@ svg_draw_text(
 	text.canvas = canvas;
 	text.run = canvas->run;
 	text.matrix = matrix;
+	text.base = matrix;
 	error = svg_text_layout(&text, element, style);
 	free(text.glyphs.points);
 	free(text.glyphs.ends);
@@ -3800,10 +4211,12 @@ svg_text_box(
 	}
 	run->has_text = 1;
 
-	/* Lays out the text in box-collection mode without skipping unpainted text. */
+	/* Lays out the text in box-collection mode without skipping unpainted text; the text script looks for records its characters. */
 	memset(&text, 0, sizeof(text));
 	text.run = run;
 	text.box_mode = 1;
+	if (run->find == element)
+		text.chars = run->chars;
 	error = svg_text_layout(&text, element, style);
 	free(text.glyphs.points);
 	free(text.glyphs.ends);

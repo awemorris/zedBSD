@@ -247,12 +247,14 @@ drv_usb_uas_transport_recover(struct drv_usb_uas_transport *transport,
 	unsigned stale;
 	size_t actual;
 	size_t sense_length;
+	size_t copy_length;
 	uint64_t now;
 	uint64_t ticks;
 	int error;
 
 	if (transport == NULL || timeout_ms == 0)
 		return EINVAL;
+	transport->recovered_sense_length = 0;
 	if (!transport->stopped || transport->failed_tag == 0 || transport->recovery_attempted)
 		return EIO;
 	if (transport->super_speed)
@@ -314,6 +316,15 @@ drv_usb_uas_transport_recover(struct drv_usb_uas_transport *transport,
 		sense_length = ((size_t)status[14] << 8) | status[15];
 		if (sense_length != actual - 16)
 			return EIO;
+
+		/* Keeps a stale CHECK CONDITION sense even if the abort later fails. */
+		if (status[6] == 2 && sense_length > 0) {
+			copy_length = sense_length;
+			if (copy_length > sizeof(transport->recovered_sense))
+				copy_length = sizeof(transport->recovered_sense);
+			kern_memcpy(transport->recovered_sense, status + 16, copy_length);
+			transport->recovered_sense_length = copy_length;
+		}
 	}
 	return EIO;
 }

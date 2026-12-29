@@ -1047,6 +1047,7 @@ ja_convert_left(
 
 	/* Defaults to the start of a sentence until a prior word is found. */
 	left->lexeme = 0;
+	left->before = 0;
 	left->surface = NULL;
 	left->clause = NULL;
 
@@ -1057,6 +1058,7 @@ ja_convert_left(
 		    core->left.lexeme != 0U &&
 		    core->left.surface[0] != '\0') {
 			left->lexeme = core->left.lexeme;
+			left->before = core->left.before;
 			left->surface = core->left.surface;
 			if (core->left.clause[0] != '\0')
 				left->clause = core->left.clause;
@@ -1139,6 +1141,7 @@ ja_convert_left(
 
 	/* Succeeded: exposes the last word and full clause of the previous segment's chosen candidate. */
 	left->lexeme = words->last_lexeme;
+	left->before = words->before_lexeme;
 	left->surface = candidate + words->last_start;
 	left->clause = candidate;
 }
@@ -1165,6 +1168,7 @@ ja_convert_segment_left(
 
 	/* Defaults to the start of a sentence until a usable word is copied. */
 	left->lexeme = 0;
+	left->before = 0;
 	left->surface = NULL;
 	left->clause = NULL;
 	if (buffer == NULL)
@@ -1216,6 +1220,7 @@ ja_convert_segment_left(
 	memcpy(buffer, candidate, length);
 	buffer[length] = '\0';
 	left->lexeme = words->last_lexeme;
+	left->before = words->before_lexeme;
 	left->surface = buffer + words->last_start;
 	left->clause = buffer;
 }

@@ -2965,8 +2965,12 @@ sheets_resolve_url(
 	size_t lead;
 	int error;
 
-	/* The URL's text against the sheet's location. */
+	/* A -webkit-cross-fade() names two URLs, each resolved here in its turn. */
 	resolving = context;
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return bind_resolve_cross_fade(resolving->page->heap, url, sheets_resolve_url, context, resolved);
+
+	/* The URL's text against the sheet's location. */
 	wb_buffer_init(&text);
 	wb_buffer_init(&location);
 	wb_units_init(&units);

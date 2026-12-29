@@ -86,6 +86,9 @@
 /* The visibility value that hides a box's own painting. */
 #define LIST_VISIBILITY_HIDDEN	1
 
+/* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
+#define LIST_TEXT_PIXELS_MAX	1024.0f
+
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
@@ -525,8 +528,11 @@ static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit 
 static void list_filter_unpainted(const struct layout_box *box, const float scale[2], const float offset[2], layout_unit bounds[4], int *found, int depth);
 static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
 static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
+static void list_group_lengths(struct list_walk *walk, size_t start, const struct layout_box *box, int layered);
 static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
-static int list_program_scale(struct wb_arena *arena, struct paint_item *group, float scale_x, float scale_y);
+static int list_filter_lengths(const struct css_filter *filters, int count);
+static void list_filter_stretch(struct css_filter *filter, float scale_x, float scale_y);
+static int list_item_filters_scale(struct wb_arena *arena, struct paint_item *item, float scale_x, float scale_y);
 static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
@@ -761,6 +767,9 @@ static int list_frame_canvas(const struct paint_frame *frame, layout_unit width,
 static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
     size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
+static int list_text_large(const struct paint_item *item);
+static int list_large_text(struct list_walk *walk, size_t *made);
+static int list_large_text_push(struct list_walk *walk, const struct paint_item *text);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
@@ -825,6 +834,7 @@ paint_build_items(
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
+	size_t large;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -1000,8 +1010,15 @@ paint_build_items(
 	list_frame_slots_check(list);
 	list->url_clips = walk.url_clips;
 
-	/* The cuts are kept unless a background is cut to text (its runs are not painted alone). */
-	if (cuts != NULL && walk.fills == NULL) {
+	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
+	error = list_large_text(&walk, &large);
+	if (error != 0) {
+		paint_release(list);
+		return error;
+	}
+
+	/* The cuts are kept unless a background is cut to text (its runs are not painted alone) or the items have moved. */
+	if (cuts != NULL && walk.fills == NULL && large == 0) {
 		cuts->built = list->items.count;
 		cuts->layers = list_holds_layers(list);
 		list->cuts = cuts;
@@ -3654,12 +3671,12 @@ list_mask_picture(
 		walk->error = error;
 }
 
-/* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
+/* Tells whether a box blends with what is under it (an image of a view transition does, over the other of its pair). */
 static int
 list_box_blends(
 	const struct layout_box *box)
 {
-	return box->parent != NULL && box->style->mix_blend_mode != 0 && !box->vt_tree;
+	return box->parent != NULL && box->style->mix_blend_mode != 0;
 }
 
 /* Tells whether a box is a stacking context (not the root). */
@@ -5780,7 +5797,9 @@ list_fit_prefix(
 	layout_unit cluster;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
+	uint32_t code_point;
 	size_t offset;
 	size_t end;
 	size_t base;
@@ -5797,7 +5816,12 @@ list_fit_prefix(
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
-		cluster = list_pen_clamp(letter);
+		after = 0;
+		if (letter != 0) {
+			(void)wb_utf16_decode(fragment->text + offset, fragment->length - offset, &code_point);
+			after = layout_letter_after(letter, code_point);
+		}
+		cluster = list_pen_clamp(after);
 
 		/* Its glyphs; a ligature is the whole of the characters it covers. */
 		for (;
@@ -7075,6 +7099,7 @@ list_fragment(
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
 	uint8_t *starts;
 	size_t count;
@@ -7148,6 +7173,7 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
+	after = 0;
 	count = 0;
 	pen = 0;
 	hidden = 0;
@@ -7156,8 +7182,12 @@ list_fragment(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
-		if (letter != 0 && shaped.starts && shaped.offset != base)
-			pen = layout_pen_advance(pen, letter);
+		if (shaped.starts) {
+			/* The letter-spacing follows the cluster before, as the character it starts with has it. */
+			if (shaped.offset != base)
+				pen = layout_pen_advance(pen, after);
+			after = layout_letter_after(letter, shaped.code_point);
+		}
 
 		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
 		code_point = shaped.code_point;
@@ -8745,6 +8775,163 @@ list_frame_item(
 	item->turned_by = NULL;
 	if (!layers_ok)
 		item->layer_ok = 0;
+}
+
+/* Whether an item is text too large for the rasterizer (a mask's text cannot be in a group, and is left as it is). */
+static int
+list_text_large(
+	const struct paint_item *item)
+{
+	/* Only text, outside a mask. */
+	return item->kind == PAINT_TEXT && item->masking == 0 && item->font.size > LIST_TEXT_PIXELS_MAX;
+}
+
+/*
+ * Puts each text of a finished list that is too large for the rasterizer in a
+ * group of its own that enlarges it (list_large_text_push), and moves the
+ * frames' places in the list with the items put in.  Reports in made how many
+ * texts were so put.  Returns 0 or ENOMEM.
+ */
+static int
+list_large_text(
+	struct list_walk *walk,
+	size_t *made)
+{
+	struct paint_list *list;
+	struct wb_vector old;
+	struct paint_frame_slot *slot;
+	const struct paint_item *have;
+	size_t index;
+	size_t at;
+	size_t number;
+	int large;
+	int error;
+
+	/* From the back, each large text moves the frames after it by the two items put in, and grows the frame that holds it. */
+	list = walk->list;
+	*made = 0;
+	for (index = list->items.count; index > 0; index--) {
+		at = index - 1U;
+		have = wb_vector_at(&list->items, at);
+		large = list_text_large(have);
+		if (!large)
+			continue;
+		(*made)++;
+		for (number = 0; number < list->slots.count; number++) {
+			slot = wb_vector_at(&list->slots, number);
+			if (slot->first > at) {
+				slot->first += 2U;
+			} else if (at < slot->first + slot->count) {
+				slot->count += 2U;
+				slot->plain = 0;
+			}
+		}
+	}
+
+	/* Most pages have none. */
+	if (*made == 0)
+		return 0;
+
+	/* The items are put into a new list, each large text in its group. */
+	old = list->items;
+	wb_vector_init(&list->items, sizeof(struct paint_item));
+	error = wb_vector_reserve(&list->items, old.count + 2U * *made);
+	for (index = 0; error == 0 && index < old.count; index++) {
+		have = wb_vector_at(&old, index);
+		large = list_text_large(have);
+		if (large)
+			error = list_large_text_push(walk, have);
+		else
+			error = wb_vector_push(&list->items, have);
+	}
+
+	/* The old items go either way; after a failure the caller releases the new ones. */
+	wb_vector_release(&old);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every large text is drawn enlarged. */
+	return 0;
+}
+
+/*
+ * Pushes a text too large for the rasterizer as a group that enlarges, about
+ * the text's place, the same text at the largest size the rasterizer draws.
+ * Returns 0 or ENOMEM.
+ */
+static int
+list_large_text_push(
+	struct list_walk *walk,
+	const struct paint_item *text)
+{
+	struct paint_item group;
+	struct paint_item smaller;
+	struct paint_item end;
+	struct paint_glyph *glyphs;
+	size_t start;
+	size_t index;
+	float times;
+	float stroke;
+	int error;
+
+	/* The group, about the text's place; it is fitted to what it holds below. */
+	times = text->font.size / LIST_TEXT_PIXELS_MAX;
+	memset(&group, 0, sizeof(group));
+	group.kind = PAINT_GROUP;
+	group.pin = text->pin;
+	group.x = text->x;
+	group.y = text->y;
+	group.transformed = 1;
+	group.map[0] = times;
+	group.map[3] = times;
+	group.map_x = text->x;
+	group.map_y = text->y;
+	group.magnify = 1.0f;
+
+	/* The text at the largest size, its lengths smaller alike. */
+	smaller = *text;
+	smaller.font.size = LIST_TEXT_PIXELS_MAX;
+	smaller.font.pixels = (unsigned)LIST_TEXT_PIXELS_MAX;
+	smaller.reach /= times;
+	smaller.width = (layout_unit)((float)smaller.width / times);
+	smaller.middle = (layout_unit)((float)smaller.middle / times);
+	smaller.fill_x = (layout_unit)((float)smaller.fill_x / times);
+	smaller.fill_y = (layout_unit)((float)smaller.fill_y / times);
+	smaller.fill_width = (layout_unit)((float)smaller.fill_width / times);
+	smaller.fill_height = (layout_unit)((float)smaller.fill_height / times);
+	if (smaller.font.stroke != 0U) {
+		stroke = (float)smaller.font.stroke / times + 0.5f;
+		if (stroke < 1.0f)
+			stroke = 1.0f;
+		smaller.font.stroke = (unsigned)stroke;
+	}
+	glyphs = wb_arena_alloc(&walk->list->arena, text->glyph_count * sizeof(*glyphs));
+	if (glyphs == NULL)
+		return ENOMEM;
+	for (index = 0; index < text->glyph_count; index++) {
+		glyphs[index].code_point = text->glyphs[index].code_point;
+		glyphs[index].x = (layout_unit)((float)text->glyphs[index].x / times);
+	}
+	smaller.glyphs = glyphs;
+
+	/* The group, its text, and, once it is fitted to the text, its end. */
+	start = walk->list->items.count;
+	error = wb_vector_push(&walk->list->items, &group);
+	if (error != 0)
+		return error;
+	error = wb_vector_push(&walk->list->items, &smaller);
+	if (error != 0)
+		return error;
+	list_group_fit(walk, start, walk->list->items.count);
+	memset(&end, 0, sizeof(end));
+	end.kind = PAINT_GROUP_END;
+	end.pin = text->pin;
+	error = wb_vector_push(&walk->list->items, &end);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is in its group. */
+	return 0;
 }
 
 /*
@@ -13782,6 +13969,11 @@ list_group_end(
 		return;
 	list_group_fit(walk, start, walk->list->items.count);
 
+	/* The lengths of the box's own filter are scaled as what it draws is. */
+	list_group_lengths(walk, start, box, layered);
+	if (walk->error != 0)
+		return;
+
 	/* A url()'s program is made now that what its box draws is known. */
 	programmed = 0;
 	url = box != NULL && list_filter_url(box);
@@ -13807,6 +13999,64 @@ list_group_end(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/*
+ * Gives a box's own filter group the lengths of its blurs and shadows under the scales its items are painted under
+ * (layered as list_filter_scale has it).  They are made anew from the style's values: a group opened by the loop over
+ * the layers was already scaled once by the boxes around it.
+ */
+static void
+list_group_lengths(
+	struct list_walk *walk,
+	size_t start,
+	const struct layout_box *box,
+	int layered)
+{
+	const struct css_filter *styled;
+	struct css_filter *filters;
+	struct paint_item *group;
+	float scale[2];
+	float offset[2];
+	int grouped;
+	int lengths;
+	int index;
+
+	/* Only a group a box's filter made, with a length in it. */
+	if (box == NULL)
+		return;
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return;
+	group = wb_vector_at(&walk->list->items, start);
+	if (group->filter_count != box->style->filter_count)
+		return;
+	lengths = list_filter_lengths(box->style->filters, box->style->filter_count);
+	if (!lengths)
+		return;
+
+	/* The scales it is painted under; without one, or with one that takes a side to nothing, the lengths stay. */
+	list_filter_scale(box, layered, scale, offset);
+	if (!(scale[0] > 0.0f) || !(scale[1] > 0.0f))
+		return;
+	if (scale[0] == 1.0f && scale[1] == 1.0f)
+		return;
+
+	/* The group's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(&walk->list->arena, group->filters, group->filter_count);
+	if (filters == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	for (index = 0; index < group->filter_count; index++) {
+		styled = &box->style->filters[index];
+		filters[index].amount = styled->amount;
+		filters[index].dx = styled->dx;
+		filters[index].dy = styled->dy;
+		filters[index].blur = styled->blur;
+		list_filter_stretch(&filters[index], scale[0], scale[1]);
+	}
+	group->filters = filters;
 }
 
 /* Tells whether a box's filter has a url() and makes a group of its painting. */
@@ -14227,11 +14477,61 @@ list_program_grow(
 	svg_filter_program_seal(program);
 }
 
-/* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */
+/* Tells whether a filter list has a function with a length, which a scale stretches: blur() or drop-shadow(). */
 static int
-list_program_scale(
+list_filter_lengths(
+	const struct css_filter *filters,
+	int count)
+{
+	int index;
+
+	/* Only those two hold lengths. */
+	for (index = 0; index < count; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR || filters[index].kind == CSS_FILTER_DROP_SHADOW)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/*
+ * Stretches the lengths of one filter function by a scale: a drop-shadow's offsets each along its axis, and a blur
+ * radius, which is one for both axes, by their geometric mean (the same whether the scales are applied at once or one
+ * after another).
+ */
+static void
+list_filter_stretch(
+	struct css_filter *filter,
+	float scale_x,
+	float scale_y)
+{
+	float mean;
+
+	/* The other functions' amounts are ratios and angles, which a scale leaves. */
+	mean = sqrtf(fabsf(scale_x * scale_y));
+	switch (filter->kind) {
+	case CSS_FILTER_BLUR:
+		filter->amount *= mean;
+		break;
+	case CSS_FILTER_DROP_SHADOW:
+		filter->dx *= scale_x;
+		filter->dy *= scale_y;
+		filter->blur *= mean;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Scales a group's or a backdrop's filters with what they filter: the lengths of its blurs and shadows and its url()s'
+ * programs, in new copies in an arena; 0 or ENOMEM.
+ */
+static int
+list_item_filters_scale(
 	struct wb_arena *arena,
-	struct paint_item *group,
+	struct paint_item *item,
 	float scale_x,
 	float scale_y)
 {
@@ -14240,10 +14540,14 @@ list_program_scale(
 	struct css_filter *filters;
 	int index;
 
-	filters = list_filters_copy(arena, group->filters, group->filter_count);
+	/* The item's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(arena, item->filters, item->filter_count);
 	if (filters == NULL)
 		return ENOMEM;
-	for (index = 0; index < group->filter_count; index++) {
+
+	/* Each function, and the program a url() has. */
+	for (index = 0; index < item->filter_count; index++) {
+		list_filter_stretch(&filters[index], scale_x, scale_y);
 		if (filters[index].program == NULL)
 			continue;
 		scaled = svg_filter_program_scaled(filters[index].program, scale_x, scale_y);
@@ -14258,11 +14562,11 @@ list_program_scale(
 		free(scaled);
 		filters[index].program = own;
 	}
-	group->filters = filters;
-	group->filter_x = (layout_unit)((float)group->filter_x * scale_x);
-	group->filter_y = (layout_unit)((float)group->filter_y * scale_y);
+	item->filters = filters;
+	item->filter_x = (layout_unit)((float)item->filter_x * scale_x);
+	item->filter_y = (layout_unit)((float)item->filter_y * scale_y);
 
-	/* Succeeded: the programs are scaled. */
+	/* Succeeded: the filters are scaled. */
 	return 0;
 }
 
@@ -14466,6 +14770,8 @@ list_scale(
 	size_t index;
 	size_t glyph;
 	int corner;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* Only a box with a plain scale, about its origin in the document. */
@@ -14506,12 +14812,16 @@ list_scale(
 			item->shadow_y = shadow_y - item->y;
 		}
 
-		/* A group's filter program is scaled with what it filters. */
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			error = list_program_scale(&walk->list->arena, item, scale_x, scale_y);
-			if (error != 0) {
-				walk->error = error;
-				return;
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&walk->list->arena, item, scale_x, scale_y);
+				if (error != 0) {
+					walk->error = error;
+					return;
+				}
 			}
 		}
 
@@ -16773,6 +17083,8 @@ list_vt_remap(
 	size_t index;
 	float scale_x;
 	float scale_y;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* The scale on each axis (a map goes through it as list_scale has it). */
@@ -16803,10 +17115,16 @@ list_vt_remap(
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
 		}
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count) && scale_x > 0.0f && scale_y > 0.0f) {
-			error = list_program_scale(&list->arena, item, scale_x, scale_y);
-			if (error != 0)
-				return error;
+
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&list->arena, item, scale_x, scale_y);
+				if (error != 0)
+					return error;
+			}
 		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
@@ -17737,13 +18055,17 @@ list_region_check(
 	const struct paint_frame_slot *slot;
 	const struct paint_item *item;
 	size_t index;
+	int large;
 
-	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it). */
+	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it, and so is text a list draws enlarged). */
 	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
+			return EAGAIN;
+		large = list_text_large(item);
+		if (large)
 			return EAGAIN;
 		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
 			return EAGAIN;

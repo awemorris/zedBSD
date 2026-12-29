@@ -132,6 +132,12 @@ extern "C" {
  */
 #define BROWSER_API_VERSION		18
 
+/* What can be done now with the text where the menu is asked for (context_menu). */
+#define BROWSER_EDIT_COPY		1U
+#define BROWSER_EDIT_CUT		2U
+#define BROWSER_EDIT_PASTE		4U
+#define BROWSER_EDIT_SELECT_ALL		8U
+
 /* A view, opaque to the program. */
 struct browser_view;
 
@@ -815,6 +821,14 @@ struct browser_file_request {
  *   browser_view_files_answer, from inside the callback or later.  NULL:
  *   pressing a file input does nothing.  (BROWSER_API_VERSION 18: the
  *   callbacks gained choose_file.)
+ * - context_menu: after a press of the secondary button, or a tap with it,
+ *   whose contextmenu event the page did not cancel.  x and y are the place
+ *   of the press in the view, and edits is the sum of the BROWSER_EDIT_* that
+ *   can be carried out now.  The program may show a menu, and gives what the
+ *   person chooses to the page as Control with C, X, V or A
+ *   (browser_view_key).  A menu that takes the pointer, so that the button's
+ *   release never comes, calls browser_view_cancel_press.  NULL: nothing is
+ *   shown.  (BROWSER_API_VERSION 16: the callbacks gained context_menu.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -841,6 +855,7 @@ struct browser_callbacks {
 	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
 	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
+	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits);
 };
 
 /*

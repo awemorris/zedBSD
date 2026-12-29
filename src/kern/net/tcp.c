@@ -3281,6 +3281,9 @@ tcp_keepalive_changed(
 	irq = spin_lock_irqsave(&socket->lock);
 	tcp_keepalive_arm_locked(endpoint, now);
 	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* The worker learns of a deadline the option armed or disarmed. */
+	net_worker_wakeup();
 }
 
 /*

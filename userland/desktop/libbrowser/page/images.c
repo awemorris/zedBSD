@@ -1196,6 +1196,7 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int embeds;
 	int waits;
 	int error;
 
@@ -1255,8 +1256,9 @@ images_element(
 			return error;
 	}
 
-	/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+	/* The document of an iframe, object or embed of this agent shows its images too (one of another agent loads its own). */
+	embeds = page_frame_embeds(element);
+	if (embeds && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
 			error = images_frame(page, window, depth + 1);
@@ -4960,7 +4962,8 @@ page_svg_element_geometry(
 	const struct layout_box **svg_box,
 	layout_unit *left,
 	layout_unit *top,
-	struct page_svg_place *place)
+	struct page_svg_place *place,
+	struct bind_svg_chars *chars)
 {
 	const struct dom_node *up;
 	const struct dom_element *holder;
@@ -4986,7 +4989,7 @@ page_svg_element_geometry(
 	shown = images_svg_shown(tree, holder, &box, left, top, &paint);
 	if (!shown)
 		return 0;
-	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place);
+	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place, chars);
 	if (!known)
 		return 0;
 	*svg_box = box;

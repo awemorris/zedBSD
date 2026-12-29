@@ -240,7 +240,9 @@ css_grid_line_serialize(
 
 	/* A span: span, its count unless it is one with a name, then its name. */
 	if (span > 0) {
-		if (span != 1 || name == NULL) {
+		if (line < 0) {
+			snprintf(text, sizeof(text), "span calc(%d)", line + 1);
+		} else if (span != 1 || name == NULL) {
 			snprintf(text, sizeof(text), "span %d", span);
 		} else {
 			snprintf(text, sizeof(text), "span");

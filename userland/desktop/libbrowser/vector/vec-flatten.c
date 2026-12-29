@@ -36,15 +36,22 @@
 #define FLATTEN_DEGREE_QUAD	2
 #define FLATTEN_DEGREE_CUBIC	3
 
+/*
+ * The greatest end-tangent deviation allowed for a wide stroke's half
+ * width, in post-matrix units, and the cap on segments added for it.
+ */
+#define FLATTEN_EDGE_ERROR	0.5f
+#define FLATTEN_WIDE_MAX	256
+
 /* The forward declarations of the static functions. */
 static int lines_reserve_vertices(struct vec_lines *lines, size_t needed);
 static int lines_reserve_contours(struct vec_lines *lines, size_t needed);
 static int flatten_read_point(const struct vec_path_view *path, size_t index, const struct vec_matrix *matrix, struct vec_point *mapped);
-static size_t flatten_segment_count(const struct vec_point *control, int degree, float tolerance);
+static size_t flatten_segment_count(const struct vec_point *control, int degree, float tolerance, float half_width);
 static float flatten_lerp(float from, float to, float t);
 static struct vec_point flatten_curve_at(const struct vec_point *control, int degree, float t);
-static int flatten_curve(struct vec_lines *out, const struct vec_point *control, int degree, float tolerance);
-static int flatten_walk(const struct vec_path_view *path, const struct vec_matrix *matrix, float tolerance, struct vec_lines *out);
+static int flatten_curve(struct vec_lines *out, const struct vec_point *control, int degree, float tolerance, float half_width);
+static int flatten_walk(const struct vec_path_view *path, const struct vec_matrix *matrix, float tolerance, float half_width, struct vec_lines *out);
 
 /*
  * Makes empty polylines.
@@ -300,6 +307,22 @@ vec_flatten(
 	float tolerance,
 	struct vec_lines *out)
 {
+	/* Flattens with zero half-width so center-line curves stay unchanged. */
+	return vec_flatten_wide(path, matrix, tolerance, 0.0f, out);
+}
+
+/*
+ * Flattens a path into polylines appended to out, adding segments when
+ * half_width > 0 so thick curved strokes stay within FLATTEN_EDGE_ERROR.
+ */
+int
+vec_flatten_wide(
+	const struct vec_path_view *path,
+	const struct vec_matrix *matrix,
+	float tolerance,
+	float half_width,
+	struct vec_lines *out)
+{
 	size_t vertices_before;
 	size_t contours_before;
 	int valid;
@@ -324,12 +347,19 @@ vec_flatten(
 	if (tolerance < VEC_TOLERANCE_MIN)
 		return EINVAL;
 
+	/* Refuses a half-width that is not finite or is negative. */
+	valid = vec_finite(half_width);
+	if (!valid)
+		return EINVAL;
+	if (half_width < 0.0f)
+		return EINVAL;
+
 	/* Remembers how much out held, to put it back on failure. */
 	vertices_before = out->vertex_count;
 	contours_before = out->contour_count;
 
 	/* Walks the commands, appending the contours. */
-	error = flatten_walk(path, matrix, tolerance, out);
+	error = flatten_walk(path, matrix, tolerance, half_width, out);
 	if (error != 0) {
 		out->vertex_count = vertices_before;
 		out->contour_count = contours_before;
@@ -558,7 +588,8 @@ static size_t
 flatten_segment_count(
 	const struct vec_point *control,
 	int degree,
-	float tolerance)
+	float tolerance,
+	float half_width)
 {
 	float largest;
 	float dx;
@@ -567,7 +598,17 @@ flatten_segment_count(
 	float divisor;
 	float ratio;
 	float steps;
+	double edge_dx;
+	double edge_dy;
+	double prev_dx;
+	double prev_dy;
+	double cross;
+	double dot;
+	double turn;
+	double wide_steps;
 	size_t count;
+	size_t wide_count;
+	int have_prev;
 	int finite;
 	int i;
 
@@ -594,15 +635,53 @@ flatten_segment_count(
 	steps = sqrtf(ratio);
 
 	/* Takes the most segments when the count is beyond the limit or not a number. */
-	if (!(steps < (float)VEC_FLATTEN_SEGMENTS_MAX))
-		return VEC_FLATTEN_SEGMENTS_MAX;
-
-	/* Rounds up to a whole number of segments, at least one. */
-	count = (size_t)ceilf(steps);
-	if (count < 1)
-		count = 1;
-	if (count > VEC_FLATTEN_SEGMENTS_MAX)
+	if (!(steps < (float)VEC_FLATTEN_SEGMENTS_MAX)) {
 		count = VEC_FLATTEN_SEGMENTS_MAX;
+	} else {
+		/* Rounds up to a whole number of segments, at least one. */
+		count = (size_t)ceilf(steps);
+		if (count < 1)
+			count = 1;
+		if (count > VEC_FLATTEN_SEGMENTS_MAX)
+			count = VEC_FLATTEN_SEGMENTS_MAX;
+	}
+
+	/*
+	 * Thick strokes also bound the cap and offset error (turn / N / 2) * half_width <= FLATTEN_EDGE_ERROR,
+	 * estimating turn from adjacent non-zero control-polygon edges.
+	 */
+	if (half_width > 0.0f) {
+		turn = 0.0;
+		have_prev = 0;
+		prev_dx = 0.0;
+		prev_dy = 0.0;
+		for (i = 0;
+		     i < degree;
+		     i++) {
+			edge_dx = (double)control[i + 1].x - (double)control[i].x;
+			edge_dy = (double)control[i + 1].y - (double)control[i].y;
+			if (edge_dx == 0.0 && edge_dy == 0.0)
+				continue;
+			if (have_prev) {
+				cross = prev_dx * edge_dy - prev_dy * edge_dx;
+				dot = prev_dx * edge_dx + prev_dy * edge_dy;
+				turn += fabs(atan2(cross, dot));
+			}
+			prev_dx = edge_dx;
+			prev_dy = edge_dy;
+			have_prev = 1;
+		}
+		wide_steps = turn * (double)half_width / (2.0 * (double)FLATTEN_EDGE_ERROR);
+		if (!(wide_steps < (double)FLATTEN_WIDE_MAX)) {
+			wide_count = FLATTEN_WIDE_MAX;
+		} else {
+			wide_count = (size_t)ceil(wide_steps);
+			if (wide_count > FLATTEN_WIDE_MAX)
+				wide_count = FLATTEN_WIDE_MAX;
+		}
+		if (wide_count > count)
+			count = wide_count;
+	}
 
 	/* Reports the number of segments. */
 	return count;
@@ -710,7 +789,8 @@ flatten_curve(
 	struct vec_lines *out,
 	const struct vec_point *control,
 	int degree,
-	float tolerance)
+	float tolerance,
+	float half_width)
 {
 	struct vec_point point;
 	size_t count;
@@ -719,7 +799,7 @@ flatten_curve(
 	int error;
 
 	/* Decides how many segments the curve is cut into. */
-	count = flatten_segment_count(control, degree, tolerance);
+	count = flatten_segment_count(control, degree, tolerance, half_width);
 
 	/* Appends the points inside the curve, which end no segment of the original path. */
 	for (i = 1;
@@ -754,6 +834,7 @@ flatten_walk(
 	const struct vec_path_view *path,
 	const struct vec_matrix *matrix,
 	float tolerance,
+	float half_width,
 	struct vec_lines *out)
 {
 	struct vec_point control[FLATTEN_CONTROL_MAX];
@@ -818,7 +899,7 @@ flatten_walk(
 			error = flatten_read_point(path, point_index + 1, matrix, &control[2]);
 			if (error != 0)
 				return error;
-			error = flatten_curve(out, control, FLATTEN_DEGREE_QUAD, tolerance);
+			error = flatten_curve(out, control, FLATTEN_DEGREE_QUAD, tolerance, half_width);
 			if (error != 0)
 				return error;
 			current = control[2];
@@ -836,7 +917,7 @@ flatten_walk(
 			error = flatten_read_point(path, point_index + 2, matrix, &control[3]);
 			if (error != 0)
 				return error;
-			error = flatten_curve(out, control, FLATTEN_DEGREE_CUBIC, tolerance);
+			error = flatten_curve(out, control, FLATTEN_DEGREE_CUBIC, tolerance, half_width);
 			if (error != 0)
 				return error;
 			current = control[3];

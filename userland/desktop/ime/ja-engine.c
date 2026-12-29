@@ -1075,6 +1075,10 @@ ja_core_commit_focus(
 					   strlen(left.surface),
 					   left.clause,
 					   strlen(left.clause));
+
+			/* Keeps the word before it too, when the context was kept at all. */
+			if (core->left.present)
+				core->left.before = left.before;
 		} else {
 			ja_engine_set_left(core, 0U, NULL, 0U, NULL, 0U);
 		}

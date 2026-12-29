@@ -19,7 +19,11 @@
  * transposes, vertical-rl also mirrors the block axis) before the physical
  * styles come back.  Lines keep their logical coordinates and are painted
  * vertical.  A descendant of another writing mode is the root of a domain
- * of its own; the outer domain moves only its box.  An orthogonal root's
+ * of its own; the outer domain moves only its box.  A horizontal item of a
+ * vertical flex or grid container carries, in the container's coordinates,
+ * the style of a vertical item seen from there (turned), so that the flex and
+ * grid layouts place it as an orthogonal item; it has its physical style back
+ * only while it is laid out itself.  An orthogonal root's
  * inline size is its containing block's block size when that is definite,
  * otherwise the viewport's.
  * https://drafts.csswg.org/css-writing-modes-4/#abstract-box
@@ -44,6 +48,14 @@ static int logical_vertical(int mode);
 static layout_unit logical_containing_extent(const struct layout_tree *tree, const struct layout_box *box, int own);
 static int logical_fits_content(const struct layout_box *box, int room_definite);
 static int logical_grid_orthogonal(const struct layout_box *box);
+static int logical_subgrid_kept(const struct layout_box *box);
+static void logical_keep_widths(struct layout_box *box, const struct layout_kept_width *most, const struct layout_kept_narrow *least, int asked);
+static int logical_lay(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int outer);
+static int logical_keep_style(struct layout_tree *tree, struct layout_box *box);
+static int logical_turn(struct layout_tree *tree, struct layout_box *box, int mode);
+static void logical_turn_style(struct css_style *style, int mode);
+static void logical_unturn_style(struct css_style *style, const struct css_style *kept, int mode);
+static void logical_sizes_swap(struct css_style *style);
 static void logical_sides_to_logical(struct css_length *sides, int mode);
 static void logical_floats_to_logical(float *sides, int mode);
 static void logical_ints_to_logical(int *sides, int mode);
@@ -55,7 +67,8 @@ static int logical_convert(struct layout_tree *tree, struct layout_box *box, int
 static void logical_unflip(struct layout_box *box, int mode, layout_unit parent_width, layout_unit parent_height, int root);
 static void logical_box_to_physical(struct layout_box *box, int mode, layout_unit parent_width, layout_unit parent_height, int place);
 static void logical_box_to_logical(struct layout_box *box, int mode);
-static void logical_static_to_physical(struct layout_box *child, int mode, layout_unit width);
+static void logical_static_to_physical(struct layout_box *child, int mode, layout_unit width, layout_unit height);
+static void logical_static_mirror_down(struct layout_box *child, layout_unit height);
 static int logical_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Reports the mode a style lays its box out in (sideways-lr is its own). */
@@ -128,35 +141,24 @@ layout_logical_wanted(
 	const struct layout_tree *tree,
 	const struct layout_box *box)
 {
-	const struct layout_box *child;
 	int display;
 	int mode;
+	int kept;
 
-	/* A box of the domain being laid out uses the domain's coordinates. */
+	/* A box of the domain being laid out uses the domain's coordinates (a turned item has its own again). */
 	if (box->physical_style != NULL)
-		return 0;
+		return box->turned;
 
 	/* Otherwise its writing mode against the system it is laid out in. */
 	mode = logical_mode_of(box->style);
 	if (mode == tree->logical_mode)
 		return 0;
 
-	/*
-	 * A vertical flex or grid container in horizontal coordinates with
-	 * horizontal (orthogonal) items places its items in physical
-	 * coordinates.
-	 */
-	display = box->style->display;
-	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID ||
-	    display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX)) {
-		/* A grid places its absolute children by its logical lines, so only its items count. */
-		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-			    !(child->style->position == CSS_POSITION_ABSOLUTE &&
-			    (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)))
-				return 0;
-		}
+	/* A vertical subgrid with horizontal items places them in physical coordinates. */
+	if (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB) {
+		kept = logical_subgrid_kept(box);
+		if (kept)
+			return 0;
 	}
 
 	/*
@@ -200,10 +202,47 @@ logical_grid_orthogonal(
 }
 
 /*
+ * Tells whether a box is a subgrid that keeps placing its items in physical
+ * coordinates: a subgrid of a grid with a horizontal item in its flow.
+ */
+static int
+logical_subgrid_kept(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	int display;
+
+	/* Only a grid inside a grid. */
+	display = box->style->display;
+	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	if (box->parent == NULL)
+		return 0;
+	display = box->parent->style->display;
+	if (display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+
+	/* Only one that subgrids an axis. */
+	if (box->style->column_subgrid == NULL && box->style->row_subgrid == NULL)
+		return 0;
+
+	/* A grid places its absolute children by its logical lines, so only its items count. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+		    child->style->position != CSS_POSITION_ABSOLUTE)
+			return 1;
+	}
+
+	/* The subgrid has no horizontal item. */
+	return 0;
+}
+
+/*
  * Lays out a box in its own writing mode's coordinates (layout_block's
  * job) and leaves its box in the coordinates of the system its parent is
  * laid out in.  room is what floats beside the box leave of the containing
- * width, for a box whose inline axis is its parent's.
+ * width, for a box whose inline axis is its parent's.  A turned item has its
+ * physical style back while it is laid out.
  */
 int
 layout_logical(
@@ -211,6 +250,90 @@ layout_logical(
 	struct layout_box *box,
 	layout_unit containing_width,
 	layout_unit room)
+{
+	struct layout_kept_width most[LAYOUT_KEPT_WIDTHS];
+	struct layout_kept_narrow least[LAYOUT_KEPT_NARROW];
+	struct css_style *kept;
+	struct css_style *style;
+	int asked;
+	int mode;
+	int error;
+
+	/* The widths its container measured of it, in the container's coordinates, hold after a layout: the content is the same. */
+	memcpy(most, box->max_content, sizeof(most));
+	memcpy(least, box->min_content, sizeof(least));
+	asked = box->min_content_asked;
+
+	/* A box of its own writing mode, in the system being laid out. */
+	if (!box->turned) {
+		error = logical_lay(tree, box, containing_width, room, tree->logical_mode);
+		if (error != 0)
+			return error;
+		logical_keep_widths(box, most, least, asked);
+
+		/* Succeeded: the box is laid out. */
+		return 0;
+	}
+
+	/* A turned item goes back to its physical style, as the root of a domain in the container's coordinates. */
+	kept = box->physical_style;
+	mode = box->turned_mode;
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	logical_unturn_style(style, kept, mode);
+	layout_forget_widths(box);
+	box->turned = 0;
+	box->physical_style = NULL;
+
+	/* The layout. */
+	error = logical_lay(tree, box, containing_width, room, mode);
+
+	/* Turned again whatever happened: the container's layout goes on with it, and the restore knows it by this. */
+	box->physical_style = kept;
+	box->turned = 1;
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	logical_turn_style(style, mode);
+	layout_forget_widths(box);
+	if (error != 0)
+		return error;
+	logical_keep_widths(box, most, least, asked);
+
+	/* Succeeded: the item is laid out. */
+	return 0;
+}
+
+/*
+ * Puts back the widths measured of a box in its parent's coordinates, which
+ * the styles changed for its layout made it forget (the widths the layout
+ * itself measured are in other coordinates and go).
+ */
+static void
+logical_keep_widths(
+	struct layout_box *box,
+	const struct layout_kept_width *most,
+	const struct layout_kept_narrow *least,
+	int asked)
+{
+	/* The max-content and min-content widths, and whether the narrowest one was asked for. */
+	memcpy(box->max_content, most, sizeof(box->max_content));
+	memcpy(box->min_content, least, sizeof(box->min_content));
+	box->min_content_asked = (unsigned char)asked;
+}
+
+/*
+ * Lays out a box in its own writing mode's coordinates (see layout_logical)
+ * in the system of the mode outer.
+ */
+static int
+logical_lay(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width,
+	layout_unit room,
+	int outer)
 {
 	layout_unit saved_containing_height;
 	layout_unit available;
@@ -220,14 +343,12 @@ layout_logical(
 	int across;
 	int saved_definite;
 	int saved_mode;
-	int outer;
 	int own;
 	int fit;
 	int restored;
 	int error;
 
-	/* The two systems: the parent's and the box's. */
-	outer = tree->logical_mode;
+	/* The box's system (outer is its parent's). */
 	own = logical_mode_of(box->style);
 
 	/* A vertical box's domain gets its logical styles. */
@@ -423,23 +544,19 @@ logical_convert(
 	int mode)
 {
 	struct layout_box *child;
-	struct css_style *kept;
+	const struct css_style *kept;
 	struct css_style *style;
 	int error;
 	int own;
 	int column;
+	int turns;
+	int display;
 
 	/* The physical style, kept. */
-	kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
-	if (kept == NULL)
-		return ENOMEM;
-	memcpy(kept, box->style, sizeof(*kept));
-
-	/* The kept style has tracks of its own, which the layout of the box does not write. */
-	error = layout_style_keep_tracks(tree, kept, box);
+	error = logical_keep_style(tree, box);
 	if (error != 0)
 		return error;
-	box->physical_style = kept;
+	kept = box->physical_style;
 
 	/* The logical one in its place (a max-content or min-content width measured in physical coordinates no longer holds). */
 	style = layout_style_w(tree, box);
@@ -466,15 +583,28 @@ logical_convert(
 	/*
 	 * The children of the box's own writing mode or the other vertical one
 	 * (whose box the box's mode places, and whose contents run their own
-	 * way); an orthogonal one starts a domain of its own.
+	 * way); an orthogonal one starts a domain of its own, but a horizontal
+	 * item of a vertical flex or grid container is turned.
 	 */
 	own = logical_mode_of(kept);
+	display = kept->display;
+	turns = 0;
+	if (logical_vertical(own) &&
+	    (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX ||
+	    display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID))
+		turns = 1;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		/* A grid outside gives a child out of the flow its area again after this layout: the one it gave before is in other coordinates. */
 		if (child->out_of_flow)
 			child->cb_set = 0;
 		if (child->physical_style != NULL)
 			continue;
+		if (turns && child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && !child->out_of_flow) {
+			error = logical_turn(tree, child, own);
+			if (error != 0)
+				return error;
+			continue;
+		}
 		if (logical_mode_of(child->style) != own &&
 		    (!logical_vertical(child->style->writing_mode) || !logical_vertical(own)))
 			continue;
@@ -487,11 +617,146 @@ logical_convert(
 	return 0;
 }
 
-/* Turns a physical style into the logical one of a vertical writing mode. */
+/* Keeps a box's physical style in the tree's arena, before its style is changed.  Returns 0 or ENOMEM. */
+static int
+logical_keep_style(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct css_style *kept;
+	int error;
+
+	/* The copy. */
+	kept = wb_arena_alloc(&tree->arena, sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+	memcpy(kept, box->style, sizeof(*kept));
+
+	/* The kept style has tracks of its own, which the layout of the box does not write. */
+	error = layout_style_keep_tracks(tree, kept, box);
+	if (error != 0)
+		return error;
+	box->physical_style = kept;
+
+	/* Succeeded: the style is kept. */
+	return 0;
+}
+
+/*
+ * Turns a horizontal item of a container laid out in a vertical mode's
+ * logical coordinates: its style becomes the one of a vertical item seen
+ * from there.  Its descendants keep theirs.  Returns 0 or ENOMEM.
+ */
+static int
+logical_turn(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int mode)
+{
+	struct css_style *style;
+	int error;
+
+	/* The physical style, kept. */
+	error = logical_keep_style(tree, box);
+	if (error != 0)
+		return error;
+
+	/* The turned one in its place (a width measured in physical coordinates no longer holds). */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	logical_turn_style(style, mode);
+	layout_forget_widths(box);
+	box->turned = 1;
+	box->turned_mode = mode;
+
+	/* Succeeded: the item is turned. */
+	return 0;
+}
+
+/*
+ * Turns the style of a horizontal box into the one it has seen from the
+ * logical coordinates of a vertical mode: a vertical box whose lines run
+ * across the coordinates'.
+ */
 static void
-logical_style(
+logical_turn_style(
 	struct css_style *style,
 	int mode)
+{
+	/* The sides, sizes and ratio, as for a box of the domain. */
+	logical_style(style, mode);
+
+	/* The item's block axis runs across the coordinates, so does its inline one; in sideways-lr it runs the other way. */
+	if (mode == LOGICAL_SIDEWAYS_LR) {
+		style->writing_mode = CSS_WRITING_VERTICAL_RL;
+		return;
+	}
+	style->writing_mode = CSS_WRITING_VERTICAL_LR;
+
+	/* Vertical-rl's top is the physical right: a left-to-right item starts at the bottom of the frame. */
+	if (mode == CSS_WRITING_VERTICAL_RL) {
+		if (style->direction == CSS_DIRECTION_RTL)
+			style->direction = CSS_DIRECTION_LTR;
+		else
+			style->direction = CSS_DIRECTION_RTL;
+	}
+}
+
+/*
+ * Turns a turned style back into the physical one, keeping what the layout
+ * of the container wrote into it (sizes and margins given to the item).
+ * kept is the physical style the item was turned from.
+ */
+static void
+logical_unturn_style(
+	struct css_style *style,
+	const struct css_style *kept,
+	int mode)
+{
+	float ratio;
+	int turns;
+	int turn;
+
+	/* The sizes and the overflow back. */
+	logical_sizes_swap(style);
+
+	/* The sides: vertical-lr's reordering is its own inverse, the other two take three more turns to come round. */
+	turns = 3;
+	if (mode == CSS_WRITING_VERTICAL_LR)
+		turns = 1;
+	for (turn = 0; turn < turns; turn++) {
+		logical_sides_to_logical(style->margin, mode);
+		logical_sides_to_logical(style->padding, mode);
+		logical_sides_to_logical(style->offset, mode);
+		logical_floats_to_logical(style->border_width, mode);
+		logical_ints_to_logical(style->border_style, mode);
+		logical_colors_to_logical(style->border_color, mode);
+	}
+
+	/* The ratio: the kept one where the layout did not change it. */
+	if (style->aspect_ratio > 0.0f) {
+		ratio = 1.0f / kept->aspect_ratio;
+		if (style->aspect_ratio == ratio)
+			style->aspect_ratio = kept->aspect_ratio;
+		else
+			style->aspect_ratio = 1.0f / style->aspect_ratio;
+	}
+
+	/* A horizontal box again. */
+	style->writing_mode = CSS_WRITING_HORIZONTAL_TB;
+	if (mode == CSS_WRITING_VERTICAL_RL) {
+		if (style->direction == CSS_DIRECTION_RTL)
+			style->direction = CSS_DIRECTION_LTR;
+		else
+			style->direction = CSS_DIRECTION_RTL;
+	}
+}
+
+/* Swaps a style's widths with its heights, and its overflow of one axis with the other. */
+static void
+logical_sizes_swap(
+	struct css_style *style)
 {
 	struct css_length length;
 	int keyword;
@@ -507,6 +772,21 @@ logical_style(
 	style->max_width = style->max_height;
 	style->max_height = length;
 
+	/* Overflow per axis. */
+	keyword = style->overflow_x;
+	style->overflow_x = style->overflow_y;
+	style->overflow_y = keyword;
+}
+
+/* Turns a physical style into the logical one of a vertical writing mode. */
+static void
+logical_style(
+	struct css_style *style,
+	int mode)
+{
+	/* The sizes and the overflow. */
+	logical_sizes_swap(style);
+
 	/* The four sides of the margins, paddings, insets and borders. */
 	logical_sides_to_logical(style->margin, mode);
 	logical_sides_to_logical(style->padding, mode);
@@ -514,11 +794,6 @@ logical_style(
 	logical_floats_to_logical(style->border_width, mode);
 	logical_ints_to_logical(style->border_style, mode);
 	logical_colors_to_logical(style->border_color, mode);
-
-	/* Overflow per axis. */
-	keyword = style->overflow_x;
-	style->overflow_x = style->overflow_y;
-	style->overflow_y = keyword;
 
 	/* The ratio is block over inline now. */
 	if (style->aspect_ratio > 0.0f)
@@ -754,7 +1029,7 @@ logical_unflip(
 			child->x = 0;
 			child->y = 0;
 		}
-		if (child->physical_style != NULL) {
+		if (child->physical_style != NULL && !child->turned) {
 			logical_unflip(child, own, inner_width, inner_height, 0);
 		} else if (!child->out_of_flow) {
 			logical_box_to_physical(child, own, inner_width, inner_height, 1);
@@ -762,21 +1037,22 @@ logical_unflip(
 
 		/* A child out of the flow keeps its static place and the area its parent gave it. */
 		if (child->out_of_flow)
-			logical_static_to_physical(child, own, inner_width);
+			logical_static_to_physical(child, own, inner_width, inner_height);
 	}
 }
 
 /*
  * Turns the static place a child out of the flow got in a vertical
  * domain into physical coordinates in its parent's content box (width
- * wide): the point or the area a grid gave it, the area's alignment, and
+ * wide and height high): the point or the area a grid gave it, the area's alignment, and
  * the containing block a grid's lines give it.
  */
 static void
 logical_static_to_physical(
 	struct layout_box *child,
 	int mode,
-	layout_unit width)
+	layout_unit width,
+	layout_unit height)
 {
 	layout_unit left;
 	layout_unit top;
@@ -836,8 +1112,11 @@ logical_static_to_physical(
 		child->static_x_safe = child->static_x_safe == 1 ? 2 : 1;
 
 	/* The containing block from the grid's lines. */
-	if (!child->cb_set)
+	if (!child->cb_set) {
+		if (mode == LOGICAL_SIDEWAYS_LR)
+			logical_static_mirror_down(child, height);
 		return;
+	}
 	left = child->cb_left;
 	top = child->cb_top;
 	edge = child->cb_right;
@@ -859,6 +1138,43 @@ logical_static_to_physical(
 		child->cb_left_auto = child->cb_right_auto;
 		child->cb_right_auto = flag;
 	}
+
+	/* sideways-lr starts its lines at the bottom. */
+	if (mode == LOGICAL_SIDEWAYS_LR)
+		logical_static_mirror_down(child, height);
+}
+
+/*
+ * Mirrors down the page the static place and containing block of a child out
+ * of the flow of a sideways-lr domain, whose inline axis starts at the bottom
+ * of its parent's content box (height high).
+ */
+static void
+logical_static_mirror_down(
+	struct layout_box *child,
+	layout_unit height)
+{
+	layout_unit edge;
+	int flag;
+
+	/* The area, and the side of it the box is aligned to. */
+	child->static_y = height - child->static_y - child->static_y_area_height;
+	if (child->static_y_align == CSS_ALIGN_END || child->static_y_align == CSS_ALIGN_SELF_END)
+		child->static_y_align = CSS_ALIGN_AUTO;
+	else if (child->static_y_align != CSS_ALIGN_CENTER)
+		child->static_y_align = CSS_ALIGN_END;
+	if (child->static_y_safe != 0)
+		child->static_y_safe = child->static_y_safe == 1 ? 2 : 1;
+
+	/* The containing block from the grid's lines. */
+	if (!child->cb_set)
+		return;
+	edge = child->cb_top;
+	child->cb_top = height - child->cb_bottom;
+	child->cb_bottom = height - edge;
+	flag = child->cb_top_auto;
+	child->cb_top_auto = child->cb_bottom_auto;
+	child->cb_bottom_auto = flag;
 }
 
 /*
@@ -941,6 +1257,7 @@ logical_restore(
 	struct layout_box *child;
 	struct css_style *style;
 	int error;
+	int turned;
 
 	/* The box's own style. */
 	if (box->physical_style == NULL)
@@ -956,6 +1273,12 @@ logical_restore(
 		return error;
 	box->physical_style = NULL;
 	layout_forget_widths(box);
+
+	/* A turned item's descendants were not converted with the domain. */
+	turned = box->turned;
+	box->turned = 0;
+	if (turned)
+		return 0;
 
 	/* The children of the domain. */
 	for (child = box->first_child; child != NULL; child = child->next) {

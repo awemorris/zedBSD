@@ -184,9 +184,11 @@ static int input_radio_stops(struct input_radio_groups *groups, const struct inp
 static const struct dom_element *input_radio_group_stop(const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
 static struct dom_element *input_radio_next(struct page *page, struct dom_element *element, int backward);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
+static int input_click_carry(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int activate, int *canceled);
+static int input_double_click(struct page *page, struct dom_node *target, const struct page_pointer *pointer);
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
 static struct dom_node *input_anchor_of(struct dom_node *node);
@@ -194,8 +196,7 @@ static struct dom_node *input_anchor_of(struct dom_node *node);
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
  * element under a point of the page; *canceled says whether a listener
- * canceled its default action.  The click of a double click is followed by
- * dblclick at the same element, whose cancel changes nothing of the click.
+ * canceled its default action.
  */
 int
 page_mouse_event(
@@ -217,7 +218,8 @@ page_mouse_event(
 /*
  * Fires the click of the main button's release: the mouse's goes to the element its release chose (page_pointer_mouse;
  * none when the element its press landed on left the document), a tap's to the element under it (page_mouse_event).
- * *canceled says a listener canceled it, or that there was nothing to click.
+ * *canceled says a listener canceled it, or that there was nothing to click.  The click of a double click is followed by
+ * dblclick at the same element: here when the click was canceled, else after what the click does (page_click_activate).
  */
 int
 page_mouse_click(
@@ -284,9 +286,7 @@ input_mouse_event_at(
 	struct bind_mouse mouse;
 	struct vm_cover cover;
 	vm_value kept_realm;
-	vm_value double_realm;
 	size_t mark;
-	int ignored;
 	int error;
 	int ended;
 
@@ -354,28 +354,51 @@ input_mouse_event_at(
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.previous);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
 
-	/* The second click in a row is a double click (the third is not). */
-	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0) {
-		window = page_input_window(page, target);
-
-		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
-		mark = vm_pin_enter(page->heap);
-		vm_pin_local(page->heap, &double_realm);
-		if (window != NULL && window->realm->managed)
-			vm_keep(&double_realm, window->realm);
-
-		/* The event is a task of the page: the cells its scripts leave go while they run. */
-		cover = vm_cover_task_begin(page->heap);
-		error = bind_fire_mouse_event_covered(cover, window, target, "dblclick", &mouse, &ignored);
-		vm_cover_task_end(page->heap, cover);
-		vm_pin_leave(page->heap, mark);
-	}
+	/* A canceled click does nothing more, so its dblclick comes now. */
+	if (error == 0 && *canceled && strcmp(type, "click") == 0)
+		error = input_double_click(page, target, pointer);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/* Fires dblclick at an element after the second click in a row (the third is no double click); its cancel changes nothing. */
+static int
+input_double_click(
+	struct page *page,
+	struct dom_node *target,
+	const struct page_pointer *pointer)
+{
+	struct bind_window *window;
+	struct bind_mouse mouse;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
+	int ignored;
+	int error;
+
+	/* Only the second click, at an element of a document the page still shows. */
+	if (pointer->clicks != 2 || !input_shown_document(page, target->document, NULL))
+		return 0;
+	input_mouse_place(page, target, pointer, &mouse);
+	mouse.detail = pointer->clicks;
+	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
+	if (window != NULL && window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_mouse_event_covered(cover, window, target, "dblclick", &mouse, &ignored);
+	vm_cover_task_end(page->heap, cover);
+	vm_pin_leave(page->heap, mark);
+	return error;
 }
 
 /* Fires a wheel event at an element, with the pointer's place, the modifiers and the distances (cancelable as page_wheel_event says). */
@@ -2728,10 +2751,35 @@ input_click_run(
 /*
  * Carries out what a click that was not canceled does at a point of the page, on the element under it (found once):
  * the activation of a link in an iframe's document, of a form control, of a link the page's window follows, and the
- * link whose href the view follows itself (*follow, with href).  The element is held while the activations run.
+ * link whose href the view follows itself (*follow, with href).  The element is held while the activations run, and the dblclick of a double click follows them.
  */
 int
 page_click_activate(
+	struct page *page,
+	const struct page_pointer *pointer,
+	struct wb_buffer *href,
+	int *follow)
+{
+	struct dom_node *clicked;
+	int error;
+
+	/* The element of the mouse's click, held for the dblclick after what the click does (a tap makes none). */
+	clicked = NULL;
+	if (pointer->contact == 0U)
+		clicked = page->pointers[0].click;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&clicked);
+	if (error != 0)
+		return error;
+	error = input_click_carry(page, pointer, href, follow);
+	if (error == 0 && clicked != NULL)
+		error = input_double_click(page, clicked, pointer);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&clicked);
+	return error;
+}
+
+/* Does what the click does, for page_click_activate. */
+static int
+input_click_carry(
 	struct page *page,
 	const struct page_pointer *pointer,
 	struct wb_buffer *href,

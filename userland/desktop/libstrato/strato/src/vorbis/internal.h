@@ -62,6 +62,9 @@
 /* Maximum number of X coordinates in a Floor 1 configuration. */
 #define STRATO_VORBIS_FLOOR1_MAX_VALUES	65U
 
+/* Maximum LSP order in a Floor 0 configuration (8-bit field). */
+#define STRATO_VORBIS_FLOOR0_MAX_ORDER	255U
+
 /* Internal error codes returned by header and packet decoders. */
 #define STRATO_VORBIS_ERR_CORRUPT	(-1)
 #define STRATO_VORBIS_ERR_UNSUPPORTED	(-2)
@@ -110,7 +113,7 @@ struct strato_vorbis_codebook {
 };
 
 /*
- * Floor type 0 configuration parameters decoded from the setup header.
+ * Floor type 0 configuration parameters and precomputed Bark maps.
  */
 struct strato_vorbis_floor0 {
 	uint8_t order;
@@ -120,10 +123,15 @@ struct strato_vorbis_floor0 {
 	uint8_t amplitude_offset;
 	uint8_t number_of_books;
 	uint8_t book_list[16];
+	unsigned map_len[2];
+	int32_t *bark_map[2];
+	float *cos_table[2];
+	float *coeff_scratch;
+	size_t coeff_scratch_cap;
 };
 
 /*
- * Floor type 1 configuration parameters decoded from the setup header.
+ * Floor type 1 configuration parameters and precomputed sort/neighbor tables.
  */
 struct strato_vorbis_floor1 {
 	uint8_t partitions;
@@ -137,6 +145,34 @@ struct strato_vorbis_floor1 {
 	uint8_t rangebits;
 	uint8_t values;
 	uint16_t x_list[STRATO_VORBIS_FLOOR1_MAX_VALUES];
+	uint8_t low_neighbor[STRATO_VORBIS_FLOOR1_MAX_VALUES];
+	uint8_t high_neighbor[STRATO_VORBIS_FLOOR1_MAX_VALUES];
+	uint8_t sorted_idx[STRATO_VORBIS_FLOOR1_MAX_VALUES];
+};
+
+/*
+ * Decoded per-channel floor packet data held between floor decode and synthesis.
+ */
+struct strato_vorbis_floor_data {
+	int used;
+	uint32_t amplitude;
+	float f0_coeffs[STRATO_VORBIS_FLOOR0_MAX_ORDER];
+	int32_t f1_y[STRATO_VORBIS_FLOOR1_MAX_VALUES];
+};
+
+/*
+ * Precomputed twiddle and bit-reversal tables for an N-point inverse MDCT.
+ */
+struct strato_mdct {
+	unsigned n;
+	unsigned log2_q;
+	uint16_t *bitrev;
+	float *pre_cos;
+	float *pre_sin;
+	float *post_cos;
+	float *post_sin;
+	float *fft_cos;
+	float *fft_sin;
 };
 
 /*
@@ -232,6 +268,9 @@ struct strato_vorbis {
 	uint8_t *residue_class_buf;
 	float *residue_temp_buf;
 	size_t residue_scratch_cap;
+
+	/* Inverse MDCT plans for short (blocksize_0) and long (blocksize_1) windows. */
+	struct strato_mdct mdct[2];
 };
 
 /*
@@ -311,6 +350,72 @@ strato_vorbis_floor_read(
 void
 strato_vorbis_floor_cleanup(
 	struct strato_vorbis_floor *fl);
+
+/*
+ * Decodes one channel's floor packet parameters from bit reader b into data.
+ *
+ * Sets data->used to 0 if the floor is unused or hits end-of-packet, or 1
+ * when active.  Returns 0 on success or a negative error code on invalid input.
+ */
+int
+strato_vorbis_floor_decode_packet(
+	const struct strato_vorbis *v,
+	const struct strato_vorbis_floor *fl,
+	struct strato_vorbis_bits *b,
+	struct strato_vorbis_floor_data *data);
+
+/*
+ * Synthesizes an n-sample linear floor curve from decoded floor packet data.
+ *
+ * Writes all zeroes when data->used is 0.  Returns 0 on success or a negative
+ * error code on invalid arguments.
+ */
+int
+strato_vorbis_floor_synthesize(
+	const struct strato_vorbis_floor *fl,
+	const struct strato_vorbis_floor_data *data,
+	float *out,
+	unsigned n);
+
+/*
+ * Plots one integer floor segment from (x0, y0) to (x1 - 1, y1) into v[0..n-1].
+ */
+void
+strato_vorbis_floor1_render_line(
+	int x0,
+	int y0,
+	int x1,
+	int y1,
+	int *v,
+	int n);
+
+/*
+ * Initializes an N-point inverse MDCT plan (N power of 2 in 64..8192).
+ *
+ * Returns 0 on success or a negative error code on invalid size or OOM.
+ */
+int
+strato_mdct_init(
+	struct strato_vorbis *v,
+	struct strato_mdct *m,
+	unsigned n);
+
+/*
+ * Releases all heap tables owned by an inverse MDCT plan.
+ */
+void
+strato_mdct_cleanup(
+	struct strato_mdct *m);
+
+/*
+ * Computes the unwindowed N-point inverse MDCT from n/2 spectrum samples in
+ * into n time-domain samples out.
+ */
+void
+strato_mdct_inverse(
+	const struct strato_mdct *m,
+	const float *in,
+	float *out);
 
 /*
  * Reads and validates one Vorbis I residue configuration from bit reader b.

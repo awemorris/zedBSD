@@ -2092,6 +2092,7 @@ page_start_scripts(
 	host.node_scroll_box = page_node_scroll_box;
 	host.node_local_point = page_node_local_point;
 	host.node_svg_matrix = page_node_svg_matrix;
+	host.node_svg_text = page_node_svg_text;
 	host.intersections = page_intersections;
 	host.frames_note = page_frames_note;
 	host.pseudo_box = page_pseudo_box;
