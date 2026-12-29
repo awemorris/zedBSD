@@ -143,3 +143,40 @@ sequences):
    `Africa/Cairo`'s `M10.5.4/24`, which crosses month boundaries on five-Thursday
    Octobers) is expanded into `RDATE` transitions through the end of 2100 in
    the same tuple groups instead of emitting an approximate `RRULE`.
+
+## Repeating events
+
+### Rules
+
+`userland/desktop/calendar/core/recur.[ch]` reads one `RRULE` value into a
+`ce_rule`, writes it back in a fixed order (`FREQ`, `UNTIL` or `COUNT`,
+`INTERVAL`, `WKST`, `BYMONTH`, `BYWEEKNO`, `BYYEARDAY`, `BYMONTHDAY`,
+`BYDAY`, `BYSETPOS`, defaults left out), and lists the turns of a series over a
+range.
+
+`FREQ` of `DAILY`, `WEEKLY`, `MONTHLY` and `YEARLY` is understood, with all
+the date parts.  Anything else marks the rule *strange*: hourly and finer
+frequencies, `BYHOUR`, `BYMINUTE` or `BYSECOND` that differ from the start,
+unknown parts, repeated parts, values out of range, and combinations RFC 5545
+forbids.  A series with one strange rule shows only `DTSTART` and its `RDATE`
+turns and reports `CE_PARTLY_STRANGE`; its rule text is never rewritten.
+
+The turns are the union of `DTSTART`, the rules (at most four), and `RDATE`,
+given once each in time order, minus the excluded names (`EXDATE` and the
+changed turns).  `DTSTART` is always the first turn and counts as one for
+`COUNT`.  A date that does not exist (the 31st of a short month) is skipped,
+and so is a time the zone's clock jumps over; neither counts.  A time that
+happens twice is the earlier one.
+
+A turn is named by its clock in the series' zone (`20261229T100000`, or
+`20261229` for an all-day series).  The turn before a named turn and the number
+of turns before it are counted over the whole series, including removed and
+changed turns.
+
+`UNTIL` is inclusive: an all-day series compares dates only; a timed series
+with a date `UNTIL` runs to the end of that day, with a local time it compares
+the series' clock, and with a `Z` time it compares moments.
+
+One call examines at most 200,000 days and gives at most 10,000 turns, and
+reports `CE_PARTLY_LIMIT` when it stops early.  A rule without `COUNT` starts
+two periods before the range, on its own interval.
