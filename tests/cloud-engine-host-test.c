@@ -4352,7 +4352,7 @@ test_group14_replaced_again(const char *base)
 	quickxor_version("two", 3U, v_two);
 	quickxor_version("three", 5U, v_three);
 	quickxor_version("dead", 4U, v_dead);
-	for (kind = 0U; kind < 6U; kind++) {
+	for (kind = 0U; kind < 7U; kind++) {
 		char sub[16];
 
 		(void)snprintf(sub, sizeof(sub), "g14_%u", kind);
@@ -4381,6 +4381,26 @@ test_group14_replaced_again(const char *base)
 			env_add_simple(&env, two, CL_MOVE, 0, "R1", "four.txt", "", NULL, NULL, NULL, 0, &seq);
 			CHECK(top_shows(&env, "one.txt") == 0);
 			env_create_and_finish(&env, "new-g14", "R1", "one.txt", "fresh", 5U, 40);
+		} else if (kind == 6U) {
+			struct cl_write write;
+			struct cl_store_result result;
+			int fd;
+
+			/* A file being written goes over it, and is renamed before it is closed. */
+			CHECK(cl_store_create(env.store, "new-g14", "R1", "temp", &fd, &write) == 0);
+			write_all_fd(fd, "fresh", 5U);
+			(void)close(fd);
+			free(write.name);
+			free(write.replaces);
+			free(write.replaces_version);
+			write.name = strdup("four.txt");
+			write.replaces = strdup(two);
+			write.replaces_version = strdup(v_two);
+			CHECK(cl_store_write_changed(env.store, &write) == 0);
+			CHECK(cl_store_finish(env.store, write.file, 0, NULL, &result) == 0);
+			cl_write_clear(&write);
+			CHECK(top_shows(&env, "four.txt") == 1);
+			CHECK(top_shows(&env, "one.txt") == 0);
 		} else {
 			/* It is saved again and then replaced itself by three. */
 			env_modify_and_finish(&env, two, v_two, NULL, "R1", "one.txt", "dead", 4U, 50);
@@ -4435,6 +4455,9 @@ test_group14_replaced_again(const char *base)
 		} else if (kind < 4U) {
 			check_model_file(&model, "R1", "four.txt", "two");
 			check_model_file(&model, "R1", "one.txt", "fresh");
+		} else if (kind == 6U) {
+			check_model_file(&model, "R1", "four.txt", "fresh");
+			CHECK(cl_model_count_live(&model, "R1", "one.txt") == 0U);
 		} else {
 			check_model_file(&model, "R1", "one.txt", "three");
 			check_model_file(&model, "R1", "two.txt", "fresh");

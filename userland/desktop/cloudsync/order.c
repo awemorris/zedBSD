@@ -1109,9 +1109,14 @@ cl_order_join(
 
 	if (earlier->op == CL_MAKE && later->op == CL_CONTENT) {
 		next_op = CL_MAKE;
-		next_parent = order_strdup_opt(earlier->parent, &error);
-		if (error == 0)
-			next_name = order_strdup_opt(earlier->name, &error);
+		next_parent = order_strdup_opt(
+			(later->parent != NULL && later->parent[0] != '\0') ? later->parent : earlier->parent,
+			&error);
+		if (error == 0) {
+			next_name = order_strdup_opt(
+				(later->name != NULL && later->name[0] != '\0') ? later->name : earlier->name,
+				&error);
+		}
 		if (error == 0)
 			next_version = order_strdup_opt(later->version, &error);
 		if (later->modified >= 0)
@@ -1134,9 +1139,14 @@ cl_order_join(
 		next_keep = CL_KEEP_BASE | CL_KEEP_BYTES;
 	} else if (earlier->op == CL_CONTENT && later->op == CL_CONTENT) {
 		next_op = CL_CONTENT;
-		next_parent = order_strdup_opt(earlier->parent, &error);
-		if (error == 0)
-			next_name = order_strdup_opt(earlier->name, &error);
+		next_parent = order_strdup_opt(
+			(later->parent != NULL && later->parent[0] != '\0') ? later->parent : earlier->parent,
+			&error);
+		if (error == 0) {
+			next_name = order_strdup_opt(
+				(later->name != NULL && later->name[0] != '\0') ? later->name : earlier->name,
+				&error);
+		}
 		if (error == 0)
 			next_version = order_strdup_opt(later->version, &error);
 		if (error == 0)
@@ -1182,9 +1192,14 @@ cl_order_join(
 		next_op = CL_CONTENT;
 		next_folder = 0;
 		next_tree = 0;
-		next_parent = order_strdup_opt(earlier->parent, &error);
-		if (error == 0)
-			next_name = order_strdup_opt(earlier->name, &error);
+		next_parent = order_strdup_opt(
+			(later->parent != NULL && later->parent[0] != '\0') ? later->parent : earlier->parent,
+			&error);
+		if (error == 0) {
+			next_name = order_strdup_opt(
+				(later->name != NULL && later->name[0] != '\0') ? later->name : earlier->name,
+				&error);
+		}
 		if (error == 0)
 			next_version = order_strdup_opt(later->version, &error);
 		if (error == 0)
