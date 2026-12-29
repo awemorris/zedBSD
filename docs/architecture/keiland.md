@@ -460,17 +460,25 @@ had.
 
 Only regular files are read, at most 1000 of them and 256 MiB together;
 when one cannot be read, nothing is put into the input and the console says
-so.  A page never learns a path: it gets each file's name, size, time, type
-and bytes.  What an input holds is kept in its `struct dom_control`, and a
-`FileList` never changes once it is made.
+so.  A page never learns where a file is: it gets each file's name, size,
+time, type and bytes.  What an input holds is kept in its `struct
+dom_control`, and a `FileList` never changes once it is made.
+
+An input with `webkitdirectory` asks for a folder instead, and `accept` is
+not applied.  The parse thread walks it, each folder's names in the order of
+their bytes and a folder's files where the folder is; a link to a folder, a
+pipe or a device is left out, a link to a regular file is read, and folders
+more than 64 deep end it as too many files do.  Each `File` has its path from
+the chosen folder, that folder's name first, as `webkitRelativePath`, which a
+multipart form also sends as the file name.
 
 The browser's shell (`shell/files.c`) opens libkeiland's file chooser over
 the window for the front tab's page, one chooser a window at a time, and
 takes no input of the page's meanwhile.  Leaving the tab cancels the
 request.
 
-For now one file is chosen at a time, folders are not offered, and a file
-input in a frame of another agent opens nothing.
+For now one file or one folder is chosen at a time, and a file input in a
+frame of another agent opens nothing.
 
 #### The clipboard in the browser engine
 

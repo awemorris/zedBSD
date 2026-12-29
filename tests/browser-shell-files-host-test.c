@@ -10,11 +10,11 @@
  * (userland/desktop/browser/shell/files.c) with stand-ins for libkeiland's
  * file chooser, its translations and the view's answer: a chosen path is
  * answered from the main loop and its folder starts the next chooser; the
- * request's extensions make two filters; a cancel, a chooser that cannot
- * open, a tab not in front, a folder and a second request answer with
- * nothing; and a page left, a tab switched or a tab closed closes the
- * chooser, with or without an answer.  The leak check of ASan finds a path
- * not let go.
+ * request's extensions make two filters; a folder is chosen as a folder; a
+ * cancel, a chooser that cannot open, a tab not in front and a second request
+ * answer with nothing; and a page left, a tab switched or a tab closed closes
+ * the chooser, with or without an answer.  The leak check of ASan finds a
+ * path not let go.
  *
  * Run it with browser-shell-files-host-test.sh.
  */
@@ -74,6 +74,7 @@ static void answered(const char *what, int answers, uint64_t id, const char *pat
 static void chosen_cases(struct shell_files *files);
 static void filter_cases(struct shell_files *files);
 static void refusal_cases(struct shell_files *files);
+static void folder_cases(struct shell_files *files);
 static void leave_cases(struct shell_files *files);
 
 /* The stand-in of kl_tr: a translation of the title when a case asks for one. */
@@ -351,16 +352,36 @@ refusal_cases(
 	check(fake_opened == 0, "with no chooser");
 
 	reset(files);
-	ask(files, fake_parent, fake_view, 4, BROWSER_FILE_FOLDER, NULL);
-	answered("a folder answers nothing", 1, 4, NULL);
-	check(fake_opened == 0, "with no chooser");
-
-	reset(files);
 	ask(files, fake_parent, fake_view, 5, BROWSER_FILE_OPEN, NULL);
 	ask(files, fake_parent, fake_other_view, 6, BROWSER_FILE_OPEN, NULL);
 	answered("a second request answers nothing", 1, 6, NULL);
 	check(fake_last.view == fake_other_view && fake_opened == 1 && fake_destroyed == 0, "and the first stays open");
 	shell_files_abort(files, NULL);
+}
+
+/* T17: a folder is asked for as a folder, with no filter, and answered with its path; the next chooser starts beside it. */
+static void
+folder_cases(
+	struct shell_files *files)
+{
+	struct fake_chooser *made;
+
+	reset(files);
+	ask(files, fake_parent, fake_view, 1, BROWSER_FILE_FOLDER, NULL);
+	made = &fake_choosers[0];
+	check(fake_opened == 1 && made->options.mode == KL_FILE_CHOOSER_FOLDER, "a folder is chosen");
+	check(strcmp(made->title, "Choose Folder") == 0 && made->options.filter_count == 0, "titled, with no filter");
+	done(files, KL_FILE_CHOOSER_CHOSEN, "/a/b/Trip");
+	shell_files_round(files);
+	answered("the folder is answered", 1, 1, "/a/b/Trip");
+	ask(files, fake_parent, fake_view, 2, BROWSER_FILE_OPEN, NULL);
+	check(strcmp(fake_choosers[1].folder, "/a/b") == 0, "the next chooser starts where the folder is");
+	shell_files_abort(files, NULL);
+
+	reset(files);
+	ask(files, NULL, fake_view, 3, BROWSER_FILE_FOLDER, NULL);
+	answered("a folder for a tab not in front answers nothing", 1, 3, NULL);
+	check(fake_opened == 0, "with no chooser");
 }
 
 /* T4: a page left, a tab switched or closed. */
@@ -415,6 +436,7 @@ main(void)
 	chosen_cases(&files);
 	filter_cases(&files);
 	refusal_cases(&files);
+	folder_cases(&files);
 	leave_cases(&files);
 	printf("%d of %d checks failed\n", failures, checks);
 	if (failures != 0) {
