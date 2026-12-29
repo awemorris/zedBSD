@@ -284,6 +284,7 @@ input_mouse_event_at(
 	struct bind_mouse mouse;
 	struct vm_cover cover;
 	vm_value kept_realm;
+	vm_value double_realm;
 	size_t mark;
 	int ignored;
 	int error;
@@ -359,9 +360,9 @@ input_mouse_event_at(
 
 		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 		mark = vm_pin_enter(page->heap);
-		vm_pin_local(page->heap, &kept_realm);
+		vm_pin_local(page->heap, &double_realm);
 		if (window != NULL && window->realm->managed)
-			vm_keep(&kept_realm, window->realm);
+			vm_keep(&double_realm, window->realm);
 
 		/* The event is a task of the page: the cells its scripts leave go while they run. */
 		cover = vm_cover_task_begin(page->heap);
