@@ -13,6 +13,8 @@
  */
 
 #include "files.h"
+#include "mounts.h"
+#include "userland/desktop/paths.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/json.h"
 
@@ -27,7 +29,13 @@
 /* Cloud daemon control opcodes above OL_OP_KIND_BASE. */
 #define CLOUD_OP_MARKS			257U
 #define CLOUD_OP_MOUNTS			258U
+#define CLOUD_OP_TRASH			259U
 #define CLOUD_OP_DOWNLOAD		262U
+#define CLOUD_OP_FREE			263U
+
+/* Trash batch limits keeping each control frame well below the 64 KiB cap. */
+#define CLOUD_TRASH_BATCH_MAX		64U
+#define CLOUD_TRASH_BYTES_MAX		32768U
 
 /* Limits and timing intervals in milliseconds. */
 #define CLOUD_MARKS_MAX			512U
@@ -46,6 +54,27 @@
 #define CLOUD_COLOR_RED			KL_RGB(0xdc2626)
 #define CLOUD_COLOR_WHITE		KL_RGB(0xffffff)
 #define CLOUD_COLOR_BORDER		KL_RGBA(0x0f1a33, 55)
+
+/*
+ * In-flight single-path control request (download or free space).
+ */
+struct cloud_op_req {
+	uint32_t request;
+	unsigned op;
+	char path[FM_PATH_MAX];
+	struct cloud_op_req *next;
+};
+
+/*
+ * In-flight service trash batch tracking paths and service display name.
+ */
+struct cloud_trash_batch {
+	uint32_t request;
+	char service[64];
+	char **paths;
+	size_t count;
+	struct cloud_trash_batch *next;
+};
 
 /*
  * Per-window cloud daemon watcher state and cached folder marks.
@@ -74,6 +103,8 @@ struct fm_cloud {
 	char download_path[FM_PATH_MAX];
 	char download_error[160];
 	int mounts_dirty;
+	struct cloud_op_req *op_reqs;
+	struct cloud_trash_batch *trash_reqs;
 };
 
 /*
@@ -101,7 +132,17 @@ static void cloud_send_front(struct fm_cloud *cloud, int64_t now_ms);
 static void cloud_handle_answer(struct fm_app *app, struct fm_cloud *cloud, uint32_t request, const char *json);
 static void cloud_parse_mounts(struct fm_app *app, struct fm_cloud *cloud, const char *json);
 static void cloud_parse_marks(struct fm_app *app, struct fm_cloud *cloud, const char *json);
-static void cloud_parse_download(struct fm_app *app, struct fm_cloud *cloud, const char *json);
+static void cloud_parse_download(struct fm_app *app, struct fm_cloud *cloud, const char *path, const char *json);
+static void cloud_parse_free(struct fm_app *app, const char *json);
+static void cloud_parse_trash(struct fm_app *app, struct cloud_trash_batch *batch, const char *json);
+static const char *cloud_mount_service(const struct fm_cloud *cloud, const char *path);
+static void cloud_reload_active(struct fm_app *app);
+static void cloud_add_op_req(struct fm_cloud *cloud, uint32_t request, unsigned op, const char *path);
+static struct cloud_op_req *cloud_take_op_req(struct fm_cloud *cloud, uint32_t request);
+static void cloud_free_op_reqs(struct fm_cloud *cloud);
+static void cloud_free_trash_batch(struct cloud_trash_batch *batch);
+static void cloud_drain_trash_fallback(struct fm_app *app, struct fm_cloud *cloud);
+static void cloud_free_trash_reqs(struct fm_cloud *cloud);
 static void cloud_read_names(struct mj_value *root, const char *key, char **out, size_t *out_count);
 static const struct fm_location *cloud_visible_location(const struct fm_app *app);
 static void cloud_segment(const struct cloud_pen *pen, float x0, float y0, float x1, float y1);
@@ -137,6 +178,8 @@ fm_cloud_begin(
 	if (cloud == NULL)
 		return ENOMEM;
 	app->cloud = cloud;
+	app->cloud_inside = fm_cloud_inside;
+	app->cloud_trash = fm_cloud_trash;
 
 	/* Starts the asynchronous control watcher; missing HOME leaves it inert. */
 	error = ol_watch_open(kinds, 1U, "files", cloud_notify, app, &cloud->watch);
@@ -293,12 +336,17 @@ fm_cloud_tick(
 		was_running = cloud->running;
 		cloud->running = status.running;
 		if (cloud->running == 0) {
-			/* Clears stale marks and sidebar mounts when the daemon disappears. */
+			/* Clears stale marks and sidebar mounts and falls back pending trash batches. */
 			cloud_clear_marks(cloud);
 			cloud->marks_req = 0U;
 			cloud->mounts_req = 0U;
 			cloud->last_front_ms = 0;
 			cloud->status_version = status.version;
+			cloud_drain_trash_fallback(app, cloud);
+			if (cloud->op_reqs != NULL) {
+				cloud_free_op_reqs(cloud);
+				fm_ui_message(app, kl_tr("You are offline."));
+			}
 			if (app->places.cloud_count != 0) {
 				fm_places_set_cloud(&app->places, NULL, 0U);
 				fm_places_init(&app->places, app->home);
@@ -419,9 +467,14 @@ fm_cloud_end(
 	/* Stops the watcher thread before freeing cached arrays. */
 	if (cloud->watch != NULL)
 		ol_watch_close(cloud->watch);
+	cloud_free_op_reqs(cloud);
+	cloud_free_trash_reqs(cloud);
 	cloud_clear_marks(cloud);
 	free(cloud);
 	app->cloud = NULL;
+	app->cloud_inside = NULL;
+	app->cloud_trash = NULL;
+	fm_mounts_set_cloud(NULL, 0U);
 }
 
 /*
@@ -545,9 +598,202 @@ fm_cloud_download(
 		return error;
 	}
 	cloud->download_req = request;
+	cloud_add_op_req(cloud, request, CLOUD_OP_DOWNLOAD, path);
 	app->dirty = 1;
 
 	/* Succeeded: download request queued. */
+	return 0;
+}
+
+/*
+ * Sends a free-space request for path (op 263) to the cloud sync daemon.
+ */
+int
+fm_cloud_free(
+	struct fm_app *app,
+	const char *path)
+{
+	struct fm_cloud *cloud;
+	struct mj_value *root;
+	char *payload;
+	size_t length;
+	uint32_t request;
+	int error;
+
+	/* Validates arguments and active daemon connection. */
+	if (app == NULL || app->cloud == NULL || path == NULL)
+		return EINVAL;
+	cloud = app->cloud;
+	if (cloud->watch == NULL || cloud->running == 0) {
+		fm_ui_message(app, kl_tr("You are offline."));
+		return ENOTCONN;
+	}
+
+	/* Formats {"path": path}. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(root, "path", path);
+	if (error != 0) {
+		mj_free(root);
+		return error;
+	}
+	payload = NULL;
+	length = 0U;
+	error = ol_json_write(root, &payload, &length);
+	mj_free(root);
+	if (error != 0)
+		return error;
+
+	/* Queues op 263 asynchronously and handles errors upon reply. */
+	request = 0U;
+	error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_FREE, payload, &request);
+	free(payload);
+	if (error != 0) {
+		fm_ui_message(app, kl_tr("You are offline."));
+		return error;
+	}
+	cloud_add_op_req(cloud, request, CLOUD_OP_FREE, path);
+	app->dirty = 1;
+	return 0;
+}
+
+/*
+ * Opens the Settings app on the cloud files sync details page.
+ */
+int
+fm_cloud_details(
+	struct fm_app *app)
+{
+	char *arguments[4];
+
+	/* Launches Settings without blocking the Files window. */
+	(void)app;
+	arguments[0] = KEILAND_BINDIR "/settings";
+	arguments[1] = "cloud";
+	arguments[2] = "files";
+	arguments[3] = NULL;
+	return fm_apps_spawn(arguments);
+}
+
+/*
+ * Sends cloud items to the service trash in batches bounded by item count
+ * (64) and total path byte length (32 KiB), falling back to home trash if
+ * the daemon is absent or cannot handle them.
+ */
+int
+fm_cloud_trash(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	struct fm_cloud *cloud;
+	struct mj_value *root;
+	struct mj_value *arr;
+	struct mj_value *str;
+	struct cloud_trash_batch *batch;
+	const char *service;
+	const char *next_service;
+	char *payload;
+	size_t offset;
+	size_t batch_count;
+	size_t batch_bytes;
+	size_t item_len;
+	size_t idx;
+	uint32_t request;
+	int same_service;
+	int error;
+
+	/* Ignores empty selections. */
+	if (app == NULL || paths == NULL || count == 0U)
+		return 0;
+	cloud = app->cloud;
+	if (cloud == NULL || cloud->watch == NULL || cloud->running == 0)
+		return fm_action_trash_fallback(app, paths, count);
+
+	/* Sends contiguous same-service batches obeying count <= 64 and bytes <= 32 KiB. */
+	offset = 0U;
+	while (offset < count) {
+		service = cloud_mount_service(cloud, paths[offset]);
+		batch_count = 0U;
+		batch_bytes = 0U;
+		while (offset + batch_count < count && batch_count < CLOUD_TRASH_BATCH_MAX) {
+			next_service = cloud_mount_service(cloud, paths[offset + batch_count]);
+			same_service = strcmp(service, next_service);
+			if (batch_count > 0U && same_service != 0)
+				break;
+			item_len = strlen(paths[offset + batch_count]) + 1U;
+			if (batch_count > 0U && batch_bytes + item_len > CLOUD_TRASH_BYTES_MAX)
+				break;
+			batch_bytes += item_len;
+			batch_count++;
+		}
+
+		root = mj_new(MJ_OBJECT);
+		arr = mj_new(MJ_ARRAY);
+		if (root == NULL || arr == NULL) {
+			mj_free(root);
+			mj_free(arr);
+			return fm_action_trash_fallback(app, paths + offset, count - offset);
+		}
+		if (mj_attach(root, "paths", arr) != 0) {
+			mj_free(root);
+			mj_free(arr);
+			return fm_action_trash_fallback(app, paths + offset, count - offset);
+		}
+		for (idx = 0U; idx < batch_count; idx++) {
+			str = mj_new(MJ_STRING);
+			if (str == NULL) {
+				mj_free(root);
+				return fm_action_trash_fallback(app, paths + offset, count - offset);
+			}
+			str->text = strdup(paths[offset + idx]);
+			if (str->text == NULL) {
+				mj_free(str);
+				mj_free(root);
+				return fm_action_trash_fallback(app, paths + offset, count - offset);
+			}
+			mj_append(arr, str);
+		}
+		payload = NULL;
+		item_len = 0U;
+		error = ol_json_write(root, &payload, &item_len);
+		mj_free(root);
+		if (error != 0)
+			return fm_action_trash_fallback(app, paths + offset, count - offset);
+
+		request = 0U;
+		error = ol_watch_send(cloud->watch, 0U, CLOUD_OP_TRASH, payload, &request);
+		free(payload);
+		if (error != 0)
+			return fm_action_trash_fallback(app, paths + offset, count - offset);
+
+		batch = calloc(1, sizeof(*batch));
+		if (batch == NULL) {
+			/* Reply cannot be tracked individually; leave fallback to caller on failure. */
+			return ENOMEM;
+		}
+		batch->request = request;
+		snprintf(batch->service, sizeof(batch->service), "%s", service);
+		batch->paths = calloc(batch_count, sizeof(batch->paths[0]));
+		if (batch->paths == NULL) {
+			free(batch);
+			return ENOMEM;
+		}
+		for (idx = 0U; idx < batch_count; idx++) {
+			batch->paths[idx] = strdup(paths[offset + idx]);
+			if (batch->paths[idx] == NULL) {
+				cloud_free_trash_batch(batch);
+				return ENOMEM;
+			}
+			batch->count++;
+		}
+		batch->next = cloud->trash_reqs;
+		cloud->trash_reqs = batch;
+		offset += batch_count;
+	}
+
+	app->dirty = 1;
 	return 0;
 }
 
@@ -955,16 +1201,50 @@ cloud_handle_answer(
 	uint32_t request,
 	const char *json)
 {
+	struct cloud_op_req *op_req;
+	struct cloud_trash_batch **prev;
+	struct cloud_trash_batch *batch;
+
 	/* Matches reply request IDs against outstanding requests. */
 	if (request == cloud->mounts_req) {
 		cloud->mounts_req = 0U;
 		cloud_parse_mounts(app, cloud, json);
-	} else if (request == cloud->marks_req) {
+		return;
+	}
+	if (request == cloud->marks_req) {
 		cloud->marks_req = 0U;
 		cloud_parse_marks(app, cloud, json);
-	} else if (request == cloud->download_req) {
+		return;
+	}
+
+	/* Dispatches per-request download/free operations cleanly even when several are queued. */
+	op_req = cloud_take_op_req(cloud, request);
+	if (op_req != NULL) {
+		if (request == cloud->download_req)
+			cloud->download_req = 0U;
+		if (op_req->op == CLOUD_OP_DOWNLOAD)
+			cloud_parse_download(app, cloud, op_req->path, json);
+		else if (op_req->op == CLOUD_OP_FREE)
+			cloud_parse_free(app, json);
+		free(op_req);
+		return;
+	}
+
+	if (request == cloud->download_req) {
 		cloud->download_req = 0U;
-		cloud_parse_download(app, cloud, json);
+		cloud_parse_download(app, cloud, cloud->download_path, json);
+		return;
+	}
+
+	/* Dispatches completed op 259 TRASH batch replies. */
+	for (prev = &cloud->trash_reqs; *prev != NULL; prev = &(*prev)->next) {
+		batch = *prev;
+		if (batch->request == request) {
+			*prev = batch->next;
+			cloud_parse_trash(app, batch, json);
+			cloud_free_trash_batch(batch);
+			return;
+		}
 	}
 }
 
@@ -976,6 +1256,7 @@ cloud_parse_mounts(
 	const char *json)
 {
 	struct fm_cloud_place parsed[FM_CLOUD_PLACES];
+	const char *cloud_paths[FM_CLOUD_PLACES];
 	struct mj_value *root;
 	struct mj_value *arr;
 	struct mj_value *item;
@@ -983,6 +1264,7 @@ cloud_parse_mounts(
 	const char *path;
 	int64_t err;
 	size_t count;
+	size_t idx;
 	int same;
 
 	/* Parses the JSON object; invalid replies leave prior mounts untouched. */
@@ -1031,6 +1313,9 @@ cloud_parse_mounts(
 	if (count > 0U)
 		memcpy(cloud->mounts, parsed, count * sizeof(parsed[0]));
 	cloud->mount_count = count;
+	for (idx = 0U; idx < cloud->mount_count; idx++)
+		cloud_paths[idx] = cloud->mounts[idx].path;
+	fm_mounts_set_cloud(cloud_paths, cloud->mount_count);
 	fm_places_set_cloud(&app->places, cloud->mounts, cloud->running != 0 ? cloud->mount_count : 0U);
 	fm_places_init(&app->places, app->home);
 	app->dirty = 1;
@@ -1073,42 +1358,335 @@ cloud_parse_marks(
 	app->dirty = 1;
 }
 
-/* Parses a DOWNLOAD reply and stores any error message for the preview pane. */
+/* Parses a DOWNLOAD reply and stores any error message for preview and status pill. */
 static void
 cloud_parse_download(
 	struct fm_app *app,
 	struct fm_cloud *cloud,
+	const char *path,
 	const char *json)
 {
 	struct mj_value *root;
 	const char *message;
+	const char *shown;
 	int64_t err;
 	int error;
+	int same_path;
 
-	/* Clears any prior message before checking the reply. */
-	cloud->download_error[0] = '\0';
+	/* Clears any prior message for the matching preview item before checking the reply. */
+	same_path = (path != NULL && strcmp(cloud->download_path, path) == 0);
+	if (same_path != 0)
+		cloud->download_error[0] = '\0';
 	if (json == NULL) {
-		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", kl_tr("Could not download this file."));
+		shown = kl_tr("Could not download this file.");
+		if (same_path != 0)
+			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
+		fm_ui_message(app, shown);
 		app->dirty = 1;
 		return;
 	}
 	root = NULL;
 	error = ol_json_parse(json, strlen(json), &root);
 	if (error != 0) {
-		snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", kl_tr("Could not download this file."));
+		shown = kl_tr("Could not download this file.");
+		if (same_path != 0)
+			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
+		fm_ui_message(app, shown);
 		app->dirty = 1;
 		return;
 	}
 	error = ol_json_integer(root, "error", &err);
 	if (error == 0 && err != 0) {
 		message = ol_json_text(root, "message");
-		if (message != NULL && message[0] != '\0')
-			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", message);
+		if (err == ENETUNREACH || err == ENOTCONN || err == EHOSTUNREACH)
+			shown = kl_tr("You are offline.");
+		else if (err == ENOSPC)
+			shown = kl_tr("Not enough free space on this computer.");
+		else if (message != NULL && message[0] != '\0')
+			shown = message;
 		else
-			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", kl_tr("Could not download this file."));
+			shown = kl_tr("Could not download this file.");
+		if (same_path != 0)
+			snprintf(cloud->download_error, sizeof(cloud->download_error), "%s", shown);
+		fm_ui_message(app, shown);
+	} else {
+		cloud_reload_active(app);
 	}
 	mj_free(root);
 	app->dirty = 1;
+}
+
+/* Parses a FREE reply, reloading on success or showing friendly error text. */
+static void
+cloud_parse_free(
+	struct fm_app *app,
+	const char *json)
+{
+	struct mj_value *root;
+	const char *message;
+	const char *shown;
+	int64_t err;
+	int error;
+
+	/* Treats unparseable replies as generic failures. */
+	if (json == NULL) {
+		fm_ui_message(app, kl_tr("You are offline."));
+		return;
+	}
+	root = NULL;
+	error = ol_json_parse(json, strlen(json), &root);
+	if (error != 0) {
+		fm_ui_message(app, kl_tr("Could not free up space."));
+		return;
+	}
+	err = 0;
+	error = ol_json_integer(root, "error", &err);
+	if (error == 0 && err != 0) {
+		message = ol_json_text(root, "message");
+		if (err == EBUSY)
+			shown = kl_tr("This file is in use and cannot be freed.");
+		else if (err == ENETUNREACH || err == ENOTCONN || err == EHOSTUNREACH)
+			shown = kl_tr("You are offline.");
+		else if (err == ENOSPC)
+			shown = kl_tr("Not enough free space on this computer.");
+		else if (message != NULL && message[0] != '\0')
+			shown = message;
+		else
+			shown = strerror((int)err);
+		fm_ui_message(app, shown);
+	} else {
+		cloud_reload_active(app);
+	}
+	mj_free(root);
+	app->dirty = 1;
+}
+
+/* Parses one TRASH reply batch, reloads the listing, and handles refused paths. */
+static void
+cloud_parse_trash(
+	struct fm_app *app,
+	struct cloud_trash_batch *batch,
+	const char *json)
+{
+	struct mj_value *root;
+	struct mj_value *done;
+	struct mj_value *refused;
+	struct mj_value *item;
+	const char *path;
+	char **fallback;
+	size_t fallback_count;
+	size_t done_count;
+	int64_t err;
+	int64_t top_err;
+	int saw_eperm;
+	int other_err;
+	char message[160];
+
+	/* Reloads the folder whenever a service trash batch settles. */
+	if (json == NULL) {
+		(void)fm_action_trash_fallback(app, batch->paths, batch->count);
+		return;
+	}
+	root = NULL;
+	if (ol_json_parse(json, strlen(json), &root) != 0) {
+		(void)fm_action_trash_fallback(app, batch->paths, batch->count);
+		return;
+	}
+	top_err = 0;
+	if (ol_json_integer(root, "error", &top_err) == 0 && top_err != 0) {
+		mj_free(root);
+		if (top_err == EPERM)
+			fm_ui_message(app, kl_tr("Please delete this item from the cloud website."));
+		else
+			(void)fm_action_trash_fallback(app, batch->paths, batch->count);
+		return;
+	}
+
+	/* Counts service-trashed paths and partitions refused paths. */
+	done_count = 0U;
+	done = ol_json_array(root, "done");
+	if (done != NULL) {
+		for (item = done->child; item != NULL; item = item->next)
+			done_count++;
+	}
+
+	fallback = calloc(batch->count + 1U, sizeof(fallback[0]));
+	fallback_count = 0U;
+	saw_eperm = 0;
+	other_err = 0;
+	refused = ol_json_array(root, "refused");
+	if (refused != NULL) {
+		for (item = refused->child; item != NULL; item = item->next) {
+			if (item->type != MJ_OBJECT)
+				continue;
+			path = ol_json_text(item, "path");
+			if (path == NULL || path[0] == '\0')
+				continue;
+			err = 0;
+			if (ol_json_integer(item, "error", &err) != 0 || err == 0)
+				continue;
+			if (err == ENOTEMPTY || err == EBUSY) {
+				if (fallback != NULL) {
+					fallback[fallback_count] = strdup(path);
+					if (fallback[fallback_count] != NULL)
+						fallback_count++;
+				}
+			} else if (err == EPERM) {
+				saw_eperm = 1;
+			} else if (other_err == 0) {
+				other_err = (int)err;
+			}
+		}
+	}
+	mj_free(root);
+
+	/* Refreshes the directory listing once per completed batch reply. */
+	cloud_reload_active(app);
+
+	/* Announces moved items without adding undo history. */
+	if (done_count > 0U) {
+		if (batch->service[0] != '\0')
+			(void)kl_tr_format(message, sizeof(message), kl_tr("Moved to {1} Trash"), batch->service, (const char *)NULL);
+		else
+			snprintf(message, sizeof(message), "%s", kl_tr("Moved to the Trash"));
+		fm_ui_message(app, message);
+	}
+
+	/* Falls back local-only or busy items to home trash, and reports website-only refusals. */
+	if (fallback_count > 0U) {
+		(void)fm_action_trash_fallback(app, fallback, fallback_count);
+		fm_paths_free(fallback, fallback_count);
+	} else {
+		free(fallback);
+	}
+	if (saw_eperm != 0)
+		fm_ui_message(app, kl_tr("Please delete this item from the cloud website."));
+	else if (other_err != 0 && done_count == 0U && fallback_count == 0U)
+		fm_ui_message(app, strerror(other_err));
+	app->dirty = 1;
+}
+
+/* Finds the display service name for path from active cloud mounts. */
+static const char *
+cloud_mount_service(
+	const struct fm_cloud *cloud,
+	const char *path)
+{
+	size_t index;
+
+	if (cloud == NULL || path == NULL)
+		return "";
+	for (index = 0U; index < cloud->mount_count; index++) {
+		if (cloud_prefix_match(cloud->mounts[index].path, path) != 0)
+			return cloud->mounts[index].service;
+	}
+	return "";
+}
+
+/* Reloads the active tab when one exists. */
+static void
+cloud_reload_active(
+	struct fm_app *app)
+{
+	if (app == NULL || app->tab_count <= 0 || app->tab_index < 0 || app->tab_index >= app->tab_count)
+		return;
+	if (app->tabs[app->tab_index] != NULL)
+		fm_ui_reload(app, app->tabs[app->tab_index]);
+}
+
+/* Tracks a pending single-path download or free-space request ID. */
+static void
+cloud_add_op_req(
+	struct fm_cloud *cloud,
+	uint32_t request,
+	unsigned op,
+	const char *path)
+{
+	struct cloud_op_req *node;
+
+	node = calloc(1, sizeof(*node));
+	if (node == NULL)
+		return;
+	node->request = request;
+	node->op = op;
+	snprintf(node->path, sizeof(node->path), "%s", path);
+	node->next = cloud->op_reqs;
+	cloud->op_reqs = node;
+}
+
+/* Removes and returns the matching pending single-path request node, if tracked. */
+static struct cloud_op_req *
+cloud_take_op_req(
+	struct fm_cloud *cloud,
+	uint32_t request)
+{
+	struct cloud_op_req **prev;
+	struct cloud_op_req *node;
+
+	for (prev = &cloud->op_reqs; *prev != NULL; prev = &(*prev)->next) {
+		node = *prev;
+		if (node->request == request) {
+			*prev = node->next;
+			node->next = NULL;
+			return node;
+		}
+	}
+	return NULL;
+}
+
+/* Frees all pending single-path requests. */
+static void
+cloud_free_op_reqs(
+	struct fm_cloud *cloud)
+{
+	struct cloud_op_req *next;
+
+	while (cloud->op_reqs != NULL) {
+		next = cloud->op_reqs->next;
+		free(cloud->op_reqs);
+		cloud->op_reqs = next;
+	}
+}
+
+/* Frees one trash batch record and its copied paths. */
+static void
+cloud_free_trash_batch(
+	struct cloud_trash_batch *batch)
+{
+	if (batch == NULL)
+		return;
+	fm_paths_free(batch->paths, batch->count);
+	free(batch);
+}
+
+/* Moves pending service-trash batches into home trash when the daemon goes away. */
+static void
+cloud_drain_trash_fallback(
+	struct fm_app *app,
+	struct fm_cloud *cloud)
+{
+	struct cloud_trash_batch *batch;
+
+	while (cloud->trash_reqs != NULL) {
+		batch = cloud->trash_reqs;
+		cloud->trash_reqs = batch->next;
+		(void)fm_action_trash_fallback(app, batch->paths, batch->count);
+		cloud_free_trash_batch(batch);
+	}
+}
+
+/* Frees all pending trash batches without running fallback actions. */
+static void
+cloud_free_trash_reqs(
+	struct fm_cloud *cloud)
+{
+	struct cloud_trash_batch *batch;
+
+	while (cloud->trash_reqs != NULL) {
+		batch = cloud->trash_reqs;
+		cloud->trash_reqs = batch->next;
+		cloud_free_trash_batch(batch);
+	}
 }
 
 /* Copies up to CLOUD_MARKS_MAX string entries from a JSON array field. */

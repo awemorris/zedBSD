@@ -584,6 +584,9 @@ list_cell_text(
 	case FM_COLUMN_SIZE:
 		if (entry->folder != 0)
 			snprintf(text, size, "--");
+		else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
+			 fm_cloud_inside(app, entry->path) != 0)
+			snprintf(text, size, "%s", kl_tr("Open in cloud"));
 		else
 			fm_dir_size_text(entry->size, text, size);
 		break;

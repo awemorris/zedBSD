@@ -134,6 +134,48 @@ fm_cloud_download(
 }
 
 /*
+ * Rejects free-space requests when cloud integration is absent.
+ */
+int
+fm_cloud_free(
+	struct fm_app *app,
+	const char *path)
+{
+	/* No daemon to contact. */
+	(void)app;
+	(void)path;
+	return ENOTSUP;
+}
+
+/*
+ * Rejects opening cloud sync details when cloud integration is absent.
+ */
+int
+fm_cloud_details(
+	struct fm_app *app)
+{
+	/* No cloud integration is built in. */
+	(void)app;
+	return ENOTSUP;
+}
+
+/*
+ * Falls back immediately with ENOTSUP when cloud integration is absent.
+ */
+int
+fm_cloud_trash(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	/* Nothing is sent to a service trash without libonline. */
+	(void)app;
+	(void)paths;
+	(void)count;
+	return ENOTSUP;
+}
+
+/*
  * Reports no download error when cloud integration is absent.
  */
 const char *

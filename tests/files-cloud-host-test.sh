@@ -29,7 +29,7 @@ L=$U/libkeiland
 O=$U/libonline
 SAN_ASAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 SAN_TSAN="-fsanitize=thread"
-WRAP="-Wl,--wrap=open -Wl,--wrap=openat"
+WRAP="-Wl,--wrap=open -Wl,--wrap=openat -Wl,--wrap=unlink -Wl,--wrap=write"
 
 STRICT="-std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -Wdeclaration-after-statement -I$OUT/inc -I. -I$F -I$L -idirafter $ROOT/include/libc"
 FILES_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -Wno-format-truncation -I$OUT/inc -I. -I$F -I$K -I$L -I$U/libtruetype -idirafter $ROOT/include/libc"
@@ -63,6 +63,7 @@ build_variant() {
 	for src in \
 		"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
 		"$F/mime.c" "$F/places.c" "$F/devices.c" "$F/mounts.c" \
+		"$F/actions.c" "$F/undo.c" "$F/task.c" "$F/trash.c" "$F/clip.c" \
 		"$F/ui-input.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 		"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 		"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \

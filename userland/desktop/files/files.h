@@ -235,7 +235,8 @@ enum fm_category {
 	FM_CATEGORY_EXECUTABLE,
 	FM_CATEGORY_DOCUMENT,
 	FM_CATEGORY_FONT,
-	FM_CATEGORY_MODEL
+	FM_CATEGORY_MODEL,
+	FM_CATEGORY_LINK
 };
 
 /*
@@ -977,6 +978,9 @@ enum fm_action {
 	FM_ACTION_CLEAN_UP,
 	FM_ACTION_CHANGE_WALLPAPER,
 	FM_ACTION_OPEN_IN_NEW_WINDOW,
+	FM_ACTION_CLOUD_DOWNLOAD,
+	FM_ACTION_CLOUD_FREE,
+	FM_ACTION_CLOUD_DETAILS,
 	FM_ACTION_COLUMN_FIRST = 100,
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
@@ -1584,6 +1588,8 @@ struct fm_app {
 	struct fm_cloud *cloud;
 	void (*cloud_wake)(void *context);
 	void *cloud_wake_context;
+	int (*cloud_inside)(const struct fm_app *app, const char *path);
+	int (*cloud_trash)(struct fm_app *app, char *const *paths, size_t count);
 };
 
 /*
@@ -1799,6 +1805,7 @@ void fm_action_copy(struct fm_app *app, int cut);
 void fm_action_paste(struct fm_app *app);
 void fm_action_duplicate(struct fm_app *app);
 void fm_action_trash(struct fm_app *app);
+int fm_action_trash_fallback(struct fm_app *app, char *const *paths, size_t count);
 void fm_action_delete(struct fm_app *app);
 void fm_action_empty_trash(struct fm_app *app);
 void fm_action_clear_recents(struct fm_app *app);
@@ -1892,6 +1899,8 @@ int fm_apps_has_default(const char *type);
 void fm_apps_attach(struct kl_app *app, struct kl_window *window);
 int fm_apps_launch(const struct fm_opener *opener, const char *path);
 int fm_apps_spawn(char *const arguments[]);
+int fm_apps_parse_url(const char *data, size_t size, char *out, size_t out_size);
+int fm_apps_read_url(const char *path, char *out, size_t out_size);
 
 /* What the information card shows of a file (info.c). */
 int fm_info_gather(struct fm_info *info, const char *path);
@@ -1970,6 +1979,9 @@ void fm_cloud_end(struct fm_app *app);
 int fm_cloud_away(const struct fm_app *app, const struct fm_entry *entry);
 int fm_cloud_path_away(const struct fm_app *app, const char *path);
 int fm_cloud_download(struct fm_app *app, const char *path);
+int fm_cloud_free(struct fm_app *app, const char *path);
+int fm_cloud_details(struct fm_app *app);
+int fm_cloud_trash(struct fm_app *app, char *const *paths, size_t count);
 const char *fm_cloud_download_error(const struct fm_app *app, const char *path);
 void fm_cloud_set_wake(struct fm_app *app, void (*wake)(void *context), void *context);
 int fm_cloud_due(const struct fm_app *app, uint64_t now);

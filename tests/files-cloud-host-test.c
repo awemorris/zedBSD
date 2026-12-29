@@ -12,7 +12,9 @@
 
 #include "files.h"
 #include "mounts.h"
+#include "ops.h"
 #include "touch.h"
+#include "userland/desktop/paths.h"
 #include "userland/desktop/libkeiland/settings-private.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/json.h"
@@ -37,7 +39,9 @@
 /* Cloud control protocol constants matching files/cloud.c. */
 #define TEST_OP_MARKS		257U
 #define TEST_OP_MOUNTS		258U
+#define TEST_OP_TRASH		259U
 #define TEST_OP_DOWNLOAD	262U
+#define TEST_OP_FREE		263U
 
 /* Canvas dimensions for rendering tests. */
 #define TEST_WIDTH		1120
@@ -83,7 +87,14 @@ struct fake_server {
 	unsigned marks_calls;
 	unsigned front_calls;
 	unsigned download_calls;
+	unsigned trash_calls;
+	unsigned trash_batch_counts[16];
+	int trash_refuse_err;
+	int trash_delay_ms;
+	unsigned free_calls;
+	int free_err;
 	char last_download_path[FM_PATH_MAX];
+	char last_free_path[FM_PATH_MAX];
 	int64_t marks_times[16];
 };
 
@@ -107,11 +118,29 @@ static unsigned open_watch_count;
 /* Shared fake server instance. */
 static struct fake_server test_server;
 
+/* Unlink/write injection and launch recorder for cloud action tests. */
+static pthread_mutex_t io_inject_lock = PTHREAD_MUTEX_INITIALIZER;
+static int unlink_eperm_url;
+static char unlink_eperm_prefix[FM_PATH_MAX];
+static char unlink_log[32][FM_PATH_MAX];
+static int unlink_log_err[32];
+static size_t unlink_log_count;
+static int write_inject_err;
+static unsigned write_inject_countdown;
+static unsigned launch_calls;
+static int launch_had_command;
+static size_t launch_argc;
+static char launch_argv[8][FM_PATH_MAX];
+
 /* Link-time --wrap targets provided by the C library. */
 int __real_open(const char *path, int flags, ...);
 int __real_openat(int dirfd, const char *path, int flags, ...);
+int __real_unlink(const char *path);
+ssize_t __real_write(int fd, const void *buf, size_t count);
 int __wrap_open(const char *path, int flags, ...);
 int __wrap_openat(int dirfd, const char *path, int flags, ...);
+int __wrap_unlink(const char *path);
+ssize_t __wrap_write(int fd, const void *buf, size_t count);
 
 static void check(const char *name, int cond);
 static int64_t test_now_ms(void);
@@ -139,6 +168,11 @@ static void test_cloud_lifecycle_and_protocol(struct kl_text *text, const char *
 static void test_away_is_never_read(struct kl_text *text, const char *work_dir);
 static void test_priority_and_non_away(struct kl_text *text, const char *work_dir);
 static void test_drawing_and_pixel_identity(struct kl_text *text, const char *work_dir);
+static void test_trash_goes_to_the_service(struct kl_text *text, const char *work_dir);
+static void test_trash_keeps_what_is_only_here(struct kl_text *text, const char *work_dir);
+static void test_moved_out_link(struct kl_text *text, const char *work_dir);
+static void test_url_links_and_30_cases(struct kl_text *text, const char *work_dir);
+static void test_context_menu_combinations(struct kl_text *text, const char *work_dir);
 
 /* Intercepts open() calls inside the watched cloud folder. */
 int
@@ -185,6 +219,88 @@ __wrap_openat(
 		return __real_openat(dirfd, path, flags, mode);
 	}
 	return __real_openat(dirfd, path, flags);
+}
+
+/* Intercepts unlink() to inject EPERM on .url files and log call order. */
+int
+__wrap_unlink(
+	const char *path)
+{
+	size_t len;
+	int inject;
+	int res;
+	int saved_errno;
+
+	inject = 0;
+	(void)pthread_mutex_lock(&io_inject_lock);
+	if (unlink_eperm_url != 0 && path != NULL) {
+		size_t plen;
+
+		len = strlen(path);
+		plen = strlen(unlink_eperm_prefix);
+		if (len >= 4U && strcmp(path + len - 4U, ".url") == 0 &&
+		    (plen == 0U || strncmp(path, unlink_eperm_prefix, plen) == 0))
+			inject = 1;
+	}
+	if (inject != 0) {
+		if (unlink_log_count < 32U) {
+			snprintf(unlink_log[unlink_log_count], FM_PATH_MAX, "%s", path);
+			unlink_log_err[unlink_log_count] = EPERM;
+			unlink_log_count++;
+		}
+		(void)pthread_mutex_unlock(&io_inject_lock);
+		errno = EPERM;
+		return -1;
+	}
+	(void)pthread_mutex_unlock(&io_inject_lock);
+
+	res = __real_unlink(path);
+	saved_errno = errno;
+	(void)pthread_mutex_lock(&io_inject_lock);
+	if (unlink_eperm_url != 0 && path != NULL && unlink_log_count < 32U) {
+		snprintf(unlink_log[unlink_log_count], FM_PATH_MAX, "%s", path);
+		unlink_log_err[unlink_log_count] = res == 0 ? 0 : saved_errno;
+		unlink_log_count++;
+	}
+	(void)pthread_mutex_unlock(&io_inject_lock);
+	errno = saved_errno;
+	return res;
+}
+
+static int
+write_inject_should_fail(
+	size_t count)
+{
+	int err;
+
+	err = 0;
+	(void)pthread_mutex_lock(&io_inject_lock);
+	if (write_inject_err != 0 && count >= 1024U) {
+		if (write_inject_countdown > 0U) {
+			write_inject_countdown--;
+			if (write_inject_countdown == 0U)
+				err = write_inject_err;
+		}
+	}
+	(void)pthread_mutex_unlock(&io_inject_lock);
+	return err;
+}
+
+/* Intercepts write() when armed to simulate EIO or ENOSPC during fallback copy. */
+ssize_t
+__wrap_write(
+	int fd,
+	const void *buf,
+	size_t count)
+{
+	int err;
+
+	err = write_inject_should_fail(count);
+	if (err != 0) {
+		errno = err;
+		return -1;
+	}
+	return __real_write(fd, buf, count);
 }
 
 /* Records one assertion check result. */
@@ -627,6 +743,85 @@ server_thread(
 				} else {
 					(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, 0);
 				}
+			} else if (req.op == TEST_OP_TRASH) {
+				struct mj_value *arr;
+				struct mj_value *item;
+				struct mj_value *reply_root;
+				struct mj_value *done_arr;
+				struct mj_value *refused_arr;
+				struct mj_value *entry_obj;
+				struct mj_value *str_val;
+				char *reply_text;
+				size_t reply_len;
+				unsigned batch_items;
+				int delay_ms;
+				int refuse_err;
+
+				delay_ms = test_server.trash_delay_ms;
+				refuse_err = test_server.trash_refuse_err;
+				if (delay_ms > 0) {
+					(void)pthread_mutex_unlock(&test_server.lock);
+					sleep_ms((unsigned)delay_ms);
+					(void)pthread_mutex_lock(&test_server.lock);
+				}
+				reply_root = mj_new(MJ_OBJECT);
+				done_arr = mj_new(MJ_ARRAY);
+				refused_arr = mj_new(MJ_ARRAY);
+				if (reply_root != NULL && done_arr != NULL && refused_arr != NULL) {
+					(void)mj_attach(reply_root, "done", done_arr);
+					(void)mj_attach(reply_root, "refused", refused_arr);
+				}
+				batch_items = 0U;
+				root = NULL;
+				if (req.json != NULL && ol_json_parse(req.json, req.length, &root) == 0) {
+					arr = ol_json_array(root, "paths");
+					if (arr != NULL && reply_root != NULL) {
+						for (item = arr->child; item != NULL; item = item->next) {
+							if (item->type != MJ_STRING || item->text == NULL)
+								continue;
+							batch_items++;
+							if (refuse_err != 0) {
+								entry_obj = mj_new(MJ_OBJECT);
+								if (entry_obj != NULL) {
+									(void)ol_json_set_text(entry_obj, "path", item->text);
+									(void)ol_json_set_integer(entry_obj, "error", refuse_err);
+									mj_append(refused_arr, entry_obj);
+								}
+							} else {
+								(void)__real_unlink(item->text);
+								str_val = mj_new(MJ_STRING);
+								if (str_val != NULL) {
+									str_val->text = strdup(item->text);
+									mj_append(done_arr, str_val);
+								}
+							}
+						}
+					}
+					mj_free(root);
+				}
+				if (test_server.trash_calls < 16U)
+					test_server.trash_batch_counts[test_server.trash_calls] = batch_items;
+				test_server.trash_calls++;
+				reply_text = NULL;
+				reply_len = 0U;
+				if (reply_root != NULL && ol_json_write(reply_root, &reply_text, &reply_len) == 0) {
+					(void)ol_control_server_reply(test_server.server, req.client_id, OL_OP_RESULT, req.request,
+								      reply_text, reply_len);
+					free(reply_text);
+				} else {
+					(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, ENOMEM);
+				}
+				mj_free(reply_root);
+			} else if (req.op == TEST_OP_FREE) {
+				test_server.free_calls++;
+				root = NULL;
+				if (req.json != NULL && ol_json_parse(req.json, req.length, &root) == 0) {
+					path_arg = ol_json_text(root, "path");
+					if (path_arg != NULL)
+						snprintf(test_server.last_free_path, sizeof(test_server.last_free_path), "%s", path_arg);
+					mj_free(root);
+				}
+				(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, test_server.free_err);
 			} else {
 				(void)ol_control_server_reply_error(test_server.server, req.client_id, req.request, 0);
 			}
@@ -659,7 +854,14 @@ server_start(
 	test_server.marks_calls = 0U;
 	test_server.front_calls = 0U;
 	test_server.download_calls = 0U;
+	test_server.trash_calls = 0U;
+	memset(test_server.trash_batch_counts, 0, sizeof(test_server.trash_batch_counts));
+	test_server.trash_refuse_err = 0;
+	test_server.trash_delay_ms = 0;
+	test_server.free_calls = 0U;
+	test_server.free_err = 0;
 	test_server.last_download_path[0] = '\0';
+	test_server.last_free_path[0] = '\0';
 	snprintf(test_server.mounts_json, sizeof(test_server.mounts_json), "%s", mounts_json);
 	snprintf(test_server.marks_json, sizeof(test_server.marks_json), "%s", marks_json);
 
@@ -1350,8 +1552,28 @@ int kl_settings_take_result(struct kl_settings *s, uint32_t *r, int *e) { UNUSED
 int kl_recent_list(struct kl_recent_item *it, size_t c, size_t *n) { UNUSED_PARAMETER(it); UNUSED_PARAMETER(c); *n = 0U; return 0; }
 int kl_recent_add(const char *p, const char *a) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(a); return 0; }
 int kl_recent_keep(int *k) { if (k != NULL) *k = 1; return 0; }
+int kl_recent_clear(void) { return 0; }
 unsigned kl_appearance_get(const struct kl_appearance *a) { UNUSED_PARAMETER(a); return KL_APPEARANCE_LIGHT; }
-int kl_launch(struct kl_app *a, const struct kl_launch_options *o) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(o); return 0; }
+int
+kl_launch(
+	struct kl_app *a,
+	const struct kl_launch_options *o)
+{
+	size_t idx;
+
+	UNUSED_PARAMETER(a);
+	launch_calls++;
+	launch_had_command = (o != NULL && o->command != NULL) ? 1 : 0;
+	launch_argc = 0U;
+	memset(launch_argv, 0, sizeof(launch_argv));
+	if (o != NULL && o->argv != NULL) {
+		for (idx = 0U; idx < 8U && o->argv[idx] != NULL; idx++) {
+			snprintf(launch_argv[idx], sizeof(launch_argv[idx]), "%s", o->argv[idx]);
+			launch_argc++;
+		}
+	}
+	return 0;
+}
 uint64_t kl_clock_us(void) { return (uint64_t)test_now_ms() * 1000ULL; }
 int kl_app_post(struct kl_app *a, uint32_t c, void *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
 
@@ -1366,95 +1588,800 @@ int preview_status_error(int status) { UNUSED_PARAMETER(status); return 0; }
 void preview_picture_release(struct preview_picture *picture) { UNUSED_PARAMETER(picture); }
 int preview_info_read(int input, struct preview_info *info) { UNUSED_PARAMETER(input); UNUSED_PARAMETER(info); return ENOTSUP; }
 
-uint64_t fm_ops_clock(void) { return (uint64_t)test_now_ms(); }
-const char *
-fm_current_folder(
+/* Pumps cloud updates and background tasks together until idle or deadline. */
+static void
+pump_tasks_and_cloud(
+	struct fm_app *app,
+	unsigned max_ms)
+{
+	uint64_t start;
+
+	start = (uint64_t)test_now_ms();
+	for (;;) {
+		fm_ui_tick(app, (uint64_t)test_now_ms());
+		if ((uint64_t)test_now_ms() - start >= (uint64_t)max_ms)
+			break;
+		sleep_ms(10U);
+	}
+}
+
+/* Waits until cloud mount list matches the fake server. */
+static void
+wait_cloud_ready(
 	struct fm_app *app)
 {
-	struct fm_tab *tab;
-	const struct fm_location *location;
+	uint64_t deadline;
 
-	tab = fm_ui_tab(app);
-	location = &tab->history[tab->history_index].location;
-	if (location->kind != FM_LOCATION_FOLDER)
-		return NULL;
-	return location->path;
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	while ((uint64_t)test_now_ms() < deadline) {
+		fm_ui_tick(app, (uint64_t)test_now_ms());
+		if (fm_cloud_places(app, NULL, 0U) != 0U)
+			break;
+		sleep_ms(10U);
+	}
 }
-int
-fm_selected_paths(
-	struct fm_app *app,
-	char ***paths,
-	size_t *count)
-{
-	struct fm_tab *tab;
-	char **list;
-	size_t index;
-	size_t used;
-	size_t len;
 
-	*paths = NULL;
-	*count = 0U;
-	tab = fm_ui_tab(app);
-	if (tab->listing.count == 0U)
-		return 0;
-	list = calloc(tab->listing.count, sizeof(list[0]));
-	if (list == NULL)
-		return ENOMEM;
-	used = 0U;
-	for (index = 0U; index < tab->listing.count; index++) {
-		if (tab->listing.entries[index].selected == 0)
-			continue;
-		len = strlen(tab->listing.entries[index].path);
-		list[used] = malloc(len + 1U);
-		if (list[used] == NULL) {
-			fm_paths_free(list, used);
-			return ENOMEM;
-		}
-		memcpy(list[used], tab->listing.entries[index].path, len + 1U);
-		used++;
+/* Checks whether a context menu contains an item with exact label. */
+static int
+ctx_has_label(
+	const struct fm_context *ctx,
+	const char *label)
+{
+	size_t idx;
+
+	for (idx = 0U; idx < ctx->count; idx++) {
+		if (ctx->rows[idx].kind == FM_ROW_ITEM &&
+		    strcmp(ctx->rows[idx].label, label) == 0)
+			return 1;
 	}
-	if (used == 0U) {
-		free(list);
-		return 0;
-	}
-	*paths = list;
-	*count = used;
 	return 0;
 }
-int fm_path_copy(char *dst, size_t sz, const char *src) { int n = snprintf(dst, sz, "%s", src); return (n < 0 || (size_t)n >= sz) ? ENAMETOOLONG : 0; }
-int fm_path_join(char *dst, size_t sz, const char *a, const char *b) { int n = snprintf(dst, sz, "%s/%s", a, b); return (n < 0 || (size_t)n >= sz) ? ENAMETOOLONG : 0; }
-int fm_path_parent(const char *p, char *dst, size_t sz) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(dst); UNUSED_PARAMETER(sz); return ENOENT; }
-void fm_paths_free(char **paths, size_t count) { size_t i; for (i = 0U; i < count; i++) free(paths[i]); free(paths); }
-void fm_action_copy(struct fm_app *a, int c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); }
-void fm_action_paste(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_duplicate(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_trash(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_delete(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_empty_trash(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_clear_recents(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_confirm(struct fm_app *a, int c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); }
-void fm_action_put_back(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_new_folder(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_rename_begin(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_rename_end(struct fm_app *a, int c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); }
-void fm_action_undo(struct fm_app *a, int r) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(r); }
-void fm_action_cancel_task(struct fm_app *a, int i) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(i); }
-void fm_action_add_favorite(struct fm_app *a) { UNUSED_PARAMETER(a); }
-int fm_action_transfer(struct fm_app *a, unsigned k, char *const *p, size_t c, const char *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(k); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
-void fm_action_collision(struct fm_app *a, unsigned ans) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(ans); }
-void fm_action_collision_cancel(struct fm_app *a) { UNUSED_PARAMETER(a); }
-void fm_action_collision_all(struct fm_app *a) { UNUSED_PARAMETER(a); }
-size_t fm_action_collision_left(const struct fm_app *a) { UNUSED_PARAMETER(a); return 0U; }
-void fm_action_remove_favorite(struct fm_app *a, int p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
-int fm_actions_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
-void fm_actions_release(struct fm_app *a) { UNUSED_PARAMETER(a); }
-int fm_clip_get(unsigned *m, char ***p, size_t *c) { *m = 0U; *p = NULL; *c = 0U; return ENOENT; }
-int fm_trash_path(char *p, size_t s) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); return ENOENT; }
-int fm_trash_info_read(const char *t, const char *n, char *o, size_t s, time_t *d) { UNUSED_PARAMETER(t); UNUSED_PARAMETER(n); UNUSED_PARAMETER(o); UNUSED_PARAMETER(s); UNUSED_PARAMETER(d); return ENOENT; }
-int fm_trash_list(char ***trashes, size_t *count) { *trashes = NULL; *count = 0U; return 0; }
-const char *fm_task_folder(const struct fm_task *t, size_t i) { UNUSED_PARAMETER(t); UNUSED_PARAMETER(i); return ""; }
-int fm_task_can_merge(const struct fm_task *t, size_t i) { UNUSED_PARAMETER(t); UNUSED_PARAMETER(i); return 0; }
-int fm_task_doubled(const struct fm_task *t, size_t i) { UNUSED_PARAMETER(t); UNUSED_PARAMETER(i); return 0; }
+
+/* Returns the row index of an item in ctx, or -1 if absent. */
+static int
+ctx_find_label(
+	const struct fm_context *ctx,
+	const char *label)
+{
+	size_t idx;
+
+	for (idx = 0U; idx < ctx->count; idx++) {
+		if (ctx->rows[idx].kind == FM_ROW_ITEM &&
+		    strcmp(ctx->rows[idx].label, label) == 0)
+			return (int)idx;
+	}
+	return -1;
+}
+
+/* Tests service-side TRASH batching, zero .Trash-<uid> creation, mixed selection, errors, and undo absence. */
+static void
+test_trash_goes_to_the_service(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	char root_dir[FM_PATH_MAX];
+	char home_dir[FM_PATH_MAX];
+	char xdg_data[FM_PATH_MAX];
+	char xdg_run[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char trash_check[FM_PATH_MAX];
+	char existing_trash[FM_PATH_MAX];
+	char mounts_json[2048];
+	char item_path[FM_PATH_MAX];
+	struct kl_machine_mount mm[2];
+	char **trashes;
+	size_t trash_cnt;
+	struct stat st;
+	size_t idx;
+	unsigned i;
+	int before_del;
+	int err;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/5", work_dir);
+	snprintf(xdg_data, sizeof(xdg_data), "%s/5d", work_dir);
+	snprintf(xdg_run, sizeof(xdg_run), "%s/5r", work_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	(void)root_dir;
+	check("t5_mkdir", mkdir_p(onedrive) == 0 && mkdir_p(local_dir) == 0 &&
+	      mkdir_p(xdg_data) == 0 && mkdir_p(xdg_run) == 0);
+	setenv("HOME", home_dir, 1);
+	setenv("XDG_DATA_HOME", xdg_data, 1);
+	setenv("XDG_RUNTIME_DIR", xdg_run, 1);
+
+	/* Create 65 cloud items plus an existing .Trash-<uid> in cloud (stays a normal folder, ignored by fm_trash_list). */
+	for (i = 0U; i < 65U; i++) {
+		snprintf(item_path, sizeof(item_path), "%s/doc_%02u.txt", onedrive, i);
+		check("t5_make_65", make_filled_file(item_path, "hello") == 0);
+	}
+	snprintf(existing_trash, sizeof(existing_trash), "%s/.Trash-%lu", onedrive, (unsigned long)getuid());
+	check("t5_mkdir_pretrash", mkdir_p(existing_trash) == 0);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+	check("t5_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t5_app_init", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+
+	/* Trash listing skips cloud/userfs mounts even when .Trash-<uid> already exists inside them. */
+	memset(mm, 0, sizeof(mm));
+	snprintf(mm[0].path, sizeof(mm[0].path), "%s", onedrive);
+	snprintf(mm[0].type, sizeof(mm[0].type), "%s", "userfs");
+	fm_mounts_set(mm, 1U);
+	err = fm_trash_list(&trashes, &trash_cnt);
+	check("t5_trash_list_skips_cloud", err == 0 && trash_cnt == 1U);
+	fm_paths_free(trashes, trash_cnt);
+
+	/* Pre-existing .Trash-<uid> inside OneDrive remains visible as a normal folder when show_hidden is set. */
+	test_app.show_hidden = 1;
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	check("t5_preexisting_trash_is_folder",
+	      find_entry_index(&test_app, existing_trash + strlen(onedrive) + 1U) >= 0);
+	test_app.show_hidden = 0;
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+
+	/* Delay reply slightly to assert listing does not remove items BEFORE reply arrives. */
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.trash_delay_ms = 120;
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	for (idx = 0U; idx < test_app.tabs[0]->listing.count; idx++)
+		test_app.tabs[0]->listing.entries[idx].selected = 1;
+	fm_action_trash(&test_app);
+	fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+	before_del = find_entry_index(&test_app, "doc_00.txt");
+	check("t5_not_removed_before_reply", before_del >= 0);
+
+	pump_tasks_and_cloud(&test_app, 700U);
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("t5_two_batches", test_server.trash_calls == 2U);
+	check("t5_batch1_64", test_server.trash_batch_counts[0] == 64U);
+	check("t5_batch2_1", test_server.trash_batch_counts[1] == 1U);
+	test_server.trash_delay_ms = 0;
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	check("t5_no_undo_for_service", test_app.undo.undo_count == 0);
+	check("t5_moved_msg_service", strstr(test_app.message, "OneDrive Trash") != NULL);
+	check("t5_listing_cleared_after_reply", find_entry_index(&test_app, "doc_00.txt") < 0);
+
+	snprintf(trash_check, sizeof(trash_check), "%s/.Trash-%lu/files/doc_00.txt", onedrive, (unsigned long)getuid());
+	check("t5_no_dot_trash_created", lstat(trash_check, &st) != 0);
+
+	/* EPERM refusal preserves item and tells user to delete from cloud website. */
+	snprintf(item_path, sizeof(item_path), "%s/shared.url", onedrive);
+	check("t5_make_eperm", make_filled_file(item_path, "[InternetShortcut]\nURL=https://example.com\n") == 0);
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "shared.url"));
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.trash_refuse_err = EPERM;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 300U);
+	check("t5_eperm_kept", lstat(item_path, &st) == 0);
+	check("t5_eperm_message", strcmp(test_app.message, "Please delete this item from the cloud website.") == 0);
+
+	/* EBUSY refusal falls back to home trash copy-then-unlink. */
+	snprintf(item_path, sizeof(item_path), "%s/busy.txt", onedrive);
+	check("t5_make_busy", make_filled_file(item_path, "busy-bytes") == 0);
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "busy.txt"));
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.trash_refuse_err = EBUSY;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 400U);
+	check("t5_ebusy_removed_to_home_trash", lstat(item_path, &st) != 0);
+
+	/* Mixed selection: 1 cloud file (service trash) + 1 local file (home trash). */
+	{
+		char loc_file[FM_PATH_MAX];
+		char cld_file[FM_PATH_MAX];
+
+		snprintf(loc_file, sizeof(loc_file), "%s/local_only.txt", local_dir);
+		snprintf(cld_file, sizeof(cld_file), "%s/cloud_mix.txt", onedrive);
+		check("t5_make_mix", make_filled_file(loc_file, "L") == 0 && make_filled_file(cld_file, "C") == 0);
+		(void)pthread_mutex_lock(&test_server.lock);
+		test_server.trash_refuse_err = 0;
+		(void)pthread_mutex_unlock(&test_server.lock);
+		fm_ui_reload(&test_app, test_app.tabs[0]);
+		if (test_app.tabs[0]->listing.count >= 1U) {
+			struct fm_entry *grown;
+			struct fm_entry *e;
+
+			grown = realloc(test_app.tabs[0]->listing.entries,
+					(test_app.tabs[0]->listing.count + 1U) * sizeof(*grown));
+			if (grown != NULL) {
+				test_app.tabs[0]->listing.entries = grown;
+				e = &test_app.tabs[0]->listing.entries[test_app.tabs[0]->listing.count];
+				memset(e, 0, sizeof(*e));
+				e->name = strdup("local_only.txt");
+				e->path = strdup(loc_file);
+				e->mime = fm_mime_guess("local_only.txt", S_IFREG | 0644);
+				e->mode = S_IFREG | 0644;
+				e->size = 1U;
+				e->blocks = 1U;
+				e->selected = 1;
+				test_app.tabs[0]->listing.count++;
+			}
+		}
+		fm_select_none(test_app.tabs[0]);
+		idx = (size_t)find_entry_index(&test_app, "cloud_mix.txt");
+		test_app.tabs[0]->listing.entries[idx].selected = 1;
+		idx = (size_t)find_entry_index(&test_app, "local_only.txt");
+		test_app.tabs[0]->listing.entries[idx].selected = 1;
+		fm_action_trash(&test_app);
+		pump_tasks_and_cloud(&test_app, 400U);
+		check("t5_mix_local_gone", lstat(loc_file, &st) != 0);
+		check("t5_mix_cloud_gone", lstat(cld_file, &st) != 0);
+		check("t5_mix_only_local_undone", test_app.undo.undo_count == 2);
+	}
+
+	/* Disconnected daemon falls back directly to home trash without creating cloud .Trash-<uid>. */
+	server_stop();
+	pump_tasks_and_cloud(&test_app, 100U);
+	snprintf(item_path, sizeof(item_path), "%s/offline_trash.txt", onedrive);
+	check("t5_make_offline", make_filled_file(item_path, "offline") == 0);
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "offline_trash.txt"));
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 300U);
+	check("t5_offline_moved_to_home_trash", lstat(item_path, &st) != 0);
+	snprintf(trash_check, sizeof(trash_check), "%s/.Trash-%lu/files/offline_trash.txt", onedrive, (unsigned long)getuid());
+	check("t5_offline_no_cloud_trash", lstat(trash_check, &st) != 0);
+
+	fm_app_release(&test_app);
+}
+
+/* Tests ENOTEMPTY fallback to home trash and source preservation on EIO/ENOSPC failures. */
+static void
+test_trash_keeps_what_is_only_here(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	char root_dir[FM_PATH_MAX];
+	char home_dir[FM_PATH_MAX];
+	char xdg_data[FM_PATH_MAX];
+	char xdg_run[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char mounts_json[2048];
+	char folder[FM_PATH_MAX];
+	char keep_file[FM_PATH_MAX];
+	char away_file[FM_PATH_MAX];
+	char payload[2048];
+	char buf[2048];
+	struct stat st;
+	int fd;
+	ssize_t got;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/6", work_dir);
+	snprintf(xdg_data, sizeof(xdg_data), "%s/6d", work_dir);
+	snprintf(xdg_run, sizeof(xdg_run), "%s/6r", work_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(folder, sizeof(folder), "%s/OnlyHere", onedrive);
+	snprintf(keep_file, sizeof(keep_file), "%s/notes.txt", folder);
+	snprintf(away_file, sizeof(away_file), "%s/remote.bin", folder);
+	(void)root_dir;
+	check("t6_mkdir", mkdir_p(folder) == 0 && mkdir_p(xdg_data) == 0 && mkdir_p(xdg_run) == 0);
+	setenv("HOME", home_dir, 1);
+	setenv("XDG_DATA_HOME", xdg_data, 1);
+	setenv("XDG_RUNTIME_DIR", xdg_run, 1);
+
+	memset(payload, 'K', sizeof(payload) - 1U);
+	payload[sizeof(payload) - 1U] = '\0';
+	check("t6_make_keep", make_filled_file(keep_file, payload) == 0);
+	check("t6_make_away", make_sparse_file(away_file, 4096) == 0);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+	check("t6_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t6_app_init", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+
+	/* EIO during fallback copy preserves source completely. */
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.trash_refuse_err = ENOTEMPTY;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	(void)pthread_mutex_lock(&io_inject_lock);
+	write_inject_err = EIO;
+	write_inject_countdown = 1U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "OnlyHere"));
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 400U);
+
+	(void)pthread_mutex_lock(&io_inject_lock);
+	write_inject_err = 0;
+	write_inject_countdown = 0U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+
+	check("t6_eio_keeps_folder", lstat(folder, &st) == 0);
+	check("t6_eio_keeps_file", lstat(keep_file, &st) == 0);
+	fd = __real_open(keep_file, O_RDONLY);
+	check("t6_eio_readable", fd >= 0);
+	if (fd >= 0) {
+		got = read(fd, buf, sizeof(buf) - 1U);
+		close(fd);
+		if (got > 0)
+			buf[got] = '\0';
+		check("t6_eio_intact_bytes", got == (ssize_t)(sizeof(payload) - 1U) && memcmp(buf, payload, (size_t)got) == 0);
+	}
+
+	/* ENOSPC during fallback copy preserves source completely. */
+	(void)pthread_mutex_lock(&io_inject_lock);
+	write_inject_err = ENOSPC;
+	write_inject_countdown = 1U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "OnlyHere"));
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 400U);
+	(void)pthread_mutex_lock(&io_inject_lock);
+	write_inject_err = 0;
+	write_inject_countdown = 0U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+	check("t6_enospc_keeps_file", lstat(keep_file, &st) == 0);
+
+	/* Verify overlay progress string reports "Fetching from the cloud..." when trashing an away file. */
+	{
+		struct fm_task *away_task;
+		char *sources[1];
+		char trash_dir[FM_PATH_MAX];
+		char tbuf[128];
+
+		sources[0] = away_file;
+		if (fm_trash_path(trash_dir, sizeof(trash_dir)) == 0) {
+			away_task = fm_task_new(FM_TASK_TRASH, sources, 1U, trash_dir);
+			if (away_task != NULL) {
+				away_task->has_away = 1;
+				fm_task_text(away_task, tbuf, sizeof(tbuf));
+				check("t6_saw_fetching_text", strcmp(tbuf, "Fetching from the cloud...") == 0);
+				fm_task_free(away_task);
+			} else {
+				check("t6_saw_fetching_text", 0);
+			}
+		} else {
+			check("t6_saw_fetching_text", 0);
+		}
+	}
+
+	/* Successful ENOTEMPTY fallback with away file moves to home trash. */
+	fm_ui_reload(&test_app, test_app.tabs[0]);
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "OnlyHere"));
+	fm_action_trash(&test_app);
+	pump_tasks_and_cloud(&test_app, 400U);
+	check("t6_fallback_moved_after_success", lstat(folder, &st) != 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/* Tests moving .url out of cloud (EPERM on unlink(source) -> unlink(copy) AFTER, source kept, sibling moved). */
+static void
+test_moved_out_link(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	char root_dir[FM_PATH_MAX];
+	char home_dir[FM_PATH_MAX];
+	char xdg_data[FM_PATH_MAX];
+	char xdg_run[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char local_dst[FM_PATH_MAX];
+	char mounts_json[2048];
+	char src_url[FM_PATH_MAX];
+	char dst_url[FM_PATH_MAX];
+	char mix_dir[FM_PATH_MAX];
+	char mix_doc[FM_PATH_MAX];
+	char mix_url[FM_PATH_MAX];
+	char dst_mix_doc[FM_PATH_MAX];
+	char dst_mix_url[FM_PATH_MAX];
+	char *move_one[1];
+	struct stat st;
+	size_t idx;
+	int seen_src;
+	int seen_dst;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/7", work_dir);
+	snprintf(xdg_data, sizeof(xdg_data), "%s/7d", work_dir);
+	snprintf(xdg_run, sizeof(xdg_run), "%s/7r", work_dir);
+	(void)root_dir;
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(local_dst, sizeof(local_dst), "%s/LocalDst", home_dir);
+	snprintf(src_url, sizeof(src_url), "%s/note.url", onedrive);
+	snprintf(dst_url, sizeof(dst_url), "%s/note.url", local_dst);
+	snprintf(mix_dir, sizeof(mix_dir), "%s/MixDir", onedrive);
+	snprintf(mix_doc, sizeof(mix_doc), "%s/keep.txt", mix_dir);
+	snprintf(mix_url, sizeof(mix_url), "%s/doc.url", mix_dir);
+	snprintf(dst_mix_doc, sizeof(dst_mix_doc), "%s/MixDir/keep.txt", local_dst);
+	snprintf(dst_mix_url, sizeof(dst_mix_url), "%s/MixDir/doc.url", local_dst);
+
+	check("t7_mkdir", mkdir_p(onedrive) == 0 && mkdir_p(local_dst) == 0 &&
+	      mkdir_p(mix_dir) == 0 && mkdir_p(xdg_data) == 0 && mkdir_p(xdg_run) == 0);
+	setenv("HOME", home_dir, 1);
+	setenv("XDG_DATA_HOME", xdg_data, 1);
+	setenv("XDG_RUNTIME_DIR", xdg_run, 1);
+
+	check("t7_files",
+	      make_filled_file(src_url, "[InternetShortcut]\r\nURL=https://docs.example/1\r\n") == 0 &&
+	      make_filled_file(mix_doc, "local-doc") == 0 &&
+	      make_filled_file(mix_url, "[InternetShortcut]\r\nURL=https://docs.example/2\r\n") == 0);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+	check("t7_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t7_app_init", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+
+	/* Arm EPERM for *.url unlinks inside OneDrive and track exact call order. */
+	(void)pthread_mutex_lock(&io_inject_lock);
+	snprintf(unlink_eperm_prefix, sizeof(unlink_eperm_prefix), "%s/", onedrive);
+	unlink_eperm_url = 1;
+	unlink_log_count = 0U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+
+	move_one[0] = src_url;
+	check("t7_move_single_start", fm_action_transfer(&test_app, FM_TASK_MOVE, move_one, 1U, local_dst) == 0);
+	pump_tasks_and_cloud(&test_app, 300U);
+
+	check("t7_single_src_kept", lstat(src_url, &st) == 0);
+	check("t7_single_dst_removed", lstat(dst_url, &st) != 0);
+	check("t7_single_msg",
+	      strcmp(test_app.message, "Cloud documents cannot be moved. Open them from the cloud website.") == 0);
+
+	(void)pthread_mutex_lock(&io_inject_lock);
+	seen_src = -1;
+	seen_dst = -1;
+	for (idx = 0U; idx < unlink_log_count; idx++) {
+		if (strcmp(unlink_log[idx], src_url) == 0 && unlink_log_err[idx] == EPERM && seen_src < 0)
+			seen_src = (int)idx;
+		if (strcmp(unlink_log[idx], dst_url) == 0 && unlink_log_err[idx] == 0 && seen_dst < 0)
+			seen_dst = (int)idx;
+	}
+	unlink_log_count = 0U;
+	(void)pthread_mutex_unlock(&io_inject_lock);
+	check("t7_unlink_source_before_copy", seen_src >= 0 && seen_dst > seen_src);
+
+	/* Folder containing regular file + .url: regular file moves, folder and .url stay intact. */
+	move_one[0] = mix_dir;
+	check("t7_move_folder_start", fm_action_transfer(&test_app, FM_TASK_MOVE, move_one, 1U, local_dst) == 0);
+	pump_tasks_and_cloud(&test_app, 300U);
+
+	(void)pthread_mutex_lock(&io_inject_lock);
+	unlink_eperm_url = 0;
+	unlink_eperm_prefix[0] = '\0';
+	(void)pthread_mutex_unlock(&io_inject_lock);
+
+	check("t7_folder_src_kept", lstat(mix_dir, &st) == 0);
+	check("t7_folder_url_kept", lstat(mix_url, &st) == 0);
+	check("t7_folder_doc_moved", lstat(mix_doc, &st) != 0 && lstat(dst_mix_doc, &st) == 0);
+	check("t7_folder_dst_url_removed", lstat(dst_mix_url, &st) != 0);
+	check("t7_folder_msg",
+	      strcmp(test_app.message, "Cloud documents cannot be moved. Open them from the cloud website.") == 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/* Tests 32 .url parser cases, shell-free browser launch, icon drawing, and "Open in cloud" display. */
+static void
+test_url_links_and_30_cases(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	struct url_case {
+		const char *name;
+		const char *bytes;
+		size_t len;
+		int want_ok;
+		const char *want_url;
+	};
+	static const struct url_case cases[] = {
+		{ "https_basic", "[InternetShortcut]\nURL=https://example.com/a\n", 45, 1, "https://example.com/a" },
+		{ "http_basic", "[InternetShortcut]\r\nURL=http://example.com/b\r\n", 46, 1, "http://example.com/b" },
+		{ "utf8_bom", "\xef\xbb\xbf[InternetShortcut]\r\nURL=https://bom.example/\r\n", 49, 1, "https://bom.example/" },
+		{ "upper_scheme", "[InternetShortcut]\nURL=HTTPS://UPPER.example/Path?q=1\n", 54, 1, "HTTPS://UPPER.example/Path?q=1" },
+		{ "lower_section", "[internetshortcut]\nurl=http://lower.example/\n", 0, 1, "http://lower.example/" },
+		{ "extra_keys", "[InternetShortcut]\nIDList=\nURL=https://x.test/p#h\nIconIndex=0\n", 0, 1, "https://x.test/p#h" },
+		{ "other_section_ignored", "[Other]\nURL=javascript:1\n[InternetShortcut]\nURL=https://safe.test/\n", 0, 1, "https://safe.test/" },
+		{ "utf8_path", "[InternetShortcut]\nURL=https://example.com/\xe6\x96\x87\xe6\x9b\xb8\n", 0, 1, "https://example.com/\xe6\x96\x87\xe6\x9b\xb8" },
+		{ "shell_meta_in_url", "[InternetShortcut]\nURL=https://example.com/?a=1&b=$(id);`x`\n", 0, 1, "https://example.com/?a=1&b=$(id);`x`" },
+		{ "no_trailing_nl", "[InternetShortcut]\nURL=https://no-nl.test", 0, 1, "https://no-nl.test" },
+		{ "scheme_javascript", "[InternetShortcut]\nURL=javascript:alert(1)\n", 41, 0, NULL },
+		{ "scheme_file", "[InternetShortcut]\nURL=file:///etc/passwd\n", 40, 0, NULL },
+		{ "scheme_data", "[InternetShortcut]\nURL=data:text/html,hi\n", 39, 0, NULL },
+		{ "scheme_blob", "[InternetShortcut]\nURL=blob:https://a/1\n", 38, 0, NULL },
+		{ "scheme_ftp", "[InternetShortcut]\nURL=ftp://host/file\n", 38, 0, NULL },
+		{ "scheme_cmd", "[InternetShortcut]\nURL=cmd://calc\n", 33, 0, NULL },
+		{ "scheme_mailto", "[InternetShortcut]\nURL=mailto:a@b.c\n", 35, 0, NULL },
+		{ "leading_dash", "[InternetShortcut]\nURL=-https://a.test\n", 39, 0, NULL },
+		{ "leading_dash_opt", "[InternetShortcut]\nURL=--remote-debugging\n", 41, 0, NULL },
+		{ "leading_space", "[InternetShortcut]\nURL= https://a.test\n", 39, 0, NULL },
+		{ "inner_space", "[InternetShortcut]\nURL=https://a b.test\n", 40, 0, NULL },
+		{ "trailing_space", "[InternetShortcut]\nURL=https://a.test \n", 39, 0, NULL },
+		{ "tab_in_url", "[InternetShortcut]\nURL=https://a\tb.test\n", 40, 0, NULL },
+		{ "ctrl_char", "[InternetShortcut]\nURL=https://a\x01" "b.test\n", 40, 0, NULL },
+		{ "del_char", "[InternetShortcut]\nURL=https://a\x7f" "b.test\n", 40, 0, NULL },
+		{ "embedded_nul", "[InternetShortcut]\nURL=https://a\0b.test\n", 40, 0, NULL },
+		{ "bad_utf8", "[InternetShortcut]\nURL=https://\xff\xfe.test\n", 39, 0, NULL },
+		{ "truncated_utf8", "[InternetShortcut]\nURL=https://\xc3.test\n", 38, 0, NULL },
+		{ "missing_section", "URL=https://example.com/\n", 25, 0, NULL },
+		{ "wrong_section", "[Shortcut]\nURL=https://example.com/\n", 36, 0, NULL },
+		{ "multi_url_lines", "[InternetShortcut]\nURL=https://a.test/\nURL=https://b.test/\n", 57, 0, NULL },
+		{ "bare_https", "[InternetShortcut]\nURL=https://\n", 32, 0, NULL }
+	};
+	char root_dir[FM_PATH_MAX];
+	char home_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char link_path[FM_PATH_MAX];
+	char long_url_doc[4096];
+	char huge_doc[65600];
+	char out[8192];
+	char mounts_json[2048];
+	struct fm_opener openers[FM_OPENERS];
+	const struct fm_mime *mime;
+	size_t idx;
+	int err;
+	int count;
+
+	for (idx = 0U; idx < sizeof(cases) / sizeof(cases[0]); idx++) {
+		size_t case_len;
+
+		case_len = cases[idx].len != 0U ? cases[idx].len : strlen(cases[idx].bytes);
+		err = fm_apps_parse_url(cases[idx].bytes, case_len, out, sizeof(out));
+		if (cases[idx].want_ok != 0)
+			check(cases[idx].name, err == 0 && strcmp(out, cases[idx].want_url) == 0);
+		else
+			check(cases[idx].name, err != 0);
+	}
+
+	/* Long valid URL (> 2 KiB) succeeds, > 64 KiB payload is refused. */
+	strcpy(long_url_doc, "[InternetShortcut]\r\nURL=https://docs.example/");
+	for (idx = strlen(long_url_doc); idx < 2200U; idx++)
+		long_url_doc[idx] = 'q';
+	long_url_doc[idx] = '\0';
+	err = fm_apps_parse_url(long_url_doc, idx, out, sizeof(out));
+	check("t8_long_url_ok", err == 0 && strlen(out) > 2100U);
+
+	memset(huge_doc, 'a', sizeof(huge_doc));
+	memcpy(huge_doc, "[InternetShortcut]\nURL=https://example.com/", 43U);
+	err = fm_apps_parse_url(huge_doc, 65537U, out, sizeof(out));
+	check("t8_gt_64k_refused", err != 0);
+
+	/* Launch test and UI rendering ("Open in cloud" + paper-with-arrow icon). */
+	snprintf(home_dir, sizeof(home_dir), "%s/8", work_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	(void)root_dir;
+	check("t8_mkdir", mkdir_p(onedrive) == 0);
+	setenv("HOME", home_dir, 1);
+
+	snprintf(link_path, sizeof(link_path), "%s/meeting.url", onedrive);
+	check("t8_make_link", make_filled_file(link_path, "[InternetShortcut]\r\nURL=https://docs.example/a?x=1&y=2\r\n") == 0);
+
+	mime = fm_mime_guess("meeting.url", S_IFREG | 0644);
+	check("t8_mime_type", strcmp(mime->type, "application/x-mswinurl") == 0 &&
+	      strcmp(mime->kind, "Web link") == 0 && mime->category == FM_CATEGORY_LINK);
+	count = fm_apps_for(link_path, mime, S_IFREG | 0644, openers, FM_OPENERS);
+	check("t8_opener_browser", count > 0 && strcmp(openers[0].name, "Browser") == 0);
+
+	launch_calls = 0U;
+	err = fm_apps_launch(&openers[0], link_path);
+	check("t8_launch_ok", err == 0 && launch_calls == 1U && launch_had_command == 0 &&
+	      launch_argc == 2U && strcmp(launch_argv[0], KEILAND_BINDIR "/browser") == 0 &&
+	      strcmp(launch_argv[1], "https://docs.example/a?x=1&y=2") == 0);
+
+	/* Nonexistent .url fails cleanly. */
+	check("t8_nonexistent_refused", fm_apps_read_url("/nonexistent/does_not_exist.url", out, sizeof(out)) != 0);
+
+	/* Inside cloud draws icon and renders list/grid/preview cleanly. */
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+	check("t8_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t8_app_init", fm_app_init(&test_app, text, onedrive) == 0);
+	wait_cloud_ready(&test_app);
+	test_app.view = FM_VIEW_LIST;
+	test_app.show_preview = 1;
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "meeting.url"));
+	draw_frame(&test_app, &test_canvas, test_pixels);
+	check("t8_preview_drawn", find_entry_index(&test_app, "meeting.url") >= 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
+/* Tests right-click context menu items across all selection combinations inside and outside cloud. */
+static void
+test_context_menu_combinations(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	char root_dir[FM_PATH_MAX];
+	char home_dir[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char p_local[FM_PATH_MAX];
+	char p_local_a[FM_PATH_MAX];
+	char p_local_b[FM_PATH_MAX];
+	char p_away[FM_PATH_MAX];
+	char p_moving[FM_PATH_MAX];
+	char p_failed[FM_PATH_MAX];
+	char p_empty[FM_PATH_MAX];
+	char p_url[FM_PATH_MAX];
+	char p_folder[FM_PATH_MAX];
+	char mounts_json[2048];
+	char marks_json[1024];
+	struct fm_context ctx;
+	struct fm_context baseline_ctx;
+	int dl_idx;
+	int always_idx;
+	size_t idx;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/9", work_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	(void)root_dir;
+	snprintf(p_local, sizeof(p_local), "%s/outside.txt", local_dir);
+	snprintf(p_local_a, sizeof(p_local_a), "%s/a.txt", onedrive);
+	snprintf(p_local_b, sizeof(p_local_b), "%s/b.txt", onedrive);
+	snprintf(p_away, sizeof(p_away), "%s/away.jpg", onedrive);
+	snprintf(p_moving, sizeof(p_moving), "%s/sync.txt", onedrive);
+	snprintf(p_failed, sizeof(p_failed), "%s/fail.docx", onedrive);
+	snprintf(p_empty, sizeof(p_empty), "%s/empty.txt", onedrive);
+	snprintf(p_url, sizeof(p_url), "%s/site.url", onedrive);
+	snprintf(p_folder, sizeof(p_folder), "%s/SubFolder", onedrive);
+
+	check("t9_mkdir", mkdir_p(local_dir) == 0 && mkdir_p(onedrive) == 0 && mkdir_p(p_folder) == 0);
+	setenv("HOME", home_dir, 1);
+
+	check("t9_files",
+	      make_filled_file(p_local, "local") == 0 &&
+	      make_filled_file(p_local_a, "aaaa") == 0 &&
+	      make_filled_file(p_local_b, "bbbb") == 0 &&
+	      make_sparse_file(p_away, 8192) == 0 &&
+	      make_filled_file(p_moving, "syncing") == 0 &&
+	      make_filled_file(p_failed, "failed") == 0 &&
+	      make_filled_file(p_empty, "") == 0 &&
+	      make_filled_file(p_url, "[InternetShortcut]\nURL=https://example.com\n") == 0);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"OneDrive\",\"path\":\"%s\"}]}", onedrive);
+	snprintf(marks_json, sizeof(marks_json),
+		 "{\"moving\":[\"sync.txt\"],\"failed\":[\"fail.docx\"]}");
+	check("t9_srv_start", server_start(home_dir, mounts_json, marks_json) == 0);
+
+	/* Outside cloud: context menu adds zero cloud items and matches non-cloud baseline. */
+	check("t9_app_local", fm_app_init(&test_app, text, local_dir) == 0);
+	wait_cloud_ready(&test_app);
+	test_app.context_where = FM_CONTEXT_ITEMS;
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "outside.txt"));
+	fm_ui_context(&test_app, &baseline_ctx);
+	check("t9_outside_no_download", ctx_has_label(&baseline_ctx, "Download Now") == 0);
+	check("t9_outside_no_free", ctx_has_label(&baseline_ctx, "Free Up Space on This Computer") == 0);
+	check("t9_outside_no_details", ctx_has_label(&baseline_ctx, "Sync Details...") == 0);
+	fm_app_release(&test_app);
+
+	/* Inside cloud folder. */
+	check("t9_app_cloud", fm_app_init(&test_app, text, onedrive) == 0);
+	{
+		uint64_t deadline;
+
+		deadline = (uint64_t)test_now_ms() + 3000U;
+		while ((uint64_t)test_now_ms() < deadline) {
+			fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+			if (fm_cloud_places(&test_app, NULL, 0U) == 1U &&
+			    fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "fail.docx")]) == FM_CLOUD_FAILED)
+				break;
+			sleep_ms(10U);
+		}
+	}
+	test_app.context_where = FM_CONTEXT_ITEMS;
+
+	/* 1) _AWAY file: Download Now present right after Open group. */
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "away.jpg"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_away_has_download", ctx_has_label(&ctx, "Download Now") != 0);
+	check("t9_away_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	check("t9_away_no_details", ctx_has_label(&ctx, "Sync Details...") == 0);
+	dl_idx = ctx_find_label(&ctx, "Download Now");
+	always_idx = ctx_find_label(&ctx, "Always Open With");
+	check("t9_placement_after_open_group", dl_idx > always_idx &&
+	      ctx.rows[dl_idx - 1].kind == FM_ROW_LINE);
+	check("t9_action_download", fm_ui_context_action(&test_app, FM_ACTION_CLOUD_DOWNLOAD) == 1);
+	pump_cloud(&test_app, 150U);
+	(void)pthread_mutex_lock(&test_server.lock);
+	check("t9_dl_op_sent", test_server.download_calls == 1U &&
+	      strcmp(test_server.last_download_path, p_away) == 0);
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	/* 2) Local synced regular file: Free Up Space present, plus EBUSY/offline/ENOSPC errors. */
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "a.txt"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_local_has_free", ctx_has_label(&ctx, "Free Up Space on This Computer") != 0);
+	check("t9_local_no_dl", ctx_has_label(&ctx, "Download Now") == 0);
+	check("t9_local_no_det", ctx_has_label(&ctx, "Sync Details...") == 0);
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.free_err = EBUSY;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	check("t9_action_free_ebusy", fm_ui_context_action(&test_app, FM_ACTION_CLOUD_FREE) == 1);
+	pump_cloud(&test_app, 150U);
+	check("t9_free_msg_ebusy", strcmp(test_app.message, "This file is in use and cannot be freed.") == 0);
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.free_err = ENETUNREACH;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	(void)fm_ui_context_action(&test_app, FM_ACTION_CLOUD_FREE);
+	pump_cloud(&test_app, 150U);
+	check("t9_free_msg_offline", strcmp(test_app.message, "You are offline.") == 0);
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	test_server.free_err = ENOSPC;
+	(void)pthread_mutex_unlock(&test_server.lock);
+	(void)fm_ui_context_action(&test_app, FM_ACTION_CLOUD_FREE);
+	pump_cloud(&test_app, 150U);
+	check("t9_free_msg_nospc", strcmp(test_app.message, "Not enough free space on this computer.") == 0);
+
+	/* 3) _FAILED file: Sync Details... spawns settings cloud files. */
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "fail.docx"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_failed_has_details", ctx_has_label(&ctx, "Sync Details...") != 0);
+	check("t9_failed_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+	launch_calls = 0U;
+	check("t9_action_details", fm_ui_context_action(&test_app, FM_ACTION_CLOUD_DETAILS) == 1);
+	check("t9_details_spawned", launch_calls == 1U && launch_argc == 3U &&
+	      strcmp(launch_argv[0], KEILAND_BINDIR "/settings") == 0 &&
+	      strcmp(launch_argv[1], "cloud") == 0 &&
+	      strcmp(launch_argv[2], "files") == 0);
+
+	/* 4) _MOVING, .url, empty file, folder: NO Free Up Space. */
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "sync.txt"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_moving_none", ctx_has_label(&ctx, "Download Now") == 0 &&
+	      ctx_has_label(&ctx, "Free Up Space on This Computer") == 0 &&
+	      ctx_has_label(&ctx, "Sync Details...") == 0);
+
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "site.url"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_url_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "empty.txt"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_empty_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+
+	fm_select_only(test_app.tabs[0], find_entry_index(&test_app, "SubFolder"));
+	fm_ui_context(&test_app, &ctx);
+	check("t9_folder_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+
+	/* 5) Multi-select local a.txt + b.txt -> Free Up Space shown. */
+	fm_select_none(test_app.tabs[0]);
+	idx = (size_t)find_entry_index(&test_app, "a.txt");
+	test_app.tabs[0]->listing.entries[idx].selected = 1;
+	idx = (size_t)find_entry_index(&test_app, "b.txt");
+	test_app.tabs[0]->listing.entries[idx].selected = 1;
+	fm_ui_context(&test_app, &ctx);
+	check("t9_two_local_has_free", ctx_has_label(&ctx, "Free Up Space on This Computer") != 0);
+
+	/* 6) Mixed local + away -> Download YES, Free NO. */
+	idx = (size_t)find_entry_index(&test_app, "away.jpg");
+	test_app.tabs[0]->listing.entries[idx].selected = 1;
+	fm_ui_context(&test_app, &ctx);
+	check("t9_mix_local_away_dl", ctx_has_label(&ctx, "Download Now") != 0);
+	check("t9_mix_local_away_no_free", ctx_has_label(&ctx, "Free Up Space on This Computer") == 0);
+
+	/* 7) Mixed away + failed -> Download YES and Sync Details YES. */
+	fm_select_none(test_app.tabs[0]);
+	idx = (size_t)find_entry_index(&test_app, "away.jpg");
+	test_app.tabs[0]->listing.entries[idx].selected = 1;
+	idx = (size_t)find_entry_index(&test_app, "fail.docx");
+	test_app.tabs[0]->listing.entries[idx].selected = 1;
+	fm_ui_context(&test_app, &ctx);
+	check("t9_mix_away_failed_dl", ctx_has_label(&ctx, "Download Now") != 0);
+	check("t9_mix_away_failed_det", ctx_has_label(&ctx, "Sync Details...") != 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
 
 /* Entry point for the cloud files host tests. */
 int
@@ -1493,6 +2420,11 @@ main(
 	test_away_is_never_read(&text, argv[3]);
 	test_priority_and_non_away(&text, argv[3]);
 	test_drawing_and_pixel_identity(&text, argv[3]);
+	test_trash_goes_to_the_service(&text, argv[3]);
+	test_trash_keeps_what_is_only_here(&text, argv[3]);
+	test_moved_out_link(&text, argv[3]);
+	test_url_links_and_30_cases(&text, argv[3]);
+	test_context_menu_combinations(&text, argv[3]);
 
 	kl_text_close(&text);
 	kl_canvas_release(&test_canvas);

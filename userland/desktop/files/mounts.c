@@ -29,6 +29,10 @@
 /* How old the mounts known may be before a walk asks for a new reading, in milliseconds. */
 #define MOUNTS_FRESH_MS		2000U
 
+/* Maximum number of cloud mount prefixes tracked independently of the FUSE table. */
+#define MOUNTS_CLOUD_MAX	16U
+#define MOUNTS_CLOUD_PATH_MAX	4096U
+
 /*
  * One walk of the mounts: its own copy of the list, how many, and the
  * next to give.
@@ -45,6 +49,8 @@ struct fm_mounts {
  */
 static struct kl_machine_mount mounts_known[KL_MACHINE_MOUNTS_MAX];
 static size_t mounts_known_count;
+static char mounts_cloud[MOUNTS_CLOUD_MAX][MOUNTS_CLOUD_PATH_MAX];
+static size_t mounts_cloud_count;
 
 /*
  * When the mounts known came (CLOCK_MONOTONIC, ms; 0: none yet), and
@@ -58,6 +64,68 @@ static uint64_t mounts_known_ms;
 static int mounts_wanted;
 
 static uint64_t mounts_now(void);
+
+/*
+ * Updates known cloud mount prefixes so Trash skips scanning or creating
+ * per-volume trash directories inside cloud mounts.
+ */
+void
+fm_mounts_set_cloud(
+	const char *const *paths,
+	size_t count)
+{
+	size_t index;
+	size_t len;
+
+	/* Clears prior prefixes when none are provided. */
+	mounts_cloud_count = 0U;
+	if (paths == NULL || count == 0U)
+		return;
+
+	/* Stores up to MOUNTS_CLOUD_MAX non-empty paths that fit. */
+	for (index = 0U; index < count && mounts_cloud_count < MOUNTS_CLOUD_MAX; index++) {
+		if (paths[index] == NULL || paths[index][0] == '\0')
+			continue;
+		len = strlen(paths[index]);
+		if (len >= MOUNTS_CLOUD_PATH_MAX)
+			continue;
+		memcpy(mounts_cloud[mounts_cloud_count], paths[index], len + 1U);
+		mounts_cloud_count++;
+	}
+}
+
+/*
+ * Reports whether path equals or lies inside a known cloud mount prefix.
+ */
+int
+fm_mounts_is_cloud(
+	const char *path)
+{
+	size_t index;
+	size_t mount_len;
+	int match;
+
+	/* Ignores empty inputs. */
+	if (path == NULL || path[0] == '\0')
+		return 0;
+
+	/* Checks each recorded cloud root by path component boundary. */
+	for (index = 0U; index < mounts_cloud_count; index++) {
+		mount_len = strlen(mounts_cloud[index]);
+		if (mount_len == 0U)
+			continue;
+		if (mount_len == 1U && mounts_cloud[index][0] == '/')
+			return path[0] == '/';
+		match = strncmp(path, mounts_cloud[index], mount_len);
+		if (match != 0)
+			continue;
+		if (path[mount_len] == '\0' || path[mount_len] == '/')
+			return 1;
+	}
+
+	/* Not on any recorded cloud mount. */
+	return 0;
+}
 
 /*
  * Puts the desktop's last answer in place of the mounts known.
