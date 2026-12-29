@@ -25,12 +25,15 @@
 #include "userland/desktop/libonline/http.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/libonline/queue-internal.h"
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/sync.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <pthread.h>
 #include <signal.h>
@@ -66,6 +69,11 @@ static unsigned g_other_port;
 static unsigned g_other_ctrl;
 static struct ol_accounts *g_accounts;
 
+/* 1: the account runs on the fake clocks, so a send waits for no real time. */
+static int g_account_clock;
+static int64_t g_fake_wall = 1700000000LL;
+static void (*g_moved_hook)(void *context, const char *from, const char *to);
+
 static int64_t
 fake_mono_now(void)
 {
@@ -83,6 +91,17 @@ fake_mono_advance(int64_t delta_ms)
 	(void)pthread_mutex_lock(&g_clock_lock);
 	g_fake_mono += delta_ms;
 	(void)pthread_mutex_unlock(&g_clock_lock);
+}
+
+static int64_t
+fake_wall_now(void)
+{
+	int64_t v;
+
+	(void)pthread_mutex_lock(&g_clock_lock);
+	v = g_fake_wall;
+	(void)pthread_mutex_unlock(&g_clock_lock);
+	return v;
 }
 
 static void
@@ -254,14 +273,43 @@ struct gd_env {
 };
 
 static void
-hash_noop(int fd, uint64_t size, struct ol_cancel *cancel, char ver[513], char sha[65], int *err)
+hash_sha(int fd, uint64_t size, struct ol_cancel *cancel, char ver[513], char sha[65], int *err)
 {
-	(void)fd;
-	(void)size;
+	static const char hex[] = "0123456789abcdef";
+	EVP_MD_CTX *ctx;
+	unsigned char dig[SHA256_DIGEST_LENGTH];
+	uint8_t buf[65536];
+	uint64_t off;
+	size_t i;
+
 	(void)cancel;
-	(void)snprintf(ver, 513U, "s:0000000000000000000000000000000000000000000000000000000000000000");
-	(void)snprintf(sha, 65U, "0000000000000000000000000000000000000000000000000000000000000000");
 	*err = 0;
+	ctx = EVP_MD_CTX_new();
+	CHECK(ctx != NULL);
+	CHECK(EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1);
+	off = 0ULL;
+	while (off < size) {
+		size_t want;
+		ssize_t got;
+
+		want = (size - off > sizeof(buf)) ? sizeof(buf) : (size_t)(size - off);
+		got = pread(fd, buf, want, (off_t)off);
+		if (got <= 0) {
+			*err = (got < 0) ? errno : EIO;
+			EVP_MD_CTX_free(ctx);
+			return;
+		}
+		CHECK(EVP_DigestUpdate(ctx, buf, (size_t)got) == 1);
+		off += (uint64_t)got;
+	}
+	CHECK(EVP_DigestFinal_ex(ctx, dig, NULL) == 1);
+	EVP_MD_CTX_free(ctx);
+	for (i = 0U; i < SHA256_DIGEST_LENGTH; i++) {
+		sha[i * 2U] = hex[(dig[i] >> 4) & 0x0fU];
+		sha[i * 2U + 1U] = hex[dig[i] & 0x0fU];
+	}
+	sha[64] = '\0';
+	(void)snprintf(ver, 513U, "s:%s", sha);
 }
 
 static void
@@ -291,14 +339,21 @@ store_last_cb(void *context, const char *object, const struct cl_write *write, c
 static int
 store_add_cb(void *context, const char *object, const struct cl_edit *edit, const char *base, const char *uuid, uint64_t size, const char *sha256)
 {
-	(void)context;
-	(void)object;
-	(void)edit;
-	(void)base;
-	(void)uuid;
-	(void)size;
-	(void)sha256;
-	return 0;
+	struct ol_change ch;
+	struct cl_edit ed;
+	uint64_t seq;
+
+	memset(&ch, 0, sizeof(ch));
+	(void)snprintf(ch.uuid, sizeof(ch.uuid), "%s", uuid);
+	ch.object = (char *)object;
+	ch.base = (char *)base;
+	ch.payload = (char *)uuid;
+	ch.payload_size = size;
+	(void)snprintf(ch.payload_hash, sizeof(ch.payload_hash), "%s", sha256);
+
+	ed = *edit;
+	seq = 0ULL;
+	return cl_engine_add((struct cl_account *)context, &ch, &ed, &seq);
 }
 
 static int
@@ -376,6 +431,12 @@ gd_env_open(struct gd_env *env, const char *sub, unsigned port, int use_fake_clo
 	aopts.remote = cl_gdrive_remote(env->gd);
 	aopts.remote_ctx = env->gd;
 	aopts.root_id = "0AR";
+	if (g_account_clock != 0) {
+		aopts.now_wall = fake_wall_now;
+		aopts.now_mono = fake_mono_now;
+	}
+	aopts.hooks.moved = g_moved_hook;
+	aopts.hooks.context = env;
 	CHECK(cl_account_open(&aopts, &env->acct) == 0);
 
 	CHECK(ol_queue_open(env->db, env->dir, damaged, cl_engine_queue_ops(), env->acct, &env->queue) == 0);
@@ -386,7 +447,8 @@ gd_env_open(struct gd_env *env, const char *sub, unsigned port, int use_fake_clo
 	stopts.rescue = env->rescue_dir;
 	stopts.boot = "boot1";
 	stopts.damaged = damaged;
-	stopts.hash = hash_noop;
+	stopts.hash = hash_sha;
+	stopts.now = g_account_clock != 0 ? fake_wall_now : NULL;
 	stopts.lock = store_lock_cb;
 	stopts.unlock = store_unlock_cb;
 	stopts.last = store_last_cb;
@@ -1245,6 +1307,1713 @@ test_4_mark_read_space_errors_and_host_isolation(void)
 	printf("test_4_mark_read_space_errors_and_host_isolation: PASS\n");
 }
 
+/*
+ * The write side: what the machine changes arrives at the service once, and
+ * no content a machine saved is lost.
+ */
+
+#define MIB		(1024U * 1024U)
+#define GD_ITEMS_MAX	512U
+#define GD_SHAS_MAX	2048U
+#define GD_CONFLICT	"\xe7\xab\xb6\xe5\x90\x88"
+
+/* One item of the fake service, as GET /data tells it. */
+struct gd_item {
+	char id[128];
+	char name[256];
+	char parent[128];
+	char sha[65];
+	int folder;
+	int live;
+};
+
+/* The whole fake service at one moment. */
+struct gd_world {
+	struct gd_item item[GD_ITEMS_MAX];
+	size_t count;
+	char sha[GD_SHAS_MAX][65];	/* every content any item holds or held */
+	size_t sha_count;
+	int64_t deletes;
+	int64_t upload_bytes;
+	int64_t sessions;
+	int64_t auth_on_upload;
+};
+
+static struct gd_world g_gd_world;
+
+/* Reads the fake service's items. */
+static struct gd_world *
+gd_look(void)
+{
+	struct gd_world *w;
+	struct mj_value *root;
+	struct mj_value *items;
+	struct mj_value *entry;
+	struct mj_value *list;
+	struct mj_value *one;
+
+	w = &g_gd_world;
+	memset(w, 0, sizeof(*w));
+	root = ctrl_get_json(g_main_ctrl, "/data");
+	items = ol_json_object(root, "items");
+	CHECK(items != NULL);
+	CHECK(ol_json_integer(root, "deletes", &w->deletes) == 0);
+	CHECK(ol_json_integer(root, "upload_bytes", &w->upload_bytes) == 0);
+	CHECK(ol_json_integer(root, "sessions_opened", &w->sessions) == 0);
+	CHECK(ol_json_integer(root, "auth_on_upload", &w->auth_on_upload) == 0);
+
+	for (entry = items->child; entry != NULL; entry = entry->next) {
+		struct gd_item *it;
+		const char *text;
+		int trashed;
+		int removed;
+
+		CHECK(w->count < GD_ITEMS_MAX);
+		it = &w->item[w->count++];
+		(void)snprintf(it->id, sizeof(it->id), "%s", ol_json_text(entry, "id"));
+		(void)snprintf(it->name, sizeof(it->name), "%s", ol_json_text(entry, "name"));
+		list = ol_json_array(entry, "parents");
+		if (list != NULL && list->child != NULL)
+			(void)snprintf(it->parent, sizeof(it->parent), "%s", list->child->text);
+		text = ol_json_text(entry, "mimeType");
+		it->folder = strcmp(text, "application/vnd.google-apps.folder") == 0 ? 1 : 0;
+		trashed = 0;
+		removed = 0;
+		CHECK(ol_json_boolean(entry, "effective_trashed", &trashed) == 0);
+		CHECK(ol_json_boolean(entry, "removed", &removed) == 0);
+		it->live = (trashed == 0 && removed == 0) ? 1 : 0;
+		(void)snprintf(it->sha, sizeof(it->sha), "%s", ol_json_text(entry, "content_sha256"));
+		if (it->folder == 0) {
+			CHECK(w->sha_count < GD_SHAS_MAX);
+			memcpy(w->sha[w->sha_count++], it->sha, sizeof(it->sha));
+		}
+		list = ol_json_array(entry, "revisions");
+		for (one = list != NULL ? list->child : NULL; one != NULL; one = one->next) {
+			CHECK(w->sha_count < GD_SHAS_MAX);
+			(void)snprintf(w->sha[w->sha_count++], 65U, "%s", one->text);
+		}
+	}
+	mj_free(root);
+	return w;
+}
+
+/* Counts the live items of one name in one folder. */
+static size_t
+gd_count(const struct gd_world *w, const char *parent, const char *name)
+{
+	size_t i;
+	size_t n;
+
+	n = 0U;
+	for (i = 0U; i < w->count; i++) {
+		if (w->item[i].live != 0 && strcmp(w->item[i].parent, parent) == 0 &&
+		    strcmp(w->item[i].name, name) == 0)
+			n++;
+	}
+	return n;
+}
+
+/* The one live item of a name. */
+static const struct gd_item *
+gd_one(const struct gd_world *w, const char *parent, const char *name)
+{
+	size_t i;
+
+	CHECK(gd_count(w, parent, name) == 1U);
+	for (i = 0U; i < w->count; i++) {
+		if (w->item[i].live != 0 && strcmp(w->item[i].parent, parent) == 0 &&
+		    strcmp(w->item[i].name, name) == 0)
+			return &w->item[i];
+	}
+	return NULL;
+}
+
+/* Counts the live items. */
+static size_t
+gd_live(const struct gd_world *w)
+{
+	size_t i;
+	size_t n;
+
+	n = 0U;
+	for (i = 0U; i < w->count; i++) {
+		if (w->item[i].live != 0)
+			n++;
+	}
+	return n;
+}
+
+/* Counts the live items whose name marks a conflict copy. */
+static size_t
+gd_copies(const struct gd_world *w)
+{
+	size_t i;
+	size_t n;
+
+	n = 0U;
+	for (i = 0U; i < w->count; i++) {
+		if (w->item[i].live != 0 && strstr(w->item[i].name, GD_CONFLICT) != NULL)
+			n++;
+	}
+	return n;
+}
+
+/* The hex SHA-256 of bytes. */
+static void
+gd_sha(const void *bytes, size_t len, char out[65])
+{
+	char prefixed[67];
+
+	sha256_prefixed(bytes, len, prefixed);
+	(void)snprintf(out, 65U, "%s", prefixed + 2);
+}
+
+/* 1: some item of the service holds or held these bytes. */
+static int
+gd_has_bytes(const struct gd_world *w, const void *bytes, size_t len)
+{
+	char sha[65];
+	size_t i;
+
+	gd_sha(bytes, len, sha);
+	for (i = 0U; i < w->sha_count; i++) {
+		if (strcmp(w->sha[i], sha) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Makes len bytes that differ for every seed. */
+static uint8_t *
+gd_bytes(unsigned seed, size_t len)
+{
+	uint8_t *bytes;
+	uint64_t mix;
+	size_t i;
+
+	bytes = malloc(len + 1U);
+	CHECK(bytes != NULL);
+	mix = 0x9e3779b97f4a7c15ULL * (uint64_t)(seed + 1U);
+	for (i = 0U; i < len; i++) {
+		if (i % 8U == 0U) {
+			mix ^= mix << 13;
+			mix ^= mix >> 7;
+			mix ^= mix << 17;
+		}
+		bytes[i] = (uint8_t)(mix >> ((i % 8U) * 8U));
+	}
+	return bytes;
+}
+
+static void
+gd_write_fd(int fd, const void *bytes, size_t len)
+{
+	size_t off;
+
+	off = 0U;
+	while (off < len) {
+		ssize_t put;
+
+		put = write(fd, (const uint8_t *)bytes + off, len - off);
+		CHECK(put > 0);
+		off += (size_t)put;
+	}
+}
+
+/* The machine's user makes a file. */
+static void
+gd_create(struct gd_env *env, const char *object, const char *parent, const char *name, const void *bytes, size_t len)
+{
+	struct cl_write write_of;
+	struct cl_store_result result;
+	int fd;
+
+	CHECK(cl_store_create(env->store, object, parent, name, &fd, &write_of) == 0);
+	if (len > 0U)
+		gd_write_fd(fd, bytes, len);
+	(void)close(fd);
+	CHECK(cl_store_finish(env->store, write_of.file, 0, NULL, &result) == 0);
+	cl_write_clear(&write_of);
+}
+
+/* The machine's user saves other bytes over a file it shows. */
+static void
+gd_modify(struct gd_env *env, const char *object, const char *base, const char *parent, const char *name,
+	  const void *bytes, size_t len)
+{
+	struct cl_write as;
+	struct cl_write write_of;
+	struct cl_copy copy;
+	struct cl_store_result result;
+	uint64_t file;
+	int fd;
+	int shared;
+
+	file = 0ULL;
+	memset(&copy, 0, sizeof(copy));
+	if (cl_store_copy(env->store, object, &copy) == 0) {
+		if (copy.version == NULL || strcmp(copy.version, base) != 0) {
+			(void)cl_store_forget(env->store, object, copy.file);
+		} else {
+			fd = -1;
+			shared = 0;
+			if (cl_store_open_copy(env->store, object, &copy, &fd, &shared) == 0) {
+				(void)close(fd);
+				if (shared == 0)
+					file = copy.file;
+			}
+		}
+		cl_copy_clear(&copy);
+	}
+	if (file == 0ULL) {
+		struct cl_ranges ranges;
+
+		fd = -1;
+		memset(&copy, 0, sizeof(copy));
+		CHECK(cl_store_new_copy(env->store, object, base, 0ULL, &fd, &copy) == 0);
+		(void)close(fd);
+		memset(&ranges, 0, sizeof(ranges));
+		CHECK(cl_store_filled(env->store, object, copy.file, &ranges,
+				      "0000000000000000000000000000000000000000000000000000000000000000") == 0);
+		cl_ranges_clear(&ranges);
+		file = copy.file;
+		cl_copy_clear(&copy);
+	}
+
+	memset(&as, 0, sizeof(as));
+	as.file = file;
+	as.object = (char *)object;
+	as.base = (char *)base;
+	as.parent = (char *)parent;
+	as.name = (char *)name;
+	as.modified = -1;
+	CHECK(cl_store_modify(env->store, &as, &write_of) == 0);
+	fd = -1;
+	shared = 0;
+	CHECK(cl_store_open_write(env->store, write_of.file, &fd, &shared) == 0);
+	CHECK(ftruncate(fd, 0) == 0);
+	if (len > 0U)
+		gd_write_fd(fd, bytes, len);
+	(void)close(fd);
+	CHECK(cl_store_finish(env->store, write_of.file, 0, NULL, &result) == 0);
+	cl_write_clear(&write_of);
+}
+
+/* Queues a change without bytes: a folder, a rename, a move or a removal. */
+static void
+gd_queue(struct gd_env *env, const char *object, unsigned op, int folder, const char *parent, const char *name,
+	 const char *base, const char *version, int tree)
+{
+	struct ol_change ch;
+	struct cl_edit ed;
+	uint64_t seq;
+
+	memset(&ch, 0, sizeof(ch));
+	ch.object = (char *)object;
+	ch.base = (char *)base;
+	memset(&ed, 0, sizeof(ed));
+	ed.op = op;
+	ed.folder = folder;
+	ed.parent = (char *)parent;
+	ed.name = (char *)name;
+	ed.version = (char *)version;
+	ed.modified = -1;
+	ed.tree = tree;
+	cl_account_lock(env->acct);
+	CHECK(cl_engine_add(env->acct, &ch, &ed, &seq) == 0);
+	cl_account_unlock(env->acct);
+}
+
+/* Makes every queued change due: waiting ones now, blocked ones retried. */
+static void
+gd_due(struct gd_env *env)
+{
+	char cursor[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	int has_cursor;
+	int dirty;
+
+	ol_queue_wake(env->queue);
+	ol_queue_lock(env->queue);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	dirty = 0;
+	has_cursor = 0;
+	for (;;) {
+		char key[OL_DB_KEY_MAX + 1U];
+		struct ol_change ch;
+		int unread;
+
+		if (ol_db_next(env->db, "q/", has_cursor != 0 ? cursor : NULL, key, sizeof(key)) != 0)
+			break;
+		(void)snprintf(cursor, sizeof(cursor), "%s", key);
+		has_cursor = 1;
+		memset(&ch, 0, sizeof(ch));
+		unread = 0;
+		if (ol_queue_db_read_change(env->db, key, &ch, &unread) == 0 && unread == 0 &&
+		    ch.state == OL_CHANGE_WAITING && ch.next_time > 0) {
+			ch.next_time = 0;
+			CHECK(ol_queue_db_put_change(batch, &ch) == 0);
+			dirty = 1;
+		}
+		ol_change_clear(&ch);
+	}
+	if (dirty != 0) {
+		CHECK(ol_db_commit(env->db, batch) == 0);
+		ol_queue_note_db_commit_locked(env->queue);
+	}
+	ol_batch_free(batch);
+	ol_queue_unlock(env->queue);
+}
+
+/* Sends what waits, once. */
+static void
+gd_send(struct gd_env *env)
+{
+	int64_t next_time;
+	int again;
+	unsigned turns;
+
+	ol_session_network_changed(env->session);
+	gd_due(env);
+	turns = 0U;
+	do {
+		fake_mono_advance(15000LL);
+		next_time = 0;
+		again = 0;
+		CHECK(cl_engine_sender_step(env->acct, &env->line, &next_time, &again) == 0);
+	} while (again != 0 && ++turns < 64U);
+}
+
+/* Reads the service's changes; 1: all read. */
+static int
+gd_round(struct gd_env *env)
+{
+	struct ol_outcome out;
+	int again;
+	int done;
+
+	ol_session_network_changed(env->session);
+	do {
+		memset(&out, 0, sizeof(out));
+		again = 0;
+		(void)cl_engine_round(env->acct, &env->line, &again, &out);
+		done = out.kind == OL_DONE ? 1 : 0;
+		if (done == 0)
+			again = 0;
+		ol_outcome_clear(&out);
+	} while (again != 0);
+	return done;
+}
+
+/* The changes still queued, and the word of the first blocked one. */
+static size_t
+gd_left(struct gd_env *env, char word[64])
+{
+	size_t waiting;
+	size_t blocked;
+	uint64_t after;
+
+	if (word != NULL) {
+		word[0] = '\0';
+		after = 0ULL;
+		for (;;) {
+			struct ol_change ch;
+
+			memset(&ch, 0, sizeof(ch));
+			if (ol_queue_next(env->queue, NULL, after, &ch) != 0)
+				break;
+			after = ch.seq;
+			if (ch.state == OL_CHANGE_BLOCKED && word[0] == '\0')
+				(void)snprintf(word, 64U, "%s", ch.error);
+			ol_change_clear(&ch);
+		}
+	}
+	ol_queue_counts(env->queue, &waiting, &blocked);
+	return waiting + blocked;
+}
+
+/* Sends and reads until nothing waits; fails when something stays. */
+static void
+gd_drain(struct gd_env *env)
+{
+	char word[64];
+	unsigned turn;
+
+	for (turn = 0U; turn < 30U; turn++) {
+		gd_send(env);
+		(void)gd_round(env);
+		if (gd_left(env, NULL) == 0U)
+			break;
+	}
+	if (gd_left(env, word) != 0U)
+		fprintf(stderr, "queue not drained: %zu left, word %s\n", gd_left(env, NULL), word);
+	CHECK(gd_left(env, NULL) == 0U);
+	CHECK(gd_round(env) == 1);
+}
+
+/* Puts one fault rule on the service. */
+static void
+gd_fault(const char *method, const char *path, unsigned from, unsigned count, const char *action)
+{
+	char rule[1024];
+
+	(void)snprintf(rule, sizeof(rule),
+		       "{\"rules\":[{\"when\":{\"method\":\"%s\",\"path\":\"%s\",\"from\":%u,\"count\":%u},\"do\":{%s}}]}",
+		       method, path, from, count, action);
+	ctrl_post(g_main_ctrl, "/plan", rule);
+}
+
+static void
+gd_calm(void)
+{
+	ctrl_post(g_main_ctrl, "/plan", "{\"rules\":[]}");
+}
+
+/* Makes a fresh environment on an empty service. */
+static void
+gd_fresh(struct gd_env *env, const char *sub)
+{
+	reset_plan_and_stats(g_main_ctrl);
+	ctrl_post(g_main_ctrl, "/tokens",
+		  "{\"valid\":[\"" TOK_SENTINEL "\"],\"require_auth\":true,\"plain_paths\":[\"^/upload/drive/v3/files\"]}");
+	gd_env_open(env, sub, g_main_port, 0);
+	CHECK(gd_round(env) == 1);
+}
+
+/* The tree's entry of a name. */
+static struct cl_seen
+gd_seen(struct gd_env *env, const char *parent, const char *name)
+{
+	struct cl_seen seen;
+
+	memset(&seen, 0, sizeof(seen));
+	check_tree_lookup(env, parent, name, &seen);
+	return seen;
+}
+
+/*
+ * Test 6: folders, empty, small and multi-piece files arrive; content, name,
+ * place and removal follow; removals go to the trash.
+ */
+static void
+test_6_writes_reach_the_service(void)
+{
+	struct gd_env env;
+	struct gd_world *w;
+	struct cl_seen seen;
+	const struct gd_item *it;
+	uint8_t *small;
+	uint8_t *other;
+	uint8_t *big;
+	char sha[65];
+	char old_sha[65];
+	char docs[128];
+	char object[128];
+	char version[80];
+
+	gd_fresh(&env, "w6");
+	small = gd_bytes(1U, 1000U);
+	other = gd_bytes(2U, 2000U);
+	big = gd_bytes(3U, 17U * MIB);
+
+	gd_queue(&env, "new-d1", CL_MAKE, 1, "0AR", "docs", NULL, "", 0);
+	gd_create(&env, "new-f1", "new-d1", SECRET_NAME_SENTINEL, small, 1000U);
+	gd_create(&env, "new-f2", "0AR", "empty.txt", NULL, 0U);
+	gd_create(&env, "new-f3", "0AR", "big.bin", big, 17U * MIB);
+	gd_drain(&env);
+
+	w = gd_look();
+	it = gd_one(w, "0AR", "docs");
+	CHECK(it->folder != 0 && strncmp(it->id, "gen-", 4U) == 0);
+	(void)snprintf(docs, sizeof(docs), "%s", it->id);
+	gd_sha(small, 1000U, sha);
+	CHECK(strcmp(gd_one(w, docs, SECRET_NAME_SENTINEL)->sha, sha) == 0);
+	gd_sha(NULL, 0U, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "empty.txt")->sha, sha) == 0);
+	gd_sha(big, 17U * MIB, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "big.bin")->sha, sha) == 0);
+	CHECK(gd_live(w) == 4U);
+	CHECK(w->sessions == 2);
+	CHECK(w->auth_on_upload == 0 && w->deletes == 0);
+
+	/* New bytes go into the same file; the old ones stay as a revision. */
+	seen = gd_seen(&env, docs, SECRET_NAME_SENTINEL);
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	gd_modify(&env, object, version, docs, SECRET_NAME_SENTINEL, other, 2000U);
+	gd_drain(&env);
+	w = gd_look();
+	gd_sha(other, 2000U, sha);
+	gd_sha(small, 1000U, old_sha);
+	CHECK(strcmp(gd_one(w, docs, SECRET_NAME_SENTINEL)->sha, sha) == 0);
+	CHECK(gd_has_bytes(w, small, 1000U) == 1);
+	CHECK(strcmp(sha, old_sha) != 0);
+	CHECK(gd_live(w) == 4U && gd_copies(w) == 0U);
+
+	/* An empty save over a file, then bytes again. */
+	seen = gd_seen(&env, "0AR", "empty.txt");
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	gd_modify(&env, object, version, "0AR", "empty.txt", small, 1000U);
+	gd_drain(&env);
+	seen = gd_seen(&env, "0AR", "empty.txt");
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	gd_modify(&env, object, version, "0AR", "empty.txt", NULL, 0U);
+	gd_drain(&env);
+	w = gd_look();
+	gd_sha(NULL, 0U, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "empty.txt")->sha, sha) == 0);
+	CHECK(gd_live(w) == 4U && gd_copies(w) == 0U);
+
+	/* Rename and move, then both kinds of removal. */
+	seen = gd_seen(&env, docs, SECRET_NAME_SENTINEL);
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	gd_queue(&env, object, CL_MOVE, 0, "0AR", "moved.txt", "", NULL, 0);
+	gd_drain(&env);
+	w = gd_look();
+	gd_sha(other, 2000U, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "moved.txt")->sha, sha) == 0);
+	CHECK(gd_count(w, docs, SECRET_NAME_SENTINEL) == 0U);
+
+	seen = gd_seen(&env, "0AR", "moved.txt");
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	gd_queue(&env, object, CL_REMOVE, 0, NULL, NULL, version, NULL, 0);
+	gd_drain(&env);
+	gd_queue(&env, docs, CL_REMOVE, 1, NULL, NULL, "", NULL, 1);
+	gd_drain(&env);
+	w = gd_look();
+	CHECK(gd_count(w, "0AR", "moved.txt") == 0U && gd_count(w, "0AR", "docs") == 0U);
+	CHECK(gd_live(w) == 2U);
+	CHECK(gd_has_bytes(w, other, 2000U) == 1);
+	CHECK(w->deletes == 0 && w->auth_on_upload == 0);
+
+	free(small);
+	free(other);
+	free(big);
+	gd_env_close(&env);
+	printf("test_6_writes_reach_the_service: PASS\n");
+}
+
+/*
+ * Test 7: the service takes a request and its answer is lost.  Every change
+ * arrives exactly once, with no conflict copy.
+ */
+static void
+test_7_answers_lost(void)
+{
+	static const struct {
+		const char *method;
+		const char *path;
+		unsigned from;
+		unsigned count;
+		int what;	/* 0 folder, 1 empty file, 2 small, 3 three pieces, 4 content, 5 rename, 6 removal */
+	} cases[] = {
+		{ "POST", "^/drive/v3/files$", 1U, 1U, 0 },
+		{ "POST", "^/drive/v3/files$", 1U, 5U, 0 },
+		{ "POST", "^/drive/v3/files$", 1U, 1U, 1 },
+		{ "POST", "^/upload/", 1U, 1U, 2 },
+		{ "PUT", "^/upload/", 1U, 1U, 2 },
+		{ "PUT", "^/upload/", 2U, 1U, 3 },
+		{ "PUT", "^/upload/", 3U, 1U, 3 },
+		{ "PATCH", "^/upload/", 1U, 1U, 4 },
+		{ "PUT", "^/upload/", 1U, 1U, 4 },
+		{ "PATCH", "^/drive/v3/files/", 1U, 1U, 5 },
+		{ "PATCH", "^/drive/v3/files/", 1U, 1U, 6 }
+	};
+	struct gd_env env;
+	struct gd_world *w;
+	struct cl_seen seen;
+	uint8_t *first;
+	uint8_t *second;
+	char sub[16];
+	char sha[65];
+	char object[128];
+	char version[80];
+	size_t i;
+	size_t len;
+	int what;
+
+	first = gd_bytes(11U, 17U * MIB);
+	second = gd_bytes(12U, 3000U);
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		(void)snprintf(sub, sizeof(sub), "w7_%zu", i);
+		gd_fresh(&env, sub);
+		what = cases[i].what;
+		len = what == 3 ? 17U * MIB : 1000U;
+		if (what >= 4) {
+			gd_create(&env, "new-a", "0AR", "a.txt", first, 1000U);
+			gd_drain(&env);
+		}
+		gd_fault(cases[i].method, cases[i].path, cases[i].from, cases[i].count, "\"cut_after\":true");
+
+		if (what == 0) {
+			gd_queue(&env, "new-a", CL_MAKE, 1, "0AR", "a.txt", NULL, "", 0);
+		} else if (what == 1) {
+			gd_create(&env, "new-a", "0AR", "a.txt", NULL, 0U);
+		} else if (what == 2 || what == 3) {
+			gd_create(&env, "new-a", "0AR", "a.txt", first, len);
+		} else {
+			seen = gd_seen(&env, "0AR", "a.txt");
+			(void)snprintf(object, sizeof(object), "%s", seen.object);
+			(void)snprintf(version, sizeof(version), "%s", seen.version);
+			if (what == 4)
+				gd_modify(&env, object, version, "0AR", "a.txt", second, 3000U);
+			else if (what == 5)
+				gd_queue(&env, object, CL_MOVE, 0, "0AR", "b.txt", "", NULL, 0);
+			else
+				gd_queue(&env, object, CL_REMOVE, 0, NULL, NULL, version, NULL, 0);
+		}
+		gd_drain(&env);
+		gd_calm();
+
+		w = gd_look();
+		if (w->count != 1U)
+			fprintf(stderr, "case %zu: %zu items\n", i, w->count);
+		CHECK(w->count == 1U && gd_copies(w) == 0U && w->deletes == 0 && w->auth_on_upload == 0);
+		if (what == 6) {
+			CHECK(gd_live(w) == 0U);
+		} else {
+			const struct gd_item *it;
+
+			it = gd_one(w, "0AR", what == 5 ? "b.txt" : "a.txt");
+			if (what == 4)
+				gd_sha(second, 3000U, sha);
+			else
+				gd_sha(first, what == 1 ? 0U : len, sha);
+			CHECK(what == 0 || strcmp(it->sha, sha) == 0);
+		}
+		gd_env_close(&env);
+	}
+	free(first);
+	free(second);
+	printf("test_7_answers_lost: PASS\n");
+}
+
+/*
+ * Test 8: an upload goes on from what the service says it has, over a lost
+ * network and a restart; partial answers, a forgotten session, and the id
+ * saved before the first request.
+ */
+static void
+test_8_resume_and_restart(void)
+{
+	struct gd_env env;
+	struct gd_world *w;
+	uint8_t *big;
+	char sha[65];
+	size_t len;
+
+	/* 100 MiB: the network goes after four pieces and the daemon restarts. */
+	len = 100U * MIB;
+	big = gd_bytes(21U, len);
+	gd_fresh(&env, "w8a");
+	gd_create(&env, "new-a", "0AR", "big.bin", big, len);
+	gd_fault("PUT", "^/upload/", 5U, 100000U, "\"cut_before\":true");
+	gd_send(&env);
+	CHECK(gd_left(&env, NULL) == 1U);
+	gd_env_close(&env);
+	gd_calm();
+	gd_env_open(&env, "w8a", g_main_port, 0);
+	gd_drain(&env);
+	w = gd_look();
+	gd_sha(big, len, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "big.bin")->sha, sha) == 0);
+	CHECK(w->count == 1U && w->sessions == 1);
+	CHECK(w->upload_bytes <= (int64_t)len + 10 * (int64_t)MIB);
+	gd_env_close(&env);
+
+	/* A piece taken only in part, and an answer without a Range. */
+	len = 20U * MIB;
+	gd_fresh(&env, "w8b");
+	gd_create(&env, "new-a", "0AR", "part.bin", big, len);
+	ctrl_post(g_main_ctrl, "/plan",
+		  "{\"rules\":[{\"when\":{\"method\":\"PUT\",\"path\":\"^/upload/\",\"from\":1,\"count\":1},"
+		  "\"do\":{\"ack_bytes\":262144}},"
+		  "{\"when\":{\"method\":\"PUT\",\"path\":\"^/upload/\",\"from\":2,\"count\":1},"
+		  "\"do\":{\"drop_range\":true}}]}");
+	gd_drain(&env);
+	gd_calm();
+	w = gd_look();
+	gd_sha(big, len, sha);
+	CHECK(strcmp(gd_one(w, "0AR", "part.bin")->sha, sha) == 0);
+	CHECK(w->count == 1U && gd_copies(w) == 0U);
+	gd_env_close(&env);
+
+	/* The service forgets the session: a new one, the same file. */
+	gd_fresh(&env, "w8c");
+	gd_create(&env, "new-a", "0AR", "lost.bin", big, len);
+	gd_fault("PUT", "^/upload/", 2U, 1U, "\"expire_session\":true");
+	gd_drain(&env);
+	gd_calm();
+	w = gd_look();
+	CHECK(strcmp(gd_one(w, "0AR", "lost.bin")->sha, sha) == 0);
+	CHECK(w->count == 1U && w->sessions == 2 && gd_copies(w) == 0U);
+	gd_env_close(&env);
+
+	/* The id is saved before the request: a restart asks for the same one. */
+	gd_fresh(&env, "w8d");
+	gd_create(&env, "new-a", "0AR", "once.txt", big, 100U);
+	gd_fault("POST", "^/upload/", 1U, 100000U, "\"cut_before\":true");
+	gd_send(&env);
+	CHECK(gd_left(&env, NULL) == 1U);
+	gd_env_close(&env);
+	gd_calm();
+	gd_env_open(&env, "w8d", g_main_port, 0);
+	gd_drain(&env);
+	w = gd_look();
+	CHECK(w->count == 1U);
+	CHECK(strcmp(gd_one(w, "0AR", "once.txt")->id, "gen-1") == 0);
+	gd_env_close(&env);
+
+	free(big);
+	printf("test_8_resume_and_restart: PASS\n");
+}
+
+/*
+ * Test 9: the service changed first.  Its bytes are not overwritten; the
+ * machine's bytes arrive beside them.
+ */
+static void
+test_9_changed_there_first(void)
+{
+	struct gd_env env;
+	struct gd_world *w;
+	struct cl_seen seen;
+	uint8_t *mine;
+	uint8_t *base;
+	char rule[1024];
+	char object[128];
+	char version[80];
+	char id[128];
+	char word[64];
+	const char *theirs;
+	size_t len;
+	unsigned which;
+
+	theirs = "their bytes";
+	base = gd_bytes(31U, 1000U);
+
+	/*
+	 * 0: before the send; 1: during the first piece; 2: during the last one;
+	 * 3: after the last one was taken, before its lost answer is asked for.
+	 */
+	for (which = 0U; which < 4U; which++) {
+		char sub[16];
+		unsigned at;
+
+		len = which == 1U ? 20U * MIB : 3000U;
+		mine = gd_bytes(32U + which, len);
+		(void)snprintf(sub, sizeof(sub), "w9_%u", which);
+		gd_fresh(&env, sub);
+		gd_create(&env, "new-a", "0AR", "a.txt", base, 1000U);
+		gd_drain(&env);
+		seen = gd_seen(&env, "0AR", "a.txt");
+		(void)snprintf(object, sizeof(object), "%s", seen.object);
+		(void)snprintf(version, sizeof(version), "%s", seen.version);
+		(void)snprintf(id, sizeof(id), "%s", gd_one(gd_look(), "0AR", "a.txt")->id);
+		gd_modify(&env, object, version, "0AR", "a.txt", mine, len);
+
+		if (which == 0U) {
+			(void)snprintf(rule, sizeof(rule), "{\"op\":\"update_file\",\"id\":\"%s\",\"content\":\"%s\"}",
+				       id, theirs);
+			ctrl_post(g_main_ctrl, "/change", rule);
+		} else if (which == 3U) {
+			(void)snprintf(rule, sizeof(rule),
+				       "{\"rules\":[{\"when\":{\"method\":\"PUT\",\"path\":\"^/upload/\",\"from\":1,\"count\":1},"
+				       "\"do\":{\"cut_after\":true}},"
+				       "{\"when\":{\"method\":\"PUT\",\"path\":\"^/upload/\",\"from\":2,\"count\":1},"
+				       "\"do\":{\"mid_change\":{\"op\":\"update_file\",\"id\":\"%s\",\"content\":\"%s\"}}}]}",
+				       id, theirs);
+			ctrl_post(g_main_ctrl, "/plan", rule);
+		} else {
+			at = 1U;
+			(void)snprintf(rule, sizeof(rule),
+				       "\"mid_change\":{\"op\":\"update_file\",\"id\":\"%s\",\"content\":\"%s\"}",
+				       id, theirs);
+			gd_fault("PUT", "^/upload/", at, 1U, rule);
+		}
+		gd_send(&env);
+		gd_drain(&env);
+		gd_calm();
+
+		w = gd_look();
+		CHECK(gd_has_bytes(w, theirs, strlen(theirs)) == 1);
+		CHECK(gd_has_bytes(w, mine, len) == 1);
+		CHECK(gd_has_bytes(w, base, 1000U) == 1);
+		if (which != 2U) {
+			char sha[65];
+
+			/* Theirs keeps the name, mine stands beside it. */
+			gd_sha(theirs, strlen(theirs), sha);
+			CHECK(strcmp(gd_one(w, "0AR", "a.txt")->sha, sha) == 0);
+			CHECK(gd_live(w) == 2U && gd_copies(w) == 1U);
+		} else {
+			/* Too late to see: theirs is the revision before mine. */
+			char sha[65];
+
+			gd_sha(mine, len, sha);
+			CHECK(strcmp(gd_one(w, "0AR", "a.txt")->sha, sha) == 0);
+			CHECK(gd_live(w) == 1U);
+		}
+		CHECK(w->deletes == 0);
+		free(mine);
+		gd_env_close(&env);
+	}
+
+	/* The file went into the trash there: the saved bytes still arrive. */
+	gd_fresh(&env, "w9t");
+	mine = gd_bytes(40U, 3000U);
+	gd_create(&env, "new-a", "0AR", "a.txt", base, 1000U);
+	gd_drain(&env);
+	seen = gd_seen(&env, "0AR", "a.txt");
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	(void)snprintf(rule, sizeof(rule), "{\"op\":\"trash\",\"id\":\"%s\"}", gd_one(gd_look(), "0AR", "a.txt")->id);
+	ctrl_post(g_main_ctrl, "/change", rule);
+	gd_modify(&env, object, version, "0AR", "a.txt", mine, 3000U);
+	gd_send(&env);
+	gd_drain(&env);
+	w = gd_look();
+	CHECK(gd_live(w) == 1U);
+	{
+		char sha[65];
+		size_t i;
+		size_t found;
+
+		gd_sha(mine, 3000U, sha);
+		found = 0U;
+		for (i = 0U; i < w->count; i++) {
+			if (w->item[i].live != 0 && strcmp(w->item[i].sha, sha) == 0)
+				found++;
+		}
+		CHECK(found == 1U);
+	}
+	gd_env_close(&env);
+	free(mine);
+
+	/* A new file for a folder that went into the trash waits, then moves. */
+	gd_fresh(&env, "w9g");
+	gd_queue(&env, "new-d1", CL_MAKE, 1, "0AR", "docs", NULL, "", 0);
+	gd_drain(&env);
+	(void)snprintf(id, sizeof(id), "%s", gd_one(gd_look(), "0AR", "docs")->id);
+	(void)snprintf(rule, sizeof(rule), "{\"op\":\"trash\",\"id\":\"%s\"}", id);
+	ctrl_post(g_main_ctrl, "/change", rule);
+	gd_create(&env, "new-a", id, "in.txt", base, 1000U);
+	gd_send(&env);
+	CHECK(gd_left(&env, word) == 1U);
+	CHECK(strcmp(word, "gone") == 0);
+	CHECK(gd_look()->count == 1U);
+	gd_queue(&env, "new-a", CL_MOVE, 0, "0AR", "in.txt", "", NULL, 0);
+	gd_drain(&env);
+	w = gd_look();
+	CHECK(gd_count(w, "0AR", "in.txt") == 1U);
+	gd_env_close(&env);
+
+	/* A folder removed here that was filled there is not trashed. */
+	gd_fresh(&env, "w9f");
+	gd_queue(&env, "new-d1", CL_MAKE, 1, "0AR", "docs", NULL, "", 0);
+	gd_drain(&env);
+	(void)snprintf(id, sizeof(id), "%s", gd_one(gd_look(), "0AR", "docs")->id);
+	(void)snprintf(rule, sizeof(rule),
+		       "{\"op\":\"put_file\",\"id\":\"THEIRS\",\"parent\":\"%s\",\"name\":\"t.txt\",\"content\":\"%s\"}",
+		       id, theirs);
+	ctrl_post(g_main_ctrl, "/change", rule);
+	gd_queue(&env, id, CL_REMOVE, 1, NULL, NULL, "", NULL, 0);
+	gd_send(&env);
+	(void)gd_round(&env);
+	w = gd_look();
+	CHECK(gd_count(w, "0AR", "docs") == 1U && gd_count(w, id, "t.txt") == 1U);
+	gd_env_close(&env);
+
+	free(base);
+	printf("test_9_changed_there_first: PASS\n");
+}
+
+/*
+ * Test 10: what the service refuses waits with a word, and goes when the
+ * reason goes.
+ */
+static void
+test_10_refused(void)
+{
+	struct gd_env env;
+	struct gd_world *w;
+	struct cl_seen seen;
+	uint8_t *bytes;
+	char word[64];
+	char version[80];
+	char object[128];
+	unsigned which;
+
+	bytes = gd_bytes(50U, 5000U);
+	for (which = 0U; which < 3U; which++) {
+		char sub[16];
+
+		(void)snprintf(sub, sizeof(sub), "w10_%u", which);
+		gd_fresh(&env, sub);
+		ctrl_post(g_main_ctrl, "/change",
+			  "{\"op\":\"put_file\",\"id\":\"THEIRS\",\"parent\":\"0AR\",\"name\":\"t.txt\",\"content\":\"abc\","
+			  "\"capabilities\":{\"canEdit\":false,\"canTrash\":false,\"canRename\":false}}");
+		CHECK(gd_round(&env) == 1);
+		seen = gd_seen(&env, "0AR", "t.txt");
+		(void)snprintf(object, sizeof(object), "%s", seen.object);
+		(void)snprintf(version, sizeof(version), "%s", seen.version);
+		if (which == 0U)
+			gd_modify(&env, object, version, "0AR", "t.txt", bytes, 5000U);
+		else if (which == 1U)
+			gd_queue(&env, object, CL_MOVE, 0, "0AR", "u.txt", "", NULL, 0);
+		else
+			gd_queue(&env, object, CL_REMOVE, 0, NULL, NULL, version, NULL, 0);
+		gd_send(&env);
+		CHECK(gd_left(&env, word) == 1U);
+		if (strcmp(word, "read_only") != 0)
+			fprintf(stderr, "case %u: word %s\n", which, word);
+		CHECK(strcmp(word, "read_only") == 0);
+		w = gd_look();
+		CHECK(gd_count(w, "0AR", "t.txt") == 1U && w->count == 1U);
+		gd_env_close(&env);
+	}
+
+	/* No room: the change waits and arrives when there is room. */
+	gd_fresh(&env, "w10q");
+	ctrl_post(g_main_ctrl, "/change", "{\"op\":\"set_quota\",\"limit\":100,\"usage\":0}");
+	gd_create(&env, "new-a", "0AR", "a.txt", bytes, 5000U);
+	gd_send(&env);
+	CHECK(gd_left(&env, NULL) == 1U);
+	CHECK(gd_look()->count == 0U);
+	ctrl_post(g_main_ctrl, "/change", "{\"op\":\"set_quota\",\"limit\":null,\"usage\":0}");
+	gd_env_close(&env);
+	gd_env_open(&env, "w10q", g_main_port, 0);
+	{
+		char sha[65];
+		struct ol_outcome none;
+		unsigned turn;
+
+		memset(&none, 0, sizeof(none));
+		for (turn = 0U; turn < 20U && gd_left(&env, NULL) != 0U; turn++) {
+			fake_mono_advance(3600000LL);
+			(void)pthread_mutex_lock(&g_clock_lock);
+			g_fake_wall += 3600;
+			(void)pthread_mutex_unlock(&g_clock_lock);
+			gd_send(&env);
+		}
+		CHECK(gd_left(&env, NULL) == 0U);
+		gd_sha(bytes, 5000U, sha);
+		CHECK(strcmp(gd_one(gd_look(), "0AR", "a.txt")->sha, sha) == 0);
+	}
+	gd_env_close(&env);
+	free(bytes);
+	printf("test_10_refused: PASS\n");
+}
+
+/*
+ * Test 11: two machines make a folder of the same name; it becomes one folder
+ * holding both machines' files.
+ */
+static void
+test_11_same_folder_two_machines(void)
+{
+	struct gd_env a;
+	struct gd_env b;
+	struct gd_world *w;
+	uint8_t *bytes;
+	char id[128];
+
+	bytes = gd_bytes(60U, 500U);
+	gd_fresh(&a, "w11a");
+	gd_env_open(&b, "w11b", g_main_port, 0);
+	CHECK(gd_round(&b) == 1);
+
+	gd_queue(&a, "new-d1", CL_MAKE, 1, "0AR", "shared", NULL, "", 0);
+	gd_create(&a, "new-a", "new-d1", "from-a.txt", bytes, 500U);
+	gd_queue(&b, "new-d2", CL_MAKE, 1, "0AR", "shared", NULL, "", 0);
+	gd_create(&b, "new-b", "new-d2", "from-b.txt", bytes, 400U);
+	gd_send(&a);
+	gd_send(&b);
+	gd_drain(&a);
+	gd_drain(&b);
+
+	w = gd_look();
+	(void)snprintf(id, sizeof(id), "%s", gd_one(w, "0AR", "shared")->id);
+	CHECK(gd_count(w, id, "from-a.txt") == 1U && gd_count(w, id, "from-b.txt") == 1U);
+	CHECK(gd_live(w) == 3U);
+	gd_env_close(&a);
+	gd_env_close(&b);
+	free(bytes);
+	printf("test_11_same_folder_two_machines: PASS\n");
+}
+
+/*
+ * Test 12: two machines work at random on one service: create, save, rename,
+ * move, remove, trash a folder, restart, send with requests or answers lost,
+ * while files also change at the service.  Afterwards both trees show the
+ * service's tree, and every content a machine saved is at the service (a
+ * live file, a trashed one or a revision), unless the same machine replaced
+ * or removed it before it was sent.
+ */
+
+#define TWO_SEEDS	200U
+#define TWO_STEPS	30U
+#define TWO_BYTES	200U
+#define TWO_CONTENTS	200U
+#define TWO_VIEW	96U
+#define TWO_LASTS	128U
+
+/* What a machine last saved under an object. */
+struct two_last {
+	char object[128];
+	int content;
+};
+
+struct two_machine {
+	struct gd_env env;
+	char sub[32];
+	struct two_last last[TWO_LASTS];
+	size_t last_count;
+};
+
+struct two_seen {
+	char object[128];
+	char parent[128];
+	char name[256];
+	char version[80];
+	unsigned kind;
+	unsigned waiting;
+};
+
+struct two_world {
+	struct two_machine machine[2];
+	uint8_t bytes[TWO_CONTENTS][TWO_BYTES];
+	int excused[TWO_CONTENTS];
+	size_t contents;
+	uint64_t random;
+	unsigned seed;
+	unsigned step;
+	unsigned serial;
+	int quiet_service;	/* 1: nothing changes at the service and nothing is lost */
+	int writers;		/* 1: only machine 0 changes anything */
+};
+
+struct two_totals {
+	size_t contents;
+	size_t excused;
+	size_t copies;
+	size_t doubled;
+	size_t lost_requests;
+};
+
+static struct two_world *g_two;
+
+static unsigned
+two_random(struct two_world *w, unsigned limit)
+{
+	w->random ^= w->random << 13;
+	w->random ^= w->random >> 7;
+	w->random ^= w->random << 17;
+	return (unsigned)((w->random >> 11) % limit);
+}
+
+static void
+two_fail(const struct two_world *w, const char *what)
+{
+	fprintf(stderr, "two_machines: seed %u step %u writers %d: %s\n", w->seed, w->step, w->writers, what);
+	exit(1);
+}
+
+/* Follows an object that became another. */
+static void
+two_moved(void *context, const char *from, const char *to)
+{
+	struct two_machine *m;
+	size_t i;
+	size_t at;
+
+	if (g_two == NULL)
+		return;
+	m = context == (void *)&g_two->machine[0].env ? &g_two->machine[0] : &g_two->machine[1];
+	for (i = 0U; i < m->last_count; i++) {
+		if (strcmp(m->last[i].object, from) != 0)
+			continue;
+		for (at = 0U; at < m->last_count; at++) {
+			if (at != i && strcmp(m->last[at].object, to) == 0)
+				m->last[at].object[0] = '\0';
+		}
+		(void)snprintf(m->last[i].object, sizeof(m->last[i].object), "%s", to);
+	}
+}
+
+static struct two_last *
+two_last_of(struct two_machine *m, const char *object, int add)
+{
+	size_t i;
+
+	for (i = 0U; i < m->last_count; i++) {
+		if (strcmp(m->last[i].object, object) == 0)
+			return &m->last[i];
+	}
+	if (add == 0)
+		return NULL;
+	CHECK(m->last_count < TWO_LASTS);
+	(void)snprintf(m->last[m->last_count].object, sizeof(m->last[0].object), "%s", object);
+	m->last[m->last_count].content = -1;
+	return &m->last[m->last_count++];
+}
+
+/* The user of m replaced or removed object: bytes never sent are let go. */
+static void
+two_supersede(struct two_world *w, struct two_machine *m, const char *object)
+{
+	struct two_last *last;
+
+	last = two_last_of(m, object, 0);
+	if (last == NULL || last->content < 0)
+		return;
+	if (gd_has_bytes(gd_look(), w->bytes[last->content], TWO_BYTES) == 0)
+		w->excused[last->content] = 1;
+	last->content = -1;
+}
+
+static int
+two_new_content(struct two_world *w)
+{
+	uint64_t mix;
+	size_t i;
+	uint8_t *bytes;
+
+	CHECK(w->contents < TWO_CONTENTS);
+	bytes = w->bytes[w->contents];
+	mix = ((uint64_t)w->seed << 32) ^ (uint64_t)(w->contents + 1U) * 0x9e3779b97f4a7c15ULL;
+	for (i = 0U; i < TWO_BYTES; i++) {
+		mix ^= mix << 13;
+		mix ^= mix >> 7;
+		mix ^= mix << 17;
+		bytes[i] = (uint8_t)(mix >> 24);
+	}
+	w->excused[w->contents] = 0;
+	return (int)w->contents++;
+}
+
+static size_t
+two_view(struct two_machine *m, struct two_seen *view)
+{
+	struct cl_seen seen;
+	const char *folder;
+	size_t count;
+	size_t next;
+	size_t at;
+
+	cl_account_lock(m->env.acct);
+	count = 0U;
+	next = 0U;
+	folder = "0AR";
+	for (;;) {
+		at = 0U;
+		while (cl_tree_each(m->env.acct->tree, folder, &at, &seen) == 0) {
+			CHECK(count < TWO_VIEW);
+			(void)snprintf(view[count].object, sizeof(view[0].object), "%s", seen.object);
+			(void)snprintf(view[count].parent, sizeof(view[0].parent), "%s", folder);
+			(void)snprintf(view[count].name, sizeof(view[0].name), "%s", seen.name);
+			(void)snprintf(view[count].version, sizeof(view[0].version), "%s",
+				       seen.version != NULL ? seen.version : "");
+			view[count].kind = seen.kind;
+			view[count].waiting = seen.waiting;
+			count++;
+		}
+		while (next < count && view[next].kind != (unsigned)CL_FOLDER)
+			next++;
+		if (next >= count)
+			break;
+		folder = view[next].object;
+		next++;
+	}
+	cl_account_unlock(m->env.acct);
+	return count;
+}
+
+static int
+two_pick(struct two_world *w, const struct two_seen *view, size_t count, int kind)
+{
+	int found[TWO_VIEW];
+	size_t total;
+	size_t i;
+
+	total = 0U;
+	for (i = 0U; i < count; i++) {
+		if (kind < 0 || view[i].kind == (unsigned)kind)
+			found[total++] = (int)i;
+	}
+	if (total == 0U)
+		return -1;
+	return found[two_random(w, (unsigned)total)];
+}
+
+static int
+two_name_used(const struct two_seen *view, size_t count, const char *folder, const char *name)
+{
+	size_t i;
+
+	for (i = 0U; i < count; i++) {
+		if (strcmp(view[i].parent, folder) == 0 && strcmp(view[i].name, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int
+two_under(const struct two_seen *view, size_t count, const char *entry, const char *folder)
+{
+	char at[128];
+	size_t i;
+	unsigned depth;
+
+	(void)snprintf(at, sizeof(at), "%s", entry);
+	for (depth = 0U; depth < 32U; depth++) {
+		if (strcmp(at, folder) == 0)
+			return 1;
+		for (i = 0U; i < count; i++) {
+			if (strcmp(view[i].object, at) == 0)
+				break;
+		}
+		if (i == count)
+			return 0;
+		(void)snprintf(at, sizeof(at), "%s", view[i].parent);
+	}
+	return 0;
+}
+
+/* Removes a thing that may not be at the service yet. */
+static void
+two_give_up_make(struct two_machine *m, const struct two_seen *entry)
+{
+	struct ol_change make;
+	uint64_t after;
+	int done;
+
+	done = 0;
+	after = 0ULL;
+	for (;;) {
+		memset(&make, 0, sizeof(make));
+		if (ol_queue_next(m->env.queue, NULL, after, &make) != 0)
+			break;
+		after = make.seq;
+		if (make.op == CL_MAKE && make.object != NULL && strcmp(make.object, entry->object) == 0) {
+			if ((make.tried == 0 || make.unsure == 0) && ol_queue_discard(m->env.queue, make.seq) == 0)
+				done = 1;
+			ol_change_clear(&make);
+			break;
+		}
+		ol_change_clear(&make);
+	}
+	if (done == 0)
+		gd_queue(&m->env, entry->object, CL_REMOVE, entry->kind == (unsigned)CL_FOLDER, NULL, NULL,
+			 entry->version, NULL, entry->kind == (unsigned)CL_FOLDER);
+	cl_account_lock(m->env.acct);
+	cl_account_unlock(m->env.acct);
+}
+
+/* One change the machine's user makes. */
+static void
+two_user(struct two_world *w, int which)
+{
+	static const char *const names[5] = { "a.txt", "b.txt", "c.txt", "d", "e" };
+	struct two_machine *m;
+	struct two_seen view[TWO_VIEW];
+	struct two_last *last;
+	const char *name;
+	const char *folder;
+	char object[64];
+	size_t count;
+	size_t i;
+	unsigned what;
+	int content;
+	int pick;
+
+	m = &w->machine[which];
+	count = two_view(m, view);
+	name = names[two_random(w, 5U)];
+	pick = two_pick(w, view, count, CL_FOLDER);
+	folder = (pick >= 0 && two_random(w, 2U) != 0U) ? view[pick].object : "0AR";
+	what = two_random(w, 18U);
+
+	if (what < 4U) {
+		if (count >= TWO_VIEW / 3U || two_name_used(view, count, folder, name) != 0)
+			return;
+		(void)snprintf(object, sizeof(object), "new-%u-%u-%u", w->seed, (unsigned)which, ++w->serial);
+		content = two_new_content(w);
+		last = two_last_of(m, object, 1);
+		last->content = content;
+		gd_create(&m->env, object, folder, name, w->bytes[content], TWO_BYTES);
+	} else if (what < 6U) {
+		if (count >= TWO_VIEW / 3U || two_name_used(view, count, folder, name) != 0)
+			return;
+		(void)snprintf(object, sizeof(object), "new-d%u-%u-%u", w->seed, (unsigned)which, ++w->serial);
+		gd_queue(&m->env, object, CL_MAKE, 1, folder, name, NULL, "", 0);
+	} else if (what < 11U) {
+		pick = two_pick(w, view, count, CL_FILE);
+		if (pick < 0)
+			return;
+		two_supersede(w, m, view[pick].object);
+		content = two_new_content(w);
+		last = two_last_of(m, view[pick].object, 1);
+		last->content = content;
+		gd_modify(&m->env, view[pick].object, view[pick].version, view[pick].parent, view[pick].name,
+			  w->bytes[content], TWO_BYTES);
+	} else if (what < 13U) {
+		pick = two_pick(w, view, count, CL_FILE);
+		if (pick < 0)
+			return;
+		two_supersede(w, m, view[pick].object);
+		if (strncmp(view[pick].object, "new-", 4U) == 0)
+			two_give_up_make(m, &view[pick]);
+		else
+			gd_queue(&m->env, view[pick].object, CL_REMOVE, 0, NULL, NULL, view[pick].version, NULL, 0);
+	} else if (what == 13U) {
+		/* A folder into the trash with all in it, only when nothing in it waits. */
+		pick = two_pick(w, view, count, CL_FOLDER);
+		if (pick < 0 || view[pick].waiting != 0U || strncmp(view[pick].object, "new-", 4U) == 0)
+			return;
+		for (i = 0U; i < count; i++) {
+			if (view[i].waiting != 0U && two_under(view, count, view[i].object, view[pick].object) != 0)
+				return;
+		}
+		gd_queue(&m->env, view[pick].object, CL_REMOVE, 1, NULL, NULL, "", NULL, 1);
+	} else if (what < 16U) {
+		pick = two_pick(w, view, count, -1);
+		if (pick < 0 || two_name_used(view, count, view[pick].parent, name) != 0)
+			return;
+		gd_queue(&m->env, view[pick].object, CL_MOVE, view[pick].kind == (unsigned)CL_FOLDER,
+			 view[pick].parent, name, "", NULL, 0);
+	} else {
+		pick = two_pick(w, view, count, -1);
+		if (pick < 0 || strcmp(view[pick].parent, folder) == 0 ||
+		    two_under(view, count, folder, view[pick].object) != 0 ||
+		    two_name_used(view, count, folder, view[pick].name) != 0)
+			return;
+		gd_queue(&m->env, view[pick].object, CL_MOVE, view[pick].kind == (unsigned)CL_FOLDER,
+			 folder, view[pick].name, "", NULL, 0);
+	}
+}
+
+/* Another user edits or trashes a file at the service, or takes one out of the trash. */
+static void
+two_elsewhere(struct two_world *w)
+{
+	struct gd_world *look;
+	char change[512];
+	size_t start;
+	size_t i;
+	unsigned what;
+
+	look = gd_look();
+	if (look->count == 0U)
+		return;
+	what = two_random(w, 4U);
+	start = two_random(w, (unsigned)look->count);
+	for (i = 0U; i < look->count; i++) {
+		const struct gd_item *it;
+
+		it = &look->item[(start + i) % look->count];
+		if (what < 2U && it->live != 0 && it->folder == 0) {
+			(void)snprintf(change, sizeof(change),
+				       "{\"op\":\"update_file\",\"id\":\"%s\",\"content\":\"theirs %u %u\"}",
+				       it->id, w->seed, ++w->serial);
+		} else if (what == 2U && it->live != 0) {
+			(void)snprintf(change, sizeof(change), "{\"op\":\"trash\",\"id\":\"%s\"}", it->id);
+		} else if (what == 3U && it->live == 0) {
+			(void)snprintf(change, sizeof(change), "{\"op\":\"untrash\",\"id\":\"%s\"}", it->id);
+		} else {
+			continue;
+		}
+		ctrl_post(g_main_ctrl, "/change", change);
+		return;
+	}
+}
+
+/* Sends with a request or an answer lost now and then. */
+static void
+two_send(struct two_world *w, struct two_machine *m, struct two_totals *totals)
+{
+	unsigned draw;
+
+	draw = w->quiet_service != 0 ? 100U : two_random(w, 100U);
+	if (draw < 30U) {
+		gd_fault("POST|PATCH|PUT", ".*", 1U + two_random(w, 3U), 1U,
+			 draw < 20U ? "\"cut_after\":true" : "\"cut_before\":true");
+		totals->lost_requests++;
+	}
+	gd_send(&m->env);
+	if (draw < 30U)
+		gd_calm();
+}
+
+/* The user moves a change out of a folder that is gone to the top. */
+static void
+two_answer_gone(struct two_world *w, struct two_machine *m)
+{
+	struct ol_change change;
+	uint64_t after;
+	char object[128];
+	char name[64];
+	int folder;
+
+	after = 0ULL;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
+			break;
+		after = change.seq;
+		if (change.state != OL_CHANGE_BLOCKED || strcmp(change.error, "gone") != 0) {
+			ol_change_clear(&change);
+			continue;
+		}
+		if (cl_account_decode_item_key(change.object, object, sizeof(object)) != 0)
+			(void)snprintf(object, sizeof(object), "%s", change.object);
+		folder = change.op == CL_MAKE && strncmp(change.object, "new-d", 5U) == 0 ? 1 : 0;
+		(void)snprintf(name, sizeof(name), "kept-%u", ++w->serial);
+		ol_change_clear(&change);
+		gd_queue(&m->env, object, CL_MOVE, folder, "0AR", name, "", NULL, 0);
+	}
+}
+
+/* Makes the blocked changes the queue retries by itself due now. */
+static void
+two_retry_blocked(struct two_machine *m)
+{
+	char cursor[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	int has_cursor;
+	int dirty;
+
+	ol_queue_lock(m->env.queue);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	dirty = 0;
+	has_cursor = 0;
+	for (;;) {
+		char key[OL_DB_KEY_MAX + 1U];
+		struct ol_change ch;
+		int unread;
+
+		if (ol_db_next(m->env.db, "q/", has_cursor != 0 ? cursor : NULL, key, sizeof(key)) != 0)
+			break;
+		(void)snprintf(cursor, sizeof(cursor), "%s", key);
+		has_cursor = 1;
+		memset(&ch, 0, sizeof(ch));
+		unread = 0;
+		if (ol_queue_db_read_change(m->env.db, key, &ch, &unread) == 0 && unread == 0 &&
+		    ch.state == OL_CHANGE_BLOCKED && ch.next_time > 0) {
+			ch.next_time = 1;
+			CHECK(ol_queue_db_put_change(batch, &ch) == 0);
+			dirty = 1;
+		}
+		ol_change_clear(&ch);
+	}
+	if (dirty != 0) {
+		CHECK(ol_db_commit(m->env.db, batch) == 0);
+		ol_queue_note_db_commit_locked(m->env.queue);
+	}
+	ol_batch_free(batch);
+	ol_queue_unlock(m->env.queue);
+}
+
+/* Lets both machines finish on a service that answers. */
+static void
+two_settle(struct two_world *w)
+{
+	unsigned round;
+	unsigned quiet;
+	int k;
+
+	gd_calm();
+	quiet = 0U;
+	for (round = 0U; round < 60U && quiet < 2U; round++) {
+		for (k = 0; k < 2; k++) {
+			two_retry_blocked(&w->machine[k]);
+			fake_mono_advance(600000LL);
+			(void)pthread_mutex_lock(&g_clock_lock);
+			g_fake_wall += 600;
+			(void)pthread_mutex_unlock(&g_clock_lock);
+			gd_send(&w->machine[k].env);
+			(void)gd_round(&w->machine[k].env);
+		}
+		if (gd_left(&w->machine[0].env, NULL) + gd_left(&w->machine[1].env, NULL) == 0U) {
+			quiet++;
+			continue;
+		}
+		quiet = 0U;
+		if (round % 4U == 3U) {
+			for (k = 0; k < 2; k++)
+				two_answer_gone(w, &w->machine[k]);
+		}
+	}
+	if (quiet < 2U) {
+		for (k = 0; k < 2; k++) {
+			struct ol_change change;
+			uint64_t after;
+
+			after = 0ULL;
+			while (memset(&change, 0, sizeof(change)),
+			       ol_queue_next(w->machine[k].env.queue, NULL, after, &change) == 0) {
+				after = change.seq;
+				fprintf(stderr, "machine %d: seq %llu object %s op %u state %d error %s\n",
+					k, (unsigned long long)change.seq, change.object, change.op,
+					change.state, change.error);
+				ol_change_clear(&change);
+			}
+		}
+		two_fail(w, "changes still wait or are stuck after settling");
+	}
+}
+
+/* The trees are the service's, nothing is lost and nothing was made twice. */
+static void
+two_check(struct two_world *w, struct two_totals *totals)
+{
+	struct two_seen view[TWO_VIEW];
+	struct gd_world *look;
+	size_t count;
+	size_t i;
+	size_t j;
+	size_t copies;
+	size_t doubled;
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		if (gd_round(&w->machine[k].env) == 0)
+			two_fail(w, "a machine cannot read the service's changes after settling");
+		count = two_view(&w->machine[k], view);
+		look = gd_look();
+		for (i = 0U; i < look->count; i++) {
+			const struct gd_item *it;
+			char version[80];
+
+			it = &look->item[i];
+			if (it->live == 0)
+				continue;
+			for (j = 0U; j < count; j++) {
+				if (strcmp(view[j].object, it->id) == 0)
+					break;
+			}
+			(void)snprintf(version, sizeof(version), "s:%s", it->sha);
+			if (j == count || strcmp(view[j].parent, it->parent) != 0 ||
+			    view[j].kind != (it->folder != 0 ? (unsigned)CL_FOLDER : (unsigned)CL_FILE) ||
+			    (it->folder == 0 && strcmp(view[j].version, version) != 0)) {
+				fprintf(stderr, "machine %d and %s %s differ\n", k, it->id, it->name);
+				two_fail(w, "a tree shows the service otherwise than it is");
+			}
+		}
+		if (gd_live(look) != count)
+			two_fail(w, "a tree shows a thing the service does not have");
+	}
+
+	look = gd_look();
+	for (i = 0U; i < w->contents; i++) {
+		if (w->excused[i] == 0 && gd_has_bytes(look, w->bytes[i], TWO_BYTES) == 0) {
+			fprintf(stderr, "content %zu is nowhere\n", i);
+			two_fail(w, "a saved content is lost");
+		}
+		if (w->excused[i] != 0)
+			totals->excused++;
+	}
+	if (look->deletes != 0 || look->auth_on_upload != 0)
+		two_fail(w, "a permanent delete or a credential sent to a session URL");
+
+	copies = gd_copies(look);
+	doubled = 0U;
+	for (i = 0U; i < look->count; i++) {
+		if (look->item[i].live == 0 || look->item[i].folder != 0)
+			continue;
+		for (j = 0U; j < i; j++) {
+			if (look->item[j].live != 0 && look->item[j].folder == 0 &&
+			    strcmp(look->item[j].sha, look->item[i].sha) == 0) {
+				doubled++;
+				break;
+			}
+		}
+	}
+	if (doubled != 0U)
+		two_fail(w, "the same content in two files");
+	if (w->writers == 1 && w->quiet_service != 0 && copies != 0U)
+		two_fail(w, "a conflict copy where only one machine changed anything");
+	totals->contents += w->contents;
+	totals->copies += copies;
+	totals->doubled += doubled;
+}
+
+static void
+two_run(unsigned seed, struct two_totals *totals)
+{
+	struct two_world *w;
+	int k;
+
+	w = calloc(1U, sizeof(*w));
+	CHECK(w != NULL);
+	w->seed = seed;
+	w->random = 0x2545f4914f6cdd1dULL * (uint64_t)(seed + 1U);
+	w->writers = seed % 4U < 2U ? 2 : 1;
+	w->quiet_service = seed % 8U >= 6U ? 1 : 0;
+	g_two = w;
+	for (k = 0; k < 2; k++)
+		(void)snprintf(w->machine[k].sub, sizeof(w->machine[k].sub), "two_%u_%d", seed, k);
+	gd_fresh(&w->machine[0].env, w->machine[0].sub);
+	gd_env_open(&w->machine[1].env, w->machine[1].sub, g_main_port, 0);
+	CHECK(gd_round(&w->machine[1].env) == 1);
+
+	for (w->step = 0U; w->step < TWO_STEPS; w->step++) {
+		unsigned what;
+
+		k = two_random(w, 2U) == 0U ? 0 : 1;
+		what = two_random(w, 100U);
+		if (what < 55U) {
+			two_user(w, w->writers == 1 ? 0 : k);
+		} else if (what < 75U) {
+			two_send(w, &w->machine[k], totals);
+		} else if (what < 90U) {
+			(void)gd_round(&w->machine[k].env);
+		} else if (what < 97U) {
+			if (w->quiet_service == 0)
+				two_elsewhere(w);
+		} else {
+			gd_env_close(&w->machine[k].env);
+			gd_env_open(&w->machine[k].env, w->machine[k].sub, g_main_port, 0);
+		}
+	}
+	two_settle(w);
+	two_check(w, totals);
+	gd_env_close(&w->machine[0].env);
+	gd_env_close(&w->machine[1].env);
+	g_two = NULL;
+	free(w);
+}
+
+static void
+test_12_two_machines(void)
+{
+	struct two_totals totals;
+	const char *first_text;
+	const char *count_text;
+	unsigned first;
+	unsigned count;
+	unsigned seed;
+
+	/* A range of seeds can be run alone to look at one. */
+	first_text = getenv("CLOUD_GDRIVE_SEED");
+	count_text = getenv("CLOUD_GDRIVE_SEEDS");
+	first = first_text != NULL ? (unsigned)atoi(first_text) : 0U;
+	count = count_text != NULL ? (unsigned)atoi(count_text) : TWO_SEEDS;
+
+	memset(&totals, 0, sizeof(totals));
+	g_moved_hook = two_moved;
+	for (seed = first; seed < first + count; seed++)
+		two_run(seed, &totals);
+	g_moved_hook = NULL;
+	printf("test_12_two_machines: %u seeds, %zu contents, %zu let go unsent, %zu conflict copies, %zu lost requests or answers\n",
+	       count, totals.contents, totals.excused, totals.copies, totals.lost_requests);
+	printf("test_12_two_machines: PASS\n");
+}
+
 struct tsan_worker_arg {
 	struct gd_env *env;
 	int idx;
@@ -1367,6 +3136,14 @@ main(int argc, char **argv)
 		test_2_incomplete_and_mid_listing_change();
 		test_3_duplicates_escapes_and_folder_trash();
 		test_4_mark_read_space_errors_and_host_isolation();
+		g_account_clock = 1;
+		test_6_writes_reach_the_service();
+		test_7_answers_lost();
+		test_8_resume_and_restart();
+		test_9_changed_there_first();
+		test_10_refused();
+		test_11_same_folder_two_machines();
+		test_12_two_machines();
 		printf("cloud-gdrive (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_5_tsan();

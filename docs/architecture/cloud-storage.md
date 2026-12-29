@@ -175,6 +175,38 @@ Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
 - **Google Drive (`CL_NAMES_ANY`)**: accepts arbitrary UTF-8 names other than
   empty, `.`, `..`, `/`, or names exceeding 255 bytes.
 
+## Sending to Google Drive
+
+`gdrive.[ch]` implements the four writing calls of `struct cl_remote` on Drive
+v3.  Each may be repeated after an answer was lost.
+
+- **A new thing has its id first.**  An id is taken from
+  `files/generateIds` (100 at a time) and committed to `k/send/<uuid>` before
+  the first request that makes something under it.  A later try reads that id:
+  the same content there is done, another content means the thing changed
+  after it was made (the id is dropped and the name reported as taken, so both
+  stay), and nothing there means the request is made again.  A `409` is judged
+  the same way.
+- **The folder is looked at first.**  The service accepts things into a
+  trashed folder and deletes them with it later, so a trashed or missing parent
+  is refused as `gone` before a make or a move.  A name already used in the
+  parent is reported as `exists` before a make; a rename or a move onto a used
+  name is sent as asked, because the service allows both.
+- **Bytes go through a resumable session** (`uploadType=resumable`) in 8 MiB
+  pieces.  The session URL is accepted only on the account's hosts, is
+  committed before a byte is sent, and takes no credential.  The next piece
+  starts where the service's `Range` says, never where the client stopped
+  sending.  A saved session is continued only for the same bytes, size, time
+  and destination; a forgotten one (`404`, `410`) is replaced after looking
+  whether the file arrived.
+- **An existing file is checked again before the last piece.**  The engine's
+  version check runs then; a change at the service fails the upload as a
+  conflict and the local bytes go beside it.  A change that lands while the
+  last piece is being taken cannot be seen: the service keeps the replaced
+  content as a revision.
+- **Removal is `trashed: true`.**  No request deletes a file for good.
+- A refusal for missing permission is shown as `read_only`; a full quota waits.
+
 ## What can be lost
 
 QuickXorHash collisions between different contents of the same size and
@@ -204,6 +236,14 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   twin pairs; filename validation, suggestion, UTF-8 sanitization, and random
   fuzzing; range-set modeling, 256-run capping, and invalid JSON rejection; and
   item/copy/write/edit serialization, validation limits, and truncation safety.
+- `tests/cloud-gdrive-host-test.{c,sh}` with `tests/online-fake/gdrive.py`:
+  Google Drive against a local fake over TLS, under ASan+UBSan and TSan.
+  Listing, changes and downloads; then the writes: every change with its
+  answer lost, resumed and restarted uploads (100 MiB), partial `308` answers,
+  forgotten sessions, changes made at the service first, refusals, two
+  machines making one folder, and 200 seeds of two machines working at random,
+  after which both trees show the service and every saved content that was not
+  replaced before it was sent is at the service.
 - `tests/cloud-tree-host-test.{c,sh}` and
   `tests/cloud-tree-host-test-mutations.sh`: test tree visibility rules,
   collision disambiguation, `cl_tree_became`, `cl_tree_forked`, cycle and
