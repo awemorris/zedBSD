@@ -13,16 +13,14 @@
  */
 
 #include "apps/terminal/common/netdisp-proto.h"
+#include "userland/desktop/dispsink/identity.h"
 #include "userland/desktop/rdp/rdp-client.h"
 #include "userland/desktop/librdp/rdp.h"
 
 #include <keiland/keiland.h>
 
 #include <crypto/crypto.h>
-#include <crypto/evp.h>
-#include <crypto/rand.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -100,33 +98,6 @@ dispsink_log(
 	fprintf(f, "\n");
 	va_end(ap);
 	fclose(f);
-}
-
-static void
-load_device_id(
-	uint8_t out_id[NETDISP_DEVICE_ID_LEN])
-{
-	int fd;
-	ssize_t n;
-	char buf[64];
-	uint8_t hash[32];
-
-	fd = open("/etc/machine-id", O_RDONLY);
-	if (fd >= 0) {
-		n = read(fd, buf, sizeof(buf) - 1U);
-		close(fd);
-		if (n > 0) {
-			unsigned int dlen = 0U;
-			buf[n] = '\0';
-			if (EVP_Digest((const unsigned char *)buf, (size_t)n,
-				       hash, &dlen, EVP_sha256(), NULL) == 1) {
-				memcpy(out_id, hash, NETDISP_DEVICE_ID_LEN);
-				return;
-			}
-		}
-	}
-	if (RAND_bytes(out_id, NETDISP_DEVICE_ID_LEN) != 1)
-		memset(out_id, 0x42, NETDISP_DEVICE_ID_LEN);
 }
 
 /* Closes the discovery socket and poll waker and clears their pointers. */
@@ -759,7 +730,14 @@ main(
 	}
 	adv.width = win_w;
 	adv.height = win_h;
-	load_device_id(adv.device_id);
+
+	/* Loads or generates the persistent peer identifier before starting discovery. */
+	rc = dispsink_identity(adv.device_id);
+	if (rc != 0) {
+		fprintf(stderr, "dispsink: failed to initialize device identity\n");
+		return 1;
+	}
+
 	if (kl_mutex_init(&adv.lock) != 0) {
 		fprintf(stderr, "dispsink: kl_mutex_init failed\n");
 		return 1;
