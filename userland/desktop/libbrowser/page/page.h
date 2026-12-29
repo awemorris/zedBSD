@@ -841,7 +841,10 @@ struct page_selecting {
  * data its events give (NULL: it fires none); the operations the source
  * allows (BROWSER_DRAG_* together); a number that changes with each session
  * and is never cleared; and the place of the pointer the drag saw last, in
- * struct page_pointer's units.  source, node and store are roots of the heap.
+ * struct page_pointer's units; whether the selection dragged is kept by the
+ * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
+ * pointer is over (NULL: none); and the operation the last move over the page
+ * answered.  source, node, store and target are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -855,6 +858,9 @@ struct page_drag {
 	int client_x;
 	int client_y;
 	unsigned modifiers;
+	int kept;
+	struct dom_node *target;
+	unsigned action;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -2682,10 +2688,11 @@ void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struc
 /*
  * Dragging over the page and dropping into it (drag.c).  forms are those of
  * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
- * pointer would carry out.
+ * pointer would carry out.  The page hears the events of the drag over it;
+ * page_drag_leave fires dragleave at what the drag was over.
  */
 int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
-void page_drag_leave(struct page *page);
+int page_drag_leave(struct page *page);
 int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
 
 /*
