@@ -133,6 +133,13 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      are established.
    - If the session fails to report readiness within 60 seconds, `sessiond` considers
      the startup failed and triggers fallback recovery.
+4. **Online Synchronization Daemons**:
+   - Inside an active user session (never on the greeter or under `--testing`),
+     the compositor starts and watches per-kind online synchronization daemons
+     (`mailsync`, `calendarsync`, `cloudsync`) whenever at least one account
+     enables that use, its background setting is enabled, or its local `held`
+     marker exists, stopping them gracefully with `SIGTERM` (and `SIGKILL` after
+     10 seconds) on logout or when no longer wanted.
 
 ---
 

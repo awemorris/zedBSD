@@ -266,6 +266,9 @@ struct fm_task {
 	int error;
 	char error_path[FM_OPS_PATH_MAX];
 	int error_changed;
+	int error_cloud_link;
+	int has_away;
+	int cloud_fetching;
 
 	/* The trash record of an item being put back, removed by a step planned after all of its others. */
 	char *record;

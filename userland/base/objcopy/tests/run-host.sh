@@ -63,13 +63,15 @@ cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werr
 common=$root/userland/base/common
 gcc $cflags -o "$work/objcopy" \
 	"$root/userland/base/objcopy/main.c" "$root/userland/base/objcopy/binary.c" \
-	"$root/userland/base/objcopy/rewrite.c" "$root/userland/base/objcopy/pe.c" "$common/elf_file.c" \
+	"$root/userland/base/objcopy/rewrite.c" "$root/userland/base/objcopy/pe.c" \
+	"$root/userland/base/objcopy/elf32.c" "$common/elf_file.c" \
 	"$common/elf_strip.c" "$common/elf_symbols.c" || fail "building objcopy"
 gcc $cflags -o "$work/pe-test" \
 	"$script_dir/pe-test.c" "$root/userland/base/objcopy/pe.c" "$common/elf_file.c" || fail "building pe-test"
 gcc $cflags -o "$work/objcopy-test" \
 	"$script_dir/objcopy-test.c" "$root/userland/base/objcopy/binary.c" \
-	"$root/userland/base/objcopy/rewrite.c" "$common/elf_file.c" "$common/elf_strip.c" \
+	"$root/userland/base/objcopy/rewrite.c" "$root/userland/base/objcopy/elf32.c" \
+	"$common/elf_file.c" "$common/elf_strip.c" \
 	"$common/elf_symbols.c" || fail "building objcopy-test"
 
 # Runs the tests of the conversion code.
@@ -301,6 +303,81 @@ if [ -f "$vf2/bootriscv64.elf" ] && [ -f "$vf2/bootriscv64.bin" ]; then
 	vf2_note=" including the vf2 loader"
 else
 	vf2_note=" (vf2 loader not compared: no $vf2/bootriscv64.elf)"
+fi
+
+# -O elf32-powerpc: links a small PPC64 BE executable at 0x01000000, converts it,
+# verifies no output is left on refusal, and compares readelf -h -l -S -s against
+# powerpc64le-linux-gnu-objcopy when present.
+step
+cat > "$cli/ppc64.s" << 'EOF'
+	.abiversion 2
+	.text
+	.globl _start
+	.type _start,@function
+_start:
+	bl callee
+	nop
+	blr
+	.type callee,@function
+callee:
+	li 3, 42
+	blr
+	.localentry callee, 0
+	.data
+	.globl val
+val:
+	.quad 0x1122334455667788
+EOF
+cat > "$cli/ppc64.ld" << 'EOF'
+SECTIONS {
+	. = 0x01000000;
+	.text : { *(.text) }
+	. = 0x01001000;
+	.data : { *(.data) *(.got) }
+}
+EOF
+"$zcc/as" --target=powerpc64 -o "$cli/ppc64.o" "$cli/ppc64.s" || fail "assembling ppc64 fixture"
+"$zcc/ld" --target=powerpc64 -static -T "$cli/ppc64.ld" -o "$cli/ppc64.elf64" "$cli/ppc64.o" || fail "linking ppc64 fixture"
+"$oc" -O elf32-powerpc "$cli/ppc64.elf64" "$cli/ppc64.elf32" || fail "-O elf32-powerpc conversion"
+readelf -h -l -S -s "$cli/ppc64.elf32" > "$cli/ppc64.readelf" || fail "readelf of elf32 output"
+grep -q 'Class:.*ELF32' "$cli/ppc64.readelf" || fail "elf32 class check"
+grep -q 'Machine:.*PowerPC$' "$cli/ppc64.readelf" || fail "elf32 machine check"
+grep -q 'Flags:.*0x0' "$cli/ppc64.readelf" || fail "elf32 e_flags == 0 check"
+
+# Refusal leaves no output file behind.
+step
+if "$oc" -O elf32-powerpc "$fx/binary.exe" "$cli/bad32.out" 2> "$cli/bad32.err"; then
+	fail "-O elf32-powerpc on x86_64 executable must fail"
+fi
+[ ! -e "$cli/bad32.out" ] || fail "failed -O elf32-powerpc must not leave output file"
+grep -q 'needs a big-endian PowerPC64 executable' "$cli/bad32.err" || fail "wrong-arch error message"
+
+if command -v powerpc64le-linux-gnu-objcopy > /dev/null 2>&1; then
+	step
+	powerpc64le-linux-gnu-objcopy -O elf32-powerpc "$cli/ppc64.elf64" "$cli/ppc64.gnu.elf32" || fail "gnu objcopy -O elf32-powerpc"
+	readelf -h -l -S -s "$cli/ppc64.gnu.elf32" > "$cli/ppc64.gnu.readelf" || fail "readelf of gnu elf32 output"
+	/usr/bin/python3 -c '
+import re, sys
+def parse(path):
+    t = open(path).read()
+    entry = re.search(r"Entry point address:\s+(0x[0-9a-fA-F]+)", t).group(1)
+    ph = re.findall(r"^\s*(LOAD)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s+([RWE ]+)\s+(0x[0-9a-fA-F]+)", t, re.M)
+    secs = {}
+    for m in re.finditer(r"^\s*\[\s*\d+\]\s+(\.\S+)\s+\S+\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)", t, re.M):
+        secs[m.group(1)] = (m.group(2), m.group(3))
+    syms = {}
+    for m in re.finditer(r"^\s*\d+:\s+([0-9a-fA-F]+)\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)", t, re.M):
+        if m.group(3) in ("_start", "callee", "val"):
+            syms[m.group(3)] = (m.group(1), m.group(2))
+    return entry, ph, secs, syms
+e1, p1, s1, y1 = parse(sys.argv[1])
+e2, p2, s2, y2 = parse(sys.argv[2])
+assert e1 == e2, (e1, e2)
+assert len(p1) == len(p2) and [(x[2], x[3], x[4], x[5], x[6].strip(), x[7]) for x in p1] == [(x[2], x[3], x[4], x[5], x[6].strip(), x[7]) for x in p2], (p1, p2)
+for k in (".text", ".data"):
+    assert s1[k] == s2[k], (k, s1[k], s2[k])
+assert y1 == y2, (y1, y2)
+' "$cli/ppc64.readelf" "$cli/ppc64.gnu.readelf" || fail "elf32-powerpc readelf comparison against GNU objcopy"
 fi
 
 echo "objcopy-tests: PASS ($((count + cli_checks)) checks)$vf2_note"

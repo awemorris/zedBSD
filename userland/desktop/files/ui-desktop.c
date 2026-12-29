@@ -729,6 +729,7 @@ desktop_painted_record(
 	painted->row = app->desk.places[index].row;
 	painted->selected = entry->selected;
 	painted->cut = entry->cut;
+	painted->cloud_mark = (uint8_t)fm_cloud_mark(app, entry);
 
 	/* A picture's thumbnail, once made (fm_grid_entry_icon draws it). */
 	kind = fm_thumb_kind(entry);
@@ -1010,12 +1011,13 @@ desktop_item(
 	if (entry->selected)
 		kl_canvas_round(canvas, left - 6.0f, top - 4.0f, (float)DESKTOP_ICON + 12.0f, (float)DESKTOP_ICON + 8.0f, 10.0f, DESKTOP_GROUND_COLOR);
 
-	/* The icon, faded when the item is cut or dragged. */
+	/* The icon, faded when the item is cut or dragged, with any cloud badge. */
 	fm_grid_entry_icon(app, canvas, entry, left, top, (float)DESKTOP_ICON);
 	if (entry->cut != 0 ||
 	    (app->desk.dragging &&
 	     entry->selected != 0))
 		kl_canvas_round(canvas, left, top, (float)DESKTOP_ICON, (float)DESKTOP_ICON, 8.0f, KL_RGBA(0xffffff, 150));
+	fm_cloud_draw_entry_badge(app, canvas, entry, left, top, (float)DESKTOP_ICON);
 
 	/* The name under it, or the field of the name being changed. */
 	renaming = desktop_renaming(app, entry);

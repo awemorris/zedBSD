@@ -11,6 +11,7 @@
 WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
+include $(WAYLAND_MAKEFILE_DIR)../libonline/sources.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/security-key/sources.mk
 
@@ -27,6 +28,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/protocol.c \
 	userland/desktop/wayland/display.c \
 	$(KL_BACKEND_ZEDBSD_SOURCES) \
+	$(LIBONLINE_CORE_SOURCES) \
 	userland/desktop/wayland/gpu-host.c \
 	userland/desktop/wayland/seat.c \
 	userland/desktop/wayland/input.c \
@@ -140,6 +142,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/volume.c \
 	userland/desktop/wayland/media.c \
 	userland/desktop/wayland/accounts.c \
+	userland/desktop/wayland/online-daemons.c \
+	userland/desktop/wayland/online-bar.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/language.c \
 	userland/desktop/wayland/settings.c \

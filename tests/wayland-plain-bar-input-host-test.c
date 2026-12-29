@@ -676,6 +676,13 @@ kwl_bluetooth_bar_width(void)
 	return 0;
 }
 
+int
+kwl_online_bar_width(struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
+
 /* Stub: where the status pill is is not asked of the drawing, which this test does not run. */
 void
 kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right)
@@ -697,6 +704,12 @@ kwl_network_tick(struct kwl_server *server)
 
 void
 kwl_bluetooth_bar_tick(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_online_bar_tick(struct kwl_server *server)
 {
 	(void)server;
 }

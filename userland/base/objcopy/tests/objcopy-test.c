@@ -79,6 +79,8 @@ static const char *symbol_name(const struct elf_file *file, size_t table, size_t
 static size_t find_symbol(const struct elf_file *file, size_t table, const char *name);
 static int run_rewrite(const unsigned char *image, size_t size, const struct objcopy_options *options, unsigned char **out, size_t *out_size, char *message, size_t message_size);
 static int run_binary(const unsigned char *image, size_t size, const struct objcopy_options *options, unsigned char **out, size_t *out_size, char *message, size_t message_size);
+static int run_elf32(const unsigned char *image, size_t size, const struct objcopy_options *options, unsigned char **out, size_t *out_size, char *message, size_t message_size);
+static uint16_t load16(const unsigned char *buffer, size_t offset, int big_endian);
 static void options_clear(struct objcopy_options *options, char *message, size_t message_size);
 static void test_binary_fixture(const char *directory);
 static void test_binary_handmade(void);
@@ -89,6 +91,7 @@ static void test_executable(const char *directory);
 static void test_big32(void);
 static void test_loaded(void);
 static void test_group(void);
+static void test_elf32_powerpc(void);
 static void test_random(const char *directory);
 
 /*
@@ -139,6 +142,7 @@ main(
 	test_big32();
 	test_loaded();
 	test_group();
+	test_elf32_powerpc();
 	test_random(argv[1]);
 
 	/* Reports the failures, if any. */
@@ -1748,4 +1752,347 @@ test_random(
 
 	/* The test only means something when many damaged files still opened. */
 	check(opened > 100, "many damaged files open and are rewritten without a crash");
+}
+
+/* Loads a 16-bit value from an offset in the given byte order. */
+static uint16_t
+load16(
+	const unsigned char *buffer,
+	size_t offset,
+	int big_endian)
+{
+	if (big_endian)
+		return (uint16_t)(((uint16_t)buffer[offset] << 8) | buffer[offset + 1]);
+
+	return (uint16_t)(((uint16_t)buffer[offset + 1] << 8) | buffer[offset]);
+}
+
+/* Opens an ELF image in memory and runs objcopy_write_elf32 on it. */
+static int
+run_elf32(
+	const unsigned char *image,
+	size_t size,
+	const struct objcopy_options *options,
+	unsigned char **out,
+	size_t *out_size,
+	char *message,
+	size_t message_size)
+{
+	struct elf_file file;
+	int error;
+
+	message[0] = '\0';
+	error = elf_file_open(image, size, &file);
+	if (error != 0) {
+		snprintf(message, message_size, "not a valid ELF file");
+		return error;
+	}
+
+	error = objcopy_write_elf32(&file, options, out, out_size);
+	elf_file_close(&file);
+	return error;
+}
+
+/* Tests -O elf32-powerpc on a hand-built ELF64, all refusal cases, and corrupt inputs. */
+static void
+test_elf32_powerpc(
+	void)
+{
+	static unsigned char image[4096];
+	static const unsigned char text_bytes[8] = { 0x38, 0x60, 0x00, 0x2a, 0x4e, 0x80, 0x00, 0x20 };
+	static const unsigned char strtab_bytes[8] = { 0, '_', 's', 't', 'a', 'r', 't', 0 };
+	unsigned char symtab_bytes[48];
+	unsigned char extra[24];
+	struct spec_section sections[3];
+	struct spec_segment segments[1];
+	struct objcopy_options options;
+	struct elf_file out_file;
+	struct elf_file_symbol sym;
+	char message[256];
+	unsigned char *out;
+	size_t size;
+	size_t out_size;
+	size_t text_idx;
+	size_t symtab_idx;
+	size_t strtab_idx;
+	size_t shstrtab_idx;
+	uint32_t shoff;
+	uint32_t sym_off;
+	uint64_t shoff_val;
+	int error;
+
+	/* Builds a hand-crafted big-endian PPC64 ET_EXEC with 1 PT_LOAD, 8-byte .text, and 2 symbols. */
+	/* build_elf places section 0 at offset 64 + 56 = 0x78; align vaddr/paddr mod 0x1000 to 0x78. */
+	memset(symtab_bytes, 0, sizeof(symtab_bytes));
+	store32(symtab_bytes, 24 + 0, 1, 1);		/* st_name "_start" */
+	symtab_bytes[24 + 4] = 0x12;			/* STB_GLOBAL | STT_FUNC */
+	symtab_bytes[24 + 5] = 0x02;			/* STV_HIDDEN */
+	store16(symtab_bytes, 24 + 6, 1, 1);		/* st_shndx .text (section 1) */
+	store64(symtab_bytes, 24 + 8, 0x01000078ULL, 1);
+	store64(symtab_bytes, 24 + 16, 8ULL, 1);
+
+	memset(sections, 0, sizeof(sections));
+	sections[0].name = ".text";
+	sections[0].type = ELF_FILE_SHT_PROGBITS;
+	sections[0].flags = ELF_FILE_SHF_ALLOC | ELF_FILE_SHF_EXECINSTR;
+	sections[0].addr = 0x01000078ULL;
+	sections[0].data = text_bytes;
+	sections[0].size = 8;
+	sections[1].name = ".symtab";
+	sections[1].type = ELF_FILE_SHT_SYMTAB;
+	sections[1].data = symtab_bytes;
+	sections[1].size = 48;
+	sections[1].link = 3;				/* .strtab is section 3 */
+	sections[1].info = 1;				/* 1 local symbol (null) */
+	sections[1].entsize = 24;
+	sections[2].name = ".strtab";
+	sections[2].type = ELF_FILE_SHT_STRTAB;
+	sections[2].data = strtab_bytes;
+	sections[2].size = 8;
+
+	segments[0].section = 0;
+	segments[0].vaddr = 0x01000078ULL;
+	segments[0].paddr = 0x01000078ULL;
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	/* Sets PPC64 machine, e_flags=2, entry, OSABI/ABIVERSION, and non-trivial p_align=0x1000. */
+	image[7] = 3;
+	image[8] = 1;
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store64(image, 24, 0x0100007cULL, 1);
+	store32(image, 48, 2U, 1);
+	store64(image, 64 + 48, 0x1000ULL, 1);
+
+	options_clear(&options, message, sizeof(message));
+	options.output_format = "elf32-powerpc";
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == 0, "elf32-powerpc converts valid PPC64 executable");
+	if (error == 0) {
+		/* Checks every ELF32 header field directly on raw bytes. */
+		check(out_size >= 52U, "ELF32 output holds header");
+		check(out[0] == 0x7f && out[1] == 'E' && out[2] == 'L' && out[3] == 'F', "ELF magic preserved");
+		check(out[4] == ELF_FILE_CLASS32, "e_ident[EI_CLASS] is ELFCLASS32");
+		check(out[5] == ELF_FILE_DATA2MSB, "e_ident[EI_DATA] is ELFDATA2MSB");
+		check(out[6] == 1, "e_ident[EI_VERSION] is EV_CURRENT");
+		check(out[7] == 3 && out[8] == 1, "osabi and abiversion preserved");
+		check(load16(out, 16, 1) == ELF_FILE_ET_EXEC, "e_type is ET_EXEC");
+		check(load16(out, 18, 1) == ELF_FILE_EM_PPC, "e_machine is EM_PPC");
+		check(load32(out, 20, 1) == 1U, "e_version is 1");
+		check(load32(out, 24, 1) == 0x0100007cU, "e_entry converted to 32-bit");
+		check(load32(out, 28, 1) == 52U, "e_phoff is 52");
+		shoff = load32(out, 32, 1);
+		check(shoff + 5U * 40U == out_size, "e_shoff + 5*40 equals output size");
+		check(load32(out, 36, 1) == 0U, "e_flags is 0");
+		check(load16(out, 40, 1) == 52U, "e_ehsize is 52");
+		check(load16(out, 42, 1) == 32U, "e_phentsize is 32");
+		check(load16(out, 44, 1) == 1U, "e_phnum is 1");
+		check(load16(out, 46, 1) == 40U, "e_shentsize is 40");
+		check(load16(out, 48, 1) == 5U, "e_shnum is 5");
+		check(load16(out, 50, 1) == 4U, "e_shstrndx is 4");
+
+		/* Checks Elf32_Phdr[0] fields and alignment preservation. */
+		check(load32(out, 52 + 0, 1) == ELF_FILE_PT_LOAD, "p_type is PT_LOAD");
+		check(load32(out, 52 + 8, 1) == 0x01000078U, "p_vaddr is 0x01000078");
+		check(load32(out, 52 + 12, 1) == 0x01000078U, "p_paddr is 0x01000078");
+		check(load32(out, 52 + 16, 1) == 8U, "p_filesz is 8");
+		check(load32(out, 52 + 20, 1) == 8U, "p_memsz is 8");
+		check(load32(out, 52 + 24, 1) == 5U, "p_flags is PF_R|PF_X");
+		check(load32(out, 52 + 28, 1) == 0x1000U, "p_align 0x1000 preserved");
+		check((load32(out, 52 + 4, 1) % 0x1000U) == (load32(out, 52 + 8, 1) % 0x1000U),
+		      "p_offset matches p_vaddr modulo p_align");
+
+		/* Opens through elf_file_open and verifies sections, .text bytes, and Elf32_Sym layout. */
+		error = elf_file_open(out, out_size, &out_file);
+		check(error == 0, "ELF32 output opens cleanly");
+		if (error == 0) {
+			check(consistent(&out_file), "ELF32 output is consistent");
+			text_idx = find_section(&out_file, ".text");
+			symtab_idx = find_section(&out_file, ".symtab");
+			strtab_idx = find_section(&out_file, ".strtab");
+			shstrtab_idx = find_section(&out_file, ".shstrtab");
+			check(text_idx == 1 && symtab_idx == 2 && strtab_idx == 3 && shstrtab_idx == 4,
+			      "section order preserved");
+			check(out_file.sections[text_idx].size == 8U &&
+			      memcmp(out + out_file.sections[text_idx].offset, text_bytes, 8U) == 0,
+			      ".text bytes preserved");
+			check(out_file.sections[symtab_idx].entsize == 16U &&
+			      out_file.sections[symtab_idx].size == 32U &&
+			      out_file.sections[symtab_idx].link == 3U &&
+			      out_file.sections[symtab_idx].info == 1U,
+			      ".symtab header converted to 32-bit");
+
+			/* Checks raw Elf32_Sym field order at entry 1 (st_name, st_value, st_size, st_info, st_other, st_shndx). */
+			sym_off = (uint32_t)out_file.sections[symtab_idx].offset + 16U;
+			check(load32(out, sym_off + 0, 1) == 1U, "Elf32_Sym st_name");
+			check(load32(out, sym_off + 4, 1) == 0x01000078U, "Elf32_Sym st_value");
+			check(load32(out, sym_off + 8, 1) == 8U, "Elf32_Sym st_size");
+			check(out[sym_off + 12] == 0x12, "Elf32_Sym st_info");
+			check(out[sym_off + 13] == 0x02, "Elf32_Sym st_other");
+			check(load16(out, sym_off + 14, 1) == 1U, "Elf32_Sym st_shndx");
+
+			error = elf_file_symbol(&out_file, symtab_idx, 1, &sym);
+			check(error == 0 &&
+			      strcmp(symbol_name(&out_file, symtab_idx, 1), "_start") == 0 &&
+			      sym.value == 0x01000078ULL &&
+			      sym.size == 8ULL &&
+			      sym.visibility == ELF_FILE_STV_HIDDEN &&
+			      sym.shndx == 1U,
+			      "symbol decoded via elf_file_symbol");
+			elf_file_close(&out_file);
+		}
+		free(out);
+	}
+
+	/* Refuses wrong class, endianness, machine, and type. */
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	image[4] = ELF_FILE_CLASS32;
+	/* A raw ELF32 header is invalid for elf_file_open at 64-byte layout; build a real ELF32 to test class rejection. */
+	size = build_elf(image, 0, 1, ELF_FILE_ET_EXEC, sections, 1, segments, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "-O elf32-powerpc needs a big-endian PowerPC64 executable") == 0,
+	      "ELF32 input refused");
+
+	size = build_elf(image, 1, 0, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 0);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "-O elf32-powerpc needs a big-endian PowerPC64 executable") == 0,
+	      "little-endian PPC64 input refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_X86_64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "-O elf32-powerpc needs a big-endian PowerPC64 executable") == 0,
+	      "wrong machine refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_DYN, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "-O elf32-powerpc needs a big-endian PowerPC64 executable") == 0,
+	      "ET_DYN refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_REL, sections, 3, NULL, 0);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "-O elf32-powerpc needs a big-endian PowerPC64 executable") == 0,
+	      "ET_REL refused");
+
+	/* Refuses values >= 2^32 in entry, segment, section, and symbol fields. */
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store64(image, 24, 0x100000000ULL, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "value does not fit in ELF32") == 0,
+	      "64-bit e_entry refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store64(image, 64 + 16, 0x100000000ULL, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "value does not fit in ELF32") == 0,
+	      "64-bit p_vaddr refused");
+
+	sections[0].addr = 0x100000000ULL;
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "value does not fit in ELF32") == 0,
+	      "64-bit sh_addr refused");
+	sections[0].addr = 0x01000000ULL;
+
+	store64(symtab_bytes, 24 + 8, 0x100000000ULL, 1);
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "value does not fit in ELF32") == 0,
+	      "64-bit st_value refused");
+	store64(symtab_bytes, 24 + 8, 0x01000000ULL, 1);
+
+	store64(symtab_bytes, 24 + 16, 0x100000000ULL, 1);
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL && strcmp(message, "value does not fit in ELF32") == 0,
+	      "64-bit st_size refused");
+	store64(symtab_bytes, 24 + 16, 8ULL, 1);
+
+	/* Refuses SHT_REL, SHT_RELA, and SHT_DYNAMIC sections. */
+	memset(extra, 0, sizeof(extra));
+	sections[1].name = ".rela.text";
+	sections[1].type = ELF_FILE_SHT_RELA;
+	sections[1].data = extra;
+	sections[1].size = 24;
+	sections[1].entsize = 24;
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 2, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "SHT_RELA refused");
+
+	sections[1].name = ".rel.text";
+	sections[1].type = ELF_FILE_SHT_REL;
+	sections[1].size = 16;
+	sections[1].entsize = 16;
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 2, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "SHT_REL refused");
+
+	sections[1].name = ".dynamic";
+	sections[1].type = ELF_FILE_SHT_DYNAMIC;
+	sections[1].size = 16;
+	sections[1].entsize = 16;
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 2, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "SHT_DYNAMIC refused");
+
+	/* Restore .symtab for corrupt header tests. */
+	sections[1].name = ".symtab";
+	sections[1].type = ELF_FILE_SHT_SYMTAB;
+	sections[1].data = symtab_bytes;
+	sections[1].size = 48;
+	sections[1].link = 3;
+	sections[1].info = 1;
+	sections[1].entsize = 24;
+
+	/* Corrupt headers: wrong symtab entsize, wrong e_ehsize, wrong e_phentsize, wrong e_shentsize, count > 65535, table out of bounds. */
+	sections[1].entsize = 32;
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "wrong .symtab entsize refused");
+	sections[1].entsize = 24;
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store16(image, 52, 60, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "wrong e_ehsize refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store16(image, 54, 60, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "wrong e_phentsize refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store16(image, 58, 72, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "wrong e_shentsize refused");
+
+	/* e_shnum = 0 with section[0].sh_size = 65536 (> 65535) and table truncated -> refused. */
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store16(image, 60, 0, 1);
+	shoff_val = ((uint64_t)load32(image, 40, 1) << 32) | load32(image, 44, 1);
+	store64(image, (size_t)shoff_val + 32U, 65536ULL, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "section count > 65535 refused");
+
+	size = build_elf(image, 1, 1, ELF_FILE_ET_EXEC, sections, 3, segments, 1);
+	store16(image, 18, ELF_FILE_EM_PPC64, 1);
+	store64(image, 40, size + 64U, 1);
+	error = run_elf32(image, size, &options, &out, &out_size, message, sizeof(message));
+	check(error == EINVAL, "e_shoff outside file refused");
 }

@@ -460,17 +460,25 @@ had.
 
 Only regular files are read, at most 1000 of them and 256 MiB together;
 when one cannot be read, nothing is put into the input and the console says
-so.  A page never learns a path: it gets each file's name, size, time, type
-and bytes.  What an input holds is kept in its `struct dom_control`, and a
-`FileList` never changes once it is made.
+so.  A page never learns where a file is: it gets each file's name, size,
+time, type and bytes.  What an input holds is kept in its `struct
+dom_control`, and a `FileList` never changes once it is made.
+
+An input with `webkitdirectory` asks for a folder instead, and `accept` is
+not applied.  The parse thread walks it, each folder's names in the order of
+their bytes and a folder's files where the folder is; a link to a folder, a
+pipe or a device is left out, a link to a regular file is read, and folders
+more than 64 deep end it as too many files do.  Each `File` has its path from
+the chosen folder, that folder's name first, as `webkitRelativePath`, which a
+multipart form also sends as the file name.
 
 The browser's shell (`shell/files.c`) opens libkeiland's file chooser over
 the window for the front tab's page, one chooser a window at a time, and
 takes no input of the page's meanwhile.  Leaving the tab cancels the
 request.
 
-For now one file is chosen at a time, folders are not offered, and a file
-input in a frame of another agent opens nothing.
+For now one file or one folder is chosen at a time, and a file input in a
+frame of another agent opens nothing.
 
 #### The clipboard in the browser engine
 
@@ -1329,6 +1337,15 @@ the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
 An iframe's `src` set by a script goes at once; another change goes from the
 page's next scan of its frames.
 
+Who asks changes what comes of it. A window of the frame's origin replaces the
+entry when the address is the same or the document still loads, and adds one
+otherwise; a window of another origin always adds one; its `replace()`, and an
+`<object>`'s or `<embed>`'s source, replace it. An element whose document the
+page cannot reach hears `load` when a document that has loaded goes there, and
+nothing when a listener cancels the move. A move whose document has changed its
+address in the meantime (a script of another frame may) is not dropped: the
+source is loaded whole instead.
+
 A document of another thread is loaded again, as is one whose base is inherited
 (an `about:blank` document), and every source that differs in more than the
 fragment.
@@ -1796,9 +1813,14 @@ window on top and the desktop's icons had it (a press on the desktop leaves the
 windows' order alone). What was being composed where the keyboard was stays
 there, committed once.
 
-The system bar also holds the system's own controls (network, sound, battery,
-input method, virtual desktops). They are driven by the same compositor and
-reached by applications such as Settings through libkeiland.
+The system bar also holds the system's own controls (network, cloud storage,
+bluetooth, sound, battery, input method, virtual desktops). They are driven by
+the same compositor and reached by applications such as Settings through
+libkeiland. While a user session is active, the compositor also supervises the
+per-kind online synchronization daemons (`mailsync`, `calendarsync`,
+`cloudsync`) when enabled by accounts, background settings, or held local state,
+and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+system bar and status panel when a storage account and `cloudsync` exist.
 
 ## Screenshots
 
@@ -2006,6 +2028,24 @@ never sees a password hash, a PIN hash or a key's stored public key. Settings'
 Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
+
+## Files and cloud storage badges
+
+Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
+through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
+daemon is not running, Files shows no cloud entries and draws identically to a
+build without cloud integration.
+
+When `cloudsync` is active, mounted cloud folders are placed at the head of
+Locations in the sidebar (omitted from the system mounts list so they are not
+duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
+is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
+computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
+Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
+`AWAY` files and rely on filename extensions (showing previously cached
+thumbnails when size and modification time match); the preview pane displays a
+**Download Now** button for `AWAY` files.
 
 ## Related documents
 

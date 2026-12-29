@@ -28,7 +28,7 @@ $CC $FLAGS "$ROOT/userland/base/ar/main.c" "$ROOT/userland/base/cc/lib/zc_args.c
 $CC $FLAGS "$ROOT/userland/base/nm/main.c" "$ROOT/userland/base/common/archive.c" "$ROOT/userland/base/common/elf_symbols.c" "$CMD" -o "$BIN/nm" || exit 2
 $CC $FLAGS "$ROOT/userland/base/ranlib/main.c" "$ROOT/userland/base/common/archive.c" "$ROOT/userland/base/common/archive_index.c" "$ROOT/userland/base/common/elf_symbols.c" -o "$BIN/ranlib" || exit 2
 $CC $FLAGS "$ROOT/userland/base/strip/main.c" "$ROOT/userland/base/common/archive.c" "$ROOT/userland/base/common/archive_index.c" "$ROOT/userland/base/common/elf_strip.c" "$ROOT/userland/base/common/elf_symbols.c" -o "$BIN/strip" || exit 2
-$CC $FLAGS "$ROOT/userland/base/objcopy/main.c" "$ROOT/userland/base/objcopy/binary.c" "$ROOT/userland/base/objcopy/rewrite.c" "$ROOT/userland/base/objcopy/pe.c" "$ROOT/userland/base/common/elf_file.c" "$ROOT/userland/base/common/elf_strip.c" "$ROOT/userland/base/common/elf_symbols.c" -o "$BIN/objcopy" || exit 2
+$CC $FLAGS "$ROOT/userland/base/objcopy/main.c" "$ROOT/userland/base/objcopy/binary.c" "$ROOT/userland/base/objcopy/elf32.c" "$ROOT/userland/base/objcopy/rewrite.c" "$ROOT/userland/base/objcopy/pe.c" "$ROOT/userland/base/common/elf_file.c" "$ROOT/userland/base/common/elf_strip.c" "$ROOT/userland/base/common/elf_symbols.c" -o "$BIN/objcopy" || exit 2
 $CC $FLAGS "$ROOT/userland/base/readelf/main.c" "$ROOT/userland/base/readelf/names.c" "$ROOT/userland/base/common/elf_file.c" -o "$BIN/readelf" || exit 2
 
 bad=0

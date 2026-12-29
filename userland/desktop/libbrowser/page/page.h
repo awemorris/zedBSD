@@ -607,6 +607,11 @@ struct page_modules {
 	unsigned ahead_scan;
 	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
 	int ahead_running;
+	/* The calls of import() whose module has not run yet, in the order they were made (struct page_import *). */
+	struct wb_vector imports;
+	/* The function a timer calls to run one of them that is ready (a global pin; undefined until the first import()), and whether that timer is set. */
+	vm_value import_task;
+	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
 };
@@ -1114,14 +1119,16 @@ struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether the answer came, the reading of its paths (NULL:
- * none) and why they are not read at all (0 when they are).
+ * none), its number, whether a folder was asked for, whether the answer came,
+ * the reading of its paths (NULL: none) and why they are not read at all (0
+ * when they are).
  */
 struct page_files {
 	const struct page_file_calls *calls;
 	void *context;
 	struct dom_element *element;
 	uint64_t id;
+	int folder;
 	int answered;
 	struct page_file_job *job;
 	int error;
@@ -2168,6 +2175,8 @@ int page_modules_fetching(struct page *page);
 void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
 void page_modules_cancel(struct page *page);
+/* Tells whether an import() of the page's windows has yet to run; with coming_only set, whether what one loads is still on its way. */
+int page_modules_importing(const struct page *page, int coming_only);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
@@ -2199,7 +2208,7 @@ int page_integrity_attribute(const struct dom_element *element, char **metadata)
  * EACCES with the reason on the window's console (a NULL window says nothing) (integrity.c).
  */
 int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
 /*
@@ -2707,6 +2716,9 @@ int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 /* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
+/* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
+void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
+void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);

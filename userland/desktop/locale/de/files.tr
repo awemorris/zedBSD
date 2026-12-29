@@ -1,6 +1,7 @@
+# The files domain's texts in de (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
 msg	Today	Heute
-# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:908
+# userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	Persönlicher Ordner
 # userland/desktop/locale/files.keys:5
 msg	Desktop	Schreibtisch
@@ -18,7 +19,7 @@ msg	Movies	Filme
 msg	Recents	Zuletzt verwendet
 # userland/desktop/locale/files.keys:12
 msg	Trash	Papierkorb
-# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:912
+# userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:979
 msg	Computer	Computer
 # userland/desktop/locale/files.keys:15
 msg	Favorites	Favoriten
@@ -26,16 +27,48 @@ msg	Favorites	Favoriten
 msg	Locations	Orte
 # userland/desktop/locale/files.keys:17
 msg	Devices	Geräte
-# userland/desktop/files/dir.c:355
+# userland/desktop/locale/files.keys:19
+msg	Not on this computer yet	Noch nicht auf diesem Computer
+# userland/desktop/locale/files.keys:20
+msg	Syncing	Wird synchronisiert
+# userland/desktop/locale/files.keys:21
+msg	Could not be synced	Konnte nicht synchronisiert werden
+# userland/desktop/locale/files.keys:22, userland/desktop/files/ui-preview.c:445
+msg	This file is not on this computer yet. Opening it will download it from the cloud.	Diese Datei befindet sich noch nicht auf diesem Computer. Beim Öffnen wird sie aus der Cloud heruntergeladen.
+# userland/desktop/locale/files.keys:23, userland/desktop/files/ui-context.c:338, userland/desktop/files/ui-preview.c:446
+msg	Download Now	Jetzt herunterladen
+# userland/desktop/locale/files.keys:24, userland/desktop/files/cloud.c:570, userland/desktop/files/cloud.c:596
+msg	Could not download this file.	Diese Datei konnte nicht heruntergeladen werden.
+# userland/desktop/locale/files.keys:25
+msg	Cloud documents cannot be moved. Open them from the cloud website.	Cloud-Dokumente können nicht verschoben werden. Öffnen Sie sie auf der Cloud-Website.
+# userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
+msg	You are offline.	Sie sind offline.
+# userland/desktop/files/cloud.c:1403, userland/desktop/files/cloud.c:1450
+msg	Not enough free space on this computer.	Nicht genügend freier Speicherplatz auf diesem Computer.
+# userland/desktop/files/cloud.c:1438
+msg	Could not free up space.	Speicherplatz konnte nicht freigegeben werden.
+# userland/desktop/files/cloud.c:1446
+msg	This file is in use and cannot be freed.	Diese Datei wird verwendet und kann nicht freigegeben werden.
+# userland/desktop/files/cloud.c:1498, userland/desktop/files/cloud.c:1562
+msg	Please delete this item from the cloud website.	Bitte löschen Sie dieses Objekt auf der Cloud-Website.
+# userland/desktop/files/cloud.c:1548
+msg	Moved to {1} Trash	In den {1}-Papierkorb verschoben
+# userland/desktop/files/cloud.c:1550
+msg	Moved to the Trash	In den Papierkorb verschoben
+# userland/desktop/files/dir.c:357
 plural	{1} item	{1} items	{1} Objekt	{1} Objekte
-# userland/desktop/files/dnd.c:163
+# userland/desktop/files/dnd.c:171
 msg	Image	Bild
-# userland/desktop/files/dnd.c:166
+# userland/desktop/files/dnd.c:174
 msg	Text Clipping	Textausschnitt
-# userland/desktop/files/titlebar.c:275
+# userland/desktop/files/titlebar.c:313
 msg	Go to folder	Gehe zu Ordner
-# userland/desktop/files/titlebar.c:279
+# userland/desktop/files/titlebar.c:317
 msg	Search	Suchen
+# userland/desktop/files/ui-context.c:340
+msg	Free Up Space on This Computer	Speicherplatz auf diesem Computer freigeben
+# userland/desktop/files/ui-context.c:342
+msg	Sync Details...	Synchronisierungsdetails…
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	Dieser Ordner kann nicht geöffnet werden.
 # userland/desktop/files/ui-grid.c:111
@@ -44,52 +77,61 @@ msg	Recent items are not kept	Zuletzt verwendete Objekte werden nicht gespeicher
 msg	Turn on Keep recent items in Settings > Storage.	Aktivieren Sie Zuletzt verwendete Objekte behalten in Einstellungen > Speicher.
 # userland/desktop/files/ui-grid.c:117
 msg	Nothing here	Hier ist nichts
-# userland/desktop/files/ui-home.c:219
-msg	Good morning	Guten Morgen
+# userland/desktop/files/ui-grid.c:423, userland/desktop/files/ui-list.c:589, userland/desktop/files/ui-preview.c:699
+msg	Open in cloud	In der Cloud öffnen
 # userland/desktop/files/ui-home.c:220
+msg	Good morning	Guten Morgen
+# userland/desktop/files/ui-home.c:221
 msg	Good morning, {1}	Guten Morgen, {1}
-# userland/desktop/files/ui-home.c:222
-msg	Good afternoon	Guten Tag
 # userland/desktop/files/ui-home.c:223
+msg	Good afternoon	Guten Tag
+# userland/desktop/files/ui-home.c:224
 msg	Good afternoon, {1}	Guten Tag, {1}
-# userland/desktop/files/ui-home.c:225
-msg	Good evening	Guten Abend
 # userland/desktop/files/ui-home.c:226
+msg	Good evening	Guten Abend
+# userland/desktop/files/ui-home.c:227
 msg	Good evening, {1}	Guten Abend, {1}
-# userland/desktop/files/ui-home.c:262
+# userland/desktop/files/ui-home.c:263
 plural	{1} file opened today	{1} files opened today	{1} Datei heute geöffnet	{1} Dateien heute geöffnet
-# userland/desktop/files/ui-home.c:270
+# userland/desktop/files/ui-home.c:271
 msg	{1} free	{1} frei
-# userland/desktop/files/ui-home.c:360
+# userland/desktop/files/ui-home.c:361
 msg	Folders	Ordner
-# userland/desktop/files/ui-home.c:364
+# userland/desktop/files/ui-home.c:365
 msg	Recent Files	Letzte Dateien
-# userland/desktop/files/ui-home.c:369
+# userland/desktop/files/ui-home.c:370
 msg	Recent Folders	Letzte Ordner
-# userland/desktop/files/ui-home.c:735
+# userland/desktop/files/ui-home.c:736
 msg	Show all →	Alle anzeigen →
-# userland/desktop/files/ui-home.c:888
+# userland/desktop/files/ui-home.c:889
 msg	Files you open appear here.	Geöffnete Dateien erscheinen hier.
-# userland/desktop/files/ui-list.c:613
+# userland/desktop/files/ui-list.c:622
 msg	Name	Name
-# userland/desktop/files/ui-list.c:615
+# userland/desktop/files/ui-list.c:624
 msg	Kind	Art
-# userland/desktop/files/ui-list.c:617
+# userland/desktop/files/ui-list.c:626
 msg	Size	Größe
-# userland/desktop/files/ui-list.c:619
+# userland/desktop/files/ui-list.c:628
 msg	Date Modified	Änderungsdatum
-# userland/desktop/files/ui-list.c:621
+# userland/desktop/files/ui-list.c:630
 msg	Date Changed	Geändert am
-# userland/desktop/files/ui-list.c:623
+# userland/desktop/files/ui-list.c:632
 msg	Owner	Eigentümer
-# userland/desktop/files/ui-list.c:625
+# userland/desktop/files/ui-list.c:634
 msg	Location	Ort
-# userland/desktop/files/ui-list.c:627
+# userland/desktop/files/ui-list.c:636
 msg	Date Deleted	Löschdatum
-
+# userland/desktop/files/ui-overlay.c:290
 msg	"{1}" can't be moved to the Trash	„{1}“ kann nicht in den Papierkorb verschoben werden
+# userland/desktop/files/ui-overlay.c:291
 msg	The disk it is on has no Trash. Replacing it deletes it now.	Das Volume hat keinen Papierkorb. Durch das Ersetzen wird es sofort gelöscht.
+# userland/desktop/files/ui-overlay.c:292
 msg	This can't be undone.	Dies kann nicht rückgängig gemacht werden.
+# userland/desktop/files/ui-overlay.c:337
 msg	Delete and Replace	Löschen und ersetzen
+# userland/desktop/files/ui-overlay.c:343
 msg	Keep Both	Beide behalten
+# userland/desktop/files/ui-overlay.c:345
 msg	Skip	Überspringen
+# userland/desktop/files/ui-overlay.c:424
+msg	Fetching from the cloud...	Aus der Cloud laden…

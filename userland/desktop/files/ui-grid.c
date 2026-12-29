@@ -182,11 +182,45 @@ fm_grid_entry_icon(
 {
 	const struct kl_image *thumb;
 	char label[8];
+	float corner[6];
+	float fold;
+	float page_x;
+	float page_y;
+	float page_w;
+	float page_h;
+	float stroke;
 	int kind;
 
 	/* A folder is blue. */
 	if (entry->folder != 0) {
 		kl_icon_folder(canvas, x, y, size, FM_COLOR_FOLDER);
+		return;
+	}
+
+	/* A web link is a white page with a folded corner and a blue arrow. */
+	if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK) {
+		page_x = x + 0.20f * size;
+		page_y = y + 0.08f * size;
+		page_w = 0.60f * size;
+		page_h = 0.84f * size;
+		fold = 0.16f * size;
+		kl_canvas_shadow(canvas, page_x, page_y + 0.02f * size, page_w, page_h, 0.06f * size, 0.05f * size, KL_RGBA(0x1f3a66, 36));
+		kl_canvas_round(canvas, page_x, page_y, page_w, page_h, 0.06f * size, KL_RGB(0xffffff));
+		kl_canvas_round_border(canvas, page_x, page_y, page_w, page_h, 0.06f * size, 1.0f, KL_RGB(0xd6dce6));
+		corner[0] = page_x + page_w - fold;
+		corner[1] = page_y;
+		corner[2] = page_x + page_w;
+		corner[3] = page_y + fold;
+		corner[4] = page_x + page_w - fold;
+		corner[5] = page_y + fold;
+		kl_canvas_polygon(canvas, corner, 3, KL_RGB(0xe3e8ef));
+
+		stroke = 0.055f * size;
+		if (stroke < 1.2f)
+			stroke = 1.2f;
+		kl_canvas_line(canvas, x + 0.42f * size, y + 0.64f * size, x + 0.62f * size, y + 0.44f * size, stroke, KL_RGB(0x2f6fd6));
+		kl_canvas_line(canvas, x + 0.47f * size, y + 0.44f * size, x + 0.62f * size, y + 0.44f * size, stroke, KL_RGB(0x2f6fd6));
+		kl_canvas_line(canvas, x + 0.62f * size, y + 0.44f * size, x + 0.62f * size, y + 0.59f * size, stroke, KL_RGB(0x2f6fd6));
 		return;
 	}
 
@@ -362,11 +396,12 @@ grid_cell(
 	fm_style(app, canvas, &style);
 	baseline = kl_grid_item(&style, slot, GRID_ICON, name, GRID_TEXT_NAME, state);
 
-	/* The icon, faded when the item is cut. */
+	/* The icon, faded when the item is cut, with any cloud state badge. */
 	kl_grid_icon(slot, GRID_ICON, &icon);
 	fm_grid_entry_icon(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 	if (entry->cut != 0)
 		kl_canvas_round(canvas, (float)icon.x, (float)icon.y, (float)GRID_ICON, (float)GRID_ICON, 8.0f, FM_COLOR_TILE);
+	fm_cloud_draw_entry_badge(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 
 	/* The field, white with the accent edge, where the name was. */
 	if (renaming != 0) {
@@ -378,11 +413,14 @@ grid_cell(
 		baseline = slot->y + GRID_ICON + 32;
 	}
 
-	/* The detail: a folder's item count, a file's size. */
+	/* The detail: a folder's item count, a cloud web link's label, or a file's size. */
 	if (entry->folder != 0) {
 		if (entry->child_count < 0)
 			entry->child_count = fm_dir_count(entry->path, app->show_hidden);
 		fm_dir_items_text(entry->child_count, detail, sizeof(detail));
+	} else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
+		   fm_cloud_inside(app, entry->path) != 0) {
+		snprintf(detail, sizeof(detail), "%s", kl_tr("Open in cloud"));
 	} else {
 		fm_dir_size_text(entry->size, detail, sizeof(detail));
 	}
@@ -486,7 +524,7 @@ grid_status(
 	tab = fm_ui_tab(app);
 	text[0] = '\0';
 	if (app->message[0] != '\0' && app->now < app->message_until)
-		snprintf(text, sizeof(text), "%s", app->message);
+		snprintf(text, sizeof(text), "%s", kl_tr(app->message));
 
 	/* Otherwise the running operation's progress. */
 	if (text[0] == '\0' && app->task_count > 0)

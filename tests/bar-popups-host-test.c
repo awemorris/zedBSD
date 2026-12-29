@@ -195,6 +195,38 @@ kwl_bluetooth_bar_width(void)
 }
 
 int
+kwl_online_bar_width(struct kwl_server *server)
+{
+	(void)server;
+	return 0;
+}
+
+void
+kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size)
+{
+	if (usable != NULL)
+		*usable = 0U;
+	if (on != NULL)
+		*on = 0U;
+	if (alert != NULL)
+		*alert = 0U;
+	if (text != NULL && size > 0U)
+		text[0] = '\0';
+}
+
+void
+kwl_online_bar_panel_switch(struct kwl_server *server)
+{
+	(void)server;
+}
+
+void
+kwl_online_bar_panel_open(struct kwl_server *server)
+{
+	(void)server;
+}
+
+int
 kwl_ime_indicator_width(struct kwl_server *server)
 {
 	(void)server;

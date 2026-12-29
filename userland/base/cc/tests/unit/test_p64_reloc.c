@@ -155,8 +155,12 @@ static const struct reloc_case value_cases[] = {
 	BAD("rel14 addend misaligned", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, 1, 0, "multiple of 4"),
 	/* REL14 with an aligned addend: 0x2000 - 4 - 0x1000 = 0xFFC. */
 	GOOD("rel14 addend", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, -4, 0, 0xFFC, PPC_FIELD_LOW14),
-	/* REL14 does not go to the local entry point: the offset 8 stays out, 0x2000 - 0x1000 = 0x1000. */
-	GOOD("rel14 no local entry", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, 0, 8, 0x1000, PPC_FIELD_LOW14),
+	/* REL14 goes to the local entry point too: 0x2000 + 8 - 0x1000 = 0x1008. */
+	GOOD("rel14 local entry", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, 0, 8, 0x1008, PPC_FIELD_LOW14),
+	/* REL14 with the local entry offset 4 and addend -4: 0x2000 + 4 - 4 - 0x1000 = 0x1000. */
+	GOOD("rel14 local entry addend", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, -4, 4, 0x1000, PPC_FIELD_LOW14),
+	/* The local entry offset counts against the REL14 range: 0x7FFC + 4 = 0x8000 is out of range. */
+	BAD("rel14 local entry above", ZC_R_PPC64_REL14, 0x1000 + 0x7FFC, 0x1000, 0, 0, 4, "range"),
 
 	/* REL32: S + A - P; 0x2000 - 4 - 0x1000 = 0xFFC. */
 	GOOD("rel32 forward", ZC_R_PPC64_REL32, 0x2000, 0x1000, 0, -4, 0, 0xFFC, PPC_FIELD_WORD32),

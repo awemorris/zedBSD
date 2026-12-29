@@ -59,6 +59,27 @@ fm_info_gather(
 	struct fm_info *info,
 	const char *path)
 {
+	int error;
+
+	/* Sniffs content for ordinary local files by default. */
+	error = fm_info_gather_path(info, path, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: info populated. */
+	return 0;
+}
+
+/*
+ * Gathers what the card shows of a path, sniffing file bytes only when sniff
+ * is nonzero.
+ */
+int
+fm_info_gather_path(
+	struct fm_info *info,
+	const char *path,
+	int sniff)
+{
 	struct stat status;
 	struct stat followed;
 	const char *name;
@@ -116,7 +137,7 @@ fm_info_gather(
 	info->mime = fm_mime_guess(name, mode);
 	if (info->folder != 0) {
 		info->child_count = fm_dir_count(path, 1);
-	} else {
+	} else if (sniff != 0) {
 		info->mime = fm_mime_sniff(path, info->mime);
 	}
 

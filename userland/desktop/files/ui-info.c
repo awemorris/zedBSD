@@ -76,6 +76,7 @@ fm_info_open(
 {
 	struct fm_tab *tab;
 	const char *path;
+	int away;
 	int item;
 
 	/* Open: it closes. */
@@ -98,7 +99,8 @@ fm_info_open(
 	}
 
 	/* What the card shows, over the window (Quick Look gives way). */
-	(void)fm_info_gather(&app->info, path);
+	away = fm_cloud_path_away(app, path);
+	(void)fm_info_gather_path(&app->info, path, away == 0);
 	app->info_open = 1;
 	app->quicklook = 0;
 	app->dirty = 1;
@@ -268,15 +270,20 @@ fm_open_entry(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	int away;
 	int count;
 	int quicklook;
 
-	/* The item, and the type its contents tell. */
+	/* The item, and the type its contents tell (extension only if away). */
 	tab = fm_ui_tab(app);
 	if (index < 0 || (size_t)index >= tab->listing.count)
 		return;
 	entry = &tab->listing.entries[index];
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 
 	/* The ways it opens, and the one asked for. */
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
