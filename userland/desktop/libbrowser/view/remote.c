@@ -117,7 +117,7 @@
 #define REMOTE_DEFAULT_WIDTH	300.0f
 #define REMOTE_DEFAULT_HEIGHT	150.0f
 
-/* How long a press or a key in a frame lets it ask for full screen, in nanoseconds (as long as a user's activation). */
+/* How long a press, a finger's tap or a key in a frame lets it ask for full screen, in nanoseconds (as long as a user's activation). */
 #define REMOTE_PRESS_LASTS_NS	5000000000ULL
 
 /* What waits in a frame's inbox. */
@@ -472,8 +472,8 @@ struct view_remote {
 	int hidden;
 	/*
 	 * Full screen (the holder's): the features the response of the document shown gives it, whether it was told the
-	 * window is fullscreen for it, and, under the frames' lock, when the person last pressed in it or pressed a key to
-	 * it that has not been used for a request (monotonic nanoseconds, 0: never).
+	 * window is fullscreen for it, and, under the frames' lock, when the person last pressed or tapped in it or
+	 * pressed a key to it that has not been used for a request (monotonic nanoseconds, 0: never).
 	 */
 	unsigned permissions;
 	int fullscreen_held;
@@ -2308,6 +2308,7 @@ view_remotes_touch(
 	struct view_remote *remote;
 	struct remote_entry entry;
 	int press;
+	int doing;
 	int error;
 
 	/* The entry. */
@@ -2323,13 +2324,19 @@ view_remotes_touch(
 	if (press)
 		entry.serial = remote_press_begin(remotes, frame);
 
+	/* A finger lifted, or a tap's press, is the person's doing; a finger that only went down may still scroll. */
+	doing = what == PAGE_TOUCH_UP || what == VIEW_REMOTE_TAP_PRESS;
+
 	/* To the frame, if it is there. */
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		if (doing)
+			remote->press_ns = wb_os_monotonic_ns();
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (press && error != ENOENT) {
