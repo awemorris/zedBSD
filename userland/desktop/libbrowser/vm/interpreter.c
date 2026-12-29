@@ -3501,9 +3501,9 @@ interpreter_direct_eval(
 	realm = run->realm;
 	run->slots[0] = registers[words[2]];
 	source = registers[words[2]];
+	is_code = 0;
 	is_string = vm_value_is_string(source);
 	if (!is_string) {
-		is_code = 0;
 		if (realm->code_like != NULL)
 			is_code = realm->code_like(realm, source, &source);
 		if (!is_code)
@@ -3530,7 +3530,7 @@ interpreter_direct_eval(
 
 	/* The compiler runs it. */
 	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value,
-	    interpreter_function(realm, run->base), &run->slots[0]);
+	    is_code, interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
 
