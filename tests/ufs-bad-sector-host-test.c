@@ -176,6 +176,7 @@
  *   range-discard-gone   a disk whose medium is gone keeps everything
  *   range-discard-journal  a journal discarded at unmount keeps a neighbour's block
  *   range-discard-journal-read  and reads a disk that stopped answering once
+ *   range-discard-stale-pin  a commit that shares a line with a discarded one is replayed onto the disk
  *   drop-range           invalidations of ranges, against a model of the lines
  *   drop-range-wide      the same with ranges wider than the hash table
  *   drop-range-many      many one-block ranges of a large cache, and its time
@@ -393,6 +394,7 @@ static void scenario_range_discard_bad_read(void);
 static void scenario_range_discard_gone(void);
 static void scenario_range_discard_journal(void);
 static void scenario_range_discard_journal_read(void);
+static void scenario_range_discard_stale_pin(void);
 static void journal_lines(uint64_t *blocks);
 static void scenario_drop_range(void);
 static void scenario_drop_range_wide(void);
@@ -626,6 +628,7 @@ static const struct scenario scenarios[] = {
 	{ "range-discard-gone", scenario_range_discard_gone },
 	{ "range-discard-journal", scenario_range_discard_journal },
 	{ "range-discard-journal-read", scenario_range_discard_journal_read },
+	{ "range-discard-stale-pin", scenario_range_discard_stale_pin },
 	{ "drop-range", scenario_drop_range },
 	{ "drop-range-wide", scenario_drop_range_wide },
 	{ "drop-range-many", scenario_drop_range_many }
@@ -651,6 +654,8 @@ main(
 	if (argc >= 2 && kern_strcmp(argv[1], "range-discard-journal") == 0)
 		partition_shift = 4;
 	if (argc >= 2 && kern_strcmp(argv[1], "range-discard-journal-read") == 0)
+		partition_shift = 4;
+	if (argc >= 2 && kern_strcmp(argv[1], "range-discard-stale-pin") == 0)
 		partition_shift = 4;
 
 	/* The harness runs it. */
@@ -5544,6 +5549,135 @@ scenario_range_discard_journal_read(void)
 	volume->m_type->unmount(volume);
 	CHECK(read_requests - reads == 1);
 	read_error = 0;
+}
+
+/* The sectors of the volume that the commit under way holds, their bytes, and its shared lines. */
+static uint64_t sealed_sectors[256];
+static uint8_t sealed_bytes[256][TEST_SECTOR];
+static unsigned sealed_count;
+static unsigned sealed_shared;
+
+/* Tells whether the commit under way holds a sector of the volume. */
+static int
+sealed_holds(
+	uint64_t sector)
+{
+	unsigned n;
+
+	for (n = 0; n < sealed_count; n++) {
+		if (sealed_sectors[n] == sector)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Runs as a commit writes its slot: notes what the commit holds, makes a
+ * directory in the transaction after it, and makes the homes of both bad.
+ * Where the commit has zeroes and the disk too, the disk gets the bytes of a
+ * file that had the block before.
+ */
+static void
+next_transaction(void)
+{
+	struct buf *buffer;
+	uint64_t sector;
+	unsigned held;
+	unsigned bit;
+	unsigned n;
+
+	/* Notes the sectors that the commit pinned. */
+	for (buffer = volume_disk->d_parent->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
+		for (bit = 0; buffer->b_journal_pin != 0 && bit < TEST_LINE_BLOCKS; bit++) {
+			if ((buffer->b_metadata & (1U << bit)) == 0)
+				continue;
+			CHECK(sealed_count < 256);
+			sector = buffer->b_block + bit - partition_shift;
+			sealed_sectors[sealed_count] = sector;
+			kern_memcpy(sealed_bytes[sealed_count], (uint8_t *)buffer->b_data + bit * TEST_SECTOR, TEST_SECTOR);
+			sealed_count++;
+		}
+	}
+
+	/* Leaves an old file's bytes where only the commit makes zeroes. */
+	for (n = 0; n < sealed_count; n++) {
+		for (bit = 0; bit < TEST_SECTOR; bit++) {
+			if (sealed_bytes[n][bit] != 0 || image[sealed_sectors[n] * TEST_SECTOR + bit] != 0)
+				break;
+		}
+		if (bit == TEST_SECTOR)
+			kern_memset(image + sealed_sectors[n] * TEST_SECTOR, 0xee, TEST_SECTOR);
+	}
+
+	make_directory(volume->m_root, "c", NULL);
+
+	/* Counts the lines that hold blocks of the commit beside new ones, and makes every home bad. */
+	for (buffer = volume_disk->d_parent->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
+		held = 0;
+		for (bit = 0; buffer->b_journal_pin != 0 && bit < TEST_LINE_BLOCKS; bit++) {
+			if ((buffer->b_metadata & (1U << bit)) == 0)
+				continue;
+			sector = buffer->b_block + bit - partition_shift;
+			held |= sealed_holds(sector) ? 1U : 2U;
+			bad(sector, 1);
+		}
+		if (held == 3U)
+			sealed_shared++;
+	}
+}
+
+/*
+ * A volume stops as a commit's homes cannot be written, while the next
+ * transaction shares a line with that commit.  The discard of the next one
+ * leaves no pin behind, so that the replay of the commit reaches the disk
+ * before the journal says that it was applied.
+ */
+static void
+scenario_range_discard_stale_pin(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct buf *buffer;
+	uint64_t sector;
+	unsigned missing;
+	unsigned n;
+
+	volume_mount(0);
+	make_directory(volume->m_root, "a", NULL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "b", NULL);
+	during_write = next_transaction;
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(sealed_count != 0 && sealed_shared != 0);
+
+	/* The volume goes; no line stays pinned for a journal that is gone. */
+	volume->m_type->unmount(volume);
+	n = 0;
+	for (buffer = volume_disk->d_parent->d_dirty_buffers; buffer != NULL; buffer = buffer->b_device_dirty_next) {
+		if (buffer->b_journal_pin != 0)
+			n++;
+	}
+	printf("lines still pinned: %u\n", n);
+
+	/* The disk writes again, and the next mount replays the commit. */
+	for (sector = 0; sector < TEST_BAD_SECTORS; sector++)
+		bad(sector, 0);
+	remount_volume();
+	ANSWER(disk_sync(volume_disk), 0);
+
+	/* What the volume reads of the commit is on the disk. */
+	missing = 0;
+	for (n = 0; n < sealed_count; n++) {
+		CHECK(disk_read(volume_disk, sealed_sectors[n], 1, data) == 0);
+		if (kern_memcmp(data, image + sealed_sectors[n] * TEST_SECTOR, TEST_SECTOR) != 0)
+			missing++;
+	}
+	printf("sectors of the commit that are not on the disk: %u\n", missing);
+	CHECK(missing == 0);
+	CHECK(have_directory("b") && !have_directory("c"));
+
+	/* Nothing keeps the disk's lines from being dropped. */
+	volume->m_type->unmount(volume);
+	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
 }
 
 /* The driver of the wide disk: every request succeeds. */
