@@ -533,6 +533,16 @@ kl_window_popup_menu(
 }
 
 int
+kl_window_accept_drops(
+	struct kl_window *window,
+	unsigned types)
+{
+	(void)window;
+	(void)types;
+	return 0;
+}
+
+int
 kl_app_dispatch(
 	struct kl_app *app,
 	int timeout_ms)

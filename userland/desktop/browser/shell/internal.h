@@ -864,6 +864,12 @@ struct shell_tab_row {
 #define SHELL_MENU_FULLSCREEN	5U
 #define SHELL_MENU_ABOUT	6U
 
+/* The items of the menu over the page (menu.c), whose states are apart from the window menu's. */
+#define SHELL_MENU_CONTEXT_CUT		7U
+#define SHELL_MENU_CONTEXT_COPY		8U
+#define SHELL_MENU_CONTEXT_PASTE	9U
+#define SHELL_MENU_CONTEXT_ALL		10U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 
@@ -1072,6 +1078,7 @@ void shell_titlebar_close(struct shell_titlebar *titlebar);
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
 void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
+int shell_menu_context(struct shell_menu *menu, unsigned edits, int x, int y);	/* 0 or errno; x and y are the window's pixels */
 void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);
 int shell_menu_take(struct shell_menu *menu, uint32_t *item);
 void shell_menu_close(struct shell_menu *menu);
