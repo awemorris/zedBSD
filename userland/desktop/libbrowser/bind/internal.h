@@ -704,6 +704,11 @@ struct bind_window {
 	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/*
+	 * The default policy of Trusted Types, as a function of (kind, input, sink) that gives undefined when the policy
+	 * has no callback of the kind, null when the callback gave nothing, and else the string (NULL: none; traced).
+	 */
+	struct vm_cell *trusted_default;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
 	/*
@@ -1930,6 +1935,22 @@ int bind_svg_get_screen_ctm(struct vm_realm *realm, vm_value this_value, const v
 int bind_svg_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_create_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_create_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+
+/* Trusted Types (trusted-types.c): the kinds of trusted values, whose numbers the script group "trusted-types" reads. */
+enum bind_trusted_kind {
+	BIND_TRUSTED_HTML = 1,
+	BIND_TRUSTED_SCRIPT,
+	BIND_TRUSTED_SCRIPT_URL
+};
+/* Whether a value is a trusted value the engine made (1), with its kind and string; runs and allocates nothing. */
+int bind_trusted_value(vm_value value, int *kind, vm_value *string);
+/* The realm's code_like hook: 1 with the string of a TrustedScript, else 0. */
+int bind_trusted_code(struct vm_realm *realm, vm_value value, vm_value *string);
+/* Puts trustedTypes on the window's global object (0 or ENOMEM). */
+int bind_trusted_install(struct bind_window *window);
+/* The natives of the group "trusted-types" (trusted-types.c). */
+extern const struct bind_group_native bind_trusted_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
