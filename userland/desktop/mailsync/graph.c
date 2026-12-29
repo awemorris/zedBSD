@@ -98,6 +98,7 @@ static int list_add(struct mg_list *list, struct mb_folder *folder, const char *
 static void list_pages(struct mail_line *line, struct mg_list *list, char *url, unsigned depth, struct ol_outcome *outcome);
 static void list_folders(struct mail_line *line, struct mg_list *list, struct ol_outcome *outcome);
 static int list_assign(struct mg_list *list, const struct mg_roles *roles);
+static int folders_forget_gone(struct ol_db *db, const struct mb_folder *folders, size_t count);
 static int table_update(struct mail_line *line, const struct mg_list *list, const struct mg_roles *roles, int fresh);
 
 static const struct mail_remote mg_table = {
@@ -329,8 +330,18 @@ graph_folders(
 	if (outcome->kind != OL_DONE)
 		goto out;
 
-	/* A list without an inbox is a mistake of the service: nothing changes. */
+	/* Ids kept from before may be old: without an inbox they are asked for once more. */
 	inbox = list_assign(&list, &roles);
+	if (!inbox && !fresh) {
+		roles_clear(&roles);
+		roles_fetch(line, &roles, outcome);
+		if (outcome->kind != OL_DONE)
+			goto out;
+		fresh = 1;
+		inbox = list_assign(&list, &roles);
+	}
+
+	/* A list without an inbox is a mistake of the service: nothing changes. */
 	if (!inbox) {
 		outcome_end(outcome, OL_BROKEN, "");
 		goto out;
@@ -840,6 +851,44 @@ list_assign(
 	return inbox;
 }
 
+/*
+ * Forgets the mail of each folder that is not among folders.  Its record is
+ * removed after, so that a stop between the two is taken up again.
+ */
+static int
+folders_forget_gone(
+	struct ol_db *db,
+	const struct mb_folder *folders,
+	size_t count)
+{
+	struct mb_folder *old;
+	size_t old_count;
+	size_t at;
+	size_t found;
+	int compare;
+	int error;
+
+	/* The folders the table has now. */
+	old = NULL;
+	old_count = 0U;
+	error = mb_folders_read(db, &old, &old_count);
+	if (error != 0)
+		return error;
+
+	/* Each one that is gone. */
+	for (at = 0U; at < old_count && error == 0; at++) {
+		for (found = 0U; found < count; found++) {
+			compare = strcmp(old[at].stream, folders[found].stream);
+			if (compare == 0)
+				break;
+		}
+		if (found == count)
+			error = ol_sync_forget(db, old[at].stream);
+	}
+	mb_folders_free(old, old_count);
+	return error;
+}
+
 /* Writes the folders, what can be done and the ids of the parts in one commit. */
 static int
 table_update(
@@ -868,8 +917,11 @@ table_update(
 		count++;
 	}
 
+	/* The mail of folders that are gone goes before their records. */
 	batch = NULL;
-	error = ol_batch_new(&batch);
+	error = folders_forget_gone(line->db, folders, count);
+	if (error == 0)
+		error = ol_batch_new(&batch);
 	if (error == 0)
 		error = mb_folders_put(line->db, batch, folders, count);
 

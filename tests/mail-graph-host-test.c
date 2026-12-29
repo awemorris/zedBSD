@@ -58,11 +58,12 @@
 
 #define EXAMPLE		"{\"folders\":[" EXAMPLE_FOLDERS "]}"
 
-/* The bytes of every key and value of a table, in the order of the keys. */
-struct dump {
-	char *bytes;
-	size_t length;
-	size_t keys;
+/* The records of a table, one by one. */
+struct snapshot {
+	char **keys;
+	void **values;
+	size_t *lengths;
+	size_t count;
 };
 
 /* One account's table and the line the adapter speaks over. */
@@ -104,6 +105,21 @@ static void test_again(void);
 static void add_folder(char *data, size_t room, const char *id, const char *name, const char *parent, const char *well_known);
 static void test_tree(void);
 static void test_limits(void);
+static void snapshot_take(struct ol_db *db, struct snapshot *taken);
+static void snapshot_free(struct snapshot *taken);
+static size_t snapshot_differences(const struct snapshot *before, const struct snapshot *after, char *first, size_t room);
+static unsigned folders_outcome(struct mail_env *env, char *word, size_t room);
+static void change(const char *command);
+static void put_mail(struct ol_db *db, const char *folder_id);
+static int has_record(struct ol_db *db, const char *prefix, const char *folder_id, const char *suffix);
+static void load_example(struct mail_env *env, const char *name, const char *data);
+static void test_changes(void);
+static void fail_unchanged(struct mail_env *env, const char *plan, unsigned expected);
+static void test_failures(void);
+static void test_missing_inbox(void);
+static void test_other_link(void);
+static void test_stopped_between(void);
+static void test_new_inbox(void);
 
 /* Runs the cases against the fake service. */
 int
@@ -149,6 +165,12 @@ main(
 	test_again();
 	test_tree();
 	test_limits();
+	test_changes();
+	test_failures();
+	test_missing_inbox();
+	test_other_link();
+	test_stopped_between();
+	test_new_inbox();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph: all tests passed\n");
@@ -713,6 +735,463 @@ test_limits(void)
 	error = mb_folders_read(env.db, &folders, &count);
 	CHECK(error == 0);
 	CHECK(count == MB_FOLDERS_MAX);
+	mb_folders_free(folders, count);
+	env_close(&env);
+}
+
+/* Takes every key and value of a table, in the order of the keys. */
+static void
+snapshot_take(
+	struct ol_db *db,
+	struct snapshot *taken)
+{
+	char key[OL_DB_KEY_MAX + 1U];
+	char previous[OL_DB_KEY_MAX + 1U];
+	const char *after;
+	void *value;
+	size_t length;
+	size_t count;
+	int error;
+
+	memset(taken, 0, sizeof(*taken));
+	count = ol_db_count(db, "");
+	taken->keys = calloc(count + 1U, sizeof(*taken->keys));
+	taken->values = calloc(count + 1U, sizeof(*taken->values));
+	taken->lengths = calloc(count + 1U, sizeof(*taken->lengths));
+	CHECK(taken->keys != NULL && taken->values != NULL && taken->lengths != NULL);
+
+	after = NULL;
+	for (;;) {
+		error = ol_db_next(db, "", after, key, sizeof(key));
+		if (error == ENOENT)
+			break;
+		CHECK(error == 0);
+		CHECK(taken->count < count);
+		(void)snprintf(previous, sizeof(previous), "%s", key);
+		after = previous;
+		value = NULL;
+		length = 0U;
+		error = ol_db_get(db, key, &value, &length);
+		CHECK(error == 0);
+		taken->keys[taken->count] = strdup(key);
+		CHECK(taken->keys[taken->count] != NULL);
+		taken->values[taken->count] = value;
+		taken->lengths[taken->count] = length;
+		taken->count++;
+	}
+	CHECK(taken->count == count);
+}
+
+/* Releases a snapshot. */
+static void
+snapshot_free(
+	struct snapshot *taken)
+{
+	size_t at;
+
+	for (at = 0U; at < taken->count; at++) {
+		free(taken->keys[at]);
+		free(taken->values[at]);
+	}
+	free(taken->keys);
+	free(taken->values);
+	free(taken->lengths);
+	memset(taken, 0, sizeof(*taken));
+}
+
+/* Counts the keys added, removed or changed; first gets one of them. */
+static size_t
+snapshot_differences(
+	const struct snapshot *before,
+	const struct snapshot *after,
+	char *first,
+	size_t room)
+{
+	const char *key;
+	size_t a;
+	size_t b;
+	size_t different;
+	int compare;
+	int same;
+
+	a = 0U;
+	b = 0U;
+	different = 0U;
+	while (a < before->count || b < after->count) {
+		if (a == before->count)
+			compare = 1;
+		else if (b == after->count)
+			compare = -1;
+		else
+			compare = strcmp(before->keys[a], after->keys[b]);
+		key = NULL;
+		if (compare < 0) {
+			key = before->keys[a];
+			a++;
+		} else if (compare > 0) {
+			key = after->keys[b];
+			b++;
+		} else {
+			same = before->lengths[a] == after->lengths[b];
+			if (same)
+				same = memcmp(before->values[a], after->values[b], before->lengths[a]) == 0;
+			if (!same)
+				key = before->keys[a];
+			a++;
+			b++;
+		}
+		if (key == NULL)
+			continue;
+		if (different == 0U && first != NULL)
+			(void)snprintf(first, room, "%s", key);
+		different++;
+	}
+	return different;
+}
+
+/* Copies the folders once and gives how it ended and its word. */
+static unsigned
+folders_outcome(
+	struct mail_env *env,
+	char *word,
+	size_t room)
+{
+	struct ol_outcome outcome;
+	unsigned kind;
+
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->folders(&env->line, &outcome);
+	kind = outcome.kind;
+	if (word != NULL)
+		(void)snprintf(word, room, "%s", outcome.word);
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* Changes the fake mailbox. */
+static void
+change(
+	const char *command)
+{
+	control_call("POST", "/change", command, NULL);
+}
+
+/* Puts one message and a mark under a folder's stream. */
+static void
+put_mail(
+	struct ol_db *db,
+	const char *folder_id)
+{
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char mark[64];
+	struct ol_batch *batch;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	error = mb_key(stream, "x", key);
+	CHECK(error == 0);
+	(void)snprintf(mark, sizeof(mark), "m/%s", stream);
+	batch = NULL;
+	error = ol_batch_new(&batch);
+	CHECK(error == 0);
+	error = ol_batch_put(batch, key, "item", 4U);
+	CHECK(error == 0);
+	error = ol_batch_put(batch, mark, "mark", 4U);
+	CHECK(error == 0);
+	error = ol_db_commit(db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+}
+
+/* Tells whether the key prefix + the folder's stream + suffix is in the table. */
+static int
+has_record(
+	struct ol_db *db,
+	const char *prefix,
+	const char *folder_id,
+	const char *suffix)
+{
+	char stream[MB_STREAM_ROOM];
+	char key[OL_DB_KEY_MAX + 1U];
+	void *value;
+	size_t length;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	(void)snprintf(key, sizeof(key), "%s%s%s", prefix, stream, suffix);
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(db, key, &value, &length);
+	if (error == ENOENT)
+		return 0;
+	CHECK(error == 0);
+	free(value);
+	return 1;
+}
+
+/* Fills the mailbox, opens an account and copies the folders once. */
+static void
+load_example(
+	struct mail_env *env,
+	const char *name,
+	const char *data)
+{
+	serve(data);
+	env_open(env, name);
+	folders_call(env, OL_DONE);
+}
+
+/* A change rewrites its one record; a folder removed takes its mail along. */
+static void
+test_changes(void)
+{
+	struct mail_env env;
+	struct snapshot before;
+	struct snapshot after;
+	struct mb_folder *folders;
+	const struct mb_folder *folder;
+	char first[OL_DB_KEY_MAX + 1U];
+	char expected[OL_DB_KEY_MAX + 1U];
+	char stream[MB_STREAM_ROOM];
+	size_t different;
+	size_t count;
+	int compare;
+	int there;
+	int error;
+
+	load_example(&env, "changes", EXAMPLE);
+
+	/* A new name and count. */
+	change("{\"op\":\"folder_put\",\"id\":\"F-SE\",\"name\":\"SECRET_MAIL_NAME_55\",\"unread\":5}");
+	snapshot_take(env.db, &before);
+	folders_call(&env, OL_DONE);
+	snapshot_take(env.db, &after);
+	different = snapshot_differences(&before, &after, first, sizeof(first));
+	CHECK(different == 1U);
+	error = mb_stream("F-SE", stream);
+	CHECK(error == 0);
+	(void)snprintf(expected, sizeof(expected), "k/folder/%s", stream);
+	compare = strcmp(first, expected);
+	CHECK(compare == 0);
+	snapshot_free(&before);
+	snapshot_free(&after);
+
+	/* A removed folder, with one inside it, and the mail of both. */
+	put_mail(env.db, "F-PR");
+	put_mail(env.db, "F-27");
+	change("{\"op\":\"folder_remove\",\"id\":\"F-PR\"}");
+	folders_call(&env, OL_DONE);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	CHECK(count == 2U);
+	folder = find_folder(folders, count, "F-PR");
+	CHECK(folder == NULL);
+	folder = find_folder(folders, count, "F-27");
+	CHECK(folder == NULL);
+	mb_folders_free(folders, count);
+	there = has_record(env.db, "i/", "F-PR", "/x");
+	CHECK(!there);
+	there = has_record(env.db, "i/", "F-27", "/x");
+	CHECK(!there);
+	there = has_record(env.db, "m/", "F-PR", "");
+	CHECK(!there);
+	there = has_record(env.db, "m/", "F-27", "");
+	CHECK(!there);
+
+	env_close(&env);
+}
+
+/* Runs with a plan that fails and checks that no key or value changed. */
+static void
+fail_unchanged(
+	struct mail_env *env,
+	const char *plan,
+	unsigned expected)
+{
+	struct snapshot before;
+	struct snapshot after;
+	unsigned kind;
+	size_t different;
+
+	/* A new session has no wait left over from the failure before. */
+	session_close(env);
+	session_open(env);
+	control_call("POST", "/plan", plan, NULL);
+	snapshot_take(env->db, &before);
+	kind = folders_outcome(env, NULL, 0U);
+	control_call("POST", "/plan", "[]", NULL);
+	if (expected == OL_DONE)
+		CHECK(kind != OL_DONE);
+	else
+		CHECK(kind == expected);
+	snapshot_take(env->db, &after);
+	different = snapshot_differences(&before, &after, NULL, 0U);
+	CHECK(different == 0U);
+	snapshot_free(&before);
+	snapshot_free(&after);
+}
+
+/* A request that fails leaves the table as it was. */
+static void
+test_failures(void)
+{
+	struct mail_env env;
+	struct mb_folder *folders;
+	size_t count;
+	int error;
+
+	load_example(&env, "failures", "{\"page_size\":2,\"folders\":[" EXAMPLE_FOLDERS "]}");
+	change("{\"op\":\"folder_put\",\"id\":\"F-SE\",\"name\":\"Sent\"}");
+	g_now += 31LL * 24LL * 3600LL;
+
+	/* The second page of the list. */
+	fail_unchanged(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/mailFolders$\",\"from\":2,\"count\":null},"
+		       "\"do\":{\"status\":500,\"reason\":\"generalException\"}}]", OL_SERVER);
+
+	/* A list of children. */
+	fail_unchanged(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"/childFolders$\",\"count\":null},"
+		       "\"do\":{\"status\":429,\"reason\":\"activityLimitReached\",\"retry_after\":5}}]", OL_WAIT);
+
+	/* A part refused. */
+	fail_unchanged(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/mailFolders/sentitems$\",\"count\":null},"
+		       "\"do\":{\"status\":403,\"reason\":\"ErrorAccessDenied\"}}]", OL_DENIED);
+
+	/* A reply cut short, and one that is not JSON. */
+	fail_unchanged(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/mailFolders$\",\"count\":null},"
+		       "\"do\":{\"cut_body\":true}}]", OL_DONE);
+	fail_unchanged(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/mailFolders$\",\"count\":null},"
+		       "\"do\":{\"bad_json\":true}}]", OL_BROKEN);
+
+	/* A folder whose children are gone has none; the others are copied. */
+	session_close(&env);
+	session_open(&env);
+	control_call("POST", "/plan", "[{\"when\":{\"method\":\"GET\",\"path\":\"/childFolders$\",\"count\":null},"
+		     "\"do\":{\"status\":404,\"reason\":\"ErrorItemNotFound\"}}]", NULL);
+	folders_call(&env, OL_DONE);
+	control_call("POST", "/plan", "[]", NULL);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	CHECK(count == 3U);
+	check_folder(folders, count, "F-SE", "Sent", MB_ROLE_SENT, NULL, 0);
+	check_folder(folders, count, "F-PR", "Projects", MB_ROLE_NONE, NULL, 0);
+	mb_folders_free(folders, count);
+
+	env_close(&env);
+}
+
+/* A list without an inbox, or none at all, changes nothing. */
+static void
+test_missing_inbox(void)
+{
+	struct mail_env env;
+	struct snapshot before;
+	struct snapshot after;
+	char word[65];
+	unsigned kind;
+	size_t different;
+	int compare;
+
+	load_example(&env, "noinbox", EXAMPLE);
+
+	/* Nothing listed. */
+	change("{\"op\":\"load\",\"data\":{\"folders\":[]}}");
+	fail_unchanged(&env, "[]", OL_BROKEN);
+
+	/* Every folder but the inbox. */
+	change("{\"op\":\"load\",\"data\":" EXAMPLE "}");
+	change("{\"op\":\"folder_remove\",\"id\":\"F-IN\"}");
+	fail_unchanged(&env, "[]", OL_BROKEN);
+
+	/* No list, as an account without a mailbox has. */
+	change("{\"op\":\"load\",\"data\":" EXAMPLE "}");
+	session_close(&env);
+	session_open(&env);
+	control_call("POST", "/plan", "[{\"when\":{\"method\":\"GET\",\"path\":\"^/v1.0/me/mailFolders$\",\"count\":null},"
+		     "\"do\":{\"status\":404,\"reason\":\"MailboxNotEnabledForRESTAPI\"}}]", NULL);
+	snapshot_take(env.db, &before);
+	kind = folders_outcome(&env, word, sizeof(word));
+	control_call("POST", "/plan", "[]", NULL);
+	CHECK(kind == OL_DENIED);
+	compare = strcmp(word, "no_mailbox");
+	CHECK(compare == 0);
+	snapshot_take(env.db, &after);
+	different = snapshot_differences(&before, &after, NULL, 0U);
+	CHECK(different == 0U);
+	snapshot_free(&before);
+	snapshot_free(&after);
+
+	env_close(&env);
+}
+
+/* A next link to another place is not followed and changes nothing. */
+static void
+test_other_link(void)
+{
+	struct mail_env env;
+
+	load_example(&env, "otherlink", EXAMPLE);
+	change("{\"op\":\"load\",\"data\":{\"page_size\":2,\"bad_next\":\"https://127.0.0.1:1/v1.0/x\",\"folders\":[" EXAMPLE_FOLDERS "]}}");
+	fail_unchanged(&env, "[]", OL_BROKEN);
+	env_close(&env);
+}
+
+/* A stop after the mail was forgotten and before the records were removed. */
+static void
+test_stopped_between(void)
+{
+	struct mail_env env;
+	char stream[MB_STREAM_ROOM];
+	int there;
+	int error;
+
+	load_example(&env, "stopped", EXAMPLE);
+	put_mail(env.db, "F-PR");
+	put_mail(env.db, "F-27");
+	change("{\"op\":\"folder_remove\",\"id\":\"F-PR\"}");
+
+	/* The mail is gone, the records are not. */
+	error = mb_stream("F-PR", stream);
+	CHECK(error == 0);
+	error = ol_sync_forget(env.db, stream);
+	CHECK(error == 0);
+	error = mb_stream("F-27", stream);
+	CHECK(error == 0);
+	error = ol_sync_forget(env.db, stream);
+	CHECK(error == 0);
+	there = has_record(env.db, "k/folder/", "F-PR", "");
+	CHECK(there);
+
+	folders_call(&env, OL_DONE);
+	there = has_record(env.db, "k/folder/", "F-PR", "");
+	CHECK(!there);
+	there = has_record(env.db, "k/folder/", "F-27", "");
+	CHECK(!there);
+	env_close(&env);
+}
+
+/* An inbox with a new id is found by asking for the parts again. */
+static void
+test_new_inbox(void)
+{
+	struct mail_env env;
+	struct mb_folder *folders;
+	size_t count;
+	int64_t asked;
+	int error;
+
+	load_example(&env, "newinbox", EXAMPLE);
+	change("{\"op\":\"folder_remove\",\"id\":\"F-IN\"}");
+	change("{\"op\":\"folder_put\",\"id\":\"SECRET_MAIL_ID_66\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"parent\":null,\"unread\":1}");
+	control_call("POST", "/reset", "{}", NULL);
+	folders_call(&env, OL_DONE);
+	asked = role_requests();
+	CHECK(asked == 7);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	check_folder(folders, count, "SECRET_MAIL_ID_66", "Inbox", MB_ROLE_INBOX, NULL, 1);
 	mb_folders_free(folders, count);
 	env_close(&env);
 }
