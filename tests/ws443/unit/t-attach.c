@@ -42,6 +42,7 @@
 #include <kern/clock.h>
 
 #include "ace-internal.h"
+#include "ace-setup.h"
 #include "ace-test.h"
 #include "ace-regs.h"
 #include "acpimodel.h"
@@ -2037,12 +2038,81 @@ test_pci_binding(void)
 	}
 }
 
+/* The attach's unlock that publishes the link wakes the worker and waits for its set-up. */
+static unsigned early_wake_armed;
+static unsigned early_wake_in_hook;
+
+static void
+early_wake_hook(
+	struct mutex *mutex)
+{
+	struct ace_controller *ctl;
+
+	if (!pthread_equal(pthread_self(), main_thread) || early_wake_in_hook != 0 || early_wake_armed == 0)
+		return;
+	ctl = controller();
+	if (ctl == NULL || mutex != &ctl->ctl_mutex)
+		return;
+
+	early_wake_in_hook = 1;
+	if (state_now() >= ACE_STATE_LINK_UP) {
+		early_wake_armed = 0;
+
+		/* Wakes the worker with nothing new asked, as any event would. */
+		ace_setup_request(ctl, 0);
+		CHECK(wait_state(ACE_STATE_READY, 5000));
+	}
+	early_wake_in_hook = 0;
+}
+
+/* Waits until nothing is asked of the worker and it sleeps. */
+static int
+wait_idle(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	unsigned long irq_flags;
+	unsigned requests;
+	unsigned waited;
+
+	ctl = controller();
+	for (waited = 0; waited < ms; waited++) {
+		irq_flags = spin_lock_irqsave(&ctl->irq_lock);
+		requests = ctl->requests;
+		spin_unlock_irqrestore(&ctl->irq_lock, irq_flags);
+		if (requests == 0U && fake_waitq_sleepers(&ctl->worker_wq) == 1U)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
+/* A worker that wakes as soon as the attach gives back the state runs the set-up once. */
+static void
+test_attach_early_wake(void)
+{
+	world(1);
+	early_wake_armed = 1;
+	fake_mutex_unlock_hook = early_wake_hook;
+	CHECK_EQ_INT(fake_pci_attach(&pci, 0), 0);
+	fake_mutex_unlock_hook = NULL;
+	CHECK_EQ_U32(early_wake_armed, 0);
+	CHECK(wait_idle(5000));
+	CHECK_EQ_INT(fake_log_count("ace: setup done in "), 1);
+	CHECK_EQ_INT(fake_log_count("ace: setup stopped"), 0);
+	CHECK_EQ_INT(state_now(), ACE_STATE_READY);
+	CHECK((flags_now() & ACE_FLAG_LINK_ON) != 0U);
+	CHECK_EQ_INT(fake_pci_detach(&pci, 0), 0);
+	world_free();
+}
+
 int
 main(void)
 {
 	main_thread = pthread_self();
 	fake_kern_reset();
 	test_attach_full();
+	test_attach_early_wake();
 	test_attach_failures();
 	test_attach_hardware_failures();
 	test_no_peripheral();

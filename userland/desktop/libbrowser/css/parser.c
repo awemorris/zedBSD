@@ -356,7 +356,7 @@ static int parser_supports(struct parser_state *state, const struct css_token *t
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
-static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
+static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
@@ -2309,9 +2309,9 @@ parser_at_rule(
 		return 0;
 	}
 
-	/* An @keyframes block's keyframes, kept under its name. */
+	/* An @keyframes block's keyframes, kept under its name (with the media list it is nested in). */
 	if (is_keyframes) {
-		error = parser_keyframes(state, tokens + 1, open - 1U, tokens + open + 1U, body_count);
+		error = parser_keyframes(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
 		return error;
 	}
 
@@ -2407,7 +2407,8 @@ parser_keyframes(
 	const struct css_token *prelude,
 	size_t prelude_count,
 	const struct css_token *body,
-	size_t body_count)
+	size_t body_count,
+	const struct css_media *media)
 {
 	struct css_keyframes_rule rule;
 	struct css_keyframe frame;
@@ -2435,6 +2436,7 @@ parser_keyframes(
 	rule.name = css_atom_from_units(state->heap, prelude[name].text, prelude[name].length);
 	if (rule.name == NULL)
 		return ENOMEM;
+	rule.media = media;
 
 	/* Each keyframe rule: its offsets, then its block. */
 	wb_vector_init(&frames, sizeof(struct css_keyframe));

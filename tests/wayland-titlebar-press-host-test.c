@@ -156,6 +156,7 @@ TEST_TAKES_NOTHING(kwl_media_button)
 TEST_TAKES_NOTHING(kwl_menu_button)
 TEST_TAKES_NOTHING(kwl_network_button)
 TEST_TAKES_NOTHING(kwl_notify_popup_button)
+TEST_TAKES_NOTHING(kwl_online_bar_button)
 TEST_TAKES_NOTHING(kwl_plain_bar_release)
 TEST_TAKES_NOTHING(kwl_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
@@ -204,6 +205,7 @@ void kwl_language_date(const struct tm *local, int form, char *out, size_t size)
 int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
 int32_t kwl_media_width(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
+int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
 unsigned kwl_window_output(struct kwl_object *surface) { (void)surface; return 0; }
 int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super) { (void)server; (void)surface; (void)key; (void)state; (void)super; return 0; }

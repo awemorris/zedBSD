@@ -144,6 +144,7 @@ CFLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-re
 "$CC" $CFLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
 "$CC" $CFLAGS -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" -c "$ONLINE/control.c" -o "$OUT/control.o"
 
+"$CC" $CFLAGS -D_GNU_SOURCE -c "$ONLINE/keep.c" -o "$OUT/keep.o"
 "$CC" $CFLAGS -pthread \
 	-DOL_DAEMON_TIME_DIV=120LL \
 	-DSAMPLE_DEFAULT_PORT="${MAIN_PORT}U" \
@@ -151,7 +152,7 @@ CFLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-re
 	-DSAMPLE_CA_FILE="\"$RUN/certs/ca.pem\"" \
 	"$ROOT/tests/online-sample-daemon.c" \
 	"$OUT/daemon-host-stubs.c" \
-	"$ONLINE/daemon.c" "$OUT/control.o" \
+	"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 	"$ONLINE/db.c" "$ONLINE/json.c" "$ONLINE/words.c" "$ONLINE/stall.c" "$ONLINE/detail.c" \
 	"$ONLINE/sync-core.c" "$ONLINE/sync.c" "$ONLINE/queue.c" "$ONLINE/queue-run.c" \
 	"$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \

@@ -212,6 +212,7 @@ fm_dir_add(
 	error = lstat(entry->path, &status);
 	if (error == 0) {
 		entry->size = (uint64_t)status.st_size;
+		entry->blocks = (uint64_t)status.st_blocks;
 		entry->mode = status.st_mode;
 		entry->uid = status.st_uid;
 		entry->gid = status.st_gid;

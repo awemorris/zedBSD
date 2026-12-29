@@ -279,6 +279,7 @@ kwl_plain_shell_tick(
 	before = server->dirty;
 	server->dirty = 0U;
 	kwl_network_tick(server);
+	kwl_online_bar_tick(server);
 	kwl_bluetooth_bar_tick(server);
 	kwl_power_menu_tick(server);
 	kwl_volume_tick(server);
