@@ -582,6 +582,49 @@ sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
   deletions and restores interrupted `purge-<id>/` directories before
   reconciliation and adoption run.
 
+## Settings' Cloud page
+
+Settings follows the daemons with `ol_watch` while its Cloud page is open
+(`userland/desktop/settings/cloud.c`), only those whose program is installed.
+Under an account's switches, each use turned on has one line, the first of
+these that holds (`se_cloud_sync_line`): none for an account that waits for a
+sign-in (the card asks for it); a daemon that does not run; a removal under
+way (`held`, `keeping`); syncing stopped, with the changes kept; changes the
+service did not take, naming the app that shows them; a refused or full
+account; a damaged, newer or unwritable record; a cloud folder that cannot be
+made; offline; a synchronization under way or changes being sent; never
+synced; and the last synchronization, today's by the time and another day's by
+the date.
+
+The card's **Sync Now** sends `SYNC` to the running daemons of the uses turned
+on; **Stop Syncing** and **Start Syncing** send `PAUSE` and `RESUME` to every
+running daemon, so a use turned on later starts the same way.  A request
+refused is said on the card for five seconds.  The Welcome's Accounts step
+shows neither lines nor buttons.
+
+### Removing with the copies (`cloud-leave.c`)
+
+On zedBSD, removing an account, turning off a use and erasing a copy left
+behind go through one state machine over a popup.  Only the daemons whose
+directory has a record of the account are asked, and Settings never removes a
+copy itself.  The steps are: `UNSENT` to each (90 s); a question when something
+has not reached the service (copy it, or go without, or cancel); `HOLD` (retried
+while busy); `UNSENT` again, asked once more if more would be lost than shown;
+`KEEP` when a copy is wanted; `FORGET` to every one; only then `remove` or
+`set_uses` at the account service.  A failure or a lost connection is taken
+back with `UNFORGET` and `RELEASE`, and the account service is asked nothing it
+was not already asked.  A connection lost while the account service works is
+settled by reading the list again.
+
+Enter decides nothing when something would be lost: the answers are chosen by
+a button (Tab and Space, or a press).  When a daemon does not answer, the
+account may be removed leaving the copies: a new `stay.json` is written into
+every directory of the account (synced) before the account service is asked,
+and nothing is asked if one cannot be written.
+
+The page shows a card for a copy whose account is not in the list (**Erase the
+Copy**), and, under a use that is off, the copy kept with the same button.
+
 ## Tests
 
 Host test suites validate `libonline` under AddressSanitizer,
@@ -636,3 +679,12 @@ loopback servers and `tests/accountd-fake.c`:
   and log confidentiality.
 - `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
   `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.
+- `tests/settings-cloud-status-host-test.sh` checks every sentence of the
+  Cloud page's sync lines, and the page against stand-in daemons: opening,
+  losing and finding them, the buttons' and the keyboard's requests, a refusal
+  and its passing, and narrow and wide windows in each language.
+- `tests/settings-cloud-leave-host-test.sh` removes accounts, turns uses off
+  and erases copies on stand-in daemons: each answer of the popup, the steps in
+  order, each failure and what it takes back, leaving the copies of a daemon
+  that does not answer, the cards of copies left, and the popup in narrow and
+  wide windows in each language.

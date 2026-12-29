@@ -42,6 +42,7 @@
 #define DIALOG_PRIMARY		9012
 #define DIALOG_LINK		9013
 #define DIALOG_SWITCH_FIRST	9020
+#define DIALOG_CHOICE		9030
 
 /* The card's widest, its margin from the page's edges, its inner margin and its corner. */
 #define DIALOG_WIDTH		460
@@ -56,7 +57,8 @@
 
 /* The rows: a line of the text, a field's label and its box, the busy line, the error, the link and the buttons. */
 #define DIALOG_LINE		20
-#define DIALOG_BODY_LINES	10
+#define DIALOG_BODY_LINES	40
+#define DIALOG_NOTE_LINES	8
 #define DIALOG_ERROR_LINES	4
 #define DIALOG_PARAGRAPH	8
 #define DIALOG_LABEL		22
@@ -66,6 +68,7 @@
 #define DIALOG_SMALL_ROW	24
 #define DIALOG_BUTTONS		32
 #define DIALOG_GAP		16
+#define DIALOG_STACK_GAP	8
 
 /* The one-line box, a switch's row without and with a note, and the switch itself (widgets.c). */
 #define DIALOG_SHOWN		36
@@ -90,6 +93,12 @@ static int dialog_switch_height(const struct se_dialog *dialog, unsigned index);
 static int dialog_switches_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static void dialog_switch_tab(struct se_dialog *dialog, int backward);
 static void dialog_act(struct se_app *app, unsigned action);
+static unsigned dialog_buttons(const struct se_app *app, int *buttons);
+static void dialog_button_step(struct se_app *app, int backward);
+static void dialog_button_ring(struct se_app *app, struct kl_canvas *canvas, int button, int x, int y, int width);
+static int dialog_stacked_height(struct se_app *app, int width);
+static void dialog_stacked(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+static int dialog_height(struct se_app *app, int width);
 static void dialog_place(struct se_app *app, struct kl_rect *card);
 
 /*
@@ -182,6 +191,10 @@ se_dialog_step(
 	dialog->final = 0;
 	dialog->cancel[0] = '\0';
 	dialog->apart = 0;
+	dialog->choice[0] = '\0';
+	dialog->note[0] = '\0';
+	dialog->deliberate = 0;
+	dialog->button_focus = -1;
 	dialog->shown[0] = '\0';
 	dialog->switch_count = 0U;
 	dialog->switch_focus = -1;
@@ -472,6 +485,42 @@ se_dialog_apart(
 	app->dialog.apart = 1;
 }
 
+/*
+ * Gives the step a second answer beside its button (SE_DIALOG_CHOICE, in
+ * red, with the note above it): the button, the answer and Cancel then
+ * stand one under another, and Enter decides nothing.
+ */
+void
+se_dialog_choice(
+	struct se_app *app,
+	const char *word,
+	const char *note)
+{
+	struct se_dialog *dialog;
+
+	/* The answer and its note. */
+	dialog = &app->dialog;
+	dialog_copy(dialog->choice, sizeof(dialog->choice), word);
+	dialog->note[0] = '\0';
+	if (note != NULL)
+		dialog_copy(dialog->note, sizeof(dialog->note), note);
+	se_dialog_deliberate(app);
+}
+
+/*
+ * Makes the step's answers ones to be chosen: Enter decides nothing, and
+ * Tab and Space (or a press) choose among the buttons.
+ */
+void
+se_dialog_deliberate(
+	struct se_app *app)
+{
+	/* No button is chosen to start with. */
+	app->dialog.deliberate = 1;
+	app->dialog.button_focus = -1;
+	app->dirty = 1;
+}
+
 /* Asks for SE_DIALOG_ALARM at a time of the application's clock (0: none); a step clears it. */
 void
 se_dialog_alarm(
@@ -585,8 +634,14 @@ se_dialog_draw(
 		y += DIALOG_SMALL_ROW;
 	}
 
-	/* The buttons at the right: the step's, Cancel left of it, Back left of that. */
+	/* Two answers stand one under another, with Cancel. */
 	y += DIALOG_GAP / 2;
+	if (dialog->choice[0] != '\0') {
+		dialog_stacked(app, canvas, x, y, inner);
+		return;
+	}
+
+	/* The buttons at the right: the step's, Cancel left of it, Back left of that. */
 	right = card.x + card.width - DIALOG_PAD;
 	if (dialog->primary[0] != '\0') {
 		enabled = !dialog->busy;
@@ -595,6 +650,7 @@ se_dialog_draw(
 		button = se_button_width(app, dialog->primary);
 		right -= button;
 		(void)se_button_draw(app, canvas, right, y, dialog->primary, 1, enabled, DIALOG_PRIMARY);
+		dialog_button_ring(app, canvas, DIALOG_PRIMARY, right, y, button);
 		right -= 8;
 	}
 
@@ -609,6 +665,7 @@ se_dialog_draw(
 		right -= button;
 		enabled = !dialog->busy || dialog->cancellable;
 		(void)se_button_draw(app, canvas, right, y, cancel, 0, enabled, DIALOG_CANCEL);
+		dialog_button_ring(app, canvas, DIALOG_CANCEL, right, y, button);
 	}
 
 	/* Back, on the left, when the step offers it. */
@@ -667,6 +724,9 @@ se_dialog_press(
 	case DIALOG_LINK:
 		dialog_act(app, SE_DIALOG_LINK);
 		break;
+	case DIALOG_CHOICE:
+		dialog_act(app, SE_DIALOG_CHOICE);
+		break;
 	default:
 		break;
 	}
@@ -710,6 +770,16 @@ se_dialog_key(
 	/* Busy: nothing else. */
 	if (dialog->busy)
 		return 1;
+
+	/* Answers to be chosen: Tab moves among the buttons, Space presses, Enter does nothing. */
+	if (dialog->deliberate != 0) {
+		if (event->key == SE_KEY_TAB)
+			dialog_button_step(app, (event->modifiers & SE_MOD_SHIFT) != 0U);
+		if (event->key == SE_KEY_SPACE && dialog->button_focus >= 0)
+			(void)se_dialog_press(app, dialog->button_focus);
+		app->dirty = 1;
+		return 1;
+	}
 
 	/* A switch with the keyboard turns with Space. */
 	if (dialog->switch_count != 0U && event->key == SE_KEY_SPACE) {
@@ -861,27 +931,141 @@ dialog_act(
 	app->dirty = 1;
 }
 
-/* Works out the card's place: as wide as it may be in the page, as tall as its step, in the page's middle. */
-static void
-dialog_place(
-	struct se_app *app,
-	struct kl_rect *card)
+/* Lists the buttons a keyboard may choose, top to bottom; returns how many. */
+static unsigned
+dialog_buttons(
+	const struct se_app *app,
+	int *buttons)
 {
-	const struct kl_rect *page;
+	const struct se_dialog *dialog;
+	unsigned count;
+
+	/* The step's button, the second answer, Cancel. */
+	dialog = &app->dialog;
+	count = 0U;
+	if (dialog->primary[0] != '\0')
+		buttons[count++] = DIALOG_PRIMARY;
+	if (dialog->choice[0] != '\0')
+		buttons[count++] = DIALOG_CHOICE;
+	if (!dialog->final)
+		buttons[count++] = DIALOG_CANCEL;
+	return count;
+}
+
+/* Moves the keyboard to the next button of the step (or the one before). */
+static void
+dialog_button_step(
+	struct se_app *app,
+	int backward)
+{
+	int buttons[3];
+	unsigned count;
+	unsigned at;
+	unsigned next;
+
+	/* The buttons, and where the keyboard is. */
+	count = dialog_buttons(app, buttons);
+	if (count == 0U)
+		return;
+	for (at = 0U; at < count; at++) {
+		if (buttons[at] == app->dialog.button_focus)
+			break;
+	}
+
+	/* The next, from outside at the first or the last. */
+	if (at == count) {
+		next = 0U;
+		if (backward != 0)
+			next = count - 1U;
+	} else if (backward != 0) {
+		next = (at + count - 1U) % count;
+	} else {
+		next = (at + 1U) % count;
+	}
+	app->dialog.button_focus = buttons[next];
+}
+
+/* Draws the ring of the button the keyboard is on. */
+static void
+dialog_button_ring(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int button,
+	int x,
+	int y,
+	int width)
+{
+	/* Only the chosen one has it. */
+	if (app->dialog.button_focus != button)
+		return;
+	kl_canvas_round_border(canvas, (float)x - 3.0f, (float)y - 3.0f, (float)width + 6.0f, (float)DIALOG_BUTTONS + 6.0f, 11.0f, 2.0f, SE_COLOR_ACCENT);
+}
+
+/* Reports how tall the stacked buttons and the note are. */
+static int
+dialog_stacked_height(
+	struct se_app *app,
+	int width)
+{
+	int height;
+	int note;
+
+	/* The step's button, the note, the second answer and Cancel. */
+	height = 3 * DIALOG_BUTTONS + 2 * DIALOG_STACK_GAP;
+	note = dialog_text_lines(app, NULL, app->dialog.note, 0, 0, width, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_NOTE_LINES, SE_COLOR_TEXT_SECONDARY);
+	if (note != 0)
+		height += note + DIALOG_STACK_GAP;
+	return height;
+}
+
+/* Draws the step's button, the note, the second answer in red and Cancel, each across the card. */
+static void
+dialog_stacked(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_dialog *dialog;
+	const char *cancel;
+	int y;
+
+	/* The step's button. */
+	dialog = &app->dialog;
+	y = top;
+	se_wide_button_draw(app, canvas, x, y, width, dialog->primary, KL_BUTTON_PRIMARY, !dialog->busy, DIALOG_PRIMARY);
+	dialog_button_ring(app, canvas, DIALOG_PRIMARY, x, y, width);
+	y += DIALOG_BUTTONS + DIALOG_STACK_GAP;
+
+	/* The note above the second answer, and the answer. */
+	if (dialog->note[0] != '\0')
+		y = dialog_text_lines(app, canvas, dialog->note, x, y, width, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_NOTE_LINES, SE_COLOR_TEXT_SECONDARY) + DIALOG_STACK_GAP;
+	se_wide_button_draw(app, canvas, x, y, width, dialog->choice, KL_BUTTON_DANGER, !dialog->busy, DIALOG_CHOICE);
+	dialog_button_ring(app, canvas, DIALOG_CHOICE, x, y, width);
+	y += DIALOG_BUTTONS + DIALOG_STACK_GAP;
+
+	/* Cancel. */
+	cancel = kl_tr("Cancel");
+	if (dialog->cancel[0] != '\0')
+		cancel = dialog->cancel;
+	se_wide_button_draw(app, canvas, x, y, width, cancel, 0U, !dialog->busy || dialog->cancellable, DIALOG_CANCEL);
+	dialog_button_ring(app, canvas, DIALOG_CANCEL, x, y, width);
+}
+
+/* Works out the height of the card at a width. */
+static int
+dialog_height(
+	struct se_app *app,
+	int width)
+{
 	const struct se_dialog *dialog;
 	unsigned index;
 	int height;
-	int width;
 	int lines;
 
-	/* The width the page leaves. */
-	page = &app->layout.page;
-	dialog = &app->dialog;
-	width = DIALOG_WIDTH;
-	if (width > page->width - 2 * DIALOG_EDGE)
-		width = page->width - 2 * DIALOG_EDGE;
-
 	/* The height of what the step shows. */
+	dialog = &app->dialog;
 	height = 2 * DIALOG_PAD + 32;
 	if (dialog->steps > 1U)
 		height += DIALOG_SMALL_ROW;
@@ -906,12 +1090,56 @@ dialog_place(
 	/* The link, and the buttons. */
 	if (dialog->link[0] != '\0' && !dialog->busy)
 		height += DIALOG_SMALL_ROW;
-	height += DIALOG_GAP / 2 + DIALOG_BUTTONS;
+	if (dialog->choice[0] != '\0') {
+		lines = dialog_stacked_height(app, width - 2 * DIALOG_PAD);
+		height += DIALOG_GAP / 2 + lines;
+	} else {
+		height += DIALOG_GAP / 2 + DIALOG_BUTTONS;
+	}
 
-	/* In the page's middle. */
+	/* The whole card. */
+	return height;
+}
+
+/*
+ * Works out the card's place: as wide as it may be in the page, as tall as its
+ * step, in the page's middle.  A card too tall for a narrow page is laid
+ * across the whole window instead, the list of pages under it.
+ */
+static void
+dialog_place(
+	struct se_app *app,
+	struct kl_rect *card)
+{
+	const struct kl_rect *page;
+	int height;
+	int width;
+	int left;
+	int span;
+
+	/* The width the page leaves. */
+	page = &app->layout.page;
+	width = DIALOG_WIDTH;
+	if (width > page->width - 2 * DIALOG_EDGE)
+		width = page->width - 2 * DIALOG_EDGE;
+	left = page->x;
+	span = page->width;
+	height = dialog_height(app, width);
+
+	/* Too tall in a narrow page: the window's width, so the lines are longer. */
+	if (width < DIALOG_WIDTH && height > page->height - 2 * DIALOG_EDGE && app->width > page->width) {
+		left = 0;
+		span = app->width;
+		width = DIALOG_WIDTH;
+		if (width > span - 2 * DIALOG_EDGE)
+			width = span - 2 * DIALOG_EDGE;
+		height = dialog_height(app, width);
+	}
+
+	/* In the middle. */
 	card->width = width;
 	card->height = height;
-	card->x = page->x + (page->width - width) / 2;
+	card->x = left + (span - width) / 2;
 	card->y = page->y + (page->height - height) / 2;
 	if (card->y < page->y + DIALOG_EDGE)
 		card->y = page->y + DIALOG_EDGE;

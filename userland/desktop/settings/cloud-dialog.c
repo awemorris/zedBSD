@@ -89,6 +89,7 @@ static void details_step(struct se_app *app);
 static void details_body(const struct se_cloud_account *account, char *body, size_t size);
 static void details_when(int64_t used, char *words, size_t size);
 static void confirm_step(struct se_app *app);
+static void confirm_body(unsigned service, char *body, size_t size);
 static void confirm_primary(struct se_app *app);
 static void more_step(struct se_app *app);
 static void answer_open(struct se_app *app, const struct kl_online_answer *answer);
@@ -1057,17 +1058,51 @@ confirm_step(
 	struct se_cloud_popup *popup;
 	char title[SE_CLOUD_ADDRESS + 64U];
 	char body[SE_DIALOG_BODY_BYTES];
-	const char *vendor;
+	unsigned parts;
+
+	/* Copies the daemons keep are asked about by a flow of its own (cloud-leave.c). */
+	popup = &app->cloud.popup;
+	parts = se_cloud_leave_found(popup->id);
+	if (parts != 0U) {
+		se_cloud_leave_begin(app, SE_CLOUD_LEAVE_REMOVE, popup->id, popup->address, popup->service, parts, 0U);
+		return;
+	}
 
 	/* The account by its address, and what removing does. */
-	popup = &app->cloud.popup;
 	popup->step = SE_CLOUD_STEP_CONFIRM;
 	(void)kl_tr_format(title, sizeof(title), kl_tr("Remove {1}?"), popup->address, (const char *)NULL);
-	vendor = vendor_name(popup->service);
-	(void)kl_tr_format(body, sizeof(body),
+	confirm_body(popup->service, body, sizeof(body));
+	se_dialog_step(app, title, 0U, 0U, body, kl_tr("Remove Account"), 0);
+}
+
+/* Writes what removing an account of a service does to the sign-in and the permission. */
+static void
+confirm_body(
+	unsigned service,
+	char *body,
+	size_t size)
+{
+	const char *vendor;
+
+	/* The company by its name. */
+	vendor = vendor_name(service);
+	(void)kl_tr_format(body, size,
 	    kl_tr("Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page."),
 	    vendor, (const char *)NULL);
-	se_dialog_step(app, title, 0U, 0U, body, kl_tr("Remove Account"), 0);
+}
+
+/*
+ * Writes the sentence of what removing an account does, for the popup that
+ * removes it with its copies.
+ */
+void
+se_cloud_dialog_vendor_text(
+	unsigned service,
+	char *text,
+	size_t size)
+{
+	/* The same words as the confirmation. */
+	confirm_body(service, text, size);
 }
 
 /* Asks the library to remove the account. */

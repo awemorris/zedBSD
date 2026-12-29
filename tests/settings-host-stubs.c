@@ -465,6 +465,8 @@ void host_cloud_fake(const char *scene, const char *result);
 void host_cloud_event(const char *name);
 void host_cloud_sign_in_last(unsigned *service, char *id, unsigned *uses, char *address, char *password);
 int host_cloud_cancels(void);
+int host_cloud_removals(void);
+int host_cloud_use_changes(void);
 const char *host_cloud_copied(void);
 const char *host_cloud_launched(void);
 
@@ -497,6 +499,8 @@ static char host_cloud_sign_in_address[256];
 static char host_cloud_sign_in_password[256];
 static char host_cloud_remove_id[33];
 static int host_cloud_cancel_count;
+static int host_cloud_removal_count;
+static int host_cloud_use_count;
 static char host_cloud_clipboard[20000];
 static char host_cloud_program[20000];
 
@@ -624,6 +628,7 @@ kl_online_accounts_set_uses(struct kl_online_accounts *accounts, const char *id,
 
 	(void)accounts;
 	*request = ++host_cloud_number;
+	host_cloud_use_count++;
 	printf("CLOUD-FAKE set_uses id=%s uses=0x%x\n", id, uses);
 	if (strcmp(host_cloud_result, "hold") == 0)
 		return 0;
@@ -723,6 +728,7 @@ kl_online_accounts_remove(struct kl_online_accounts *accounts, const char *id, u
 	*request = ++host_cloud_number;
 	host_cloud_remove_request = *request;
 	snprintf(host_cloud_remove_id, sizeof(host_cloud_remove_id), "%s", id);
+	host_cloud_removal_count++;
 	printf("CLOUD-FAKE remove\n");
 	return 0;
 }
@@ -741,6 +747,19 @@ int
 host_cloud_cancels(void)
 {
 	return host_cloud_cancel_count;
+}
+
+/* The removals and the changes of uses asked for so far. */
+int
+host_cloud_removals(void)
+{
+	return host_cloud_removal_count;
+}
+
+int
+host_cloud_use_changes(void)
+{
+	return host_cloud_use_count;
 }
 
 const char *
