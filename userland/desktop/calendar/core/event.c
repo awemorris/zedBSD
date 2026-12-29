@@ -73,6 +73,7 @@ struct ce_shift {
 static int ce_texts_same(const char *a, const char *b);
 static int ce_text_copy(char **to, const char *from);
 static const char *ce_text_of(const char *text);
+static int ce_group_spread(const struct ce_group *group);
 static int ce_group_series(const struct ce_group *group);
 static int64_t ce_event_length(const struct ce_event *event);
 static void ce_event_set_length(struct ce_event *event, int64_t length, const struct ce_when *end_like);
@@ -86,6 +87,9 @@ static int ce_hit_compare(const void *left, const void *right);
 static long ce_change_find(const struct ce_group *group, const char *name);
 static void ce_change_drop(struct ce_group *group, size_t index);
 static void ce_gone_drop(struct ce_group *group, size_t index);
+static long ce_turn_find(const struct ce_group *group, const char *name);
+static void ce_turn_drop(struct ce_group *group, size_t index);
+static int ce_change_turn(struct ce_group *group, const char *name);
 static int ce_change_append(struct ce_group *group, struct ce_event *event);
 static int ce_gone_append(struct ce_group *group, const char *name);
 static int ce_event_edit(struct ce_event *event, const struct ce_edit *edit);
@@ -251,6 +255,58 @@ ce_event_text(
 }
 
 /*
+ * Gives a turn the service spread what the master of its series says: the
+ * title, the place, the link, the alarms and how the time shows.  The notes
+ * and the people stay with the master, which is where to read them; the
+ * turns of a series can be many.
+ */
+int
+ce_event_follow(
+	struct ce_event *turn,
+	const struct ce_event *master)
+{
+	unsigned replaced;
+	unsigned added;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (turn == NULL || master == NULL)
+		return EINVAL;
+
+	/* The texts every turn shares with the series. */
+	error = ce_event_text(&turn->title, master->title);
+	if (error != 0)
+		return error;
+	error = ce_event_text(&turn->place, master->place);
+	if (error != 0)
+		return error;
+	error = ce_event_text(&turn->link, master->link);
+	if (error != 0)
+		return error;
+
+	/* The alarms and how the time shows. */
+	memcpy(turn->alarms, master->alarms, sizeof(turn->alarms));
+	turn->alarm_count = master->alarm_count;
+	turn->show = master->show;
+
+	/* The series decides the alarm and privacy marks; what it tells is only added. */
+	replaced = CE_ALARM_DEFAULT | CE_ALARM_NONE | CE_ALARM_UNWRITTEN | CE_PRIVATE;
+	added = CE_TELLS_CHANGE | CE_TELLS_DELETE | CE_TELLS_ALARM;
+	turn->marks &= ~replaced;
+	turn->marks |= master->marks & (replaced | added);
+	turn->more |= master->more;
+
+	/* A turn that says nothing of its own takes what the series says. */
+	if (turn->can == 0U)
+		turn->can = master->can;
+	if (turn->answer == CE_ANSWER_NONE)
+		turn->answer = master->answer;
+
+	/* Succeeded: the turn follows the series. */
+	return 0;
+}
+
+/*
  * Makes an empty group with an empty master.  Returns NULL when there is no
  * memory.
  */
@@ -294,6 +350,7 @@ ce_group_copy(
 	copy = calloc(1, sizeof(*copy));
 	if (copy == NULL)
 		return ENOMEM;
+	copy->spread = from->spread;
 	copy->partly = from->partly;
 	copy->memo = from->memo;
 	copy->zones = from->zones;
@@ -492,6 +549,7 @@ ce_group_each(
 	int64_t wide;
 	size_t less_count;
 	size_t i;
+	int spread;
 	int series;
 	int result;
 	int error;
@@ -515,8 +573,9 @@ ce_group_each(
 	error = 0;
 
 	/* What a service spread itself is taken as it is; else the series is walked. */
+	spread = ce_group_spread(group);
 	series = ce_group_series(group);
-	if (group->turn_count != 0) {
+	if (spread != 0) {
 		for (i = 0; error == 0 && i < group->turn_count; i++)
 			error = ce_hit_event(&hits, group->turns[i]);
 		for (i = 0; error == 0 && i < group->change_count; i++)
@@ -622,7 +681,9 @@ ce_group_remove(
 	struct ce_repeat repeat;
 	struct ce_turn before;
 	long found;
+	long turn;
 	size_t i;
+	int spread;
 	int series;
 	int has;
 	int error;
@@ -644,6 +705,10 @@ ce_group_remove(
 		return EINVAL;
 
 	if (reach == CE_REACH_LATER) {
+		/* A spread series with no rule has no end that can be written. */
+		spread = ce_group_spread(group);
+		if (spread != 0 && group->rule_count == 0)
+			return ENOTSUP;
 		ce_group_repeat(group, ce_zone_utc(), &repeat);
 		error = ce_repeat_before(&repeat, name, &before);
 		if (error == ENOENT)
@@ -661,7 +726,13 @@ ce_group_remove(
 	if (reach == CE_REACH_ONE) {
 		/* The turn must be one the series has, or one that was changed. */
 		found = ce_change_find(copy, name);
-		has = ce_series_has(copy, name, 1);
+		spread = ce_group_spread(copy);
+		turn = ce_turn_find(copy, name);
+		if (spread != 0) {
+			has = turn >= 0;
+		} else {
+			has = ce_series_has(copy, name, 1);
+		}
 		if (found < 0 && has == 0) {
 			ce_group_free(copy);
 			return ENOENT;
@@ -674,6 +745,8 @@ ce_group_remove(
 		}
 		if (found >= 0)
 			ce_change_drop(copy, (size_t)found);
+		if (turn >= 0)
+			ce_turn_drop(copy, (size_t)turn);
 		error = ce_gone_append(copy, name);
 	} else {
 		/* The series ends at the turn before; what came after goes. */
@@ -1028,12 +1101,27 @@ ce_text_of(
 	return text;
 }
 
+/* Tells whether a service spread the turns of a group itself. */
+static int
+ce_group_spread(
+	const struct ce_group *group)
+{
+	if (group->spread != 0 || group->turn_count != 0)
+		return 1;
+
+	/* The turns, if any, come from the rules. */
+	return 0;
+}
+
 /* Tells whether a group repeats. */
 static int
 ce_group_series(
 	const struct ce_group *group)
 {
-	if (group->rule_count != 0 || group->date_count != 0)
+	int spread;
+
+	spread = ce_group_spread(group);
+	if (group->rule_count != 0 || group->date_count != 0 || spread != 0)
 		return 1;
 
 	/* A single event. */
@@ -1330,6 +1418,33 @@ ce_gone_drop(
 	if (group->gone_source != NULL)
 		memmove(&group->gone_source[index], &group->gone_source[index + 1], (group->gone_count - index - 1) * sizeof(*group->gone_source));
 	group->gone_count--;
+}
+
+/* Gives the index of the spread turn of a name, or -1. */
+static long
+ce_turn_find(
+	const struct ce_group *group,
+	const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < group->turn_count; i++) {
+		if (strcmp(group->turns[i]->original, name) == 0)
+			return (long)i;
+	}
+
+	return -1;
+}
+
+/* Takes one spread turn out of a group. */
+static void
+ce_turn_drop(
+	struct ce_group *group,
+	size_t index)
+{
+	ce_event_free(group->turns[index]);
+	memmove(&group->turns[index], &group->turns[index + 1], (group->turn_count - index - 1) * sizeof(*group->turns));
+	group->turn_count--;
 }
 
 /* Adds a changed turn, taking the event; it is released on failure. */
@@ -2051,6 +2166,7 @@ ce_change_one(
 	struct ce_time clock;
 	long found;
 	size_t i;
+	int spread;
 	int series;
 	int has;
 	int all_day;
@@ -2076,11 +2192,20 @@ ce_change_one(
 	if (name == NULL || name[0] == '\0')
 		return EINVAL;
 	found = ce_change_find(group, name);
+	spread = ce_group_spread(group);
 	if (found < 0) {
 		for (i = 0; i < group->gone_count; i++) {
 			if (strcmp(group->gone[i], name) == 0)
 				return ENOENT;
 		}
+	}
+	if (found < 0 && spread != 0) {
+		/* The turn the service spread becomes a changed turn. */
+		error = ce_change_turn(group, name);
+		if (error != 0)
+			return error;
+		found = (long)group->change_count - 1;
+	} else if (found < 0) {
 		has = ce_series_has(group, name, 1);
 		if (has == 0)
 			return ENOENT;
@@ -2113,6 +2238,42 @@ ce_change_one(
 	}
 
 	/* Succeeded: the turn is changed. */
+	return 0;
+}
+
+/* Makes a changed turn of a spread turn, which leaves the turns. */
+static int
+ce_change_turn(
+	struct ce_group *group,
+	const char *name)
+{
+	struct ce_event *change;
+	long turn;
+	int error;
+
+	turn = ce_turn_find(group, name);
+	if (turn < 0)
+		return ENOENT;
+
+	/* A copy of the turn, with the notes the master holds for it. */
+	error = ce_event_copy(group->turns[turn], &change);
+	if (error != 0)
+		return error;
+	error = ce_event_text(&change->notes, group->master->notes);
+	if (error != 0) {
+		ce_event_free(change);
+		return error;
+	}
+	change->marks |= group->master->marks & (CE_NOTES_RICH | CE_NOTES_CUT);
+	change->source = 0;
+
+	/* The change takes the place of the turn. */
+	error = ce_change_append(group, change);
+	if (error != 0)
+		return error;
+	ce_turn_drop(group, (size_t)turn);
+
+	/* Succeeded: the changed turn is the last change. */
 	return 0;
 }
 

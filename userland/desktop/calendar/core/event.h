@@ -166,7 +166,8 @@ struct ce_zone_set {
 
 /*
  * One series, or one event.  turns are what a service spread for itself; then
- * the rules are not used.  gone_source says which component of a file
+ * the rules are not used.  They are in the order given, and none has the name
+ * of a changed or removed turn.  gone_source says which component of a file
  * cancelled that turn; 0 is an EXDATE or none.
  */
 struct ce_group {
@@ -183,6 +184,7 @@ struct ce_group {
 	size_t change_count;
 	struct ce_event **turns;
 	size_t turn_count;
+	int spread;	/* the turns are what the service spread, also when none is left */
 	unsigned partly;
 	struct ce_zone_set *zones;
 	int memo;
@@ -199,6 +201,7 @@ struct ce_event *ce_event_new(void);
 int ce_event_copy(const struct ce_event *from, struct ce_event **event);
 void ce_event_free(struct ce_event *event);
 int ce_event_text(char **field, const char *text);
+int ce_event_follow(struct ce_event *turn, const struct ce_event *master);	/* ENOMEM */
 struct ce_group *ce_group_new(void);
 int ce_group_copy(const struct ce_group *from, struct ce_group **group);
 void ce_group_free(struct ce_group *group);

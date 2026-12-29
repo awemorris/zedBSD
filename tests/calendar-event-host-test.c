@@ -750,6 +750,7 @@ test_spread(
 	ce_ics_free(ics);
 	if (group == NULL)
 		exit(1);
+	group->spread = 1;
 	group->turns = calloc(TEST_SPREAD_MAX, sizeof(*group->turns));
 	if (group->turns == NULL)
 		exit(1);
@@ -1009,6 +1010,69 @@ test_turns(void)
 	CHECK(ce_group_remove(group, CE_REACH_ALL, NULL, &kept) == 0);
 	CHECK(kept == NULL);
 	ce_group_free(group);
+
+	/* The only turn left goes, or changes: nothing else comes back. */
+	current_case = "turns without a rule, the last";
+	group = test_spread(1);
+	free(group->rule_text[0]);
+	group->rule_text[0] = NULL;
+	group->rule_count = 0;
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270105T100000", &kept) == 0);
+	CHECK(kept != NULL);
+	test_spread_list(kept, "", "Standup", NULL, NULL);
+	ce_group_free(kept);
+	CHECK(test_spread_change(group, CE_REACH_ONE, "20270105T100000", "Once", &kept, &made) == 0);
+	test_spread_list(kept, "05", "Once", NULL, NULL);
+	ce_group_free(kept);
+	ce_group_free(group);
+}
+
+/* A spread turn takes from the master what the series says. */
+static void
+test_follow(void)
+{
+	struct ce_event *master;
+	struct ce_event *turn;
+	struct ce_time clock;
+	int all_day;
+
+	current_case = "follow";
+	master = ce_event_new();
+	turn = ce_event_new();
+	if (master == NULL || turn == NULL)
+		exit(1);
+	CHECK(ce_event_text(&master->title, "T") == 0);
+	CHECK(ce_event_text(&master->notes, "N") == 0);
+	CHECK(ce_event_text(&master->place, "P") == 0);
+	CHECK(ce_event_text(&master->link, "L") == 0);
+	master->can = CE_CAN_DELETE;
+	master->answer = CE_ANSWER_YES;
+	master->marks = CE_TELLS_DELETE;
+	master->alarms[0] = 5;
+	master->alarm_count = 1;
+	master->show = CE_SHOW_FREE;
+	CHECK(ce_name_read("20270112T100000", &clock, &all_day) == 0);
+	turn->start.clock = clock;
+	memcpy(turn->original, "20270112T100000", sizeof("20270112T100000"));
+
+	CHECK(ce_event_follow(turn, master) == 0);
+	CHECK(turn->title != NULL && strcmp(turn->title, "T") == 0);
+	CHECK(turn->place != NULL && strcmp(turn->place, "P") == 0);
+	CHECK(turn->link != NULL && strcmp(turn->link, "L") == 0);
+	CHECK(turn->notes == NULL);
+	CHECK(turn->can == CE_CAN_DELETE && turn->answer == CE_ANSWER_YES);
+	CHECK((turn->marks & CE_TELLS_DELETE) != 0U);
+	CHECK(turn->alarm_count == 1 && turn->alarms[0] == 5 && turn->show == CE_SHOW_FREE);
+	CHECK(memcmp(&turn->start.clock, &clock, sizeof(clock)) == 0);
+	CHECK(strcmp(turn->original, "20270112T100000") == 0);
+
+	/* What a turn says for itself stays. */
+	turn->can = CE_CAN_CHANGE;
+	CHECK(ce_event_follow(turn, master) == 0);
+	CHECK(turn->can == CE_CAN_CHANGE);
+
+	ce_event_free(master);
+	ce_event_free(turn);
 }
 
 int
@@ -1018,6 +1082,7 @@ main(void)
 	test_new();
 	test_until();
 	test_turns();
+	test_follow();
 	test_table();
 	printf("table: %u rows\n", rows);
 
