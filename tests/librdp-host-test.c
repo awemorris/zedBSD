@@ -93,6 +93,10 @@ static void test_server_dimension_bounds(void);
 static void test_security0_exact_bytes(void);
 static void test_client_description(void);
 static void test_resize_before_display_control(void);
+static void test_license_refusals(void);
+static void test_reactivation(void);
+static void test_dynvc_commands(void);
+static void test_fastpath_output(void);
 static void test_nla_negotiation_and_mcs(void);
 
 /*
@@ -133,6 +137,10 @@ main(
 	test_security0_exact_bytes();
 	test_client_description();
 	test_resize_before_display_control();
+	test_license_refusals();
+	test_reactivation();
+	test_dynvc_commands();
+	test_fastpath_output();
 	test_nla_negotiation_and_mcs();
 	printf("librdp-host-test: all tests passed\n");
 
@@ -997,6 +1005,313 @@ feed_error_info(
 	rdp_buf_free(&io);
 }
 
+/* A client that sent its logon to a server that holds the answer. */
+struct scripted {
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_client *c;
+	struct rdp_server *s;
+};
+
+/* Connects a scripted client up to the licensing stage. */
+static void
+scripted_open(
+	struct scripted *x)
+{
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client_config ccfg;
+
+	memset(x, 0, sizeof(*x));
+	x->sp.hold_auth = 1;
+	rdp_buf_init(&x->cp.tx);
+	rdp_buf_init(&x->sp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_resize = peer_on_resize;
+	ccb.on_disconnect = peer_on_disconnect;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	x->s = rdp_server_create(&scb, &x->sp, NULL);
+	assert(x->s != NULL);
+	x->sp.srv_handle = x->s;
+	x->c = rdp_client_create(&ccb, &x->cp);
+	assert(x->c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	assert(rdp_client_connect(x->c, &ccfg) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+	assert(rdp_server_tls_established(x->s) == RDP_OK);
+	assert(rdp_client_tls_established(x->c) == RDP_OK);
+	pump_loopback(x->c, &x->cp, x->s, &x->sp, 0);
+	assert(rdp_client_credentials_sent(x->c) == 1);
+	rdp_buf_clear(&x->cp.tx);
+}
+
+/* Releases a scripted client. */
+static void
+scripted_close(
+	struct scripted *x)
+{
+	rdp_client_destroy(x->c);
+	rdp_server_destroy(x->s);
+	rdp_buf_free(&x->cp.tx);
+	rdp_buf_free(&x->sp.tx);
+}
+
+/* Hands the client bytes of the I/O channel and returns what the feed said. */
+static int
+feed_io_result(
+	struct rdp_client *c,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL,
+					    data, len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(c, tpkt.data, tpkt.len);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	return error;
+}
+
+/* Hands a scripted client a Demand Active of a size. */
+static void
+feed_demand_active(
+	struct rdp_client *c,
+	uint32_t width,
+	uint32_t height)
+{
+	struct rdp_buf io;
+
+	rdp_buf_init(&io);
+	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, width, height, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	feed_io(c, &io);
+	rdp_buf_free(&io);
+}
+
+/* Hands a scripted client a Font Map. */
+static void
+feed_font_map(
+	struct rdp_client *c)
+{
+	struct rdp_buf io;
+
+	rdp_buf_init(&io);
+	assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	feed_io(c, &io);
+	rdp_buf_free(&io);
+}
+
+/* The license PDUs that end the connection, and their reported codes. */
+static void
+test_license_refusals(void)
+{
+	/* An alert of ERR_NO_LICENSE (2), and a license request (0x01). */
+	static const uint8_t no_license[] = {
+		0x80, 0, 0, 0, 0xFF, 3, 16, 0, 2, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0
+	};
+	static const uint8_t request[] = { 0x80, 0, 0, 0, 0x01, 3, 8, 0, 0, 0, 0, 0 };
+	struct rdp_failure failure;
+	struct scripted x;
+
+	scripted_open(&x);
+	assert(feed_io_result(x.c, no_license, sizeof(no_license)) == RDP_ERR_UNSUPPORTED);
+	rdp_client_failure(x.c, &failure);
+	assert(failure.kind == RDP_FAIL_LICENSE && failure.code == 2U);
+	scripted_close(&x);
+
+	scripted_open(&x);
+	assert(feed_io_result(x.c, request, sizeof(request)) == RDP_ERR_UNSUPPORTED);
+	rdp_client_failure(x.c, &failure);
+	assert(failure.kind == RDP_FAIL_LICENSE && failure.code == 0x10001U);
+	scripted_close(&x);
+}
+
+/*
+ * A server without licensing, then a deactivation and a reactivation with a
+ * new size, then PDUs that are ignored and a redirection that ends.
+ */
+static void
+test_reactivation(void)
+{
+	/* Deactivate All; a data PDU of an unknown type; a broken one; a compressed Set Error Info; a redirection. */
+	static const uint8_t deactivate[] = { 13, 0, 0x16, 0, 0xEA, 3, 0xEA, 3, 1, 0, 1, 0, 0 };
+	static const uint8_t unknown[] = {
+		18, 0, 0x17, 0, 0xEA, 3, 0xEA, 3, 1, 0, 0, 1, 4, 0, 0x7E, 0, 0, 0
+	};
+	static const uint8_t broken[] = { 99, 0, 0x17, 0, 0xEA, 3 };
+	static const uint8_t compressed[] = {
+		22, 0, 0x17, 0, 0xEA, 3, 0xEA, 3, 1, 0, 0, 1, 4, 0, 0x2F, 0x21, 0, 0, 5, 0, 0, 0
+	};
+	static const uint8_t redirect[] = { 8, 0, 0x1A, 0, 0xEA, 3, 0, 0 };
+	struct rdp_failure failure;
+	struct scripted x;
+	size_t sent;
+
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	assert(x.cp.tx.len > 0U);
+	feed_font_map(x.c);
+	assert(x.cp.connected == 1);
+	assert(rdp_client_is_connected(x.c) == 1 && rdp_client_is_ready(x.c) == 1);
+
+	assert(feed_io_result(x.c, deactivate, sizeof(deactivate)) == RDP_OK);
+	assert(rdp_client_is_connected(x.c) == 1 && rdp_client_is_ready(x.c) == 0);
+	sent = x.cp.tx.len;
+	assert(rdp_client_send_key(x.c, 0x1EU, 0U) == RDP_ERR_STATE);
+	assert(rdp_client_request_resize(x.c, 1600U, 900U) == RDP_OK);
+	assert(x.cp.tx.len == sent);
+
+	x.cp.connected = 0;
+	feed_demand_active(x.c, 1600U, 900U);
+	assert(rdp_client_is_ready(x.c) == 0);
+	assert(x.cp.resize_called == 0);
+	feed_font_map(x.c);
+	assert(rdp_client_is_ready(x.c) == 1);
+	assert(x.cp.connected == 0);
+	assert(x.cp.resize_called == 1);
+	assert(x.cp.resize_w == 1600U && x.cp.resize_h == 900U);
+
+	assert(feed_io_result(x.c, unknown, sizeof(unknown)) == RDP_OK);
+	assert(feed_io_result(x.c, broken, sizeof(broken)) == RDP_OK);
+	assert(feed_io_result(x.c, compressed, sizeof(compressed)) == RDP_OK);
+	assert(x.cp.disconnected == 0);
+	assert(rdp_client_is_ready(x.c) == 1);
+
+	assert(feed_io_result(x.c, redirect, sizeof(redirect)) == RDP_ERR_UNSUPPORTED);
+	rdp_client_failure(x.c, &failure);
+	assert(failure.kind == RDP_FAIL_PROTOCOL && failure.code == 0xAU);
+	assert(rdp_client_is_connected(x.c) == 0);
+	scripted_close(&x);
+}
+
+/* Hands the client a DRDYNVC PDU and returns its answer, *length 0 for none. */
+static const uint8_t *
+feed_dynvc(
+	struct scripted *x,
+	const uint8_t *data,
+	size_t len,
+	size_t *length)
+{
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, data, len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_DRDYNVC_CHANNEL,
+					    vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	rdp_buf_clear(&x->cp.tx);
+	assert(rdp_client_feed(x->c, tpkt.data, tpkt.len) == RDP_OK);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+
+	/* TPKT, X.224 DT, SendDataRequest with a one-byte length, the VC header. */
+	*length = 0U;
+	if (x->cp.tx.len == 0U)
+		return NULL;
+	assert(x->cp.tx.len >= 22U && x->cp.tx.data[13] < 0x80U);
+	*length = x->cp.tx.len - 22U;
+	return x->cp.tx.data + 22U;
+}
+
+/* The dynamic channel commands a Windows server sends. */
+static void
+test_dynvc_commands(void)
+{
+	static const uint8_t caps_one[] = { 0x50, 0, 1, 0 };
+	static const uint8_t caps_two[] = { 0x50, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const uint8_t caps_three[] = { 0x50, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	static const uint8_t create_abc[] = { 0x10, 7, 'a', 'b', 'c', 0 };
+	static const uint8_t refused[] = { 0x10, 7, 0x05, 0x40, 0x00, 0x80 };
+	static const uint8_t create_disp[] = "\x10\x02" RDP_DYNVC_NAME_DISP;
+	static const uint8_t accepted[] = { 0x10, 2, 0, 0, 0, 0 };
+	static const uint8_t close_disp[] = { 0x40, 2 };
+	static const uint8_t close_other[] = { 0x40, 9 };
+	static const uint8_t compressed[] = { 0x70, 2, 0xAA };
+	static const uint8_t soft_sync[] = { 0x80, 0, 4, 0, 0, 0 };
+	const uint8_t *answer;
+	struct scripted x;
+	size_t length;
+
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+
+	/* The capabilities answer is four bytes, of the server's version up to 2. */
+	answer = feed_dynvc(&x, caps_one, sizeof(caps_one), &length);
+	assert(length == 4U && memcmp(answer, "\x50\x00\x01\x00", 4U) == 0);
+	answer = feed_dynvc(&x, caps_two, sizeof(caps_two), &length);
+	assert(length == 4U && memcmp(answer, "\x50\x00\x02\x00", 4U) == 0);
+	answer = feed_dynvc(&x, caps_three, sizeof(caps_three), &length);
+	assert(length == 4U && memcmp(answer, "\x50\x00\x02\x00", 4U) == 0);
+
+	/* A name of three characters is a request like any other, turned down. */
+	answer = feed_dynvc(&x, create_abc, sizeof(create_abc), &length);
+	assert(length == sizeof(refused) && memcmp(answer, refused, sizeof(refused)) == 0);
+
+	answer = feed_dynvc(&x, create_disp, sizeof(create_disp), &length);
+	assert(length == sizeof(accepted) && memcmp(answer, accepted, sizeof(accepted)) == 0);
+
+	(void)feed_dynvc(&x, compressed, sizeof(compressed), &length);
+	assert(length == 0U);
+	(void)feed_dynvc(&x, soft_sync, sizeof(soft_sync), &length);
+	assert(length == 0U);
+	(void)feed_dynvc(&x, close_other, sizeof(close_other), &length);
+	assert(length == 0U);
+	answer = feed_dynvc(&x, close_disp, sizeof(close_disp), &length);
+	assert(length == sizeof(close_disp) && memcmp(answer, close_disp, sizeof(close_disp)) == 0);
+	(void)feed_dynvc(&x, close_disp, sizeof(close_disp), &length);
+	assert(length == 0U);
+	scripted_close(&x);
+}
+
+/*
+ * Fast-Path output of a server has no event count: its header's other bits are
+ * not read, and the length has one or two bytes, fed one byte at a time.
+ */
+static void
+test_fastpath_output(void)
+{
+	static const uint8_t output[] = {
+		0x00, 0x02,			/* Empty, one length byte. */
+		0x80, 0x80, 0x03,		/* Empty, two length bytes. */
+		0x80, 0x05, 1, 2, 3,
+		0x40, 0x80, 0x05, 1, 2
+	};
+	struct scripted x;
+	size_t at;
+
+	scripted_open(&x);
+	feed_demand_active(x.c, 1280U, 720U);
+	feed_font_map(x.c);
+	for (at = 0U; at < sizeof(output); at++)
+		assert(rdp_client_feed(x.c, output + at, 1U) == RDP_OK);
+
+	/* The stream is still in step. */
+	feed_error_info(x.c, 5U);
+	assert(x.cp.disconnected == 1 && x.cp.disconnect_err == 5U);
+	scripted_close(&x);
+}
+
 /* Tests that error info 0 changes nothing and another number ends the session. */
 static void
 test_error_info(void)
@@ -1803,7 +2118,7 @@ test_security0_exact_bytes(void)
 {
 	uint64_t server_hash;
 	size_t at;
-	static const uint8_t golden[1566] = {
+	static const uint8_t golden[1558] = {
 		0x03U, 0x00U, 0x00U, 0x13U, 0x0EU, 0xE0U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x08U, 0x00U, 0x01U,
 		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U, 0x81U, 0x02U, 0xF0U, 0x80U, 0x7FU, 0x65U, 0x82U, 0x01U, 0x75U, 0x04U,
 		0x01U, 0x01U, 0x04U, 0x01U, 0x01U, 0x01U, 0x01U, 0xFFU, 0x30U, 0x1AU, 0x02U, 0x01U, 0x22U, 0x02U, 0x01U, 0x02U,
@@ -1885,23 +2200,23 @@ test_security0_exact_bytes(void)
 		0x00U, 0x01U, 0x0CU, 0x00U, 0x14U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
 		0x03U, 0x00U, 0x00U, 0x28U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U, 0x1AU, 0x1AU, 0x00U,
 		0x17U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U, 0x00U, 0x01U, 0x0CU, 0x00U, 0x27U, 0x00U, 0x00U, 0x00U,
-		0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x32U, 0x00U, 0x03U, 0x00U, 0x00U, 0x22U, 0x02U, 0xF0U, 0x80U, 0x64U,
-		0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x14U, 0x0CU, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x50U, 0x00U,
-		0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU, 0x02U, 0xF0U,
-		0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x0EU, 0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U,
-		0x10U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x46U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U,
-		0x03U, 0xECU, 0x70U, 0x38U, 0x30U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x30U, 0x01U, 0x12U, 0x00U,
-		0x00U, 0x00U, 0x2EU, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x06U, 0x0AU, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U,
-		0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x0AU, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U,
-		0x05U, 0x01U, 0x08U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x11U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU,
-		0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x0EU, 0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
-		0x00U, 0x00U, 0x10U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x04U, 0x00U, 0x1EU, 0x04U, 0x09U, 0x20U, 0x00U,
-		0x08U, 0x64U, 0x00U, 0xC8U, 0x00U, 0x03U, 0x00U, 0x00U, 0x50U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U,
-		0xECU, 0x70U, 0x42U, 0x3AU, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x30U, 0x02U, 0x02U, 0x00U, 0x00U,
-		0x00U, 0x38U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U,
-		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U, 0x07U, 0x00U, 0x00U, 0x38U, 0x04U, 0x00U,
-		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U,
-		0x00U, 0x64U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x09U, 0x02U, 0xF0U, 0x80U, 0x21U, 0x80U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x32U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1AU, 0x02U, 0xF0U, 0x80U, 0x64U,
+		0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x0CU, 0x04U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x50U, 0x00U,
+		0x02U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x0EU,
+		0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x10U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
+		0x00U, 0x46U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x38U, 0x30U, 0x00U, 0x00U, 0x00U,
+		0x03U, 0x00U, 0x00U, 0x00U, 0x30U, 0x01U, 0x12U, 0x00U, 0x00U, 0x00U, 0x2EU, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
+		0x00U, 0x06U, 0x0AU, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x0AU, 0x00U,
+		0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x05U, 0x01U, 0x08U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U,
+		0x11U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU,
+		0x70U, 0x0EU, 0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x10U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x04U, 0x04U, 0x00U, 0x1EU, 0x04U, 0x09U, 0x20U, 0x00U, 0x08U, 0x64U, 0x00U, 0xC8U, 0x00U, 0x03U, 0x00U, 0x00U,
+		0x50U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x42U, 0x3AU, 0x00U, 0x00U, 0x00U, 0x03U,
+		0x00U, 0x00U, 0x00U, 0x30U, 0x02U, 0x02U, 0x00U, 0x00U, 0x00U, 0x38U, 0x00U, 0x00U, 0x00U, 0x28U, 0x00U, 0x00U,
+		0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x80U, 0x07U, 0x00U, 0x00U, 0x38U, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U,
+		0x09U, 0x02U, 0xF0U, 0x80U, 0x21U, 0x80U,
 	};
 	struct sec0_peer cp;
 	struct sec0_peer sp;

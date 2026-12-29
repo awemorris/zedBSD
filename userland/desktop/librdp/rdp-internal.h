@@ -49,6 +49,22 @@
 /* The share channel assumed when the server names none. */
 #define RDP_SHARE_SERVER_CHANNEL	0x03EAU
 
+/* The most capability sets an Active PDU may carry. */
+#define RDP_MAX_CAPSETS		64U
+
+/* The most reactivations in a minute before the server is given up. */
+#define RDP_MAX_REACTIVATIONS	60U
+
+/* The total length of a flow PDU, which carries no Share Control Header. */
+#define RDP_SHARE_FLOW_PDU	0x8000U
+
+/* The side that receives a dynamic channel message: Create differs between them. */
+#define RDP_DYNVC_AT_CLIENT	0
+#define RDP_DYNVC_AT_SERVER	1
+
+/* The CreationStatus that turns a dynamic channel down. */
+#define RDP_DYNVC_CREATE_REFUSED	0x80004005U
+
 #define RDP_MCS_USER_BASE	1001U
 #define RDP_MCS_IO_CHANNEL	1003U
 #define RDP_MCS_DRDYNVC_CHANNEL	1004U
@@ -95,6 +111,10 @@
 #define RDP_PDUTYPE_CONFIRMACTIVE	0x0013U
 #define RDP_PDUTYPE_DEACTIVATEALL	0x0016U
 #define RDP_PDUTYPE_DATAPDU		0x0017U
+
+/* The type bits of a pduType, and the redirection's type among them. */
+#define RDP_PDUTYPE_MASK		0x000FU
+#define RDP_PDUTYPE_REDIRECT		0x000AU
 
 /* Share Data PDU2 types. */
 #define RDP_PDUTYPE2_CONTROL		0x14U
@@ -253,6 +273,7 @@ enum rdp_client_state {
 	RDP_CLI_WAIT_DEMAND_ACTIVE,
 	RDP_CLI_WAIT_FINALIZE,
 	RDP_CLI_CONNECTED,
+	RDP_CLI_WAIT_REACTIVATE,	/* Deactivated; a new Demand Active is due. */
 	RDP_CLI_DISCONNECTED
 };
 
@@ -338,8 +359,11 @@ int rdp_read_bytes(struct rdp_reader *r, const uint8_t **out, size_t len);
 int rdp_skip_bytes(struct rdp_reader *r, size_t len);
 
 /* TPKT, X.224, and Fast-Path framing (tpkt.c). */
+/* The server's side reads Fast-Path input; the client's reads Fast-Path output. */
 int rdp_stream_next_packet(struct rdp_buf *rx, struct rdp_packet *pkt,
 			   size_t *consumed);
+int rdp_stream_next_from_server(struct rdp_buf *rx, struct rdp_packet *pkt,
+				size_t *consumed);
 int rdp_tpkt_wrap(struct rdp_buf *out, const uint8_t *payload, size_t len);
 int rdp_x224_encode_cr(struct rdp_buf *out, uint32_t requested_protocols);
 int rdp_x224_encode_cc(struct rdp_buf *out, uint32_t selected_protocol);
@@ -385,7 +409,8 @@ int rdp_sec_encode_info_pkt(struct rdp_buf *out, const struct rdp_client_config 
 int rdp_sec_decode_info_pkt(const uint8_t *data, size_t len,
 			    struct rdp_sec_info *info);
 int rdp_sec_encode_license_valid(struct rdp_buf *out);
-int rdp_sec_decode_license_valid(const uint8_t *data, size_t len);
+int rdp_sec_license_packet(const uint8_t *data, size_t len);
+int rdp_sec_decode_license(const uint8_t *data, size_t len, uint32_t *code);
 int rdp_sec_encode_demand_active(struct rdp_buf *out, uint32_t share_id,
 				 uint32_t width, uint32_t height,
 				 uint16_t server_channel);
@@ -424,6 +449,7 @@ int rdp_vc_send_chunked(int (*send_mcs)(void *ctx, const uint8_t *chunk,
 					size_t chunk_len),
 			void *ctx, const uint8_t *msg, size_t msg_len);
 int rdp_dynvc_encode_caps(struct rdp_buf *out, uint16_t version);
+int rdp_dynvc_encode_caps_response(struct rdp_buf *out, uint16_t version);
 int rdp_dynvc_encode_create_req(struct rdp_buf *out, uint32_t channel_id,
 				const char *name);
 int rdp_dynvc_encode_create_rsp(struct rdp_buf *out, uint32_t channel_id,
@@ -434,7 +460,7 @@ int rdp_dynvc_encode_data_first(struct rdp_buf *out, uint32_t channel_id,
 				uint32_t total_len, const uint8_t *payload,
 				size_t len);
 int rdp_dynvc_encode_close_req(struct rdp_buf *out, uint32_t channel_id);
-int rdp_dynvc_decode(const uint8_t *data, size_t len,
+int rdp_dynvc_decode(const uint8_t *data, size_t len, int receiver,
 		     struct rdp_dynvc_msg *msg);
 int rdp_dynvc_stream_feed(struct rdp_dynvc_stream *stream,
 			  const struct rdp_dynvc_msg *msg,

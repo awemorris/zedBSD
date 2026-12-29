@@ -318,12 +318,46 @@ rdp_sec_encode_license_valid(
 }
 
 /*
- * Validates a LICENSE_ERROR_ALERT PDU from the server.
+ * Tells whether a PDU of the I/O channel is a licensing PDU.
+ *
+ * A licensing PDU starts with a security header that has SEC_LICENSE_PKT.  A
+ * Share PDU starts with its total length and its type, whose protocol version
+ * makes the second word 0x001X, which no security header's high word is; so
+ * a Share PDU whose length happens to have that bit is not taken for one.
  */
 int
-rdp_sec_decode_license_valid(
+rdp_sec_license_packet(
 	const uint8_t *data,
 	size_t len)
+{
+	uint16_t flags;
+	uint16_t second;
+
+	if (len < 4U)
+		return 0;
+	flags = (uint16_t)(data[0] | (data[1] << 8));
+	second = (uint16_t)(data[2] | (data[3] << 8));
+	if ((flags & RDP_SEC_LICENSE_PKT) == 0U)
+		return 0;
+	if ((second & 0xFFF0U) == 0x0010U)
+		return 0;
+
+	/* Succeeded: a licensing PDU. */
+	return 1;
+}
+
+/*
+ * Reads a licensing PDU from the server.
+ *
+ * RDP_OK means the server asks for no license (STATUS_VALID_CLIENT).
+ * RDP_ERR_UNSUPPORTED means it asks for one or refuses, with *code taking the
+ * error of its alert, or 0x10000 plus the message type of a license exchange.
+ */
+int
+rdp_sec_decode_license(
+	const uint8_t *data,
+	size_t len,
+	uint32_t *code)
 {
 	struct rdp_reader r;
 	uint16_t sec_flags;
@@ -332,9 +366,11 @@ rdp_sec_decode_license_valid(
 	uint8_t preamble_flags;
 	uint16_t msg_size;
 	uint32_t err_code;
+	uint32_t transition;
 	int error;
 
 	/* Initializes the reader and checks SEC_LICENSE_PKT. */
+	*code = 0U;
 	rdp_reader_init(&r, data, len);
 	error = rdp_read_u16_le(&r, &sec_flags);
 	if (error != RDP_OK)
@@ -347,7 +383,7 @@ rdp_sec_decode_license_valid(
 	if ((sec_flags & RDP_SEC_LICENSE_PKT) == 0U)
 		return RDP_ERR_PROTO;
 
-	/* Reads LICENSE_PREAMBLE and verifies ERROR_ALERT + STATUS_VALID_CLIENT. */
+	/* Reads LICENSE_PREAMBLE. */
 	error = rdp_read_u8(&r, &msg_type);
 	if (error != RDP_OK)
 		return error;
@@ -360,13 +396,28 @@ rdp_sec_decode_license_valid(
 
 	UNUSED_PARAMETER(preamble_flags);
 	UNUSED_PARAMETER(msg_size);
+
+	/* A license request or challenge means a license is needed. */
+	if (msg_type >= 0x01U && msg_type <= 0x04U) {
+		*code = 0x10000U | msg_type;
+		return RDP_ERR_UNSUPPORTED;
+	}
 	if (msg_type != 0xFFU)
 		return RDP_ERR_PROTO;
+
+	/* The error alert: the server's error and what it asks of the state. */
 	error = rdp_read_u32_le(&r, &err_code);
 	if (error != RDP_OK)
 		return error;
-	if (err_code != 7U)
-		return RDP_ERR_PROTO;
+	error = rdp_read_u32_le(&r, &transition);
+	if (error != RDP_OK)
+		return error;
+
+	UNUSED_PARAMETER(transition);
+	if (err_code != 7U) {
+		*code = err_code;
+		return RDP_ERR_UNSUPPORTED;
+	}
 
 	/* Succeeded: server granted valid client license status. */
 	return RDP_OK;
@@ -664,6 +715,10 @@ rdp_sec_decode_active_pdu(
 		return error;
 
 	UNUSED_PARAMETER(pad);
+
+	/* A peer sends a few dozen sets at most. */
+	if (num_caps > RDP_MAX_CAPSETS)
+		return RDP_ERR_PROTO;
 
 	/* Scans capability sets for Bitmap dimensions and MultifragmentUpdate. */
 	for (i = 0; i < num_caps; i++) {

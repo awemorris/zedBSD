@@ -56,6 +56,9 @@
 #ifndef RDP_SEND_TIMEOUT_MS
 #define RDP_SEND_TIMEOUT_MS	5000
 #endif
+#ifndef RDP_REACTIVATE_TIMEOUT_MS
+#define RDP_REACTIVATE_TIMEOUT_MS	30000
+#endif
 
 /* The longest the thread sleeps before it looks at its inputs again. */
 #define RDP_POLL_MS		200
@@ -129,12 +132,14 @@ struct rdp_app_session {
 	int connected;			/* Under lock: the desktop arrived. */
 	int64_t deadline;		/* The thread's: when this step is too late, or 0. */
 	int logon_sent;			/* The thread's: the logon's time limit runs. */
+	int reactivating;		/* The thread's: the reactivation's time limit runs. */
 };
 
 static void rdp_thread_entry(void *arg);
 static void session_run(struct rdp_app_session *s);
 static void session_receive(struct rdp_app_session *s);
 static void session_feed_failed(struct rdp_app_session *s, int feed_error);
+static void session_watch_reactivation(struct rdp_app_session *s);
 static void session_closed(struct rdp_app_session *s, uint32_t error_info);
 static void session_end(struct rdp_app_session *s, enum rdp_end_reason reason, uint32_t error_info, const char *fingerprint);
 static int session_stopped(struct rdp_app_session *s);
@@ -644,10 +649,40 @@ session_receive(
 			return;
 		}
 
+		session_watch_reactivation(s);
+
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
 		if (sent != 0 && s->logon_sent == 0)
 			s->logon_sent = 1;
+	}
+}
+
+/*
+ * Gives a server that deactivated the session a time limit to activate it
+ * again, and takes the limit away once it has.
+ */
+static void
+session_watch_reactivation(
+	struct rdp_app_session *s)
+{
+	int connected;
+	int ready;
+
+	connected = rdp_client_is_connected(s->client);
+	if (connected == 0)
+		return;
+	ready = rdp_client_is_ready(s->client);
+	if (ready != 0) {
+		if (s->reactivating != 0) {
+			s->reactivating = 0;
+			s->deadline = 0;
+		}
+		return;
+	}
+	if (s->reactivating == 0) {
+		s->reactivating = 1;
+		s->deadline = session_now() + RDP_REACTIVATE_TIMEOUT_MS;
 	}
 }
 

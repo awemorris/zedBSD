@@ -20,6 +20,12 @@
 #define DYNVC_CMD_DATA			0x03U
 #define DYNVC_CMD_CLOSE			0x04U
 #define DYNVC_CMD_CAPS			0x05U
+#define DYNVC_CMD_DATA_FIRST_COMPRESSED	0x06U
+#define DYNVC_CMD_DATA_COMPRESSED	0x07U
+#define DYNVC_CMD_SOFT_SYNC		0x08U
+
+/* The longest channel name taken; the names used are shorter. */
+#define DYNVC_NAME_MAX			64U
 
 static int append_var_uint(struct rdp_buf *buf, uint32_t val, uint8_t *out_cbid);
 static int read_var_uint(struct rdp_reader *r, uint8_t cbid, uint32_t *out);
@@ -173,6 +179,26 @@ rdp_dynvc_encode_caps(
 	if (error != RDP_OK)
 		return error;
 	return rdp_buf_append_zeros(out, 8U);
+}
+
+/*
+ * Encodes the 4-byte DYNVC_CAPS_RSP PDU of a client, naming the version used.
+ */
+int
+rdp_dynvc_encode_caps_response(
+	struct rdp_buf *out,
+	uint16_t version)
+{
+	int error;
+
+	/* Cmd=5 (DYNVC_CAPS), pad, and the version. */
+	error = rdp_buf_append_u8(out, (uint8_t)(DYNVC_CMD_CAPS << 4));
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u8(out, 0U);
+	if (error != RDP_OK)
+		return error;
+	return rdp_buf_append_u16_le(out, version);
 }
 
 /*
@@ -372,12 +398,18 @@ fail:
 }
 
 /*
- * Decodes a DRDYNVC PDU into msg.
+ * Decodes a DRDYNVC PDU into msg, as received by receiver
+ * (RDP_DYNVC_AT_CLIENT or RDP_DYNVC_AT_SERVER).
+ *
+ * A Create at the client asks for a channel by name; a name too long to be a
+ * known one is left empty.  At the server it answers, with a status.  The
+ * client is given compressed data and Soft-Sync by their command alone.
  */
 int
 rdp_dynvc_decode(
 	const uint8_t *data,
 	size_t len,
+	int receiver,
 	struct rdp_dynvc_msg *msg)
 {
 	struct rdp_reader r;
@@ -386,7 +418,8 @@ rdp_dynvc_decode(
 	uint8_t sp;
 	uint8_t pad;
 	size_t rem;
-	size_t copy_len;
+	size_t name_len;
+	const uint8_t *end;
 	int error;
 
 	/* Clears output and reads the 1-byte DRDYNVC header. */
@@ -408,19 +441,28 @@ rdp_dynvc_decode(
 		UNUSED_PARAMETER(pad);
 		return rdp_read_u16_le(&r, &msg->version);
 	}
+	if (receiver == RDP_DYNVC_AT_CLIENT &&
+	    (msg->cmd == DYNVC_CMD_DATA_FIRST_COMPRESSED ||
+	     msg->cmd == DYNVC_CMD_DATA_COMPRESSED ||
+	     msg->cmd == DYNVC_CMD_SOFT_SYNC))
+		return RDP_OK;
 	error = read_var_uint(&r, cbid, &msg->channel_id);
 	if (error != RDP_OK)
 		return error;
 	if (msg->cmd == DYNVC_CMD_CREATE) {
-		rem = rdp_reader_rem(&r);
-		if (rem == 4U) {
+		if (receiver == RDP_DYNVC_AT_SERVER)
 			return rdp_read_u32_le(&r, &msg->creation_status);
-		}
-		copy_len = rem;
-		if (copy_len >= sizeof(msg->channel_name))
-			copy_len = sizeof(msg->channel_name) - 1U;
-		memcpy(msg->channel_name, r.data + r.pos, copy_len);
-		msg->channel_name[copy_len] = '\0';
+
+		/* The name ends with a NUL inside the message. */
+		rem = rdp_reader_rem(&r);
+		end = memchr(r.data + r.pos, '\0', rem);
+		if (end == NULL)
+			return RDP_ERR_PROTO;
+		name_len = (size_t)(end - (r.data + r.pos));
+		if (name_len == 0U)
+			return RDP_ERR_PROTO;
+		if (name_len <= DYNVC_NAME_MAX)
+			memcpy(msg->channel_name, r.data + r.pos, name_len);
 		return RDP_OK;
 	} else if (msg->cmd == DYNVC_CMD_DATA_FIRST) {
 		error = read_var_uint(&r, sp, &msg->total_len);
