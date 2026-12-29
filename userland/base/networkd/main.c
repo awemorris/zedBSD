@@ -683,7 +683,7 @@ static void send_wired_observation(int, const struct networkd_request *);
 static void handle_wifi_request(int, struct networkd_request *,
 	const struct kern_peercred *);
 static int wifi_request_list(struct networkd_wifi_request *);
-static int wifi_enable_for_uid(struct networkd_wifi_request *, uid_t);
+static int wifi_enable_for_uid(struct networkd_wifi_request *, uid_t, int);
 static int wifi_request_enable(struct networkd_wifi_request *, const struct kern_peercred *);
 static int wifi_request_stop(struct networkd_wifi_request *, int);
 static int wifi_request_connect(struct networkd_wifi_request *, const struct networkd_request *, const struct kern_peercred *);
@@ -6128,13 +6128,15 @@ wifi_request_list(
 static int
 wifi_enable_for_uid(
 	struct networkd_wifi_request *work,
-	uid_t owner_uid)
+	uid_t owner_uid,
+	int paused)
 {
 	int loaded;
 	int enumerated;
 	int matched;
 	int usable;
 	int taken;
+	int resumed;
 	int prepared;
 
 	if (wifi_disable_pending) {
@@ -6170,8 +6172,21 @@ wifi_enable_for_uid(
 	if (taken != 0)
 		return -1;
 
-	/* RF association belongs to scheduled work, never to enable dispatch. */
-	schedule_automatic_work(0U);
+	/* Either restores a manual-disconnect pause or starts automatic discovery. */
+	if (paused) {
+		work->stage = "pause Wi-Fi policy";
+		resumed = networkd_managed_wlan_resume(&managed_wlan,
+						       NETWORKD_WLAN_MANUAL_DISCONNECTED);
+		if (resumed != 0)
+			return -1;
+		automatic_retry_at = 0U;
+		save_runtime_wifi();
+	} else {
+		/* RF association belongs to scheduled work, never to enable dispatch. */
+		schedule_automatic_work(0U);
+	}
+
+	/* Brings radios up; a failure here leaves the policy and any pause intact. */
 	prepared = wifi_request_prepare(work);
 	if (prepared != 0)
 		return -1;
@@ -6189,7 +6204,7 @@ wifi_request_enable(
 	int enabled;
 
 	/* Enables the policy for the requesting peer's effective UID. */
-	enabled = wifi_enable_for_uid(work, peer->euid);
+	enabled = wifi_enable_for_uid(work, peer->euid, 0);
 	if (enabled != 0)
 		return -1;
 
@@ -6241,18 +6256,28 @@ save_runtime_wifi(
 {
 	struct networkd_wifi_state state;
 	size_t index;
+	int search_due;
 	int saved_errno;
 	int wrote;
 
 	/* Preserves the caller's errno across state-file I/O. */
 	saved_errno = errno;
 
-	/* Captures enabled intent, owner UID, and open login sessions. */
+	/* Captures enabled intent, owner UID, pause state, and open login sessions. */
 	networkd_wifi_state_init(&state);
 	if (managed_wlan.state != NETWORKD_WLAN_DISABLED &&
 	    managed_wlan.owner_valid) {
+		search_due = 0;
+		if (sleep_resume_due &&
+		    sleep_resume_pending == NETWORKD_SLEEP_RESUME_SEARCH)
+			search_due = 1;
 		state.enabled = 1;
 		state.owner_uid = managed_wlan.owner_uid;
+		state.paused = networkd_wifi_state_is_paused(managed_wlan.state,
+							     managed_wlan.retire_target,
+							     (int)sleep_state.asleep,
+							     sleep_state.recorded,
+							     search_due);
 	}
 	for (index = 0U;
 	     index < wifi_session_count &&
@@ -6380,7 +6405,7 @@ restore_runtime_wifi(
 	memset(&work, 0, sizeof(work));
 	work.stage = "restore Wi-Fi policy";
 	wifi_work_begin(NETWORKD_OP_WIFI_ENABLE, 0);
-	enabled = wifi_enable_for_uid(&work, plan.owner_uid);
+	enabled = wifi_enable_for_uid(&work, plan.owner_uid, plan.paused);
 	wifi_work_end();
 	if (enabled != 0) {
 		saved = errno != 0 ? errno : EIO;
@@ -6388,6 +6413,9 @@ restore_runtime_wifi(
 			(unsigned long)plan.owner_uid,
 			work.stage,
 			strerror(saved));
+	} else if (plan.paused) {
+		fprintf(stderr, "networkd: Wi-Fi policy restored for uid %lu after a restart; automatic joining stays paused\n",
+			(unsigned long)plan.owner_uid);
 	} else {
 		fprintf(stderr, "networkd: Wi-Fi policy restored for uid %lu after a restart\n",
 			(unsigned long)plan.owner_uid);
@@ -6402,6 +6430,9 @@ wifi_request_stop(
 	struct networkd_wifi_request *work,
 	int disable)
 {
+	int retired;
+	int prepared;
+
 	if (!disable && wifi_disable_pending) {
 		errno = EBUSY;
 		return -1;
@@ -6414,13 +6445,29 @@ wifi_request_stop(
 	automatic_backoff_reset();
 	work->stage = "retire Wi-Fi connection";
 	automatic_candidate_skip = 0U;
-	if (managed_wlan.owner_valid &&
-	    retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1) != 0)
-		return disable ? wifi_disable_defer() : -1;
+	if (managed_wlan.owner_valid) {
+		retired = retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1);
+		if (retired != 0) {
+			if (disable)
+				return wifi_disable_defer();
+			save_runtime_wifi();
+			return -1;
+		}
+	}
+
+	/* Leaves a disabled policy untouched on a plain disconnect. */
 	if (!disable && managed_wlan.state == NETWORKD_WLAN_DISABLED)
 		return 0;
-	if (!disable)
-		return wifi_request_prepare(work);
+
+	/* Persists the manual-disconnect pause before preparing radios. */
+	if (!disable) {
+		save_runtime_wifi();
+		prepared = wifi_request_prepare(work);
+		if (prepared != 0)
+			return -1;
+		return 0;
+	}
+
 	work->stage = "enumerate WLAN radios";
 	if (enumerate_wlan_radios(work->radios, NETWORKD_WLAN_RADIO_MAX,
 	    &work->radio_count) != 0)
@@ -6474,6 +6521,8 @@ wifi_request_connect(
 	int joined;
 	int transfer;
 	int taken;
+	int retired;
+	int prepared;
 	int saved;
 
 	if (wifi_disable_pending) {
@@ -6532,10 +6581,19 @@ wifi_request_connect(
 	/* This covers connected, reconnecting, connecting and retiring identities. */
 	automatic_retry_at = 0U;
 	work->stage = "retire current Wi-Fi connection";
-	if (retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1) != 0)
+	retired = retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1);
+	if (retired != 0) {
+		save_runtime_wifi();
 		return -1;
-	if (wifi_request_prepare(work) != 0)
+	}
+
+	/* Prepares radios; a failure leaves the policy in manual-disconnected pause. */
+	prepared = wifi_request_prepare(work);
+	if (prepared != 0) {
+		save_runtime_wifi();
 		return -1;
+	}
+
 	deadline = wifi_work.deadline -
 	    NETWORKD_WIFI_CLEANUP_SECONDS * 1000000ULL;
 	selection_deadline = netutil_monotonic_us() +
@@ -6581,6 +6639,9 @@ wifi_request_connect(
 
 	/* The key worked: it is no longer remembered as refused. */
 	wifi_rejection_forget(store_uid, profile->ssid, profile->ssid_length);
+
+	/* Records that the manual join succeeded and automatic joining is no longer paused. */
+	save_runtime_wifi();
 
 	/* Succeeded: the requested network is joined. */
 	return 0;
@@ -7221,6 +7282,7 @@ wifi_join_failed(
 	/* No automatic wave is planned for a policy the person left unconnected. */
 	if (managed_wlan.state == NETWORKD_WLAN_MANUAL_DISCONNECTED) {
 		automatic_retry_at = 0U;
+		save_runtime_wifi();
 		fprintf(stderr, "networkd: explicit Wi-Fi join failed (%s); automatic joining stays paused until the next Wi-Fi request\n",
 		    strerror(error));
 		return;
