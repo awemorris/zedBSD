@@ -850,6 +850,20 @@ vm_heap_is_young(
 }
 
 /*
+ * Collects the heap with a cover (the non-moving heap needs no cover).
+ */
+void
+vm_heap_collect_covered(
+	struct vm_heap *heap,
+	struct vm_cover cover)
+{
+	UNUSED_PARAMETER(cover);
+
+	/* Collects as usual. */
+	vm_heap_collect(heap);
+}
+
+/*
  * Collects the heap: marks everything reachable and frees the rest.
  */
 void

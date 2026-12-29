@@ -223,6 +223,7 @@ int vm_cover_task_check(const struct vm_agent *agent);
 int vm_generator_resume_covered(struct vm_cover cover, struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
 int vm_generator_continue_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 int vm_run_jobs_covered(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
+void vm_heap_collect_covered(struct vm_heap *heap, struct vm_cover cover);
 
 /* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&

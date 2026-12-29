@@ -210,12 +210,14 @@ vm_heap_set_stack_base(
 }
 
 /*
- * Asks for a collection of all the cells: it comes at the end of the round, or
- * here when the heap may collect wherever it is asked to.
+ * Asks for a collection of all the cells: fixed cells are freed immediately
+ * only when the caller holds a valid cover and nothing above is uncovered;
+ * otherwise fixed cells stay until the next covered collection or end of round.
  */
 void
-vm_heap_collect(
-	struct vm_heap *heap)
+vm_heap_collect_covered(
+	struct vm_heap *heap,
+	struct vm_cover cover)
 {
 	int release;
 
@@ -230,16 +232,28 @@ vm_heap_collect(
 	if (heap->space.collecting || heap->space.lent != 0U || heap->space.no_gc != 0U)
 		return;
 
-	/* Between rounds with no pinned slots or uncovered calls, dead fixed cells may be freed immediately. */
+	/* Dead fixed cells may be freed only with a valid cover and no uncovered activation above. */
 	release = 0;
-	if (engine_is_between(heap) && heap->head.pin_count == 0U &&
-	    (heap->agent == NULL || heap->agent->uncovered == 0U))
+	if (heap->agent != NULL && vm_cover_holds(heap->agent, cover) && heap->agent->uncovered == 0U)
 		release = 1;
 	heap->release = release;
 	heap_collect(&heap->space, 1, release);
 	heap->release = 0;
 	engine_count(heap);
 	engine_count_collections(heap, 0);
+}
+
+/*
+ * Asks for a collection of all the cells without a cover: moving cells are
+ * collected now and dead fixed cells stay until the next covered place or
+ * end of round.
+ */
+void
+vm_heap_collect(
+	struct vm_heap *heap)
+{
+	/* Never frees fixed cells without a cover from the caller. */
+	vm_heap_collect_covered(heap, VM_COVER_NONE);
 }
 
 /*

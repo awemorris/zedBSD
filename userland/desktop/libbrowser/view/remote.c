@@ -5716,6 +5716,7 @@ static void
 cluster_collect(
 	struct view_cluster *cluster)
 {
+	struct vm_cover cover;
 	uint64_t started;
 	uint64_t ended;
 
@@ -5727,8 +5728,10 @@ cluster_collect(
 	if (cluster->heap == NULL)
 		return;
 
-	/* The collection, and the time until another, by how long it took. */
-	vm_heap_collect(cluster->heap->heap);
+	/* The collection runs between tasks with a cover so dead fixed cells are freed. */
+	cover = vm_cover_task_begin(cluster->heap->heap);
+	vm_heap_collect_covered(cluster->heap->heap, cover);
+	vm_cover_task_end(cluster->heap->heap, cover);
 	ended = wb_os_monotonic_ns();
 	cluster->collected_ns = ended + (ended - started) * CLUSTER_COLLECT_SHARE;
 }

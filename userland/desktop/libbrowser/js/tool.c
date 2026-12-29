@@ -613,12 +613,15 @@ tool_hook_gc(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A full collection. */
-	vm_heap_collect(realm->heap);
+	/* A full collection, freeing dead fixed cells when the callers above are covered. */
+	cover = vm_cover_native(realm, tool_hook_gc);
+	vm_heap_collect_covered(realm->heap, cover);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }
