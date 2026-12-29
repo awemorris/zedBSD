@@ -611,6 +611,7 @@ bind_frame_install(
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;
+		host.open_picker = parent->host.open_picker;
 		host.press_extends = parent->host.press_extends;
 
 		/* The text controls of a frame's document get their values back for an undo as the parent's do. */
