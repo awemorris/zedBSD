@@ -28,15 +28,32 @@ using `ol_db`:
 - **In-flight edits (`k/w/<file>`)**: `struct cl_write` keyed by backing file
   number, recording the object id, boot identifier, starting version and
   SHA-256, parent and name, replacement target, modified time, and start time.
+  At most one `k/w` record exists per object; additional writers receive
+  `EEXIST` until assigned a separate object identifier.
+- **Start epoch (`k/start`)**: monotonically incremented 32-bit epoch committed
+  at `cl_store_open` above `k/start`, `cache/` and `edit/` filenames, and
+  `k/w/` high halves so backing file numbers `(start << 32) | seq` are never
+  reused across restarts or database damage.  When `ol_db` reports damage,
+  `cl_store_open` deletes all `k/c/` records in 1,000-entry batches before
+  returning so stale records cannot expose edited files as clean copies.
 - **Pending changes (`q/`)**: `struct cl_edit` patches (`CL_MAKE`,
   `CL_CONTENT`, `CL_MOVE`, `CL_REMOVE`) with up to `CL_SENT_MAX` (8) uncertain
   prior upload attempts.
 
 ## Where the bytes are
 
-File contents reside in sibling directories by role: `cache/<number>` for
-clean copies of remote files, `edit/<number>` for modified or newly created
-local contents, and `payload/<uuid>` hard links queued for upload.
+File contents reside in sibling directories by role (`0700` directories, `0600`
+files named by 16-digit lowercase hex file number, opened with `O_CLOEXEC` and
+`O_NOFOLLOW`, created with `O_EXCL`): `cache/<number>` for clean copies of
+remote files, `edit/<number>` for modified or newly created local contents,
+`payload/<uuid>` hard links queued for upload, and the external rescue
+directory (`~/Documents/<service> から戻したファイル/`) where `cl_store_rescue`
+copies unreferenced `edit/` strays (temp file, `fsync`, rename, byte-for-byte
+re-read) before unlinking them from `edit/`.  No files in `cache/` or `edit/`
+are deleted before `cl_store_recover` completes, and `cl_store_make_room`
+evicts only unheld, unshared (`st_nlink == 1`), non-writing `cache/` files
+ordered by the last-opened timestamp stamped via `futimens` when available space
+drops below `max(2 GiB, min(20 GiB, 10% of total)) + bytes`.
 
 ## Writing a file
 
@@ -127,3 +144,13 @@ download, free, retry, and discard operations over the daemon's command channel.
   rules, `cl_order_waits` and `cl_order_early` edge cases, 3-wide parallel queue
   simulation against a conflict-checking fake service, and 300,000-item /
   100,000-change scale performance.
+- `tests/cloud-store-host-test.{c,sh}` and
+  `tests/cloud-store-host-test-mutations.sh`: test `store.[ch]` against real
+  `ol_db` and `ol_queue` across all transition and recovery rows with `SIGKILL`
+  restarts under matching and differing boot identifiers, `ENOSPC`/`EIO`
+  injection at every I/O and commit step, same-QuickXorHash/different-SHA-256
+  twins, concurrent writers and `hold` replacement ordering, power-loss
+  restoration of `replaces` writes, deleted remote items during editing,
+  damaged-database recovery and `rescue` retries, 300-seed × 1,000-step
+  randomized durability and eviction checks, mid-hash cancellation/races,
+  10 GiB sparse recovery latency, and two-thread TSan concurrency.
