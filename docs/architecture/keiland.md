@@ -895,7 +895,7 @@ compositor is a complete, maintainable desktop on Linux and on a non-Linux
 POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 
 The backend covers every area where the systems differ: the network, sound,
-power, the seat and session, input devices, the display and the GPU buffers.
+power, the seat and session, input devices, the display, shared memory and the GPU buffers.
 
 ## Where libkeiland runs
 
