@@ -2039,7 +2039,7 @@ greeter_draw_brand(
 	    y + GREETER_BRAND_MARK > layout->restart[1])
 		return;
 
-	/* The mark in its own colours: turned over for the dark appearance its pale petals would be black. */
+	/* The mark in its own colours, not turned over for the dark appearance. */
 	kept = kwl_accent_as_is(server);
 	glass_draw_mark(server, command, x, y, GREETER_BRAND_MARK, GLASS_MARK_SPLASH, 1.0f);
 	kwl_accent_done(server, kept);

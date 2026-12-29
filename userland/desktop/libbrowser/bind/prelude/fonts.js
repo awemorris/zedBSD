@@ -216,12 +216,12 @@
       try { BUFFER_LENGTH(v); } catch (e) { return null; }
       return new SAFE_U8(v);
     }
-    // Whether bytes start as a font file this browser reads (TrueType, WOFF or WOFF 2.0), as the text system decides.
+    // Whether bytes start as a font file this browser reads (TrueType, OpenType with CFF outlines, WOFF or WOFF 2.0), as the text system decides.
     function fontSignature(bytes) {
       var tag;
       if (bytes.length < 4) return false;
       tag = FROM_CHAR_CODE(bytes[0], bytes[1], bytes[2], bytes[3]);
-      return tag === 'wOFF' || tag === 'wOF2' || tag === 'true' || tag === '\u0000\u0001\u0000\u0000';
+      return tag === 'wOFF' || tag === 'wOF2' || tag === 'OTTO' || tag === 'true' || tag === '\u0000\u0001\u0000\u0000';
     }
     function base64(bytes) {
       var i, text = '';
