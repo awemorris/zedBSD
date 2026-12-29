@@ -158,7 +158,8 @@ struct db_bad_entry {
  * stop never touch the database lock.  keys holds NUL-terminated copies whose
  * ownership transfers directly to ol_db_changes on take without allocating;
  * buckets is an open-addressed hash table storing (index + 1) into keys for
- * O(1) deduplication.
+ * O(1) deduplication.  broken is set when the owning handle enters permanent
+ * EIO state so ol_db_watch_wait wakes and returns EIO without taking db->lock.
  */
 struct ol_db_watch {
 	struct ol_db *db;
@@ -176,6 +177,7 @@ struct ol_db_watch {
 	int all;
 	int has_changes;
 	int stopped;
+	int broken;
 };
 
 /*
@@ -217,12 +219,29 @@ static const unsigned char db_header_magic[DB_HEADER_MAGIC_LEN] = {
 	'O', 'L', 'D', 'B', '0', '0', '0', '1'
 };
 
+/*
+ * One-time initialization guard for db_crc32_tables.
+ *
+ * Protected by pthread_once so concurrent threads opening or committing files
+ * at process startup populate the lookup tables once safely.
+ */
+static pthread_once_t db_crc32_once = PTHREAD_ONCE_INIT;
+
+/*
+ * Slice-by-8 IEEE 802.3 CRC-32 lookup tables (reflected polynomial 0xedb88320).
+ *
+ * Populated once by db_crc32_init under db_crc32_once and read-only for the
+ * remainder of the process lifetime.
+ */
+static uint32_t db_crc32_tables[8][256];
+
 #ifdef OL_DB_TEST_HOOKS
 extern ssize_t ol_db_test_pwrite(int fd, const void *buf, size_t count, off_t offset);
 extern int ol_db_test_fsync(int fd);
 extern int ol_db_test_ftruncate(int fd, off_t length);
 extern int ol_db_test_rename(const char *old_path, const char *new_path);
 extern void ol_db_test_compact_stage(int stage);
+uint32_t ol_db_test_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 #endif
 
 #ifdef OL_DB_TEST_OPEN_HOOK
@@ -241,6 +260,7 @@ static uint64_t db_get64(const unsigned char *bytes);
 static void db_put16(unsigned char *bytes, uint16_t value);
 static void db_put32(unsigned char *bytes, uint32_t value);
 static void db_put64(unsigned char *bytes, uint64_t value);
+static void db_crc32_init(void);
 static uint32_t db_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 static uint32_t db_frame_crc(const unsigned char nonce[DB_NONCE_LEN], const unsigned char hdr[DB_FRAME_HEADER_LEN], const unsigned char *payload, size_t payload_len);
 static int db_random_bytes(unsigned char *buf, size_t length);
@@ -289,6 +309,7 @@ static void db_watch_set_all_locked(struct ol_db_watch *watch);
 static int db_watch_grow_buckets_locked(struct ol_db_watch *watch, size_t need_entries);
 static void db_watch_add_key_locked(struct ol_db_watch *watch, const char *key, size_t key_len);
 static void db_watches_notify_locked(struct ol_db *db, const struct db_batch_item *const *uniq, size_t uniq_count, uint64_t serial);
+static void db_mark_broken_locked(struct ol_db *db);
 
 /*
  * Opens a database file for reading or writing.
@@ -388,9 +409,10 @@ fail:
 /*
  * Clears the persistent damage marker once the caller has saved recovery work.
  *
- * Removes "<path>.damaged" and flushes the parent directory without taking
- * the table lock.  Returns 0 when no marker is present, EROFS on a reader
- * handle, or an errno if unlinking or flushing fails.
+ * Removes "<path>.damaged" if present and always flushes the parent directory
+ * without taking the table lock, so retrying after a failed directory fsync
+ * still makes an earlier unlink durable.  Returns 0 on success, EROFS on a
+ * reader handle, or an errno if unlinking or flushing fails.
  */
 int
 ol_db_damage_done(
@@ -411,15 +433,13 @@ ol_db_damage_done(
 	if (dmg_path == NULL)
 		return ENOMEM;
 
-	/* Removes the marker if present; an absent marker is already clear. */
+	/* Removes the marker if present; ENOENT still proceeds to flush the directory. */
 	unlink_result = unlink(dmg_path);
 	error = 0;
 	if (unlink_result != 0)
 		error = errno;
 	free(dmg_path);
-	if (error == ENOENT)
-		return 0;
-	if (error != 0)
+	if (error != 0 && error != ENOENT)
 		return error;
 
 	/* Flushes the parent directory so marker removal survives power loss. */
@@ -1314,7 +1334,7 @@ ol_db_commit(
 	/* Verifies the on-disk file size still matches before appending a frame. */
 	stat_result = fstat(db->fd, &st);
 	if (stat_result != 0 || st.st_size < 0 || (uint64_t)st.st_size != db->file_size) {
-		db->broken = 1;
+		db_mark_broken_locked(db);
 		error = EIO;
 		goto fail;
 	}
@@ -1325,7 +1345,7 @@ ol_db_commit(
 	if (error != 0) {
 		trunc_result = db_sys_ftruncate(db->fd, (off_t)frame_offset);
 		if (trunc_result != 0) {
-			db->broken = 1;
+			db_mark_broken_locked(db);
 			error = EIO;
 		}
 		goto fail;
@@ -1334,7 +1354,7 @@ ol_db_commit(
 	/* Flushes the committed frame before mutating the in-memory index. */
 	sync_result = db_sys_fsync(db->fd);
 	if (sync_result != 0) {
-		db->broken = 1;
+		db_mark_broken_locked(db);
 		error = EIO;
 		goto fail;
 	}
@@ -1612,11 +1632,12 @@ ol_db_watch_take(
 }
 
 /*
- * Waits until a watcher has changes ready to take, the timeout expires, or
- * ol_db_watch_stop is called.
+ * Waits until a watcher has changes ready to take, the timeout expires, the
+ * owning database handle becomes broken, or ol_db_watch_stop is called.
  *
  * Pass milliseconds == -1 to wait without a timeout.  Returns 0 when changes
- * are ready, ETIMEDOUT on timeout, or ECANCELED once stopped.
+ * are ready, ETIMEDOUT on timeout, ECANCELED once stopped, or EIO when the
+ * owning handle is broken and can produce no further commits.
  */
 int
 ol_db_watch_wait(
@@ -1628,6 +1649,7 @@ ol_db_watch_wait(
 	int64_t add_nsec;
 	int infinite;
 	int was_stopped;
+	int was_broken;
 	int wait_err;
 	int error;
 
@@ -1640,10 +1662,14 @@ ol_db_watch_wait(
 	if (error != 0)
 		return error;
 
-	/* Returns immediately if already stopped or changes are already queued. */
+	/* Returns immediately if stopped, broken, or changes are already queued. */
 	if (watch->stopped != 0) {
 		(void)pthread_mutex_unlock(&watch->lock);
 		return ECANCELED;
+	}
+	if (watch->broken != 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return EIO;
 	}
 	if (watch->has_changes != 0) {
 		(void)pthread_mutex_unlock(&watch->lock);
@@ -1674,14 +1700,16 @@ ol_db_watch_wait(
 		}
 	}
 
-	/* Waits until stopped, notified of commits, or the deadline passes. */
-	while (watch->stopped == 0 && watch->has_changes == 0) {
+	/* Waits until stopped, broken, notified of commits, or the deadline passes. */
+	while (watch->stopped == 0 && watch->broken == 0 && watch->has_changes == 0) {
 		if (infinite != 0) {
 			wait_err = pthread_cond_wait(&watch->cond, &watch->lock);
 		} else {
 			wait_err = pthread_cond_timedwait(&watch->cond, &watch->lock, &deadline);
 			if (wait_err == ETIMEDOUT) {
-				if (watch->stopped != 0 || watch->has_changes != 0)
+				if (watch->stopped != 0 ||
+				    watch->broken != 0 ||
+				    watch->has_changes != 0)
 					break;
 				(void)pthread_mutex_unlock(&watch->lock);
 				return ETIMEDOUT;
@@ -1694,11 +1722,16 @@ ol_db_watch_wait(
 	}
 
 	was_stopped = watch->stopped;
+	was_broken = watch->broken;
 	(void)pthread_mutex_unlock(&watch->lock);
 
 	/* Reports cancellation if stop woke or preceded the return. */
 	if (was_stopped != 0)
 		return ECANCELED;
+
+	/* Reports EIO if the owning handle broke while waiting. */
+	if (was_broken != 0)
+		return EIO;
 
 	/* Succeeded: changes are ready for ol_db_watch_take. */
 	return 0;
@@ -1790,6 +1823,26 @@ ol_db_changes_clear(
 	changes->all = 0;
 	changes->serial = 0U;
 }
+
+#ifdef OL_DB_TEST_HOOKS
+/*
+ * Runs the internal CRC-32 accumulator for host unit verification.
+ */
+uint32_t
+ol_db_test_crc32_update(
+	uint32_t crc,
+	const unsigned char *data,
+	size_t length)
+{
+	uint32_t updated;
+
+	/* Delegates directly to the slice-by-8 CRC-32 accumulator. */
+	updated = db_crc32_update(crc, data, length);
+
+	/* Succeeded: returns the updated un-finalized CRC-32 state. */
+	return updated;
+}
+#endif
 
 /* Calls open or the test build's injected replacement. */
 static int
@@ -2001,6 +2054,41 @@ db_put64(
 	bytes[7] = (unsigned char)((value >> 56U) & 0xffU);
 }
 
+/* Populates the 8 x 256 slice-by-8 reflected IEEE CRC-32 lookup tables once. */
+static void
+db_crc32_init(void)
+{
+	uint32_t crc;
+	unsigned slice;
+	unsigned entry;
+	unsigned bit;
+
+	/* Builds the primary single-byte table using the reflected IEEE polynomial. */
+	for (entry = 0U; entry < 256U; entry++) {
+		/* Reduces all eight bits of this byte entry. */
+		crc = (uint32_t)entry;
+		for (bit = 0U; bit < 8U; bit++) {
+			if ((crc & 1U) != 0U)
+				crc = (crc >> 1U) ^ DB_CRC32_POLY;
+			else
+				crc >>= 1U;
+		}
+
+		/* Records the single-byte CRC remainder. */
+		db_crc32_tables[0][entry] = crc;
+	}
+
+	/* Derives higher slices so table[s][b] gives the CRC of byte b followed by s zero bytes. */
+	for (slice = 1U; slice < 8U; slice++) {
+		/* Advances each byte entry by one additional zero byte. */
+		for (entry = 0U; entry < 256U; entry++) {
+			crc = db_crc32_tables[slice - 1U][entry];
+			db_crc32_tables[slice][entry] =
+				(crc >> 8U) ^ db_crc32_tables[0][crc & 0xffU];
+		}
+	}
+}
+
 /* Updates a running IEEE CRC-32 accumulator over data bytes. */
 static uint32_t
 db_crc32_update(
@@ -2009,17 +2097,32 @@ db_crc32_update(
 	size_t length)
 {
 	size_t i;
-	unsigned bit;
 
-	/* Folds each byte using the reflected IEEE polynomial. */
-	for (i = 0U; i < length; i++) {
-		crc ^= (uint32_t)data[i];
-		for (bit = 0U; bit < 8U; bit++) {
-			if ((crc & 1U) != 0U)
-				crc = (crc >> 1U) ^ DB_CRC32_POLY;
-			else
-				crc >>= 1U;
-		}
+	/* Leaves the accumulator unchanged for empty input. */
+	if (length == 0U)
+		return crc;
+
+	/* Populates the lookup tables once safely across concurrent threads. */
+	(void)pthread_once(&db_crc32_once, db_crc32_init);
+
+	/* Folds eight bytes per step by reading individual bytes regardless of endianness. */
+	i = 0U;
+	while (length - i >= 8U) {
+		crc = db_crc32_tables[7][(crc ^ (uint32_t)data[i]) & 0xffU] ^
+		      db_crc32_tables[6][((crc >> 8U) ^ (uint32_t)data[i + 1U]) & 0xffU] ^
+		      db_crc32_tables[5][((crc >> 16U) ^ (uint32_t)data[i + 2U]) & 0xffU] ^
+		      db_crc32_tables[4][((crc >> 24U) ^ (uint32_t)data[i + 3U]) & 0xffU] ^
+		      db_crc32_tables[3][data[i + 4U]] ^
+		      db_crc32_tables[2][data[i + 5U]] ^
+		      db_crc32_tables[1][data[i + 6U]] ^
+		      db_crc32_tables[0][data[i + 7U]];
+		i += 8U;
+	}
+
+	/* Folds any remaining trailing bytes with the primary single-byte table. */
+	while (i < length) {
+		crc = (crc >> 8U) ^ db_crc32_tables[0][(crc ^ (uint32_t)data[i]) & 0xffU];
+		i++;
 	}
 
 	/* Returns the updated un-finalized CRC-32 state. */
@@ -4065,7 +4168,7 @@ db_compact_locked(
 		return ENOMEM;
 	}
 	if (error != 0) {
-		db->broken = 1;
+		db_mark_broken_locked(db);
 		return EIO;
 	}
 
@@ -4098,7 +4201,7 @@ db_compact_locked(
 			db->read_offset = new_size;
 			db->serial = new_serial;
 			memcpy(db->nonce, new_nonce, DB_NONCE_LEN);
-			db->broken = 1;
+			db_mark_broken_locked(db);
 			return EIO;
 		}
 
@@ -5004,6 +5107,31 @@ db_watches_notify_locked(
 			}
 		}
 		watch->has_changes = 1;
+		(void)pthread_cond_broadcast(&watch->cond);
+
+		(void)pthread_mutex_unlock(&watch->lock);
+	}
+}
+
+/* Marks a writer handle permanently broken and wakes every open watcher with EIO. */
+static void
+db_mark_broken_locked(
+	struct ol_db *db)
+{
+	struct ol_db_watch *watch;
+	int error;
+
+	/* Records permanent EIO state on the database handle under its write lock. */
+	db->broken = 1;
+
+	/* Propagates broken state to every open watcher under its inner mutex. */
+	for (watch = db->watches; watch != NULL; watch = watch->next) {
+		/* Sets the watcher broken flag and wakes blocked waiters under watch->lock. */
+		error = pthread_mutex_lock(&watch->lock);
+		if (error != 0)
+			continue;
+
+		watch->broken = 1;
 		(void)pthread_cond_broadcast(&watch->cond);
 
 		(void)pthread_mutex_unlock(&watch->lock);
