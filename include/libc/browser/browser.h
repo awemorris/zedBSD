@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		14
+#define BROWSER_API_VERSION		15
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -776,7 +776,12 @@ struct browser_clipboard_request {
  *   with that press: a program that starts a drag lets go of the button it
  *   holds, and one that does not loses nothing.  NULL: a move from a press
  *   inside the selection begins a new selection.  (BROWSER_API_VERSION 14:
- *   the callbacks gained drag_text.)
+ *   the callbacks gained drag_text.)  A program that does not start a drag
+ *   of them calls browser_view_drag_end(view, BROWSER_DRAG_NONE).
+ * - drag_answer: what a drop of the drag over the page would do where the
+ *   pointer is (a BROWSER_DRAG_*), after browser_view_drag_over; in a view
+ *   of its own threads, only when it changed.  (BROWSER_API_VERSION 15: the
+ *   callbacks gained drag_answer.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -801,6 +806,7 @@ struct browser_callbacks {
 	int (*clipboard)(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 	void (*focus_left)(void *context, struct browser_view *view, int backward);
 	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
+	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
 };
 
 /*
@@ -1478,6 +1484,32 @@ int browser_view_text_mode(struct browser_view *view, unsigned mode);
  * The view's options and BROWSER_API_VERSION are unchanged (a call added).
  */
 int browser_view_cancel_press(struct browser_view *view);
+
+/*
+ * Dragging over the view and dropping into the page.  A program that takes
+ * drags (drag_text) drags what it was given out of its window, and gives back
+ * what comes over the view: browser_view_drag_over at each place of the
+ * pointer (in the view's pixels from its top left, with the modifiers held),
+ * whose answer is the drag_answer callback; browser_view_drag_leave when the
+ * drag left the view; browser_view_drag_drop when it was dropped on it; and
+ * browser_view_drag_end when the drag is over, with what was done with it
+ * (BROWSER_DRAG_NONE: it was not dropped, or was not started).  flags has
+ * BROWSER_DRAG_OWN for the drag the view itself started, still on the same
+ * page; the page takes no other drag yet.  Each call reports 0, or an errno
+ * value as the calls above do.  (BROWSER_API_VERSION 15: these calls.)
+ */
+#define BROWSER_DRAG_NONE	0U
+#define BROWSER_DRAG_COPY	1U
+#define BROWSER_DRAG_MOVE	2U
+#define BROWSER_DRAG_LINK	4U
+
+/* A flag of browser_view_drag_over and browser_view_drag_drop. */
+#define BROWSER_DRAG_OWN	1U
+
+int browser_view_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int browser_view_drag_leave(struct browser_view *view);
+int browser_view_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
+int browser_view_drag_end(struct browser_view *view, unsigned action);
 
 /*
  * A finger on the view, apart from the pointer: the finger the program calls contact (a number it gives each

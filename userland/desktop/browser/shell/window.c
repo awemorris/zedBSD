@@ -58,6 +58,7 @@ static void window_text(struct shell_window *window, int type, const struct kl_w
 static struct shell_event *window_push(struct shell_window *window, int type);
 static void window_open(struct shell_window *window, const struct kl_window_event *input);
 static void window_push_motion(struct shell_window *window);
+static void window_drag(struct shell_window *window, const struct kl_window_event *input, int type);
 static void window_pad_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static void window_touch_push(struct shell_window *window, unsigned type, const struct kl_window_event *input);
 static uint32_t window_modifiers(unsigned modifiers);
@@ -126,6 +127,9 @@ shell_window_open(
 	 * are at 100 % or follow the dpi already keeps it so).
 	 */
 	(void)kl_window_follow_scale(window->kui);
+
+	/* Text dragged over the page may be dropped into it (a system without drops refuses every drag). */
+	(void)kl_window_accept_drops(window->kui, KL_DROP_TEXT);
 
 	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);
@@ -362,6 +366,21 @@ window_event(
 		break;
 	case KL_WINDOW_KEY:
 		window_key(window, input);
+		break;
+	case KL_WINDOW_DROP_ENTER:
+		window_drag(window, input, SHELL_EVENT_DRAG_ENTER);
+		break;
+	case KL_WINDOW_DROP_MOTION:
+		window_drag(window, input, SHELL_EVENT_DRAG_MOTION);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		window_drag(window, input, SHELL_EVENT_DRAG_LEAVE);
+		break;
+	case KL_WINDOW_DROP:
+		window_drag(window, input, SHELL_EVENT_DRAG_DROP);
+		break;
+	case KL_WINDOW_DRAG_DONE:
+		window_drag(window, input, SHELL_EVENT_DRAG_DONE);
 		break;
 	case KL_WINDOW_FOCUS:
 		window_focus(window, input);
@@ -723,6 +742,49 @@ window_push_motion(
 
 	/* Otherwise a new move; a full queue drops it. */
 	(void)window_push(window, SHELL_EVENT_MOTION);
+}
+
+/*
+ * Queues what a drag does over the window, or the end of the window's own
+ * drag; a move queued last takes the new place.
+ */
+static void
+window_drag(
+	struct shell_window *window,
+	const struct kl_window_event *input,
+	int type)
+{
+	struct shell_event *event;
+	unsigned slot;
+
+	/* The drag's place, which the end of a drag has not. */
+	if (type != SHELL_EVENT_DRAG_DONE) {
+		window->pointer_x = (int)input->x;
+		window->pointer_y = (int)input->y;
+	}
+
+	/* The move queued last, when it is one too, takes the new place. */
+	if (type == SHELL_EVENT_DRAG_MOTION && window->event_count != 0U) {
+		slot = (window->event_first + window->event_count - 1U) % SHELL_WINDOW_EVENTS;
+		event = &window->events[slot];
+		if (event->type == SHELL_EVENT_DRAG_MOTION) {
+			event->x = window->pointer_x;
+			event->y = window->pointer_y;
+			event->modifiers = window->modifiers;
+			return;
+		}
+	}
+
+	/* The input; a full queue drops it. */
+	event = window_push(window, type);
+	if (event == NULL)
+		return;
+
+	/* Whether the drag is the window's own, or whether it was dropped. */
+	if (type == SHELL_EVENT_DRAG_ENTER)
+		event->pressed = input->pressed;
+	if (type == SHELL_EVENT_DRAG_DONE)
+		event->pressed = input->code != 0U;
 }
 
 /*

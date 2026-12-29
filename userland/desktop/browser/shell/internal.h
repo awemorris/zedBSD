@@ -75,7 +75,12 @@ enum shell_event_type {
 	SHELL_EVENT_TEXT_COMMIT,
 	SHELL_EVENT_TEXT_PREEDIT,
 	SHELL_EVENT_TEXT_DELETE,
-	SHELL_EVENT_OPEN
+	SHELL_EVENT_OPEN,
+	SHELL_EVENT_DRAG_ENTER,
+	SHELL_EVENT_DRAG_MOTION,
+	SHELL_EVENT_DRAG_LEAVE,
+	SHELL_EVENT_DRAG_DROP,
+	SHELL_EVENT_DRAG_DONE
 };
 
 /* The modifier bits of an input. */
@@ -105,7 +110,10 @@ enum shell_event_type {
  * text too long for text carries the whole of it in data (NULL when it fits).
  * An open (SHELL_EVENT_OPEN) carries the URLs a later start handed over in
  * data (SHELL_POST_OPEN's list).  The one who takes or drops the event frees
- * data.
+ * data.  A drag over the window (SHELL_EVENT_DRAG_ENTER, whose pressed says
+ * it is the window's own; _MOTION, _LEAVE and _DROP) is at the pointer's
+ * place, and the window's own drag's end (SHELL_EVENT_DRAG_DONE) says in
+ * pressed whether it was dropped.
  */
 struct shell_event {
 	int type;

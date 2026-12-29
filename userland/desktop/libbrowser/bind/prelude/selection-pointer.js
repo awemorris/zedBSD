@@ -22,6 +22,8 @@
     // What the drag started with (a collapsed range for a caret), what it extends by (0 places, 2 words, 4 paragraphs), the
     // ends of the selection the pointer last made, and the unit the drag reached last (a live range, or null).
     var base = null, unit = 0, made = null, reach = null;
+    // Where a drop would land, as a live range so that a deletion before it moves it along (null: none).
+    var dropAt = null;
     // Whether a node is still in the document, in its own tree or in one of its shadow trees.
     function connected(node) { return ROOT(node, COMPOSED) === g.document; }
     // Whether a node is in the tree root or in a shadow tree inside it.
@@ -133,7 +135,9 @@
     }
     // how: 8 begins at the point (with 1, a press with shift: extends from what the selection started with; with 2 or 4, the
     // word or the paragraph there; with 16, a point inside the selection keeps it), 1 extends to it from the start, 32 is the
-    // release of a press that kept the selection, 64 asks whether the point is still inside it (nothing changes).  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
+    // release of a press that kept the selection, 64 asks whether the point is still inside it (nothing changes).  For a drop, 128
+    // keeps the point as where it would land (1 when it is inside the selection; nothing changes), 256 puts the caret there and
+    // 512 selects from there to the selection's end.  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
     // select), 2 the selection kept.
     SELECTION.pointer = function (node, offset, hit, how) {
       var doc = g.document, at, range, from, extend, kept, keptUnit, s, held;
@@ -142,6 +146,24 @@
       function refused() {
         if (extend) { base = kept; unit = keptUnit; }
         return 1;
+      }
+      // The point of a drop: kept, then the caret there, then what the drop put in selected.
+      if (how & 128) {
+        dropAt = collapsedAt(node, offset);
+        return inside(SELECTION.range(doc), [node, offset]) ? 1 : 0;
+      }
+      if (how & 256) {
+        if (!dropAt || !connected(START_NODE(dropAt))) return 1;
+        SELECTION.put(doc, START_NODE(dropAt), START_OFFSET(dropAt));
+        return 0;
+      }
+      if (how & 512) {
+        range = dropAt;
+        dropAt = null;
+        s = SELECTION.points(doc);
+        if (!range || !s || !connected(START_NODE(range)) || ROOT(START_NODE(range)) !== ROOT(s[2])) return 1;
+        if (COMPARE_POINT(range, s[2], s[3]) > 0) SELECTION.span(doc, START_NODE(range), START_OFFSET(range), s[2], s[3]);
+        return 0;
       }
       // Whether the point is still inside the selection the pointer left, which changes nothing: a drag of it may then begin.
       if (how & 64) {

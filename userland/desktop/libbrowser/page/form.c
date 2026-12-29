@@ -67,10 +67,11 @@
 #define FORM_RANGE_SLOP 8
 #define FORM_RANGE_PROBE 64
 
-/* How a text goes into a control: typed or pasted. */
+/* How a text goes into a control: typed, pasted or dropped. */
 enum form_text {
 	FORM_TEXT_TYPED,
-	FORM_TEXT_PASTED
+	FORM_TEXT_PASTED,
+	FORM_TEXT_DROPPED
 };
 
 /* The editing a key asks of a text control. */
@@ -199,6 +200,7 @@ static int form_number_step(struct page *page, struct dom_element *element, int 
 static int form_edit_of(const char *key, unsigned modifiers);
 static const char *form_removal(int edit);
 static int form_type(struct page *page, struct dom_element *element, const struct wb_units *text);
+static int form_paste(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_new_line(struct page *page, struct dom_element *element);
 static int form_offer(struct page *page, struct dom_element *element, const struct wb_units *text, int *refused);
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
@@ -737,6 +739,145 @@ page_control_paste(
 	const struct wb_units *text)
 {
 	struct dom_element *element;
+	int error;
+
+	/* The control with the focus now (a paste listener may have moved it), in the document the paste was for. */
+	element = form_editable(page);
+	if (element == NULL || element->node.document != document)
+		return 0;
+
+	/* The text goes in. */
+	error = form_paste(page, element, text, FORM_TEXT_PASTED);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is pasted, or the page refused it. */
+	return 0;
+}
+
+/* Tells whether a drag of text can be dropped into an element: a text control that takes typing. */
+int
+page_control_drops(
+	const struct dom_element *element)
+{
+	return form_types(element);
+}
+
+/*
+ * Gives the offset of a text control's value nearest a point of the document,
+ * where a drop there would land; *found is 0 for a control with no place
+ * (not drawn).
+ */
+int
+page_control_place(
+	struct page *page,
+	struct dom_element *element,
+	int x,
+	int y,
+	size_t *offset,
+	int *found)
+{
+	struct form_place place;
+	int error;
+
+	/* The boundary under the point. */
+	*offset = 0;
+	error = form_place_of(page, element, x, y, &place, found);
+	if (error != 0)
+		return error;
+	if (*found)
+		*offset = place.offset;
+
+	/* Succeeded: the place is told. */
+	return 0;
+}
+
+/*
+ * Puts the text of a drag into the focused text control at an offset of its
+ * value (nothing when the control is not the focused one that takes typing),
+ * as a paste goes in but with insertFromDrop, and selects what went in.
+ */
+int
+page_control_drop(
+	struct page *page,
+	struct dom_element *element,
+	size_t offset,
+	const struct wb_units *text)
+{
+	struct dom_control *control;
+	struct wb_units value;
+	size_t length_before;
+	size_t length_after;
+	size_t start;
+	size_t end;
+	int backward;
+	int keeps;
+	int error;
+
+	/* Only the control that has the focus and takes typing. */
+	if (element != form_editable(page))
+		return 0;
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+
+	/* What an input method was composing goes into the value first. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	error = form_compose_finish(page, element);
+
+	/* The caret where the drop landed. */
+	wb_units_init(&value);
+	if (error == 0)
+		error = dom_control_value(element, &value);
+	length_before = value.length;
+	if (offset > length_before)
+		offset = length_before;
+	if (error == 0)
+		dom_control_collapse(control, offset);
+
+	/* The text goes in there. */
+	if (error == 0)
+		error = form_paste(page, element, text, FORM_TEXT_DROPPED);
+
+	/* What went in is selected, when the listeners left the value and the caret as the insert made them. */
+	keeps = 0;
+	if (error == 0)
+		keeps = form_keeps_focus(page, element);
+	if (keeps)
+		error = dom_control_value(element, &value);
+	if (keeps && error == 0) {
+		length_after = value.length;
+		dom_control_selection(control, length_after, &start, &end, &backward);
+		if (length_after > length_before && start == end && end == offset + (length_after - length_before)) {
+			dom_control_select(control, offset, end, 0);
+			page->focus_generation++;
+			error = bind_text_selection_tell(page_input_window(page, &element->node), element, BIND_TEXT_TELL_SELECT | BIND_TEXT_TELL_CHANGED);
+		}
+	}
+	wb_units_release(&value);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is dropped, or the page refused it. */
+	return 0;
+}
+
+/*
+ * Puts copied or dragged text into a text control (FORM_TEXT_PASTED or
+ * FORM_TEXT_DROPPED): beforeinput and textInput offer the text as it is, and
+ * a field gets a space for each line break.
+ */
+static int
+form_paste(
+	struct page *page,
+	struct dom_element *element,
+	const struct wb_units *text,
+	int how)
+{
+	const char *input_type;
 	struct wb_units line;
 	size_t index;
 	uint16_t unit;
@@ -745,10 +886,10 @@ page_control_paste(
 	int kind;
 	int error;
 
-	/* The control with the focus now (a paste listener may have moved it), in the document the paste was for. */
-	element = form_editable(page);
-	if (element == NULL || element->node.document != document)
-		return 0;
+	/* The name the events give the edit. */
+	input_type = "insertFromPaste";
+	if (how == FORM_TEXT_DROPPED)
+		input_type = "insertFromDrop";
 
 	/* What an input method was composing goes into the value first. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
@@ -759,7 +900,7 @@ page_control_paste(
 	/* beforeinput, then textInput. */
 	canceled = 0;
 	if (error == 0)
-		error = form_before(page, element, "insertFromPaste", text, 0, &canceled);
+		error = form_before(page, element, input_type, text, 0, &canceled);
 	keeps = form_keeps_focus(page, element);
 	if (error == 0 && !canceled && keeps)
 		error = form_offer(page, element, text, &canceled);
@@ -781,14 +922,14 @@ page_control_paste(
 
 		/* The text goes in. */
 		if (error == 0)
-			error = form_insert(page, element, &line, FORM_TEXT_PASTED);
+			error = form_insert(page, element, &line, how);
 	}
 	wb_units_release(&line);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the text is pasted, or the page refused it. */
+	/* Succeeded: the text is in, or the page refused it. */
 	return 0;
 }
 
@@ -4177,7 +4318,7 @@ form_insert(
 
 	/* How the undo keeps the edit: pasted text apart, a lone line break as one. */
 	edit = BIND_EDIT_INSERT;
-	if (how == FORM_TEXT_PASTED) {
+	if (how != FORM_TEXT_TYPED) {
 		edit = BIND_EDIT_PASTE;
 	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
 		edit = BIND_EDIT_LINE_BREAK;
@@ -4198,6 +4339,8 @@ form_insert(
 	/* The page hears of the change: a line break, the text put in, or only what was selected taken away. */
 	if (how == FORM_TEXT_PASTED) {
 		error = form_changed(page, element, "insertFromPaste", typed.data, typed.length, 0, &stood);
+	} else if (how == FORM_TEXT_DROPPED) {
+		error = form_changed(page, element, "insertFromDrop", typed.data, typed.length, 0, &stood);
 	} else if (typed.length == 0) {
 		error = form_changed(page, element, "deleteContentBackward", NULL, 0, 0, &stood);
 	} else if (typed.length == 1 && (typed.data[0] == 0x0aU || typed.data[0] == 0x0dU)) {
