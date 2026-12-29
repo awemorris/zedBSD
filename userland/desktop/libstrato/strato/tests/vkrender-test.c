@@ -34,6 +34,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 #define TEST_W	128
 #define TEST_H	96
@@ -2033,6 +2036,717 @@ test_uploads_and_lifetimes(void)
 	free(pixels);
 }
 
+/* Fault-injection and call-counting state for frame/failure tests. */
+struct test_hooks {
+	uint64_t instance_create_count;
+	uint64_t device_create_count;
+	uint64_t submit_calls;
+	uint64_t present_calls;
+	uint64_t wait_fence_calls;
+	uint64_t device_wait_idle_calls;
+	VkResult acquire_inject;
+	VkResult present_inject;
+	VkResult submit_inject;
+	VkResult wait_inject;
+	int wait_sticky;
+	int queue_lost;
+	void (*on_wait_fences)(void);
+};
+
+static struct test_hooks hooks;
+
+static void
+reset_hooks(void)
+{
+	memset(&hooks, 0, sizeof(hooks));
+	hooks.acquire_inject = VK_SUCCESS;
+	hooks.present_inject = VK_SUCCESS;
+	hooks.submit_inject = VK_SUCCESS;
+	hooks.wait_inject = VK_SUCCESS;
+}
+
+static VkResult
+hook_create_instance(
+	const VkInstanceCreateInfo *info,
+	const VkAllocationCallbacks *alloc,
+	VkInstance *instance)
+{
+	hooks.instance_create_count++;
+	return vkCreateInstance(info, alloc, instance);
+}
+
+static VkResult
+hook_create_device(
+	VkPhysicalDevice physical,
+	const VkDeviceCreateInfo *info,
+	const VkAllocationCallbacks *alloc,
+	VkDevice *device)
+{
+	hooks.device_create_count++;
+	return vkCreateDevice(physical, info, alloc, device);
+}
+
+static VkResult
+hook_acquire_next_image(
+	VkDevice device,
+	VkSwapchainKHR swapchain,
+	uint64_t timeout,
+	VkSemaphore semaphore,
+	VkFence fence,
+	uint32_t *image_index)
+{
+	VkResult injected;
+
+	if (hooks.acquire_inject != VK_SUCCESS) {
+		injected = hooks.acquire_inject;
+		hooks.acquire_inject = VK_SUCCESS;
+		return injected;
+	}
+
+	return vkAcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, image_index);
+}
+
+static VkResult
+hook_queue_present(
+	VkQueue queue,
+	const VkPresentInfoKHR *present_info)
+{
+	VkResult injected;
+
+	hooks.present_calls++;
+	if (hooks.present_inject != VK_SUCCESS) {
+		injected = hooks.present_inject;
+		hooks.present_inject = VK_SUCCESS;
+		if (injected == VK_SUBOPTIMAL_KHR) {
+			(void)vkQueuePresentKHR(queue, present_info);
+		}
+		return injected;
+	}
+
+	return vkQueuePresentKHR(queue, present_info);
+}
+
+static VkResult
+hook_queue_submit(
+	VkQueue queue,
+	uint32_t submit_count,
+	const VkSubmitInfo *submits,
+	VkFence fence)
+{
+	VkResult injected;
+
+	hooks.submit_calls++;
+	if (hooks.submit_inject != VK_SUCCESS) {
+		injected = hooks.submit_inject;
+		hooks.submit_inject = VK_SUCCESS;
+		return injected;
+	}
+
+	return vkQueueSubmit(queue, submit_count, submits, fence);
+}
+
+static VkResult
+hook_wait_for_fences(
+	VkDevice device,
+	uint32_t fence_count,
+	const VkFence *fences,
+	VkBool32 wait_all,
+	uint64_t timeout)
+{
+	VkResult injected;
+
+	hooks.wait_fence_calls++;
+	if (hooks.on_wait_fences != NULL)
+		hooks.on_wait_fences();
+	if (hooks.wait_inject != VK_SUCCESS) {
+		injected = hooks.wait_inject;
+		if (hooks.wait_sticky == 0)
+			hooks.wait_inject = VK_SUCCESS;
+		return injected;
+	}
+
+	return vkWaitForFences(device, fence_count, fences, wait_all, timeout);
+}
+
+static VkResult
+hook_queue_wait_idle(
+	VkQueue queue)
+{
+	if (hooks.queue_lost != 0)
+		return VK_ERROR_DEVICE_LOST;
+
+	return vkQueueWaitIdle(queue);
+}
+
+static VkResult
+hook_device_wait_idle(
+	VkDevice device)
+{
+	hooks.device_wait_idle_calls++;
+	return vkDeviceWaitIdle(device);
+}
+
+static void
+install_hooks(void)
+{
+	struct vkrender_ops ops;
+
+	memset(&ops, 0, sizeof(ops));
+	ops.acquire_next_image = hook_acquire_next_image;
+	ops.queue_present = hook_queue_present;
+	ops.queue_submit = hook_queue_submit;
+	ops.wait_for_fences = hook_wait_for_fences;
+	ops.queue_wait_idle = hook_queue_wait_idle;
+	ops.device_wait_idle = hook_device_wait_idle;
+	ops.create_instance = hook_create_instance;
+	ops.create_device = hook_create_device;
+	vkrender_set_ops(&ops);
+}
+
+static int
+create_headless_surface(
+	void *context,
+	VkInstance instance,
+	VkSurfaceKHR *surface)
+{
+	PFN_vkCreateHeadlessSurfaceEXT fn;
+	VkHeadlessSurfaceCreateInfoEXT info;
+	VkResult result;
+
+	UNUSED_PARAMETER(context);
+
+	fn = (PFN_vkCreateHeadlessSurfaceEXT)(void *)vkGetInstanceProcAddr(instance,
+									    "vkCreateHeadlessSurfaceEXT");
+	if (fn == NULL)
+		return ENOTSUP;
+
+	memset(&info, 0, sizeof(info));
+	info.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+	result = fn(instance, &info, NULL, surface);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	return 0;
+}
+
+static uint64_t
+now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000U + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+static void
+test_frame_skip_and_swapchain_drops(void)
+{
+	static const char *const surface_exts[2] = {
+		VK_KHR_SURFACE_EXTENSION_NAME,
+		VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME
+	};
+	struct vkrender_host host;
+	struct vkrender_frame report;
+	struct vkdraw_stats s0;
+	struct vkdraw_stats s1;
+	struct hal_image *img;
+	struct hal_image *img2;
+	uint32_t *pixels;
+	uint64_t prev_submits;
+	uint64_t prev_presents;
+
+	reset_hooks();
+	install_hooks();
+
+	/* Part A: Headless swapchain tests (skip, viewport, resize, acquire OUT_OF_DATE/TIMEOUT, present failures). */
+	memset(&host, 0, sizeof(host));
+	host.extensions = surface_exts;
+	host.extension_count = 2U;
+	host.create_surface = create_headless_surface;
+	CHECK(vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) == 0);
+
+	img = make_image(24, 24);
+	fill_solid(img, 255, 180, 40, 20);
+	hal_notify_image_update(img);
+
+	img2 = make_image(24, 24);
+	fill_solid(img2, 255, 30, 200, 90);
+	hal_notify_image_update(img2);
+
+	/* Frame 1: drawn and presented -> SHOWN. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == 1U);
+	CHECK(hooks.present_calls == 1U);
+	CHECK(img->need_upload == false);
+
+	/* Frame 2: identical draw -> SKIPPED, submit and present counts unchanged. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SKIPPED);
+	CHECK(hooks.submit_calls == 1U);
+	CHECK(hooks.present_calls == 1U);
+
+	/* Frame 3: setting the exact same viewport keeps frame skipped. */
+	vulkan_set_viewport(0, 0, TEST_W, TEST_H);
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SKIPPED);
+	CHECK(hooks.submit_calls == 1U);
+
+	/* Frame 4: changing only viewport forces redraw. */
+	vulkan_set_viewport(4, 4, TEST_W - 8, TEST_H - 8);
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == 2U);
+
+	/* Frame 5: identical draw at new viewport is skipped again. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SKIPPED);
+	CHECK(hooks.submit_calls == 2U);
+
+	/* Frame 6: window resize invalidates skip and redraws. */
+	CHECK(vulkan_resize(TEST_W + 16, TEST_H + 16) == 0);
+	vulkan_set_viewport(0, 0, TEST_W + 16, TEST_H + 16);
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == 3U);
+
+	/* Frame 7: image updated, acquire returns OUT_OF_DATE -> DROPPED and upload kept pending. */
+	fill_solid(img, 255, 60, 120, 240);
+	hal_notify_image_update(img);
+	vkdraw_get_stats(&s0);
+	hooks.acquire_inject = VK_ERROR_OUT_OF_DATE_KHR;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	vkdraw_get_stats(&s1);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+	CHECK(img->need_upload == true);
+	CHECK(s1.copy_count == s0.copy_count);
+
+	/* Frame 8: next frame rebuilds swapchain and re-queues the dropped upload. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	vkdraw_get_stats(&s1);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(img->need_upload == false);
+	CHECK(s1.copy_count == s0.copy_count + 1U);
+
+	/* Frame 9: a changed draw reaches acquire; TIMEOUT drops and invalidates skip. */
+	hooks.acquire_inject = VK_TIMEOUT;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(2, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+	CHECK(report.timed_out == true);
+
+	/* Frame 10: identical draw after TIMEOUT drop is NOT skipped. */
+	prev_submits = hooks.submit_calls;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(2, 0, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == prev_submits + 1U);
+
+	/* Frame 11: present SUBOPTIMAL invalidates frame skip for the next frame. */
+	hooks.present_inject = VK_SUBOPTIMAL_KHR;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+
+	/* Frame 12: identical draw after SUBOPTIMAL is NOT skipped. */
+	prev_submits = hooks.submit_calls;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == prev_submits + 1U);
+
+	/* Frame 13: a changed draw reaches present; OUT_OF_DATE drops and invalidates frame skip. */
+	hooks.present_inject = VK_ERROR_OUT_OF_DATE_KHR;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(6, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+
+	/* Frame 14: identical draw after present OUT_OF_DATE is NOT skipped. */
+	prev_submits = hooks.submit_calls;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(6, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == prev_submits + 1U);
+
+	/* Frame 15: a changed draw reaches present; surface lost triggers 1st recovery cleanly. */
+	hooks.present_inject = VK_ERROR_SURFACE_LOST_KHR;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(4, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+	CHECK(hooks.device_create_count == 2U);
+	CHECK(hooks.instance_create_count == 1U);
+
+	/* Frame 16: identical draw after recovery re-uploads img2 even with need_upload == false. */
+	vkdraw_get_stats(&s0);
+	prev_presents = hooks.present_calls;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(4, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	vkdraw_get_stats(&s1);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(s1.copy_count == s0.copy_count + 1U);
+	CHECK(hooks.present_calls == prev_presents + 1U);
+
+	/* Frame 17: identical draw is skipped again on the recovered device. */
+	prev_submits = hooks.submit_calls;
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(4, 0, 24, 24, img2, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SKIPPED);
+	CHECK(hooks.submit_calls == prev_submits);
+
+	free_image(img2);
+	free_image(img);
+	vulkan_cleanup();
+
+	/* Part B: Off-screen identical-frame skip and dropped upload pixel verification. */
+	reset_hooks();
+	memset(&host, 0, sizeof(host));
+	CHECK(vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) == 0);
+
+	pixels = calloc((size_t)TEST_W * (size_t)TEST_H, sizeof(uint32_t));
+	if (pixels == NULL)
+		abort();
+
+	img = make_image(24, 24);
+	fill_solid(img, 255, 210, 80, 40);
+
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(8, 8, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(hooks.submit_calls == 1U);
+
+	/* Identical off-screen frame skips submit. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(8, 8, 24, 24, img, 0, 0, 24, 24, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SKIPPED);
+	CHECK(hooks.submit_calls == 1U);
+
+	/* Dropping a frame with a fresh image (even without need_upload) re-uploads on the next valid frame. */
+	img2 = make_image(20, 20);
+	fill_solid(img2, 255, 15, 235, 65);
+	CHECK(vulkan_resize(0, 0) == 0);
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(40, 12, 20, 20, img2, 0, 0, 20, 20, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+
+	CHECK(vulkan_resize(TEST_W, TEST_H) == 0);
+	vulkan_set_viewport(0, 0, TEST_W, TEST_H);
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(8, 8, 24, 24, img, 0, 0, 24, 24, 255);
+	vulkan_render_image_normal(40, 12, 20, 20, img2, 0, 0, 20, 20, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(vulkan_read_pixels(pixels) == 0);
+	CHECK(hal_get_pixel_r(pixels[16 * TEST_W + 16]) >= 208);
+	CHECK(hal_get_pixel_g(pixels[20 * TEST_W + 48]) >= 233);
+
+	free(pixels);
+	free_image(img2);
+	free_image(img);
+	vulkan_cleanup();
+	vkrender_set_ops(NULL);
+}
+
+static void
+test_submit_failure_and_reupload(void)
+{
+	struct vkrender_host host;
+	struct vkrender_frame report;
+	struct hal_image *bg;
+	struct hal_image *fg;
+	uint32_t *pixels;
+	uint64_t t0;
+	uint64_t elapsed;
+
+	reset_hooks();
+	install_hooks();
+
+	memset(&host, 0, sizeof(host));
+	CHECK(vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) == 0);
+
+	pixels = calloc((size_t)TEST_W * (size_t)TEST_H, sizeof(uint32_t));
+	if (pixels == NULL)
+		abort();
+
+	bg = make_image(TEST_W, TEST_H);
+	fill_solid(bg, 255, 20, 30, 180);
+
+	/* Frame 1: establish bg on device 1 (need_upload becomes false). */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, TEST_W, TEST_H, bg, 0, 0, TEST_W, TEST_H, 255);
+	CHECK(vulkan_end() == 0);
+	CHECK(bg->need_upload == false);
+
+	/* Frame 2: queue fg upload and inject non-lost submit failure (OUT_OF_DEVICE_MEMORY). */
+	fg = make_image(32, 32);
+	fill_solid(fg, 255, 40, 240, 50);
+	hal_notify_image_update(fg);
+
+	hooks.queue_lost = 0;
+	hooks.submit_inject = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	t0 = now_ms();
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, TEST_W, TEST_H, bg, 0, 0, TEST_W, TEST_H, 255);
+	vulkan_render_image_normal(16, 16, 32, 32, fg, 0, 0, 32, 32, 255);
+	CHECK(vulkan_end() == 0);
+	elapsed = now_ms() - t0;
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_DROPPED);
+	CHECK(elapsed < 1000U);
+	CHECK(hooks.device_create_count == 2U);
+	CHECK(hooks.instance_create_count == 1U);
+	CHECK(fg->need_upload == true);
+
+	/* Frame 3: redraws on recovered device; both bg and dropped fg upload must appear. */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, TEST_W, TEST_H, bg, 0, 0, TEST_W, TEST_H, 255);
+	vulkan_render_image_normal(16, 16, 32, 32, fg, 0, 0, 32, 32, 255);
+	CHECK(vulkan_end() == 0);
+	vulkan_frame_report(&report);
+	CHECK(report.outcome == VKRENDER_SHOWN);
+	CHECK(fg->need_upload == false);
+	CHECK(vulkan_read_pixels(pixels) == 0);
+	CHECK(hal_get_pixel_b(pixels[4 * TEST_W + 4]) >= 178);
+	CHECK(hal_get_pixel_g(pixels[24 * TEST_W + 24]) >= 238);
+
+	free(pixels);
+	free_image(fg);
+	free_image(bg);
+	vulkan_cleanup();
+	vkrender_set_ops(NULL);
+}
+
+static void
+test_two_failures_matrix(void)
+{
+	struct vkrender_host host;
+	struct vkrender_frame report;
+	struct hal_image *img;
+	int first_lost;
+	int second_lost;
+	int f;
+
+	for (first_lost = 0; first_lost <= 1; first_lost++) {
+		for (second_lost = 0; second_lost <= 1; second_lost++) {
+			reset_hooks();
+			install_hooks();
+
+			memset(&host, 0, sizeof(host));
+			CHECK(vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) == 0);
+
+			img = make_image(16, 16);
+			fill_solid(img, 255, 100, 150, 200);
+
+			/* First failure: submit OOM (non-lost) or DEVICE_LOST. */
+			hooks.queue_lost = first_lost;
+			hooks.submit_inject = first_lost != 0 ?
+					      VK_ERROR_DEVICE_LOST :
+					      VK_ERROR_OUT_OF_DEVICE_MEMORY;
+			CHECK(vulkan_begin() == 0);
+			vulkan_render_image_normal(0, 0, 16, 16, img, 0, 0, 16, 16, 255);
+			CHECK(vulkan_end() == 0);
+			vulkan_frame_report(&report);
+			CHECK(report.outcome == VKRENDER_DROPPED);
+			CHECK(hooks.device_create_count == 2U);
+			CHECK(hooks.instance_create_count == 1U);
+			hooks.queue_lost = 0;
+
+			/* 100 successful frames in between must not reset the recovery budget. */
+			for (f = 0; f < 100; f++) {
+				CHECK(vulkan_begin() == 0);
+				vulkan_render_image_normal(f % 64, 0, 16, 16, img, 0, 0, 16, 16, 255);
+				CHECK(vulkan_end() == 0);
+				vulkan_frame_report(&report);
+				CHECK(report.outcome == VKRENDER_SHOWN);
+			}
+
+			/* Second failure: must return EIO without recreating instance or device. */
+			hooks.queue_lost = second_lost;
+			hooks.submit_inject = second_lost != 0 ?
+					      VK_ERROR_DEVICE_LOST :
+					      VK_ERROR_OUT_OF_DEVICE_MEMORY;
+			CHECK(vulkan_begin() == 0);
+			vulkan_render_image_normal(96, 0, 16, 16, img, 0, 0, 16, 16, 255);
+			CHECK(vulkan_end() == EIO);
+			CHECK(hooks.instance_create_count <= 2U);
+			CHECK(hooks.device_create_count <= 2U);
+
+			hooks.queue_lost = 0;
+			free_image(img);
+			vulkan_cleanup();
+		}
+	}
+
+	vkrender_set_ops(NULL);
+}
+
+static uint64_t staging_obs_before;
+static uint64_t staging_obs_during_wait;
+static int staging_obs_seen;
+
+static void
+observe_staging_before_wait(void)
+{
+	struct vkdraw_stats stats;
+
+	vkdraw_get_stats(&stats);
+	staging_obs_during_wait = stats.copy_count;
+	staging_obs_seen = 1;
+}
+
+static void
+test_fence_timeout_and_staging_order(void)
+{
+	struct vkrender_host host;
+	struct vkdraw_stats stats;
+	struct hal_image *img;
+	pid_t pid;
+	int status;
+
+	/* Part A: Verify staging/copies are not touched before wait_for_fences completes. */
+	reset_hooks();
+	install_hooks();
+
+	memset(&host, 0, sizeof(host));
+	CHECK(vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) == 0);
+
+	img = make_image(16, 16);
+	fill_solid(img, 255, 50, 90, 210);
+
+	/* Submit two frames so both frame slots have submitted == 1 (slot 0 next). */
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(0, 0, 16, 16, img, 0, 0, 16, 16, 255);
+	CHECK(vulkan_end() == 0);
+
+	CHECK(vulkan_begin() == 0);
+	vulkan_render_image_normal(16, 0, 16, 16, img, 0, 0, 16, 16, 255);
+	CHECK(vulkan_end() == 0);
+
+	vkdraw_get_stats(&stats);
+	staging_obs_before = stats.copy_count;
+	staging_obs_during_wait = UINT64_MAX;
+	staging_obs_seen = 0;
+	hooks.on_wait_fences = observe_staging_before_wait;
+
+	CHECK(vulkan_begin() == 0);
+	CHECK(staging_obs_seen == 1);
+	CHECK(staging_obs_during_wait == staging_obs_before);
+	hooks.on_wait_fences = NULL;
+
+	fill_solid(img, 255, 220, 40, 40);
+	hal_notify_image_update(img);
+	vulkan_render_image_normal(32, 0, 16, 16, img, 0, 0, 16, 16, 255);
+	CHECK(vulkan_end() == 0);
+	vkdraw_get_stats(&stats);
+	CHECK(stats.copy_count == staging_obs_before + 1U);
+
+	free_image(img);
+	vulkan_cleanup();
+	vkrender_set_ops(NULL);
+
+	/* Part B: Fence timeout -> EIO on first timeout, no vkDeviceWaitIdle, objects left intact. */
+	pid = fork();
+	CHECK(pid >= 0);
+	if (pid == 0) {
+		int child_ok;
+
+		test_failures = 0;
+		reset_hooks();
+		install_hooks();
+		memset(&host, 0, sizeof(host));
+		if (vulkan_init(&host, TEST_W, TEST_H, TEST_W, TEST_H) != 0)
+			_exit(2);
+
+		img = make_image(16, 16);
+		fill_solid(img, 255, 80, 160, 240);
+
+		/* Submit two frames so slot 0 has an active fence to wait on. */
+		if (vulkan_begin() != 0)
+			_exit(3);
+		vulkan_render_image_normal(0, 0, 16, 16, img, 0, 0, 16, 16, 255);
+		if (vulkan_end() != 0)
+			_exit(4);
+
+		if (vulkan_begin() != 0)
+			_exit(5);
+		vulkan_render_image_normal(16, 0, 16, 16, img, 0, 0, 16, 16, 255);
+		if (vulkan_end() != 0)
+			_exit(6);
+
+		hooks.device_wait_idle_calls = 0U;
+		hooks.wait_inject = VK_TIMEOUT;
+		hooks.wait_sticky = 1;
+
+		child_ok = 1;
+		if (vulkan_begin() != EIO)
+			child_ok = 0;
+		if (hooks.device_wait_idle_calls != 0U)
+			child_ok = 0;
+
+		/* Cleanup after hung GPU must not call vkDeviceWaitIdle and must leave handles intact. */
+		vulkan_cleanup();
+		if (hooks.device_wait_idle_calls != 0U)
+			child_ok = 0;
+		if (vkrender_context()->device == VK_NULL_HANDLE)
+			child_ok = 0;
+
+		free_image(img);
+		_exit(child_ok != 0 ? 0 : 1);
+	}
+
+	status = 0;
+	CHECK(waitpid(pid, &status, 0) == pid);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int
 main(void)
 {
@@ -2040,6 +2754,10 @@ main(void)
 	test_all_kinds_against_ref();
 	test_against_cpu_drawimage();
 	test_uploads_and_lifetimes();
+	test_frame_skip_and_swapchain_drops();
+	test_submit_failure_and_reupload();
+	test_two_failures_matrix();
+	test_fence_timeout_and_staging_order();
 
 	printf("vkrender-test: checked %d, %d failures\n", test_checks, test_failures);
 	return test_failures == 0 ? 0 : 1;

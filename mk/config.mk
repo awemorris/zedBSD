@@ -100,6 +100,10 @@ CONFIG_DRIVER_FS_FAT              ?= n
 # - OverlayFS mounts a read-onlye rootfs and a writable data images that exists on a boot FAT partition.
 CONFIG_DRIVER_FS_OVERLAYFS        ?= n
 
+# [Userfs]
+#  - Description: Allow user programs to implement filesystems over /dev/userfs.
+CONFIG_DRIVER_FS_USERFS           ?= n
+
 ########################
 # Options
 ########################
