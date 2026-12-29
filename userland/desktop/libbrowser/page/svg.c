@@ -106,6 +106,9 @@
 /* Sub-scanlines of one pixel row. */
 #define SVG_SUBLINES		5
 
+/* The largest size a text's font is selected at (a larger text's outlines are that font's scaled up). */
+#define SVG_FONT_MAX		400.0f
+
 /* The deepest element nesting drawn. */
 #define SVG_DEPTH		64
 
@@ -3807,12 +3810,16 @@ svg_text_font(
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
 	uint64_t serial;
+	float size;
 	int language;
 	int count;
 	int index;
 
 	/* The default face of the style's size and weight. */
-	text_select_font(run->text, style->monospace, style->font_size, style->font_weight, font);
+	size = style->font_size;
+	if (size > SVG_FONT_MAX)
+		size = SVG_FONT_MAX;
+	text_select_font(run->text, style->monospace, size, style->font_weight, font);
 
 	/* The language picks the forms of the kanji: the computed style's (it inherits from the page), else the picture's own. */
 	language = style->language;
