@@ -859,6 +859,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
 	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
 	page_trace_slot(heap, &page->drag.store);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.target);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -3066,7 +3067,7 @@ page_xml_scripts_run(
 			}
 
 			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
-			error = hook(context, element, 1U, 1U);
+			error = hook(VM_COVER_NONE, context, element, 1U, 1U);
 			if (error != 0)
 				break;
 

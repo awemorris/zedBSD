@@ -564,7 +564,9 @@ enum bind_tape_type {
 	/* An ImageBitmap: its picture, held by the item, and whether it may be read. */
 	BIND_TAPE_BITMAP,
 	/* An OffscreenCanvas without a context: its size. */
-	BIND_TAPE_OFFSCREEN
+	BIND_TAPE_OFFSCREEN,
+	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
+	BIND_TAPE_BYTES
 };
 struct img_bitmap;
 struct bind_tape_item {
@@ -572,6 +574,7 @@ struct bind_tape_item {
 	double number;
 	uint16_t *units;
 	size_t length;
+	unsigned char *bytes;
 	struct img_bitmap *bitmap;
 	int origin_clean;
 	uint64_t width;
@@ -1181,8 +1184,8 @@ struct bind_host {
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
 	 */
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
-	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
-	int (*document_write)(void *context, const uint16_t *units, size_t length);
+	/* Inserts into the active parser; ENOTSUP when no insertion point exists.  cover is the write's (vm/gc.h), for the scripts in the text. */
+	int (*document_write)(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 	/*
 	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
 	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the
@@ -1494,7 +1497,7 @@ int bind_window_set_worker(struct bind_window *window, const struct bind_worker_
 void bind_worker_forget(struct bind_window *window);
 int bind_worker_scope(struct bind_window *window, uint64_t move);
 int bind_worker_open(struct bind_window *window);
-int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
+int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
@@ -1517,8 +1520,8 @@ int bind_window_request_navigation(struct bind_window *window, const struct bind
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
-int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
-int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
+int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
+int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 /*
@@ -2217,7 +2220,8 @@ void bind_composition_clear(struct bind_window *window);
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
- * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * (BIND_SELECT_REFUSED when it is inside what is dragged, see
+ * BIND_SELECT_DRAG_OWN; nothing changes),
  * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
  * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
  * put in) and forgets it.
@@ -2234,6 +2238,17 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_SPAN	0x200
 /* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
 #define BIND_SELECT_HOLDS	0x400
+/*
+ * With bind_selection_point too.  BIND_SELECT_DRAG_KEEP keeps the selection as
+ * what is dragged, as a range the page's changes move along;
+ * BIND_SELECT_DRAG_TAKE selects what was kept again and forgets it
+ * (BIND_SELECT_REFUSED when nothing of it is left); BIND_SELECT_DRAG_OWN, with
+ * BIND_SELECT_DRAG_POINT, says that what is dragged was kept in this window: a
+ * point inside it is refused.
+ */
+#define BIND_SELECT_DRAG_KEEP	0x800
+#define BIND_SELECT_DRAG_TAKE	0x1000
+#define BIND_SELECT_DRAG_OWN	0x2000
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

@@ -912,24 +912,42 @@ net_request_take_response(
 }
 
 /*
- * Waits for a request made to be waited for until it finished (ended, or
- * came back aborted), from its client's thread.  Returns how it ended (0,
- * an errno value, ECANCELED for an abort); its response and reason are
- * then read as a called-back request's are.
+ * Waits for a request, made to be waited for or called back, until it
+ * finished (ended, or came back aborted), from its client's thread.  Returns
+ * how it ended (0, an errno value, ECANCELED for an abort); its response and
+ * reason are then read as a called-back request's are.  A client that refuses
+ * waits (net_loader_client_refuse_waits) has it aborted, before the wait or
+ * during it.
  */
 int
 net_request_wait(
 	struct net_request *request)
 {
 	struct net_loader *loader;
+	int refused;
 	int error;
 
-	/* The network thread marks it finished and wakes every waiter. */
+	/* From now on a refusal of the client's waits aborts it; one that came already aborts it here. */
 	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->waiting = 1;
+	refused = request->client->waits_refused;
+	if (refused)
+		loader_abort_marked(request);
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to close it. */
+	if (refused)
+		loader_poke(loader);
+
+	/* The network thread marks it finished and wakes every waiter. */
 	wb_mutex_lock(&loader->lock);
 
 	while (!request->finished)
 		wb_cond_wait(&loader->changed, &loader->lock);
+	request->waiting = 0;
 	error = request->error;
 
 	wb_mutex_unlock(&loader->lock);
@@ -1261,9 +1279,10 @@ net_loader_client_abort_waited(
 }
 
 /*
- * From any thread: every request of the client that is waited for ends
- * with ECANCELED, and no later one starts to be waited for, so a thread
- * that is asked to end never stops at a wait again.
+ * From any thread: every request of the client that is waited for, or whose
+ * thread is waiting for it, ends with ECANCELED, and no later one starts to
+ * be waited for, so a thread that is asked to end never stops at a wait
+ * again.
  */
 void
 net_loader_client_refuse_waits(
@@ -1278,7 +1297,7 @@ net_loader_client_refuse_waits(
 
 	client->waits_refused = 1;
 	for (request = client->live; request != NULL; request = request->live_next) {
-		if (request->waited)
+		if (request->waited || request->waiting)
 			loader_abort_marked(request);
 	}
 
@@ -2059,7 +2078,9 @@ loader_publish(
 			continue;
 		}
 
-		/* A called-back one waits for its client's dispatch, after those already waiting. */
+		/* A called-back one waits for its client's dispatch, after those already waiting; one aborted while its thread waits says so. */
+		if (request->waiting && request->cancelled && request->error == 0)
+			request->error = ECANCELED;
 		request->finished = 1;
 		if (client->completed_last != NULL)
 			client->completed_last->queue_next = request;

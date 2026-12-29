@@ -435,8 +435,12 @@ wait_tick_until(struct kwl_server *server, unsigned want_icon, const char *want_
 		    (want_text == NULL || strcmp(text, want_text) == 0) &&
 		    (want_usable < 0 || (int)usable == want_usable))
 			return;
-		if (real_ms() >= deadline)
+		if (real_ms() >= deadline) {
+			printf("TIMEOUT waiting for icon=%u text=%s usable=%d; got icon=%u text=%s usable=%u\n", want_icon, want_text != NULL ? want_text : "-", want_usable, drawn_icon, text, usable);
+			check(0, "bar reached the awaited state");
 			return;
+		}
+
 		(void)usleep(10000U);
 	}
 }

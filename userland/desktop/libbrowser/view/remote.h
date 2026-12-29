@@ -257,6 +257,8 @@ void view_remotes_close(void *context, struct dom_element *element);
 void view_remotes_seen(void *context, struct page *page);
 /* Finds again whether the parent's drawing lets each frame of another agent show its videos as layers, and tells the frames it changed for. */
 void view_remotes_layers(void *context, struct page *page);
+/* Has the document a frame of another agent shows go to a fragment of its URL (page_frame_calls' remote_fragment); 0, ENOENT, ENOBUFS or ENOMEM. */
+int view_remotes_fragment(void *context, struct dom_element *element, const char *url, int attribute, int replace);
 /* A thread that ran windows of the view's agent ends: no frame's list names it, and its queued entries go to the page's thread. */
 void view_remotes_runner_gone(struct view_remotes *remotes, void *runner);
 uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height, float zoom);

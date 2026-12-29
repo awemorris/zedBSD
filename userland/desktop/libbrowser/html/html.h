@@ -154,6 +154,7 @@ struct html_tokenizer {
 struct dom_document;
 struct dom_element;
 struct html_parser;
+struct vm_cover;
 struct vm_heap;
 
 /*
@@ -163,8 +164,10 @@ struct vm_heap;
  * allocation failure stops the parser instead of silently losing the write.
  * line and column (1-based, in UTF-16 units) are where the script's text
  * starts in the parser's input: right after the start tag's ">".
+ * cover is that of the script whose write brought the element, or none
+ * (vm/gc.h): the parser uses no cell after the call that it does not keep.
  */
-typedef int (*html_script_hook)(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+typedef int (*html_script_hook)(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 
 /*
  * What the parser calls when it inserts an img element into the document's
@@ -222,7 +225,8 @@ void html_parser_transfer_ownership(struct html_parser *parser);
 void html_parser_trace_owned(struct vm_heap *heap, struct html_parser *parser);
 void html_parser_destroy(struct html_parser *parser);
 int html_parser_feed(struct html_parser *parser, const uint16_t *units, size_t length);
-int html_parser_write(struct html_parser *parser, const uint16_t *units, size_t length);
+int html_parser_feed_covered(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
+int html_parser_write_covered(struct vm_cover cover, struct html_parser *parser, const uint16_t *units, size_t length);
 int html_parser_finish(struct html_parser *parser);
 void html_parser_abort(struct html_parser *parser);
 int html_parser_aborted(const struct html_parser *parser);

@@ -163,12 +163,11 @@ struct ml_window {
 	char declined[ML_PIN_MAX];
 
 	/*
-	 * Attach... (ws189-p004): the file chooser while it is open, whether it
-	 * answered, and the file chosen (empty when it was cancelled).
+	 * Attach...: the file chooser while it is open, and
+	 * whether it answered (its files are read from it before it goes).
 	 */
 	struct kl_file_chooser *chooser;
 	int chooser_answered;
-	char chosen[ML_PATH_MAX];
 };
 
 /* The window's menu. */
@@ -2364,10 +2363,10 @@ ml_attach_choose(
 	if (mailer->chooser != NULL || !mailer->view.composing)
 		return;
 
-	/* A file to open. */
+	/* One file or more to open. */
 	memset(&options, 0, sizeof(options));
-	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Attach File";
+	options.mode = KL_FILE_CHOOSER_OPEN | KL_FILE_CHOOSER_MULTIPLE;
+	options.title = "Attach Files";
 	options.application = "mailer";
 	options.font = ML_FONT;
 	mailer->chooser = kl_file_chooser_open(kl_app_display(mailer->app), kl_window_toplevel(mailer->window), &options, &listener, mailer);
@@ -2376,7 +2375,7 @@ ml_attach_choose(
 		ml_view_notice(&mailer->view, "The file chooser could not be shown.", kl_clock_us());
 }
 
-/* Takes the chooser's answer: the file, attached later in the loop (not from inside the chooser's own call). */
+/* Takes the chooser's answer: the files are attached later in the loop (not from inside the chooser's own call). */
 static void
 ml_attach_chooser_done(
 	void *data,
@@ -2387,34 +2386,41 @@ ml_attach_chooser_done(
 {
 	struct ml_window *mailer;
 
-	/* The path chosen, or none. */
+	/* Only that it answered: the files are read from the chooser. */
 	(void)chooser;
+	(void)result;
+	(void)path;
 	(void)filter;
 	mailer = data;
-	mailer->chosen[0] = '\0';
-	if (result == KL_FILE_CHOOSER_CHOSEN && path != NULL)
-		(void)snprintf(mailer->chosen, sizeof(mailer->chosen), "%s", path);
 	mailer->chooser_answered = 1;
 }
 
-/* Attaches the file the chooser chose, once it answered; the chooser goes. */
+/* Attaches the files the chooser chose, once it answered; the chooser goes. */
 static void
 ml_attach_chosen(
 	struct ml_window *mailer)
 {
+	size_t count;
+	size_t index;
+	int error;
+
 	/* Only an answer. */
 	if (!mailer->chooser_answered)
 		return;
 	mailer->chooser_answered = 0;
+
+	/* Each file chosen, in order (none when cancelled), stopping at the first that cannot be attached. */
+	count = kl_file_chooser_count(mailer->chooser);
+	for (index = 0; index < count; index++) {
+		error = ml_attach_file(mailer, kl_file_chooser_path(mailer->chooser, index));
+		if (error != 0)
+			break;
+	}
+
+	/* The chooser goes, its paths read. */
 	kl_file_chooser_destroy(mailer->chooser);
 	mailer->chooser = NULL;
 	mailer->dirty = 1;
-
-	/* The file, unless it was cancelled. */
-	if (mailer->chosen[0] == '\0')
-		return;
-	(void)ml_attach_file(mailer, mailer->chosen);
-	mailer->chosen[0] = '\0';
 }
 
 /*

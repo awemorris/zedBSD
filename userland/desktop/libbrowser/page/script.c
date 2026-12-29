@@ -366,7 +366,7 @@ static int script_cookie_url(struct page *page, const char *text, size_t length,
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
-static int script_run_file(struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
+static int script_run_file(struct vm_cover cover, struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -466,7 +466,7 @@ static int script_style_changed(void *context, struct dom_element *element, int 
 static int script_link_changed(void *context, struct dom_element *element);
 static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
-static int script_document_write(void *context, const uint16_t *units, size_t length);
+static int script_document_write(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct bind_window *window, struct html_parser *parser);
 static int script_document_stream_end(void *context);
@@ -5349,10 +5349,12 @@ script_fetch_free(
 
 /*
  * Runs a script element the parser has reached (the parser's script
- * hook; context is the page): its src file, or its text.
+ * hook; context is the page): its src file, or its text.  It runs with the
+ * cover of the script that wrote it, or as a piece of the host's work.
  */
 int
 page_run_script_element(
+	struct vm_cover cover,
 	void *context,
 	struct dom_element *script,
 	uint32_t line,
@@ -5366,7 +5368,7 @@ page_run_script_element(
 	const struct dom_character_data *data;
 	struct wb_units text;
 	struct bind_script_scope scope;
-	struct vm_cover cover;
+	struct vm_cover task;
 	const char *name;
 	char *owned;
 	char *integrity;
@@ -5483,13 +5485,15 @@ page_run_script_element(
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; a fatal failure stops the parser. */
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src, integrity, &failed);
+			error = script_run_file(cover, page, script, src, integrity, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached) {
-			cover = vm_cover_task_begin(page->heap);
+			task = vm_cover_task_begin(page->heap);
+			if (task.segment != 0U)
+				cover = task;
 			error = bind_fire_event_covered(cover, page->window, &script->node, failed ? "error" : "load", 0, &canceled);
-			vm_cover_task_end(page->heap, cover);
+			vm_cover_task_end(page->heap, task);
 		}
 		goto cleanup;
 	}
@@ -5519,9 +5523,11 @@ page_run_script_element(
 	if (error == 0 && allowed)
 		error = bind_window_enter_script(page->window, script, &scope);
 	if (error == 0 && allowed) {
-		cover = vm_cover_task_begin(page->heap);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
 		error = bind_run_script_at_covered(cover, page->window, text.data, text.length, name, 1, trusted, line, column);
-		vm_cover_task_end(page->heap, cover);
+		vm_cover_task_end(page->heap, task);
 		bind_window_leave_script(page->window, &scope);
 	}
 
@@ -5714,6 +5720,7 @@ script_node_inserted(
 /* Inserts a document write into the parser owned by the current load. */
 static int
 script_document_write(
+	struct vm_cover cover,
 	void *context,
 	const uint16_t *units,
 	size_t length)
@@ -5733,7 +5740,7 @@ script_document_write(
 		return ENOTSUP;
 
 	/* The parser keeps the written prefix ahead of its unread source. */
-	error = html_parser_write(page->parser, units, length);
+	error = html_parser_write_covered(cover, page->parser, units, length);
 
 	/* The same script, run while the parse waits for what is fetched ahead, has no insertion point: ignored too. */
 	if (error == ENOTSUP && page->ignore_writes > 0) {
@@ -9668,9 +9675,10 @@ script_csp_allowed(
 	return error;
 }
 
-/* Runs the script file a src names, resolved against the page's file; a failure goes to the console. */
+/* Runs the script file a src names, resolved against the page's file, with the cover given or as a piece of the host's work; a failure goes to the console. */
 static int
 script_run_file(
+	struct vm_cover cover,
 	struct page *page,
 	struct dom_element *element,
 	const struct vm_string *src,
@@ -9687,7 +9695,7 @@ script_run_file(
 	struct wb_buffer rules;
 	struct wb_units units;
 	struct js_prepared *prepared;
-	struct vm_cover cover;
+	struct vm_cover task;
 	int origin_changes;
 	int disclosure;
 	int allowed;
@@ -9777,13 +9785,17 @@ script_run_file(
 	if (error == 0 && blocked) {
 		/* A script the policy refused has said so already. */
 	} else if (error == 0 && prepared != NULL) {
-		cover = vm_cover_task_begin(page->heap);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
 		error = bind_run_script_prepared_covered(cover, page->window, prepared, wb_buffer_string(&path), trusted, disclosure);
-		vm_cover_task_end(page->heap, cover);
+		vm_cover_task_end(page->heap, task);
 	} else if (error == 0) {
-		cover = vm_cover_task_begin(page->heap);
+		task = vm_cover_task_begin(page->heap);
+		if (task.segment != 0U)
+			cover = task;
 		error = bind_run_script_external_covered(cover, page->window, units.data, units.length, wb_buffer_string(&path), trusted, disclosure);
-		vm_cover_task_end(page->heap, cover);
+		vm_cover_task_end(page->heap, task);
 	} else if (error != ENOMEM) {
 		*failed = 1;
 		error = wb_buffer_printf(&line, "Failed to load the script %s: %s", wb_buffer_string(&href), wb_os_error_text(error));
@@ -11237,9 +11249,9 @@ page_deferred_run(
 		error = bind_window_enter_script(window, script, &scope);
 		if (error == 0) {
 			if (own)
-				error = script_run_file(page, script, entry->src, integrity, &failed);
+				error = script_run_file(VM_COVER_NONE, page, script, entry->src, integrity, &failed);
 			else
-				error = page_frame_script_run(page, window, script, entry->src, integrity, &failed);
+				error = page_frame_script_run(VM_COVER_NONE, page, window, script, entry->src, integrity, &failed);
 			bind_window_leave_script(window, &scope);
 		}
 		free(integrity);

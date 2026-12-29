@@ -4381,6 +4381,10 @@ services->answered = 1;
 
 The callback keeps the path and adds it to the desktop's **recent list** with `kl_recent_add`. The chooser must be destroyed afterwards. Here the main loop does it, once it sees that the answer came ([lines 173-179](keiland-examples/07-services.c#L173-L179)). The callback may destroy it too. The headers are [keiland_file_chooser.h](../../include/libc/keiland/keiland_file_chooser.h) and [keiland_recent.h](../../include/libc/keiland/keiland_recent.h).
 
+To let the user choose more than one file, add `KL_FILE_CHOOSER_MULTIPLE` to `options.mode`.
+In the listener, `kl_file_chooser_count(chooser)` tells how many were chosen and
+`kl_file_chooser_path(chooser, i)` gives each of them; `path` is the first.
+
 ### The clipboard
 
 `kl_window_copy(window, text, length)` puts text on the clipboard ([line 328](keiland-examples/07-services.c#L328)). `kl_window_paste(window, buffer, size)` reads it, as the Paste action does in chapter 6, and `kl_window_can_paste(window)` tells whether there is text. The text widgets of chapter 5 use the window's clipboard by themselves, once `kl_ui_window_text` has tied them to it.

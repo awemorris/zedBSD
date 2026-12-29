@@ -490,6 +490,7 @@ bind_window_create(
 	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->shared_sheets, sizeof(struct bind_shared_sheet));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
+	wb_vector_init(&made->bytes_carried, sizeof(struct bind_tape_item));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->fullscreen_elements, sizeof(struct vm_cell *));
@@ -5253,6 +5254,9 @@ window_release(
 	wb_vector_release(&window->timers);
 	free(window->timer_buckets);
 	wb_vector_release(&window->port_carried);
+	for (index = 0; index < window->bytes_carried.count; index++)
+		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
+	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);

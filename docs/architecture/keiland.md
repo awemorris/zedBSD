@@ -343,6 +343,16 @@ When Text Editor opens a dialog or the file chooser, it first puts the text
 being composed into the document as one step of undo. It then turns the text
 input off once, so that the input method ends its composition.
 
+### Choosing more than one file
+
+`KL_FILE_CHOOSER_MULTIPLE` (`KL_VERSION` 138), added to Open or Media, lets
+the user choose several files of one folder: a click chooses one, Control adds
+or takes away, Shift chooses a range, a finger's tap adds or takes away, and
+Control+A chooses all. The main button counts them and answers them all in the
+list's order, which `kl_file_chooser_count` and `kl_file_chooser_path` report.
+A double click answers its file alone, a double tap all those chosen. Another
+folder or filter forgets the choice, which never spans folders.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -797,8 +807,9 @@ it, canceling `mousemove` does not.
   main button alone, without Shift, drags the selected text out of the window
   when the program takes it (the `drag_start` or else the `drag_text` callback
   of [browser.h](../../include/libc/browser/browser.h); the Browser App takes
-  `drag_text` and offers `text/plain` and `text/html` as a copy, without a
-  picture). Its forms are
+  `drag_start` and offers the text, the HTML and the picture of the data,
+  with its own `application/x-keiland-web-data` always among the types (empty
+  when the page has none), and the operations the source allows). Its forms are
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
@@ -822,11 +833,14 @@ it, canceling `mousemove` does not.
   editing host moves (`deleteByDrag` first) unless Ctrl is held at the drop,
   when it is copied; other text is copied. The program brings the drag back
   to the view with `browser_view_drag_over`, `_leave`, `_drop` and `_end`,
-  and hears what a drop would do from the `drag_answer` callback; the system
-  is told of a copy either way. The window accepts dropped text for this
-  only: another program's drag, a dragged picture and another tab's page are
-  refused. The page hears `dragstart` (canceled, a new selection begins) and
-  `dragend`, but no event of the drag's way yet.
+  and hears what a drop would do from the `drag_answer` callback. The program
+  answers the system with the page's own action (a link as a copy) and tells
+  the page the action its drag ended with. The window hears a drag of any type
+  (`KL_DROP_ANY`), since a page's own drag may hold only types of its own;
+  another program's drag, a dragged picture and another tab's page are
+  answered with no action. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
+  and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
@@ -1346,9 +1360,20 @@ nothing when a listener cancels the move. A move whose document has changed its
 address in the meantime (a script of another frame may) is not dropped: the
 source is loaded whole instead.
 
-A document of another thread is loaded again, as is one whose base is inherited
-(an `about:blank` document), and every source that differs in more than the
-fragment.
+A document of a thread of its own (an iframe of another origin) goes there the
+same way, on its own thread. The embedding page compares the address with the
+one the frame's history keeps for the document it shows, which the document's
+own changes of its URL keep current and which no script of the embedding page
+reads. It drops a load on its way and asks the frame, which compares again: a
+document whose address differs by then answers that it was not moved, and the
+source is loaded whole. The frame answers once it has moved, and the element
+hears `load` if the answer is to the latest request; a move a listener cancels,
+or one before the document's `load` (which the element hears anyway), is not
+answered. A load of another document that was on its way does not replace the
+document afterwards.
+
+A document whose base is inherited (an `about:blank` document) is loaded again,
+as is every source that differs in more than the fragment.
 
 ## libbrowser: documents inside an object or an embed
 

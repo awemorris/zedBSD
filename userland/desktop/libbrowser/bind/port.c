@@ -176,7 +176,7 @@ bind_port_deliver(
 	struct bind_window *window,
 	uint64_t id,
 	int64_t seq,
-	const struct bind_tape *tape)
+	struct bind_tape *tape)
 {
 	return bind_port_deliver_covered(VM_COVER_NONE, window, id, seq, tape);
 }
@@ -187,7 +187,7 @@ bind_port_deliver_covered(
 	struct bind_window *window,
 	uint64_t id,
 	int64_t seq,
-	const struct bind_tape *tape)
+	struct bind_tape *tape)
 {
 	struct vm_realm *realm;
 	struct vm_cell *roots[2];
@@ -252,7 +252,7 @@ bind_port_deliver_covered(
 				registered++;
 		}
 		if (status == 0) {
-			status = bind_remote_tape_read(realm, tape, &array);
+			status = bind_remote_tape_take(realm, tape, &array);
 			if (status == 0)
 				roots[0] = vm_value_as_cell(array);
 		}

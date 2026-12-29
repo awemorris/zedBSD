@@ -431,6 +431,8 @@ struct net_request {
 	struct net_request *live_next;
 	uint64_t epoch;
 	int waited;
+	/* Its client's thread is in net_request_wait for it (the loader's lock); a client that refuses waits ends it too. */
+	int waiting;
 	int finished;
 	int aborted;
 	struct net_request *next;

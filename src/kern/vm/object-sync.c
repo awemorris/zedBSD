@@ -1912,26 +1912,6 @@ vm_object_sync_range_buffer(
 		held_inode_io = 1;
 	}
 
-	/*
-	 * Wired mappings make MS_INVALIDATE non-atomic.  This is only a
-	 * metadata query; all later PTE changes are performed by the
-	 * reverse-map transaction after both metadata locks have been dropped.
-	 */
-	if (!detaching && !resize_owner && (flags & MS_INVALIDATE) != 0) {
-		vm_metadata_enter();
-		irq = spin_lock_irqsave(&object->lock);
-		if (vm_object_range_has_wired_mapping(object, start, end)) {
-			spin_unlock_irqrestore(&object->lock, irq);
-			vm_metadata_leave();
-			if (held_inode_io)
-				mutex_unlock(&object->inode->i_io_lock);
-			return EBUSY;
-		}
-
-		spin_unlock_irqrestore(&object->lock, irq);
-		vm_metadata_leave();
-	}
-
 	/* Samples the end of file and starts a sync generation. */
 	irq = spin_lock_irqsave(&object->lock);
 
@@ -2293,7 +2273,7 @@ vm_object_sync_range_buffer(
 	 * otherwise, and it passes over an object while any operation is on
 	 * it: an object a writer keeps writing to a slow device is under
 	 * write-back all the time, so the pages it wrote would stay until the
-	 * file is left alone, however full the cache.
+	 * file is left alone, however full the cache.  A locked page stays.
 	 */
 	drop_behind = 0;
 	if (first_error == 0 && !resize_owner && (flags & MS_INVALIDATE) == 0)
@@ -2432,6 +2412,15 @@ vm_object_sync_range_buffer(
 			if (page->pin_count != 0)
 				continue;
 
+			/*
+			 * A page any space locked stays, clean.  A change of size
+			 * takes it all the same: a page past the end or the old
+			 * last page no longer holds what the file does, and the
+			 * page that takes its place is marked as it enters.
+			 */
+			if (page->locked != 0 && !resize_owner)
+				continue;
+
 			/* Moves it to the list this call frees on the way out. */
 			vm_object_page_index_remove(object, page);
 			page->next = retired;
@@ -2442,7 +2431,7 @@ vm_object_sync_range_buffer(
 
 		/*
 		 * Under cache pressure a page this pass wrote leaves when it
-		 * came out clean and nothing maps, holds or pins it.  A pass
+		 * came out clean and nothing maps, holds, pins or locks it.  A pass
 		 * that only writes back let readers hold, map and pin the page
 		 * during the write, and one may still do so; the checks below
 		 * keep such a page, and the object lock keeps a new user away
@@ -2455,7 +2444,8 @@ vm_object_sync_range_buffer(
 		    page->mappings == NULL &&
 		    page->mapping_count == 0 &&
 		    page->hold_count == 0 &&
-		    page->pin_count == 0) {
+		    page->pin_count == 0 &&
+		    page->locked == 0) {
 			vm_object_page_index_remove(object, page);
 			page->next = retired;
 			retired = page;

@@ -3582,6 +3582,8 @@ void kwl_accounts_close(void);
 void kwl_online_daemons_set_specs(const struct kwl_online_daemon_spec *specs, size_t count);
 void kwl_online_daemons_accounts(struct kwl_server *server, const struct kl_backend_online_account *list, size_t count);
 int kwl_online_daemons_has_use(unsigned use);
+size_t kwl_online_daemons_get_accounts(struct kl_backend_online_account *list, size_t capacity);
+void kwl_online_daemons_kick(struct kwl_server *server, unsigned use);
 void kwl_online_daemons_tick(struct kwl_server *server);
 int kwl_online_daemons_child_ended(struct kwl_server *server, long child, int status);
 void kwl_online_daemons_close(struct kwl_server *server);
