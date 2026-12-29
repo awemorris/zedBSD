@@ -520,6 +520,34 @@ wb_os_file_replace(
 }
 
 /*
+ * Flushes a directory: nothing to do on Windows, where the move that puts a
+ * replaced file in place is written through (MOVEFILE_WRITE_THROUGH).
+ */
+int
+wb_os_directory_sync(
+	const char *path)
+{
+	/* Refuses a path that names nothing, as the POSIX layer does. */
+	if (path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* Succeeded: nothing is left to flush. */
+	return 0;
+}
+
+/*
+ * Counts the directory flushes a file system could not do: none on Windows.
+ */
+unsigned long
+wb_os_directory_sync_ignored(void)
+{
+	/* Nothing is ever skipped. */
+	return 0;
+}
+
+/*
  * Removes a file, not a directory.
  */
 int

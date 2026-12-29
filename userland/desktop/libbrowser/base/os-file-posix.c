@@ -76,6 +76,12 @@ struct wb_os_lock {
 static unsigned int os_temporary_counter;
 
 /*
+ * How often wb_os_directory_sync was answered by a file system that cannot
+ * flush a directory.  It only increases, with an atomic add.
+ */
+static unsigned int os_directory_sync_ignored;
+
+/*
  * The locks this process holds, newest first.
  *
  * os_lock_mutex protects the list and the descriptors' lifetime: a lock is
@@ -397,6 +403,70 @@ wb_os_file_replace(
 	/* Succeeded: the path now holds the new contents in full. */
 	free(temporary);
 	return 0;
+}
+
+/*
+ * Flushes a directory's entries to the disk.
+ */
+int
+wb_os_directory_sync(
+	const char *path)
+{
+	int descriptor;
+	int synced;
+	int code;
+	int error;
+
+	/* Refuses a path that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(path, NULL);
+	if (error != 0)
+		return error;
+
+	/* Opens the directory itself, to flush it. */
+	error = os_open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, &descriptor);
+	if (error != 0)
+		return error;
+
+	/* Flushes it, again while signals cut the call short, keeping the system's own code. */
+	do {
+		synced = fsync(descriptor);
+	} while (synced != 0 && errno == EINTR);
+	code = 0;
+	if (synced != 0)
+		code = errno;
+
+	/* Closes the directory; a failure of the disk may show up here too. */
+	error = os_close(descriptor);
+
+	/* A file system that cannot flush a directory has nothing to lose by it. */
+	if (code == EINVAL || code == ENOTSUP || code == EOPNOTSUPP) {
+		(void)portable_atomic_add_fetch(&os_directory_sync_ignored, 1U, PORTABLE_RELAXED);
+		code = 0;
+	}
+
+	/* Reports why the directory's entries may not be on the disk. */
+	if (code != 0) {
+		error = os_file_error_from_errno(code);
+		return error;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the directory's entries are on the disk. */
+	return 0;
+}
+
+/*
+ * Counts the directory flushes a file system could not do.
+ */
+unsigned long
+wb_os_directory_sync_ignored(void)
+{
+	unsigned int count;
+
+	/* Reads the counter other threads may advance. */
+	count = portable_atomic_load(&os_directory_sync_ignored, PORTABLE_RELAXED);
+	return count;
 }
 
 /*
