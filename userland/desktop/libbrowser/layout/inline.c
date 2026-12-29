@@ -53,6 +53,10 @@
 #define INLINE_CUTS_BLOCK_MAX	((size_t)4 << 20)
 #define INLINE_CUTS_TREE_MAX	((size_t)16 << 20)
 
+/* The most lines of a paragraph that are balanced, and the most paragraphs of a block. */
+#define INLINE_BALANCE_LINES		6U
+#define INLINE_BALANCE_PARAGRAPHS	8U
+
 /* How the words kept of blocks are used (BROWSER_LAYOUT_CUTS: off, or verify to cut again and compare). */
 enum inline_cuts_mode {
 	INLINE_CUTS_ON,
@@ -147,6 +151,18 @@ struct inline_lone {
 	size_t at;
 	int brk;
 	int wbr;
+};
+
+/*
+ * The narrowing of a block's lines: how much each paragraph's lines are
+ * narrowed, the lines each was given by the last making, the paragraph
+ * being made, and what was taken off the room of the line being made.
+ */
+struct inline_balance {
+	layout_unit narrow[INLINE_BALANCE_PARAGRAPHS];
+	size_t lines[INLINE_BALANCE_PARAGRAPHS];
+	size_t paragraph;
+	layout_unit taken;
 };
 
 /*
@@ -3845,6 +3861,13 @@ inline_build_lines(
 	int moved;
 	int error;
 
+	/* A narrowing counts the lines of this making from the first paragraph. */
+	if (box->balance != NULL) {
+		memset(box->balance->lines, 0, sizeof(box->balance->lines));
+		box->balance->paragraph = 0;
+		box->balance->taken = 0;
+	}
+
 	/* The block's lines are made again from the start of its store; the lines it had are gone. */
 	box->line_store.used = 0;
 	box->lines = NULL;
@@ -4116,6 +4139,8 @@ inline_build_lines(
 			line_content = 0;
 			band = 0;
 			retries = 0;
+			if (box->balance != NULL)
+				box->balance->paragraph++;
 			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 			continue;
 		}
@@ -4237,7 +4262,9 @@ inline_build_lines(
 	/* The lines now live in the arena. */
 	wb_vector_release(&lines);
 
-	/* The room of an empty line after them, beside the floats there. */
+	/* The room of an empty line after them, beside the floats there (not narrowed). */
+	if (box->balance != NULL)
+		box->balance->paragraph = INLINE_BALANCE_PARAGRAPHS;
 	if (!box->vertical_inline) {
 		inline_room(tree, box, cursor, 0, 0, &line_left, &line_width, &line_room);
 		box->empty_line_left = line_left;
@@ -4313,6 +4340,15 @@ inline_finish_line(
 	size_t first;
 	size_t last;
 	int error;
+
+	/* A narrowed line is finished in the room it had before: its narrowing only chose where it ends. */
+	if (box->balance != NULL) {
+		line_width += box->balance->taken;
+		if (inline_reorders(box))
+			line_left -= box->balance->taken;
+		if (box->balance->paragraph < INLINE_BALANCE_PARAGRAPHS)
+			box->balance->lines[box->balance->paragraph]++;
+	}
 
 	/*
 	 * The boxes the line holds the struts of without pieces: the empty ones
@@ -8124,6 +8160,7 @@ inline_room(
 	layout_unit above;
 	layout_unit below;
 	layout_unit right;
+	layout_unit taken;
 
 	/* The band of a line of the block's own font, or of the height a line was found to have. */
 	inline_line_height(tree, box->style, &above, &below);
@@ -8138,6 +8175,20 @@ inline_room(
 	*room = *width;
 	if (first)
 		inline_indent(box, left, width);
+
+	/* A balanced paragraph's lines are narrowed (the room stays the one beside the floats). */
+	if (box->balance == NULL)
+		return;
+	box->balance->taken = 0;
+	if (box->balance->paragraph >= INLINE_BALANCE_PARAGRAPHS)
+		return;
+	taken = box->balance->narrow[box->balance->paragraph];
+	if (taken > *width)
+		taken = *width;
+	box->balance->taken = taken;
+	*width -= taken;
+	if (inline_reorders(box))
+		*left += taken;
 }
 
 /*
