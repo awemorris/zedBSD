@@ -221,6 +221,7 @@ static int hal_detach_status;
 static void (*hook_register)(void);
 static void (*hook_unregister)(void);
 static void (*hook_unregister_msi)(int);
+static void (*hook_unregister_msi_first)(int);
 static void (*hook_attach)(void);
 static void (*hook_detach)(void);
 
@@ -312,6 +313,12 @@ hal_irq_unregister_msi(int mapped_irq)
 {
 	struct hal_registration *slot;
 
+	if (hook_unregister_msi_first != NULL) {
+		void (*hook)(int) = hook_unregister_msi_first;
+
+		hook_unregister_msi_first = NULL;
+		hook(mapped_irq);
+	}
 	if (hal_status != HAL_OK)
 		return hal_status;
 	slot = hal_find(mapped_irq);
@@ -1284,6 +1291,70 @@ test_busy(void)
 	CHECK(irq_depth[0] == 0);
 }
 
+/* Two vectors of one bucket released at once: each release ends its own registrations only. */
+static int u1_inner;
+static int u1_second;
+
+static void
+u1_unregister_second(int mapped_irq)
+{
+	(void)mapped_irq;
+	u1_inner = kern_irq_unregister_msi(u1_second);
+}
+
+static void
+u1_unregister_second_then_refuse(int mapped_irq)
+{
+	(void)mapped_irq;
+	u1_inner = kern_irq_unregister_msi(u1_second);
+	hal_status = HAL_ERR_BUSY;	/* the outer release's HAL call */
+}
+
+static void
+test_unregister_msi_bucket(void)
+{
+	static int arg1;
+	static int arg2;
+	struct irq_record *first;
+	struct irq_record *second;
+	int number;
+	uint64_t address;
+	uint32_t event;
+
+	reset_depths();
+	CHECK(kern_irq_register_msi("PCI 0000:00:0a.0", handler_a, &arg1,
+	    &number, &address, &event) == 0);
+	hal_next_msi = number + (int)IRQ_BUCKETS;
+	CHECK(kern_irq_register_msi("PCI 0000:00:0b.0", handler_a, &arg2,
+	    &u1_second, &address, &event) == 0);
+	CHECK(irq_bucket(number) == irq_bucket(u1_second));
+	first = irq_record_find_locked(number, handler_a, &arg1);
+	second = irq_record_find_locked(u1_second, handler_a, &arg2);
+	CHECK(first != NULL && second != NULL);
+	hook_unregister_msi = u1_unregister_second;
+	CHECK(kern_irq_unregister_msi(number) == 0);
+	CHECK(u1_inner == 0);
+	CHECK(first->valid == 0 && first->retiring == 0);
+	CHECK(second->valid == 0 && second->retiring == 0);
+
+	/* U1b: the release of the other vector does not end the first while its own release is refused. */
+	CHECK(kern_irq_register_msi("PCI 0000:00:0a.0", handler_a, &arg1,
+	    &number, &address, &event) == 0);
+	hal_next_msi = number + (int)IRQ_BUCKETS;
+	CHECK(kern_irq_register_msi("PCI 0000:00:0b.0", handler_a, &arg2,
+	    &u1_second, &address, &event) == 0);
+	first = irq_record_find_locked(number, handler_a, &arg1);
+	second = irq_record_find_locked(u1_second, handler_a, &arg2);
+	hook_unregister_msi_first = u1_unregister_second_then_refuse;
+	CHECK(kern_irq_unregister_msi(number) == EBUSY);
+	hal_status = HAL_OK;
+	CHECK(u1_inner == 0);
+	CHECK(first->valid == 1 && first->retiring == 0);
+	CHECK(second->valid == 0 && second->retiring == 0);
+	CHECK(kern_irq_unregister_msi(number) == 0);
+	CHECK(first->valid == 0);
+}
+
 /* The notice at 4096 records. */
 static void
 test_notice(void)
@@ -1546,6 +1617,7 @@ main(void)
 	test_arguments();
 	test_races();
 	test_busy();
+	test_unregister_msi_bucket();
 	test_notice();
 	test_entries();
 	test_act();

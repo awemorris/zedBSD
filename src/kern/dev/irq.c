@@ -213,6 +213,7 @@ irq_record_take_idle_locked(
 			if (record->handler == handler &&
 			    record->argument == argument &&
 			    record->busy == 0U &&
+			    atomic_raw_load_acquire(&record->retiring) == 0U &&
 			    atomic_raw_load_acquire(&record->valid) == 0U) {
 				irq_record_unlink_locked(record);
 				return record;
@@ -725,9 +726,10 @@ kern_irq_unregister_msi(
 	flags = spin_lock_irqsave(&irq_table_lock);
 	for (record = irq_buckets[irq_bucket(mapped_irq)]; record != NULL;
 	     record = record->next) {
-		if (atomic_raw_load_acquire(&record->retiring) == 0U)
+		if (record->irq != mapped_irq ||
+		    atomic_raw_load_acquire(&record->retiring) == 0U)
 			continue;
-		if (record->irq == mapped_irq && status == HAL_OK)
+		if (status == HAL_OK)
 			atomic_raw_store_release(&record->valid, 0U);
 		atomic_raw_store_release(&record->retiring, 0U);
 	}

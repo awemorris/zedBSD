@@ -73,7 +73,7 @@ mutate M13 src/kern/dev/irq.c 's/(\t\trecord = )irq_record_find_locked\(irq, han
 # M14: kern_irq_detach_msi_sync() does not free the record.
 mutate M14 src/kern/dev/irq.c 's/\tirq_record_count--;\n\tspin_unlock_irqrestore\(&irq_table_lock, flags\);\n\tkern_free\(record\);/\tspin_unlock_irqrestore(&irq_table_lock, flags);/'
 # M15: kern_irq_unregister_msi() does not end the registrations.
-mutate M15 src/kern/dev/irq.c 's/\t\tif \(record->irq == mapped_irq && status == HAL_OK\)\n\t\t\tatomic_raw_store_release\(&record->valid, 0U\);\n//'
+mutate M15 src/kern/dev/irq.c 's/\t\tif \(status == HAL_OK\)\n\t\t\tatomic_raw_store_release\(&record->valid, 0U\);\n//'
 # M16: kern_in_interrupt() reads CPU 0's depth.
 mutate M16 src/kern/dev/irq.c 's/depth = atomic_raw_load_relaxed\(&irq_depth\[hal_cpu_current\(\)\]\);/depth = atomic_raw_load_relaxed(&irq_depth[0]);/'
 # M17: a switch is never put off.
@@ -98,7 +98,7 @@ mutate M25 src/kern/dev/irq.c 's/if \(handler == NULL \|\| mapped_irq == NULL\)/
 # M26: kern_irq_register_msi() takes a NULL place for the number.
 mutate M26 src/kern/dev/irq.c 's/if \(handler == NULL \|\| mapped_irq == NULL\)/if (handler == NULL)/'
 # M27: kern_irq_unregister_msi() ends every registration of the number, also a new one.
-mutate M27 src/kern/dev/irq.c 's/\t\tif \(atomic_raw_load_acquire\(&record->retiring\) == 0U\)\n\t\t\tcontinue;\n/\t\tif (record->irq != mapped_irq \&\& atomic_raw_load_acquire(\&record->retiring) == 0U)\n\t\t\tcontinue;\n/'
+mutate M27 src/kern/dev/irq.c 's/\t\tif \(record->irq != mapped_irq \|\|\n\t\t    atomic_raw_load_acquire\(&record->retiring\) == 0U\)\n/\t\tif (record->irq != mapped_irq)\n/'
 # M28: a refused kern_irq_unregister_msi() leaves the registrations marked.
 mutate M28 src/kern/dev/irq.c 's/\t\tatomic_raw_store_release\(&record->retiring, 0U\);\n\t\}/\t}/'
 # M29: kern_irq_unregister() ends the registration after the HAL, not before.
@@ -131,6 +131,8 @@ mutate M41 src/kern/dev/irq.c 's/\t\t\t\tkern_free\(fresh\);\n//'
 mutate M42 src/kern/dev/irq.c 's/\t\t\t\tirq_record_count--;\n//'
 # M43: a refused call does not put valid back.
 mutate M43 src/kern/dev/irq.c 's/\tif \(status != HAL_OK\)\n\t\tatomic_raw_store_release\(&record->valid, was_valid\);\n(\trecord->busy = 0U;\n\tspin_unlock_irqrestore\(&irq_table_lock, flags\);\n\}\n)/\t(void)was_valid;\n$1/'
+# M44: kern_irq_unregister_msi() clears retiring on another vector in the same bucket.
+mutate M44 src/kern/dev/irq.c 's/\t\tif \(record->irq != mapped_irq \|\|\n\t\t    atomic_raw_load_acquire\(&record->retiring\) == 0U\)\n/\t\tif (atomic_raw_load_acquire(&record->retiring) == 0U)\n/'
 
 
 echo "$n mutations, $survived not killed"
