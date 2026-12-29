@@ -242,6 +242,8 @@ static int frame_load_blob(struct frame_load *load, const char *location, const 
 static struct bind_window *frame_load_blob_reader(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_load_queue(struct page *page, struct dom_element *element, struct frame_load **made);
+static int frame_load_target_url(struct dom_element *element, struct vm_string *target, struct wb_buffer *location);
+static int frame_load_beside(const char *location, const char *now);
 static int frame_load_fragment(struct page *page, struct dom_element *element, struct vm_string *target, int attribute, int *taken);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
@@ -2114,6 +2116,70 @@ frame_load_queue(
 }
 
 /*
+ * Writes into location the address a source or a navigation of the element
+ * names, resolved against the base of the element's document.  Returns 0 or
+ * the error.
+ */
+static int
+frame_load_target_url(
+	struct dom_element *element,
+	struct vm_string *target,
+	struct wb_buffer *location)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	int error;
+
+	wb_buffer_init(&raw);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+
+	/* The text, resolved and written out again. */
+	error = vm_string_to_utf8(target, &raw);
+	if (error != 0)
+		goto done;
+	error = bind_reflection_base(element->node.document, &base);
+	if (error != 0)
+		goto done;
+	error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error != 0)
+		goto done;
+	error = net_url_serialize(&parsed, 0, location);
+
+done:
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	return error;
+}
+
+/* Tells whether location names a fragment of the address now: they differ only from "#" on. */
+static int
+frame_load_beside(
+	const char *location,
+	const char *now)
+{
+	const char *hash;
+	size_t length;
+	int differs;
+
+	/* Only the fragment may differ. */
+	hash = strchr(location, '#');
+	if (hash == NULL)
+		return 0;
+	length = strcspn(now, "#");
+	if ((size_t)(hash - location) != length)
+		return 0;
+	differs = strncmp(location, now, length);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the same address but for the fragment. */
+	return 1;
+}
+
+/*
  * Queues the going to a fragment of the document an element shows, when target
  * names one (the address of that document but for what follows "#"): nothing is
  * fetched and the document stays.  attribute says that target is the element's
@@ -2131,16 +2197,11 @@ frame_load_fragment(
 	struct frame_load *load;
 	struct bind_window *child;
 	struct vm_string *srcdoc;
-	struct net_url base;
-	struct net_url parsed;
-	struct wb_buffer raw;
 	struct wb_buffer now;
 	struct wb_buffer location;
-	const char *hash;
 	char *fragment;
-	size_t length;
 	int traversing;
-	int differs;
+	int beside;
 	int error;
 
 	/* Only a document this page's thread shows is moved in place (one of a fallback base of its own is loaded). */
@@ -2164,23 +2225,11 @@ frame_load_fragment(
 		if (srcdoc != NULL)
 			return 0;
 	}
-	wb_buffer_init(&raw);
 	wb_buffer_init(&now);
 	wb_buffer_init(&location);
-	memset(&base, 0, sizeof(base));
-	memset(&parsed, 0, sizeof(parsed));
 
 	/* The address target names, and that of the document shown. */
-	error = vm_string_to_utf8(target, &raw);
-	if (error != 0)
-		goto done;
-	error = bind_reflection_base(element->node.document, &base);
-	if (error != 0)
-		goto done;
-	error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
-	if (error != 0)
-		goto done;
-	error = net_url_serialize(&parsed, 0, &location);
+	error = frame_load_target_url(element, target, &location);
 	if (error != 0)
 		goto done;
 	error = bind_document_url(child->document, 0, &now);
@@ -2188,14 +2237,8 @@ frame_load_fragment(
 		goto done;
 
 	/* Only the fragment may differ. */
-	hash = strchr(wb_buffer_string(&location), '#');
-	if (hash == NULL)
-		goto done;
-	length = strcspn(wb_buffer_string(&now), "#");
-	if ((size_t)(hash - wb_buffer_string(&location)) != length)
-		goto done;
-	differs = strncmp(wb_buffer_string(&location), wb_buffer_string(&now), length);
-	if (differs != 0)
+	beside = frame_load_beside(wb_buffer_string(&location), wb_buffer_string(&now));
+	if (!beside)
 		goto done;
 
 	/* The record keeps the address, and the source is taken in so that the next scan loads nothing. */
@@ -2218,9 +2261,6 @@ frame_load_fragment(
 	*taken = 1;
 
 done:
-	net_url_release(&base);
-	net_url_release(&parsed);
-	wb_buffer_release(&raw);
 	wb_buffer_release(&now);
 	wb_buffer_release(&location);
 
