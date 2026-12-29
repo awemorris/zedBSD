@@ -1055,7 +1055,7 @@
       hidden(this, '_signal', followSignal(baseSignal));
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
-      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
+      if (this._keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
       // Only after every check succeeds is the source Request's body marked used/transferred.
       if (src && src._body !== null) {
