@@ -656,6 +656,7 @@ page_scan_feed(
 	size_t preloads;
 	size_t modules;
 	size_t templates;
+	int admitted;
 	int based;
 	int has_src;
 	int has_type;
@@ -943,7 +944,12 @@ page_scan_feed(
 				based = 1;
 				wb_buffer_clear(&scan->scan_base);
 				error = page_resolve_location(base, wb_buffer_string(&src), &scan->scan_base);
-				if (error == 0 && scan->scan_base.length != 0 && strncmp(wb_buffer_string(&scan->scan_base), "data:", 5U) != 0 &&
+
+				/* A base the policies read ahead refuse resolves nothing fetched ahead. */
+				admitted = 1;
+				if (error == 0 && scan->scan_base.length != 0)
+					error = bind_csp_set_check(scan->csp, BIND_CSP_BASE, wb_buffer_string(&scan->scan_base), "", 0U, &admitted, NULL);
+				if (error == 0 && admitted && scan->scan_base.length != 0 && strncmp(wb_buffer_string(&scan->scan_base), "data:", 5U) != 0 &&
 				    strncmp(wb_buffer_string(&scan->scan_base), "javascript:", 11U) != 0) {
 					use = wb_buffer_string(&scan->scan_base);
 					scan->rebased = 1;

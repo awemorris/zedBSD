@@ -1094,6 +1094,15 @@ struct dom_document {
 	 */
 	struct dom_element *base_element;
 	unsigned long base_element_generation;
+	/*
+	 * Under a Content-Security-Policy of the document's window: the href of the first base element the policies were last asked
+	 * about (UTF-8; NULL: none) and that element (compared only), whether they refused it (the base URL is then the document's own),
+	 * and the URL of a violation still to be told on the page's thread (NULL: none).  Malloc'd; dom_lookup_release frees them.
+	 */
+	char *base_judged;
+	const struct dom_element *base_judged_element;
+	int base_refused;
+	char *base_violation;
 	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
 	unsigned long url_epoch;
 	/*
