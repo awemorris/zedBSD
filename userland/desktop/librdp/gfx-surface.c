@@ -153,6 +153,8 @@ static int handle_evict_cache_entry(struct rdp_gfx *gfx, const uint8_t *body, si
 static int handle_create_surface(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_delete_surface(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_start_frame(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
+static int clip_surface_rect_to_output(const struct gfx_surface *surface, uint16_t rect_left, uint16_t rect_top, uint16_t rect_right, uint16_t rect_bottom, uint32_t clip_left, uint32_t clip_top, uint32_t clip_right, uint32_t clip_bottom, uint32_t *out_sx, uint32_t *out_sy, uint16_t *out_left, uint16_t *out_top, uint16_t *out_right, uint16_t *out_bottom);
+static int handle_end_frame(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_reset_graphics(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_map_to_output(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_caps_confirm(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
@@ -1726,6 +1728,236 @@ handle_start_frame(
 	return RDP_OK;
 }
 
+/* Clips a surface-space rectangle against an output-space clip box using 64-bit bounds. */
+static int
+clip_surface_rect_to_output(
+	const struct gfx_surface *surface,
+	uint16_t rect_left,
+	uint16_t rect_top,
+	uint16_t rect_right,
+	uint16_t rect_bottom,
+	uint32_t clip_left,
+	uint32_t clip_top,
+	uint32_t clip_right,
+	uint32_t clip_bottom,
+	uint32_t *out_sx,
+	uint32_t *out_sy,
+	uint16_t *out_left,
+	uint16_t *out_top,
+	uint16_t *out_right,
+	uint16_t *out_bottom)
+{
+	uint64_t ox0;
+	uint64_t oy0;
+	uint64_t ox1;
+	uint64_t oy1;
+	uint64_t cx0;
+	uint64_t cy0;
+	uint64_t cx1;
+	uint64_t cy1;
+
+	/* Rejects empty source rectangles or empty clip boxes. */
+	if (rect_left >= rect_right || rect_top >= rect_bottom)
+		return 0;
+	if (clip_left >= clip_right || clip_top >= clip_bottom)
+		return 0;
+
+	/* Translates surface coordinates into output space without 32-bit wrap. */
+	ox0 = (uint64_t)surface->origin_x + (uint64_t)rect_left;
+	oy0 = (uint64_t)surface->origin_y + (uint64_t)rect_top;
+	ox1 = (uint64_t)surface->origin_x + (uint64_t)rect_right;
+	oy1 = (uint64_t)surface->origin_y + (uint64_t)rect_bottom;
+
+	/* Rejects rectangles that do not intersect the output clip box. */
+	if (ox0 >= (uint64_t)clip_right || oy0 >= (uint64_t)clip_bottom)
+		return 0;
+	if (ox1 <= (uint64_t)clip_left || oy1 <= (uint64_t)clip_top)
+		return 0;
+
+	/* Computes the clipped output bounds and matching source origin. */
+	cx0 = ox0 < (uint64_t)clip_left ? (uint64_t)clip_left : ox0;
+	cy0 = oy0 < (uint64_t)clip_top ? (uint64_t)clip_top : oy0;
+	cx1 = ox1 > (uint64_t)clip_right ? (uint64_t)clip_right : ox1;
+	cy1 = oy1 > (uint64_t)clip_bottom ? (uint64_t)clip_bottom : oy1;
+	*out_sx = (uint32_t)(cx0 - (uint64_t)surface->origin_x);
+	*out_sy = (uint32_t)(cy0 - (uint64_t)surface->origin_y);
+	*out_left = (uint16_t)cx0;
+	*out_top = (uint16_t)cy0;
+	*out_right = (uint16_t)cx1;
+	*out_bottom = (uint16_t)cy1;
+
+	/* Succeeded: intersection with the output clip box is non-empty. */
+	return 1;
+}
+
+/* Handles RDPGFX_END_FRAME_PDU, compositing dirty mapped surfaces and sending ack. */
+static int
+handle_end_frame(
+	struct rdp_gfx *gfx,
+	const uint8_t *body,
+	size_t body_len)
+{
+	uint32_t frame_id;
+	struct rdp_gfx_rect damaged;
+	int damaged_valid;
+	size_t i;
+	struct gfx_surface *surface;
+	uint32_t sx;
+	uint32_t sy;
+	uint16_t ol;
+	uint16_t ot;
+	uint16_t oright;
+	uint16_t obottom;
+	int non_empty;
+	uint32_t cw;
+	uint32_t ch;
+	uint32_t y;
+	uint8_t ack[20];
+	int error;
+
+	/* Requires the 4-byte frameId field. */
+	if (body_len < 4U)
+		return RDP_ERR_PROTO;
+
+	/* Rejects END_FRAME without an active matching START_FRAME. */
+	frame_id = read_u32_le(body + 0U);
+	if (gfx->in_frame == 0)
+		return RDP_ERR_PROTO;
+	if (frame_id != gfx->current_frame_id)
+		return RDP_ERR_PROTO;
+
+	/* Closes the active frame before delivering pixels and acknowledgement. */
+	gfx->in_frame = 0;
+
+	/* Computes the output-space bounding rectangle of all dirty mapped surfaces. */
+	memset(&damaged, 0, sizeof(damaged));
+	damaged_valid = 0;
+	if (gfx->output != NULL) {
+		for (i = 0U; i < gfx->surface_count; i++) {
+			surface = &gfx->surfaces[i];
+			if (surface->mapped == 0 || surface->dirty_valid == 0)
+				continue;
+
+			/* Clips the surface dirty rectangle against the output framebuffer. */
+			non_empty = clip_surface_rect_to_output(surface,
+								surface->dirty.left,
+								surface->dirty.top,
+								surface->dirty.right,
+								surface->dirty.bottom,
+								0U,
+								0U,
+								gfx->output_width,
+								gfx->output_height,
+								&sx,
+								&sy,
+								&ol,
+								&ot,
+								&oright,
+								&obottom);
+			if (non_empty == 0)
+				continue;
+
+			/* Unions this surface's clipped damage into the frame damage rect. */
+			if (damaged_valid == 0) {
+				damaged.left = ol;
+				damaged.top = ot;
+				damaged.right = oright;
+				damaged.bottom = obottom;
+				damaged_valid = 1;
+			} else {
+				if (ol < damaged.left)
+					damaged.left = ol;
+				if (ot < damaged.top)
+					damaged.top = ot;
+				if (oright > damaged.right)
+					damaged.right = oright;
+				if (obottom > damaged.bottom)
+					damaged.bottom = obottom;
+			}
+		}
+
+		/* Composites mapped surfaces overlapping damaged in ascending id order. */
+		if (damaged_valid != 0) {
+			for (i = 0U; i < gfx->surface_count; i++) {
+				surface = &gfx->surfaces[i];
+				if (surface->mapped == 0)
+					continue;
+
+				/* Intersects the mapped surface footprint with the damaged box. */
+				non_empty = clip_surface_rect_to_output(surface,
+									0U,
+									0U,
+									surface->width,
+									surface->height,
+									damaged.left,
+									damaged.top,
+									damaged.right,
+									damaged.bottom,
+									&sx,
+									&sy,
+									&ol,
+									&ot,
+									&oright,
+									&obottom);
+				if (non_empty == 0)
+					continue;
+
+				/* Copies the intersecting rows into the output framebuffer. */
+				cw = (uint32_t)(oright - ol);
+				ch = (uint32_t)(obottom - ot);
+				for (y = 0U; y < ch; y++) {
+					memcpy(gfx->output + (size_t)(ot + y) * (size_t)gfx->output_width + ol,
+					       surface->pixels + (size_t)(sy + y) * (size_t)surface->width + sx,
+					       (size_t)cw * sizeof(uint32_t));
+				}
+			}
+		}
+
+		/* Clears dirty rectangles on mapped surfaces now reflected in output. */
+		for (i = 0U; i < gfx->surface_count; i++) {
+			surface = &gfx->surfaces[i];
+			if (surface->mapped != 0 && surface->dirty_valid != 0) {
+				surface->dirty_valid = 0;
+				surface->ever_presented = 1;
+			}
+		}
+	}
+
+	/* Delivers the completed output framebuffer and damaged bounds to the owner. */
+	if (gfx->ops.frame != NULL) {
+		error = gfx->ops.frame(gfx->user,
+				       frame_id,
+				       gfx->output,
+				       (size_t)gfx->output_width,
+				       gfx->output_width,
+				       gfx->output_height,
+				       &damaged);
+		if (error != RDP_OK)
+			return error;
+	}
+
+	/* Counts this decoded frame and sends RDPGFX_FRAME_ACKNOWLEDGE_PDU. */
+	gfx->total_frames_decoded++;
+	if (gfx->ops.send == NULL)
+		return RDP_ERR_INVAL;
+
+	/* Encodes the 20-byte frame acknowledgement with queueDepth = 0. */
+	write_u16_le(ack + 0U, GFX_CMD_FRAME_ACKNOWLEDGE);
+	write_u16_le(ack + 2U, 0U);
+	write_u32_le(ack + 4U, (uint32_t)sizeof(ack));
+	write_u32_le(ack + 8U, 0U);
+	write_u32_le(ack + 12U, frame_id);
+	write_u32_le(ack + 16U, gfx->total_frames_decoded);
+
+	/* Transmits the frame acknowledgement PDU. */
+	error = gfx->ops.send(gfx->user, ack, sizeof(ack));
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: frame composited, delivered, and acknowledged. */
+	return RDP_OK;
+}
+
 /* Handles RDPGFX_RESET_GRAPHICS_PDU, recreating the black output framebuffer. */
 static int
 handle_reset_graphics(
@@ -1931,6 +2163,11 @@ dispatch_pdu(
 		break;
 	case GFX_CMD_START_FRAME:
 		error = handle_start_frame(gfx, body, body_len);
+		if (error != RDP_OK)
+			return error;
+		break;
+	case GFX_CMD_END_FRAME:
+		error = handle_end_frame(gfx, body, body_len);
 		if (error != RDP_OK)
 			return error;
 		break;
