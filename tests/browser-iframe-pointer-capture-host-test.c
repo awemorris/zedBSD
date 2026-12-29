@@ -624,10 +624,11 @@ write_all_pages(
 		"hook(gdoc, 'g');"
 		"</script></body></html>";
 
+	/* The scrolled frame's text is not selectable: a selection's drag out of the frame would scroll it further. */
 	static const char scroll_scale_html[] =
 		"<!DOCTYPE html><html><body style=\"margin:0\">"
 		"<iframe id=\"fs\" style=\"position:absolute;left:20px;top:20px;width:200px;height:100px;border:0\" "
-		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0'><div id='tall' style='width:400px;height:400px'>tall</div></body></html>\"></iframe>"
+		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0;user-select:none'><div id='tall' style='width:400px;height:400px'>tall</div></body></html>\"></iframe>"
 		"<iframe id=\"ft\" style=\"position:absolute;left:20px;top:200px;width:100px;height:100px;border:0;transform:scale(2);transform-origin:0 0\" "
 		"srcdoc=\"<!DOCTYPE html><html><body style='margin:0'><div id='sc' style='width:100px;height:100px'>sc</div></body></html>\"></iframe>"
 		"<script>"
