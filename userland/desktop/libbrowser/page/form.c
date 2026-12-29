@@ -1760,10 +1760,11 @@ page_compose_context(
 	*hints = 0U;
 	element = page_text_element(page);
 	if (element == NULL) {
-		/* An editing host: its text is not told; its inputmode is, and it may have several lines. */
+		/* An editing host: the run of text around its caret, its inputmode, and it may have several lines. */
 		element = page_editing_host(page);
 		if (element == NULL)
 			return 0;
+		page_editing_context(page, element, text, caret);
 		(void)form_mode_purpose(element, purpose);
 		*hints = PAGE_HINT_MULTILINE;
 		return 1;
