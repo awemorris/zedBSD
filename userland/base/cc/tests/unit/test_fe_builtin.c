@@ -1468,7 +1468,7 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1.0, 2, p); }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void f(int *p) { __builtin_add_overflow(1, 2); }\n", 0), 1);
 
-	/* A product of two numbers of 32 bits or less cannot leave 64 bits, so it needs no division; a wider one does. */
+	/* A product of two numbers of 32 bits or less cannot leave 64 bits; a wider one uses IR_MULHU on has_int128 targets and IR_UDIV elsewhere. */
 	status = open_unit(&unit, "x86_64",
 	                   "int f(int a, unsigned b, long *r) { return __builtin_mul_overflow(a, b, r); }\n"
 	                   "int g(long a, int b, int *r) { return __builtin_mul_overflow(a, b, r); }\n"
@@ -1478,12 +1478,60 @@ test_builtin_gnu_extensions(void)
 	status = fe_test_compile(&unit);
 	CHECK_I64(status, 0);
 	CHECK_U64(count_operation(&unit, "f", IR_UDIV), 0);
-	CHECK_U64(count_operation(&unit, "g", IR_UDIV), 1);
+	CHECK_U64(count_operation(&unit, "f", IR_MULHU), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_UDIV), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_MULHU), 1);
 
 	/* The result stored through a pointer to a volatile integer is a volatile store. */
 	CHECK_U64(count_volatile_stores(&unit, "h"), 1);
 	CHECK_U64(count_volatile_stores(&unit, "f"), 0);
 	fe_test_close(&unit);
+
+	status = open_unit(&unit, "arm64",
+	                   "int g(long a, long b, long *r) { return __builtin_mul_overflow(a, b, r); }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_compile(&unit), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_UDIV), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_MULHU), 1);
+	fe_test_close(&unit);
+
+	status = open_unit(&unit, "i386",
+	                   "int g(long long a, int b, int *r) { return __builtin_mul_overflow(a, b, r); }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_compile(&unit), 0);
+	CHECK_U64(count_operation(&unit, "g", IR_UDIV), 1);
+	CHECK_U64(count_operation(&unit, "g", IR_MULHU), 0);
+	fe_test_close(&unit);
+
+	/* 64-bit multiplication overflow edge cases on x86_64 and arm64. */
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  unsigned long long ur;\n"
+	                     "  if (__builtin_mul_overflow(0ULL, ~0ULL, &ur) || ur != 0ULL) return 1;\n"
+	                     "  if (__builtin_mul_overflow(1ULL, ~0ULL, &ur) || ur != ~0ULL) return 2;\n"
+	                     "  if (!__builtin_mul_overflow(2ULL, 1ULL << 63, &ur) || ur != 0ULL) return 3;\n"
+	                     "  if (!__builtin_mul_overflow(~0ULL, ~0ULL, &ur) || ur != 1ULL) return 4;\n"
+	                     "  if (__builtin_mul_overflow(0xffffffffULL, 0xffffffffULL, &ur) || ur != 0xfffffffe00000001ULL) return 5;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	status = fe_test_run("arm64",
+	                     "int main(void) {\n"
+	                     "  unsigned long long ur;\n"
+	                     "  long long sr;\n"
+	                     "  if (!__builtin_mul_overflow((-9223372036854775807LL - 1), -1LL, &sr)) return 1;\n"
+	                     "  if (__builtin_mul_overflow((-9223372036854775807LL - 1), 1LL, &sr) || sr != (-9223372036854775807LL - 1)) return 2;\n"
+	                     "  if (!__builtin_mul_overflow(-1LL, ~0ULL, &ur) || ur != 1ULL) return 3;\n"
+	                     "  if (__builtin_mul_overflow(-1LL, 0ULL, &ur) || ur != 0ULL) return 4;\n"
+	                     "  return 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
 
 	/* Each case runs on the three targets of 64 bits: the answer and the stored result are the expected ones. */
 	for (index = 0;

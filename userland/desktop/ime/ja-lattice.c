@@ -2937,7 +2937,10 @@ lattice_text(
 	size_t content_units;
 	uint32_t kind;
 	uint16_t attached_class;
+	uint16_t previous_index;
 	uint16_t at;
+	int32_t plain;
+	int32_t step;
 	bool fits;
 	bool content;
 	bool known;
@@ -2960,6 +2963,7 @@ lattice_text(
 	content_chosen = false;
 	words->last_lexeme = 0;
 	previous = &lattice->entries[0];
+	previous_index = 0;
 	at = link;
 	while (at != LATTICE_NONE) {
 		entry = &lattice->entries[lattice->links[at].entry];
@@ -2977,6 +2981,10 @@ lattice_text(
 		if (word_choice)
 			chosen_any = true;
 
+		/* What it costs after the word before, as it is and with the costs across a particle. */
+		plain = lattice_connect(lattice, previous, entry);
+		step = lattice_step(lattice, previous_index, entry);
+
 		/* The content runs to the last word that is not attached; record the first attached word after it. */
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
 		if (kind != LATTICE_KIND_ATTACHED) {
@@ -2986,6 +2994,10 @@ lattice_text(
 			attached_class = 0;
 			content_known = known;
 			content_chosen = chosen_any;
+
+			/* A word the costs across made cheaper marks how far the candidate is decided by them. */
+			if (step < plain)
+				words->across_bytes = (uint8_t)length;
 		} else if (content && attached_class == 0U) {
 			attached_class = entry->word_class;
 		}
@@ -2997,6 +3009,7 @@ lattice_text(
 		if (!previous->extra)
 			words->before_lexeme = previous->lexeme;
 		previous = entry;
+		previous_index = lattice->links[at].entry;
 
 		at = lattice->links[at].next;
 	}

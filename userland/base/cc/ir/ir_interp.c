@@ -2264,6 +2264,7 @@ interp_inst(
 	case IR_ASHR:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 		stopped = exec_int_binary(interp, frame, inst);
 		break;
 
@@ -2456,7 +2457,9 @@ exec_int_binary(
 	uint64_t right;
 	uint64_t minimum;
 	uint64_t value;
+	uint64_t mask;
 	unsigned width;
+	unsigned shift;
 	int is_signed;
 	int divides;
 
@@ -2470,6 +2473,23 @@ exec_int_binary(
 
 		value = ir_mulh64(left, right, is_signed);
 		frame_set_int(frame, inst->result, IR_I64, value);
+		return 0;
+	}
+
+	/* Rotates a 32-bit or 64-bit integer left by (right mod width) bits. */
+	if (inst->op == IR_ROTL) {
+		width = ir_type_size(inst->type) * 8U;
+		left = get_int(interp, frame, &inst->a[0], inst->type);
+		right = get_int(interp, frame, &inst->a[1], inst->type);
+		shift = (unsigned)(right & (uint64_t)(width - 1U));
+		mask = (width == 64U) ? ~(uint64_t)0 : (((uint64_t)1 << width) - 1U);
+		left &= mask;
+		if (shift == 0U)
+			value = left;
+		else
+			value = ((left << shift) | (left >> (width - shift))) & mask;
+
+		frame_set_int(frame, inst->result, inst->type, value);
 		return 0;
 	}
 

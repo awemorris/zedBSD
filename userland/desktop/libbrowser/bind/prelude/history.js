@@ -965,9 +965,17 @@
     }
 
     // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener
-    // cancelled the navigation.
+    // cancelled the navigation; a fragment of the document shown is gone to in place, and 2 says so.
     function attributeNavigate(url) {
-      var frame = native.frameElement();
+      var frame, fragment = frag(url), now = docURL(), handling, hashChange;
+      if (native.fullyActive() && !initialBlank() && fragment !== null && noFrag(url) === noFrag(now)) {
+        handling = url === now || !native.loadEnded() ? 'replace' : 'push';
+        hashChange = fragment !== frag(now);
+        fireNavigate({ type: handling, url: url, navState: null, sameDocument: true, hashChange: hashChange,
+          commit: function () { navigateToFragment(url, handling, null); } });
+        return 2;
+      }
+      frame = native.frameElement();
       if (!frame || !native.fullyActive()) return true;
       native.handoverClear();
       pendingJoint = null;
