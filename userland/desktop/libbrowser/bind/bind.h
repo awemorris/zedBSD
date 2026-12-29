@@ -562,7 +562,9 @@ enum bind_tape_type {
 	/* An ImageBitmap: its picture, held by the item, and whether it may be read. */
 	BIND_TAPE_BITMAP,
 	/* An OffscreenCanvas without a context: its size. */
-	BIND_TAPE_OFFSCREEN
+	BIND_TAPE_OFFSCREEN,
+	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
+	BIND_TAPE_BYTES
 };
 struct img_bitmap;
 struct bind_tape_item {
@@ -570,6 +572,7 @@ struct bind_tape_item {
 	double number;
 	uint16_t *units;
 	size_t length;
+	unsigned char *bytes;
 	struct img_bitmap *bitmap;
 	int origin_clean;
 	uint64_t width;
@@ -1492,7 +1495,7 @@ int bind_window_set_worker(struct bind_window *window, const struct bind_worker_
 void bind_worker_forget(struct bind_window *window);
 int bind_worker_scope(struct bind_window *window, uint64_t move);
 int bind_worker_open(struct bind_window *window);
-int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
+int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
@@ -1515,8 +1518,8 @@ int bind_window_request_navigation(struct bind_window *window, const struct bind
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
-int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
-int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
+int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
+int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 /*
