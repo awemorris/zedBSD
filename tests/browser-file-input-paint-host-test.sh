@@ -227,7 +227,7 @@ for key, full in (('long', LONG), ('narrow', LONG), ('emoji', EMOJI)):
     check(key + '-size', near(box[2], 120 if key == 'narrow' else empty_width), (box, empty_width))
     if len(rest) > 0:
         cut[key] = (rest[0][0], shown, box)
-page = Page('cut-widths', '''<script>report({widths: %s.map(function (s) { return width(s); })});</script>''' %
+page = Page('cut-widths', '''<body><script>report({widths: %s.map(function (s) { return width(s); })});</script>''' %
             json.dumps([cut[key][1] for key in sorted(cut)]))
 widths = page.values.get('widths', [])
 for index, key in enumerate(sorted(cut)):

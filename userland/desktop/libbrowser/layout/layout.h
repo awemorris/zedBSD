@@ -2469,6 +2469,28 @@ struct layout_datetime {
 /* Lays out the content of a date input's box; returns 0 with *edit, ENOENT for a box that is not one with fields, or an error. */
 int layout_control_datetime(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_datetime *edit);
 
+/*
+ * Where the parts of a file input go (layout_control_file), which its size and its painting share: the button's place
+ * from the content box's left, the start of its label, the text beside it (cut in its middle to the room there is), and
+ * their baseline from the content box's top.  The caller lets the texts go (layout_file_release).
+ */
+struct layout_file {
+	struct wb_units label;
+	struct wb_units shown;
+	layout_unit button_x;
+	layout_unit button_width;
+	layout_unit button_height;
+	layout_unit label_x;
+	layout_unit shown_x;
+	layout_unit baseline;
+	/* The width the box takes of itself, which is the same whatever is chosen. */
+	layout_unit natural_width;
+};
+
+/* Lays out a file input's box; returns 0 with *file, ENOENT for a box that is not one, or an error (nothing is then to be let go). */
+int layout_control_file(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_file *file);
+void layout_file_release(struct layout_file *file);
+
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
