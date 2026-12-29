@@ -290,6 +290,9 @@ struct ja_candidate_words {
 	/* The characters of the reading which that part has. */
 	uint8_t content_units;
 
+	/* The class of the first attached word after that part; 0 when nothing follows it. */
+	uint16_t attached_class;
+
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
 
@@ -683,6 +686,7 @@ void ja_lattice_clear(struct ja_lattice *lattice);
 bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
 void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
 void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
+bool ja_lattice_replaces(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, uint32_t attached_class, const char *held, size_t held_length, const char *value, size_t value_length);
 bool ja_lattice_is_mark(uint32_t code);
 bool ja_lattice_is_digit(uint32_t code);
 
