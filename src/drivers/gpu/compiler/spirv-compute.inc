@@ -2279,10 +2279,12 @@ drv_gpu_shader_ir_clear_shared(
 	    ir->local_size[2] > SHARED_CLEAR_MAX_INVOCATIONS)
 		return EINVAL;
 
-	/* Computes the workgroup's invocation count in 64 bits and refuses counts past the bound. */
+	/* Multiplies the first two workgroup axes in 64 bits and refuses counts past the bound. */
 	invocations = (uint64_t)ir->local_size[0] * (uint64_t)ir->local_size[1];
 	if (invocations > SHARED_CLEAR_MAX_INVOCATIONS)
 		return EINVAL;
+
+	/* Multiplies the third axis and refuses workgroups past the invocation bound. */
 	invocations *= (uint64_t)ir->local_size[2];
 	if (invocations > SHARED_CLEAR_MAX_INVOCATIONS)
 		return EINVAL;
@@ -2325,17 +2327,21 @@ drv_gpu_shader_ir_clear_shared(
 		return 0;
 	}
 
-	/* Computes the new instruction and value counts and checks addition and multiplication bounds. */
+	/* Counts the instructions and values added by the zeroing sequence when reads exist. */
 	added_instructions = 0ULL;
 	added_values = 0ULL;
 	if (reads != 0) {
 		added_instructions += SHARED_CLEAR_INSTRUCTIONS;
 		added_values += SHARED_CLEAR_VALUES;
 	}
+
+	/* Counts the shared mask constant and per-access IANDs when offset wrapping is needed. */
 	if (and_count != 0U) {
 		added_instructions += 1ULL + (uint64_t)and_count;
 		added_values += 1ULL + (uint64_t)and_count;
 	}
+
+	/* Checks addition and multiplication bounds before allocating the replacement stream. */
 	total_instructions = (uint64_t)ir->instruction_count + added_instructions;
 	total_values = (uint64_t)ir->value_count + added_values;
 	if (total_instructions > UINT32_MAX ||
@@ -2387,15 +2393,19 @@ drv_gpu_shader_ir_clear_shared(
 				       &cursor,
 				       &next_value);
 
-	/* Releases the temporary table and the old instruction stream, then publishes the new one. */
+	/* Releases the temporary constant table and the replaced instruction stream. */
 	if (safe_const != NULL)
 		kern_free(safe_const);
 	if (ir->instructions != NULL)
 		kern_free(ir->instructions);
+
+	/* Publishes the new instruction stream and rounded shared-memory size on the IR. */
 	ir->instructions = instructions;
 	ir->instruction_count = cursor;
 	ir->value_count = next_value;
 	ir->shared_bytes = rounded_bytes;
+
+	/* Marks that the shader now executes a workgroup barrier when the zeroing loop was added. */
 	if (reads != 0)
 		ir->uses_barrier = 1U;
 
