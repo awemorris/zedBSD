@@ -582,17 +582,30 @@ event_popover_invoker(
 }
 
 /*
- * Shows or hides the popover a button names, after a click that was not
- * canceled.  The caller keeps the button alive.
+ * Shows or hides the popover a button names, or gives a button's commandfor
+ * element its command, after a click that was not canceled.  The caller keeps
+ * the button alive.
  */
 static int
 event_popover_activate(
 	struct dom_element *invoker)
 {
+	int popover;
+	int command;
 	int status;
 
 	/* The listeners may have taken the button away. */
-	if (dom_attribute_ascii(invoker, "popovertarget") == NULL || !dom_is_connected(&invoker->node))
+	if (!dom_is_connected(&invoker->node))
+		return 0;
+
+	/* A popovertarget names a popover, and a button's commandfor an element for its command. */
+	popover = 0;
+	if (dom_attribute_ascii(invoker, "popovertarget") != NULL)
+		popover = 1;
+	command = 0;
+	if (invoker->tag == DOM_TAG_BUTTON && dom_attribute_ascii(invoker, "commandfor") != NULL)
+		command = 1;
+	if (!popover && !command)
 		return 0;
 
 	/* The prelude acts on the popover. */

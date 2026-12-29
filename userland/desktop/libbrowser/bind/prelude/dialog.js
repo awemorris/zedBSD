@@ -50,10 +50,10 @@
       prune();
       closeDialogs[closeDialogs.length] = d;
       WEAK_MAP_SET(CLOSE_OF, d, closeWatch(function (cancelable) {
-        return EVENT_TARGET_DISPATCH(d, new SAFE_EVENT('cancel', { __proto__: null, cancelable: cancelable }));
+        return native.fire(d, new SAFE_EVENT('cancel', { __proto__: null, cancelable: cancelable }), 'cancel');
       }, function () {
         var requested = WEAK_MAP_GET(REQUESTED, d);
-        REFLECT_APPLY(closeDialog, d, requested && requested.value !== undefined ? [requested.value] : []);
+        closeFrom(d, requested ? requested.value : undefined, requested ? requested.source : null);
       }, function () { return !!WEAK_MAP_GET(REQUESTED, d) || closedBy(d) !== 'none'; }, function () { return isOpen(d) && d.isConnected; }));
     }
     // The dialog a press at x, y on node is in, or null (a press on a modal dialog's backdrop is in none).
@@ -115,34 +115,50 @@
       set: function (v) { hidden(this, '__zedReturn', String(v)); },
       configurable: true, enumerable: true
     });
+    // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.
+    function beforeToggle(d, from, to, source) {
+      return EVENT_TARGET_DISPATCH(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }));
+    }
     def(P, 'show', function show() {
       if (isOpen(this)) {
         if (modal(this)) throw new DOMException("Failed to execute 'show' on 'HTMLDialogElement': The dialog is open as a modal one: it has to be closed before it is shown without being modal.", 'InvalidStateError');
         return;
       }
+      if (!beforeToggle(this, 'closed', 'open', null) || isOpen(this)) return;
+      toggled(this, 'closed', 'open', null);
       saveFocus(this);
       this.setAttribute('open', '');
       closePopovers(this);
       watch(this);
       native.focus(this, 4);
     });
-    def(P, 'showModal', function showModal() {
-      if (ELEMENT_MATCHES(this, ':popover-open')) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is showing as a popover, and cannot be made modal while it is.", 'InvalidStateError');
-      if (isOpen(this)) {
-        if (modal(this)) return;
+    // showModal(), from a button's command when source is that button.
+    function showModalFrom(d, source) {
+      if (ELEMENT_MATCHES(d, ':popover-open')) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is showing as a popover, and cannot be made modal while it is.", 'InvalidStateError');
+      if (isOpen(d)) {
+        if (modal(d)) return;
         throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is open and not modal: it has to be closed before it is shown as a modal one.", 'InvalidStateError');
       }
-      if (!this.isConnected) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a document.", 'InvalidStateError');
-      saveFocus(this);
-      this.setAttribute('open', '');
-      native.setPopover(this, true, true);
-      closePopovers(this);
-      watch(this);
-      native.focus(this, 4);
-    });
-    var closeDialog = function close(returnValue = undefined) {
-      var d = this, prev, cur, inside;
+      if (!d.isConnected) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The element is not in a document.", 'InvalidStateError');
+      if (!beforeToggle(d, 'closed', 'open', source)) return;
+      // The listener may have opened it, taken it out or made it a popover shown.
+      if (isOpen(d) || !d.isConnected || ELEMENT_MATCHES(d, ':popover-open')) return;
+      toggled(d, 'closed', 'open', source);
+      saveFocus(d);
+      d.setAttribute('open', '');
+      native.setPopover(d, true, true);
+      closePopovers(d);
+      watch(d);
+      native.focus(d, 4);
+    }
+    def(P, 'showModal', function showModal() { showModalFrom(this, null); });
+    // close(), from a button's command when source is that button.
+    function closeFrom(d, returnValue, source) {
+      var prev, cur, inside;
       if (!isOpen(d)) return;
+      beforeToggle(d, 'open', 'closed', source);
+      if (!isOpen(d)) return;
+      toggled(d, 'open', 'closed', source);
       prev = WEAK_MAP_GET(PREV_FOCUS, d);
       WEAK_MAP_DELETE(PREV_FOCUS, d);
       cur = activeEl();
@@ -155,15 +171,17 @@
         if (HTML_FOCUS) HTML_FOCUS(prev, { __proto__: null, preventScroll: true });
         else native.focus(prev, 256);
       }
-      SET_TIMEOUT(function () { EVENT_TARGET_DISPATCH(d, new SAFE_EVENT('close')); }, 0);
-    };
+      SET_TIMEOUT(function () { native.fire(d, new SAFE_EVENT('close'), 'close'); }, 0);
+    }
+    var closeDialog = function close(returnValue = undefined) { closeFrom(this, returnValue, null); };
     def(P, 'close', closeDialog);
-    def(P, 'requestClose', function requestClose(returnValue = undefined) {
-      var d = this, ev, watcher = WEAK_MAP_GET(CLOSE_OF, d);
+    // requestClose(), from a button's command when source is that button.
+    function requestCloseFrom(d, returnValue, source) {
+      var ev, watcher = WEAK_MAP_GET(CLOSE_OF, d);
       if (!isOpen(d)) return;
       if (watcher && watcher.active) {
         // Asked as a close request is, but closedby does not stop it.
-        WEAK_MAP_SET(REQUESTED, d, { __proto__: null, value: returnValue });
+        WEAK_MAP_SET(REQUESTED, d, { __proto__: null, value: returnValue, source: source });
         try {
           closeRequest(watcher, false);
         } finally {
@@ -172,10 +190,19 @@
         return;
       }
       ev = new SAFE_EVENT('cancel', { __proto__: null, cancelable: true });
-      if (!EVENT_TARGET_DISPATCH(d, ev)) return;
-      if (!isOpen(d)) return;
-      REFLECT_APPLY(closeDialog, d, returnValue !== undefined ? [returnValue] : []);
-    });
+      if (!native.fire(d, ev, 'cancel')) return;
+      closeFrom(d, returnValue, source);
+    }
+    def(P, 'requestClose', function requestClose(returnValue = undefined) { requestCloseFrom(this, returnValue, null); });
+    dialogCommand = function (d, command, source, value) {
+      if (command === 'show-modal') {
+        if (!isOpen(d)) showModalFrom(d, source);
+      } else if (command === 'close') {
+        closeFrom(d, value, source);
+      } else {
+        requestCloseFrom(d, value, source);
+      }
+    };
     OBJECT_DEFINE_PROPERTY(P, 'closedBy', {
       __proto__: null,
       get: function () { return closedBy(this); },
