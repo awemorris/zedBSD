@@ -208,17 +208,18 @@ as_user 78 "$HELPER" refused /mnt/sock || fail "the greeter's user is served"
 as_user 82 "$HELPER" refused /mnt/sock || fail "the store's user is served"
 
 # libkeiland checks the listening peer's user before sending any byte.
+mkdir -m 1777 /mnt/open
 as_user 1000 "$HELPER" client-allowed /mnt/sock || fail "libkeiland client could not use root-listened socket"
-as_user 1000 "$HELPER" peer-self /mnt/self.sock || fail "libkeiland client did not enforce override peer rule"
-setpriv --reuid 1001 --regid 1001 --clear-groups "$HELPER" listen-count /mnt/other.sock /mnt/other.out > /mnt/other.ready &
+as_user 1000 "$HELPER" peer-self /mnt/open/self.sock || fail "libkeiland client did not enforce override peer rule"
+setpriv --reuid 1001 --regid 1001 --clear-groups "$HELPER" listen-count /mnt/open/other.sock /mnt/open/other.out > /mnt/open/other.ready &
 other_listener=$!
-wait_for test -s /mnt/other.ready || fail "the second user's listener did not start"
-as_user 1000 "$HELPER" client-refused /mnt/other.sock || fail "libkeiland client did not refuse another user's socket"
+wait_for test -s /mnt/open/other.ready || fail "the second user's listener did not start"
+as_user 1000 "$HELPER" client-refused /mnt/open/other.sock || fail "libkeiland client did not refuse another user's socket"
 kill -TERM "$other_listener" 2> /dev/null
 wait "$other_listener" 2> /dev/null
 other_listener=
-if [ -s /mnt/other.out ]; then
-	read -r other_conns other_bytes < /mnt/other.out
+if [ -s /mnt/open/other.out ]; then
+	read -r other_conns other_bytes < /mnt/open/other.out
 	[ "${other_conns:-0}" -ge 2 ] || fail "the second user's listener saw only ${other_conns:-0} connections"
 	[ "${other_bytes:-1}" -eq 0 ] || fail "the second user's listener received ${other_bytes} bytes"
 else
