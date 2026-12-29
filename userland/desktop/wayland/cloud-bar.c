@@ -1398,6 +1398,7 @@ cloud_build_detail(
 	char number[16];
 	unsigned index;
 	unsigned sent;
+	unsigned moved;
 	int32_t left;
 	int32_t width;
 	int32_t y;
@@ -1412,8 +1413,13 @@ cloud_build_detail(
 	cloud_hit(KWL_CLOUD_BACK, left - 6, y, 96, CLOUD_ROW, "", "", "", 1U);
 	cloud_view.cursor += CLOUD_ROW;
 
-	/* A file that went after it was moved says only where to. */
-	if (file == NULL) {
+	/* A moved file says only where to, even while an older list still has it. */
+	moved = 0U;
+	if (cloud_view.moved_path[0] != '\0' &&
+	    strcmp(cloud_view.moved_account, cloud_view.detail_account) == 0 &&
+	    strcmp(cloud_view.moved_key, cloud_view.detail_key) == 0)
+		moved = 1U;
+	if (file == NULL || moved != 0U) {
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Moved to \"{1}\""), cloud_view.moved_path, (const char *)NULL);
 		cloud_paragraph(server, CLOUD_DARK, line);
 		cloud_view.cursor += 6;
