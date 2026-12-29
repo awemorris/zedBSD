@@ -167,8 +167,8 @@
         return f;
       }
       if (type !== 'number' && !DATE_TYPES.test(type)) return f;
-      // A number field whose typed text is not a number has the empty value and bad input.
-      if (v === '') { f.badInput = type === 'number' && native.controlText(el) !== ''; return f; }
+      // A number field whose typed text is not a number has the empty value and bad input, and so has a date input filled in part.
+      if (v === '') { f.badInput = type === 'number' ? native.controlText(el) !== '' : native.controlDatetimePartial(el); return f; }
       n = parse(type, v);
       if (n !== n) { f.badInput = true; return f; }
       lo = parse(type, attr(el, 'min'));

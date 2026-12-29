@@ -173,6 +173,7 @@ static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, con
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_step_mismatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_datetime_partial(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3567,6 +3568,31 @@ prelude_control_step_mismatch(
 
 	/* Succeeded: whether the step is missed. */
 	*result = vm_value_boolean((flags & DOM_VALIDITY_STEP_MISMATCH) != 0U);
+	return 0;
+}
+
+/* controlDatetimePartial(element): whether a date or time input's fields are filled only in part, or name no date. */
+static int
+prelude_control_datetime_partial(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int partial;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlDatetimePartial: parameter 1 is not an element.");
+
+	/* Succeeded: what the fields hold, as :invalid decides it. */
+	partial = dom_datetime_partial((const struct dom_element *)node);
+	*result = vm_value_boolean(partial);
 	return 0;
 }
 
@@ -13930,6 +13956,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlStepMismatch", 1, prelude_control_step_mismatch, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlDatetimePartial", 1, prelude_control_datetime_partial, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "controlDatetimePartial", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
