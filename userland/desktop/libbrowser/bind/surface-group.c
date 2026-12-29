@@ -85,7 +85,6 @@ static int surface_group_own(struct vm_realm *realm, struct vm_object *object, c
 static int surface_group_host(struct bind_window *window, unsigned group, struct vm_object **host);
 static int surface_group_add_native(struct vm_realm *realm, struct vm_object *host, const struct bind_group_native *native, unsigned group);
 static int surface_group_native_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int surface_group_native_prototype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_tokens(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_lower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -98,7 +97,7 @@ static int surface_group_string(struct vm_realm *realm, const uint16_t *units, s
 /* The natives every group's host has; the names are what the scripts call them.  Constant for the life of the program. */
 static const struct bind_group_native surface_group_common[] = {
 	{ "registry", 1, surface_group_native_registry },
-	{ "prototype", 1, surface_group_native_prototype },
+	{ "prototype", 1, bind_surface_group_prototype },
 	{ "domException", 2, surface_group_native_exception },
 	{ "tokens", 1, surface_group_native_tokens },
 	{ "lower", 1, surface_group_native_lower },
@@ -118,7 +117,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "weakMapSet", JS_PRIMORDIAL_WEAK_MAP_SET },
 	{ "TypeError", JS_PRIMORDIAL_TYPE_ERROR },
 	{ "RangeError", JS_PRIMORDIAL_RANGE_ERROR },
-	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR }
+	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR },
+	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG }
 };
 
 /* The groups and their natives.  Constant for the life of the program. */
@@ -750,7 +750,7 @@ surface_group_host(
 	size_t mark;
 	int error;
 
-	/* The group's own natives, by its name. */
+	/* The group's own natives, by its name; a group the list does not have has only the common ones. */
 	name = bind_surface_group_name(group);
 	if (name == NULL)
 		return EINVAL;
@@ -761,8 +761,6 @@ surface_group_host(
 			break;
 		}
 	}
-	if (own == NULL)
-		return EINVAL;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
@@ -797,7 +795,7 @@ surface_group_host(
 	}
 
 	/* The group's natives. */
-	for (index = 0; own[index].name != NULL; index++) {
+	for (index = 0; own != NULL && own[index].name != NULL; index++) {
 		error = surface_group_add_native(realm, vm_object_of(made), &own[index], group);
 		if (error != 0)
 			return vm_pin_return(window->realm->heap, mark, error);
@@ -900,9 +898,13 @@ surface_group_native_registry(
 	return 0;
 }
 
-/* prototype(name): the prototype object of an interface of the table. */
-static int
-surface_group_native_prototype(
+/*
+ * prototype(name): the prototype object of an interface of the table, made
+ * when it is not yet, whatever the page did with the global object's name.
+ * The groups' hosts have it, and the prelude's natives as surfacePrototype.
+ */
+int
+bind_surface_group_prototype(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
