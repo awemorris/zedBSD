@@ -133,6 +133,7 @@ void ol_control_server_notify_status(struct ol_control_server *server);
 void ol_control_server_notify_store(struct ol_control_server *server, const char *account_id, uint64_t serial);
 int ol_control_server_flush_watches(struct ol_control_server *server, int64_t now_ms, const char *status_json, size_t status_len);
 int ol_control_server_has_front(struct ol_control_server *server, int64_t now_ms, const char *stream);
+int ol_control_server_has_client(const struct ol_control_server *server, uint64_t client_id);
 void ol_control_server_set_front(struct ol_control_server *server, uint64_t client_id, int64_t until_ms, const char *stream);
 int ol_control_server_next_timeout(const struct ol_control_server *server, int64_t now_ms);
 void ol_control_server_close(struct ol_control_server *server);
