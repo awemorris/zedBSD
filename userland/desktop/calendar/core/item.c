@@ -22,6 +22,16 @@
 #include "userland/desktop/calendar/core/record.h"
 #include "userland/desktop/libonline/json.h"
 
+/*
+ * What is left out when an item is too large, each level with all before it:
+ * first the notes, then most of the people, and last the whole object with
+ * what may be done.
+ */
+#define ITEM_LEVEL_ALL 0U
+#define ITEM_LEVEL_NO_NOTES 1U
+#define ITEM_LEVEL_FEW_PEOPLE 2U
+#define ITEM_LEVEL_NO_RAW 3U
+
 /* The most words a set may hold in a record. */
 #define ITEM_WORDS_MAX 64U
 
@@ -122,9 +132,15 @@ static int item_string_append(struct mj_value *array, const char *text);
 static int item_choices_read(struct mj_value *root, struct ce_event *event);
 static int item_people_read(struct mj_value *root, struct ce_event *event);
 static int item_person_read(struct mj_value *object, struct ce_person *person);
-static int item_choices_write(struct mj_value *root, const struct ce_event *event);
-static int item_people_write(struct mj_value *root, const struct ce_event *event);
+static int item_choices_write(struct mj_value *root, const struct ce_item *item, unsigned level);
+static int item_people_write(struct mj_value *root, const struct ce_event *event, unsigned level);
 static int item_person_write(struct mj_value *array, const struct ce_person *person);
+static int item_parts_read(struct mj_value *root, struct ce_item *item);
+static int item_parts_write(struct mj_value *root, const struct ce_item *item, unsigned level);
+static int item_clone(const struct mj_value *from, struct mj_value **copy);
+static int item_raw_left_out(const struct ce_item *item, unsigned level);
+static int item_svc_check(const struct mj_value *svc);
+static int item_text(const struct ce_item *item, unsigned level, char **text, size_t *length);
 static int item_kind_read(struct mj_value *root, struct ce_item *item);
 static int item_kind_of_turn(unsigned kind);
 static int item_names_read(struct mj_value *root, struct ce_item *item);
@@ -138,7 +154,7 @@ static int item_alarms_read(struct mj_value *root, struct ce_event *event);
 static int item_rule_check(const char *line);
 static int item_check(const struct ce_item *item);
 static int item_names_write(struct mj_value *root, const struct ce_item *item);
-static int item_texts_write(struct mj_value *root, const struct ce_event *event);
+static int item_texts_write(struct mj_value *root, const struct ce_event *event, unsigned level);
 static int item_times_write(struct mj_value *root, const struct ce_event *event);
 static int item_when_write(struct mj_value *root, const char *key, const struct ce_when *when);
 static int item_rules_write(struct mj_value *root, const struct ce_item *item);
@@ -248,6 +264,8 @@ ce_item_read(
 		error = item_choices_read(root, parsed->event);
 	if (error == 0)
 		error = item_people_read(root, parsed->event);
+	if (error == 0)
+		error = item_parts_read(root, parsed);
 	mj_free(root);
 
 	/* Drops the half read item when any field was refused. */
@@ -264,10 +282,16 @@ ce_item_read(
 }
 
 /*
- * Writes the record of an item.
+ * Writes the record of an item, at most CE_ITEM_BYTES_MAX bytes.
  *
- * The title, the place and the notes that are too long are cut at a letter's
- * edge.  The caller frees the text.
+ * The title, the place, the notes and the names of people that are too long
+ * are cut at a letter's edge; a link or a mail that is too long is left out,
+ * as are zones over CE_ITEM_ZONES_MAX and a whole object over CE_ITEM_RAW_MAX
+ * (with what may be done).  When the record is still too large, the notes are
+ * left out first; then all people but oneself, the host and the first
+ * CE_ITEM_PEOPLE_KEPT others; then the whole object and what may be done.  A
+ * record too large even so gives EMSGSIZE.  The item is not changed.  The
+ * caller frees the text.
  */
 int
 ce_item_write(
@@ -275,7 +299,9 @@ ce_item_write(
 	char **text,
 	size_t *length)
 {
-	struct mj_value *root;
+	char *written;
+	size_t written_length;
+	unsigned level;
 	int error;
 
 	/* Clears the outputs and refuses missing arguments. */
@@ -291,36 +317,26 @@ ce_item_write(
 	if (error != 0)
 		return error;
 
-	/* Builds the object field by field. */
-	root = mj_new(MJ_OBJECT);
-	if (root == NULL)
-		return ENOMEM;
-	error = ol_json_set_integer(root, "v", CE_RECORD_VERSION);
-	if (error == 0)
-		error = item_names_write(root, item);
-	if (error == 0)
-		error = item_texts_write(root, item->event);
+	/* Leaves more out, level by level, until the record fits. */
+	for (level = ITEM_LEVEL_ALL; level <= ITEM_LEVEL_NO_RAW; level++) {
+		written = NULL;
+		written_length = 0;
+		error = item_text(item, level, &written, &written_length);
+		if (error != 0)
+			return error;
 
-	/* A removed turn has no time. */
-	if (error == 0 && item->kind != CE_ITEM_GONE)
-		error = item_times_write(root, item->event);
-	if (error == 0)
-		error = item_rules_write(root, item);
-	if (error == 0)
-		error = item_alarms_write(root, item->event);
-	if (error == 0)
-		error = item_choices_write(root, item->event);
-	if (error == 0)
-		error = item_people_write(root, item->event);
+		/* Keeps the first record that fits. */
+		if (written_length <= CE_ITEM_BYTES_MAX) {
+			*text = written;
+			*length = written_length;
+			break;
+		}
+		free(written);
+	}
 
-	/* Serializes the object. */
-	if (error == 0)
-		error = ol_json_write(root, text, length);
-	mj_free(root);
-
-	/* Reports why no text was made. */
-	if (error != 0)
-		return error;
+	/* Not even the least of it fits. */
+	if (*text == NULL)
+		return EMSGSIZE;
 
 	/* Succeeded: the caller owns the text. */
 	return 0;
@@ -452,6 +468,54 @@ ce_when_to_json(
 	*json = object;
 
 	/* Succeeded: the time is written. */
+	return 0;
+}
+
+/* Builds the record of a checked item at one level and serializes it. */
+static int
+item_text(
+	const struct ce_item *item,
+	unsigned level,
+	char **text,
+	size_t *length)
+{
+	struct mj_value *root;
+	int error;
+
+	/* Builds the object field by field. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_integer(root, "v", CE_RECORD_VERSION);
+	if (error == 0)
+		error = item_names_write(root, item);
+	if (error == 0)
+		error = item_texts_write(root, item->event, level);
+
+	/* A removed turn has no time. */
+	if (error == 0 && item->kind != CE_ITEM_GONE)
+		error = item_times_write(root, item->event);
+	if (error == 0)
+		error = item_rules_write(root, item);
+	if (error == 0)
+		error = item_alarms_write(root, item->event);
+	if (error == 0)
+		error = item_choices_write(root, item, level);
+	if (error == 0)
+		error = item_people_write(root, item->event, level);
+	if (error == 0)
+		error = item_parts_write(root, item, level);
+
+	/* Serializes the object. */
+	if (error == 0)
+		error = ol_json_write(root, text, length);
+	mj_free(root);
+
+	/* Reports why no text was made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the text. */
 	return 0;
 }
 
@@ -889,6 +953,11 @@ item_check(
 			return EINVAL;
 	}
 
+	/* The service's part is an object that is not too large. */
+	error = item_svc_check(item->svc);
+	if (error != 0)
+		return error;
+
 	/* The people are there, and no more than can be counted. */
 	if (event->person_count != 0 && event->people == NULL)
 		return EINVAL;
@@ -944,7 +1013,8 @@ item_names_write(
 static int
 item_texts_write(
 	struct mj_value *root,
-	const struct ce_event *event)
+	const struct ce_event *event,
+	unsigned level)
 {
 	size_t length;
 	int cut;
@@ -962,9 +1032,15 @@ item_texts_write(
 
 	/* Cut notes are told, so that they are not written back whole. */
 	notes_cut = 0;
-	error = ce_json_put(root, "notes", event->notes, CE_NOTES_MAX, &notes_cut);
-	if (error != 0)
-		return error;
+
+	/* Left out notes are told as cut. */
+	if (level == ITEM_LEVEL_ALL) {
+		error = ce_json_put(root, "notes", event->notes, CE_NOTES_MAX, &notes_cut);
+		if (error != 0)
+			return error;
+	} else {
+		notes_cut = 1;
+	}
 	/* Notes cut before now stay marked. */
 	if ((event->marks & CE_NOTES_CUT) != 0)
 		notes_cut = 1;
@@ -1426,9 +1502,26 @@ item_person_read(
 static int
 item_choices_write(
 	struct mj_value *root,
-	const struct ce_event *event)
+	const struct ce_item *item,
+	unsigned level)
 {
+	const struct ce_event *event;
+	unsigned can;
+	int left_out;
 	int error;
+
+	event = item->event;
+
+	/*
+	 * Notes that were left out must not be written back as empty, and
+	 * without its whole object an event cannot be written back at all.
+	 */
+	can = event->can;
+	if (level >= ITEM_LEVEL_NO_NOTES)
+		can &= ~CE_CAN_NOTES;
+	left_out = item_raw_left_out(item, level);
+	if (left_out != 0)
+		can = 0;
 
 	/* The single values. */
 	error = item_word_write(root, "answer", item_answer, sizeof(item_answer) / sizeof(item_answer[0]), event->answer);
@@ -1439,7 +1532,7 @@ item_choices_write(
 		return error;
 
 	/* The sets. */
-	error = item_words_write(root, "can", item_can, sizeof(item_can) / sizeof(item_can[0]), event->can);
+	error = item_words_write(root, "can", item_can, sizeof(item_can) / sizeof(item_can[0]), can);
 	if (error != 0)
 		return error;
 	error = item_words_write(root, "more", item_more, sizeof(item_more) / sizeof(item_more[0]), event->more);
@@ -1464,12 +1557,15 @@ item_choices_write(
 static int
 item_people_write(
 	struct mj_value *root,
-	const struct ce_event *event)
+	const struct ce_event *event,
+	unsigned level)
 {
 	struct mj_value *array;
+	const struct ce_person *person;
 	size_t at;
 	size_t all;
 	size_t written;
+	size_t others;
 	int error;
 
 	/* The number of all is at least the number held. */
@@ -1489,9 +1585,21 @@ item_people_write(
 			return error;
 		}
 
-		/* Writes the first ones. */
+		/*
+		 * Writes the first ones.  In a large item only a few others
+		 * stay beside oneself and the host, so that the meeting does
+		 * not look like an event of oneself alone.
+		 */
+		others = 0;
 		for (at = 0; at < event->person_count && written < CE_PEOPLE_MAX; at++) {
-			error = item_person_write(array, &event->people[at]);
+			person = &event->people[at];
+			if (level >= ITEM_LEVEL_FEW_PEOPLE && person->self == 0 && person->host == 0) {
+				/* Passes over the others after the ones kept. */
+				if (others == CE_ITEM_PEOPLE_KEPT)
+					continue;
+				others++;
+			}
+			error = item_person_write(array, person);
 			if (error != 0)
 				return error;
 			written++;
@@ -1563,5 +1671,165 @@ item_person_write(
 	}
 
 	/* Succeeded: the person is added. */
+	return 0;
+}
+
+/* Reads the zones, the whole object and the service's own part. */
+static int
+item_parts_read(
+	struct mj_value *root,
+	struct ce_item *item)
+{
+	struct mj_value *node;
+	int error;
+
+	/* The two texts, which may hold line ends. */
+	error = ce_json_copy(root, "zones", CE_ITEM_ZONES_MAX, &item->zones);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(root, "raw", CE_ITEM_RAW_MAX, &item->raw);
+	if (error != 0)
+		return error;
+
+	/* The service's part is kept as an object of its own. */
+	node = mj_get(root, "svc");
+	if (node == NULL)
+		return 0;
+	if (node->type != MJ_OBJECT)
+		return EINVAL;
+	error = item_clone(node, &item->svc);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parts are read. */
+	return 0;
+}
+
+/* Writes the zones, the whole object and the service's own part. */
+static int
+item_parts_write(
+	struct mj_value *root,
+	const struct ce_item *item,
+	unsigned level)
+{
+	struct mj_value *copy;
+	size_t length;
+	int left_out;
+	int error;
+
+	/* Zones over their limit are left out. */
+	length = 0;
+	if (item->zones != NULL)
+		length = strlen(item->zones);
+	if (length <= CE_ITEM_ZONES_MAX) {
+		error = ce_json_put(root, "zones", item->zones, CE_ITEM_ZONES_MAX, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* The whole object goes when too large for itself or for the record. */
+	left_out = item_raw_left_out(item, level);
+	if (left_out == 0) {
+		error = ce_json_put(root, "raw", item->raw, CE_ITEM_RAW_MAX, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* The record holds a copy of the service's part. */
+	if (item->svc == NULL)
+		return 0;
+	error = item_clone(item->svc, &copy);
+	if (error != 0)
+		return error;
+	error = mj_attach(root, "svc", copy);
+	if (error != 0) {
+		mj_free(copy);
+		return error;
+	}
+
+	/* Succeeded: the parts are written. */
+	return 0;
+}
+
+/* Copies a tree by writing it and reading it back. */
+static int
+item_clone(
+	const struct mj_value *from,
+	struct mj_value **copy)
+{
+	char *text;
+	size_t length;
+	int error;
+
+	*copy = NULL;
+	text = NULL;
+	length = 0;
+	error = ol_json_write(from, &text, &length);
+	if (error != 0)
+		return error;
+
+	/* Reads the text into a tree of its own. */
+	error = ol_json_parse(text, length, copy);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the copy. */
+	return 0;
+}
+
+/* Tells whether the whole object is not written at a level. */
+static int
+item_raw_left_out(
+	const struct ce_item *item,
+	unsigned level)
+{
+	size_t length;
+
+	/* An item without one has nothing to leave out. */
+	if (item->raw == NULL)
+		return 0;
+
+	/* It goes at the last level, or when it is too large by itself. */
+	if (level >= ITEM_LEVEL_NO_RAW)
+		return 1;
+	length = strlen(item->raw);
+	if (length > CE_ITEM_RAW_MAX)
+		return 1;
+
+	/* The whole object stays. */
+	return 0;
+}
+
+/* Refuses a service's part that is no object or too large. */
+static int
+item_svc_check(
+	const struct mj_value *svc)
+{
+	char *text;
+	size_t length;
+	int error;
+
+	/* An item without one is fine. */
+	if (svc == NULL)
+		return 0;
+
+	/* Only an object is read back. */
+	if (svc->type != MJ_OBJECT)
+		return EINVAL;
+
+	/* Measures it as it is written. */
+	text = NULL;
+	length = 0;
+	error = ol_json_write(svc, &text, &length);
+	if (error != 0)
+		return error;
+	free(text);
+
+	/* The daemon's own part has a limit of its own. */
+	if (length > CE_ITEM_SVC_MAX)
+		return EMSGSIZE;
+
+	/* Succeeded: the part may stand in an item. */
 	return 0;
 }
