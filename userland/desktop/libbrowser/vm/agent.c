@@ -757,6 +757,9 @@ vm_heap_set_agent(
 	}
 #endif
 	heap->agent = target;
+#if VM_HEAP_NEW
+	heap->space.verify_deadline = &target->deadline_ns;
+#endif
 }
 
 /* Reports the agent the heap's tasks run in. */

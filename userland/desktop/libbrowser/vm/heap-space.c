@@ -1298,7 +1298,7 @@ space_grown(
 	return 0;
 }
 
-/* Checks the heap, as heap_verify does, and leaves the time that takes out of what has gone by since the last collection of the old cells. */
+/* Checks the heap, as heap_verify does, and leaves the time that takes out of what has gone by since the last collection of the old cells and any active task deadline. */
 static void
 space_verify(
 	struct heap_space *space,
@@ -1306,11 +1306,15 @@ space_verify(
 	int marked)
 {
 	uint64_t began;
+	uint64_t took;
 
-	/* When to collect again is not to depend on the check. */
+	/* When to collect again or end a task is not to depend on the check. */
 	began = wb_os_monotonic_ns();
 	heap_verify(space, when, marked);
-	space->old_ended += wb_os_monotonic_ns() - began;
+	took = wb_os_monotonic_ns() - began;
+	space->old_ended += took;
+	if (space->verify_deadline != NULL && *space->verify_deadline != 0U)
+		*space->verify_deadline += took;
 }
 
 /* Runs a collection, and counts it and the time it took: 0, or ENOMEM for a copy that did not begin. */

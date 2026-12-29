@@ -568,6 +568,7 @@ engine_create(
 	/* The engine's part; vm_heap_destroy takes it as far as it came. */
 	vm_agent_init(&made->own_agent);
 	made->agent = &made->own_agent;
+	made->space.verify_deadline = &made->agent->deadline_ns;
 	wb_vector_init(&made->roots, sizeof(struct vm_cell **));
 	wb_vector_init(&made->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&made->always, sizeof(struct vm_cell *));

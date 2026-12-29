@@ -457,6 +457,8 @@ struct heap_space {
 	/* When the last collection of the old cells ended, later by what the checks have taken since, and how long it took, in nanoseconds: large cells may ask for another by them. */
 	uint64_t old_ended;
 	uint64_t old_took;
+	/* When non-NULL and nonzero, a task's deadline moved forward by what verification checks take. */
+	uint64_t *verify_deadline;
 	/* The requests for memory so far, of which modes.fail names one. */
 	uint64_t allocations;
 };
