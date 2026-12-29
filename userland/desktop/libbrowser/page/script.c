@@ -8957,7 +8957,7 @@ script_settle_rounds(
 			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
 		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
-		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
+		     css_engine_has_keyframes(page->css, NULL, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)
 				return error;
