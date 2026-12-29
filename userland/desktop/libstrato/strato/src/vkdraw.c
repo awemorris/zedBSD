@@ -101,6 +101,23 @@ struct vkdraw_cmd {
 	VkDescriptorSet set;
 	uint32_t first_vertex;
 	uint32_t vertex_count;
+	uint64_t tex1_id;
+	uint64_t tex1_serial;
+	uint64_t tex2_id;
+	uint64_t tex2_serial;
+};
+
+/*
+ * Snapshot of one draw command from the last presented frame for frame skipping.
+ */
+struct vkdraw_prev_cmd {
+	uint32_t kind;
+	uint32_t first_vertex;
+	uint32_t vertex_count;
+	uint64_t tex1_id;
+	uint64_t tex1_serial;
+	uint64_t tex2_id;
+	uint64_t tex2_serial;
 };
 
 /*
@@ -170,6 +187,7 @@ struct vkdraw_frame {
  */
 struct vk_texture {
 	struct hal_image *owner;
+	uint64_t texture_id;
 	VkImage image;
 	VkDeviceMemory mem;
 	VkImageView view;
@@ -197,6 +215,20 @@ struct vkdraw_state {
 	VkPipeline pipelines[VKDRAW_KIND_COUNT];
 	struct vkdraw_frame frames[VKRENDER_FRAMES];
 	struct vk_texture *textures_head;
+	uint64_t next_texture_id;
+	int prev_valid;
+	int prev_screen_w;
+	int prev_screen_h;
+	int prev_view_x;
+	int prev_view_y;
+	int prev_view_w;
+	int prev_view_h;
+	struct vkdraw_prev_cmd *prev_draws;
+	uint32_t prev_draw_count;
+	uint32_t prev_draw_cap;
+	struct vkdraw_vertex *prev_verts;
+	uint32_t prev_vert_count;
+	uint32_t prev_vert_cap;
 	struct vkdraw_stats stats;
 };
 
@@ -892,14 +924,17 @@ vkdraw_create(
 {
 	struct vk_texture *kept_textures;
 	struct vkdraw_stats kept_stats;
+	uint64_t kept_next_id;
 	int error;
 
-	/* Preserves live texture wrappers and stats across device re-initialization. */
+	/* Preserves live texture wrappers, IDs, and stats across device re-initialization. */
 	kept_textures = draw_state.textures_head;
 	kept_stats = draw_state.stats;
+	kept_next_id = draw_state.next_texture_id;
 	memset(&draw_state, 0, sizeof(draw_state));
 	draw_state.textures_head = kept_textures;
 	draw_state.stats = kept_stats;
+	draw_state.next_texture_id = kept_next_id;
 
 	error = create_sampler_and_layout(ctx);
 	if (error != 0) {
@@ -1130,7 +1165,7 @@ vkdraw_record(
 	}
 }
 
-/* Clears need_upload on copied textures only when the submission succeeded and serials still match. */
+/* Clears need_upload on copied textures and snapshots the frame when submission succeeded. */
 static void
 vkdraw_commit(
 	struct vkrender_ctx *ctx,
@@ -1138,10 +1173,14 @@ vkdraw_commit(
 {
 	struct vkdraw_frame *frame;
 	struct vkdraw_copy *copy;
+	struct vkdraw_prev_cmd *grown_draws;
+	struct vkdraw_vertex *grown_verts;
 	uint32_t i;
 
-	if (succeeded == 0)
+	if (succeeded == 0) {
+		draw_state.prev_valid = 0;
 		return;
+	}
 
 	frame = &draw_state.frames[ctx->frame_index == 0U ? VKRENDER_FRAMES - 1U : ctx->frame_index - 1U];
 
@@ -1155,6 +1194,55 @@ vkdraw_commit(
 			copy->tex->owner->context = ctx->context_id;
 		}
 	}
+
+	/* Saves the submitted draws and vertices for identical-frame detection. */
+	if (frame->draw_count > draw_state.prev_draw_cap) {
+		grown_draws = realloc(draw_state.prev_draws,
+				      (size_t)frame->draw_count * sizeof(*grown_draws));
+		if (grown_draws == NULL) {
+			draw_state.prev_valid = 0;
+			return;
+		}
+		draw_state.prev_draws = grown_draws;
+		draw_state.prev_draw_cap = frame->draw_count;
+	}
+
+	if (frame->vert_count > draw_state.prev_vert_cap) {
+		grown_verts = realloc(draw_state.prev_verts,
+				      (size_t)frame->vert_count * sizeof(*grown_verts));
+		if (grown_verts == NULL) {
+			draw_state.prev_valid = 0;
+			return;
+		}
+		draw_state.prev_verts = grown_verts;
+		draw_state.prev_vert_cap = frame->vert_count;
+	}
+
+	for (i = 0U; i < frame->draw_count; i++) {
+		draw_state.prev_draws[i].kind = frame->draws[i].kind;
+		draw_state.prev_draws[i].first_vertex = frame->draws[i].first_vertex;
+		draw_state.prev_draws[i].vertex_count = frame->draws[i].vertex_count;
+		draw_state.prev_draws[i].tex1_id = frame->draws[i].tex1_id;
+		draw_state.prev_draws[i].tex1_serial = frame->draws[i].tex1_serial;
+		draw_state.prev_draws[i].tex2_id = frame->draws[i].tex2_id;
+		draw_state.prev_draws[i].tex2_serial = frame->draws[i].tex2_serial;
+	}
+
+	if (frame->vert_count != 0U) {
+		memcpy(draw_state.prev_verts,
+		       frame->cpu_verts,
+		       (size_t)frame->vert_count * sizeof(*draw_state.prev_verts));
+	}
+
+	draw_state.prev_draw_count = frame->draw_count;
+	draw_state.prev_vert_count = frame->vert_count;
+	draw_state.prev_screen_w = ctx->screen_w;
+	draw_state.prev_screen_h = ctx->screen_h;
+	draw_state.prev_view_x = ctx->view_x;
+	draw_state.prev_view_y = ctx->view_y;
+	draw_state.prev_view_w = ctx->view_w;
+	draw_state.prev_view_h = ctx->view_h;
+	draw_state.prev_valid = 1;
 }
 
 /* Releases Vulkan texture handles when the device is lost, keeping hal_image wrappers intact. */
@@ -1162,6 +1250,7 @@ static void
 vkdraw_lost(
 	struct vkrender_ctx *ctx)
 {
+	draw_state.prev_valid = 0;
 	release_all_textures(ctx->device);
 }
 
@@ -1171,6 +1260,16 @@ vkdraw_destroy(
 	struct vkrender_ctx *ctx)
 {
 	uint32_t i;
+
+	draw_state.prev_valid = 0;
+	free(draw_state.prev_draws);
+	draw_state.prev_draws = NULL;
+	draw_state.prev_draw_count = 0U;
+	draw_state.prev_draw_cap = 0U;
+	free(draw_state.prev_verts);
+	draw_state.prev_verts = NULL;
+	draw_state.prev_vert_count = 0U;
+	draw_state.prev_vert_cap = 0U;
 
 	/* Destroys GPU handles of live textures while leaving struct vk_texture for hal_destroy_image(). */
 	if (ctx->device != VK_NULL_HANDLE)
@@ -1200,14 +1299,53 @@ vkdraw_destroy(
 	}
 }
 
-/* Reports whether the current frame matches the previous frame (always 0 in this stage). */
+/* Reports whether the current frame matches the last cleanly submitted frame. */
 static int
 vkdraw_same(
 	const struct vkrender_ctx *ctx)
 {
-	UNUSED_PARAMETER(ctx);
+	const struct vkdraw_frame *frame;
+	uint32_t i;
 
-	return 0;
+	if (draw_state.prev_valid == 0)
+		return 0;
+
+	frame = &draw_state.frames[ctx->frame_index];
+
+	/* Any pending upload in this frame means the GPU work is not identical. */
+	if (frame->copy_count != 0U)
+		return 0;
+
+	if (frame->draw_count != draw_state.prev_draw_count ||
+	    frame->vert_count != draw_state.prev_vert_count)
+		return 0;
+
+	if (ctx->screen_w != draw_state.prev_screen_w ||
+	    ctx->screen_h != draw_state.prev_screen_h ||
+	    ctx->view_x != draw_state.prev_view_x ||
+	    ctx->view_y != draw_state.prev_view_y ||
+	    ctx->view_w != draw_state.prev_view_w ||
+	    ctx->view_h != draw_state.prev_view_h)
+		return 0;
+
+	if (frame->vert_count != 0U &&
+	    memcmp(frame->cpu_verts,
+		   draw_state.prev_verts,
+		   (size_t)frame->vert_count * sizeof(*frame->cpu_verts)) != 0)
+		return 0;
+
+	for (i = 0U; i < frame->draw_count; i++) {
+		if (frame->draws[i].kind != draw_state.prev_draws[i].kind ||
+		    frame->draws[i].first_vertex != draw_state.prev_draws[i].first_vertex ||
+		    frame->draws[i].vertex_count != draw_state.prev_draws[i].vertex_count ||
+		    frame->draws[i].tex1_id != draw_state.prev_draws[i].tex1_id ||
+		    frame->draws[i].tex1_serial != draw_state.prev_draws[i].tex1_serial ||
+		    frame->draws[i].tex2_id != draw_state.prev_draws[i].tex2_id ||
+		    frame->draws[i].tex2_serial != draw_state.prev_draws[i].tex2_serial)
+			return 0;
+	}
+
+	return 1;
 }
 
 /* Creates the shared linear sampler, 2-binding descriptor layout, and pipeline layout. */
@@ -1845,15 +1983,18 @@ ensure_texture_ready(
 			return ENOMEM;
 
 		tex->owner = img;
+		tex->texture_id = ++draw_state.next_texture_id;
 		tex->update_serial = 1U;
 		link_texture(tex);
 		img->texture = tex;
 	}
 
-	/* Uploads when image content changed, device epoch changed, or not yet uploaded this frame. */
+	/* Uploads when image content changed, previous upload was dropped, or device epoch changed. */
 	need_copy = 0;
 	if (tex->image == VK_NULL_HANDLE ||
+	    tex->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
 	    tex->context_id != ctx->context_id ||
+	    img->context != ctx->context_id ||
 	    tex->width != (uint32_t)img->width ||
 	    tex->height != (uint32_t)img->height ||
 	    tex->format != format ||
@@ -2181,6 +2322,10 @@ emit_quad_corners(
 	frame->draws[frame->draw_count].set = set;
 	frame->draws[frame->draw_count].first_vertex = frame->vert_count;
 	frame->draws[frame->draw_count].vertex_count = VKDRAW_QUAD_VERTS;
+	frame->draws[frame->draw_count].tex1_id = tex1->texture_id;
+	frame->draws[frame->draw_count].tex1_serial = tex1->update_serial;
+	frame->draws[frame->draw_count].tex2_id = tex2->texture_id;
+	frame->draws[frame->draw_count].tex2_serial = tex2->update_serial;
 	frame->draw_count++;
 	frame->vert_count += VKDRAW_QUAD_VERTS;
 
