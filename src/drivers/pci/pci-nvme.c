@@ -2529,6 +2529,7 @@ static int
 nvme_suspend_stop(
 	struct nvme_controller *controller)
 {
+	unsigned enabled;
 	int error;
 
 	/*
@@ -2546,9 +2547,20 @@ nvme_suspend_stop(
 		return error;
 
 	/* Shuts the controller down normally, which writes its cache back. */
+	enabled = controller->controller_enabled;
 	error = nvme_controller_shutdown_normal(controller);
 	if (error != 0)
 		return error;
+
+	/*
+	 * Tells the disk layer, which does not see this write-back, that the
+	 * writes so far are on the medium.  Admission has been closed and the
+	 * admitted requests have ended since before the shutdown was asked, so
+	 * no write has reached the controller since.  A controller that was not
+	 * enabled wrote nothing back.
+	 */
+	if (enabled && controller->namespace_disk != NULL)
+		disk_flush_succeeded(controller->namespace_disk);
 
 	/* Disables it, which proves it no longer touches its queues. */
 	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
@@ -5676,6 +5688,15 @@ nvme_io_wait_completion(
 	if (slot->state == NVME_IO_SLOT_CQ_DONE ||
 	    slot->state == NVME_IO_SLOT_FAULTED) {
 		error = slot->error;
+
+		/*
+		 * An error the device answered to a flush is a failed flush,
+		 * whatever its status says: it must not read as a queue that was
+		 * reset, which is tried again, nor as a flush never given.
+		 */
+		if (error != 0 && slot->state == NVME_IO_SLOT_CQ_DONE &&
+		    operation == BIO_FLUSH)
+			error = EIO;
 		slot->state = NVME_IO_SLOT_COPYING;
 	} else if (error == 0) {
 		error = EIO;
