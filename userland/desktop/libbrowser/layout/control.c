@@ -848,7 +848,9 @@ control_file_head(
 	size_t head)
 {
 	/* A high surrogate would be left without its low one. */
-	if (head > 0 && units->data[head - 1] >= 0xd800U && units->data[head - 1] <= 0xdbffU)
+	if (head > 0 &&
+	    units->data[head - 1] >= 0xd800U &&
+	    units->data[head - 1] <= 0xdbffU)
 		return head - 1;
 
 	/* Succeeded: the start ends between characters. */
@@ -862,7 +864,9 @@ control_file_tail(
 	size_t tail)
 {
 	/* A low surrogate would be left without its high one. */
-	if (tail > 0 && units->data[units->length - tail] >= 0xdc00U && units->data[units->length - tail] <= 0xdfffU)
+	if (tail > 0 &&
+	    units->data[units->length - tail] >= 0xdc00U &&
+	    units->data[units->length - tail] <= 0xdfffU)
 		return tail - 1;
 
 	/* Succeeded: the end starts between characters. */

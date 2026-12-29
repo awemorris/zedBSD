@@ -10436,8 +10436,8 @@ list_file(
 	}
 
 	/* The button's colors, by the scheme and whether the input can be used. */
-	disabled = 0;
-	if (dom_element_disabled(element))
+	disabled = dom_element_disabled(element);
+	if (disabled != 0)
 		disabled = 1;
 	dark = 0;
 	if (box->style->scheme_dark)
