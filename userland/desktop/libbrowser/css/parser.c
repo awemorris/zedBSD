@@ -40,6 +40,9 @@
 /* The deepest nesting of pseudo-class selector lists, and of parent selectors expanded through &, that is read. */
 #define PARSER_SELECTOR_DEPTH_MAX	128U
 
+/* The deepest nesting of style rules in one another that is read. */
+#define PARSER_STYLE_DEPTH_MAX	64
+
 /*
  * A run of tokens: where it starts and how many there are.
  */
@@ -3438,7 +3441,7 @@ parser_style_rule(
 	}
 	kept.count = 0;
 	index = 0;
-	while (index < block.count && depth < 8) {
+	while (index < block.count && depth < PARSER_STYLE_DEPTH_MAX) {
 		if (block.tokens[index].type == CSS_TOKEN_WHITESPACE || block.tokens[index].type == CSS_TOKEN_SEMICOLON) {
 			index++;
 			continue;
@@ -3542,7 +3545,7 @@ parser_style_rule(
 		kept.count += end - start;
 		index = end;
 	}
-	if (depth >= 8) {
+	if (depth >= PARSER_STYLE_DEPTH_MAX) {
 		memcpy(kept_tokens, block.tokens, block.count * sizeof(struct css_token));
 		kept.count = block.count;
 	}

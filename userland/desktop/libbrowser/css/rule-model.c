@@ -10,11 +10,10 @@
 #include "css/internal.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Bound source grammar nesting independently of native stack depth. */
-#define MODEL_NESTING_MAX 128U
 /* Retired immutable entries count too, so deletion cannot bypass retained source bounds. */
 #define MODEL_ENTRIES_MAX 65536U
 
@@ -781,8 +780,8 @@ model_next(
 	int *semicolon)
 {
 	size_t index;
-	unsigned grouping;
-	unsigned curly;
+	size_t grouping;
+	size_t curly;
 	int at_rule;
 	int token;
 
@@ -824,8 +823,6 @@ model_next(
 		    token == CSS_TOKEN_OPEN_PAREN ||
 		    token == CSS_TOKEN_OPEN_SQUARE) {
 			grouping++;
-			if (grouping > MODEL_NESTING_MAX)
-				return EOVERFLOW;
 		} else if (token == CSS_TOKEN_CLOSE_PAREN || token == CSS_TOKEN_CLOSE_SQUARE) {
 			if (grouping != 0)
 				grouping--;
@@ -865,15 +862,19 @@ model_next(
 		return EINVAL;
 
 	/* Nested braces are native punctuation tokens; strings and escapes cannot imitate them. */
-	curly = 1;
+	curly = 1U;
 	index++;
 	for (;
 	     index < count;
 	     index++) {
 		token = tokens[index].type;
 		if (token == CSS_TOKEN_EOF) {
+			/* Refuses an unclosed brace count that does not fit the public closing count type. */
+			if (curly > (size_t)UINT_MAX)
+				return EOVERFLOW;
+
 			/* Record implicit block closures separately from the immutable original source. */
-			*closing = curly;
+			*closing = (unsigned)curly;
 			*end = index + 1U;
 			return 0;
 		}
@@ -881,8 +882,6 @@ model_next(
 		/* Nested curly blocks must close before the outer source rule can end. */
 		if (token == CSS_TOKEN_OPEN_CURLY) {
 			curly++;
-			if (curly > MODEL_NESTING_MAX)
-				return EOVERFLOW;
 		} else if (token == CSS_TOKEN_CLOSE_CURLY) {
 			curly--;
 			if (curly == 0)
