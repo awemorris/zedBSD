@@ -423,6 +423,8 @@ static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const st
 static int parser_substitutes_late(struct token_range value);
 static int parser_takes_color(const struct css_token *name);
 static int parser_scheme_value(const struct css_token *name, struct token_range value);
+static int parser_current_value(struct token_range value);
+static int parser_current_color(struct css_parse *parse, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made, int *taken);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
 static int parser_if_condition_valid(const struct css_token *tokens, size_t count);
 static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
@@ -5459,6 +5461,7 @@ parser_declarations(
 	size_t start;
 	size_t end;
 	size_t made;
+	int taken;
 	size_t item;
 	int important;
 	int last_important;
@@ -5562,8 +5565,13 @@ parser_declarations(
 			return error;
 		}
 
-		/* Otherwise parses the value into one or more declarations (an invalid one is dropped). */
+		/* One whose color functions compute with the element's color (currentcolor) waits for the element. */
+		taken = 0;
 		if (made == 0 && error == 0)
+			error = parser_current_color(&parse, arena, name, value, expanded, &made, &taken);
+
+		/* Otherwise parses the value into one or more declarations (an invalid one is dropped). */
+		if (made == 0 && error == 0 && !taken)
 			error = css_parse_value(&parse, value.tokens, value.count, name, expanded, &made, PARSER_EXPANSION_MAX);
 
 		/* One with light-dark() or a system color, which the element's color scheme decides, waits for the element too. */
@@ -5738,6 +5746,78 @@ parser_scheme_value(
 			candidate = 1;
 	}
 	return candidate && parser_takes_color(name);
+}
+
+/* Tells whether a value may have currentcolor inside a function: the identifier and some function are in it. */
+static int
+parser_current_value(
+	struct token_range value)
+{
+	size_t index;
+	int current;
+	int function;
+	int named;
+
+	current = 0;
+	function = 0;
+	for (index = 0; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION) {
+			function = 1;
+		} else if (value.tokens[index].type == CSS_TOKEN_IDENT) {
+			named = css_ident_equal(&value.tokens[index], "currentcolor");
+			if (named)
+				current = 1;
+		}
+	}
+	return current && function;
+}
+
+/*
+ * Keeps a declaration whose color functions compute with currentcolor (color-mix(), contrast-color() and the relative
+ * colors): it is checked with black in currentcolor's place and, if it reads, its tokens wait for the element's color.
+ * *taken is 1 for such a value, read or not (one that does not read is not read again); out holds PARSER_EXPANSION_MAX.
+ * Returns 0, ENOMEM, or EINVAL for one that does not read.
+ */
+static int
+parser_current_color(
+	struct css_parse *parse,
+	struct wb_arena *arena,
+	const struct css_token *name,
+	struct token_range value,
+	struct css_declaration *out,
+	size_t *made,
+	int *taken)
+{
+	struct css_token *copy;
+	int current;
+	int found;
+	int error;
+
+	/* Nearly every value has no currentcolor in a function. */
+	*taken = 0;
+	current = parser_current_value(value);
+	if (!current)
+		return 0;
+
+	/* A copy with black where the element's color will be. */
+	copy = wb_arena_alloc(arena, value.count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, value.tokens, value.count * sizeof(*copy));
+	error = css_current_color_tokens(arena, copy, value.count, 0xff000000U, &found);
+	if (error != 0 || !found)
+		return error;
+
+	/* What reads so waits as it was written. */
+	*taken = 1;
+	error = css_parse_value(parse, copy, value.count, name, out, made, PARSER_EXPANSION_MAX);
+	if (error != 0) {
+		*made = 0;
+		return error;
+	}
+	if (*made == 0)
+		return 0;
+	return parser_keep_pending(arena, name, value, out, made);
 }
 
 /*
