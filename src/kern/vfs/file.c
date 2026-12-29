@@ -235,6 +235,11 @@ extern int vm_object_sync_inode(struct inode *) __attribute__((weak));
 extern int vm_object_inode_io_wait(struct inode *inode) __attribute__((weak));
 extern int vm_object_inode_resize_active(struct inode *inode)
     __attribute__((weak));
+extern void vm_object_write_hold(struct inode *inode) __attribute__((weak));
+extern int vm_object_write_hold_wait(struct inode *inode)
+    __attribute__((weak));
+extern void vm_object_write_hold_end(struct inode *inode)
+    __attribute__((weak));
 extern int vm_object_resize_begin(struct inode *inode, off_t size,
     struct vm_object_resize *resize) __attribute__((weak));
 extern int vm_object_resize_prepare(struct vm_object_resize *resize)
@@ -287,6 +292,7 @@ static int file_vm_content_available(void);
 static int file_regular_io_lock(struct inode *inode, unsigned internal_flags);
 static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
+static int file_io_wait_for_readers(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_io_start(struct file *file, enum file_io_kind kind, off_t offset, unsigned internal_flags, const struct ucred *credential, struct file_io *io, int position_held);
 static int file_mount_is_external(const struct mount *mountp);
@@ -2496,10 +2502,7 @@ transaction_retry:
 		end = (uint64_t)write_start + length;
 resize_retry:
 		if (vm_object_inode_resize_active(io->content_inode)) {
-			file_io_regular_locks_drop(io);
-			resize_error = vm_object_inode_io_wait(io->content_inode);
-			if (file_io_regular_locks_reacquire(io) != 0)
-				return -EINTR;
+			resize_error = file_io_wait_for_readers(io);
 			if (resize_error != 0)
 				return -resize_error;
 			if (io->append_requested)
@@ -2511,10 +2514,7 @@ resize_retry:
 			resize_error = vm_object_resize_begin(io->content_inode,
 			    (off_t)end, &resize);
 			if (resize_error == EBUSY || resize_error == EAGAIN) {
-				file_io_regular_locks_drop(io);
-				resize_error = vm_object_inode_io_wait(io->content_inode);
-				if (file_io_regular_locks_reacquire(io) != 0)
-					return -EINTR;
+				resize_error = file_io_wait_for_readers(io);
 				if (resize_error != 0)
 					return -resize_error;
 				if (io->append_requested)
@@ -2559,10 +2559,7 @@ resize_retry:
 		if (content_error == EBUSY || content_error == EAGAIN) {
 			if (resize.active)
 				vm_object_resize_abort(&resize);
-			file_io_regular_locks_drop(io);
-			content_error = vm_object_inode_io_wait(io->content_inode);
-			if (file_io_regular_locks_reacquire(io) != 0)
-				return -EINTR;
+			content_error = file_io_wait_for_readers(io);
 			if (content_error != 0)
 				return -content_error;
 			goto transaction_retry;
@@ -4884,6 +4881,12 @@ file_vm_resize_available(
 		return 0;
 	if (vm_object_inode_resize_active == NULL)
 		return 0;
+	if (vm_object_write_hold == NULL)
+		return 0;
+	if (vm_object_write_hold_wait == NULL)
+		return 0;
+	if (vm_object_write_hold_end == NULL)
+		return 0;
 	if (vm_object_resize_begin == NULL)
 		return 0;
 	if (vm_object_resize_prepare == NULL)
@@ -4988,6 +4991,47 @@ file_io_regular_locks_reacquire(
 		mutex_lock(&io->content_inode->i_io_lock);
 		mutex_unlock(&io->content_inode->i_io_lock);
 	}
+}
+
+/*
+ * Drops the inode I/O locks, waits until the content inode has no
+ * transaction and no reader, and takes the locks again.  A write that has
+ * written a part of its bytes holds everybody else off meanwhile, so that
+ * nobody comes between its chunks.  Returns zero or an errno.
+ */
+static int
+file_io_wait_for_readers(
+	struct file_io *io)
+{
+	int held;
+	int error;
+	int lock_error;
+
+	/* Raises the hold under the I/O lock, once bytes are written. */
+	held = 0;
+	if (io->transferred != 0) {
+		vm_object_write_hold(io->content_inode);
+		held = 1;
+	}
+
+	/* Waits with the locks dropped; its own hold does not keep the write. */
+	file_io_regular_locks_drop(io);
+	if (held != 0)
+		error = vm_object_write_hold_wait(io->content_inode);
+	else
+		error = vm_object_inode_io_wait(io->content_inode);
+
+	/* Takes the locks back before the others are let go. */
+	lock_error = file_io_regular_locks_reacquire(io);
+	if (held != 0)
+		vm_object_write_hold_end(io->content_inode);
+	if (lock_error != 0)
+		return EINTR;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the write may go on to its next chunk. */
+	return 0;
 }
 
 /* Drops the inode I/O locks a transaction holds. */
