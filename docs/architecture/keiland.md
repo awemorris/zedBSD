@@ -618,6 +618,23 @@ which would say that the person had refused or closed the question.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### Formatting in the browser engine
+
+- **The keys.** In a rich editing host, Ctrl+B, Ctrl+I and Ctrl+U (the Latin
+  letter at the key's place, without Shift) put bold, italic and underline on
+  what is selected, with `beforeinput` and `input` of `formatBold`,
+  `formatItalic` and `formatUnderline`. A host of plain text, a `<textarea>`
+  and an `<input>` are left alone. A caret alone changes nothing.
+- **On or off.** The format is taken off when all the selected text already
+  shows it, and put on otherwise; the elements are those of Chromium (`<b>`,
+  `<i>`, `<u>`, `<strike>`), and a style that makes text bold or italic from a
+  block is countered by a `<span>` that says `normal`.
+- **One edit, one step.** The DOM is changed only by the three recorded
+  functions (`put`, `pull`, `write`); an element whose attributes would change
+  is replaced by a changed copy, so that one undo takes one formatting back.
+- **Where.** `bind/prelude/editing-format.js` holds the edit;
+  `page/editing.c` turns the keys into it.
+
 #### The clipboard in the title bar's field
 
 A title bar's text field (a search field, a breadcrumb's path such as the

@@ -102,8 +102,106 @@
         list[0] = made;
       }
     }
-    // Takes the format off the listed texts.
+    // Leaves what comes before a node within top in the elements that are there, moving the node and what follows it into
+    // copies of them; gives the element that holds the node in top's place.
+    function splitBefore(node, top) {
+      var e = PARENT(node), copy, c, next;
+      while (e) {
+        if (PREVIOUS(node)) {
+          copy = shell(e, false);
+          put(PARENT(e), copy, NEXT(e));
+          for (c = node; c; c = next) {
+            next = NEXT(c);
+            if (!put(copy, c, null)) break;
+          }
+          node = copy;
+        } else {
+          node = e;
+        }
+        if (e === top) break;
+        e = PARENT(node);
+      }
+      return node;
+    }
+    // Moves what follows a node within top into copies of the elements after them; gives the element that keeps the node.
+    function splitAfter(node, top) {
+      var e = PARENT(node), copy, c;
+      while (e) {
+        if (NEXT(node)) {
+          copy = shell(e, false);
+          put(PARENT(e), copy, NEXT(e));
+          while ((c = NEXT(node))) if (!put(copy, c, null)) break;
+        }
+        node = e;
+        if (e === top) break;
+        e = PARENT(node);
+      }
+      return node;
+    }
+    // What stands in for an element the format is taken off: a span with its other attributes for an element that gives it by
+    // its name, else a copy of the element, in either case without the format in its style.
+    function without(element, f) {
+      var copy, names, i, text, declared, lines, kept;
+      if (f.names[NAME(element)] === 1) {
+        copy = CREATE_ELEMENT(OWNER(element), 'span');
+        names = ATTRIBUTE_NAMES(element);
+        for (i = 0; i < names.length; i++) {
+          if (names[i] === 'style') continue;
+          // A name the parser took and setAttribute does not is dropped.
+          try { SET_ATTRIBUTE(copy, names[i], GET_ATTRIBUTE(element, names[i])); } catch (e) { }
+        }
+        // Set through the CSSOM, which the page's content security policy does not stop.
+        text = GET_ATTRIBUTE(element, 'style');
+        if (text !== null) SET_CSS_TEXT(HTML_STYLE(copy), text);
+      } else {
+        copy = shell(element, true);
+      }
+      declared = HTML_STYLE(copy);
+      if (f.word === null) {
+        REMOVE_PROPERTY(declared, f.property);
+      } else {
+        lines = VALUE(declared, f.property);
+        kept = '';
+        for (i = 0; i < LINES.length; i++)
+          if (LINES[i] !== f.word && STRING_INDEX_OF(lines, LINES[i]) >= 0) kept += (kept === '' ? '' : ' ') + LINES[i];
+        if (kept !== '') {
+          SET_PROPERTY(declared, f.property, kept, '');
+        } else {
+          // Both, as taking one alone leaves the other parts of the shorthand.
+          REMOVE_PROPERTY(declared, 'text-decoration');
+          REMOVE_PROPERTY(declared, f.property);
+        }
+      }
+      if (GET_ATTRIBUTE(copy, 'style') === '') REMOVE_ATTRIBUTE(copy, 'style');
+      return copy;
+    }
+    // Takes the format off one element: a span left with no attribute is taken away, its children staying.
+    function strip(element, f) {
+      var copy = without(element, f), parent = PARENT(element), c;
+      if (!parent) return;
+      if (NAME(copy) === 'span' && ATTRIBUTE_NAMES(copy).length === 0) {
+        while ((c = FIRST(element))) if (!put(parent, c, element)) break;
+      } else {
+        put(parent, copy, element);
+        while ((c = FIRST(element))) if (!put(copy, c, null)) break;
+      }
+      if (!FIRST(element)) pull(element);
+    }
+    // Takes the format off the listed texts: each element that gives it is split so that it holds listed texts alone, then
+    // stripped.
     function remove(host, list, f) {
+      var i, j, c, piece, tries;
+      for (i = 0; i < list.length; i++) {
+        // Bounded, as a custom element's callback runs while the elements move and may put them back.
+        for (tries = 0; tries < 64; tries++) {
+          c = carrier(host, list[i], f);
+          if (!c) break;
+          for (j = i; j + 1 < list.length && within(c, list[j + 1]); j++) { }
+          piece = splitBefore(list[i], c);
+          piece = splitAfter(list[j], piece);
+          strip(piece, f);
+        }
+      }
     }
     // Whether an inline element holds no other shown text than the listed ones from at on: the place in the list after the
     // ones it holds, else -1.
