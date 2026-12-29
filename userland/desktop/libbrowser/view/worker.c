@@ -264,6 +264,7 @@ static const struct bind_remote_calls worker_remote_calls = {
 	NULL,
 	NULL,
 	NULL,
+	NULL,
 	NULL
 };
 

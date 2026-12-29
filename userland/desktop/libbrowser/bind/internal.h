@@ -355,11 +355,12 @@ struct bind_clipboard_pending;
 #define BIND_SANDBOX_NAVIGATION		0x0200U
 #define BIND_SANDBOX_ALL		0x03ffU
 
-/* The features of the permissions policy a document may use: WebAuthn's get and create. */
+/* The features of the permissions policy a document may use: WebAuthn's get and create, the clipboard's reads and full screen. */
 #define BIND_PERMISSION_CREDENTIALS_GET		1U
 #define BIND_PERMISSION_CREDENTIALS_CREATE	2U
 #define BIND_PERMISSION_CLIPBOARD_READ		4U
-#define BIND_PERMISSIONS_ALL			7U
+#define BIND_PERMISSION_FULLSCREEN		8U
+#define BIND_PERMISSIONS_ALL			15U
 
 /* Where a window stands to the window that navigates it (bind_navigation_entry). */
 #define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
@@ -874,6 +875,13 @@ struct bind_window {
 	unsigned fullscreen_told_count;
 	/* Whether fullscreen events wait for the next rendering update. */
 	int fullscreen_events;
+	/*
+	 * The frames' requests, in the outermost window of the agent (struct vm_cell *, traced, NULL: none): the iframe
+	 * whose document's enter waits for the program's answer, and the one whose document left full screen and that the
+	 * view has not handled.  The iframe may be one of another agent.
+	 */
+	struct vm_cell *fullscreen_asker;
+	struct vm_cell *fullscreen_leaver;
 	/*
 	 * The elements made fullscreen (struct vm_cell *, traced), watched for their removal from the document by the
 	 * subscription (NULL until the first is made so); fullscreen_removed says one left and the hook has not heard.
@@ -2308,6 +2316,8 @@ void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *im
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
+/* A frame's window that held or asked for full screen is retired: its ancestors in this agent put their iframes away (prelude.c). */
+void bind_window_fullscreen_gone(struct bind_window *window);
 /* Tells whether a window's document may use a feature (BIND_PERMISSION_*): its frames give it, and its own declaration does not keep it out (webauthn.c). */
 int bind_window_permitted(struct bind_window *window, unsigned permission);
 /* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected, clipboardRead, clipboardReadState) to the object the prelude is given (clipboard.c). */

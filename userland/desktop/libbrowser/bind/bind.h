@@ -712,6 +712,8 @@ struct bind_remote_calls {
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
 	/* The registry of locks of the window's views (NULL: none, and navigator.locks is not given). */
 	int (*locks)(void *context, const struct bind_lock_calls **calls, void **calls_context);
+	/* Tells the frame of another agent the iframe element shows the state of the full screen (an enum browser_fullscreen). */
+	void (*fullscreen)(void *context, struct dom_element *element, int state);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
@@ -1836,6 +1838,14 @@ int bind_take_fullscreen(struct bind_window *window, int *enter);
 int bind_window_fullscreen_pending(const struct bind_window *window);
 void bind_window_set_fullscreen(struct bind_window *window, int state);
 int bind_window_fullscreen_left(struct bind_window *window);
+/*
+ * A frame of another agent shown by element, an iframe of a document of this agent, asked to enter full screen (enter 1)
+ * or left it (0); permissions are the features its document was given (BIND_PERMISSION_*).  The embedder has already
+ * checked that the person pressed it.  Returns 0, or 1 when the request is refused.
+ */
+int bind_window_fullscreen_frame(struct dom_element *element, unsigned permissions, int enter);
+/* Tells whether the window's request that waits for the program's answer is one of its frames'. */
+int bind_window_fullscreen_relayed(const struct bind_window *window);
 void bind_open_request_release(struct bind_open_request *request);
 int bind_window_request_open(struct bind_window *window, const struct bind_open_request *request);
 /* Fills the fields of request that come from the window asking: its document's locations (source and base), its origin and the sandboxing flags it passes on (the caller frees source, base and opener_origin). */
