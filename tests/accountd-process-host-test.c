@@ -596,6 +596,24 @@ send_datagram(
 	CHECK(sendmsg(channel, &message, 0) == (ssize_t)bytes);
 }
 
+/* Sends an unimplemented JOB_SIGN_IN request to a worker socket. */
+static void
+send_unimplemented_job(
+	int job,
+	uint32_t request)
+{
+	struct acp_writer writer;
+	unsigned char frame[128];
+	size_t length;
+
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_JOB_SIGN_IN, request);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, 3U);
+	acp_put_u32(&writer, ACP_TAG_USES, 1U);
+	length = acp_end(&writer);
+	CHECK(length != 0);
+	CHECK(send(job, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+}
+
 /* One job through the parent: its worker answers "failed" and the socket ends. */
 static void
 job_result(
@@ -613,6 +631,7 @@ job_result(
 
 	parent = start_parent(channel);
 	job = send_job(channel[0], 3U, 60U);
+	send_unimplemented_job(job, 3U);
 	CHECK(read_answer(job, &header, &result, &number) == 0);
 	CHECK(header.op == ACP_OP_JOB_RESULT && result == 6 && number == -1);
 	CHECK(ends_within(job, 2000));
@@ -632,6 +651,7 @@ job_result(
 
 	/* The parent still serves, and ends when told. */
 	job = send_job(channel[0], 4U, 60U);
+	send_unimplemented_job(job, 4U);
 	CHECK(read_answer(job, &header, &result, &number) == 0 && result == 6);
 	(void)close(job);
 	(void)kill(parent, SIGTERM);

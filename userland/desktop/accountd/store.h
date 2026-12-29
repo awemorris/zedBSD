@@ -33,6 +33,7 @@ extern "C" {
 #define AC_WAITING_MAX		64U
 
 struct ac_live;
+struct ac_jobs;
 
 /*
  * One client: its socket, who is at its other end, the frame being received
@@ -65,7 +66,9 @@ struct ac_store {
 	const unsigned char *key;
 	struct ac_connection connections[AC_CONNECTIONS_MAX];
 	struct ac_live *lives;		/* one for each user being served (state.h) */
+	struct ac_jobs *jobs;		/* running and queued worker jobs (refresh.c) */
 	uint64_t serial;		/* the last serial given to a token */
+	uint64_t live_generation;	/* increased each time a user's state is loaded */
 };
 
 /*

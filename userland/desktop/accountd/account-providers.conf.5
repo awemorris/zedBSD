@@ -1,0 +1,57 @@
+.TH ACCOUNT-PROVIDERS.CONF 5
+.SH NAME
+account-providers.conf \- client identifiers for online account services
+.SH SYNOPSIS
+.I /etc/keiland/account-providers.conf
+.SH DESCRIPTION
+The file
+.I /etc/keiland/account-providers.conf
+holds the OAuth client identifiers used by
+.BR accountd (8)
+to speak to Microsoft and Google on behalf of the operating system.
+Apple Account uses app-specific passwords and needs no entry in this file.
+.PP
+The file is owned by
+.B root
+and readable by all users (mode 0644) so that both the store process and the
+network workers can read it whenever they check available services or renew a
+token.
+Service host names and endpoint paths are compiled into
+.BR accountd (8)
+and cannot be changed from this file.
+.PP
+Each non-empty line that does not begin with
+.B #
+has the form
+.IB key = value .
+An empty value leaves the service unconfigured.
+A value may be at most 256 bytes long and may contain only ASCII letters,
+digits and the characters
+.BR \- ,
+.BR . ,
+.BR _ ,
+and
+.BR ~ .
+Any other value is ignored as if absent, and a warning naming the key (never
+the value) is written to the system log.
+.SH KEYS
+.TP
+.B microsoft.client_id
+The application (client) ID registered for Microsoft work, school and personal
+accounts.
+Microsoft native clients do not use a client secret.
+.TP
+.B google.client_id
+The OAuth 2.0 desktop client ID registered for Google accounts.
+.TP
+.B google.client_secret
+The optional desktop client secret paired with
+.BR google.client_id .
+When empty or omitted, no client secret is sent.
+.SH FILES
+.TP
+.I /etc/keiland/account-providers.conf
+Default setting file read by
+.BR accountd (8).
+.SH SEE ALSO
+.BR accountd (8)
