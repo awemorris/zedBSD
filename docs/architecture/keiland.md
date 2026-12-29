@@ -1856,6 +1856,29 @@ per-kind online synchronization daemons (`mailsync`, `calendarsync`,
 and surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
+**Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
+status panel, open the popup (`cloud-bar.c`), the second level of the cloud
+controls, in the glass look and the plain one. It shows the accounts (and a
+button to sign in or to Settings when one needs it), the files that could not
+be synced with the reason, the files being synced and the recent ones, and the
+way to the cloud page of Settings. A failed file's page (with "Back") starts it
+over, renames it, moves it to a local folder or discards the change; discarding
+asks first, says what is lost, and is never done by Enter.
+
+- The lists come from the daemon through the backend
+  (`kl_backend_online_files_request` and `kl_backend_online_files_get`), which
+  parses the replies on its own thread into bounded structures, so drawing
+  never reads JSON or waits. They are asked when the popup opens and, while it
+  is open, again after the daemon says something changed, at most once a
+  second; a closed popup asks nothing. An unanswered request is shown as sync
+  not running, with a way to start it.
+- A file is named by its account and key, never by its row, so a press on a
+  list that changed reaches only the file drawn there.
+- When the screen is small, rows are left out from the recent list first, then
+  the moving one, then the failed one (at least one stays); the rest are
+  counted on a row that opens the list in Settings.
+- The log names no file, address, folder or reason.
+
 ## Screenshots
 
 **Shift+Super+S** takes a picture of the whole screen. The compositor does it

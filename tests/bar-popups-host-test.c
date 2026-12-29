@@ -221,9 +221,29 @@ kwl_online_bar_panel_switch(struct kwl_server *server)
 }
 
 void
-kwl_online_bar_panel_open(struct kwl_server *server)
+kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot)
 {
 	(void)server;
+	(void)slot;
+}
+
+int
+kwl_cloud_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_cloud_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_cloud_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
 }
 
 int
