@@ -504,11 +504,13 @@ list_row(
 	kl_color faint;
 	unsigned state;
 	unsigned flags;
+	unsigned cloud_mark;
 	int renaming;
 	int match;
 	int baseline;
 	int column;
 	int width;
+	int name_width;
 
 	/* The ground for the row's state (from libkeiland), with the inks of its text. */
 	state = 0U;
@@ -534,15 +536,19 @@ list_row(
 			renaming = 1;
 	}
 
-	/* The field where the name was, or the name. */
+	/* The field where the name was, or the name followed by any cloud mark. */
+	cloud_mark = fm_cloud_mark(app, entry);
 	if (renaming != 0) {
 		field.x = columns[0].x + 26;
 		field.y = row->y + 3;
 		field.width = width + 4;
 		field.height = row->height - 6;
 		fm_rename_draw(app, canvas, &field);
-	} else {
+	} else if (cloud_mark == FM_CLOUD_NONE) {
 		(void)kl_text_draw_fit(app->text, canvas, columns[0].x + 30, baseline, entry->name, LIST_TEXT, 0, width, ink);
+	} else {
+		name_width = kl_text_draw_fit(app->text, canvas, columns[0].x + 30, baseline, entry->name, LIST_TEXT, 0, width - 22, ink);
+		fm_cloud_draw_badge(canvas, (float)(columns[0].x + 30 + name_width + 6), (float)row->y + ((float)row->height - 16.0f) * 0.5f, 16.0f, cloud_mark);
 	}
 
 	/* The other columns' cells. */

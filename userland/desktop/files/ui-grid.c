@@ -362,11 +362,12 @@ grid_cell(
 	fm_style(app, canvas, &style);
 	baseline = kl_grid_item(&style, slot, GRID_ICON, name, GRID_TEXT_NAME, state);
 
-	/* The icon, faded when the item is cut. */
+	/* The icon, faded when the item is cut, with any cloud state badge. */
 	kl_grid_icon(slot, GRID_ICON, &icon);
 	fm_grid_entry_icon(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 	if (entry->cut != 0)
 		kl_canvas_round(canvas, (float)icon.x, (float)icon.y, (float)GRID_ICON, (float)GRID_ICON, 8.0f, FM_COLOR_TILE);
+	fm_cloud_draw_entry_badge(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 
 	/* The field, white with the accent edge, where the name was. */
 	if (renaming != 0) {

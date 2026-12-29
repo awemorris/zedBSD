@@ -452,6 +452,7 @@ thumb_take_wanted(
 	struct thumb_making *making)
 {
 	struct fm_thumb *thumb;
+	int away;
 	int error;
 	int ended;
 
@@ -481,6 +482,13 @@ thumb_take_wanted(
 	if (error == EINVAL) {
 		thumb->failed = 1;
 		fm_log("THUMB path=%s error=%d width=0 height=0 cached=1 failed=1", thumb->path, error);
+		return 1;
+	}
+
+	/* Away cloud files never spawn keiland-preview to download or open bytes. */
+	away = fm_cloud_path_away(app, thumb->path);
+	if (away != 0) {
+		thumb->failed = 1;
 		return 1;
 	}
 

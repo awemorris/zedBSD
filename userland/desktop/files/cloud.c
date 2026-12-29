@@ -278,6 +278,8 @@ fm_cloud_tick(
 	int inside;
 	int same;
 	int got;
+	int slot;
+	int in_cloud;
 
 	/* Nothing to poll when no watcher was opened. */
 	if (app == NULL || app->cloud == NULL || app->cloud->watch == NULL)
@@ -361,6 +363,11 @@ fm_cloud_tick(
 
 	/* Reloads the folder when the daemon reported a store change inside it. */
 	if (store_changed != 0 && app->tab_count > 0 && app->tabs[app->tab_index] != NULL) {
+		for (slot = 0; slot < FM_THUMBS; slot++) {
+			in_cloud = fm_cloud_inside(app, app->thumbs[slot].path);
+			if (app->thumbs[slot].failed != 0 && in_cloud != 0)
+				app->thumbs[slot].path[0] = '\0';
+		}
 		tab = app->tabs[app->tab_index];
 		fm_ui_reload(app, tab);
 		app->dirty = 1;
