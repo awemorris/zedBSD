@@ -1431,6 +1431,8 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The document's height as its root's margin box and the boxes out of the flow take it, before what reaches below them is measured. */
+	layout_unit document_base;
 	/*
 	 * The block whose inline boxes are being placed as containing blocks (NULL: none yet), the line of the last of them,
 	 * and a piece of that line known to come before the boxes still to place (0: the line's first).
