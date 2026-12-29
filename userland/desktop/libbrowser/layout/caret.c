@@ -48,6 +48,7 @@ static int caret_is_atom(const struct layout_fragment *fragment);
 static int caret_is_atom_box(const struct layout_box *box);
 static layout_unit caret_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t count);
 static layout_unit caret_source_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t offset);
+static layout_unit caret_part_advance(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t offset);
 static layout_unit caret_turn(const struct layout_fragment *fragment, layout_unit advance);
 static void caret_origin(const struct layout_box *block, layout_unit *left, layout_unit *top);
 static void caret_fragment_rect(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit advance, struct layout_rect *rect);
@@ -196,6 +197,73 @@ caret_source_advance(
 	if (unit <= fragment->unit)
 		return 0;
 	return caret_advance(tree, fragment, unit - fragment->unit);
+}
+
+/*
+ * Measures as caret_source_advance does, but a place inside a ligature is as
+ * far across its glyph as the characters before it are of those it covers.
+ */
+static layout_unit
+caret_part_advance(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	size_t offset)
+{
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
+	layout_unit before;
+	layout_unit after;
+	layout_unit advance;
+	int64_t across;
+	size_t sequence;
+	size_t unit;
+	size_t count;
+	size_t base;
+	size_t at;
+	int inside;
+	int more;
+	int kind;
+
+	/* The places at the fragment's ends and before them, as caret_source_advance has them. */
+	if (offset <= fragment->source)
+		return 0;
+	if (fragment->unit == SIZE_MAX || offset >= fragment->source + fragment->source_length)
+		return fragment->width;
+	unit = layout_text_unit(fragment->box, offset);
+	if (unit <= fragment->unit)
+		return 0;
+	count = unit - fragment->unit;
+
+	/* Looks for a glyph the count is inside of: it starts before the count and covers units past it. */
+	inside = 0;
+	at = 0;
+	base = layout_fragment_shape(&walk, tree->text, fragment);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0 && shaped.offset - base < count;
+	     more = text_shape_next(&walk, &shaped)) {
+		at = shaped.offset - base;
+		if (count < at + shaped.units) {
+			inside = 1;
+			break;
+		}
+	}
+
+	/* A place between two glyphs is measured as ever; so is one inside an emoji's sequence, which is not cut. */
+	kind = TEXT_EMOJI_NONE;
+	if (inside)
+		kind = text_emoji_sequence(fragment->text, fragment->length, at, &sequence);
+	if (!inside || kind != TEXT_EMOJI_NONE) {
+		advance = caret_advance(tree, fragment, count);
+		return advance;
+	}
+
+	/* The ligature's two sides, and between them an even share for each of its units. */
+	before = caret_advance(tree, fragment, at);
+	after = caret_advance(tree, fragment, at + shaped.units);
+	across = (int64_t)(after - before) * (int64_t)(count - at) / (int64_t)shaped.units;
+
+	/* Succeeded: the place is part of the way across the glyph. */
+	return before + (layout_unit)across;
 }
 
 /*
@@ -873,7 +941,8 @@ layout_text_rects_in(
  * Tells which part of a fragment the units [start, end) of its text node's
  * data cover, as distances from the fragment's left (its start in a vertical
  * line): all of it for a collapsed run of white space, and never the white
- * space hanging past the line's end.
+ * space hanging past the line's end.  A ligature is cut evenly between the
+ * characters it covers.
  */
 void
 layout_fragment_part(
@@ -891,9 +960,9 @@ layout_fragment_part(
 	*to = fragment->width;
 	if (fragment->unit != SIZE_MAX) {
 		if (start > fragment->source)
-			*from = caret_source_advance(tree, fragment, start);
+			*from = caret_part_advance(tree, fragment, start);
 		if (end < fragment->source + fragment->source_length)
-			*to = caret_source_advance(tree, fragment, end);
+			*to = caret_part_advance(tree, fragment, end);
 	}
 	if (*from > fragment->width)
 		*from = fragment->width;

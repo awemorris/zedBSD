@@ -1,9 +1,9 @@
 # The settings domain's texts in zh (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:597
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:604
 msg	Settings	设置
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	更改 {1} 的外观与工作方式。
-# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:416
+# userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:424
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	加入无线网络并开启或关闭无线功能。
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	排列显示�
 msg	Languages	语言
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	输入法和显示语言。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1172
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1804
 msg	Storage	存储
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	磁盘和文件夹的使用情况及废纸篓。
@@ -173,9 +173,9 @@ msg	Yellow	黄色
 msg	Green	绿色
 # userland/desktop/locale/settings.keys:93
 msg	Graphite	石墨色
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/page-cloud.c:1164
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud-sync.c:265
 msg	Mail	邮件
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/page-cloud.c:1166
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:513, userland/desktop/settings/cloud-sync.c:267
 msg	Calendar	日历
 # userland/desktop/locale/settings.keys:97
 msg	Phone	电话
@@ -219,7 +219,7 @@ msg	Short	短
 msg	Long	长
 # userland/desktop/locale/settings.keys:120
 msg	Acceleration	加速度
-# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:420, userland/desktop/settings/page-network.c:1007
+# userland/desktop/locale/settings.keys:121, userland/desktop/settings/page-network.c:428, userland/desktop/settings/page-network.c:1015
 msg	None	无
 # userland/desktop/locale/settings.keys:122
 msg	Mild	弱
@@ -255,9 +255,9 @@ msg	Name	名称
 msg	Audio	音频
 # userland/desktop/locale/settings.keys:143
 msg	Computer	电脑
-# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1179
+# userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	IPv4 地址
-# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1180
+# userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
 msg	Subnet mask	子网掩码
 # userland/desktop/locale/settings.keys:147, userland/desktop/settings/page-wired.c:100
 msg	IPv4 router	IPv4 路由器
@@ -329,135 +329,251 @@ msg	Cairo	开罗
 msg	Johannesburg	约翰内斯堡
 # userland/desktop/locale/settings.keys:182
 msg	UTC	UTC
-# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+# userland/desktop/locale/settings.keys:184
+msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此版本中同步。
+# userland/desktop/locale/settings.keys:185
+msg	Update the system to continue. Nothing was erased.	更新系统后即可继续。没有删除任何内容。
+# userland/desktop/locale/settings.keys:186
+msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
+# userland/desktop/locale/settings.keys:187
+msg	Check Settings.	请在“设置”中检查。
+# userland/desktop/locale/settings.keys:188
+msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
+# userland/desktop/settings/cloud-dialog.c:262, userland/desktop/settings/cloud-dialog.c:1122, userland/desktop/settings/cloud-dialog.c:1271
 msg	The account could not be removed.	无法删除账户。
-# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+# userland/desktop/settings/cloud-dialog.c:505, userland/desktop/settings/cloud-dialog.c:1142
 msg	Sign in with a browser	在浏览器中登录
-# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
+# userland/desktop/settings/cloud-dialog.c:507, userland/desktop/settings/cloud-dialog.c:1144, userland/desktop/settings/welcome.c:275
 msg	Next	下一步
-# userland/desktop/settings/cloud-dialog.c:508
+# userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	选择要在这台计算机上使用的内容。只会请求所选内容的权限。
-# userland/desktop/settings/cloud-dialog.c:606
+# userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	浏览器中的操作已完成。请关闭此页面并返回设置。
-# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	请在浏览器中登录
-# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:596, userland/desktop/settings/page-display.c:279
+# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:657, userland/desktop/settings/dialog.c:1048
 msg	Cancel	取消
-# userland/desktop/settings/cloud-dialog.c:621
+# userland/desktop/settings/cloud-dialog.c:622
 msg	Getting ready...	正在准备...
-# userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:638
 msg	Open the browser again	重新打开浏览器
-# userland/desktop/settings/cloud-dialog.c:641
+# userland/desktop/settings/cloud-dialog.c:642
 msg	Ask an administrator	请求管理员
-# userland/desktop/settings/cloud-dialog.c:658
+# userland/desktop/settings/cloud-dialog.c:659
 msg	The browser is open. This window goes on by itself when you have signed in.	浏览器已打开。登录完成后，此窗口会自动继续。
-# userland/desktop/settings/cloud-dialog.c:660
+# userland/desktop/settings/cloud-dialog.c:661
 msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	如果浏览器提示需要管理员批准，请按“请求管理员”。
-# userland/desktop/settings/cloud-dialog.c:665
+# userland/desktop/settings/cloud-dialog.c:666
 plural	{1} minute left	{1} minutes left	还剩 {1} 分钟
-# userland/desktop/settings/cloud-dialog.c:720
+# userland/desktop/settings/cloud-dialog.c:721
 msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	你的组织要求应用在使用邮件、日历或文件之前获得管理员批准。
-# userland/desktop/settings/cloud-dialog.c:723
+# userland/desktop/settings/cloud-dialog.c:724
 msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	将此链接发送给管理员，获批后再次登录。批准对组织内所有人有效。之后浏览器可能提示无法连接到 localhost，但批准已经完成。
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	An administrator has to approve this	需要管理员批准
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	Sign in again	重新登录
-# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
+# userland/desktop/settings/cloud-dialog.c:726, userland/desktop/settings/cloud-dialog.c:764, userland/desktop/settings/cloud-dialog.c:862
 msg	Close	关闭
-# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+# userland/desktop/settings/cloud-dialog.c:732, userland/desktop/settings/cloud-dialog.c:1375
 msg	Copy the link	复制链接
-# userland/desktop/settings/cloud-dialog.c:756
+# userland/desktop/settings/cloud-dialog.c:757
 msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	你的组织尚未授予你使用此应用的权限。请让管理员分配给你。
-# userland/desktop/settings/cloud-dialog.c:759
+# userland/desktop/settings/cloud-dialog.c:760
 msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	你的组织的规则（例如只允许受管理的设备）拒绝了从这台计算机登录。
-# userland/desktop/settings/cloud-dialog.c:761
+# userland/desktop/settings/cloud-dialog.c:762
 msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	不是密码错误，在这台计算机上也无法更改。请将下面的代码告诉管理员。
-# userland/desktop/settings/cloud-dialog.c:763
+# userland/desktop/settings/cloud-dialog.c:764
 msg	Your organization does not allow this sign-in	你的组织不允许此次登录
-# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+# userland/desktop/settings/cloud-dialog.c:775, userland/desktop/settings/cloud-dialog.c:1379
 msg	Copy the code	复制代码
-# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:879, userland/desktop/settings/page-cloud.c:883
+# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1511, userland/desktop/settings/page-cloud.c:1515
 msg	Add	添加
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:440, userland/desktop/settings/page-cloud.c:443
+# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:509, userland/desktop/settings/page-cloud.c:512
 msg	Sign in	登录
-# userland/desktop/settings/cloud-dialog.c:793
+# userland/desktop/settings/cloud-dialog.c:794
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	请输入在 account.apple.com 创建的 App 专用密码。不能使用 Apple 账户密码。
-# userland/desktop/settings/cloud-dialog.c:796
-msg	iCloud Mail address	iCloud 邮件地址
 # userland/desktop/settings/cloud-dialog.c:797
+msg	iCloud Mail address	iCloud 邮件地址
+# userland/desktop/settings/cloud-dialog.c:798
 msg	App-specific password	App 专用密码
-# userland/desktop/settings/cloud-dialog.c:801
+# userland/desktop/settings/cloud-dialog.c:802
 msg	Open the page that explains how	打开说明页面
-# userland/desktop/settings/cloud-dialog.c:837
+# userland/desktop/settings/cloud-dialog.c:838
 msg	Checking the account...	正在验证账户...
-# userland/desktop/settings/cloud-dialog.c:857
+# userland/desktop/settings/cloud-dialog.c:858
 msg	Try again	重试
-# userland/desktop/settings/cloud-dialog.c:881
+# userland/desktop/settings/cloud-dialog.c:882
 msg	The sign-in could not be completed.	无法完成登录。
-# userland/desktop/settings/cloud-dialog.c:884
+# userland/desktop/settings/cloud-dialog.c:885
 msg	You did not allow the access, so the account was not added.	你未允许访问，因此没有添加账户。
-# userland/desktop/settings/cloud-dialog.c:889
+# userland/desktop/settings/cloud-dialog.c:890
 msg	You signed in with another account. Sign in as {1}.	你用其他账户登录了。请使用 {1} 登录。
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:999
+# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1631
 msg	This version is not set up for {1}.	此版本未针对 {1} 进行设置。
-# userland/desktop/settings/cloud-dialog.c:896
+# userland/desktop/settings/cloud-dialog.c:897
 msg	The sign-in was not finished in time.	未在规定时间内完成登录。
-# userland/desktop/settings/cloud-dialog.c:899
+# userland/desktop/settings/cloud-dialog.c:900
 msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	无法连接到 {1}。请检查网络连接以及这台计算机的时钟。
-# userland/desktop/settings/cloud-dialog.c:902
+# userland/desktop/settings/cloud-dialog.c:903
 msg	{1} is having trouble. Try again later.	{1} 出现问题。请稍后重试。
-# userland/desktop/settings/cloud-dialog.c:905
+# userland/desktop/settings/cloud-dialog.c:906
 msg	The account is no longer there.	该账户已不存在。
-# userland/desktop/settings/cloud-dialog.c:908
+# userland/desktop/settings/cloud-dialog.c:909
 msg	There is no room for another account.	无法再添加账户。
-# userland/desktop/settings/cloud-dialog.c:911
+# userland/desktop/settings/cloud-dialog.c:912
 msg	The sign-in was cancelled.	登录已取消。
-# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+# userland/desktop/settings/cloud-dialog.c:971, userland/desktop/settings/cloud-dialog.c:1075, userland/desktop/settings/cloud-leave.c:739
 msg	Remove Account	删除账户
-# userland/desktop/settings/cloud-dialog.c:973
+# userland/desktop/settings/cloud-dialog.c:974
 msg	Open {1}'s page	打开 {1} 的页面
-# userland/desktop/settings/cloud-dialog.c:997
+# userland/desktop/settings/cloud-dialog.c:998
 msg	Used for	使用内容
-# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+# userland/desktop/settings/cloud-dialog.c:1007, userland/desktop/settings/cloud-dialog.c:1090
 msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	删除账户会从这台计算机清除登录信息。{1} 方面的授权可在 {1} 的页面撤销。
-# userland/desktop/settings/cloud-dialog.c:1033
+# userland/desktop/settings/cloud-dialog.c:1034
 msg	Not checked yet	尚未验证
-# userland/desktop/settings/cloud-dialog.c:1043
+# userland/desktop/settings/cloud-dialog.c:1044
 msg	Last checked: today at {1}	上次验证：今天 {1}
-# userland/desktop/settings/cloud-dialog.c:1049
+# userland/desktop/settings/cloud-dialog.c:1050
 msg	Last checked: {1}	上次验证：{1}
-# userland/desktop/settings/cloud-dialog.c:1065
+# userland/desktop/settings/cloud-dialog.c:1073, userland/desktop/settings/cloud-leave.c:1566
 msg	Remove {1}?	删除 {1}？
-# userland/desktop/settings/cloud-dialog.c:1093
+# userland/desktop/settings/cloud-dialog.c:1128, userland/desktop/settings/cloud-leave.c:1113, userland/desktop/settings/cloud-leave.c:1184
 msg	Removing the account...	正在删除账户...
-# userland/desktop/settings/cloud-dialog.c:1110
+# userland/desktop/settings/cloud-dialog.c:1145
 msg	Permission in the browser is needed	需要在浏览器中授权
-# userland/desktop/settings/cloud-dialog.c:1111
+# userland/desktop/settings/cloud-dialog.c:1146
 msg	To turn this on, sign in again in the browser and allow it.	要开启此项，请在浏览器中重新登录并允许。
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:159
+# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:195
 msg	Reading the accounts...	正在读取账户...
-# userland/desktop/settings/cloud-dialog.c:1172
+# userland/desktop/settings/cloud-dialog.c:1207
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple 未接受该地址或密码。请使用 App 专用密码，而不是 Apple 账户密码。
-# userland/desktop/settings/cloud-dialog.c:1311
+# userland/desktop/settings/cloud-dialog.c:1346
 msg	The browser could not be started.	无法启动浏览器。
-# userland/desktop/settings/cloud-dialog.c:1329
+# userland/desktop/settings/cloud-dialog.c:1364
 msg	Copied.	已复制。
-# userland/desktop/settings/cloud-dialog.c:1423
+# userland/desktop/settings/cloud-dialog.c:1458
 msg	Reading, writing and sending mail	读取、撰写和发送邮件
-# userland/desktop/settings/cloud-dialog.c:1425
+# userland/desktop/settings/cloud-dialog.c:1460
 msg	Reading and changing calendars	读取和修改日历
-# userland/desktop/settings/cloud-dialog.c:1426
+# userland/desktop/settings/cloud-dialog.c:1461
 msg	Reading and changing files	读取和修改文件
-# userland/desktop/settings/cloud-dialog.c:1436
+# userland/desktop/settings/cloud-dialog.c:1471
 msg	Mail was not allowed, so it is off.	邮件未获允许，已关闭。
-# userland/desktop/settings/cloud-dialog.c:1438
+# userland/desktop/settings/cloud-dialog.c:1473
 msg	Calendar was not allowed, so it is off.	日历未获允许，已关闭。
-# userland/desktop/settings/cloud-dialog.c:1439
+# userland/desktop/settings/cloud-dialog.c:1474
 msg	Storage was not allowed, so it is off.	存储未获允许，已关闭。
-# userland/desktop/settings/dialog.c:610, userland/desktop/settings/dialog.c:611, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/cloud-leave.c:271, userland/desktop/settings/cloud-leave.c:318
+msg	The result could not be confirmed.	无法确认结果。
+# userland/desktop/settings/cloud-leave.c:409, userland/desktop/settings/cloud-leave.c:1010
+msg	Copying... {1} / {2}	正在复制… {1} / {2}
+# userland/desktop/settings/cloud-leave.c:593, userland/desktop/settings/cloud-leave.c:869, userland/desktop/settings/cloud-leave.c:1598
+msg	The sync program does not answer, so items that have not reached the service cannot be checked. Nothing was changed.	同步程序没有响应，无法确认尚未送达服务的项目。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:643, userland/desktop/settings/cloud-leave.c:860
+msg	Checking...	正在检查…
+# userland/desktop/settings/cloud-leave.c:741
+msg	Copy and Remove	复制并删除
+# userland/desktop/settings/cloud-leave.c:743
+msg	Turn Off	关闭
+# userland/desktop/settings/cloud-leave.c:745
+msg	Copy and Turn Off	复制并关闭
+# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1243, userland/desktop/settings/page-cloud.c:1296
+msg	Erase the Copy	删除副本
+# userland/desktop/settings/cloud-leave.c:750
+msg	Copy and Erase	复制并删除副本
+# userland/desktop/settings/cloud-leave.c:761
+plural	Without a copy, {1} item is lost. This cannot be undone.	Without a copy, {1} items are lost. This cannot be undone.	不复制则会丢失 {1} 项。此操作无法撤销。
+# userland/desktop/settings/cloud-leave.c:763
+msg	They are kept in a local folder and are not sent.	它们保存在本地文件夹中，不会发送。
+# userland/desktop/settings/cloud-leave.c:767
+msg	Remove Without Copying	不复制直接删除
+# userland/desktop/settings/cloud-leave.c:769
+msg	Turn Off Without Copying	不复制直接关闭
+# userland/desktop/settings/cloud-leave.c:771
+msg	Erase Without Copying	不复制直接删除副本
+# userland/desktop/settings/cloud-leave.c:802
+msg	The copies of mail, events and files on this computer are erased. What is stored at the service stays there.	此计算机上的邮件、日程和文件副本会被删除。服务端保存的内容保留不变。
+# userland/desktop/settings/cloud-leave.c:809
+plural	{1} item ({2}) has not reached the service yet.	{1} items ({2}) have not reached the service yet.	有 {1} 项（{2}）尚未送达服务。
+# userland/desktop/settings/cloud-leave.c:818
+plural	{1} draft or message waiting to be sent	{1} drafts and messages waiting to be sent	草稿和待发送邮件 {1} 封
+# userland/desktop/settings/cloud-leave.c:820
+plural	{1} event	{1} events	日程 {1} 项
+# userland/desktop/settings/cloud-leave.c:822
+plural	{1} file	{1} files	文件 {1} 个
+# userland/desktop/settings/cloud-leave.c:832
+plural	{1} change such as read marks, moves and deletions cannot be copied and will be lost.	{1} changes such as read marks, moves and deletions cannot be copied and will be lost.	已读标记、移动、删除等 {1} 项更改无法复制，将会丢失。
+# userland/desktop/settings/cloud-leave.c:1020, userland/desktop/settings/cloud-leave.c:1054
+msg	The items could not be copied. Nothing was changed.	无法复制。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1052
+msg	There is not enough space for the copy. Nothing was changed.	没有足够的空间进行复制。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1057
+msg	The copy in {1} remains.	{1} 中的副本仍然保留。
+# userland/desktop/settings/cloud-leave.c:1115, userland/desktop/settings/cloud-leave.c:1200
+msg	Turning off...	正在关闭…
+# userland/desktop/settings/cloud-leave.c:1117
+msg	Erasing the copy...	正在删除副本…
+# userland/desktop/settings/cloud-leave.c:1271, userland/desktop/settings/cloud-leave.c:1593
+msg	This computer cannot save, so the account cannot be removed. Free some space. Nothing was changed.	此计算机无法保存，因此无法删除帐户。请腾出空间。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1319
+msg	Copied to: {1}	已复制到：{1}
+# userland/desktop/settings/cloud-leave.c:1324
+msg	The copy stays. You can erase it on this page.	副本仍然保留。可以在此页面删除。
+# userland/desktop/settings/cloud-leave.c:1354
+msg	Try Again	重试
+# userland/desktop/settings/cloud-leave.c:1361
+msg	Remove and Leave the Copy	删除但保留副本
+# userland/desktop/settings/cloud-leave.c:1363
+msg	Turn Off and Leave the Copy	关闭但保留副本
+# userland/desktop/settings/cloud-leave.c:1364
+msg	Nothing is erased. You can erase the copy later on this page.	不会删除任何内容。以后可以在此页面删除副本。
+# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1286
+msg	an account not in the list	不在列表中的帐户
+# userland/desktop/settings/cloud-leave.c:1559
+msg	Turn off {2} for {1}?	要关闭 {1} 的{2}吗？
+# userland/desktop/settings/cloud-leave.c:1563
+msg	Erase the copy of {1}?	要删除 {1} 的副本吗？
+# userland/desktop/settings/cloud-leave.c:1580
+msg	Some files are in use. Close them and try again. Nothing was changed.	有文件正在使用。请关闭后重试。未做任何更改。
+# userland/desktop/settings/cloud-sync.c:229
+msg	Syncing is not running	同步未运行
+# userland/desktop/settings/cloud-sync.c:244
+msg	Getting ready to remove	正在准备移除
+# userland/desktop/settings/cloud-sync.c:254, userland/desktop/settings/page-display.c:1019
+msg	Off	关闭
+# userland/desktop/settings/cloud-sync.c:258
+plural	Off · {1} change kept	Off · {1} changes kept	关闭 · 保留了 {1} 项更改
+# userland/desktop/settings/cloud-sync.c:269
+msg	Files	文件
+# userland/desktop/settings/cloud-sync.c:270
+plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} 项更改未能保存。请打开{2}查看。
+# userland/desktop/settings/cloud-sync.c:280
+msg	This cannot be used with this account.	此账户无法使用
+# userland/desktop/settings/cloud-sync.c:289
+msg	The service is out of storage.	服务的存储空间已满
+# userland/desktop/settings/cloud-sync.c:296
+msg	The record on this computer was damaged, so it is being fetched again.	本地记录已损坏，正在重新获取
+# userland/desktop/settings/cloud-sync.c:308
+msg	It cannot be saved on this computer. Check the free space.	无法保存到此电脑。请检查可用空间。
+# userland/desktop/settings/cloud-sync.c:329
+msg	Offline	离线
+# userland/desktop/settings/cloud-sync.c:334
+msg	Offline (last synced {1})	离线（上次同步 {1}）
+# userland/desktop/settings/cloud-sync.c:352
+msg	Syncing ({1} of {2})	正在同步（{1} / {2}）
+# userland/desktop/settings/cloud-sync.c:356
+plural	Sending {1} change	Sending {1} changes	正在发送 {1} 项
+# userland/desktop/settings/cloud-sync.c:361
+msg	Syncing	正在同步
+# userland/desktop/settings/cloud-sync.c:367
+msg	Not synced yet	尚未同步
+# userland/desktop/settings/cloud-sync.c:371
+msg	Last synced {1}	上次同步 {1}
+# userland/desktop/settings/dialog.c:672, userland/desktop/settings/dialog.c:673, userland/desktop/settings/page-licenses.c:893
 msg	Back	返回
-# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
+# userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	正在连接到 {1}...
 # userland/desktop/settings/network.c:407, userland/desktop/settings/network.c:723
 msg	The key of {1} must be 8 to 63 characters.	{1} 的密钥必须为 8 至 63 个字符。
@@ -609,79 +725,93 @@ msg	Messages not connected	消息未连接
 msg	Used as phone (messages while you are signed in here)	用作手机（登录期间同步消息）
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	用作手机（未连接）
-# userland/desktop/settings/page-cloud.c:151
+# userland/desktop/settings/page-cloud.c:187
 msg	This version cannot use online accounts.	此版本无法使用在线账户。
-# userland/desktop/settings/page-cloud.c:155
+# userland/desktop/settings/page-cloud.c:191
 msg	The accounts cannot be read.	无法读取账户。
-# userland/desktop/settings/page-cloud.c:166
+# userland/desktop/settings/page-cloud.c:202
 msg	Accounts	账户
-# userland/desktop/settings/page-cloud.c:193
+# userland/desktop/settings/page-cloud.c:235
 msg	Added accounts	已添加的账户
-# userland/desktop/settings/page-cloud.c:432, userland/desktop/settings/page-cloud.c:435, userland/desktop/settings/page-cloud.c:578
+# userland/desktop/settings/page-cloud.c:501, userland/desktop/settings/page-cloud.c:504, userland/desktop/settings/page-cloud.c:673
 msg	Details	详细信息
-# userland/desktop/settings/page-cloud.c:471, userland/desktop/settings/page-cloud.c:533
+# userland/desktop/settings/page-cloud.c:540, userland/desktop/settings/page-cloud.c:628
 msg	Sign in again. Syncing has stopped.	需要重新登录。同步已停止。
-# userland/desktop/settings/page-cloud.c:481, userland/desktop/settings/page-date-time.c:614, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:556, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	无法完成更改。
-# userland/desktop/settings/page-cloud.c:483
+# userland/desktop/settings/page-cloud.c:558
 msg	The service cannot be reached.	无法连接到服务。
-# userland/desktop/settings/page-cloud.c:740, userland/desktop/settings/page-cloud.c:802
+# userland/desktop/settings/page-cloud.c:1030, userland/desktop/settings/page-cloud.c:1080
+msg	Sync Now	立即同步
+# userland/desktop/settings/page-cloud.c:1052, userland/desktop/settings/page-cloud.c:1094
+msg	It could not be done.	无法完成
+# userland/desktop/settings/page-cloud.c:1115
+msg	Start Syncing	开始同步
+# userland/desktop/settings/page-cloud.c:1116
+msg	Stop Syncing	停止同步
+# userland/desktop/settings/page-cloud.c:1140, userland/desktop/settings/page-cloud.c:1170
+msg	Turning one off erases its copy on this computer.	关闭后会删除此计算机上的副本。
+# userland/desktop/settings/page-cloud.c:1242
+msg	A copy is still on this computer.	此计算机上仍有副本。
+# userland/desktop/settings/page-cloud.c:1287
+msg	This account is not in the list. Add the same account again to go on with it.	此帐户不在列表中。再次添加同一帐户即可继续使用。
+# userland/desktop/settings/page-cloud.c:1372, userland/desktop/settings/page-cloud.c:1434
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft 和 Google 通过浏览器登录。密码不会保存在此计算机上。
-# userland/desktop/settings/page-cloud.c:743
+# userland/desktop/settings/page-cloud.c:1375
 msg	Add account	添加账户
-# userland/desktop/settings/page-cloud.c:761
+# userland/desktop/settings/page-cloud.c:1393
 msg	Open Mail	打开 Mail
-# userland/desktop/settings/page-cloud.c:763
+# userland/desktop/settings/page-cloud.c:1395
 msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添加。
-# userland/desktop/settings/page-cloud.c:813
+# userland/desktop/settings/page-cloud.c:1445
 msg	Choose a service	选择服务
-# userland/desktop/settings/page-cloud.c:898
+# userland/desktop/settings/page-cloud.c:1530
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud 邮件和日历（使用 App 专用密码）
-# userland/desktop/settings/page-cloud.c:1006
+# userland/desktop/settings/page-cloud.c:1638
 msg	Work or school account	工作或学校账户
-# userland/desktop/settings/page-cloud.c:1008
+# userland/desktop/settings/page-cloud.c:1640
 msg	Personal Microsoft account	个人 Microsoft 账户
-# userland/desktop/settings/page-cloud.c:1010
+# userland/desktop/settings/page-cloud.c:1642
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
-# userland/desktop/settings/page-cloud.c:1016
+# userland/desktop/settings/page-cloud.c:1648
 msg	iCloud Mail and Calendar	iCloud 邮件和日历
-# userland/desktop/settings/page-cloud.c:1141
+# userland/desktop/settings/page-cloud.c:1773
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:1143
+# userland/desktop/settings/page-cloud.c:1775
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:1145
+# userland/desktop/settings/page-cloud.c:1777
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1147
+# userland/desktop/settings/page-cloud.c:1779
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1185
+# userland/desktop/settings/page-cloud.c:1817
 msg	Storage is not available	无法使用存储空间
-# userland/desktop/settings/page-date-time.c:219
+# userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	时区已更改。此后启动的程序将使用新时区。
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	Time zone	时区
-# userland/desktop/settings/page-date-time.c:298
+# userland/desktop/settings/page-date-time.c:333
 msg	The time zone of this computer, for everyone who uses it.	此计算机的时区，对所有使用者生效。
-# userland/desktop/settings/page-date-time.c:302, userland/desktop/settings/page-languages.c:205
+# userland/desktop/settings/page-date-time.c:337, userland/desktop/settings/page-languages.c:205
 msg	Now	当前
-# userland/desktop/settings/page-date-time.c:308, userland/desktop/settings/page-date-time.c:611
+# userland/desktop/settings/page-date-time.c:343, userland/desktop/settings/page-date-time.c:664
 msg	Only an administrator can change the time zone.	只有管理员可以更改时区。
-# userland/desktop/settings/page-date-time.c:331, userland/desktop/settings/page-date-time.c:332, userland/desktop/settings/page-display.c:870
+# userland/desktop/settings/page-date-time.c:366, userland/desktop/settings/page-date-time.c:367, userland/desktop/settings/page-display.c:870
 msg	Apply	应用
-# userland/desktop/settings/page-date-time.c:419
+# userland/desktop/settings/page-date-time.c:454
 msg	Asia	亚洲
-# userland/desktop/settings/page-date-time.c:421
+# userland/desktop/settings/page-date-time.c:456
 msg	Europe	欧洲
-# userland/desktop/settings/page-date-time.c:423
+# userland/desktop/settings/page-date-time.c:458
 msg	Americas	美洲
-# userland/desktop/settings/page-date-time.c:425
+# userland/desktop/settings/page-date-time.c:460
 msg	Oceania	大洋洲
-# userland/desktop/settings/page-date-time.c:427
+# userland/desktop/settings/page-date-time.c:462
 msg	Africa	非洲
-# userland/desktop/settings/page-date-time.c:495
+# userland/desktop/settings/page-date-time.c:548
 msg	Not set (UTC)	未设置（UTC）
-# userland/desktop/settings/page-date-time.c:576, userland/desktop/settings/page-languages.c:472
+# userland/desktop/settings/page-date-time.c:629, userland/desktop/settings/page-languages.c:472
 msg	The change could not be asked.	无法请求更改。
-# userland/desktop/settings/page-date-time.c:590, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
+# userland/desktop/settings/page-date-time.c:643, userland/desktop/settings/page-languages.c:484, userland/desktop/settings/page-remote-desktop.c:101
 msg	Changing...	正在更改...
 # userland/desktop/settings/page-display.c:255
 msg	Connect Network Display	连接网络显示器
@@ -691,7 +821,7 @@ msg	Network Displays	网络显示器
 msg	Connect to a device running DisplaySync TV on the local network.	连接到局域网上运行 DisplaySync TV 的设备。
 # userland/desktop/settings/page-display.c:291
 msg	No network displays found.	未找到网络显示器。
-# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:778, userland/desktop/settings/page-network.c:1399
+# userland/desktop/settings/page-display.c:312, userland/desktop/settings/page-network.c:786, userland/desktop/settings/page-network.c:1407
 msg	Connecting...	正在连接...
 # userland/desktop/settings/page-display.c:660, userland/desktop/settings/page-display.c:1390
 msg	The brightness could not be changed.	无法更改亮度。
@@ -739,8 +869,6 @@ msg	Revert	还原
 msg	built in	内置
 # userland/desktop/settings/page-display.c:1017
 msg	Not shown: the computer shows no more displays at once	未显示：计算机无法同时显示更多显示器
-# userland/desktop/settings/page-display.c:1019
-msg	Off	关闭
 # userland/desktop/settings/page-display.c:1058
 msg	Brightness	亮度
 # userland/desktop/settings/page-display.c:1443
@@ -895,7 +1023,7 @@ msg	Mute	静音
 msg	No sound plays while it is on.	开启后将不播放任何声音。
 # userland/desktop/settings/page-input.c:324
 msg	Not running	未运行
-# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:402
+# userland/desktop/settings/page-input.c:326, userland/desktop/settings/page-network.c:410
 msg	Not available on this desktop	此桌面不可用
 # userland/desktop/settings/page-input.c:328
 msg	Running, no sound output	运行中，无音频输出
@@ -937,7 +1065,7 @@ msg	The login screen's language was changed.	已更改登录屏幕语言。
 msg	Only an administrator can change the login screen's language.	只有管理员才能更改登录屏幕语言。
 # userland/desktop/settings/page-languages.c:557
 msg	Your password is wrong.	密码错误。
-# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:309, userland/desktop/settings/page-remote-desktop.c:336
+# userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:314, userland/desktop/settings/page-remote-desktop.c:341
 msg	Another change is under way. Try again in a moment.	另一项更改正在进行中，请稍后重试。
 # userland/desktop/settings/page-licenses.c:700
 msg	Added packages	添加的软件包
@@ -991,113 +1119,113 @@ msg	Keys are kept in your account and used again when a network is in reach.	密
 msg	No wired interface	无有线接口
 # userland/desktop/settings/page-network.c:230
 msg	This computer has no Ethernet port, or its driver is not there.	此电脑没有以太网端口或缺少驱动程序。
-# userland/desktop/settings/page-network.c:398
-msg	Connection Status	连接状态
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404, userland/desktop/settings/page-network.c:406
-msg	Internet	互联网
-# userland/desktop/settings/page-network.c:402, userland/desktop/settings/page-network.c:404
-msg	Unknown	未知
-# userland/desktop/settings/page-network.c:404
-msg	The network service is not running	网络服务未运行
-# userland/desktop/settings/page-network.c:406, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:780
-msg	Connected	已连接
 # userland/desktop/settings/page-network.c:406
+msg	Connection Status	连接状态
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
+msg	Internet	互联网
+# userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412
+msg	Unknown	未知
+# userland/desktop/settings/page-network.c:412
+msg	The network service is not running	网络服务未运行
+# userland/desktop/settings/page-network.c:414, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:788
+msg	Connected	已连接
+# userland/desktop/settings/page-network.c:414
 msg	Online	在线
-# userland/desktop/settings/page-network.c:408, userland/desktop/settings/page-network.c:450, userland/desktop/settings/page-network.c:950
+# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:458, userland/desktop/settings/page-network.c:958
 msg	Not connected	未连接
-# userland/desktop/settings/page-network.c:408
+# userland/desktop/settings/page-network.c:416
 msg	No network in use	未使用网络
-# userland/desktop/settings/page-network.c:416, userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:420
+# userland/desktop/settings/page-network.c:424, userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:428
 msg	Active network	当前网络
-# userland/desktop/settings/page-network.c:418, userland/desktop/settings/page-network.c:448, userland/desktop/settings/page-network.c:450
+# userland/desktop/settings/page-network.c:426, userland/desktop/settings/page-network.c:456, userland/desktop/settings/page-network.c:458
 msg	Wired	有线
-# userland/desktop/settings/page-network.c:431, userland/desktop/settings/page-network.c:960, userland/desktop/settings/page-network.c:1161
+# userland/desktop/settings/page-network.c:439, userland/desktop/settings/page-network.c:968, userland/desktop/settings/page-network.c:1169
 msg	No address	无地址
-# userland/desktop/settings/page-network.c:443
+# userland/desktop/settings/page-network.c:451
 msg	IP address	IP 地址
-# userland/desktop/settings/page-network.c:574
+# userland/desktop/settings/page-network.c:582
 msg	Networks	网络
-# userland/desktop/settings/page-network.c:576
+# userland/desktop/settings/page-network.c:584
 msg	Wi-Fi Networks	Wi-Fi 网络
-# userland/desktop/settings/page-network.c:577
+# userland/desktop/settings/page-network.c:585
 msg	Connect to available wireless networks.	连接到可用的无线网络。
-# userland/desktop/settings/page-network.c:579
+# userland/desktop/settings/page-network.c:587
 msg	Searching...	正在搜索...
-# userland/desktop/settings/page-network.c:588, userland/desktop/settings/page-network.c:1392
+# userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
 msg	This computer has no Wi-Fi radio.	此电脑没有 Wi-Fi 无线网卡。
-# userland/desktop/settings/page-network.c:591, userland/desktop/settings/page-network.c:1394
+# userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	Wi-Fi 已关闭。
-# userland/desktop/settings/page-network.c:595
+# userland/desktop/settings/page-network.c:603
 msg	No networks in reach.	附近没有可用网络。
-# userland/desktop/settings/page-network.c:598
+# userland/desktop/settings/page-network.c:606
 msg	No networks found yet.	尚未找到网络。
-# userland/desktop/settings/page-network.c:628, userland/desktop/settings/page-network.c:628
+# userland/desktop/settings/page-network.c:636, userland/desktop/settings/page-network.c:636
 msg	All Wi-Fi networks	所有 Wi-Fi 网络
-# userland/desktop/settings/page-network.c:772
+# userland/desktop/settings/page-network.c:780
 msg	Open	开放
-# userland/desktop/settings/page-network.c:774
+# userland/desktop/settings/page-network.c:782
 msg	Secured	已加密
-# userland/desktop/settings/page-network.c:776
+# userland/desktop/settings/page-network.c:784
 msg	Saved	已保存
-# userland/desktop/settings/page-network.c:873
+# userland/desktop/settings/page-network.c:881
 msg	Show	显示
-# userland/desktop/settings/page-network.c:875
+# userland/desktop/settings/page-network.c:883
 msg	Hide	隐藏
-# userland/desktop/settings/page-network.c:877, userland/desktop/settings/page-network.c:880
+# userland/desktop/settings/page-network.c:885, userland/desktop/settings/page-network.c:888
 msg	Join	加入
-# userland/desktop/settings/page-network.c:894
+# userland/desktop/settings/page-network.c:902
 msg	Key (8 to 63 characters)	密钥（8 至 63 个字符）
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Ethernet / LAN	以太网 / 局域网
-# userland/desktop/settings/page-network.c:933
+# userland/desktop/settings/page-network.c:941
 msg	Wired network connection.	有线网络连接。
-# userland/desktop/settings/page-network.c:937
+# userland/desktop/settings/page-network.c:945
 msg	No wired interface.	无有线接口。
-# userland/desktop/settings/page-network.c:966, userland/desktop/settings/page-network.c:1149
+# userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
 msg	Ethernet ({1})	以太网 ({1})
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
-# userland/desktop/settings/page-network.c:1003
+# userland/desktop/settings/page-network.c:1011
 msg	The servers that find names on the internet.	用于解析互联网域名的服务器。
-# userland/desktop/settings/page-network.c:1007
-msg	Servers	服务器
 # userland/desktop/settings/page-network.c:1015
+msg	Servers	服务器
+# userland/desktop/settings/page-network.c:1023
 msg	Server {1}	服务器 {1}
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	Network Activity	网络活动
-# userland/desktop/settings/page-network.c:1041
+# userland/desktop/settings/page-network.c:1049
 msg	The graph shows every interface's traffic since this window opened.	图表显示自打开此窗口以来各接口的流量。
-# userland/desktop/settings/page-network.c:1046, userland/desktop/settings/page-network.c:1046
+# userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	下载
-# userland/desktop/settings/page-network.c:1050, userland/desktop/settings/page-network.c:1050
+# userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
 msg	Upload	上传
-# userland/desktop/settings/page-network.c:1053
+# userland/desktop/settings/page-network.c:1061
 msg	Since the computer started	自开机以来
-# userland/desktop/settings/page-network.c:1159, userland/desktop/settings/page-network.c:1161, userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1167, userland/desktop/settings/page-network.c:1169, userland/desktop/settings/page-network.c:1171
 msg	Status	状态
-# userland/desktop/settings/page-network.c:1163
+# userland/desktop/settings/page-network.c:1171
 msg	No cable	未插网线
-# userland/desktop/settings/page-network.c:1165
+# userland/desktop/settings/page-network.c:1173
 msg	Down	已断开
-# userland/desktop/settings/page-network.c:1170
+# userland/desktop/settings/page-network.c:1178
 msg	Link speed	链路速度
-# userland/desktop/settings/page-network.c:1181
-msg	Hardware address	硬件地址
-# userland/desktop/settings/page-network.c:1185
-msg	MTU	MTU
-# userland/desktop/settings/page-network.c:1187
-msg	Received	已接收
 # userland/desktop/settings/page-network.c:1189
+msg	Hardware address	硬件地址
+# userland/desktop/settings/page-network.c:1193
+msg	MTU	MTU
+# userland/desktop/settings/page-network.c:1195
+msg	Received	已接收
+# userland/desktop/settings/page-network.c:1197
 msg	Sent	已发送
-# userland/desktop/settings/page-network.c:1385
+# userland/desktop/settings/page-network.c:1393
 msg	Wi-Fi settings are not available on this desktop.	此桌面无法使用 Wi-Fi 设置。
-# userland/desktop/settings/page-network.c:1387, userland/desktop/settings/wired.c:264
+# userland/desktop/settings/page-network.c:1395, userland/desktop/settings/wired.c:264
 msg	The network service is not running.	网络服务未运行。
-# userland/desktop/settings/page-network.c:1396
+# userland/desktop/settings/page-network.c:1404
 msg	Looking for a saved network.	正在查找已保存的网络。
-# userland/desktop/settings/page-network.c:1403
+# userland/desktop/settings/page-network.c:1411
 msg	Connected.	已连接。
-# userland/desktop/settings/page-network.c:1409
+# userland/desktop/settings/page-network.c:1417
 msg	On, and not connected.	已开启，未连接。
 # userland/desktop/settings/page-notifications.c:84
 msg	Applications	应用程序
@@ -1235,19 +1363,19 @@ msg	Update	更新
 msg	Register	注册
 # userland/desktop/settings/page-remote-desktop.c:152
 msg	Account password	账户密码
-# userland/desktop/settings/page-remote-desktop.c:306
+# userland/desktop/settings/page-remote-desktop.c:311
 msg	Only an administrator (a member of wheel) can change Remote Desktop.	仅管理员（wheel 组成员）可更改远程桌面。
-# userland/desktop/settings/page-remote-desktop.c:312
+# userland/desktop/settings/page-remote-desktop.c:317
 msg	This desktop cannot change Remote Desktop.	此桌面无法更改远程桌面。
-# userland/desktop/settings/page-remote-desktop.c:315
+# userland/desktop/settings/page-remote-desktop.c:320
 msg	Remote Desktop could not be changed.	无法更改远程桌面。
-# userland/desktop/settings/page-remote-desktop.c:328
+# userland/desktop/settings/page-remote-desktop.c:333
 msg	User registered for Remote Desktop.	已为远程桌面注册用户。
-# userland/desktop/settings/page-remote-desktop.c:332
+# userland/desktop/settings/page-remote-desktop.c:337
 msg	Incorrect password.	密码错误。
-# userland/desktop/settings/page-remote-desktop.c:340
+# userland/desktop/settings/page-remote-desktop.c:345
 msg	This desktop cannot register Remote Desktop users.	此桌面无法注册远程桌面用户。
-# userland/desktop/settings/page-remote-desktop.c:344
+# userland/desktop/settings/page-remote-desktop.c:349
 msg	Could not register user for Remote Desktop.	无法为远程桌面注册用户。
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	远程登录
@@ -1325,63 +1453,63 @@ msg	The files applications opened lately, shown in Files' Recents.	最近由应�
 msg	Keep recent items	保留最近使用的项目
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	关闭此项将清空列表。
-# userland/desktop/settings/page-updates.c:70
+# userland/desktop/settings/page-updates.c:62
 msg	Not checked yet.	尚未检查。
-# userland/desktop/settings/page-updates.c:105
+# userland/desktop/settings/page-updates.c:97
 msg	Could not start update action.	无法启动更新操作。
-# userland/desktop/settings/page-updates.c:119
+# userland/desktop/settings/page-updates.c:111
 msg	Checking for updates...	正在检查更新...
-# userland/desktop/settings/page-updates.c:122
+# userland/desktop/settings/page-updates.c:114
 msg	Starting update...	正在开始更新...
-# userland/desktop/settings/page-updates.c:147
+# userland/desktop/settings/page-updates.c:142
 msg	Checking release...	正在检查版本...
-# userland/desktop/settings/page-updates.c:150
+# userland/desktop/settings/page-updates.c:145
 msg	Downloading {1}...	正在下载 {1}...
-# userland/desktop/settings/page-updates.c:153
+# userland/desktop/settings/page-updates.c:148
 msg	Staging update...	正在暂存更新...
-# userland/desktop/settings/page-updates.c:156
+# userland/desktop/settings/page-updates.c:151
 msg	Applying update...	正在应用更新...
-# userland/desktop/settings/page-updates.c:159
+# userland/desktop/settings/page-updates.c:154
 msg	Installing kernel...	正在安装内核...
-# userland/desktop/settings/page-updates.c:162
+# userland/desktop/settings/page-updates.c:157
 msg	Removing old files...	正在删除旧文件...
-# userland/desktop/settings/page-updates.c:165
+# userland/desktop/settings/page-updates.c:160
 msg	Installing default packages...	正在安装默认软件包...
-# userland/desktop/settings/page-updates.c:168
+# userland/desktop/settings/page-updates.c:163
 msg	Updating packages...	正在更新软件包...
-# userland/desktop/settings/page-updates.c:180, userland/desktop/settings/page-updates.c:226
+# userland/desktop/settings/page-updates.c:175, userland/desktop/settings/page-updates.c:221
 msg	System is up to date.	系统已是最新。
-# userland/desktop/settings/page-updates.c:187
+# userland/desktop/settings/page-updates.c:182
 msg	Updated.	已更新。
-# userland/desktop/settings/page-updates.c:193, userland/desktop/settings/page-updates.c:282
+# userland/desktop/settings/page-updates.c:188, userland/desktop/settings/page-updates.c:281
 msg	Update installed. Restart to finish.	更新已安装。请重启以完成。
-# userland/desktop/settings/page-updates.c:213, userland/desktop/settings/page-updates.c:219
+# userland/desktop/settings/page-updates.c:208, userland/desktop/settings/page-updates.c:214
 msg	Could not check for updates.	无法检查更新。
-# userland/desktop/settings/page-updates.c:234
+# userland/desktop/settings/page-updates.c:229
 plural	{1} package	{1} packages	{1} 个软件包
-# userland/desktop/settings/page-updates.c:239
+# userland/desktop/settings/page-updates.c:234
 msg	{1} and {2}	{1}和{2}
-# userland/desktop/settings/page-updates.c:248
+# userland/desktop/settings/page-updates.c:243
 msg	Update available: {1}	有可用更新：{1}
-# userland/desktop/settings/page-updates.c:257
+# userland/desktop/settings/page-updates.c:256
 msg	Update action was cancelled or failed.	更新操作已取消或失败。
-# userland/desktop/settings/page-updates.c:266
+# userland/desktop/settings/page-updates.c:265
 msg	Update installed with warnings. Restart to finish.	更新已安装，但有警告。请重启以完成。
-# userland/desktop/settings/page-updates.c:273
+# userland/desktop/settings/page-updates.c:272
 msg	Update action failed.	更新操作失败。
-# userland/desktop/settings/page-updates.c:370
+# userland/desktop/settings/page-updates.c:388
 msg	System Update	系统更新
-# userland/desktop/settings/page-updates.c:371
+# userland/desktop/settings/page-updates.c:389
 msg	Check for and install system and package updates.	检查并安装系统和软件包更新。
-# userland/desktop/settings/page-updates.c:372
+# userland/desktop/settings/page-updates.c:390
 msg	Package	软件包
-# userland/desktop/settings/page-updates.c:373
+# userland/desktop/settings/page-updates.c:391
 msg	Installed	已安装
-# userland/desktop/settings/page-updates.c:381, userland/desktop/settings/page-updates.c:383
+# userland/desktop/settings/page-updates.c:399, userland/desktop/settings/page-updates.c:401
 msg	Restart Now	立即重启
-# userland/desktop/settings/page-updates.c:385, userland/desktop/settings/page-updates.c:388
+# userland/desktop/settings/page-updates.c:403, userland/desktop/settings/page-updates.c:406
 msg	Install Update	安装更新
-# userland/desktop/settings/page-updates.c:386, userland/desktop/settings/page-updates.c:390, userland/desktop/settings/page-updates.c:392
+# userland/desktop/settings/page-updates.c:404, userland/desktop/settings/page-updates.c:408, userland/desktop/settings/page-updates.c:410
 msg	Check for Updates	检查更新
 # userland/desktop/settings/page-users-admin.c:160
 msg	Manage users	管理用户
@@ -1483,7 +1611,7 @@ msg	The Trash could not be emptied ({1}).	无法清空废纸篓（{1}）。
 msg	Some items could not be removed from the Trash ({1}).	部分项目无法从废纸篓中移除（{1}）。
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	搜索设置
-# userland/desktop/settings/ui.c:600
+# userland/desktop/settings/ui.c:607
 msg	Search	搜索
 # userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	跳过

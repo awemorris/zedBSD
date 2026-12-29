@@ -5,7 +5,8 @@
 # Also verifies covered-entrypoint lifetime stability under VM_GC_MOVE=64,
 # VM_GC_VERIFY=1, and VM_GC_BODIES=1 for DOM nodes, Events, RegExps,
 # Promises, timers, observers, nested iframe incumbent chains, and
-# array/function callback natives.
+# array/function callback natives, and for scripts document.write brought and
+# code in strings.
 # Last line: browser-gc-single-script-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-gc-single-script-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -41,6 +42,25 @@ run_bound() {
 		return
 	fi
 	echo "PASS $case_name (rss=${rss:-?}KiB)"
+}
+
+# Runs a page while every COUNT-th allocation moves what is young, with the settings given besides, and expects the line "OK CASE".
+run_moving() {
+	case_name=$1
+	moving=$2
+	shift 2
+	env VM_GC_MOVE="$moving" MALLOC_ARENA_MAX=1 "$@" \
+	    timeout 180 "$browser" --run --settle-ms=2000 "$work/$case_name.html" \
+	    >"$work/$case_name.out" 2>"$work/$case_name.err"
+	rc=$?
+	if [ "$rc" -ne 0 ] || ! grep -q "^OK $case_name\$" "$work/$case_name.out"; then
+		echo "FAIL $case_name (rc=$rc)"
+		cat "$work/$case_name.out"
+		tail -n 20 "$work/$case_name.err"
+		failed=1
+		return
+	fi
+	echo "PASS $case_name (VM_GC_MOVE=$moving${*:+ $*})"
 }
 
 # 1. DOM element create-and-discard inside one script.
@@ -99,7 +119,129 @@ console.log("OK " + n);
 HTML
 run_bound promise_dom 200000
 
-# 5. Covered entrypoints under aggressive moving, write-barrier verification, and frequent body release.
+# 5. A script that document.write put into the page, inline and from a file, and one written into a frame's stream.
+cat > "$work/written_inline.html" <<'HTML'
+<!DOCTYPE html><script>
+document.write("<script>var n = 0; for (var i = 0; i < 3000000; i++) { if (document.createElement('div')) n++; } console.log('OK ' + n);</scr" + "ipt>");
+</script>
+HTML
+run_bound written_inline 200000
+
+cat > "$work/written_loop.js" <<'JS'
+var n = 0;
+for (var i = 0; i < 3000000; i++) {
+	if (document.createElement("div")) n++;
+}
+console.log("OK " + n);
+JS
+cat > "$work/written_file.html" <<'HTML'
+<!DOCTYPE html><script>
+document.write("<script src='written_loop.js'></scr" + "ipt>");
+</script>
+HTML
+run_bound written_file 200000
+
+cat > "$work/written_frame.html" <<'HTML'
+<!DOCTYPE html><body><iframe></iframe><script>
+var inner = document.querySelector("iframe").contentDocument;
+inner.open();
+inner.write("<script>var n = 0; for (var i = 0; i < 3000000; i++) { if (document.createElement('div')) n++; } parent.console.log('OK ' + n);</scr" + "ipt>");
+inner.close();
+</script></body>
+HTML
+run_bound written_frame 200000
+
+# 6. The loop in a function called with a spread, in one of another realm, and in the constructor that super() calls.
+cat > "$work/apart_calls.html" <<'HTML'
+<!DOCTYPE html><body><iframe></iframe><script>
+var n = 0;
+function loop() {
+	for (var i = 0; i < 1000000; i++) {
+		if (document.createElement("div")) n++;
+	}
+}
+class Base { constructor() { loop(); } }
+class Derived extends Base { constructor() { super(); } }
+new Derived();
+(function () { loop(); })(...[1, 2]);
+new (class { constructor() { loop(); } })(...[1, 2]);
+var inner = document.querySelector("iframe").contentWindow;
+inner.loop = loop;
+inner.eval("function other() { loop(); }");
+inner.other();
+console.log("OK " + n);
+</script></body>
+HTML
+run_bound apart_calls 200000
+
+# 7. Scripts that write scripts, that remove themselves and the element around them, and code in strings, while cells move.
+cat > "$work/written_lifetime.html" <<'HTML'
+<!DOCTYPE html><body><script>
+var log = [];
+function churn(count) {
+	for (var i = 0; i < count; i++) {
+		document.createElement("span");
+		new RegExp("c" + (i & 31));
+	}
+}
+function script(text) {
+	return "<script>" + text + "</scr" + "ipt>";
+}
+document.write("<div id='a'>" + script("churn(100); log.push(1); document.write(script('churn(100); log.push(2); document.currentScript.remove(); churn(100);') + '<b id=x>x</b>'); churn(100); log.push(document.getElementById('x').textContent);") + "<i id='y'>y</i></div>");
+log.push(document.getElementById("y").textContent);
+document.writeln("<div id='gone'>" + script("document.getElementById('gone').remove(); churn(200); log.push(3);") + "<u id='late'>u</u></div>");
+log.push(document.getElementById("late") === null);
+document.write("<svg><script>churn(100); log.push(4);</scr" + "ipt></svg>");
+document.write("<p id='p'>p</p>");
+log.push(document.getElementById("p").textContent);
+
+var frame = document.createElement("iframe");
+document.body.appendChild(frame);
+var inner = frame.contentDocument;
+inner.open();
+inner.write(script("parent.churn(100); document.write('<scr' + 'ipt>parent.churn(100); parent.log.push(5);</scr' + 'ipt>'); parent.log.push(6);"));
+inner.write(script("var gone = parent.frame; gone.remove(); gone = null; parent.frame = null; parent.churn(300); parent.log.push(7);"));
+
+/* The code is a string made for the call, and its this a number, which an object is made for. */
+var sum = 0;
+for (var i = 0; i < 200; i++) {
+	sum += (function () {
+		return eval("this + " + i + " + 'x'.length");
+	}).call(5);
+}
+log.push(sum);
+
+var want = "1,2,x,y,3,true,4,p,5,6,7," + (200 * 6 + 19900);
+console.log((log.join() === want ? "OK" : "FAIL " + log.join()) + " written_lifetime");
+</script></body>
+HTML
+run_moving written_lifetime 16 VM_GC_VERIFY=1 VM_GC_BODIES=1
+
+# 8. Code in a string under a policy of trusted types, whose values and checks make cells between.
+cat > "$work/trusted_code.html" <<'HTML'
+<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>
+var sum = 0;
+trustedTypes.createPolicy("default", {
+	createScript: function (text) {
+		for (var i = 0; i < 40; i++)
+			document.createElement("span");
+		return text;
+	}
+});
+var policy = trustedTypes.createPolicy("own", { createScript: function (text) { return text + "+0"; } });
+for (var i = 0; i < 60; i++) {
+	sum += (function () {
+		return eval(policy.createScript("this + " + i));
+	}).call(1);
+	sum += (0, eval)(policy.createScript("2 + " + i));
+	sum += eval("3 + " + i);
+}
+console.log((sum === 6 * 60 + 3 * 1770 ? "OK" : "FAIL " + sum) + " trusted_code");
+</script>
+HTML
+run_moving trusted_code 1
+
+# 9. Covered entrypoints under aggressive moving, write-barrier verification, and frequent body release.
 cat > "$work/covered_lifetime.html" <<'HTML'
 <!DOCTYPE html><body><div id="root"></div><script>
 var root = document.getElementById("root");
@@ -214,18 +356,7 @@ setTimeout(function tick() {
 </script></body>
 HTML
 
-VM_GC_MOVE=64 VM_GC_VERIFY=1 VM_GC_BODIES=1 MALLOC_ARENA_MAX=1 \
-    timeout 180 "$browser" --run --settle-ms=2000 "$work/covered_lifetime.html" \
-    >"$work/covered_lifetime.out" 2>"$work/covered_lifetime.err"
-rc=$?
-if [ "$rc" -ne 0 ] || ! grep -q '^OK covered_lifetime$' "$work/covered_lifetime.out"; then
-	echo "FAIL covered_lifetime (rc=$rc)"
-	cat "$work/covered_lifetime.out"
-	cat "$work/covered_lifetime.err"
-	failed=1
-else
-	echo "PASS covered_lifetime (VM_GC_MOVE=64 VM_GC_VERIFY=1 VM_GC_BODIES=1)"
-fi
+run_moving covered_lifetime 64 VM_GC_VERIFY=1 VM_GC_BODIES=1
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"

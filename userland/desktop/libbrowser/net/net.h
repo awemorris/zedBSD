@@ -163,6 +163,8 @@ struct net_send {
 	const char *hop_rules;
 	/* Set for a blocking fetch that stays of the kind set for this thread (net_http_set_kind), with that kind's header lines, not a script request's. */
 	int keep_kind;
+	/* Whether it fetches a dedicated worker's script (Sec-Fetch-Dest: worker). */
+	int worker;
 };
 
 /* The modes of a request (net_send). */
@@ -590,7 +592,7 @@ void net_loader_client_set_epoch(struct net_loader_client *client, uint64_t epoc
 /* Any thread may abort: a request, or a client's requests made before an epoch. */
 void net_loader_client_abort_before(struct net_loader_client *client, uint64_t epoch);
 void net_loader_client_abort_waited(struct net_loader_client *client);
-/* As above, and no request made to be waited for starts on the client any more. */
+/* As above, with the called-back requests its thread waits for, and no request made to be waited for starts on the client any more. */
 void net_loader_client_refuse_waits(struct net_loader_client *client);
 void net_request_abort(struct net_request *request);
 /*

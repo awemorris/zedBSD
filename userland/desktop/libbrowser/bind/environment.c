@@ -1674,6 +1674,13 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* A source given again, the same value too, is one an iframe, object or embed loads from (the javascript: step below takes its own). */
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->child_load_seen) {
+		named = dom_embedder_source_named(element, name);
+		if (named)
+			element->child_set = 1;
+	}
+
 	/*
 	 * A connected iframe whose src attribute was set without srcdoc notifies
 	 * the host so a javascript: URL queues a task without advancing child_epoch

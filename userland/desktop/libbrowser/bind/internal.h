@@ -960,8 +960,12 @@ struct bind_window {
 	struct vm_cell *worker_hooks;
 	int worker;
 	int scope_closed;
+	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
+	char *worker_url;
 	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
 	struct wb_vector port_carried;
+	/* The blocks of bytes (struct bind_tape_item) the writes that run in this window copied, taken off the end likewise. */
+	struct wb_vector bytes_carried;
 	int remote_framed;
 	int remote_parent_is_top;
 	struct vm_cell *remote_parent;
@@ -1614,6 +1618,9 @@ int bind_session_set_policies(struct bind_window *window, const char *policies);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
 int bind_session_traversing(const struct dom_element *element);
+/* The URL the document a frame shows has now, whichever agent runs it (ENOENT: not known), and the change of it its window makes. */
+int bind_session_url(struct dom_element *element, struct wb_buffer *out);
+void bind_session_note_url(struct bind_window *window, const char *url);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
@@ -1626,10 +1633,19 @@ int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const
 /* The same for a message between windows of one heap, which may be left to go as it is (*kept, the tape empty). */
 int bind_remote_write_or_keep(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);
+/* As bind_remote_tape_read, but the array's buffers take the tape's bytes, which the tape then has no more: it is read once. */
+int bind_remote_tape_take(struct vm_realm *realm, struct bind_tape *tape, vm_value *array);
 /* Reads a message's tape into a window's heap: the value and the ports, held by a root slot of the caller's (left empty when the message is dropped, as anything failing on that side drops it). */
-int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
+int bind_remote_read(struct bind_window *window, struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds scopeBase, a worker's script's URL, to the object the network prelude is given (worker.c). */
+int bind_worker_base_natives(struct vm_realm *realm, struct vm_object *natives);
+/*
+ * Tells a worker's owner of an uncaught exception its global did not cancel, with the error event's message and place
+ * (worker.c).  *told says whether the worker's hook took it; the console then says nothing here.
+ */
+void bind_worker_error(struct bind_window *window, const struct wb_buffer *message, vm_value source, uint32_t line, uint32_t column, int *told);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1998,8 +2014,16 @@ struct bind_trusted_sink {
 int bind_trusted_apply(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 /* The native trustedString(value, text, name): the string to use at the sink of the name in this realm's window, from the value the page gave and its string; throws when the document refuses it. */
 int bind_trusted_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The native trustedInnerText(element, value): what innerText puts in the element, from the value the page gave (as it is but in a script whose window requires trusted values); throws when the document refuses it. */
+int bind_trusted_inner_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Judges a javascript: URL's decoded script in the window it is about to run in: puts the script to run in judged, or clears *allowed.  Runs the microtasks the default policy queued. */
+int bind_trusted_url_script(struct bind_window *window, const uint16_t *source, size_t length, struct wb_units *judged, int *allowed);
 /* Judges a string that eval or a Function constructor makes into code: 0 lets it be compiled, VM_THROWN has thrown the EvalError. */
 int bind_trusted_compile(struct vm_realm *realm, struct dom_document *document, const struct vm_string *source, int function);
+/* Judges the value given to an attribute of an element (its namespace a DOM_NS_*, its local name) by the rules of the element's window; prefix starts the exception's message.  The caller has pinned value. */
+int bind_trusted_attribute(struct vm_realm *realm, struct dom_element *element, int ns, const struct vm_string *name, const char *prefix, vm_value *value);
+/* The same for a property that reflects the attribute; one that takes a plain string is left. */
+int bind_trusted_property(struct vm_realm *realm, struct dom_element *element, int tag, const char *attribute, vm_value *value);
 /* Puts trustedTypes on the window's global object (0 or ENOMEM). */
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */
@@ -2285,6 +2309,7 @@ int bind_attribute_local_name_valid(const struct vm_string *name);
 int bind_get_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_attribute_node_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_set_attribute_node_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove_attribute_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove_attribute_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

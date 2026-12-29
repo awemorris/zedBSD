@@ -23,6 +23,11 @@
 #include "kern/fs/userfs-queue.h"
 
 struct file;
+struct file_ops;
+struct filesystem_type;
+struct inode;
+struct inode_ops;
+struct mount;
 struct process;
 struct userfs_content;
 struct userfs_connection;
@@ -58,6 +63,9 @@ struct userfs_connection {
 	uid_t owner_uid;		/* fixed when it is made, with the one below */
 	gid_t owner_gid;
 	unsigned flags;
+	char label[32];			/* mount source name shown by mount(8); guarded by userfs_mounts_lock */
+	struct userfs_connection *list_next;	/* active mount list; guarded by userfs_list_lock */
+	unsigned listed;		/* nonzero while linked on userfs_list_lock list */
 	struct mutex node_lock;		/* rank USERFS_NODE: finding and making an inode is one step */
 };
 
@@ -116,7 +124,34 @@ struct userfs_pending {
 	uint64_t timeout_ms;
 };
 
+/*
+ * What the kernel knows of one node, the i_data of its inode.  It lives as
+ * long as the inode does; the root has none.
+ */
+struct userfs_node {
+	struct spinlock lock;		/* rank USERFS_STATE: the four below */
+	struct userfs_attr attr;	/* the last ones taken over */
+	uint64_t attr_time;		/* when, in milliseconds */
+	uint64_t attr_sequence;		/* the change_sequence they are good for */
+	unsigned attr_fresh;		/* nonzero when they may answer for a later call */
+	struct mutex content_lock;	/* rank USERFS_NODE: the one below */
+	struct userfs_content *content;	/* the local file in use; NULL when none is */
+};
+
+extern const struct filesystem_type userfs_fs_type;
+extern const struct inode_ops userfs_node_ops;
+extern const struct file_ops userfs_dir_file_ops;
+extern const struct file_ops userfs_reg_file_ops;
+
 int userfs_init(void);
+int userfs_mount_init(void);
+int userfs_mount_request(struct file *file, uintptr_t argument);
+int userfs_ioctl_space(struct file *file, uintptr_t argument);
+void userfs_mount_channel_close(struct userfs_connection *connection, uint64_t generation);
+int userfs_channel_begin_mount(struct file *file);
+void userfs_channel_finish_mount(struct file *file, struct userfs_connection *connection, uint64_t generation);
+int userfs_channel_snapshot(struct file *file, struct userfs_connection **conn_out, uint64_t *generation_out);
+int userfs_connection_gone_generation(struct userfs_connection *connection, uint64_t generation);
 int userfs_connection_create(uid_t owner_uid, gid_t owner_gid, unsigned flags, struct userfs_connection **result);
 void userfs_connection_ref(struct userfs_connection *connection);
 void userfs_connection_release(struct userfs_connection *connection);
@@ -125,6 +160,8 @@ int userfs_wait(struct userfs_waiting *waiting);
 void userfs_post(struct userfs_connection *connection, struct userfs_event *event);
 void userfs_connection_unmount(struct userfs_connection *connection);
 void userfs_connection_gone(struct userfs_connection *connection);
+int userfs_node_get(struct mount *mountp, const struct userfs_attr *attr, uint64_t sequence, struct inode **result);
+void userfs_node_take(struct inode *inode, const struct userfs_attr *attr, uint64_t sequence);
 
 #ifdef USERFS_HOST_TEST
 int userfs_channel_attach_test(struct file *file, struct userfs_connection *connection);

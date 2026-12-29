@@ -83,14 +83,23 @@ in swap slots already freed, the copies made by
 it), the write-back of a file mapping to its file, and copies the program
 makes elsewhere.
 .PP
-A page of a file mapping that has not been written to may still be dropped
-from the file cache while it is locked; the next access reads it again.
-For such pages
+A locked page of a file mapping stays in the file cache, so that using it
+does not wait for the disk.
+It is not promised to be mapped at every moment: while the page is written
+back, or another process calls
+.BR msync (2)
+on it, it may leave the page tables for a while; the next access finds it
+in the cache, and
+.BR mincore (2)
+may report it absent meanwhile.
+When the size of the file changes, pages at the old or the new end may be
+read again.
 .BR msync (2)
 with
 .B MS_INVALIDATE
-does not fail with
-.BR EBUSY .
+fails with
+.B EBUSY
+for a range the process itself has locked a page of.
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned,
@@ -136,4 +145,6 @@ POSIX.1-2008.
 .BR mmap (2),
 .BR munmap (2),
 .BR mprotect (2),
-.BR madvise (2)
+.BR madvise (2),
+.BR msync (2),
+.BR mincore (2)

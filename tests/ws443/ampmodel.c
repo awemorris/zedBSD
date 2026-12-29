@@ -616,6 +616,10 @@ frame_finish(
 		spi->phase = PHASE_NONE;
 		return;
 	}
+
+	/* The header of a read and nothing after it: a read cut short, which does nothing to the amplifier. */
+	if (!spi->raw && !spi->frame_read && spi->frame_len == 6U && (spi->frame[0] & 0x80U) != 0U)
+		complete = 0;
 	frame_record(spi, complete);
 
 	if (spi->raw || spi->frame_read || !complete)

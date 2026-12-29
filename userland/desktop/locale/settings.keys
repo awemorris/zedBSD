@@ -180,3 +180,9 @@ msg	Auckland
 msg	Cairo
 msg	Johannesburg
 msg	UTC
+# The reasons the accounts cannot sync, said on the Cloud page (libonline words.c, drawn with kl_tr(word->reason)).
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	There are too many files, so only some are shown.

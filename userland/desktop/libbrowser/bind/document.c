@@ -25,7 +25,7 @@
 static int document_this(struct vm_realm *realm, vm_value this_value, struct dom_document **document);
 static int document_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_writeln(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int document_write_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
+static int document_write_text(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
 static int document_write_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, struct wb_units *text);
 static int document_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -35,7 +35,7 @@ static void document_load_drop(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
 static int document_stream_closable(const struct bind_window *window);
 static int document_stream_pointless(const struct bind_window *window);
-static int document_stream_script(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+static int document_stream_script(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
 static struct dom_node *document_find_title(const struct dom_document *document);
@@ -776,10 +776,12 @@ document_write(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	int status;
 
 	/* The common path concatenates every argument before inserting text. */
-	status = document_write_text(realm, this_value, args, count, result, 0);
+	cover = vm_cover_native(realm, document_write);
+	status = document_write_text(cover, realm, this_value, args, count, result, 0);
 	if (status != 0)
 		return status;
 
@@ -796,10 +798,12 @@ document_writeln(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	int status;
 
 	/* The common path adds the line feed after concatenating the arguments. */
-	status = document_write_text(realm, this_value, args, count, result, 1);
+	cover = vm_cover_native(realm, document_writeln);
+	status = document_write_text(cover, realm, this_value, args, count, result, 1);
 	if (status != 0)
 		return status;
 
@@ -807,9 +811,10 @@ document_writeln(
 	return 0;
 }
 
-/* Converts ordered arguments before feeding the receiver's actual HTML parser. */
+/* Converts ordered arguments before feeding the receiver's actual HTML parser; the scripts in them run with the cover of the native that calls. */
 static int
 document_write_text(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -951,7 +956,7 @@ document_write_text(
 	if (!stream) {
 		status = ENOTSUP;
 		if (window->host.document_write != NULL)
-			status = window->host.document_write(window->host.context, text.data, text.length);
+			status = window->host.document_write(cover, window->host.context, text.data, text.length);
 
 		/* With no insertion point, a document being unloaded ignores the write. */
 		if (status == ENOTSUP && (window->unloading || window->unload_depth != 0)) {
@@ -993,9 +998,9 @@ document_write_text(
 		/* Depth keeps a nested close from freeing the parser on its executing C stack. */
 		window->document_parser_depth++;
 		if (window->document_parser_depth > 1U) {
-			status = html_parser_write(window->document_parser, text.data, text.length);
+			status = html_parser_write_covered(cover, window->document_parser, text.data, text.length);
 		} else {
-			status = html_parser_feed(window->document_parser, text.data, text.length);
+			status = html_parser_feed_covered(cover, window->document_parser, text.data, text.length);
 		}
 
 		/* The outer caller becomes eligible to finish or discard parser storage. */
@@ -1568,6 +1573,10 @@ document_load_drop(
 		}
 	}
 
+	/* A value given again since is a source not yet taken, as another one is. */
+	if (element->child_set)
+		same = 0;
+
 	/* Nothing is to replace the document that is shown: its own load goes on. */
 	if (same &&
 	    element->child_loaded_epoch == element->child_epoch &&
@@ -1594,9 +1603,8 @@ document_load_drop(
 
 	/* A source not yet taken is taken now, with what was going to be navigated to. */
 	if (!same) {
-		element->child_attribute = source;
+		dom_embedder_source_take(element, source);
 		element->child_source = source;
-		dom_node_barrier(&element->node, source);
 		element->child_navigation = NULL;
 		free(element->child_post);
 		element->child_post = NULL;
@@ -1768,6 +1776,7 @@ bind_stream_script_end(
 /* Runs the inline script of a stream whose host sets no script hook of its own, through the shared preparation. */
 static int
 document_stream_script(
+	struct vm_cover cover,
 	void *context,
 	struct dom_element *script,
 	uint32_t line,
@@ -1776,7 +1785,7 @@ document_stream_script(
 	int error;
 
 	/* The actual Window owns the parser and its insertion point. */
-	error = bind_run_inline_script_at(context, script, line, column);
+	error = bind_run_inline_script_at_covered(cover, context, script, line, column);
 	if (error != 0)
 		return error;
 

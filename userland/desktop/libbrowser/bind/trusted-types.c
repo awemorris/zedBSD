@@ -28,17 +28,19 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The longest element, attribute or namespace name the table is asked about, with its end; a longer one matches nothing. */
 #define TRUSTED_NAME_SIZE 64U
 
-/* The namespaces the table tells apart: HTML (and none given), SVG, XLink, none, and any other. */
+/* The namespaces the table tells apart: HTML (and none given), SVG, XLink, none, MathML (of an element only), and any other. */
 enum trusted_namespace {
 	TRUSTED_NAMESPACE_HTML,
 	TRUSTED_NAMESPACE_SVG,
 	TRUSTED_NAMESPACE_XLINK,
 	TRUSTED_NAMESPACE_NONE,
+	TRUSTED_NAMESPACE_MATHML,
 	TRUSTED_NAMESPACE_OTHER
 };
 
@@ -74,6 +76,11 @@ static const struct bind_trusted_sink trusted_function_sink = {
 	BIND_TRUSTED_SCRIPT, "", "Function", 0
 };
 
+/* The sink of a javascript: URL's script, whose refusal is only reported, so it has no message. */
+static const struct bind_trusted_sink trusted_url_sink = {
+	BIND_TRUSTED_SCRIPT, "", "Location href", 0
+};
+
 /* The sinks the prelude judges, which it names. */
 static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
@@ -82,6 +89,24 @@ static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 }
 };
 
+/* The properties of an element that take a trusted value, by the name they are asked for (an attribute's, or the property's own), and their sinks.  Constant for the life of the program. */
+static const struct trusted_reflection {
+	int tag;
+	const char *attribute;
+	struct bind_trusted_sink sink;
+} trusted_reflections[] = {
+	{ DOM_TAG_IFRAME, "srcdoc", { BIND_TRUSTED_HTML, "Failed to set the 'srcdoc' property on 'HTMLIFrameElement'", "HTMLIFrameElement srcdoc", 0 } },
+	{ DOM_TAG_SCRIPT, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLScriptElement'", "HTMLScriptElement src", 0 } },
+	{ DOM_TAG_EMBED, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLEmbedElement'", "HTMLEmbedElement src", 0 } },
+	{ DOM_TAG_OBJECT, "data", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'data' property on 'HTMLObjectElement'", "HTMLObjectElement data", 0 } },
+	{ DOM_TAG_OBJECT, "codebase", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'codeBase' property on 'HTMLObjectElement'", "HTMLObjectElement codeBase", 0 } },
+	{ DOM_TAG_SCRIPT, "text", { BIND_TRUSTED_SCRIPT, "Failed to set the 'text' property on 'HTMLScriptElement'", "HTMLScriptElement text", 0 } },
+	{ DOM_TAG_SCRIPT, "textContent", { BIND_TRUSTED_SCRIPT, "Failed to set the 'textContent' property on 'HTMLScriptElement'", "HTMLScriptElement textContent", 1 } },
+	{ DOM_TAG_SCRIPT, "innerText", { BIND_TRUSTED_SCRIPT, "Failed to set the 'innerText' property on 'HTMLScriptElement'", "HTMLScriptElement innerText", 1 } }
+};
+
+static int trusted_dom_namespace(int ns);
+static int trusted_type_of(const char *element, const char *name, int element_namespace, int attribute_namespace, int property);
 static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 static int trusted_ask_default(struct vm_realm *realm, struct bind_window *window, const struct bind_trusted_sink *sink, const vm_value *text, vm_value *returned);
 static size_t trusted_after_anonymous(const struct vm_string *source);
@@ -315,6 +340,127 @@ bind_trusted_apply(
 }
 
 /*
+ * Judges the value given to an attribute of an element, whose namespace is a
+ * DOM_NS_* and whose name is its local name, by the rules of the element's
+ * window; prefix starts the exception's message.  An attribute that takes no
+ * trusted value, and an element whose window requires none, are left as they
+ * are.  The caller has pinned value.  Returns 0, VM_THROWN or an error number.
+ */
+int
+bind_trusted_attribute(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	int ns,
+	const struct vm_string *name,
+	const char *prefix,
+	vm_value *value)
+{
+	struct bind_trusted_sink sink;
+	struct bind_window *window;
+	char local[TRUSTED_NAME_SIZE];
+	char attribute[TRUSTED_NAME_SIZE];
+	char told[TRUSTED_NAME_SIZE + 32U];
+	const char *owner;
+	int element_namespace;
+	int attribute_namespace;
+	int handler;
+	int differs;
+	int read;
+	int kind;
+	int status;
+
+	/* A window that requires nothing takes any value. */
+	window = bind_document_window(element->node.document);
+	if (window == NULL || !window->trusted_required)
+		return 0;
+
+	/* The names the table knows are short and in ASCII. */
+	read = trusted_ascii(vm_value_cell(element->local_name), local, sizeof(local));
+	if (!read)
+		return 0;
+	read = trusted_ascii(vm_value_cell((struct vm_string *)name), attribute, sizeof(attribute));
+	if (!read)
+		return 0;
+
+	/* The kind of trusted value the attribute takes, if any. */
+	element_namespace = trusted_dom_namespace(element->ns);
+	attribute_namespace = trusted_dom_namespace(ns);
+	kind = trusted_type_of(local, attribute, element_namespace, attribute_namespace, 0);
+	if (kind == 0)
+		return 0;
+
+	/* What the sink is told as: a handler of any element, or the interface of the element that has it. */
+	owner = "Element";
+	handler = trusted_is_handler(attribute);
+	if (!handler) {
+		differs = strcmp(local, "embed");
+		if (differs == 0)
+			owner = "HTMLEmbedElement";
+		differs = strcmp(local, "iframe");
+		if (differs == 0)
+			owner = "HTMLIFrameElement";
+		differs = strcmp(local, "object");
+		if (differs == 0)
+			owner = "HTMLObjectElement";
+		differs = strcmp(local, "script");
+		if (differs == 0) {
+			owner = "HTMLScriptElement";
+			if (element_namespace == TRUSTED_NAMESPACE_SVG)
+				owner = "SVGScriptElement";
+		}
+	}
+	snprintf(told, sizeof(told), "%s %s", owner, attribute);
+
+	/* The value is judged as at any sink. */
+	sink.kind = kind;
+	sink.prefix = prefix;
+	sink.name = told;
+	sink.null_empty = 0;
+	status = bind_trusted_apply(realm, element->node.document, &sink, value);
+	return status;
+}
+
+/*
+ * The same for a property that reflects an attribute of an element of a tag
+ * (DOM_TAG_*): one that takes a plain string is left as it is.  The caller has
+ * pinned value.  Returns 0, VM_THROWN or an error number.
+ */
+int
+bind_trusted_property(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	int tag,
+	const char *attribute,
+	vm_value *value)
+{
+	const struct trusted_reflection *reflection;
+	struct bind_window *window;
+	size_t index;
+	int differs;
+	int status;
+
+	/* A window that requires nothing takes any value. */
+	window = bind_document_window(element->node.document);
+	if (window == NULL || !window->trusted_required)
+		return 0;
+
+	/* The sink of the property, when it is one that takes a trusted value. */
+	for (index = 0; index < sizeof(trusted_reflections) / sizeof(trusted_reflections[0]); index++) {
+		reflection = &trusted_reflections[index];
+		if (reflection->tag != tag)
+			continue;
+		differs = strcmp(reflection->attribute, attribute);
+		if (differs != 0)
+			continue;
+		status = bind_trusted_apply(realm, element->node.document, &reflection->sink, value);
+		return status;
+	}
+
+	/* Succeeded: the property takes a plain string. */
+	return 0;
+}
+
+/*
  * The native trustedString(value, text, name): the string to use at the sink
  * of the name in this realm's window, from the value the page gave and the
  * string the prelude made of it.  A realm with no window takes the string as it
@@ -388,6 +534,51 @@ bind_trusted_string(
 	status = bind_trusted_apply(realm, window->document, sink, &made);
 	if (status == 0)
 		*result = made;
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * The native trustedInnerText(element, value): what innerText puts in the
+ * element, from the value the page gave.  Only an HTML script in a document
+ * that requires trusted values takes another; any other element gets the value
+ * as it is.  Throws when the document refuses it.
+ */
+int
+bind_trusted_inner_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	vm_value given;
+	size_t mark;
+	int is_script;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The value is used as it is, unless the element is an HTML script. */
+	*result = js_argument(args, count, 1);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL)
+		return 0;
+	is_script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (!is_script)
+		return 0;
+	element = (struct dom_element *)node;
+
+	/* The value is judged in a slot, which keeps it while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = *result;
+	status = bind_trusted_property(realm, element, DOM_TAG_SCRIPT, "innerText", &given);
+	if (status == 0)
+		*result = given;
+
+	/* Succeeded or not: the judgement's status is reported. */
 	return vm_pin_return(realm->heap, mark, status);
 }
 
@@ -470,6 +661,65 @@ refuse:
 cleanup:
 	wb_buffer_release(&requirement);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Judges the decoded script of a javascript: URL in the window it is about to
+ * run in, which requires trusted values: judged gets the script to run, or
+ * *allowed is cleared.  A default policy's exception refuses the URL and is
+ * dropped.  Runs the microtasks the default policy queued.  Returns 0 or an
+ * error number.
+ */
+int
+bind_trusted_url_script(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	struct wb_units *judged,
+	int *allowed)
+{
+	struct vm_heap *heap;
+	vm_value value;
+	void *unit;
+	size_t mark;
+	int status;
+
+	/* The script lives in a slot while the default policy's script runs. */
+	*allowed = 1;
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	value = VM_VALUE_UNDEFINED;
+	status = bind_units(window->realm, source, length, &value);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The judgement is a unit of work of its own, as a task from outside any script needs one. */
+	unit = bind_unit_begin(window, 0);
+	status = bind_trusted_apply(window->realm, window->document, &trusted_url_sink, &value);
+
+	/* A refusal and a default policy's exception only stop the URL. */
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*allowed = 0;
+		status = 0;
+	}
+
+	/* The script to run is the one the judgement gave. */
+	if (status == 0 && *allowed)
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), judged);
+
+	/* The microtasks the default policy queued run before the script. */
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* A task asked to end is noted for the window. */
+	if (status == VM_TERMINATED)
+		bind_window_terminated(window);
+	bind_unit_end(unit);
+
+	/* Succeeded or not: the status is reported. */
+	return vm_pin_return(heap, mark, status);
 }
 
 /*
@@ -684,6 +934,27 @@ trusted_violation(
 	return status;
 }
 
+/* The table's namespace of a namespace of the DOM (DOM_NS_*). */
+static int
+trusted_dom_namespace(
+	int ns)
+{
+	/* The namespaces the table tells apart. */
+	if (ns == DOM_NS_HTML)
+		return TRUSTED_NAMESPACE_HTML;
+	if (ns == DOM_NS_SVG)
+		return TRUSTED_NAMESPACE_SVG;
+	if (ns == DOM_NS_MATHML)
+		return TRUSTED_NAMESPACE_MATHML;
+	if (ns == DOM_NS_XLINK)
+		return TRUSTED_NAMESPACE_XLINK;
+	if (ns == DOM_NS_NONE)
+		return TRUSTED_NAMESPACE_NONE;
+
+	/* Succeeded: another one. */
+	return TRUSTED_NAMESPACE_OTHER;
+}
+
 /*
  * The kind of trusted value an attribute (property 0) or a property (property
  * 1) of an element takes, or 0.  The names are as given: the element's local
@@ -713,7 +984,7 @@ trusted_type_of(
 			return BIND_TRUSTED_HTML;
 	}
 
-	/* An event handler attribute takes a TrustedScript on any element of HTML or SVG. */
+	/* An event handler attribute takes a TrustedScript on any element of HTML, SVG or MathML. */
 	if (!property && attribute_namespace == TRUSTED_NAMESPACE_NONE && element_namespace != TRUSTED_NAMESPACE_OTHER) {
 		handler = trusted_is_handler(name);
 		if (handler)
@@ -820,6 +1091,11 @@ trusted_make(
 	if (name == NULL)
 		return EINVAL;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &string);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &cell);
+
 	/* The interface's prototype; a window that has let its table go has none. */
 	window = bind_window_of(realm);
 	if (window == NULL || window->surface_objects == NULL) {
@@ -833,11 +1109,6 @@ trusted_make(
 	error = bind_surface_prototype(window, number, &prototype);
 	if (error != 0)
 		return error;
-
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_argument(realm->heap, &string);
-	vm_pin_local(realm->heap, &made);
-	vm_pin_local(realm->heap, &cell);
 
 	/* The object. */
 	object = vm_object_create(realm->heap, prototype);

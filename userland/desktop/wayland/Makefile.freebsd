@@ -130,6 +130,8 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/online-daemons.c \
 	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/cloud-bar.c \
+	userland/desktop/libonline/words.c \
 	userland/desktop/wayland/settings.c \
 	userland/desktop/wayland/settings-store.c \
 	userland/desktop/wayland/shot-none.c \

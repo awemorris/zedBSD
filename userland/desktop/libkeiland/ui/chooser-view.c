@@ -66,7 +66,11 @@
 #define VIEW_PAGE_EDGE		KL_RGB(0xc5ccd6)
 #define VIEW_PAGE_LINES		KL_RGB(0xb8c1ce)
 
-/* The evdev codes of the letters of the chooser's commands (Ctrl+H, Ctrl+L). */
+/* The most files the main button counts; more are written as this many and a plus. */
+#define VIEW_COUNT_MAX		999U
+
+/* The evdev codes of the letters of the chooser's commands (Ctrl+A, Ctrl+H, Ctrl+L). */
+#define VIEW_KEY_A		30U
 #define VIEW_KEY_H		35U
 #define VIEW_KEY_L		38U
 
@@ -99,6 +103,7 @@ static int view_sidebar(struct keiui_chooser *chooser, struct kl_ui *ui, const s
 static int view_location(struct keiui_chooser *chooser, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
 static void view_location_text(const struct keiui_chooser *chooser, const struct kl_style *style, char *out, size_t size, int width);
 static int view_list(struct keiui_chooser *chooser, struct kl_ui *ui, const struct kl_style *style, const struct view_layout *layout);
+static void view_list_multiple(struct keiui_chooser *chooser, unsigned changes, long before);
 static void view_row(const struct keiui_chooser *chooser, const struct kl_style *style, const struct view_layout *layout, size_t index, const struct kl_rect *row, kl_color ink, int modified);
 static void view_item_icon(const struct kl_style *style, int folder, int x, int y, int lit);
 static void view_size_text(int64_t size, char *out, size_t size_out);
@@ -487,9 +492,11 @@ view_list(
 	size_t last;
 	size_t index;
 	long selected;
+	long before;
 	int modified;
 	int baseline;
 	int width;
+	int lit;
 
 	/* The columns' titles (Modified only when the list is wide enough) and the line under them. */
 	theme = style->theme;
@@ -510,10 +517,19 @@ view_list(
 	view_set(&row, header->x, header->y + header->height - 1, header->width, 1);
 	kl_canvas_fill(style->canvas, &row, theme->separator);
 
-	/* The rows that show. */
+	/* The rows that show: lit when selected, or, choosing more than one, when marked (a folder, when selected). */
+	before = chooser->list.selected;
 	changes = kl_list_begin(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, chooser->count, &first, &last);
 	for (index = first; index < last; index++) {
-		changes |= kl_list_row(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, index, &row, &ink);
+		lit = KEIUI_LIST_LIT_SELECTED;
+		if (chooser->multiple) {
+			lit = chooser->entries[index].marked;
+			if ((long)index == chooser->list.selected && chooser->entries[index].folder)
+				lit = 1;
+		}
+
+		/* The ground, then the content over it. */
+		changes |= keiui_list_row(ui, style, KEIUI_CHOOSER_ID_LIST, &layout->list, &chooser->list, index, lit, &row, &ink);
 		view_row(chooser, style, layout, index, &row, ink, modified);
 	}
 
@@ -536,11 +552,21 @@ view_list(
 		(void)kl_text_draw(style->text, style->canvas, layout->list.x + (layout->list.width - width) / 2, kl_text_center(VIEW_TEXT_ROW, layout->list.y, layout->list.height / 2), line, strlen(line), VIEW_TEXT_ROW, 0, theme->text_secondary);
 	}
 
+	/* A click on a row already selected counts only when more than one is chosen. */
+	if (!chooser->multiple)
+		changes &= ~KEIUI_LIST_CLICKED;
+
 	/* Nothing reported, or a question asked: nothing to do. */
 	if (changes == 0U || chooser->confirm)
 		return 0;
 	chooser->message[0] = '\0';
 	selected = chooser->list.selected;
+
+	/* Choosing more than one file answers the report its own way. */
+	if (chooser->multiple) {
+		view_list_multiple(chooser, changes, before);
+		return 1;
+	}
 
 	/* A double click, a double tap or Enter activates; a finger's tap on a folder goes into it at once. */
 	if ((changes & KL_LIST_ACTIVATED) != 0U) {
@@ -558,6 +584,66 @@ view_list(
 	if ((changes & KL_LIST_SELECTED) != 0U)
 		keiui_chooser_select(chooser, selected);
 	return 1;
+}
+
+/*
+ * Carries out what the list reported in a chooser of more than one file;
+ * before is the selection the frame started with.
+ */
+static void
+view_list_multiple(
+	struct keiui_chooser *chooser,
+	unsigned changes,
+	long before)
+{
+	unsigned held;
+	long index;
+	int file;
+
+	/* The row reported, whether it is a file, and the modifiers held. */
+	index = chooser->list.selected;
+	held = chooser->modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT);
+	file = 0;
+	if (index >= 0L && (size_t)index < chooser->count) {
+		if (!chooser->entries[index].folder)
+			file = 1;
+	}
+
+	/* Enter answers with every file marked (activating the row would leave only it). */
+	if ((changes & KL_LIST_ACTIVATED) != 0U && (changes & KEIUI_LIST_CLICKED) == 0U) {
+		keiui_chooser_accept(chooser);
+		return;
+	}
+
+	/* A finger adds or takes away a file, its double tap answers, and a folder is gone into. */
+	if ((changes & KL_LIST_TOUCHED) != 0U) {
+		if (!file) {
+			keiui_chooser_activate(chooser, index);
+		} else if ((changes & KL_LIST_ACTIVATED) != 0U) {
+			if (!chooser->entries[index].marked)
+				keiui_chooser_mark(chooser, index, KL_MOD_CTRL);
+			keiui_chooser_accept(chooser);
+		} else {
+			keiui_chooser_mark(chooser, index, KL_MOD_CTRL);
+		}
+
+		/* The tap is done. */
+		return;
+	}
+
+	/* Control or Shift marks: the selection moves only when a file was pointed at. */
+	if (held != 0U) {
+		chooser->list.selected = before;
+		keiui_chooser_mark(chooser, index, held);
+		return;
+	}
+
+	/* A double click activates the row alone; a click or an arrow selects it. */
+	if ((changes & KL_LIST_ACTIVATED) != 0U) {
+		keiui_chooser_activate(chooser, index);
+	} else {
+		keiui_chooser_select(chooser, index);
+	}
 }
 
 /* Draws one row's content over the ground the list gave it: its icon, name, size and time. */
@@ -702,6 +788,7 @@ view_bar(
 	const struct kl_rect *filter;
 	struct kl_rect line;
 	const char *accept;
+	char label[32];
 	unsigned changes;
 	unsigned state;
 	unsigned flags;
@@ -768,6 +855,15 @@ view_bar(
 	/* Folder mode chooses a directory without navigating through the accept button. */
 	if (chooser->mode == KL_FILE_CHOOSER_FOLDER)
 		accept = "Select Folder";
+
+	/* Two or more files chosen are counted in the button. */
+	if (chooser->multiple && chooser->marked_count >= 2U) {
+		if (chooser->marked_count > VIEW_COUNT_MAX)
+			snprintf(label, sizeof(label), "Open (%u+)", VIEW_COUNT_MAX);
+		else
+			snprintf(label, sizeof(label), "Open (%zu)", chooser->marked_count);
+		accept = label;
+	}
 	flags = KL_BUTTON_PRIMARY;
 	can = keiui_chooser_can_accept(chooser);
 	if (!can)
@@ -928,8 +1024,14 @@ view_key(
 		return 1;
 	}
 
-	/* Control's commands: the hidden items and the path's field. */
+	/* Control's commands: every file, the hidden items and the path's field. */
 	if (control != 0U) {
+		if (code == VIEW_KEY_A && chooser->multiple) {
+			keiui_chooser_mark_all(chooser);
+			kl_ui_set_focus(ui, KEIUI_CHOOSER_ID_LIST, KEIUI_CHOOSER_LIST_SELF);
+			return 1;
+		}
+
 		if (code == VIEW_KEY_H) {
 			keiui_chooser_toggle_hidden(chooser);
 			return 1;

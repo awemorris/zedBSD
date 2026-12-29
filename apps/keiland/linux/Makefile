@@ -131,6 +131,8 @@ KEILAND_LINUX_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,
 # The Japanese dictionary is in the tree (userland/desktop/ime/dict/SKK-JISYO.ja, one file of the supplement and
 # REmacs's dictionary); the copyright holder's relicensing places it under the project license.
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/ime/ja/SKK-JISYO.ja,userland/desktop/ime/dict/SKK-JISYO.ja))
+# The table of words the Japanese engine weighs sentences with; it converts with the dictionary alone without it.
+$(eval $(call KEILAND_LINUX_DATA,share/keiland/ime/ja/ja.model,userland/desktop/ime/dict/ja.model))
 # The catalogs of the desktop's translations: share/keiland/locale/LANGUAGE/DOMAIN.tr.
 $(foreach catalog,$(sort $(wildcard userland/desktop/locale/*/*.tr)),$(eval $(call KEILAND_LINUX_DATA,share/keiland/locale/$(patsubst userland/desktop/locale/%,%,$(catalog)),$(catalog))))
 # The SKK engine's dictionaries: REmacs's two, copied apart into userland/desktop/ime/skk-dict, under zlib.

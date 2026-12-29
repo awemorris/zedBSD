@@ -29,7 +29,6 @@
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
 #include "object-internal.h"
-#include "vmspace-internal.h"
 
 int printf(const char *, ...);
 void abort(void);
@@ -54,8 +53,6 @@ static int object_page_writable_back(const struct vm_object_page *page);
 
 static struct vm_object objects[OBJECTS];
 static struct vm_object_page pages[PAGES];
-static struct vm_page mappings[PAGES];
-static struct vmspace space;
 
 /* The clock: the pages in order, and where the hand is. */
 static unsigned clock_size;
@@ -68,9 +65,7 @@ static unsigned writes;
 static unsigned written[64];
 static unsigned offers;
 static unsigned unlinks;
-static unsigned metadata_depth;
 static unsigned registry_depth;
-static uintptr_t locked_address;
 static struct vm_object *reserved_object;
 
 void
@@ -99,22 +94,6 @@ spin_unlock_irqrestore(
 {
 	(void)lock;
 	(void)flags;
-}
-
-void
-vm_metadata_enter(
-	void)
-{
-	CHECK(metadata_depth == 0 && registry_depth == 0);
-	metadata_depth++;
-}
-
-void
-vm_metadata_leave(
-	void)
-{
-	CHECK(metadata_depth == 1 && registry_depth == 0);
-	metadata_depth--;
 }
 
 bool
@@ -184,16 +163,6 @@ vm_object_find_page(
 }
 
 int
-vmspace_lock_covers(
-	const struct vmspace *vm,
-	uintptr_t address)
-{
-	CHECK(metadata_depth == 1);
-	CHECK(vm == &space);
-	return address == locked_address;
-}
-
-int
 vm_object_sync_range_internal(
 	struct vm_object *object,
 	off_t offset,
@@ -205,7 +174,7 @@ vm_object_sync_range_internal(
 {
 	unsigned number;
 
-	CHECK(metadata_depth == 0 && registry_depth == 0);
+	CHECK(registry_depth == 0);
 	CHECK(size == PAGE_SIZE);
 	CHECK(flags == (MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY |
 	    VM_OBJECT_SYNC_BACKGROUND));
@@ -262,7 +231,6 @@ begin(
 
 	kern_memset(objects, 0, sizeof(objects));
 	kern_memset(pages, 0, sizeof(pages));
-	kern_memset(mappings, 0, sizeof(mappings));
 	for (index = 0; index < OBJECTS; index++) {
 		objects[index].refs.value = 1;
 		answers[index] = 0;
@@ -272,11 +240,10 @@ begin(
 	writes = 0;
 	offers = 0;
 	unlinks = 0;
-	locked_address = 0;
 	reserved_object = NULL;
 }
 
-/* Adds a page of an object to the clock, with one mapping of it. */
+/* Adds a page of an object to the clock. */
 static struct vm_object_page *
 add(
 	unsigned object)
@@ -286,9 +253,6 @@ add(
 	CHECK(clock_size < PAGES);
 	page = &pages[clock_size];
 	page->offset = (off_t)clock_size * PAGE_SIZE;
-	mappings[clock_size].vm = &space;
-	mappings[clock_size].address = (uintptr_t)(clock_size + 1U) * PAGE_SIZE;
-	page->mappings = &mappings[clock_size];
 	clock_owner[clock_size] = &objects[object];
 	clock_size++;
 	return page;
@@ -301,7 +265,7 @@ check_balance(
 {
 	unsigned index;
 
-	CHECK(metadata_depth == 0 && registry_depth == 0);
+	CHECK(registry_depth == 0);
 	for (index = 0; index < OBJECTS; index++) {
 		CHECK(objects[index].active_operations == 0);
 		CHECK(objects[index].refs.value == 1);
@@ -373,7 +337,7 @@ test_busy_limit(
 	check_balance();
 }
 
-/* Held, busy, wired and locked pages and leaving objects are passed over. */
+/* Held, busy and locked pages and leaving objects are passed over. */
 static void
 test_passed_over(
 	void)
@@ -388,20 +352,18 @@ test_passed_over(
 	page = add(2);
 	page->hold_count = 1;
 	page = add(3);
-	page->mappings->wire_count = 1;
-	page = add(4);
-	locked_address = page->mappings->address;
+	page->locked = 1;
+	(void)add(4);
+	reserved_object = &objects[4];
 	(void)add(5);
-	reserved_object = &objects[5];
+	objects[5].flags = VM_OBJECT_DETACHING;
 	(void)add(6);
-	objects[6].flags = VM_OBJECT_DETACHING;
+	objects[6].flags = VM_OBJECT_RESIZING;
 	(void)add(7);
-	objects[7].flags = VM_OBJECT_RESIZING;
+	clock_owner[7] = NULL;
 	(void)add(8);
-	clock_owner[8] = NULL;
-	(void)add(9);
 	CHECK(vm_object_reclaim_one() == 0);
-	CHECK(writes == 1 && written[0] == 9);
+	CHECK(writes == 1 && written[0] == 8);
 	check_balance();
 }
 

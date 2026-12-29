@@ -412,7 +412,7 @@ mount(
 struct cwdinfo;
 int mount_context(struct cwdinfo *context, const char *type_name, const char *directory, int flags, void *data);
 int unmount_context(struct cwdinfo *context, const char *directory);
-int unmount_context_flags(struct cwdinfo *, const char *, int);
+int unmount_context_flags(struct cwdinfo *, const char *, int, const struct ucred *);
 
 int
 unmount(

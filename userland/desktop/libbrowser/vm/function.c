@@ -734,6 +734,29 @@ vm_function_construct_from(
 }
 
 /*
+ * Constructs an object from the engine's own bytecode instruction paths, as
+ * vm_function_call_engine calls a function.
+ */
+int
+vm_function_construct_engine(
+	struct vm_realm *realm,
+	const vm_value *constructor,
+	const vm_value *args,
+	unsigned count,
+	const vm_value *new_target,
+	vm_value *result)
+{
+	int status;
+
+	status = function_construct(realm, constructor, args, count, new_target, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the constructor's object. */
+	return 0;
+}
+
+/*
  * Calls a function with its receiver and arguments and stores its result; a
  * value that is none is a TypeError of the caller's realm.  The call is not
  * counted here: the engine's own code, which keeps no cell over it, comes

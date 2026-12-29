@@ -153,6 +153,30 @@ keiui_chooser_keep(
 
 /* Not on Android. */
 void
+keiui_chooser_mark(
+	struct keiui_chooser *chooser,
+	long index,
+	unsigned modifiers)
+{
+	(void)chooser;
+	(void)index;
+	(void)modifiers;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+void
+keiui_chooser_mark_all(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Android. */
+}
+
+/* Not on Android. */
+void
 keiui_chooser_next_filter(
 	struct keiui_chooser *chooser)
 {
@@ -626,6 +650,17 @@ kl_edit_set_state(
 }
 
 /* Not on Android. */
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Not on Android. */
+	return 0;
+}
+
+/* Not on Android. */
 void
 kl_file_chooser_destroy(
 	struct kl_file_chooser *chooser)
@@ -649,6 +684,19 @@ kl_file_chooser_open(
 	(void)options;
 	(void)listener;
 	(void)data;
+
+	/* Not on Android. */
+	return NULL;
+}
+
+/* Not on Android. */
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	(void)chooser;
+	(void)index;
 
 	/* Not on Android. */
 	return NULL;

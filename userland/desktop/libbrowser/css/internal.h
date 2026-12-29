@@ -890,6 +890,8 @@ struct css_value {
 		struct css_declared_offset_path *offset_path;
 		/* CSS_VALUE_IMAGE_SET (the sheet's relative URLs are resolved in place). */
 		struct css_image_set *image_set;
+		/* CSS_VALUE_COLOR: the color as written in a space of its own, or NULL. */
+		const struct css_spaced_color *spaced;
 	};
 };
 
@@ -1833,6 +1835,14 @@ enum css_hue_method {
  * a space with the alpha premultiplied (a hue is not), and gives the mix in encoded sRGB, not clipped.
  */
 void css_color_interpolate(int space, int hue, const double from[4], const double to[4], double share, double out[4]);
+/*
+ * Mixes two colors already in a space (channels[0] to channels[1], each three components and the alpha) as
+ * css_color_interpolate does, but a NaN is a missing component, which takes the other's, and one missing on both is NaN in
+ * the mix; nothing is converted.
+ */
+void css_color_mix_channels(int space, int hue, double channels[2][4], double share, double out[4]);
+/* Appends a number of a color's computed value: six significant digits, no trailing zeros, never an exponent. */
+int css_color_number_append(double value, struct wb_units *out);
 
 /*
  * Reads a color interpolation method from the token at *index ("in", a space, and for a polar space a hue
@@ -1853,6 +1863,14 @@ struct css_color {
 	double c[3];
 	double alpha;
 	int current;
+	/*
+	 * Set for a color written in a space of its own (lab(), oklch(), color(), color-mix() and relative colors): the space,
+	 * a bit for each missing component (bit 3 the alpha), and the components in the space, which the computed value writes.
+	 */
+	int spaced;
+	int space;
+	unsigned none;
+	double own[3];
 };
 
 /* Packs a color to 8-bit sRGB (0xAARRGGBB, each channel clipped to the gamut) and unpacks it; CSS_CURRENT_COLOR is currentcolor. */
@@ -1873,6 +1891,8 @@ css_color_avoid_sentinel(
 }
 
 int css_gradient_function(const struct css_token *token);
+int css_gradient_image(const struct css_token *tokens, size_t count);
+int css_cross_fade_share(const struct css_token *tokens, size_t count, double *share);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

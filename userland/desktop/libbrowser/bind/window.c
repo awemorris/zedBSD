@@ -490,6 +490,7 @@ bind_window_create(
 	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->shared_sheets, sizeof(struct bind_shared_sheet));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
+	wb_vector_init(&made->bytes_carried, sizeof(struct bind_tape_item));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->fullscreen_elements, sizeof(struct vm_cell *));
@@ -1999,6 +2000,33 @@ bind_run_script_prepared_covered(
 	return 0;
 }
 
+/* Runs a classic script a worker imports (bind.h): no unit of its own and no report, the error being the caller's. */
+int
+bind_run_script_import(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *url,
+	int disclosure,
+	int *muted)
+{
+	vm_value completion;
+	size_t mark;
+	int status;
+
+	/* Told before the script runs, which may change what the window owns. */
+	*muted = window_script_muted(window, url, disclosure);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &completion);
+	status = window_run_source(VM_COVER_NONE, window, source, length, NULL, WINDOW_SCRIPT_EXTERNAL, url, 1, disclosure, 1U, 1U, &completion);
+	vm_pin_leave(window->realm->heap, mark);
+
+	/* Reports how the script ended. */
+	return status;
+}
+
 /* Runs a classic script's source text, or the script prepared ahead from it (NULL for none), and its checkpoint (bind_run_script_source), inside its unit. */
 static int
 window_script_run(
@@ -2559,6 +2587,7 @@ window_report_exception(
 	int promise;
 	int known;
 	int canceled;
+	int told;
 	int error;
 	size_t mark;
 	int dispatched;
@@ -2650,6 +2679,19 @@ window_report_exception(
 		dispatched = window_report_event(window, exception, report_source, &text, site_line, site_column, &canceled);
 		if (dispatched != 0)
 			canceled = 0;
+	}
+
+	/* A worker tells its owner what its global did not cancel; the outermost owner that does not cancel writes it. */
+	if (error == 0 &&
+	    window->worker &&
+	    !window->detached &&
+	    !promise &&
+	    !canceled &&
+	    !saved_reporting &&
+	    window->exception_reports == 1U) {
+		bind_worker_error(window, &text, report_source, site_line, site_column, &told);
+		if (told)
+			canceled = 1;
 	}
 
 	/*
@@ -5239,9 +5281,13 @@ window_release(
 	wb_vector_release(&window->timers);
 	free(window->timer_buckets);
 	wb_vector_release(&window->port_carried);
+	for (index = 0; index < window->bytes_carried.count; index++)
+		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
+	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);
+	free(window->worker_url);
 	free(window->top_navigation);
 	free(window->top_navigation_post);
 	free(window->top_navigation_referrer);

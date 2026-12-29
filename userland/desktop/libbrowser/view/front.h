@@ -227,6 +227,7 @@ int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int view_front_pointer_leave(struct browser_view *view);
 int view_front_cancel_press(struct browser_view *view);
+int view_front_drag_offer(struct browser_view *view, const struct browser_drop *drop);
 int view_front_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
 int view_front_drag_leave(struct browser_view *view);
 int view_front_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);

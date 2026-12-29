@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks the painting of ::highlight() ranges' backgrounds (CSS Custom
-# Highlight API): the ranges' order and priority, fragments of several boxes
-# and lines, justified, right-to-left and vertical text, what paints nothing,
-# and the time of many ranges.
+# Highlight API): the ranges' order and priority, the styles inherited from
+# the elements above, ligatures' parts, fragments of several boxes
+# and lines, justified, right-to-left and vertical text, iframes' own
+# registries, what paints nothing, and the time of many ranges.
 # Last line: browser-highlight-paint-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-highlight-paint-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -16,7 +17,7 @@ name=browser-highlight-paint-host-test
 mkdir -p "$work" || exit 1
 
 /usr/bin/python3 - "$browser" "$work" "$name" <<'PY'
-import os, subprocess, sys
+import html, os, subprocess, sys
 
 browser, work, test_name = sys.argv[1:4]
 W = 640
@@ -219,6 +220,100 @@ check("18 shadow without highlight", shadowed(plain) > 0, "no shadow to cover")
 check("18 over the shadow", shadowed(data) == 0, "%d shadow pixels left" % shadowed(data))
 check("18 under the text", inked(data) > 0, "no glyph seen")
 at("18 ground", data, [cell(8, YELLOW), cell(9, YELLOW), cell(10, WHITE)])
+
+# Inherited from the elements above: the nearest rule of a property wins, and a property none gives stays.
+GREEN = (0, 255, 0)
+LIGHT_GREEN = (136, 255, 136)
+ORANGE = (255, 204, 136)
+nested = '<div><p id="t">XXXXX</p></div>'
+n5 = "H('n',R(t('t'),0,t('t'),5));"
+for case, rules, color in (("inherit-1", "div::highlight(n){background:#0f0}", GREEN),
+                           ("inherit-2", "div::highlight(n){background:#0f0}p::highlight(n){background:#8f8}", LIGHT_GREEN),
+                           ("inherit-3", "div::highlight(n){background:#0f0}p::highlight(n){color:red}", GREEN),
+                           ("inherit-4", "p{--x:#fc8}p::highlight(n){background:var(--x)}", ORANGE),
+                           ("inherit-4-color", "p{--x:#fc8}p::highlight(n){background-color:var(--x)}", ORANGE)):
+    at(case, render(case, nested, n5, rules), [cell(i, color) for i in range(5)])
+
+# getComputedStyle gives the same colors, and a shorthand waiting for var() gives the highlight no image.
+path = write("computed", nested,
+             "function c(n){var s=getComputedStyle(document.getElementById('t'),'::highlight('+n+')');"
+             "console.log('C',n,s.backgroundColor.replace(/ /g,''),s.backgroundImage.replace(/ /g,''))}"
+             "c('s');c('l');c('i')",
+             "p{--x:#fc8;--y:linear-gradient(#000,#000) #fc8}p::highlight(s){background:var(--x)}"
+             "p::highlight(l){background-color:var(--x)}p::highlight(i){background:var(--y)}")
+out = subprocess.run([browser, "--run", "--settle-ms=300", path], cwd=work, capture_output=True,
+                     timeout=60).stdout.decode("utf-8", "replace")
+got = [line.split()[1:] for line in out.splitlines() if line.startswith("C ")]
+orange = "rgb(255,204,136)"
+check("inherit-4 computed", got == [["s", orange, "none"], ["l", orange, "none"], ["i", orange, "none"]], "%r" % (got,))
+
+# A text slotted into a shadow tree inherits from its element in the light tree.
+at("inherit-5 slot", render("inherit5", '<div id="t">XXXXX</div>',
+                            "document.getElementById('t').attachShadow({mode:'open'}).innerHTML='<slot></slot>';" + n5,
+                            "#t{font:40px/60px monospace}div::highlight(n){background:#0f0}"),
+   [cell(i, GREEN) for i in range(5)])
+
+# The parts of a ligature are cut evenly between its characters.
+colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255), (255, 128, 0),
+          (128, 0, 255), (0, 128, 255), (128, 255, 0), (255, 0, 128), (0, 255, 128), (128, 128, 0)]
+rules = ''.join('::highlight(c%d){background-color:rgb(%d,%d,%d)}' % ((i,) + c) for i, c in enumerate(colors))
+data = render("inherit6", '<p id="t" style="font-family:sans-serif">office affine</p>',
+              "for(var i=0;i<13;i++)H('c'+i,R(t('t'),i,t('t'),i+1));", rules)
+row = [pixel(data, x, top + 36) for x in range(W)]
+extents = []
+for color in colors:
+    xs = [x for x in range(W) if near(row[x], color)]
+    extents.append((min(xs), max(xs) + 1) if xs else None)
+check("inherit-6 widths", all(e is not None and e[1] - e[0] >= 1 for e in extents), "%r" % (extents,))
+check("inherit-6 neighbours", all(a is not None and b is not None and abs(b[0] - a[1]) <= 1
+                                  for a, b in zip(extents, extents[1:])), "%r" % (extents,))
+
+# A lam and an alef are one glyph in any Arabic font: each takes half of it, the lam the right one.
+data = render("inherit6-lam", '<p id="t" style="font-family:sans-serif">\u0644\u0627</p>',
+              "H('c0',R(t('t'),0,t('t'),1));H('c1',R(t('t'),1,t('t'),2));", rules)
+halves = []
+for color in colors[:2]:
+    xs = [x for x in range(W) if near(pixel(data, x, top + 36), color)]
+    halves.append((min(xs), max(xs) + 1) if xs else None)
+check("inherit-6 lam alef", None not in halves and abs((halves[0][1] - halves[0][0]) - (halves[1][1] - halves[1][0])) <= 1
+      and abs(halves[1][1] - halves[0][0]) <= 1, "%r" % (halves,))
+
+# A rule of an element many levels up reaches the text (boxes are laid out 256 deep); three thousand levels up it
+# paints nothing to see, but the walk up them ends well.
+def deep(case, levels):
+    script = ("var e=document.getElementById('o');for(var k=0;k<%d;k++){var d=document.createElement('div');"
+              "e.appendChild(d);e=d;}e.textContent='XXXXX';H('n',R(e.firstChild,0,e.firstChild,5));" % levels)
+    return render(case, '<div id="o"></div><p>XXXXX</p>', script + "H('a',R(document.getElementsByTagName('p')[0].firstChild,0,"
+                  "document.getElementsByTagName('p')[0].firstChild,5));",
+                  "#o{font:40px/60px monospace}#o::highlight(n){background:#0f0}")
+
+at("inherit-7 deep", deep("inherit7", 200), [cell(i, GREEN) for i in range(5)])
+at("inherit-7 very deep", deep("inherit7-3000", 3000), [cell(i, YELLOW) for i in range(5)])
+
+# An iframe's document paints the ranges of its own registry, with its own styles.
+def inner(body, script="", style=""):
+    text = '<!DOCTYPE html><meta charset="utf-8"><style>' + STYLE + style + '</style>' + body
+    if script:
+        text += '<script>' + SCRIPT + script + '</script>'
+    return text
+
+def frame(document):
+    return ('<iframe style="display:block;border:0;width:600px;height:60px" srcdoc="%s"></iframe>'
+            % html.escape(document, quote=True))
+
+data = render("frame1", frame(inner(X10, a16)))
+at("frame-1 iframe", data, [cell(0, WHITE), cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE)])
+data = render("frame2", X10 + frame(inner(X10, "H('a',R(t('t'),4,t('t'),9));", "::highlight(a){background-color:#00f}")), a16)
+at("frame-2 own colors", data,
+   [cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE), cell(8, WHITE),
+    cell(1, WHITE, 1), cell(4, BLUE, 1), cell(8, BLUE, 1), cell(9, WHITE, 1)])
+data = render("frame3", frame(inner(X10, "H('b',R(t('t'),7,t('t'),9));")) + '<p id="u">XXXXX</p>',
+              "setTimeout(function(){var n=document.getElementsByTagName('iframe')[0].contentDocument.getElementById('t')"
+              ".firstChild;H('a',R(n,1,n,6),R(t('u'),0,t('u'),1))},100)")
+at("frame-3 parent's registry", data,
+   [cell(1, WHITE), cell(5, WHITE), cell(7, BLUE), cell(8, BLUE), cell(0, YELLOW, 1), cell(1, WHITE, 1)])
+data = render("frame4", frame(inner(frame(inner(X10, a16)))))
+at("frame-4 nested iframe", data, [cell(0, WHITE), cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE)])
 
 # 19. The painting's time grows about as the highlights do: twice the paragraphs and ranges take at most three times as long.
 def paint_time(case, paragraphs):

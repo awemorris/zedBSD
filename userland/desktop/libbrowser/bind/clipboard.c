@@ -673,6 +673,85 @@ bind_drag_forms(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* Gives a drag's data one form more, unless it has that type already (bind.h). */
+int
+bind_drag_add(
+	struct bind_window *window,
+	struct vm_cell *store,
+	const char *type,
+	const void *data,
+	size_t length)
+{
+	struct vm_string *string;
+	const char *bytes;
+	char *copy;
+	vm_value store_value;
+	vm_value named;
+	vm_value formed;
+	vm_value returned;
+	size_t count;
+	size_t index;
+	size_t mark;
+	int differs;
+	int status;
+
+	/* A picture is no text the data holds. */
+	differs = strcmp(type, bind_clipboard_types[BIND_CLIPBOARD_PNG]);
+	if (!differs)
+		return EINVAL;
+
+	/* A window without the prelude's hook, or a drag without data, takes none. */
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* The bytes without their NULs, copied when there is one. */
+	bytes = data;
+	count = length;
+	copy = NULL;
+	if (length != 0U && memchr(data, '\0', length) != NULL) {
+		copy = malloc(length);
+		if (copy == NULL)
+			return ENOMEM;
+		count = 0U;
+		for (index = 0; index < length; index++) {
+			if (bytes[index] != '\0')
+				copy[count++] = bytes[index];
+		}
+		bytes = copy;
+	}
+	if (count == 0U)
+		bytes = "";
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	named = VM_VALUE_UNDEFINED;
+	formed = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &named);
+	vm_pin_local(window->realm->heap, &formed);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The type and the text as strings. */
+	status = ENOMEM;
+	string = vm_string_from_utf8(window->realm->heap, type, strlen(type));
+	if (string != NULL) {
+		named = vm_value_cell(string);
+		string = vm_string_from_utf8(window->realm->heap, bytes, count);
+	}
+	if (string != NULL) {
+		formed = vm_value_cell(string);
+		status = clipboard_call(window, CLIPBOARD_ADD, store_value, named, formed, &returned);
+	}
+	free(copy);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the data has the form. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
 /* Tells whether anybody would hear a paste event (bind.h). */
 int
 bind_clipboard_wants_paste(

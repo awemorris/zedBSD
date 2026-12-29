@@ -31,6 +31,7 @@ typedef int32_t tid_t;
 #include <kern/atomic.h>
 #include <kern/cdev.h>
 #include <kern/clock.h>
+#include <kern/cred.h>
 #include <kern/file.h>
 #include <kern/filedesc.h>
 #include <kern/klog.h>
@@ -44,6 +45,7 @@ typedef int32_t tid_t;
 #include <kern/uaccess.h>
 #include <kern/waitq.h>
 
+#include "kern/fs/userfs-internal.h"
 #include "tests/userfs-host-stubs.h"
 
 #undef sched_yield
@@ -121,6 +123,8 @@ static struct stub_fd_slot fd_slots[STUB_FD_SLOTS];
 static struct stub_thread_sig sig_slots[STUB_SIG_SLOTS];
 
 static uint64_t stub_clock_ms;
+static int64_t stub_realtime_sec = 1700000000LL;
+static long stub_realtime_nsec;
 static unsigned stub_alloc_calls;
 static unsigned stub_alloc_fail_nth;
 static unsigned stub_live_allocs;
@@ -322,6 +326,8 @@ userfs_stub_reset_all(void)
 	memset(fd_slots, 0, sizeof(fd_slots));
 	memset(sig_slots, 0, sizeof(sig_slots));
 	stub_clock_ms = 1000ULL;
+	stub_realtime_sec = 1700000000LL;
+	stub_realtime_nsec = 0L;
 	stub_alloc_calls = 0U;
 	stub_alloc_fail_nth = 0U;
 	stub_live_allocs = 0U;
@@ -386,6 +392,26 @@ userfs_stub_init_thread(
 {
 	memset(thread, 0, sizeof(*thread));
 	thread->proc = process;
+}
+
+void
+userfs_stub_set_cred(
+	struct thread *thread,
+	struct ucred *cred)
+{
+	if (thread != NULL)
+		thread->cred = cred;
+}
+
+void
+userfs_stub_realtime_set(
+	int64_t sec,
+	long nsec)
+{
+	(void)pthread_mutex_lock(&stub_global_mtx);
+	stub_realtime_sec = sec;
+	stub_realtime_nsec = nsec;
+	(void)pthread_mutex_unlock(&stub_global_mtx);
 }
 
 void
@@ -548,10 +574,37 @@ userfs_stub_live_allocs(void)
 	return c;
 }
 
+#ifdef USERFS_MOUNT_HOST_TEST
+static int
+stub_pseudo_close(
+	struct file *file)
+{
+	(void)file;
+	return 0;
+}
+
+static const struct file_ops stub_pseudo_ops = {
+	.close = stub_pseudo_close,
+};
+#endif
+
 struct file *
 userfs_stub_alloc_file(
 	int flags)
 {
+#ifdef USERFS_MOUNT_HOST_TEST
+	struct file *file;
+	int err;
+
+	file = NULL;
+	err = file_create_pseudo(&stub_pseudo_ops, flags, NULL, &file);
+	if (err != 0 || file == NULL)
+		return NULL;
+	(void)pthread_mutex_lock(&stub_global_mtx);
+	stub_live_file_refs++;
+	(void)pthread_mutex_unlock(&stub_global_mtx);
+	return file;
+#else
 	struct file *file;
 
 	file = (struct file *)calloc(1U, sizeof(*file));
@@ -563,14 +616,22 @@ userfs_stub_alloc_file(
 	stub_live_file_refs++;
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	return file;
+#endif
 }
 
 void
 userfs_stub_free_file(
 	struct file *file)
 {
-	if (file != NULL)
+	if (file != NULL) {
+#ifdef USERFS_MOUNT_HOST_TEST
+		(void)pthread_mutex_lock(&stub_global_mtx);
+		if (stub_live_file_refs > 0U)
+			stub_live_file_refs--;
+		(void)pthread_mutex_unlock(&stub_global_mtx);
+#endif
 		(void)file_close(file);
+	}
 }
 
 int
@@ -818,7 +879,11 @@ stub_spin_acquire(
 	}
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_spin_find_or_alloc(lock, 1);
+#else
 	slot = stub_spin_find_or_alloc(lock, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		abort();
@@ -884,6 +949,14 @@ spin_unlock_irqrestore(
 	stub_spin_release(lock, 1);
 }
 
+void
+mutex_set_fair(
+	struct mutex *mutex)
+{
+	/* Waiter hand-off does not change what the host tests observe. */
+	(void)mutex;
+}
+
 int
 mutex_init(
 	struct mutex *mutex,
@@ -912,7 +985,11 @@ mutex_lock(
 	struct stub_mutex_slot *slot;
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
 	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		abort();
@@ -928,7 +1005,11 @@ mutex_unlock(
 	struct stub_mutex_slot *slot;
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
 	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL || slot->held == 0)
 		abort();
@@ -1365,8 +1446,12 @@ filedesc_get_ref(
 		if (fd_slots[i].proc == proc && fd_slots[i].fd == descriptor) {
 			file = fd_slots[i].file;
 			if (file != NULL) {
+#ifdef USERFS_MOUNT_HOST_TEST
+				file_ref(file);
+#else
 				refcount_get(&file->f_refs);
 				stub_live_file_refs++;
+#endif
 			}
 			break;
 		}
@@ -1375,6 +1460,7 @@ filedesc_get_ref(
 	return file;
 }
 
+#ifndef USERFS_MOUNT_HOST_TEST
 void
 file_ref(
 	struct file *file)
@@ -1407,6 +1493,7 @@ file_close(
 		free(file);
 	return 0;
 }
+#endif
 
 void *
 cdev_file_private(
@@ -1448,6 +1535,7 @@ cdev_register(
 	return 0;
 }
 
+#ifndef USERFS_MOUNT_HOST_TEST
 int
 filesystem_register(
 	const struct filesystem_type *type)
@@ -1465,6 +1553,837 @@ mount_namespace_gate_owned(void)
 	owned = stub_gate_owned;
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	return owned;
+}
+
+static int
+stub_userfs_mount_op(
+	struct mount *mountp)
+{
+	(void)mountp;
+	return EOPNOTSUPP;
+}
+
+const struct filesystem_type userfs_fs_type = {
+	.fs_name = "userfs",
+	.fs_flags = FILESYSTEM_NODEV | FILESYSTEM_EXTERNAL,
+	.mount = stub_userfs_mount_op,
+};
+
+int
+userfs_mount_init(void)
+{
+	return 0;
+}
+
+int
+userfs_mount_request(
+	struct file *file,
+	uintptr_t argument)
+{
+	(void)file;
+	(void)argument;
+	return ENXIO;
+}
+
+int
+userfs_ioctl_space(
+	struct file *file,
+	uintptr_t argument)
+{
+	struct userfs_connection *conn;
+	uint64_t generation;
+	unsigned long irq;
+	int dead;
+	int error;
+
+	(void)argument;
+	error = userfs_channel_snapshot(file, &conn, &generation);
+	if (error != 0)
+		return error;
+
+	irq = spin_lock_irqsave(&conn->lock);
+	dead = 0;
+	if (generation != conn->channel_generation ||
+	    conn->state != USERFS_CONNECTION_LIVE)
+		dead = 1;
+	spin_unlock_irqrestore(&conn->lock, irq);
+
+	userfs_connection_release(conn);
+	if (dead != 0)
+		return ENODEV;
+	return ENXIO;
+}
+
+void
+userfs_mount_channel_close(
+	struct userfs_connection *connection,
+	uint64_t generation)
+{
+	(void)userfs_connection_gone_generation(connection, generation);
+}
+#endif
+
+#ifdef USERFS_MOUNT_HOST_TEST
+int
+spin_trylock(
+	struct spinlock *lock)
+{
+	struct stub_thread_state *st;
+	struct stub_spin_slot *slot;
+
+	st = stub_thread_state_get();
+	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_spin_find_or_alloc(lock, 1);
+#else
+	slot = stub_spin_find_or_alloc(lock, 0);
+#endif
+	(void)pthread_mutex_unlock(&stub_global_mtx);
+	if (slot == NULL)
+		return 0;
+	if (pthread_mutex_trylock(&slot->mtx) != 0)
+		return 0;
+	slot->owner = pthread_self();
+	slot->held = 1;
+	if (st->held_spin_count >= STUB_HELD_MAX)
+		abort();
+	st->held_spins[st->held_spin_count].slot = slot;
+	st->held_spins[st->held_spin_count].via_irqsave = 0;
+	st->held_spin_count++;
+	return 1;
+}
+
+int
+mutex_trylock(
+	struct mutex *mutex)
+{
+	struct stub_mutex_slot *slot;
+
+	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
+	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
+	(void)pthread_mutex_unlock(&stub_global_mtx);
+	if (slot == NULL)
+		return 0;
+	if (pthread_mutex_trylock(&slot->mtx) != 0)
+		return 0;
+	slot->owner = pthread_self();
+	slot->held = 1;
+	return 1;
+}
+
+int
+mutex_lock_interruptible(
+	struct mutex *mutex)
+{
+	mutex_lock(mutex);
+	return 0;
+}
+
+void
+kern_logf(
+	const char *fmt,
+	...)
+{
+	(void)fmt;
+}
+
+void
+clock_realtime(
+	time_t *seconds,
+	long *nanoseconds)
+{
+	(void)pthread_mutex_lock(&stub_global_mtx);
+	if (seconds != NULL)
+		*seconds = (time_t)stub_realtime_sec;
+	if (nanoseconds != NULL)
+		*nanoseconds = stub_realtime_nsec;
+	(void)pthread_mutex_unlock(&stub_global_mtx);
+}
+
+int
+hal_pmem_alloc(
+	size_t req_size,
+	size_t req_align,
+	hal_physaddr_t *block)
+{
+	void *ptr;
+	size_t align;
+
+	if (block == NULL)
+		return -1;
+	align = req_align < sizeof(void *) ? sizeof(void *) : req_align;
+	ptr = NULL;
+	if (posix_memalign(&ptr, align, req_size != 0U ? req_size : align) != 0 ||
+	    ptr == NULL)
+		return -1;
+	*block = (hal_physaddr_t)(uintptr_t)ptr;
+	return 0;
+}
+
+int
+hal_pmem_free(
+	hal_physaddr_t *block,
+	size_t size)
+{
+	(void)size;
+	if (block != NULL)
+		free((void *)(uintptr_t)*block);
+	return 0;
+}
+
+void *
+hal_pmem_to_kernel(
+	hal_physaddr_t paddr)
+{
+	return (void *)(uintptr_t)paddr;
+}
+
+void
+kern_preempt_disable(void)
+{
+}
+
+void
+kern_preempt_enable(void)
+{
+}
+
+int
+kern_preempt_active(void)
+{
+	return 0;
+}
+
+int
+vm_phys_kernel_take(
+	size_t pages)
+{
+	(void)pages;
+	return 0;
+}
+
+void
+vm_phys_kernel_cancel(
+	size_t pages)
+{
+	(void)pages;
+}
+
+void
+vm_phys_kernel_settle(
+	size_t pages)
+{
+	(void)pages;
+}
+
+void
+vm_phys_kernel_freed(
+	size_t pages)
+{
+	(void)pages;
+}
+
+void
+sched_sleep(
+	uint64_t deadline)
+{
+	(void)deadline;
+}
+
+int
+backing_mutation_begin_inode(
+	struct inode *inode,
+	struct backing_mutation_guard *guard)
+{
+	(void)inode;
+	(void)guard;
+	return 0;
+}
+
+int
+backing_mutation_begin_inode_claimed(
+	struct inode *inode,
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
+{
+	(void)inode;
+	(void)claim;
+	(void)guard;
+	return 0;
+}
+
+int
+backing_mutation_begin_disk(
+	struct disk *disk,
+	uint64_t start,
+	uint64_t count,
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
+{
+	(void)disk;
+	(void)start;
+	(void)count;
+	(void)claim;
+	(void)guard;
+	return 0;
+}
+
+void
+backing_mutation_end(
+	struct backing_mutation_guard *guard)
+{
+	(void)guard;
+}
+
+int
+backing_claim_check_mount(
+	struct disk *disk,
+	unsigned flags)
+{
+	(void)disk;
+	(void)flags;
+	return 0;
+}
+
+void
+backing_claim_release(
+	struct backing_claim *claim)
+{
+	(void)claim;
+}
+
+void
+record_lock_release_file(
+	void *file)
+{
+	(void)file;
+}
+
+void
+record_lock_inode_destroy(
+	void *inode)
+{
+	(void)inode;
+}
+
+void
+file_async_forget(
+	void *file)
+{
+	(void)file;
+}
+
+const void *
+fifo_file_ops(void)
+{
+	return NULL;
+}
+
+struct disk *
+disk_find(
+	const char *name)
+{
+	(void)name;
+	return NULL;
+}
+
+void
+disk_release(
+	struct disk *disk)
+{
+	(void)disk;
+}
+
+int
+disk_open(
+	struct disk *disk)
+{
+	(void)disk;
+	return 13;
+}
+
+void
+disk_close(
+	struct disk *disk)
+{
+	(void)disk;
+}
+
+int
+disk_media_status(
+	const struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+int
+disk_resolve_range(
+	struct disk *disk,
+	uint64_t start,
+	uint32_t count,
+	struct disk **leaf,
+	uint64_t *out_start)
+{
+	(void)disk;
+	(void)start;
+	(void)count;
+	(void)leaf;
+	(void)out_start;
+	return 3;
+}
+
+int
+cdev_file_can_seek(
+	struct file *file)
+{
+	(void)file;
+	return 0;
+}
+
+int
+cdev_file_read_never_waits(
+	struct file *file)
+{
+	(void)file;
+	return 0;
+}
+
+int
+pipe_file_is_pipe(
+	void *file)
+{
+	(void)file;
+	return 0;
+}
+
+void *
+socket_from_file(
+	void *file)
+{
+	(void)file;
+	return NULL;
+}
+
+void
+socket_ref(
+	void *socket)
+{
+	(void)socket;
+}
+
+void
+socket_release(
+	void *socket)
+{
+	(void)socket;
+}
+
+int
+socket_tryref(
+	void *socket)
+{
+	(void)socket;
+	return 0;
+}
+
+int
+socket_file_takes_pinned(
+	void *file)
+{
+	(void)file;
+	return 0;
+}
+
+ssize_t
+socket_file_write_pinned(
+	void *file,
+	const void *buf,
+	size_t len)
+{
+	(void)file;
+	(void)buf;
+	(void)len;
+	return -21;
+}
+
+int
+socket_poll_common(
+	void *file,
+	unsigned events)
+{
+	(void)file;
+	(void)events;
+	return 0;
+}
+
+int
+filedesc_get_file(
+	struct filedesc *table,
+	int fd,
+	struct file **result)
+{
+	(void)table;
+	(void)fd;
+	if (result != NULL)
+		*result = NULL;
+	return 19; /* EBADF */
+}
+
+void
+fd_object_get(
+	const struct fd_object *obj)
+{
+	(void)obj;
+}
+
+int
+fd_object_put(
+	struct fd_object *obj)
+{
+	(void)obj;
+	return 0;
+}
+
+void
+fd_object_clear(
+	struct fd_object *obj)
+{
+	(void)obj;
+}
+
+int
+copyin_pinned(
+	const struct uaccess_pin *pin,
+	size_t offset,
+	void *destination,
+	size_t size)
+{
+	(void)pin;
+	(void)offset;
+	(void)destination;
+	(void)size;
+	return 23;
+}
+
+int
+copyout_pinned(
+	const struct uaccess_pin *pin,
+	size_t offset,
+	const void *source,
+	size_t size)
+{
+	(void)pin;
+	(void)offset;
+	(void)source;
+	(void)size;
+	return 23;
+}
+
+int
+uaccess_pin(
+	uintptr_t address,
+	size_t size,
+	uint32_t prot,
+	struct uaccess_pin *pin)
+{
+	(void)address;
+	(void)size;
+	(void)prot;
+	(void)pin;
+	return 23;
+}
+
+void
+uaccess_unpin(
+	struct uaccess_pin *pin)
+{
+	(void)pin;
+}
+
+void *
+io_pool_borrow(
+	size_t size)
+{
+	return malloc(size != 0U ? size : 1U);
+}
+
+void
+io_pool_release(
+	void *buf)
+{
+	free(buf);
+}
+
+void
+io_stats_record(
+	unsigned kind,
+	uint64_t bytes)
+{
+	(void)kind;
+	(void)bytes;
+}
+
+const void *
+kern_boot_parameters_current(void)
+{
+	return NULL;
+}
+
+const char *
+kern_boot_parameters_value(
+	const void *params,
+	const char *key)
+{
+	(void)params;
+	(void)key;
+	return NULL;
+}
+
+int
+posix_acl_check_access(
+	void *inode,
+	const void *cred,
+	int requested)
+{
+	(void)inode;
+	(void)cred;
+	(void)requested;
+	return 62;
+}
+
+int
+posix_acl_chmod(
+	void *inode,
+	unsigned mode)
+{
+	(void)inode;
+	(void)mode;
+	return 0;
+}
+
+int
+posix_acl_load(
+	void *inode,
+	const char *name,
+	void *acl)
+{
+	(void)inode;
+	(void)name;
+	(void)acl;
+	return 62;
+}
+
+int
+posix_acl_store(
+	void *inode,
+	const char *name,
+	const void *acl)
+{
+	(void)inode;
+	(void)name;
+	(void)acl;
+	return 21;
+}
+
+int
+fat_file_set_format_claim(
+	void *file,
+	void *claim)
+{
+	(void)file;
+	(void)claim;
+	return 21;
+}
+
+void
+slow_report_begin(
+	void *report,
+	const char *what)
+{
+	(void)report;
+	(void)what;
+}
+
+void
+slow_report_note(
+	void *report,
+	const char *msg)
+{
+	(void)report;
+	(void)msg;
+}
+
+void
+slow_report_end(
+	void *report)
+{
+	(void)report;
+}
+
+void
+shutdown_limit_begin(
+	uint64_t limit_ms)
+{
+	(void)limit_ms;
+}
+
+void
+shutdown_limit_volume(
+	struct mount *mountp)
+{
+	(void)mountp;
+}
+
+int
+shutdown_limit_failed(
+	const struct mount *mountp)
+{
+	(void)mountp;
+	return 0;
+}
+
+int
+shutdown_limit_settle(
+	struct mount *mountp,
+	int error)
+{
+	(void)mountp;
+	return error;
+}
+
+int
+shutdown_limit_gave_up(
+	const struct mount *mountp)
+{
+	(void)mountp;
+	return 0;
+}
+
+void
+shutdown_limit_tell(
+	struct mount *mountp)
+{
+	(void)mountp;
+}
+#endif
+
+struct stub_thread_wrap {
+	pthread_t thread;
+};
+
+struct stub_barrier_wrap {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	unsigned target;
+	unsigned arrived;
+	unsigned phase;
+};
+
+int
+userfs_stub_thread_create(
+	void **handle_out,
+	void *(*fn)(void *),
+	void *arg)
+{
+	struct stub_thread_wrap *wrap;
+
+	wrap = (struct stub_thread_wrap *)calloc(1U, sizeof(*wrap));
+	if (wrap == NULL)
+		return ENOMEM;
+	if (pthread_create(&wrap->thread, NULL, fn, arg) != 0) {
+		free(wrap);
+		return ENOMEM;
+	}
+	*handle_out = wrap;
+	return 0;
+}
+
+void
+userfs_stub_thread_join(
+	void *handle)
+{
+	struct stub_thread_wrap *wrap;
+
+	if (handle == NULL)
+		return;
+	wrap = (struct stub_thread_wrap *)handle;
+	(void)pthread_join(wrap->thread, NULL);
+	free(wrap);
+}
+
+void
+userfs_stub_barrier_init(
+	void **handle_out,
+	unsigned count)
+{
+	struct stub_barrier_wrap *bar;
+
+	bar = (struct stub_barrier_wrap *)calloc(1U, sizeof(*bar));
+	if (bar == NULL)
+		abort();
+	(void)pthread_mutex_init(&bar->mutex, NULL);
+	(void)pthread_cond_init(&bar->cond, NULL);
+	bar->target = count;
+	*handle_out = bar;
+}
+
+void
+userfs_stub_barrier_wait(
+	void *handle)
+{
+	struct stub_barrier_wrap *bar;
+	unsigned phase;
+
+	bar = (struct stub_barrier_wrap *)handle;
+	(void)pthread_mutex_lock(&bar->mutex);
+	phase = bar->phase;
+	bar->arrived++;
+	if (bar->arrived == bar->target) {
+		bar->arrived = 0U;
+		bar->phase++;
+		(void)pthread_cond_broadcast(&bar->cond);
+	} else {
+		while (bar->phase == phase)
+			(void)pthread_cond_wait(&bar->cond, &bar->mutex);
+	}
+	(void)pthread_mutex_unlock(&bar->mutex);
+}
+
+void
+userfs_stub_barrier_destroy(
+	void *handle)
+{
+	struct stub_barrier_wrap *bar;
+
+	if (handle == NULL)
+		return;
+	bar = (struct stub_barrier_wrap *)handle;
+	(void)pthread_cond_destroy(&bar->cond);
+	(void)pthread_mutex_destroy(&bar->mutex);
+	free(bar);
+}
+
+void
+userfs_stub_printf(
+	const char *fmt,
+	...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vprintf(fmt, ap);
+	va_end(ap);
+}
+
+void
+userfs_stub_abort(void)
+{
+	abort();
 }
 
 void

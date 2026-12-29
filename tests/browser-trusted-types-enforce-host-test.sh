@@ -3,10 +3,11 @@
 # require-trusted-types-for 'script' keeps a plain string out of the sinks that
 # make HTML (innerHTML, outerHTML, insertAdjacentHTML, setHTMLUnsafe, a shadow
 # root's, createContextualFragment, document.write, DOMParser, parseHTMLUnsafe
-# and execCommand's insertHTML) and of code (eval, the Function constructors,
-# a timer's string and a Worker's URL): trusted values, the default policy,
-# report-only policies, a script-src beside it, a frame, meta and the
-# directive's forms.  A local
+# and execCommand's insertHTML), of code (eval, the Function constructors, a
+# timer's string and a Worker's URL) and of the attributes and properties that
+# take them (event handlers, srcdoc, a script's, an embed's and an object's
+# URL, and a script's text and javascript: URLs): trusted values, the default policy, report-only policies, a script-src
+# beside it, a frame, meta and the directive's forms.  A local
 # server on 127.0.0.1 gives the pages with their policy headers.  Each page
 # prints "TT <name> = <value>" lines and "TT DONE"; the lines are compared with
 # the ones written here.
@@ -1256,6 +1257,1118 @@ TT violations = 0
 TT DONE
 WANT
 
+cat > "$work/attr.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x, createScriptURL: x => x});
+const S = 'http://www.w3.org/2000/svg', X = 'http://www.w3.org/1999/xlink', H = 'http://www.w3.org/1999/xhtml', M = 'http://www.w3.org/1998/Math/MathML';
+const h = a.createHTML('h'), s = a.createScript('s'), u = a.createScriptURL('u');
+const E = (n, ns) => ns === undefined ? document.createElement(n) : document.createElementNS(ns, n);
+const A = (e, n) => JSON.stringify(e.getAttribute(n));
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+function pair(n, make, attr, good, bad) {
+	T(n + ' text', () => { let e = make(); return J(() => e.setAttribute(attr, 'x')) + ' ' + A(e, attr); });
+	T(n + ' value', () => { let e = make(); return J(() => e.setAttribute(attr, good)) + ' ' + A(e, attr); });
+	T(n + ' wrong', () => { let e = make(); return J(() => e.setAttribute(attr, bad)) + ' ' + A(e, attr); });
+}
+pair('iframe srcdoc', () => E('iframe'), 'srcdoc', h, u);
+pair('iframe SRCDOC', () => E('iframe'), 'SrcDoc', h, u);
+pair('script src', () => E('script'), 'src', u, h);
+pair('embed src', () => E('embed'), 'src', u, h);
+pair('object data', () => E('object'), 'data', u, h);
+pair('object codebase', () => E('object'), 'codebase', u, h);
+pair('div onclick', () => E('div'), 'onclick', s, h);
+pair('svg script href', () => E('script', S), 'href', u, h);
+pair('svg onload', () => E('svg', S), 'onload', s, h);
+pair('math onclick', () => E('mi', M), 'onclick', s, h);
+pair('other onclick', () => E('x', 'urn:x'), 'onclick', s, h);
+pair('iframe src', () => E('iframe'), 'title', u, h);
+pair('img src', () => E('img'), 'src', u, h);
+pair('div onfoo', () => E('div'), 'onfoo', s, h);
+pair('a href', () => E('a'), 'href', u, h);
+T('null', () => { let e = E('iframe'); return J(() => e.setAttribute('srcdoc', null)); });
+T('bad name', () => { let e = E('iframe'); return J(() => e.setAttribute('', 'x')); });
+T('same text', () => { d.innerHTML = a.createHTML('<iframe srcdoc=q></iframe>'); return J(() => d.firstChild.setAttribute('srcdoc', 'q')); });
+T('ns text', () => { let e = E('script'); return J(() => e.setAttributeNS(null, 'src', 'x')) + ' ' + J(() => e.setAttributeNS('', 'src', u)) + A(e, 'src'); });
+T('ns other', () => { let e = E('script'); return J(() => e.setAttributeNS('urn:x', 'src', 'x')); });
+T('ns xlink', () => { let e = E('script', S); return J(() => e.setAttributeNS(X, 'xlink:href', 'x')) + ' ' + J(() => e.setAttributeNS(X, 'xlink:href', u)); });
+T('ns xlink html', () => { let e = E('script'); return J(() => e.setAttributeNS(X, 'xlink:href', 'x')); });
+T('ns prefix', () => { let e = E('div'); return J(() => e.setAttributeNS('urn:x', 'p:onclick', 'x')); });
+T('ns none onclick', () => { let e = E('div'); return J(() => e.setAttributeNS(null, 'onclick', 'x')); });
+T('toggle', () => { let e = E('iframe'); return J(() => e.toggleAttribute('srcdoc')) + A(e, 'srcdoc') + J(() => e.toggleAttribute('srcdoc')) + J(() => E('div').toggleAttribute('onclick', true)); });
+T('node', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'x'; return J(() => e.setAttributeNode(n)) + A(e, 'srcdoc') + (n.ownerElement === null); });
+T('node ns', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'x'; return J(() => e.setAttributeNodeNS(n)); });
+T('named item', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'x'; return J(() => e.attributes.setNamedItem(n)); });
+T('named item ns', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'x'; return J(() => e.attributes.setNamedItemNS(n)); });
+T('node plain', () => { let e = E('iframe'), n = document.createAttribute('title'); n.value = 'x'; return J(() => e.setAttributeNode(n)); });
+T('node used', () => { let e = E('div'), f = E('iframe'); f.setAttribute('srcdoc', h); return J(() => E('iframe').setAttributeNode(f.getAttributeNode('srcdoc'))).split(':')[0]; });
+function attrOf() { let e = E('iframe'); e.setAttribute('srcdoc', h); return e.getAttributeNode('srcdoc'); }
+T('attr value', () => { let n = attrOf(); return J(() => { n.value = 'x'; }) + n.value; });
+T('attr value trusted', () => { let n = attrOf(); return J(() => { n.value = a.createHTML('y'); }) + n.value; });
+T('attr nodeValue', () => { let n = attrOf(); return J(() => { n.nodeValue = 'x'; }) + n.value; });
+T('attr nodeValue trusted', () => { let n = attrOf(); return J(() => { n.nodeValue = a.createHTML('y'); }) + n.value; });
+T('attr textContent', () => { let n = attrOf(); return J(() => { n.textContent = 'x'; }) + n.value; });
+T('attr textContent trusted', () => { let n = attrOf(); return J(() => { n.textContent = a.createHTML('y'); }) + n.value; });
+T('attr nodeValue null', () => { let n = attrOf(); return J(() => { n.nodeValue = null; }) + n.value; });
+T('attr loose', () => { let n = document.createAttribute('srcdoc'); return J(() => { n.value = 'x'; }); });
+function prop(n, make, name, good, bad) {
+	T(n + ' prop text', () => { let e = make(); return J(() => { e[name] = 'x'; }) + ' ' + A(e, name.toLowerCase()); });
+	T(n + ' prop value', () => { let e = make(); return J(() => { e[name] = good; }) + ' ' + A(e, name.toLowerCase()); });
+	T(n + ' prop wrong', () => { let e = make(); return J(() => { e[name] = bad; }) + ' ' + A(e, name.toLowerCase()); });
+}
+prop('iframe srcdoc', () => E('iframe'), 'srcdoc', h, u);
+prop('script src', () => E('script'), 'src', u, h);
+prop('embed src', () => E('embed'), 'src', u, h);
+prop('object data', () => E('object'), 'data', u, h);
+prop('object codeBase', () => E('object'), 'codeBase', u, h);
+prop('img src', () => E('img'), 'src', u, h);
+T('onclick function', () => { let e = E('div'); return J(() => { e.onclick = () => 1; }); });
+T('onclick text', () => { let e = E('div'); return J(() => { e.onclick = 'x'; }) + e.onclick; });
+T('clone', () => { let e = E('iframe'); e.setAttribute('srcdoc', h); return A(e.cloneNode(), 'srcdoc'); });
+T('remove', () => { let e = E('iframe'); e.setAttribute('srcdoc', h); e.removeAttribute('srcdoc'); return A(e, 'srcdoc'); });
+T('dataset', () => { let e = E('div'); e.dataset.x = 'x'; e.className = 'c'; e.id = 'i'; return e.outerHTML; });
+done();
+</script>
+HTML
+cat > "$work/attr.want" <<'WANT'
+TT iframe srcdoc text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. null (string)
+TT iframe srcdoc value = ok "h" (string)
+TT iframe srcdoc wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. null (string)
+TT iframe SRCDOC text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. null (string)
+TT iframe SRCDOC value = ok "h" (string)
+TT iframe SRCDOC wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. null (string)
+TT script src text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT script src value = ok "u" (string)
+TT script src wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT embed src text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT embed src value = ok "u" (string)
+TT embed src wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object data text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object data value = ok "u" (string)
+TT object data wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object codebase text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object codebase value = ok "u" (string)
+TT object codebase wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT div onclick text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT div onclick value = ok "s" (string)
+TT div onclick wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT svg script href text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT svg script href value = ok "u" (string)
+TT svg script href wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScriptURL' assignment. null (string)
+TT svg onload text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT svg onload value = ok "s" (string)
+TT svg onload wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT math onclick text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT math onclick value = ok "s" (string)
+TT math onclick wrong = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedScript' assignment. null (string)
+TT other onclick text = ok "x" (string)
+TT other onclick value = ok "s" (string)
+TT other onclick wrong = ok "h" (string)
+TT iframe src text = ok "x" (string)
+TT iframe src value = ok "u" (string)
+TT iframe src wrong = ok "h" (string)
+TT img src text = ok "x" (string)
+TT img src value = ok "u" (string)
+TT img src wrong = ok "h" (string)
+TT div onfoo text = ok "x" (string)
+TT div onfoo value = ok "s" (string)
+TT div onfoo wrong = ok "h" (string)
+TT a href text = ok "x" (string)
+TT a href value = ok "u" (string)
+TT a href wrong = ok "h" (string)
+TT null = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. (string)
+TT bad name = InvalidCharacterError: Failed to execute 'setAttribute' on 'Element': '' is not a valid attribute name. (string)
+TT same text = TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment. (string)
+TT ns text = TypeError: Failed to execute 'setAttributeNS' on 'Element': This document requires 'TrustedScriptURL' assignment. ok"u" (string)
+TT ns other = ok (string)
+TT ns xlink = TypeError: Failed to execute 'setAttributeNS' on 'Element': This document requires 'TrustedScriptURL' assignment. ok (string)
+TT ns xlink html = ok (string)
+TT ns prefix = ok (string)
+TT ns none onclick = TypeError: Failed to execute 'setAttributeNS' on 'Element': This document requires 'TrustedScript' assignment. (string)
+TT toggle = ok""okok (string)
+TT node = TypeError: Failed to execute 'setAttributeNode' on 'Element': This document requires 'TrustedHTML' assignment.nulltrue (string)
+TT node ns = TypeError: Failed to execute 'setAttributeNodeNS' on 'Element': This document requires 'TrustedHTML' assignment. (string)
+TT named item = TypeError: Failed to execute 'setNamedItem' on 'NamedNodeMap': This document requires 'TrustedHTML' assignment. (string)
+TT named item ns = TypeError: Failed to execute 'setNamedItemNS' on 'NamedNodeMap': This document requires 'TrustedHTML' assignment. (string)
+TT node plain = ok (string)
+TT node used = TypeError (string)
+TT attr value = TypeError: Failed to set the 'value' property on 'Attr': This document requires 'TrustedHTML' assignment.h (string)
+TT attr value trusted = TypeError: Failed to set the 'value' property on 'Attr': This document requires 'TrustedHTML' assignment.h (string)
+TT attr nodeValue = TypeError: Failed to set the 'nodeValue' property on 'Node': This document requires 'TrustedHTML' assignment.h (string)
+TT attr nodeValue trusted = TypeError: Failed to set the 'nodeValue' property on 'Node': This document requires 'TrustedHTML' assignment.h (string)
+TT attr textContent = TypeError: Failed to set the 'textContent' property on 'Node': This document requires 'TrustedHTML' assignment.h (string)
+TT attr textContent trusted = TypeError: Failed to set the 'textContent' property on 'Node': This document requires 'TrustedHTML' assignment.h (string)
+TT attr nodeValue null = TypeError: Failed to set the 'nodeValue' property on 'Node': This document requires 'TrustedHTML' assignment.h (string)
+TT attr loose = ok (string)
+TT iframe srcdoc prop text = TypeError: Failed to set the 'srcdoc' property on 'HTMLIFrameElement': This document requires 'TrustedHTML' assignment. null (string)
+TT iframe srcdoc prop value = ok "h" (string)
+TT iframe srcdoc prop wrong = TypeError: Failed to set the 'srcdoc' property on 'HTMLIFrameElement': This document requires 'TrustedHTML' assignment. null (string)
+TT script src prop text = TypeError: Failed to set the 'src' property on 'HTMLScriptElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT script src prop value = ok "u" (string)
+TT script src prop wrong = TypeError: Failed to set the 'src' property on 'HTMLScriptElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT embed src prop text = TypeError: Failed to set the 'src' property on 'HTMLEmbedElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT embed src prop value = ok "u" (string)
+TT embed src prop wrong = TypeError: Failed to set the 'src' property on 'HTMLEmbedElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object data prop text = TypeError: Failed to set the 'data' property on 'HTMLObjectElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object data prop value = ok "u" (string)
+TT object data prop wrong = TypeError: Failed to set the 'data' property on 'HTMLObjectElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object codeBase prop text = TypeError: Failed to set the 'codeBase' property on 'HTMLObjectElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT object codeBase prop value = ok "u" (string)
+TT object codeBase prop wrong = TypeError: Failed to set the 'codeBase' property on 'HTMLObjectElement': This document requires 'TrustedScriptURL' assignment. null (string)
+TT img src prop text = ok "x" (string)
+TT img src prop value = ok "u" (string)
+TT img src prop wrong = ok "h" (string)
+TT onclick function = ok (string)
+TT onclick text = oknull (string)
+TT clone = "h" (string)
+TT remove = null (string)
+TT dataset = <div data-x="x" class="c" id="i"></div> (string)
+TT violations = 47
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codebase|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codebase|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onload|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onload|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|q|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|h|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codeBase|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codeBase|h|enforce
+TT DONE
+WANT
+
+cp "$work/attr.html" "$work/attr-off.html"
+cat > "$work/attr-off.want" <<'WANT'
+TT iframe srcdoc text = ok "x" (string)
+TT iframe srcdoc value = ok "h" (string)
+TT iframe srcdoc wrong = ok "u" (string)
+TT iframe SRCDOC text = ok "x" (string)
+TT iframe SRCDOC value = ok "h" (string)
+TT iframe SRCDOC wrong = ok "u" (string)
+TT script src text = ok "x" (string)
+TT script src value = ok "u" (string)
+TT script src wrong = ok "h" (string)
+TT embed src text = ok "x" (string)
+TT embed src value = ok "u" (string)
+TT embed src wrong = ok "h" (string)
+TT object data text = ok "x" (string)
+TT object data value = ok "u" (string)
+TT object data wrong = ok "h" (string)
+TT object codebase text = ok "x" (string)
+TT object codebase value = ok "u" (string)
+TT object codebase wrong = ok "h" (string)
+TT div onclick text = ok "x" (string)
+TT div onclick value = ok "s" (string)
+TT div onclick wrong = ok "h" (string)
+TT svg script href text = ok "x" (string)
+TT svg script href value = ok "u" (string)
+TT svg script href wrong = ok "h" (string)
+TT svg onload text = ok "x" (string)
+TT svg onload value = ok "s" (string)
+TT svg onload wrong = ok "h" (string)
+TT math onclick text = ok "x" (string)
+TT math onclick value = ok "s" (string)
+TT math onclick wrong = ok "h" (string)
+TT other onclick text = ok "x" (string)
+TT other onclick value = ok "s" (string)
+TT other onclick wrong = ok "h" (string)
+TT iframe src text = ok "x" (string)
+TT iframe src value = ok "u" (string)
+TT iframe src wrong = ok "h" (string)
+TT img src text = ok "x" (string)
+TT img src value = ok "u" (string)
+TT img src wrong = ok "h" (string)
+TT div onfoo text = ok "x" (string)
+TT div onfoo value = ok "s" (string)
+TT div onfoo wrong = ok "h" (string)
+TT a href text = ok "x" (string)
+TT a href value = ok "u" (string)
+TT a href wrong = ok "h" (string)
+TT null = ok (string)
+TT bad name = InvalidCharacterError: Failed to execute 'setAttribute' on 'Element': '' is not a valid attribute name. (string)
+TT same text = ok (string)
+TT ns text = ok ok"u" (string)
+TT ns other = ok (string)
+TT ns xlink = ok ok (string)
+TT ns xlink html = ok (string)
+TT ns prefix = ok (string)
+TT ns none onclick = ok (string)
+TT toggle = ok""okok (string)
+TT node = ok"x"false (string)
+TT node ns = ok (string)
+TT named item = ok (string)
+TT named item ns = ok (string)
+TT node plain = ok (string)
+TT node used = InUseAttributeError (string)
+TT attr value = okx (string)
+TT attr value trusted = oky (string)
+TT attr nodeValue = okx (string)
+TT attr nodeValue trusted = oky (string)
+TT attr textContent = okx (string)
+TT attr textContent trusted = oky (string)
+TT attr nodeValue null = ok (string)
+TT attr loose = ok (string)
+TT iframe srcdoc prop text = ok "x" (string)
+TT iframe srcdoc prop value = ok "h" (string)
+TT iframe srcdoc prop wrong = ok "u" (string)
+TT script src prop text = ok "x" (string)
+TT script src prop value = ok "u" (string)
+TT script src prop wrong = ok "h" (string)
+TT embed src prop text = ok "x" (string)
+TT embed src prop value = ok "u" (string)
+TT embed src prop wrong = ok "h" (string)
+TT object data prop text = ok "x" (string)
+TT object data prop value = ok "u" (string)
+TT object data prop wrong = ok "h" (string)
+TT object codeBase prop text = ok "x" (string)
+TT object codeBase prop value = ok "u" (string)
+TT object codeBase prop wrong = ok "h" (string)
+TT img src prop text = ok "x" (string)
+TT img src prop value = ok "u" (string)
+TT img src prop wrong = ok "h" (string)
+TT onclick function = ok (string)
+TT onclick text = oknull (string)
+TT clone = "h" (string)
+TT remove = null (string)
+TT dataset = <div data-x="x" class="c" id="i"></div> (string)
+TT violations = 0
+TT DONE
+WANT
+
+cp "$work/attr.html" "$work/attr-report.html"
+cat > "$work/attr-report.want" <<'WANT'
+TT iframe srcdoc text = ok "x" (string)
+TT iframe srcdoc value = ok "h" (string)
+TT iframe srcdoc wrong = ok "u" (string)
+TT iframe SRCDOC text = ok "x" (string)
+TT iframe SRCDOC value = ok "h" (string)
+TT iframe SRCDOC wrong = ok "u" (string)
+TT script src text = ok "x" (string)
+TT script src value = ok "u" (string)
+TT script src wrong = ok "h" (string)
+TT embed src text = ok "x" (string)
+TT embed src value = ok "u" (string)
+TT embed src wrong = ok "h" (string)
+TT object data text = ok "x" (string)
+TT object data value = ok "u" (string)
+TT object data wrong = ok "h" (string)
+TT object codebase text = ok "x" (string)
+TT object codebase value = ok "u" (string)
+TT object codebase wrong = ok "h" (string)
+TT div onclick text = ok "x" (string)
+TT div onclick value = ok "s" (string)
+TT div onclick wrong = ok "h" (string)
+TT svg script href text = ok "x" (string)
+TT svg script href value = ok "u" (string)
+TT svg script href wrong = ok "h" (string)
+TT svg onload text = ok "x" (string)
+TT svg onload value = ok "s" (string)
+TT svg onload wrong = ok "h" (string)
+TT math onclick text = ok "x" (string)
+TT math onclick value = ok "s" (string)
+TT math onclick wrong = ok "h" (string)
+TT other onclick text = ok "x" (string)
+TT other onclick value = ok "s" (string)
+TT other onclick wrong = ok "h" (string)
+TT iframe src text = ok "x" (string)
+TT iframe src value = ok "u" (string)
+TT iframe src wrong = ok "h" (string)
+TT img src text = ok "x" (string)
+TT img src value = ok "u" (string)
+TT img src wrong = ok "h" (string)
+TT div onfoo text = ok "x" (string)
+TT div onfoo value = ok "s" (string)
+TT div onfoo wrong = ok "h" (string)
+TT a href text = ok "x" (string)
+TT a href value = ok "u" (string)
+TT a href wrong = ok "h" (string)
+TT null = ok (string)
+TT bad name = InvalidCharacterError: Failed to execute 'setAttribute' on 'Element': '' is not a valid attribute name. (string)
+TT same text = ok (string)
+TT ns text = ok ok"u" (string)
+TT ns other = ok (string)
+TT ns xlink = ok ok (string)
+TT ns xlink html = ok (string)
+TT ns prefix = ok (string)
+TT ns none onclick = ok (string)
+TT toggle = ok""okok (string)
+TT node = ok"x"false (string)
+TT node ns = ok (string)
+TT named item = ok (string)
+TT named item ns = ok (string)
+TT node plain = ok (string)
+TT node used = InUseAttributeError (string)
+TT attr value = okx (string)
+TT attr value trusted = oky (string)
+TT attr nodeValue = okx (string)
+TT attr nodeValue trusted = oky (string)
+TT attr textContent = okx (string)
+TT attr textContent trusted = oky (string)
+TT attr nodeValue null = ok (string)
+TT attr loose = ok (string)
+TT iframe srcdoc prop text = ok "x" (string)
+TT iframe srcdoc prop value = ok "h" (string)
+TT iframe srcdoc prop wrong = ok "u" (string)
+TT script src prop text = ok "x" (string)
+TT script src prop value = ok "u" (string)
+TT script src prop wrong = ok "h" (string)
+TT embed src prop text = ok "x" (string)
+TT embed src prop value = ok "u" (string)
+TT embed src prop wrong = ok "h" (string)
+TT object data prop text = ok "x" (string)
+TT object data prop value = ok "u" (string)
+TT object data prop wrong = ok "h" (string)
+TT object codeBase prop text = ok "x" (string)
+TT object codeBase prop value = ok "u" (string)
+TT object codeBase prop wrong = ok "h" (string)
+TT img src prop text = ok "x" (string)
+TT img src prop value = ok "u" (string)
+TT img src prop wrong = ok "h" (string)
+TT onclick function = ok (string)
+TT onclick text = oknull (string)
+TT clone = "h" (string)
+TT remove = null (string)
+TT dataset = <div data-x="x" class="c" id="i"></div> (string)
+TT violations = 47
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codebase|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codebase|h|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|h|report
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|x|report
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|h|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onload|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onload|h|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|q|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|report
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement href|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Element onclick|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|y|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|u|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLEmbedElement src|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement data|h|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codeBase|x|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLObjectElement codeBase|h|report
+TT DONE
+WANT
+
+cat > "$work/attr-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes;
+let act = null;
+function call(x, y, z) { P('called', [x, y, z]); if (act) { let g = act; act = null; g(); } if (x === 'null') return null; return x.toUpperCase(); }
+const E = (n, ns) => ns ? document.createElementNS(ns, n) : document.createElement(n);
+const S = 'http://www.w3.org/2000/svg';
+t.createPolicy('default', {createHTML: call, createScript: call, createScriptURL: call});
+T('set', () => { let e = E('iframe'); e.setAttribute('srcdoc', 'q'); return e.getAttribute('srcdoc'); });
+T('set case', () => { let e = E('iframe'); e.setAttribute('SRCDOC', 'q'); return e.getAttribute('srcdoc'); });
+T('set null', () => { let e = E('iframe'); e.setAttribute('srcdoc', 'null'); });
+T('ns', () => { let e = E('script'); e.setAttributeNS(null, 'src', 'q'); return e.getAttribute('src'); });
+T('ns null', () => { let e = E('script'); e.setAttributeNS(null, 'src', 'null'); });
+T('xlink', () => { let e = E('script', S); e.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'q'); return e.getAttribute('xlink:href'); });
+T('onclick', () => { let e = E('div'); e.setAttribute('onclick', 'q'); return e.getAttribute('onclick'); });
+T('toggle', () => { let e = E('iframe'); e.toggleAttribute('srcdoc'); return e.getAttribute('srcdoc'); });
+T('node', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'q'; e.setAttributeNode(n); return e.getAttribute('srcdoc') + n.value; });
+T('named', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'q'; e.attributes.setNamedItem(n); return e.getAttribute('srcdoc') + n.value; });
+T('node null', () => { let e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'null'; e.setAttributeNode(n); });
+function attrOf() { let e = E('iframe'); e.setAttribute('srcdoc', 'z'); return e.getAttributeNode('srcdoc'); }
+T('value', () => { let n = attrOf(); n.value = 'q'; return n.value; });
+T('value null', () => { let n = attrOf(); n.value = 'null'; });
+T('nodeValue', () => { let n = attrOf(); n.nodeValue = 'q'; return n.value; });
+T('nodeValue null', () => { let n = attrOf(); n.nodeValue = 'null'; });
+T('textContent', () => { let n = attrOf(); n.textContent = 'q'; return n.value; });
+T('textContent null', () => { let n = attrOf(); n.textContent = 'null'; });
+T('srcdoc', () => { let e = E('iframe'); e.srcdoc = 'q'; return e.getAttribute('srcdoc'); });
+T('srcdoc null', () => { let e = E('iframe'); e.srcdoc = 'null'; });
+T('script src', () => { let e = E('script'); e.src = 'q'; return e.getAttribute('src'); });
+T('embed src', () => { let e = E('embed'); e.src = 'q'; return e.getAttribute('src'); });
+T('object data', () => { let e = E('object'); e.data = 'q'; return e.getAttribute('data'); });
+T('object codeBase', () => { let e = E('object'); e.codeBase = 'q'; return e.getAttribute('codebase'); });
+T('moved', () => { let r = 'ok', e = E('iframe'), n = document.createAttribute('srcdoc'); n.value = 'q'; act = () => { E('iframe').setAttributeNode(n); }; try { e.setAttributeNode(n); } catch (x) { r = x.name; } return r; });
+T('gone', () => { let n = attrOf(), e = n.ownerElement; act = () => { e.removeAttribute('srcdoc'); }; n.value = 'q'; return n.value + e.getAttribute('srcdoc'); });
+T('nested', () => { let e = E('iframe'); act = () => { e.setAttribute('srcdoc', 'in'); }; e.setAttribute('srcdoc', 'out'); return e.getAttribute('srcdoc'); });
+T('observed', () => { let e = E('iframe'), o = new MutationObserver(() => 1); o.observe(e, {attributes: true, attributeOldValue: true}); act = () => { e.setAttribute('srcdoc', 'in'); }; e.setAttribute('srcdoc', 'out'); return o.takeRecords().map(r => r.oldValue).join(); });
+done();
+</script>
+HTML
+cat > "$work/attr-default.want" <<'WANT'
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT set = Q (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT set case = Q (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT set null = THROW TypeError: Failed to execute 'setAttribute' on 'Element': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLScriptElement src
+TT ns = Q (string)
+TT called = [object Array]null,TrustedScriptURL,HTMLScriptElement src
+TT ns null = THROW TypeError: Failed to execute 'setAttributeNS' on 'Element': This document requires 'TrustedScriptURL' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]q,TrustedScriptURL,SVGScriptElement href
+TT xlink = Q (string)
+TT called = [object Array]q,TrustedScript,Element onclick
+TT onclick = Q (string)
+TT toggle =  (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT node = QQ (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT named = QQ (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT node null = THROW TypeError: Failed to execute 'setAttributeNode' on 'Element': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT value = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT value null = THROW TypeError: Failed to set the 'value' property on 'Attr': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT nodeValue = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT nodeValue null = THROW TypeError: Failed to set the 'nodeValue' property on 'Node': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT textContent = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT textContent null = THROW TypeError: Failed to set the 'textContent' property on 'Node': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT srcdoc = Q (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT srcdoc null = THROW TypeError: Failed to set the 'srcdoc' property on 'HTMLIFrameElement': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLScriptElement src
+TT script src = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLEmbedElement src
+TT embed src = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLObjectElement data
+TT object data = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLObjectElement codeBase
+TT object codeBase = Q (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT moved = InUseAttributeError (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT gone = Qnull (string)
+TT called = [object Array]out,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]in,TrustedHTML,HTMLIFrameElement srcdoc
+TT nested = OUT (string)
+TT called = [object Array]out,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]in,TrustedHTML,HTMLIFrameElement srcdoc
+TT observed = ,IN (string)
+TT violations = 7
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|enforce
+TT DONE
+WANT
+
+cp "$work/attr-default.html" "$work/attr-default-report.html"
+cat > "$work/attr-default-report.want" <<'WANT'
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT set = Q (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT set case = Q (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT set null = undefined (undefined)
+TT called = [object Array]q,TrustedScriptURL,HTMLScriptElement src
+TT ns = Q (string)
+TT called = [object Array]null,TrustedScriptURL,HTMLScriptElement src
+TT ns null = undefined (undefined)
+TT called = [object Array]q,TrustedScriptURL,SVGScriptElement href
+TT xlink = Q (string)
+TT called = [object Array]q,TrustedScript,Element onclick
+TT onclick = Q (string)
+TT toggle =  (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT node = QQ (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT named = QQ (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT node null = undefined (undefined)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT value = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT value null = undefined (undefined)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT nodeValue = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT nodeValue null = undefined (undefined)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT textContent = Q (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT textContent null = undefined (undefined)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT srcdoc = Q (string)
+TT called = [object Array]null,TrustedHTML,HTMLIFrameElement srcdoc
+TT srcdoc null = undefined (undefined)
+TT called = [object Array]q,TrustedScriptURL,HTMLScriptElement src
+TT script src = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLEmbedElement src
+TT embed src = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLObjectElement data
+TT object data = Q (string)
+TT called = [object Array]q,TrustedScriptURL,HTMLObjectElement codeBase
+TT object codeBase = Q (string)
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT moved = InUseAttributeError (string)
+TT called = [object Array]z,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]q,TrustedHTML,HTMLIFrameElement srcdoc
+TT gone = Qnull (string)
+TT called = [object Array]out,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]in,TrustedHTML,HTMLIFrameElement srcdoc
+TT nested = OUT (string)
+TT called = [object Array]out,TrustedHTML,HTMLIFrameElement srcdoc
+TT called = [object Array]in,TrustedHTML,HTMLIFrameElement srcdoc
+TT observed = ,IN (string)
+TT violations = 7
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement src|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLIFrameElement srcdoc|null|report
+TT DONE
+WANT
+
+cat > "$work/set.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x});
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const S = 'http://www.w3.org/2000/svg', D = (C, n) => Object.getOwnPropertyDescriptor(C.prototype, n).set;
+const N = s => ' ' + s.childNodes.length + ' ' + JSON.stringify(s.text === undefined ? s.textContent : s.text);
+for (const p of ['text', 'textContent', 'innerText']) {
+  const go = (n, v) => T(p + ' ' + n, () => { let s = document.createElement('script'); s.append('old'); return J(() => { s[p] = v; }) + N(s); });
+  go('string', 'x1');
+  go('value', a.createScript('x2'));
+  go('other value', a.createHTML('x3'));
+  go('null', null);
+  go('undefined', undefined);
+  go('empty', '');
+  go('empty value', a.createScript(''));
+  go('object', { toString() { return 'x4'; } });
+  go('throwing', { toString() { throw new RangeError('mine'); } });
+}
+T('inner lines', () => { let s = document.createElement('script'); return J(() => { s.innerText = a.createScript('1\n2'); }) + N(s); });
+T('svg textContent', () => { let s = document.createElementNS(S, 'script'); return J(() => { s.textContent = 'y'; }) + N(s); });
+T('unknown textContent', () => { let s = document.createElementNS('urn:x', 'script'); return J(() => { s.textContent = 'y'; }) + N(s); });
+T('style textContent', () => { let s = document.createElement('style'); return J(() => { s.textContent = 'y'; }) + N(s); });
+T('nodeValue', () => { let s = document.createElement('script'); s.append('y'); return J(() => { s.nodeValue = 'z'; s.firstChild.nodeValue = 'z'; s.firstChild.textContent = 'w'; }) + N(s); });
+T('text of a div', () => J(() => D(HTMLScriptElement, 'text').call(d, 'x')));
+T('another document', () => { let s = document.implementation.createHTMLDocument('').createElement('script'); return J(() => { s.text = 'y'; }) + N(s); });
+T('replaceChildren', () => { let s = document.createElement('script'); return J(() => s.replaceChildren('y')) + N(s); });
+done();
+</script>
+HTML
+cat > "$work/set.want" <<'WANT'
+TT text string = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text value = ok 1 "x2" (string)
+TT text other value = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text null = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text undefined = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text empty = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text empty value = ok 0 "" (string)
+TT text object = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT text throwing = RangeError: mine 1 "old" (string)
+TT textContent string = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent value = ok 1 "x2" (string)
+TT textContent other value = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent null = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent undefined = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent empty = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent empty value = ok 0 "" (string)
+TT textContent object = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT textContent throwing = RangeError: mine 1 "old" (string)
+TT innerText string = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText value = ok 1 "x2" (string)
+TT innerText other value = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText null = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText undefined = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText empty = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText empty value = ok 0 "" (string)
+TT innerText object = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 1 "old" (string)
+TT innerText throwing = RangeError: mine 1 "old" (string)
+TT inner lines = ok 3 "12" (string)
+TT svg textContent = ok 1 "y" (string)
+TT unknown textContent = ok 1 "y" (string)
+TT style textContent = ok 1 "y" (string)
+TT nodeValue = ok 1 "w" (string)
+TT text of a div = TypeError: Illegal invocation (string)
+TT another document = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT replaceChildren = ok 1 "y" (string)
+TT violations = 19
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x3|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|undefined|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x4|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x3|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x4|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x3|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|undefined|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x4|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|y|enforce
+TT DONE
+WANT
+
+cp "$work/set.html" "$work/set-off.html"
+cat > "$work/set-off.want" <<'WANT'
+TT text string = ok 1 "x1" (string)
+TT text value = ok 1 "x2" (string)
+TT text other value = ok 1 "x3" (string)
+TT text null = ok 1 "null" (string)
+TT text undefined = ok 1 "undefined" (string)
+TT text empty = ok 0 "" (string)
+TT text empty value = ok 0 "" (string)
+TT text object = ok 1 "x4" (string)
+TT text throwing = RangeError: mine 1 "old" (string)
+TT textContent string = ok 1 "x1" (string)
+TT textContent value = ok 1 "x2" (string)
+TT textContent other value = ok 1 "x3" (string)
+TT textContent null = ok 0 "" (string)
+TT textContent undefined = ok 0 "" (string)
+TT textContent empty = ok 0 "" (string)
+TT textContent empty value = ok 0 "" (string)
+TT textContent object = ok 1 "x4" (string)
+TT textContent throwing = RangeError: mine 1 "old" (string)
+TT innerText string = ok 1 "x1" (string)
+TT innerText value = ok 1 "x2" (string)
+TT innerText other value = ok 1 "x3" (string)
+TT innerText null = ok 0 "" (string)
+TT innerText undefined = ok 1 "undefined" (string)
+TT innerText empty = ok 0 "" (string)
+TT innerText empty value = ok 0 "" (string)
+TT innerText object = ok 1 "x4" (string)
+TT innerText throwing = RangeError: mine 1 "old" (string)
+TT inner lines = ok 3 "12" (string)
+TT svg textContent = ok 1 "y" (string)
+TT unknown textContent = ok 1 "y" (string)
+TT style textContent = ok 1 "y" (string)
+TT nodeValue = ok 1 "w" (string)
+TT text of a div = TypeError: Illegal invocation (string)
+TT another document = ok 1 "y" (string)
+TT replaceChildren = ok 1 "y" (string)
+TT violations = 0
+TT DONE
+WANT
+
+cp "$work/set.html" "$work/set-report.html"
+cat > "$work/set-report.want" <<'WANT'
+TT text string = ok 1 "x1" (string)
+TT text value = ok 1 "x2" (string)
+TT text other value = ok 1 "x3" (string)
+TT text null = ok 1 "null" (string)
+TT text undefined = ok 1 "undefined" (string)
+TT text empty = ok 0 "" (string)
+TT text empty value = ok 0 "" (string)
+TT text object = ok 1 "x4" (string)
+TT text throwing = RangeError: mine 1 "old" (string)
+TT textContent string = ok 1 "x1" (string)
+TT textContent value = ok 1 "x2" (string)
+TT textContent other value = ok 1 "x3" (string)
+TT textContent null = ok 0 "" (string)
+TT textContent undefined = ok 0 "" (string)
+TT textContent empty = ok 0 "" (string)
+TT textContent empty value = ok 0 "" (string)
+TT textContent object = ok 1 "x4" (string)
+TT textContent throwing = RangeError: mine 1 "old" (string)
+TT innerText string = ok 1 "x1" (string)
+TT innerText value = ok 1 "x2" (string)
+TT innerText other value = ok 1 "x3" (string)
+TT innerText null = ok 0 "" (string)
+TT innerText undefined = ok 1 "undefined" (string)
+TT innerText empty = ok 0 "" (string)
+TT innerText empty value = ok 0 "" (string)
+TT innerText object = ok 1 "x4" (string)
+TT innerText throwing = RangeError: mine 1 "old" (string)
+TT inner lines = ok 3 "12" (string)
+TT svg textContent = ok 1 "y" (string)
+TT unknown textContent = ok 1 "y" (string)
+TT style textContent = ok 1 "y" (string)
+TT nodeValue = ok 1 "w" (string)
+TT text of a div = TypeError: Illegal invocation (string)
+TT another document = ok 1 "y" (string)
+TT replaceChildren = ok 1 "y" (string)
+TT violations = 19
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x1|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x3|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|null|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|undefined|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x4|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x1|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x3|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|x4|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x1|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x3|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|undefined|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|x4|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|y|report
+TT DONE
+WANT
+
+cat > "$work/set-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+let act = null;
+trustedTypes.createPolicy('default', {createHTML: x => x, createScript: (x, y, z) => { P('called', [x, y, z]); if (act) { let g = act; act = null; g(); } if (x.includes('null')) return null; if (x.includes('throw')) throw new RangeError('mine'); return x + '!'; }});
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const N = s => ' ' + s.childNodes.length + ' ' + JSON.stringify(s.text);
+for (const p of ['text', 'textContent', 'innerText']) {
+  const go = (n, v, f) => T(p + ' ' + n, () => { let s = document.createElement('script'); s.append('old'); document.createElement('div').append(s); if (f) act = () => f(s); return J(() => { s[p] = v; }) + N(s); });
+  go('string', 'x');
+  go('null', null);
+  go('refused', 'null');
+  go('thrown', 'throw');
+  go('lines', '1\n2');
+  go('taken out', 'x', s => s.remove());
+  go('emptied', 'x', s => s.replaceChildren());
+  go('set inside', 'x', s => { s[p] = 'y'; });
+}
+T('frame gone', () => { let f = document.createElement('iframe'); d.append(f); let w = f.contentWindow, s = w.document.createElement('script'); w.trustedTypes.createPolicy('default', {createScript: x => { f.remove(); return x; }}); return J(() => { s.text = 'x'; }) + N(s); });
+done();
+</script>
+HTML
+cat > "$work/set-default.want" <<'WANT'
+TT called = [object Array]x,TrustedScript,HTMLScriptElement text
+TT text string = ok 1 "x!" (string)
+TT called = [object Array]null,TrustedScript,HTMLScriptElement text
+TT text null = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute. 1 "old" (string)
+TT called = [object Array]null,TrustedScript,HTMLScriptElement text
+TT text refused = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute. 1 "old" (string)
+TT called = [object Array]throw,TrustedScript,HTMLScriptElement text
+TT text thrown = RangeError: mine 1 "old" (string)
+TT called = [object Array]1~2,TrustedScript,HTMLScriptElement text
+TT text lines = ok 1 "1\n2!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement text
+TT text taken out = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement text
+TT text emptied = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement text
+TT called = [object Array]y,TrustedScript,HTMLScriptElement text
+TT text set inside = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement textContent
+TT textContent string = ok 1 "x!" (string)
+TT called = [object Array],TrustedScript,HTMLScriptElement textContent
+TT textContent null = ok 1 "!" (string)
+TT called = [object Array]null,TrustedScript,HTMLScriptElement textContent
+TT textContent refused = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute. 1 "old" (string)
+TT called = [object Array]throw,TrustedScript,HTMLScriptElement textContent
+TT textContent thrown = RangeError: mine 1 "old" (string)
+TT called = [object Array]1~2,TrustedScript,HTMLScriptElement textContent
+TT textContent lines = ok 1 "1\n2!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement textContent
+TT textContent taken out = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement textContent
+TT textContent emptied = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement textContent
+TT called = [object Array]y,TrustedScript,HTMLScriptElement textContent
+TT textContent set inside = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement innerText
+TT innerText string = ok 1 "x!" (string)
+TT called = [object Array],TrustedScript,HTMLScriptElement innerText
+TT innerText null = ok 1 "!" (string)
+TT called = [object Array]null,TrustedScript,HTMLScriptElement innerText
+TT innerText refused = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute. 1 "old" (string)
+TT called = [object Array]throw,TrustedScript,HTMLScriptElement innerText
+TT innerText thrown = RangeError: mine 1 "old" (string)
+TT called = [object Array]1~2,TrustedScript,HTMLScriptElement innerText
+TT innerText lines = ok 3 "12!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement innerText
+TT innerText taken out = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement innerText
+TT innerText emptied = ok 1 "x!" (string)
+TT called = [object Array]x,TrustedScript,HTMLScriptElement innerText
+TT called = [object Array]y,TrustedScript,HTMLScriptElement innerText
+TT innerText set inside = ok 1 "x!" (string)
+TT frame gone = ok 1 "x" (string)
+TT violations = 4
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|null|enforce
+TT DONE
+WANT
+
+cat > "$work/url.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><iframe name=n id=fr></iframe><script src=head.js></script><script>
+window.ran = [];
+const t = trustedTypes, a = t.createPolicy('a', {createScriptURL: x => x});
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const U = n => 'javascript:void parent.ran.push("' + n + '")';
+T('location', () => J(() => { location.href = U('location'); }));
+T('assign', () => J(() => { location.assign(U('assign')); }));
+T('click', () => J(() => { let e = document.createElement('a'); e.href = U('click'); d.append(e); e.click(); }));
+T('target', () => J(() => { let e = document.createElement('a'); e.href = U('target'); e.target = 'n'; d.append(e); e.click(); }));
+T('frame src', () => J(() => { let e = document.createElement('iframe'); e.src = U('frame src'); d.append(e); }));
+T('frame set', () => J(() => { fr.src = U('frame set'); }));
+T('form', () => J(() => { let e = document.createElement('form'); e.action = U('form'); d.append(e); e.submit(); }));
+setTimeout(() => { T('ran', () => ran.sort().join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/url.want" <<'WANT'
+TT location = ok (string)
+TT assign = ok (string)
+TT click = ok (string)
+TT target = ok (string)
+TT frame src = ok (string)
+TT frame set = ok (string)
+TT form = ok (string)
+TT ran =  (string)
+TT violations = 4
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("location")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("assign")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("click")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("form")|enforce
+TT DONE
+WANT
+
+cp "$work/url.html" "$work/url-off.html"
+cat > "$work/url-off.want" <<'WANT'
+TT location = ok (string)
+TT assign = ok (string)
+TT click = ok (string)
+TT target = ok (string)
+TT frame src = ok (string)
+TT frame set = ok (string)
+TT form = ok (string)
+TT ran = assign,click,form,frame set,frame src,location,target (string)
+TT violations = 0
+TT DONE
+WANT
+
+cp "$work/url.html" "$work/url-report.html"
+cat > "$work/url-report.want" <<'WANT'
+TT location = ok (string)
+TT assign = ok (string)
+TT click = ok (string)
+TT target = ok (string)
+TT frame src = ok (string)
+TT frame set = ok (string)
+TT form = ok (string)
+TT ran = assign,click,form,frame set,frame src,location,target (string)
+TT violations = 4
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("location")|report
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("assign")|report
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("click")|report
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("form")|report
+TT DONE
+WANT
+
+cat > "$work/url-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><iframe name=n id=fr></iframe><script src=head.js></script><script>
+window.ran = [];
+trustedTypes.createPolicy('default', {createScript: (x, y, z) => { P('called', [x, y, z]); if (x.includes('assign')) return null; if (x.includes('click')) return x.replace('click', 'CLICK'); return x; }, createScriptURL: x => x});
+const t = trustedTypes, a = t.createPolicy('a', {createScriptURL: x => x});
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const U = n => 'javascript:void parent.ran.push("' + n + '")';
+T('location', () => J(() => { location.href = U('location'); }));
+T('assign', () => J(() => { location.assign(U('assign')); }));
+T('click', () => J(() => { let e = document.createElement('a'); e.href = U('click'); d.append(e); e.click(); }));
+T('target', () => J(() => { let e = document.createElement('a'); e.href = U('target'); e.target = 'n'; d.append(e); e.click(); }));
+T('frame src', () => J(() => { let e = document.createElement('iframe'); e.src = U('frame src'); d.append(e); }));
+T('frame set', () => J(() => { fr.src = U('frame set'); }));
+T('form', () => J(() => { let e = document.createElement('form'); e.action = U('form'); d.append(e); e.submit(); }));
+setTimeout(() => { T('ran', () => ran.sort().join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/url-default.want" <<'WANT'
+TT location = ok (string)
+TT assign = ok (string)
+TT click = ok (string)
+TT target = ok (string)
+TT frame src = ok (string)
+TT frame set = ok (string)
+TT form = ok (string)
+TT called = [object Array]void parent.ran.push("location"),TrustedScript,Location href
+TT called = [object Array]void parent.ran.push("assign"),TrustedScript,Location href
+TT called = [object Array]void parent.ran.push("click"),TrustedScript,Location href
+TT called = [object Array]void parent.ran.push("form"),TrustedScript,Location href
+TT ran = CLICK,form,location (string)
+TT violations = 1
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void parent.ran.push("assign")|enforce
+TT DONE
+WANT
+
+cat > "$work/url-both.html" <<'HTML'
+<!DOCTYPE html><iframe name=n id=fr></iframe><script nonce=x src=head.js></script><script nonce=x>
+window.ran = [];
+T('location', () => { location.href = 'javascript:void ran.push("both")'; });
+T('frame', () => { let w = open('javascript:void parent.ran.push("open")', 'n'); return w === fr.contentWindow; });
+setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/url-both.want" <<'WANT'
+TT location = undefined (undefined)
+TT frame = true (boolean)
+TT ran =  (string)
+TT violations = 2
+TT violation script-src-elem|inline||enforce
+TT violation script-src-elem|inline||enforce
+TT DONE
+WANT
+
+cat > "$work/url-frame.html" <<'HTML'
+<!DOCTYPE html><iframe name=n id=fr></iframe><script src=head.js></script><script>
+window.ran = [];
+let w = fr.contentWindow;
+w.document.addEventListener('securitypolicyviolation', e => P('child', [e.sample, e.disposition]));
+w.trustedTypes.createPolicy('default', {createScript: (x, y, z) => { P('child asked', [x, y, z]); return x.includes('second') ? null : x.replace('first', 'FIRST'); }});
+fr.src = 'javascript:void parent.ran.push("first")';
+setTimeout(() => { fr.src = 'javascript:void parent.ran.push("second")'; }, 100);
+setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/url-frame.want" <<'WANT'
+TT child asked = [object Array]void parent.ran.push("first"),TrustedScript,Location href
+TT child asked = [object Array]void parent.ran.push("second"),TrustedScript,Location href
+TT child = [object Array]Location href|void parent.ran.push("second"),enforce
+TT ran = FIRST (string)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/url-more.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><iframe name=n id=fr></iframe><script src=head.js></script><script>
+window.ran = [];
+addEventListener('error', e => P('error', e.message));
+addEventListener('unhandledrejection', e => P('rejection', String(e.reason)));
+trustedTypes.createPolicy('default', {createScript: x => { P('called', x); Promise.resolve().then(() => P('microtask', x)); if (x.includes('throw')) throw new RangeError('mine'); if (x.includes('undef')) return undefined; if (x.includes('empty')) return ''; if (x.includes('bad')) return 'syntax error here'; return x; }, createHTML: x => x});
+T('u1', () => { location.href = 'javascript:void ran.push("throw")'; });
+T('u2', () => { location.href = 'javascript:void ran.push("undef")'; });
+T('u3', () => { location.href = 'javascript:void ran.push("empty")'; });
+T('u4', () => { location.href = 'javascript:void ran.push("bad")'; });
+T('u5', () => { location.href = 'javascript:void ran.push("%41%0A")'; });
+T('u6', () => { location.href = 'JavaScript:void%20ran.push("case")'; });
+T('load', () => { let e = document.createElement('iframe'); e.onload = () => P('frame load', e.contentDocument.body.innerHTML); e.src = 'javascript:"made"'; d.append(e); });
+T('load void', () => { let e = document.createElement('iframe'); e.onload = () => P('frame load void', 1); e.src = 'javascript:void 0'; d.append(e); });
+T('gone', () => { let e = document.createElement('iframe'); d.append(e); let w = e.contentWindow; w.trustedTypes.createPolicy('default', {createScript: x => { P('gone asked', x); e.remove(); return x; }}); e.src = 'javascript:void parent.ran.push("gone")'; });
+T('made', () => { let e = document.createElement('iframe'); d.append(e); let w = e.contentWindow; w.trustedTypes.createPolicy('default', {createScript: x => '"<b>new</b>"'}); e.src = 'javascript:"old"'; setTimeout(() => P('made', e.contentDocument.body.innerHTML), 200); });
+setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/url-more.want" <<'WANT'
+TT DONE
+TT called = void ran.push("A~") (string)
+TT called = void ran.push("bad") (string)
+TT called = void ran.push("case") (string)
+TT called = void ran.push("empty") (string)
+TT called = void ran.push("throw") (string)
+TT called = void ran.push("undef") (string)
+TT error = Uncaught SyntaxError: Invalid or unexpected token (string)
+TT error = Uncaught SyntaxError: Unexpected identifier 'error' (string)
+TT frame load =  (string)
+TT frame load void = 1 (number)
+TT gone = undefined (undefined)
+TT gone asked = void parent.ran.push("gone") (string)
+TT load = undefined (undefined)
+TT load void = undefined (undefined)
+TT made = <b>new</b> (string)
+TT made = undefined (undefined)
+TT microtask = void ran.push("A~") (string)
+TT microtask = void ran.push("bad") (string)
+TT microtask = void ran.push("case") (string)
+TT microtask = void ran.push("empty") (string)
+TT microtask = void ran.push("throw") (string)
+TT microtask = void ran.push("undef") (string)
+TT ran = case (string)
+TT u1 = undefined (undefined)
+TT u2 = undefined (undefined)
+TT u3 = undefined (undefined)
+TT u4 = undefined (undefined)
+TT u5 = undefined (undefined)
+TT u6 = undefined (undefined)
+TT violation require-trusted-types-for|trusted-types-sink|Location href|void ran.push("undef")|enforce
+TT violations = 1
+WANT
+
 # The server: each page with its policy headers.
 : > "$work/port"
 /usr/bin/python3 -I - "$work" 2>"$work/server.log" <<'PY' &
@@ -1288,6 +2401,19 @@ HEADERS = {
     "/code-evalreport.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'"), ("Content-Security-Policy", "script-src 'self' 'unsafe-inline'")],
     "/code-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
     "/code-default-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/attr.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/attr-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/attr-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/attr-default-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/set.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/set-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/set-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/url.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/url-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/url-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/url-both.html": [("Content-Security-Policy", "require-trusted-types-for 'script'; script-src 'nonce-x'")],
+    "/url-frame.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/url-more.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
 }
 
 
@@ -1333,7 +2459,7 @@ while [ $tries -lt 100 ]; do
 done
 [ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
 
-for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame code code-report code-off code-default code-default-report code-eval code-evalreport code-frame; do
+for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame code code-report code-off code-default code-default-report code-eval code-evalreport code-frame attr attr-off attr-report attr-default attr-default-report set set-off set-report set-default url url-off url-report url-default url-both url-frame url-more; do
 	log=$work/$page.log
 	# Only a run with asynchronous loading fetches the src of a frame.
 	# The pages of code make workers, whose interface a run shows only with threads and when the environment asks.
@@ -1360,6 +2486,10 @@ for page in element element-report element-off default default-report frame host
 	else
 		(cd "$work" && timeout 120 "$browser" --render --settle-ms=1500 --output="$page.ppm" --width=200 --height=200 "http://127.0.0.1:$port/$page.html" >/dev/null 2>"$log")
 		grep '^console: TT ' "$log" | sed 's/^console: //' > "$work/$page.got"
+	fi
+	# The order of a frame's tasks and the window's own is not fixed, so this page's lines are compared sorted.
+	if [ "$page" = url-more ]; then
+		LC_ALL=C sort -o "$work/$page.got" "$work/$page.got"
 	fi
 	if cmp -s "$work/$page.want" "$work/$page.got"; then
 		echo "ok: $page ($(wc -l < "$work/$page.got") lines)"

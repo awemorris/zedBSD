@@ -498,6 +498,8 @@ struct bind_request {
 	const unsigned char *blob_bytes;
 	size_t blob_length;
 	const char *blob_type;
+	/* Whether it is for a dedicated worker's script: no connect-src is asked, and Sec-Fetch-Dest says so. */
+	int worker;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -562,7 +564,9 @@ enum bind_tape_type {
 	/* An ImageBitmap: its picture, held by the item, and whether it may be read. */
 	BIND_TAPE_BITMAP,
 	/* An OffscreenCanvas without a context: its size. */
-	BIND_TAPE_OFFSCREEN
+	BIND_TAPE_OFFSCREEN,
+	/* Bytes of an ArrayBuffer or a Blob, in memory of their own (malloc) that the item owns until a reader takes them. */
+	BIND_TAPE_BYTES
 };
 struct img_bitmap;
 struct bind_tape_item {
@@ -570,6 +574,7 @@ struct bind_tape_item {
 	double number;
 	uint16_t *units;
 	size_t length;
+	unsigned char *bytes;
 	struct img_bitmap *bitmap;
 	int origin_clean;
 	uint64_t width;
@@ -1153,6 +1158,12 @@ struct bind_host {
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 	/*
+	 * Reads a script a worker imports, waited for: its bytes, the URL it came from, its Content-Type and status, and in
+	 * *disclosure (a BIND_SCRIPT_*) what may be told of its errors (may be NULL: none can be read).  0 or an errno value.
+	 */
+	int (*import_script)(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+	    struct wb_buffer *mime, int *status, int *disclosure);
+	/*
 	 * The elements at a point of the viewport, from the top (struct dom_node *, as layout_hit_elements lists them, not
 	 * retargeted), and in *target the element a click there targets (NULL when none).  ENOENT when the point is outside the viewport or the page has no layout (nothing is there, not even the
 	 * root element); another error when the list cannot be made.  Unless all is set, only the first element and the target
@@ -1179,8 +1190,8 @@ struct bind_host {
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
 	 */
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
-	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
-	int (*document_write)(void *context, const uint16_t *units, size_t length);
+	/* Inserts into the active parser; ENOTSUP when no insertion point exists.  cover is the write's (vm/gc.h), for the scripts in the text. */
+	int (*document_write)(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 	/*
 	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
 	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the
@@ -1486,13 +1497,16 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
  * make workers (NULL calls: the window makes none, and has no Worker);
  * bind_worker_forget ends the workers of a window that goes.
  * bind_worker_scope makes a window a worker's global, with the end of its
- * pair its messages come to, and bind_worker_open lets them be delivered.
+ * pair its messages come to, its name (UTF-8) and its script's URL, and
+ * bind_worker_open lets the messages be delivered.
  */
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
-int bind_worker_scope(struct bind_window *window, uint64_t move);
+int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url);
+/* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
+int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
-int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
+int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
@@ -1515,8 +1529,8 @@ int bind_window_request_navigation(struct bind_window *window, const struct bind
  * an opaque origin, or its web origin.  *given is 0 for the page's own window (of a web or file origin) and a document of the file profile.
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
-int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
-int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
+int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
+int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 /*
@@ -1985,6 +1999,11 @@ int bind_run_script_external_covered(struct vm_cover cover, struct bind_window *
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
+/*
+ * Runs a classic script a worker imports from url, as part of the task of the script that imports it: an error is the
+ * caller's (VM_THROWN), not reported.  *muted says whether its errors are hidden from the worker.
+ */
+int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 
@@ -2076,6 +2095,8 @@ struct bind_drag_event {
 int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+/* Gives a drag's data one form more, of any type but the picture, unless it has that type already (bytes of text as UTF-8; NULs are left out). */
+int bind_drag_add(struct bind_window *window, struct vm_cell *store, const char *type, const void *data, size_t length);
 
 /* A file the person chose, read: its name and type as UTF-8, when it was changed, its bytes, and where it was in the folder chosen. */
 struct bind_file {
@@ -2215,7 +2236,8 @@ void bind_composition_clear(struct bind_window *window);
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
- * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * (BIND_SELECT_REFUSED when it is inside what is dragged, see
+ * BIND_SELECT_DRAG_OWN; nothing changes),
  * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
  * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
  * put in) and forgets it.
@@ -2232,6 +2254,17 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_SPAN	0x200
 /* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
 #define BIND_SELECT_HOLDS	0x400
+/*
+ * With bind_selection_point too.  BIND_SELECT_DRAG_KEEP keeps the selection as
+ * what is dragged, as a range the page's changes move along;
+ * BIND_SELECT_DRAG_TAKE selects what was kept again and forgets it
+ * (BIND_SELECT_REFUSED when nothing of it is left); BIND_SELECT_DRAG_OWN, with
+ * BIND_SELECT_DRAG_POINT, says that what is dragged was kept in this window: a
+ * point inside it is refused.
+ */
+#define BIND_SELECT_DRAG_KEEP	0x800
+#define BIND_SELECT_DRAG_TAKE	0x1000
+#define BIND_SELECT_DRAG_OWN	0x2000
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1
@@ -2244,6 +2277,8 @@ int bind_selection_points(struct bind_window *window, struct dom_node **start, u
  * 1 spelling-error, 2 grammar-error) and the count of its ranges, in the order the names were registered.  The name is NULL for
  * one too long to be matched.  bind_highlights_count brings the copy up to date (0 when there is none); what bind_highlights_at
  * and bind_highlights_range give is good until a script or the document changes.  The last two return 0 past the end.
+ * bind_highlights_stale says whether bind_highlights_refresh would make the copy again.  bind_highlights_moved, called when a
+ * live Range's ends were set, has a window whose highlights hold ranges painted again (window may be NULL).
  */
 struct bind_highlight {
 	const struct vm_string *name;
@@ -2259,6 +2294,8 @@ struct bind_highlight_range {
 	uint32_t end_offset;
 };
 
+int bind_highlights_stale(const struct bind_window *window);
+void bind_highlights_moved(struct bind_window *window);
 int bind_highlights_refresh(struct bind_window *window);
 int bind_highlights_count(struct bind_window *window);
 int bind_highlights_at(struct bind_window *window, int index, struct bind_highlight *out);

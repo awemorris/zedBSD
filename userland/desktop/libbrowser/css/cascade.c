@@ -1846,6 +1846,13 @@ static void cascade_apply(struct css_engine *engine, struct css_style *style, co
 static void cascade_svg_side_taken(struct css_style *style, int property);
 static int cascade_margin_property(int property, int writing_mode, int direction, int sideways);
 static void cascade_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static const struct css_spaced_color *cascade_spaced_find(const struct css_spaced_color *list, int slot);
+static const struct css_spaced_color *cascade_spaced_node(struct css_engine *engine, const struct css_spaced_color *color, int slot, const struct css_spaced_color *next);
+static void cascade_spaced_replace(struct css_engine *engine, struct css_style *style, int slot, const struct css_spaced_color *color);
+static void cascade_spaced_set(struct css_engine *engine, struct css_style *style, int slot, const struct css_value *value);
+static void cascade_spaced_copy(struct css_engine *engine, struct css_style *style, int slot, const struct css_style *from);
+static const struct css_spaced_color *cascade_spaced_inherited(struct css_engine *engine, const struct css_spaced_color *list);
+static int cascade_spaced_inherited_same(const struct css_spaced_color *kept, const struct css_spaced_color *list, int first);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
 static void cascade_svg_target(struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
@@ -6339,6 +6346,7 @@ css_style_paint_only(
 	mixed.color = kept->color;
 	mixed.color_target = kept->color_target;
 	mixed.paint_color = kept->paint_color;
+	mixed.spaced_colors = kept->spaced_colors;
 	css_style_svg_paint_take(&mixed, kept);
 	if (cascade_background_places_only(kept->background_more, style->background_more))
 		mixed.background_more = kept->background_more;
@@ -7180,7 +7188,13 @@ cascade_highlight_filter(
 	engine->work.highlight_declared = 0;
 	for (index = 0; index < list->count; index++) {
 		declaration = matches[index].declaration;
-		property = declaration->property == CSS_PROP_PENDING ? declaration->pending_property : declaration->property;
+		property = declaration->property;
+
+		/* A value waiting for var() is weighed by its property, a shorthand by the longhand it starts with. */
+		if (property == CSS_PROP_PENDING)
+			property = css_property_first_longhand(declaration->pending_property);
+
+		/* What the property gives the highlight; another one is dropped. */
 		switch (property) {
 		case CSS_PROP_CUSTOM:
 			taken = 0;
@@ -7253,7 +7267,10 @@ css_engine_compute_highlight(
 			from->color = parent_highlight->color;
 			from->color_target = parent_highlight->color_target;
 			from->paint_color = parent_highlight->paint_color;
+			cascade_spaced_copy(engine, from, CSS_COLOR_SLOT_COLOR, parent_highlight);
 		}
+		cascade_spaced_copy(engine, from, CSS_COLOR_SLOT_TEXT_STROKE, parent_highlight);
+		cascade_spaced_copy(engine, from, CSS_COLOR_SLOT_TEXT_FILL, parent_highlight);
 		memcpy(from->text_shadows, parent_highlight->text_shadows, sizeof(from->text_shadows));
 		from->text_shadow_count = parent_highlight->text_shadow_count;
 		from->text_stroke_width = parent_highlight->text_stroke_width;
@@ -7274,8 +7291,10 @@ css_engine_compute_highlight(
 
 	/* The background and the decorations, which the ordinary cascade does not inherit, come from the highlight above too. */
 	if (parent_highlight != NULL) {
-		if ((above & CSS_HIGHLIGHT_BACKGROUND) != 0 && (engine->work.highlight_declared & CSS_HIGHLIGHT_BACKGROUND) == 0)
+		if ((above & CSS_HIGHLIGHT_BACKGROUND) != 0 && (engine->work.highlight_declared & CSS_HIGHLIGHT_BACKGROUND) == 0) {
 			style->background_color = parent_highlight->background_color;
+			cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_BACKGROUND, parent_highlight);
+		}
 		if ((above & CSS_HIGHLIGHT_DECORATION) != 0 && (engine->work.highlight_declared & CSS_HIGHLIGHT_DECORATION) == 0) {
 			style->text_decoration_line = parent_highlight->text_decoration_line;
 			style->text_decoration_style = parent_highlight->text_decoration_style;
@@ -7283,6 +7302,7 @@ css_engine_compute_highlight(
 			style->text_decoration_current_color = parent_highlight->text_decoration_current_color;
 			style->text_decoration_thickness_kind = parent_highlight->text_decoration_thickness_kind;
 			style->text_decoration_thickness = parent_highlight->text_decoration_thickness;
+			cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_DECORATION, parent_highlight);
 		}
 	}
 	style->highlight_declared = engine->work.highlight_declared | above;
@@ -8166,6 +8186,9 @@ cascade_compute(
 		style->color = parent->color;
 		style->color_target = parent->color_target;
 		style->paint_color = parent->paint_color;
+
+		/* The written color spaces of the inherited colors come with them. */
+		style->spaced_colors = cascade_spaced_inherited(engine, parent->spaced_colors);
 		if (pseudo == CSS_PSEUDO_ELEMENT_NONE) {
 			/* A table of a quirks-mode document has the body's color. */
 			body = cascade_quirks_color(engine, element);
@@ -8173,6 +8196,7 @@ cascade_compute(
 				style->color = body->color;
 				style->color_target = body->color_target;
 				style->paint_color = body->paint_color;
+				cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_COLOR, body);
 			}
 		}
 
@@ -8181,6 +8205,8 @@ cascade_compute(
 			style->color = 0xff757575U;
 			style->color_target = style->color;
 			style->paint_color = style->color;
+			if (style->spaced_colors != NULL)
+				cascade_spaced_replace(engine, style, CSS_COLOR_SLOT_COLOR, NULL);
 		}
 
 		style->fill_color = parent->fill_color;
@@ -8404,6 +8430,10 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
+
+	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		cascade_highlight_filter(engine, &list);
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
@@ -25713,6 +25743,7 @@ cascade_apply(
 	case CSS_PROP_BORDER_BOTTOM_COLOR:
 	case CSS_PROP_BORDER_LEFT_COLOR:
 		style->border_color[property - CSS_PROP_BORDER_TOP_COLOR] = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_BORDER_TOP + property - CSS_PROP_BORDER_TOP_COLOR, value);
 		break;
 	case CSS_PROP_COLOR:
 		style->color = value->color;
@@ -25724,12 +25755,18 @@ cascade_apply(
 			if (parent != NULL) {
 				style->color = parent->color;
 				style->color_target = parent->color_target;
+				cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_COLOR, parent);
+			} else {
+				cascade_spaced_set(engine, style, CSS_COLOR_SLOT_COLOR, value);
 			}
+		} else {
+			cascade_spaced_set(engine, style, CSS_COLOR_SLOT_COLOR, value);
 		}
 
 		break;
 	case CSS_PROP_BACKGROUND_COLOR:
 		style->background_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_BACKGROUND, value);
 		break;
 	case CSS_PROP_BACKGROUND_IMAGE:
 	case CSS_PROP_BACKGROUND_REPEAT:
@@ -26200,6 +26237,7 @@ cascade_apply(
 	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		style->text_emphasis_current_color = value->color == CSS_CURRENT_COLOR;
 		style->text_emphasis_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_TEXT_EMPHASIS, value);
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_POSITION:
 		style->text_emphasis_under = value->keyword & 1;
@@ -26243,6 +26281,7 @@ cascade_apply(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
 		style->text_decoration_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_TEXT_DECORATION, value);
 		break;
 	case CSS_PROP_LIST_STYLE_IMAGE:
 		style->list_style_image = NULL;
@@ -26404,6 +26443,7 @@ cascade_apply(
 			style->fill_kind = value->keyword;
 			style->fill_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_FILL, value);
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = value->kind == CSS_VALUE_COLOR ? value->color : 0U;
@@ -26416,6 +26456,7 @@ cascade_apply(
 			style->stroke_kind = value->keyword;
 			style->stroke_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_STROKE, value);
 		break;
 	case CSS_PROP_FILL_OPACITY:
 		style->fill_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
@@ -26428,18 +26469,21 @@ cascade_apply(
 		break;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_STOP, value);
 		break;
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_FLOOD_COLOR:
 		style->flood_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_FLOOD, value);
 		break;
 	case CSS_PROP_FLOOD_OPACITY:
 		style->flood_opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_LIGHTING_COLOR:
 		style->lighting_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_LIGHTING, value);
 		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_nonnegative(cascade_length(engine, value, style->font_size));
@@ -26496,11 +26540,13 @@ cascade_apply(
 		/* currentcolor stays a keyword (inherited as one): the glyphs then take the color. */
 		style->text_fill_set = value->color != CSS_CURRENT_COLOR;
 		style->text_fill_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_TEXT_FILL, value);
 		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		/* currentcolor stays a keyword (inherited as one): the outline then takes the color. */
 		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
 		style->text_stroke_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_TEXT_STROKE, value);
 		break;
 	case CSS_PROP_ACCENT_COLOR:
 		/* auto sets no color; currentcolor stays a keyword (inherited as one). */
@@ -26510,6 +26556,7 @@ cascade_apply(
 			style->accent_set = 1;
 			style->accent_color = value->color;
 		}
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_ACCENT, value);
 		break;
 	case CSS_PROP_CARET_COLOR:
 		/* The same for the caret's. */
@@ -26519,6 +26566,7 @@ cascade_apply(
 			style->caret_set = 1;
 			style->caret_color = value->color;
 		}
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_CARET, value);
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword == 10 ? CSS_BORDER_SOLID : value->keyword;
@@ -26526,6 +26574,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_OUTLINE, value);
 		break;
 	case CSS_PROP_OUTLINE_OFFSET:
 		style->outline_offset = cascade_length(engine, value, style->font_size).value;
@@ -26582,6 +26631,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_COLUMN_RULE_COLOR:
 		style->column_rule_color = value->color;
+		cascade_spaced_set(engine, style, CSS_COLOR_SLOT_COLUMN_RULE, value);
 		break;
 	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
@@ -26914,18 +26964,22 @@ cascade_inherit(
 	case CSS_PROP_TEXT_FILL_COLOR:
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_FILL, parent);
 		break;
 	case CSS_PROP_ACCENT_COLOR:
 		style->accent_color = parent->accent_color;
 		style->accent_set = parent->accent_set;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_ACCENT, parent);
 		break;
 	case CSS_PROP_CARET_COLOR:
 		style->caret_color = parent->caret_color;
 		style->caret_set = parent->caret_set;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_CARET, parent);
 		break;
 	case CSS_PROP_TEXT_STROKE_COLOR:
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_STROKE, parent);
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;
@@ -26933,6 +26987,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
 		style->outline_color = (parent->current_colors & (1U << 5)) != 0U ? CSS_CURRENT_COLOR : parent->outline_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_OUTLINE, parent);
 		break;
 	case CSS_PROP_OUTLINE_OFFSET:
 		style->outline_offset = parent->outline_offset;
@@ -26971,6 +27026,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_COLUMN_RULE_COLOR:
 		style->column_rule_color = (parent->current_colors & (1U << 9)) != 0U ? CSS_CURRENT_COLOR : parent->column_rule_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_COLUMN_RULE, parent);
 		break;
 	case CSS_PROP_CONTAIN_INTRINSIC_WIDTH:
 	case CSS_PROP_CONTAIN_INTRINSIC_HEIGHT:
@@ -27191,13 +27247,16 @@ cascade_inherit(
 		style->border_color[property - CSS_PROP_BORDER_TOP_COLOR] =
 		    (parent->current_colors & (1U << (property - CSS_PROP_BORDER_TOP_COLOR))) != 0U ? CSS_CURRENT_COLOR :
 		    parent->border_color[property - CSS_PROP_BORDER_TOP_COLOR];
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_BORDER_TOP + property - CSS_PROP_BORDER_TOP_COLOR, parent);
 		break;
 	case CSS_PROP_COLOR:
 		style->color = parent->color;
 		style->color_target = parent->color_target;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_COLOR, parent);
 		break;
 	case CSS_PROP_BACKGROUND_COLOR:
 		style->background_color = (parent->current_colors & (1U << 4)) != 0U ? CSS_CURRENT_COLOR : parent->background_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_BACKGROUND, parent);
 		break;
 	case CSS_PROP_BACKGROUND_IMAGE:
 		style->background_image = parent->background_image;
@@ -27582,6 +27641,7 @@ cascade_inherit(
 	case CSS_PROP_TEXT_EMPHASIS_COLOR:
 		style->text_emphasis_current_color = parent->text_emphasis_current_color;
 		style->text_emphasis_color = parent->text_emphasis_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_EMPHASIS, parent);
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_POSITION:
 		style->text_emphasis_under = parent->text_emphasis_under;
@@ -27616,6 +27676,7 @@ cascade_inherit(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;
 		style->text_decoration_color = parent->text_decoration_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_TEXT_DECORATION, parent);
 		break;
 	case CSS_PROP_LIST_STYLE_IMAGE:
 		style->list_style_image = parent->list_style_image;
@@ -27650,12 +27711,14 @@ cascade_inherit(
 		style->fill_kind = parent->fill_kind;
 		style->fill_url = parent->fill_url;
 		style->fill_url_fallback = parent->fill_url_fallback;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_FILL, parent);
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
 		style->stroke_url = parent->stroke_url;
 		style->stroke_url_fallback = parent->stroke_url_fallback;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_STROKE, parent);
 		break;
 	case CSS_PROP_FILL_OPACITY:
 		style->fill_opacity = parent->fill_opacity;
@@ -27684,18 +27747,21 @@ cascade_inherit(
 		break;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = (parent->current_colors & (1U << 6)) != 0U ? CSS_CURRENT_COLOR : parent->stop_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_STOP, parent);
 		break;
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = parent->stop_opacity;
 		break;
 	case CSS_PROP_FLOOD_COLOR:
 		style->flood_color = (parent->current_colors & (1U << 7)) != 0U ? CSS_CURRENT_COLOR : parent->flood_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_FLOOD, parent);
 		break;
 	case CSS_PROP_FLOOD_OPACITY:
 		style->flood_opacity = parent->flood_opacity;
 		break;
 	case CSS_PROP_LIGHTING_COLOR:
 		style->lighting_color = (parent->current_colors & (1U << 8)) != 0U ? CSS_CURRENT_COLOR : parent->lighting_color;
+		cascade_spaced_copy(engine, style, CSS_COLOR_SLOT_LIGHTING, parent);
 		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
@@ -34830,6 +34896,17 @@ cascade_gradient(
 	/* A copy, with the padding of the original so that equal gradients keep equal bytes. */
 	memcpy(&resolved, gradient, sizeof(resolved));
 
+	/* A cross-fade has no lengths of its own: its two gradients are computed. */
+	if (resolved.kind == CSS_GRADIENT_CROSS_FADE) {
+		resolved.fade_from = cascade_gradient(engine, gradient->fade_from, font_size);
+		resolved.fade_to = cascade_gradient(engine, gradient->fade_to, font_size);
+		if (resolved.fade_from == NULL || resolved.fade_to == NULL)
+			return NULL;
+
+		/* The kept copy. */
+		return cascade_keep(engine, &resolved, sizeof(resolved));
+	}
+
 	/* Each stop and hint position in pixels or ems. */
 	for (index = 0; index < resolved.count; index++) {
 		stop = &resolved.stops[index];
@@ -34997,6 +35074,8 @@ cascade_gradient_color(
 {
 	struct css_gradient resolved;
 	const struct css_gradient *kept;
+	const struct css_gradient *from;
+	const struct css_gradient *to;
 	unsigned index;
 	int wants;
 
@@ -35006,6 +35085,23 @@ cascade_gradient_color(
 	 */
 	if (gradient == NULL)
 		return NULL;
+
+	/* A cross-fade has no stops of its own: its two gradients take the color. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		from = cascade_gradient_color(engine, gradient->fade_from, color);
+		to = cascade_gradient_color(engine, gradient->fade_to, color);
+		if (from == gradient->fade_from && to == gradient->fade_to)
+			return gradient;
+
+		/* The cross-fade with the two colored ones, shared as other gradients are. */
+		memcpy(&resolved, gradient, sizeof(resolved));
+		resolved.fade_from = from;
+		resolved.fade_to = to;
+		kept = cascade_keep(engine, &resolved, sizeof(resolved));
+		return kept != NULL ? kept : gradient;
+	}
+
+	/* The stops of currentcolor, in a copy. */
 	memcpy(&resolved, gradient, sizeof(resolved));
 	wants = 0;
 	for (index = 0; index < resolved.count && index < CSS_GRADIENT_STOPS; index++) {
@@ -35605,6 +35701,187 @@ done:
 
 	/* The copy (NULL for no memory). */
 	return kept;
+}
+
+/* Gives a list's node of a property's slot, or NULL. */
+static const struct css_spaced_color *
+cascade_spaced_find(
+	const struct css_spaced_color *list,
+	int slot)
+{
+	while (list != NULL && list->slot != slot)
+		list = list->next;
+	return list;
+}
+
+/* Gives the engine's kept copy of a color's written space as a node of a slot before the rest of a list (NULL when memory runs out). */
+static const struct css_spaced_color *
+cascade_spaced_node(
+	struct css_engine *engine,
+	const struct css_spaced_color *color,
+	int slot,
+	const struct css_spaced_color *next)
+{
+	struct css_spaced_color node;
+	const struct css_spaced_color *kept;
+
+	/* Zeroed first, so that the same node has the same bytes. */
+	memset(&node, 0, sizeof(node));
+	node.next = next;
+	node.slot = slot;
+	node.packed = color->packed;
+	node.space = color->space;
+	node.none = color->none;
+	memcpy(node.c, color->c, sizeof(node.c));
+	node.alpha = color->alpha;
+	kept = cascade_keep(engine, &node, sizeof(node));
+	return kept;
+}
+
+/*
+ * Replaces the node of a slot in a style's list of written color spaces with a color (none for NULL).  The nodes are shared,
+ * so those before the one taken out are made again; when memory runs out the list is dropped, and the colors are written as
+ * their 8-bit ones.
+ */
+static void
+cascade_spaced_replace(
+	struct css_engine *engine,
+	struct css_style *style,
+	int slot,
+	const struct css_spaced_color *color)
+{
+	const struct css_spaced_color *before[CSS_COLOR_SLOTS];
+	const struct css_spaced_color *rest;
+	const struct css_spaced_color *node;
+	size_t count;
+	size_t index;
+
+	/* The nodes before the slot's one. */
+	count = 0;
+	rest = style->spaced_colors;
+	while (rest != NULL && rest->slot != slot && count < CSS_COLOR_SLOTS) {
+		before[count++] = rest;
+		rest = rest->next;
+	}
+
+	/* Without one the list stays; with one, the nodes before it are made again before the ones after it. */
+	if (rest == NULL) {
+		rest = style->spaced_colors;
+	} else {
+		rest = rest->next;
+		for (index = count; index > 0; index--) {
+			rest = cascade_spaced_node(engine, before[index - 1U], before[index - 1U]->slot, rest);
+			if (rest == NULL) {
+				style->spaced_colors = NULL;
+				return;
+			}
+		}
+	}
+
+	/* The color's node, first. */
+	if (color != NULL) {
+		node = cascade_spaced_node(engine, color, slot, rest);
+		if (node != NULL)
+			rest = node;
+	}
+	style->spaced_colors = rest;
+}
+
+/* Sets the written color space of a property on a style from the value declared, or takes it away. */
+static void
+cascade_spaced_set(
+	struct css_engine *engine,
+	struct css_style *style,
+	int slot,
+	const struct css_value *value)
+{
+	const struct css_spaced_color *color;
+
+	/* A color written in a space of its own, of the color the style takes. */
+	color = NULL;
+	if (value->kind == CSS_VALUE_COLOR && value->spaced != NULL && value->spaced->packed == value->color)
+		color = value->spaced;
+
+	/* Nothing to keep and nothing kept, as with most colors. */
+	if (color == NULL && style->spaced_colors == NULL)
+		return;
+	cascade_spaced_replace(engine, style, slot, color);
+}
+
+/* Takes the written color space of a property from another style (the parent's), or takes it away. */
+static void
+cascade_spaced_copy(
+	struct css_engine *engine,
+	struct css_style *style,
+	int slot,
+	const struct css_style *from)
+{
+	const struct css_spaced_color *color;
+
+	color = cascade_spaced_find(from->spaced_colors, slot);
+	if (color == NULL && style->spaced_colors == NULL)
+		return;
+	cascade_spaced_replace(engine, style, slot, color);
+}
+
+/* Gives the list a child starts with: the parent's nodes of the slots that are inherited. */
+static const struct css_spaced_color *
+cascade_spaced_inherited(
+	struct css_engine *engine,
+	const struct css_spaced_color *list)
+{
+	const struct css_spaced_color *node;
+	const struct css_spaced_color *taken;
+	const struct css_spaced_color *made;
+
+	/* A list of inherited slots alone is shared whole. */
+	node = list;
+	while (node != NULL && node->slot < CSS_COLOR_SLOT_INHERITED_END)
+		node = node->next;
+	if (node == NULL)
+		return list;
+
+	/* Otherwise the inherited ones are made again as a list of their own. */
+	taken = NULL;
+	for (node = list; node != NULL; node = node->next) {
+		if (node->slot >= CSS_COLOR_SLOT_INHERITED_END)
+			continue;
+		made = cascade_spaced_node(engine, node, node->slot, taken);
+		if (made != NULL)
+			taken = made;
+	}
+	return taken;
+}
+
+/* Tells whether two lists give the inherited slots from first on the same colors. */
+static int
+cascade_spaced_inherited_same(
+	const struct css_spaced_color *kept,
+	const struct css_spaced_color *list,
+	int first)
+{
+	const struct css_spaced_color *one;
+	const struct css_spaced_color *other;
+	int slot;
+
+	/* The same list gives the same. */
+	if (kept == list)
+		return 1;
+	for (slot = first; slot < CSS_COLOR_SLOT_INHERITED_END; slot++) {
+		one = cascade_spaced_find(kept, slot);
+		other = cascade_spaced_find(list, slot);
+		if (one == NULL || other == NULL) {
+			if (one != other)
+				return 0;
+			continue;
+		}
+		if (one->packed != other->packed || one->space != other->space || one->none != other->none ||
+		    one->alpha != other->alpha || memcmp(one->c, other->c, sizeof(one->c)) != 0)
+			return 0;
+	}
+
+	/* Succeeded: the children take the same. */
+	return 1;
 }
 
 /* Keeps a sum with anchor functions with its ems and rems in pixels, its fallbacks with anchor functions of their own too (NULL when memory runs out). */
@@ -37095,6 +37372,7 @@ cascade_style_passes_same(
 	const struct css_style *style)
 {
 	struct css_style mixed;
+	int same;
 
 	/* The new style with the kept one's values of those properties is the kept one. */
 	memcpy(&mixed, style, sizeof(mixed));
@@ -37191,6 +37469,11 @@ cascade_style_passes_same(
 	mixed.animation_direction = kept->animation_direction;
 	mixed.animation_fill_mode = kept->animation_fill_mode;
 	memcpy(mixed.animation_held, kept->animation_held, sizeof(mixed.animation_held));
+
+	/* The written color spaces, of which only those of the inherited colors pass on. */
+	same = cascade_spaced_inherited_same(kept->spaced_colors, mixed.spaced_colors, 0);
+	if (same)
+		mixed.spaced_colors = kept->spaced_colors;
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
 }
 
@@ -37220,6 +37503,11 @@ cascade_style_passes_color(
 	mixed.color = kept->color;
 	mixed.color_target = kept->color_target;
 	mixed.paint_color = kept->paint_color;
+
+	/* The color's written space goes with the color. */
+	same = cascade_spaced_inherited_same(kept->spaced_colors, mixed.spaced_colors, CSS_COLOR_SLOT_COLOR + 1);
+	if (same)
+		mixed.spaced_colors = kept->spaced_colors;
 	same = cascade_style_passes_same(kept, &mixed);
 	return same;
 }

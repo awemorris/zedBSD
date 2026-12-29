@@ -338,6 +338,7 @@ static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, c
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static const char *prelude_pseudo_name(int pseudo);
 static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -530,6 +531,10 @@ prelude_set_url(
 	} else {
 		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
 	}
+
+	/* A frame's history keeps the URL too, for a move the embedding page asks of the document. */
+	if (status == 0)
+		bind_session_note_url(window, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
@@ -4742,10 +4747,8 @@ prelude_frame_attribute_navigate(
 		element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
 		source = dom_embedder_source(element);
 		unchanged = source != NULL && vm_same_object(kept, vm_value_cell(source));
-		if (unchanged) {
-			element->child_attribute = source;
-			dom_node_barrier(&element->node, source);
-		}
+		if (unchanged)
+			dom_embedder_source_take(element, source);
 		*result = VM_VALUE_FALSE;
 	}
 
@@ -10901,6 +10904,47 @@ prelude_transition_change(
 	return status;
 }
 
+/*
+ * cssColor(text): the 8-bit color (0xAARRGGBB) of a CSS color's text, for the blends of the colors written in a space of
+ * their own (lab(), oklch(), color()); undefined for no color and for currentcolor.
+ */
+static int
+prelude_css_color(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	uint32_t color;
+	int current;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1U)
+		return 0;
+
+	/* The text's units, parsed as a color. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, args[0], &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	status = css_canvas_color(units.data, units.length, &color, &current);
+	wb_units_release(&units);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 || current)
+		return 0;
+
+	/* Succeeded: the color as a number. */
+	*result = vm_value_double((double)color);
+	return 0;
+}
+
 /* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
 static int
 prelude_view_transition_time(
@@ -12460,8 +12504,10 @@ prelude_javascript_url_run(
 }
 
 /*
- * Runs a javascript: URL's decoded script in the window.  When made is given
- * and the script ends with a string, it is appended to made and *string is set.
+ * Runs a javascript: URL's decoded script in the window, after the window's
+ * Trusted Types have judged it when it requires trusted values: what they give
+ * is what runs, and what they refuse does not.  When made is given and the
+ * script ends with a string, it is appended to made and *string is set.
  */
 int
 bind_javascript_url_run(
@@ -12472,7 +12518,29 @@ bind_javascript_url_run(
 	int *string)
 {
 	struct wb_buffer location;
+	struct wb_units judged;
+	int sandboxed;
+	int allowed;
 	int status;
+
+	/* A window that requires trusted values judges the script, unless its sandbox runs none anyway. */
+	wb_units_init(&judged);
+	sandboxed = window->sandbox & BIND_SANDBOX_SCRIPTS;
+	if (window->trusted_required && sandboxed == 0) {
+		status = bind_trusted_url_script(window, source, length, &judged, &allowed);
+		if (status != 0 || !allowed) {
+			wb_units_release(&judged);
+			return status;
+		}
+
+		/* The default policy's script may have taken the window away. */
+		if (window->detached || window->document == NULL) {
+			wb_units_release(&judged);
+			return 0;
+		}
+		source = judged.data;
+		length = judged.length;
+	}
 
 	/* The document's URL names the script in its errors. */
 	wb_buffer_init(&location);
@@ -12480,6 +12548,7 @@ bind_javascript_url_run(
 	if (status == 0)
 		status = bind_run_script_made(window, source, length, wb_buffer_string(&location), made, string);
 	wb_buffer_release(&location);
+	wb_units_release(&judged);
 	return status;
 }
 
@@ -13721,7 +13790,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive, blob): starts a
+ * keepalive, blob, eventSource, worker): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -13731,6 +13800,8 @@ prelude_request_headers(
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
+ * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
+ * no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -13872,6 +13943,7 @@ prelude_send(
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		request.event_source = vm_to_boolean(js_argument(args, count, 16));
+		request.worker = vm_to_boolean(js_argument(args, count, 17));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
@@ -15238,6 +15310,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "cssColor", 1, prelude_css_color, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssColor", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -15513,6 +15589,17 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The requests a dedicated worker's script is fetched with. */
+	if (status == 0)
+		status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "send", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
@@ -15702,6 +15789,8 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_worker_base_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)

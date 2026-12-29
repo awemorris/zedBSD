@@ -1085,6 +1085,18 @@ struct layout_highlight_style {
 	/* What its rules gave (CSS_HIGHLIGHT_*). */
 	uint32_t declared;
 	uint32_t background;
+	uint32_t color;
+	struct css_shadow shadows[CSS_SHADOWS];
+	int shadow_count;
+	/* The lines it draws (CSS_DECORATION_*), and how. */
+	int lines;
+	int line_style;
+	uint32_t line_color;
+	/* Whether the lines take the color of the text where they are. */
+	int line_current;
+	int line_thickness_kind;
+	struct css_length line_thickness;
+	struct css_length line_offset;
 };
 
 /* One highlight over a part of a text: its style (an index into styles), and its rank in the painting order (the lowest first). */
