@@ -1211,6 +1211,10 @@ ordinary way of a DOM change. An `animVal` list is read-only.
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
   (`page/frame-policy.c`); a document does not.
+- The type is decided as for an iframe (`page_document_choose`); only a picture
+  is left to the page's picture table. Data of a type that is not shown is
+  `error` for an object, which shows its fallback content; an `<embed>` with a
+  `src` keeps an empty box of 300 by 150.
 
 ## libbrowser: canvas 2D
 

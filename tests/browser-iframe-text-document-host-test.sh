@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks that iframes load text/plain and application/json responses (including
 # 404 JSON) as plain-text documents with load events and accurate contentType,
-# while scripts inside text documents do not run, object fallback behavior is
-# preserved, and unshown binary responses with nosniff are refused.
+# while scripts inside text documents do not run, an <object> shows text as a
+# document too, and unshown binary responses with nosniff are refused.
 # Last line: browser-iframe-text-document-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-iframe-text-document-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -54,7 +54,7 @@ setTimeout(function () {
     check("json-404-ctype", fj.contentDocument ? fj.contentDocument.contentType : "", "application/json");
     check("json-404-body", fj.contentDocument && fj.contentDocument.body ? fj.contentDocument.body.textContent : "", "{\\"ok\\":true}");
     check("json-404-loc", fj.contentWindow ? fj.contentWindow.location.pathname : "", "/notfound.json");
-    check("neg2-object-fallback", String(ot.contentDocument), "null");
+    check("object-text", ot.contentDocument ? ot.contentDocument.contentType : "", "text/plain");
     check("neg3-bin-nosniff-refused", String(binLoaded), "false");
     check("neg4-image-not-text", document.getElementById("f_gif").contentDocument.body.textContent, "");
     console.log("DONE " + (failed === 0 ? "PASS" : "FAIL"));

@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks a PDF in an object or embed: the same and another origin show the
-# viewer, take the user's input, and the page reaches nothing of it; another
-# origin's data that is no PDF fails as a network failure does; the page's
-# policies and the response's headers refuse it; changing or removing the
-# element lets the viewer go.
+# viewer, take the user's input, and the page reaches nothing of it; what
+# cannot be shown is error for an object, whose fallback content shows, and an
+# embed keeps its box, hearing load of a load that failed and nothing of data
+# of a type that is not shown; the page's policies and the response's headers
+# refuse it; changing or removing the element lets the viewer go.
 # Last line: browser-pdf-object-host-test: PASS or FAIL.
 #   sh tests/browser-pdf-object-host-test.sh [BUILD]
 # BUILD is a Linux browser build directory (default build/browser-linux-entry),
@@ -95,9 +96,9 @@ function box(name) {
     def shown(tag, name, url, place):
         return style + element(tag, name, url, place)
 
-    # Each of these is another origin's answer that shows nothing; the page must not tell them apart.
+    # Each of these is another origin's answer that shows nothing.
     failing = [("zip", other + "/zip"), ("missing", other + "/nothing"), ("attach", other + "/attach"),
-               ("octet", other + "/octet"), ("html", other + "/green"), ("refused", "http://127.0.0.1:1/a.pdf"),
+               ("octet", other + "/octet"), ("refused", "http://127.0.0.1:1/a.pdf"),
                ("xfo", other + "/xfo"), ("ancestors", other + "/ancestors")]
     failures = b"".join(element(tag, "%s-%s" % (tag, name), url) for tag in ("object", "embed") for name, url in failing)
     failures += (b"<script>setTimeout(function () {" +
