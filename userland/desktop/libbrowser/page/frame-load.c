@@ -239,6 +239,7 @@ static int frame_load_send(struct page *page, struct dom_element *element, struc
 static int frame_load_blob(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static struct bind_window *frame_load_blob_reader(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_load_blank(const struct vm_string *source);
+static int frame_load_queue(struct page *page, struct dom_element *element, struct frame_load **made);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
@@ -2046,12 +2047,16 @@ frame_load_leaving(
 	}
 }
 
-/* Makes the task that fires the load of a written document whose stream was closed. */
+/*
+ * Queues a record of an element that fetches nothing and is ready, which the
+ * next checkpoint activates; *made is it, for the caller to say what it does.
+ * Returns 0 or an errno value.
+ */
 static int
-frame_load_stream_queue(
+frame_load_queue(
 	struct page *page,
 	struct dom_element *element,
-	struct bind_window *window)
+	struct frame_load **made)
 {
 	struct frame_load *load;
 	int error;
@@ -2061,11 +2066,10 @@ frame_load_stream_queue(
 	if (load == NULL)
 		return ENOMEM;
 
-	/* It takes the generation of the written document, and has nothing to wait for. */
+	/* It takes the element's generation, and has nothing to wait for. */
 	load->page = page;
 	load->element = element;
 	load->epoch = element->child_epoch;
-	load->stream = 1;
 	load->ready = 1;
 	load->navigation_type = "navigate";
 
@@ -2089,6 +2093,27 @@ frame_load_stream_queue(
 		frame_load_release(load);
 		return error;
 	}
+
+	/* Succeeded: the task is queued. */
+	*made = load;
+	return 0;
+}
+
+/* Makes the task that fires the load of a written document whose stream was closed. */
+static int
+frame_load_stream_queue(
+	struct page *page,
+	struct dom_element *element,
+	struct bind_window *window)
+{
+	struct frame_load *load;
+	int error;
+
+	/* It takes the generation of the written document. */
+	error = frame_load_queue(page, element, &load);
+	if (error != 0)
+		return error;
+	load->stream = 1;
 
 	/* The page holds the load now, so no scan makes another. */
 	window->stream_ended = 2;
