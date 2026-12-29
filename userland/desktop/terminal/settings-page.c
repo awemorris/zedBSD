@@ -283,10 +283,6 @@ struct page_state {
 	struct kl_rect viewport;
 	int content_height;
 
-	/* What the window's text input was last told (-1 before the first frame; 0 off, 1 on for text, 2 on for a secret), and which field had it. */
-	int text_wanted;
-	struct kl_field *text_field;
-
 	/*
 	 * Hosts: the ssh_config's bytes as last read or saved (original, which
 	 * a save compares the file with, and which the check tells new problems
@@ -421,7 +417,6 @@ static int page_frame(uint32_t width, uint32_t height, unsigned scale);
 static void page_pass(struct terminal_window *window, const struct terminal_page_state *state, uint64_t now);
 static void page_part_pixels(const struct kl_rect *units, struct kl_rect *pixels);
 static double page_units(double pixels);
-static int page_pixels(int units);
 static void page_layout(struct kl_rect *sidebar, struct kl_rect *content);
 static void page_sidebar(const struct kl_rect *sidebar);
 static int page_hosts(struct terminal_window *window, int top, int left, int width);
@@ -570,8 +565,6 @@ terminal_page_open(
 
 	/* Succeeded: the page is made, the Hosts pane first. */
 	page.pane = TERMINAL_PANE_HOSTS;
-	page.text_wanted = -1;
-	page.text_field = NULL;
 	page.dirty = 1;
 	page.made = 1;
 	return 0;
@@ -606,53 +599,43 @@ terminal_page_input(
 	scaled.y = page_units(event->y);
 	scaled.dx = page_units(event->dx);
 	scaled.dy = page_units(event->dy);
-	event = &scaled;
 
 	/* What it is. */
 	changed = 1;
 	switch (event->kind) {
 	case KL_WINDOW_MOTION:
-		changed = kl_ui_pointer_motion(page.ui, event->x, event->y);
+		changed = kl_ui_pointer_motion(page.ui, scaled.x, scaled.y);
 		break;
 	case KL_WINDOW_LEAVE:
 		changed = kl_ui_pointer_leave(page.ui);
 		break;
 	case KL_WINDOW_BUTTON:
 		/* The main button only, where the pointer is. */
-		(void)kl_ui_pointer_motion(page.ui, event->x, event->y);
-		if (event->code == KL_BUTTON_LEFT) {
-			page.held = event->pressed != 0;
-			(void)kl_ui_pointer_button(page.ui, event->pressed, kl_clock_us());
+		(void)kl_ui_pointer_motion(page.ui, scaled.x, scaled.y);
+		if (scaled.code == KL_BUTTON_LEFT) {
+			page.held = scaled.pressed != 0;
+			(void)kl_ui_pointer_button(page.ui, scaled.pressed, kl_clock_us());
 		}
-		break;
-	case KL_WINDOW_AXIS:
-	case KL_WINDOW_AXIS_STOP:
-		(void)kl_ui_axis(page.ui, event);
 		break;
 	case KL_WINDOW_KEY:
 		/* The clipboard's keys are the page's own, a key's character the focused field's text; the rest go to the focused widget. */
-		taken = page_key(window, event);
+		taken = page_key(window, &scaled);
 		if (!taken)
-			taken = page_key_text(event);
+			taken = page_key_text(&scaled);
 		if (!taken)
-			(void)kl_ui_key(page.ui, event->code, event->pressed, event->modifiers);
+			(void)kl_ui_key(page.ui, scaled.code, scaled.pressed, scaled.modifiers);
 		break;
+	case KL_WINDOW_AXIS:
+	case KL_WINDOW_AXIS_STOP:
 	case KL_WINDOW_TOUCH_DOWN:
-		(void)kl_ui_touch_down(page.ui, event->id, event->time_us, event->arrival_us, event->x, event->y);
-		break;
 	case KL_WINDOW_TOUCH_MOTION:
-		(void)kl_ui_touch_motion(page.ui, event->id, event->time_us, event->arrival_us, event->x, event->y);
-		break;
 	case KL_WINDOW_TOUCH_UP:
-		(void)kl_ui_touch_up(page.ui, event->id, event->time_us, event->arrival_us);
-		break;
 	case KL_WINDOW_TOUCH_CANCEL:
-		(void)kl_ui_touch_cancel(page.ui, event->arrival_us);
-		break;
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		(void)kl_ui_text(page.ui, event);
+		/* Feeds the raw window event so kl_ui_window_input applies the widget scale and tracks window input. */
+		(void)kl_ui_window_input(page.ui, event);
 		break;
 	default:
 		/* Not the widgets' input. */
@@ -1063,8 +1046,8 @@ terminal_page_copy_emptied(void)
 }
 
 /*
- * Tells the page it is shown again (its tab became the active one): the
- * whole page is drawn, and the window's text input is told afresh.
+ * Tells the page it is shown again (its tab became the active one or its
+ * input mode changed): the whole page is drawn on the next frame.
  */
 void
 terminal_page_shown(
@@ -1072,10 +1055,8 @@ terminal_page_shown(
 {
 	(void)window;
 
-	/* A frame, and the text input told on it. */
+	/* Marks the page for a full redraw. */
 	page.dirty = 1;
-	page.text_wanted = -1;
-	page.text_field = NULL;
 }
 
 /*
@@ -1153,8 +1134,9 @@ page_frame(
 	if (error != 0)
 		return ENOMEM;
 
-	/* The canvas drawn at the scale, which the page's events are measured by too. */
+	/* The canvas and widgets use the frame's scale for drawing, input, and caret placement. */
 	kl_canvas_set_scale(&page.canvas, scale);
+	kl_ui_set_scale(page.ui, scale);
 	page.scale = scale;
 
 	/* The frame's size in the widgets' units, which the panes are laid out in. */
@@ -1187,28 +1169,6 @@ page_units(
 
 	/* Reports the units. */
 	return units;
-}
-
-/* Gives a place or a length of the widgets' units in the window's pixels, rounded to the nearest. */
-static int
-page_pixels(
-	int units)
-{
-	double exact;
-	int pixels;
-
-	/* A page not drawn yet is at 100 %. */
-	if (page.scale == 0U || page.scale == KL_SCALE_BASE)
-		return units;
-
-	/* The units times the scale, the half pixel up (the whole part below the value, a negative one too). */
-	exact = (double)units * (double)page.scale / (double)KL_SCALE_BASE + 0.5;
-	pixels = (int)exact;
-	if ((double)pixels > exact)
-		pixels--;
-
-	/* Reports the pixels. */
-	return pixels;
 }
 
 /* Places the sidebar on the left and the content's panel beside it, narrower in a narrow window. */
@@ -4758,69 +4718,16 @@ page_action(
 }
 
 /*
- * Asks for the window's text input while a field that takes text has the
- * keyboard, at its caret (only a change is told).  A secret field is told
- * as a password before the text input is on, so that nothing is composed or
- * learned there.
+ * Ties the page's widgets to the window and keeps the window's text input,
+ * content type, surrounding text, and caret placement in sync with the
+ * focused widget.
  */
 static void
 page_text_follow(
 	struct terminal_window *window)
 {
-	struct kl_rect caret;
-	struct kl_field *focused_field;
-	int wanted;
-	int secret;
-	int width;
-	int height;
-	int x;
-	int y;
-
-	/* What the focused widget wants: text, a secret (2), or nothing. */
-	wanted = kl_ui_text_wanted(page.ui, &caret);
-	if (!wanted) {
-		secret = kl_ui_text_secret(page.ui, &caret);
-		if (secret)
-			wanted = 2;
-	}
-
-	focused_field = NULL;
-	if (wanted)
-		(void)page_focused(&focused_field);
-
-	/*
-	 * A switch between ordinary fields resets the input method, so that
-	 * composing state never leaks.  Around a secret field the text input is
-	 * not turned off: the content type replaces it.
-	 */
-	if (wanted == 1 && page.text_wanted == 1 &&
-	    focused_field != page.text_field) {
-		kl_window_text_input(window->kui, 0);
-		kl_window_text_input(window->kui, 1);
-	}
-
-	/* The window's text input off, or on with what the field is told first, when that changed. */
-	if (wanted != page.text_wanted) {
-		if (wanted == 2) {
-			kl_window_text_context(window->kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
-		} else if (wanted == 1) {
-			kl_window_text_context(window->kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
-		}
-
-		kl_window_text_input(window->kui, wanted != 0);
-		page.text_wanted = wanted;
-	}
-
-	page.text_field = wanted ? focused_field : NULL;
-
-	/* The candidates' place at the caret, in the window's pixels. */
-	if (wanted) {
-		x = page_pixels(caret.x);
-		y = page_pixels(caret.y);
-		width = page_pixels(caret.width);
-		height = page_pixels(caret.height);
-		kl_window_text_cursor(window->kui, x, y, width, height);
-	}
+	/* Delegates text input and window binding to libkeiland's widgets. */
+	kl_ui_window_text(page.ui, window->kui);
 }
 
 /* Finds the field with the keyboard's focus; reports 1 with it, 0 for none. */
