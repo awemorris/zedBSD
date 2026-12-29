@@ -25,7 +25,7 @@
 #include <string.h>
 
 /* The most messages that wait for one end in transit (past it the end is cut: what is sent to it after is dropped; a home's queue has its own bound). */
-#define PORTS_PENDING_MAX	4096U
+#define PORTS_PENDING_MAX	65536U
 
 /* What an end is now. */
 enum port_state {
