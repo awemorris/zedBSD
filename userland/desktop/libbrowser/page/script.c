@@ -330,7 +330,7 @@ static const char *const script_types[] = {
 };
 
 static void script_share_symbols(struct page *page);
-static int script_settle_network(struct page *page, double wait, double *elapsed);
+static int script_settle_network(struct page *page, double wait, double *elapsed, int uncovered);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
@@ -2172,8 +2172,11 @@ static int
 script_settle_network(
 	struct page *page,
 	double wait,
-	double *elapsed)
+	double *elapsed,
+	int uncovered)
 {
+	struct vm_agent *agent;
+	struct vm_segment_call call;
 	uint64_t before;
 	uint64_t after;
 	int timeout;
@@ -2194,8 +2197,18 @@ script_settle_network(
 	/* The news of the calling thread's client, waited for without advancing any virtual timer first. */
 	net_loader_client_wait(page_client(page), timeout);
 
-	/* A borrowed completion callback copies C metadata; outer Page timing drains child scripts and events later. */
+	/*
+	 * A borrowed completion callback copies C metadata; outer Page timing drains child scripts and events later.
+	 * When outer C code holds cells across the wait, callbacks dispatched here must not begin a covered task.
+	 */
+	agent = NULL;
+	if (page->heap != NULL)
+		agent = vm_heap_agent(page->heap);
+	if (uncovered && agent != NULL)
+		vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 	(void)net_loader_client_dispatch_until(page_client(page), UINT64_MAX);
+	if (uncovered && agent != NULL)
+		vm_segment_leave(agent, &call);
 	after = wb_os_monotonic_ns();
 
 	/* Monotonic elapsed duration, rather than a fabricated fixed tick, advances pending child waits. */
@@ -5117,6 +5130,8 @@ page_run_script_element(
 	int canceled;
 	int allowed;
 	int trusted;
+	int script_rooted;
+	int src_rooted;
 	int error;
 
 	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
@@ -5158,6 +5173,23 @@ page_run_script_element(
 	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
 		return 0;
 
+	/* The element and its src are rooted before any allocation, wait, or script execution so callbacks cannot move or release them. */
+	wb_units_init(&text);
+	owned = NULL;
+	integrity = NULL;
+	script_rooted = 0;
+	src_rooted = 0;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+	if (error != 0)
+		goto cleanup;
+	script_rooted = 1;
+	if (src != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
+		if (error != 0)
+			goto cleanup;
+		src_rooted = 1;
+	}
+
 	/* For an external one whether it is deferred or async (an SVG one is never deferred). */
 	error = 0;
 	defer = NULL;
@@ -5168,35 +5200,21 @@ page_run_script_element(
 		if (error == 0)
 			error = script_attribute(page, script, "async", &async);
 		if (error != 0)
-			return error;
-	}
-
-	/* The src is rooted until the script is through with it: a listener that runs in the wait for the sheets may change the attribute. */
-	if (src != NULL) {
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
-		if (error != 0)
-			return error;
+			goto cleanup;
 	}
 
 	/* A parser-blocking one asks for the integrity it has now: a listener that runs in the wait may change the attribute. */
-	integrity = NULL;
 	if (src != NULL && defer == NULL && async == NULL) {
 		error = page_integrity_attribute(script, &integrity);
-		if (error != 0) {
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
-		}
+		if (error != 0)
+			goto cleanup;
 	}
 
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
-		if (error != 0) {
-			if (src != NULL)
-				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			free(integrity);
-			return error;
-		}
+		if (error != 0)
+			goto cleanup;
 	}
 
 	/* A script with a src runs the file. */
@@ -5204,24 +5222,16 @@ page_run_script_element(
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
 		if (defer != NULL && async == NULL) {
 			error = page_script_defer(page, page->window, script, src);
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
+			goto cleanup;
 		}
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
 		if (async != NULL) {
 			error = script_prepare_external(page, page->window, script, src, PAGE_SCRIPT_ASYNC, NULL);
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			return error;
+			goto cleanup;
 		}
 
-		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
-		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0) {
-			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-			free(integrity);
-			return error;
-		}
+		/* The element hears error when its script could not be fetched, otherwise load after it ran; a fatal failure stops the parser. */
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
 			error = script_run_file(page, script, src, integrity, &failed);
@@ -5232,18 +5242,10 @@ page_run_script_element(
 			error = bind_fire_event_covered(cover, page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 			vm_cover_task_end(page->heap, cover);
 		}
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
-		free(integrity);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the parser-blocking file has run. */
-		return 0;
+		goto cleanup;
 	}
 
 	/* Otherwise its text (its text children's) runs, named after the page's file. */
-	wb_units_init(&text);
 	error = 0;
 	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
 		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
@@ -5254,7 +5256,6 @@ page_run_script_element(
 
 	/* The text runs, named after a copy of the page's file: the script may change the page's URL. */
 	name = "(inline)";
-	owned = NULL;
 	if (error == 0 && page->base != NULL) {
 		owned = strdup(page->base);
 		if (owned == NULL)
@@ -5274,8 +5275,16 @@ page_run_script_element(
 		vm_cover_task_end(page->heap, cover);
 		bind_window_leave_script(page->window, &scope);
 	}
+
+cleanup:
+	/* Releases temporary copies and removes the roots in reverse registration order. */
 	wb_units_release(&text);
 	free(owned);
+	free(integrity);
+	if (src_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+	if (script_rooted)
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 	if (error != 0)
 		return error;
 
@@ -5555,7 +5564,7 @@ page_wait_sheets(
 	blocking = page_sheets_blocking_for(page, client);
 	waited = 0;
 	while (blocking && waited < 30000) {
-		error = script_settle_network(page, 10, &elapsed);
+		error = script_settle_network(page, 10, &elapsed, 1);
 		if (error != 0)
 			return error;
 		waited += elapsed;
@@ -8540,7 +8549,7 @@ script_settle_rounds(
 			if (page->loader == NULL && page->frame_loads.count == 0)
 				error = script_settle_pause(wait, &elapsed);
 			else
-				error = script_settle_network(page, wait, &elapsed);
+				error = script_settle_network(page, wait, &elapsed, 0);
 			if (error != 0)
 				return error;
 
