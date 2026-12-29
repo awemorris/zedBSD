@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -699,6 +703,12 @@ protocol is involved.
   the primary selection, whoever holds them (a drag's data still goes where it
   is dropped). No paste happens while the lock screen, the login screen or App
   Home takes the keys.
+- **A reader that closes early**: when the program that receives the
+  compositor's text closes its pipe before reading it all, only that write
+  ends and the compositor goes on. At start the compositor gives SIGPIPE a
+  handler that does nothing, so the write fails with EPIPE; it does not ignore
+  the signal, which the programs it starts would inherit, and leaves a signal
+  already ignored as it is.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
@@ -1177,6 +1187,18 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
@@ -1467,7 +1489,8 @@ one piece over process separation, so that the keyboard, the windows and the
 gestures share one notion of where a finger is.
 
 The input method is one program (`keiland-ime`) that the compositor starts
-and supervises. It speaks the standard `zwp_input_method_v2` and virtual
+and supervises. What it set and had not committed is thrown away when its
+connection or its input method object goes. It speaks the standard `zwp_input_method_v2` and virtual
 keyboard protocols, and applications receive text through the standard
 `zwp_text_input_v3`. Standard Wayland input methods are built around a
 hardware keyboard. They make touch input hard to do well, in particular
