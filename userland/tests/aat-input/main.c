@@ -22,6 +22,28 @@
  *   aat-input COMMAND [ARGUMENT...]
  *           one command to the server; prints "ok" (status 0) or
  *           "error WHY" (status 1).
+ *   aat-input stream [--width W --height H]
+ *           for a machine whose only way in is its serial console: no server
+ *           and no socket.  It holds the same four devices in the
+ *           foreground and takes commands from its standard input, one a
+ *           line, until "stop", the end of the input, a signal, or ten
+ *           seconds in which nothing arrives.
+ *
+ * The stream's lines:
+ *   XX COMMAND                        XX is the XOR of COMMAND's bytes in two
+ *                                     hex digits
+ * and its commands, none of which waits:
+ *   move-to X Y | down BUTTON | up BUTTON | wheel N | hwheel N
+ *   keycode-down N | keycode-up N     a key by its evdev number
+ *   held N...                         every key and button (by evdev number)
+ *                                     that is down at the sender: the others
+ *                                     that are down here are released
+ *   ping | stop
+ * It prints "AAT-STREAM ready width=W height=H" once the devices are taken.  A
+ * command that is carried out is not answered; a line that is not (damaged,
+ * too long, unknown, or refused) is answered "AAT-STREAM bad", without its
+ * contents.  A terminal on the standard input is put in a mode that neither
+ * echoes nor gathers lines, and is restored at the end.
  *
  * The commands:
  *   move-to X Y                       the absolute pointer to pixel (X, Y)
@@ -62,6 +84,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -95,6 +118,27 @@
 #define AAT_COMBO_MAX		8U
 #define AAT_EVENTS_MAX		16U
 
+/*
+ * The stream mode: how long it goes without input before it ends, and how long
+ * one wait is (so a signal that arrives just before a wait is seen soon).
+ */
+#define AAT_STREAM_IDLE_MS	10000L
+#define AAT_STREAM_WAIT_MS	200L
+
+/* The most a move-to's coordinate may say (the pointer is then clamped to its area). */
+#define AAT_STREAM_PIXEL_MAX	1000000L
+
+/* The keys the injected keyboard declares: KEY_ESC to KEY_COMPOSE, KEY_F13 to KEY_F24 and the brightness keys. */
+#define AAT_KEY_FIRST		1L
+#define AAT_KEY_COMPOSE		127L
+#define AAT_KEY_F13		183L
+#define AAT_KEY_F24		194L
+#define AAT_KEY_BRIGHTNESS_DOWN	224L
+#define AAT_KEY_BRIGHTNESS_UP	225L
+
+/* One past the largest code of a key or button, for the record of what is down. */
+#define AAT_CODES		(BTN_MIDDLE + 1)
+
 /* A key's name and its code. */
 struct aat_key {
 	const char *name;
@@ -121,6 +165,19 @@ struct aat_server {
 	int width;
 	int height;
 	struct aat_finger fingers[AAT_FINGERS];
+};
+
+/*
+ * What the stream mode holds between the bytes of its input: the devices, the
+ * line being gathered (too_long once it has overflowed, until its end), and
+ * which keys and buttons are down, by evdev code (1 while down).
+ */
+struct aat_stream {
+	struct aat_server server;
+	char line[AAT_LINE_MAX];
+	size_t used;
+	int too_long;
+	unsigned char held[AAT_CODES];
 };
 
 /* Every key's name, the aliases last. */
@@ -158,6 +215,30 @@ static const char aat_shifted[58] = {
 	'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, 0, 0, 0
 };
 
+/*
+ * Set by the handler of a signal that asks the stream mode to end; the mode's
+ * loop reads it, so that it ends by its own path and restores the terminal.
+ * It is 0 until then and is never cleared.
+ */
+static volatile sig_atomic_t aat_stream_signalled;
+
+static void aat_size_options(int argc, char **argv, int *width, int *height);
+static int aat_open_devices(struct aat_server *server, int width, int height);
+static void aat_close_devices(struct aat_server *server);
+static int aat_stream(int width, int height);
+static int aat_stream_terminal(struct termios *saved, int *changed);
+static int aat_stream_loop(struct aat_stream *stream);
+static int64_t aat_stream_now_ms(void);
+static int aat_stream_byte(struct aat_stream *stream, char byte);
+static int aat_stream_line(struct aat_stream *stream);
+static int aat_stream_checksum(const char *line, size_t length);
+static int aat_stream_hex(char digit);
+static int aat_stream_command(struct aat_stream *stream, char *command, int *stop);
+static int aat_stream_held(struct aat_stream *stream);
+static int aat_stream_set(struct aat_stream *stream, long code, int value);
+static int aat_stream_number(const char *word, long minimum, long maximum, long *number);
+static int aat_stream_key_declared(long code);
+static void aat_stream_signal(int signal_number);
 static int aat_start(int width, int height);
 static int aat_stop(void);
 static int aat_send(int argc, char **argv);
@@ -190,26 +271,27 @@ main(
 {
 	int width;
 	int height;
-	int index;
 	int status;
+	int differs;
 
 	/* What to do. */
 	if (argc < 2) {
-		fprintf(stderr, "usage: aat-input start [--width W --height H] | stop | COMMAND [ARGUMENT...]\n");
+		fprintf(stderr, "usage: aat-input start [--width W --height H] | stream [--width W --height H] | stop | COMMAND [ARGUMENT...]\n");
 		return 2;
 	}
 
 	/* start, with the absolute pointer's area. */
 	if (strcmp(argv[1], "start") == 0) {
-		width = AAT_DEFAULT_WIDTH;
-		height = AAT_DEFAULT_HEIGHT;
-		for (index = 2; index + 1 < argc; index += 2) {
-			if (strcmp(argv[index], "--width") == 0)
-				width = atoi(argv[index + 1]);
-			else if (strcmp(argv[index], "--height") == 0)
-				height = atoi(argv[index + 1]);
-		}
+		aat_size_options(argc, argv, &width, &height);
 		status = aat_start(width, height);
+		return status;
+	}
+
+	/* stream, over the standard input, with the same area. */
+	differs = strcmp(argv[1], "stream");
+	if (differs == 0) {
+		aat_size_options(argc, argv, &width, &height);
+		status = aat_stream(width, height);
 		return status;
 	}
 
@@ -237,6 +319,7 @@ aat_start(
 	int listener;
 	pid_t child;
 	ssize_t count;
+	int error;
 
 	/* A sane area. */
 	if (width < 2 || height < 2 || width > INPUT_INJECT_AXIS_MAX + 1 || height > INPUT_INJECT_AXIS_MAX + 1) {
@@ -245,14 +328,8 @@ aat_start(
 	}
 
 	/* The four devices: a relative mouse, an absolute pointer over the output's pixels, a keyboard, a touch screen over the same pixels. */
-	memset(&server, 0, sizeof(server));
-	server.width = width;
-	server.height = height;
-	server.mouse = aat_declare(INPUT_INJECT_KIND_MOUSE, 0, 0);
-	server.pointer = aat_declare(INPUT_INJECT_KIND_MOUSE, width - 1, height - 1);
-	server.keyboard = aat_declare(INPUT_INJECT_KIND_KEYBOARD, 0, 0);
-	server.touch = aat_declare_touch(width - 1, height - 1);
-	if (server.mouse < 0 || server.pointer < 0 || server.keyboard < 0 || server.touch < 0) {
+	error = aat_open_devices(&server, width, height);
+	if (error != 0) {
 		printf("AAT-INPUT error inject errno=%d (%s)\n", errno, strerror(errno));
 		return 1;
 	}
@@ -302,6 +379,655 @@ aat_start(
 	}
 	printf("AAT-INPUT ready width=%d height=%d pid=%d\n", width, height, (int)child);
 	return 0;
+}
+
+/* Reads the --width and --height options of start and stream; an option not given keeps its default. */
+static void
+aat_size_options(
+	int argc,
+	char **argv,
+	int *width,
+	int *height)
+{
+	int index;
+
+	/* The Latitude 5330's panel unless told otherwise. */
+	*width = AAT_DEFAULT_WIDTH;
+	*height = AAT_DEFAULT_HEIGHT;
+
+	/* Takes each pair of an option and its value. */
+	for (index = 2; index + 1 < argc; index += 2) {
+		if (strcmp(argv[index], "--width") == 0)
+			*width = atoi(argv[index + 1]);
+		else if (strcmp(argv[index], "--height") == 0)
+			*height = atoi(argv[index + 1]);
+	}
+}
+
+/*
+ * Declares the four devices: a relative mouse, an absolute pointer over the
+ * output's pixels, a keyboard, a touch screen over the same pixels.  Returns 0,
+ * or -1 with errno when one of them was refused.
+ */
+static int
+aat_open_devices(
+	struct aat_server *server,
+	int width,
+	int height)
+{
+	/* The server starts with no finger on the screen. */
+	memset(server, 0, sizeof(*server));
+	server->width = width;
+	server->height = height;
+
+	/* The four devices. */
+	server->mouse = aat_declare(INPUT_INJECT_KIND_MOUSE, 0, 0);
+	server->pointer = aat_declare(INPUT_INJECT_KIND_MOUSE, width - 1, height - 1);
+	server->keyboard = aat_declare(INPUT_INJECT_KIND_KEYBOARD, 0, 0);
+	server->touch = aat_declare_touch(width - 1, height - 1);
+	if (server->mouse < 0 || server->pointer < 0 || server->keyboard < 0 || server->touch < 0)
+		return -1;
+
+	/* Succeeded: the four devices exist. */
+	return 0;
+}
+
+/* Closes the devices that were opened; the kernel releases what they held. */
+static void
+aat_close_devices(
+	struct aat_server *server)
+{
+	/* The relative mouse. */
+	if (server->mouse >= 0)
+		(void)close(server->mouse);
+
+	/* The absolute pointer. */
+	if (server->pointer >= 0)
+		(void)close(server->pointer);
+
+	/* The keyboard. */
+	if (server->keyboard >= 0)
+		(void)close(server->keyboard);
+
+	/* The touch screen. */
+	if (server->touch >= 0)
+		(void)close(server->touch);
+}
+
+/* Runs the stream mode: the devices in the foreground, commands from the standard input. */
+static int
+aat_stream(
+	int width,
+	int height)
+{
+	struct aat_stream stream;
+	struct sigaction action;
+	struct termios saved;
+	int changed;
+	int error;
+	int status;
+
+	/* A sane area. */
+	if (width < 2 || height < 2 || width > INPUT_INJECT_AXIS_MAX + 1 || height > INPUT_INJECT_AXIS_MAX + 1) {
+		printf("AAT-STREAM error bad-size\n");
+		return 1;
+	}
+
+	/* A signal ends the loop instead of the process, so the terminal is restored. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = aat_stream_signal;
+	(void)sigemptyset(&action.sa_mask);
+	(void)sigaction(SIGHUP, &action, NULL);
+	(void)sigaction(SIGINT, &action, NULL);
+	(void)sigaction(SIGQUIT, &action, NULL);
+	(void)sigaction(SIGTERM, &action, NULL);
+
+	/* A write to a console that has gone away is an error, not the end of the process. */
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* The same four devices the server holds. */
+	memset(&stream, 0, sizeof(stream));
+	error = aat_open_devices(&stream.server, width, height);
+	if (error != 0) {
+		printf("AAT-STREAM error inject errno=%d\n", errno);
+		aat_close_devices(&stream.server);
+		return 1;
+	}
+
+	/* The terminal stops echoing and hands over each byte as it comes. */
+	error = aat_stream_terminal(&saved, &changed);
+	if (error != 0) {
+		printf("AAT-STREAM error terminal errno=%d\n", error);
+		aat_close_devices(&stream.server);
+		return 1;
+	}
+
+	/* The compositor finds the new devices at its next rescan; then the sender may begin. */
+	aat_sleep_ms(AAT_SETTLE_MS);
+	printf("AAT-STREAM ready width=%d height=%d\n", width, height);
+	(void)fflush(stdout);
+
+	/* Carries out the commands until the stream ends. */
+	status = aat_stream_loop(&stream);
+
+	/* The devices go, and with them whatever was still down. */
+	aat_close_devices(&stream.server);
+
+	/* The terminal is as it was; input not yet read is dropped, so that no shell takes it for a command. */
+	if (changed)
+		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+
+	/* Reports how the stream ended. */
+	return status;
+}
+
+/*
+ * Puts a terminal on the standard input in the stream's mode (no line editing,
+ * echo, signal keys, flow control keys or carriage return translation).  *changed
+ * says whether saved holds settings to restore.  Returns 0 or errno.
+ */
+static int
+aat_stream_terminal(
+	struct termios *saved,
+	int *changed)
+{
+	struct termios settings;
+	int terminal;
+	int error;
+
+	/* Nothing to set on a pipe or a file. */
+	*changed = 0;
+	terminal = isatty(STDIN_FILENO);
+	if (!terminal)
+		return 0;
+
+	/* Keeps the settings as they were. */
+	error = tcgetattr(STDIN_FILENO, saved);
+	if (error != 0)
+		return errno;
+
+	/* Every byte at once and unchanged, nothing sent back. */
+	settings = *saved;
+	settings.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG);
+	settings.c_iflag &= ~(tcflag_t)(IXON | ICRNL);
+	settings.c_cc[VMIN] = 1;
+	settings.c_cc[VTIME] = 0;
+	error = tcsetattr(STDIN_FILENO, TCSANOW, &settings);
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: the caller restores saved. */
+	*changed = 1;
+	return 0;
+}
+
+/*
+ * Reads the standard input and carries out its lines until "stop" or the end of
+ * the input (returns 0), or a signal, a silence of AAT_STREAM_IDLE_MS or a
+ * failed read (returns 1).
+ */
+static int
+aat_stream_loop(
+	struct aat_stream *stream)
+{
+	struct pollfd input;
+	char bytes[256];
+	ssize_t count;
+	ssize_t index;
+	int64_t deadline;
+	int64_t remaining;
+	int ready;
+	int stop;
+
+	/* Waits for input, a slice at a time, until one of the ends. */
+	deadline = aat_stream_now_ms() + AAT_STREAM_IDLE_MS;
+	for (;;) {
+		/* A signal asked for the end. */
+		if (aat_stream_signalled != 0)
+			return 1;
+
+		/* A sender that has gone quiet is taken to be gone. */
+		remaining = deadline - aat_stream_now_ms();
+		if (remaining <= 0) {
+			printf("AAT-STREAM timeout\n");
+			(void)fflush(stdout);
+			return 1;
+		}
+
+		/* One slice of the wait. */
+		if (remaining > AAT_STREAM_WAIT_MS)
+			remaining = AAT_STREAM_WAIT_MS;
+		input.fd = STDIN_FILENO;
+		input.events = POLLIN;
+		input.revents = 0;
+		ready = poll(&input, 1, (int)remaining);
+		if (ready < 0 && errno != EINTR)
+			return 1;
+		if (ready <= 0)
+			continue;
+
+		/* What has arrived. */
+		count = read(STDIN_FILENO, bytes, sizeof(bytes));
+		if (count < 0) {
+			if (errno == EINTR || errno == EAGAIN)
+				continue;
+			return 1;
+		}
+
+		/* The end of the input. */
+		if (count == 0)
+			return 0;
+
+		/* Anything that arrives shows the sender is there. */
+		deadline = aat_stream_now_ms() + AAT_STREAM_IDLE_MS;
+
+		/* Takes the bytes into lines, carrying out each line that is complete. */
+		for (index = 0; index < count; index++) {
+			stop = aat_stream_byte(stream, bytes[index]);
+			if (stop)
+				return 0;
+		}
+	}
+}
+
+/* Gives a clock that only goes forward, in milliseconds. */
+static int64_t
+aat_stream_now_ms(
+	void)
+{
+	struct timespec now;
+
+	/* The monotonic clock is not moved by setting the time of day. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* Reports it in milliseconds. */
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000L;
+}
+
+/* Takes one byte into the line being gathered; returns 1 when the line it ends says stop. */
+static int
+aat_stream_byte(
+	struct aat_stream *stream,
+	char byte)
+{
+	int stop;
+
+	/* A byte within a line joins it, unless the line has already grown too long. */
+	if (byte != '\n') {
+		if (stream->used + 1U >= sizeof(stream->line))
+			stream->too_long = 1;
+		if (!stream->too_long)
+			stream->line[stream->used++] = byte;
+		return 0;
+	}
+
+	/* The end of a line: a line that overflowed is refused whole. */
+	stop = 0;
+	if (stream->too_long) {
+		printf("AAT-STREAM bad\n");
+		(void)fflush(stdout);
+	} else {
+		stream->line[stream->used] = '\0';
+		stop = aat_stream_line(stream);
+	}
+
+	/* The next line starts empty. */
+	stream->used = 0U;
+	stream->too_long = 0;
+
+	/* Reports whether the stream is to end. */
+	return stop;
+}
+
+/*
+ * Carries out one complete line, or says "AAT-STREAM bad" without showing it.
+ * Returns 1 when the line says stop.
+ */
+static int
+aat_stream_line(
+	struct aat_stream *stream)
+{
+	int error;
+	int stop;
+
+	/* Refuses a line that is not the checked form, then carries out its command. */
+	stop = 0;
+	error = aat_stream_checksum(stream->line, stream->used);
+	if (error == 0)
+		error = aat_stream_command(stream, stream->line + 3, &stop);
+
+	/* A line that was not carried out is only counted by the sender. */
+	if (error != 0) {
+		printf("AAT-STREAM bad\n");
+		(void)fflush(stdout);
+	}
+
+	/* Reports whether the stream is to end. */
+	return stop;
+}
+
+/* Checks a line of the form "XX COMMAND": printable bytes whose XOR is XX.  Returns 0 or EINVAL. */
+static int
+aat_stream_checksum(
+	const char *line,
+	size_t length)
+{
+	size_t index;
+	unsigned sum;
+	int high;
+	int low;
+
+	/* Two digits, a space and at least one byte of command. */
+	if (length < 4U)
+		return EINVAL;
+	if (line[2] != ' ')
+		return EINVAL;
+	high = aat_stream_hex(line[0]);
+	if (high < 0)
+		return EINVAL;
+	low = aat_stream_hex(line[1]);
+	if (low < 0)
+		return EINVAL;
+
+	/* The command is printable ASCII, and its bytes add up (XOR) to the two digits. */
+	sum = 0U;
+	for (index = 3U; index < length; index++) {
+		if (line[index] < ' ' || line[index] > '~')
+			return EINVAL;
+		sum ^= (unsigned)line[index];
+	}
+
+	/* Refuses a line damaged on the way. */
+	if (sum != (unsigned)(high * 16 + low))
+		return EINVAL;
+
+	/* Succeeded: the command is the one that was sent. */
+	return 0;
+}
+
+/* Gives a hex digit's value, or -1. */
+static int
+aat_stream_hex(
+	char digit)
+{
+	/* The decimal digits. */
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+
+	/* The small and the capital letters. */
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	if (digit >= 'A' && digit <= 'F')
+		return digit - 'A' + 10;
+
+	/* Not a hex digit. */
+	return -1;
+}
+
+/*
+ * Carries out one command of the stream (the line is cut into words in place);
+ * *stop is set by "stop".  None of them waits.  Returns 0 or an errno value.
+ */
+static int
+aat_stream_command(
+	struct aat_stream *stream,
+	char *command,
+	int *stop)
+{
+	struct input_event events[2];
+	const char *verb;
+	const char *first;
+	const char *second;
+	const char *extra;
+	uint16_t button;
+	uint16_t axis;
+	long number;
+	long x;
+	long y;
+	int differs;
+	int down;
+	int up;
+	int vertical;
+	int horizontal;
+	int error;
+	int value;
+
+	/* The verb; a command of spaces alone has none. */
+	verb = strtok(command, " ");
+	if (verb == NULL)
+		return EINVAL;
+
+	/* held takes as many words as keys are down. */
+	differs = strcmp(verb, "held");
+	if (differs == 0) {
+		error = aat_stream_held(stream);
+		return error;
+	}
+
+	/* The other commands take at most two words. */
+	first = strtok(NULL, " ");
+	second = strtok(NULL, " ");
+	extra = strtok(NULL, " ");
+	if (extra != NULL)
+		return EINVAL;
+
+	/* ping only shows that the sender is there. */
+	differs = strcmp(verb, "ping");
+	if (differs == 0) {
+		if (first != NULL)
+			return EINVAL;
+		return 0;
+	}
+
+	/* stop ends the stream. */
+	differs = strcmp(verb, "stop");
+	if (differs == 0) {
+		if (first != NULL)
+			return EINVAL;
+		*stop = 1;
+		return 0;
+	}
+
+	/* Everything else needs a first word. */
+	if (first == NULL)
+		return EINVAL;
+
+	/* move-to X Y: the absolute pointer. */
+	differs = strcmp(verb, "move-to");
+	if (differs == 0) {
+		if (second == NULL)
+			return EINVAL;
+		error = aat_stream_number(first, -AAT_STREAM_PIXEL_MAX, AAT_STREAM_PIXEL_MAX, &x);
+		if (error != 0)
+			return error;
+		error = aat_stream_number(second, -AAT_STREAM_PIXEL_MAX, AAT_STREAM_PIXEL_MAX, &y);
+		if (error != 0)
+			return error;
+		error = aat_move_to(&stream->server, (int)x, (int)y);
+		return error;
+	}
+
+	/* The rest take one word. */
+	if (second != NULL)
+		return EINVAL;
+
+	/* down BUTTON and up BUTTON: the absolute pointer's button. */
+	down = strcmp(verb, "down");
+	up = strcmp(verb, "up");
+	if (down == 0 || up == 0) {
+		value = 0;
+		if (down == 0)
+			value = 1;
+		error = aat_button_code(first, &button);
+		if (error != 0)
+			return error;
+		error = aat_stream_set(stream, (long)button, value);
+		return error;
+	}
+
+	/* keycode-down N and keycode-up N: a key of the keyboard. */
+	down = strcmp(verb, "keycode-down");
+	up = strcmp(verb, "keycode-up");
+	if (down == 0 || up == 0) {
+		value = 0;
+		if (down == 0)
+			value = 1;
+		error = aat_stream_number(first, AAT_KEY_FIRST, AAT_KEY_BRIGHTNESS_UP, &number);
+		if (error != 0)
+			return error;
+		error = aat_stream_key_declared(number);
+		if (error != 0)
+			return error;
+		error = aat_stream_set(stream, number, value);
+		return error;
+	}
+
+	/* wheel N and hwheel N: the absolute pointer's wheels. */
+	vertical = strcmp(verb, "wheel");
+	horizontal = strcmp(verb, "hwheel");
+	if (vertical == 0 || horizontal == 0) {
+		axis = REL_WHEEL;
+		if (horizontal == 0)
+			axis = REL_HWHEEL;
+		error = aat_stream_number(first, -INPUT_INJECT_REL_MAX, INPUT_INJECT_REL_MAX, &number);
+		if (error != 0)
+			return error;
+		aat_event(&events[0], EV_REL, axis, (int32_t)number);
+		aat_event(&events[1], EV_SYN, SYN_REPORT, 0);
+		error = aat_emit(stream->server.pointer, events, 2U);
+		return error;
+	}
+
+	/* A verb the stream does not have. */
+	return EINVAL;
+}
+
+/*
+ * Runs held N...: releases every key and button that is down here and not in
+ * the list, which recovers from a release that was lost.  Nothing is pressed.
+ * The words are the rest of the command being cut.  Returns 0 or errno.
+ */
+static int
+aat_stream_held(
+	struct aat_stream *stream)
+{
+	unsigned char wanted[AAT_CODES];
+	const char *word;
+	long code;
+	int error;
+
+	/* Reads the whole list before anything is released, so a bad list releases nothing. */
+	memset(wanted, 0, sizeof(wanted));
+	word = strtok(NULL, " ");
+	while (word != NULL) {
+		error = aat_stream_number(word, AAT_KEY_FIRST, BTN_MIDDLE, &code);
+		if (error != 0)
+			return error;
+
+		/* A code that is not a button's must be a key's. */
+		if (code < BTN_LEFT) {
+			error = aat_stream_key_declared(code);
+			if (error != 0)
+				return error;
+		}
+
+		/* The sender holds it. */
+		wanted[code] = 1;
+		word = strtok(NULL, " ");
+	}
+
+	/* Releases what only this side still holds. */
+	for (code = 0L; code < (long)AAT_CODES; code++) {
+		if (stream->held[code] == 0 || wanted[code] != 0)
+			continue;
+		error = aat_stream_set(stream, code, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: nothing is down here that the sender does not hold. */
+	return 0;
+}
+
+/* Presses (1) or releases (0) a key or a button and records it.  Returns 0 or errno. */
+static int
+aat_stream_set(
+	struct aat_stream *stream,
+	long code,
+	int value)
+{
+	int error;
+
+	/* The buttons belong to the absolute pointer, the keys to the keyboard. */
+	if (code >= BTN_LEFT)
+		error = aat_button(&stream->server, (uint16_t)code, value);
+	else
+		error = aat_key(&stream->server, (uint16_t)code, value);
+	if (error != 0)
+		return error;
+
+	/* What is down, for held. */
+	stream->held[code] = (unsigned char)value;
+
+	/* Succeeded: the device has the change. */
+	return 0;
+}
+
+/* Reads a whole decimal number within minimum..maximum.  Returns 0 or EINVAL. */
+static int
+aat_stream_number(
+	const char *word,
+	long minimum,
+	long maximum,
+	long *number)
+{
+	char *end;
+	long parsed;
+
+	/* The whole word is the number. */
+	parsed = strtol(word, &end, 10);
+	if (end == word || *end != '\0')
+		return EINVAL;
+
+	/* Within what the caller takes (an overflowing word is out of every range given). */
+	if (parsed < minimum || parsed > maximum)
+		return EINVAL;
+
+	/* Succeeded: the number. */
+	*number = parsed;
+	return 0;
+}
+
+/* Tells whether the injected keyboard declares a key: 0 when it does, EINVAL when not. */
+static int
+aat_stream_key_declared(
+	long code)
+{
+	/* KEY_ESC to KEY_COMPOSE. */
+	if (code >= AAT_KEY_FIRST && code <= AAT_KEY_COMPOSE)
+		return 0;
+
+	/* KEY_F13 to KEY_F24. */
+	if (code >= AAT_KEY_F13 && code <= AAT_KEY_F24)
+		return 0;
+
+	/* The brightness keys. */
+	if (code == AAT_KEY_BRIGHTNESS_DOWN || code == AAT_KEY_BRIGHTNESS_UP)
+		return 0;
+
+	/* Not one of them. */
+	return EINVAL;
+}
+
+/* Notes a signal that asks the stream mode to end. */
+static void
+aat_stream_signal(
+	int signal_number)
+{
+	(void)signal_number;
+
+	/* The loop looks at this between its waits. */
+	aat_stream_signalled = 1;
 }
 
 /* Asks the server to stop. */
