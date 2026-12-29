@@ -422,7 +422,8 @@ bind_frame_retire(
  * its load (policies, bind_csp_carry's lines; NULL: none were) are the
  * document's before it is published, so it is never seen under fewer; a blank
  * or srcdoc document takes its parent's too, but a navigated blank one only
- * when none were carried.  A failure publishes nothing.
+ * when none were carried.  base_url, when given, is the base URL the document
+ * takes in place of its parent's.  A failure publishes nothing.
  */
 int
 bind_frame_install(
@@ -432,6 +433,7 @@ bind_frame_install(
 	const struct bind_origin *initiator,
 	int blocked,
 	const char *policies,
+	const char *base_url,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[5];
@@ -671,9 +673,14 @@ bind_frame_install(
 
 	/*
 	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it
-	 * was then); its later changes do not follow.
+	 * was then); its later changes do not follow.  A base the caller gives (that of an about: document the new one
+	 * replaces) is taken instead.
 	 */
-	if (error == 0 && kept != NULL) {
+	if (error == 0 && base_url != NULL) {
+		made->base_url = vm_string_from_utf8(heap, base_url, strlen(base_url));
+		if (made->base_url == NULL)
+			error = ENOMEM;
+	} else if (error == 0 && kept != NULL) {
 		made->base_url = vm_string_from_utf8(heap, kept->base, strlen(kept->base));
 		if (made->base_url == NULL)
 			error = ENOMEM;

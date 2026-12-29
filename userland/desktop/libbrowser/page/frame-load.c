@@ -78,6 +78,9 @@ struct frame_load {
 	/* The document body came from a javascript: URL string result (replaces the history entry and keeps child sandbox/CSP/origin). */
 	int made;
 	unsigned made_sandbox;
+	/* What a made document takes from the one it replaces: the base URL of an about: document and what document.referrer reads (allocated; NULL: none). */
+	char *made_base;
+	char *made_referrer;
 	/* A blank load a window navigated to: that window's origin, which the document takes (initiated). */
 	struct bind_origin initiator;
 	int initiated;
@@ -228,6 +231,7 @@ static int frame_source_script(struct dom_element *element, struct vm_string *so
 static int frame_load_script_matches(const struct frame_load *load);
 static int frame_load_javascript(struct frame_load *load, int *shown);
 static int frame_load_made(struct page *page, struct dom_element *element, struct bind_window *window, const uint16_t *units, size_t length);
+static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
@@ -1696,6 +1700,8 @@ frame_load_release(
 	free(load->rules);
 	free(load->inherited);
 	free(load->referrer);
+	free(load->made_base);
+	free(load->made_referrer);
 	free(load);
 
 	/* Succeeded: neither loader nor heap retains this task record. */
@@ -3767,6 +3773,8 @@ frame_load_made(
 			error = ENOMEM;
 	}
 	wb_buffer_release(&carried);
+	if (error == 0)
+		error = frame_load_made_takes(load, window);
 	if (error != 0) {
 		frame_load_release(load);
 		return error;
@@ -3788,6 +3796,50 @@ frame_load_made(
 
 	/* Succeeded: the generated HTML document completed activation. */
 	return 0;
+}
+
+/*
+ * Keeps in a made load what the new document takes from the one it replaces: an about:blank or about:srcdoc
+ * document's base URL, as it was made (not the parent's now), and what document.referrer reads.  0 or ENOMEM.
+ */
+static int
+frame_load_made_takes(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	struct wb_buffer text;
+	const char *url;
+	int about;
+	int error;
+
+	/* A document at an about: URL resolves against the base its window has, which the new one keeps. */
+	url = wb_buffer_string(&load->response.url);
+	about = strncmp(url, "about:", 6U);
+	wb_buffer_init(&text);
+	if (about == 0 && window->base_url != NULL) {
+		error = vm_string_to_utf8(window->base_url, &text);
+		if (error == 0) {
+			load->made_base = strdup(wb_buffer_string(&text));
+			if (load->made_base == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&text);
+		if (error != 0)
+			return error;
+	}
+
+	/* The document that led to the one replaced led to this one too. */
+	if (window->document->referrer == NULL)
+		return 0;
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(window->document->referrer, &text);
+	if (error == 0) {
+		load->made_referrer = strdup(wb_buffer_string(&text));
+		if (load->made_referrer == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&text);
+	return error;
 }
 
 /*
@@ -3918,6 +3970,7 @@ frame_load_activate(
 	int shown;
 	int image_shown;
 	int image_waiting;
+	int opaque;
 	int error;
 
 	/* A written document's load fetched nothing: only its events are left to fire. */
@@ -4251,6 +4304,15 @@ frame_load_activate(
 			if (error != 0)
 				goto release_roots;
 
+			/* A made document reads what the one it replaces did. */
+			if (load->made_referrer != NULL) {
+				document->referrer = vm_string_from_utf8(load->page->heap, load->made_referrer, strlen(load->made_referrer));
+				if (document->referrer == NULL) {
+					error = ENOMEM;
+					goto release_roots;
+				}
+			}
+
 			/* What document.referrer reads: the Referer its request carried. */
 			if (load->referrer != NULL) {
 				error = page_document_set_referrer(load->page, document, load->referrer, load->referrer_policy, wb_buffer_string(&load->response.url));
@@ -4284,8 +4346,10 @@ frame_load_activate(
 		 * The policies a data:, blob: or navigated blank document takes from the one that started its load are its own from then, before it is parsed for scripts.
 		 */
 		/* A PDF's viewer has an origin of its own and takes no policy from the one that started its load. */
+		/* A made document keeps the opaque origin of the one it replaces; any other sandbox without allow-same-origin gives a new one. */
+		opaque = (policy & BIND_SANDBOX_ORIGIN) != 0 && !(load->made && load->initiator.kind == BIND_ORIGIN_OPAQUE);
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
-		    load->blocked || choice.pdf || (policy & BIND_SANDBOX_ORIGIN) != 0, choice.pdf ? NULL : load->inherited, &window);
+		    load->blocked || choice.pdf || opaque, choice.pdf ? NULL : load->inherited, load->made_base, &window);
 		if (load->made)
 			bind_session_ask(load->element, 0);
 		if (error != 0)
@@ -4708,6 +4772,7 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	bind_frame_source_take(element);
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
 	free(element->child_post);

@@ -39,6 +39,9 @@ import urllib.parse
 
 PORT_FILE = sys.argv[1]
 
+PICTURE = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                        "1f15c4890000000d49444154789c6360f8cfc000000301010018dd8db00000000049454e44ae426082")
+
 INDEX = r"""<!doctype html><meta charset=utf-8><body><script>
 var L = (...a) => console.log('CHK ' + a.map(String).join(' '));
 var wait = ms => new Promise(r => setTimeout(r, ms));
@@ -289,8 +292,114 @@ async function waitLoads(f, want, maxMs) {
 </script>
 """
 
+# The document a javascript: string makes reports what it was made with: its URL and base, its origin, its referrer
+# (compared with the replaced document's), what it can reach, and whether a picture by a relative URL loads.
+INHERIT = r"""<!doctype html><head><base id=b href="/one/"><meta charset=utf-8></head><body><script>
+var L = (...a) => console.log('CHK ' + a.map(String).join(' '));
+var wait = ms => new Promise(r => setTimeout(r, ms));
+var seen = {}, frames_ = {};
+onmessage = function (e) {
+  var s = String(e.data), i = s.indexOf('|'), name = s.slice(0, i), text = s.slice(i + 1);
+  var f = frames_[name];
+  if (text.indexOf('ref=') === 0) text = 'ref=' + (f && f.prevRef !== null ? (text.slice(4) === f.prevRef) : '-');
+  (seen[name] = seen[name] || []).push(text);
+};
+var REPORT = '<!doctype html><script>var say = function (x) { parent.postMessage(NAME + "|" + x, "*") };' +
+  'document.addEventListener("securitypolicyviolation", function (e) { say("viol " + e.effectiveDirective) });' +
+  'say("url=" + document.URL.replace(/^https?:\\/\\/[^\\/]+/, "").split(/[?#]/)[0]);' +
+  'say("base=" + document.baseURI.replace(/^https?:\\/\\/[^\\/]+/, "").split(/[?#]/)[0]);' +
+  'say("origin=" + (self.origin === "null" ? "null" : "tuple"));' +
+  'say("ref=" + document.referrer);' +
+  'say("reach=" + (function () { try { return parent.document ? "yes" : "no" } catch (e) { return e.name } })());' +
+  'var sent = false, form = document.documentElement.appendChild(document.createElement("form"));' +
+  'form.addEventListener("submit", function (e) { e.preventDefault(); sent = true });' +
+  'form.requestSubmit(); say("forms=" + (sent ? "yes" : "no"));<\/script>' +
+  '<img src="p.png" onload="say(\'img ok\')" onerror="say(\'img error\')">';
+var report = name => 'javascript:' + encodeURIComponent(JSON.stringify(REPORT.replace('NAME', JSON.stringify(name))));
+function mk(name, src, setup) {
+  var f = document.createElement('iframe');
+  f.loads = 0;
+  f.prevRef = null;
+  f.onload = function () { f.loads++; };
+  if (setup) setup(f);
+  if (src !== null) f.src = src;
+  frames_[name] = f;
+  document.body.append(f);
+  return f;
+}
+async function until(test) {
+  for (var waited = 0; waited < 3000 && !test(); waited += 25) await wait(25);
+}
+async function loaded(f, n) { await until(() => f.loads >= n); }
+function note(f) { try { f.prevRef = f.contentDocument.referrer; } catch (e) { f.prevRef = null; } }
+async function replace(name, f) {
+  note(f);
+  var before = f.loads;
+  f.src = report(name);
+  await loaded(f, before + 1);
+  await wait(200);
+}
+function print(name) {
+  L(name, (seen[name] || []).sort().join(' '));
+}
+(async function () {
+  var f;
+  // The initial about:blank one keeps the base it had when it was made, not the parent's later one.
+  f = mk('blank', null); await loaded(f, 0); await wait(50);
+  b.href = '/two/';
+  await replace('blank', f); print('blank'); f.remove();
+  b.href = '/one/';
+  // srcdoc: the base at its making, through location.href.
+  f = mk('srcdoc', null, el => el.setAttribute('srcdoc', '<p>D'));
+  await loaded(f, 1); b.href = '/two/';
+  note(f); f.contentWindow.location.href = report('srcdoc'); await loaded(f, 2); await wait(200); print('srcdoc'); f.remove();
+  b.href = '/one/';
+  // A fetched document's URL is its base; its own base element is not carried.
+  f = mk('page', '/a.html'); await loaded(f, 1); await replace('page', f); print('page'); f.remove();
+  f = mk('pagebase', '/base.html'); await loaded(f, 1); await replace('pagebase', f); print('pagebase'); f.remove();
+  // A policy of the header and one of a meta element go on.
+  f = mk('header-img', "/a.html?csp=" + encodeURIComponent("img-src 'none'")); await loaded(f, 1); await replace('header-img', f); print('header-img'); f.remove();
+  f = mk('meta-img', '/meta.html'); await loaded(f, 1); await replace('meta-img', f); print('meta-img'); f.remove();
+  // The sandbox of the header and of the attribute go on; an attribute taken away leaves it.
+  f = mk('header-sandbox', "/a.html?csp=" + encodeURIComponent("sandbox allow-scripts allow-same-origin")); await loaded(f, 1);
+  await replace('header-sandbox', f); print('header-sandbox'); f.remove();
+  f = mk('attr-sandbox', '/a.html', el => el.setAttribute('sandbox', 'allow-scripts allow-same-origin')); await loaded(f, 1);
+  f.removeAttribute('sandbox'); await replace('attr-sandbox', f); print('attr-sandbox'); f.remove();
+  // An opaque document stays opaque when it replaces itself with a string.
+  f = mk('opaque', "/self.html?csp=" + encodeURIComponent("sandbox allow-scripts") + "#" + encodeURIComponent(REPORT.replace('NAME', JSON.stringify('opaque'))));
+  await loaded(f, 2); await wait(300); print('opaque'); f.remove();
+  // A second string from the made document keeps what the first kept.
+  f = mk('twice', "/a.html?csp=" + encodeURIComponent("img-src 'none'")); await loaded(f, 1);
+  f.src = 'javascript:"<p>first</p>"'; await loaded(f, 2); await wait(100);
+  await replace('twice', f); print('twice'); f.remove();
+  // A frame inside the made document is under the same policy.
+  f = mk('inner', "/a.html?csp=" + encodeURIComponent("img-src 'none'")); await loaded(f, 1);
+  f.src = 'javascript:' + encodeURIComponent(JSON.stringify('<iframe srcdoc="<img src=p.png onload=top.postMessage(\'inner|ok\',\'*\') onerror=top.postMessage(\'inner|err\',\'*\')>"></iframe>'));
+  await loaded(f, 2); await wait(300); print('inner'); f.remove();
+  // A policy that only lets a nonce in does not let a javascript: URL in.
+  f = mk('nonce', "/a.html?csp=" + encodeURIComponent("script-src 'nonce-a'")); await loaded(f, 1);
+  f.src = 'javascript:"<p>NO</p>"'; await wait(300); L('nonce', f.loads, f.contentDocument.body.textContent.trim()); f.remove();
+  // A location a script sets after src in the same task wins; src set after it wins back.
+  for (var [name, go] of [['src-then-location', g => { g.src = '/a.html'; g.contentWindow.location = '/b.html'; }],
+                         ['location-then-src', g => { g.contentWindow.location = '/b.html'; g.src = '/a.html'; }],
+                         ['srcdoc-then-location', g => { g.setAttribute('srcdoc', 'D'); g.contentWindow.location = '/b.html'; }],
+                         ['slow-src-then-location', g => { g.src = '/a.html?slow=0.3'; setTimeout(() => { g.contentWindow.location = '/b.html'; }, 50); }]]) {
+    f = mk(name, '/c.html'); await loaded(f, 1);
+    go(f); await wait(900);
+    L(name, f.contentDocument.body.textContent.trim()); f.remove();
+  }
+  L('end');
+})();
+</script>
+"""
+
 PAGES = {
     "/index.html": ("text/html", INDEX, {}),
+    "/inherit.html": ("text/html", INHERIT, {}),
+    "/base.html": ("text/html", "<!doctype html><head><base href=\"/sub/\"></head><p>A</p>", {}),
+    "/meta.html": ("text/html", "<!doctype html><head><meta http-equiv=Content-Security-Policy content=\"img-src 'none'\"></head><p>A</p>", {}),
+    "/self.html": ("text/html", "<!doctype html><p>A</p><script>onload = function () { setTimeout(function () { location.href = 'javascript:' + encodeURIComponent(JSON.stringify(decodeURIComponent(location.hash.slice(1)))); }, 100); };</script>", {}),
+    "/c.html": ("text/html", "<!doctype html><p>C</p>", {}),
     "/a.html": ("text/html", "<!doctype html><p>A</p>", {}),
     "/b.html": ("text/html", "<!doctype html><p>B</p>", {}),
     "/csp.html": ("text/html", "<!doctype html><p>C</p>",
@@ -305,6 +414,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "slow" in q:
             time.sleep(float(q["slow"][0]))
         path = parsed.path
+        if path.endswith("/p.png"):
+            data = PICTURE
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path not in PAGES:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -318,6 +436,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in extra.items():
             self.send_header(k, v)
+        for v in q.get("csp", []):
+            self.send_header("Content-Security-Policy", v)
         self.end_headers()
         try:
             self.wfile.write(data)
@@ -373,21 +493,45 @@ CHK reent-loc-remove 1 false
 CHK end
 EOF
 
+cat > "$work/inherit.expected" <<EOF
+CHK blank base=/one/ forms=yes img ok origin=tuple reach=yes ref=true url=about:blank
+CHK srcdoc base=/one/ forms=yes img ok origin=tuple reach=yes ref=true url=about:srcdoc
+CHK page base=/a.html forms=yes img ok origin=tuple reach=yes ref=true url=/a.html
+CHK pagebase base=/base.html forms=yes img ok origin=tuple reach=yes ref=true url=/base.html
+CHK header-img base=/a.html forms=yes img error origin=tuple reach=yes ref=true url=/a.html viol img-src
+CHK meta-img base=/meta.html forms=yes img error origin=tuple reach=yes ref=true url=/meta.html viol img-src
+CHK header-sandbox base=/a.html forms=no img ok origin=tuple reach=yes ref=true url=/a.html
+CHK attr-sandbox base=/a.html forms=no img ok origin=tuple reach=yes ref=true url=/a.html
+CHK opaque base=/self.html forms=no img ok origin=null reach=SecurityError ref=- url=/self.html
+CHK twice base=/a.html forms=yes img error origin=tuple reach=yes ref=true url=/a.html viol img-src
+CHK inner err
+CHK nonce 1 A
+CHK src-then-location B
+CHK location-then-src A
+CHK srcdoc-then-location B
+CHK slow-src-then-location B
+CHK end
+EOF
+
 run() {
 	mode=$1
-	shift
-	timeout 60 "$browser" --run --async --settle-ms=20000 "$@" "http://127.0.0.1:$port/index.html" > "$work/$mode.out" 2>&1
+	page=$2
+	expected=$3
+	shift 3
+	timeout 60 "$browser" --run --async --settle-ms=20000 "$@" "http://127.0.0.1:$port/$page" > "$work/$mode.out" 2>&1
 	grep '^CHK ' "$work/$mode.out" > "$work/$mode.lines"
-	if cmp -s "$work/expected" "$work/$mode.lines"; then
+	if cmp -s "$work/$expected" "$work/$mode.lines"; then
 		echo "$mode: PASS"
 	else
 		echo "$mode: FAIL"
-		diff "$work/expected" "$work/$mode.lines"
+		diff "$work/$expected" "$work/$mode.lines"
 		failed=1
 	fi
 }
-run one-thread
-run threads --threads
+run one-thread index.html expected
+run threads index.html expected --threads
+run inherit-one-thread inherit.html inherit.expected
+run inherit-threads inherit.html inherit.expected --threads
 
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"
