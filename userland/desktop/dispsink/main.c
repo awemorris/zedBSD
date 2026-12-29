@@ -14,6 +14,7 @@
 
 #include "apps/terminal/common/netdisp-proto.h"
 #include "userland/desktop/dispsink/identity.h"
+#include "userland/desktop/paths.h"
 #include "userland/desktop/rdp/rdp-client.h"
 #include "userland/desktop/librdp/rdp.h"
 
@@ -46,8 +47,8 @@
 #define DISPSINK_MUTED		KL_RGB(0x9aa7b8U)
 #define DISPSINK_ACCENT		KL_RGB(0x58a6ffU)
 
-#define DISPSINK_FONT_PRIMARY	"/usr/share/fonts/keiland.ttf"
-#define DISPSINK_FONT_FALLBACK	"/usr/share/fonts/keiland-fallback.ttf"
+#define DISPSINK_FONT_PRIMARY	KEILAND_DATADIR "/fonts/keiland.ttf"
+#define DISPSINK_FONT_FALLBACK	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
 /*
  * State of the UDP discovery advertiser and encrypted offer receiver.
@@ -76,28 +77,32 @@ struct dispsink_adv_state {
 	struct rdp_app_target offer_target;
 };
 
+static void dispsink_log(const char *fmt, ...);
 static void adv_release(struct dispsink_adv_state *st);
 static void send_adv_packet(struct dispsink_adv_state *st);
 static void adv_thread_main(void *arg);
 static int adv_start(struct dispsink_adv_state *st);
 static void adv_stop(struct dispsink_adv_state *st);
 
+/* Writes a diagnostic line to stderr when DISPSINK_LOG is set. */
 static void
 dispsink_log(
 	const char *fmt,
 	...)
 {
-	FILE *f;
+	const char *enabled;
 	va_list ap;
 
-	f = fopen("/tmp/dispsink.log", "a");
-	if (f == NULL)
+	/* Emits nothing unless diagnostic logging is enabled in the environment. */
+	enabled = getenv("DISPSINK_LOG");
+	if (enabled == NULL || enabled[0] == '\0')
 		return;
+
+	/* Formats the diagnostic message to standard error. */
 	va_start(ap, fmt);
-	vfprintf(f, fmt, ap);
-	fprintf(f, "\n");
+	(void)vfprintf(stderr, fmt, ap);
+	(void)fprintf(stderr, "\n");
 	va_end(ap);
-	fclose(f);
 }
 
 /* Closes the discovery socket and poll waker and clears their pointers. */
@@ -280,10 +285,9 @@ adv_thread_main(
 				       (unsigned)from.bytes[1],
 				       (unsigned)from.bytes[2],
 				       (unsigned)from.bytes[3]);
-			dispsink_log("adv: OFFER ok from %s:%u user=%s",
+			dispsink_log("adv: OFFER ok from %s:%u",
 				     ip_str,
-				     (unsigned)plain.rdp_port,
-				     plain.username);
+				     (unsigned)plain.rdp_port);
 
 			/* Publishes the first valid offer and wakes the UI thread. */
 			kl_mutex_lock(&st->lock);
