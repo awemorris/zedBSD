@@ -418,7 +418,6 @@ test_twice(
 	char waiting[37];
 	char both[37];
 	char done[37];
-	char later[37];
 	int error;
 	int renamed;
 
@@ -476,7 +475,6 @@ test_twice(
 	error = ol_pending_read(NULL, account.path, &pending);
 	CHECK(error == EINVAL);
 	CHECK(pending.count == 0U);
-	(void)later;
 	account_close(&account);
 }
 
