@@ -683,7 +683,7 @@ vm_run_jobs(
 
 /*
  * Runs the microtask checkpoint as vm_run_jobs does, for C code that has a
- * cover (vm/gc.h).  A promise's job runs without it.
+ * cover (vm/gc.h).
  */
 int
 vm_run_jobs_covered(
@@ -779,7 +779,7 @@ realm_run_jobs(
 		 */
 		vm_incumbent_enter(heap, incumbent, &saved);
 		if (is_promise_job) {
-			status = vm_promise_run_job(owner, callback, argument);
+			status = vm_promise_run_job_covered(cover, owner, callback, argument);
 		} else {
 			status = vm_function_call_covered(cover, owner, &callback, &vm_undefined_slot, &argument, 1, &ignored);
 		}

@@ -272,6 +272,7 @@ tool_run(
 {
 	struct wb_units units;
 	struct js_syntax_error error;
+	struct vm_cover cover;
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	vm_value completion;
@@ -333,8 +334,11 @@ tool_run(
 		status = tool_run_script(realm, path, &units, how, &completion, &error);
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
-	if (dump_code == 0 && status == 0)
-		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
+	if (dump_code == 0 && status == 0) {
+		cover = vm_cover_task_begin(heap);
+		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		vm_cover_task_end(heap, cover);
+	}
 	vm_pin_leave(heap, mark);
 
 	/* The C code that pinned slots has returned. */
@@ -364,6 +368,7 @@ tool_run_script(
 	vm_value *completion,
 	struct js_syntax_error *error)
 {
+	struct vm_cover cover;
 	struct vm_script_source *source;
 	struct vm_string *url;
 	struct vm_cell *root;
@@ -382,7 +387,9 @@ tool_run_script(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = js_run_script_source(realm, units->data, units->length, how, vm_value_cell(source), completion, error);
+	cover = vm_cover_task_begin(realm->heap);
+	status = js_run_script_source_covered(cover, realm, units->data, units->length, how, vm_value_cell(source), completion, error);
+	vm_cover_task_end(realm->heap, cover);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;

@@ -1353,6 +1353,7 @@ int bind_window_request_navigation(struct bind_window *window, const struct bind
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
 int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
+int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 int bind_frame_tally_create(struct bind_frame_tally **tally);
@@ -1550,9 +1551,12 @@ void bind_window_set_color_scheme(struct bind_window *window, int dark);
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
+int bind_window_update_ready_state_covered(struct vm_cover cover, struct bind_window *window, const char *state);
 /* Fire the document's DOMContentLoaded and the window's load, keeping the moments before and after for the navigation entry.  Return the dispatch's status. */
 int bind_fire_dom_content_loaded(struct bind_window *window);
+int bind_fire_dom_content_loaded_covered(struct vm_cover cover, struct bind_window *window);
 int bind_fire_window_load(struct bind_window *window);
+int bind_fire_window_load_covered(struct vm_cover cover, struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
 /* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
 int bind_refresh_loaded(struct bind_window *window);
@@ -1631,6 +1635,7 @@ int bind_import_sheet_use(struct bind_style_sheet *parent, size_t start, const c
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
+int bind_run_script_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 /*
  * What a navigation posts: its Content-Type and its body.  One allocation holds
  * the structure and both (free() releases it all), and whoever holds the pointer
@@ -1747,8 +1752,10 @@ const char *bind_history_copy_url(const struct bind_history_copy *copy, uint32_t
 int bind_history_copy_current(const struct bind_history_copy *copy, uint32_t entry);
 void bind_history_copy_release(struct bind_history_copy *copy);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
+int bind_run_script_source_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
+int bind_run_script_at_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
 /*
  * What the page may be told of the errors of a script fetched from a URL: what its URL says (told when the URL is of
  * the document's origin), all of them (its CORS judgement let the document's origin read it), or nothing (its fetch
@@ -1759,9 +1766,12 @@ int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_
 #define BIND_SCRIPT_MUTED 2
 /* Runs a classic script fetched from url (resolved, absolute); disclosure (a BIND_SCRIPT_*) says whether its errors are muted for the page. */
 int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
+int bind_run_script_external_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
+int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
+int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);
 int bind_window_was_terminated(const struct bind_window *window);
@@ -1783,8 +1793,10 @@ void *bind_element_runner(const struct dom_element *element);
 /* The timers (timer.c). */
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
+int bind_run_timers_covered(struct vm_cover cover, struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
+int bind_run_presented_frame_covered(struct vm_cover cover, struct bind_window *window, int *ran);
 
 /*
  * Fires the events of a clipboard's command (a BIND_CLIPBOARD_*) for the person (clipboard.c): target is the control the
@@ -1940,7 +1952,9 @@ int bind_clipboard_read_done(struct bind_window *window, uint64_t id, int error,
 
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
+int bind_fire_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
+int bind_fire_page_transition_covered(struct vm_cover cover, struct bind_window *window, const char *type, int persisted);
 /*
  * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
  * for none), whether an input method composes it, whether a listener can cancel it (a beforeinput only), and the

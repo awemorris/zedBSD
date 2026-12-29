@@ -6130,9 +6130,12 @@ page_images_checkpoint(
 	struct dom_element *element;
 	struct bind_window *window;
 	struct vm_cell *root;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const char *type;
 	uint64_t object_epoch;
 	size_t index;
+	size_t mark;
 	int canceled;
 	int framed;
 	int error;
@@ -6168,8 +6171,16 @@ page_images_checkpoint(
 		if (element->node.document != page->document)
 			framed = 1;
 		if (window != NULL && !window->detached &&
-		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch)))
-			error = bind_fire_event(window, &element->node, type, 0U, &canceled);
+		    (!images_is_object(element) || (dom_is_connected(&element->node) && object_epoch == element->child_epoch))) {
+			mark = vm_pin_enter(page->heap);
+			vm_pin_local(page->heap, &kept_realm);
+			if (window->realm->managed)
+				vm_keep(&kept_realm, window->realm);
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, &element->node, type, 0U, &canceled);
+			vm_cover_task_end(page->heap, cover);
+			vm_pin_leave(page->heap, mark);
+		}
 		vm_heap_remove_root(page->heap, &root);
 		if (error == ENOMEM)
 			return error;

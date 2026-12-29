@@ -10173,6 +10173,7 @@ environment_layout_compact(
 /* Calls an observer's callback with the entries it holds and the observer (its this too), then runs the microtask checkpoint. */
 static int
 environment_layout_deliver(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct environment_layout_observer *observer)
 {
@@ -10182,7 +10183,11 @@ environment_layout_deliver(
 	struct vm_cell *root;
 	vm_value arguments[2];
 	vm_value array;
+	vm_value callee;
+	vm_value kept_incumbent;
+	vm_value kept_observer;
 	vm_value ignored;
+	int kind;
 	size_t mark;
 	int status;
 
@@ -10192,10 +10197,15 @@ environment_layout_deliver(
 	arguments[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(window->realm->heap, arguments, 2U);
 	vm_pin_local(window->realm->heap, &array);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &ignored);
+	vm_pin_local(window->realm->heap, &kept_incumbent);
+	vm_pin_local(window->realm->heap, &kept_observer);
 
 	/* The entries leave the observer as one array. */
 	realm = window->realm;
+	kind = observer->type;
+	vm_keep(&kept_observer, observer);
 	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -10208,21 +10218,24 @@ environment_layout_deliver(
 	/* The callback gets the entries and the observer, which is its this; the script that made the observer is the incumbent. */
 	arguments[0] = array;
 	arguments[1] = vm_value_cell(observer->wrapper);
+	callee = observer->callback;
 	incumbent = observer->incumbent;
+	if (incumbent != NULL && incumbent->managed)
+		vm_keep(&kept_incumbent, incumbent);
 	if (incumbent != NULL)
 		vm_incumbent_enter(realm->heap, incumbent, &saved);
-	status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+	status = vm_function_call_covered(cover, realm, &callee, &arguments[1], arguments, 2, &ignored);
 	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* What it throws, or an error the engine could not report, is said; running out of memory or a request to end stops. */
-	status = bind_callback_status(window, status, observer->type == 2 ? "a ResizeObserver" : "an IntersectionObserver");
+	status = bind_callback_status(window, status, kind == 2 ? "a ResizeObserver" : "an IntersectionObserver");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The microtasks the callback queued. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -10835,6 +10848,7 @@ environment_resize_gather(
  */
 static int
 environment_resize_broadcast(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int *skipped)
 {
@@ -10907,7 +10921,7 @@ environment_resize_broadcast(
 			}
 			if (observer->records.count == 0)
 				continue;
-			status = environment_layout_deliver(window, observer);
+			status = environment_layout_deliver(cover, window, observer);
 			if (status != 0) {
 				wb_vector_clear(&window->layout_serving);
 				return vm_pin_return(window->realm->heap, mark, status);
@@ -10941,6 +10955,7 @@ environment_intersection_notify(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct environment_layout_observer *observer;
 	struct bind_window *window;
 	struct vm_cell **serving;
@@ -10952,6 +10967,7 @@ environment_intersection_notify(
 	UNUSED_PARAMETER(count);
 
 	/* The window whose observers wait; a window that is gone has none. */
+	cover = vm_cover_native(realm, environment_intersection_notify);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
 	if (window == NULL)
@@ -10969,7 +10985,7 @@ environment_intersection_notify(
 		observer = (struct environment_layout_observer *)serving[index];
 		if (observer->records.count == 0)
 			continue;
-		status = environment_layout_deliver(window, observer);
+		status = environment_layout_deliver(cover, window, observer);
 	}
 	wb_vector_clear(&window->layout_serving);
 	if (!window->detached)
@@ -11304,6 +11320,14 @@ int
 bind_environment_rendering(
 	struct bind_window *window)
 {
+	return bind_environment_rendering_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_environment_rendering_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int skipped;
 	int status;
 
@@ -11312,7 +11336,7 @@ bind_environment_rendering(
 		return 0;
 
 	/* The ResizeObservers, then the IntersectionObservers. */
-	status = environment_resize_broadcast(window, &skipped);
+	status = environment_resize_broadcast(cover, window, &skipped);
 	if (status != 0)
 		return status;
 	if (window->detached)

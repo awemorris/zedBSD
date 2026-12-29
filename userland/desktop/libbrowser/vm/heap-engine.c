@@ -147,8 +147,10 @@ vm_heap_destroy(
 	if (heap == NULL)
 		return;
 
-	/* A realm that its owner has not ended would be left without its record. */
+	/* A realm that its owner has not ended would be left without its record, and no task cover may still be open. */
 	assert(heap->realms_owned == 0U);
+	if (heap->agent != NULL)
+		VM_COVER_CHECK(heap->agent->task_segment.number == 0U);
 
 	/* Releases any pending collection counts this heap still held on its agent. */
 	if (heap->body_counted) {
@@ -697,16 +699,20 @@ engine_pressure(
 	return 1;
 }
 
-/* Tells whether the place that has the heap look may free fixed cells: the end of a round alone. */
+/* Tells whether the next place that looks may free fixed cells: end of round, or a covered running script. */
 static int
 engine_may_release(
 	void *context)
 {
 	const struct vm_heap *heap;
 
-	/* The place says so (engine_turn). */
+	/* Either the round-end turn says so, or a script runs with every activation above covered. */
 	heap = context;
-	return heap->release;
+	if (heap->release)
+		return 1;
+	if (heap->script_depth != 0U && heap->agent != NULL && heap->agent->uncovered == 0U)
+		return 1;
+	return 0;
 }
 
 /* Has the cells with weak references of the older kind mark what they hold for what is reached; tells whether that was anything. */

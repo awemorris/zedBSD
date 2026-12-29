@@ -1815,6 +1815,7 @@ struct bind_group_native {
 extern const struct bind_group_native bind_geometry_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
+int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
 /* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
@@ -2265,7 +2266,9 @@ int bind_submit_event(struct bind_window *window, struct dom_element *form, stru
 int bind_click(struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);
 int bind_click_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+int bind_click_dispatch_covered(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 int bind_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+int bind_dispatch_covered(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 void *bind_unit_begin(struct bind_window *window, int weak);
 void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);

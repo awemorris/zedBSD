@@ -44,8 +44,8 @@ static struct vm_promise_job *promise_job_create(struct vm_realm *realm, uint32_
 static int promise_resolve_with(struct vm_realm *realm, vm_value promise, vm_value resolution);
 static int promise_settle(struct vm_realm *realm, vm_value promise, uint32_t state, vm_value value);
 static int promise_add_job(struct vm_realm *realm, struct vm_promise *promise, struct vm_promise_job *job);
-static int promise_run_reaction(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
-static int promise_run_thenable(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
+static int promise_run_reaction_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
+static int promise_run_thenable_covered(struct vm_cover cover, struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 static int promise_resolve_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int promise_reject_function(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -470,6 +470,24 @@ vm_promise_run_job(
 	vm_value job_value,
 	vm_value argument)
 {
+	int status;
+
+	/* Runs without a cover. */
+	status = vm_promise_run_job_covered(VM_COVER_NONE, realm, job_value, argument);
+	return status;
+}
+
+/*
+ * Runs a promise's job as vm_promise_run_job does, for C code that has a
+ * cover (vm/gc.h).
+ */
+int
+vm_promise_run_job_covered(
+	struct vm_cover cover,
+	struct vm_realm *realm,
+	vm_value job_value,
+	vm_value argument)
+{
 	struct vm_promise_job *job;
 	int how;
 	int status;
@@ -482,7 +500,7 @@ vm_promise_run_job(
 		how = VM_RESUME_NEXT;
 		if (job->rejected)
 			how = VM_RESUME_THROW;
-		status = vm_generator_continue(realm, job->generator, argument, how);
+		status = vm_generator_continue_covered(cover, realm, job->generator, argument, how);
 		break;
 	case VM_JOB_ASYNC_GEN_RETURN:
 		/* An async generator's return value settled: its request completes with it. */
@@ -493,10 +511,10 @@ vm_promise_run_job(
 		status = vm_async_unwrap_run(realm, job, argument);
 		break;
 	case VM_JOB_THENABLE:
-		status = promise_run_thenable(realm, job, argument);
+		status = promise_run_thenable_covered(cover, realm, job, argument);
 		break;
 	default:
-		status = promise_run_reaction(realm, job, argument);
+		status = promise_run_reaction_covered(cover, realm, job, argument);
 		break;
 	}
 
@@ -800,12 +818,14 @@ promise_add_job(
  * and the derived promise resolved or rejected with the outcome.
  */
 static int
-promise_run_reaction(
+promise_run_reaction_covered(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct vm_promise_job *job,
 	vm_value argument)
 {
 	vm_value handler;
+	vm_value callee;
 	vm_value value;
 	vm_value ignored;
 	int rejects;
@@ -821,6 +841,8 @@ promise_run_reaction(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &argument);
+	vm_pin_argument(realm->heap, &handler);
+	vm_pin_local(realm->heap, &callee);
 	vm_pin_local(realm->heap, &ignored);
 	job_value = vm_value_cell(job);
 	vm_pin_argument(realm->heap, &job_value);
@@ -832,7 +854,7 @@ promise_run_reaction(
 		rejects = (int)vm_promise_job_of(job_value)->rejected;
 	} else {
 		/* The handler's return value resolves, what it throws rejects. */
-		status = vm_call(realm, handler, VM_VALUE_UNDEFINED, &argument, 1, &value);
+		status = vm_function_call_covered(cover, realm, &handler, &vm_undefined_slot, &argument, 1, &value);
 		rejects = 0;
 		if (status == VM_THROWN) {
 			value = realm->exception;
@@ -861,9 +883,11 @@ promise_run_reaction(
 
 	/* Another's promise, through its resolving functions (what they throw is the job's). */
 	if (rejects) {
-		status = vm_call(realm, vm_promise_job_of(job_value)->reject, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		callee = vm_promise_job_of(job_value)->reject;
+		status = vm_function_call_covered(cover, realm, &callee, &vm_undefined_slot, &value, 1, &ignored);
 	} else {
-		status = vm_call(realm, vm_promise_job_of(job_value)->resolve, VM_VALUE_UNDEFINED, &value, 1, &ignored);
+		callee = vm_promise_job_of(job_value)->resolve;
+		status = vm_function_call_covered(cover, realm, &callee, &vm_undefined_slot, &value, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */
@@ -880,12 +904,14 @@ promise_run_reaction(
  * rejects the promise unless it was resolved already.
  */
 static int
-promise_run_thenable(
+promise_run_thenable_covered(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	struct vm_promise_job *job,
 	vm_value argument)
 {
 	vm_value functions[2];
+	vm_value callee;
 	vm_value reason;
 	vm_value ignored;
 	vm_value job_value;
@@ -898,6 +924,7 @@ promise_run_thenable(
 	functions[0] = VM_VALUE_UNDEFINED;
 	functions[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, functions, 2U);
+	vm_pin_local(realm->heap, &callee);
 	vm_pin_local(realm->heap, &ignored);
 	job_value = vm_value_cell(job);
 	vm_pin_argument(realm->heap, &job_value);
@@ -909,11 +936,12 @@ promise_run_thenable(
 		return vm_pin_return(realm->heap, mark, status);
 
 	/* then, called on the thenable. */
-	status = vm_call(realm, vm_promise_job_of(job_value)->on_fulfilled, argument, functions, 2, &ignored);
+	callee = vm_promise_job_of(job_value)->on_fulfilled;
+	status = vm_function_call_covered(cover, realm, &callee, &argument, functions, 2, &ignored);
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = vm_call(realm, functions[1], VM_VALUE_UNDEFINED, &reason, 1, &ignored);
+		status = vm_function_call_covered(cover, realm, &functions[1], &vm_undefined_slot, &reason, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */

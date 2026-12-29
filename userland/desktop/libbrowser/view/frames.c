@@ -766,9 +766,12 @@ frames_round(
 	struct view_frames *frames;
 	struct bind_window *window;
 	struct vm_heap *heap;
+	struct vm_cover cover;
+	vm_value kept_realm;
 	const void *saved;
 	uint64_t deadline;
 	uint64_t now;
+	size_t mark;
 	int ending;
 	int left;
 	int status;
@@ -803,9 +806,16 @@ frames_round(
 		window = bind_frame_child(&frame->element->node);
 	if (window != NULL && !window->detached) {
 		bind_window_set_time(window, view_page_time(frames->view, frame->page));
-		status = bind_run_timers(window);
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &kept_realm);
+		if (window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+		cover = vm_cover_task_begin(heap);
+		status = bind_run_timers_covered(cover, window);
 		if (status == 0)
-			status = bind_checkpoint(window);
+			status = bind_checkpoint_covered(cover, window);
+		vm_cover_task_end(heap, cover);
+		vm_pin_leave(heap, mark);
 	} else {
 		/* A frame without a window runs its page's checkpoint, unless it was told to end meanwhile. */
 		ending = portable_atomic_load(&frame->ending, PORTABLE_ACQUIRE);
@@ -894,6 +904,9 @@ static void
 frames_release(
 	struct view_frames *frames)
 {
+	/* No task cover may remain open when the agent is handed back. */
+	VM_COVER_CHECK(frames->agent->task_segment.number == 0U);
+
 	/* The frames' due work, the page's own thread after a frame's round. */
 	frames_wake_due(frames);
 	if (frames_current != NULL)

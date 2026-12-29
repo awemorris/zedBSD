@@ -109,8 +109,8 @@ static int array_set_length(struct vm_realm *realm, const vm_value *object, doub
 static int array_new(struct vm_realm *realm, vm_value *array);
 static int array_append(struct vm_realm *realm, const vm_value *array, const vm_value *value);
 static int array_callback(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *callback);
-static int array_each(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int mode, vm_value *result);
-static int array_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int backwards, int what, vm_value *result);
+static int array_each(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int mode, vm_value *result);
+static int array_search(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int backwards, int what, vm_value *result);
 static int array_relative(struct vm_realm *realm, vm_value value, uint64_t length, uint64_t fallback, uint64_t *index);
 static int array_compare(struct vm_realm *realm, const vm_value *comparator, const vm_value *pair, int *order);
 static int array_merge_sort(struct vm_realm *realm, const vm_value *comparator, const vm_value *list, const vm_value *work, uint32_t count);
@@ -843,7 +843,7 @@ array_every(
 	int status;
 
 	/* The loop. */
-	status = array_each(realm, this_value, args, count, ARRAY_EVERY, result);
+	status = array_each(vm_cover_native(realm, array_every), realm, this_value, args, count, ARRAY_EVERY, result);
 	return status;
 }
 
@@ -902,7 +902,7 @@ array_filter(
 	int status;
 
 	/* The loop. */
-	status = array_each(realm, this_value, args, count, ARRAY_FILTER, result);
+	status = array_each(vm_cover_native(realm, array_filter), realm, this_value, args, count, ARRAY_FILTER, result);
 	return status;
 }
 
@@ -918,7 +918,7 @@ array_find(
 	int status;
 
 	/* Forwards, the value. */
-	status = array_search(realm, this_value, args, count, 0, ARRAY_FIND_VALUE, result);
+	status = array_search(vm_cover_native(realm, array_find), realm, this_value, args, count, 0, ARRAY_FIND_VALUE, result);
 	return status;
 }
 
@@ -934,7 +934,7 @@ array_find_index(
 	int status;
 
 	/* Forwards, the index. */
-	status = array_search(realm, this_value, args, count, 0, ARRAY_FIND_INDEX, result);
+	status = array_search(vm_cover_native(realm, array_find_index), realm, this_value, args, count, 0, ARRAY_FIND_INDEX, result);
 	return status;
 }
 
@@ -950,7 +950,7 @@ array_find_last(
 	int status;
 
 	/* Backwards, the value. */
-	status = array_search(realm, this_value, args, count, 1, ARRAY_FIND_VALUE, result);
+	status = array_search(vm_cover_native(realm, array_find_last), realm, this_value, args, count, 1, ARRAY_FIND_VALUE, result);
 	return status;
 }
 
@@ -966,7 +966,7 @@ array_find_last_index(
 	int status;
 
 	/* Backwards, the index. */
-	status = array_search(realm, this_value, args, count, 1, ARRAY_FIND_INDEX, result);
+	status = array_search(vm_cover_native(realm, array_find_last_index), realm, this_value, args, count, 1, ARRAY_FIND_INDEX, result);
 	return status;
 }
 
@@ -1069,7 +1069,7 @@ array_for_each(
 	int status;
 
 	/* The loop. */
-	status = array_each(realm, this_value, args, count, ARRAY_EACH, result);
+	status = array_each(vm_cover_native(realm, array_for_each), realm, this_value, args, count, ARRAY_EACH, result);
 	return status;
 }
 
@@ -1287,7 +1287,7 @@ array_map(
 	int status;
 
 	/* The loop. */
-	status = array_each(realm, this_value, args, count, ARRAY_MAP, result);
+	status = array_each(vm_cover_native(realm, array_map), realm, this_value, args, count, ARRAY_MAP, result);
 	return status;
 }
 
@@ -1426,7 +1426,7 @@ array_reduce(
 		call_args[1] = value;
 		call_args[2] = array_index_value(index);
 		call_args[3] = object;
-		status = vm_function_call(realm, &callback, &vm_undefined_slot, call_args, 4, result);
+		status = vm_function_call_covered(vm_cover_native(realm, array_reduce), realm, &callback, &vm_undefined_slot, call_args, 4, result);
 		if (status != 0)
 			return status;
 	}
@@ -1498,7 +1498,7 @@ array_reduce_right(
 		call_args[1] = value;
 		call_args[2] = array_index_value(index - 1U);
 		call_args[3] = object;
-		status = vm_function_call(realm, &callback, &vm_undefined_slot, call_args, 4, result);
+		status = vm_function_call_covered(vm_cover_native(realm, array_reduce_right), realm, &callback, &vm_undefined_slot, call_args, 4, result);
 		if (status != 0)
 			return status;
 	}
@@ -1711,7 +1711,7 @@ array_some(
 	int status;
 
 	/* The loop. */
-	status = array_each(realm, this_value, args, count, ARRAY_SOME, result);
+	status = array_each(vm_cover_native(realm, array_some), realm, this_value, args, count, ARRAY_SOME, result);
 	return status;
 }
 
@@ -2480,6 +2480,7 @@ array_callback(
 /* Runs a callback over each present element: forEach, every, some, map and filter. */
 static int
 array_each(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2565,7 +2566,7 @@ array_each(
 		call_args[0] = value;
 		call_args[1] = array_index_value(index);
 		call_args[2] = object;
-		status = vm_function_call(realm, &callback, &this_arg, call_args, 3, &answer);
+		status = vm_function_call_covered(cover, realm, &callback, &this_arg, call_args, 3, &answer);
 		if (status != 0)
 			goto cleanup;
 
@@ -2611,6 +2612,7 @@ cleanup:
 /* Finds the first (or last) element a predicate accepts: its value or its index (holes read as undefined). */
 static int
 array_search(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2672,7 +2674,7 @@ array_search(
 		call_args[0] = value;
 		call_args[1] = array_index_value(index);
 		call_args[2] = object;
-		status = vm_function_call(realm, &predicate, &this_arg, call_args, 3, &answer);
+		status = vm_function_call_covered(cover, realm, &predicate, &this_arg, call_args, 3, &answer);
 		if (status != 0)
 			goto cleanup;
 		truth = vm_to_boolean(answer);

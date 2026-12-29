@@ -334,11 +334,11 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_image_bitmap_interface
 };
 
-static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
+static int window_script_run(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
     struct wb_units *made, int *string);
-static int window_script_classic(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
-static int window_checkpoint_run(struct bind_window *window);
-static int window_run_source(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
+static int window_script_classic(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
+static int window_checkpoint_run(struct vm_cover cover, struct bind_window *window);
+static int window_run_source(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
 static int window_script_muted(struct bind_window *window, const char *url, int disclosure);
@@ -1275,6 +1275,15 @@ bind_window_update_ready_state(
 	struct bind_window *window,
 	const char *state)
 {
+	return bind_window_update_ready_state_covered(VM_COVER_NONE, window, state);
+}
+
+int
+bind_window_update_ready_state_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const char *state)
+{
 	int canceled;
 	int status;
 
@@ -1290,7 +1299,7 @@ bind_window_update_ready_state(
 		bind_performance_moment(window, BIND_MOMENT_DOM_COMPLETE);
 
 	/* The change is heard at the document. */
-	status = bind_fire_event(window, &window->document->node, "readystatechange", 0, &canceled);
+	status = bind_fire_event_covered(cover, window, &window->document->node, "readystatechange", 0, &canceled);
 	if (status != 0)
 		return status;
 
@@ -1306,12 +1315,20 @@ int
 bind_fire_dom_content_loaded(
 	struct bind_window *window)
 {
+	return bind_fire_dom_content_loaded_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_fire_dom_content_loaded_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int canceled;
 	int status;
 
 	/* The dispatch between its two moments; the second is kept even when a listener fails. */
 	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_START);
-	status = bind_fire_event(window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
+	status = bind_fire_event_covered(cover, window, &window->document->node, "DOMContentLoaded", BIND_EVENT_BUBBLES, &canceled);
 	bind_performance_moment(window, BIND_MOMENT_CONTENT_LOADED_END);
 
 	/* Succeeded when the dispatch did. */
@@ -1326,6 +1343,14 @@ int
 bind_fire_window_load(
 	struct bind_window *window)
 {
+	return bind_fire_window_load_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_fire_window_load_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	int canceled;
 	int status;
 	int loaded;
@@ -1337,7 +1362,7 @@ bind_fire_window_load(
 
 	/* The dispatch between its two moments. */
 	bind_performance_moment(window, BIND_MOMENT_LOAD_START);
-	status = bind_fire_event(window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
+	status = bind_fire_event_covered(cover, window, NULL, "load", BIND_EVENT_DOCUMENT, &canceled);
 	loaded = bind_performance_loaded(window);
 
 	/* The dispatch's failure comes first. */
@@ -1476,10 +1501,21 @@ bind_run_script(
 	size_t length,
 	const char *name)
 {
+	return bind_run_script_covered(VM_COVER_NONE, window, source, length, name);
+}
+
+int
+bind_run_script_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name)
+{
 	int status;
 
 	/* A timer's string is a classic script of the document: its URL names it and its errors are not muted. */
-	status = bind_run_script_source(window, source, length, name, 1, 0);
+	status = bind_run_script_source_covered(cover, window, source, length, name, 1, 0);
 	if (status != 0)
 		return status;
 
@@ -1505,10 +1541,23 @@ bind_run_script_source(
 	int known_inline,
 	int trusted)
 {
+	return bind_run_script_source_covered(VM_COVER_NONE, window, source, length, name, known_inline, trusted);
+}
+
+int
+bind_run_script_source_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted)
+{
 	int status;
 
 	/* A source of its own: its places count from its first character. */
-	status = bind_run_script_at(window, source, length, name, known_inline, trusted, 1U, 1U);
+	status = bind_run_script_at_covered(cover, window, source, length, name, known_inline, trusted, 1U, 1U);
 	return status;
 }
 
@@ -1528,10 +1577,25 @@ bind_run_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	return bind_run_script_at_covered(VM_COVER_NONE, window, source, length, name, known_inline, trusted, line, column);
+}
+
+int
+bind_run_script_at_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *name,
+	int known_inline,
+	int trusted,
+	uint32_t line,
+	uint32_t column)
+{
 	int status;
 
 	/* Its completion value is not wanted. */
-	status = window_script_classic(window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
+	status = window_script_classic(cover, window, source, length, name, known_inline, trusted, line, column, NULL, NULL);
 	return status;
 }
 
@@ -1550,13 +1614,14 @@ bind_run_script_made(
 {
 	int status;
 
-	status = window_script_classic(window, source, length, name, 1, 0, 1U, 1U, made, string);
+	status = window_script_classic(VM_COVER_NONE, window, source, length, name, 1, 0, 1U, 1U, made, string);
 	return status;
 }
 
 /* Carries out bind_run_script_at and bind_run_script_made: the sandbox's check, then the script and its checkpoint in a unit. */
 static int
 window_script_classic(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -1583,7 +1648,7 @@ window_script_classic(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
+	status = window_script_run(cover, window, source, length, NULL, name, kind, trusted, BIND_SCRIPT_BY_URL, line, column, made, string);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1684,6 +1749,19 @@ bind_run_script_external(
 	int trusted,
 	int disclosure)
 {
+	return bind_run_script_external_covered(VM_COVER_NONE, window, source, length, url, trusted, disclosure);
+}
+
+int
+bind_run_script_external_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	const char *url,
+	int trusted,
+	int disclosure)
+{
 	void *unit;
 	int status;
 
@@ -1693,7 +1771,7 @@ bind_run_script_external(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
+	status = window_script_run(cover, window, source, length, NULL, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1719,6 +1797,18 @@ bind_run_script_prepared(
 	int trusted,
 	int disclosure)
 {
+	return bind_run_script_prepared_covered(VM_COVER_NONE, window, prepared, url, trusted, disclosure);
+}
+
+int
+bind_run_script_prepared_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct js_prepared *prepared,
+	const char *url,
+	int trusted,
+	int disclosure)
+{
 	void *unit;
 	int status;
 
@@ -1728,7 +1818,7 @@ bind_run_script_prepared(
 
 	/* The script is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_script_run(window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
+	status = window_script_run(cover, window, NULL, 0, prepared, url, WINDOW_SCRIPT_EXTERNAL, trusted, disclosure, 1U, 1U, NULL, NULL);
 	bind_unit_end(unit);
 
 	/* Reports how the script ended. */
@@ -1742,6 +1832,7 @@ bind_run_script_prepared(
 /* Runs a classic script's source text, or the script prepared ahead from it (NULL for none), and its checkpoint (bind_run_script_source), inside its unit. */
 static int
 window_script_run(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -1766,7 +1857,7 @@ window_script_run(
 
 	/* Runs the script, and tells the host how long that took. */
 	started = wb_stats_now_us();
-	status = window_run_source(window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
+	status = window_run_source(cover, window, source, length, prepared, kind, name, trusted, disclosure, line, column, &completion);
 
 	/* A string the script ended with is copied at once, before anything can collect it. */
 	if (status == 0 && made != NULL && vm_value_is_string(completion)) {
@@ -1801,7 +1892,7 @@ window_script_run(
 		window_report_internal(window, status, name);
 
 	/* The microtasks the script queued. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -1855,6 +1946,14 @@ int
 bind_checkpoint(
 	struct bind_window *window)
 {
+	return bind_checkpoint_covered(VM_COVER_NONE, window);
+}
+
+int
+bind_checkpoint_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
 	struct bind_window *walk;
 	void *unit;
 	int depth;
@@ -1862,7 +1961,7 @@ bind_checkpoint(
 
 	/* The checkpoint is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = window_checkpoint_run(window);
+	status = window_checkpoint_run(cover, window);
 	bind_unit_end(unit);
 
 	/* A script that changed the document moves what an observer watches: its own, and the ones of the frames above it (their roots or targets may be in it). */
@@ -1924,6 +2023,7 @@ bind_unit_end(
 /* Runs a microtask checkpoint (bind_checkpoint), inside its unit. */
 static int
 window_checkpoint_run(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct vm_cell *realm_root;
@@ -1959,7 +2059,7 @@ window_checkpoint_run(
 	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
 	status = bind_mutation_requeue(window);
 	if (status == 0)
-		status = vm_run_jobs(window->realm, window_report_job, window_report_job_failure, window);
+		status = vm_run_jobs_covered(cover, window->realm, window_report_job, window_report_job_failure, window);
 
 	/* The queue is empty after a run, so no notification microtask is queued any more. */
 	bind_mutation_dropped(window, 1);
@@ -2554,6 +2654,7 @@ window_document_base(
  */
 static int
 window_run_source(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const uint16_t *source,
 	size_t length,
@@ -2568,6 +2669,8 @@ window_run_source(
 {
 	struct js_syntax_error syntax;
 	vm_value metadata;
+	vm_value callee;
+	vm_value this_value;
 	struct vm_realm *realm;
 	struct vm_function *function;
 	struct vm_script_source *origin;
@@ -2578,6 +2681,7 @@ window_run_source(
 	struct wb_buffer document_url;
 	const char *text;
 	uint32_t flags;
+	size_t mark;
 	unsigned index;
 	unsigned registered;
 	int status;
@@ -2670,8 +2774,14 @@ window_run_source(
 	vm_function_now(function)->source = metadata;
 	vm_heap_barrier_value(realm->heap, &vm_function_now(function)->object.cell, metadata);
 
-	/* Classic top-level this remains the real Window global. */
-	status = vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, completion);
+	/* Classic top-level this remains the real Window global, in pinned locals for covered call. */
+	mark = vm_pin_enter(realm->heap);
+	callee = vm_value_cell(function);
+	this_value = vm_value_cell(realm->global);
+	vm_pin_argument(realm->heap, &callee);
+	vm_pin_argument(realm->heap, &this_value);
+	status = vm_function_call_covered(cover, realm, &callee, &this_value, NULL, 0, completion);
+	vm_pin_leave(realm->heap, mark);
 
 cleanup:
 	/* Both a completed execution and an early parse/compile/allocation failure release temporary owners. */

@@ -185,6 +185,17 @@ bind_click_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	return bind_click_dispatch_covered(VM_COVER_NONE, window, target, event_value, canceled);
+}
+
+int
+bind_click_dispatch_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	vm_value target,
+	vm_value event_value,
+	int *canceled)
+{
 	struct click_activation activation;
 	struct bind_window *owner;
 	struct bind_event *event;
@@ -200,9 +211,9 @@ bind_click_dispatch(
 	if (node != NULL && bind_event_is_mouse(event->interface) && vm_string_equal_ascii(event->type, "click"))
 		element = click_target(node, event->bubbles, event->composed);
 
-	/* Nothing to activate: only the dispatch. */
+	/* Nothing to activate: only the dispatch, passing the caller's cover through. */
 	if (element == NULL) {
-		status = bind_dispatch(window, target, event_value, canceled);
+		status = bind_dispatch_covered(cover, window, target, event_value, canceled);
 		return status;
 	}
 

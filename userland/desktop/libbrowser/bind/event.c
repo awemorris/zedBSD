@@ -60,7 +60,7 @@ static void listeners_finalize_native(struct vm_heap *heap, struct vm_native *na
 #else
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
-static int event_dispatch_run(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -399,11 +399,12 @@ static int event_build_path(struct bind_window *window, vm_value target, const s
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
-static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
+static int event_invoke(struct vm_cover cover, struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_legacy_type(struct bind_window *window, vm_value current, const struct bind_event *event, struct vm_string **type);
-static int event_call_listener(struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
+static int event_call_listener(struct vm_cover cover, struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
 static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
+static int event_fire_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 
 /*
  * Reports the state of the event an Event object stands for, or NULL
@@ -765,6 +766,17 @@ bind_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	return bind_dispatch_covered(VM_COVER_NONE, window, target, event_value, canceled);
+}
+
+int
+bind_dispatch_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	vm_value target,
+	vm_value event_value,
+	int *canceled)
+{
 	const struct bind_event *event;
 	struct dom_element *invoker;
 	struct vm_heap *heap;
@@ -793,7 +805,7 @@ bind_dispatch(
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = event_dispatch_run(window, target, event_value, canceled);
+	status = event_dispatch_run(cover, window, target, event_value, canceled);
 	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
 		status = event_image_clicked(invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
@@ -826,6 +838,7 @@ event_item_is_target(
 /* Dispatches an event (bind_dispatch), inside its unit. */
 static int
 event_dispatch_run(
+	struct vm_cover cover,
 	struct bind_window *window,
 	vm_value target,
 	vm_value event_value,
@@ -942,7 +955,7 @@ event_dispatch_run(
 		event->related = vm_object_elements(vm_object_now(vm_object_of(relateds)))[index - 1U];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, vm_object_elements(vm_object_now(vm_object_of(path)))[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
+		status = event_invoke(cover, window, vm_object_elements(vm_object_now(vm_object_of(path)))[index - 1U], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_CAPTURING, EVENT_INVOKE_CAPTURE);
 	}
 
 	/* The bubble phase, from the target up: its handler and the others, and for an event that bubbles, those above. */
@@ -954,7 +967,7 @@ event_dispatch_run(
 		event->related = vm_object_elements(vm_object_now(vm_object_of(relateds)))[index];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
-		status = event_invoke(window, vm_object_elements(vm_object_now(vm_object_of(path)))[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
+		status = event_invoke(cover, window, vm_object_elements(vm_object_now(vm_object_of(path)))[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
 	/* The dispatch is over: no phase, no current target, no path. */
@@ -1574,6 +1587,18 @@ bind_fire_event(
 	unsigned flags,
 	int *canceled)
 {
+	return bind_fire_event_covered(VM_COVER_NONE, window, target, type, flags, canceled);
+}
+
+int
+bind_fire_event_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	int *canceled)
+{
 	int unloads;
 	int status;
 
@@ -1581,7 +1606,7 @@ bind_fire_event(
 	unloads = target == NULL && (strcmp(type, "beforeunload") == 0 || strcmp(type, "unload") == 0);
 	if (unloads)
 		window->unload_depth++;
-	status = event_fire(window, target, BIND_EVENT, type, flags, NULL, VM_VALUE_NULL, canceled);
+	status = event_fire_covered(cover, window, target, BIND_EVENT, type, flags, NULL, VM_VALUE_NULL, canceled);
 	if (unloads)
 		window->unload_depth--;
 	if (status != 0)
@@ -1598,6 +1623,16 @@ bind_fire_event(
  */
 int
 bind_fire_page_transition(
+	struct bind_window *window,
+	const char *type,
+	int persisted)
+{
+	return bind_fire_page_transition_covered(VM_COVER_NONE, window, type, persisted);
+}
+
+int
+bind_fire_page_transition_covered(
+	struct vm_cover cover,
 	struct bind_window *window,
 	const char *type,
 	int persisted)
@@ -1627,7 +1662,7 @@ bind_fire_page_transition(
 	unloads = strcmp(type, "pagehide") == 0;
 	if (unloads)
 		window->unload_depth++;
-	status = bind_dispatch(window, target_value, event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, target_value, event_value, &canceled);
 	if (unloads)
 		window->unload_depth--;
 	if (status != 0)
@@ -2866,6 +2901,7 @@ event_dispatch_method(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct bind_window *window;
 	struct bind_listeners *listeners;
 	struct bind_event *event;
@@ -2874,10 +2910,12 @@ event_dispatch_method(
 	int status;
 
 	/* The target (a function called plainly is the window's). */
+	cover = vm_cover_native(realm, event_dispatch_method);
 	window = bind_window_of(realm);
 	target = this_value;
 	if (target == VM_VALUE_UNDEFINED || target == VM_VALUE_NULL)
 		target = vm_value_cell(realm->global);
+	vm_pin_argument(realm->heap, &target);
 	status = bind_listeners_of(window, target, 0, &listeners);
 	if (status == EINVAL) {
 		status = bind_throw_illegal(realm);
@@ -2898,7 +2936,7 @@ event_dispatch_method(
 
 	/* A script's event is not trusted. */
 	event->trusted = 0;
-	status = bind_click_dispatch(window, target, js_argument(args, count, 0), &canceled);
+	status = bind_click_dispatch_covered(cover, window, target, js_argument(args, count, 0), &canceled);
 	if (status != 0)
 		return status;
 
@@ -6030,6 +6068,7 @@ event_legacy_type(
 /* Runs the listeners of one target of the path, of the kinds a phase invokes (handlers are of the bubble kind). */
 static int
 event_invoke(
+	struct vm_cover cover,
 	struct bind_window *window,
 	vm_value current,
 	vm_value event_value,
@@ -6045,6 +6084,8 @@ event_invoke(
 	struct vm_string *own_type;
 	struct vm_string *type;
 	vm_value callback;
+	vm_value kept_own_type;
+	vm_value kept_incumbent;
 	vm_value returned;
 	size_t index;
 	size_t found;
@@ -6071,6 +6112,8 @@ event_invoke(
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_argument(window->realm->heap, &current);
 	vm_pin_argument(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &kept_incumbent);
+	vm_pin_local(window->realm->heap, &kept_own_type);
 	vm_pin_local(window->realm->heap, &returned);
 	vm_pin_local(window->realm->heap, &snapshot);
 
@@ -6095,6 +6138,7 @@ event_invoke(
 	/* Any listener added (or removed and re-added) from this point on gets a sequence >= cutoff and is skipped here. */
 	cutoff = listeners->next_sequence;
 	own_type = event->type;
+	vm_keep(&kept_own_type, own_type);
 	event->type = type;
 	vm_heap_barrier(window->realm->heap, &event->cell, type);
 	status = bind_array_create(window->realm, &made);
@@ -6183,9 +6227,12 @@ event_invoke(
 			continue;
 
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
+		kept_incumbent = VM_VALUE_EMPTY;
+		if (incumbent != NULL && incumbent->managed)
+			vm_keep(&kept_incumbent, incumbent);
 		legacy_error = event_is_window_error(window, current, event, handler);
 		event->passive_call = passive;
-		status = event_call_listener(window, callback, incumbent, current, event_value, legacy_error, &returned);
+		status = event_call_listener(cover, window, callback, incumbent, current, event_value, legacy_error, &returned);
 		event->passive_call = 0;
 		if (status != 0)
 			goto cleanup;
@@ -6246,6 +6293,7 @@ event_listener_window(
 /* Calls a listener (a function, or an object's handleEvent) with the event; an exception is reported. */
 static int
 event_call_listener(
+	struct vm_cover cover,
 	struct bind_window *window,
 	vm_value callback,
 	struct vm_realm *incumbent,
@@ -6262,6 +6310,7 @@ event_call_listener(
 	struct bind_event *event;
 	struct vm_string *empty;
 	struct vm_incumbent_saved saved;
+	vm_value kept_holder;
 	vm_value saved_event;
 	struct bind_window *holder;
 	struct dom_node *node;
@@ -6279,8 +6328,10 @@ event_call_listener(
 	vm_pin_argument(window->realm->heap, &callback);
 	vm_pin_argument(window->realm->heap, &current);
 	vm_pin_argument(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &kept_holder);
 	vm_pin_local(window->realm->heap, &method);
 	vm_pin_local(window->realm->heap, &saved_event);
+	vm_pin_local(window->realm->heap, &this_value);
 
 	/* A function is called with the current target as this. */
 	*returned = VM_VALUE_UNDEFINED;
@@ -6345,11 +6396,13 @@ event_call_listener(
 	 */
 	if (status == 0) {
 		holder = event_listener_window(window, method);
+		if (holder->realm->managed)
+			vm_keep(&kept_holder, holder->realm);
 		saved_event = vm_value_cell(holder->current_event);
 		node = bind_node_of(current);
 		if (node == NULL || dom_shadow_of(dom_tree_root(node)) == NULL)
 			holder->current_event = vm_value_as_cell(event_value);
-		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
+		status = vm_function_call_covered(cover, realm, &method, &this_value, arguments, argument_count, returned);
 		holder->current_event = vm_value_as_cell(saved_event);
 	}
 	if (incumbent != NULL)
@@ -6368,7 +6421,7 @@ event_call_listener(
 
 	/* The microtasks run after each listener when no script of the agent (any frame's) is running. */
 	if (vm_script_depth(realm->heap) == 0) {
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -6380,6 +6433,21 @@ event_call_listener(
 /* Makes and dispatches a trusted event of an interface at a node, or at the window for NULL. */
 static int
 event_fire(
+	struct bind_window *window,
+	struct dom_node *target,
+	int interface,
+	const char *type,
+	unsigned flags,
+	const struct bind_mouse *mouse,
+	vm_value related,
+	int *canceled)
+{
+	return event_fire_covered(VM_COVER_NONE, window, target, interface, type, flags, mouse, related, canceled);
+}
+
+static int
+event_fire_covered(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct dom_node *target,
 	int interface,
@@ -6416,7 +6484,7 @@ event_fire(
 	vm_heap_barrier_value(window->realm->heap, &event->cell, related);
 
 	/* The dispatch. */
-	status = bind_dispatch(window, target_value, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 

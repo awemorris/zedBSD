@@ -1374,6 +1374,7 @@ mutation_notify(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct vm_incumbent_saved saved;
 	struct vm_realm *incumbent;
 	struct bind_mutation_agent *agent;
@@ -1386,6 +1387,9 @@ mutation_notify(
 	struct wb_vector slots;
 	vm_value array;
 	vm_value arguments[2];
+	vm_value callee;
+	vm_value kept_callback;
+	vm_value kept_incumbent;
 	vm_value ignored;
 	size_t index;
 	size_t total;
@@ -1395,6 +1399,7 @@ mutation_notify(
 	(void)args;
 	(void)count;
 	*result = VM_VALUE_UNDEFINED;
+	cover = vm_cover_native(realm, mutation_notify);
 
 	/* The agent of the window that queued the notification; a window that is gone has none. */
 	window = bind_window_of(realm);
@@ -1439,7 +1444,10 @@ mutation_notify(
 	arguments[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, arguments, 2U);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &callee);
 	vm_pin_local(realm->heap, &ignored);
+	vm_pin_local(realm->heap, &kept_callback);
+	vm_pin_local(realm->heap, &kept_incumbent);
 
 	/* Each observer is served at its turn; a callback may retire a window, whose observers then have nothing left. */
 	for (index = 0; index < agent->notifying.count; index++) {
@@ -1481,10 +1489,17 @@ mutation_notify(
 		 */
 		arguments[0] = array;
 		arguments[1] = vm_value_cell(observer->wrapper);
+		callee = observer->callback;
+		kept_callback = VM_VALUE_EMPTY;
+		if (callback->realm->managed)
+			vm_keep(&kept_callback, callback->realm);
 		incumbent = observer->incumbent;
+		kept_incumbent = VM_VALUE_EMPTY;
+		if (incumbent != NULL && incumbent->managed)
+			vm_keep(&kept_incumbent, incumbent);
 		if (incumbent != NULL)
 			vm_incumbent_enter(realm->heap, incumbent, &saved);
-		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		status = vm_function_call_covered(cover, callback->realm, &callee, &arguments[1], arguments, 2, &ignored);
 		if (incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);

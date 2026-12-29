@@ -256,6 +256,7 @@ promise_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct vm_object *prototype;
 	vm_value functions[2];
 	vm_value new_target;
@@ -267,6 +268,9 @@ promise_construct(
 	int status;
 
 	UNUSED_PARAMETER(this_value);
+
+	/* This native holds every cell across the executor call in pinned locals. */
+	cover = vm_cover_native(realm, promise_construct);
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &executor);
@@ -299,13 +303,13 @@ promise_construct(
 	status = vm_promise_resolving_functions(realm, promise, &functions[0], &functions[1]);
 	if (status != 0)
 		return status;
-	status = vm_call(realm, executor, VM_VALUE_UNDEFINED, functions, 2, &ignored);
+	status = vm_function_call_covered(cover, realm, &executor, &vm_undefined_slot, functions, 2, &ignored);
 
 	/* What the executor throws rejects the promise (unless it was resolved already). */
 	if (status == VM_THROWN) {
 		reason = realm->exception;
 		realm->exception = VM_VALUE_UNDEFINED;
-		status = vm_call(realm, functions[1], VM_VALUE_UNDEFINED, &reason, 1, &ignored);
+		status = vm_function_call_covered(cover, realm, &functions[1], &vm_undefined_slot, &reason, 1, &ignored);
 	}
 
 	/* What failed goes back to the caller. */

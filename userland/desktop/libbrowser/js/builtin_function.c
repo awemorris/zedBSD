@@ -466,6 +466,7 @@ function_call(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	int callable;
 	int status;
 
@@ -476,11 +477,15 @@ function_call(
 		return status;
 	}
 
+	/* Pins the callee slot and covers the call (args are already in the caller's pinned slots). */
+	cover = vm_cover_native(realm, function_call);
+	vm_pin_argument(realm->heap, &this_value);
+
 	/* The call with the rest of the arguments. */
 	if (count == 0) {
-		status = vm_call(realm, this_value, VM_VALUE_UNDEFINED, NULL, 0, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &vm_undefined_slot, NULL, 0, result);
 	} else {
-		status = vm_call(realm, this_value, args[0], args + 1, count - 1U, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &args[0], args + 1, count - 1U, result);
 	}
 
 	/* Reports a failed call. */
@@ -500,8 +505,10 @@ function_apply(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct vm_pin_vector pin;
 	vm_value *list;
+	vm_value receiver;
 	vm_value array;
 	vm_value value;
 	size_t allocation_count;
@@ -521,14 +528,17 @@ function_apply(
 	}
 
 	/* Keeps in slots what is read after a call that may collect. */
+	cover = vm_cover_native(realm, function_apply);
+	receiver = js_argument(args, count, 0);
 	vm_pin_local(realm->heap, &array);
+	vm_pin_argument(realm->heap, &receiver);
 	vm_pin_argument(realm->heap, &this_value);
 	vm_pin_local(realm->heap, &value);
 
 	/* No array: no arguments. */
 	array = js_argument(args, count, 1);
 	if (array == VM_VALUE_UNDEFINED || array == VM_VALUE_NULL) {
-		status = vm_call(realm, this_value, js_argument(args, count, 0), NULL, 0, result);
+		status = vm_function_call_covered(cover, realm, &this_value, &receiver, NULL, 0, result);
 		return status;
 	}
 
@@ -566,7 +576,7 @@ function_apply(
 	}
 
 	/* The call. */
-	status = vm_call(realm, this_value, js_argument(args, count, 0), list, length, result);
+	status = vm_function_call_covered(cover, realm, &this_value, &receiver, list, length, result);
 
 cleanup:
 	/* The list is no slot of the collector's before it is freed. */
@@ -865,9 +875,12 @@ function_bound_call(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
+	vm_value target;
+	vm_value bound_this;
 	vm_value *all;
 	size_t listed;
 	size_t mark;
@@ -877,6 +890,7 @@ function_bound_call(
 	UNUSED_PARAMETER(this_value);
 
 	/* The bound function and its data. */
+	cover = vm_cover_native(realm, function_bound_call);
 	bound = js_builtin_callee(realm);
 	data = vm_object_of(bound->data);
 
@@ -884,10 +898,14 @@ function_bound_call(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
+	target = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET];
+	bound_this = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS];
 	mark = vm_pin_enter(realm->heap);
 	listed = all_count;
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &bound_this);
 	vm_pin_vector(realm->heap, &pin, &all, &listed);
-	status = vm_call(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_THIS], all, all_count, result);
+	status = vm_function_call_covered(cover, realm, &target, &bound_this, all, all_count, result);
 	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
@@ -906,9 +924,11 @@ function_bound_construct(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct vm_pin_vector pin;
 	struct vm_function *bound;
 	struct vm_object *data;
+	vm_value target;
 	vm_value new_target;
 	vm_value self;
 	vm_value *all;
@@ -920,6 +940,7 @@ function_bound_construct(
 	UNUSED_PARAMETER(this_value);
 
 	/* The bound function, its data and new.target. */
+	cover = vm_cover_native(realm, function_bound_construct);
 	bound = js_builtin_callee(realm);
 	data = vm_object_of(bound->data);
 	new_target = realm->new_target;
@@ -931,10 +952,13 @@ function_bound_construct(
 	status = function_bound_arguments(bound, args, count, &all, &all_count);
 	if (status != 0)
 		return status;
+	target = vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET];
 	mark = vm_pin_enter(realm->heap);
 	listed = all_count;
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &new_target);
 	vm_pin_vector(realm->heap, &pin, &all, &listed);
-	status = vm_construct(realm, vm_object_elements(vm_object_now(data))[FUNCTION_BOUND_TARGET], all, all_count, new_target, result);
+	status = vm_function_construct_covered(cover, realm, &target, all, all_count, &new_target, result);
 	vm_pin_leave(realm->heap, mark);
 	free(all);
 	if (status != 0)
