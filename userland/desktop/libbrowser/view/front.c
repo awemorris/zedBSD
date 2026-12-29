@@ -369,6 +369,7 @@ static void front_run(void *argument);
 static void front_enter(void *context);
 static void front_loop(struct view_front *front);
 static int front_idle(struct view_front *front);
+static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_show(struct view_front *front, int visible);
@@ -2342,6 +2343,7 @@ front_loop(
 	int changed;
 	int chained;
 	int timeout;
+	int free_time;
 	int ending;
 	int idle;
 	int found;
@@ -2552,11 +2554,14 @@ front_loop(
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
 		 * allocations will soon start runs now, not at the next input
-		 * (the time it took is then taken off the wait).
+		 * (the time it took is then taken off the wait).  It is told
+		 * how long nothing is held up by it: the next frame, or an
+		 * iframe's thread, may come before the wait ends.
 		 */
 		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
 			idle = front_idle(front);
-			if (idle && view_idle_collect(front->view, timeout)) {
+			free_time = front_free_time(front, timeout);
+			if (idle && view_idle_collect(front->view, free_time)) {
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
 					front_settled(front, &timeout);
@@ -2585,6 +2590,61 @@ front_idle(
 	idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
 	wb_mutex_unlock(&front->lock);
 	return idle;
+}
+
+/*
+ * Reports how long the script thread has before something is held up by it, in
+ * milliseconds and at least 1: the time it would wait (timeout; negative: no
+ * bound), the time until an iframe's thread needs the agent, or the time until
+ * the page's next frame, whichever is the least.  The wait says nothing of the
+ * iframes' threads, which keep their own timers, nor of a present, which comes
+ * about a frame's time after the last one.
+ */
+static int
+front_free_time(
+	struct view_front *front,
+	int timeout)
+{
+	int64_t last;
+	int64_t left;
+	int waiting;
+	int hidden;
+	int frames;
+	int wait;
+
+	/* The wait itself, and what the iframes' threads have to do sooner. */
+	wait = timeout;
+	frames = view_frames_wait(front->frames);
+	if (frames >= 0 && (wait < 0 || frames < wait))
+		wait = frames;
+
+	/* The last present for the page's animation frames, or the last commit for a frame that is owed; a view that is not seen has no frames. */
+	last = 0;
+	hidden = view_hidden(front->view);
+	if (!hidden) {
+		waiting = view_animation_waiting(front->view);
+		if (waiting)
+			last = front->chance_us;
+		else if (front->dirty && front->latest != NULL)
+			last = front->commit_us;
+	}
+
+	/* The frame after it, unless no present came for so long that none is counted on. */
+	if (last != 0) {
+		left = last + FRONT_FRAME_US - wb_stats_now_us();
+		if (left >= -(int64_t)FRONT_COMMIT_WAIT_US) {
+			left /= 1000;
+			if (left < 0)
+				left = 0;
+			if (wait < 0 || left < wait)
+				wait = (int)left;
+		}
+	}
+
+	/* What is due already comes at any moment, which is no end of a round. */
+	if (wait == 0)
+		wait = 1;
+	return wait;
 }
 
 /*

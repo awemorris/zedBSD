@@ -143,6 +143,7 @@ static int space_limit_keep(struct heap_space *space, size_t bytes, int small, i
 static uint64_t space_limit_most(const struct heap_space *space);
 static int space_limit_near(const struct heap_space *space);
 static uint64_t space_early(const struct heap_space *space, int64_t wait_us);
+static int space_wait_brief(const struct heap_space *space, int64_t wait_us);
 static int space_pressure(struct heap_space *space);
 static int space_may_release(const struct heap_space *space);
 static uint64_t space_outside(const struct heap_space *space);
@@ -538,8 +539,10 @@ heap_place_count(
  * that is wanted or will be soon.
  *
  * release: whether fixed cells may be freed.  wait_us: how long nothing is to
- * be done, in microseconds, or less than 0 for ever.  It does nothing where the
- * heap must not collect.
+ * be done, in microseconds, or less than 0 for ever.  Within a wait that is too
+ * short for a collection only what was asked for is done, so that a heap that
+ * grows on is still collected at its soft limit.  It does nothing where the heap
+ * must not collect.
  */
 void
 heap_turn_end(
@@ -551,6 +554,7 @@ heap_turn_end(
 	uint64_t used;
 	int may_collect;
 	int wanted;
+	int brief;
 
 	/* A round ends after all that it handed out. */
 	assert(space->closed == 0U);
@@ -570,10 +574,11 @@ heap_turn_end(
 	/* What was asked for. */
 	wanted = heap_due_look(space, release);
 
-	/* What will be asked for soon, in the middle of a script perhaps. */
+	/* What will be asked for soon, in the middle of a script perhaps; but not in a wait that ends before the collection would. */
 	early = space_early(space, wait_us);
 	used = space_use(space);
-	if (used > early)
+	brief = space_wait_brief(space, wait_us);
+	if (used > early && !brief)
 		wanted = 1;
 
 	/* Here it costs the least. */
@@ -1721,6 +1726,36 @@ space_early(
 
 	/* The heap was smaller after the last collection. */
 	return early;
+}
+
+/*
+ * Tells whether a wait with an end is over before a collection of the old cells
+ * would be: before as long as the last one took, or before a long wait when there
+ * was none yet.  The end of a round (0) is no wait, and one without an end (less
+ * than 0) is as long as any.
+ */
+static int
+space_wait_brief(
+	const struct heap_space *space,
+	int64_t wait_us)
+{
+	/* It has no end, or is none. */
+	if (wait_us <= 0)
+		return 0;
+
+	/* Nothing tells how long the first one will take. */
+	if (space->counts.olds == 0U) {
+		if (wait_us < SPACE_WAIT_LONG)
+			return 1;
+		return 0;
+	}
+
+	/* The next one takes about as long as the last. */
+	if ((uint64_t)wait_us <= space->old_took / 1000U)
+		return 1;
+
+	/* It fits. */
+	return 0;
 }
 
 /* Has the engine drop its caches, and tells whether there were any; nothing collects meanwhile. */
