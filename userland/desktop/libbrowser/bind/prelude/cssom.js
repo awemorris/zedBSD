@@ -6,6 +6,8 @@
   var mediaListOf = null;
   // Parses a CSS descriptor block into [name, value, important] entries (shared with fonts.js).
   var fontDescriptors = null;
+  // Strips CSS comments outside strings and escapes (shared with fonts.js).
+  var fontStripComments = null;
   // The @import rule each sheet given by a rule.styleSheet came from (sheet to rule), for its ownerRule and media.
   var importRules = new SAFE_WEAK_MAP();
   // The detached style elements backing constructed CSSStyleSheet instances (sheet to holder element).
@@ -432,6 +434,7 @@
       }
       return out;
     }
+    fontStripComments = withoutComments;
     // Returns the index immediately after a CSS <ident-token> starting at s[i], or -1.
     function scanIdentEnd(s, i) {
       var n = s.length, j = i, c;

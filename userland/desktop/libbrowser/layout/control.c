@@ -1696,8 +1696,19 @@ layout_control_lead(
 	layout_unit lead;
 	int align;
 
+	/* Aligns a negative text advance (large negative letter-spacing) as zero width. */
+	if (width < 0)
+		width = 0;
+
+	/* Clamps negative hanging whitespace width to zero as well. */
+	if (hang < 0)
+		hang = 0;
+
+	/* Computes the solid line width after subtracting trailing hanging whitespace. */
 	align = style->text_align;
 	solid = width - hang;
+	if (solid < 0)
+		solid = 0;
 
 	/* A line wider than its room starts at the start of its direction. */
 	if (indent + solid > room) {

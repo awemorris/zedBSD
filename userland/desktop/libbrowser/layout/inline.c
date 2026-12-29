@@ -3824,6 +3824,7 @@ inline_finish_pieces(
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
+	layout_unit aligned_width;
 	layout_unit room;
 	size_t count;
 	size_t piece_count;
@@ -4241,7 +4242,10 @@ inline_finish_pieces(
 	}
 
 	/* Aligns the line in the room the floats leave it: start and end are the right and the left in a right-to-left block. */
-	room = line_width - x;
+	aligned_width = x;
+	if (aligned_width < 0)
+		aligned_width = 0;
+	room = line_width - aligned_width;
 	line.left = line_left;
 	align = box->style->text_align;
 	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {

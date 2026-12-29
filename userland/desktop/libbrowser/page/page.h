@@ -1936,6 +1936,7 @@ int page_fonts_matching(void *context, struct dom_document *document, const stru
 int page_fonts_watch(void *context, struct dom_document *document);
 int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_detach_scope(struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);
 struct text_system *page_text_system(void *context);
 

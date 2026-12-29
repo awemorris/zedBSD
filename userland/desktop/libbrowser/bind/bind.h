@@ -100,12 +100,13 @@ struct html_parser;
 struct js_prepared;
 struct text_system;
 
-/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
+/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
 enum bind_fonts_state {
 	BIND_FONTS_IN,
 	BIND_FONTS_COMING,
 	BIND_FONTS_UNASKED,
-	BIND_FONTS_FAILED
+	BIND_FONTS_FAILED,
+	BIND_FONTS_IN_BEFORE
 };
 
 /*

@@ -9112,6 +9112,10 @@ list_control_text(
 		return;
 	}
 
+	/* Aligns and bounds scroll for a negative text advance (large negative letter-spacing) as zero width. */
+	if (width < 0)
+		width = 0;
+
 	/* The line is centered in the content box's height. */
 	top = content.y + (content.height - line) / 2;
 
