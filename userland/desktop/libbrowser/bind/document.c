@@ -96,6 +96,7 @@ static int document_cookie_window(struct dom_document *document, struct bind_win
 static int document_cookie_refuse(struct vm_realm *realm, struct dom_document *document, const char *action);
 static int document_cookie_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_cookie_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_cookie_store(struct dom_document *document, const struct wb_buffer *text, int *opaque);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_domain(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_location(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2432,6 +2433,107 @@ bind_document_fonts_settle(
 }
 
 /*
+ * cookieList(): the cookies a script may see for the URL of the window's
+ * document, each with its attributes (net_cookie_list's form); null for a
+ * document of an opaque origin, which has none, and the empty string for one
+ * whose host keeps no cookies.
+ */
+int
+bind_cookie_list(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *shown;
+	struct wb_buffer url;
+	struct wb_buffer text;
+	struct vm_string *string;
+	int opaque;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document of the window that asks. */
+	window = bind_window_of(realm);
+	wb_buffer_init(&url);
+	wb_buffer_init(&text);
+	status = document_cookie_window(window->document, &shown, &opaque, &url);
+	if (status == 0 && shown != NULL && shown->host.cookie_list != NULL)
+		status = shown->host.cookie_list(shown->host.context, shown, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length, &text);
+	wb_buffer_release(&url);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+
+	/* An opaque origin has no cookies to tell. */
+	if (opaque) {
+		wb_buffer_release(&text);
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The string, from the UTF-8 text. */
+	string = vm_string_from_utf8(realm->heap, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the list is reported. */
+	*result = vm_value_cell(string);
+	return 0;
+}
+
+/*
+ * cookieWrite(line): keeps one cookie of the window's document, a line in the
+ * form of a Set-Cookie header, as document.cookie does.  A document of an
+ * opaque origin keeps none (the caller has refused it already).
+ */
+int
+bind_cookie_write(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *value;
+	struct wb_buffer text;
+	int opaque;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The line, as UTF-8. */
+	status = bind_to_string(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = vm_string_to_utf8(value, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+
+	/* Keeps it for the document's URL. */
+	window = bind_window_of(realm);
+	status = document_cookie_store(window->document, &text, &opaque);
+	wb_buffer_release(&text);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the cookie went to the host, or was dropped. */
+	return 0;
+}
+
+/*
  * Finds whose cookies a document has: *window the window that shows it, whose host keeps them, and url the URL they
  * are for, left empty for the page's own document (the host's own URL).  *window is NULL when it has none: no window
  * shows it (it was made by a script, or its frame went), or its origin is opaque, when *opaque is also set.  An
@@ -2583,11 +2685,8 @@ document_cookie_set(
 	vm_value *result)
 {
 	struct dom_document *document;
-	struct bind_window *window;
 	struct vm_string *value;
-	struct wb_buffer url;
 	struct wb_buffer text;
-	size_t name_length;
 	int opaque;
 	int status;
 
@@ -2597,42 +2696,70 @@ document_cookie_set(
 	if (status != 0)
 		return status;
 
-	/* The text. */
+	/* The text, as UTF-8. */
 	status = bind_to_string(realm, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return status;
+	wb_buffer_init(&text);
+	status = vm_string_to_utf8(value, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
 
-	/* A document of an opaque origin is refused; one without cookies, or a host that keeps none, drops it. */
-	wb_buffer_init(&url);
-	status = document_cookie_window(document, &window, &opaque, &url);
+	/* A document of an opaque origin is refused. */
+	status = document_cookie_store(document, &text, &opaque);
+	wb_buffer_release(&text);
 	if (status == 0 && opaque)
 		status = document_cookie_refuse(realm, document, "set the 'cookie' property on");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the cookie is set (or refused, as the host decides). */
+	return 0;
+}
+
+/*
+ * Keeps one cookie (a line in the form of a Set-Cookie header) for a
+ * document's URL, through the host of the window that shows it.  A document
+ * without cookies, or a host that keeps none, drops it; *opaque is set for
+ * a document of an opaque origin, which has none.  0, or an error.
+ */
+static int
+document_cookie_store(
+	struct dom_document *document,
+	const struct wb_buffer *text,
+	int *opaque)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	size_t name_length;
+	int status;
+
+	/* The window that keeps the document's cookies. */
+	wb_buffer_init(&url);
+	status = document_cookie_window(document, &window, opaque, &url);
 	if (status != 0 || window == NULL || window->host.cookie_set == NULL) {
 		wb_buffer_release(&url);
 		return status;
 	}
 
-	/* The text as UTF-8, handed to the host. */
-	wb_buffer_init(&text);
-	status = vm_string_to_utf8(value, &text);
-	if (status == 0)
-		status = window->host.cookie_set(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
-		    wb_buffer_string(&text), text.length);
+	/* The line, handed to the host. */
+	status = window->host.cookie_set(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
+	    wb_buffer_string(text), text->length);
 
 	/* The dump has the cookie's name and its size, never its value. */
 	if (getenv("BROWSER_NET_DUMP") != NULL) {
-		name_length = text.data == NULL ? 0 : strcspn(wb_buffer_string(&text), "=;");
+		name_length = strcspn(wb_buffer_string(text), "=;");
 		if (name_length > 64U)
 			name_length = 64U;
-		fprintf(stderr, "cookie set: %.*s (%zu bytes) -> %d\n", (int)name_length, text.data == NULL ? "" : wb_buffer_string(&text), text.length,
-		    status);
+		fprintf(stderr, "cookie set: %.*s (%zu bytes) -> %d\n", (int)name_length, wb_buffer_string(text), text->length, status);
 	}
-	wb_buffer_release(&text);
 	wb_buffer_release(&url);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the cookie is set (or refused, as the host decides). */
+	/* Succeeded: the cookie went to the host. */
 	return 0;
 }
 

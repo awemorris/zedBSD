@@ -679,6 +679,7 @@ int net_cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int 
 int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
 int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *text, size_t length);
 int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+int net_cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
 

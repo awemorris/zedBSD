@@ -1027,6 +1027,8 @@ struct bind_host {
 	 */
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
+	/* The same cookies with their attributes, in the form of net_cookie_list (cookieStore). */
+	int (*cookie_list)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	struct css_engine *(*selector_engine)(void *context);
 	/*
 	 * Brings the states of the user's doings on the elements (hover and the focus's) up to what the page shows now, before a

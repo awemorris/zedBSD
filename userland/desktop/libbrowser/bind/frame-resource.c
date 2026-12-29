@@ -650,6 +650,7 @@ bind_frame_install(
 		/* Its document's cookies are kept in the page's jar, for its own URL. */
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
+		host.cookie_list = parent->host.cookie_list;
 
 		/* Its Web Storage is the page's too, the areas of its document's origin. */
 		host.storage = parent->host.storage;

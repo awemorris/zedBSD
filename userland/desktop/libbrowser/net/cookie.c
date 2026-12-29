@@ -155,6 +155,9 @@ static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char 
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
+static int cookie_fits(const struct cookie *cookie, const struct net_url *url, int context, int for_script, int64_t now);
+static int cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+static int cookie_write(const struct cookie *cookie, struct wb_buffer *out);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
 static const char *cookie_site_scheme(const char *scheme);
 static int64_t cookie_now(void);
@@ -403,6 +406,43 @@ net_cookie_string(
 		return error;
 
 	/* Succeeded: the pairs are written. */
+	return 0;
+}
+
+/*
+ * Appends the cookies document.cookie reads on a document of a URL, each
+ * with its attributes and in its order: the fields name, value, domain
+ * (empty for a host-only cookie), path, expiry in milliseconds since 1970
+ * UTC (empty for a session cookie), Secure ("0" or "1") and SameSite ("s",
+ * "l" or "n"; an unset one reads as "l"), with a unit separator (0x1f)
+ * between them and a record separator (0x1e) after each cookie.  No cookie
+ * holds either byte (nor a NULL jar any cookie).
+ */
+int
+net_cookie_list(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Without a jar a script sees no cookie. */
+	if (jar == NULL)
+		return 0;
+
+	/* The cookies a script may see. */
+	wb_mutex_lock(&jar->lock);
+
+	error = cookie_list(jar, url, context, out);
+
+	wb_mutex_unlock(&jar->lock);
+
+	/* The list could not be written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
 	return 0;
 }
 
@@ -1063,20 +1103,16 @@ cookie_pairs(
 	struct wb_buffer *out)
 {
 	struct cookie *cookie;
-	const char *host;
 	size_t index;
 	int64_t now;
-	int secure_url;
 	int written;
 	int matches;
 	int error;
 
 	/* Each cookie whose domain, path and security fit the URL. */
-	host = url->host;
-	if (host == NULL)
+	if (url->host == NULL)
 		return 0;
 	now = cookie_now();
-	secure_url = cookie_secure_url(url);
 	written = 0;
 	error = 0;
 	index = 0;
@@ -1089,25 +1125,10 @@ cookie_pairs(
 			continue;
 		}
 
-		/* The domain. */
+		/* Whether the URL is for it. */
 		index++;
-		if (cookie->host_only) {
-			matches = !strcmp(host, cookie->domain);
-		} else {
-			matches = cookie_domain_matches(host, cookie->domain);
-		}
-
-		/* The path and the security must fit too. */
+		matches = cookie_fits(cookie, url, context, for_script, now);
 		if (!matches)
-			continue;
-		matches = cookie_path_matches(url->path, cookie->path);
-		if (!matches || (cookie->secure && !secure_url))
-			continue;
-
-		/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
-		if (for_script && cookie->http_only)
-			continue;
-		if (!cookie_sent(cookie, context, now))
 			continue;
 
 		/* "; " between them. */
@@ -1128,6 +1149,148 @@ cookie_pairs(
 		return error;
 
 	/* Succeeded: the pairs are written (or there was none). */
+	return 0;
+}
+
+/*
+ * Tells whether a cookie is for a URL (its domain, path and Secure fit it),
+ * whether a script may see it when for_script is set, and whether its
+ * SameSite lets it go in the context.  Its expiry is not looked at.
+ */
+static int
+cookie_fits(
+	const struct cookie *cookie,
+	const struct net_url *url,
+	int context,
+	int for_script,
+	int64_t now)
+{
+	int matches;
+	int secure_url;
+
+	/* The domain: the host itself, or a host below it. */
+	if (url->host == NULL)
+		return 0;
+	if (cookie->host_only) {
+		matches = !strcmp(url->host, cookie->domain);
+	} else {
+		matches = cookie_domain_matches(url->host, cookie->domain);
+	}
+
+	/* The path must fit too. */
+	if (!matches)
+		return 0;
+	matches = cookie_path_matches(url->path, cookie->path);
+	if (!matches)
+		return 0;
+
+	/* A Secure cookie goes to a secure URL only. */
+	if (cookie->secure) {
+		secure_url = cookie_secure_url(url);
+		if (!secure_url)
+			return 0;
+	}
+
+	/* A script does not see an HttpOnly cookie; SameSite keeps it from some requests. */
+	if (for_script && cookie->http_only)
+		return 0;
+	return cookie_sent(cookie, context, now);
+}
+
+/*
+ * Appends the cookies a script may see for a URL, in the form of
+ * net_cookie_list.  An expired cookie is removed instead; each one written
+ * is marked used.
+ */
+static int
+cookie_list(
+	struct net_cookie_jar *jar,
+	const struct net_url *url,
+	int context,
+	struct wb_buffer *out)
+{
+	struct cookie *cookie;
+	size_t index;
+	int64_t now;
+	int matches;
+	int error;
+
+	/* A URL without a host has no cookies. */
+	if (url->host == NULL)
+		return 0;
+
+	/* Each cookie for the URL, in the jar's order. */
+	now = cookie_now();
+	error = 0;
+	index = 0;
+	while (error == 0 && index < jar->count) {
+		cookie = &jar->cookies[index];
+
+		/* An expired cookie goes, the next one moving into its place. */
+		if (cookie->expires != COOKIE_SESSION && cookie->expires <= now) {
+			cookie_remove(jar, index, 1);
+			continue;
+		}
+
+		/* Whether the URL is for it. */
+		index++;
+		matches = cookie_fits(cookie, url, context, 1, now);
+		if (!matches)
+			continue;
+
+		/* Its record; the use is kept in memory, not written to the storage. */
+		cookie->used = now;
+		error = cookie_write(cookie, out);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is written. */
+	return 0;
+}
+
+/* Appends one cookie in the form of net_cookie_list. */
+static int
+cookie_write(
+	const struct cookie *cookie,
+	struct wb_buffer *out)
+{
+	const char *domain;
+	const char *same_site;
+	int error;
+
+	/* A host-only cookie has no domain to show. */
+	domain = cookie->domain;
+	if (cookie->host_only)
+		domain = "";
+
+	/* An unset SameSite is Lax. */
+	same_site = "l";
+	if (cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_STRICT)
+		same_site = "s";
+	if (cookie->same_site == WB_STORAGE_COOKIE_SAME_SITE_NONE)
+		same_site = "n";
+
+	/* The name, the value, the domain and the path. */
+	error = wb_buffer_printf(out, "%s\x1f%s\x1f%s\x1f%s\x1f", cookie->name, cookie->value, domain, cookie->path);
+	if (error != 0)
+		return error;
+
+	/* The expiry, empty for a session cookie. */
+	if (cookie->expires != COOKIE_SESSION) {
+		error = wb_buffer_printf(out, "%lld", (long long)cookie->expires);
+		if (error != 0)
+			return error;
+	}
+
+	/* The flags, and the end of the record. */
+	error = wb_buffer_printf(out, "\x1f%d\x1f%s\x1e", cookie->secure != 0, same_site);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cookie is written. */
 	return 0;
 }
 

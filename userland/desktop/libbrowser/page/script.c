@@ -365,6 +365,7 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
+static int script_cookie_list(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct vm_cover cover, struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -2091,6 +2092,7 @@ page_start_scripts(
 	host.url_set = script_url_set;
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
+	host.cookie_list = script_cookie_list;
 	host.selector_engine = page_selector_engine;
 	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
@@ -9636,6 +9638,35 @@ script_cookie_set(
 		return error;
 
 	/* Succeeded: the cookie is kept (or refused). */
+	return 0;
+}
+
+/* Writes the cookies a script may see for a URL, with their attributes (the window's host callback). */
+static int
+script_cookie_list(
+	void *context,
+	struct bind_window *window,
+	const char *location,
+	size_t location_length,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* The jar's cookies for the URL. */
+	error = net_cookie_list(page_cookies(context), &url, page_cookie_context(context, window, &url), out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cookies are written. */
 	return 0;
 }
 
