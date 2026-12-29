@@ -21,7 +21,7 @@ cat > "$work/page.html" <<'PAGE'
 function R(n, v) { console.log('RES ' + n + ' ' + v); }
 for (var i = 0; i < 40; i++) document.write('<p id="p' + i + '">' + i + '</p>');
 onload = async function () {
-	var wait = function () { return new Promise(function (r) { setTimeout(r, 150); }); };
+	var wait = function () { return new Promise(function (r) { requestAnimationFrame(function () { setTimeout(r, 150); }); }); };
 	var S = function (n) { R(n, scrollY + ' ' + p5.getBoundingClientRect().top); };
 	scrollTo(0, 740); await wait(); S('start');
 	var a = document.createElement('div'); a.style.height = '500px'; list.append(a); await wait(); S('insert');
@@ -71,7 +71,8 @@ RES read now 990 250 990
 RES read later 990 250
 WANT
 
-# The page's pictures are data: URLs, so no threads: the headless virtual clock runs the page's timers.
+# The page's pictures are data: URLs, so no threads: the headless virtual clock runs the page's timers.  Each wait takes
+# a frame first, as a shown page is laid out between its tasks (the headless clock alone lays nothing out).
 timeout 60 "$browser" --run --settle-ms=6000 --width=800 --height=600 "$work/page.html" > "$work/out.txt" 2>&1
 if grep '^RES ' "$work/out.txt" | diff - "$work/want.txt"; then
 	echo "$name: PASS"

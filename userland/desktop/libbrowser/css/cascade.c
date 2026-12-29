@@ -9645,6 +9645,7 @@ css_initial_style(
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
+	style->overflow_anchor = CSS_OVERFLOW_ANCHOR_AUTO;
 	style->object_position[0].unit = CSS_UNIT_PERCENT;
 	style->object_position[0].value = 50.0f;
 	style->object_position[0].offset = 0;
@@ -25980,6 +25981,9 @@ cascade_apply(
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = value->keyword;
 		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = value->keyword;
+		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
 		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
@@ -27432,6 +27436,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = parent->object_fit;
+		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = parent->overflow_anchor;
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:

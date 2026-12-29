@@ -2279,9 +2279,11 @@ geometry_anchor_find(
 	if (box == NULL || depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* Each child, but for what stays with the viewport. */
+	/* Each child, but for what stays with the viewport and what opts out of anchoring (overflow-anchor: none, and all inside). */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->style == NULL || child->style->position == CSS_POSITION_FIXED || child->style->position == CSS_POSITION_STICKY)
+			continue;
+		if (child->node_element && child->style->overflow_anchor == CSS_OVERFLOW_ANCHOR_NONE)
 			continue;
 
 		/* An element's own box that meets the viewport is the one unless one inside it is nearer (not one whose content is skipped: its size is a guess). */
@@ -2345,6 +2347,9 @@ geometry_anchor_path(
 		hash = geometry_anchor_mix(hash, style->margin, sizeof(style->margin));
 		hash = geometry_anchor_mix(hash, style->padding, sizeof(style->padding));
 		hash = geometry_anchor_mix(hash, &style->transform_set, sizeof(style->transform_set));
+
+		/* Whether it opts out: an anchor found before it did holds no more. */
+		hash = geometry_anchor_mix(hash, &style->overflow_anchor, sizeof(style->overflow_anchor));
 	}
 
 	/* The hash of the whole path. */

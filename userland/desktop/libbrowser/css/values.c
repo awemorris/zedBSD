@@ -346,6 +346,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-transform", SHORT_TRANSFORM },
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
 	{ "object-fit", CSS_PROP_OBJECT_FIT },
+	{ "overflow-anchor", CSS_PROP_OVERFLOW_ANCHOR },
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
@@ -1511,6 +1512,13 @@ static const struct values_keyword values_object_fit[] = {
 	{ "cover", CSS_OBJECT_FIT_COVER },
 	{ "none", CSS_OBJECT_FIT_NONE },
 	{ "scale-down", CSS_OBJECT_FIT_SCALE_DOWN },
+	{ NULL, 0 }
+};
+
+/* The keywords of overflow-anchor. */
+static const struct values_keyword values_overflow_anchor[] = {
+	{ "auto", CSS_OVERFLOW_ANCHOR_AUTO },
+	{ "none", CSS_OVERFLOW_ANCHOR_NONE },
 	{ NULL, 0 }
 };
 
@@ -11712,6 +11720,9 @@ values_single(
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		table = values_object_fit;
+		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		table = values_overflow_anchor;
 		break;
 	case CSS_PROP_BORDER_COLLAPSE:
 		table = values_border_collapse;
