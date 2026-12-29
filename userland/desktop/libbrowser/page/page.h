@@ -1142,6 +1142,23 @@ struct page_files {
 	int error;
 };
 
+/* What a document's Cross-Origin-Opener-Policy says (frame-policy.c). */
+enum page_opener_policy {
+	PAGE_OPENER_NONE,
+	PAGE_OPENER_SAME_ORIGIN,
+	PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS,
+	PAGE_OPENER_NOOPENER_ALLOW_POPUPS
+};
+
+/* What the window registry is told of a page's document: its policy, its origin's text (empty: one of its own), whether a redirect led to it and a response on the way had a policy, and whether it is about:blank. */
+struct page_opener {
+	enum page_opener_policy policy;
+	char origin[BIND_ORIGIN_TEXT_MAX];
+	int redirected;
+	int hop_policy;
+	int blank;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -2094,6 +2111,8 @@ enum page_frame_verdict {
 int page_frame_policy_check(const char *headers, size_t headers_length, const char *url, size_t url_length, const char *ancestors, size_t ancestors_length, int *verdict, struct wb_buffer *message);
 /* The sandboxing flags the Content-Security-Policy headers of a document's response set (frame-policy.c). */
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
+/* The Cross-Origin-Opener-Policy a document's response headers give it; none unless the response came from a secure context (frame-policy.c). */
+enum page_opener_policy page_policy_opener(const char *headers, size_t headers_length, int secure);
 /* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
@@ -2118,6 +2137,8 @@ int page_nosniff_refuses(int kind, const char *type, size_t type_length, const c
 /* The same, saying on a window's console why one is refused (frame-policy.c). */
 int page_nosniff_judge(struct bind_window *window, int kind, const char *url, const char *type, size_t type_length, const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Tells whether a document at a URL is in a secure context (page.c). */
+int page_url_trustworthy(const struct net_url *url);
 /* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
 int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */

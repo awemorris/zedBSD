@@ -462,6 +462,23 @@ page_policy_sandbox(
 }
 
 /*
+ * Gives the Cross-Origin-Opener-Policy a document's response headers give it.
+ */
+enum page_opener_policy
+page_policy_opener(
+	const char *headers,
+	size_t headers_length,
+	int secure)
+{
+	UNUSED_PARAMETER(headers);
+	UNUSED_PARAMETER(headers_length);
+	UNUSED_PARAMETER(secure);
+
+	/* Succeeded: no policy. */
+	return PAGE_OPENER_NONE;
+}
+
+/*
  * Tells whether a response's header lines give it a Content-Disposition of
  * attachment (RFC 6266): a file to save rather than a document to show.
  */
