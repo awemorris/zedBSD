@@ -10,7 +10,7 @@
  * paste, and what a script may ask.  A drag in a page keeps its data and
  * fires its events through the same hook (bind_drag_begin, bind_drag_fire
  * and bind_drag_forms), and so are the Files of the files a person chose
- * made (bind_input_files_choose).
+ * made (bind_input_files_choose) and of the files dropped (bind_drag_add_file).
  *
  * A script gets the clipboard's contents by asking only through the host,
  * which asks the person first (the natives clipboardRead and
@@ -63,6 +63,7 @@ static int clipboard_read_begin(struct bind_window *window, int all, vm_value se
 static int clipboard_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_read_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_form(struct bind_clipboard_data *data, vm_value type, vm_value value);
+static int clipboard_file_collect(struct bind_window *window, vm_value *chosen, const struct bind_file *file);
 static int clipboard_type_number(const char *type);
 static vm_value clipboard_message(struct vm_realm *realm, const char *text);
 static void clipboard_pending_free(struct bind_window *window, struct bind_clipboard_pending *pending);
@@ -134,6 +135,7 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_FILE_ABOUT	13
 #define CLIPBOARD_FILES_SET	14
 #define CLIPBOARD_FILE_PATH	15
+#define CLIPBOARD_DRAG_FILES	16
 
 /* The bit of a drag event's number for one that goes to what the pointer is over (the mode and the effect are below it). */
 #define CLIPBOARD_DRAG_OVER	256
@@ -346,15 +348,11 @@ bind_input_files_choose(
 	int *changed)
 {
 	struct vm_heap *heap;
-	struct vm_string *string;
 	vm_value chosen;
-	vm_value name;
-	vm_value bytes;
 	vm_value input;
 	vm_value returned;
 	size_t mark;
 	size_t index;
-	int object;
 	int status;
 
 	/* A window without the prelude's hook takes no files. */
@@ -366,55 +364,15 @@ bind_input_files_choose(
 	heap = window->realm->heap;
 	mark = vm_pin_enter(heap);
 	chosen = VM_VALUE_UNDEFINED;
-	name = VM_VALUE_UNDEFINED;
-	bytes = VM_VALUE_UNDEFINED;
 	input = VM_VALUE_UNDEFINED;
 	returned = VM_VALUE_UNDEFINED;
 	vm_pin_local(heap, &chosen);
-	vm_pin_local(heap, &name);
-	vm_pin_local(heap, &bytes);
 	vm_pin_local(heap, &input);
 	vm_pin_local(heap, &returned);
 
 	/* Hands each file to the hook. */
 	for (index = 0; index < count; index++) {
-		/* The name, with U+FFFD for what is not UTF-8. */
-		string = vm_string_from_utf8(heap, files[index].name, strlen(files[index].name));
-		if (string == NULL)
-			return vm_pin_return(heap, mark, ENOMEM);
-		name = vm_value_cell(string);
-
-		/* The bytes, as a Uint8Array. */
-		status = js_typed_uint8_from(window->realm, files[index].data, files[index].length, &bytes);
-		status = bind_callback_status(window, status, "the chosen files");
-		if (status != 0)
-			return vm_pin_return(heap, mark, status);
-
-		/* The name and the bytes start the file in the hook's array, which the first one makes. */
-		status = clipboard_call(window, CLIPBOARD_FILE_ADD, chosen, name, bytes, &chosen);
-		if (status != 0)
-			return vm_pin_return(heap, mark, status);
-		object = vm_value_is_object(chosen);
-		if (!object)
-			return vm_pin_return(heap, mark, ENOMEM);
-
-		/* Its type and when it was changed. */
-		string = vm_string_from_utf8(heap, files[index].type, strlen(files[index].type));
-		if (string == NULL)
-			return vm_pin_return(heap, mark, ENOMEM);
-		name = vm_value_cell(string);
-		status = clipboard_call(window, CLIPBOARD_FILE_ABOUT, chosen, name, vm_value_number((double)files[index].modified_ms), &returned);
-		if (status != 0)
-			return vm_pin_return(heap, mark, status);
-
-		/* Its path in the folder it was chosen with. */
-		if (files[index].relative == NULL)
-			continue;
-		string = vm_string_from_utf8(heap, files[index].relative, strlen(files[index].relative));
-		if (string == NULL)
-			return vm_pin_return(heap, mark, ENOMEM);
-		name = vm_value_cell(string);
-		status = clipboard_call(window, CLIPBOARD_FILE_PATH, chosen, name, VM_VALUE_NULL, &returned);
+		status = clipboard_file_collect(window, &chosen, &files[index]);
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
 	}
@@ -670,6 +628,49 @@ bind_drag_forms(
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the forms of the data, or none. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Gives a drag's data a file (NULL: one whose name and contents are not known yet) (bind.h). */
+int
+bind_drag_add_file(
+	struct bind_window *window,
+	struct vm_cell *store,
+	const struct bind_file *file)
+{
+	vm_value store_value;
+	vm_value chosen;
+	vm_value data;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook, or a drag without data, takes none. */
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	chosen = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &chosen);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook makes the File of what is collected, as for a file input. */
+	data = VM_VALUE_NULL;
+	if (file != NULL) {
+		status = clipboard_file_collect(window, &chosen, file);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+		data = chosen;
+	}
+	status = clipboard_call(window, CLIPBOARD_DRAG_FILES, store_value, data, VM_VALUE_NULL, &returned);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the data has the file. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -2223,4 +2224,78 @@ clipboard_bytes(
 
 	/* Succeeded: the bytes. */
 	return 0;
+}
+
+/*
+ * Hands one file to the hook, which collects its name and bytes, then its type
+ * and time, into *chosen, an array the first file makes (VM_VALUE_UNDEFINED
+ * before it); the caller keeps *chosen pinned.
+ */
+static int
+clipboard_file_collect(
+	struct bind_window *window,
+	vm_value *chosen,
+	const struct bind_file *file)
+{
+	struct vm_heap *heap;
+	struct vm_string *string;
+	vm_value name;
+	vm_value bytes;
+	vm_value returned;
+	size_t mark;
+	int object;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	name = VM_VALUE_UNDEFINED;
+	bytes = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &name);
+	vm_pin_local(heap, &bytes);
+	vm_pin_local(heap, &returned);
+
+	/* The name, with U+FFFD for what is not UTF-8. */
+	string = vm_string_from_utf8(heap, file->name, strlen(file->name));
+	if (string == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	name = vm_value_cell(string);
+
+	/* The bytes, as a Uint8Array. */
+	status = js_typed_uint8_from(window->realm, file->data, file->length, &bytes);
+	status = bind_callback_status(window, status, "the chosen files");
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The name and the bytes start the file in the hook's array, which the first one makes. */
+	status = clipboard_call(window, CLIPBOARD_FILE_ADD, *chosen, name, bytes, chosen);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	object = vm_value_is_object(*chosen);
+	if (!object)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* Its type and when it was changed. */
+	string = vm_string_from_utf8(heap, file->type, strlen(file->type));
+	if (string == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	name = vm_value_cell(string);
+	status = clipboard_call(window, CLIPBOARD_FILE_ABOUT, *chosen, name, vm_value_number((double)file->modified_ms), &returned);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Its path in the folder it was chosen with. */
+	if (file->relative != NULL) {
+		string = vm_string_from_utf8(heap, file->relative, strlen(file->relative));
+		if (string == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
+		name = vm_value_cell(string);
+		status = clipboard_call(window, CLIPBOARD_FILE_PATH, *chosen, name, VM_VALUE_NULL, &returned);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
+
+	/* Succeeded: the hook has the file. */
+	return vm_pin_return(heap, mark, 0);
 }
