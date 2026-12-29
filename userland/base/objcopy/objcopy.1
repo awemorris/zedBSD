@@ -7,6 +7,8 @@ objcopy \- copy and change an ELF file
 \0\0\0\0\0\0\0 [\fB\-\-redefine\-sym\fR \fIold\fR=\fInew\fR]... [\fB\-\-redefine\-syms\fR=\fIfile\fR] \fIinput\fR [\fIoutput\fR]
 .br
 \fBobjcopy\fR \fB\-O efi\-app\-x86_64\fR|\fBefi\-app\-aarch64\fR|\fBefi\-app\-riscv64\fR [\fB\-S\fR] [\fB\-g\fR] [\fB\-\-no\-base\-relocations\fR] \fIinput\fR \fIoutput\fR
+.br
+\fBobjcopy\fR \fB\-O elf32\-powerpc\fR \fIinput\fR [\fIoutput\fR]
 .SH DESCRIPTION
 Copy the ELF file \fIinput\fR to \fIoutput\fR, changing it as the options ask. When \fIoutput\fR is left out, \fIinput\fR is replaced; the new file is made beside the old one and renamed over it, and it keeps the permissions of the old one.
 .PP
@@ -21,10 +23,12 @@ Each loadable segment becomes one section of the PE file, named \fB.text\fR (exe
 The relative relocations of the ELF file (\fBR_X86_64_RELATIVE\fR, \fBR_AARCH64_RELATIVE\fR, \fBR_RISCV_RELATIVE\fR), found through the table the dynamic array names, become the base relocation table, a section \fB.reloc\fR after the others, one 64-bit entry for each place, and each of those places gets the value it has when the image is at address 0. A relocation of any other type, a jump slot table, relocations without addends, packed relative relocations and two relocations at one place are refused. A file with no relative relocation gets no \fB.reloc\fR section.
 .PP
 With \fB\-\-no\-base\-relocations\fR the image carries no base relocation table and its places are not changed: the code of the image applies its relocations itself when it starts. The image is then divided in another way and its permissions are not checked: everything from the page of the lowest address of the first writable section on is one writable section \fB.data\fR (with the relocation tables and the zero-filled data), and everything below it is one section \fB.text\fR that has the read-only data as well. The image must start at address 0x1000, and the number of loadable segments does not matter. The PE headers of this form have no DLL characteristics.
+.PP
+With \fB\-O elf32\-powerpc\fR the output is a 32-bit big-endian PowerPC executable (\fBELFCLASS32\fR, \fBELFDATA2MSB\fR, \fBEM_PPC\fR, \fBET_EXEC\fR) converted from a 64-bit big-endian PowerPC executable (\fBELFCLASS64\fR, \fBEM_PPC64\fR, \fBET_EXEC\fR). The headers, program headers, section headers and \fB.symtab\fR entries are narrowed to 32 bits, section contents and order are preserved, segment alignment (\fBp_align\fR) is kept, and \fBe_flags\fR is set to 0. Inputs with values exceeding 32 bits, or containing \fBSHT_REL\fR, \fBSHT_RELA\fR or \fBSHT_DYNAMIC\fR sections, are refused.
 .SH OPTIONS
 .TP
 \fB\-O\fR \fIformat\fR, \fB\-\-output\-target\fR=\fIformat\fR
-The output format. The formats that can be named are \fBbinary\fR, \fBefi\-app\-x86_64\fR, \fBefi\-app\-aarch64\fR and \fBefi\-app\-riscv64\fR. A UEFI application format needs an \fIoutput\fR file, and cannot be used with \fB\-j\fR, \fB\-R\fR, \fB\-\-redefine\-sym\fR or \fB\-\-redefine\-syms\fR; \fB\-S\fR and \fB\-g\fR are accepted and change nothing, since the sections that are not loaded are never written.
+The output format. The formats that can be named are \fBbinary\fR, \fBelf32\-powerpc\fR, \fBefi\-app\-x86_64\fR, \fBefi\-app\-aarch64\fR and \fBefi\-app\-riscv64\fR. A UEFI application format needs an \fIoutput\fR file, and cannot be used with \fB\-j\fR, \fB\-R\fR, \fB\-\-redefine\-sym\fR or \fB\-\-redefine\-syms\fR; \fB\-S\fR and \fB\-g\fR are accepted and change nothing, since the sections that are not loaded are never written.
 .TP
 \fB\-\-no\-base\-relocations\fR
 Make no base relocation table, for an image that relocates itself. Only for \fB\-O efi\-app\-\fR\fImachine\fR.
