@@ -19307,7 +19307,7 @@ static const char prelude_source_65[] =
 	"    var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);\n"
 	"    var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);\n"
 	"    var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);\n"
-	"    var SET_INNER_HTML = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'innerHTML').set);\n"
+	"    var PUT_MARKUP = native.putMarkup;\n"
 	"    var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),\n"
 	"        SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),\n"
 	"        START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),\n"
@@ -19376,9 +19376,9 @@ static const char prelude_source_65[] =
 	"    accessor('endContainer', function () { return end(this)[2]; });\n"
 	"    accessor('endOffset', function () { return end(this)[3]; });\n"
 	"    accessor('collapsed', function () { var e = end(this); return e[0] === e[2] && e[1] === e[3]; });\n"
-	"    tag(StaticRange, 'StaticRange');\n";
+	"    tag(StaticRange, 'StaticRange');\n"
+	"    def(g, 'StaticRange', StaticRange);\n";
 static const char prelude_source_66[] =
-	"    def(g, 'StaticRange', StaticRange);\n"
 	"    // A StaticRange of the four ends, made without looking at what a page put in the way.\n"
 	"    function staticRange(t) {\n"
 	"      var r = OBJECT_CREATE(StaticRange.prototype);\n"
@@ -19691,9 +19691,9 @@ static const char prelude_source_66[] =
 	"      SET_START(range, t[0], t[1]);\n"
 	"      SET_END(range, t[2], t[3]);\n"
 	"      return START_NODE(range) === t[0] && START_OFFSET(range) === t[1] ? t : points;\n"
-	"    }\n";
+	"    }\n"
+	"    // A range's ends moved out of the middle of a surrogate pair.\n";
 static const char prelude_source_67[] =
-	"    // A range's ends moved out of the middle of a surrogate pair.\n"
 	"    function whole(t) {\n"
 	"      if (isText(t[0]) && splits(DATA(t[0]), t[1])) t[1]--;\n"
 	"      if (isText(t[2]) && splits(DATA(t[2]), t[3])) t[3]++;\n"
@@ -19996,9 +19996,9 @@ static const char prelude_source_67[] =
 	"    function taken(t) { return t.length > 4 ? t[4] : 0; }\n"
 	"    // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white\n"
 	"    // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is\n"
-	"    // left of the text after it is drawn beside other space now.\n";
+	"    // left of the text after it is drawn beside other space now.\n"
+	"    function erase(host, t, joined) {\n";
 static const char prelude_source_68[] =
-	"    function erase(host, t, joined) {\n"
 	"      var last, end, a, b, cells, front, keep, up, display, what = taken(t);\n"
 	"      squeeze(host, t, 2);\n"
 	"      squeeze(host, t, 0);\n"
@@ -20111,7 +20111,7 @@ static const char prelude_source_68[] =
 	"      if (!t) return false;\n"
 	"      collapsed = t[0] === t[2] && t[1] === t[3];\n"
 	"      box = CREATE_ELEMENT(OWNER(host), 'div');\n"
-	"      SET_INNER_HTML(box, html);\n"
+	"      PUT_MARKUP(box, html);\n"
 	"      stripStyle(box);\n"
 	"      if (EDITING.plain && EDITING.plain(host)) {\n"
 	"        txt = TEXT_CONTENT(box);\n"
