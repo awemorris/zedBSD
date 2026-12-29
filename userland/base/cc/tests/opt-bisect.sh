@@ -48,7 +48,7 @@ set -f
 usage="usage: sh opt-bisect.sh --compile LIST --link CMD --test CMD --out DIR [--reference FLAGS] [--suspect FLAGS] [--timeout SEC]"
 
 # The passes of the compiler, in the names cc takes.
-passes="short-branch push-saves size-inline no-function-align slot-share const-arith copy-target wide-copy drop-extend place address fold-load loop-test schedule"
+passes="short-branch push-saves size-inline no-function-align slot-share const-arith copy-target wide-copy drop-extend place address fold-load loop-test schedule place-order"
 
 list=
 link=

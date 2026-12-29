@@ -167,7 +167,9 @@ moves for narrow copies and truncations so allocation can drop same-register
 moves), `drop-extend` (value bit-width tracking to drop redundant extensions
 and fold extending loads into single instructions), `place` (on riscv64, after the
 frame is laid out, a conditional branch to the following block is inverted so
-that the block is reached by falling through) and `loop-test` (after the other
+that the block is reached by falling through), `place-order` (after the other
+passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
+keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the
 end of the loop, at most twice, so that a round takes one conditional branch);
 `-Os` adds these but `loop-test`, which makes the code larger, and also
