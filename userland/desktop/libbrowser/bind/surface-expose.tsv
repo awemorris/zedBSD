@@ -983,3 +983,23 @@ X	Lock	lazy	illegal	wrap
 R	Lock	object
 M	Lock	name	script:locks
 M	Lock	mode	script:locks
+
+# Byte streams: the controller, the BYOB reader and its request are made by the script group "streams-bytes" (bind/surface-js/streams-bytes.js).
+X	ReadableByteStreamController	lazy	script:streams-bytes	wrap
+R	ReadableByteStreamController	object
+M	ReadableByteStreamController	byobRequest	script:streams-bytes
+M	ReadableByteStreamController	desiredSize	script:streams-bytes
+M	ReadableByteStreamController	close	script:streams-bytes
+M	ReadableByteStreamController	enqueue	script:streams-bytes
+M	ReadableByteStreamController	error	script:streams-bytes
+X	ReadableStreamBYOBReader	lazy	script:streams-bytes	wrap
+R	ReadableStreamBYOBReader	object
+M	ReadableStreamBYOBReader	read	script:streams-bytes
+M	ReadableStreamBYOBReader	releaseLock	script:streams-bytes
+M	ReadableStreamBYOBReader	closed	script:streams-bytes
+M	ReadableStreamBYOBReader	cancel	script:streams-bytes
+X	ReadableStreamBYOBRequest	lazy	script:streams-bytes	wrap
+R	ReadableStreamBYOBRequest	object
+M	ReadableStreamBYOBRequest	view	script:streams-bytes
+M	ReadableStreamBYOBRequest	respond	script:streams-bytes
+M	ReadableStreamBYOBRequest	respondWithNewView	script:streams-bytes

@@ -679,6 +679,8 @@ bind_remote_trace(
 		VM_HEAP_TRACE_FIELD(heap, window->lock_support);
 	if (window->lock_hook != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->lock_hook);
+	if (window->stream_support != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->stream_support);
 	if (window->worker_hooks != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->worker_hooks);
 	if (window->remote_parent != NULL)

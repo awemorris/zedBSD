@@ -417,16 +417,17 @@
     text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
     arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
     bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
-    // The bytes as a stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
+    // The bytes as a byte stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
     stream() {
       var src = this._bytes;
       return new ReadableStreamClass({
+        type: 'bytes',
         pull: function (c) {
-          if (src.length > 0) c.enqueue(copyBytes(src));
-          c.close();
+          if (src.length > 0) native.shared.byteStream.enqueue(c, copyBytes(src));
+          native.shared.byteStream.close(c);
         },
         cancel: function () { }
-      }, { highWaterMark: 0 });
+      });
     }
     slice(start = undefined, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
@@ -810,20 +811,22 @@
   function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }
   function bodyMixin(C) {
     var P = C.prototype;
-    // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
+    // The byte stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
     function bodyStream(self) {
       var live = self._live, sink, stream;
       // A body still coming: the parts so far, then the rest as it comes.
       if (live) {
         return new ReadableStreamClass({
+          type: 'bytes',
           start: function (c) {
-            function part(b) { return self._cloned ? copyBytes(b) : b; }
-            if (live.state === 2) { c.error(live.error); return; }
-            live.chunks.forEach(function (b) { c.enqueue(part(b)); });
+            // Each part is a copy: a byte stream takes its chunk's buffer, which the body keeps too.
+            function give(b) { native.shared.byteStream.enqueue(c, copyBytes(b)); }
+            if (live.state === 2) { native.shared.byteStream.error(c, live.error); return; }
+            live.chunks.forEach(give);
             sink = {
-              chunk: function (b) { try { c.enqueue(part(b)); } catch (e) { } },
-              end: function (rest) { try { if (rest.length > 0) c.enqueue(part(rest)); c.close(); } catch (e) { } },
-              fail: function (e) { try { c.error(e); } catch (x) { } }
+              chunk: function (b) { try { give(b); } catch (e) { } },
+              end: function (rest) { try { give(rest); native.shared.byteStream.close(c); } catch (e) { } },
+              fail: function (e) { try { native.shared.byteStream.error(c, e); } catch (x) { } }
             };
             live.sinks.push(sink);
           },
@@ -831,19 +834,21 @@
             if (sink) liveRemove(live, sink);
             if (!self._cloned && live.state === 0 && live.cancel) live.cancel();
           }
-        }, { highWaterMark: 0 });
+        });
       }
       stream = new ReadableStreamClass({
+        type: 'bytes',
         pull: function (c) {
           var src = self._body;
-          if (self._abort.aborted) { c.error(self._abort.reason); return; }
+          if (self._abort.aborted) { native.shared.byteStream.error(c, self._abort.reason); return; }
+          // The stream takes the buffer of what it is given, so the body keeps its own bytes.
           if (typeof src === 'string') src = utf8Encode(src);
-          else if (!self._owned || self._cloned) src = copyBytes(src);
-          if (src.length > 0) c.enqueue(src);
-          c.close();
+          else src = copyBytes(src);
+          native.shared.byteStream.enqueue(c, src);
+          native.shared.byteStream.close(c);
         },
         cancel: function () { }
-      }, { highWaterMark: 0 });
+      });
       return stream;
     }
     function consume(self) {

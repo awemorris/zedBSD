@@ -925,6 +925,8 @@ struct bind_window {
 	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* What byte streams work with (streams-bytes.c), traced; NULL until the prelude gives it. */
+	struct vm_cell *stream_support;
 	/*
 	 * Web Locks (locks.c): the prelude's helpers for the script group,
 	 * the group's function that hears of the window's requests (NULL until
@@ -1903,6 +1905,10 @@ int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
 /* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
 int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
 void bind_locks_leave(struct bind_window *window);
+
+/* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
+extern const struct bind_group_native bind_streams_group_natives[];
+int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];

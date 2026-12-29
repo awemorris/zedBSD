@@ -125,7 +125,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 static const struct surface_group_natives surface_group_lists[] = {
 	{ "geometry", bind_geometry_natives },
 	{ "svg-values", bind_svg_values_natives },
-	{ "locks", bind_lock_group_natives }
+	{ "locks", bind_lock_group_natives },
+	{ "streams-bytes", bind_streams_group_natives }
 };
 
 /*
