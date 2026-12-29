@@ -1,15 +1,22 @@
 #!/usr/bin/python3
 # Microsoft Graph mail service module for tests/online-fake/server.py: the
-# folders of one mailbox, with paging and the request headers a real client
-# must send.
+# folders and messages of one mailbox, with paging, incremental changes
+# (delta) and the request headers a real client must send.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
+import datetime
 import json
 import re
 import threading
 import urllib.parse
 
 ROOT_FOLDER = "F-ROOT"
+FILTER = re.compile(r"^receivedDateTime (ge|gt) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)$")
+OBJECT_FIELDS = {
+    "subject": "subject", "read": "isRead", "draft": "isDraft", "file": "hasAttachments",
+    "preview": "bodyPreview", "mid": "internetMessageId", "from": "from", "to": "toRecipients",
+    "cc": "ccRecipients", "date": "receivedDateTime",
+}
 JSON_HEADERS = {"Content-Type": "application/json"}
 
 
@@ -28,6 +35,18 @@ class GraphMailStore:
         self.order = []
         self.page_size = 100
         self.bad_next = None
+        self._forget_mail()
+
+    def _forget_mail(self):
+        self.messages = {}
+        self.log = []
+        self.sequence = 0
+        self.generation = 1
+        self.mail_page = 100
+        self.partial = False
+        self.bad_delta = None
+        self.no_link = False
+        self.extra_elements = []
 
     def load(self, data):
         with self.lock:
@@ -37,6 +56,49 @@ class GraphMailStore:
             self.bad_next = data.get("bad_next")
             for raw in data.get("folders", []):
                 self._put_folder(raw)
+            self._forget_mail()
+            self._set(data)
+            for raw in data.get("messages", []):
+                self._put_message(raw)
+
+    def _set(self, data):
+        for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements"):
+            if key in data:
+                setattr(self, key, data[key])
+
+    def _record(self, folder, kind, message, fields=()):
+        self.sequence += 1
+        self.log.append({"seq": self.sequence, "folder": folder, "kind": kind, "id": message["id"],
+                         "date": message["date"], "fields": tuple(fields)})
+
+    def _put_message(self, raw):
+        message = {"id": str(raw["id"]), "folder": "", "subject": "", "from": None, "to": [], "cc": [],
+                   "date": 0, "read": False, "draft": False, "file": False, "mid": "", "preview": ""}
+        message.update({key: raw[key] for key in message if key in raw})
+        self.messages[message["id"]] = message
+        self._record(message["folder"], "full", message)
+
+    def _patch_message(self, payload):
+        message = self.messages.get(str(payload["id"]))
+        if message is None:
+            return
+        changed = [key for key in payload if key in OBJECT_FIELDS]
+        for key in changed:
+            message[key] = payload[key]
+        self._record(message["folder"], "patch", message, changed)
+
+    def _move_message(self, message_id, folder):
+        message = self.messages.get(message_id)
+        if message is None:
+            return
+        self._record(message["folder"], "removed", message, ("changed",))
+        message["folder"] = folder
+        self._record(folder, "full", message)
+
+    def _remove_message(self, message_id):
+        message = self.messages.pop(message_id, None)
+        if message is not None:
+            self._record(message["folder"], "removed", message, ("deleted",))
 
     def _put_folder(self, raw):
         folder_id = str(raw["id"])
@@ -69,6 +131,18 @@ class GraphMailStore:
                 self._put_folder(payload)
             elif op == "folder_remove":
                 self._remove_folder(str(payload["id"]))
+            elif op == "msg_put":
+                self._put_message(payload)
+            elif op == "msg_patch":
+                self._patch_message(payload)
+            elif op == "msg_move":
+                self._move_message(str(payload["id"]), payload["folder"])
+            elif op == "msg_remove":
+                self._remove_message(str(payload["id"]))
+            elif op == "expire_marks":
+                self.generation += 1
+            elif op == "set":
+                self._set(payload)
 
     def get_stats(self):
         return {}
@@ -93,6 +167,18 @@ class GraphMailStore:
 
         if path == "/v1.0/me/mailFolders":
             return self._list_folders(req, None)
+
+        match = re.match(r"^/v1\.0/me/mailFolders/([^/]+)/messages/delta$", path)
+        if match:
+            return self._delta(req, urllib.parse.unquote(match.group(1)))
+
+        match = re.match(r"^/v1\.0/me/mailFolders/([^/]+)/messages$", path)
+        if match:
+            return self._newest(req, urllib.parse.unquote(match.group(1)))
+
+        match = re.match(r"^/v1\.0/me/messages/([^/]+)$", path)
+        if match:
+            return self._get_message(req, urllib.parse.unquote(match.group(1)))
 
         match = re.match(r"^/v1\.0/me/mailFolders/([^/]+)/childFolders$", path)
         if match:
@@ -163,6 +249,135 @@ class GraphMailStore:
             if start + size < len(listed):
                 payload["@odata.nextLink"] = self._next_link(req, start + size)
             return reply(200, payload)
+
+    def _person(self, pair):
+        return {"emailAddress": {"name": pair[0], "address": pair[1]}}
+
+    def _message_object(self, message, select, only=None):
+        date = datetime.datetime.fromtimestamp(message["date"], tz=datetime.timezone.utc)
+        whole = {
+            "id": message["id"],
+            "subject": message["subject"],
+            "from": self._person(message["from"]) if message["from"] else None,
+            "sender": self._person(message["from"]) if message["from"] else None,
+            "toRecipients": [self._person(p) for p in message["to"]],
+            "ccRecipients": [self._person(p) for p in message["cc"]],
+            "receivedDateTime": date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "isRead": message["read"],
+            "isDraft": message["draft"],
+            "hasAttachments": message["file"],
+            "internetMessageId": message["mid"],
+            "bodyPreview": message["preview"],
+            "parentFolderId": message["folder"],
+        }
+        if only is not None:
+            names = {OBJECT_FIELDS[key] for key in only} | {"id"}
+            return {key: value for key, value in whole.items() if key in names}
+        if select is None:
+            return whole
+        return {key: value for key, value in whole.items() if key in select}
+
+    def _in_folder(self, folder_id, boundary):
+        listed = [m for m in self.messages.values() if m["folder"] == folder_id and m["date"] >= boundary]
+        return sorted(listed, key=lambda m: (-m["date"], m["id"]))
+
+    def _link(self, req, token):
+        return f"https://127.0.0.1:{req['port']}{req['path']}?{token}"
+
+    def _page_reply(self, value, next_link, delta_link):
+        payload = {"value": value + self.extra_elements}
+        self.extra_elements = []
+        if not self.no_link:
+            if next_link is not None:
+                payload["@odata.nextLink"] = next_link
+            else:
+                payload["@odata.deltaLink"] = delta_link if self.bad_delta is None else self.bad_delta
+        return reply(200, payload)
+
+    def _delta(self, req, folder_id):
+        query = req["query"]
+        with self.lock:
+            if "$deltatoken" in query:
+                return self._delta_changes(req, folder_id, query["$deltatoken"][0], 0, None)
+            if "$skiptoken" in query:
+                return self._delta_more(req, folder_id, query["$skiptoken"][0])
+
+            # A first request asks for the fields, the date and the order in the one form Graph takes.
+            found = FILTER.match(query.get("$filter", [""])[0])
+            if found is None or query.get("$orderby", [""])[0] != "receivedDateTime desc" or "$select" not in query:
+                return error(400, "ErrorInvalidUrlQuery")
+            moment = datetime.datetime.strptime(found.group(2), "%Y-%m-%dT%H:%M:%SZ")
+            boundary = int(moment.replace(tzinfo=datetime.timezone.utc).timestamp())
+            if found.group(1) == "gt":
+                boundary += 1
+            return self._delta_first(req, folder_id, self.sequence, boundary, 0, self._select(req))
+
+    def _delta_first(self, req, folder_id, start, boundary, position, select):
+        listed = self._in_folder(folder_id, boundary)
+        value = [self._message_object(m, select) for m in listed[position : position + self.mail_page]]
+        end = position + self.mail_page
+        next_link = None
+        if end < len(listed):
+            next_link = self._link(req, f"$skiptoken={self.generation}.{start}.{boundary}.{end}")
+        delta_link = self._link(req, f"$deltatoken={self.generation}.{start}.{boundary}")
+        return self._page_reply(value, next_link, delta_link)
+
+    def _delta_more(self, req, folder_id, token):
+        # Four numbers go on with the first listing; five with the changes.
+        parts = [int(part) for part in token.split(".")]
+        if parts[0] != self.generation:
+            return error(410, "syncStateNotFound")
+        if len(parts) == 4:
+            return self._delta_first(req, folder_id, parts[1], parts[2], parts[3], None)
+        since = f"{parts[0]}.{parts[1]}.{parts[2]}"
+        return self._delta_changes(req, folder_id, since, parts[3], parts[4])
+
+    def _delta_changes(self, req, folder_id, token, position, upto):
+        generation, since, boundary = (int(part) for part in token.split("."))
+        if generation != self.generation:
+            return error(410, "syncStateNotFound")
+        if upto is None:
+            upto = self.sequence
+        entries = [e for e in self.log
+                   if since < e["seq"] <= upto and e["folder"] == folder_id and e["date"] >= boundary]
+        value = []
+        for entry in entries[position : position + self.mail_page]:
+            if entry["kind"] == "removed":
+                value.append({"id": entry["id"], "@removed": {"reason": entry["fields"][0]}})
+                continue
+            message = self.messages.get(entry["id"])
+            if message is None or message["folder"] != folder_id:
+                continue
+            only = entry["fields"] if entry["kind"] == "patch" and self.partial else None
+            value.append(self._message_object(message, None, only))
+        end = position + self.mail_page
+        next_link = None
+        if end < len(entries):
+            next_link = self._link(req, f"$skiptoken={generation}.{since}.{boundary}.{end}.{upto}")
+        delta_link = self._link(req, f"$deltatoken={generation}.{upto}.{boundary}")
+        return self._page_reply(value, next_link, delta_link)
+
+    def _newest(self, req, folder_id):
+        query = req["query"]
+        with self.lock:
+            if query.get("$orderby", [""])[0] != "receivedDateTime desc" or "$select" not in query:
+                return error(400, "ErrorInvalidUrlQuery")
+            try:
+                top = int(query.get("$top", ["10"])[0])
+            except ValueError:
+                return error(400, "ErrorInvalidUrlQuery")
+            select = self._select(req)
+            value = [self._message_object(m, select) for m in self._in_folder(folder_id, 0)[:top]]
+            return reply(200, {"value": value})
+
+    def _get_message(self, req, message_id):
+        with self.lock:
+            if "$select" not in req["query"]:
+                return error(400, "ErrorInvalidUrlQuery")
+            message = self.messages.get(message_id)
+            if message is None:
+                return error(404, "ErrorItemNotFound")
+            return reply(200, self._message_object(message, self._select(req)))
 
 
 STORE = GraphMailStore()

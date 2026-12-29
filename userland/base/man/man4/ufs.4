@@ -82,8 +82,7 @@ A volume with the tail journal is different: the data of a file goes through its
 journal as the metadata does, so one write of a file's block that cannot be done
 stops the volume.
 .PP
-A write of the volume's metadata, or a flush of the disk's cache, that keeps
-failing also stops the volume.
+A write of the volume's metadata that keeps failing also stops the volume.
 When the same one fails three times, each try five seconds or more after the
 one before it, every later write fails with
 .B EROFS
@@ -91,6 +90,21 @@ until the volume is mounted again.
 A success starts the count over.
 A failure for want of memory or time, or because the medium is gone, does not
 count, and neither does a failed write of a file's data.
+.PP
+A flush of the disk's cache that fails after the disk took writes may have lost
+them.
+The disk then refuses to answer for its writes: every
+.BR fsync (2)
+on it fails with
+.B EROFS
+and it cannot be mounted read-write, until the disk is taken out and put back, a
+loop disk is detached and attached again, or the system is restarted.
+Mounting the volume again does not help.
+It can be mounted read-only, and shows what the kernel still holds, which may be
+more than the disk does.
+A volume without the batched journal goes on taking writes until the next sync;
+see
+.BR disk (4).
 .PP
 An unmount ends by marking the volume clean.
 When that mark cannot be written, even once, the unmount fails with
@@ -190,6 +204,16 @@ Mode 0600, owner root, group 0.
 The batched journal, in the root directory of a volume.
 .SH DIAGNOSTICS
 .TP
+.BI "disk: " disk ": a cache flush failed (error " e "): writes since the last good one may be lost, and fsync and read-write mounts of the disk fail until it is attached again or the system is restarted"
+The disk lost writes, as described under
+.BR "Write errors" ;
+see
+.BR disk (4).
+.TP
+.BI "mount: " disk ": not mounted read-write: a cache flush of the disk failed before; attach the disk again or restart the system"
+A read-write mount of a disk that lost writes was refused with
+.BR EROFS .
+.TP
 .BI "ufs: " disk ": the volume cannot be mounted " access ": " step " (error " e )
 The mount failed at the step that is named; the access is
 .B read-write
@@ -205,6 +229,7 @@ every later write fails with
 until the volume is mounted again, and
 .BR fsync (2)
 on its files does so too.
+When the disk lost writes, mounting it again is refused as well.
 What the volume had not written is lost.
 This is reported once, by the
 .BR sync (2),

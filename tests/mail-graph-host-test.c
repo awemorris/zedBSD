@@ -6,10 +6,11 @@
  */
 
 /*
- * Host test of Mail's Microsoft Graph adapter (mailsync/graph.c) with
- * libonline, accountd-fake and tests/online-fake/{server.py,graph_mail.py}.
- * The folders of a made mailbox are copied into an account's table, and the
- * table is compared with what the service holds.
+ * Host test of Mail's Microsoft Graph adapter (mailsync/graph.c,
+ * graph-read.c) with libonline, accountd-fake and
+ * tests/online-fake/{server.py,graph_mail.py}.  The folders and messages of a
+ * made mailbox are copied into an account's table, and the table is compared
+ * with what the service holds.
  *
  * A failed check prints the line alone: no id, name or URL goes to the output.
  */
@@ -77,6 +78,22 @@ struct mail_env {
 	struct mail_line line;
 };
 
+/* What the page callback of a sync keeps from one page to the next. */
+struct sync_context {
+	struct mail_env *env;
+	struct mb_folder folder;
+	struct ol_page last;
+	unsigned skipped;
+};
+
+/* The mailbox of the message tests: an inbox and an archive. */
+#define MAIL_FOLDERS \
+	"{\"id\":\"F-IN\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"parent\":null,\"unread\":0}," \
+	"{\"id\":\"F-AR\",\"name\":\"Archive\",\"well_known\":\"archive\",\"parent\":null,\"unread\":0}"
+
+/* The data of the message tests, built before it is served. */
+static char g_data[524288];
+
 static const char *g_work_directory;
 static const char *g_ca_file;
 static unsigned g_service_port;
@@ -120,6 +137,34 @@ static void test_missing_inbox(void);
 static void test_other_link(void);
 static void test_stopped_between(void);
 static void test_new_inbox(void);
+static void data_begin(const char *settings);
+static void append_element(char *data, size_t room, const char *element);
+static void add_message(const char *id, const char *folder, int64_t date, int read);
+static void data_end(void);
+static void page_release(struct ol_page *page);
+static void fetch_page(void *context, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
+static unsigned sync_folder(struct mail_env *env, const char *folder_id, unsigned *skipped);
+static int item_read(struct ol_db *db, const char *folder_id, const char *id, struct mb_item *item);
+static size_t items_live(struct ol_db *db, const char *folder_id);
+static int64_t requests(const char *key);
+static void check_message(struct ol_db *db, const char *folder_id, const char *id, int64_t date, int read);
+static void snapshot_prefix(struct ol_db *db, const char *prefix, struct snapshot *taken);
+static void test_first_copy(void);
+static void env_reopen(struct mail_env *env);
+static void add_messages(const char *prefix, const char *folder, int count, int64_t newest);
+static void put_change(const char *id, const char *folder, int64_t date);
+static int has_message(struct mail_env *env, const char *folder_id, const char *id);
+static void sync_ok(struct mail_env *env, const char *folder_id);
+static void sync_fails(struct mail_env *env, const char *plan, const char *folder_id, unsigned expected);
+static void test_parts(void);
+static void test_move(void);
+static void test_odd_elements(void);
+static void test_resume(void);
+static void test_expired(void);
+static void test_old_messages(void);
+static void test_many_old(void);
+static void test_bad_links(void);
+static void test_old_look_fails(void);
 
 /* Runs the cases against the fake service. */
 int
@@ -171,6 +216,16 @@ main(
 	test_other_link();
 	test_stopped_between();
 	test_new_inbox();
+	test_first_copy();
+	test_parts();
+	test_move();
+	test_odd_elements();
+	test_resume();
+	test_expired();
+	test_old_messages();
+	test_many_old();
+	test_bad_links();
+	test_old_look_fails();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph: all tests passed\n");
@@ -596,8 +651,6 @@ add_folder(
 	char element[512];
 	char above[128];
 	char part[64];
-	size_t used;
-	size_t length;
 	int written;
 
 	(void)snprintf(above, sizeof(above), "null");
@@ -611,15 +664,7 @@ add_folder(
 			   id, name, above, part);
 	CHECK(written > 0 && (size_t)written < sizeof(element));
 
-	/* Joins it to the elements already there. */
-	used = strlen(data);
-	length = strlen(element);
-	CHECK(used + length + 2U < room);
-	if (data[used - 1U] != '[') {
-		data[used] = ',';
-		used++;
-	}
-	memcpy(data + used, element, length + 1U);
+	append_element(data, room, element);
 }
 
 /* Three hundred folders four deep, over many pages, with ids that need encoding. */
@@ -745,6 +790,16 @@ snapshot_take(
 	struct ol_db *db,
 	struct snapshot *taken)
 {
+	snapshot_prefix(db, "", taken);
+}
+
+/* Takes the keys and values under a prefix, in the order of the keys. */
+static void
+snapshot_prefix(
+	struct ol_db *db,
+	const char *prefix,
+	struct snapshot *taken)
+{
 	char key[OL_DB_KEY_MAX + 1U];
 	char previous[OL_DB_KEY_MAX + 1U];
 	const char *after;
@@ -754,7 +809,7 @@ snapshot_take(
 	int error;
 
 	memset(taken, 0, sizeof(*taken));
-	count = ol_db_count(db, "");
+	count = ol_db_count(db, prefix);
 	taken->keys = calloc(count + 1U, sizeof(*taken->keys));
 	taken->values = calloc(count + 1U, sizeof(*taken->values));
 	taken->lengths = calloc(count + 1U, sizeof(*taken->lengths));
@@ -762,7 +817,7 @@ snapshot_take(
 
 	after = NULL;
 	for (;;) {
-		error = ol_db_next(db, "", after, key, sizeof(key));
+		error = ol_db_next(db, prefix, after, key, sizeof(key));
 		if (error == ENOENT)
 			break;
 		CHECK(error == 0);
@@ -1193,5 +1248,827 @@ test_new_inbox(void)
 	CHECK(error == 0);
 	check_folder(folders, count, "SECRET_MAIL_ID_66", "Inbox", MB_ROLE_INBOX, NULL, 1);
 	mb_folders_free(folders, count);
+	env_close(&env);
+}
+
+/* Starts the data of a mailbox with messages; settings are extra members. */
+static void
+data_begin(
+	const char *settings)
+{
+	int written;
+
+	written = snprintf(g_data, sizeof(g_data), "{%s\"folders\":[" MAIL_FOLDERS "],\"messages\":[", settings);
+	CHECK(written > 0 && (size_t)written < sizeof(g_data));
+}
+
+/* Joins one element to the list that ends data. */
+static void
+append_element(
+	char *data,
+	size_t room,
+	const char *element)
+{
+	size_t used;
+	size_t length;
+
+	used = strlen(data);
+	length = strlen(element);
+	CHECK(used + length + 2U < room);
+	if (data[used - 1U] != '[') {
+		data[used] = ',';
+		used++;
+	}
+	memcpy(data + used, element, length + 1U);
+}
+
+/* Appends one message, whose words all come from its id. */
+static void
+add_message(
+	const char *id,
+	const char *folder,
+	int64_t date,
+	int read)
+{
+	char element[1024];
+	const char *seen;
+	int written;
+
+	seen = "false";
+	if (read)
+		seen = "true";
+	written = snprintf(element, sizeof(element),
+			   "{\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"subject %s\","
+			   "\"from\":[\"Sender %s\",\"%s@example.com\"],\"to\":[[\"To\",\"to@example.com\"]],"
+			   "\"cc\":[[\"Cc\",\"cc@example.com\"]],\"date\":%lld,\"read\":%s,\"draft\":false,"
+			   "\"file\":true,\"mid\":\"<%s@example.com>\",\"preview\":\"preview %s\"}",
+			   id, folder, id, id, id, (long long)date, seen, id, id);
+	CHECK(written > 0 && (size_t)written < sizeof(element));
+	append_element(g_data, sizeof(g_data), element);
+}
+
+/* Closes the data of a mailbox. */
+static void
+data_end(void)
+{
+	size_t length;
+
+	length = strlen(g_data);
+	CHECK(length + 3U < sizeof(g_data));
+	memcpy(g_data + length, "]}", 3U);
+}
+
+/* Releases what a page holds, as the caller of the sync does. */
+static void
+page_release(
+	struct ol_page *page)
+{
+	size_t at;
+
+	for (at = 0U; at < page->count; at++) {
+		free(page->items[at].id);
+		free(page->items[at].value);
+	}
+	free(page->items);
+	free(page->next);
+	free(page->done);
+	ol_batch_free(page->extra);
+	memset(page, 0, sizeof(*page));
+}
+
+/* Fetches one page for ol_sync_run and keeps it until the next one. */
+static void
+fetch_page(
+	void *context,
+	const char *mark,
+	int whole,
+	struct ol_page *page,
+	struct ol_outcome *outcome)
+{
+	struct sync_context *sync;
+
+	sync = context;
+	page_release(&sync->last);
+	sync->env->remote->page(&sync->env->line, &sync->folder, mark, whole, page, outcome);
+
+	/* A page that fails gives nothing. */
+	if (outcome->kind != OL_DONE) {
+		CHECK(page->items == NULL && page->count == 0U);
+		CHECK(page->next == NULL && page->done == NULL && page->extra == NULL);
+		return;
+	}
+
+	sync->skipped += page->skipped;
+	sync->last = *page;
+}
+
+/* Syncs one folder once and gives how it ended. */
+static unsigned
+sync_folder(
+	struct mail_env *env,
+	const char *folder_id,
+	unsigned *skipped)
+{
+	struct sync_context sync;
+	struct ol_outcome outcome;
+	char *id;
+	unsigned kind;
+	int again;
+	int error;
+
+	memset(&sync, 0, sizeof(sync));
+	memset(&outcome, 0, sizeof(outcome));
+	sync.env = env;
+	id = strdup(folder_id);
+	CHECK(id != NULL);
+	sync.folder.id = id;
+	error = mb_stream(folder_id, sync.folder.stream);
+	CHECK(error == 0);
+
+	again = 0;
+	error = ol_sync_run(env->db, NULL, sync.folder.stream, env->remote->scope, fetch_page, &sync, NULL, &again, &outcome);
+	CHECK(error == 0);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	page_release(&sync.last);
+	free(id);
+	if (skipped != NULL)
+		*skipped = sync.skipped;
+	return kind;
+}
+
+/* Reads a message of the table; 0 when there is none. */
+static int
+item_read(
+	struct ol_db *db,
+	const char *folder_id,
+	const char *id,
+	struct mb_item *item)
+{
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	error = mb_key(stream, id, key);
+	CHECK(error == 0);
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	if (error == ENOENT)
+		return 0;
+	CHECK(error == 0);
+	if (gone) {
+		free(value);
+		return 0;
+	}
+	error = mb_item_read(value, length, item);
+	CHECK(error == 0);
+	free(value);
+	return 1;
+}
+
+/* Counts the messages a folder shows. */
+static size_t
+items_live(
+	struct ol_db *db,
+	const char *folder_id)
+{
+	char stream[MB_STREAM_ROOM];
+	char prefix[32];
+	char key[OL_DB_KEY_MAX + 1U];
+	char previous[OL_DB_KEY_MAX + 1U];
+	const char *after;
+	void *value;
+	size_t length;
+	size_t count;
+	int gone;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	(void)snprintf(prefix, sizeof(prefix), "i/%s/", stream);
+	count = 0U;
+	after = NULL;
+	for (;;) {
+		error = ol_db_next(db, prefix, after, key, sizeof(key));
+		if (error == ENOENT)
+			break;
+		CHECK(error == 0);
+		(void)snprintf(previous, sizeof(previous), "%s", key);
+		after = previous;
+		value = NULL;
+		length = 0U;
+		gone = 0;
+		error = ol_item_get(db, key, &value, &length, &gone);
+		CHECK(error == 0);
+		free(value);
+		if (!gone)
+			count++;
+	}
+	return count;
+}
+
+/* Counts the requests of one method and path since the last reset. */
+static int64_t
+requests(
+	const char *key)
+{
+	struct mj_value *stats;
+	struct mj_value *counts;
+	int64_t number;
+	int error;
+
+	stats = control_get("/stats");
+	counts = ol_json_object(stats, "counts");
+	CHECK(counts != NULL);
+	number = 0;
+	error = ol_json_integer(counts, key, &number);
+	if (error != 0)
+		number = 0;
+	mj_free(stats);
+	return number;
+}
+
+/* Checks every field of a message that add_message made. */
+static void
+check_message(
+	struct ol_db *db,
+	const char *folder_id,
+	const char *id,
+	int64_t date,
+	int read)
+{
+	struct mb_item item;
+	char expected[128];
+	int compare;
+	int found;
+
+	mb_item_init(&item);
+	found = item_read(db, folder_id, id, &item);
+	CHECK(found);
+	(void)snprintf(expected, sizeof(expected), "subject %s", id);
+	CHECK(item.subject != NULL);
+	compare = strcmp(item.subject, expected);
+	CHECK(compare == 0);
+	(void)snprintf(expected, sizeof(expected), "Sender %s", id);
+	CHECK(item.from.name != NULL && item.from.address != NULL);
+	compare = strcmp(item.from.name, expected);
+	CHECK(compare == 0);
+	(void)snprintf(expected, sizeof(expected), "%s@example.com", id);
+	compare = strcmp(item.from.address, expected);
+	CHECK(compare == 0);
+	CHECK(item.to_count == 1U && item.cc_count == 1U);
+	CHECK(item.to[0].address != NULL && item.cc[0].address != NULL);
+	compare = strcmp(item.to[0].address, "to@example.com");
+	CHECK(compare == 0);
+	compare = strcmp(item.cc[0].address, "cc@example.com");
+	CHECK(compare == 0);
+	CHECK(item.date == date);
+	CHECK(item.read == read);
+	CHECK(item.draft == 0);
+	CHECK(item.file == 1);
+	(void)snprintf(expected, sizeof(expected), "<%s@example.com>", id);
+	CHECK(item.message_id != NULL);
+	compare = strcmp(item.message_id, expected);
+	CHECK(compare == 0);
+	(void)snprintf(expected, sizeof(expected), "preview %s", id);
+	CHECK(item.preview != NULL);
+	compare = strcmp(item.preview, expected);
+	CHECK(compare == 0);
+	mb_item_clear(&item);
+}
+
+/* Two hundred and fifty messages come in three pages and one look at the old ones. */
+static void
+test_first_copy(void)
+{
+	struct mail_env env;
+	struct snapshot before;
+	struct snapshot after;
+	char id[16];
+	size_t different;
+	size_t count;
+	int64_t asked;
+	unsigned kind;
+	int i;
+
+	data_begin("");
+	for (i = 0; i < 250; i++) {
+		(void)snprintf(id, sizeof(id), "P%03d", i);
+		add_message(id, "F-IN", g_now - 60LL * (i + 1), i % 2);
+	}
+	data_end();
+	serve(g_data);
+	env_open(&env, "first");
+
+	kind = sync_folder(&env, "F-IN", NULL);
+	CHECK(kind == OL_DONE);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 250U);
+	for (i = 0; i < 250; i++) {
+		(void)snprintf(id, sizeof(id), "P%03d", i);
+		check_message(env.db, "F-IN", id, g_now - 60LL * (i + 1), i % 2);
+	}
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages/delta");
+	CHECK(asked == 3);
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages");
+	CHECK(asked == 1);
+
+	/* The next round asks for the changes alone and changes nothing. */
+	control_call("POST", "/reset", "{}", NULL);
+	snapshot_prefix(env.db, "i/", &before);
+	kind = sync_folder(&env, "F-IN", NULL);
+	CHECK(kind == OL_DONE);
+	snapshot_prefix(env.db, "i/", &after);
+	different = snapshot_differences(&before, &after, NULL, 0U);
+	CHECK(different == 0U);
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages/delta");
+	CHECK(asked == 1);
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages");
+	CHECK(asked == 0);
+	snapshot_free(&before);
+	snapshot_free(&after);
+	env_close(&env);
+}
+
+/* Opens the session and the table again, as a resident started again does. */
+static void
+env_reopen(
+	struct mail_env *env)
+{
+	char path[1024];
+	unsigned damaged;
+	int error;
+
+	session_close(env);
+	ol_db_close(env->db);
+	(void)snprintf(path, sizeof(path), "%s/data.db", env->directory);
+	damaged = 0U;
+	error = ol_db_open(path, OL_DB_WRITE, &env->db, &damaged);
+	CHECK(error == 0);
+	env->line.db = env->db;
+	session_open(env);
+}
+
+/* Appends count messages, a minute apart, the first the newest; the odd ones are read. */
+static void
+add_messages(
+	const char *prefix,
+	const char *folder,
+	int count,
+	int64_t newest)
+{
+	char id[32];
+	int i;
+
+	for (i = 0; i < count; i++) {
+		(void)snprintf(id, sizeof(id), "%s%03d", prefix, i);
+		add_message(id, folder, newest - 60LL * i, i % 2);
+	}
+}
+
+/* Adds one message at the service. */
+static void
+put_change(
+	const char *id,
+	const char *folder,
+	int64_t date)
+{
+	char command[1024];
+	int written;
+
+	written = snprintf(command, sizeof(command),
+			   "{\"op\":\"msg_put\",\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"subject %s\","
+			   "\"date\":%lld,\"read\":false}",
+			   id, folder, id, (long long)date);
+	CHECK(written > 0 && (size_t)written < sizeof(command));
+	change(command);
+}
+
+/* Tells whether a folder of the table shows a message. */
+static int
+has_message(
+	struct mail_env *env,
+	const char *folder_id,
+	const char *id)
+{
+	struct mb_item item;
+	int found;
+
+	mb_item_init(&item);
+	found = item_read(env->db, folder_id, id, &item);
+	mb_item_clear(&item);
+	return found;
+}
+
+/* Syncs a folder, which succeeds. */
+static void
+sync_ok(
+	struct mail_env *env,
+	const char *folder_id)
+{
+	unsigned kind;
+
+	kind = sync_folder(env, folder_id, NULL);
+	CHECK(kind == OL_DONE);
+}
+
+/* Syncs a folder with a plan that fails, in a session of its own; OL_DONE: any failure. */
+static void
+sync_fails(
+	struct mail_env *env,
+	const char *plan,
+	const char *folder_id,
+	unsigned expected)
+{
+	unsigned kind;
+
+	session_close(env);
+	session_open(env);
+	control_call("POST", "/plan", plan, NULL);
+	kind = sync_folder(env, folder_id, NULL);
+	control_call("POST", "/plan", "[]", NULL);
+	if (expected == OL_DONE)
+		CHECK(kind != OL_DONE);
+	else
+		CHECK(kind == expected);
+	session_close(env);
+	session_open(env);
+}
+
+/* A change told in part changes that field alone; a message not known is asked for whole. */
+static void
+test_parts(void)
+{
+	struct mail_env env;
+	struct ol_batch *batch;
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	int64_t asked;
+	int found;
+	int error;
+
+	data_begin("\"partial\":true,");
+	add_message("M1", "F-IN", g_now - 100, 0);
+	add_message("M2", "F-IN", g_now - 200, 0);
+	data_end();
+	serve(g_data);
+	env_open(&env, "parts");
+	sync_ok(&env, "F-IN");
+
+	change("{\"op\":\"msg_patch\",\"id\":\"M1\",\"read\":true}");
+	sync_ok(&env, "F-IN");
+	check_message(env.db, "F-IN", "M1", g_now - 100, 1);
+
+	/* M2 is taken out of the table, so that the part told of it is not enough. */
+	error = mb_stream("F-IN", stream);
+	CHECK(error == 0);
+	error = mb_key(stream, "M2", key);
+	CHECK(error == 0);
+	batch = NULL;
+	error = ol_batch_new(&batch);
+	CHECK(error == 0);
+	error = ol_batch_delete(batch, key);
+	CHECK(error == 0);
+	error = ol_db_commit(env.db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+	change("{\"op\":\"msg_patch\",\"id\":\"M2\",\"read\":true}");
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/messages/M2");
+	CHECK(asked == 1);
+	check_message(env.db, "F-IN", "M2", g_now - 200, 1);
+
+	/* A message gone before it is asked for is left out. */
+	change("{\"op\":\"set\",\"extra_elements\":[{\"id\":\"GHOST\",\"isRead\":true}]}");
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/messages/GHOST");
+	CHECK(asked == 1);
+	found = has_message(&env, "F-IN", "GHOST");
+	CHECK(!found);
+	env_close(&env);
+}
+
+/* A moved message leaves one folder and appears in the other, whichever is synced first. */
+static void
+test_move(void)
+{
+	struct mail_env env;
+	int found;
+
+	data_begin("");
+	add_message("M1", "F-IN", g_now - 100, 0);
+	add_message("M2", "F-IN", g_now - 200, 0);
+	data_end();
+	serve(g_data);
+	env_open(&env, "move");
+	sync_ok(&env, "F-IN");
+	sync_ok(&env, "F-AR");
+
+	change("{\"op\":\"msg_move\",\"id\":\"M1\",\"folder\":\"F-AR\"}");
+	sync_ok(&env, "F-IN");
+	found = has_message(&env, "F-IN", "M1");
+	CHECK(!found);
+	sync_ok(&env, "F-AR");
+	check_message(env.db, "F-AR", "M1", g_now - 100, 0);
+
+	change("{\"op\":\"msg_move\",\"id\":\"M2\",\"folder\":\"F-AR\"}");
+	sync_ok(&env, "F-AR");
+	sync_ok(&env, "F-IN");
+	found = has_message(&env, "F-IN", "M2");
+	CHECK(!found);
+	check_message(env.db, "F-AR", "M2", g_now - 200, 0);
+
+	change("{\"op\":\"msg_remove\",\"id\":\"M1\"}");
+	sync_ok(&env, "F-AR");
+	found = has_message(&env, "F-AR", "M1");
+	CHECK(!found);
+	env_close(&env);
+}
+
+/* An element that cannot be read is passed over alone; an id told twice is one item. */
+static void
+test_odd_elements(void)
+{
+	static char settings[2048];
+	static char long_id[1001];
+	struct mail_env env;
+	struct mb_item item;
+	unsigned skipped;
+	unsigned kind;
+	size_t count;
+	int found;
+	int written;
+
+	memset(long_id, 'a', sizeof(long_id) - 1U);
+	written = snprintf(settings, sizeof(settings),
+			   "\"extra_elements\":[{\"subject\":\"x\"},{\"id\":\"BAD5\",\"subject\":5},"
+			   "{\"id\":\"%s\",\"subject\":\"long\",\"receivedDateTime\":\"2027-01-01T00:00:00Z\"},"
+			   "{\"id\":\"DUP\",\"isRead\":true}],",
+			   long_id);
+	CHECK(written > 0 && (size_t)written < sizeof(settings));
+	data_begin(settings);
+	add_messages("N", "F-IN", 3, g_now - 100);
+	add_message("DUP", "F-IN", g_now - 1000, 0);
+	data_end();
+	serve(g_data);
+	env_open(&env, "odd");
+
+	kind = sync_folder(&env, "F-IN", &skipped);
+	CHECK(kind == OL_DONE);
+	CHECK(skipped == 3U);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 4U);
+	mb_item_init(&item);
+	found = item_read(env.db, "F-IN", "DUP", &item);
+	CHECK(found);
+	CHECK(item.subject != NULL);
+	written = strcmp(item.subject, "subject DUP");
+	CHECK(written == 0);
+	CHECK(item.read == 1);
+	mb_item_clear(&item);
+	env_close(&env);
+}
+
+/* A round that fails on the second page keeps the first, and goes on from it. */
+static void
+test_resume(void)
+{
+	struct mail_env env;
+	size_t count;
+	int64_t asked;
+	int found;
+
+	data_begin("");
+	add_messages("P", "F-IN", 250, g_now - 60);
+	data_end();
+	serve(g_data);
+	env_open(&env, "resume");
+	sync_fails(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"/messages/delta$\",\"from\":2,\"count\":null},"
+		   "\"do\":{\"status\":500,\"reason\":\"generalException\"}}]", "F-IN", OL_SERVER);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 100U);
+
+	env_reopen(&env);
+	put_change("NEW", "F-IN", g_now - 1);
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages/delta");
+	CHECK(asked == 2);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 250U);
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 251U);
+	found = has_message(&env, "F-IN", "NEW");
+	CHECK(found);
+	env_close(&env);
+}
+
+/* A mark the service no longer takes means reading all again, without losing sight of any. */
+static void
+test_expired(void)
+{
+	struct mail_env env;
+	size_t count;
+	int found;
+
+	data_begin("");
+	add_messages("P", "F-IN", 250, g_now - 60);
+	data_end();
+	serve(g_data);
+	env_open(&env, "expired");
+	sync_ok(&env, "F-IN");
+
+	/* The whole reading fails on its second page: the old items all stay. */
+	change("{\"op\":\"msg_remove\",\"id\":\"P010\"}");
+	change("{\"op\":\"expire_marks\"}");
+	sync_fails(&env, "[{\"when\":{\"method\":\"GET\",\"path\":\"/messages/delta$\",\"from\":3,\"count\":null},"
+		   "\"do\":{\"status\":500,\"reason\":\"generalException\"}}]", "F-IN", OL_SERVER);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 250U);
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 249U);
+	found = has_message(&env, "F-IN", "P010");
+	CHECK(!found);
+
+	/* A mark gone in one round is read again within it. */
+	change("{\"op\":\"msg_remove\",\"id\":\"P011\"}");
+	change("{\"op\":\"expire_marks\"}");
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 248U);
+	env_close(&env);
+}
+
+/* Messages older than the first listing are followed by the newest fifty, every half hour. */
+static void
+test_old_messages(void)
+{
+	struct mail_env env;
+	int64_t asked;
+	size_t count;
+	int found;
+
+	data_begin("");
+	add_messages("O", "F-IN", 10, g_now - 200LL * 86400LL);
+	data_end();
+	serve(g_data);
+	env_open(&env, "old");
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 10U);
+
+	change("{\"op\":\"msg_remove\",\"id\":\"O003\"}");
+	g_now += 10LL * 60LL;
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages");
+	CHECK(asked == 0);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 10U);
+
+	g_now += 21LL * 60LL;
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages");
+	CHECK(asked == 1);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 9U);
+	found = has_message(&env, "F-IN", "O003");
+	CHECK(!found);
+	env_close(&env);
+}
+
+/* Old messages pushed out of the newest fifty stay; one gone from within them does not. */
+static void
+test_many_old(void)
+{
+	struct mail_env env;
+	char id[32];
+	size_t count;
+	int found;
+	int i;
+
+	data_begin("");
+	add_messages("O", "F-IN", 60, g_now - 200LL * 86400LL);
+	data_end();
+	serve(g_data);
+	env_open(&env, "manyold");
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 50U);
+
+	for (i = 0; i < 5; i++) {
+		(void)snprintf(id, sizeof(id), "R%d", i);
+		put_change(id, "F-IN", g_now - 10 - i);
+	}
+	g_now += 31LL * 60LL;
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 55U);
+	found = has_message(&env, "F-IN", "O049");
+	CHECK(found);
+
+	/* O010 is still among the fifty asked for, which now reach O045 alone. */
+	change("{\"op\":\"msg_remove\",\"id\":\"O010\"}");
+	g_now += 31LL * 60LL;
+	sync_ok(&env, "F-IN");
+	found = has_message(&env, "F-IN", "O010");
+	CHECK(!found);
+	found = has_message(&env, "F-IN", "O049");
+	CHECK(found);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 54U);
+	env_close(&env);
+}
+
+/* A link to another place, or none, changes neither the mark nor the table. */
+static void
+test_bad_links(void)
+{
+	struct mail_env env;
+	struct snapshot before;
+	struct snapshot after;
+	size_t different;
+	unsigned kind;
+	int found;
+
+	data_begin("");
+	add_messages("P", "F-IN", 5, g_now - 60);
+	data_end();
+	serve(g_data);
+	env_open(&env, "links");
+	sync_ok(&env, "F-IN");
+
+	put_change("NEW", "F-IN", g_now - 1);
+	change("{\"op\":\"set\",\"bad_delta\":\"https://127.0.0.1:1/v1.0/x\"}");
+	snapshot_take(env.db, &before);
+	kind = sync_folder(&env, "F-IN", NULL);
+	CHECK(kind == OL_BROKEN);
+	change("{\"op\":\"set\",\"bad_delta\":null,\"no_link\":true}");
+	kind = sync_folder(&env, "F-IN", NULL);
+	CHECK(kind == OL_BROKEN);
+	snapshot_take(env.db, &after);
+	different = snapshot_differences(&before, &after, NULL, 0U);
+	CHECK(different == 0U);
+	snapshot_free(&before);
+	snapshot_free(&after);
+
+	change("{\"op\":\"set\",\"no_link\":false}");
+	sync_ok(&env, "F-IN");
+	found = has_message(&env, "F-IN", "NEW");
+	CHECK(found);
+	env_close(&env);
+}
+
+/* A look at the old ones that fails: the first reading fails, a round of changes waits. */
+static void
+test_old_look_fails(void)
+{
+	struct mail_env env;
+	const char *plan;
+	int64_t asked;
+	size_t count;
+
+	plan = "[{\"when\":{\"method\":\"GET\",\"path\":\"/messages$\",\"count\":null},"
+	       "\"do\":{\"status\":500,\"reason\":\"generalException\"}}]";
+	data_begin("");
+	add_messages("O", "F-IN", 5, g_now - 200LL * 86400LL);
+	data_end();
+	serve(g_data);
+	env_open(&env, "oldfails");
+	sync_fails(&env, plan, "F-IN", OL_SERVER);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 0U);
+	sync_ok(&env, "F-IN");
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 5U);
+
+	change("{\"op\":\"msg_remove\",\"id\":\"O001\"}");
+	g_now += 31LL * 60LL;
+	control_call("POST", "/plan", plan, NULL);
+	sync_ok(&env, "F-IN");
+	control_call("POST", "/plan", "[]", NULL);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 5U);
+
+	/* The time of the last look did not move, so the next round looks. */
+	env_reopen(&env);
+	control_call("POST", "/reset", "{}", NULL);
+	sync_ok(&env, "F-IN");
+	asked = requests("GET /v1.0/me/mailFolders/F-IN/messages");
+	CHECK(asked == 1);
+	count = items_live(env.db, "F-IN");
+	CHECK(count == 4U);
 	env_close(&env);
 }
