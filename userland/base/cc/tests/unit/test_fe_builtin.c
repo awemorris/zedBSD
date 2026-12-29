@@ -3179,6 +3179,105 @@ test_builtin_bits_and_library(void)
 	CHECK_I64(status, 0);
 	CHECK_U64(count_operation(&unit, "h", IR_CALL), 0);
 	fe_test_close(&unit);
+
+	/* Rotates, bitreverse and clrsb: types, mistakes, constant folding and runtime execution. */
+	check_expression_type("x86_64", "", "__builtin_rotateleft8(1, 2)", "unsigned char");
+	check_expression_type("x86_64", "", "__builtin_rotateleft16(1, 2)", "unsigned short");
+	check_expression_type("x86_64", "", "__builtin_rotateleft32(1, 2)", "unsigned int");
+	check_expression_type("x86_64", "", "__builtin_rotateleft64(1, 2)", "unsigned long");
+	check_expression_type("i386", "", "__builtin_rotateright64(1, 2)", "unsigned long long");
+	check_expression_type("x86_64", "", "__builtin_bitreverse8(1)", "unsigned char");
+	check_expression_type("x86_64", "", "__builtin_bitreverse16(1)", "unsigned short");
+	check_expression_type("x86_64", "", "__builtin_bitreverse32(1)", "unsigned int");
+	check_expression_type("x86_64", "", "__builtin_bitreverse64(1)", "unsigned long");
+	check_expression_type("x86_64", "", "__builtin_clrsb(1)", "int");
+	check_expression_type("x86_64", "", "__builtin_clrsbl(1L)", "int");
+	check_expression_type("x86_64", "", "__builtin_clrsbll(1LL)", "int");
+	CHECK_U64(errors_of("x86_64", "unsigned f(void) { return __builtin_rotateleft32(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "unsigned f(void) { return __builtin_rotateleft32(1.0, 1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "unsigned f(void) { return __builtin_bitreverse8(1, 2); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_clrsb(1.5); }\n", 0), 1);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "_Static_assert(__builtin_rotateleft8(0x81u, 1) == 3u, \"rl8\");\n"
+	                        "_Static_assert(__builtin_rotateright8(0x81u, 9) == 0xc0u, \"rr8\");\n"
+	                        "_Static_assert(__builtin_rotateleft16(0x8001u, 0) == 0x8001u, \"rl16 0\");\n"
+	                        "_Static_assert(__builtin_rotateright32(0x12345678u, 4) == 0x81234567u, \"rr32\");\n"
+	                        "_Static_assert(__builtin_rotateleft64(1ull, 63) == (1ull << 63), \"rl64\");\n"),
+	          0);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "_Static_assert(__builtin_bitreverse8(0xb4u) == 0x2du, \"br8\");\n"
+	                        "_Static_assert(__builtin_bitreverse16(0x0001u) == 0x8000u, \"br16\");\n"
+	                        "_Static_assert(__builtin_bitreverse32(0x12345678u) == 0x1e6a2c48u, \"br32\");\n"
+	                        "_Static_assert(__builtin_bitreverse64(1ull) == (1ull << 63), \"br64\");\n"),
+	          0);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "_Static_assert(__builtin_clrsb(0) == 31 && __builtin_clrsb(-1) == 31, \"clrsb 0/-1\");\n"
+	                        "_Static_assert(__builtin_clrsb(-2) == 30 && __builtin_clrsbll(-1LL) == 63, \"clrsb -2\");\n"),
+	          0);
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		status = fe_test_run(targets[index],
+		                     "volatile unsigned char u8 = 0x81;\n"
+		                     "volatile unsigned short u16 = 0x1234;\n"
+		                     "volatile unsigned int u32 = 0x12345678u;\n"
+		                     "volatile unsigned long long u64 = 0x0123456789abcdefull;\n"
+		                     "volatile int s = 9;\n"
+		                     "int main(void) {\n"
+		                     "  if (__builtin_rotateleft8(u8, s) != 3) return 1;\n"
+		                     "  if (__builtin_rotateright8(u8, s) != 0xc0) return 2;\n"
+		                     "  if (__builtin_rotateleft16(u16, 4) != 0x2341) return 3;\n"
+		                     "  if (__builtin_rotateright16(u16, 0) != 0x1234) return 4;\n"
+		                     "  return 0;\n"
+		                     "}\n",
+		                     &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+		status = fe_test_run(targets[index],
+		                     "volatile unsigned int u32 = 0x12345678u;\n"
+		                     "volatile unsigned long long u64 = 0x0123456789abcdefull;\n"
+		                     "volatile int s = 4;\n"
+		                     "int main(void) {\n"
+		                     "  if (__builtin_rotateleft32(u32, s) != 0x23456781u) return 1;\n"
+		                     "  if (__builtin_rotateright32(u32, 36) != 0x81234567u) return 2;\n"
+		                     "  if (__builtin_rotateleft64(u64, 8) != 0x23456789abcdef01ull) return 3;\n"
+		                     "  if (__builtin_rotateright64(u64, 64) != u64) return 4;\n"
+		                     "  return 0;\n"
+		                     "}\n",
+		                     &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+		status = fe_test_run(targets[index],
+		                     "volatile unsigned char u8 = 0xb4;\n"
+		                     "volatile unsigned short u16 = 0x1234;\n"
+		                     "volatile unsigned int u32 = 0x12345678u;\n"
+		                     "volatile unsigned long long u64 = 0x0123456789abcdefull;\n"
+		                     "int main(void) {\n"
+		                     "  if (__builtin_bitreverse8(u8) != 0x2d) return 1;\n"
+		                     "  if (__builtin_bitreverse16(u16) != 0x2c48) return 2;\n"
+		                     "  if (__builtin_bitreverse32(u32) != 0x1e6a2c48u) return 3;\n"
+		                     "  if (__builtin_bitreverse64(u64) != 0xf7b3d591e6a2c480ull) return 4;\n"
+		                     "  return 0;\n"
+		                     "}\n",
+		                     &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+		status = fe_test_run(targets[index],
+		                     "volatile int vi;\n"
+		                     "volatile long vl;\n"
+		                     "volatile long long vll;\n"
+		                     "int main(void) {\n"
+		                     "  vi = 0; if (__builtin_clrsb(vi) != 31) return 1;\n"
+		                     "  vi = -1; if (__builtin_clrsb(vi) != 31) return 2;\n"
+		                     "  vi = 1; if (__builtin_clrsb(vi) != 30) return 3;\n"
+		                     "  vi = -2; if (__builtin_clrsb(vi) != 30) return 4;\n"
+		                     "  vi = -2147483647 - 1; if (__builtin_clrsb(vi) != 0) return 5;\n"
+		                     "  vl = 0; if (__builtin_clrsbl(vl) != (int)(8 * sizeof(long)) - 1) return 6;\n"
+		                     "  vll = -1; if (__builtin_clrsbll(vll) != 63) return 7;\n"
+		                     "  return 0;\n"
+		                     "}\n",
+		                     &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, 0);
+	}
 }
 
 /*

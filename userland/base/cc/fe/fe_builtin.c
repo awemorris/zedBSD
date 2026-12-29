@@ -362,6 +362,18 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_bswap16", FE_BUILTIN_BSWAP16, 1 },
 	{ "__builtin_bswap32", FE_BUILTIN_BSWAP32, 1 },
 	{ "__builtin_bswap64", FE_BUILTIN_BSWAP64, 1 },
+	{ "__builtin_rotateleft8", FE_BUILTIN_ROTATELEFT8, 2 },
+	{ "__builtin_rotateleft16", FE_BUILTIN_ROTATELEFT16, 2 },
+	{ "__builtin_rotateleft32", FE_BUILTIN_ROTATELEFT32, 2 },
+	{ "__builtin_rotateleft64", FE_BUILTIN_ROTATELEFT64, 2 },
+	{ "__builtin_rotateright8", FE_BUILTIN_ROTATERIGHT8, 2 },
+	{ "__builtin_rotateright16", FE_BUILTIN_ROTATERIGHT16, 2 },
+	{ "__builtin_rotateright32", FE_BUILTIN_ROTATERIGHT32, 2 },
+	{ "__builtin_rotateright64", FE_BUILTIN_ROTATERIGHT64, 2 },
+	{ "__builtin_bitreverse8", FE_BUILTIN_BITREVERSE8, 1 },
+	{ "__builtin_bitreverse16", FE_BUILTIN_BITREVERSE16, 1 },
+	{ "__builtin_bitreverse32", FE_BUILTIN_BITREVERSE32, 1 },
+	{ "__builtin_bitreverse64", FE_BUILTIN_BITREVERSE64, 1 },
 	{ "__builtin_inff", FE_BUILTIN_INFF, 0 },
 	{ "__builtin_inf", FE_BUILTIN_INF, 0 },
 	{ "__builtin_infl", FE_BUILTIN_INFL, 0 },
@@ -475,6 +487,9 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_ffs", FE_BUILTIN_FFS, 1 },
 	{ "__builtin_ffsl", FE_BUILTIN_FFSL, 1 },
 	{ "__builtin_ffsll", FE_BUILTIN_FFSLL, 1 },
+	{ "__builtin_clrsb", FE_BUILTIN_CLRSB, 1 },
+	{ "__builtin_clrsbl", FE_BUILTIN_CLRSBL, 1 },
+	{ "__builtin_clrsbll", FE_BUILTIN_CLRSBLL, 1 },
 	{ "__builtin_memcpy", FE_BUILTIN_MEMCPY, 3 },
 	{ "__builtin_memmove", FE_BUILTIN_MEMMOVE, 3 },
 	{ "__builtin_memset", FE_BUILTIN_MEMSET, 3 },
@@ -824,8 +839,21 @@ static void report_ignored_place(struct fe_ctx *ctx, const struct zc_loc *loc, c
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
 static struct fe_expr *convert_integer_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
 static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, enum fe_type_kind kind);
+static const struct fe_type *fixed_unsigned_type(struct fe_ctx *ctx, unsigned width);
+static enum fe_int_const_type fixed_unsigned_const_type(const struct fe_ctx *ctx, unsigned width);
+static struct fe_expr *builtin_rotate(struct fe_ctx *ctx, struct fe_expr *call, unsigned width, int is_left);
+static int rotate_fold(struct fe_ctx *ctx, const struct fe_expr *call, unsigned width, int is_left, uint64_t *folded);
+static int irgen_rotate(struct fe_irgen *gen, const struct fe_expr *call, unsigned width, int is_left, struct fe_value *value);
+static struct fe_expr *builtin_bitreverse(struct fe_ctx *ctx, struct fe_expr *call, unsigned width);
+static int bitreverse_fold(struct fe_ctx *ctx, const struct fe_expr *call, unsigned width, uint64_t *folded);
+static int irgen_bitreverse(struct fe_irgen *gen, const struct fe_expr *call, unsigned width, struct fe_value *value);
 static struct fe_expr *builtin_bits(struct fe_ctx *ctx, struct fe_expr *call);
 static int bits_fold(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
+static struct fe_expr *builtin_clrsb(struct fe_ctx *ctx, struct fe_expr *call);
+static int clrsb_fold(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
+static int irgen_clrsb(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static struct ir_operand bits_leading(struct fe_irgen *gen, enum ir_type type, struct ir_operand x);
+static struct ir_operand bswap_operand(struct fe_irgen *gen, enum ir_type ir_type, struct ir_operand operand, unsigned bytes);
 static struct fe_expr *builtin_library(struct fe_ctx *ctx, struct fe_expr *call);
 static const struct library_entry *library_find(enum fe_builtin builtin);
 static const struct fe_type *library_type(struct fe_ctx *ctx, enum library_kind kind);
@@ -1627,6 +1655,54 @@ fe_builtin_sema(
 
 		break;
 
+	case FE_BUILTIN_ROTATELEFT8:
+		node = builtin_rotate(ctx, call, 8, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT16:
+		node = builtin_rotate(ctx, call, 16, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT32:
+		node = builtin_rotate(ctx, call, 32, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT64:
+		node = builtin_rotate(ctx, call, 64, 1);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT8:
+		node = builtin_rotate(ctx, call, 8, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT16:
+		node = builtin_rotate(ctx, call, 16, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT32:
+		node = builtin_rotate(ctx, call, 32, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT64:
+		node = builtin_rotate(ctx, call, 64, 0);
+		break;
+
+	case FE_BUILTIN_BITREVERSE8:
+		node = builtin_bitreverse(ctx, call, 8);
+		break;
+
+	case FE_BUILTIN_BITREVERSE16:
+		node = builtin_bitreverse(ctx, call, 16);
+		break;
+
+	case FE_BUILTIN_BITREVERSE32:
+		node = builtin_bitreverse(ctx, call, 32);
+		break;
+
+	case FE_BUILTIN_BITREVERSE64:
+		node = builtin_bitreverse(ctx, call, 64);
+		break;
+
 	case FE_BUILTIN_INFF:
 	case FE_BUILTIN_HUGE_VALF:
 		node = float_special(ctx, call, FE_FCT_FLOAT, 0);
@@ -1759,6 +1835,12 @@ fe_builtin_sema(
 		node = builtin_bits(ctx, call);
 		break;
 
+	case FE_BUILTIN_CLRSB:
+	case FE_BUILTIN_CLRSBL:
+	case FE_BUILTIN_CLRSBLL:
+		node = builtin_clrsb(ctx, call);
+		break;
+
 	case FE_BUILTIN_MEMCPY:
 	case FE_BUILTIN_MEMMOVE:
 	case FE_BUILTIN_MEMSET:
@@ -1886,6 +1968,54 @@ fe_builtin_irgen(
 		status = irgen_bswap(gen, call, 8, value);
 		break;
 
+	case FE_BUILTIN_ROTATELEFT8:
+		status = irgen_rotate(gen, call, 8, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT16:
+		status = irgen_rotate(gen, call, 16, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT32:
+		status = irgen_rotate(gen, call, 32, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT64:
+		status = irgen_rotate(gen, call, 64, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT8:
+		status = irgen_rotate(gen, call, 8, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT16:
+		status = irgen_rotate(gen, call, 16, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT32:
+		status = irgen_rotate(gen, call, 32, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT64:
+		status = irgen_rotate(gen, call, 64, 0, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE8:
+		status = irgen_bitreverse(gen, call, 8, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE16:
+		status = irgen_bitreverse(gen, call, 16, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE32:
+		status = irgen_bitreverse(gen, call, 32, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE64:
+		status = irgen_bitreverse(gen, call, 64, value);
+		break;
+
 	case FE_BUILTIN_ALLOCA:
 		/* The size is a register or a constant; the memory lives to the end of the function. */
 		status = fe_irgen_rvalue(gen, call->args[0], &argument);
@@ -2008,6 +2138,13 @@ fe_builtin_irgen(
 	case FE_BUILTIN_FFSLL:
 		/* The count is made of shifts, masks and sums, which every target has. */
 		status = irgen_bits(gen, call, value);
+		break;
+
+	case FE_BUILTIN_CLRSB:
+	case FE_BUILTIN_CLRSBL:
+	case FE_BUILTIN_CLRSBLL:
+		/* Count leading redundant sign bits via XOR with the sign mask and clz. */
+		status = irgen_clrsb(gen, call, value);
 		break;
 
 	case FE_BUILTIN_MEMCPY:
@@ -6035,44 +6172,28 @@ irgen_complex(
 }
 
 /*
- * Generates a byte swap of bytes bytes: each byte is taken out of its place
- * with a shift and a mask, moved to the mirrored place and merged.
+ * Swaps the low bytes bytes of operand in ir_type and returns the merged result.
  */
-static int
-irgen_bswap(
+static struct ir_operand
+bswap_operand(
 	struct fe_irgen *gen,
-	const struct fe_expr *call,
-	unsigned bytes,
-	struct fe_value *value)
+	enum ir_type ir_type,
+	struct ir_operand operand,
+	unsigned bytes)
 {
-	struct fe_value argument;
-	struct ir_block *block;
 	struct ir_operand part;
 	struct ir_operand merged;
-	enum ir_type ir_type;
 	ir_vreg vreg;
 	unsigned index;
 	unsigned target;
-	int status;
 
-	/* The argument was converted to the unsigned type of the swap. */
-	status = fe_irgen_rvalue(gen, call->args[0], &argument);
-	if (status != 0)
-		return -1;
-
-	if (gen->builder.block == NULL) {
-		block = ir_block_new(gen->func);
-		ir_builder_set_block(&gen->builder, block);
-	}
-
-	ir_type = fe_type_ir(gen->ctx, call->type);
 	merged = ir_opd_imm(0);
 
 	/* Each byte goes to the mirrored place. */
 	for (index = 0;
 	     index < bytes;
 	     index++) {
-		part = argument.operand;
+		part = operand;
 		if (index != 0) {
 			vreg = ir_emit_binary(&gen->builder, IR_LSHR, ir_type, part, ir_opd_imm(8 * index));
 			part = ir_opd_vreg(vreg);
@@ -6095,12 +6216,466 @@ irgen_bswap(
 		}
 	}
 
+	/* Succeeded: the byte-swapped value. */
+	return merged;
+}
+
+/*
+ * Generates a byte swap of bytes bytes: each byte is taken out of its place
+ * with a shift and a mask, moved to the mirrored place and merged.
+ */
+static int
+irgen_bswap(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned bytes,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_block *block;
+	struct ir_operand merged;
+	enum ir_type ir_type;
+	int status;
+
+	/* The argument was converted to the unsigned type of the swap. */
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+
+	ir_type = fe_type_ir(gen->ctx, call->type);
+	merged = bswap_operand(gen, ir_type, argument.operand, bytes);
+
 	memset(value, 0, sizeof(*value));
 	value->kind = FE_VALUE_SCALAR;
 	value->type = ir_type;
 	value->operand = merged;
 
 	/* Succeeded: the swapped value. */
+	return 0;
+}
+
+/*
+ * Returns the unsigned integer type of width 8, 16, 32 or 64 bits.
+ */
+static const struct fe_type *
+fixed_unsigned_type(
+	struct fe_ctx *ctx,
+	unsigned width)
+{
+	/* Chooses the fixed-width unsigned type for the target's integer sizes. */
+	if (width == 8)
+		return ctx->basic[FE_TY_UCHAR];
+
+	if (width == 16)
+		return ctx->basic[FE_TY_USHORT];
+
+	if (width == 32)
+		return ctx->basic[FE_TY_UINT];
+
+	if (ctx->target->size[ZC_CT_LONG] == 8)
+		return ctx->basic[FE_TY_ULONG];
+
+	return ctx->basic[FE_TY_ULLONG];
+}
+
+/*
+ * Returns the constant-node suffix kind matching fixed_unsigned_type(width).
+ */
+static enum fe_int_const_type
+fixed_unsigned_const_type(
+	const struct fe_ctx *ctx,
+	unsigned width)
+{
+	if (width == 32)
+		return FE_ICT_UINT;
+
+	if (width == 64) {
+		if (ctx->target->size[ZC_CT_LONG] == 8)
+			return FE_ICT_ULONG;
+
+		return FE_ICT_ULLONG;
+	}
+
+	return FE_ICT_INT;
+}
+
+/*
+ * Types __builtin_rotateleft{8,16,32,64} and __builtin_rotateright{8,16,32,64}
+ * and folds constant arguments.
+ */
+static struct fe_expr *
+builtin_rotate(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned width,
+	int is_left)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Both the value and the shift count convert to the unsigned type of width. */
+	type = fixed_unsigned_type(ctx, width);
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+
+	converted = convert_integer_argument(ctx, call, 1, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[1] = converted;
+	call->type = type;
+	call->is_lvalue = 0;
+
+	/* Folds constant operands into an integer constant expression. */
+	is_folded = rotate_fold(ctx, call, width, is_left, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = fixed_unsigned_const_type(ctx, width);
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds a rotate builtin whose arguments are constants: 1 with *folded, else 0.
+ */
+static int
+rotate_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned width,
+	int is_left,
+	uint64_t *folded)
+{
+	struct fe_const first_const;
+	struct fe_const second_const;
+	uint64_t mask;
+	uint64_t x;
+	unsigned count;
+	int is_constant;
+	int status;
+
+	/* Only constant operands fold. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	is_constant = fe_const_probe(ctx, call->args[1]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &first_const);
+	if (status != 1 || first_const.kind != FE_CONST_INT)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[1], FE_CONST_INTEGRAL, &second_const);
+	if (status != 1 || second_const.kind != FE_CONST_INT)
+		return 0;
+
+	/* Masks the value to width and the shift count to width - 1. */
+	mask = ~(uint64_t)0;
+	if (width < 64)
+		mask = ((uint64_t)1 << width) - 1;
+
+	x = first_const.bits & mask;
+	count = (unsigned)(second_const.bits & (width - 1));
+	if (count == 0) {
+		*folded = x;
+		return 1;
+	}
+
+	if (is_left != 0)
+		*folded = ((x << count) | (x >> (width - count))) & mask;
+	else
+		*folded = ((x >> count) | (x << (width - count))) & mask;
+
+	/* Succeeded: the rotated constant. */
+	return 1;
+}
+
+/*
+ * Generates a bit rotation of width bits in 32-bit or 64-bit IR registers.
+ */
+static int
+irgen_rotate(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned width,
+	int is_left,
+	struct fe_value *value)
+{
+	struct fe_value val;
+	struct fe_value amt;
+	struct ir_operand x;
+	struct ir_operand n;
+	struct ir_operand count;
+	struct ir_operand other;
+	struct ir_operand part1;
+	struct ir_operand part2;
+	struct ir_operand result;
+	enum ir_type target_type;
+	enum ir_type work_type;
+	ir_vreg vreg;
+	unsigned mask;
+	int status;
+
+	/* Evaluates the value and the shift count in order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &val);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &amt);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	target_type = fe_type_ir(gen->ctx, call->type);
+	work_type = (width == 64) ? IR_I64 : IR_I32;
+	mask = width - 1;
+
+	/* Narrower widths compute in I32 and truncate at the end. */
+	x = val.operand;
+	n = amt.operand;
+	if (width < 32) {
+		if (x.kind == IR_OPD_IMM) {
+			x = ir_opd_imm(x.u.imm & (((uint64_t)1 << width) - 1));
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, x);
+			x = ir_opd_vreg(vreg);
+		}
+
+		if (n.kind == IR_OPD_IMM) {
+			n = ir_opd_imm(n.u.imm & mask);
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, n);
+			n = ir_opd_vreg(vreg);
+		}
+	}
+
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, work_type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	/* Both shift counts stay in [0, width - 1] via (-n) & (width - 1). */
+	if (n.kind == IR_OPD_IMM) {
+		count = ir_opd_imm(n.u.imm & mask);
+		other = ir_opd_imm((0U - (unsigned)count.u.imm) & mask);
+	} else {
+		count = bits_binary(gen, IR_AND, work_type, n, ir_opd_imm(mask));
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, work_type, count);
+		other = bits_binary(gen, IR_AND, work_type, ir_opd_vreg(vreg), ir_opd_imm(mask));
+	}
+
+	if (is_left != 0) {
+		part1 = bits_binary(gen, IR_SHL, work_type, x, count);
+		part2 = bits_binary(gen, IR_LSHR, work_type, x, other);
+	} else {
+		part1 = bits_binary(gen, IR_LSHR, work_type, x, count);
+		part2 = bits_binary(gen, IR_SHL, work_type, x, other);
+	}
+
+	result = bits_binary(gen, IR_OR, work_type, part1, part2);
+	if (width < 32) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, target_type, IR_I32, result);
+		result = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, target_type, result);
+
+	/* Succeeded: the rotated value. */
+	return 0;
+}
+
+/*
+ * Types __builtin_bitreverse{8,16,32,64} and folds constant arguments.
+ */
+static struct fe_expr *
+builtin_bitreverse(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned width)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Converts the operand to the unsigned type of width. */
+	type = fixed_unsigned_type(ctx, width);
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+	call->type = type;
+	call->is_lvalue = 0;
+
+	/* Folds a constant operand into an integer constant expression. */
+	is_folded = bitreverse_fold(ctx, call, width, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = fixed_unsigned_const_type(ctx, width);
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds a bitreverse builtin whose argument is a constant: 1 with *folded, else 0.
+ */
+static int
+bitreverse_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned width,
+	uint64_t *folded)
+{
+	struct fe_const constant;
+	uint64_t x;
+	uint64_t reversed;
+	unsigned bit;
+	int is_constant;
+	int status;
+
+	/* Only an integer constant is folded. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	/* Reverses each of the width bits. */
+	x = constant.bits;
+	reversed = 0;
+	for (bit = 0;
+	     bit < width;
+	     bit++) {
+		if (((x >> bit) & 1U) != 0)
+			reversed |= (uint64_t)1 << (width - 1 - bit);
+	}
+
+	*folded = reversed;
+
+	/* Succeeded: the bit-reversed constant. */
+	return 1;
+}
+
+/*
+ * Generates __builtin_bitreverse{8,16,32,64} by swapping 1, 2 and 4-bit
+ * pairs within each byte and then mirroring the bytes.
+ */
+static int
+irgen_bitreverse(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned width,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand x;
+	struct ir_operand left;
+	struct ir_operand right;
+	enum ir_type target_type;
+	enum ir_type work_type;
+	uint64_t m1;
+	uint64_t m2;
+	uint64_t m4;
+	ir_vreg vreg;
+	int status;
+
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	target_type = fe_type_ir(gen->ctx, call->type);
+	work_type = (width == 64) ? IR_I64 : IR_I32;
+
+	/* Narrower widths are widened to I32 and truncated after reversal. */
+	x = argument.operand;
+	if (width < 32) {
+		if (x.kind == IR_OPD_IMM) {
+			x = ir_opd_imm(x.u.imm & (((uint64_t)1 << width) - 1));
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, x);
+			x = ir_opd_vreg(vreg);
+		}
+	}
+
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, work_type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	m1 = 0x55555555UL;
+	m2 = 0x33333333UL;
+	m4 = 0x0f0f0f0fUL;
+	if (work_type == IR_I64) {
+		m1 = ((uint64_t)0x55555555UL << 32) | 0x55555555UL;
+		m2 = ((uint64_t)0x33333333UL << 32) | 0x33333333UL;
+		m4 = ((uint64_t)0x0f0f0f0fUL << 32) | 0x0f0f0f0fUL;
+	}
+
+	/* Swaps adjacent 1-bit, 2-bit and 4-bit groups within every byte. */
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(1));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m1));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m1));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(1));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(2));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m2));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m2));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(2));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(4));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m4));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m4));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(4));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	/* Mirrors the bytes for widths wider than one byte. */
+	if (width > 8)
+		x = bswap_operand(gen, work_type, x, width / 8);
+
+	if (width < 32) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, target_type, IR_I32, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, target_type, x);
+
+	/* Succeeded: the bit-reversed value. */
 	return 0;
 }
 
@@ -6162,6 +6737,118 @@ builtin_bits(
 
 	/* Succeeded: the typed call, or the constant. */
 	return call;
+}
+
+/*
+ * Types __builtin_clrsb, __builtin_clrsbl and __builtin_clrsbll and folds
+ * constant arguments.
+ */
+static struct fe_expr *
+builtin_clrsb(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Converts the operand to int, long or long long according to the suffix. */
+	if (call->builtin == FE_BUILTIN_CLRSBLL)
+		type = ctx->basic[FE_TY_LLONG];
+	else if (call->builtin == FE_BUILTIN_CLRSBL)
+		type = ctx->basic[FE_TY_LONG];
+	else
+		type = ctx->basic[FE_TY_INT];
+
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+	call->type = ctx->basic[FE_TY_INT];
+	call->is_lvalue = 0;
+
+	/* Folds a constant operand into an int constant expression. */
+	is_folded = clrsb_fold(ctx, call, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = FE_ICT_INT;
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds __builtin_clrsb{,l,ll} whose argument is a constant: 1 with *folded,
+ * else 0.
+ */
+static int
+clrsb_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	uint64_t *folded)
+{
+	struct fe_const constant;
+	enum zc_ctype ctype;
+	uint64_t x;
+	uint64_t y;
+	uint64_t z;
+	unsigned width;
+	unsigned bit;
+	unsigned count;
+	int is_constant;
+	int status;
+
+	/* Only an integer constant is folded. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	ctype = ZC_CT_INT;
+	if (call->builtin == FE_BUILTIN_CLRSBL)
+		ctype = ZC_CT_LONG;
+	else if (call->builtin == FE_BUILTIN_CLRSBLL)
+		ctype = ZC_CT_LONG_LONG;
+
+	width = (unsigned)ctx->target->size[ctype] * 8;
+	x = constant.bits;
+	if (width < 64)
+		x &= ((uint64_t)1 << width) - 1;
+
+	/* Flips negative values so every redundant sign bit becomes a leading zero, then counts clz((y << 1) | 1). */
+	y = x;
+	if (((x >> (width - 1)) & 1U) != 0)
+		y = ~x;
+
+	if (width < 64)
+		y &= ((uint64_t)1 << width) - 1;
+
+	z = ((y << 1) | 1U);
+	if (width < 64)
+		z &= ((uint64_t)1 << width) - 1;
+
+	count = 0;
+	for (bit = width;
+	     bit > 0 && ((z >> (bit - 1)) & 1U) == 0;
+	     bit--)
+		count++;
+
+	*folded = count;
+
+	/* Succeeded: the redundant sign-bit count. */
+	return 1;
 }
 
 /*
@@ -6519,6 +7206,88 @@ bits_trailing(
 }
 
 /*
+ * Emits the number of leading zero bits of a nonzero register x of type.
+ */
+static struct ir_operand
+bits_leading(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand x)
+{
+	struct ir_operand result;
+	struct ir_operand t;
+	unsigned shift;
+	ir_vreg vreg;
+
+	/* The bits below the highest set bit are set, and the zeros that remain are the leading ones. */
+	result = x;
+	for (shift = 1;
+	     shift < (type == IR_I64 ? 64U : 32U);
+	     shift *= 2) {
+		t = bits_binary(gen, IR_LSHR, type, result, ir_opd_imm(shift));
+		result = bits_binary(gen, IR_OR, type, result, t);
+	}
+
+	vreg = ir_emit_unary(&gen->builder, IR_NOT, type, result);
+	result = bits_popcount(gen, type, ir_opd_vreg(vreg));
+
+	/* Succeeded: the leading-zero count. */
+	return result;
+}
+
+/*
+ * Generates __builtin_clrsb{,l,ll}: clz(((x ^ (x >> (W - 1))) << 1) | 1),
+ * which evaluates to W - 1 for 0 and -1 without relying on clz(0).
+ */
+static int
+irgen_clrsb(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand x;
+	struct ir_operand sign;
+	struct ir_operand y;
+	struct ir_operand shifted;
+	struct ir_operand z;
+	struct ir_operand result;
+	enum ir_type type;
+	unsigned width;
+	ir_vreg vreg;
+	int status;
+
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	type = fe_type_ir(gen->ctx, call->args[0]->type);
+	width = (type == IR_I64) ? 64U : 32U;
+
+	x = argument.operand;
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	sign = bits_binary(gen, IR_ASHR, type, x, ir_opd_imm(width - 1));
+	y = bits_binary(gen, IR_XOR, type, x, sign);
+	shifted = bits_binary(gen, IR_SHL, type, y, ir_opd_imm(1));
+	z = bits_binary(gen, IR_OR, type, shifted, ir_opd_imm(1));
+	result = bits_leading(gen, type, z);
+	if (type == IR_I64) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I32, IR_I64, result);
+		result = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, IR_I32, result);
+
+	/* Succeeded: the redundant sign-bit count. */
+	return 0;
+}
+
+/*
  * Generates the count of a bit builtin with integer operations of the IR, which every target has.
  *
  * The leading zeros are the inverse of the value with all bits below its
@@ -6534,10 +7303,8 @@ irgen_bits(
 	struct fe_value argument;
 	struct ir_operand x;
 	struct ir_operand result;
-	struct ir_operand t;
 	struct ir_operand mask;
 	enum ir_type type;
-	unsigned shift;
 	unsigned family;
 	ir_vreg vreg;
 	int status;
@@ -6560,15 +7327,7 @@ irgen_bits(
 	family = ((unsigned)call->builtin - (unsigned)FE_BUILTIN_CLZ) / 3;
 	switch (family) {
 	case 0:
-		/* The bits below the highest set bit are set, and the zeros that remain are the leading ones. */
-		result = x;
-		for (shift = 1; shift < (type == IR_I64 ? 64U : 32U); shift *= 2) {
-			t = bits_binary(gen, IR_LSHR, type, result, ir_opd_imm(shift));
-			result = bits_binary(gen, IR_OR, type, result, t);
-		}
-
-		vreg = ir_emit_unary(&gen->builder, IR_NOT, type, result);
-		result = bits_popcount(gen, type, ir_opd_vreg(vreg));
+		result = bits_leading(gen, type, x);
 		break;
 
 	case 1:
