@@ -2531,7 +2531,7 @@ scope_record_units(
 	/* The call's own flags. */
 	at = 0;
 	flags = 0;
-	if (fc->info->strict)
+	if (fc->strict)
 		flags |= VM_EVAL_RECORD_STRICT;
 	if (fc->compiler->scoped)
 		flags |= VM_EVAL_RECORD_SCOPED;

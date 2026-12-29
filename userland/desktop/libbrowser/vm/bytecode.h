@@ -178,6 +178,18 @@ enum vm_opcode {
 	VM_OP_LOAD_IMPORT_LOADER,	/* R dst: the function the realm's host set to load the modules of import() calls (undefined when none was set) */
 	VM_OP_ITER_SKIP,	/* R iteration: moves one on without reading the value (an array pattern's hole) */
 
+	/*
+	 * The writes and deletions of strict code inside a sloppy function (a
+	 * class's heading), with the operands of those without STRICT.  Kept
+	 * together, from PUT_PROP_STRICT to PUT_SUPER_STRICT.
+	 */
+	VM_OP_PUT_PROP_STRICT,	/* R object, C key, R value */
+	VM_OP_PUT_ELEM_STRICT,	/* R object, R key, R value */
+	VM_OP_PUT_GLOBAL_STRICT,	/* C key, R value */
+	VM_OP_DELETE_PROP_STRICT,	/* R dst, R object, C key */
+	VM_OP_DELETE_ELEM_STRICT,	/* R dst, R object, R key */
+	VM_OP_PUT_SUPER_STRICT,	/* R base, R key, R value, R this */
+
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
 	VM_OP_I32_ADD,		/* R dst, R left, R right */

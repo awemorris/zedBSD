@@ -82,6 +82,7 @@ static void expr_bind_leaf(struct js_function_compiler *fc, struct js_node *targ
 static void expr_bind_default(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_object(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_array(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
+static uint32_t expr_strict_opcode(const struct js_function_compiler *fc, uint32_t opcode);
 static int expr_list_yields(struct js_compiler *compiler, const struct js_node *node);
 static struct js_node *expr_pattern_member(struct js_node *target, int mode);
 static void expr_member_reference(struct js_function_compiler *fc, struct js_node *member, struct expr_reference *reference);
@@ -395,10 +396,10 @@ expr_with_search(
 			js_emit3(fc, VM_OP_GET_PROP, target, object, key);
 			break;
 		case EXPR_WITH_PUT:
-			js_emit3(fc, VM_OP_PUT_PROP, object, key, target);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), object, key, target);
 			break;
 		case EXPR_WITH_DELETE:
-			js_emit3(fc, VM_OP_DELETE_PROP, target, object, key);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, key);
 			break;
 		default:
 			/* A with's object is this; a name an eval declared is called with undefined. */
@@ -566,7 +567,7 @@ expr_store_resolved(
 	if (binding == NULL) {
 		key = js_constant_key(fc, name, length);
 		if (!fc->compiler->scoped) {
-			js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+			js_emit2(fc, expr_strict_opcode(fc, VM_OP_PUT_GLOBAL), key, source);
 			return;
 		}
 
@@ -577,10 +578,10 @@ expr_store_resolved(
 		end = js_label_new(fc);
 		js_emit2(fc, VM_OP_FIND_SCOPE, current, key);
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, current, global);
-		js_emit3(fc, VM_OP_PUT_PROP, current, key, source);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), current, key, source);
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
 		js_label_place(fc, global);
-		js_emit2(fc, VM_OP_PUT_GLOBAL, key, source);
+		js_emit2(fc, expr_strict_opcode(fc, VM_OP_PUT_GLOBAL), key, source);
 		js_label_place(fc, end);
 		fc->temp_top = mark;
 		return;
@@ -592,7 +593,7 @@ expr_store_resolved(
 
 	/* A function expression's own name stays the function. */
 	if (binding->kind == JS_BINDING_CALLEE) {
-		if (fc->info->strict)
+		if (fc->strict)
 			js_emit_throw_error(fc, VM_ERROR_TYPE, "Assignment to constant variable.");
 		return;
 	}
@@ -710,6 +711,11 @@ js_compile_class(
 	uint32_t prototype;
 	uint32_t statics;
 	uint32_t constant;
+	int strict;
+
+	/* All of a class is strict, its heading and computed keys in a sloppy function too. */
+	strict = fc->strict;
+	fc->strict = 1;
 
 	/* The heritage, or the empty value without one. */
 	mark = fc->temp_top;
@@ -793,6 +799,7 @@ js_compile_class(
 	if (node->scope != NULL)
 		js_scope_leave(fc, saved_scope, saved_env);
 	fc->temp_top = mark;
+	fc->strict = strict;
 }
 
 /*
@@ -2330,10 +2337,10 @@ expr_delete(
 		if ((place->flags & JS_FLAG_COMPUTED) != 0U) {
 			key = js_temp(fc);
 			js_compile_expression(fc, place->second, key);
-			js_emit3(fc, VM_OP_DELETE_ELEM, target, object, key);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_ELEM), target, object, key);
 		} else {
 			constant = js_constant_key(fc, place->second->text, place->second->text_length);
-			js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+			js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, constant);
 		}
 
 		/* The temporaries are free again. */
@@ -2390,7 +2397,7 @@ expr_delete_name(
 		end = js_label_new(fc);
 		js_emit2(fc, VM_OP_FIND_SCOPE, object, constant);
 		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, object, global);
-		js_emit3(fc, VM_OP_DELETE_PROP, target, object, constant);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_DELETE_PROP), target, object, constant);
 		js_emit_jump(fc, VM_OP_JUMP, 0, end);
 		js_label_place(fc, global);
 		js_emit2(fc, VM_OP_DELETE_GLOBAL, target, constant);
@@ -3116,7 +3123,7 @@ expr_member_put(
 
 	/* super: [[Set]] on the super base, with this (the object) as the receiver. */
 	if (member->first->kind == JS_NODE_SUPER) {
-		js_emit4(fc, VM_OP_PUT_SUPER, base, key, source, object);
+		js_emit4(fc, expr_strict_opcode(fc, VM_OP_PUT_SUPER), base, key, source, object);
 		return;
 	}
 
@@ -3128,13 +3135,55 @@ expr_member_put(
 
 	/* A computed key is in its register; a name is a constant. */
 	if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
-		js_emit3(fc, VM_OP_PUT_ELEM, object, key, source);
+		js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_ELEM), object, key, source);
 		return;
 	}
 
 	/* A name is a constant. */
 	constant = js_constant_key(fc, member->second->text, member->second->text_length);
-	js_emit3(fc, VM_OP_PUT_PROP, object, constant, source);
+	js_emit3(fc, expr_strict_opcode(fc, VM_OP_PUT_PROP), object, constant, source);
+}
+
+/*
+ * The opcode of a write or a deletion: the STRICT one where the code is
+ * strict but its function is not (a class's heading or computed key).
+ */
+static uint32_t
+expr_strict_opcode(
+	const struct js_function_compiler *fc,
+	uint32_t opcode)
+{
+	uint32_t strict;
+
+	/* A function's own instructions already follow its strictness. */
+	if (!fc->strict || fc->info->strict)
+		return opcode;
+
+	/* The STRICT one of each. */
+	switch (opcode) {
+	case VM_OP_PUT_PROP:
+		strict = VM_OP_PUT_PROP_STRICT;
+		break;
+	case VM_OP_PUT_ELEM:
+		strict = VM_OP_PUT_ELEM_STRICT;
+		break;
+	case VM_OP_PUT_GLOBAL:
+		strict = VM_OP_PUT_GLOBAL_STRICT;
+		break;
+	case VM_OP_DELETE_PROP:
+		strict = VM_OP_DELETE_PROP_STRICT;
+		break;
+	case VM_OP_DELETE_ELEM:
+		strict = VM_OP_DELETE_ELEM_STRICT;
+		break;
+	case VM_OP_PUT_SUPER:
+		strict = VM_OP_PUT_SUPER_STRICT;
+		break;
+	default:
+		strict = opcode;
+		break;
+	}
+	return strict;
 }
 
 /*

@@ -380,6 +380,8 @@ struct js_function_compiler {
 	struct js_label_name *pending_labels;
 	struct js_finally *finally;
 	uint32_t finally_depth;
+	/* Whether the code being written is strict: the function's own strictness, or a class's inside a sloppy function. */
+	int strict;
 	int released;
 };
 

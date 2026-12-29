@@ -2602,10 +2602,14 @@ interpreter_step_js(
 	case VM_OP_NEW_ARRAY:
 	case VM_OP_GET_PROP:
 	case VM_OP_PUT_PROP:
+	case VM_OP_PUT_PROP_STRICT:
 	case VM_OP_GET_ELEM:
 	case VM_OP_PUT_ELEM:
+	case VM_OP_PUT_ELEM_STRICT:
 	case VM_OP_DELETE_PROP:
+	case VM_OP_DELETE_PROP_STRICT:
 	case VM_OP_DELETE_ELEM:
+	case VM_OP_DELETE_ELEM_STRICT:
 	case VM_OP_DEFINE_PROP:
 	case VM_OP_DEFINE_ELEM:
 	case VM_OP_DEFINE_GETTER:
@@ -2653,6 +2657,7 @@ interpreter_step_js(
 	case VM_OP_GET_SUPER:
 	case VM_OP_LOAD_SUPER_BASE:
 	case VM_OP_PUT_SUPER:
+	case VM_OP_PUT_SUPER_STRICT:
 	case VM_OP_SET_HOME:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
@@ -2916,6 +2921,10 @@ interpreter_property_body(
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
 	realm = run->realm;
 	strict = interpreter_is_strict(run);
+
+	/* A STRICT write or deletion is strict whatever its function is. */
+	if (opcode >= VM_OP_PUT_PROP_STRICT && opcode <= VM_OP_PUT_SUPER_STRICT)
+		strict = 1;
 	switch (opcode) {
 	case VM_OP_NEW_OBJECT:
 		/* A plain object from Object.prototype. */
@@ -2929,6 +2938,7 @@ interpreter_property_body(
 		status = vm_get_cached(realm, run->code, run->pc, &registers[words[2]], run->code->constants[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_PROP:
+	case VM_OP_PUT_PROP_STRICT:
 		status = vm_set_cached(realm, run->code, run->pc, &registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
@@ -2945,6 +2955,7 @@ interpreter_property_body(
 		run->slots[1] = VM_VALUE_UNDEFINED;
 		break;
 	case VM_OP_PUT_ELEM:
+	case VM_OP_PUT_ELEM_STRICT:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[1]] == VM_VALUE_UNDEFINED || registers[words[1]] == VM_VALUE_NULL) {
 			status = interpreter_nullish_element(run, &registers[words[1]], registers[words[2]], 1);
@@ -2958,9 +2969,11 @@ interpreter_property_body(
 		run->slots[1] = VM_VALUE_UNDEFINED;
 		return status;
 	case VM_OP_DELETE_PROP:
+	case VM_OP_DELETE_PROP_STRICT:
 		status = vm_delete(realm, registers[words[2]], run->code->constants[words[3]], strict, &run->slots[0]);
 		break;
 	case VM_OP_DELETE_ELEM:
+	case VM_OP_DELETE_ELEM_STRICT:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[2]] == VM_VALUE_UNDEFINED || registers[words[2]] == VM_VALUE_NULL) {
 			status = vm_throw_type_error(realm, "Cannot convert undefined or null to object");
@@ -3370,12 +3383,17 @@ interpreter_scope_body(
 	frame = &realm->stack[run->base];
 	function = interpreter_function(realm, run->base);
 	strict = interpreter_is_strict(run);
+
+	/* A STRICT write of a global is strict whatever its function is. */
+	if (opcode == VM_OP_PUT_GLOBAL_STRICT)
+		strict = 1;
 	switch (opcode) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
 		status = vm_get_global_cached(realm, run->code, run->pc, run->code->constants[words[2]], opcode == VM_OP_GET_GLOBAL_TYPEOF, &run->slots[0]);
 		break;
 	case VM_OP_PUT_GLOBAL:
+	case VM_OP_PUT_GLOBAL_STRICT:
 		status = vm_put_global_cached(realm, run->code, run->pc, run->code->constants[words[1]], registers[words[2]], strict);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_VAR:
@@ -4515,6 +4533,7 @@ interpreter_class_body(
 	struct vm_symbol *symbol;
 	const struct vm_script_source *script;
 	vm_value value;
+	int strict;
 	int status;
 
 	/* Each instruction; one that computes a value has it in the run's slot first. */
@@ -4557,8 +4576,12 @@ interpreter_class_body(
 		status = vm_super_base(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_SUPER:
-		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]],
-		    interpreter_is_strict(run));
+	case VM_OP_PUT_SUPER_STRICT:
+		/* A STRICT write is strict whatever its function is. */
+		strict = 1;
+		if (opcode == VM_OP_PUT_SUPER)
+			strict = interpreter_is_strict(run);
+		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]], strict);
 		return status;
 	case VM_OP_SET_HOME:
 		/* Only a bytecode function keeps a home object in its data. */
@@ -5832,6 +5855,12 @@ INTERPRETER_OP2(to_property_key, VM_OP_TO_PROPERTY_KEY, property)
 INTERPRETER_OP2(to_string, VM_OP_TO_STRING, property)
 INTERPRETER_OP3(delete_prop, VM_OP_DELETE_PROP, property)
 INTERPRETER_OP3(delete_elem, VM_OP_DELETE_ELEM, property)
+INTERPRETER_OP3(put_prop_strict, VM_OP_PUT_PROP_STRICT, property)
+INTERPRETER_OP3(put_elem_strict, VM_OP_PUT_ELEM_STRICT, property)
+INTERPRETER_OP2(put_global_strict, VM_OP_PUT_GLOBAL_STRICT, scope)
+INTERPRETER_OP3(delete_prop_strict, VM_OP_DELETE_PROP_STRICT, property)
+INTERPRETER_OP3(delete_elem_strict, VM_OP_DELETE_ELEM_STRICT, property)
+INTERPRETER_OP4(put_super_strict, VM_OP_PUT_SUPER_STRICT, class)
 INTERPRETER_OP3(define_elem, VM_OP_DEFINE_ELEM, property)
 INTERPRETER_OP3(define_getter, VM_OP_DEFINE_GETTER, property)
 INTERPRETER_OP3(define_setter, VM_OP_DEFINE_SETTER, property)
@@ -6250,6 +6279,12 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_COPY_DATA] = { 2U, { .f2 = interpreter_op_copy_data } },
 	[VM_OP_ITER_CLOSE] = { 2U, { .f2 = interpreter_op_iter_close } },
 	[VM_OP_ITER_SKIP] = { 1U, { .f1 = interpreter_op_iter_skip } },
+	[VM_OP_PUT_PROP_STRICT] = { 3U, { .f3 = interpreter_op_put_prop_strict } },
+	[VM_OP_PUT_ELEM_STRICT] = { 3U, { .f3 = interpreter_op_put_elem_strict } },
+	[VM_OP_PUT_GLOBAL_STRICT] = { 2U, { .f2 = interpreter_op_put_global_strict } },
+	[VM_OP_DELETE_PROP_STRICT] = { 3U, { .f3 = interpreter_op_delete_prop_strict } },
+	[VM_OP_DELETE_ELEM_STRICT] = { 3U, { .f3 = interpreter_op_delete_elem_strict } },
+	[VM_OP_PUT_SUPER_STRICT] = { 4U, { .f4 = interpreter_op_put_super_strict } },
 	[VM_OP_DELEGATE_START] = { 2U, { .f2 = interpreter_op_delegate_start } },
 	[VM_OP_ASYNC_DELEGATE_START] = { 2U, { .f2 = interpreter_op_async_delegate_start } },
 	[VM_OP_OBJECT_REST] = { 3U, { .f3 = interpreter_op_object_rest } },
