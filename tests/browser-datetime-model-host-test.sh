@@ -26,8 +26,13 @@ for word in $link; do
 	-L*|-l*|-Wl,-rpath*|-Wl,--enable-new-dtags) libraries="$libraries $word" ;;
 	esac
 done
+
+# The test is compiled for the heap the engine was built with.
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "browser-datetime-model-host-test: FAIL (heap)"; exit 1; }
+
 # shellcheck disable=SC2086
-${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+${CC:-clang} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser \
 	tests/browser-datetime-model-host-test.c $objects $libraries -o "$out/test" ||
 	{ echo "browser-datetime-model-host-test: FAIL (build)"; exit 1; }

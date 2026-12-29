@@ -745,7 +745,7 @@ struct bind_authenticator_calls {
 	void (*cancel)(void *context, struct bind_window *window, uint64_t id);
 };
 
-/* The commands of the clipboard, document editing and the history of edits, as keys, menus and execCommand give them. */
+/* The commands of the clipboard, document editing, formatting and breaks, and the history of edits, as keys, menus and execCommand give them. */
 #define BIND_CLIPBOARD_COPY		0
 #define BIND_CLIPBOARD_CUT		1
 #define BIND_CLIPBOARD_PASTE		2
@@ -756,6 +756,12 @@ struct bind_authenticator_calls {
 #define BIND_CLIPBOARD_INSERT_HTML	7
 #define BIND_CLIPBOARD_UNDO		8
 #define BIND_CLIPBOARD_REDO		9
+#define BIND_CLIPBOARD_BOLD		10
+#define BIND_CLIPBOARD_ITALIC		11
+#define BIND_CLIPBOARD_UNDERLINE	12
+#define BIND_CLIPBOARD_STRIKE		13
+#define BIND_CLIPBOARD_PARAGRAPH	14
+#define BIND_CLIPBOARD_LINE_BREAK	15
 
 /* The longest form of what goes to the clipboard or comes from it, in bytes (and so, for a text, in UTF-16 units). */
 #define BIND_CLIPBOARD_LIMIT	((size_t)16 * 1024 * 1024)
@@ -1466,6 +1472,7 @@ int bind_window_request_navigation(struct bind_window *window, const struct bind
  */
 int bind_window_request_origin(struct bind_window *window, struct wb_buffer *origin, int *given);
 int bind_port_deliver(struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
+int bind_port_deliver_covered(struct vm_cover cover, struct bind_window *window, uint64_t id, int64_t seq, const struct bind_tape *tape);
 void bind_port_drop(struct bind_window *window, const struct bind_tape *tape);
 void bind_frame_retire(struct bind_window *parent, struct dom_element *element);
 /*
@@ -1698,9 +1705,12 @@ void bind_window_set_window_fullscreen_tree(struct bind_window *window, int full
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
+int bind_window_update_ready_state_covered(struct vm_cover cover, struct bind_window *window, const char *state);
 /* Fire the document's DOMContentLoaded and the window's load, keeping the moments before and after for the navigation entry.  Return the dispatch's status. */
 int bind_fire_dom_content_loaded(struct bind_window *window);
+int bind_fire_dom_content_loaded_covered(struct vm_cover cover, struct bind_window *window);
 int bind_fire_window_load(struct bind_window *window);
+int bind_fire_window_load_covered(struct vm_cover cover, struct bind_window *window);
 void bind_window_set_load_ended(struct bind_window *window);
 /* Tells a window's queued refresh that the load has completed; drops the refresh of a document that is left or stopped. */
 int bind_refresh_loaded(struct bind_window *window);
@@ -1781,6 +1791,7 @@ int bind_import_sheet_use(struct bind_style_sheet *parent, size_t start, const c
 /* Appends the media text of a <style> or <link> that applies now (the CSSOM's, until the attribute changes); *present says there is one. */
 int bind_style_sheet_media(struct dom_element *element, struct wb_units *units, int *present);
 int bind_run_script(struct bind_window *window, const uint16_t *source, size_t length, const char *name);
+int bind_run_script_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name);
 /*
  * What a navigation posts: its Content-Type and its body.  One allocation holds
  * the structure and both (free() releases it all), and whoever holds the pointer
@@ -1905,8 +1916,10 @@ const char *bind_history_copy_url(const struct bind_history_copy *copy, uint32_t
 int bind_history_copy_current(const struct bind_history_copy *copy, uint32_t entry);
 void bind_history_copy_release(struct bind_history_copy *copy);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
+int bind_run_script_source_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
 /* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
 int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
+int bind_run_script_at_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
 /*
  * What the page may be told of the errors of a script fetched from a URL: what its URL says (told when the URL is of
  * the document's origin), all of them (its CORS judgement let the document's origin read it), or nothing (its fetch
@@ -1917,9 +1930,12 @@ int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_
 #define BIND_SCRIPT_MUTED 2
 /* Runs a classic script fetched from url (resolved, absolute); disclosure (a BIND_SCRIPT_*) says whether its errors are muted for the page. */
 int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
+int bind_run_script_external_covered(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted, int disclosure);
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
+int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
+int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 
 /* What a window's close hook has to close: something a close request (Escape) closes, something a press outside does. */
 #define BIND_CLOSE_REQUEST	1U
@@ -1949,9 +1965,11 @@ void *bind_element_runner(const struct dom_element *element);
 /* The timers (timer.c). */
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
+int bind_run_timers_covered(struct vm_cover cover, struct bind_window *window);
 int bind_run_style_violations(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
+int bind_run_presented_frame_covered(struct vm_cover cover, struct bind_window *window, int *ran);
 
 /*
  * Fires the events of a clipboard's command (a BIND_CLIPBOARD_*) for the person (clipboard.c): target is the control the
@@ -1970,6 +1988,43 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_data *left);
 /* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
 int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
+
+/* What a listener of a drag's event may do with its data: only see the types, read it, or read and write it. */
+#define BIND_DRAG_PROTECTED	4
+#define BIND_DRAG_READ		2
+#define BIND_DRAG_WRITE		1
+
+/*
+ * One event of a drag, for bind_drag_fire: its type, what its listeners may
+ * do with the data (a BIND_DRAG_*), the operation its dropEffect starts with
+ * (one bit: 1 copy, 2 move, 4 link, or 0 for none), whether it goes to what
+ * the pointer is over (an effectAllowed nobody set then reads "all"), the
+ * pointer, and the relatedTarget (NULL for none).
+ */
+struct bind_drag_event {
+	const char *type;
+	int mode;
+	unsigned effect;
+	int over;
+	const struct bind_mouse *mouse;
+	struct dom_node *related;
+};
+
+/*
+ * The data of a drag and its events (clipboard.c).  bind_drag_begin makes
+ * the data, with the forms given (NULL: none), in the window the drag starts
+ * in; *store is the caller's to keep alive, and NULL where the window has no
+ * hook.  bind_drag_fire fires one event at a node of any window of the
+ * agent: *effect is the operation its listeners left in dropEffect, *allowed
+ * the operations the source allows (the bits 1, 2 and 4 together), and
+ * *canceled whether a listener canceled it.  A window with no hook fires
+ * nothing, and leaves *effect as it was given and *allowed at 7.
+ * bind_drag_forms takes the data as the forms another program is given, into
+ * forms, which the caller releases.
+ */
+int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
+int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
+int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
@@ -1997,6 +2052,13 @@ int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipbo
  */
 #define BIND_EDIT_DROP		13
 #define BIND_EDIT_DRAG		14
+
+/* The formatting of what is selected in a rich editing host, each put on or taken off. */
+#define BIND_EDIT_BOLD		15
+#define BIND_EDIT_ITALIC	16
+#define BIND_EDIT_UNDERLINE	17
+#define BIND_EDIT_STRIKE	18
+
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2
@@ -2146,7 +2208,9 @@ int bind_clipboard_read_done(struct bind_window *window, uint64_t id, int error,
 
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
+int bind_fire_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
+int bind_fire_page_transition_covered(struct vm_cover cover, struct bind_window *window, const char *type, int persisted);
 /*
  * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
  * for none), whether an input method composes it, whether a listener can cancel it (a beforeinput only), and the
@@ -2170,7 +2234,9 @@ int bind_fire_composition_event(struct bind_window *window, struct dom_node *tar
 int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_event_wanted(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
+int bind_fire_mouse_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
+int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);
@@ -2201,13 +2267,16 @@ int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
+int bind_fire_key_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
+int bind_fire_wheel_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
 /* Tells whether the page may cancel a wheel turned over a node (a listener that is not passive on the way up to the window). */
 int bind_wheel_held(struct bind_window *window, struct dom_node *target);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles, struct dom_node *related);
 
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
 int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
+int bind_fire_pointer_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
 
 /*
  * What the loader knew of a fetch that ended, for the window's performance buffer.  The times are the loader's

@@ -71,8 +71,51 @@ const struct bind_group_native bind_svg_values_natives[] = {
 	{ "floatText", 1, svg_values_float_text },
 	{ "angleNumber", 1, svg_values_angle_number },
 	{ "angleUnit", 1, svg_values_angle_unit },
+	{ "transformText", 1, bind_svg_transforms_text },
+	{ "transformRead", 1, bind_svg_transforms_read },
+	{ "transformWrite", 2, bind_svg_transforms_write },
 	{ NULL, 0, NULL }
 };
+
+/* The getter of SVGGraphicsElement's transform, an SVGAnimatedTransformList of the transform attribute. */
+int
+bind_svg_graphics_transform_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct svg_reflect_request request;
+	struct svg_reflect *state;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A graphics element. */
+	element = NULL;
+	error = svg_geometry_element(realm, this_value, 1, &element);
+	if (error != 0)
+		return error;
+
+	/* Its record of the attribute, as a list of transforms. */
+	request.attribute = "transform";
+	request.keywords = NULL;
+	request.fallback = 0;
+	request.fallback_unit = 0;
+	request.percentage = 0;
+	request.kind = SVG_REFLECT_TRANSFORMS;
+	state = NULL;
+	error = bind_svg_reflect_state(element, &request, realm, &state);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the same object every time. */
+	*result = vm_value_cell(state->animated);
+	return 0;
+}
 
 /* ownerSVGElement: the nearest svg element around an SVG element, or null. */
 int

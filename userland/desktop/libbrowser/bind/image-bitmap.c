@@ -72,9 +72,21 @@ struct image_bitmap_shape {
 	int flip;
 };
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct bind_image_bitmap, cell) == offsetof(struct vm_native, cell),
+	       "bind_image_bitmap cell matches vm_native");
+_Static_assert(offsetof(struct bind_image_bitmap, native_object) == offsetof(struct vm_native, object),
+	       "bind_image_bitmap native_object matches vm_native");
+#endif
+
 static void image_bitmap_hold(struct vm_heap *heap, struct bind_image_bitmap *image, struct img_bitmap *taken);
 static void image_bitmap_drop(struct vm_heap *heap, struct bind_image_bitmap *image);
+#if VM_HEAP_NEW
+static void image_bitmap_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t image_bitmap_external(const struct vm_native *native);
+#else
 static void image_bitmap_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static int image_bitmap_this(struct vm_realm *realm, vm_value this_value, struct bind_image_bitmap **image);
 static int image_bitmap_width_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_bitmap_height_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -90,11 +102,26 @@ static int image_bitmap_share(struct bind_canvas_reclaim *record, const struct i
 static int image_bitmap_draw(struct bind_canvas_reclaim *record, const struct img_bitmap *source, const struct image_bitmap_shape *shape, int width, int height, struct img_bitmap *made);
 static int image_bitmap_refuse(struct vm_realm *realm, const char *why);
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of an ImageBitmap: it refers to no cell, lets go
+ * of its picture at its end, reports its external bytes, and never moves (a
+ * picture source keeps its address while drawing).
+ */
+static const struct vm_native_class image_bitmap_class = {
+	{ "image-bitmap", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	image_bitmap_finalize_native,
+	image_bitmap_external,
+	0U
+};
+#else
 /*
  * The state of an ImageBitmap: it refers to no cell, lets go of its picture at
  * its end, and never moves (a picture source keeps its address while drawing).
  */
-static const struct vm_cell_type image_bitmap_type = { "image-bitmap", NULL, image_bitmap_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type image_bitmap_type = { "image-bitmap", NULL, image_bitmap_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
+#endif
 
 /* The attributes of ImageBitmap.  The table is constant for the life of the program. */
 static const struct bind_attribute image_bitmap_attributes[] = {
@@ -135,8 +162,13 @@ bind_image_bitmap_of(
 	if (object->kind != VM_KIND_PLATFORM || !is_cell)
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &image_bitmap_class.cell)
+		return NULL;
+#else
 	if (cell->type != &image_bitmap_type)
 		return NULL;
+#endif
 
 	/* Succeeded: the ImageBitmap. */
 	return (struct bind_image_bitmap *)cell;
@@ -160,7 +192,11 @@ bind_image_bitmap_make(
 
 	/* The cell, which owns the picture from here on. */
 	window = bind_window_of(realm);
+#if VM_HEAP_NEW
+	image = (struct bind_image_bitmap *)(void *)vm_native_new(realm->heap, &image_bitmap_class, sizeof(*image));
+#else
 	image = vm_heap_alloc(realm->heap, &image_bitmap_type, sizeof(*image));
+#endif
 	if (image == NULL) {
 		img_bitmap_release(taken);
 		return ENOMEM;
@@ -322,6 +358,32 @@ image_bitmap_drop(
 	img_bitmap_release(&image->bitmap);
 }
 
+#if VM_HEAP_NEW
+/* Lets go of the picture of a dead ImageBitmap native body. */
+static void
+image_bitmap_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct bind_image_bitmap *image;
+
+	/* A closed one has let go already. */
+	image = (struct bind_image_bitmap *)(void *)native;
+	image_bitmap_drop(heap, image);
+}
+
+/* Reports the external picture bytes currently accounted for by an ImageBitmap body. */
+static size_t
+image_bitmap_external(
+	const struct vm_native *native)
+{
+	const struct bind_image_bitmap *image;
+
+	/* Reads the byte count told to the heap without modifying heap state. */
+	image = (const struct bind_image_bitmap *)(const void *)native;
+	return image->told;
+}
+#else
 /* Lets go of the picture of a dead ImageBitmap. */
 static void
 image_bitmap_finalize(
@@ -334,6 +396,7 @@ image_bitmap_finalize(
 	image = (struct bind_image_bitmap *)cell;
 	image_bitmap_drop(heap, image);
 }
+#endif
 
 /* Finds the ImageBitmap a method's this value stands for, throwing a TypeError otherwise. */
 static int

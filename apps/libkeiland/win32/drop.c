@@ -226,6 +226,41 @@ kl_window_receive_drop(
 }
 
 /*
+ * Names no type of a drag: the types are not told on Windows, where a drop
+ * is read by kl_window_receive_drop alone.
+ */
+const char *const *
+kl_window_drop_offer_types(
+	struct kl_window *window,
+	size_t *count)
+{
+	(void)window;
+
+	/* Not on Windows. */
+	*count = 0U;
+	return NULL;
+}
+
+/* Not on Windows: nothing dropped is read by its type. */
+int
+kl_window_receive_drop_type(
+	struct kl_window *window,
+	const char *type,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	(void)window;
+	(void)type;
+	(void)limit;
+
+	/* Nothing is given. */
+	*data = NULL;
+	*length = 0U;
+	return ENOTSUP;
+}
+
+/*
  * Ends the drop on the window and discards any unread data.
  */
 void

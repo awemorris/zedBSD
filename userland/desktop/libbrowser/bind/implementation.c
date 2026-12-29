@@ -325,6 +325,7 @@ implementation_document(
 	struct vm_string *uri;
 	struct vm_string *qualified;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	vm_value given;
 	unsigned index;
 	unsigned registered;
@@ -378,9 +379,18 @@ implementation_document(
 			goto cleanup;
 		}
 	} else {
-		status = bind_to_atom(realm, given, 0, &qualified);
-		if (status != 0)
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, given, &units);
+		if (status != 0) {
+			wb_units_release(&units);
 			goto cleanup;
+		}
+		qualified = vm_atom_from_units(realm->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (qualified == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 
 	/* Nullable DocumentType conversion rejects nodes of any other native kind. */

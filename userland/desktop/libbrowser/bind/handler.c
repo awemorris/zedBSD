@@ -115,6 +115,7 @@ _Static_assert(HANDLER_TYPE_COUNT <= 256U, "a handler type's index fits a byte")
 /* The handlers' numbers stay below the reflected members'. */
 _Static_assert(BIND_LAZY_HANDLER + ((unsigned)BIND_INTERFACES << 8) <= BIND_LAZY_REFLECT, "the handlers' numbers stay below the reflected members'");
 
+static int handler_target(struct vm_realm *realm, vm_value this_value, vm_value *target, size_t *type_index);
 static int handler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int handler_define(struct bind_window *window, struct vm_object *prototype, int interface, size_t type_index);
@@ -130,7 +131,7 @@ static int handler_attribute_name(struct vm_heap *heap, const struct vm_string *
 static void handler_lower(char *text);
 static uint16_t handler_lower_unit(uint16_t unit);
 static int handler_standalone_changed(struct dom_element *element, struct vm_string *type, int existed);
-static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
+static int handler_scope(struct bind_window *window, struct dom_element *element, vm_value *scope);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
 static int handler_policy(struct bind_window *window, struct dom_node *node, const struct vm_string *source, int *allowed);
 static int handler_scripting(struct bind_window *window, vm_value current);
@@ -702,7 +703,7 @@ handler_target(
 	struct vm_realm *realm,
 	vm_value this_value,
 	vm_value *target,
-	struct vm_string **type)
+	size_t *type_index)
 {
 	struct bind_window *window;
 	struct dom_node *node;
@@ -716,9 +717,7 @@ handler_target(
 	window = bind_window_of(realm);
 	data = vm_value_as_int32(js_builtin_callee(realm)->data);
 	interface = (int)(data >> 8);
-	*type = vm_atom_from_ascii(realm->heap, handler_types[data & 0xff].name);
-	if (*type == NULL)
-		return ENOMEM;
+	*type_index = (size_t)(data & 0xff);
 
 	/* The object, which must be of the interface. */
 	*target = this_value;
@@ -780,6 +779,7 @@ handler_get(
 	struct bind_listeners *listeners;
 	struct vm_string *type;
 	vm_value target;
+	size_t type_index;
 	size_t index;
 	int found;
 	int status;
@@ -793,9 +793,12 @@ handler_get(
 	/* The target, which must be of the accessor's interface. */
 	*result = VM_VALUE_NULL;
 	window = bind_window_of(realm);
-	status = handler_target(realm, this_value, &target, &type);
+	status = handler_target(realm, this_value, &target, &type_index);
 	if (status != 0 || target == VM_VALUE_UNDEFINED)
 		return status;
+	type = vm_atom_from_ascii(realm->heap, handler_types[type_index].name);
+	if (type == NULL)
+		return ENOMEM;
 
 	/* A content attribute not compiled yet is compiled now. */
 	status = bind_handler_prepare(window, target, type);
@@ -828,6 +831,7 @@ handler_set(
 	struct vm_string *type;
 	vm_value target;
 	vm_value value;
+	size_t type_index;
 	size_t index;
 	int found;
 	int status;
@@ -837,9 +841,12 @@ handler_set(
 
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
-	status = handler_target(realm, this_value, &target, &type);
+	status = handler_target(realm, this_value, &target, &type_index);
 	if (status != 0 || target == VM_VALUE_UNDEFINED)
 		return status;
+	type = vm_atom_from_ascii(realm->heap, handler_types[type_index].name);
+	if (type == NULL)
+		return ENOMEM;
 
 	value = js_argument(args, count, 0);
 	if (!vm_value_is_object(value))
@@ -1131,44 +1138,34 @@ handler_attribute_name(
 
 /*
  * Makes the scope of an element's handler: the element, its form owner
- * and its document, innermost first.  The array is rooted through root
- * from its creation (the caller removes the root; on failure it is
- * removed here).
+ * and its document, innermost first.  scope is a slot of the caller's,
+ * which keeps the array from its creation.
  */
 static int
 handler_scope(
 	struct bind_window *window,
 	struct dom_element *element,
-	struct vm_object **scope,
-	struct vm_cell **root)
+	vm_value *scope)
 {
 	struct dom_element *form;
+	struct vm_object *made;
 	int status;
 
-	/* The array is rooted before anything else allocates. */
-	status = bind_array_create(window->realm, scope);
+	/* The array is in the caller's slot before anything else allocates. */
+	status = bind_array_create(window->realm, &made);
 	if (status != 0)
 		return status;
-	*root = &vm_object_now(*scope)->cell;
-	status = vm_heap_add_root(window->realm->heap, root);
-	if (status != 0) {
-		*root = NULL;
-		return status;
-	}
+	*scope = vm_value_cell(made);
 
 	/* The element, its form owner and its document. */
-	status = bind_array_push_node(window, *scope, &element->node);
+	status = bind_array_push_node(window, vm_object_of(*scope), &element->node);
 	if (status == 0) {
 		form = dom_form_owner(element);
 		if (form != NULL)
-			status = bind_array_push_node(window, *scope, &form->node);
+			status = bind_array_push_node(window, vm_object_of(*scope), &form->node);
 	}
 	if (status == 0)
-		status = bind_array_push_node(window, *scope, &element->node.document->node);
-	if (status != 0) {
-		vm_heap_remove_root(window->realm->heap, root);
-		*root = NULL;
-	}
+		status = bind_array_push_node(window, vm_object_of(*scope), &element->node.document->node);
 	return status;
 }
 
@@ -1218,7 +1215,7 @@ handler_policy(
  * Compiles a handler attribute's text into a function named for its
  * attribute, with the parameters of its target (the event; the window's
  * error handler has the five of its legacy form); null when it does not
- * compile (reported).
+ * compile (reported).  handler is a slot of the caller's.
  */
 static int
 handler_compile(
@@ -1237,12 +1234,9 @@ handler_compile(
 	struct js_syntax_error syntax;
 	struct wb_units units;
 	struct wb_buffer line;
-	struct vm_object *scope;
-	struct vm_cell *scope_root;
 	struct vm_function *function;
-	struct vm_cell *function_root;
-	struct vm_cell *metadata_root;
 	vm_value metadata;
+	vm_value scope;
 	unsigned how;
 	size_t index;
 	int is_svg;
@@ -1285,59 +1279,43 @@ handler_compile(
 		return status;
 	}
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &metadata);
+	vm_pin_local(window->realm->heap, &scope);
+
 	/* An element's handler looks names up in the element, its form owner and its document first. */
-	scope = NULL;
-	scope_root = NULL;
 	how = 0;
 	if (node != NULL && node->type == DOM_ELEMENT) {
-		status = handler_scope(window, (struct dom_element *)node, &scope, &scope_root);
+		status = handler_scope(window, (struct dom_element *)node, &scope);
 		if (status != 0) {
 			wb_units_release(&units);
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
 		}
 		how = JS_PARSE_SCOPED;
 	}
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &metadata);
-
 	/* The function belongs to the document's own script: its errors are the page's to see. */
 	status = bind_inline_source(window, &metadata);
-	if (status == 0) {
-		metadata_root = vm_value_as_cell(metadata);
-		status = vm_heap_add_root(window->realm->heap, &metadata_root);
-	}
 	if (status != 0) {
-		if (scope_root != NULL)
-			vm_heap_remove_root(window->realm->heap, &scope_root);
 		wb_units_release(&units);
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
 
 	/* The function, or the report of why it does not compile. */
 	status = js_run_script_source(window->realm, units.data, units.length, how, metadata, handler, &syntax);
-	vm_heap_remove_root(window->realm->heap, &metadata_root);
 	wb_units_release(&units);
 	if (status == 0 && vm_value_is_callable(*handler)) {
-		function = vm_function_of(*handler);
-		if (scope != NULL) {
-			function->scope = vm_value_cell(scope);
-			vm_heap_barrier(window->realm->heap, &function->object.cell, scope);
+		if (how == JS_PARSE_SCOPED) {
+			function = vm_function_of(*handler);
+			vm_write(window->realm->heap, function, &function->scope, scope);
 		}
 
-		/* The function keeps the attribute's name (rooted while the name is made). */
-		function_root = &function->object.cell;
-		status = vm_heap_add_root(window->realm->heap, &function_root);
-		if (status == 0) {
-			status = handler_attribute_name(window->realm->heap, type, &name);
-			if (status == 0)
-				status = vm_set_function_name(window->realm, *handler, vm_value_cell(name), 0U);
-			vm_heap_remove_root(window->realm->heap, &function_root);
-		}
+		/* The function keeps the attribute's name. */
+		status = handler_attribute_name(window->realm->heap, type, &name);
+		if (status == 0)
+			status = vm_set_function_name(window->realm, *handler, vm_value_cell(name), 0U);
 	}
-	if (scope_root != NULL)
-		vm_heap_remove_root(window->realm->heap, &scope_root);
 	if (status == EINVAL) {
 		*handler = VM_VALUE_NULL;
 

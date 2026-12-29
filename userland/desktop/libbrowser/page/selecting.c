@@ -206,6 +206,15 @@ page_selecting_drag(
 			return 0;
 		}
 
+		/* A listener of dragstart may have changed the page under the press. */
+		shown = 0;
+		if (page->selecting.node != NULL)
+			shown = selecting_shown(page);
+		if (!shown) {
+			page_selecting_forget(page);
+			return 0;
+		}
+
 		error = selecting_begin(page, BIND_SELECT_START);
 		if (error != 0)
 			return error;
@@ -294,10 +303,12 @@ page_set_drag_text(
 }
 
 /*
- * Gives the selected text to the program to drag, for a move of the mouse's
- * main button alone, without Shift, from a press still inside the selection
- * it was in.  *dragged says whether it was given: its forms are those a copy
- * would give, which is not one, so no event fires and the clipboard stays.
+ * Drags the selected text out, for a move of the mouse's main button alone,
+ * without Shift, from a press still inside the selection it was in.  *dragged
+ * says whether the press became a drag.  The text's forms are those a copy
+ * would give, which is not one, so the clipboard stays.  A page that fires
+ * the events of its drags starts one (dragstart); the page of a frame of
+ * another agent gives the forms to the program and fires none.
  */
 static int
 selecting_drag_out(
@@ -307,12 +318,13 @@ selecting_drag_out(
 {
 	struct bind_clipboard_data data;
 	const struct browser_clipboard_item *plain;
+	struct page_pointer press;
 	int answer;
 	int error;
 
 	/* Only a program that takes drags, and only the mouse's main button alone. */
 	*dragged = 0;
-	if (page->drag_text == NULL || pointer->contact != 0U)
+	if ((page->drag_text == NULL && page->drag_start == NULL) || pointer->contact != 0U)
 		return 0;
 	if (pointer->buttons != 1U || (pointer->modifiers & BIND_MOD_SHIFT) != 0U)
 		return 0;
@@ -336,8 +348,20 @@ selecting_drag_out(
 		return 0;
 	}
 
-	/* The drag is under way from here, a move only out of an editing host. */
-	page_drag_begin(page, page_editing_host_of_node(page->selecting.node));
+	/* A page that fires the events of its drags starts one at the node pressed, from the press. */
+	if (page->drag_start != NULL) {
+		memset(&press, 0, sizeof(press));
+		press.x = page->selecting.press_x;
+		press.y = page->selecting.press_y;
+		press.client_x = page->selecting.press_client_x;
+		press.client_y = page->selecting.press_client_y;
+		press.modifiers = pointer->modifiers;
+		error = page_drag_start(page, page->selecting.node, &data, &press, pointer, dragged);
+		bind_clipboard_data_release(&data);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* The program takes them. */
 	error = page->drag_text(page->drag_context, page, &data);

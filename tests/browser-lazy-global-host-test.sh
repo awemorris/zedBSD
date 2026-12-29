@@ -17,9 +17,11 @@ library=$build/lib/libbrowser.so
 sanitize=${MIKUSCAPE_LINUX_SANITIZE:+-fsanitize=$MIKUSCAPE_LINUX_SANITIZE}
 mkdir -p "$out"
 [ -f "$library" ] || { echo "FAIL (no $library: build the Linux browser first)"; exit 1; }
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; }
 
 # The library's link command, as make would run it again, gives its objects and libraries.
-link=$(make -s -f apps/browser/linux/Makefile -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
+link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
 	grep -- ' -shared ')
 [ -n "$link" ] || { echo "FAIL (no link command for $library)"; exit 1; }
 objects=
@@ -32,7 +34,7 @@ for word in $link; do
 done
 
 # shellcheck disable=SC2086
-${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize \
+${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize $heap_flags \
     -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser \
     tests/browser-lazy-global-host-test.c $objects $libraries -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }

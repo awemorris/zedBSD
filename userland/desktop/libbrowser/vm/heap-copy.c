@@ -34,6 +34,8 @@
  * then (remember_all).
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <assert.h>
@@ -96,6 +98,8 @@ heap_copy(
 	memset(&visitor, 0, sizeof(visitor));
 	visitor.heap = (struct vm_heap *)(void *)space;
 	visitor.phase = HEAP_PHASE_COPY;
+	assert(space->visitor == NULL);
+	space->visitor = &visitor;
 
 	/* The slots outside the young cells, those of the cells that are not young first. */
 	copy_remembered(&visitor);
@@ -106,6 +110,9 @@ heap_copy(
 	heap_weak_copied(&visitor);
 	assert(space->to_scan == space->to_next && space->promoted == NULL);
 	assert(space->weak_tables == NULL && space->index == NULL);
+
+	/* No visit comes after this one. */
+	space->visitor = NULL;
 
 	/* The bodies whose object was left behind, while the other half still tells which were not. */
 	heap_native_settle(space, 1);
@@ -663,6 +670,9 @@ copy_finish(
 		heap_poison(half, (size_t)(space->graduate_end - half));
 	}
 
+	/* No cell was made since. */
+	space->made_outside = 0;
+
 	/* The next cell is made at the start of the nursery; how far it is open is the caller's. */
 	space->head.nursery_next = space->young;
 	space->graduate_used ^= 1U;
@@ -671,3 +681,5 @@ copy_finish(
 	/* No copy runs any more, which whoever asks about one is told by this. */
 	space->to_next = NULL;
 }
+
+#endif

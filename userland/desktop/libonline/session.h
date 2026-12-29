@@ -101,6 +101,7 @@ struct ol_outcome {
 	char request[65];
 	int64_t retry_at;
 	struct ol_reply reply;
+	int apart;	/* only changes of this op are held up (their own server is away), not the account */
 };
 
 /*

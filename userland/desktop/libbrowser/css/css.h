@@ -254,6 +254,8 @@ struct css_anchor_expr {
 	float rem;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
 	float lh;
 	float rlh;
 	float vw;
@@ -541,6 +543,14 @@ enum css_display {
  * sets the style's display_root.
  */
 #define CSS_DISPLAY_ROOT 0x100
+
+/*
+ * The flag a parsed display value carries with inline or inline-block when it
+ * is also a list item (display: inline list-item, inline flow-root list-item);
+ * the cascade gives the rest as the display and sets the style's display_item.
+ * A block-level list item is CSS_DISPLAY_LIST_ITEM.
+ */
+#define CSS_DISPLAY_ITEM 0x1000
 
 /*
  * The flags a parsed display value carries with inline or block when its
@@ -1657,6 +1667,22 @@ struct css_quotes {
 	struct vm_string *strings[CSS_QUOTE_STRINGS];
 };
 
+/* The most images of a cursor value kept; the later ones of a longer list are left out. */
+#define CSS_CURSOR_IMAGES 8
+
+/*
+ * The images a cursor value names before its keyword, in order, each with
+ * its hotspot when it gives one.  They are read and computed, not shown: the
+ * pointer takes the keyword.
+ */
+struct css_cursor_images {
+	size_t count;
+	struct vm_string *urls[CSS_CURSOR_IMAGES];
+	float x[CSS_CURSOR_IMAGES];
+	float y[CSS_CURSOR_IMAGES];
+	unsigned char has_hotspot[CSS_CURSOR_IMAGES];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -1933,6 +1959,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether an inline or inline-block display is also a list item. */
+	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
@@ -2430,6 +2458,8 @@ struct css_style {
 	int line_break;
 	int overflow_wrap;
 	int cursor;
+	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
+	const struct css_cursor_images *cursor_images;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
@@ -2454,6 +2484,14 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	/*
+	 * list-style-image: the URL as written (an atom; NULL for none) with how
+	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
+	 * engine's arena).  A marker shows it in place of its characters.
+	 */
+	struct vm_string *list_style_image;
+	const struct css_gradient *list_style_gradient;
+	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
 
@@ -2551,6 +2589,9 @@ struct css_style {
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
 
+/* Whether a style is a list item, block-level or inline-level (cascade.c). */
+int css_style_list_item(const struct css_style *style);
+
 /*
  * The style sheets of a document and what the cascade needs: the user
  * agent's sheet and the author's, in document order.
@@ -2587,12 +2628,22 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a font a font-relative length is measured by. */
+enum css_font_measure {
+	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
+	CSS_FONT_MEASURE_ZERO,
+	CSS_FONT_MEASURE_X,
+	CSS_FONT_MEASURE_CAP,
+	CSS_FONT_MEASURE_IDEOGRAPH
+};
+
 /*
- * What picks the font a style draws text with, and the size its characters
- * are measured at (in device pixels).  It is the key of a width of the digit
- * 0 the engine keeps.
+ * Which measure is asked for, what picks the font a style draws text with,
+ * and the size its characters are measured at (in device pixels).  It is the
+ * key of a measure the engine keeps.
  */
 struct css_zero_font {
+	int measure;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
@@ -2603,7 +2654,7 @@ struct css_zero_font {
 	float size;
 };
 
-/* Tells how wide the digit 0 of a document's font is, in pixels; negative when no font tells it. */
+/* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
 typedef float (*css_zero_lookup)(void *context, const struct dom_document *document, const struct css_zero_font *font);
 
 /*
@@ -2932,15 +2983,18 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
-/* Sets how the engine measures the digit 0 of a font for the ch unit; without it ch is half an em. */
+/*
+ * Sets how the engine measures a font for the ch, ex, cap and ic units; without it
+ * ch and ex are half an em, cap 0.66 of one and ic one.
+ */
 void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup lookup, void *context);
 /*
- * Measures again the widths of the digit 0 the engine keeps when the fonts' serial moved (serial names the faces the text
+ * Measures again the measures of fonts the engine keeps when the fonts' serial moved (serial names the faces the text
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
-/* The width of one ch in pixels for the style being computed at a font size. */
-float css_engine_zero_width(struct css_engine *engine, float font_size);
+/* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
+float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without

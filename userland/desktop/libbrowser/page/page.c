@@ -588,7 +588,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 
@@ -849,6 +857,8 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -10783,8 +10793,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10800,16 +10811,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */

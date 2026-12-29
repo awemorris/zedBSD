@@ -315,6 +315,7 @@ static const struct values_name values_names[] = {
 	{ "color-scheme", CSS_PROP_COLOR_SCHEME },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
 	{ "list-style-position", CSS_PROP_LIST_STYLE_POSITION },
+	{ "list-style-image", CSS_PROP_LIST_STYLE_IMAGE },
 	{ "top", CSS_PROP_TOP },
 	{ "right", CSS_PROP_RIGHT },
 	{ "bottom", CSS_PROP_BOTTOM },
@@ -1735,8 +1736,8 @@ static const struct values_keyword values_units[] = {
 	{ "rch", CSS_DUNIT_REX },
 	{ "cap", CSS_DUNIT_CAP },
 	{ "rcap", CSS_DUNIT_RCAP },
-	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
-	{ "ic", CSS_DUNIT_EM },
+	{ "ic", CSS_DUNIT_IC },
+	/* A root ideograph's advance is taken as a rem, as when a font does not have one. */
 	{ "ric", CSS_DUNIT_REM },
 	{ "lh", CSS_DUNIT_LH },
 	{ "rlh", CSS_DUNIT_RLH },
@@ -1998,6 +1999,11 @@ static int values_offset_path(struct css_parse *parse, const struct css_token *t
 static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
+static int values_cross_fade_function(const struct css_token *token);
+static int values_cross_fade(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_cursor_list(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_cursor_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_cursor_images *images);
+static int values_list_style_shorthand(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2559,7 +2565,6 @@ css_parse_property(
 	struct css_value value;
 	int error;
 	int first;
-	int position;
 	int wide;
 	int too_deep;
 
@@ -2682,26 +2687,7 @@ css_parse_property(
 	case SHORT_TEXT_EMPHASIS:
 		return values_text_emphasis(parse, tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
-		position = 0;
-		for (first = 0; first < (int)count; first++) {
-			error = values_single(parse, CSS_PROP_LIST_STYLE_POSITION, &tokens[first], 1, &value);
-			if (error == 0) {
-				values_add(out, out_count, CSS_PROP_LIST_STYLE_POSITION, &value);
-				position = 1;
-			}
-		}
-		for (first = 0; first < (int)count; first++) {
-			error = values_single(parse, CSS_PROP_LIST_STYLE_TYPE, &tokens[first], 1, &value);
-			if (error == 0) {
-				values_add(out, out_count, CSS_PROP_LIST_STYLE_TYPE, &value);
-				return 0;
-			}
-		}
-
-		/* A list style without a type keeps the type. */
-		if (position)
-			return 0;
-		return EINVAL;
+		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
 		return css_parse_font(parse, tokens, count, out, out_count);
 	case SHORT_FONT_VARIANT: {
@@ -8599,8 +8585,7 @@ values_keyword(
 /*
  * Reads display written as more than one keyword: an outer type (block
  * or inline), an inner type, and list-item, each at most once and in any
- * order.  list-item takes only a flow or flow-root inner type, and no
- * inline one, which has no value here.
+ * order.  list-item takes only a flow or flow-root inner type.
  */
 static int
 values_display_words(
@@ -8643,14 +8628,16 @@ values_display_words(
 		}
 	}
 	if (words < 2U ||
-	    (item && (outer == 1 || inner > 1)))
+	    (item && inner > 1))
 		return EINVAL;
 
 	/* The value the pair is, flow when no inner type is written. */
 	value->kind = CSS_VALUE_KEYWORD;
 	if (inner < 0)
 		inner = 0;
-	if (item)
+	if (item && outer == 1)
+		value->keyword = values_display_inner[inner].inline_value | CSS_DISPLAY_ITEM;
+	else if (item)
 		value->keyword = CSS_DISPLAY_LIST_ITEM | (inner == 1 ? CSS_DISPLAY_ROOT : 0);
 	else if (outer == 1)
 		value->keyword = values_display_inner[inner].inline_value;
@@ -8834,8 +8821,12 @@ values_single(
 		break;
 	}
 
-	/* A border image's source is one image, read in the background's grammar. */
-	if (property == CSS_PROP_BORDER_IMAGE_SOURCE) {
+	/* A cursor with images before its keyword is a comma-separated list. */
+	if (property == CSS_PROP_CURSOR && values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
+		return values_cursor_list(parse, tokens, count, value);
+
+	/* A border image's source and a list style's image are one image, read in the background's grammar. */
+	if (property == CSS_PROP_BORDER_IMAGE_SOURCE || property == CSS_PROP_LIST_STYLE_IMAGE) {
 		if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) != count)
 			return EINVAL;
 		property = CSS_PROP_BACKGROUND_IMAGE;
@@ -9268,6 +9259,10 @@ values_single(
 			value->kind = CSS_VALUE_GRADIENT;
 			return 0;
 		}
+
+		/* -webkit-cross-fade(). */
+		if (count > 0 && values_cross_fade_function(&tokens[0]))
+			return values_cross_fade(parse, tokens, count, value);
 
 		/* image-set() and -webkit-image-set(): all candidates with resolutions and types. */
 		if (count > 0 && values_is_image_set_function(&tokens[0]))
@@ -11354,6 +11349,387 @@ values_components(
 	return made;
 }
 
+/* Whether a token opens -webkit-cross-fade(). */
+static int
+values_cross_fade_function(
+	const struct css_token *token)
+{
+	int named;
+
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	named = css_ident_equal(token, "-webkit-cross-fade");
+	return named;
+}
+
+/*
+ * Parses -webkit-cross-fade(<url>, <url>, <percentage or number>) into the
+ * URL value that stands for it: a text that starts with a NUL, which no URL
+ * of a sheet can hold, then the fraction and the two URLs, each after a NUL.
+ * The page composes the picture of such a URL from the two (page_image_by_url).
+ */
+static int
+values_cross_fade(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value images[2];
+	const struct css_token *inner;
+	const struct css_token *number;
+	struct wb_units text;
+	char fraction[32];
+	double share;
+	size_t length;
+	size_t start;
+	size_t comma;
+	size_t first;
+	size_t end;
+	size_t image;
+	size_t at;
+	uint16_t zero;
+	uint16_t unit;
+	int error;
+
+	/* The arguments, between the parentheses. */
+	inner = tokens + 1;
+	length = count - 1U;
+	if (length > 0 && inner[length - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		length--;
+
+	/* Two images, each before a comma. */
+	start = 0;
+	for (image = 0; image < 2U; image++) {
+		comma = start + values_split_at(inner + start, length - start, CSS_TOKEN_COMMA, 0);
+		if (comma >= length)
+			return EINVAL;
+		first = start;
+		while (first < comma && inner[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		end = comma;
+		while (end > first && inner[end - 1U].type == CSS_TOKEN_WHITESPACE)
+			end--;
+		if (first == end)
+			return EINVAL;
+		error = values_url(parse, inner + first, end - first, &images[image]);
+		if (error != 0)
+			return error;
+		if (images[image].kind != CSS_VALUE_URL)
+			return EINVAL;
+		start = comma + 1U;
+	}
+
+	/* The share of the second image: one percentage or number, held within 0 and 1. */
+	first = start;
+	while (first < length && inner[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = length;
+	while (end > first && inner[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+	number = &inner[first];
+	if (number->type == CSS_TOKEN_PERCENTAGE)
+		share = number->number / 100.0;
+	else if (number->type == CSS_TOKEN_NUMBER)
+		share = number->number;
+	else
+		return EINVAL;
+	if (!(share > 0.0))
+		share = 0.0;
+	if (share > 1.0)
+		share = 1.0;
+
+	/* The text that stands for the whole. */
+	snprintf(fraction, sizeof(fraction), "%.6g", share);
+	wb_units_init(&text);
+	zero = 0;
+	error = wb_units_append(&text, &zero, 1U);
+	for (at = 0; error == 0 && fraction[at] != '\0'; at++) {
+		unit = (uint16_t)fraction[at];
+		error = wb_units_append(&text, &unit, 1U);
+	}
+	for (image = 0; error == 0 && image < 2U; image++) {
+		error = wb_units_append(&text, &zero, 1U);
+		if (error == 0)
+			error = vm_string_append_units(images[image].url, &text);
+	}
+	if (error == 0) {
+		memset(value, 0, sizeof(*value));
+		value->url = css_atom_from_units(parse->heap, text.data, text.length);
+		if (value->url == NULL)
+			error = ENOMEM;
+		value->kind = CSS_VALUE_URL;
+	}
+	wb_units_release(&text);
+
+	/* Succeeded: the image's URL value. */
+	return error;
+}
+
+/*
+ * Parses a cursor value with images: each image, with its hotspot's two
+ * numbers or without, and a comma, then the keyword the pointer takes (CSS
+ * UI 4).  A list without its keyword is invalid.
+ */
+static int
+values_cursor_list(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_cursor_images *images;
+	size_t start;
+	size_t comma;
+	size_t first;
+	size_t end;
+	int keyword;
+	int found;
+	int error;
+
+	/* The images, kept in the parse's arena. */
+	images = wb_arena_zalloc(parse->arena, sizeof(*images));
+	if (images == NULL)
+		return ENOMEM;
+
+	/* Each item before a comma is an image. */
+	start = 0;
+	for (;;) {
+		comma = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		if (comma >= count)
+			break;
+		error = values_cursor_image(parse, tokens + start, comma - start, images);
+		if (error != 0)
+			return error;
+		start = comma + 1U;
+	}
+
+	/* The last item is the keyword alone. */
+	first = start;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = count;
+	while (end > first && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+	found = values_keyword(values_cursor, &tokens[first], &keyword);
+	if (!found)
+		return EINVAL;
+
+	/* The keyword and its images. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_CURSOR;
+	value->keyword = keyword;
+	value->cursor_images = images;
+	return 0;
+}
+
+/* Parses one image of a cursor list into images: url() or image-set(), and the hotspot's numbers when they follow. */
+static int
+values_cursor_image(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_cursor_images *images)
+{
+	struct css_value url;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	const struct css_token *first;
+	const struct css_token *x;
+	const struct css_token *y;
+	int image_set;
+	int error;
+
+	/* The image, alone or with two numbers. */
+	components = values_components(tokens, count, starts, lengths, 4U);
+	if (components != 1U && components != 3U)
+		return EINVAL;
+	first = &tokens[starts[0]];
+
+	/* url() or image-set(); none is no image. */
+	image_set = first->type == CSS_TOKEN_FUNCTION &&
+	    (css_ident_equal(first, "image-set") || css_ident_equal(first, "-webkit-image-set"));
+	if (image_set)
+		error = values_image_set(parse, first, lengths[0], &url);
+	else
+		error = values_url(parse, first, lengths[0], &url);
+	if (error != 0)
+		return error;
+
+	/* An image-set() is kept as its first candidate, which must be an address. */
+	if (url.kind == CSS_VALUE_IMAGE_SET) {
+		url.url = url.image_set->options[0].url;
+		if (url.url == NULL)
+			return EINVAL;
+	} else if (url.kind != CSS_VALUE_URL) {
+		return EINVAL;
+	}
+
+	/* The hotspot's two numbers. */
+	x = NULL;
+	y = NULL;
+	if (components == 3U) {
+		x = &tokens[starts[1]];
+		y = &tokens[starts[2]];
+		if (lengths[1] != 1U || lengths[2] != 1U ||
+		    x->type != CSS_TOKEN_NUMBER || y->type != CSS_TOKEN_NUMBER)
+			return EINVAL;
+	}
+
+	/* The images past the most kept are checked and left out. */
+	if (images->count >= CSS_CURSOR_IMAGES)
+		return 0;
+	images->urls[images->count] = url.url;
+	if (x != NULL) {
+		images->x[images->count] = (float)x->number;
+		images->y[images->count] = (float)y->number;
+		images->has_hotspot[images->count] = 1;
+	}
+	images->count++;
+	return 0;
+}
+
+/*
+ * Parses the list-style shorthand: a position, an image and a type, in any
+ * order; a longhand left out takes its initial value, and none stands for
+ * whichever of the image and the type is not otherwise given (both, when
+ * neither is).  A type this engine does not draw (a counter style's name, a
+ * string, symbols()) leaves the type as it was.
+ */
+static int
+values_list_style_shorthand(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value position;
+	struct css_value image;
+	struct css_value type;
+	struct css_value value;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	size_t index;
+	const struct css_token *first;
+	int have_position;
+	int have_image;
+	int have_type;
+	int unknown_type;
+	int nones;
+	int named;
+	int error;
+
+	/* At most one of each. */
+	components = values_components(tokens, count, starts, lengths, 4U);
+	if (components == 0 || components > 3U)
+		return EINVAL;
+
+	/* Each component is a position, none, an image or a type. */
+	have_position = 0;
+	have_image = 0;
+	have_type = 0;
+	unknown_type = 0;
+	nones = 0;
+	for (index = 0; index < components; index++) {
+		first = &tokens[starts[index]];
+
+		/* none is given to the image or the type afterwards. */
+		named = css_ident_equal(first, "none");
+		if (named && lengths[index] == 1) {
+			nones++;
+			continue;
+		}
+
+		/* inside or outside. */
+		error = values_single(parse, CSS_PROP_LIST_STYLE_POSITION, first, lengths[index], &value);
+		if (error == 0) {
+			if (have_position)
+				return EINVAL;
+			position = value;
+			have_position = 1;
+			continue;
+		}
+
+		/* A url(), a gradient or image-set(). */
+		named = first->type == CSS_TOKEN_FUNCTION && css_ident_equal(first, "symbols");
+		if (first->type == CSS_TOKEN_URL || (first->type == CSS_TOKEN_FUNCTION && !named)) {
+			error = values_single(parse, CSS_PROP_LIST_STYLE_IMAGE, first, lengths[index], &value);
+			if (error != 0)
+				return error;
+			if (have_image)
+				return EINVAL;
+			image = value;
+			have_image = 1;
+			continue;
+		}
+
+		/* A type the engine draws, or the name, string or symbols() of one it does not. */
+		if (have_type || unknown_type)
+			return EINVAL;
+		error = values_single(parse, CSS_PROP_LIST_STYLE_TYPE, first, lengths[index], &value);
+		if (error == 0) {
+			type = value;
+			have_type = 1;
+		} else if (first->type == CSS_TOKEN_IDENT || first->type == CSS_TOKEN_STRING || named) {
+			unknown_type = 1;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* none takes what is left: the image, then the type; one alone is both. */
+	if (nones == 1 && !have_image && !have_type && !unknown_type)
+		nones = 2;
+	if (nones > 0 && !have_image) {
+		memset(&image, 0, sizeof(image));
+		image.kind = CSS_VALUE_KEYWORD;
+		have_image = 1;
+		nones--;
+	}
+	if (nones > 0 && !have_type && !unknown_type) {
+		memset(&type, 0, sizeof(type));
+		type.kind = CSS_VALUE_KEYWORD;
+		type.keyword = CSS_LIST_NONE;
+		have_type = 1;
+		nones--;
+	}
+	if (nones > 0)
+		return EINVAL;
+
+	/* A type that is not drawn alone says nothing this engine can use. */
+	if (unknown_type && !have_position && !have_image)
+		return EINVAL;
+
+	/* The longhands left out are initial: outside, none and disc. */
+	if (!have_position) {
+		memset(&position, 0, sizeof(position));
+		position.kind = CSS_VALUE_KEYWORD;
+	}
+	if (!have_image) {
+		memset(&image, 0, sizeof(image));
+		image.kind = CSS_VALUE_KEYWORD;
+	}
+	if (!have_type) {
+		memset(&type, 0, sizeof(type));
+		type.kind = CSS_VALUE_KEYWORD;
+		type.keyword = CSS_LIST_DISC;
+	}
+
+	/* The declarations. */
+	values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, &position);
+	values_add(out, made, CSS_PROP_LIST_STYLE_IMAGE, &image);
+	if (!unknown_type)
+		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, &type);
+	return 0;
+}
+
 /* Parses a four-sided shorthand (margin, padding, border-width/style/color). */
 static int
 values_four(
@@ -12333,6 +12709,7 @@ values_wide_keyword(
 		return;
 	case SHORT_LIST_STYLE:
 		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
+		values_add(out, made, CSS_PROP_LIST_STYLE_IMAGE, value);
 		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, value);
 		return;
 	case SHORT_FLEX:
@@ -12984,6 +13361,18 @@ values_layer_of(
 			if (error != 0)
 				return error;
 			layer->image.kind = CSS_VALUE_GRADIENT;
+			image_seen = 1;
+			index += rest;
+			continue;
+		}
+
+		/* A cross-fade of two images is an image. */
+		if (values_cross_fade_function(&tokens[index])) {
+			if (image_seen)
+				return EINVAL;
+			error = values_cross_fade(parse, tokens + index, rest, &layer->image);
+			if (error != 0)
+				return error;
 			image_seen = 1;
 			index += rest;
 			continue;
@@ -16434,7 +16823,10 @@ css_calc_unit(
 		sum->rem += number * CSS_FONT_EX_RATIO;
 		break;
 	case CSS_DUNIT_CAP:
-		sum->em += number * CSS_FONT_CAP_RATIO;
+		sum->cap += number;
+		break;
+	case CSS_DUNIT_IC:
+		sum->ic += number;
 		break;
 	case CSS_DUNIT_RCAP:
 		sum->rem += number * CSS_FONT_CAP_RATIO;
@@ -16497,8 +16889,8 @@ static int
 values_calc_sum_has_length(
 	const struct css_calc_sum *sum)
 {
-	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f ||
-	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
+	if (sum->px != 0.0f || sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f ||
+	    sum->rem != 0.0f || sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f || sum->nested != NULL)
@@ -16511,7 +16903,7 @@ static int
 values_calc_sum_only_px(
 	const struct css_calc_sum *sum)
 {
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f ||
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
 	    sum->lh != 0.0f || sum->rlh != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f ||
 	    sum->vi != 0.0f || sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f ||
 	    sum->cqw != 0.0f || sum->cqh != 0.0f || sum->cqi != 0.0f || sum->cqb != 0.0f ||
@@ -16542,6 +16934,8 @@ values_calc_scale(
 	sum->em = values_calc_times(sum->em, factor, &held);
 	sum->ex = values_calc_times(sum->ex, factor, &held);
 	sum->ch = values_calc_times(sum->ch, factor, &held);
+	sum->cap = values_calc_times(sum->cap, factor, &held);
+	sum->ic = values_calc_times(sum->ic, factor, &held);
 	sum->rem = values_calc_times(sum->rem, factor, &held);
 	sum->lh = values_calc_times(sum->lh, factor, &held);
 	sum->rlh = values_calc_times(sum->rlh, factor, &held);
@@ -16716,6 +17110,8 @@ values_calc_add(
 	sum->em += sign * other->em;
 	sum->ex += sign * other->ex;
 	sum->ch += sign * other->ch;
+	sum->cap += sign * other->cap;
+	sum->ic += sign * other->ic;
 	sum->rem += sign * other->rem;
 	sum->lh += sign * other->lh;
 	sum->rlh += sign * other->rlh;
@@ -18374,6 +18770,16 @@ values_content_component(
 	if (css_ident_equal(&tokens[0], "counters")) {
 		item->kind = CSS_CONTENT_ITEM_COUNTERS;
 		return values_content_counter(parse, tokens, used, 1, item);
+	}
+
+	/* A cross-fade of two images is a picture, as a url() is. */
+	if (!alt && values_cross_fade_function(&tokens[0])) {
+		error = values_cross_fade(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->text = url.url;
+		return 0;
 	}
 
 	/* image-set() and -webkit-image-set() keep all options; cascade picks the candidate. */
@@ -25114,7 +25520,7 @@ static const uint16_t values_computed_rgba[] = { 'r', 'g', 'b', 'a' };
 static const uint16_t values_computed_calc[] = { 'c', 'a', 'l', 'c' };
 static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e', 'n', 't', 'c', 'o', 'l', 'o', 'r' };
 
-static double values_computed_zero(const struct css_custom_metrics *metrics);
+static double values_computed_measure(const struct css_custom_metrics *metrics, int measure);
 static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
 static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
 static int values_computed_resolution(const struct css_token *in, size_t count, struct css_token *out, size_t *out_count);
@@ -25158,22 +25564,39 @@ values_computed_round(
 	return floor(value * scale + 0.5) / scale;
 }
 
-/* The CSS pixels of one ch for a computed value: the digit 0 of the element's font, or half an em when none tells it. */
+/*
+ * The CSS pixels of one ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) for a computed value: that measure of the
+ * element's font, or a ratio of the font size when none tells it.
+ */
 static double
-values_computed_zero(
-	const struct css_custom_metrics *metrics)
+values_computed_measure(
+	const struct css_custom_metrics *metrics,
+	int measure)
 {
-	float width;
+	float measured;
+	float ratio;
 
 	/* Without an engine there is no font to ask. */
-	if (metrics->engine == NULL)
-		return metrics->font_size * (double)CSS_FONT_EX_RATIO;
+	if (metrics->engine == NULL) {
+		switch (measure) {
+		case CSS_FONT_MEASURE_CAP:
+			ratio = CSS_FONT_CAP_RATIO;
+			break;
+		case CSS_FONT_MEASURE_IDEOGRAPH:
+			ratio = CSS_FONT_IC_RATIO;
+			break;
+		default:
+			ratio = CSS_FONT_EX_RATIO;
+			break;
+		}
+		return metrics->font_size * (double)ratio;
+	}
 
 	/* The engine measures at the size in device pixels; the value is in CSS pixels. */
-	width = css_engine_zero_width(metrics->engine, metrics->font_size * metrics->zoom);
+	measured = css_engine_font_measure(metrics->engine, measure, metrics->font_size * metrics->zoom);
 
-	/* Succeeded: the width without the zoom. */
-	return (double)(width / metrics->zoom);
+	/* Succeeded: the measure without the zoom. */
+	return (double)(measured / metrics->zoom);
 }
 
 /* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
@@ -25218,16 +25641,19 @@ values_computed_unit(
 		*px = number * metrics->font_size;
 		return 1;
 	case CSS_DUNIT_EX:
-		*px = number * metrics->font_size * (double)CSS_FONT_EX_RATIO;
+		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_X);
 		return 1;
 	case CSS_DUNIT_CH:
-		*px = number * values_computed_zero(metrics);
+		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_ZERO);
+		return 1;
+	case CSS_DUNIT_IC:
+		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
 		return 1;
 	case CSS_DUNIT_REX:
 		*px = number * metrics->root_font_size * (double)CSS_FONT_EX_RATIO;
 		return 1;
 	case CSS_DUNIT_CAP:
-		*px = number * metrics->font_size * (double)CSS_FONT_CAP_RATIO;
+		*px = number * values_computed_measure(metrics, CSS_FONT_MEASURE_CAP);
 		return 1;
 	case CSS_DUNIT_RCAP:
 		*px = number * metrics->root_font_size * (double)CSS_FONT_CAP_RATIO;
@@ -25281,22 +25707,29 @@ values_computed_sum(
 	    sum->cqmin != 0.0f || sum->cqmax != 0.0f)
 		return 0;
 	*px = sum->px;
-	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->ch != 0.0f || sum->cap != 0.0f || sum->ic != 0.0f || sum->rem != 0.0f ||
+	    sum->vw != 0.0f || sum->vh != 0.0f || sum->vi != 0.0f ||
 	    sum->vb != 0.0f || sum->vmin != 0.0f || sum->vmax != 0.0f) {
 		if (metrics == NULL)
 			return 0;
 		small = fmin(metrics->viewport_width, metrics->viewport_height);
 		large = fmax(metrics->viewport_width, metrics->viewport_height);
-		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * (double)CSS_FONT_EX_RATIO +
+		*px += (double)sum->em * metrics->font_size +
 		    (double)sum->rem * metrics->root_font_size +
 		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
 		    (double)sum->vi * (metrics->vertical ? metrics->viewport_height : metrics->viewport_width) / 100.0 +
 		    (double)sum->vb * (metrics->vertical ? metrics->viewport_width : metrics->viewport_height) / 100.0 +
 		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
 
-		/* Only a sum that has a ch asks the font: a page without one keeps no widths. */
+		/* Only a sum that has a ch, ex, cap or ic asks the font: a page without one keeps no measures. */
 		if (sum->ch != 0.0f)
-			*px += (double)sum->ch * values_computed_zero(metrics);
+			*px += (double)sum->ch * values_computed_measure(metrics, CSS_FONT_MEASURE_ZERO);
+		if (sum->ex != 0.0f)
+			*px += (double)sum->ex * values_computed_measure(metrics, CSS_FONT_MEASURE_X);
+		if (sum->cap != 0.0f)
+			*px += (double)sum->cap * values_computed_measure(metrics, CSS_FONT_MEASURE_CAP);
+		if (sum->ic != 0.0f)
+			*px += (double)sum->ic * values_computed_measure(metrics, CSS_FONT_MEASURE_IDEOGRAPH);
 	}
 	*percent = sum->percent;
 	*has_percent = sum->has_percent || sum->percent != 0.0f;

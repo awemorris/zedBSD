@@ -19,6 +19,14 @@ enum table_action {
 	TABLE_DELETE
 };
 
+/* Fixed DOM nodes kept alive across allocations in one table child mutation. */
+struct table_roots {
+	struct dom_node *table;
+	struct dom_node *existing;
+	struct dom_node *incoming;
+	struct dom_node *reference;
+};
+
 /* Actual HTML caption nodes inherit HTMLElement and reject direct script construction. */
 const struct bind_interface bind_html_table_caption_element_interface = {
     "HTMLTableCaptionElement", BIND_HTML_ELEMENT, 0, NULL, NULL, NULL, NULL};
@@ -27,8 +35,8 @@ static int table_html(const struct dom_node *node, int tag);
 static struct dom_node *table_first(struct dom_node *table, int tag);
 static struct dom_node *table_reference(struct dom_node *table, int tag);
 static int table_access(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int tag, enum table_action action, vm_value *result);
-static int table_change(struct vm_realm *realm, struct dom_node *table, struct dom_node *existing, struct dom_node *incoming, int tag, enum table_action action, struct vm_cell **roots, vm_value *result);
-static void table_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
+static int table_change(struct vm_realm *realm, struct dom_node *table, struct dom_node *existing, struct dom_node *incoming, int tag, enum table_action action, struct table_roots *roots, vm_value *result);
+static void table_visit(struct vm_visitor *visitor, void *context);
 
 /*
  * Reads the table's actual caption child through the native structural algorithm.
@@ -396,9 +404,8 @@ table_access(
 	struct dom_node *table;
 	struct dom_node *existing;
 	struct dom_node *incoming;
-	struct vm_cell *roots[4];
+	struct table_roots roots;
 	vm_value argument;
-	unsigned index;
 	int matches;
 	int status;
 	struct bind_window *window;
@@ -472,33 +479,19 @@ table_access(
 	}
 
 	/* Owner, detached old child, pending new child and insertion anchor survive arbitrary host GC. */
-	roots[0] = &table->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	if (existing != NULL)
-		roots[1] = &existing->cell;
-	if (incoming != NULL)
-		roots[2] = &incoming->cell;
-
-	/* Each successfully registered slot is unwound if a later root registration fails. */
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			table_unroot(realm->heap, roots, index);
-			return status;
-		}
-	}
+	roots.table = table;
+	roots.existing = existing;
+	roots.incoming = incoming;
+	roots.reference = NULL;
+	status = vm_root_add(realm->heap, table_visit, &roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0)
+		return status;
 
 	/* The same cleanup applies after successful mutation, host failure or DOM exception. */
-	status = table_change(realm, table, existing, incoming, tag, action, roots, result);
-	if (status != 0) {
-		table_unroot(realm->heap, roots, 4U);
+	status = table_change(realm, table, existing, incoming, tag, action, &roots, result);
+	vm_root_remove(realm->heap, table_visit, &roots);
+	if (status != 0)
 		return status;
-	}
-
-	/* Releases graph roots only after the complete mutation result is checked. */
-	table_unroot(realm->heap, roots, 4U);
 
 	/* Succeeded: every temporary root has been removed after result publication. */
 	return 0;
@@ -513,7 +506,7 @@ table_change(
 	struct dom_node *incoming,
 	int tag,
 	enum table_action action,
-	struct vm_cell **roots,
+	struct table_roots *roots,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -535,15 +528,14 @@ table_change(
 		if (name == NULL)
 			return ENOMEM;
 
-		/* Retains the allocated name while creating the actual child element. */
-		roots[2] = &name->cell;
+		/* Atoms live as long as the heap, so only the new child needs temporary retention. */
 		created = dom_element_create(table->document, DOM_NS_HTML, name, NULL);
 		if (created == NULL)
 			return ENOMEM;
 
 		/* Retains the new child before any removal or host notification. */
 		incoming = &created->node;
-		roots[2] = &incoming->cell;
+		roots->incoming = incoming;
 	}
 
 	/* Replacement/removal follows the specified first-child removal before insertion validation. */
@@ -559,8 +551,7 @@ table_change(
 
 	/* Native insertion preserves cycle checks, removal repair and actual host notifications. */
 	reference = table_reference(table, tag);
-	if (reference != NULL)
-		roots[3] = &reference->cell;
+	roots->reference = reference;
 	status = bind_insert(realm, table, incoming, reference);
 	if (status != 0)
 		return status;
@@ -576,20 +567,18 @@ table_change(
 	return 0;
 }
 
-/* Removes exactly the slots registered by one native table operation. */
+/* Visits the fixed DOM nodes retained by one native table operation. */
 static void
-table_unroot(
-	struct vm_heap *heap,
-	struct vm_cell **roots,
-	unsigned count)
+table_visit(
+	struct vm_visitor *visitor,
+	void *context)
 {
-	unsigned index;
+	struct table_roots *roots;
 
-	/* No host failure leaves a heap root pointing into an expired native invocation. */
-	for (index = 0; index < count; index++) {
-		vm_heap_remove_root(heap, &roots[index]);
-	}
-
-	/* Succeeded: the invocation has no remaining temporary roots. */
-	return;
+	/* Every slot holds either NULL or a fixed DOM node. */
+	roots = context;
+	vm_visit_fixed(visitor, roots->table);
+	vm_visit_fixed(visitor, roots->existing);
+	vm_visit_fixed(visitor, roots->incoming);
+	vm_visit_fixed(visitor, roots->reference);
 }

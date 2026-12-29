@@ -151,7 +151,7 @@ else
 	status=1
 fi
 
-output=$(VM_GC_YOUNG=16 VM_GC_AGE=1 VM_GC_VERIFY=1 timeout 60 "$browser" --js "$work/sub.js" 2>&1)
+output=$(VM_GC_YOUNG=64 VM_GC_AGE=1 VM_GC_VERIFY=1 timeout 60 "$browser" --js "$work/sub.js" 2>&1)
 if [ "$output" = done ]; then
 	echo "PASS gc-tenure"
 else

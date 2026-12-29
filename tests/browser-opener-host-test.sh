@@ -13,6 +13,7 @@ cd "$(dirname -- "$0")/.."
 root=$(pwd)
 work=${1:-$root/build/tmp/browser-opener-host-test}
 name=browser-opener-host-test
+. ./tests/browser-host-heap.sh
 mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 
 cc_plain=${CC:-clang}
@@ -139,7 +140,12 @@ run_view_variant() {
 		failed=1
 		return
 	fi
-	"$cc_san" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+	heap_flags=$(browser_host_heap_flags "$build_dir") || {
+		echo "FAIL heap-$variant"
+		failed=1
+		return
+	}
+	"$cc_san" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
 	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c $objects \

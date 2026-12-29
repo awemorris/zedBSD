@@ -74,6 +74,12 @@
 /* Notice shown when an account's password could not be saved. */
 #define ML_PASSWORD_SAVE_FAILED_TEXT	"The password could not be saved. Mail will ask for it again after it is closed."
 
+/* Notice shown when the settings file could not be written after a change. */
+#define ML_SETTINGS_SAVE_FAILED_TEXT	"The change could not be saved. Mail will go back to the settings before it when it is opened again."
+
+/* Notice shown when an account could not be removed for the settings file; the reason follows. */
+#define ML_REMOVE_FAILED_TEXT		"The account could not be removed. (%s)"
+
 /* Notice shown when removing an account failed to erase its saved password. */
 #define ML_PASSWORD_ERASE_FAILED_TEXT	"The account is removed, but its saved password could not be erased."
 
@@ -130,6 +136,15 @@ struct ml_window {
 	struct ml_account_config pending;
 	uint64_t password_retry_at;
 	struct kl_settings *settings;
+
+	/*
+	 * The addresses whose saved passwords are to be erased: an address an
+	 * account no longer has, or a removed account's.  Each is kept in this
+	 * run until a save of the settings and the passwords goes through; no
+	 * entry is empty.
+	 */
+	char forget[ML_ACCOUNTS_MAX][ML_TEXT_MAX];
+	size_t forget_count;
 
 	/*
 	 * The certificate the user is asked to trust (ws177-p015): the account
@@ -201,6 +216,9 @@ static int ml_sync_ready(void *context);
 static void ml_servers_restart(struct ml_window *mailer);
 static int ml_form_config(struct ml_window *mailer, struct ml_account_config *config);
 static void ml_request_check(struct ml_window *mailer);
+static const char *ml_accounts_keep(struct ml_window *mailer);
+static void ml_forget_add(struct ml_window *mailer, const char *address);
+static void ml_forget_passwords(struct ml_window *mailer);
 static void ml_edited(struct ml_window *mailer, int index);
 static void ml_remove_account(struct ml_window *mailer, int index);
 static void ml_ask_trust(struct ml_window *mailer, const struct ml_result *result);
@@ -1103,12 +1121,11 @@ ml_results(
 {
 	struct ml_account_config config;
 	struct ml_result result;
-	size_t count;
+	const char *notice;
 	int taken;
 	int index;
 	int unread;
 	int missing;
-	int error;
 
 	/* Each result. */
 	for (;;) {
@@ -1146,13 +1163,10 @@ ml_results(
 			index = ml_store_add_account(&config);
 			explicit_bzero(&config, sizeof(config));
 			ml_log("SIGNED-IN account=%d", index);
-			(void)ml_accounts(&count);
 			if (index >= 0) {
-				error = ml_accounts_save(mailer->folder, ml_accounts(&count), count);
-				if (error != 0) {
-					ml_log("ACCOUNTS save-failed error=%d", error);
-					ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
-				}
+				notice = ml_accounts_keep(mailer);
+				if (notice != NULL)
+					ml_view_notice(&mailer->view, notice, kl_clock_us());
 				mailer->view.account = index;
 				mailer->view.folder = ML_INBOX;
 				mailer->view.selected = -1;
@@ -1570,10 +1584,120 @@ ml_form_config(
 }
 
 /*
+ * Writes the accounts in the store to the settings file and their passwords
+ * to their stores, and once both went through erases the passwords waiting to
+ * be.  Returns the words to tell the user on a failure, else NULL.
+ */
+static const char *
+ml_accounts_keep(
+	struct ml_window *mailer)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	int error;
+
+	/* The settings; without them the passwords stay as they are. */
+	accounts = ml_accounts(&count);
+	error = ml_accounts_save_settings(mailer->folder, accounts, count);
+	if (error != 0) {
+		ml_log("ACCOUNTS save-failed error=%d", error);
+		return ML_SETTINGS_SAVE_FAILED_TEXT;
+	}
+
+	/* The passwords. */
+	error = ml_accounts_save_passwords(mailer->folder, accounts, count);
+	if (error != 0) {
+		ml_log("ACCOUNTS password-save-failed error=%d", error);
+		return ML_PASSWORD_SAVE_FAILED_TEXT;
+	}
+
+	/* Succeeded: everything is kept, so the passwords no account needs go. */
+	ml_forget_passwords(mailer);
+	return NULL;
+}
+
+/* Remembers an address whose saved password is to be erased; the oldest one waiting is given up when there is no room. */
+static void
+ml_forget_add(
+	struct ml_window *mailer,
+	const char *address)
+{
+	size_t index;
+	int same;
+
+	/* Nothing is saved for no address. */
+	if (address[0] == '\0')
+		return;
+
+	/* Already waiting. */
+	for (index = 0; index < mailer->forget_count; index++) {
+		same = strcmp(mailer->forget[index], address);
+		if (same == 0)
+			return;
+	}
+
+	/* Room for one more. */
+	if (mailer->forget_count == ML_ACCOUNTS_MAX) {
+		memmove(mailer->forget[0], mailer->forget[1], (ML_ACCOUNTS_MAX - 1U) * sizeof(mailer->forget[0]));
+		mailer->forget_count--;
+		ml_log("ACCOUNTS forget-list-full");
+	}
+
+	(void)snprintf(mailer->forget[mailer->forget_count], sizeof(mailer->forget[0]), "%s", address);
+	mailer->forget_count++;
+}
+
+/*
+ * Erases the saved passwords waiting to be.  An address an account uses now
+ * keeps its password and waits no longer; one that cannot be erased waits for
+ * the next time.
+ */
+static void
+ml_forget_passwords(
+	struct ml_window *mailer)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+	size_t account;
+	size_t kept;
+	int used;
+	int same;
+	int error;
+
+	/* Each address waiting. */
+	accounts = ml_accounts(&count);
+	kept = 0;
+	for (index = 0; index < mailer->forget_count; index++) {
+		used = 0;
+		for (account = 0; account < count; account++) {
+			same = strcmp(accounts[account].address, mailer->forget[index]);
+			if (same == 0)
+				used = 1;
+		}
+		if (used)
+			continue;
+
+		/* Its password is erased. */
+		error = ml_secret_save(mailer->folder, mailer->forget[index], "");
+		if (error == 0)
+			continue;
+
+		/* It waits, moved up over those done. */
+		ml_log("ACCOUNTS secret-erase-failed error=%d", error);
+		if (kept != index)
+			memcpy(mailer->forget[kept], mailer->forget[index], sizeof(mailer->forget[0]));
+		kept++;
+	}
+
+	mailer->forget_count = kept;
+}
+
+/*
  * Takes the new settings of an account edited that work: kept in place of
  * the old ones, its messages got again from its servers (the thread is
- * started again), and the password of an address it no longer has
- * forgotten.
+ * started again), and the password of an address it no longer has erased
+ * once everything is saved.
  */
 static void
 ml_edited(
@@ -1582,9 +1706,9 @@ ml_edited(
 {
 	struct ml_account_config old;
 	const struct ml_account_config *accounts;
+	const char *notice;
 	size_t count;
 	int same;
-	int error;
 
 	/* The account as it was. */
 	accounts = ml_accounts(&count);
@@ -1597,17 +1721,13 @@ ml_edited(
 	ml_store_drop_messages(index);
 	explicit_bzero(&mailer->pending, sizeof(mailer->pending));
 
-	/* Kept on the disk; a changed address's password forgotten only when the save succeeded. */
+	/* A changed address's old password waits to be erased; everything is kept on the disk. */
 	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0) {
-		ml_log("ACCOUNTS save-failed error=%d", error);
-	} else {
-		same = strcmp(old.address, accounts[index].address);
-		if (same != 0)
-			(void)ml_secret_save(mailer->folder, old.address, "");
-	}
+	same = strcmp(old.address, accounts[index].address);
+	if (same != 0)
+		ml_forget_add(mailer, old.address);
 	explicit_bzero(&old, sizeof(old));
+	notice = ml_accounts_keep(mailer);
 
 	/* The view: the form closed and emptied (the password goes from it), the account's inbox. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
@@ -1617,30 +1737,35 @@ ml_edited(
 	ml_log("EDITED account=%d", index);
 
 	/* Notifies the user whether the updated account and its password were saved. */
-	if (error != 0) {
-		ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
-	} else {
-		ml_view_notice(&mailer->view, "The account is changed.", kl_clock_us());
-	}
+	if (notice == NULL)
+		notice = "The account is changed.";
+	ml_view_notice(&mailer->view, notice, kl_clock_us());
 
 	/* Its mail got again. */
 	ml_servers_restart(mailer);
 }
 
 /*
- * Removes an account: from the store with its messages, from the disk
- * with its password, and from the thread (started again without it).
+ * Removes an account: from the disk with its password, from the store with
+ * its messages, and from the thread (started again without it).  Nothing
+ * changes when the settings file cannot be written without it.
  */
 static void
 ml_remove_account(
 	struct ml_window *mailer,
 	int index)
 {
+	struct ml_account_config kept[ML_ACCOUNTS_MAX];
 	char address[ML_TEXT_MAX];
+	char words[ML_TEXT_MAX];
 	const struct ml_account_config *accounts;
+	const char *reason;
 	size_t count;
+	size_t kept_count;
+	size_t at;
+	int waits;
+	int same;
 	int error;
-	int erase_error;
 
 	/* The account. */
 	accounts = ml_accounts(&count);
@@ -1648,19 +1773,41 @@ ml_remove_account(
 		return;
 	(void)snprintf(address, sizeof(address), "%s", accounts[index].address);
 
-	/* Gone from the store, with its messages. */
-	error = ml_store_remove_account(index);
-	if (error != 0)
-		return;
-
-	/* Gone from the disk, and its password forgotten. */
-	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0)
+	/* The settings without it are written first. */
+	kept_count = 0;
+	for (at = 0; at < count; at++) {
+		if (at == (size_t)index)
+			continue;
+		kept[kept_count] = accounts[at];
+		kept_count++;
+	}
+	error = ml_accounts_save_settings(mailer->folder, kept, kept_count);
+	if (error != 0) {
+		explicit_bzero(kept, sizeof(kept));
 		ml_log("ACCOUNTS save-failed error=%d", error);
-	erase_error = ml_secret_save(mailer->folder, address, "");
-	if (erase_error != 0)
-		ml_log("ACCOUNTS secret-erase-failed error=%d", erase_error);
+		reason = strerror(error);
+		(void)snprintf(words, sizeof(words), ML_REMOVE_FAILED_TEXT, reason);
+		ml_view_notice(&mailer->view, words, kl_clock_us());
+		return;
+	}
+
+	/* Gone from the store, with its messages; the others' passwords are saved again. */
+	(void)ml_store_remove_account(index);
+	error = ml_accounts_save_passwords(mailer->folder, kept, kept_count);
+	if (error != 0)
+		ml_log("ACCOUNTS password-save-failed error=%d", error);
+	explicit_bzero(kept, sizeof(kept));
+
+	/* Its password is erased, or waits to be. */
+	ml_forget_add(mailer, address);
+	ml_forget_passwords(mailer);
+	waits = 0;
+	for (at = 0; at < mailer->forget_count; at++) {
+		same = strcmp(mailer->forget[at], address);
+		if (same == 0)
+			waits = 1;
+	}
+	(void)ml_accounts(&count);
 
 	/* The view: the form closed and emptied, the first account's inbox, or the form of a new one when none is left. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
@@ -1672,7 +1819,7 @@ ml_remove_account(
 	ml_log("REMOVED account=%d count=%zu", index, count);
 
 	/* Notifies the user whether the removed account's saved password was erased. */
-	if (erase_error != 0) {
+	if (waits) {
 		ml_view_notice(&mailer->view, ML_PASSWORD_ERASE_FAILED_TEXT, kl_clock_us());
 	} else {
 		ml_view_notice(&mailer->view, "The account is removed.", kl_clock_us());
@@ -1752,6 +1899,9 @@ ml_trust(
 	const struct ml_account_config *accounts;
 	struct ml_server *server;
 	struct ml_job job;
+	const char *notice;
+	const char *again;
+	char words[ML_TEXT_MAX];
 	size_t count;
 	int error;
 
@@ -1798,16 +1948,20 @@ ml_trust(
 	/* Kept, on the disk too. */
 	(void)ml_store_set_account(mailer->trust_account, &config);
 	explicit_bzero(&config, sizeof(config));
-	accounts = ml_accounts(&count);
-	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0)
-		ml_log("ACCOUNTS save-failed error=%d", error);
+	notice = ml_accounts_keep(mailer);
 	ml_log("TRUST trusted=1 account=%d smtp=%d", mailer->trust_account, mailer->trust_smtp);
 	mailer->trust_fingerprint[0] = '\0';
 
-	/* A message that could not be sent is sent again by the user. */
-	if (mailer->trust_smtp)
+	/* What could not be kept; a message that could not be sent is sent again by the user. */
+	if (notice != NULL) {
+		again = "";
+		if (mailer->trust_smtp)
+			again = "Send the message again. ";
+		(void)snprintf(words, sizeof(words), "%s%s", again, notice);
+		ml_view_notice(&mailer->view, words, kl_clock_us());
+	} else if (mailer->trust_smtp) {
 		ml_view_notice(&mailer->view, "The certificate is trusted. Send the message again.", kl_clock_us());
+	}
 
 	/* The thread with it. */
 	ml_servers_restart(mailer);
@@ -1935,15 +2089,13 @@ ml_retry_passwords(
 	if (error != 0)
 		ml_log("ACCOUNTS passwords-failed error=%d", error);
 
-	/* Stores recovered accounts and hands them to the running sync thread without restarting it. */
+	/* Hands recovered accounts to the running sync thread without restarting it, and stores them. */
 	recovered = 0;
 	for (index = 0; index < retry_count; index++) {
 		if (retry[index].password_unread)
 			continue;
-		(void)ml_store_set_account(indices[index], &retry[index]);
-		recovered = 1;
-		if (recovered_accounts != NULL)
-			recovered_accounts[indices[index]] = 1;
+
+		/* The thread gets it first: an account it could not be handed to stays unread and is tried again. */
 		if (mailer->sync != NULL) {
 			memset(&job, 0, sizeof(job));
 			job.kind = ML_JOB_PASSWORD;
@@ -1951,9 +2103,16 @@ ml_retry_passwords(
 			job.config = retry[index];
 			error = ml_sync_queue(mailer->sync, &job);
 			explicit_bzero(&job, sizeof(job));
-			if (error != 0)
+			if (error != 0) {
 				ml_log("SYNC password-queue error=%d", error);
+				continue;
+			}
 		}
+
+		(void)ml_store_set_account(indices[index], &retry[index]);
+		recovered = 1;
+		if (recovered_accounts != NULL)
+			recovered_accounts[indices[index]] = 1;
 	}
 
 	/* Wipes the temporary password copies. */

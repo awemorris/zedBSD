@@ -60,6 +60,7 @@ int js_regexp_compile(const uint16_t *pattern, size_t length, unsigned flags, st
 void js_regexp_free(struct js_regexp_program *program);
 
 /* What a program has. */
+size_t js_regexp_bytes(const struct js_regexp_program *program);
 unsigned js_regexp_flags(const struct js_regexp_program *program);
 uint32_t js_regexp_capture_count(const struct js_regexp_program *program);
 int js_regexp_has_names(const struct js_regexp_program *program);

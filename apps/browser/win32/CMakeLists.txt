@@ -102,6 +102,7 @@ else()
 	set(MIKUSCAPE_CL OFF)
 endif()
 option(MIKUSCAPE_WERROR "Make every warning an error" ${MIKUSCAPE_WERROR_DEFAULT})
+set(LIBBROWSER_HEAP "new" CACHE STRING "The heap libbrowser builds with (new or old)")
 
 # The resource compiler (the manifest, the icon and the version are resources).  With Visual
 # Studio's compilers and Ninja it is rc.exe, which the compiler's environment puts on the PATH with
@@ -279,6 +280,9 @@ target_include_directories(mikuscape_flags INTERFACE
 	${MIKUSCAPE_VULKAN_INCLUDE})
 target_compile_definitions(mikuscape_flags INTERFACE
 	$<$<COMPILE_LANGUAGE:C>:_WIN32_WINNT=0x0A00 WINVER=0x0A00 UNICODE _UNICODE>)
+if(NOT LIBBROWSER_HEAP STREQUAL "old")
+	target_compile_definitions(mikuscape_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:VM_HEAP_NEW=1>)
+endif()
 add_library(mikuscape_strict INTERFACE)
 target_link_libraries(mikuscape_strict INTERFACE mikuscape_flags)
 if(MIKUSCAPE_MSVC_STYLE)
