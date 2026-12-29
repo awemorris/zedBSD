@@ -172,6 +172,7 @@ static const struct layout_box *geometry_lease_lookup(void *context, const struc
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
+static void geometry_scroll_snap(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_list_box_size(const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static int geometry_layout(struct page *page);
@@ -4002,6 +4003,10 @@ geometry_box_unzoom(
 		box->inset[index] /= zoom;
 	box->scroll_width /= zoom;
 	box->scroll_height /= zoom;
+	for (index = 0; index < 4U; index++) {
+		box->scroll_margin[index] /= zoom;
+		box->scroll_padding[index] /= zoom;
+	}
 }
 
 /*
@@ -4113,6 +4118,7 @@ geometry_tree_box_layout(
 		box->padding_bottom = layout_to_px(padding[2]);
 		box->padding_left = layout_to_px(padding[3]);
 		box->vertical = first->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		geometry_scroll_snap(tree, first, node, box);
 		box->inset_known = first->used_inset_known;
 		box->inset[0] = layout_to_px(first->used_inset[0]);
 		box->inset[1] = layout_to_px(first->used_inset[1]);
@@ -4309,6 +4315,39 @@ page_box_content_origin(
 	*x = rect.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	*y = rect.y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 	return 1;
+}
+
+/*
+ * Reports what scrollIntoView and focus() read of a box's scroll-margin, scroll-padding and scroll-snap-align, in the
+ * layout's pixels.  The root element's scroll-padding is of the viewport, which its document scrolls.
+ */
+static void
+geometry_scroll_snap(
+	const struct layout_tree *tree,
+	const struct layout_box *first,
+	const struct dom_node *node,
+	struct bind_box *box)
+{
+	const struct css_style *style;
+	double width;
+	double height;
+	int side;
+
+	style = first->style;
+	for (side = 0; side < 4; side++)
+		box->scroll_margin[side] = (double)style->scroll_margin[side];
+	box->snap_align[0] = style->scroll_snap_align[0];
+	box->snap_align[1] = style->scroll_snap_align[1];
+
+	/* The padding box, or for the root element the viewport and the way its document scrolls. */
+	width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
+	height = layout_to_px(first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM]);
+	if (node->type == DOM_ELEMENT && node->parent != NULL && node->parent->type == DOM_DOCUMENT) {
+		width = layout_to_px(tree->viewport_width);
+		height = layout_to_px(tree->viewport_height);
+		layout_scroll_flows(style, &box->scroll_flip_x, &box->scroll_flip_y);
+	}
+	layout_scroll_padding(style, width, height, box->scroll_padding);
 }
 
 /*

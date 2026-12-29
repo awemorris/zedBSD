@@ -305,6 +305,8 @@ static int style_canonical_opacity(struct vm_realm *realm, const struct vm_strin
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_scroll_snap(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_units_is(const uint16_t *units, size_t length, const char *word);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_contain(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3595,6 +3597,7 @@ style_canonical_value(
 		style_canonical_overflow,
 		style_canonical_display,
 		style_canonical_decoration_line,
+		style_canonical_scroll_snap,
 		style_canonical_grid_empty_lines,
 		style_canonical_grid_auto_flow,
 		style_canonical_grid_placement,
@@ -4012,6 +4015,75 @@ style_canonical_decoration_line(
 	if (*out == NULL)
 		return ENOMEM;
 	return 0;
+}
+
+/*
+ * Writes scroll-snap-align as one keyword when its two are the same, and scroll-snap-type without proximity (the
+ * default), in lowercase; a value of var() or of another property stays.
+ */
+static int
+style_canonical_scroll_snap(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char *const keywords[] = { "none", "start", "end", "center", "x", "y", "block", "inline", "both", "mandatory", "proximity" };
+	struct wb_units source;
+	struct wb_units made;
+	const char *first;
+	const char *second;
+	size_t space;
+	size_t index;
+	size_t length;
+	int align;
+	int status;
+
+	*out = value;
+	align = vm_string_equal_ascii(name, "scroll-snap-align");
+	if (!align && !vm_string_equal_ascii(name, "scroll-snap-type"))
+		return 0;
+
+	/* The two words, each one of the keywords (anything else, var() too, stays as written). */
+	wb_units_init(&source);
+	status = vm_string_append_units(value, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+	for (space = 0; space < source.length && source.data[space] != ' '; space++)
+		continue;
+	first = NULL;
+	second = NULL;
+	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
+		length = strlen(keywords[index]);
+		if (space == length && style_units_is(source.data, space, keywords[index]))
+			first = keywords[index];
+		if (source.length == space + 1U + length && style_units_is(source.data + space + 1U, length, keywords[index]))
+			second = keywords[index];
+	}
+	wb_units_release(&source);
+	if (first == NULL || second == NULL)
+		return 0;
+	if (align ? first != second : strcmp(second, "proximity") != 0)
+		return 0;
+
+	/* The first word alone. */
+	wb_units_init(&made);
+	for (index = 0; first[index] != '\0'; index++) {
+		uint16_t unit = (unsigned char)first[index];
+
+		status = wb_units_append(&made, &unit, 1);
+		if (status != 0)
+			break;
+	}
+	if (status == 0) {
+		*out = vm_string_from_units(realm->heap, made.data, made.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&made);
+	return status;
 }
 
 /* Puts a flex or flex-flow value in its canonical form (another property's as it is). */
