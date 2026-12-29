@@ -439,6 +439,7 @@ static void shell_follow_history(struct shell_state *state);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
 static void shell_button(struct shell_state *state, const struct shell_event *event);
 static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
+static void shell_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
@@ -845,6 +846,7 @@ shell_tab_create(
 	callbacks.fullscreen = shell_fullscreen;
 	callbacks.clipboard = shell_clipboard;
 	callbacks.focus_left = shell_focus_left;
+	callbacks.drag_text = shell_drag_text;
 	callbacks.context = tab;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -5451,6 +5453,82 @@ shell_image(
 
 	/* The drag, with the image lent for the call. */
 	shell_drag_image(state, image);
+}
+
+/*
+ * The pointer drags the page's selected text out: the window drags its text,
+ * and its HTML when it has one, as a copy, from the press still held on the
+ * page in front (the view's drag_text callback).  What is dragged is kept out
+ * of the log.
+ */
+static void
+shell_drag_text(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	struct kl_drag_data data[3];
+	size_t types;
+	size_t index;
+	uint32_t serial;
+	int front;
+	int plain;
+	int html;
+	int error;
+
+	/* Only the page in front, with the left button still held on it. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front || (state->held_buttons & 1U) == 0U)
+		return;
+
+	/* A press on the text drags no image under it. */
+	state->drag_armed = 0;
+	state->drag_asked = 0;
+
+	/* The text under both of its types, then the HTML. */
+	types = 0;
+	for (index = 0; index < count; index++) {
+		plain = strcmp(items[index].type, "text/plain") == 0;
+		html = strcmp(items[index].type, "text/html") == 0;
+		if (plain && types == 0U) {
+			data[0].type = "text/plain;charset=utf-8";
+			data[1].type = "text/plain";
+			data[0].data = items[index].data;
+			data[1].data = items[index].data;
+			data[0].length = items[index].length;
+			data[1].length = items[index].length;
+			types = 2;
+		} else if (html && types == 2U) {
+			data[2].type = "text/html";
+			data[2].data = items[index].data;
+			data[2].length = items[index].length;
+			types = 3;
+		}
+	}
+	if (types == 0U)
+		return;
+
+	/* The drag from the press, a copy. */
+	serial = kl_window_press_serial(state->window.kui);
+	error = kl_window_start_drag(state->window.kui, data, types, KL_DND_COPY, serial);
+	if (error != 0) {
+		printf("ZBROWSER DND drag text failed errno=%d\n", error);
+		fflush(stdout);
+		return;
+	}
+
+	/* The drag has the pointer now: the release of its button does not come to the window. */
+	shell_held_forget(state, SHELL_FORGET_PAGE_BUTTONS | SHELL_FORGET_ROW_BUTTONS);
+
+	/* The log line the tests read: neither what the text says nor how long it is. */
+	printf("ZBROWSER DND drag text types=%lu\n", (unsigned long)types);
+	fflush(stdout);
 }
 
 /*

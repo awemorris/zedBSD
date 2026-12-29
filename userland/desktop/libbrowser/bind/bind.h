@@ -1937,10 +1937,11 @@ void bind_composition_clear(struct bind_window *window);
  * selection keeps it; with BIND_SELECT_WORD or BIND_SELECT_PARAGRAPH, the word
  * or paragraph there; with BIND_SELECT_EXTEND it is a press with shift, which
  * extends from where the selection started), BIND_SELECT_EXTEND (from the start
- * to the point) or
+ * to the point),
  * BIND_SELECT_DROP (the release of a press that kept the selection: emptied, or
- * in an editing host the caret there), and *answer is a BIND_SELECT_* of what
- * came of it.
+ * in an editing host the caret there) or BIND_SELECT_INSIDE (changes nothing:
+ * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
+ * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  */
 #define BIND_SELECT_EXTEND	0x1
 #define BIND_SELECT_WORD	0x2
@@ -1948,6 +1949,7 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_START	0x8
 #define BIND_SELECT_KEEP	0x10
 #define BIND_SELECT_DROP	0x20
+#define BIND_SELECT_INSIDE	0x40
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1
