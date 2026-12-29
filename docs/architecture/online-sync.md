@@ -6,6 +6,78 @@ desktop applications to keep offline copies of external online accounts.
 `libonline` is not installed as a public system library; its source lists are
 included directly by the programs that use it.
 
+## Speaking to a service
+
+Network-facing daemons talk to external providers over HTTPS/1.1 through
+`ol_tls` (`userland/desktop/libonline/tls.[ch]`) and `ol_http`
+(`userland/desktop/libonline/http.[ch]`).  Both live in `LIBONLINE_NET_SOURCES`
+in `userland/desktop/libonline/sources.mk` so non-network callers (applications,
+Settings and the compositor) link only `LIBONLINE_CORE_SOURCES`.
+
+### Verified TLS and cancellation
+
+- **Strict verification**: every connection requires TLS 1.2 or newer and
+  verifies both the certificate chain and the server's DNS host name (with SNI)
+  or literal IP address against a CA file (`/etc/ssl/cert.pem` when `ca_file`
+  is `NULL`).  There is no API flag, callback or environment override to weaken
+  certificate verification.
+- **Process-wide `SSL_CTX` cache**: `tls.c` caches verified client `SSL_CTX`
+  instances per CA file path under a mutex so repeated connections avoid
+  re-parsing PEM roots.  Each lookup compares the CA file's `stat` metadata
+  (mtime, size, device and inode) and rebuilds the context when the bundle
+  changes; each live `SSL` holds its own reference to its context.
+- **Timeouts and cancellation**: sockets are non-blocking and `FD_CLOEXEC`,
+  each resolved address has a 10-second connect cap within the caller's
+  deadline, and every waiting `poll` watches an optional `ol_cancel` pipe so
+  another thread can abort connecting, handshaking, writing or reading with
+  `ECANCELED`.
+
+### Bounded HTTPS/1.1 exchanges
+
+- **URLs, methods and headers**: only `https://` URLs without userinfo,
+  fragments, whitespace, controls or non-ASCII bytes are accepted (capped at
+  16 KiB).  Allowed methods are `GET`, `POST`, `PUT`, `PATCH`, `DELETE`,
+  `PROPFIND` and `REPORT` (`HEAD` is unused).  Outgoing requests always send
+  `Accept-Encoding: identity` (no compression decompression-bomb surface), cap
+  custom headers at 32 entries and 64 KiB total, and reject caller overrides of
+  `Host`, `Content-Length`, `Connection`, `Authorization`, `Accept-Encoding`,
+  `Range` and `If-Range`.
+- **Credential allowlists and redirects**: every authenticated request
+  (`OL_AUTH_BEARER` or `OL_AUTH_BASIC`) must match `ol_http_host_allowed`
+  against the caller's host list (case-insensitive exact match or `.suffix`
+  preceded by at least one DNS label, never matching IP literals, default port
+  443); otherwise the request fails immediately with `EINVAL` without sending a
+  byte.  Only `GET` follows `301`/`302`/`303`/`307`/`308` redirects (at most 5
+  hops, `https://` only, preserving `Range` and `If-Range`).  If any redirect
+  leaves the host allowlist, `Authorization` is stripped permanently and never
+  re-attached even if a later redirect returns to an allowed host.
+- **Framing, limits and `sent`**: incoming responses skip up to 8 non-`101`
+  `1xx` interim blocks, cap headers at 64 KiB and 100 lines, reject `Content-Length`
+  combined with `Transfer-Encoding` or conflicting `Content-Length` values, and
+  treat mid-body disconnects or close-delimited responses lacking TLS
+  `close_notify` as `EPROTO`.  `reply->sent` is set immediately before the
+  first `SSL_write` and preserved (along with `reply->status` when already
+  parsed) on every error return so callers can distinguish unsent failures from
+  ambiguous writes.  All request, credential, header and response working
+  buffers are wiped with `OPENSSL_cleanse` before release.
+- **Streaming files and Range**: large uploads stream from `body_file` via
+  64 KiB `pread` chunks (truncation mid-upload closes the connection and returns
+  `EIO` with `sent == 1`).  Downloads with `output >= 0` write only `2xx`
+  bodies via `pwrite` after checking `Content-Length` against `output_max`;
+  non-`2xx` bodies never touch `output` and are captured in memory up to 64 KiB
+  with any excess discarded.  On a `Range` request, a `200` reply closes the
+  connection without reading the body and returns `ESPIPE` so the caller can
+  restart cleanly, and a `206` reply with a missing or mismatched
+  `Content-Range` start fails with `EPROTO`.
+- **Keep-alive pooling**: each per-thread `ol_http` holds at most 8 idle
+  keep-alive connections (1 per `host:port`, oldest evicted, dropped after 60
+  seconds idle).  Only `GET`, `PROPFIND` and `REPORT` reuse a pooled connection
+  when `ol_tls_idle` reports it open and unread, retrying at most once on a
+  fresh connection if it closes before any response byte arrives.  `POST`,
+  `PUT`, `PATCH` and `DELETE` always open a new connection and never retry,
+  though their clean keep-alive connections may remain in the pool for later
+  reads.
+
 ## The store
 
 Each account stores its offline state in one file (`data.db`, mode `0600` in a
