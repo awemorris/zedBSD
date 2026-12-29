@@ -35,6 +35,8 @@
 
 /* The patch of each op, the changed ones from title A to B. */
 #define NEW_EVENT "{\"v\":1,\"stream\":\"0123456789abcdef\",\"event\":{\"title\":\"A\",\"place\":\"\",\"notes\":\"\",\"when\":" TUESDAY ",\"rules\":[],\"alarms\":[]},\"from\":\"split\",\"of\":{\"key\":\"i/0123456789abcdef/m\",\"original\":\"20270105T100000\"}}"
+#define DAYS_EVENT "{\"v\":1,\"stream\":\"0123456789abcdef\",\"event\":{\"title\":\"A\",\"place\":\"\",\"notes\":\"\",\"when\":" TUESDAY ",\"rules\":" ON_TUESDAY ",\"alarms\":[],\"dates\":[\"20270114T100000\"],\"gone\":[\"20270112T100000\"]},\"from\":\"split\",\"of\":{\"key\":\"i/0123456789abcdef/m\",\"original\":\"20270105T100000\"}}"
+#define GONE_EVENT "{\"v\":1,\"stream\":\"0123456789abcdef\",\"event\":{\"title\":\"A\",\"place\":\"\",\"notes\":\"\",\"when\":" TUESDAY ",\"rules\":" ON_TUESDAY ",\"alarms\":[],\"gone\":[\"20270112T100000\"]},\"from\":\"split\"}"
 #define ONE_TURN "{\"v\":1,\"original\":\"20270119T100000\",\"set\":{\"title\":\"B\"},\"was\":{\"title\":\"A\"},\"tell\":0}"
 #define REMOVAL "{\"v\":1,\"was\":{\"title\":\"A\"},\"tell\":0}"
 #define ONE_REMOVAL "{\"v\":1,\"original\":\"20270119T100000\",\"tell\":0}"
@@ -56,6 +58,7 @@ static void test_values(void);
 static void test_times(void);
 static void test_tell(void);
 static void test_refused(void);
+static void test_days(void);
 
 /* Runs every part and tells how many checks failed. */
 int
@@ -68,6 +71,7 @@ main(void)
 	test_times();
 	test_tell();
 	test_refused();
+	test_days();
 
 	if (failures != 0) {
 		printf("calendar-join: FAIL (%d)\n", failures);
@@ -391,4 +395,36 @@ test_refused(void)
 	test_apart(&second, &first, __LINE__);
 	ol_change_clear(&first);
 	ol_change_clear(&second);
+}
+
+/* A creation with added or removed days keeps its times as they are. */
+static void
+test_days(void)
+{
+	static const char *const creations[] = { DAYS_EVENT, GONE_EVENT };
+	static const char *const moves[] = {
+		"{\"v\":1,\"set\":{\"when\":" WEDNESDAY "},\"was\":{\"when\":" TUESDAY "},\"tell\":0}",
+		"{\"v\":1,\"set\":{\"rules\":" DAILY "},\"was\":{\"rules\":" ON_TUESDAY "},\"tell\":0}"
+	};
+	struct ol_change first;
+	struct ol_change second;
+	size_t creation;
+	size_t move;
+
+	/* A title joins, and the days stay. */
+	test_joined(CE_OP_CREATE, DAYS_EVENT, CE_OP_CHANGE, TITLE("C", "A"),
+		"{\"v\":1,\"stream\":\"0123456789abcdef\",\"event\":{\"title\":\"C\",\"place\":\"\",\"notes\":\"\",\"when\":" TUESDAY ",\"rules\":" ON_TUESDAY ",\"alarms\":[],"
+		"\"dates\":[\"20270114T100000\"],\"gone\":[\"20270112T100000\"]},\"from\":\"split\",\"of\":{\"key\":\"i/0123456789abcdef/m\",\"original\":\"20270105T100000\"}}",
+		__LINE__);
+
+	/* A time or a rule would leave the days behind: the two stay two. */
+	for (creation = 0; creation < sizeof(creations) / sizeof(creations[0]); creation++) {
+		for (move = 0; move < sizeof(moves) / sizeof(moves[0]); move++) {
+			test_change(&first, CE_OP_CREATE, creations[creation]);
+			test_change(&second, CE_OP_CHANGE, moves[move]);
+			test_apart(&first, &second, __LINE__);
+			ol_change_clear(&first);
+			ol_change_clear(&second);
+		}
+	}
 }
