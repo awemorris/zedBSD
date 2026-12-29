@@ -27,6 +27,8 @@
 #ifdef OPENER_VIEW_TEST
 
 #include "view/opener.c"
+#include "net/net.h"
+#include "page/page.h"
 #include "storage/instance.h"
 #include "view/front.h"
 #include "userland/desktop/portable.h"
@@ -63,6 +65,13 @@
 
 /* Room for one response the server builds. */
 #define VIEW_SERVER_REPLY_MAX	512U
+
+/* Room for the request the server reads, and for the query of a /coop request. */
+#define VIEW_SERVER_REQUEST_MAX	2048U
+#define VIEW_SERVER_QUERY_MAX	256U
+
+/* Most pages one case of the policy checks shows in turn. */
+#define VIEW_COOP_PAGES_MAX	3U
 
 /* Maximum wait for one navigation, stop, 204, or PDF step, in milliseconds. */
 #define VIEW_STEP_TIMEOUT_MS	8000LL
@@ -107,6 +116,9 @@ struct test_server {
 	char self_page[VIEW_SERVER_REPLY_MAX];
 	char slow_js[VIEW_SERVER_REPLY_MAX];
 	char held_css[VIEW_SERVER_REPLY_MAX];
+	/* The /coop requests with r=A that came, and the 304 answers given. */
+	int coop_asked;
+	int coop_not_modified;
 };
 
 /* What the window registry holds of one row, read under its lock. */
@@ -118,6 +130,19 @@ struct test_view_row {
 	size_t posts;
 	void *context;
 	uint64_t number;
+	uint64_t group;
+	uint64_t creator;
+};
+
+/*
+ * One case of the policy checks: the pages the second window shows one after
+ * another, and whether the last of them keeps the window's number and group
+ * ('K') or parts it from the first window ('C').
+ */
+struct test_coop_case {
+	const char *name;
+	const char *pages[VIEW_COOP_PAGES_MAX];
+	char expect;
 };
 
 /* The payloads made and released by the scenarios that move pages. */
@@ -153,6 +178,18 @@ static int test_view_go_commit(struct browser_view **views, struct test_view_pro
 static void test_view_moved(struct view_openers *openers, int passed, const char *name);
 static void test_view_held_page(struct view_openers *openers, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *page);
 static void test_view_moves(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port);
+static int test_view_make_fetching(struct browser_instance *instance, struct test_view_probe *probe, struct browser_view **view, int fetch);
+static void test_policy_header(const char *name, const char *headers, int secure, enum page_opener_policy expect);
+static void test_policy_hop(const char *name, const char *headers, int expect);
+static void test_policy_secure(const char *address, int expect);
+static void test_policy_headers(void);
+static void test_server_coop(struct test_server *server, int client, const char *request);
+static int test_coop_step(struct view_openers *openers, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *page);
+static void test_coop_judge(struct view_openers *openers, const char *name, char expect, const struct test_view_row *before, int shown);
+static void test_coop_cases(struct view_openers *openers, struct browser_view **views, struct test_view_probe *probes, unsigned short port);
+static void test_coop_blank(struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes, unsigned short port, const char *name, const char *last, char expect);
+static void test_coop_at_once(struct browser_instance *instance, unsigned short port);
+static void test_view_policies(struct test_server *server, struct browser_instance *instance, struct browser_view **views, struct test_view_probe *probes);
 
 /* Counts active rows in the instance's window registry under its lock (test-only static helper). */
 static size_t
@@ -265,6 +302,20 @@ test_view_make(
 	struct test_view_probe *probe,
 	struct browser_view **view)
 {
+	int error;
+
+	error = test_view_make_fetching(instance, probe, view, BROWSER_FETCH_BACKGROUND);
+	return error;
+}
+
+/* Makes an own-thread view of the instance that fetches its pages as fetch says. */
+static int
+test_view_make_fetching(
+	struct browser_instance *instance,
+	struct test_view_probe *probe,
+	struct browser_view **view,
+	int fetch)
+{
 	static const struct browser_fonts fonts = {
 		"userland/desktop/fonts/mahora/Mahora-Regular.ttf",
 		"userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",
@@ -288,7 +339,7 @@ test_view_make(
 	options.stack_base = PORTABLE_FRAME_ADDRESS();
 	options.width = 480U;
 	options.height = 360U;
-	options.fetch = BROWSER_FETCH_BACKGROUND;
+	options.fetch = (enum browser_fetch)fetch;
 	options.wake = test_view_wake;
 	options.threading = BROWSER_THREADING_OWN;
 	return browser_view_create(&options, view);
@@ -382,6 +433,8 @@ test_view_row_at(
 		row->posts = window->post_count;
 		row->context = window->context;
 		row->number = window->number;
+		row->group = window->group;
+		row->creator = window->creator;
 	}
 
 	wb_mutex_unlock(&openers->lock);
@@ -791,6 +844,505 @@ test_view_moves(
 	    portable_atomic_load(&test_view_made, PORTABLE_RELAXED), portable_atomic_load(&test_view_freed, PORTABLE_RELAXED));
 }
 
+/* Answers /coop: the document, or a redirect on the way to it, as the query says. */
+static void
+test_server_coop(
+	struct test_server *server,
+	int client,
+	const char *request)
+{
+	static const char *const policies[] = {
+		"",
+		"Cross-Origin-Opener-Policy: same-origin\r\n",
+		"Cross-Origin-Opener-Policy: same-origin-allow-popups\r\n",
+		"Cross-Origin-Opener-Policy: noopener-allow-popups\r\n"
+	};
+	static const char body[] = "<!DOCTYPE html><title>C</title><p>coop</p>";
+	char query[VIEW_SERVER_QUERY_MAX];
+	char reply[1024];
+	const char *at;
+	const char *found;
+	char serial[32];
+	size_t length;
+	int policy;
+	int hops;
+	int hop_policy;
+	int missing;
+	int cached;
+	int tagged;
+	int sandboxed;
+	int matches;
+
+	/* The query, with a mark before its first name so that every name has one. */
+	at = request + 10;
+	length = strcspn(at, " ");
+	snprintf(query, sizeof(query), "&%.*s", (int)length, at);
+
+	/* The document's policy, the redirects left, and the one of them that carries a policy. */
+	found = strstr(query, "&v=");
+	policy = found == NULL ? 0 : atoi(found + 3);
+	found = strstr(query, "&h=");
+	hops = found == NULL ? 0 : atoi(found + 3);
+	found = strstr(query, "&p=");
+	hop_policy = found == NULL ? 0 : atoi(found + 3);
+
+	/* What else the document is: a 404, kept by the cache, tagged, sandboxed. */
+	missing = strstr(query, "&t=404") != NULL;
+	cached = strstr(query, "&c=1") != NULL;
+	tagged = strstr(query, "&e=1") != NULL;
+	sandboxed = strstr(query, "&s=1") != NULL;
+
+	/* The serial of the request; the one of the cached document is counted. */
+	serial[0] = '\0';
+	found = strstr(query, "&r=");
+	if (found != NULL)
+		snprintf(serial, sizeof(serial), "%.*s", (int)strcspn(found + 3, "&"), found + 3);
+	matches = strcmp(serial, "A");
+	if (matches == 0)
+		portable_atomic_fetch_add(&server->coop_asked, 1, PORTABLE_RELAXED);
+
+	/* A redirect to the same page with one hop fewer; the chosen hop has a policy. */
+	if (hops > 0) {
+		snprintf(reply, sizeof(reply),
+		    "HTTP/1.1 302 Found\r\nLocation: /coop?v=%d&h=%d&p=%d%s%s%s%s&r=%s\r\n%sContent-Length: 0\r\nConnection: close\r\n\r\n",
+		    policy, hops - 1, hop_policy, missing ? "&t=404" : "", cached ? "&c=1" : "", tagged ? "&e=1" : "",
+		    sandboxed ? "&s=1" : "", serial, hops == hop_policy ? policies[1] : "");
+		test_server_write_all(client, reply, strlen(reply));
+		close(client);
+		return;
+	}
+
+	/* A tagged document asked again with its tag has not changed. */
+	if (tagged && strstr(request, "If-None-Match") != NULL) {
+		portable_atomic_fetch_add(&server->coop_not_modified, 1, PORTABLE_RELAXED);
+		snprintf(reply, sizeof(reply), "HTTP/1.1 304 Not Modified\r\nETag: \"x\"\r\nConnection: close\r\n\r\n");
+		test_server_write_all(client, reply, strlen(reply));
+		close(client);
+		return;
+	}
+
+	/* The document. */
+	snprintf(reply, sizeof(reply),
+	    "HTTP/1.1 %s\r\nContent-Type: text/html\r\nCache-Control: %s\r\n%s%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+	    missing ? "404 Not Found" : "200 OK", cached ? "max-age=60" : "no-cache", tagged ? "ETag: \"x\"\r\n" : "",
+	    sandboxed ? "Content-Security-Policy: sandbox allow-scripts\r\n" : "", policies[policy & 3], strlen(body), body);
+	test_server_write_all(client, reply, strlen(reply));
+	close(client);
+}
+
+/* Checks the policy one response's header lines give. */
+static void
+test_policy_header(
+	const char *name,
+	const char *headers,
+	int secure,
+	enum page_opener_policy expect)
+{
+	enum page_opener_policy policy;
+
+	policy = page_policy_opener(headers, strlen(headers), secure);
+	test_view_check(policy == expect, name, "policy=%d expected=%d", (int)policy, (int)expect);
+}
+
+/* Checks whether a redirect response's header lines count as having a policy. */
+static void
+test_policy_hop(
+	const char *name,
+	const char *headers,
+	int expect)
+{
+	int present;
+
+	present = net_http_opener_policy_present(headers, strlen(headers));
+	test_view_check(present == expect, name, "present=%d expected=%d", present, expect);
+}
+
+/* Checks whether an address is one of a secure context. */
+static void
+test_policy_secure(
+	const char *address,
+	int expect)
+{
+	struct net_url url;
+	char name[128];
+	int trustworthy;
+	int error;
+
+	memset(&url, 0, sizeof(url));
+	trustworthy = -1;
+	error = net_url_parse(address, strlen(address), NULL, &url);
+	if (error == 0) {
+		trustworthy = page_url_trustworthy(&url);
+		net_url_release(&url);
+	}
+	snprintf(name, sizeof(name), "policy: secure context of %s", address);
+	test_view_check(trustworthy == expect, name, "trustworthy=%d expected=%d", trustworthy, expect);
+}
+
+/* Checks the reading of the header, of redirect responses, and of secure addresses. */
+static void
+test_policy_headers(void)
+{
+	/* The three values. */
+	test_policy_header("policy: same-origin", "Cross-Origin-Opener-Policy: same-origin\n", 1, PAGE_OPENER_SAME_ORIGIN);
+	test_policy_header("policy: same-origin-allow-popups", "cross-origin-opener-policy: same-origin-allow-popups\n", 1,
+	    PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS);
+	test_policy_header("policy: noopener-allow-popups", "cross-origin-opener-policy: noopener-allow-popups\n", 1,
+	    PAGE_OPENER_NOOPENER_ALLOW_POPUPS);
+
+	/* Parameters are left off. */
+	test_policy_header("policy: a parameter is left off", "cross-origin-opener-policy: same-origin; report-to=\"x\"\n", 1,
+	    PAGE_OPENER_SAME_ORIGIN);
+
+	/* No header, an empty one, unsafe-none, and an unknown word. */
+	test_policy_header("policy: no header", "content-type: text/html\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: an empty value", "cross-origin-opener-policy: \n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: unsafe-none", "cross-origin-opener-policy: unsafe-none\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: an unknown word", "cross-origin-opener-policy: bogus\n", 1, PAGE_OPENER_NONE);
+
+	/* Forms that are not the value. */
+	test_policy_header("policy: capital letters", "cross-origin-opener-policy: Same-Origin\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: a quoted value", "cross-origin-opener-policy: \"same-origin\"\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: a list", "cross-origin-opener-policy: same-origin, same-origin\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: a blank before the semicolon", "cross-origin-opener-policy: same-origin ;x\n", 1, PAGE_OPENER_NONE);
+
+	/* Two header lines, and a response that is not from a secure context. */
+	test_policy_header("policy: two header lines",
+	    "cross-origin-opener-policy: same-origin\ncross-origin-opener-policy: same-origin\n", 1, PAGE_OPENER_NONE);
+	test_policy_header("policy: not a secure context", "cross-origin-opener-policy: same-origin\n", 0, PAGE_OPENER_NONE);
+
+	/* Which addresses are secure. */
+	test_policy_secure("http://example.test/", 0);
+	test_policy_secure("http://localhost/", 1);
+	test_policy_secure("http://127.0.0.1/", 1);
+	test_policy_secure("https://example.test/", 1);
+
+	/* Which redirect responses count as having a policy. */
+	test_policy_hop("policy: a hop without the header", "content-type: text/html\n", 0);
+	test_policy_hop("policy: a hop with unsafe-none", "Cross-Origin-Opener-Policy: unsafe-none\n", 0);
+	test_policy_hop("policy: a hop with same-origin", "cross-origin-opener-policy: same-origin\n", 1);
+	test_policy_hop("policy: a hop with an unknown value", "cross-origin-opener-policy: x\n", 1);
+	test_policy_hop("policy: a hop with two header lines",
+	    "cross-origin-opener-policy: unsafe-none\ncross-origin-opener-policy: unsafe-none\n", 1);
+	test_policy_hop("policy: a hop with a report-only header",
+	    "Cross-Origin-Opener-Policy-Report-Only: same-origin\n", 0);
+}
+
+/* Shows one page of a case in the second window and waits until it may be delivered to; 0 if it did not come. */
+static int
+test_coop_step(
+	struct view_openers *openers,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port,
+	const char *page)
+{
+	static unsigned round;
+	char url[512];
+	char folder[256];
+	const char *found;
+	size_t used;
+	unsigned committed;
+	unsigned stopped;
+	unsigned failed;
+	int ends_without_page;
+	int shown;
+	int error;
+
+	committed = probes[1].committed;
+	stopped = probes[1].stopped;
+	failed = probes[1].failed;
+	ends_without_page = strcmp(page, "204") == 0 || strcmp(page, "bad.pdf") == 0;
+
+	/* The address: back in history, a local file, a document about itself, or a page of the server. */
+	if (strcmp(page, "back") == 0) {
+		error = browser_view_go(views[1], -1);
+	} else {
+		if (strcmp(page, "local") == 0) {
+			if (getcwd(folder, sizeof(folder)) == NULL)
+				return 0;
+			snprintf(url, sizeof(url), "%s/build/tmp/browser-opener-host-test/local.html", folder);
+		} else if (strncmp(page, "about:", 6U) == 0) {
+			snprintf(url, sizeof(url), "%s", page);
+		} else {
+			found = page;
+			if (strncmp(page, "@localhost/", 11U) == 0)
+				found = page + 11;
+			round++;
+			snprintf(url, sizeof(url), "http://%s:%u/%s", found != page ? "localhost" : "127.0.0.1", (unsigned)port, found);
+			if (strstr(found, "coop?") != NULL && strstr(found, "&r=") == NULL) {
+				used = strlen(url);
+				snprintf(url + used, sizeof(url) - used, "&r=%u", round);
+			}
+		}
+		error = browser_view_load(views[1], url);
+	}
+	if (error != 0)
+		return 0;
+
+	/* A page that is shown is waited for by its commit; one that shows nothing by the end of its load. */
+	if (ends_without_page)
+		shown = test_view_wait_load_end(views[1], &probes[1], stopped, failed, committed, views[0]);
+	else
+		shown = test_view_wait_committed(views[1], &probes[1], committed + 1U, views[0]);
+	if (!shown)
+		return 0;
+
+	/* The view thread tells the registry a little later. */
+	shown = test_view_wait_held(openers, views, 0);
+	test_view_pump_ms(views[0], views[1], 60);
+	return shown;
+}
+
+/* Compares the second window's row now with the one before the last page. */
+static void
+test_coop_judge(
+	struct view_openers *openers,
+	const char *name,
+	char expect,
+	const struct test_view_row *before,
+	int shown)
+{
+	struct test_view_row from;
+	struct test_view_row after;
+	struct opener_parcel parcel;
+	char label[160];
+	int error;
+	int passed;
+
+	test_view_row_at(openers, 0U, &from);
+	test_view_row_at(openers, 1U, &after);
+
+	/* A parted window has a new number and group, and the first window cannot reach the old number. */
+	error = 0;
+	if (expect == 'C') {
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.bytes = 8U;
+		parcel.payload = malloc(8U);
+		parcel.release = test_view_release;
+		portable_atomic_fetch_add(&test_view_made, 1, PORTABLE_RELAXED);
+		error = opener_post(openers, from.context, before->number, &parcel);
+		passed = shown && after.number != before->number && after.group != before->group && error == ENOENT;
+	} else {
+		passed = shown && after.number == before->number && after.group == before->group;
+	}
+
+	snprintf(label, sizeof(label), "coop: %s", name);
+	test_view_check(passed && after.held == 0, label, "expect=%c number=%llu,%llu group=%llu,%llu held=%d post=%d",
+	    expect, (unsigned long long)before->number, (unsigned long long)after.number,
+	    (unsigned long long)before->group, (unsigned long long)after.group, after.held, error);
+}
+
+/* Runs every case in turn, each from a page without a policy shown to a window of the first one's group. */
+static void
+test_coop_cases(
+	struct view_openers *openers,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port)
+{
+	static const struct test_coop_case cases[] = {
+		{ "a document without a policy keeps the window", { "coop?v=0" }, 'K' },
+		{ "same-origin parts a window without it", { "coop?v=1" }, 'C' },
+		{ "same-origin after same-origin keeps", { "coop?v=1", "coop?v=1" }, 'K' },
+		{ "same-origin from another origin parts", { "coop?v=1", "@localhost/coop?v=1" }, 'C' },
+		{ "no policy after same-origin parts", { "coop?v=1", "coop?v=0" }, 'C' },
+		{ "same-origin-allow-popups after itself keeps", { "coop?v=2", "coop?v=2" }, 'K' },
+		{ "noopener-allow-popups after itself keeps", { "coop?v=3", "coop?v=3" }, 'K' },
+		{ "a redirect without a policy keeps", { "coop?v=0&h=1" }, 'K' },
+		{ "three redirects without a policy keep", { "coop?v=0&h=3" }, 'K' },
+		{ "a redirect with a policy parts", { "coop?v=0&h=1&p=1" }, 'C' },
+		{ "a policy on the first of three redirects parts", { "coop?v=0&h=3&p=3" }, 'C' },
+		{ "a policy on the second of three redirects parts", { "coop?v=0&h=3&p=2" }, 'C' },
+		{ "a policy on the last of three redirects parts", { "coop?v=0&h=3&p=1" }, 'C' },
+		{ "a redirect after same-origin-allow-popups parts", { "coop?v=2", "coop?v=2&h=1" }, 'C' },
+		{ "a 404 without a policy keeps", { "coop?v=0&t=404" }, 'K' },
+		{ "a 404 with same-origin parts", { "coop?v=1&t=404" }, 'C' },
+		{ "a 404 with same-origin after one keeps", { "coop?v=1&t=404", "coop?v=1&t=404" }, 'K' },
+		{ "a redirect to a 404 without a policy keeps", { "coop?v=0&h=1&t=404" }, 'K' },
+		{ "a redirect with a policy to a 404 parts", { "coop?v=0&h=1&p=1&t=404" }, 'C' },
+		{ "a document the cache answers keeps its policy", { "coop?v=1&c=1&r=A", "coop?v=0", "coop?v=1&c=1&r=A" }, 'C' },
+		{ "a revalidated document keeps its policy", { "coop?v=1&e=1&r=B", "coop?v=1&e=1&r=B" }, 'K' },
+		{ "going back to a page of the same policy keeps", { "coop?v=1", "coop?v=1&r=C", "back" }, 'K' },
+		{ "going back to a page of a policy parts", { "coop?v=1", "coop?v=0", "back" }, 'C' },
+		{ "a sandboxed document of the same policy parts", { "coop?v=1&s=1", "coop?v=1&s=1" }, 'C' },
+		{ "a 204 keeps", { "coop?v=1", "204" }, 'K' },
+		{ "a type with no viewer keeps", { "coop?v=1", "bad.pdf" }, 'K' },
+		{ "a local file keeps a window without a policy", { "coop?v=0", "local" }, 'K' },
+		{ "a local file parts after same-origin", { "coop?v=1", "local" }, 'C' }
+	};
+	struct test_view_row before;
+	const struct test_coop_case *one;
+	unsigned which;
+	unsigned step;
+	unsigned count;
+	int shown;
+
+	for (which = 0U; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		one = &cases[which];
+		count = 1U;
+		while (count < VIEW_COOP_PAGES_MAX && one->pages[count] != NULL)
+			count++;
+
+		/* A page without a policy, then the two windows are put back into one group. */
+		shown = test_coop_step(openers, views, probes, port, "coop?v=0");
+		test_view_one_group(openers);
+
+		/* The pages before the last, then the row as it is before the last one. */
+		for (step = 0U; step + 1U < count; step++)
+			shown = test_coop_step(openers, views, probes, port, one->pages[step]) && shown;
+		test_view_row_at(openers, 1U, &before);
+		shown = test_coop_step(openers, views, probes, port, one->pages[count - 1U]) && shown;
+		test_coop_judge(openers, one->name, one->expect, &before, shown);
+	}
+}
+
+/*
+ * A new window that joined the first one's: its about:blank and then a last
+ * page, judged against what the first window shows.
+ */
+static void
+test_coop_blank(
+	struct browser_instance *instance,
+	struct browser_view **views,
+	struct test_view_probe *probes,
+	unsigned short port,
+	const char *name,
+	const char *last,
+	char expect)
+{
+	struct view_openers *openers;
+	struct test_view_row before;
+	struct test_view_row blanked;
+	struct opener_window *first;
+	struct opener_window *joined;
+	char url[128];
+	char label[160];
+	unsigned committed;
+	int shown;
+	int error;
+
+	openers = instance->openers;
+
+	/* The first window shows a page with the policy. */
+	committed = probes[0].committed;
+	snprintf(url, sizeof(url), "http://127.0.0.1:%u/coop?v=1&r=%s", (unsigned)port, name);
+	error = browser_view_load(views[0], url);
+	shown = error == 0 && test_view_wait_committed(views[0], &probes[0], committed + 1U, views[1]);
+	test_view_pump_ms(views[0], views[1], 100);
+
+	/* A new second window, given what a window the first one opened is given. */
+	browser_view_destroy(views[1]);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	shown = shown && error == 0;
+	wb_mutex_lock(&openers->lock);
+
+	first = wb_vector_at(&openers->windows, 0U);
+	joined = wb_vector_at(&openers->windows, 1U);
+	joined->creator = first->number;
+	joined->opener = first->number;
+	joined->group = first->group;
+	joined->shown = first->shown;
+
+	wb_mutex_unlock(&openers->lock);
+	test_view_row_at(openers, 1U, &before);
+
+	/* about:blank is not judged; the last page is. */
+	shown = test_coop_step(openers, views, probes, port, "about:blank") && shown;
+	test_view_row_at(openers, 1U, &blanked);
+	snprintf(label, sizeof(label), "coop: about:blank of a joined window keeps it (%s)", name);
+	test_view_check(shown && blanked.number == before.number && blanked.group == before.group, label,
+	    "number=%llu,%llu group=%llu,%llu", (unsigned long long)before.number, (unsigned long long)blanked.number,
+	    (unsigned long long)before.group, (unsigned long long)blanked.group);
+	shown = test_coop_step(openers, views, probes, port, last) && shown;
+	test_coop_judge(openers, name, expect, &blanked, shown);
+}
+
+/* A view that reads every page at once cannot see a response's headers, so its first web page parts it. */
+static void
+test_coop_at_once(
+	struct browser_instance *instance,
+	unsigned short port)
+{
+	struct view_openers *openers;
+	struct test_view_probe probe;
+	struct test_view_row made;
+	struct test_view_row shown_row;
+	struct browser_view *view;
+	char url[128];
+	size_t index;
+	int shown;
+	int error;
+
+	openers = instance->openers;
+	error = test_view_make_fetching(instance, &probe, &view, BROWSER_FETCH_AT_ONCE);
+	test_view_check(error == 0, "coop: make a view that reads at once", "error=%d", error);
+	if (error != 0)
+		return;
+	index = test_view_openers_count(openers) - 1U;
+	test_view_row_at(openers, index, &made);
+
+	/* The page shows in the call or soon after it. */
+	snprintf(url, sizeof(url), "http://127.0.0.1:%u/coop?v=0&r=D", (unsigned)port);
+	error = browser_view_load(view, url);
+	shown = error == 0 && test_view_wait_committed(view, &probe, 1U, NULL);
+	test_view_pump_ms(view, NULL, 100);
+	test_view_row_at(openers, index, &shown_row);
+	test_view_check(shown && shown_row.number != made.number && shown_row.group != made.group,
+	    "coop: a web page read at once parts the window", "number=%llu,%llu group=%llu,%llu",
+	    (unsigned long long)made.number, (unsigned long long)shown_row.number,
+	    (unsigned long long)made.group, (unsigned long long)shown_row.group);
+	browser_view_destroy(view);
+}
+
+/* Checks the header's reading, then moves windows through pages whose policies part them or keep them. */
+static void
+test_view_policies(
+	struct test_server *server,
+	struct browser_instance *instance,
+	struct browser_view **views,
+	struct test_view_probe *probes)
+{
+	struct view_openers *openers;
+	FILE *local;
+	int asked;
+	int not_modified;
+	int error;
+
+	test_policy_headers();
+
+	/* A local file, for the cases that load one. */
+	local = fopen("build/tmp/browser-opener-host-test/local.html", "w");
+	test_view_check(local != NULL, "coop: write the local file", "errno=%d", errno);
+	if (local != NULL) {
+		fputs("<!DOCTYPE html><title>L</title><p>local</p>\n", local);
+		fclose(local);
+	}
+
+	openers = instance->openers;
+	error = test_view_make(instance, &probes[0], &views[0]);
+	test_view_check(error == 0, "coop: create view 0", "error=%d", error);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	test_view_check(error == 0, "coop: create view 1", "error=%d", error);
+
+	test_coop_cases(openers, views, probes, server->port);
+
+	/* The cached document was asked for once, and the tagged one was answered once with its tag. */
+	asked = portable_atomic_load(&server->coop_asked, PORTABLE_RELAXED);
+	test_view_check(asked == 1, "coop: the cached document is asked for once", "asked=%d", asked);
+	not_modified = portable_atomic_load(&server->coop_not_modified, PORTABLE_RELAXED);
+	test_view_check(not_modified == 1, "coop: the tagged document is revalidated once", "not_modified=%d", not_modified);
+
+	test_coop_blank(instance, views, probes, server->port, "kept-by-same-origin", "coop?v=1", 'K');
+	test_coop_blank(instance, views, probes, server->port, "parted-by-no-policy", "coop?v=0", 'C');
+	test_coop_at_once(instance, server->port);
+
+	browser_view_destroy(views[0]);
+	browser_view_destroy(views[1]);
+	test_view_check(test_view_openers_count(openers) == 0U, "coop: windows closed with no row left", "rows=%zu",
+	    test_view_openers_count(openers));
+}
+
 /* Writes a complete HTTP response to a connected socket and ignores peer reset. */
 static void
 test_server_write_all(
@@ -833,7 +1385,7 @@ test_server_handle(
 	static const char resp_bad_pdf[] =
 		"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
 		"%PDF-1.4\nBROKEN-CONTENT\n";
-	char request[1024];
+	char request[VIEW_SERVER_REQUEST_MAX];
 	const char *reply;
 	size_t length;
 	ssize_t got;
@@ -846,6 +1398,12 @@ test_server_handle(
 		return;
 	}
 	request[got] = '\0';
+
+	/* The pages of the policy checks are built from their query. */
+	if (strncmp(request, "GET /coop?", 10U) == 0) {
+		test_server_coop(server, client, request);
+		return;
+	}
 
 	/* Selects the canned response matching the requested path, and how long it waits. */
 	delay_ms = 0LL;
@@ -1069,6 +1627,9 @@ main(
 
 	/* The loads that change what a window's row may be delivered to, on two windows of their own. */
 	test_view_moves(instance, views, probes, server.port);
+
+	/* The policies of the pages two windows show, and the numbers and groups they keep or lose. */
+	test_view_policies(&server, instance, views, probes);
 
 	/* Creates two own-thread views in the same instance. */
 	error = test_view_make(instance, &probes[0], &views[0]);
@@ -1439,6 +2000,12 @@ static size_t test_openers_total_bytes(struct view_openers *openers);
 static void test_internal_closing_and_group_filter(void);
 static size_t test_openers_post_volume(struct view_openers *openers, const struct test_view_ctx *view, size_t *count);
 static void test_internal_navigation_bytes(void);
+static void test_arrival_fill(struct opener_arrival *arrival, enum opener_policy policy, const char *origin);
+static void test_openers_row(struct view_openers *openers, const struct test_view_ctx *view, struct opener_window *row);
+static void test_policy_pair(struct view_openers **openers, struct test_view_ctx *parent, struct test_view_ctx *child, const struct opener_arrival *first, uint64_t *number);
+static void test_policy_end(struct view_openers *openers, struct test_view_ctx *parent, struct test_view_ctx *child);
+static void test_internal_policy_matrix(void);
+static void test_internal_policy_cases(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -1536,6 +2103,12 @@ main(
 
 	/* Runs the checks of the bytes a remembered navigation holds against the instance limit. */
 	test_internal_navigation_bytes();
+
+	/* Runs every pair of policies against the table of which windows stay together. */
+	test_internal_policy_matrix();
+
+	/* Runs the checks of what parting a window from its group does to its queues and limits. */
+	test_internal_policy_cases();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
 	test_reservation_and_drop();
@@ -1675,7 +2248,7 @@ test_reservation_and_drop(void)
 	test_check(error == EAGAIN && num_child == 0U, "reserve: held parent returns EAGAIN", "error=%d", error);
 
 	/* Publishes and shows the parent document so it may reserve children. */
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	error = opener_reserve(openers, &parent, &num_child);
 	test_check(error == EAGAIN, "reserve: published-not-shown parent returns EAGAIN", "error=%d", error);
 	opener_shown(openers, &parent);
@@ -1686,7 +2259,7 @@ test_reservation_and_drop(void)
 	error = opener_enter(openers, num_child, test_fake_ring, &child);
 	test_check(error == 0, "reserve: child claims reservation", "error=%d", error);
 	opener_drop(openers, num_child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 
 	/* Verifies parent and child share a group after drop-on-claimed. */
@@ -1719,7 +2292,7 @@ test_reservation_and_drop(void)
 	/* Entering with a dropped number creates a new row in a fresh group (unreachable by parent). */
 	error = opener_enter(openers, num_dropped, test_fake_ring, &orphan);
 	test_check(error == 0, "reserve: enter with dropped number succeeds as new row", "error=%d", error);
-	opener_publish(openers, &orphan);
+	opener_publish(openers, &orphan, NULL);
 	opener_shown(openers, &orphan);
 	test_token_init(&token_c, 103, 1);
 	parcel = test_make_parcel(&token_c, 8U);
@@ -1769,19 +2342,19 @@ test_isolation_and_closed(void)
 	test_release_probe = openers;
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &win_a);
-	opener_publish(openers, &win_a);
+	opener_publish(openers, &win_a, NULL);
 	opener_shown(openers, &win_a);
 	(void)opener_reserve(openers, &win_a, &num_ca);
 	(void)opener_enter(openers, num_ca, test_fake_ring, &child_a);
-	opener_publish(openers, &child_a);
+	opener_publish(openers, &child_a, NULL);
 	opener_shown(openers, &child_a);
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &win_b);
-	opener_publish(openers, &win_b);
+	opener_publish(openers, &win_b, NULL);
 	opener_shown(openers, &win_b);
 	(void)opener_reserve(openers, &win_b, &num_cb);
 	(void)opener_enter(openers, num_cb, test_fake_ring, &child_b);
-	opener_publish(openers, &child_b);
+	opener_publish(openers, &child_b, NULL);
 	opener_shown(openers, &child_b);
 
 	for (i = 0U; i < 8U; i++)
@@ -1860,11 +2433,11 @@ test_sender_leave_delivery(void)
 	test_release_probe = openers;
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 	(void)opener_enter(openers, num_child, test_fake_ring, &child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 
 	/* Parent sends one probe post so child learns parent's window number. */
@@ -1932,7 +2505,7 @@ test_state_matrix(void)
 		test_token_init(&t[i], (int)(400U + i), 1);
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 
@@ -1965,7 +2538,7 @@ test_state_matrix(void)
 	    "state: send in OPENING replaces RESERVED nav without ring", "error=%d rel2=%d rings=%d", error, t[2].releases, child.ring_count);
 
 	/* 3. OPENING -> publish (LIVE, held=1) -> lost(page_left=0): posts dropped, nav kept, reverts to OPENING. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	parcel = test_make_parcel(&t[5], 10U);
 	error = opener_post(openers, &parent, num_child, &parcel);
 	test_check(error == 0 && t[5].releases == 0 && child.ring_count == 0, "state: post accepted while LIVE+held without ring", "error=%d rings=%d", error, child.ring_count);
@@ -1982,7 +2555,7 @@ test_state_matrix(void)
 	test_check(error == ENOENT && t[6].releases == 1, "state: lost(no page) reverted LIVE to OPENING", "error=%d rel=%d", error, t[6].releases);
 
 	/* 4. OPENING -> publish -> post + send (latest wins) -> shown: rings once, takes latest nav then posts in FIFO order. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	parcel = test_make_parcel(&t[7], 10U);
 	error = opener_post(openers, &parent, num_child, &parcel);
 	test_check(error == 0, "state: post 1 after second publish", "error=%d", error);
@@ -2018,7 +2591,7 @@ test_state_matrix(void)
 	(void)opener_send(openers, &parent, num_child, &parcel);
 	test_check(child.ring_count == 3, "state: LIVE+shown post and send each ring", "rings=%d", child.ring_count);
 
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	test_check(t[10].releases == 1 && t[11].releases == 0, "state: publish drops doc1 post and keeps nav", "rel10=%d rel11=%d", t[10].releases, t[11].releases);
 
 	/* 6. LIVE(held) -> post for doc2 -> lost(page_left=1): doc2 post dropped, nav kept, held=0, rings because nav exists. */
@@ -2035,7 +2608,7 @@ test_state_matrix(void)
 	out.release(out.payload);
 
 	/* 7. LIVE(shown) empty queue -> publish -> lost(page_left=1) does NOT ring when nothing is queued. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_lost(openers, &child, 1);
 	test_check(child.ring_count == 4, "state: lost(page_left) with empty queue does not ring", "rings=%d", child.ring_count);
 
@@ -2047,7 +2620,7 @@ test_state_matrix(void)
 	test_check(took == 1 && out.payload == &t[13], "state: take post after lost(page_left)", "took=%d", took);
 	out.release(out.payload);
 
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 	test_check(child.ring_count == 5, "state: shown with empty queue does not ring", "rings=%d", child.ring_count);
 
@@ -2096,7 +2669,7 @@ test_limits(void)
 
 	for (i = 0U; i < 33U; i++) {
 		(void)opener_enter(openers, 0U, test_fake_ring, &parents[i]);
-		opener_publish(openers, &parents[i]);
+		opener_publish(openers, &parents[i], NULL);
 		opener_shown(openers, &parents[i]);
 	}
 
@@ -2121,7 +2694,7 @@ test_limits(void)
 	test_check(error == 0 && reserved[1][0] != 0U, "limits: parent 1 can reserve while parent 0 is at cap", "error=%d", error);
 
 	/* Publishing child 0 to LIVE frees one slot for parent 0; lost(0) puts it back in OPENING. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	error = opener_reserve(openers, &parents[0], &extra);
 	test_check(error == 0, "limits: LIVE child frees creator waiting slot", "error=%d", error);
 	opener_drop(openers, extra);
@@ -2159,11 +2732,11 @@ test_limits(void)
 		for (j = 0U; j < OPENER_WAITING_PER_CREATOR; j++)
 			opener_drop(openers, reserved[i][j]);
 	}
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 	for (j = 1U; j < 5U; j++) {
 		(void)opener_enter(openers, reserved[0][j], test_fake_ring, &children[j]);
-		opener_publish(openers, &children[j]);
+		opener_publish(openers, &children[j], NULL);
 		opener_shown(openers, &children[j]);
 	}
 	for (j = 5U; j < OPENER_WAITING_PER_CREATOR; j++)
@@ -2193,7 +2766,7 @@ test_limits(void)
 	test_check(error == 0, "limits: post succeeds after taking one", "error=%d", error);
 
 	/* Drains child 0 via publish+shown so byte tests start from empty queues. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 
 	/* 4. Per-row byte limit (64 MiB) and empty-queue 256 MiB single-post rule. */
@@ -2213,7 +2786,7 @@ test_limits(void)
 	test_check(error == ENOBUFS && tokens[2].releases == 1, "limits: 64 MiB + 1 B returns ENOBUFS", "error=%d rel=%d", error, tokens[2].releases);
 
 	/* Clears child 0 and tests an empty queue accepting a single 256 MiB post. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 	test_check(tokens[0].releases == 1 && tokens[1].releases == 1, "limits: publish frees 64 MiB posts", "rel=%d,%d", tokens[0].releases, tokens[1].releases);
 
@@ -2309,15 +2882,15 @@ test_release_all_paths(void)
 
 	/* Enters parent and two live children. */
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_a);
 	(void)opener_reserve(openers, &parent, &num_b);
 	(void)opener_enter(openers, num_a, test_fake_ring, &child_a);
-	opener_publish(openers, &child_a);
+	opener_publish(openers, &child_a, NULL);
 	opener_shown(openers, &child_a);
 	(void)opener_enter(openers, num_b, test_fake_ring, &child_b);
-	opener_publish(openers, &child_b);
+	opener_publish(openers, &child_b, NULL);
 	opener_shown(openers, &child_b);
 
 	/* Queues posts and nav on child_a, then calls opener_leave (releases all outside lock). */
@@ -2492,10 +3065,10 @@ test_race_thread(
 		}
 
 		/* Drives a random sequence of publish, shown, lost, reserve, drop, post, send, and take. */
-		opener_publish(shared->openers, ctx);
+		opener_publish(shared->openers, ctx, NULL);
 		if ((test_prng_next(&rng) % 5U) == 0U) {
 			opener_lost(shared->openers, ctx, 0);
-			opener_publish(shared->openers, ctx);
+			opener_publish(shared->openers, ctx, NULL);
 		}
 		opener_shown(shared->openers, ctx);
 
@@ -2540,10 +3113,10 @@ test_race_thread(
 						out.release(out.payload);
 				}
 			} else if (action == 4U) {
-				opener_publish(shared->openers, ctx);
+				opener_publish(shared->openers, ctx, NULL);
 				opener_shown(shared->openers, ctx);
 			} else if (action == 5U) {
-				opener_publish(shared->openers, ctx);
+				opener_publish(shared->openers, ctx, NULL);
 				opener_lost(shared->openers, ctx, 1);
 			} else {
 				target = test_race_pick(shared, &rng);
@@ -2738,13 +3311,13 @@ test_hammer_child(
 			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
 
 		/* A first document, one that is lost before it shows, and another that shows. */
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_shown(shared->openers, window);
 		test_hammer_take(shared, window);
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_lost(shared->openers, window, 1);
 		test_hammer_take(shared, window);
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_shown(shared->openers, window);
 		test_hammer_take(shared, window);
 
@@ -2775,7 +3348,7 @@ test_navigation_concurrency(void)
 	shared.parent.mark = TEST_HAMMER_MARK;
 	error = opener_enter(shared.openers, 0U, test_hammer_ring, &shared.parent);
 	test_check(error == 0, "hammer: parent enter", "error=%d", error);
-	opener_publish(shared.openers, &shared.parent);
+	opener_publish(shared.openers, &shared.parent, NULL);
 	opener_shown(shared.openers, &shared.parent);
 
 	/* The senders first, then the windows. */
@@ -2890,7 +3463,7 @@ test_allocation_failures(void)
 	test_check(test_alloc_injected && error == ENOMEM, "alloc: enter vector growth fails with ENOMEM", "error=%d injected=%d", error, test_alloc_injected);
 
 	/* Existing rows remain intact after growth failure. */
-	opener_publish(openers, &views[0]);
+	opener_publish(openers, &views[0], NULL);
 	opener_shown(openers, &views[0]);
 	error = opener_enter(openers, 0U, test_fake_ring, &views[8]);
 	test_check(error == 0, "alloc: enter growth succeeds on retry", "error=%d", error);
@@ -2901,7 +3474,7 @@ test_allocation_failures(void)
 	memset(numbers, 0, sizeof(numbers));
 	(void)view_openers_create(&openers);
 	(void)opener_enter(openers, 0U, test_fake_ring, &views[0]);
-	opener_publish(openers, &views[0]);
+	opener_publish(openers, &views[0], NULL);
 	opener_shown(openers, &views[0]);
 	for (i = 0U; i < 7U; i++)
 		(void)opener_reserve(openers, &views[0], &numbers[i]);
@@ -2922,7 +3495,7 @@ test_allocation_failures(void)
 	/* 5. opener_post node allocation failure: returns ENOMEM and releases payload outside lock. */
 	test_release_probe = openers;
 	(void)opener_enter(openers, numbers[0], test_fake_ring, &extra_view);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_shown(openers, &extra_view);
 
 	test_token_init(&token, 700, 1);
@@ -2966,9 +3539,9 @@ test_allocation_failures(void)
 	out.release(out.payload);
 
 	test_alloc_arm(0);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_lost(openers, &extra_view, 1);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_shown(openers, &extra_view);
 	opener_drop(openers, numbers[1]);
 	opener_leave(openers, &extra_view);
@@ -3036,11 +3609,11 @@ test_internal_closing_and_group_filter(void)
 	(void)view_openers_create(&openers);
 	test_release_probe = openers;
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 	(void)opener_enter(openers, num_child, test_fake_ring, &child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 	test_check(test_openers_row_count(openers) == 2U, "internal: two rows present", "count=%zu", test_openers_row_count(openers));
 
@@ -3061,7 +3634,7 @@ test_internal_closing_and_group_filter(void)
 	test_check(error == ENOENT && t[1].releases == 1, "internal: send rejected in CLOSING", "error=%d rel=%d", error, t[1].releases);
 
 	/* publish and lost(0) must keep state == OPENER_CLOSING. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	test_check(t[0].releases == 1 && test_openers_total_bytes(openers) == 0U, "internal: publish in CLOSING drops posts", "rel=%d bytes=%zu",
 	    t[0].releases, test_openers_total_bytes(openers));
 	opener_lost(openers, &child, 0);
@@ -3160,12 +3733,12 @@ test_internal_navigation_bytes(void)
 	(void)view_openers_create(&openers);
 	test_release_probe = openers;
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	for (i = 0U; i < 2U; i++) {
 		(void)opener_reserve(openers, &parent, &number[i]);
 		(void)opener_enter(openers, number[i], test_fake_ring, &child[i]);
-		opener_publish(openers, &child[i]);
+		opener_publish(openers, &child[i], NULL);
 		opener_shown(openers, &child[i]);
 	}
 
@@ -3246,6 +3819,354 @@ test_internal_navigation_bytes(void)
 	opener_leave(openers, &parent);
 	test_release_probe = NULL;
 	view_openers_destroy(openers);
+}
+
+/* Fills an arrival with a policy and an origin, reached by no redirect and not about:blank. */
+static void
+test_arrival_fill(
+	struct opener_arrival *arrival,
+	enum opener_policy policy,
+	const char *origin)
+{
+	memset(arrival, 0, sizeof(*arrival));
+	arrival->policy = policy;
+	arrival->origin = origin;
+}
+
+/* Copies one window's row under the registry lock (test-only helper). */
+static void
+test_openers_row(
+	struct view_openers *openers,
+	const struct test_view_ctx *view,
+	struct opener_window *row)
+{
+	const struct opener_window *found;
+
+	wb_mutex_lock(&openers->lock);
+
+	found = opener_row_of(openers, view);
+	*row = *found;
+
+	wb_mutex_unlock(&openers->lock);
+}
+
+/* Makes a registry with a parent showing first and a child that joined the window the parent reserved. */
+static void
+test_policy_pair(
+	struct view_openers **openers,
+	struct test_view_ctx *parent,
+	struct test_view_ctx *child,
+	const struct opener_arrival *first,
+	uint64_t *number)
+{
+	memset(parent, 0, sizeof(*parent));
+	memset(child, 0, sizeof(*child));
+	(void)view_openers_create(openers);
+	(void)opener_enter(*openers, 0U, test_fake_ring, parent);
+	opener_publish(*openers, parent, first);
+	opener_shown(*openers, parent);
+	(void)opener_reserve(*openers, parent, number);
+	(void)opener_enter(*openers, *number, test_fake_ring, child);
+}
+
+/* Takes both windows out of a registry made by test_policy_pair and destroys it. */
+static void
+test_policy_end(
+	struct view_openers *openers,
+	struct test_view_ctx *parent,
+	struct test_view_ctx *child)
+{
+	opener_leave(openers, child);
+	opener_leave(openers, parent);
+	view_openers_destroy(openers);
+}
+
+/*
+ * Publishes every pair of policies, with every origin and redirect, as a
+ * window's first document and as a later one, and compares whether the window
+ * keeps its number and group with the table.  K keeps, C parts; a row of the
+ * table is the earlier policy, a letter of it the arriving one.
+ */
+static void
+test_internal_policy_matrix(void)
+{
+	static const enum opener_policy policies[4] = {
+		OPENER_POLICY_NONE,
+		OPENER_POLICY_SAME_ORIGIN,
+		OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS,
+		OPENER_POLICY_NOOPENER_ALLOW_POPUPS
+	};
+	static const char *const table[7][4] = {
+		{ "KCCC", "CKCC", "KCKC", "KCCC" },	/* first, no redirect, same origin */
+		{ "KCCC", "CCCC", "KCCC", "KCCC" },	/* first, no redirect, another or empty origin */
+		{ "KCCC", "CCCC", "KCCC", "KCCC" },	/* first, redirected */
+		{ "KCCC", "CKCC", "CCKC", "CCCK" },	/* later, no redirect, same origin */
+		{ "KCCC", "CCCC", "CCCC", "CCCC" },	/* later, no redirect, another or empty origin */
+		{ "KCCC", "CCCC", "CCCC", "CCCC" },	/* later, redirected */
+		{ "CCCC", "CCCC", "CCCC", "CCCC" }	/* any, a response on the way had a policy */
+	};
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct opener_window above;
+	struct opener_window before;
+	struct opener_window after;
+	struct opener_arrival earlier;
+	struct opener_arrival arriving;
+	uint64_t number;
+	unsigned cells;
+	unsigned wrong;
+	unsigned prior;
+	unsigned next;
+	unsigned origin;
+	unsigned redirect;
+	unsigned later;
+	unsigned line;
+	int kept;
+	int parted;
+	int passed;
+
+	/* One fresh registry for each combination of the five choices. */
+	cells = 0U;
+	wrong = 0U;
+	for (prior = 0U; prior < 4U; prior++) {
+		for (next = 0U; next < 4U; next++) {
+			for (origin = 0U; origin < 3U; origin++) {
+				for (redirect = 0U; redirect < 3U; redirect++) {
+					for (later = 0U; later < 2U; later++) {
+						/* The same origin, another one, or two empty ones. */
+						test_arrival_fill(&earlier, policies[prior], "https://a");
+						test_arrival_fill(&arriving, policies[next], "https://a");
+						if (origin == 1U) {
+							arriving.origin = "https://b";
+						} else if (origin == 2U) {
+							earlier.origin = NULL;
+							arriving.origin = "";
+						}
+
+						/* No redirect, a redirect, or a redirect through a response with a policy. */
+						if (redirect == 1U) {
+							arriving.redirected = 1;
+						} else if (redirect == 2U) {
+							arriving.redirected = 1;
+							arriving.hop_policy = 1;
+						}
+
+						/* The first document is judged against what the parent showed; a later one against its own. */
+						if (later == 0U) {
+							test_policy_pair(&openers, &parent, &child, &earlier, &number);
+						} else {
+							test_policy_pair(&openers, &parent, &child, NULL, &number);
+							opener_publish(openers, &child, &earlier);
+							opener_shown(openers, &child);
+						}
+						test_openers_row(openers, &parent, &above);
+						test_openers_row(openers, &child, &before);
+						opener_publish(openers, &child, &arriving);
+						test_openers_row(openers, &child, &after);
+
+						/* Kept is the same number and group; parted is a number and a group never used. */
+						kept = 0;
+						if (after.number == before.number && after.group == before.group)
+							kept = 1;
+						parted = 0;
+						if (after.number > before.number && after.number > above.number &&
+						    after.group > before.group && after.group > above.group)
+							parted = 1;
+
+						/* Picks the table's line for this case and compares with its letter. */
+						if (redirect == 2U) {
+							line = 6U;
+						} else if (redirect == 1U) {
+							line = 2U + later * 3U;
+						} else {
+							line = later * 3U;
+							if (origin != 0U)
+								line++;
+						}
+						if (table[line][prior][next] == 'K') {
+							passed = kept;
+						} else {
+							passed = parted;
+						}
+						if (!passed) {
+							printf("wrong cell: later=%u redirect=%u origin=%u prior=%u next=%u kept=%d parted=%d\n",
+							    later, redirect, origin, prior, next, kept, parted);
+							wrong++;
+						}
+						cells++;
+						test_policy_end(openers, &parent, &child);
+					}
+				}
+			}
+		}
+	}
+	test_check(cells == 288U && wrong == 0U, "internal: opener policy matrix", "cells=%u wrong=%u", cells, wrong);
+}
+
+/* Verifies what parting a window does to its queues, its limits and its later documents. */
+static void
+test_internal_policy_cases(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct opener_window above;
+	struct opener_window row;
+	struct opener_window after;
+	struct opener_arrival own;
+	struct opener_arrival same;
+	struct opener_arrival blank;
+	struct test_token t[8];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t number;
+	uint64_t reserved;
+	size_t i;
+	int error;
+	int second;
+	int third;
+	int took;
+	int kept;
+
+	/* The documents used below: a policy of the same origin, and about:blank. */
+	test_arrival_fill(&own, OPENER_POLICY_SAME_ORIGIN, NULL);
+	test_arrival_fill(&same, OPENER_POLICY_SAME_ORIGIN, "https://a");
+	test_arrival_fill(&blank, OPENER_POLICY_NONE, NULL);
+	blank.blank = 1;
+	for (i = 0U; i < 8U; i++)
+		test_token_init(&t[i], (int)(1000U + i), 1);
+
+	/* A parted window gives up its queues, and its old number reaches nobody. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &parent, &above);
+	parcel = test_make_parcel(&t[0], 100U);
+	(void)opener_send(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[1], 100U);
+	(void)opener_post(openers, &parent, number, &parcel);
+	opener_publish(openers, &child, &own);
+	test_check(t[0].releases == 1 && t[1].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "coop: parting releases the navigation and the posts once",
+	    "rel=%d,%d total=%zu", t[0].releases, t[1].releases, test_openers_total_bytes(openers));
+	parcel = test_make_parcel(&t[2], 10U);
+	error = opener_post(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[3], 10U);
+	second = opener_send(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[4], 10U);
+	third = opener_post(openers, &child, above.number, &parcel);
+	test_openers_row(openers, &child, &row);
+	test_check(error == ENOENT && second == ENOENT && third == ENOENT &&
+	    row.creator == 0U && row.opener == 0U && row.made == 1 && row.held == 1,
+	    "coop: a parted window and its former group cannot reach each other",
+	    "post=%d send=%d back=%d creator=%llu opener=%llu made=%d held=%d", error, second, third,
+	    (unsigned long long)row.creator, (unsigned long long)row.opener, row.made, row.held);
+	test_policy_end(openers, &parent, &child);
+
+	/* A parted window no longer counts among the windows its former opener waits for. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	for (i = 1U; i < OPENER_WAITING_PER_CREATOR; i++)
+		(void)opener_reserve(openers, &parent, &reserved);
+	error = opener_reserve(openers, &parent, &reserved);
+	opener_publish(openers, &child, &own);
+	opener_lost(openers, &child, 0);
+	second = opener_reserve(openers, &parent, &reserved);
+	test_check(error == EAGAIN && second == 0, "coop: a parted window is not waited for", "before=%d after=%d", error, second);
+	test_policy_end(openers, &parent, &child);
+
+	/* What a window sent before it parted still arrives. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &parent, &above);
+	parcel = test_make_parcel(&t[5], 10U);
+	(void)opener_post(openers, &child, above.number, &parcel);
+	opener_publish(openers, &child, &own);
+	took = opener_take(openers, &parent, &out);
+	test_check(took == 1 && out.payload == &t[5] && t[5].releases == 0,
+	    "coop: a post sent before parting arrives", "took=%d rel=%d", took, t[5].releases);
+	if (took == 1)
+		out.release(out.payload);
+	test_policy_end(openers, &parent, &child);
+
+	/* A document lost before it was shown leaves the earlier one to judge by, and the parted group stays parted. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, &own);
+	test_openers_row(openers, &child, &above);
+	opener_lost(openers, &child, 1);
+	test_openers_row(openers, &child, &after);
+	error = after.held;
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	kept = 0;
+	if (after.number == above.number && after.group == above.group)
+		kept = 1;
+	test_check(above.number != row.number && above.group != row.group && error == 0 && kept == 1,
+	    "coop: a lost document does not become the earlier one",
+	    "parted=%d held=%d kept=%d", above.group != row.group, error, kept);
+	test_policy_end(openers, &parent, &child);
+
+	/* about:blank of a window that has shown nothing else is not judged, twice over, and the first real one is. */
+	test_policy_pair(&openers, &parent, &child, &same, &number);
+	test_release_probe = openers;
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	parcel = test_make_parcel(&t[6], 10U);
+	error = opener_post(openers, &parent, number, &parcel);
+	took = opener_take(openers, &child, &out);
+	if (took == 1)
+		out.release(out.payload);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &above);
+	opener_publish(openers, &child, &same);
+	test_openers_row(openers, &child, &after);
+	test_check(error == 0 && took == 1 && above.number == row.number && above.group == row.group &&
+	    after.number == row.number && after.group == row.group,
+	    "coop: about:blank before the first document keeps the window with its opener",
+	    "post=%d took=%d group=%llu,%llu,%llu", error, took,
+	    (unsigned long long)row.group, (unsigned long long)above.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	/* After about:blank, a document without the policy parts from a parent that has it. */
+	test_policy_pair(&openers, &parent, &child, &same, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	test_check(after.number != row.number && after.group != row.group,
+	    "coop: a document without the policy parts after about:blank",
+	    "number=%llu,%llu group=%llu,%llu", (unsigned long long)row.number, (unsigned long long)after.number,
+	    (unsigned long long)row.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	/* An arrival that is not told counts as one without a policy. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, &same);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	test_check(after.number != row.number && after.group != row.group,
+	    "coop: a document told nothing of parts from the policy before it",
+	    "group=%llu,%llu", (unsigned long long)row.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	test_release_probe = NULL;
 }
 #endif
 

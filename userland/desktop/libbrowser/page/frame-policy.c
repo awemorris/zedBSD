@@ -11,8 +11,8 @@
  * checked against the origins of the documents that would embed it; the
  * sandboxing flags the sandbox directive of the Content-Security-Policy
  * headers sets on the document a response becomes; the policies the headers
- * give the document's window; and whether a response's
- * Cross-Origin-Resource-Policy lets an origin show it.
+ * give the document's window; its Cross-Origin-Opener-Policy; and whether a
+ * response's Cross-Origin-Resource-Policy lets an origin show it.
  *
  * Nothing here touches a DOM or a VM: the headers, the response's URL and
  * the embedding origins go in, a verdict and the console's message come out.
@@ -459,6 +459,83 @@ page_policy_sandbox(
 
 	/* Succeeded: the flags every policy sets. */
 	return flags;
+}
+
+/*
+ * Gives the Cross-Origin-Opener-Policy a document's response headers give it.
+ * Only a response from a secure context has one, and only from a single header
+ * line whose value up to its first semicolon is one of the three words as they
+ * are written; anything else is none.
+ */
+enum page_opener_policy
+page_policy_opener(
+	const char *headers,
+	size_t headers_length,
+	int secure)
+{
+	static const struct {
+		const char *word;
+		enum page_opener_policy policy;
+	} words[] = {
+		{ "same-origin", PAGE_OPENER_SAME_ORIGIN },
+		{ "same-origin-allow-popups", PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS },
+		{ "noopener-allow-popups", PAGE_OPENER_NOOPENER_ALLOW_POPUPS }
+	};
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *kept;
+	const char *parameters;
+	size_t name_length;
+	size_t value_length;
+	size_t kept_length;
+	size_t word_length;
+	size_t count;
+	size_t index;
+	int same;
+	int differ;
+
+	/* A response that is not from a secure context, or has no header, sets none. */
+	if (!secure || headers == NULL || headers_length == 0)
+		return PAGE_OPENER_NONE;
+
+	/* The header's lines are counted, and the value of the last is kept. */
+	count = 0;
+	kept = NULL;
+	kept_length = 0;
+	cursor = headers;
+	end = headers + headers_length;
+	while (policy_header_next(&cursor, end, &name, &name_length, &value, &value_length)) {
+		same = policy_equal(name, name_length, "cross-origin-opener-policy");
+		if (!same)
+			continue;
+		kept = value;
+		kept_length = value_length;
+		count++;
+	}
+
+	/* No header, and a repeated one, give none. */
+	if (count != 1)
+		return PAGE_OPENER_NONE;
+
+	/* Parameters after the first semicolon are left off. */
+	parameters = memchr(kept, ';', kept_length);
+	if (parameters != NULL)
+		kept_length = (size_t)(parameters - kept);
+
+	/* The value is one of the words, with its case. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		word_length = strlen(words[index].word);
+		if (word_length != kept_length)
+			continue;
+		differ = memcmp(kept, words[index].word, word_length);
+		if (differ == 0)
+			return words[index].policy;
+	}
+
+	/* Succeeded: an unknown value, unsafe-none among them, is none. */
+	return PAGE_OPENER_NONE;
 }
 
 /*
