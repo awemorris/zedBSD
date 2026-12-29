@@ -159,7 +159,21 @@ static int probe_connect_socket(const char *path);
 static int probe_send_all(const struct probe_state *state, int fd, const void *data, size_t length, int timeout_ms);
 static int probe_recv_frame(const struct probe_state *state, int fd, unsigned char *buffer, size_t capacity, struct acp_header *header, int timeout_ms);
 static int probe_list_ping(const struct probe_state *state, const char *sock_path, int timeout_ms);
+static int probe_fd_secret_save(const struct probe_state *state, int fd, uint32_t request, const char *label, const void *secret, size_t secret_len, uint32_t *proto_err);
+static int probe_fd_secret_load(const struct probe_state *state, int fd, uint32_t request, const char *label, uint32_t *proto_err, unsigned char *out, size_t out_cap, size_t *out_len);
+static int probe_fd_secret_erase(const struct probe_state *state, int fd, uint32_t request, const char *label, uint32_t *proto_err);
 static int probe_secret_erase_as(const struct probe_state *state, const char *sock_path, uid_t uid, gid_t gid);
+static int probe_run_as_save(const struct probe_state *state, const char *sock_path, uid_t uid, gid_t gid, const char *secret);
+static int probe_run_as_load(const struct probe_state *state, const char *sock_path, uid_t uid, gid_t gid, uint32_t expected_err, const char *expected_secret);
+static int probe_run_as_erase(const struct probe_state *state, const char *sock_path, uid_t uid, gid_t gid);
+static int probe_run_euid_load(const struct probe_state *state, const char *sock_path, uid_t ruid, gid_t rgid, uid_t euid, gid_t egid, const char *expected_secret);
+static int probe_run_fd_after_uid_change(const struct probe_state *state, const char *sock_path, uid_t uid1, gid_t gid1, uid_t uid2, gid_t gid2, const char *expected_secret);
+static int probe_run_refused(const struct probe_state *state, const char *sock_path, uid_t uid, gid_t gid);
+static int probe_poll_read_byte(const struct probe_state *state, int fd, unsigned char *out, int timeout_ms);
+static int probe_peer_case(const struct probe_state *state, int listen_fd, uid_t uid, gid_t gid, int switch_uid, uid_t next_uid, gid_t next_gid, char *reason, size_t reason_size);
+static void probe_check_daemon_isolation(struct probe_state *state, const char *sock_path, const char *prefix, int is_system);
+static void probe_check_kernel_getpeereid(struct probe_state *state);
+static void probe_check_user_separation(struct probe_state *state);
 static int probe_start_daemon(struct probe_state *state);
 static int probe_stop_daemon(struct probe_state *state, int expect_zero, int *exit_code);
 static void probe_resolve_service_ids(struct probe_state *state);
@@ -229,6 +243,8 @@ main(
 	/* Runs each verification stage unless setup failed or the run was aborted. */
 	if (prep_result == 0 && !probe_aborted(&state))
 		probe_check_permissions(&state);
+	if (prep_result == 0 && !probe_aborted(&state))
+		probe_check_user_separation(&state);
 
 	/* Records a timeout or signal interruption that ended the run early. */
 	if (prep_result == 0 && probe_aborted(&state))
@@ -1125,13 +1141,159 @@ probe_list_ping(
 	return 0;
 }
 
-/* Erases the probe's named secret on sock_path as uid:gid in a short-lived child. */
+/* Sends ACP_OP_SECRET_SAVE over fd and extracts the protocol error number. */
 static int
-probe_secret_erase_as(
+probe_fd_secret_save(
 	const struct probe_state *state,
-	const char *sock_path,
-	uid_t uid,
-	gid_t gid)
+	int fd,
+	uint32_t request,
+	const char *label,
+	const void *secret,
+	size_t secret_len,
+	uint32_t *proto_err)
+{
+	unsigned char frame[512];
+	struct acp_writer writer;
+	struct acp_reader reader;
+	struct acp_header header;
+	struct acp_item item;
+	uint32_t err_num;
+	size_t length;
+	int found_err;
+	int error;
+
+	/* Encodes the SECRET_SAVE request frame. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_SECRET_SAVE, request);
+	acp_put_text(&writer, ACP_TAG_LABEL, label);
+	acp_put_bytes(&writer, ACP_TAG_SECRET, secret, secret_len);
+	length = acp_end(&writer);
+	if (length == 0U) {
+		probe_wipe(frame, sizeof(frame));
+		return EINVAL;
+	}
+
+	/* Sends the request and receives the END reply. */
+	error = probe_send_all(state, fd, frame, length, PROBE_WAIT_MS);
+	probe_wipe(frame, sizeof(frame));
+	if (error != 0)
+		return error;
+	error = probe_recv_frame(state, fd, frame, sizeof(frame), &header, PROBE_WAIT_MS);
+	if (error != 0) {
+		probe_wipe(frame, sizeof(frame));
+		return error;
+	}
+	if (header.op != ACP_OP_END || header.request != request) {
+		probe_wipe(frame, sizeof(frame));
+		return EPROTO;
+	}
+
+	/* Extracts the protocol error number from the END items. */
+	err_num = ACP_ERR_EIO;
+	found_err = 0;
+	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	while (acp_next(&reader, &item) == 1) {
+		if (item.tag == ACP_TAG_ERRNO) {
+			error = acp_u32(&item, &err_num);
+			if (error == 0)
+				found_err = 1;
+		}
+	}
+	probe_wipe(frame, sizeof(frame));
+	if (!found_err)
+		return EPROTO;
+	*proto_err = err_num;
+
+	/* Succeeded: reply decoded. */
+	return 0;
+}
+
+/* Sends ACP_OP_SECRET_LOAD over fd and returns either the protocol error or secret bytes. */
+static int
+probe_fd_secret_load(
+	const struct probe_state *state,
+	int fd,
+	uint32_t request,
+	const char *label,
+	uint32_t *proto_err,
+	unsigned char *out,
+	size_t out_cap,
+	size_t *out_len)
+{
+	unsigned char frame[512];
+	struct acp_writer writer;
+	struct acp_reader reader;
+	struct acp_header header;
+	struct acp_item item;
+	uint32_t err_num;
+	size_t length;
+	int found_err;
+	int found_secret;
+	int error;
+
+	/* Clears outputs before issuing the request. */
+	*proto_err = ACP_ERR_EIO;
+	*out_len = 0U;
+
+	/* Encodes and sends the SECRET_LOAD request frame. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_SECRET_LOAD, request);
+	acp_put_text(&writer, ACP_TAG_LABEL, label);
+	length = acp_end(&writer);
+	if (length == 0U)
+		return EINVAL;
+	error = probe_send_all(state, fd, frame, length, PROBE_WAIT_MS);
+	if (error != 0)
+		return error;
+
+	/* Receives either ACP_OP_SECRET (found) or ACP_OP_END (not found / error). */
+	error = probe_recv_frame(state, fd, frame, sizeof(frame), &header, PROBE_WAIT_MS);
+	if (error != 0) {
+		probe_wipe(frame, sizeof(frame));
+		return error;
+	}
+	if (header.request != request || (header.op != ACP_OP_SECRET && header.op != ACP_OP_END)) {
+		probe_wipe(frame, sizeof(frame));
+		return EPROTO;
+	}
+
+	/* Parses ERRNO and optional SECRET items from the reply body. */
+	err_num = ACP_ERR_EIO;
+	found_err = 0;
+	found_secret = 0;
+	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	while (acp_next(&reader, &item) == 1) {
+		if (item.tag == ACP_TAG_ERRNO) {
+			error = acp_u32(&item, &err_num);
+			if (error == 0)
+				found_err = 1;
+		} else if (item.tag == ACP_TAG_SECRET) {
+			if (item.length > out_cap) {
+				probe_wipe(frame, sizeof(frame));
+				return EMSGSIZE;
+			}
+			memcpy(out, item.data, item.length);
+			*out_len = item.length;
+			found_secret = 1;
+		}
+	}
+	probe_wipe(frame, sizeof(frame));
+	if (!found_err)
+		return EPROTO;
+	if (header.op == ACP_OP_SECRET && (err_num != ACP_ERR_OK || !found_secret))
+		return EPROTO;
+	*proto_err = err_num;
+
+	/* Succeeded: load reply decoded. */
+	return 0;
+}
+
+/* Sends ACP_OP_SECRET_ERASE over fd and extracts the protocol error number. */
+static int
+probe_fd_secret_erase(
+	const struct probe_state *state,
+	int fd,
+	uint32_t request,
+	const char *label,
+	uint32_t *proto_err)
 {
 	unsigned char frame[256];
 	struct acp_writer writer;
@@ -1140,6 +1302,54 @@ probe_secret_erase_as(
 	struct acp_item item;
 	uint32_t err_num;
 	size_t length;
+	int found_err;
+	int error;
+
+	/* Encodes and sends the SECRET_ERASE request frame. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_SECRET_ERASE, request);
+	acp_put_text(&writer, ACP_TAG_LABEL, label);
+	length = acp_end(&writer);
+	if (length == 0U)
+		return EINVAL;
+	error = probe_send_all(state, fd, frame, length, PROBE_WAIT_MS);
+	if (error != 0)
+		return error;
+
+	/* Receives and validates the END reply frame. */
+	error = probe_recv_frame(state, fd, frame, sizeof(frame), &header, PROBE_WAIT_MS);
+	if (error != 0)
+		return error;
+	if (header.op != ACP_OP_END || header.request != request)
+		return EPROTO;
+
+	/* Extracts the protocol error number from the END items. */
+	err_num = ACP_ERR_EIO;
+	found_err = 0;
+	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	while (acp_next(&reader, &item) == 1) {
+		if (item.tag == ACP_TAG_ERRNO) {
+			error = acp_u32(&item, &err_num);
+			if (error == 0)
+				found_err = 1;
+		}
+	}
+	if (!found_err)
+		return EPROTO;
+	*proto_err = err_num;
+
+	/* Succeeded: erase reply decoded. */
+	return 0;
+}
+
+/* Erases the probe's named secret on sock_path as uid:gid in a short-lived child. */
+static int
+probe_secret_erase_as(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid,
+	gid_t gid)
+{
+	uint32_t err_num;
 	pid_t child;
 	int fd;
 	int status;
@@ -1160,27 +1370,14 @@ probe_secret_erase_as(
 		fd = probe_connect_socket(sock_path);
 		if (fd < 0)
 			_exit(2);
-		acp_begin(&writer, frame, sizeof(frame), ACP_OP_SECRET_ERASE, 99U);
-		acp_put_text(&writer, ACP_TAG_LABEL, PROBE_SECRET_LABEL);
-		length = acp_end(&writer);
-		if (length == 0U)
-			_exit(3);
-		error = probe_send_all(NULL, fd, frame, length, PROBE_WAIT_MS);
-		if (error != 0)
-			_exit(4);
-		error = probe_recv_frame(NULL, fd, frame, sizeof(frame), &header, PROBE_WAIT_MS);
-		(void)close(fd);
-		if (error != 0 || header.op != ACP_OP_END)
-			_exit(5);
 		err_num = ACP_ERR_EIO;
-		acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
-		while (acp_next(&reader, &item) == 1) {
-			if (item.tag == ACP_TAG_ERRNO)
-				(void)acp_u32(&item, &err_num);
-		}
+		error = probe_fd_secret_erase(NULL, fd, 99U, PROBE_SECRET_LABEL, &err_num);
+		(void)close(fd);
+		if (error != 0)
+			_exit(3);
 		if (err_num == ACP_ERR_OK || err_num == ACP_ERR_ENOENT)
 			_exit(0);
-		_exit(6);
+		_exit(4);
 	}
 
 	/* Waits for the helper child within the single-wait limit. */
@@ -1193,6 +1390,779 @@ probe_secret_erase_as(
 
 	/* Succeeded: the named secret is absent on the daemon. */
 	return 0;
+}
+
+/* Saves secret under PROBE_SECRET_LABEL as uid:gid in a child process. */
+static int
+probe_run_as_save(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid,
+	gid_t gid,
+	const char *secret)
+{
+	uint32_t proto_err;
+	pid_t child;
+	int fd;
+	int status;
+	int error;
+
+	/* Forks a child to connect after permanently dropping to uid:gid. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(uid, gid);
+		if (error != 0)
+			_exit(1);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(2);
+		proto_err = ACP_ERR_EIO;
+		error = probe_fd_secret_save(NULL, fd, 10U, PROBE_SECRET_LABEL, secret, PROBE_SECRET_LEN, &proto_err);
+		(void)close(fd);
+		if (error != 0 || proto_err != ACP_ERR_OK)
+			_exit(3);
+		_exit(0);
+	}
+
+	/* Waits for the save helper to exit with status 0. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: the daemon stored the secret. */
+	return 0;
+}
+
+/* Loads PROBE_SECRET_LABEL as uid:gid and verifies protocol error and optional value. */
+static int
+probe_run_as_load(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid,
+	gid_t gid,
+	uint32_t expected_err,
+	const char *expected_secret)
+{
+	unsigned char got[PROBE_SECRET_LEN + 16U];
+	size_t got_len;
+	uint32_t proto_err;
+	pid_t child;
+	int fd;
+	int status;
+	int error;
+	int differs;
+
+	/* Forks a child to connect after permanently dropping to uid:gid. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(uid, gid);
+		if (error != 0)
+			_exit(1);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(2);
+		proto_err = ACP_ERR_EIO;
+		got_len = 0U;
+		error = probe_fd_secret_load(NULL, fd, 11U, PROBE_SECRET_LABEL, &proto_err, got, sizeof(got), &got_len);
+		(void)close(fd);
+		if (error != 0) {
+			probe_wipe(got, sizeof(got));
+			_exit(3);
+		}
+		if (proto_err != expected_err) {
+			probe_wipe(got, sizeof(got));
+			_exit(4);
+		}
+		if (expected_err == ACP_ERR_OK) {
+			differs = 1;
+			if (got_len == PROBE_SECRET_LEN)
+				differs = memcmp(got, expected_secret, PROBE_SECRET_LEN);
+			probe_wipe(got, sizeof(got));
+			if (differs != 0)
+				_exit(5);
+		} else {
+			probe_wipe(got, sizeof(got));
+		}
+		_exit(0);
+	}
+
+	/* Waits for the load helper to exit with status 0. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: reply matched the expected error and secret bytes. */
+	return 0;
+}
+
+/* Erases PROBE_SECRET_LABEL as uid:gid and expects ACP_ERR_OK. */
+static int
+probe_run_as_erase(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid,
+	gid_t gid)
+{
+	uint32_t proto_err;
+	pid_t child;
+	int fd;
+	int status;
+	int error;
+
+	/* Forks a child to erase the label as uid:gid. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(uid, gid);
+		if (error != 0)
+			_exit(1);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(2);
+		proto_err = ACP_ERR_EIO;
+		error = probe_fd_secret_erase(NULL, fd, 12U, PROBE_SECRET_LABEL, &proto_err);
+		(void)close(fd);
+		if (error != 0 || proto_err != ACP_ERR_OK)
+			_exit(3);
+		_exit(0);
+	}
+
+	/* Waits for the erase helper to succeed. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: the secret was erased. */
+	return 0;
+}
+
+/* Connects with real=ruid and effective=euid and checks accountd serves euid's secret. */
+static int
+probe_run_euid_load(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t ruid,
+	gid_t rgid,
+	uid_t euid,
+	gid_t egid,
+	const char *expected_secret)
+{
+	unsigned char got[PROBE_SECRET_LEN + 16U];
+	size_t got_len;
+	uint32_t proto_err;
+	pid_t child;
+	int fd;
+	int status;
+	int error;
+	int differs;
+
+	/* Forks a child that splits its real and effective UIDs before connecting. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		status = setgroups(0U, NULL);
+		if (status != 0)
+			_exit(1);
+		status = setregid(rgid, egid);
+		if (status != 0)
+			_exit(2);
+		status = setreuid(ruid, euid);
+		if (status != 0)
+			_exit(3);
+		if (getuid() != ruid || geteuid() != euid)
+			_exit(4);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(5);
+		proto_err = ACP_ERR_EIO;
+		got_len = 0U;
+		error = probe_fd_secret_load(NULL, fd, 13U, PROBE_SECRET_LABEL, &proto_err, got, sizeof(got), &got_len);
+		(void)close(fd);
+		if (error != 0 || proto_err != ACP_ERR_OK) {
+			probe_wipe(got, sizeof(got));
+			_exit(6);
+		}
+		differs = 1;
+		if (got_len == PROBE_SECRET_LEN)
+			differs = memcmp(got, expected_secret, PROBE_SECRET_LEN);
+		probe_wipe(got, sizeof(got));
+		if (differs != 0)
+			_exit(7);
+		_exit(0);
+	}
+
+	/* Waits for the effective-UID helper to finish. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: accountd served the effective user. */
+	return 0;
+}
+
+/* Connects as user 1, switches permanently to user 2, and checks the fd stays user 1. */
+static int
+probe_run_fd_after_uid_change(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid1,
+	gid_t gid1,
+	uid_t uid2,
+	gid_t gid2,
+	const char *expected_secret)
+{
+	unsigned char got[PROBE_SECRET_LEN + 16U];
+	size_t got_len;
+	uint32_t proto_err;
+	pid_t child;
+	int fd;
+	int status;
+	int error;
+	int differs;
+
+	/* Forks a root child so it can connect with euid=uid1 and later switch to uid2. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		status = setgroups(0U, NULL);
+		if (status != 0)
+			_exit(1);
+		status = setegid(gid1);
+		if (status != 0)
+			_exit(2);
+		status = seteuid(uid1);
+		if (status != 0)
+			_exit(3);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(4);
+
+		/* Regains root briefly, then permanently switches to user 2 while holding fd. */
+		status = seteuid(0);
+		if (status != 0)
+			_exit(5);
+		status = setegid(0);
+		if (status != 0)
+			_exit(6);
+		error = probe_drop_ids(uid2, gid2);
+		if (error != 0)
+			_exit(7);
+		if (getuid() != uid2 || geteuid() != uid2)
+			_exit(8);
+
+		/* Uses the pre-connected fd and expects user 1's secret. */
+		proto_err = ACP_ERR_EIO;
+		got_len = 0U;
+		error = probe_fd_secret_load(NULL, fd, 14U, PROBE_SECRET_LABEL, &proto_err, got, sizeof(got), &got_len);
+		(void)close(fd);
+		if (error != 0 || proto_err != ACP_ERR_OK) {
+			probe_wipe(got, sizeof(got));
+			_exit(9);
+		}
+		differs = 1;
+		if (got_len == PROBE_SECRET_LEN)
+			differs = memcmp(got, expected_secret, PROBE_SECRET_LEN);
+		probe_wipe(got, sizeof(got));
+		if (differs != 0)
+			_exit(10);
+		_exit(0);
+	}
+
+	/* Waits for the post-connect UID switch helper. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: connection identity stayed bound to connect time. */
+	return 0;
+}
+
+/* Verifies that connecting as uid:gid causes the daemon to close the socket immediately. */
+static int
+probe_run_refused(
+	const struct probe_state *state,
+	const char *sock_path,
+	uid_t uid,
+	gid_t gid)
+{
+	struct pollfd watched;
+	unsigned char byte;
+	pid_t child;
+	ssize_t got;
+	int fd;
+	int ready;
+	int status;
+	int error;
+
+	/* Forks a child that drops to the non-person UID and connects. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0)
+		return errno;
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(uid, gid);
+		if (error != 0)
+			_exit(1);
+		fd = probe_connect_socket(sock_path);
+		if (fd < 0)
+			_exit(2);
+
+		/* Expects immediate EOF without sending any frame. */
+		watched.fd = fd;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		ready = poll(&watched, 1U, PROBE_WAIT_MS);
+		if (ready <= 0) {
+			(void)close(fd);
+			_exit(3);
+		}
+		got = read(fd, &byte, 1U);
+		(void)close(fd);
+		if (got != 0)
+			_exit(4);
+		_exit(0);
+	}
+
+	/* Waits for the refusal helper to confirm EOF. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0)
+		return error;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return EIO;
+
+	/* Succeeded: service UID was immediately closed. */
+	return 0;
+}
+
+/* Waits for and reads a single synchronization byte from fd within timeout_ms. */
+static int
+probe_poll_read_byte(
+	const struct probe_state *state,
+	int fd,
+	unsigned char *out,
+	int timeout_ms)
+{
+	struct pollfd watched;
+	int64_t deadline;
+	ssize_t got;
+	int remaining;
+	int ready;
+
+	/* Loops over EINTR until one byte arrives or the deadline expires. */
+	deadline = probe_clock_ms() + timeout_ms;
+	for (;;) {
+		remaining = probe_time_left_ms(state, deadline);
+		if (remaining <= 0)
+			return ETIMEDOUT;
+		watched.fd = fd;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		ready = poll(&watched, 1U, remaining);
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (ready == 0)
+			return ETIMEDOUT;
+		got = read(fd, out, 1U);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (got == 0)
+			return EPIPE;
+		return 0;
+	}
+}
+
+/* Runs one direct kernel getpeereid handshake against listen_fd, optionally changing UID after connect. */
+static int
+probe_peer_case(
+	const struct probe_state *state,
+	int listen_fd,
+	uid_t uid,
+	gid_t gid,
+	int switch_uid,
+	uid_t next_uid,
+	gid_t next_gid,
+	char *reason,
+	size_t reason_size)
+{
+	struct pollfd watched;
+	unsigned char marker;
+	uid_t peer_uid;
+	gid_t peer_gid;
+	pid_t child;
+	int accepted_fd;
+	int client_fd;
+	int ready;
+	int status;
+	int error;
+
+	/* Forks a child that connects under the chosen UID/GID and checks the server's peer ID. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0) {
+		(void)snprintf(reason, reason_size, "fork failed");
+		return errno;
+	}
+	if (child == 0) {
+		probe_reset_child_signals();
+		(void)close(listen_fd);
+		if (switch_uid) {
+			status = setgroups(0U, NULL);
+			if (status != 0)
+				_exit(1);
+			status = setegid(gid);
+			if (status != 0)
+				_exit(2);
+			status = seteuid(uid);
+			if (status != 0)
+				_exit(3);
+		} else if (uid != 0 || gid != 0) {
+			error = probe_drop_ids(uid, gid);
+			if (error != 0)
+				_exit(4);
+		}
+		client_fd = probe_connect_socket(PROBE_PEER_SOCK);
+		if (client_fd < 0)
+			_exit(5);
+
+		/* Changes UID permanently after connect when testing credential immutability. */
+		if (switch_uid) {
+			status = seteuid(0);
+			if (status != 0)
+				_exit(6);
+			status = setegid(0);
+			if (status != 0)
+				_exit(7);
+			error = probe_drop_ids(next_uid, next_gid);
+			if (error != 0)
+				_exit(8);
+			if (getuid() != next_uid || geteuid() != next_uid)
+				_exit(9);
+		}
+
+		/* Verifies the client side sees the listening root process (0, 0). */
+		peer_uid = (uid_t)-1;
+		peer_gid = (gid_t)-1;
+		status = getpeereid(client_fd, &peer_uid, &peer_gid);
+		if (status != 0 || peer_uid != 0 || peer_gid != 0) {
+			(void)close(client_fd);
+			_exit(10);
+		}
+
+		/* Signals parent that connect (and any UID change) has completed, then waits for ack. */
+		marker = 'S';
+		error = probe_send_all(NULL, client_fd, &marker, 1U, PROBE_WAIT_MS);
+		if (error != 0) {
+			(void)close(client_fd);
+			_exit(11);
+		}
+		error = probe_poll_read_byte(NULL, client_fd, &marker, PROBE_WAIT_MS);
+		(void)close(client_fd);
+		if (error != 0 || marker != 'D')
+			_exit(12);
+		_exit(0);
+	}
+
+	/* Waits for the incoming connection on the listening socket. */
+	watched.fd = listen_fd;
+	watched.events = POLLIN;
+	watched.revents = 0;
+	ready = poll(&watched, 1U, PROBE_WAIT_MS);
+	if (ready <= 0) {
+		(void)probe_wait_child(state, child, 100, NULL);
+		(void)snprintf(reason, reason_size, "accept timed out");
+		return ETIMEDOUT;
+	}
+	accepted_fd = accept(listen_fd, NULL, NULL);
+	if (accepted_fd < 0) {
+		error = errno;
+		(void)probe_wait_child(state, child, 100, NULL);
+		(void)snprintf(reason, reason_size, "accept failed: %s", strerror(error));
+		return error;
+	}
+
+	/* Waits until the child confirms connect and any post-connect UID switch finished. */
+	marker = 0U;
+	error = probe_poll_read_byte(state, accepted_fd, &marker, PROBE_WAIT_MS);
+	if (error != 0 || marker != 'S') {
+		(void)close(accepted_fd);
+		(void)probe_wait_child(state, child, PROBE_WAIT_MS, NULL);
+		(void)snprintf(reason, reason_size, "handshake marker missing");
+		return EIO;
+	}
+
+	/* Checks that the server sees the child's connect-time UID and GID. */
+	peer_uid = (uid_t)-1;
+	peer_gid = (gid_t)-1;
+	status = getpeereid(accepted_fd, &peer_uid, &peer_gid);
+	marker = 'D';
+	(void)probe_send_all(state, accepted_fd, &marker, 1U, PROBE_WAIT_MS);
+	(void)close(accepted_fd);
+	if (status != 0) {
+		error = errno;
+		(void)probe_wait_child(state, child, PROBE_WAIT_MS, NULL);
+		(void)snprintf(reason, reason_size, "server getpeereid failed: %s", strerror(error));
+		return error;
+	}
+	if (peer_uid != uid || peer_gid != gid) {
+		(void)probe_wait_child(state, child, PROBE_WAIT_MS, NULL);
+		(void)snprintf(reason, reason_size, "server getpeereid got %lu:%lu, expected %lu:%lu", (unsigned long)peer_uid, (unsigned long)peer_gid, (unsigned long)uid, (unsigned long)gid);
+		return EPROTO;
+	}
+
+	/* Confirms the child verified root (0:0) as the listener peer identity. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0) {
+		(void)snprintf(reason, reason_size, "child wait failed: %s", strerror(error));
+		return error;
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		(void)snprintf(reason, reason_size, "client getpeereid check failed (status %d)", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+		return EIO;
+	}
+
+	/* Succeeded: both ends observed the expected connect-time credentials. */
+	return 0;
+}
+
+/* Exercises secret isolation, effective UID, post-connect UID change and service-UID refusal on one daemon. */
+static void
+probe_check_daemon_isolation(
+	struct probe_state *state,
+	const char *sock_path,
+	const char *prefix,
+	int is_system)
+{
+	char check_name[64];
+	int error;
+	int ok;
+
+	/* User 1 saves a secret and reads it back. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-save-load", prefix);
+	error = probe_run_as_save(state, sock_path, state->uid1, state->gid1, state->secret1);
+	if (error == 0 && is_system)
+		state->system_secret_written = 1;
+	if (error == 0)
+		error = probe_run_as_load(state, sock_path, state->uid1, state->gid1, ACP_ERR_OK, state->secret1);
+	probe_report(state, check_name, error == 0, "user 1 save or load failed");
+	if (probe_aborted(state))
+		return;
+
+	/* User 2 sees ENOENT initially; both users hold independent values under the same label. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-isolation", prefix);
+	ok = 1;
+	error = probe_run_as_load(state, sock_path, state->uid2, state->gid2, ACP_ERR_ENOENT, NULL);
+	if (error != 0)
+		ok = 0;
+	if (ok) {
+		error = probe_run_as_save(state, sock_path, state->uid2, state->gid2, state->secret2);
+		if (error == 0 && is_system)
+			state->system_secret_written = 1;
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok) {
+		error = probe_run_as_load(state, sock_path, state->uid1, state->gid1, ACP_ERR_OK, state->secret1);
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok) {
+		error = probe_run_as_load(state, sock_path, state->uid2, state->gid2, ACP_ERR_OK, state->secret2);
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok) {
+		error = probe_run_as_save(state, sock_path, state->uid1, state->gid1, state->secret1);
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok) {
+		error = probe_run_as_load(state, sock_path, state->uid2, state->gid2, ACP_ERR_OK, state->secret2);
+		if (error != 0)
+			ok = 0;
+	}
+	probe_report(state, check_name, ok, "users did not stay isolated");
+	if (probe_aborted(state))
+		return;
+
+	/* Process with real=user 1 and effective=user 2 is treated as user 2. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-euid", prefix);
+	error = probe_run_euid_load(state, sock_path, state->uid1, state->gid1, state->uid2, state->gid2, state->secret2);
+	probe_report(state, check_name, error == 0, "effective UID was not used for peer identity");
+	if (probe_aborted(state))
+		return;
+
+	/* User 2 erasing the label removes only user 2's secret while user 1's stays intact. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-erase", prefix);
+	ok = 1;
+	error = probe_run_as_erase(state, sock_path, state->uid2, state->gid2);
+	if (error != 0)
+		ok = 0;
+	if (ok) {
+		error = probe_run_as_load(state, sock_path, state->uid2, state->gid2, ACP_ERR_ENOENT, NULL);
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok) {
+		error = probe_run_as_load(state, sock_path, state->uid1, state->gid1, ACP_ERR_OK, state->secret1);
+		if (error != 0)
+			ok = 0;
+	}
+	probe_report(state, check_name, ok, "user 2 erase affected user 1 or failed");
+	if (probe_aborted(state))
+		return;
+
+	/* An fd connected as user 1 stays user 1 even after the process changes UID to user 2. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-fd-after-uid", prefix);
+	error = probe_run_fd_after_uid_change(state, sock_path, state->uid1, state->gid1, state->uid2, state->gid2, state->secret1);
+	probe_report(state, check_name, error == 0, "connected fd did not preserve connect-time UID");
+	if (probe_aborted(state))
+		return;
+
+	/* Greeter (78) and store (82) UIDs are closed immediately upon connecting. */
+	(void)snprintf(check_name, sizeof(check_name), "%s-service-refused", prefix);
+	ok = 1;
+	error = probe_run_refused(state, sock_path, (uid_t)PROBE_GREETER_UID, (gid_t)PROBE_GREETER_UID);
+	if (error != 0)
+		ok = 0;
+	if (ok) {
+		error = probe_run_refused(state, sock_path, (uid_t)PROBE_STORE_DEFAULT_UID, (gid_t)PROBE_STORE_DEFAULT_UID);
+		if (error != 0)
+			ok = 0;
+	}
+	probe_report(state, check_name, ok, "UID 78 or 82 was not immediately closed");
+}
+
+/* Verifies kernel getpeereid directly on a local listening socket owned by root. */
+static void
+probe_check_kernel_getpeereid(
+	struct probe_state *state)
+{
+	struct sockaddr_un address;
+	char detail[192];
+	char reason[192];
+	mode_t old_mask;
+	size_t length;
+	int listen_fd;
+	int status;
+	int error;
+	int ok;
+
+	/* Removes any stale temporary peer socket before binding. */
+	ok = 1;
+	reason[0] = '\0';
+	error = probe_unlink_socket_only(PROBE_PEER_SOCK, detail, sizeof(detail));
+	if (error != 0) {
+		probe_report(state, "kernel-getpeereid", 0, detail);
+		return;
+	}
+
+	/* Opens, binds and publishes the temporary listening socket for all users. */
+	listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (listen_fd < 0) {
+		probe_report(state, "kernel-getpeereid", 0, "socket creation failed");
+		return;
+	}
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	length = strlen(PROBE_PEER_SOCK);
+	memcpy(address.sun_path, PROBE_PEER_SOCK, length + 1U);
+	old_mask = umask(0177);
+	status = bind(listen_fd, (const struct sockaddr *)&address, sizeof(address));
+	(void)umask(old_mask);
+	if (status == 0)
+		status = chmod(PROBE_PEER_SOCK, 0666);
+	if (status == 0)
+		status = listen(listen_fd, 8);
+	if (status != 0) {
+		(void)snprintf(reason, sizeof(reason), "listen socket setup failed: %s", strerror(errno));
+		(void)close(listen_fd);
+		(void)probe_unlink_socket_only(PROBE_PEER_SOCK, detail, sizeof(detail));
+		probe_report(state, "kernel-getpeereid", 0, reason);
+		return;
+	}
+
+	/* Checks user 1, user 2, root and post-connect UID switch in turn. */
+	error = probe_peer_case(state, listen_fd, state->uid1, state->gid1, 0, 0, 0, reason, sizeof(reason));
+	if (error != 0)
+		ok = 0;
+	if (ok && !probe_aborted(state)) {
+		error = probe_peer_case(state, listen_fd, state->uid2, state->gid2, 0, 0, 0, reason, sizeof(reason));
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok && !probe_aborted(state)) {
+		error = probe_peer_case(state, listen_fd, 0, 0, 0, 0, 0, reason, sizeof(reason));
+		if (error != 0)
+			ok = 0;
+	}
+	if (ok && !probe_aborted(state)) {
+		error = probe_peer_case(state, listen_fd, state->uid1, state->gid1, 1, state->uid2, state->gid2, reason, sizeof(reason));
+		if (error != 0)
+			ok = 0;
+	}
+
+	/* Closes and removes the temporary listening socket immediately. */
+	(void)close(listen_fd);
+	(void)probe_unlink_socket_only(PROBE_PEER_SOCK, detail, sizeof(detail));
+	probe_report(state, "kernel-getpeereid", ok, reason);
+}
+
+/* Runs user separation checks against private accountd, system accountd (if present) and kernel directly. */
+static void
+probe_check_user_separation(
+	struct probe_state *state)
+{
+	/* Checks our private accountd instance first. */
+	probe_check_daemon_isolation(state, PROBE_PRIVATE_SOCK, "private", 0);
+
+	/* Runs the same isolation checks against system accountd when its socket exists. */
+	if (state->system_sock_present && !probe_aborted(state))
+		probe_check_daemon_isolation(state, ACP_SOCKET_PATH, "system", 1);
+
+	/* Verifies kernel getpeereid semantics independently of accountd. */
+	if (!probe_aborted(state))
+		probe_check_kernel_getpeereid(state);
 }
 
 /* Starts the probe's private accountd child and waits up to 5 seconds for it to answer. */
