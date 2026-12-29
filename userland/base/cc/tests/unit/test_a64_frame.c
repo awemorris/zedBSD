@@ -42,13 +42,13 @@ static const char *const opcode_names[A64_OP_LIMIT] = {
 	"CMP", "CSET", "REV16", "REV",
 	"ADRP", "ADD_LO12", "LDR_GOT",
 	"LDR", "STR", "LDR_FP", "STR_FP", "LDP", "STP",
-	"B", "BCOND", "CBNZ", "BL", "RET", "JMP_TABLE", "JT_TARGET",
+	"B", "BCOND", "CBZ", "CBNZ", "TBZ", "TBNZ", "BL", "RET", "JMP_TABLE", "JT_TARGET",
 	"SUB_SP", "ALLOCA_ADDR", "MOV_FROM_SP", "MOV_TO_SP",
 	"FMOV", "FMOV_TO_GPR", "FMOV_FROM_GPR", "FMOV_ZERO",
 	"FADD", "FSUB", "FMUL", "FDIV", "FNEG", "FCMP",
 	"SCVTF", "UCVTF", "FCVTZS", "FCVTZU", "FCVT",
 	"LDAR", "STLR", "ATOMIC_RMW_LOOP", "CMPXCHG_LOOP", "DMB",
-	"MRS_TP", "TLS_LE", "TLS_IE", "TLS_GD", "ASM", "TRAP", "UMULH", "SMULH"
+	"MRS_TP", "TLS_LE", "TLS_IE", "TLS_GD", "ASM", "TRAP", "UMULH", "SMULH", "ROR"
 };
 
 /* One machine function under test and the memory that holds it. */
@@ -1193,6 +1193,129 @@ test_a64_spill_code_gpr_fpr(void)
 	fixture_close(&fx);
 }
 
+/* Checks a64 frame paired callee-saved saves and restores across all 0..10 GPR x 0..8 FPR combinations. */
+static void
+test_a64_frame_paired_saves(void)
+{
+	static const char *const five_paired[] = {
+		"0: SUB sp.8, sp.8, $64",
+		"0: STP x29.8, x30.8, [sp+0].8",
+		"0: ADD x29.8, sp.8, $0",
+		"0: STP x19.8, x21.8, [x29+16].8",
+		"0: STR x28.8, [x29+32].8",
+		"0: STP v9.8, v15.8, [x29+40].8",
+		"0: LDR x0.8, [x29+56].8",
+		"0: LDP x19.8, x21.8, [x29+16].8",
+		"0: LDR x28.8, [x29+32].8",
+		"0: LDP v9.8, v15.8, [x29+40].8",
+		"0: ADD sp.8, x29.8, $0",
+		"0: LDP x29.8, x30.8, [sp+0].8",
+		"0: ADD sp.8, sp.8, $64",
+		"0: RET $0",
+		NULL
+	};
+	struct fixture fx;
+	struct fixture plain;
+	uint32_t slot;
+	uint32_t plain_slot;
+	unsigned gpr_count;
+	unsigned fpr_count;
+	unsigned idx;
+	unsigned save_count;
+	unsigned restore_count;
+	unsigned expected_saves;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t i;
+
+	/* Verifies exact pairing and class boundary behavior on the five-register case. */
+	fixture_open(&fx);
+	slot = cg_slot_new(&fx.func, 8, 8);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.used_callee_saved = ((uint64_t)1 << A64_V15) | ((uint64_t)1 << A64_X28) | ((uint64_t)1 << A64_V9) |
+				    ((uint64_t)1 << A64_X19) | ((uint64_t)1 << A64_X21);
+	add_slot_access(fx.block, A64_LDR, A64_X0, 8, slot, 0, 8);
+	add_return(fx.block);
+	expect_frame("five paired", &fx, five_paired);
+	fixture_close(&fx);
+
+	/* Tests every combination of 0..10 GPRs and 0..8 FPRs against the unpaired -O1 layout. */
+	for (gpr_count = 0;
+	     gpr_count <= 10;
+	     gpr_count++) {
+		for (fpr_count = 0;
+		     fpr_count <= 8;
+		     fpr_count++) {
+			fixture_open(&fx);
+			fixture_open(&plain);
+			fx.func.passes = IR_PASS_PUSH_SAVES;
+			slot = cg_slot_new(&fx.func, 8, 8);
+			plain_slot = cg_slot_new(&plain.func, 8, 8);
+
+			for (idx = 0;
+			     idx < gpr_count;
+			     idx++) {
+				fx.func.used_callee_saved |= (uint64_t)1 << (A64_X19 + idx);
+				plain.func.used_callee_saved |= (uint64_t)1 << (A64_X19 + idx);
+			}
+
+			for (idx = 0;
+			     idx < fpr_count;
+			     idx++) {
+				fx.func.used_callee_saved |= (uint64_t)1 << (A64_V8 + idx);
+				plain.func.used_callee_saved |= (uint64_t)1 << (A64_V8 + idx);
+			}
+
+			add_slot_access(fx.block, A64_LDR, A64_X0, 8, slot, 0, 8);
+			add_return(fx.block);
+			add_slot_access(plain.block, A64_LDR, A64_X0, 8, plain_slot, 0, 8);
+			add_return(plain.block);
+
+			a64_finish_frame(&fx.func);
+			a64_finish_frame(&plain.func);
+
+			/* Frame size and slot offsets stay identical to the unpaired frame. */
+			CHECK_U64(fx.func.frame_size, plain.func.frame_size);
+			CHECK_I64(cg_slot_at(&fx.func, slot)->offset, cg_slot_at(&plain.func, plain_slot)->offset);
+
+			/* Checks that save pairs and restore pairs match in count, registers, class and offsets. */
+			block = cg_block_at(&fx.func, 0);
+			save_count = 0;
+			restore_count = 0;
+			for (i = 0;
+			     i < cg_inst_count(block);
+			     i++) {
+				inst = cg_inst_at(block, i);
+				if (inst->opcode == A64_STP && inst->op[2].u.mem.base == A64_X29) {
+					CHECK_I64((inst->op[0].u.reg >= A64_V0), (inst->op[1].u.reg >= A64_V0));
+					CHECK_I64(inst->op[2].u.mem.disp, (int64_t)(16 + save_count * 8));
+					save_count += 2;
+				} else if ((inst->opcode == A64_STR || inst->opcode == A64_STR_FP) &&
+					   inst->op[1].u.mem.base == A64_X29) {
+					CHECK_I64(inst->op[1].u.mem.disp, (int64_t)(16 + save_count * 8));
+					save_count++;
+				} else if (inst->opcode == A64_LDP && inst->op[2].u.mem.base == A64_X29) {
+					CHECK_I64((inst->op[0].u.reg >= A64_V0), (inst->op[1].u.reg >= A64_V0));
+					CHECK_I64(inst->op[2].u.mem.disp, (int64_t)(16 + restore_count * 8));
+					restore_count += 2;
+				} else if ((inst->opcode == A64_LDR || inst->opcode == A64_LDR_FP) &&
+					   inst->op[1].u.mem.base == A64_X29 &&
+					   inst->op[0].u.reg != A64_X0) {
+					CHECK_I64(inst->op[1].u.mem.disp, (int64_t)(16 + restore_count * 8));
+					restore_count++;
+				}
+			}
+
+			expected_saves = gpr_count + fpr_count;
+			CHECK_U64(save_count, expected_saves);
+			CHECK_U64(restore_count, expected_saves);
+
+			fixture_close(&plain);
+			fixture_close(&fx);
+		}
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1207,6 +1330,7 @@ main(void)
 	test_a64_frame_record_at_bottom();
 	test_a64_frame_slots_alignment();
 	test_a64_frame_callee_saved_gpr_fpr();
+	test_a64_frame_paired_saves();
 	test_a64_frame_outgoing_area();
 	test_a64_frame_alloca();
 	test_a64_frame_varargs_save_areas();

@@ -109,9 +109,10 @@ kwl_accounts_tick(
 		told = accounts_next(server, list, count);
 	}
 
-	/* Kept, to compare the next list with. */
+	/* Kept, to compare the next list with, and forwarded to online sync daemon supervision. */
 	memcpy(accounts_state.list, list, count * sizeof(list[0]));
 	accounts_state.count = count;
+	kwl_online_daemons_accounts(server, list, count);
 	printf("KWL ACCOUNTS count=%zu told=%u\n", count, told);
 }
 

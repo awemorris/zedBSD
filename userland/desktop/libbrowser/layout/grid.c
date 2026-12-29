@@ -117,6 +117,8 @@ static int grid_percent_below(const struct layout_box *box, int depth);
 static int grid_hint_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_given_rows_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_subgrid_flipped(const struct layout_box *sub, int columns);
+static int grid_subgrid_clamp_area(int area_start, int area_end, int first, int span, int flipped, int *out_start, int *out_end);
+static int grid_subgrid_outer_areas(struct layout_tree *tree, struct layout_box *sub, int columns, const struct layout_box *parent, int first);
 static int grid_subgrid_prepare(struct layout_tree *tree, struct layout_box *sub, const struct layout_box *parent, int column_first, int row_first);
 static int grid_subgrid_preset(struct layout_tree *tree, struct layout_box *sub, int columns, const layout_unit *sizes, int first, int tracks, layout_unit gap);
 static int grid_holds_grid(const struct layout_box *item);
@@ -712,6 +714,7 @@ grid_layout(
 	struct css_length subgrid_min;
 	struct css_length subgrid_max;
 	layout_unit free_height;
+	layout_unit free_width;
 	layout_unit saved_height;
 	layout_unit known_height;
 	size_t index;
@@ -723,6 +726,9 @@ grid_layout(
 	int auto_top;
 	int auto_bottom;
 	int auto_block_margin;
+	int auto_left;
+	int auto_right;
+	int auto_inline_margin;
 	int ratio_fit;
 	int saved_definite;
 	int handled;
@@ -1178,7 +1184,24 @@ grid_layout(
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
 		child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
-		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+
+		/* An orthogonal item's auto left and right margins take the room its area leaves (the item's layout did not). */
+		auto_left = child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		auto_right = child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		auto_inline_margin = 0;
+		if ((auto_left || auto_right) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->grid_orthogonal)
+			auto_inline_margin = 1;
+		if (auto_inline_margin) {
+			/* Auto margins absorb only positive space left in the area. */
+			outer_width = grid_clamp_unit((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
+			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
+			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
+			free_width = grid_clamp_unit((int64_t)area_width - outer_width);
+			if (auto_right)
+				free_width /= 2;
+			if (free_width > 0 && auto_left)
+				child->x = grid_clamp_unit((int64_t)child->x + free_width);
+		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
@@ -3514,6 +3537,185 @@ grid_subgrid_line_names(
 	return 0;
 }
 
+/* Clips an ancestor area's 1-based line interval to a subgrid axis; returns 0 if it does not overlap. */
+static int
+grid_subgrid_clamp_area(
+	int area_start,
+	int area_end,
+	int first,
+	int span,
+	int flipped,
+	int *out_start,
+	int *out_end)
+{
+	int sub_start;
+	int sub_end;
+	int last;
+
+	/* Shifts the parent's 1-based lines into the subgrid's 1-based lines. */
+	sub_start = area_start - first;
+	sub_end = area_end - first;
+	last = span + 1;
+	if (sub_end <= 1 || sub_start >= last)
+		return 0;
+
+	/* Clamps partially overlapping edges to the subgrid's boundary lines. */
+	if (sub_start < 1)
+		sub_start = 1;
+	if (sub_end > last)
+		sub_end = last;
+
+	/* Reverses line numbers and swaps start/end when direction differs from parent. */
+	if (flipped) {
+		*out_start = last + 1 - sub_end;
+		*out_end = last + 1 - sub_start;
+	} else {
+		*out_start = sub_start;
+		*out_end = sub_end;
+	}
+
+	/* Succeeded: the clamped interval lies within the subgrid. */
+	return 1;
+}
+
+/* Builds the inherited area edge list for one axis of a subgrid from parent areas and ancestor edges. */
+static int
+grid_subgrid_outer_areas(
+	struct layout_tree *tree,
+	struct layout_box *sub,
+	int columns,
+	const struct layout_box *parent,
+	int first)
+{
+	const struct css_grid_areas *areas;
+	const struct css_grid_area_edge *parent_outer;
+	struct css_grid_area_edge *edges;
+	struct css_style *own;
+	struct vm_string *cell;
+	int parent_outer_count;
+	int span;
+	int flipped;
+	int explicit_first;
+	int pass;
+	int count;
+	int row;
+	int col;
+	int end;
+	int area_start;
+	int area_end;
+	int clamped_start;
+	int clamped_end;
+	int index;
+	int overlaps;
+
+	/* Determines the subgrid span, direction flip, and parent area sources for this axis. */
+	span = columns ? sub->subgrid_column_span : sub->subgrid_row_span;
+	if (span > CSS_TRACKS)
+		span = CSS_TRACKS;
+	flipped = grid_subgrid_flipped(sub, columns);
+	explicit_first = first - (columns ? parent->grid_leading_columns : parent->grid_leading_rows);
+	areas = parent->style->areas;
+	parent_outer = columns ? parent->style->column_outer_areas : parent->style->row_outer_areas;
+	parent_outer_count = columns ? parent->style->column_outer_area_count : parent->style->row_outer_area_count;
+	edges = NULL;
+	count = 0;
+
+	/* Pass 0 counts overlapping areas; pass 1 populates the arena-allocated edge table. */
+	for (pass = 0; pass < 2; pass++) {
+		count = 0;
+
+		/* Scans the parent's explicit grid-template-areas once per rectangular area. */
+		if (areas != NULL) {
+			for (row = 0; row < areas->rows; row++) {
+				for (col = 0; col < areas->columns; col++) {
+					cell = areas->cells[row * CSS_AREA_TRACKS + col];
+					if (cell == NULL)
+						continue;
+					if (col > 0 && areas->cells[row * CSS_AREA_TRACKS + col - 1] == cell)
+						continue;
+					if (row > 0 && areas->cells[(row - 1) * CSS_AREA_TRACKS + col] == cell)
+						continue;
+
+					/* Measures the area's 1-based start and end lines along the requested axis. */
+					if (columns) {
+						area_start = col + 1;
+						end = col + 1;
+						while (end < areas->columns && areas->cells[row * CSS_AREA_TRACKS + end] == cell)
+							end++;
+						area_end = end + 1;
+					} else {
+						area_start = row + 1;
+						end = row + 1;
+						while (end < areas->rows && areas->cells[end * CSS_AREA_TRACKS + col] == cell)
+							end++;
+						area_end = end + 1;
+					}
+
+					overlaps = grid_subgrid_clamp_area(area_start,
+									   area_end,
+									   explicit_first,
+									   span,
+									   flipped,
+									   &clamped_start,
+									   &clamped_end);
+					if (overlaps) {
+						if (pass == 1) {
+							edges[count].name = cell;
+							edges[count].start = clamped_start;
+							edges[count].end = clamped_end;
+						}
+						count++;
+					}
+				}
+			}
+		}
+
+		/* Includes area edges inherited from earlier ancestors along this axis. */
+		for (index = 0; index < parent_outer_count; index++) {
+			overlaps = grid_subgrid_clamp_area(parent_outer[index].start,
+							   parent_outer[index].end,
+							   first,
+							   span,
+							   flipped,
+							   &clamped_start,
+							   &clamped_end);
+			if (overlaps) {
+				if (pass == 1) {
+					edges[count].name = parent_outer[index].name;
+					edges[count].start = clamped_start;
+					edges[count].end = clamped_end;
+				}
+				count++;
+			}
+		}
+
+		/* Allocates exact space after counting on pass 0. */
+		if (pass == 0) {
+			if (count == 0)
+				break;
+			edges = wb_arena_alloc(&tree->arena, (size_t)count * sizeof(*edges));
+			if (edges == NULL)
+				return ENOMEM;
+		}
+	}
+
+	/* Stores the inherited area table on the subgrid's writable style. */
+	own = layout_style_w(tree, sub);
+	if (own == NULL)
+		return ENOMEM;
+
+	if (columns) {
+		own->column_outer_areas = edges;
+		own->column_outer_area_count = count;
+	} else {
+		own->row_outer_areas = edges;
+		own->row_outer_area_count = count;
+	}
+
+	/* Succeeded: inherited area edges are attached to the subgrid axis. */
+	return 0;
+}
+
 /*
  * Places the items of a subgrid against the tracks it spans (its explicit
  * grid is those tracks), recording where each went and which of them are
@@ -3571,14 +3773,22 @@ grid_subgrid_prepare(
 		}
 	}
 
-	/* The areas of the grid it sits in (or those that grid inherits) name lines it shares. */
-	if (!grid_subgrid_flipped(sub, 1) && sub->subgrid_column_span > 0) {
-		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		own->outer_area_columns = column_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_columns);
+	/* Resets inherited area edge tables before computing them per subgridded axis. */
+	own->column_outer_areas = NULL;
+	own->column_outer_area_count = 0;
+	own->row_outer_areas = NULL;
+	own->row_outer_area_count = 0;
+
+	/* Collects inherited area edges from parent and ancestor grids on each shared axis. */
+	if (sub->subgrid_column_span > 0) {
+		error = grid_subgrid_outer_areas(tree, sub, 1, parent, column_first);
+		if (error != 0)
+			return error;
 	}
 	if (sub->subgrid_row_span > 0) {
-		own->outer_areas = parent->style->areas != NULL ? parent->style->areas : parent->style->outer_areas;
-		own->outer_area_rows = row_first + (parent->style->areas != NULL ? 0 : parent->style->outer_area_rows);
+		error = grid_subgrid_outer_areas(tree, sub, 0, parent, row_first);
+		if (error != 0)
+			return error;
 	}
 
 	/* The line names of the axes it shares: its own list, and the parent's lines it spans. */
@@ -4358,9 +4568,9 @@ grid_ratio_width_floored(
 	const struct css_style *style;
 	int relative;
 
-	/* Only an item of a vertical writing mode; a horizontal one takes the transferred maximum as it is. */
+	/* Only an item of a vertical writing mode (or one turned to be seen as such); a horizontal one takes the transferred maximum as it is. */
 	style = item->style;
-	if (item->physical_style != NULL || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	if ((item->physical_style != NULL && !item->turned) || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Only the automatic minimum of a box that shows its overflow. */
@@ -4662,6 +4872,8 @@ grid_lay_item(
 	if (item->replaced && justify == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
+		layout_unit swap;
+		int sideways;
 
 		ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 		ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
@@ -4669,6 +4881,14 @@ grid_lay_item(
 		if (picture != NULL) {
 			ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
 			ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
+		}
+
+		/* A turned item's picture has its width along the block axis. */
+		sideways = layout_replaced_sideways(item);
+		if (sideways) {
+			swap = ratio_width;
+			ratio_width = ratio_height;
+			ratio_height = swap;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
 			own->height.unit = CSS_UNIT_PX;
@@ -5167,6 +5387,7 @@ grid_relay_item(
 	int justify;
 	int fit;
 	int has_intrinsic_ratio;
+	int sideways;
 	int error;
 	const struct img_bitmap *picture;
 
@@ -5279,7 +5500,8 @@ grid_relay_item(
 	}
 
 	/* The columns and rows of a vertical grid are turned, and so are the two sides of the item's own size. */
-	if (item->physical_style != NULL && item->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+	sideways = layout_replaced_sideways(item);
+	if (sideways) {
 		swap = ratio_width;
 		ratio_width = ratio_height;
 		ratio_height = swap;

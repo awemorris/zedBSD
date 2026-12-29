@@ -105,12 +105,17 @@ enum computed_property {
 	COMPUTED_WORD_SPACING,
 	COMPUTED_DIRECTION,
 	COMPUTED_WHITE_SPACE,
+	COMPUTED_WHITE_SPACE_COLLAPSE,
+	COMPUTED_TEXT_WRAP_MODE,
+	COMPUTED_TEXT_WRAP_STYLE,
+	COMPUTED_TEXT_WRAP,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
 	COMPUTED_USER_SELECT,
 	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
+	COMPUTED_LIST_STYLE_IMAGE,
 	COMPUTED_LIST_STYLE_POSITION,
 	COMPUTED_BORDER_COLLAPSE,
 	COMPUTED_CAPTION_SIDE,
@@ -225,6 +230,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_HYPHENS,
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
@@ -418,9 +424,11 @@ static int computed_fallback_value(struct vm_realm *realm, struct dom_element *e
 static int computed_write_grid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int property, struct wb_units *out, int *handled);
 static int computed_write_subgrid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int columns, struct wb_units *out);
 static int computed_write(struct bind_window *window, struct dom_element *element, int property, struct wb_units *out);
+static int computed_style_take(struct bind_window *window, struct dom_element *element, int layout_bound, struct css_style *style);
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_svg(const struct dom_element *element, const struct css_style *style, const struct bind_box *box, int property, struct wb_units *out, int *handled);
@@ -440,6 +448,8 @@ static int computed_write_radius(const struct css_style *style, int index, struc
 static int computed_write_content(const struct css_style *style, struct wb_units *out);
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
+static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
+static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -480,6 +490,9 @@ static void computed_calc_gather(const struct css_calc_kept *calc, int index, do
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
+static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
+static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
+static int computed_write_url_units(const uint16_t *units, size_t length, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
 static int computed_grid_template(struct bind_window *window, struct dom_element *element, const struct css_style *style, struct wb_units *out);
@@ -538,9 +551,7 @@ struct computed_fallback {
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
-	{ "white-space-collapse", "collapse" },
 	{ "text-size-adjust", "auto" },
-	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
@@ -559,7 +570,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "transform-style", "flat" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
-	{ "list-style-image", "none" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -569,7 +579,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 
 /* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
 static const struct computed_fallback computed_unlisted_fallbacks[] = {
-	{ "text-wrap", "wrap" },
 	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
 	{ NULL, NULL }
@@ -766,8 +775,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
 	{ "unicode-bidi", COMPUTED_UNICODE_BIDI },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
+	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
+	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
+	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
+	{ "hyphens", COMPUTED_HYPHENS },
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
@@ -778,6 +791,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
+	{ "list-style-image", COMPUTED_LIST_STYLE_IMAGE },
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
 	{ "border-collapse", COMPUTED_BORDER_COLLAPSE },
 	{ "caption-side", COMPUTED_CAPTION_SIDE },
@@ -1038,11 +1052,12 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
 static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
+static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 
 /* The names of ruby-position, ruby-align and ruby-overhang, by their enums in css.h. */
 static const char *const computed_ruby_positions[] = { "over", "under" };
@@ -1054,7 +1069,13 @@ static const char *const computed_decoration_styles[] = { "solid", "double", "do
 static const char *const computed_decoration_skip_inks[] = { "auto", "none", "all" };
 
 /* The names of white-space, by enum css_white_space. */
-static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces" };
+static const char *const computed_white_spaces[] = {
+	"normal", "pre-wrap", "pre-line", "break-spaces", "nowrap", "pre", "preserve-breaks nowrap", "break-spaces nowrap"
+};
+
+/* The names of white-space-collapse, by the collapse part of enum css_white_space, and of text-wrap-style. */
+static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
+static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -1705,6 +1726,66 @@ bind_computed_animation_elapsed(
 }
 
 /*
+ * The shadow root whose style rule wrote animation-name of a computed
+ * declaration's element or pseudo-element, and null when the document's rules
+ * did or it is not known.  A closed root is given too, as only the prelude
+ * asks.
+ */
+int
+bind_computed_animation_root(
+	struct vm_realm *realm,
+	vm_value declaration,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct css_style *style;
+	struct dom_node *tree;
+	int found;
+	int error;
+
+	/* The element of a computed declaration. */
+	*result = VM_VALUE_NULL;
+	found = bind_computed_element(declaration, &element);
+	if (!found || element == NULL)
+		return 0;
+
+	/* In a document without a shadow tree only the document's rules are there. */
+	if (!element->node.document->shadow_attached)
+		return 0;
+
+	/* The element's window, when it computes styles now. */
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (computed_pseudo < 0)
+		return 0;
+	if (window->host.computed_style == NULL && (!window->owned || window->context_depth == 0 || window->detached))
+		return 0;
+
+	/* Its style (on the heap: it is large) keeps the tree, which is looked for in the trees as they are now. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	tree = NULL;
+	bind_style_context_hold(window);
+	error = computed_style_take(window, element, 0, style);
+	if (error == 0)
+		tree = css_element_tree(element, style->animation_tree);
+	bind_style_context_let_go(window);
+	free(style);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	if (tree == NULL)
+		return 0;
+
+	/* The wrapper last: making it may collect. */
+	return bind_wrap(window, tree, result);
+}
+
+/*
  * The last change the page's styles saw of a property the prelude moves (by its CSS name) of a computed declaration's element: 1 with
  * its number, the seconds its transition has run and the value before it; 0 when none was seen; -1 when the page cannot tell (a
  * pseudo-element's declaration, an element outside the document, a window with no such page).
@@ -2021,8 +2102,13 @@ computed_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct computed_ref *ref;
+	struct dom_node *node;
+	struct vm_heap *heap;
 	struct vm_string *name;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int is_index;
 	int status;
 
@@ -2031,19 +2117,33 @@ computed_get_own(
 	if (!is_index)
 		return 0;
 
-	/* No name at the index: the ordinary storage decides. */
-	status = computed_name_at(object, index, &name);
-	if (status != 0)
-		return -status;
-	if (name == NULL)
+	/* Resolves the element's heap before pinning the declaration object across computed_name_at. */
+	ref = (struct computed_ref *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (ref->pseudo < 0)
 		return 0;
+	node = bind_node_of(ref->element);
+	if (node == NULL || node->document == NULL || node->document->heap == NULL)
+		return 0;
+	heap = node->document->heap;
+
+	/* Keeps the declaration object pinned while allocating the indexed property name. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
+	/* No name at the index: the ordinary storage decides. */
+	status = computed_name_at(vm_object_of(object_value), index, &name);
+	if (status != 0)
+		return vm_pin_return(heap, mark, -status);
+	if (name == NULL)
+		return vm_pin_return(heap, mark, 0);
 
 	/* Succeeded: the name, as an entry that is not writable. */
 	property->temporary = vm_value_cell(name);
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the names before the ordinary keys. */
@@ -2205,7 +2305,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
+	vm_visit_value(visitor, &ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */
@@ -2249,6 +2349,7 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "border-inline-end", 3, { "border-inline-end-width", "border-inline-end-style", "border-inline-end-color" } },
 	{ "border-block-start", 3, { "border-block-start-width", "border-block-start-style", "border-block-start-color" } },
 	{ "border-block-end", 3, { "border-block-end-width", "border-block-end-style", "border-block-end-color" } },
+	{ "list-style", 3, { "list-style-position", "list-style-image", "list-style-type" } },
 	{ NULL, 0, { NULL } }
 };
 
@@ -2292,6 +2393,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
 	{ "overflow", COMPUTED_OVERFLOW },
 	{ "white-space", COMPUTED_WHITE_SPACE },
+	{ "text-wrap", COMPUTED_TEXT_WRAP },
 	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
 	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
 	{ "grid-row-gap", COMPUTED_ROW_GAP },
@@ -2584,9 +2686,15 @@ computed_box_shorthand(
 	const char *sides[4];
 	char value[4][160];
 	char text[1400];
+	char first[700];
+	char other[700];
+	struct vm_string *key;
+	struct wb_buffer buffer;
+	vm_value one;
 	uint32_t hash;
 	size_t family;
 	size_t index;
+	size_t mark;
 	int kind;
 	int count;
 	int hashed;
@@ -2652,26 +2760,24 @@ computed_box_shorthand(
 		}
 	}
 	if (computed_border_groups[family].name != NULL) {
-		char first[700];
-		char other[700];
-		struct vm_string *key;
-		vm_value one;
-		struct wb_buffer buffer;
-
 		*found = 1;
 		first[0] = '\0';
+
+		/* Keeps each side's computed value pinned while reading and comparing sides. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &one);
 		for (index = 0; index < 4U && computed_border_groups[family].sides[index] != NULL; index++) {
 			key = vm_atom_from_ascii(realm->heap, computed_border_groups[family].sides[index]);
 			if (key == NULL)
-				return ENOMEM;
+				return vm_pin_return(realm->heap, mark, ENOMEM);
 			status = bind_computed_value(realm, element, key, &one);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			wb_buffer_init(&buffer);
 			status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(one), &buffer);
 			if (status != 0) {
 				wb_buffer_release(&buffer);
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			}
 			snprintf(other, sizeof(other), "%.*s", (int)(buffer.length < sizeof(other) - 1U ? buffer.length : sizeof(other) - 1U), wb_buffer_string(&buffer));
 			wb_buffer_release(&buffer);
@@ -2682,7 +2788,13 @@ computed_box_shorthand(
 				break;
 			}
 		}
-		return bind_string(realm, first, result);
+		vm_pin_leave(realm->heap, mark);
+		status = bind_string(realm, first, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: reports the border group shorthand value. */
+		return 0;
 	}
 	return 0;
 }
@@ -3082,6 +3194,41 @@ computed_write_rotate(
 }
 
 /*
+ * Gets into a caller's style the style of the element or pseudo-element that
+ * bind_computed_element named last: ENOENT when it has none (a pseudo-element
+ * argument that did not parse, an element outside the document or detached).
+ * layout_bound tells that the value wanted is one the layout gives.
+ */
+static int
+computed_style_take(
+	struct bind_window *window,
+	struct dom_element *element,
+	int layout_bound,
+	struct css_style *style)
+{
+	int error;
+
+	/* A pseudo-element argument that did not parse has no values. */
+	if (computed_pseudo < 0)
+		return ENOENT;
+
+	/* Primary pages keep their host path; initial children own their cascade. */
+	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
+		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
+	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
+	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
+		/* A value the layout does not decide needs no new layout. */
+		error = window->host.cascaded_style(window->host.context, element, style);
+	} else if (window->host.computed_style != NULL) {
+		error = window->host.computed_style(window->host.context, element, style);
+	} else {
+		error = bind_style_context_compute(window, element, style);
+	}
+	return error;
+}
+
+/*
  * Writes the resolved value of a property of an element: nothing for an
  * element outside the document.
  */
@@ -3115,26 +3262,10 @@ computed_write(
 	/* Whether the value is a used one the layout gives. */
 	layout_bound = computed_layout_bound(property);
 
-	/* Primary pages keep their host path; initial children own their cascade. */
-	if (computed_pseudo < 0) {
-		/* A pseudo-element argument that did not parse has no values. */
-		free(style);
-		return 0;
-	}
-	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
-		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
-	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
-		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
-	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
-		/* A value the layout does not decide needs no new layout. */
-		error = window->host.cascaded_style(window->host.context, element, style);
-	} else if (window->host.computed_style != NULL) {
-		error = window->host.computed_style(window->host.context, element, style);
-	} else {
-		error = bind_style_context_compute(window, element, style);
-	}
+	/* The style of the element or its pseudo-element. */
+	error = computed_style_take(window, element, layout_bound, style);
 
-	/* Detached or disconnected elements have empty resolved values. */
+	/* Detached or disconnected elements, and a pseudo-element argument that did not parse, have empty resolved values. */
 	if (error == ENOENT) {
 		free(style);
 		return 0;
@@ -3523,7 +3654,10 @@ computed_write_content(
 			error = computed_ascii("no-close-quote", out);
 			break;
 		default:
-			error = computed_write_url(item->text, out);
+			if (item->image_set != NULL)
+				error = computed_write_image_set(item->image_set, out);
+			else
+				error = computed_write_url(item->text, out);
 			break;
 		}
 	}
@@ -4851,6 +4985,33 @@ computed_animation_list(
 	return error;
 }
 
+/* Writes text-wrap's computed value: the mode unless it is wrap beside a style, then the style unless it is auto. */
+static int
+computed_write_text_wrap(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int wraps;
+	int error;
+
+	/* A wrapping one is its style, or wrap. */
+	wraps = css_white_space_wraps(style->white_space);
+	if (wraps) {
+		if (style->text_wrap_style == CSS_TEXT_WRAP_STYLE_AUTO)
+			return computed_ascii("wrap", out);
+		return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+	}
+
+	/* One kept from wrapping names that first. */
+	error = computed_ascii("nowrap", out);
+	if (error != 0 || style->text_wrap_style == CSS_TEXT_WRAP_STYLE_AUTO)
+		return error;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+}
+
 /* Writes a property's computed value (the ones that do not depend on the layout). */
 static int
 computed_write_keyword(
@@ -4860,13 +5021,18 @@ computed_write_keyword(
 {
 	unsigned dash_index;
 	uint32_t color;
+	int wraps;
 	int error;
 
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
 		/* A -webkit-box that clamps shows flow-root or inline-block; one that does not keeps its name. */
-		if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
+		if (style->display_item && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("inline flow-root list-item", out);
+		else if (style->display_item && style->display == CSS_DISPLAY_INLINE)
+			error = computed_ascii("inline list-item", out);
+		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("-webkit-box", out);
 		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
 			error = computed_ascii("-webkit-inline-box", out);
@@ -4880,6 +5046,10 @@ computed_write_keyword(
 			error = computed_ascii("flow-root", out);
 		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
 			error = computed_ascii("flow-root list-item", out);
+		else if (style->table_group == CSS_TABLE_GROUP_HEADER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-header-group", out);
+		else if (style->table_group == CSS_TABLE_GROUP_FOOTER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-footer-group", out);
 		else
 			error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
 		break;
@@ -5484,7 +5654,10 @@ computed_write_keyword(
 		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
-		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
+		/* The images before the keyword, each with its hotspot. */
+		error = computed_cursor_images(style->cursor_images, out);
+		if (error == 0)
+			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
@@ -5507,6 +5680,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OVERFLOW_WRAP:
 		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
+		break;
+	case COMPUTED_HYPHENS:
+		error = computed_name(computed_hyphens, 3, style->hyphens, out);
 		break;
 	case COMPUTED_RUBY_POSITION:
 		error = computed_name(computed_ruby_positions, 2, style->ruby_position, out);
@@ -5556,7 +5732,20 @@ computed_write_keyword(
 			error = computed_ascii(" left", out);
 		break;
 	case COMPUTED_WHITE_SPACE:
-		error = computed_name(computed_white_spaces, 6, style->white_space, out);
+		error = computed_name(computed_white_spaces, 8, style->white_space, out);
+		break;
+	case COMPUTED_WHITE_SPACE_COLLAPSE:
+		error = computed_name(computed_white_collapses, 4, style->white_space & CSS_WHITE_SPACE_COLLAPSE_MASK, out);
+		break;
+	case COMPUTED_TEXT_WRAP_MODE:
+		wraps = css_white_space_wraps(style->white_space);
+		error = computed_ascii(wraps ? "wrap" : "nowrap", out);
+		break;
+	case COMPUTED_TEXT_WRAP_STYLE:
+		error = computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+		break;
+	case COMPUTED_TEXT_WRAP:
+		error = computed_write_text_wrap(style, out);
 		break;
 	case COMPUTED_VERTICAL_ALIGN:
 		/* A length, or a keyword. */
@@ -5569,6 +5758,17 @@ computed_write_keyword(
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		break;
+	case COMPUTED_LIST_STYLE_IMAGE:
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (style->list_style_image_set != NULL)
+			error = computed_write_image_set(style->list_style_image_set, out);
+		else if (style->list_style_gradient != NULL)
+			error = computed_gradient(style->list_style_gradient, out);
+		else if (style->list_style_image != NULL)
+			error = computed_write_url(style->list_style_image, out);
+		else
+			error = computed_ascii("none", out);
 		break;
 	case COMPUTED_LIST_STYLE_POSITION:
 		error = computed_name(computed_list_positions, 2, style->list_style_inside, out);
@@ -6554,6 +6754,39 @@ computed_write_overflow(
 	return error;
 }
 
+/* Writes the images a cursor value names before its keyword: each url with its hotspot, and a comma. */
+static int
+computed_cursor_images(
+	const struct css_cursor_images *images,
+	struct wb_units *out)
+{
+	size_t index;
+	int error;
+
+	/* Most cursors name none. */
+	if (images == NULL)
+		return 0;
+	for (index = 0; index < images->count; index++) {
+		error = computed_write_url(images->urls[index], out);
+		if (error == 0 && images->has_hotspot[index]) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->x[index], out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->y[index], out);
+		}
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the list before the keyword is written. */
+	return 0;
+}
+
 /* Writes background-image: the image of each layer, a gradient, the URL in quotes, or none, with ", " between them. */
 static int
 computed_background_image(
@@ -6575,8 +6808,10 @@ computed_background_image(
 				return error;
 		}
 
-		/* A gradient, the URL in quotes, or none. */
-		if (layer.gradient != NULL) {
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (layer.image_set != NULL) {
+			error = computed_write_image_set(layer.image_set, out);
+		} else if (layer.gradient != NULL) {
 			error = computed_gradient(layer.gradient, out);
 		} else if (layer.image == NULL) {
 			error = computed_ascii("none", out);
@@ -6774,8 +7009,10 @@ computed_mask_entry(
 {
 	int background;
 
-	/* The image: a gradient, the URL in quotes, or none. */
+	/* The image: an image-set(), a gradient, the URL in quotes, or none. */
 	if (property == COMPUTED_MASK_IMAGE) {
+		if (layer->base.image_set != NULL)
+			return computed_write_image_set(layer->base.image_set, out);
 		if (layer->base.gradient != NULL)
 			return computed_gradient(layer->base.gradient, out);
 		if (layer->base.image != NULL)
@@ -7383,9 +7620,11 @@ computed_border_image(
 	int side;
 	int error;
 
-	/* The source: none, a gradient or the URL in quotes. */
+	/* The source: none, an image-set(), a gradient or the URL in quotes. */
 	css_border_image_get(style, &image);
 	if (property == COMPUTED_BORDER_IMAGE_SOURCE) {
+		if (image.image_set != NULL)
+			return computed_write_image_set(image.image_set, out);
 		if (image.gradient != NULL)
 			return computed_gradient(image.gradient, out);
 		if (image.image == NULL)
@@ -7464,6 +7703,10 @@ computed_write_url(
 	struct wb_buffer location;
 	int error;
 
+	/* The image of -webkit-cross-fade() is written as the function. */
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return computed_write_cross_fade(url, out);
+
 	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
 	wb_buffer_init(&text);
 	wb_buffer_init(&location);
@@ -7489,6 +7732,129 @@ computed_write_url(
 		error = computed_ascii(")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes the URL value of -webkit-cross-fade() (a NUL, the fraction, and the two URLs each after a NUL) as the function. */
+static int
+computed_write_cross_fade(
+	const struct vm_string *url,
+	struct wb_units *out)
+{
+	struct wb_units text;
+	size_t marks[3];
+	size_t found;
+	size_t at;
+	int error;
+
+	/* The text's units, and where its NULs are. */
+	wb_units_init(&text);
+	error = vm_string_append_units(url, &text);
+	found = 0;
+	for (at = 0; error == 0 && at < text.length && found < 3U; at++) {
+		if (text.data[at] != 0)
+			continue;
+		marks[found] = at;
+		found++;
+	}
+
+	/* -webkit-cross-fade(url, url, fraction). */
+	if (error == 0 && found == 3U) {
+		error = computed_ascii("-webkit-cross-fade(", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[1] + 1U, marks[2] - marks[1] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[2] + 1U, text.length - marks[2] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = wb_units_append(out, text.data + marks[0] + 1U, marks[1] - marks[0] - 1U);
+		if (error == 0)
+			error = computed_ascii(")", out);
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/* Writes url("...") of a URL's code units, the file: URL of a path as computed_write_url does. */
+static int
+computed_write_url_units(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out)
+{
+	struct wb_buffer text;
+	struct wb_buffer location;
+	size_t at;
+	int error;
+
+	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = wb_units_to_utf8(units, length, &text);
+	if (error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text)))
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (error != ENOMEM)
+		error = 0;
+
+	/* The function around the quoted URL. */
+	if (error == 0)
+		error = computed_ascii("url(\"", out);
+	if (error == 0 && location.length != 0) {
+		error = wb_utf8_to_units((const unsigned char *)location.data, location.length, out);
+	} else {
+		for (at = 0; error == 0 && at < length; at++)
+			error = computed_write_quoted_unit(units[at], out);
+	}
+	if (error == 0)
+		error = computed_ascii("\")", out);
+	wb_buffer_release(&text);
+	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes an image-set() with all of its options in order, each resolution in dppx. */
+static int
+computed_write_image_set(
+	const struct css_image_set *set,
+	struct wb_units *out)
+{
+	const struct css_image_option *option;
+	size_t index;
+	int error;
+
+	/* Writes every option inside image-set(...). */
+	error = computed_ascii("image-set(", out);
+	for (index = 0U; error == 0 && index < set->count; index++) {
+		option = &set->options[index];
+		if (index > 0U)
+			error = computed_ascii(", ", out);
+		if (error == 0) {
+			if (option->gradient != NULL)
+				error = computed_gradient(option->gradient, out);
+			else if (option->url != NULL)
+				error = computed_write_url(option->url, out);
+			else
+				error = EINVAL;
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number((double)option->resolution, out);
+		if (error == 0)
+			error = computed_ascii("dppx", out);
+		if (error == 0 && option->type != NULL) {
+			error = computed_ascii(" type(\"", out);
+			if (error == 0)
+				error = computed_write_string_body(option->type, out);
+			if (error == 0)
+				error = computed_ascii("\")", out);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
 	return error;
 }
 
@@ -7957,7 +8323,6 @@ computed_write_url_quoted(
 	const struct vm_string *text,
 	struct wb_units *out)
 {
-	char esc[16];
 	size_t index;
 	uint16_t unit;
 	int error;
@@ -7966,23 +8331,37 @@ computed_write_url_quoted(
 	error = computed_ascii("\"", out);
 	for (index = 0; error == 0 && index < text->length; index++) {
 		unit = vm_string_at(text, index);
-		if (unit == 0U) {
-			uint16_t rep = 0xfffdU;
-			error = wb_units_append(out, &rep, 1U);
-		} else if (unit <= 0x1fU || unit == 0x7fU) {
-			snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
-			error = computed_ascii(esc, out);
-		} else if (unit == '"' || unit == '\\') {
-			error = computed_ascii("\\", out);
-			if (error == 0)
-				error = wb_units_append(out, &unit, 1U);
-		} else {
-			error = wb_units_append(out, &unit, 1U);
-		}
+		error = computed_write_quoted_unit(unit, out);
 	}
 	if (error == 0)
 		error = computed_ascii("\"", out);
 	return error;
+}
+
+/* Writes one code unit of a quoted string: a NUL as U+FFFD, a control character and a quote or backslash escaped. */
+static int
+computed_write_quoted_unit(
+	uint16_t unit,
+	struct wb_units *out)
+{
+	char esc[16];
+	uint16_t replacement;
+	int error;
+
+	if (unit == 0U) {
+		replacement = 0xfffdU;
+		return wb_units_append(out, &replacement, 1U);
+	}
+	if (unit <= 0x1fU || unit == 0x7fU) {
+		snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
+		return computed_ascii(esc, out);
+	}
+	if (unit == '"' || unit == '\\') {
+		error = computed_ascii("\\", out);
+		if (error != 0)
+			return error;
+	}
+	return wb_units_append(out, &unit, 1U);
 }
 
 /* Tells whether a font family's name cannot be written as an unquoted CSS identifier. */
@@ -8155,11 +8534,27 @@ computed_calc_function(
 		open = "max(";
 	if (calc->operation == CSS_CALC_KEPT_CLAMP)
 		open = "clamp(";
+	if (calc->operation == CSS_CALC_KEPT_ROUND)
+		open = "round(";
+	if (calc->operation == CSS_CALC_KEPT_MOD)
+		open = "mod(";
+	if (calc->operation == CSS_CALC_KEPT_REM)
+		open = "rem(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);
 	if (error != 0)
 		return error;
+	if (calc->operation == CSS_CALC_KEPT_ROUND && calc->round_strategy != 0) {
+		open = "up, ";
+		if (calc->round_strategy == 2)
+			open = "down, ";
+		else if (calc->round_strategy == 3)
+			open = "to-zero, ";
+		error = computed_ascii(open, out);
+		if (error != 0)
+			return error;
+	}
 	for (index = 0; index < calc->count; index++) {
 		if (index != 0) {
 			error = computed_ascii(", ", out);

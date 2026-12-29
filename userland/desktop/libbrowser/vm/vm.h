@@ -174,12 +174,16 @@ struct vm_agent {
 	uint32_t uncovered;
 	uint32_t calls;
 	uint32_t body_heaps;
+	uint32_t due_heaps;
 	const char *blocker;
 	const void *began_on;
 };
 
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
 #define VM_AGENT_DEADLINE	0xFFFFFFFFU
+
+/* What terminate holds while a heap in this agent asks the running script to look for a collection: no task has this number. */
+#define VM_AGENT_LOOK		0xFFFFFFFEU
 
 /* The object's flags: array identity, nonextensibility, and immutable BigInt TypedArray content. */
 #define VM_OBJECT_ARRAY 0x1U
@@ -416,11 +420,51 @@ enum vm_object_kind {
 #define VM_GC_TEST_STACK	0
 #endif
 
+/*
+ * Which of the two heaps the engine is built with: 0 the one of vm/heap.c,
+ * 1 the one of vm/cell.h.  Every file of a program is compiled with the same.
+ */
+#ifndef VM_HEAP_NEW
+#define VM_HEAP_NEW	0
+#endif
+
+#if defined(__has_include)
+#if __has_include("browser-heap-stamp.h")
+#include "browser-heap-stamp.h"
+#if VM_HEAP_NEW != VM_HEAP_BUILT_NEW
+#error "VM_HEAP_NEW does not match this build's engine-heap"
+#endif
+#endif
+#endif
+
+/* The test of moving is that of the heap of vm/heap.c, which looks at the C stack; the other has its own (VM_GC_MOVE). */
+#if VM_HEAP_NEW && VM_GC_TEST_STACK
+#error "VM_GC_TEST_STACK is not for the heap of vm/cell.h"
+#endif
+
 /* Heap and cell identity precede the callbacks that refer to them. */
 struct vm_heap;
 struct vm_cell;
 struct interpreter;
 
+#if VM_HEAP_NEW
+/* What a cell begins with, its types, and what C code calls. */
+#include "vm/cell.h"
+
+/*
+ * The flags the types of the older heap have, as far as they still say
+ * something: a cell of a type with VM_CELL_PRETENURE or VM_CELL_FIXED, or with a
+ * finalize, is made fixed (vm_heap_alloc).
+ */
+#define VM_CELL_LAZY_SWEEP	0U
+#define VM_CELL_SIZED		0U
+#define VM_CELL_TEXT		0U
+#define VM_CELL_PRETENURE	0x100U
+#define VM_CELL_FIXED		0x200U
+
+/* The types are written with the four members both heaps have; what the new ones of the others say is that there is none. */
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#else
 /*
  * The behavior every cell of one kind shares.
  *
@@ -475,6 +519,12 @@ struct interpreter;
 /* VM_CELL_TEXT is of the two types a string that a script makes consists of: its own, and that of the buffer it may share. */
 #define VM_CELL_TEXT		0x10U
 
+/* A type without a visit says so for the other heap (vm/cell.h); this one looks at the visit. */
+#define VM_CELL_LEAF		0U
+
+/* A type whose cells begin with struct vm_object says so for the other heap (vm/cell.h). */
+#define VM_CELL_OBJECT		0U
+
 struct vm_visitor;
 
 struct vm_cell_type {
@@ -499,6 +549,7 @@ struct vm_cell {
 	uint32_t size;
 	uint32_t gc;
 };
+#endif
 
 /* The header is as long as the one of vm/cell.h. */
 _Static_assert(sizeof(void *) != 8U || sizeof(struct vm_cell) == 16U, "the header of a cell is 16 bytes");
@@ -599,14 +650,15 @@ struct vm_weak_type {
 	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
-/* One pin of a running C function (vm/gc.h). */
-struct vm_pin_entry;
-
 /* An incumbent realm set aside while a callback runs. */
 struct vm_incumbent_saved;
 
 /* The word of C code on the cells it holds (vm/gc.h). */
 struct vm_cover;
+
+#if !VM_HEAP_NEW
+/* One pin of a running C function (vm/gc.h). */
+struct vm_pin_entry;
 
 /*
  * The ranges the write barrier compares with, at the start of every heap
@@ -669,6 +721,7 @@ struct vm_heap_head {
 #define VM_HEAP_CARDS_CLEAN	128U
 #define VM_HEAP_CARD_DIRTY	0x00U
 #define VM_HEAP_CARD_CLEAN	0xFFU
+#endif
 
 /* The modes of the check of the write barrier (vm_heap_set_verify, the environment's VM_GC_VERIFY). */
 #define VM_GC_VERIFY_OFF	0
@@ -683,6 +736,7 @@ struct vm_heap_stats {
 	size_t live_cells;
 	size_t heap_bytes;
 	size_t collections;
+	size_t old_collections;
 	size_t freed_cells;
 	size_t large_cells;
 };
@@ -774,6 +828,15 @@ struct vm_object {
 	/* Optional C property operations expose native live views without stored fake slots. */
 	const struct vm_native_operations *native_operations;
 };
+
+#if VM_HEAP_NEW
+/* The collector reads the start of an object through struct vm_object_head (vm/cell.h). */
+_Static_assert(offsetof(struct vm_object, cell) == offsetof(struct vm_object_head, cell), "an object begins with its cell");
+_Static_assert(offsetof(struct vm_object, shape) == offsetof(struct vm_object_head, shape), "the shape follows the cell");
+_Static_assert(offsetof(struct vm_object, link.prototype) == offsetof(struct vm_object_head, link.prototype), "the prototype matches the head");
+_Static_assert(offsetof(struct vm_object, link.newer) == offsetof(struct vm_object_head, link.newer), "the newer link matches the head");
+_Static_assert(offsetof(struct vm_object, internal) == offsetof(struct vm_object_head, body.internal), "the internal slot matches the head");
+#endif
 
 /* Reports the value of the object in use for a cell's value that may be a stale object's; that of any other cell is reported as it is. */
 static __inline vm_value
@@ -1065,9 +1128,10 @@ struct vm_stack_trace {
  * installs): the record of the call's scopes (a string constant of the
  * calling code), the environment the call runs in, the this the code
  * sees, and the calling function (for its scope objects and its source);
- * stores the completion value.
+ * trusted says that the source stood for code by itself.  Stores the
+ * completion value.
  */
-typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
 
 /*
  * Compiles a stub (a function parsed but not compiled, VM_CODE_LAZY) at its
@@ -1102,11 +1166,16 @@ struct vm_lazy_frame {
 	uint32_t number;
 };
 
+/* What the host is told of a string it is asked about: every part of it stands for code by itself (vm_code_like), and it is the text of a function a constructor makes. */
+#define VM_COMPILE_TRUSTED	0x1U
+#define VM_COMPILE_FUNCTION	0x2U
+
 /*
- * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
- * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor), with how saying what is
+ * known of it (VM_COMPILE_*): 0 allows it, VM_THROWN means the host threw the error that refuses it, and ENOMEM is a
+ * failure to ask.  It may run script.
  */
-typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source, unsigned how);
 
 /*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
@@ -1304,6 +1373,9 @@ extern const struct vm_cell_type vm_promise_job_type;
 
 /* The heap (heap.c). */
 int vm_heap_create(struct vm_heap **heap, size_t limit);
+#if VM_HEAP_NEW
+int vm_heap_create_small(struct vm_heap **heap, size_t limit);
+#endif
 void vm_heap_destroy(struct vm_heap *heap);
 void vm_heap_set_stack_base(struct vm_heap *heap, const void *base);
 const void *vm_heap_stack_base(const struct vm_heap *heap);
@@ -1871,6 +1943,10 @@ vm_lookup_status(
 	return -found;
 }
 
+#if VM_HEAP_NEW
+/* The older ways to visit a slot and to tell of a store. */
+#include "vm/heap-bridge.h"
+#else
 /*
  * The two ways a visit function or a tracer hands the collector what it
  * refers to.
@@ -1989,6 +2065,7 @@ vm_heap_visit_value(
 	/* One that may move it marks it or writes its new address into the slot. */
 	vm_heap_visit_slot_value(heap, slot);
 }
+#endif
 
 /*
  * Visits a field of a cell (or of a structure the collector reaches through
@@ -2011,15 +2088,13 @@ vm_heap_visit_value(
  * The mark of a field that refers to one of the script's own cells and is
  * marked by value, which pins the cell: a pointer to a cell's structure
  * (FIELD, which has the object in use from then on if it was that of a
- * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
- * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
- * that a pin does not hide who else kept the cell's old address.
- * A field that is NULL refers to nothing.
+ * replaced one).  In the programs of the test of moving (VM_GC_TEST_STACK)
+ * it is a visit instead, so that a pin does not hide who else kept the cell's
+ * old address, and so it is with the heap of vm/cell.h, where a mark pins
+ * nothing.  A field that is NULL refers to nothing.
  */
-#if VM_GC_TEST_STACK
+#if VM_GC_TEST_STACK || VM_HEAP_NEW
 #define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
 #else
 #define VM_HEAP_TRACE_FIELD(heap, field)					\
 	do {									\
@@ -2030,8 +2105,6 @@ vm_heap_visit_value(
 		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
 			(field) = (void *)vm_traced_;				\
 	} while (0)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
 #endif
 
 /*
@@ -2051,6 +2124,7 @@ vm_heap_visit_value(
 #define VM_HEAP_GROW_POINT(heap, grows, held)	((void)0)
 #endif
 
+#if !VM_HEAP_NEW
 /*
  * The write barrier after values were copied into an owner cell in bulk
  * (a memcpy, a memmove, a table's growth): remembers the owner whatever the
@@ -2116,6 +2190,7 @@ vm_heap_barrier(
 	/* The owner's card. */
 	vm_heap_barrier_card(heap, owner);
 }
+#endif
 
 #if !defined(VM_SLOT_API) || defined(VM_SLOT_API_OLDER)
 /*

@@ -86,6 +86,9 @@
 /* The visibility value that hides a box's own painting. */
 #define LIST_VISIBILITY_HIDDEN	1
 
+/* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
+#define LIST_TEXT_PIXELS_MAX	1024.0f
+
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
@@ -214,6 +217,19 @@ struct list_control_colors {
 	uint32_t row_active_text;
 };
 
+/* The colors of a file input's button: its ground, its frame and its label. */
+struct list_file_colors {
+	uint32_t ground;
+	uint32_t frame;
+	uint32_t label;
+};
+
+/* Those colors in the light and in the dark scheme, then the same ones disabled (at three tenths of their alpha). */
+static const struct list_file_colors list_file_palette[2][2] = {
+	{ { 0xffefefefU, 0xff767676U, 0xff000000U }, { 0xff6b6b6bU, 0xff6b6b6bU, 0xffffffffU } },
+	{ { 0x4defefefU, 0x4d767676U, 0x4d101010U }, { 0x4d6b6b6bU, 0x4d6b6b6bU, 0x4dffffffU } }
+};
+
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
 	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
@@ -275,6 +291,13 @@ struct list_part {
 
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
+
+/* The room a field with suggestions keeps for their indicator, in CSS pixels. */
+#define LIST_SUGGEST_ROOM	18
+
+/* The most ticks a slider draws, and their colour. */
+#define LIST_RANGE_TICKS	1000
+#define LIST_RANGE_TICK	0xff858585U
 #define LIST_PICKER_GROUND	0xffffffffU
 #define LIST_PICKER_THUMB	0xff9e9e9eU
 
@@ -505,8 +528,11 @@ static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit 
 static void list_filter_unpainted(const struct layout_box *box, const float scale[2], const float offset[2], layout_unit bounds[4], int *found, int depth);
 static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
 static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
+static void list_group_lengths(struct list_walk *walk, size_t start, const struct layout_box *box, int layered);
 static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
-static int list_program_scale(struct wb_arena *arena, struct paint_item *group, float scale_x, float scale_y);
+static int list_filter_lengths(const struct css_filter *filters, int count);
+static void list_filter_stretch(struct css_filter *filter, float scale_x, float scale_y);
+static int list_item_filters_scale(struct wb_arena *arena, struct paint_item *item, float scale_x, float scale_y);
 static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
@@ -629,6 +655,9 @@ static float list_larger_size(struct list_walk *walk, const struct text_font *fo
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
 static uint32_t list_faded_color(uint32_t color, float opacity);
+static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
+static void list_highlight_area(const struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
+static void list_highlight_grounds(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, float opacity, const struct layout_highlight_span *spans, size_t count);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point);
@@ -658,6 +687,8 @@ static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int p
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_range_ticks(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    const struct layout_range *range, layout_unit left, layout_unit top);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range_clipped(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint32_t dark, uint32_t *accent);
@@ -668,8 +699,12 @@ static void list_progress(struct list_walk *walk, const struct layout_box *box);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
+static void list_suggest_indicator(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    struct list_area *content);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static int list_file(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static void list_file_text(struct list_walk *walk, const struct text_font *font, const struct wb_units *units, int rtl, uint32_t color, layout_unit x, layout_unit baseline);
 static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static void list_clock_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
@@ -697,6 +732,7 @@ static void list_units_line(struct list_walk *walk, const struct layout_units_li
 static int list_picker_aside(struct list_walk *walk, const struct paint_picker *picker, const struct paint_picker_row *entry,
     const struct list_area *inner, layout_unit top, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
+static void list_marker_picture(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int vertical);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_broken_icon(struct list_walk *walk, layout_unit x, layout_unit y, float zoom);
 static void list_broken_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -734,6 +770,9 @@ static int list_frame_canvas(const struct paint_frame *frame, layout_unit width,
 static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
     size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
+static int list_text_large(const struct paint_item *item);
+static int list_large_text(struct list_walk *walk, size_t *made);
+static int list_large_text_push(struct list_walk *walk, const struct paint_item *text);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
@@ -798,6 +837,7 @@ paint_build_items(
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
+	size_t large;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -973,8 +1013,15 @@ paint_build_items(
 	list_frame_slots_check(list);
 	list->url_clips = walk.url_clips;
 
-	/* The cuts are kept unless a background is cut to text (its runs are not painted alone). */
-	if (cuts != NULL && walk.fills == NULL) {
+	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
+	error = list_large_text(&walk, &large);
+	if (error != 0) {
+		paint_release(list);
+		return error;
+	}
+
+	/* The cuts are kept unless a background is cut to text (its runs are not painted alone) or the items have moved. */
+	if (cuts != NULL && walk.fills == NULL && large == 0) {
 		cuts->built = list->items.count;
 		cuts->layers = list_holds_layers(list);
 		list->cuts = cuts;
@@ -3627,12 +3674,12 @@ list_mask_picture(
 		walk->error = error;
 }
 
-/* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
+/* Tells whether a box blends with what is under it (an image of a view transition does, over the other of its pair). */
 static int
 list_box_blends(
 	const struct layout_box *box)
 {
-	return box->parent != NULL && box->style->mix_blend_mode != 0 && !box->vt_tree;
+	return box->parent != NULL && box->style->mix_blend_mode != 0;
 }
 
 /* Tells whether a box is a stacking context (not the root). */
@@ -5687,8 +5734,11 @@ list_line_fragment(
 	layout_unit left,
 	layout_unit top)
 {
+	layout_unit x;
+	layout_unit y;
 	size_t first;
 	float opacity;
+	int vertical;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -5705,17 +5755,25 @@ list_line_fragment(
 	/* Text and replaced boxes. */
 	if (box->vertical_inline == 2) {
 		/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
-		list_fragment(walk, fragment,
-		    list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift)),
-		    list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x), 2);
+		x = list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift));
+		y = list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x);
+		vertical = 2;
 	} else if (box->vertical_inline) {
-		list_fragment(walk, fragment,
-		    list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift),
-		    list_pen_add(list_pen_add(top, line->left), fragment->x), 1);
+		x = list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift);
+		y = list_pen_add(list_pen_add(top, line->left), fragment->x);
+		vertical = 1;
 	} else {
-		list_fragment(walk, fragment, list_pen_add(list_pen_add(left, line->left), fragment->x),
-		    list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift)), 0);
+		x = list_pen_add(list_pen_add(left, line->left), fragment->x);
+		y = list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift));
+		vertical = 0;
 	}
+
+	/* A marker's picture stands for its characters. */
+	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
+		list_marker_picture(walk, box, x, y, vertical);
+		return;
+	}
+	list_fragment(walk, fragment, x, y, vertical);
 }
 
 /*
@@ -5742,7 +5800,9 @@ list_fit_prefix(
 	layout_unit cluster;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
+	uint32_t code_point;
 	size_t offset;
 	size_t end;
 	size_t base;
@@ -5759,7 +5819,12 @@ list_fit_prefix(
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
-		cluster = list_pen_clamp(letter);
+		after = 0;
+		if (letter != 0) {
+			(void)wb_utf16_decode(fragment->text + offset, fragment->length - offset, &code_point);
+			after = layout_letter_after(letter, code_point);
+		}
+		cluster = list_pen_clamp(after);
 
 		/* Its glyphs; a ligature is the whole of the characters it covers. */
 		for (;
@@ -6223,8 +6288,8 @@ list_block_marker(
 
 	/* Selects the marker's font and measures its glyph advances. */
 	list_style_font(walk, marker_style, &font);
-	width = 0;
-	for (index = 0; index < box->marker_length; index++) {
+	width = box->marker_picture_width;
+	for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
 		error = text_glyph(walk->text, &font, box->marker[index], 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
@@ -6277,20 +6342,26 @@ list_block_marker(
 
 	/* Places the marker outside the start edge in the active writing mode. */
 	if (vertical == 2) {
+		marker_x = baseline;
 		marker_y = content_top + box->height + width + gap;
-		list_fragment(walk, &fragment, baseline, marker_y, 2);
 	} else if (vertical != 0) {
+		marker_x = baseline;
 		marker_y = content_top - (width + gap);
-		list_fragment(walk, &fragment, baseline, marker_y, 1);
 	} else if (owner->physical_style == NULL &&
 		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		   owner->style->direction == CSS_DIRECTION_RTL) {
 		marker_x = content_left + box->width + gap;
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	} else {
 		marker_x = content_left - (width + gap);
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	}
+
+	/* Its picture, or its characters. */
+	if (box->marker_picture_width != 0)
+		list_marker_picture(walk, box, marker_x, marker_y, vertical);
+	else
+		list_fragment(walk, &fragment, marker_x, marker_y, vertical);
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
@@ -7031,6 +7102,7 @@ list_fragment(
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
 	uint8_t *starts;
 	size_t count;
@@ -7041,6 +7113,8 @@ list_fragment(
 	float width;
 	uint32_t decoration;
 	struct paint_item marks;
+	const struct layout_highlight_span *spans;
+	size_t highlighted;
 	int marked;
 	int joined;
 	int more;
@@ -7104,6 +7178,7 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
+	after = 0;
 	count = 0;
 	pen = 0;
 	hidden = 0;
@@ -7112,8 +7187,12 @@ list_fragment(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
-		if (letter != 0 && shaped.starts && shaped.offset != base)
-			pen = layout_pen_advance(pen, letter);
+		if (shaped.starts) {
+			/* The letter-spacing follows the cluster before, as the character it starts with has it. */
+			if (shaped.offset != base)
+				pen = layout_pen_advance(pen, after);
+			after = layout_letter_after(letter, shaped.code_point);
+		}
 
 		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
 		code_point = shaped.code_point;
@@ -7236,6 +7315,11 @@ list_fragment(
 		if (walk->error != 0)
 			return;
 	}
+
+	/* The grounds of the custom highlights over the text go over its shadow and under its glyphs (while its font is waited for too). */
+	highlighted = list_highlight_spans(walk, fragment, &spans);
+	if (highlighted != 0)
+		list_highlight_grounds(walk, fragment, x, baseline, vertical, opacity, spans, highlighted);
 
 	/* Glyphs without alpha are not drawn. */
 	if ((item.color >> 24) != 0U && !hidden) {
@@ -7394,6 +7478,206 @@ list_faded_color(
 	/* The alpha, rounded. */
 	alpha = (uint32_t)((float)(color >> 24) * opacity + 0.5f);
 	return (color & 0x00ffffffU) | (alpha << 24);
+}
+
+/*
+ * Finds the parts of a fragment's text the custom highlights cover: the
+ * first of its spans that overlap the fragment, and how many do (0 without
+ * any).
+ */
+static size_t
+list_highlight_spans(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct layout_highlight_span **spans)
+{
+	const struct layout_tree *tree;
+	const struct layout_highlights *highlights;
+	const struct layout_highlight_text *text;
+	const struct layout_highlight_span *all;
+	const struct dom_node *node;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t count;
+	size_t end;
+
+	/* Only a text node's glyphs are highlighted (a list marker and an ellipsis are of no text). */
+	*spans = NULL;
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	highlights = tree->highlights;
+	node = fragment->box->node;
+	if (highlights == NULL || node == NULL || node->type != DOM_TEXT)
+		return 0;
+
+	/* The node's parts, found among the texts by its address. */
+	low = 0;
+	high = highlights->texts.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		text = wb_vector_at(&highlights->texts, middle);
+		if ((uintptr_t)text->node < (uintptr_t)node)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+	if (low >= highlights->texts.count)
+		return 0;
+	text = wb_vector_at(&highlights->texts, low);
+	if (text->node != node)
+		return 0;
+
+	/* The first of its spans that ends past the fragment's start (the spans are in order and apart). */
+	all = (const struct layout_highlight_span *)highlights->spans.items + text->first;
+	low = 0;
+	high = text->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (all[middle].to <= fragment->source)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Those that start before the fragment's end. */
+	end = fragment->source + fragment->source_length;
+	for (count = 0; low + count < text->count && all[low + count].from < end; count++)
+		continue;
+	*spans = all + low;
+	return count;
+}
+
+/* Gives the area of a fragment's content box over the units [start, end) of its text node's data. */
+static void
+list_highlight_area(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	size_t start,
+	size_t end,
+	struct list_area *area)
+{
+	const struct layout_tree *tree;
+	layout_unit from;
+	layout_unit to;
+
+	/* How far along the line the part is. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	layout_fragment_part(tree, fragment, start, end, &from, &to);
+
+	/* A horizontal line: the baseline is under the ascent. */
+	if (vertical == 0) {
+		area->x = x + from;
+		area->y = baseline - fragment->ascent;
+		area->width = to - from;
+		area->height = fragment->ascent + fragment->descent;
+		return;
+	}
+
+	/* A vertical line that runs down, and one that runs up from the bottom. */
+	if (vertical == 1) {
+		area->x = x - fragment->descent;
+		area->y = baseline + from;
+	} else {
+		area->x = x - fragment->ascent;
+		area->y = baseline - to;
+	}
+	area->width = fragment->ascent + fragment->descent;
+	area->height = to - from;
+}
+
+/*
+ * Paints the grounds of the custom highlights over a fragment, one
+ * highlight after another in their painting order; the neighbouring parts
+ * of one highlight make one rectangle.
+ */
+static void
+list_highlight_grounds(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	float opacity,
+	const struct layout_highlight_span *spans,
+	size_t count)
+{
+	const struct layout_tree *tree;
+	const struct layout_highlights *highlights;
+	const struct layout_highlight_layer *layers;
+	const struct layout_highlight_style *style;
+	const struct layout_highlight_style *run_style;
+	struct list_area area;
+	uint32_t painted;
+	uint32_t rank;
+	size_t index;
+	size_t layer;
+	size_t run_start;
+	size_t run_end;
+	int found;
+	int first;
+
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	highlights = tree->highlights;
+	layers = highlights->layers.items;
+
+	/* Each rank over the fragment, the lowest first. */
+	painted = 0;
+	first = 1;
+	while (walk->error == 0) {
+		/* The lowest rank above the one painted last. */
+		found = 0;
+		rank = 0;
+		for (index = 0; index < count; index++) {
+			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
+				if (!first && layers[layer].rank <= painted)
+					continue;
+				if (!found || layers[layer].rank < rank)
+					rank = layers[layer].rank;
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			return;
+		painted = rank;
+		first = 0;
+
+		/* Its parts, the neighbouring ones of one style made one. */
+		run_style = NULL;
+		run_start = 0;
+		run_end = 0;
+		for (index = 0; index < count; index++) {
+			style = NULL;
+			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
+				if (layers[layer].rank == rank)
+					style = (const struct layout_highlight_style *)highlights->styles.items + layers[layer].style;
+			}
+			if (style != NULL && (style->declared & CSS_HIGHLIGHT_BACKGROUND) == 0U)
+				style = NULL;
+
+			/* A part that goes on from the run makes it longer. */
+			if (style != NULL && run_style == style && spans[index].from == run_end) {
+				run_end = spans[index].to;
+				continue;
+			}
+
+			/* The run before is painted, and a new one begins. */
+			if (run_style != NULL) {
+				list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+				list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
+			}
+			run_style = style;
+			run_start = spans[index].from;
+			run_end = spans[index].to;
+		}
+		if (run_style != NULL) {
+			list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+			list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
+		}
+	}
 }
 
 /*
@@ -8703,6 +8987,163 @@ list_frame_item(
 		item->layer_ok = 0;
 }
 
+/* Whether an item is text too large for the rasterizer (a mask's text cannot be in a group, and is left as it is). */
+static int
+list_text_large(
+	const struct paint_item *item)
+{
+	/* Only text, outside a mask. */
+	return item->kind == PAINT_TEXT && item->masking == 0 && item->font.size > LIST_TEXT_PIXELS_MAX;
+}
+
+/*
+ * Puts each text of a finished list that is too large for the rasterizer in a
+ * group of its own that enlarges it (list_large_text_push), and moves the
+ * frames' places in the list with the items put in.  Reports in made how many
+ * texts were so put.  Returns 0 or ENOMEM.
+ */
+static int
+list_large_text(
+	struct list_walk *walk,
+	size_t *made)
+{
+	struct paint_list *list;
+	struct wb_vector old;
+	struct paint_frame_slot *slot;
+	const struct paint_item *have;
+	size_t index;
+	size_t at;
+	size_t number;
+	int large;
+	int error;
+
+	/* From the back, each large text moves the frames after it by the two items put in, and grows the frame that holds it. */
+	list = walk->list;
+	*made = 0;
+	for (index = list->items.count; index > 0; index--) {
+		at = index - 1U;
+		have = wb_vector_at(&list->items, at);
+		large = list_text_large(have);
+		if (!large)
+			continue;
+		(*made)++;
+		for (number = 0; number < list->slots.count; number++) {
+			slot = wb_vector_at(&list->slots, number);
+			if (slot->first > at) {
+				slot->first += 2U;
+			} else if (at < slot->first + slot->count) {
+				slot->count += 2U;
+				slot->plain = 0;
+			}
+		}
+	}
+
+	/* Most pages have none. */
+	if (*made == 0)
+		return 0;
+
+	/* The items are put into a new list, each large text in its group. */
+	old = list->items;
+	wb_vector_init(&list->items, sizeof(struct paint_item));
+	error = wb_vector_reserve(&list->items, old.count + 2U * *made);
+	for (index = 0; error == 0 && index < old.count; index++) {
+		have = wb_vector_at(&old, index);
+		large = list_text_large(have);
+		if (large)
+			error = list_large_text_push(walk, have);
+		else
+			error = wb_vector_push(&list->items, have);
+	}
+
+	/* The old items go either way; after a failure the caller releases the new ones. */
+	wb_vector_release(&old);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every large text is drawn enlarged. */
+	return 0;
+}
+
+/*
+ * Pushes a text too large for the rasterizer as a group that enlarges, about
+ * the text's place, the same text at the largest size the rasterizer draws.
+ * Returns 0 or ENOMEM.
+ */
+static int
+list_large_text_push(
+	struct list_walk *walk,
+	const struct paint_item *text)
+{
+	struct paint_item group;
+	struct paint_item smaller;
+	struct paint_item end;
+	struct paint_glyph *glyphs;
+	size_t start;
+	size_t index;
+	float times;
+	float stroke;
+	int error;
+
+	/* The group, about the text's place; it is fitted to what it holds below. */
+	times = text->font.size / LIST_TEXT_PIXELS_MAX;
+	memset(&group, 0, sizeof(group));
+	group.kind = PAINT_GROUP;
+	group.pin = text->pin;
+	group.x = text->x;
+	group.y = text->y;
+	group.transformed = 1;
+	group.map[0] = times;
+	group.map[3] = times;
+	group.map_x = text->x;
+	group.map_y = text->y;
+	group.magnify = 1.0f;
+
+	/* The text at the largest size, its lengths smaller alike. */
+	smaller = *text;
+	smaller.font.size = LIST_TEXT_PIXELS_MAX;
+	smaller.font.pixels = (unsigned)LIST_TEXT_PIXELS_MAX;
+	smaller.reach /= times;
+	smaller.width = (layout_unit)((float)smaller.width / times);
+	smaller.middle = (layout_unit)((float)smaller.middle / times);
+	smaller.fill_x = (layout_unit)((float)smaller.fill_x / times);
+	smaller.fill_y = (layout_unit)((float)smaller.fill_y / times);
+	smaller.fill_width = (layout_unit)((float)smaller.fill_width / times);
+	smaller.fill_height = (layout_unit)((float)smaller.fill_height / times);
+	if (smaller.font.stroke != 0U) {
+		stroke = (float)smaller.font.stroke / times + 0.5f;
+		if (stroke < 1.0f)
+			stroke = 1.0f;
+		smaller.font.stroke = (unsigned)stroke;
+	}
+	glyphs = wb_arena_alloc(&walk->list->arena, text->glyph_count * sizeof(*glyphs));
+	if (glyphs == NULL)
+		return ENOMEM;
+	for (index = 0; index < text->glyph_count; index++) {
+		glyphs[index].code_point = text->glyphs[index].code_point;
+		glyphs[index].x = (layout_unit)((float)text->glyphs[index].x / times);
+	}
+	smaller.glyphs = glyphs;
+
+	/* The group, its text, and, once it is fitted to the text, its end. */
+	start = walk->list->items.count;
+	error = wb_vector_push(&walk->list->items, &group);
+	if (error != 0)
+		return error;
+	error = wb_vector_push(&walk->list->items, &smaller);
+	if (error != 0)
+		return error;
+	list_group_fit(walk, start, walk->list->items.count);
+	memset(&end, 0, sizeof(end));
+	end.kind = PAINT_GROUP_END;
+	end.pin = text->pin;
+	error = wb_vector_push(&walk->list->items, &end);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is in its group. */
+	return 0;
+}
+
 /*
  * Tells each frame painted into a finished list whether its items are still the ones list_frame put in, all of one
  * pin (that of the first): a fade, a scale or a backdrop met after them changed them, and another painting of the
@@ -9348,6 +9789,10 @@ list_range(
 		list_part_end(walk, &range.thumb, &thumb);
 	}
 
+	/* The ticks of its datalist, beside the track. */
+	if (drawn)
+		list_range_ticks(walk, box, element, &range, left, top);
+
 	/* The track's clip ends around the thumb. */
 	if (clips)
 		list_unclip(walk);
@@ -9359,6 +9804,72 @@ list_range(
 	/* So does the rest of the track's painting. */
 	if (drawn && range.track.style != NULL)
 		list_part_end(walk, &range.track, &track);
+}
+
+/*
+ * Draws a slider's ticks: a short grey line a pixel wide beside the track, at
+ * each place its thumb's middle stands for a value of the datalist (lines on
+ * the same pixel are one).
+ */
+static void
+list_range_ticks(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	const struct layout_range *range,
+	layout_unit left,
+	layout_unit top)
+{
+	double ratios[LIST_RANGE_TICKS];
+	layout_unit side;
+	layout_unit at;
+	layout_unit last;
+	layout_unit pixel;
+	layout_unit length;
+	layout_unit across;
+	size_t count;
+	size_t index;
+	double ratio;
+	float zoom;
+	int error;
+
+	error = dom_range_ticks(element, ratios, LIST_RANGE_TICKS, &count);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	if (count == 0U || !range->has_thumb || range->travel <= 0)
+		return;
+
+	/* The thumb's side along the slider, whose middle a value stands at. */
+	zoom = box->style->zoom_eff;
+	if (range->vertical)
+		side = range->thumb.border[CSS_TOP] + range->thumb.padding[CSS_TOP] + range->thumb.height +
+		    range->thumb.padding[CSS_BOTTOM] + range->thumb.border[CSS_BOTTOM];
+	else
+		side = range->thumb.border[CSS_LEFT] + range->thumb.padding[CSS_LEFT] + range->thumb.width +
+		    range->thumb.padding[CSS_RIGHT] + range->thumb.border[CSS_RIGHT];
+
+	/* The lines stand in the room after the track, a pixel in from it. */
+	if (range->vertical)
+		across = left + box->width;
+	else
+		across = top + box->height;
+	across -= layout_from_px((float)(LAYOUT_RANGE_TICK_ROOM - 1) * zoom);
+	pixel = layout_from_px(zoom);
+	length = layout_from_px(4.0f * zoom);
+	last = -1;
+	for (index = 0; index < count; index++) {
+		ratio = range->reversed ? 1.0 - ratios[index] : ratios[index];
+		at = range->from + side / 2 + (layout_unit)((double)range->travel * ratio) - pixel / 2;
+		if (at == last)
+			continue;
+		last = at;
+		if (range->vertical)
+			list_rect(walk, across, top + at, length, pixel, LIST_RANGE_TICK);
+		else
+			list_rect(walk, left + at, across, pixel, length, LIST_RANGE_TICK);
+	}
 }
 
 /*
@@ -9720,6 +10231,7 @@ list_control_text(
 	int grounded;
 	int blocked;
 	int hinted;
+	int drawn;
 	int empty;
 	int rtl;
 	int error;
@@ -9751,6 +10263,13 @@ list_control_text(
 	if (box->control == DOM_CONTROL_TEXT) {
 		input_type = list_datetime(walk, box, element, &content, &font, list_control_color(box->style));
 		if (input_type != 0)
+			return;
+	}
+
+	/* A file input draws its button and what is chosen. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		drawn = list_file(walk, box, element, &content, &font, list_control_color(box->style));
+		if (drawn != 0)
 			return;
 	}
 
@@ -9888,6 +10407,9 @@ list_control_text(
 	empty = value.length == 0;
 	wb_units_release(&value);
 
+	/* A field with suggestions keeps room at its right for their indicator. */
+	list_suggest_indicator(walk, box, element, &content);
+
 	/* The line shown, its runs in the order they show from the left. */
 	error = layout_units_line_begin(&ordered, walk->text, &shown_font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
@@ -9992,6 +10514,68 @@ list_control_text(
 	list_control_record(walk, box, control, &content, &font, content.x + lead, caret_x, top, ascent);
 	if (grounded)
 		list_compose_caret(control, color);
+}
+
+/*
+ * Takes the room of the indicator of a field's suggestions from the right of
+ * its content box, and draws the arrow there while the field is focused or
+ * under the pointer.  Nothing for a field with no value to suggest, or whose
+ * rules take the indicator away.
+ */
+static void
+list_suggest_indicator(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	struct list_area *content)
+{
+	const struct css_style *style;
+	layout_unit room;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit pixel;
+	uint32_t color;
+	uint32_t alpha;
+	int suggests;
+	int row;
+	float zoom;
+
+	/* The rules of the indicator may take it away. */
+	style = NULL;
+	if (box->picker_icon != NULL)
+		style = box->picker_icon->style;
+	if (style != NULL && style->display == CSS_DISPLAY_NONE)
+		return;
+	suggests = dom_input_suggests(element);
+	if (!suggests)
+		return;
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	room = layout_from_px((float)LIST_SUGGEST_ROOM * zoom);
+	if (content->width <= room)
+		return;
+	content->width -= room;
+
+	/* The arrow shows on the field the person is at, unless it cannot be used. */
+	if ((element->user_state & (DOM_USER_FOCUS | DOM_USER_HOVER)) == 0U || dom_element_disabled(element) ||
+	    dom_attribute_ascii(element, "readonly") != NULL)
+		return;
+	color = list_control_color(box->style);
+	if (style != NULL && style->color != box->style->color)
+		color = style->color;
+	if (style != NULL && style->opacity < 1.0f) {
+		alpha = (uint32_t)((float)(color >> 24) * style->opacity + 0.5f);
+		color = (color & 0x00ffffffU) | (alpha << 24);
+	}
+	if ((color >> 24) == 0U)
+		return;
+	pixel = layout_from_px(zoom);
+	x = content->x + content->width + (room - layout_from_px(8.0f * zoom)) / 2;
+	y = content->y + (content->height - 5 * pixel) / 2;
+	for (row = 0; row < 5; row++) {
+		width = layout_from_px((float)(10 - 2 * row) * zoom);
+		list_rect(walk, x + row * pixel - pixel, y + row * pixel, width, pixel, color);
+	}
 }
 
 /*
@@ -10211,6 +10795,109 @@ list_datetime(
 
 	/* Succeeded: the input is drawn. */
 	return 1;
+}
+
+/*
+ * Draws a file input: its button with its label, and beside it the chosen
+ * file's name or the words for none, all cut to the content box.  Returns 0
+ * when the box is not a file input (it is then drawn as a text field), and 1
+ * when it is drawn.
+ */
+static int
+list_file(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content,
+	const struct text_font *font,
+	uint32_t color)
+{
+	const struct list_file_colors *colors;
+	struct layout_file file;
+	layout_unit left;
+	layout_unit baseline;
+	layout_unit pixel;
+	int disabled;
+	int dark;
+	int pixels;
+	int rtl;
+	int error;
+
+	/* Where the layout puts everything. */
+	error = layout_control_file(walk->source != NULL ? walk->source : walk->tree, walk->text, box, &file);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0) {
+		walk->error = error;
+		return 1;
+	}
+
+	/* The button's colors, by the scheme and whether the input can be used. */
+	disabled = dom_element_disabled(element);
+	if (disabled != 0)
+		disabled = 1;
+	dark = 0;
+	if (box->style->scheme_dark)
+		dark = 1;
+	colors = &list_file_palette[disabled][dark];
+
+	/* The frame is a whole number of pixels, one at least, at the box's zoom. */
+	pixels = (int)box->style->zoom_eff;
+	if (pixels < 1)
+		pixels = 1;
+	pixel = (layout_unit)pixels * LAYOUT_UNIT;
+
+	/* Nothing shows past the content box. */
+	list_clip_rect(walk, content);
+
+	/* The button's ground, then its frame: the top and bottom whole, the sides between them. */
+	left = content->x + file.button_x;
+	list_rect(walk, left, content->y, file.button_width, file.button_height, colors->ground);
+	list_rect(walk, left, content->y, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + file.button_height - pixel, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+	list_rect(walk, left + file.button_width - pixel, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+
+	/* The label on the button and the name beside it, on one baseline. */
+	rtl = 0;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		rtl = 1;
+	baseline = content->y + file.baseline;
+	list_file_text(walk, font, &file.label, rtl, colors->label, content->x + file.label_x, baseline);
+	list_file_text(walk, font, &file.shown, rtl, color, content->x + file.shown_x, baseline);
+	list_unclip(walk);
+	layout_file_release(&file);
+
+	/* Succeeded: the input is drawn. */
+	return 1;
+}
+
+/* Draws one text of a file input at a place, its runs in the order they show for the input's direction. */
+static void
+list_file_text(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct wb_units *units,
+	int rtl,
+	uint32_t color,
+	layout_unit x,
+	layout_unit baseline)
+{
+	struct layout_units_line ordered;
+	int error;
+
+	/* Nothing to add after an error. */
+	if (walk->error != 0)
+		return;
+
+	/* The runs of the line, then their glyphs. */
+	error = layout_units_line_begin(&ordered, walk->text, font, units->data, units->length, 0, units->length, rtl);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	list_units_line(walk, &ordered, color, x, baseline);
+	layout_units_line_end(&ordered);
 }
 
 /* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */
@@ -11959,6 +12646,41 @@ list_magnify(
 	return steps[index];
 }
 
+/*
+ * Adds a list marker's picture where its characters would start: (x, y) on
+ * the baseline, in the direction the line runs (vertical as in
+ * list_fragment).  It keeps the page's up and stands on a horizontal line's
+ * baseline, or centred on a vertical line's.
+ */
+static void
+list_marker_picture(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int vertical)
+{
+	const struct img_bitmap *image;
+	layout_unit width;
+	layout_unit height;
+
+	/* The image, or the gradient drawn at the picture's size. */
+	width = box->marker_picture_width;
+	height = box->marker_picture_height;
+	image = box->marker_image;
+	if (box->marker_gradient != NULL)
+		image = list_gradient(walk, box->marker_gradient, width, height, 0);
+
+	/* Where it stands. */
+	if (vertical == 0) {
+		list_image_item(walk, box, image, x, list_pen_sub(y, height), width, height);
+		return;
+	}
+	if (vertical == 2)
+		y = list_pen_sub(y, height);
+	list_image_item(walk, box, image, list_pen_sub(x, width / 2), y, width, height);
+}
+
 /* Adds an image item: an image stretched over a rectangle. */
 static void
 list_image_item(
@@ -13457,6 +14179,11 @@ list_group_end(
 		return;
 	list_group_fit(walk, start, walk->list->items.count);
 
+	/* The lengths of the box's own filter are scaled as what it draws is. */
+	list_group_lengths(walk, start, box, layered);
+	if (walk->error != 0)
+		return;
+
 	/* A url()'s program is made now that what its box draws is known. */
 	programmed = 0;
 	url = box != NULL && list_filter_url(box);
@@ -13482,6 +14209,64 @@ list_group_end(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/*
+ * Gives a box's own filter group the lengths of its blurs and shadows under the scales its items are painted under
+ * (layered as list_filter_scale has it).  They are made anew from the style's values: a group opened by the loop over
+ * the layers was already scaled once by the boxes around it.
+ */
+static void
+list_group_lengths(
+	struct list_walk *walk,
+	size_t start,
+	const struct layout_box *box,
+	int layered)
+{
+	const struct css_filter *styled;
+	struct css_filter *filters;
+	struct paint_item *group;
+	float scale[2];
+	float offset[2];
+	int grouped;
+	int lengths;
+	int index;
+
+	/* Only a group a box's filter made, with a length in it. */
+	if (box == NULL)
+		return;
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return;
+	group = wb_vector_at(&walk->list->items, start);
+	if (group->filter_count != box->style->filter_count)
+		return;
+	lengths = list_filter_lengths(box->style->filters, box->style->filter_count);
+	if (!lengths)
+		return;
+
+	/* The scales it is painted under; without one, or with one that takes a side to nothing, the lengths stay. */
+	list_filter_scale(box, layered, scale, offset);
+	if (!(scale[0] > 0.0f) || !(scale[1] > 0.0f))
+		return;
+	if (scale[0] == 1.0f && scale[1] == 1.0f)
+		return;
+
+	/* The group's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(&walk->list->arena, group->filters, group->filter_count);
+	if (filters == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	for (index = 0; index < group->filter_count; index++) {
+		styled = &box->style->filters[index];
+		filters[index].amount = styled->amount;
+		filters[index].dx = styled->dx;
+		filters[index].dy = styled->dy;
+		filters[index].blur = styled->blur;
+		list_filter_stretch(&filters[index], scale[0], scale[1]);
+	}
+	group->filters = filters;
 }
 
 /* Tells whether a box's filter has a url() and makes a group of its painting. */
@@ -13902,11 +14687,61 @@ list_program_grow(
 	svg_filter_program_seal(program);
 }
 
-/* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */
+/* Tells whether a filter list has a function with a length, which a scale stretches: blur() or drop-shadow(). */
 static int
-list_program_scale(
+list_filter_lengths(
+	const struct css_filter *filters,
+	int count)
+{
+	int index;
+
+	/* Only those two hold lengths. */
+	for (index = 0; index < count; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR || filters[index].kind == CSS_FILTER_DROP_SHADOW)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/*
+ * Stretches the lengths of one filter function by a scale: a drop-shadow's offsets each along its axis, and a blur
+ * radius, which is one for both axes, by their geometric mean (the same whether the scales are applied at once or one
+ * after another).
+ */
+static void
+list_filter_stretch(
+	struct css_filter *filter,
+	float scale_x,
+	float scale_y)
+{
+	float mean;
+
+	/* The other functions' amounts are ratios and angles, which a scale leaves. */
+	mean = sqrtf(fabsf(scale_x * scale_y));
+	switch (filter->kind) {
+	case CSS_FILTER_BLUR:
+		filter->amount *= mean;
+		break;
+	case CSS_FILTER_DROP_SHADOW:
+		filter->dx *= scale_x;
+		filter->dy *= scale_y;
+		filter->blur *= mean;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Scales a group's or a backdrop's filters with what they filter: the lengths of its blurs and shadows and its url()s'
+ * programs, in new copies in an arena; 0 or ENOMEM.
+ */
+static int
+list_item_filters_scale(
 	struct wb_arena *arena,
-	struct paint_item *group,
+	struct paint_item *item,
 	float scale_x,
 	float scale_y)
 {
@@ -13915,10 +14750,14 @@ list_program_scale(
 	struct css_filter *filters;
 	int index;
 
-	filters = list_filters_copy(arena, group->filters, group->filter_count);
+	/* The item's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(arena, item->filters, item->filter_count);
 	if (filters == NULL)
 		return ENOMEM;
-	for (index = 0; index < group->filter_count; index++) {
+
+	/* Each function, and the program a url() has. */
+	for (index = 0; index < item->filter_count; index++) {
+		list_filter_stretch(&filters[index], scale_x, scale_y);
 		if (filters[index].program == NULL)
 			continue;
 		scaled = svg_filter_program_scaled(filters[index].program, scale_x, scale_y);
@@ -13933,11 +14772,11 @@ list_program_scale(
 		free(scaled);
 		filters[index].program = own;
 	}
-	group->filters = filters;
-	group->filter_x = (layout_unit)((float)group->filter_x * scale_x);
-	group->filter_y = (layout_unit)((float)group->filter_y * scale_y);
+	item->filters = filters;
+	item->filter_x = (layout_unit)((float)item->filter_x * scale_x);
+	item->filter_y = (layout_unit)((float)item->filter_y * scale_y);
 
-	/* Succeeded: the programs are scaled. */
+	/* Succeeded: the filters are scaled. */
 	return 0;
 }
 
@@ -14141,6 +14980,8 @@ list_scale(
 	size_t index;
 	size_t glyph;
 	int corner;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* Only a box with a plain scale, about its origin in the document. */
@@ -14181,12 +15022,16 @@ list_scale(
 			item->shadow_y = shadow_y - item->y;
 		}
 
-		/* A group's filter program is scaled with what it filters. */
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			error = list_program_scale(&walk->list->arena, item, scale_x, scale_y);
-			if (error != 0) {
-				walk->error = error;
-				return;
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&walk->list->arena, item, scale_x, scale_y);
+				if (error != 0) {
+					walk->error = error;
+					return;
+				}
 			}
 		}
 
@@ -16448,6 +17293,8 @@ list_vt_remap(
 	size_t index;
 	float scale_x;
 	float scale_y;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* The scale on each axis (a map goes through it as list_scale has it). */
@@ -16478,10 +17325,16 @@ list_vt_remap(
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
 		}
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count) && scale_x > 0.0f && scale_y > 0.0f) {
-			error = list_program_scale(&list->arena, item, scale_x, scale_y);
-			if (error != 0)
-				return error;
+
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&list->arena, item, scale_x, scale_y);
+				if (error != 0)
+					return error;
+			}
 		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
@@ -17412,13 +18265,17 @@ list_region_check(
 	const struct paint_frame_slot *slot;
 	const struct paint_item *item;
 	size_t index;
+	int large;
 
-	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it). */
+	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it, and so is text a list draws enlarged). */
 	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
+			return EAGAIN;
+		large = list_text_large(item);
+		if (large)
 			return EAGAIN;
 		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
 			return EAGAIN;

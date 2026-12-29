@@ -19,7 +19,7 @@
  *
  * The areas move here one at a time: the
  * network first, then the sound, the power, the seat and the session, the
- * input devices, the display and the GPU buffers.  An area an operating
+ * input devices, the display, shared memory and the GPU buffers.  An area an operating
  * system does not offer answers ENOTSUP.
  */
 
@@ -880,11 +880,12 @@ int kl_backend_volumes_take_result(struct kl_backend_volumes *volumes, uint32_t 
 #define KL_BACKEND_ACCOUNT_ID_MAX	33U
 #define KL_BACKEND_ACCOUNT_ADDRESS_MAX	256U
 
-/* One account: its ID, its address, and whether the user has to sign in again (1). */
+/* One account: its ID, its address, whether the user has to sign in again (1), and its enabled use bits (KL_ONLINE_USE_*). */
 struct kl_backend_online_account {
 	char id[KL_BACKEND_ACCOUNT_ID_MAX];
 	char address[KL_BACKEND_ACCOUNT_ADDRESS_MAX];
 	int sign_in;
+	unsigned uses;
 };
 
 struct kl_backend_online_accounts;
@@ -912,6 +913,83 @@ int kl_backend_online_accounts_update(struct kl_backend_online_accounts *account
  * were copied.
  */
 size_t kl_backend_online_accounts_get(const struct kl_backend_online_accounts *accounts, struct kl_backend_online_account *list, size_t capacity);
+
+/*
+ * Online synchronization status watched by the compositor over the sync
+ * daemon's local control socket.  On zedBSD the cloud daemon is watched;
+ * elsewhere kl_backend_online_status_open returns NULL.
+ */
+
+/* The service kind requested from kl_backend_online_status_get. */
+#define KL_BACKEND_ONLINE_CLOUD		0U
+
+/* What kl_backend_online_status_update found (bits). */
+#define KL_BACKEND_ONLINE_CHANGED_STATUS	1U
+#define KL_BACKEND_ONLINE_CHANGED_PAUSE		2U
+
+/*
+ * Summary counts for one online service kind, carrying no addresses or IDs.
+ *
+ * running is 1 while the daemon's control socket is connected.  accounts is
+ * the number of accounts reported, busy the number currently syncing, items
+ * the remaining items reported across syncing accounts (0 when unknown),
+ * pending the total waiting local changes, blocked the total blocked items,
+ * attention the accounts in sign_in, denied, full or broken, sign_in and
+ * full their respective counts, offline the accounts in offline, and paused
+ * 1 when every reported account is paused.
+ */
+struct kl_backend_online_status {
+	unsigned running;
+	unsigned accounts;
+	unsigned busy;
+	unsigned items;
+	unsigned pending;
+	unsigned blocked;
+	unsigned attention;
+	unsigned sign_in;
+	unsigned full;
+	unsigned offline;
+	unsigned paused;
+};
+
+struct kl_backend_online_status_watch;
+
+/*
+ * Starts watching online sync daemon status on a background thread.
+ * Returns NULL when unsupported (Linux/FreeBSD) or on resource failure.
+ */
+struct kl_backend_online_status_watch *kl_backend_online_status_open(void);
+
+/*
+ * Stops watching and frees the status watcher; NULL is allowed.
+ */
+void kl_backend_online_status_close(struct kl_backend_online_status_watch *watch);
+
+/*
+ * Collects any arrived status snapshot and pause/resume reply without
+ * waiting.  *changed receives KL_BACKEND_ONLINE_CHANGED_* bits.  Returns
+ * 0, EINVAL, or ENOTSUP.
+ */
+int kl_backend_online_status_update(struct kl_backend_online_status_watch *watch, unsigned *changed);
+
+/*
+ * Copies the last status summary for kind (KL_BACKEND_ONLINE_CLOUD).
+ * Returns 0, EINVAL, or ENOTSUP.
+ */
+int kl_backend_online_status_get(const struct kl_backend_online_status_watch *watch, unsigned kind, struct kl_backend_online_status *status);
+
+/*
+ * Sends PAUSE (paused != 0) or RESUME (paused == 0) to every account of the
+ * watched kind; the reply arrives in a subsequent update.  Returns 0 or an
+ * errno value.
+ */
+int kl_backend_online_status_pause(struct kl_backend_online_status_watch *watch, unsigned paused);
+
+/*
+ * Pops the completed pause/resume reply errno (0 for success) into *error.
+ * Returns 1 when an answer was taken, or 0 when none is pending.
+ */
+int kl_backend_online_status_take_pause(struct kl_backend_online_status_watch *watch, int *error);
 
 /*
  * Bluetooth: the
@@ -1830,6 +1908,30 @@ size_t kl_backend_users_read(struct kl_backend_user *list, size_t capacity, unsi
  */
 int kl_backend_mounts_read(struct kl_backend_mount *list, size_t capacity, size_t *count, unsigned *skipped);
 
+#define KL_BACKEND_TIME_ZONE		65U
+#define KL_BACKEND_RELEASE		128U
+#define KL_BACKEND_INSTALL_MEDIUM	0x1U
+
+/* The installed release tag (empty when none is known) and KL_BACKEND_INSTALL_* flags. */
+struct kl_backend_install {
+	char release[KL_BACKEND_RELEASE];
+	unsigned flags;
+};
+
+/*
+ * Reads the system's time zone (Olson name, or empty when none is set)
+ * into name (size bytes with its NUL).  The compositor calls this on its
+ * machine thread.  Returns 0, EINVAL or ERANGE.
+ */
+int kl_backend_time_zone_read(char *name, size_t size);
+
+/*
+ * Reads the installed release tag and whether the system runs from
+ * install media.  The compositor calls this on its machine thread.
+ * Returns 0, or EINVAL.
+ */
+int kl_backend_install_read(struct kl_backend_install *install);
+
 /*
  * The peer of a client's connection: which user runs the process at the
  * other end of a connected local socket, so that the compositor shows its
@@ -2731,5 +2833,15 @@ void kl_backend_notify_activated(struct kl_backend *backend, uint32_t id);
 
 /* Stops serving the bus's notifications; nothing happens when they are not served. */
 void kl_backend_notify_close(struct kl_backend *backend);
+
+/*
+ * Shared memory pools and stand-in pages.
+ */
+
+/* Tells whether a client's regular file may be mapped for reading rows whose lost pages are replaced one by one.  0, or an errno value. */
+int kl_backend_shared_memory_check(int descriptor);
+
+/* Makes a shared object without a name, closed on exec, of size bytes of zeros whose memory is taken now, and that can be mapped shared.  Returns 0 or an errno value. */
+int kl_backend_shared_memory_zeros(size_t size, int *descriptor);
 
 #endif

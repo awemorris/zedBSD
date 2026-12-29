@@ -78,6 +78,7 @@ static void app_axis_stop(struct te_app *app, const struct te_event *event);
 static size_t app_view_position(void *data, double x, double y);
 static void app_view_caret(void *data, size_t position, struct kl_rect *rect);
 static void app_text(struct te_app *app, const struct te_event *event);
+static void app_compose_end(struct te_app *app);
 static void app_view_word(void *data, size_t position, size_t *start, size_t *end);
 static void app_key(struct te_app *app, const struct te_event *event);
 static void app_request(struct te_app *app, enum te_after after);
@@ -1512,6 +1513,9 @@ app_request(
 {
 	int modified;
 
+	/* Composed text is part of the document before the changes are looked at. */
+	app_compose_end(app);
+
 	/* What waits. */
 	app->after = after;
 
@@ -1658,6 +1662,9 @@ app_dialog(
 	struct te_app *app,
 	enum te_dialog dialog)
 {
+	/* Composed text goes into the document before a dialog takes the keys. */
+	app_compose_end(app);
+
 	/* The dialog. */
 	app->dialog = dialog;
 	app->selecting = 0;
@@ -1926,6 +1933,9 @@ app_choose(
 	const char *name;
 	char *slash;
 	int error;
+
+	/* Composed text goes into the document before the chooser takes the keys. */
+	app_compose_end(app);
 
 	/* Without a chooser there is nothing to choose with. */
 	if (app->host.choose == NULL) {
@@ -2239,4 +2249,38 @@ app_text(
 	/* The log line the tests read: the text only when asked for. */
 	said = typed_log_text(room, event->text);
 	te_log("TEXT commit bytes=%lu text=%s", (unsigned long)length, said);
+}
+
+/*
+ * Puts the composed text into the document, one step of undo, before a
+ * dialog or the chooser takes the keys; the program then ends the input
+ * method's composition.
+ */
+static void
+app_compose_end(
+	struct te_app *app)
+{
+	char composed[KL_WINDOW_PREEDIT_MAX];
+	size_t length;
+	int error;
+
+	/* Nothing composed. */
+	if (app->preedit[0] == '\0')
+		return;
+
+	/* The text is taken from the composition, which is emptied first. */
+	snprintf(composed, sizeof(composed), "%s", app->preedit);
+	app->preedit[0] = '\0';
+	app->preedit_begin = 0;
+	app->preedit_end = 0;
+	app->compose_ended = 1;
+
+	/* The text, in place of the selection, as its commit would put it. */
+	length = strlen(composed);
+	error = te_edit_insert_text(app, composed, length, TE_MERGE_NONE);
+	if (error != 0)
+		te_app_message(app, "Not enough memory.");
+	te_edit_reveal(app);
+	app->dirty = 1;
+	te_log("COMPOSE ended");
 }

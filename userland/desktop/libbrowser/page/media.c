@@ -151,17 +151,39 @@ struct media_audio_layout {
 /* How long one round spends giving up the engines of lost records before the others wait for the next (microseconds). */
 #define MEDIA_LOST_BUDGET_US	4000
 
+/*
+ * The pictures an engine of a video keeps decoded ahead and for reference, by
+ * which its memory is estimated (its library does not tell it): each a byte and
+ * a half a pixel.
+ */
+#define MEDIA_ENGINE_PICTURES	10U
+
+/*
+ * How many media outside the document with nothing to do are left to the heap's
+ * own time to collect.  Their engines have threads, decoders and connections, of
+ * which a machine has few, and which no count of bytes tells of.
+ */
+#define MEDIA_IDLE_LEAST	16U
+
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
 #define MEDIA_PRELOAD_NONE	0U
 #define MEDIA_PRELOAD_METADATA	1U
 #define MEDIA_PRELOAD_AUTO	2U
 
+#if VM_HEAP_NEW
+/* A media keep cell begins with the header and tied-object slot of a native body. */
+_Static_assert(offsetof(struct media_keep, cell) == offsetof(struct vm_native, cell), "media_keep begins with its cell header");
+_Static_assert(offsetof(struct media_keep, native_object) == offsetof(struct vm_native, object), "media_keep native_object matches struct vm_native.object");
+#endif
+
 static int media_thread_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
 static void media_thread_join(void *context, void *thread);
 static void media_keep_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if !VM_HEAP_NEW
 static void media_keep_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void media_keep_update(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 
 /*
  * How the engines' threads are made: through the program's threads
@@ -175,6 +197,20 @@ static const struct media_threads media_threads = {
 	media_thread_join
 };
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a record's hold on its element: a fixed cell
+ * kept alive by media->keep (a root).  The table is constant and lives as long
+ * as the program.
+ */
+static const struct vm_native_class media_keep_class = {
+	{ "media-keep", media_keep_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /*
  * The cell type of a record's hold on its element: made old and never moved,
  * as media->keep is a root the record removes by its address.  The table is
@@ -190,6 +226,7 @@ static const struct vm_cell_type media_keep_type = { "media-keep", media_keep_tr
 static const struct vm_weak_type media_keep_weak = {
 	media_keep_visit, media_keep_clear, media_keep_update
 };
+#endif
 
 /*
  * libmedia's log is the process's, read by every engine's thread: it is set
@@ -197,12 +234,21 @@ static const struct vm_weak_type media_keep_weak = {
  */
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
+#if VM_HEAP_NEW
+static void media_element_lost(void *record);
+#endif
 static int media_busy(const struct page_media *media);
 static void media_lose(struct page *page, struct page_media *media);
 static void media_heavy_release(struct page *page, struct page_media *media);
 static void media_free(struct page *page, struct page_media *media);
 static void media_drop(struct page *page, size_t index);
 static void media_lost_settle(struct page *page);
+static size_t media_bitmap_bytes(const struct img_bitmap *bitmap);
+static size_t media_bytes(const struct page_media *media);
+static void media_told_follow(struct page *page, struct page_media *media);
+#if VM_HEAP_NEW
+static void media_idle_settle(struct page *page);
+#endif
 static int media_lost_drawn(const struct page_media *media);
 static int media_lost_held(const struct page *page, const struct page_media *media);
 static void media_round(struct page *page, struct page_media *media);
@@ -462,10 +508,16 @@ media_keep_trace(
 		return;
 	}
 
+#if !VM_HEAP_NEW
 	/* An idle one holds them only while something else reaches the element. */
 	vm_heap_add_weak(visitor->heap, cell, &media_keep_weak);
+#else
+	/* An idle media leaves reachability to the element, which traces media_source and notifies media_element_lost on finalization. */
+	return;
+#endif
 }
 
+#if !VM_HEAP_NEW
 /* Keeps the <source> the choice passed as long as the element is reached, and names the element. */
 static void
 media_keep_visit(
@@ -527,6 +579,26 @@ media_keep_update(
 	UNUSED_PARAMETER(heap);
 	UNUSED_PARAMETER(cell);
 }
+#else
+/*
+ * Drops a record's element when the collector finalizes the element.  The
+ * record is only marked lost by its NULL element: its engine and fetching are
+ * given up on the page's thread (media_lost_settle), never in a collection.
+ */
+static void
+media_element_lost(
+	void *record)
+{
+	struct page_media *media;
+
+	/* Marks the record lost without freeing, joining threads, or touching heap state. */
+	media = (struct page_media *)record;
+	if (media == NULL)
+		return;
+	media->element = NULL;
+	media->select_pointer = NULL;
+}
+#endif
 
 /*
  * Tells whether a media keeps its element alive on its own: work is under
@@ -608,6 +680,16 @@ media_lose(
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->keep);
 		media->keep = NULL;
 	}
+#if VM_HEAP_NEW
+	/* Detaches the element's finalizer hook before dropping the record's reference to it. */
+	if (media->element != NULL) {
+		media->element->media_record = NULL;
+		media->element->media_lost = NULL;
+		media->element->media_source = NULL;
+	}
+
+#endif
+	/* Clears the record's pointers to its element and chosen <source>. */
 	media->element = NULL;
 	media->select_pointer = NULL;
 
@@ -641,6 +723,9 @@ media_heavy_release(
 	media_spares_release(media);
 	media_element_release(media);
 	media->released = 1;
+
+	/* The heap's count of what is outside it has its picture alone. */
+	media_told_follow(page, media);
 }
 
 /* Ends a record's media and frees it: its element is let go, what it holds is given up, then its bitmap. */
@@ -653,6 +738,9 @@ media_free(
 	media_lose(page, media);
 	if (!media->released)
 		media_heavy_release(page, media);
+
+	/* The heap counts nothing of it any more. */
+	bind_external_tell(page->heap, &media->told, 0);
 
 	/* The picture and the record. */
 	img_bitmap_release(&media->bitmap);
@@ -848,7 +936,7 @@ page_load_media(
 	int frames;
 	int error;
 
-	/* No element went in or out since a walk that met no iframe: none is new, and the empty ones are the table's. */
+	/* No element went in or out since a walk that met no iframe, object or embed: none is new, and the empty ones are the table's. */
 	shape = page->document->shape_generation;
 	if (page->media_walked && page->media_walked_shape == shape) {
 		media_resume_known(page);
@@ -862,7 +950,7 @@ page_load_media(
 	if (error != 0)
 		return error;
 
-	/* The walk holds for the next layout too, unless an iframe's document may hold media or starting them changed the tree. */
+	/* The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting them changed the tree. */
 	if (!frames && shape == page->document->shape_generation) {
 		page->media_walked_shape = shape;
 		page->media_walked = 1;
@@ -1347,11 +1435,144 @@ page_media_process(
 		media->held++;
 		media_round(page, media);
 		media->held--;
+
+		/* What it holds outside the heap after the round. */
+		media_told_follow(page, media);
 	}
 
 	/* The records whose elements are gone. */
 	media_lost_settle(page);
+
+#if VM_HEAP_NEW
+	/* Many whose elements may be gone, but for a collection that finds it. */
+	media_idle_settle(page);
+#endif
 }
+
+/* Reports how many bytes a bitmap's pixels take, 0 for none. */
+static size_t
+media_bitmap_bytes(
+	const struct img_bitmap *bitmap)
+{
+	/* No pixels, or no size. */
+	if (bitmap->pixels == NULL || bitmap->width <= 0 || bitmap->height <= 0)
+		return 0;
+
+	/* Four bytes each. */
+	return (size_t)bitmap->width * (size_t)bitmap->height * sizeof(*bitmap->pixels);
+}
+
+/*
+ * Reports how many bytes outside the heap a record holds: itself, what was
+ * fetched, the stores of its MediaSource, its pictures, and about what its engine
+ * decoded.
+ */
+static size_t
+media_bytes(
+	const struct page_media *media)
+{
+	size_t bytes;
+	size_t index;
+
+	/* The record, and the resource. */
+	bytes = sizeof(*media) + media->length;
+	if (media->range != NULL)
+		bytes += media_range_bytes(media->range);
+	if (media->mse != NULL)
+		bytes += mse_source_bytes(media->mse->source);
+
+	/* The pictures the page draws and the ones it draws them into. */
+	bytes += media_bitmap_bytes(&media->bitmap);
+	bytes += media_bitmap_bytes(&media->still);
+	for (index = 0; index < MEDIA_SPARES; index++)
+		bytes += media_bitmap_bytes(&media->spare[index]);
+
+	/* The engine's own pictures. */
+	if (media->engine != NULL && media->status.width > 0 && media->status.height > 0)
+		bytes += (size_t)media->status.width * (size_t)media->status.height * 3U / 2U * MEDIA_ENGINE_PICTURES;
+	return bytes;
+}
+
+/*
+ * Tells the heap what a record holds outside it now, for the element that a
+ * collection finds is what lets go of it.  The last telling (0, media_free)
+ * takes back all that the others told.
+ */
+static void
+media_told_follow(
+	struct page *page,
+	struct page_media *media)
+{
+	size_t bytes;
+
+	/* The change since the last time. */
+	bytes = media_bytes(media);
+	bind_external_tell(page->heap, &media->told, bytes);
+}
+
+#if VM_HEAP_NEW
+/*
+ * Asks for a collection of the heap when many media are outside the document
+ * with nothing to do: a script may have dropped them, and only a collection
+ * tells.  Media that a script does refer to are no reason to ask again until
+ * there are twice as many as a collection left.
+ */
+static void
+media_idle_settle(
+	struct page *page)
+{
+	const struct page_media *media;
+	struct vm_heap_stats stats;
+	size_t index;
+	size_t idle;
+	int busy;
+
+	/* The media whose elements alone keep them. */
+	idle = 0;
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->element == NULL || media->connected)
+			continue;
+
+		/* The layout made while it was in the document keeps its element until the next one. */
+		if (media->left && page->laid_out && media->left_layout == page->layout_serial)
+			continue;
+
+		/* A busy one keeps its element itself. */
+		busy = media_busy(media);
+		if (!busy)
+			idle++;
+	}
+
+	/* The first look, and the look after the collection that was asked for: what is left is referred to. */
+	if (page->media_idle_most == 0U)
+		page->media_idle_most = MEDIA_IDLE_LEAST;
+	if (page->media_idle_asked) {
+		vm_heap_stats(page->heap, &stats);
+		if (stats.old_collections == page->media_idle_olds)
+			return;
+		page->media_idle_asked = 0;
+		page->media_idle_most = SIZE_MAX;
+	}
+
+	/* Twice what is left is the next reason, or less when more of them went since. */
+	if (idle < page->media_idle_most / 2U) {
+		page->media_idle_most = idle * 2U;
+		if (page->media_idle_most < MEDIA_IDLE_LEAST)
+			page->media_idle_most = MEDIA_IDLE_LEAST;
+	}
+
+	/* Too few to be worth it. */
+	if (idle < page->media_idle_most)
+		return;
+
+	/* Asked for once, at the next place that may free the elements. */
+	vm_heap_stats(page->heap, &stats);
+	page->media_idle_olds = stats.old_collections;
+	page->media_idle_asked = 1;
+	vm_heap_want_collect(page->heap);
+}
+#endif
 
 /* Follows one media in a round (page_media_process). */
 static void
@@ -1370,8 +1591,13 @@ media_round(
 	 * that went into the document and out again between the two rounds.
 	 */
 	connected = dom_is_connected(&media->element->node);
-	if ((media->connected || media->element->media_left) && !connected)
+	if ((media->connected || media->element->media_left) && !connected) {
 		media_element_pause_steps(media);
+		media->left = 1;
+		media->left_layout = page->layout_serial;
+	} else if (connected) {
+		media->left = 0;
+	}
 	media->connected = connected;
 	media->element->media_left = 0;
 
@@ -1841,7 +2067,7 @@ page_media_text(
 	return wb_buffer_append_string(text, chosen);
 }
 
-/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe is met. */
+/* Starts the media of a node's <video> and <audio> descendants (and its own); *frames is set when an iframe, object or embed is met. */
 static int
 media_walk(
 	struct page *page,
@@ -1854,6 +2080,7 @@ media_walk(
 	struct page_media *added;
 	struct dom_element *element;
 	struct dom_node *child;
+	int embeds;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
@@ -1877,10 +2104,11 @@ media_walk(
 			}
 		}
 
-		/* The document of an iframe of this agent has its media played by this page too (one of another agent plays its own). */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
+		embeds = page_frame_embeds(element);
+		if (embeds)
 			*frames = 1;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+		if (embeds && element->child_context != NULL) {
 			window = ((const struct vm_realm *)element->child_context)->host;
 			if (window != NULL && !window->detached && window->document != NULL) {
 				error = media_walk(page, &window->document->node, depth + 1, frames);
@@ -1941,7 +2169,11 @@ media_add(
 	 * record is in the table, so that a collection meanwhile reads nothing of
 	 * it; the element is the caller's until then.
 	 */
+#if VM_HEAP_NEW
+	keep = (struct media_keep *)(void *)vm_native_new(page->heap, &media_keep_class, sizeof(*keep));
+#else
 	keep = vm_heap_alloc(page->heap, &media_keep_type, sizeof(*keep));
+#endif
 	if (keep == NULL) {
 		media_element_release(media);
 		free(media);
@@ -1972,6 +2204,13 @@ media_add(
 	 */
 	keep->media = media;
 	vm_heap_barrier(page->heap, &keep->cell, element);
+#if VM_HEAP_NEW
+
+	/* Links the element to this record so finalization marks the record lost when collected. */
+	element->media_record = media;
+	element->media_lost = media_element_lost;
+	element->media_source = media->select_pointer;
+#endif
 
 	/* Succeeded: the entry. */
 	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, 1);

@@ -31,6 +31,13 @@
  */
 #define A64_NEAR_WORD_LIMIT	245760UL
 
+/*
+ * The number of machine words above which a TBZ or TBNZ may exceed its 14-bit signed word reach of +-32 KiB; half of that range (16 KiB = 4096 words) is used as the conservative limit.
+ *
+ * Values referenced: [ARMARM] "TBZ" and "TBNZ": a 14-bit signed word offset, a reach of +-32 KiB.
+ */
+#define A64_TBZ_WORD_LIMIT	4096UL
+
 /* The words of a loop pseudo-instruction, counted high so that a function near the limit is treated as large. */
 #define A64_LOOP_WORDS	12UL
 
@@ -136,7 +143,9 @@ static void a64_emit_symbol(const struct ir_module *module, uint32_t symbol, int
 static void a64_emit_block_label(const struct cg_func *func, const struct ir_module *module, uint32_t block, struct zc_buf *out);
 static void a64_emit_jump_table(const struct cg_func *func, const struct ir_module *module, const struct cg_block *block, size_t first, struct zc_buf *out);
 static void a64_emit_far_conditional(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, unsigned serial, struct zc_buf *out);
-static int a64_function_is_large(const struct cg_func *func);
+static unsigned long a64_function_words(const struct cg_func *func);
+static int a64_invert_branch(const struct cg_func *func, const struct cg_inst *inst, uint32_t fallthrough_block, uint32_t target_block, struct cg_inst *inverted);
+static int a64_branch_needs_far(uint32_t opcode, int large, int large_tbz);
 static const char *a64_mnemonic(const struct cg_inst *inst);
 static void a64_emit_atomic_rmw_loop(const struct cg_inst *inst, unsigned serial, struct zc_buf *out);
 static void a64_emit_cmpxchg_loop(const struct cg_inst *inst, unsigned serial, struct zc_buf *out);
@@ -156,6 +165,7 @@ static void a64_emit_extend(const struct cg_inst *inst, const char *mnemonic, st
 static void a64_emit_compare(const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_address_pair(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_generic(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, const char *mnemonic, struct zc_buf *out);
+static void a64_emit_shifted_alu(const struct cg_inst *inst, const char *mnemonic, struct zc_buf *out);
 static void a64_emit_barrier(const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_thread_pointer_forms(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 
@@ -180,10 +190,14 @@ a64_emit_body(
 	uint32_t inst_count;
 	uint32_t inst_number;
 	unsigned far_serial;
+	unsigned long words;
 	int large;
+	int large_tbz;
 
 	/* Decides once whether the conditional branches of this function must be written in the far form. */
-	large = a64_function_is_large(func);
+	words = a64_function_words(func);
+	large = words > A64_NEAR_WORD_LIMIT;
+	large_tbz = words > A64_TBZ_WORD_LIMIT;
 	far_serial = 0;
 	block_count = cg_block_count(func);
 
@@ -220,16 +234,12 @@ a64_emit_body(
 				continue;
 			}
 
-			/* A conditional branch to the next block, before a branch elsewhere, becomes the opposite conditional branch to that place (the conditions come in pairs that differ in their lowest bit). */
-			if (inst->opcode == A64_BCOND && inst_number + 2 == inst_count &&
-			    inst->op[0].u.imm < A64_CC_AL &&
-			    inst->op[1].kind == CG_OPD_BLOCK && inst->op[1].u.block == block_number + 1) {
+			/* A conditional branch to the next block, before a branch elsewhere, becomes the opposite conditional branch to that place. */
+			if (inst_number + 2 == inst_count) {
 				next = cg_inst_at(block, inst_number + 1);
-				if (next->opcode == A64_B && next->op[0].kind == CG_OPD_BLOCK) {
-					inverted = *inst;
-					inverted.op[0].u.imm = inst->op[0].u.imm ^ 1;
-					inverted.op[1] = next->op[0];
-					if (large) {
+				if (next->opcode == A64_B && next->op[0].kind == CG_OPD_BLOCK &&
+				    a64_invert_branch(func, inst, block_number + 1, next->op[0].u.block, &inverted)) {
+					if (a64_branch_needs_far(inverted.opcode, large, large_tbz)) {
 						a64_emit_far_conditional(func, module, &inverted, far_serial, out);
 						far_serial++;
 					} else {
@@ -248,7 +258,7 @@ a64_emit_body(
 			}
 
 			/* In a large function a conditional branch becomes an inverted branch around an unconditional one. */
-			if (large && (inst->opcode == A64_BCOND || inst->opcode == A64_CBNZ)) {
+			if (a64_branch_needs_far(inst->opcode, large, large_tbz)) {
 				a64_emit_far_conditional(func, module, inst, far_serial, out);
 				far_serial++;
 				inst_number++;
@@ -422,11 +432,8 @@ a64_emit_memory(
 	zc_buf_putc(out, '[');
 	a64_emit_register(mem->base, 8, out);
 
-	/* A register offset, shifted by the log of the scale. */
+	/* A register offset, shifted by the log of the scale and optionally sign/zero extended from 32 bits. */
 	if (mem->index != CG_REG_NONE) {
-		zc_buf_puts(out, ", ");
-		a64_emit_register(mem->index, 8, out);
-
 		shift = 0;
 		scale = mem->scale;
 		while (scale > 1) {
@@ -434,8 +441,17 @@ a64_emit_memory(
 			shift++;
 		}
 
-		if (shift != 0)
-			zc_buf_printf(out, ", lsl #%u", shift);
+		zc_buf_puts(out, ", ");
+		if (mem->extend == CG_MEM_EXT_SXTW || mem->extend == CG_MEM_EXT_UXTW) {
+			a64_emit_register(mem->index, 4, out);
+			zc_buf_puts(out, mem->extend == CG_MEM_EXT_SXTW ? ", sxtw" : ", uxtw");
+			if (shift != 0)
+				zc_buf_printf(out, " #%u", shift);
+		} else {
+			a64_emit_register(mem->index, 8, out);
+			if (shift != 0)
+				zc_buf_printf(out, ", lsl #%u", shift);
+		}
 	} else if (mem->disp != 0) {
 		zc_buf_puts(out, ", ");
 		a64_emit_immediate(mem->disp, out);
@@ -582,6 +598,12 @@ a64_mnemonic(
 	case A64_ASR:
 		return "asr";
 
+	case A64_ROR:
+		if (inst->op[2].kind == CG_OPD_REG)
+			return "rorv";
+
+		return "ror";
+
 	case A64_SXTB:
 		return "sxtb";
 
@@ -625,8 +647,17 @@ a64_mnemonic(
 	case A64_BCOND:
 		return a64_branch_names[inst->op[0].u.imm];
 
+	case A64_CBZ:
+		return "cbz";
+
 	case A64_CBNZ:
 		return "cbnz";
+
+	case A64_TBZ:
+		return "tbz";
+
+	case A64_TBNZ:
+		return "tbnz";
 
 	case A64_BL:
 		if (inst->op[0].kind == CG_OPD_REG)
@@ -765,6 +796,35 @@ a64_mnemonic(
 		return scaled ? "strh" : "sturh";
 
 	return scaled ? "str" : "stur";
+}
+
+/* Writes ADD/SUB/AND/ORR/EOR with a shifted or extended second register operand. */
+static void
+a64_emit_shifted_alu(
+	const struct cg_inst *inst,
+	const char *mnemonic,
+	struct zc_buf *out)
+{
+	a64_emit_start(mnemonic, out);
+	a64_emit_register(inst->op[0].u.reg, inst->op[0].size, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(inst->op[1].u.reg, inst->op[1].size, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(inst->op[2].u.reg, inst->op[2].size, out);
+
+	if (inst->op[3].size == CG_MEM_EXT_SXTW) {
+		zc_buf_puts(out, ", sxtw");
+		if (inst->op[3].u.imm != 0)
+			zc_buf_printf(out, " #%ld", (long)inst->op[3].u.imm);
+	} else if (inst->op[3].size == CG_MEM_EXT_UXTW) {
+		zc_buf_puts(out, ", uxtw");
+		if (inst->op[3].u.imm != 0)
+			zc_buf_printf(out, " #%ld", (long)inst->op[3].u.imm);
+	} else if (inst->op[3].u.imm != 0) {
+		zc_buf_printf(out, ", lsl #%ld", (long)inst->op[3].u.imm);
+	}
+
+	zc_buf_putc(out, '\n');
 }
 
 /* Writes the operands of an instruction as they are, separated by commas. */
@@ -1157,6 +1217,18 @@ a64_emit_inst(
 		a64_emit_asm(inst->inline_asm, out);
 		break;
 
+	case A64_ADD:
+	case A64_SUB:
+	case A64_AND:
+	case A64_ORR:
+	case A64_EOR:
+		mnemonic = a64_mnemonic(inst);
+		if (inst->operand_count == 4)
+			a64_emit_shifted_alu(inst, mnemonic, out);
+		else
+			a64_emit_generic(func, module, inst, mnemonic, out);
+		break;
+
 	default:
 		/* The plain forms: the mnemonic and the operands as they are. */
 		mnemonic = a64_mnemonic(inst);
@@ -1251,11 +1323,18 @@ a64_emit_far_conditional(
 	if (inst->opcode == A64_BCOND) {
 		zc_buf_printf(out, "\t%s\t", a64_branch_names[inst->op[0].u.imm ^ 1]);
 		target = inst->op[1].u.block;
-	} else {
-		a64_emit_start("cbz", out);
+	} else if (inst->opcode == A64_CBZ || inst->opcode == A64_CBNZ) {
+		a64_emit_start(inst->opcode == A64_CBZ ? "cbnz" : "cbz", out);
 		a64_emit_register(inst->op[0].u.reg, inst->op[0].size, out);
 		zc_buf_puts(out, ", ");
 		target = inst->op[1].u.block;
+	} else {
+		a64_emit_start(inst->opcode == A64_TBZ ? "tbnz" : "tbz", out);
+		a64_emit_register(inst->op[0].u.reg, inst->op[0].size, out);
+		zc_buf_puts(out, ", ");
+		a64_emit_immediate(inst->op[1].u.imm, out);
+		zc_buf_puts(out, ", ");
+		target = inst->op[2].u.block;
 	}
 
 	cg_emit_local_label(module, symbol, 'c', serial, out);
@@ -1278,7 +1357,10 @@ a64_instruction_words(
 	/* The instructions that are written as more than one word. */
 	switch (inst->opcode) {
 	case A64_BCOND:
+	case A64_CBZ:
 	case A64_CBNZ:
+	case A64_TBZ:
+	case A64_TBNZ:
 	case A64_TLS_LE:
 	case A64_TLS_IE:
 		return 2;
@@ -1484,9 +1566,73 @@ a64_emit_asm(
 		zc_buf_putc(out, '\n');
 }
 
-/* Tells whether a function may hold a conditional branch beyond the reach of b.cond and cbnz. */
+/* Inverts a conditional branch that jumps to fallthrough_block so it jumps to target_block instead. */
 static int
-a64_function_is_large(
+a64_invert_branch(
+	const struct cg_func *func,
+	const struct cg_inst *inst,
+	uint32_t fallthrough_block,
+	uint32_t target_block,
+	struct cg_inst *inverted)
+{
+	if (inst->opcode == A64_BCOND) {
+		if (inst->op[0].u.imm >= A64_CC_AL)
+			return 0;
+
+		if (inst->op[1].kind != CG_OPD_BLOCK || inst->op[1].u.block != fallthrough_block)
+			return 0;
+
+		*inverted = *inst;
+		inverted->op[0].u.imm = inst->op[0].u.imm ^ 1;
+		inverted->op[1] = cg_opd_block(target_block);
+		return 1;
+	}
+
+	if (inst->opcode == A64_CBZ || inst->opcode == A64_CBNZ) {
+		if (inst->opcode == A64_CBNZ && (func->passes & IR_PASS_TEST_BRANCH) == 0)
+			return 0;
+
+		if (inst->op[1].kind != CG_OPD_BLOCK || inst->op[1].u.block != fallthrough_block)
+			return 0;
+
+		*inverted = *inst;
+		inverted->opcode = (inst->opcode == A64_CBZ) ? A64_CBNZ : A64_CBZ;
+		inverted->op[1] = cg_opd_block(target_block);
+		return 1;
+	}
+
+	if (inst->opcode == A64_TBZ || inst->opcode == A64_TBNZ) {
+		if (inst->op[2].kind != CG_OPD_BLOCK || inst->op[2].u.block != fallthrough_block)
+			return 0;
+
+		*inverted = *inst;
+		inverted->opcode = (inst->opcode == A64_TBZ) ? A64_TBNZ : A64_TBZ;
+		inverted->op[2] = cg_opd_block(target_block);
+		return 1;
+	}
+
+	return 0;
+}
+
+/* Tells whether a conditional branch opcode requires the two-instruction far form in this function. */
+static int
+a64_branch_needs_far(
+	uint32_t opcode,
+	int large,
+	int large_tbz)
+{
+	if (opcode == A64_BCOND || opcode == A64_CBZ || opcode == A64_CBNZ)
+		return large;
+
+	if (opcode == A64_TBZ || opcode == A64_TBNZ)
+		return large_tbz;
+
+	return 0;
+}
+
+/* Returns an upper bound of the machine words a function emits. */
+static unsigned long
+a64_function_words(
 	const struct cg_func *func)
 {
 	const struct cg_block *block;
@@ -1509,12 +1655,7 @@ a64_function_is_large(
 		}
 	}
 
-	/* A function larger than the near limit may need the far form. */
-	if (words > A64_NEAR_WORD_LIMIT)
-		return 1;
-
-	/* Succeeded: every branch of the function reaches. */
-	return 0;
+	return words;
 }
 
 /*

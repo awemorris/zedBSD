@@ -6082,6 +6082,10 @@ overflow_binary(
 			z = (uint64_t)((int64_t)x >> y);
 			break;
 
+		case IR_MULHU:
+			z = ir_mulh64(x, y, 0);
+			break;
+
 		default:
 			zc_internal_error(__FILE__, __LINE__, "constant overflow operation");
 			break;
@@ -6091,7 +6095,7 @@ overflow_binary(
 	}
 
 	/* A commutative operation takes its constant on the right. */
-	if (left.kind == IR_OPD_IMM && (op == IR_ADD || op == IR_MUL || op == IR_AND || op == IR_OR || op == IR_XOR)) {
+	if (left.kind == IR_OPD_IMM && (op == IR_ADD || op == IR_MUL || op == IR_MULHU || op == IR_AND || op == IR_OR || op == IR_XOR)) {
 		swap = left;
 		left = right;
 		right = swap;
@@ -6406,6 +6410,7 @@ irgen_overflow_core(
 	struct ir_operand divisor;
 	struct ir_operand quotient;
 	struct ir_operand unsigned_max;
+	struct ir_operand high_product;
 	struct ir_operand overflowed;
 	enum ir_type target_type;
 	uint64_t size_a;
@@ -6476,11 +6481,16 @@ irgen_overflow_core(
 		size_a = fe_type_size(gen->ctx, call->args[0]->type, &call->loc);
 		size_b = fe_type_size(gen->ctx, call->args[1]->type, &call->loc);
 		if (size_a > 4 || size_b > 4) {
-			is_zero = overflow_compare(gen, IR_EQ, magnitude_a, ir_opd_imm(0));
-			divisor = overflow_binary(gen, IR_ADD, magnitude_a, is_zero);
-			unsigned_max = ir_opd_imm(~(uint64_t)0);
-			quotient = overflow_binary(gen, IR_UDIV, unsigned_max, divisor);
-			carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
+			if (gen->ctx->target->has_int128 != 0) {
+				high_product = overflow_binary(gen, IR_MULHU, magnitude_a, magnitude_b);
+				carry = overflow_compare(gen, IR_NE, high_product, ir_opd_imm(0));
+			} else {
+				is_zero = overflow_compare(gen, IR_EQ, magnitude_a, ir_opd_imm(0));
+				divisor = overflow_binary(gen, IR_ADD, magnitude_a, is_zero);
+				unsigned_max = ir_opd_imm(~(uint64_t)0);
+				quotient = overflow_binary(gen, IR_UDIV, unsigned_max, divisor);
+				carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
+			}
 		}
 	} else {
 		if (is_sub != 0)

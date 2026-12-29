@@ -64,6 +64,33 @@ typedef int (*wb_os_list_each)(void *context, const char *name);
 int wb_os_file_read(const char *path, struct wb_buffer *buffer);
 
 /*
+ * Appends the whole contents of a regular file to buffer, for a file the
+ * person chose: whatever else the path names (a directory, a pipe, a device)
+ * is refused without waiting for it.
+ *
+ * limit:       the most bytes taken.
+ * modified_ms: receives when the file was last changed, in milliseconds
+ *              since 1970 (may be NULL).
+ * Returns 0, EFBIG (longer than limit, also when it grew meanwhile), EINVAL
+ * (an argument NULL, path empty, or not a regular file), or the errors of
+ * wb_os_file_read; the path need not be UTF-8 on POSIX.  A failure leaves
+ * the buffer's length as it was.  Windows: ENOTSUP.
+ */
+int wb_os_file_read_regular(const char *path, size_t limit, struct wb_buffer *buffer, int64_t *modified_ms);
+
+/* What a path names: a regular file (through a symbolic link too), a directory itself, or anything else (a link to a directory, a device, a pipe). */
+#define WB_OS_FILE_OTHER	0
+#define WB_OS_FILE_REGULAR	1
+#define WB_OS_FILE_DIRECTORY	2
+
+/*
+ * Tells which it is (a link that reaches nothing is something else).  The path
+ * need not be UTF-8 on POSIX.  Returns 0, EINVAL, ENOENT, EACCES,
+ * ENAMETOOLONG or EIO.  Windows: ENOTSUP.
+ */
+int wb_os_file_kind(const char *path, int *kind);
+
+/*
  * Maps the whole contents of a file for reading, without copying them.
  *
  * path:   the file; not NULL, not empty.

@@ -54,6 +54,7 @@
 #include "vm/jit/feedback.h"
 #include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -118,6 +119,8 @@ struct interpreter_noted {
 };
 
 static int interpreter_push(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
+static int interpreter_push_ready(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
+static PORTABLE_NOINLINE int interpreter_push_look(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static PORTABLE_NOINLINE int interpreter_push_stub(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static int interpreter_materialize(struct vm_realm *realm, struct vm_code *code);
 static int interpreter_depth_full(const struct vm_realm *realm);
@@ -391,11 +394,17 @@ vm_interpreter_trace_stack(
 		/* The frame's function, whose code gives its size. */
 		frame = &realm->stack[base];
 		function = NULL;
+#if VM_HEAP_NEW
+		/* The slot has the function's place after this visit, whether it moved before or moves now. */
+		vm_heap_visit_value(heap, &frame[FRAME_FUNCTION]);
+#endif
 		is_cell = vm_value_is_cell(frame[FRAME_FUNCTION]);
 		if (is_cell) {
 			cell = vm_value_as_cell(frame[FRAME_FUNCTION]);
+#if !VM_HEAP_NEW
 			if (cell->type == &vm_forwarded_type)
 				cell = ((struct vm_forwarded *)cell)->to;
+#endif
 			if (cell->type == &vm_function_type)
 				function = (struct vm_function *)cell;
 		}
@@ -507,6 +516,7 @@ vm_interpret_resume(
 {
 	struct interpreter run;
 	struct vm_generator *kept;
+	struct vm_generator_registers *regs;
 	struct vm_code *code;
 	vm_value *frame;
 	size_t mark;
@@ -539,6 +549,13 @@ vm_interpret_resume(
 	run.generator = vm_value_cell(generator);
 	run.slots[0] = value;
 
+	/* Looks for a pending collection or termination once the generator and value are pinned. */
+	if (portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED) != 0U) {
+		status = vm_loop_look(realm->heap);
+		if (status != 0)
+			goto cleanup;
+	}
+
 	/* Nor may the C stack be nearly used up. */
 	status = vm_stack_check(realm);
 	if (status != 0)
@@ -546,12 +563,13 @@ vm_interpret_resume(
 
 	/* A generator that never suspended has no frame to go back to. */
 	kept = vm_generator_of(run.generator);
-	if (kept->registers == NULL || kept->register_count != code->register_count) {
+	if (kept->registers == VM_VALUE_EMPTY || kept->register_count != code->register_count) {
 		status = EINVAL;
 		goto cleanup;
 	}
 
 	/* The entry frame as it was when it suspended. */
+	regs = (struct vm_generator_registers *)(void *)vm_value_as_cell(kept->registers);
 	run.realm = realm;
 	run.result = VM_VALUE_UNDEFINED;
 	run.entry = realm->stack_top;
@@ -565,7 +583,7 @@ vm_interpret_resume(
 	frame[FRAME_THIS] = kept->this_value;
 	frame[FRAME_ARGC] = FRAME_WORD_TAG | (uint32_t)kept->argument_count;
 	frame[FRAME_NEW_TARGET] = kept->new_target;
-	memcpy(&frame[FRAME_HEADER], kept->registers, (size_t)code->register_count * sizeof(vm_value));
+	memcpy(&frame[FRAME_HEADER], vm_generator_registers_values(regs), (size_t)code->register_count * sizeof(vm_value));
 
 	/* What the resumption brings, in the suspend instruction's registers. */
 	frame[FRAME_HEADER + kept->value_register] = interpreter_take(&run, 0U);
@@ -960,6 +978,37 @@ interpreter_push(
 	vm_value new_target)
 {
 	struct vm_realm *realm;
+
+	/* A function's entry: a task asked to end or a pending old collection looks here. */
+	realm = run->realm;
+#if VM_HEAP_NEW
+	/* Nothing a collection calls runs a script. */
+	assert(!realm->heap->space.collecting);
+#endif
+	if (portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED) != 0U)
+		return interpreter_push_look(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
+
+	/* The ordinary path without polling. */
+	return interpreter_push_ready(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
+}
+
+/*
+ * Pushes the frame of a function onto the realm's stack after any pending
+ * entry check has passed.
+ */
+static int
+interpreter_push_ready(
+	struct interpreter *run,
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	uint32_t caller,
+	uint32_t return_pc,
+	uint64_t result_slot,
+	vm_value new_target)
+{
+	struct vm_realm *realm;
 	struct vm_code *code;
 	vm_value *frame;
 	uint32_t base;
@@ -968,13 +1017,8 @@ interpreter_push(
 	uint32_t result_register;
 	int status;
 
-	/* A function's entry: a task asked to end calls nothing more. */
-	realm = run->realm;
-	status = vm_termination_poll(realm->heap);
-	if (status != 0)
-		return status;
-
 	/* A stub is compiled by its first call, before the frame's size is known. */
+	realm = run->realm;
 	code = function->code;
 	if ((code->flags & VM_CODE_LAZY) != 0U) {
 		status = interpreter_push_stub(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
@@ -1029,6 +1073,47 @@ interpreter_push(
 	run->base = base;
 	run->code = code;
 	run->pc = 0;
+	return 0;
+}
+
+/*
+ * Runs vm_loop_look on the cold path of interpreter_push while keeping the
+ * unpushed call values pinned, then pushes the frame.
+ */
+static PORTABLE_NOINLINE int
+interpreter_push_look(
+	struct interpreter *run,
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	uint32_t caller,
+	uint32_t return_pc,
+	uint64_t result_slot,
+	vm_value new_target)
+{
+	struct vm_heap *heap;
+	vm_value kept;
+	size_t mark;
+	int status;
+
+	/* Pins the three by-value call arguments across any collection vm_loop_look triggers. */
+	heap = run->realm->heap;
+	mark = vm_pin_enter(heap);
+	kept = vm_value_cell(function);
+	vm_pin_argument(heap, &kept);
+	vm_pin_argument(heap, &this_value);
+	vm_pin_argument(heap, &new_target);
+
+	/* Checks termination and runs any due old collection, then pushes the frame. */
+	status = vm_loop_look(heap);
+	if (status == 0)
+		status = interpreter_push_ready(run, vm_function_of(kept), this_value, args, count, caller, return_pc, result_slot, new_target);
+	vm_pin_leave(heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the run goes on in the function. */
 	return 0;
 }
 
@@ -3416,9 +3501,9 @@ interpreter_direct_eval(
 	realm = run->realm;
 	run->slots[0] = registers[words[2]];
 	source = registers[words[2]];
+	is_code = 0;
 	is_string = vm_value_is_string(source);
 	if (!is_string) {
-		is_code = 0;
 		if (realm->code_like != NULL)
 			is_code = realm->code_like(realm, source, &source);
 		if (!is_code)
@@ -3445,7 +3530,7 @@ interpreter_direct_eval(
 
 	/* The compiler runs it. */
 	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value,
-	    interpreter_function(realm, run->base), &run->slots[0]);
+	    is_code, interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
 
@@ -4315,9 +4400,9 @@ interpreter_loop_head(
 	struct vm_code *code;
 	int status;
 
-	/* A task asked to end leaves here. */
+	/* A task asked to end or a pending old collection looks here. */
 	realm = run->realm;
-	status = vm_termination_poll(realm->heap);
+	status = vm_loop_look(realm->heap);
 	if (status != 0)
 		return status;
 
@@ -4364,34 +4449,54 @@ interpreter_suspend(
 	vm_value *registers,
 	uint32_t next)
 {
+	struct vm_realm *realm;
 	struct vm_generator *generator;
+	struct vm_generator_registers *regs;
 	vm_value *frame;
+	vm_value *values;
 	uint32_t count;
+	int raw;
 
 	/* Only the entry frame of a generator's run can suspend (the compiler writes the instruction nowhere else). */
-	frame = &run->realm->stack[run->base];
+	realm = run->realm;
+	frame = &realm->stack[run->base];
 	if (run->generator == VM_VALUE_EMPTY || run->base != run->entry)
 		return EINVAL;
 	generator = vm_generator_of(run->generator);
 
-	/* The place for the registers, made when the run first suspends. */
+	/* The register cell, allocated when the run first suspends and reused thereafter. */
 	count = run->code->register_count;
-	if (generator->registers == NULL) {
-		generator->registers = malloc((size_t)count * sizeof(vm_value) + 1U);
-		if (generator->registers == NULL)
+	if (generator->registers == VM_VALUE_EMPTY) {
+		/* Determines whether the frame stores untagged raw words. */
+		raw = 0;
+		if ((run->code->flags & VM_CODE_RAW) != 0U)
+			raw = 1;
+
+		/* Allocates the moving cell that holds the frame's registers. */
+		regs = vm_generator_registers_alloc(realm->heap, count, raw);
+		if (regs == NULL)
 			return ENOMEM;
+
+		/* Allocation may have collected and moved the generator, so reload it from the pinned run slot. */
+		generator = vm_generator_of(run->generator);
+		vm_write(realm->heap, generator, &generator->registers, vm_value_cell(regs));
 		generator->register_count = count;
+	} else {
+		regs = (struct vm_generator_registers *)(void *)vm_value_as_cell(generator->registers);
 	}
 
-	/* The frame: its registers, its header's values and where it goes on. */
-	memcpy(generator->registers, registers, (size_t)count * sizeof(vm_value));
-	generator->this_value = frame[FRAME_THIS];
+	/* Copies the frame's registers into the moving register cell and notifies the write barrier. */
+	values = vm_generator_registers_values(regs);
+	memcpy(values, registers, (size_t)count * sizeof(vm_value));
+	vm_write_range(realm->heap, regs, values, count);
+
+	/* Saves the frame header values and resumption point on the generator. */
+	vm_write(realm->heap, generator, &generator->this_value, frame[FRAME_THIS]);
 	generator->argument_count = (uint32_t)frame[FRAME_ARGC];
-	generator->new_target = frame[FRAME_NEW_TARGET];
+	vm_write(realm->heap, generator, &generator->new_target, frame[FRAME_NEW_TARGET]);
 	generator->pc = next;
 	generator->value_register = words[2];
 	generator->how_register = words[3];
-	vm_heap_barrier_owner(run->realm->heap, &generator->cell);
 
 	/* Only delegated results bypass the built-in generator method's result wrapper. */
 	generator->direct_result = 0;
@@ -4406,7 +4511,7 @@ interpreter_suspend(
 	/* The frame is popped, and the run ends with the value. */
 	run->result = registers[words[1]];
 	run->suspended = 1;
-	run->realm->stack_top = run->base;
+	realm->stack_top = run->base;
 
 	/* Succeeded: the run is over until the generator is resumed. */
 	return INTERPRETER_DONE;

@@ -93,4 +93,12 @@ int objcopy_rewrite_elf(const struct elf_file *file, const struct objcopy_option
  */
 int objcopy_write_efi(const struct elf_file *file, const struct objcopy_options *options, unsigned char **out, size_t *out_size);
 
+/*
+ * Converts a big-endian 64-bit PowerPC ELF executable into a 32-bit
+ * big-endian PowerPC ELF executable container.
+ *
+ * On success *out is a new malloc'd file of *out_size bytes.
+ */
+int objcopy_write_elf32(const struct elf_file *file, const struct objcopy_options *options, unsigned char **out, size_t *out_size);
+
 #endif

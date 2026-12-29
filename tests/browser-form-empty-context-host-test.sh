@@ -65,8 +65,12 @@ for word in $objects; do
 	esac
 done
 
+# The heap the engine was built with.
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "browser-form-empty-context-host-test: FAIL (heap)"; exit 1; }
+
 # shellcheck disable=SC2086
-clang -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+clang -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser \
 	-fsanitize=pointer-overflow -fno-sanitize-recover=all \
 	tests/browser-form-empty-context-host-test.c $kept $libraries -o "$out/test"

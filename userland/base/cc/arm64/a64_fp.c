@@ -316,7 +316,7 @@ a64_fp_load(
 	/* A float or double is loaded into its V register. */
 	result = isel->vreg_map[inst->result];
 	size = ir_type_size(inst->type);
-	source = a64_address(isel, &inst->a[0], inst->offset, size);
+	source = a64_load_store_address(isel, inst, isel->current_inst_id, size);
 	a64_emit2(isel, A64_LDR_FP, cg_opd_reg(result, size), source);
 }
 
@@ -347,7 +347,7 @@ a64_fp_store(
 
 	value = isel->vreg_map[inst->a[1].u.vreg];
 	size = ir_type_size(inst->type);
-	destination = a64_address(isel, &inst->a[0], inst->offset, size);
+	destination = a64_load_store_address(isel, inst, isel->current_inst_id, size);
 	a64_emit2(isel, A64_STR_FP, cg_opd_reg(value, size), destination);
 }
 

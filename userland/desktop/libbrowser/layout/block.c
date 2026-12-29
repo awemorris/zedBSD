@@ -67,6 +67,7 @@ static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box,
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_item_across(const struct layout_box *box);
 static int block_in_flow_of_block(const struct layout_box *box);
 static int block_keyword_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
 static int block_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
@@ -268,48 +269,65 @@ layout_block_beside(
 	wanted = layout_logical_wanted(tree, box);
 	if (wanted) {
 		struct css_length saved_margin[4];
+		struct css_length saved_padding[4];
 		const struct layout_box *containing;
-		layout_unit margin_basis;
-		int margin_saved;
+		layout_unit basis;
+		int margin_relative;
+		int padding_relative;
+		int sides_saved;
 		int vertical;
 		int side;
 
 		/*
-		 * Percentage margins resolve against the containing block's inline size, not the child's.  A box out of the
-		 * flow of a vertical containing block is given the room across the lines, which is not that size: its own
-		 * placement resolves its margins.
+		 * Percentage margins and paddings resolve against the containing block's inline size, not the child's.  A box
+		 * out of the flow of a vertical containing block is given the room across the lines, which is not that size:
+		 * its own placement resolves them.
 		 */
-		margin_saved = 0;
-		margin_basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
+		sides_saved = 0;
+		basis = containing_width >= LAYOUT_MEASURE_ROOM ? 0 : containing_width;
 		vertical = 0;
 		if (box->out_of_flow) {
 			containing = layout_containing_box(box);
 			vertical = containing != NULL && containing->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		}
 		for (side = 0; side < 4 && !vertical; side++) {
-			if (css_length_relative(&box->style->margin[side])) {
-				margin_saved = 1;
+			margin_relative = css_length_relative(&box->style->margin[side]);
+			padding_relative = css_length_relative(&box->style->padding[side]);
+			if (margin_relative || padding_relative) {
+				sides_saved = 1;
 				break;
 			}
 		}
-		if (margin_saved) {
+
+		/* The relative sides become lengths for the layout, which the box's own coordinates cannot resolve. */
+		if (sides_saved) {
 			style = layout_style_w(tree, box);
 			if (style == NULL)
 				return ENOMEM;
 			memcpy(saved_margin, style->margin, sizeof(saved_margin));
+			memcpy(saved_padding, style->padding, sizeof(saved_padding));
 			for (side = 0; side < 4; side++) {
-				if (css_length_relative(&style->margin[side])) {
-					style->margin[side].value = layout_to_px(block_resolve(&saved_margin[side], margin_basis));
+				margin_relative = css_length_relative(&style->margin[side]);
+				if (margin_relative) {
+					style->margin[side].value = layout_to_px(block_resolve(&saved_margin[side], basis));
 					style->margin[side].offset = 0;
 					style->margin[side].unit = CSS_UNIT_PX;
+				}
+				padding_relative = css_length_relative(&style->padding[side]);
+				if (padding_relative) {
+					style->padding[side].value = layout_to_px(block_resolve(&saved_padding[side], basis));
+					style->padding[side].offset = 0;
+					style->padding[side].unit = CSS_UNIT_PX;
 				}
 			}
 		}
 		error = layout_logical(tree, box, containing_width, room);
-		if (margin_saved) {
+		if (sides_saved) {
 			style = layout_style_w(tree, box);
-			if (style != NULL)
+			if (style != NULL) {
 				memcpy(style->margin, saved_margin, sizeof(saved_margin));
+				memcpy(style->padding, saved_padding, sizeof(saved_padding));
+			}
 		}
 		return error;
 	}
@@ -1413,6 +1431,7 @@ layout_auto_margins(
 	int right_auto;
 	int aligned;
 	int across;
+	int item;
 	int rtl;
 
 	/*
@@ -1455,6 +1474,11 @@ layout_auto_margins(
 	/* These margins of a box laid out across its parent's lines have no room to share, and layout_logical gives it the others. */
 	across = layout_logical_across(box);
 	if (across)
+		return;
+
+	/* An orthogonal flex or grid item's room is shared by its container. */
+	item = block_item_across(box);
+	if (item)
 		return;
 	room = block_clamp_unit((int64_t)containing_width - box->margin[CSS_LEFT] - box->width - block_frame(box) -
 	    box->margin[CSS_RIGHT]);
@@ -1504,6 +1528,34 @@ layout_auto_margins(
 	} else if (right_auto) {
 		box->margin[CSS_RIGHT] = room;
 	}
+}
+
+/*
+ * Tells whether a box is an orthogonal item of a flex or grid container being laid out as the root of its own domain:
+ * its container gives it its margins.
+ */
+static int
+block_item_across(
+	const struct layout_box *box)
+{
+	int display;
+	int own;
+	int outer;
+
+	/* Only the root of a domain in the flow of a parent. */
+	if (!box->logical_root || box->parent == NULL || box->out_of_flow)
+		return 0;
+
+	/* The parent is a flex or grid container. */
+	display = box->parent->style->display;
+	if (display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX &&
+	    display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+
+	/* One of the two is vertical, and the other is not. */
+	own = layout_physical_mode(box) == CSS_WRITING_HORIZONTAL_TB;
+	outer = layout_physical_mode(box->parent) == CSS_WRITING_HORIZONTAL_TB;
+	return own != outer;
 }
 
 /* Lays out a block's content: lines of inline content, or the child blocks. */

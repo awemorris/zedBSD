@@ -44,7 +44,7 @@ sh "$ROOT/tests/accountd-fake.sh" "$RUN/fake-bin" > "$RUN/fake-build.log"
 
 # 1. Scripted kl_secret_* fakes + wrapped read() for mid-read EIO.
 # shellcheck disable=SC2086
-"$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read \
+"$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read,--wrap=unlink,--wrap=fsync \
 	"$ROOT/tests/mailer-secret-host-test.c" \
 	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
 	-o "$RUN/fake/test"
@@ -55,7 +55,7 @@ for scenario in \
 	legacy-midread-eio unread-trust-pin short-circuit-16 unread-remove-one \
 	forget forget-legacy-unwritable save-legacy-unwritable address-255 \
 	interrupted-move retry-unwritable-legacy save-continue-on-error \
-	two-windows-empty-save; do
+	two-windows-empty-save removal-stopped tidy; do
 	scen_dir="$RUN/fake/$scenario"
 	mkdir -p "$scen_dir"
 	log="$scen_dir/run.log"
@@ -143,7 +143,11 @@ fi
 for scenario in \
 	main-signed-in-save-fail main-edited-save-fail \
 	main-remove-erase-fail main-missing-password-status \
-	main-unread-auto-retry main-refresh-uses-job-password; do
+	main-unread-auto-retry main-refresh-uses-job-password \
+	main-retry-queue-fail main-remove-save-fail main-forget-after-save \
+	main-forget-address-used main-settings-save-fail \
+	main-status-selected main-status-first main-status-retry \
+	main-status-words main-status-form main-status-failed; do
 	scen_dir="$RUN/main/$scenario"
 	mkdir -p "$scen_dir"
 	log="$scen_dir/run.log"

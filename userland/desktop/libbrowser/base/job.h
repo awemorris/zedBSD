@@ -61,6 +61,7 @@ struct wb_job {
 #define WB_JOB_STACK_64		(4U * 1024U * 1024U)
 #define WB_JOB_STACK_32		(1536U * 1024U)
 
+/* A job wb_job_queue refused is in no queue: never wait for it or drop it (run or free it directly). */
 int wb_job_queue(struct wb_job *job);
 void wb_job_wait(struct wb_job *job);
 void wb_job_drop(struct wb_job *job);

@@ -154,6 +154,7 @@ static const struct bind_operation fragment_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "getElementById", 1, fragment_get_element_by_id },
@@ -661,7 +662,7 @@ bind_character_data_replace(
 	old_value = NULL;
 	if (interest == 2) {
 		text = (struct dom_character_data *)node;
-		old_value = vm_string_from_units(node->document->heap, text->data.data, text->data.length);
+		old_value = vm_string_fixed_units(node->document->heap, text->data.data, text->data.length);
 		if (old_value == NULL)
 			return ENOMEM;
 	}

@@ -1024,6 +1024,8 @@ static void test_enc_format(void);
 static void test_enc_data_and_fill(void);
 static void check_tls_call(int mode64, const char *text, uint32_t first_type, uint32_t second_type);
 static void test_enc_tls(void);
+static int local_entry_code1_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
+static void test_enc_local_entry(void);
 
 /*
  * Opens the scratch file the assembler's messages are written to, once.
@@ -2594,6 +2596,189 @@ test_enc_tls(void)
 }
 
 /*
+ * Handles ".localentry1 sym" in test_enc_local_entry to set st_other code 1
+ * (global and local entries coincide), delegating everything else to ppc_as_directive.
+ */
+static int
+local_entry_code1_directive(
+	struct as_ctx *ctx,
+	const char *name,
+	struct as_lexer *lex)
+{
+	struct as_token token;
+	struct as_symbol *symbol;
+	uint32_t id;
+	int status;
+
+	/* Sets st_other code 1 when asked, otherwise forwards to the real PowerPC directive handler. */
+	if (strcmp(name, "localentry1") == 0) {
+		status = as_lex_next(lex, &token);
+		if (status != 0 || token.kind != AS_TOK_NAME)
+			return -1;
+		id = as_symbol_lookup(ctx, token.text, token.length);
+		symbol = zc_vec_at(&ctx->symbols, id - 1);
+		symbol->other = 0x20;
+		return 1;
+	}
+	return p64_as_target_ops.directive(ctx, name, lex);
+}
+
+/*
+ * Checks PPC64 local-entry handling: branches to a local function with st_other
+ * code >= 2 keep a named REL24/REL14 relocation (same section, another section,
+ * forward, backward, nonzero addend), while local entry 0/1, plain labels and
+ * non-branch references keep the existing behaviour.
+ */
+static void
+test_enc_local_entry(void)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *text;
+	const struct zc_obj_section *other;
+	const struct zc_obj_section *data;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t word;
+	int status;
+
+	/* Forward, backward, conditional, addend and data references to a local function with .localentry 8 (placed after the body). */
+	status = assemble_text(1,
+		"\t.abiversion 2\n"
+		"\t.text\n"
+		"caller:\n"
+		"\tbl callee\n"
+		"\tbeq callee\n"
+		"\tbl callee+4\n"
+		"\taddis %r3, %r2, callee@toc@ha\n"
+		"callee:\n"
+		"\taddis %r2, %r12, (.TOC.-callee)@ha\n"
+		"\taddi %r2, %r2, (.TOC.-callee)@l\n"
+		"\tblr\n"
+		"\t.localentry callee, . - callee - 4\n"
+		"\tbl callee\n"
+		"\t.section .text.other, \"ax\", @progbits\n"
+		"other_caller:\n"
+		"\tbl callee\n"
+		"\t.data\n"
+		"ptr:\n"
+		"\t.quad callee\n",
+		&obj, &diag);
+	CHECK_I64(status, 0);
+	CHECK_U64(diag.error_count, 0);
+
+	text = text_section(&obj);
+	other = zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".text.other"));
+	data = zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".data"));
+
+	/* .text has 7 relocations: forward bl, forward beq, bl+4, addis@toc@ha, two .TOC. relocs, backward bl. */
+	CHECK_U64(text->relocs.count, 7);
+	reloc = zc_vec_at(&text->relocs, 0);
+	CHECK_U64(reloc->offset, 0);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL24);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "callee");
+	CHECK_U64(symbol->other, 0x60);
+
+	reloc = zc_vec_at(&text->relocs, 1);
+	CHECK_U64(reloc->offset, 4);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL14);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "callee");
+
+	reloc = zc_vec_at(&text->relocs, 2);
+	CHECK_U64(reloc->offset, 8);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL24);
+	CHECK_I64(reloc->addend, 4);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "callee");
+
+	/* The @toc@ha data-like reference still uses the section symbol with callee's offset 0x10. */
+	reloc = zc_vec_at(&text->relocs, 3);
+	CHECK_U64(reloc->offset, 14);
+	CHECK_U64(reloc->type, ZC_R_PPC64_TOC16_HA);
+	CHECK_I64(reloc->addend, 16);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_U64(symbol->type, ZC_STT_SECTION);
+
+	/* The .TOC. difference relocations keep using .TOC. as before. */
+	reloc = zc_vec_at(&text->relocs, 4);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL16_HA);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, ".TOC.");
+
+	reloc = zc_vec_at(&text->relocs, 5);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL16_LO);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, ".TOC.");
+
+	/* The backward bl to callee also stays a named REL24 relocation. */
+	reloc = zc_vec_at(&text->relocs, 6);
+	CHECK_U64(reloc->offset, 28);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL24);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "callee");
+
+	/* The cross-section bl in .text.other also keeps callee by name. */
+	CHECK_U64(other->relocs.count, 1);
+	reloc = zc_vec_at(&other->relocs, 0);
+	CHECK_U64(reloc->offset, 0);
+	CHECK_U64(reloc->type, ZC_R_PPC64_REL24);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "callee");
+
+	/* The .quad pointer in .data keeps using the section symbol + offset 0x10. */
+	CHECK_U64(data->relocs.count, 1);
+	reloc = zc_vec_at(&data->relocs, 0);
+	CHECK_U64(reloc->type, ZC_R_PPC64_ADDR64);
+	CHECK_I64(reloc->addend, 16);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_U64(symbol->type, ZC_STT_SECTION);
+	zc_obj_free(&obj);
+
+	/* Local entry 0, local entry 1 (st_other 0x20), and plain labels resolve in-place in the same section. */
+	test_ops_64.directive = local_entry_code1_directive;
+	status = assemble_text(1,
+		"\t.abiversion 2\n"
+		"\t.text\n"
+		"\tbl f0\n"
+		"\tbl f1\n"
+		"\tbl plain\n"
+		"\tbeq plain\n"
+		"f0:\n"
+		"\t.localentry f0, 0\n"
+		"\tblr\n"
+		"f1:\n"
+		"\t.localentry1 f1\n"
+		"\tblr\n"
+		"plain:\n"
+		"\tblr\n",
+		&obj, &diag);
+	test_ops_64.directive = p64_as_target_ops.directive;
+	CHECK_I64(status, 0);
+	CHECK_U64(diag.error_count, 0);
+	text = text_section(&obj);
+	CHECK_U64(text->relocs.count, 0);
+	word = ((uint32_t)text->data.data[0] << 24) | ((uint32_t)text->data.data[1] << 16) |
+	       ((uint32_t)text->data.data[2] << 8) | (uint32_t)text->data.data[3];
+	CHECK_U64(word, 0x48000011U);
+	word = ((uint32_t)text->data.data[4] << 24) | ((uint32_t)text->data.data[5] << 16) |
+	       ((uint32_t)text->data.data[6] << 8) | (uint32_t)text->data.data[7];
+	CHECK_U64(word, 0x48000011U);
+	word = ((uint32_t)text->data.data[8] << 24) | ((uint32_t)text->data.data[9] << 16) |
+	       ((uint32_t)text->data.data[10] << 8) | (uint32_t)text->data.data[11];
+	CHECK_U64(word, 0x48000011U);
+	word = ((uint32_t)text->data.data[12] << 24) | ((uint32_t)text->data.data[13] << 16) |
+	       ((uint32_t)text->data.data[14] << 8) | (uint32_t)text->data.data[15];
+	CHECK_U64(word, 0x4182000CU);
+	zc_obj_free(&obj);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2614,6 +2799,7 @@ main(void)
 	test_enc_format();
 	test_enc_data_and_fill();
 	test_enc_tls();
+	test_enc_local_entry();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ppc_enc");

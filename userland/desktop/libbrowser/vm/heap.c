@@ -79,6 +79,8 @@
  * dirties the cards of the old cells that still refer to a young one.
  */
 
+#if !VM_HEAP_NEW
+
 #include "vm/internal.h"
 #include "vm/heap-part.h"
 #include "vm/bytecode.h"
@@ -845,6 +847,20 @@ vm_heap_is_young(
 {
 	/* One compare over the young blocks' range. */
 	return (uintptr_t)cell - heap->young_base < heap->young_size;
+}
+
+/*
+ * Collects the heap with a cover (the non-moving heap needs no cover).
+ */
+void
+vm_heap_collect_covered(
+	struct vm_heap *heap,
+	struct vm_cover cover)
+{
+	UNUSED_PARAMETER(cover);
+
+	/* Collects as usual. */
+	vm_heap_collect(heap);
 }
 
 /*
@@ -1994,6 +2010,7 @@ vm_heap_stats(
 	stats->live_cells = heap->live_cells;
 	stats->heap_bytes = heap->block_count * (size_t)VM_BLOCK_SIZE;
 	stats->collections = heap->collections;
+	stats->old_collections = heap->collections;
 	stats->freed_cells = heap->freed_cells;
 	stats->large_cells = heap->large_count;
 }
@@ -2201,7 +2218,11 @@ vm_heap_set_verify(
 {
 	/* The end: the barrier's ranges are what they are without the check (empty with no young cells), and the threshold the usual one. */
 	if (mode == VM_GC_VERIFY_OFF) {
-		memset(&heap->head, 0, sizeof(heap->head));
+		heap->head.target_base = 0;
+		heap->head.target_size = 0;
+		heap->head.owner_base = 0;
+		heap->head.owner_size = 0;
+		heap->head.slow_flags = 0;
 		heap_reach_all(heap);
 		if (heap->pool_count != 0U)
 			heap_barrier_range(heap);
@@ -6233,3 +6254,5 @@ heap_sweep_young(
 	heap->young_kept = heap->young_bytes;
 	heap->live_bytes += heap->young_bytes;
 }
+
+#endif

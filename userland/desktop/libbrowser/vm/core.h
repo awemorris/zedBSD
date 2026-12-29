@@ -164,6 +164,8 @@ int vm_property_read(const vm_value *object, vm_key key, vm_value *value);
 /* Calls a function; a value that is none is a TypeError. */
 int vm_function_call_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
 #define vm_function_call(...)		vm_function_call_from(VM_COVER_NONE, __func__, __VA_ARGS__)
+/* Calls a function from the engine's own bytecode/JIT paths that hold no unpinned cell across the call. */
+int vm_function_call_engine(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
 int vm_function_construct_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 #define vm_function_construct(...)	vm_function_construct_from(VM_COVER_NONE, __func__, __VA_ARGS__)

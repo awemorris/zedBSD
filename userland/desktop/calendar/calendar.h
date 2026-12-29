@@ -327,7 +327,7 @@ struct cal_view {
 	size_t cell_count;
 	int today_x;
 	int today_y;
-	char notice[128];
+	char notice[256];
 	uint64_t notice_until;
 	int glass;
 	int quit;
@@ -404,6 +404,7 @@ kl_color cal_list_color(enum cal_list list);
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
 void cal_view_action(struct cal_view *view, unsigned action, uint64_t now_us);
+void cal_view_language(struct cal_view *view);
 void cal_view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 void cal_view_key(struct cal_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void cal_view_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);

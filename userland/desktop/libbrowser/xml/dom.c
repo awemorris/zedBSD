@@ -15,11 +15,12 @@
 #include <stdio.h>
 #include <string.h>
 
-/* One conversion roots its owning Document, pending node and temporary native name/value strings. */
+/* One conversion keeps its owning Document, pending node and fixed name/value strings. */
 struct xml_projection {
 	struct vm_heap *heap;
 	struct dom_document *document;
-	struct vm_cell *roots[6];
+	struct dom_node *pending;
+	struct vm_string *strings[4];
 };
 
 /* Immutable process-lifetime URIs identify the exact namespaces with native built-in classifications. */
@@ -39,7 +40,7 @@ static int projection_element(struct xml_projection *projection, struct dom_docu
 static int projection_attributes(struct xml_projection *projection, struct dom_element *element, const struct xml_attribute *source);
 static int projection_string(struct xml_projection *projection, struct xml_units input, int atom, int optional, unsigned slot, struct vm_string **created);
 static int projection_namespace(const struct vm_string *uri);
-static void projection_unroot(struct xml_projection *projection, unsigned count);
+static void projection_visit(struct vm_visitor *visitor, void *context);
 
 /*
  * Publishes a complete owning native XML Document only after every actual record is copied.
@@ -79,32 +80,27 @@ xml_document_project(
 	/* Every nullable owner and temporary slot is registered before the first VM allocation. */
 	projection.heap = heap;
 	projection.document = NULL;
-
-	/* Register each nullable owner slot, unwinding only the preceding successful registrations. */
-	for (index = 0; index < 6U; index++) {
-		projection.roots[index] = NULL;
-		error = vm_heap_add_root(heap, &projection.roots[index]);
-		if (error != 0) {
-			projection_unroot(&projection, index);
-			return error;
-		}
-	}
+	projection.pending = NULL;
+	for (index = 0; index < 4U; index++)
+		projection.strings[index] = NULL;
+	error = vm_root_add(heap, projection_visit, &projection, VM_ROOT_FIXED_ONLY);
+	if (error != 0)
+		return error;
 
 	/* This initially unpublished Document owns every connected native node built during conversion. */
 	projection.document = dom_document_create(heap);
 	if (projection.document == NULL) {
-		projection_unroot(&projection, 6);
+		vm_root_remove(heap, projection_visit, &projection);
 		return ENOMEM;
 	}
 
 	/* Caller response policy supplies the content kind; root namespace never invents MIME metadata. */
-	projection.roots[0] = &projection.document->node.cell;
 	projection.document->content = content;
 	projection.document->xml_standalone = model->standalone.length == 3U && model->standalone.data[0] == 'y';
 	if (model->encoding.length != 0) {
-		projection.document->xml_encoding = vm_string_from_units(heap, model->encoding.data, model->encoding.length);
+		projection.document->xml_encoding = vm_string_fixed_units(heap, model->encoding.data, model->encoding.length);
 		if (projection.document->xml_encoding == NULL) {
-			projection_unroot(&projection, 6);
+			vm_root_remove(heap, projection_visit, &projection);
 			return ENOMEM;
 		}
 		vm_heap_barrier(heap, &projection.document->node.cell, projection.document->xml_encoding);
@@ -113,13 +109,13 @@ xml_document_project(
 	/* Copy every model record while the newly created native Document remains precisely rooted. */
 	error = projection_tree(&projection, model);
 	if (error != 0) {
-		projection_unroot(&projection, 6);
+		vm_root_remove(heap, projection_visit, &projection);
 		return error;
 	}
 
 	/* The complete graph needs no parser input or arena storage after publication. */
 	*created = projection.document;
-	projection_unroot(&projection, 6);
+	vm_root_remove(heap, projection_visit, &projection);
 
 	/* Succeeded: caller takes native ownership without an intervening allocation or activation effect. */
 	return 0;
@@ -144,8 +140,9 @@ projection_tree(
 	parent = &projection->document->node;
 	while (source != NULL) {
 		/* Reuse only temporary slots; the connected graph remains rooted through its Document. */
-		for (index = 1; index < 6U; index++)
-			projection->roots[index] = NULL;
+		projection->pending = NULL;
+		for (index = 0; index < 4U; index++)
+			projection->strings[index] = NULL;
 
 		/* Create one complete unlinked native record before adding it to the protected owner graph. */
 		error = projection_node(projection, parent->document, source, &node);
@@ -153,7 +150,7 @@ projection_tree(
 			return error;
 
 		/* Protect the newly allocated record until its native parent owns the connected edge. */
-		projection->roots[1] = &node->cell;
+		projection->pending = node;
 		dom_append_child(parent, node);
 
 		/* Actual child edges descend into the complete newly linked native parent (or an HTML template's content fragment). */
@@ -227,7 +224,7 @@ projection_node(
 		break;
 	case XML_PI:
 		/* Retain the immutable instruction target before allocating the native instruction node. */
-		error = projection_string(projection, source->name, 0, 0, 2, &target);
+		error = projection_string(projection, source->name, 0, 0, 0, &target);
 		if (error != 0)
 			return error;
 
@@ -238,13 +235,13 @@ projection_node(
 		break;
 	case XML_DOCTYPE:
 		/* Retain the DOCTYPE name and identifiers before allocating the native DOCTYPE node. */
-		error = projection_string(projection, source->name, 0, 0, 2, &target);
+		error = projection_string(projection, source->name, 0, 0, 0, &target);
 		if (error != 0)
 			return error;
-		error = projection_string(projection, source->prefix, 0, 0, 3, &public_id);
+		error = projection_string(projection, source->prefix, 0, 0, 1, &public_id);
 		if (error != 0)
 			return error;
-		error = projection_string(projection, source->local, 0, 0, 4, &system_id);
+		error = projection_string(projection, source->local, 0, 0, 2, &system_id);
 		if (error != 0)
 			return error;
 		node = dom_doctype_create(owner, target, public_id, system_id);
@@ -280,15 +277,15 @@ projection_element(
 	int error;
 
 	/* Temporary name strings survive all subsequent allocating conversions and native node creation. */
-	error = projection_string(projection, source->local, 1, 0, 2, &local);
+	error = projection_string(projection, source->local, 1, 0, 0, &local);
 
 	/* Copy the optional prefix only when the required local name was retained successfully. */
 	if (error == 0)
-		error = projection_string(projection, source->prefix, 1, 1, 3, &prefix);
+		error = projection_string(projection, source->prefix, 1, 1, 1, &prefix);
 
 	/* Preserve the actual namespace URI independently of canonical prefix aliases. */
 	if (error == 0)
-		error = projection_string(projection, source->uri, 0, 1, 4, &uri);
+		error = projection_string(projection, source->uri, 0, 1, 2, &uri);
 	if (error != 0)
 		return error;
 
@@ -299,7 +296,7 @@ projection_element(
 		return ENOMEM;
 
 	/* The complete unlinked native element owns its names and URI before any attribute VM allocation. */
-	projection->roots[1] = &element->node.cell;
+	projection->pending = &element->node;
 	element->namespace_uri = uri;
 
 	/* Attribute allocation can now collect without losing the complete pending element. */
@@ -338,19 +335,19 @@ projection_attributes(
 	/* Pending element ownership protects each earlier attribute while temporary slots are reused. */
 	while (source != NULL) {
 		/* Retain the required local name before copying this attribute's remaining identity. */
-		error = projection_string(projection, source->local, 1, 0, 2, &local);
+		error = projection_string(projection, source->local, 1, 0, 0, &local);
 
 		/* An optional prefix preserves the source spelling without defining namespace identity. */
 		if (error == 0)
-			error = projection_string(projection, source->prefix, 1, 1, 3, &prefix);
+			error = projection_string(projection, source->prefix, 1, 1, 1, &prefix);
 
 		/* The copied URI supplies the exact native expanded-name namespace. */
 		if (error == 0)
-			error = projection_string(projection, source->uri, 0, 1, 4, &uri);
+			error = projection_string(projection, source->uri, 0, 1, 2, &uri);
 
 		/* Copy the complete normalized value after every name component is retained. */
 		if (error == 0)
-			error = projection_string(projection, source->value, 0, 0, 5, &value);
+			error = projection_string(projection, source->value, 0, 0, 3, &value);
 		if (error != 0)
 			return error;
 
@@ -367,7 +364,7 @@ projection_attributes(
 	return 0;
 }
 
-/* Copies one model view into an atom or ordinary VM string, retaining it before the next allocation. */
+/* Copies one model view into an atom or fixed VM string, retaining it before the next allocation. */
 static int
 projection_string(
 	struct xml_projection *projection,
@@ -381,15 +378,15 @@ projection_string(
 
 	/* Missing prefix/namespace is distinct from a required empty attribute or character string. */
 	*created = NULL;
-	projection->roots[slot] = NULL;
+	projection->strings[slot] = NULL;
 	if (optional && input.length == 0)
 		return 0;
 
-	/* Atomize names while preserving ordinary owned storage for values and namespace URIs. */
+	/* Atomize names while making fixed storage for values and namespace URIs so DOM pointers stay valid. */
 	if (atom) {
 		string = vm_atom_from_units(projection->heap, input.data, input.length);
 	} else {
-		string = vm_string_from_units(projection->heap, input.data, input.length);
+		string = vm_string_fixed_units(projection->heap, input.data, input.length);
 	}
 
 	/* Every allocating string operation has explicit failure and precise temporary ownership. */
@@ -397,7 +394,7 @@ projection_string(
 		return ENOMEM;
 
 	/* Protect the independent copy before any subsequent native allocation can collect it. */
-	projection->roots[slot] = &string->cell;
+	projection->strings[slot] = string;
 	*created = string;
 
 	/* Succeeded: the copied string is independent of the parser model lifetime. */
@@ -427,20 +424,21 @@ projection_namespace(
 	return DOM_NS_OTHER;
 }
 
-/* Releases only this invocation's successfully registered native ownership slots. */
+/* Visits the fixed DOM nodes and strings held during XML projection. */
 static void
-projection_unroot(
-	struct xml_projection *projection,
-	unsigned count)
+projection_visit(
+	struct vm_visitor *visitor,
+	void *context)
 {
+	struct xml_projection *projection;
 	unsigned index;
 
-	/* Unpublished partial graphs become normally collectible after the last precise root is removed. */
-	for (index = 0; index < count; index++)
-		vm_heap_remove_root(projection->heap, &projection->roots[index]);
-
-	/* Succeeded: neither normal nor failed projection leaves a permanent native root. */
-	return;
+	/* Every slot holds either NULL, a fixed DOM node, an atom or a fixed string. */
+	projection = context;
+	vm_visit_fixed(visitor, projection->document);
+	vm_visit_fixed(visitor, projection->pending);
+	for (index = 0; index < 4U; index++)
+		vm_visit_fixed(visitor, projection->strings[index]);
 }
 
 /* Builds an actual error graph whose text records the strict parser's original offset and status. */
@@ -495,12 +493,12 @@ xml_document_error(
 
 	/* The rooted Document owns the element before its exact URI is allocated. */
 	dom_append_child(&made->node, &element->node);
-	element->namespace_uri = vm_string_from_utf8(heap, uri, strlen(uri));
-	dom_node_barrier(&element->node, element->namespace_uri);
+	element->namespace_uri = vm_string_fixed_utf8(heap, uri, strlen(uri));
 	if (element->namespace_uri == NULL) {
 		error = ENOMEM;
 		goto release_graph;
 	}
+	dom_node_barrier(&element->node, element->namespace_uri);
 
 	/* Embeds the strict parser's status and offset independently of resource identity. */
 	length = snprintf(message, sizeof(message), "XML parse error %d at UTF16 offset %lu", failure->status, (unsigned long)failure->offset);

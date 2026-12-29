@@ -751,7 +751,15 @@ http_fetch_lines(
 	switch (kind) {
 	case NET_FETCH_DOCUMENT:
 		mode = "navigate";
-		destination = frame ? "iframe" : "document";
+
+		/* The element that holds the document names the destination. */
+		destination = "document";
+		if (frame == NET_NESTED_IFRAME)
+			destination = "iframe";
+		else if (frame == NET_NESTED_OBJECT)
+			destination = "object";
+		else if (frame == NET_NESTED_EMBED)
+			destination = "embed";
 		break;
 	case NET_FETCH_IMAGE:
 		destination = "image";

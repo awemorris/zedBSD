@@ -56,6 +56,7 @@ kwl_plain_bar_layout(
 	out->status_width = 0;
 	out->ime_x = 0;
 	out->media_x = 0;
+	out->online_x = 0;
 	out->bluetooth_x = 0;
 	out->signal_x = 0;
 	out->volume_x = 0;
@@ -366,6 +367,7 @@ plain_layout_status(
 {
 	int64_t ime;
 	int64_t media;
+	int64_t online;
 	int64_t bluetooth;
 	int64_t network;
 	int64_t volume;
@@ -378,13 +380,14 @@ plain_layout_status(
 	/* Reads each icon the status pill may show as 0 or 1. */
 	ime = plain_flag(in->ime);
 	media = plain_flag(in->media);
+	online = plain_flag(in->online);
 	bluetooth = plain_flag(in->bluetooth);
 	network = plain_flag(in->network);
 	volume = plain_flag(in->volume);
 	battery = plain_flag(in->battery);
 
 	/* Counts the room the icons take: a slot each, the battery's wider while plugged in. */
-	slots = KWL_PLAIN_SLOT * (network + volume + ime + media + bluetooth);
+	slots = KWL_PLAIN_SLOT * (network + volume + ime + media + online + bluetooth);
 	if (battery != 0) {
 		slots += KWL_PLAIN_SLOT;
 		if (in->plugged != 0U)
@@ -415,6 +418,9 @@ plain_layout_status(
 		place += KWL_PLAIN_SLOT;
 	out->media_x = plain_to_int32(place + PLAIN_ICON_OFFSET);
 	if (media != 0)
+		place += KWL_PLAIN_SLOT;
+	out->online_x = plain_to_int32(place + PLAIN_ICON_OFFSET);
+	if (online != 0)
 		place += KWL_PLAIN_SLOT;
 	out->bluetooth_x = plain_to_int32(place + PLAIN_ICON_OFFSET);
 	if (bluetooth != 0)

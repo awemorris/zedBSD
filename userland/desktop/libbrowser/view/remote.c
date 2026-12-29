@@ -117,7 +117,7 @@
 #define REMOTE_DEFAULT_WIDTH	300.0f
 #define REMOTE_DEFAULT_HEIGHT	150.0f
 
-/* How long a press or a key in a frame lets it ask for full screen, in nanoseconds (as long as a user's activation). */
+/* How long a press, a finger's tap or a key in a frame lets it ask for full screen, in nanoseconds (as long as a user's activation). */
 #define REMOTE_PRESS_LASTS_NS	5000000000ULL
 
 /* What waits in a frame's inbox. */
@@ -246,7 +246,8 @@ enum remote_up_kind {
 	REMOTE_UP_SCROLL,
 	REMOTE_UP_GESTURE,
 	REMOTE_UP_CLIPBOARD,
-	REMOTE_UP_FULLSCREEN
+	REMOTE_UP_FULLSCREEN,
+	REMOTE_UP_MENU
 };
 
 /* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
@@ -288,7 +289,9 @@ enum remote_focus_op {
  * a VIEW_HISTORY_), that nothing in the frame could scroll by a wheel or a
  * key (op, a PAGE_SCROLL_; the wheel's distance as the view gave it, delta_x and
  * delta_y), and whether something in it scrolls for the program's scroll gesture
- * (op; the gesture's number, a).  They say nothing of the key or of what has the focus in the
+ * (op; the gesture's number, a).  One more asks for the program's menu after a
+ * secondary press the frame's page did not cancel (op: the BROWSER_EDIT_*).
+ * They say nothing of the key or of what has the focus in the
  * frame, which the parent's page may not know.  cluster is the number of the one
  * whose document said so (one the frame has left is not heard), serial the
  * press answered, and navigation the count of the view's navigations when it
@@ -472,8 +475,8 @@ struct view_remote {
 	int hidden;
 	/*
 	 * Full screen (the holder's): the features the response of the document shown gives it, whether it was told the
-	 * window is fullscreen for it, and, under the frames' lock, when the person last pressed in it or pressed a key to
-	 * it that has not been used for a request (monotonic nanoseconds, 0: never).
+	 * window is fullscreen for it, and, under the frames' lock, when the person last pressed or tapped in it or
+	 * pressed a key to it that has not been used for a request (monotonic nanoseconds, 0: never).
 	 */
 	unsigned permissions;
 	int fullscreen_held;
@@ -968,7 +971,7 @@ view_remotes_set_view(
 		callbacks = view_clipboard_callbacks(view);
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
-		if (callbacks->drag_text != NULL)
+		if (callbacks->drag_text != NULL || callbacks->drag_start != NULL)
 			remotes->has_drag_text = 1;
 	}
 
@@ -2045,6 +2048,10 @@ view_remotes_deliver(
 		case REMOTE_UP_FULLSCREEN:
 			remote_deliver_fullscreen(remotes, remote, element, up);
 			break;
+		case REMOTE_UP_MENU:
+			if (up->cluster == remote->cluster->number)
+				view_remote_menu(remotes->view, remote->page, (unsigned)up->op);
+			break;
 		case REMOTE_UP_CLIPBOARD:
 			if (up->cluster != remote->cluster->number)
 				break;
@@ -2308,6 +2315,7 @@ view_remotes_touch(
 	struct view_remote *remote;
 	struct remote_entry entry;
 	int press;
+	int doing;
 	int error;
 
 	/* The entry. */
@@ -2323,13 +2331,19 @@ view_remotes_touch(
 	if (press)
 		entry.serial = remote_press_begin(remotes, frame);
 
+	/* A finger lifted, or a tap's press, is the person's doing; a finger that only went down may still scroll. */
+	doing = what == PAGE_TOUCH_UP || what == VIEW_REMOTE_TAP_PRESS;
+
 	/* To the frame, if it is there. */
 	error = ENOENT;
 	wb_mutex_lock(&remotes->lock);
 
 	remote = remote_find(remotes, frame);
-	if (remote != NULL)
+	if (remote != NULL) {
+		if (doing)
+			remote->press_ns = wb_os_monotonic_ns();
 		error = remote_queue(remote, &entry, 1);
+	}
 
 	wb_mutex_unlock(&remotes->lock);
 	if (press && error != ENOENT) {
@@ -4584,7 +4598,11 @@ remote_deliver_port(
 	struct remote_up *up)
 {
 	struct bind_window *window;
+	struct vm_heap *heap;
 	struct vm_agent *agent;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 
 	/* The end's home, under the lock. */
 	wb_mutex_lock(&remotes->lock);
@@ -4598,9 +4616,17 @@ remote_deliver_port(
 		return;
 
 	/* The message is a task of the window's agent. */
-	agent = vm_heap_agent(window->realm->heap);
+	heap = window->realm->heap;
+	agent = vm_heap_agent(heap);
 	vm_agent_task_begin(agent);
-	(void)bind_port_deliver(window, up->port, up->seq, &up->tape);
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(heap);
+	(void)bind_port_deliver_covered(cover, window, up->port, up->seq, &up->tape);
+	vm_cover_task_end(heap, cover);
+	vm_pin_leave(heap, mark);
 	vm_agent_task_end(agent);
 }
 
@@ -4612,6 +4638,10 @@ remote_round_port(
 {
 	struct view_remotes *remotes;
 	struct bind_window *window;
+	struct vm_heap *heap;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 
 	/* The end's home, under the lock. */
 	remotes = remote->remotes;
@@ -4626,7 +4656,15 @@ remote_round_port(
 		return;
 
 	/* The window is the frame's own (its page's or one of its iframes'). */
-	(void)bind_port_deliver(window, entry->port, entry->seq, &entry->tape);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(heap);
+	(void)bind_port_deliver_covered(cover, window, entry->port, entry->seq, &entry->tape);
+	vm_cover_task_end(heap, cover);
+	vm_pin_leave(heap, mark);
 }
 
 /* Gives an iframe element of the view's agent the number windows of other agents name its window by, if it has none yet. */
@@ -6142,6 +6180,7 @@ static void
 cluster_collect(
 	struct view_cluster *cluster)
 {
+	struct vm_cover cover;
 	uint64_t started;
 	uint64_t ended;
 
@@ -6153,8 +6192,10 @@ cluster_collect(
 	if (cluster->heap == NULL)
 		return;
 
-	/* The collection, and the time until another, by how long it took. */
-	vm_heap_collect(cluster->heap->heap);
+	/* The collection runs between tasks with a cover so dead fixed cells are freed. */
+	cover = vm_cover_task_begin(cluster->heap->heap);
+	vm_heap_collect_covered(cluster->heap->heap, cover);
+	vm_cover_task_end(cluster->heap->heap, cover);
 	ended = wb_os_monotonic_ns();
 	cluster->collected_ns = ended + (ended - started) * CLUSTER_COLLECT_SHARE;
 }
@@ -6489,6 +6530,7 @@ remote_round_page(
 {
 	struct view_cluster *cluster;
 	struct vm_agent *agent;
+	struct vm_cover cover;
 	uint64_t presents;
 	uint64_t now;
 	int error;
@@ -6535,8 +6577,11 @@ remote_round_page(
 	 * and images first, so that presents coming as fast as the commits do not keep them from running.
 	 */
 	ran = 0;
-	if (!remote->frame_ran)
-		(void)bind_run_presented_frame(remote->own->window, &ran);
+	if (!remote->frame_ran) {
+		cover = vm_cover_task_begin(remote->own->heap);
+		(void)bind_run_presented_frame_covered(cover, remote->own->window, &ran);
+		vm_cover_task_end(remote->own->heap, cover);
+	}
 	remote->frame_ran = ran;
 	if (ran) {
 		cluster_ring(cluster);
@@ -6857,6 +6902,12 @@ remote_input(
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 				(void)page_picker_press_default(page, &pointer);
+			} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
+				/* A menu's press places the focus and the selection, with no slider or list box. */
+				(void)page_layout_current(page);
+				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+				(void)page_layout_current(page);
+				(void)page_menu_press(page, &pointer);
 			} else {
 				remote_focus_decline(remote, entry->serial);
 			}
@@ -6960,6 +7011,12 @@ remote_input(
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
+		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
+			/* A menu's press places the focus and the selection, with no slider or list box. */
+			(void)page_layout_current(page);
+			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+			(void)page_layout_current(page);
+			(void)page_menu_press(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);
 		}
@@ -7663,18 +7720,30 @@ remote_say(
 	return error;
 }
 
-/* The contextmenu that follows the press of the secondary button, even a canceled one (the program shows no menu of its own). */
+/*
+ * The contextmenu that follows the press of the secondary button, even a
+ * canceled one; one the page did not cancel lets the program show its menu.
+ */
 static void
 remote_menu(
 	struct view_remote *remote,
 	struct page_pointer *pointer)
 {
+	unsigned edits;
 	int canceled;
+	int error;
 
 	if (pointer->button == BROWSER_BUTTON_SECONDARY) {
 		/* The page as the listeners of the press left it. */
 		remote_pointer_place(remote->own, pointer);
 		(void)page_mouse_event(remote->own, "contextmenu", pointer, &canceled);
+
+		/* The view is told what can be done now, after the listeners; a lack of memory shows no menu. */
+		if (!canceled) {
+			error = page_menu_edits(remote->own, &edits);
+			if (error == 0)
+				(void)remote_say(remote, REMOTE_UP_MENU, (int)edits, 0, 0);
+		}
 	}
 }
 

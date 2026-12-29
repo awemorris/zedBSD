@@ -47,6 +47,8 @@ static int clipboard_read(void *context, struct bind_window *window, int all, ui
 static int clipboard_read_state(void *context, struct bind_window *window);
 static int clipboard_script_command(void *context, struct bind_window *window, int command, const struct wb_units *value, int *done);
 static int clipboard_selected(void *context, struct bind_window *window, int command);
+static int clipboard_edit_of(int command);
+static int clipboard_formats(int command);
 
 /* What a window's scripts may ask (its context is the page). */
 const struct bind_clipboard_calls page_clipboard_calls = {
@@ -151,6 +153,81 @@ page_clipboard_wants_paste(
 	}
 
 	/* Succeeded: *wanted says what the program is to be asked for. */
+	return 0;
+}
+
+/*
+ * Tells what can be done now with the text of the document with the focus, as
+ * the sum of BROWSER_EDIT_* a menu offers: select all always, copy with
+ * something selected (a password is neither copied nor cut), cut also where
+ * that takes typing, and paste where a paste would reach somebody.  Returns 0,
+ * or an errno value.
+ */
+int
+page_menu_edits(
+	struct page *page,
+	unsigned *edits)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_control *control;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+	int kind;
+	int selected;
+	int typed;
+	int wanted;
+	int error;
+
+	/* Select All can always be asked for. */
+	*edits = BROWSER_EDIT_SELECT_ALL;
+
+	/* The focused document, and the text control with the focus in it. */
+	document = page_focused_document(page);
+	element = clipboard_control(page, document);
+
+	/* What is selected, and whether typing reaches it: a control's own selection, else the document's. */
+	selected = 0;
+	typed = 0;
+	if (element != NULL) {
+		control = dom_control_of(element);
+		if (control == NULL)
+			return ENOMEM;
+		kind = dom_control_kind(element);
+		if (control->caret != control->anchor && kind != DOM_CONTROL_PASSWORD)
+			selected = 1;
+		typed = page_control_types(element);
+	} else {
+		/* A document without a window has no selection to act on. */
+		if (document->view == NULL)
+			return 0;
+		found = bind_selection_points(document->view, &start, &start_offset, &end, &end_offset, &backward);
+		if (found && (start != end || start_offset != end_offset))
+			selected = 1;
+		host = clipboard_editing_host(page, document);
+		if (host != NULL)
+			typed = 1;
+	}
+
+	/* Copy takes what is selected, and Cut takes it out too. */
+	if (selected)
+		*edits |= BROWSER_EDIT_COPY;
+	if (selected && typed)
+		*edits |= BROWSER_EDIT_CUT;
+
+	/* Paste needs somebody to take it. */
+	error = page_clipboard_wants_paste(page, &wanted);
+	if (error != 0)
+		return error;
+	if (wanted != PAGE_CLIPBOARD_WANTS_NOTHING)
+		*edits |= BROWSER_EDIT_PASTE;
+
+	/* Succeeded: *edits says what can be done. */
 	return 0;
 }
 
@@ -463,6 +540,8 @@ clipboard_run(
 	struct wb_units selected;
 	struct bind_clipboard_data left;
 	int edit;
+	int formats;
+	int plain;
 	int writer;
 	int handled;
 	int kept;
@@ -487,8 +566,9 @@ clipboard_run(
 		return page_history(page, document, command == BIND_CLIPBOARD_REDO, 1, done);
 
 	/* Script-initiated editing commands bypass clipboard events and work on password fields too. */
-	if (command == BIND_CLIPBOARD_DELETE ||
-	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	edit = clipboard_edit_of(command);
+	formats = clipboard_formats(command);
+	if (edit >= 0 ||
 	    command == BIND_CLIPBOARD_INSERT_TEXT ||
 	    command == BIND_CLIPBOARD_INSERT_HTML) {
 		*done = 0;
@@ -500,13 +580,23 @@ clipboard_run(
 				error = page_control_insert_text(page, element, value, done);
 			else if (command == BIND_CLIPBOARD_INSERT_HTML)
 				error = page_control_insert_html(page, element, value, done);
-			else
+			else if (command == BIND_CLIPBOARD_PARAGRAPH)
+				error = page_control_break(page, element, "insertParagraph", done);
+			else if (command == BIND_CLIPBOARD_LINE_BREAK)
+				error = page_control_break(page, element, "insertLineBreak", done);
+			else if (!formats)
 				error = page_control_delete(page, element, command == BIND_CLIPBOARD_FORWARD_DELETE, done);
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 			return error;
 		}
 		host = page_editing_target_host(page, document);
 		if (host != NULL) {
+			/* A host of plain text has no formatting, and breaks a paragraph as a line. */
+			plain = dom_element_editing_plain(host);
+			if (plain && formats)
+				return 0;
+			if (plain && command == BIND_CLIPBOARD_PARAGRAPH)
+				edit = BIND_EDIT_LINE_BREAK;
 			error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
 			if (error != 0)
 				return error;
@@ -515,10 +605,7 @@ clipboard_run(
 			} else if (command == BIND_CLIPBOARD_INSERT_HTML) {
 				error = page_editing_exec_insert_html(page, host, value, done);
 			} else {
-				edit = BIND_EDIT_BACKWARD;
-				if (command == BIND_CLIPBOARD_FORWARD_DELETE)
-					edit = BIND_EDIT_FORWARD;
-				error = page_editing_exec_delete(page, host, edit, done);
+				error = page_editing_exec_edit(page, host, edit, done);
 			}
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
 			return error;
@@ -1099,6 +1186,9 @@ clipboard_selected(
 	int types;
 	int cut;
 	int enabled;
+	int formats;
+	int plain;
+	int edit;
 	int error;
 
 	/* Undo and redo ask the document's history of edits. */
@@ -1108,16 +1198,25 @@ clipboard_selected(
 
 	/* Checks editing commands against an editable control or editing host with a selection. */
 	element = clipboard_control(page, window->document);
-	if (command == BIND_CLIPBOARD_DELETE ||
-	    command == BIND_CLIPBOARD_FORWARD_DELETE ||
+	edit = clipboard_edit_of(command);
+	formats = clipboard_formats(command);
+	if (edit >= 0 ||
 	    command == BIND_CLIPBOARD_INSERT_TEXT ||
 	    command == BIND_CLIPBOARD_INSERT_HTML) {
+		/* A text control has no formatting. */
+		if (element != NULL && formats)
+			return 0;
 		if (element != NULL)
 			return page_control_types(element);
 		host = page_editing_target_host(page, window->document);
-		if (host != NULL)
-			return 1;
-		return 0;
+		if (host == NULL)
+			return 0;
+
+		/* Nor has a host of plain text. */
+		plain = dom_element_editing_plain(host);
+		if (plain && formats)
+			return 0;
+		return 1;
 	}
 
 	/* Checks the focused form control first; passwords never allow copy or cut. */
@@ -1155,4 +1254,35 @@ clipboard_selected(
 	enabled = error == 0 && selected.length != 0;
 	wb_units_release(&selected);
 	return enabled;
+}
+
+/* Gives the edit of a host (BIND_EDIT_*) a command that takes no text makes, or -1 for another command. */
+static int
+clipboard_edit_of(
+	int command)
+{
+	static const int commands[] = { BIND_CLIPBOARD_DELETE, BIND_CLIPBOARD_FORWARD_DELETE, BIND_CLIPBOARD_BOLD, BIND_CLIPBOARD_ITALIC,
+	    BIND_CLIPBOARD_UNDERLINE, BIND_CLIPBOARD_STRIKE, BIND_CLIPBOARD_PARAGRAPH, BIND_CLIPBOARD_LINE_BREAK };
+	static const int edits[] = { BIND_EDIT_BACKWARD, BIND_EDIT_FORWARD, BIND_EDIT_BOLD, BIND_EDIT_ITALIC,
+	    BIND_EDIT_UNDERLINE, BIND_EDIT_STRIKE, BIND_EDIT_PARAGRAPH, BIND_EDIT_LINE_BREAK };
+	size_t index;
+
+	/* The table's commands. */
+	for (index = 0; index < sizeof(commands) / sizeof(commands[0]); index++) {
+		if (commands[index] == command)
+			return edits[index];
+	}
+
+	/* A command of another kind. */
+	return -1;
+}
+
+/* Tells whether a command formats what is selected. */
+static int
+clipboard_formats(
+	int command)
+{
+	/* The four formatting commands. */
+	return command == BIND_CLIPBOARD_BOLD || command == BIND_CLIPBOARD_ITALIC ||
+	    command == BIND_CLIPBOARD_UNDERLINE || command == BIND_CLIPBOARD_STRIKE;
 }

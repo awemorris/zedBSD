@@ -105,6 +105,15 @@ struct mutex {
 	struct thread *owner;
 	struct wait_queue waiters;
 	unsigned locked;
+
+	/* Nonzero when a waiter that keeps losing is given the mutex; set once, before the mutex is used. */
+	unsigned fair;
+
+	/* Nonzero while releases hand the mutex over; written under the guard, read by the holder without it. */
+	unsigned starved;
+
+	/* The woken waiter a release gave the mutex to and that has not taken it yet; under the guard. */
+	struct thread *heir;
 };
 
 struct rwlock {
@@ -148,6 +157,16 @@ mutex_init(
 	struct mutex *mutex,
 	enum lock_rank rank,
 	const char *name);
+
+/*
+ * Makes a mutex hand itself to the waiter at the head once a waiter has
+ * been woken, found the mutex taken again, and waited for 10 ms or more.
+ * Called after mutex_init() and before any thread uses the mutex.
+ */
+void
+mutex_set_fair(
+	struct mutex *mutex);
+
 int
 mutex_trylock(
 	struct mutex *mutex);

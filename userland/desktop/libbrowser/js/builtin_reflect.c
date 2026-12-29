@@ -34,8 +34,8 @@ struct reflect_entry {
  */
 struct reflect_list {
 	vm_value *values;
-	uint32_t filled;
-	int traced;
+	size_t filled;
+	struct vm_pin_vector pin;
 };
 
 static int reflect_apply(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -54,8 +54,7 @@ static int reflect_set_prototype_of(struct vm_realm *realm, vm_value this_value,
 static int reflect_target(struct vm_realm *realm, const vm_value *args, unsigned count, const char *message, struct vm_object **object);
 static int reflect_target_key(struct vm_realm *realm, const vm_value *args, unsigned count, const char *message, struct vm_object **object, vm_value *key);
 static int reflect_list_fill(struct vm_realm *realm, vm_value value, struct reflect_list *list);
-static void reflect_list_release(struct vm_realm *realm, struct reflect_list *list);
-static void reflect_list_trace(struct vm_heap *heap, void *context);
+static void reflect_list_release(struct reflect_list *list);
 static void reflect_keys_trace(struct vm_heap *heap, void *context);
 static void reflect_descriptor_trace(struct vm_heap *heap, void *context);
 
@@ -134,6 +133,9 @@ reflect_apply(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &target);
+	list.values = NULL;
+	list.filled = 0;
+	vm_pin_vector(realm->heap, &list.pin, &list.values, &list.filled);
 
 	/* Only a function can be called, refused before the list is read. */
 	target = js_argument(args, count, 0);
@@ -146,8 +148,8 @@ reflect_apply(
 	/* The arguments from the array-like list, then the call. */
 	status = reflect_list_fill(realm, js_argument(args, count, 2), &list);
 	if (status == 0)
-		status = vm_call(realm, target, js_argument(args, count, 1), list.values, list.filled, result);
-	reflect_list_release(realm, &list);
+		status = vm_call(realm, target, js_argument(args, count, 1), list.values, (unsigned)list.filled, result);
+	reflect_list_release(&list);
 	if (status != 0)
 		return status;
 
@@ -175,6 +177,9 @@ reflect_construct(
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &new_target);
 	vm_pin_local(realm->heap, &target);
+	list.values = NULL;
+	list.filled = 0;
+	vm_pin_vector(realm->heap, &list.pin, &list.values, &list.filled);
 
 	/* The target must be a constructor. */
 	target = js_argument(args, count, 0);
@@ -197,8 +202,8 @@ reflect_construct(
 	/* The arguments from the array-like list, then the construction. */
 	status = reflect_list_fill(realm, js_argument(args, count, 1), &list);
 	if (status == 0)
-		status = vm_construct(realm, target, list.values, list.filled, new_target, result);
-	reflect_list_release(realm, &list);
+		status = vm_construct(realm, target, list.values, (unsigned)list.filled, new_target, result);
+	reflect_list_release(&list);
 	if (status != 0)
 		return status;
 
@@ -711,7 +716,8 @@ reflect_target_key(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the object and the key. */
+	/* Succeeded: the object, where it is now, and the key. */
+	*object = vm_object_of(js_argument(args, count, 0));
 	return 0;
 }
 
@@ -719,7 +725,8 @@ reflect_target_key(
  * Reads an array-like object's elements into a native list
  * (CreateListFromArrayLike).
  *
- * The list is always released with reflect_list_release, also on failure.
+ * The caller gives an empty list whose values it pinned, and always releases
+ * it with reflect_list_release, also on failure.
  */
 static int
 reflect_list_fill(
@@ -734,11 +741,6 @@ reflect_list_fill(
 	int is_object;
 	size_t mark;
 	int status;
-
-	/* An empty list until it is read. */
-	list->values = NULL;
-	list->filled = 0;
-	list->traced = 0;
 
 	/* Only an object has elements. */
 	is_object = vm_value_is_object(value);
@@ -761,13 +763,7 @@ reflect_list_fill(
 	if (list->values == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
-	/* A returned getter value may have no other owner before the next getter. */
-	status = vm_heap_add_tracer(realm->heap, reflect_list_trace, list);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-	list->traced = 1;
-
-	/* Each element in index order. */
+	/* Each element in index order, which the pinned list keeps from the moment it counts it. */
 	for (index = 0; index < length; index++) {
 		status = vm_get(realm, value, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
@@ -780,37 +776,18 @@ reflect_list_fill(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Stops tracing a native argument list and frees it. */
+/* Frees a native argument list, which is empty again. */
 static void
 reflect_list_release(
-	struct vm_realm *realm,
 	struct reflect_list *list)
 {
-	/* The tracer stops before the storage it reads is freed. */
-	if (list->traced)
-		vm_heap_remove_tracer(realm->heap, reflect_list_trace, list);
-	list->traced = 0;
+	/* The collector is told of no value before the storage goes. */
+	list->filled = 0;
 	free(list->values);
 	list->values = NULL;
-	list->filled = 0;
 }
 
-/* Marks the values a native argument list has read so far. */
-static void
-reflect_list_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct reflect_list *list;
-	uint32_t index;
-
-	/* Unfilled slots hold no value for the collector. */
-	list = context;
-	for (index = 0; index < list->filled; index++)
-		vm_heap_mark_value(heap, list->values[index]);
-}
-
-/* Marks the keys of a native key vector. */
+/* Visits the keys of a native key vector. */
 static void
 reflect_keys_trace(
 	struct vm_heap *heap,
@@ -822,10 +799,10 @@ reflect_keys_trace(
 	/* Each key: an index, a string or a symbol. */
 	keys = context;
 	for (index = 0; index < keys->count; index++)
-		vm_heap_mark_value(heap, *(vm_value *)wb_vector_at(keys, index));
+		vm_heap_visit_value(heap, wb_vector_at(keys, index));
 }
 
-/* Marks the present values of a temporary property descriptor. */
+/* Visits the present values of a temporary property descriptor. */
 static void
 reflect_descriptor_trace(
 	struct vm_heap *heap,
@@ -836,9 +813,9 @@ reflect_descriptor_trace(
 	/* Only the fields marked present hold language values. */
 	descriptor = context;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
+		vm_heap_visit_value(heap, &descriptor->value);
 	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
+		vm_heap_visit_value(heap, &descriptor->getter);
 	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
+		vm_heap_visit_value(heap, &descriptor->setter);
 }

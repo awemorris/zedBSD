@@ -1579,6 +1579,8 @@ input_button(
 	struct fm_app *app,
 	int index)
 {
+	struct fm_tab *tab;
+	int item;
 	int place;
 
 	/* Each button. */
@@ -1602,6 +1604,12 @@ input_button(
 		fm_action_empty_trash(app);
 	} else if (index == FM_BUTTON_CLEAR_RECENTS) {
 		fm_action_clear_recents(app);
+	} else if (index == FM_BUTTON_CLOUD_DOWNLOAD) {
+		item = fm_preview_item(app);
+		if (item >= 0) {
+			tab = fm_ui_tab(app);
+			(void)fm_cloud_download(app, tab->listing.entries[item].path);
+		}
 	} else if (index == FM_BUTTON_LOOK_CLOSE) {
 		fm_look_close(app);
 	} else if (index == FM_BUTTON_HELP_CLOSE) {

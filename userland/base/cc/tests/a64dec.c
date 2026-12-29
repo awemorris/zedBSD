@@ -47,6 +47,7 @@ static int a64dec_add_sub_immediate(uint32_t word, struct a64dec_inst *out);
 static int a64dec_logical_immediate(uint32_t word, struct a64dec_inst *out);
 static int a64dec_move_wide(uint32_t word, struct a64dec_inst *out);
 static int a64dec_bitfield(uint32_t word, struct a64dec_inst *out);
+static int a64dec_extract(uint32_t word, struct a64dec_inst *out);
 static int a64dec_branch_system(uint32_t word, struct a64dec_inst *out);
 static int a64dec_system(uint32_t word, struct a64dec_inst *out);
 static int a64dec_load_store(uint32_t word, struct a64dec_inst *out);
@@ -406,8 +407,12 @@ a64dec_data_imm(
 		status = a64dec_bitfield(word, out);
 		break;
 
+	case 7:
+		status = a64dec_extract(word, out);
+		break;
+
 	default:
-		/* The add and subtract with tags and the extract instruction are not in the subset. */
+		/* The add and subtract with tags instructions are not in the subset. */
 		break;
 	}
 
@@ -727,6 +732,62 @@ a64dec_bitfield(
 }
 
 /*
+ * Decodes EXTR and its ROR (immediate) alias (Rn = Rm).
+ *
+ * Values referenced: [ARMARM] EXTR encoding (sf, op21 = 00, N = sf, o0 = 0,
+ * Rm, imms, Rn, Rd) and Alias condition Rn == Rm -> ROR.
+ */
+static int
+a64dec_extract(
+	uint32_t word,
+	struct a64dec_inst *out)
+{
+	unsigned sf;
+	unsigned op21;
+	unsigned n;
+	unsigned o0;
+	unsigned rm;
+	unsigned imms;
+	unsigned rn;
+	unsigned rd;
+	unsigned size;
+
+	sf = a64dec_field(word, 31, 31);
+	op21 = a64dec_field(word, 30, 29);
+	n = a64dec_field(word, 22, 22);
+	o0 = a64dec_field(word, 21, 21);
+	rm = a64dec_field(word, 20, 16);
+	imms = a64dec_field(word, 15, 10);
+	rn = a64dec_field(word, 9, 5);
+	rd = a64dec_field(word, 4, 0);
+
+	if (op21 != 0 || o0 != 0 || n != sf)
+		return -1;
+	if (!sf && (imms & 0x20U) != 0)
+		return -1;
+
+	size = sf ? 8 : 4;
+	if (rn == rm) {
+		a64dec_start(out, "ror");
+		a64dec_register(&out->op[0], rd, size, A64DEC_ZR);
+		a64dec_register(&out->op[1], rn, size, A64DEC_ZR);
+		a64dec_immediate(&out->op[2], imms);
+		out->operand_count = 3;
+		return 0;
+	}
+
+	a64dec_start(out, "extr");
+	a64dec_register(&out->op[0], rd, size, A64DEC_ZR);
+	a64dec_register(&out->op[1], rn, size, A64DEC_ZR);
+	a64dec_register(&out->op[2], rm, size, A64DEC_ZR);
+	a64dec_immediate(&out->op[3], imms);
+	out->operand_count = 4;
+
+	/* Succeeded: the extract or rotate instruction is decoded. */
+	return 0;
+}
+
+/*
  * Decodes the branches, exception generating and system group (bits 28:25 = 101x).
  *
  * Values referenced: [ARMARM] C4.1.3 Branches, Exception Generating and System
@@ -767,6 +828,21 @@ a64dec_branch_system(
 		a64dec_register(&out->op[0], a64dec_field(word, 4, 0), size, A64DEC_ZR);
 		a64dec_target(&out->op[1], 4 * a64dec_sign_extend(a64dec_field(word, 23, 5), 19));
 		out->operand_count = 2;
+		return 0;
+	}
+
+	/* TBZ and TBNZ: b5 at bit 31, b40 at 23:19, 14-bit signed offset in words. */
+	if (a64dec_field(word, 30, 25) == 27) {
+		size = 4;
+		if (a64dec_field(word, 31, 31))
+			size = 8;
+		a64dec_start(out, "tbz");
+		if (a64dec_field(word, 24, 24))
+			a64dec_start(out, "tbnz");
+		a64dec_register(&out->op[0], a64dec_field(word, 4, 0), size, A64DEC_ZR);
+		a64dec_immediate(&out->op[1], (int64_t)((a64dec_field(word, 31, 31) << 5) | a64dec_field(word, 23, 19)));
+		a64dec_target(&out->op[2], 4 * a64dec_sign_extend(a64dec_field(word, 18, 5), 14));
+		out->operand_count = 3;
 		return 0;
 	}
 
@@ -1157,6 +1233,8 @@ a64dec_register_access(
 	unsigned form;
 	unsigned mode;
 	unsigned rn;
+	unsigned option;
+	unsigned idx_size;
 	int64_t offset;
 	int reading;
 
@@ -1232,9 +1310,10 @@ a64dec_register_access(
 		else
 			return -1;
 	} else if (a64dec_field(word, 11, 10) == 2) {
-		/* Register offset: only the option LSL (UXTX) is in the subset. */
+		/* Register offset: option 2 (uxtw), 3 (lsl) or 6 (sxtw). */
+		option = a64dec_field(word, 15, 13);
 		form = 3;
-		if (a64dec_field(word, 15, 13) != 3)
+		if (option != 2 && option != 3 && option != 6)
 			return -1;
 	} else {
 		return -1;
@@ -1251,13 +1330,18 @@ a64dec_register_access(
 	a64dec_register(&out->op[0], a64dec_field(word, 4, 0), size, reading);
 	a64dec_memory(memory, rn, mode, offset);
 	if (form == 3) {
+		option = a64dec_field(word, 15, 13);
+		idx_size = (option == 3) ? 8U : 4U;
 		memory->mem_mode = A64_MEM_REGISTER;
-		a64dec_register(&out->op[2], a64dec_field(word, 20, 16), 8, A64DEC_ZR);
+		a64dec_register(&out->op[2], a64dec_field(word, 20, 16), idx_size, A64DEC_ZR);
 		memory->index = out->op[2].reg;
+		if (option != 3)
+			memory->extend = option;
+
 		memory->expr.value = 0;
 		if (a64dec_field(word, 12, 12) == 1) {
 			memory->shift_amount = scale;
-			if (scale == 0)
+			if (scale == 0 || option != 3)
 				memory->value = 1;
 		}
 	}
@@ -1411,6 +1495,8 @@ a64dec_add_sub_register(
 	unsigned rn;
 	unsigned rd;
 	unsigned size;
+	unsigned option;
+	unsigned ext_shift;
 
 	/* The fields: sf, op, S, shift, Rm, imm6, Rn, Rd. */
 	sf = a64dec_field(word, 31, 31);
@@ -1425,18 +1511,37 @@ a64dec_add_sub_register(
 	if (sf)
 		size = 8;
 
-	/* The extended-register form (bit 21): the subset has the 64-bit form with option UXTX and no shift, which names the stack pointer. */
+	/* The extended-register form (bit 21): 64-bit UXTX (no shift) or UXTW/SXTW (shift 0..4). */
 	if (a64dec_field(word, 21, 21) == 1) {
-		if (!sf || set_flags || shift != 0 || a64dec_field(word, 15, 13) != 3 || a64dec_field(word, 12, 10) != 0)
+		option = a64dec_field(word, 15, 13);
+		ext_shift = a64dec_field(word, 12, 10);
+		if (!sf || set_flags || shift != 0)
 			return -1;
-		a64dec_start(out, "add");
-		if (op)
-			a64dec_start(out, "sub");
-		a64dec_register(&out->op[0], rd, 8, A64DEC_SP);
-		a64dec_register(&out->op[1], rn, 8, A64DEC_SP);
-		a64dec_register(&out->op[2], rm, 8, A64DEC_ZR);
-		out->operand_count = 3;
-		return 0;
+		if (option == 3 && ext_shift == 0) {
+			a64dec_start(out, "add");
+			if (op)
+				a64dec_start(out, "sub");
+			a64dec_register(&out->op[0], rd, 8, A64DEC_SP);
+			a64dec_register(&out->op[1], rn, 8, A64DEC_SP);
+			a64dec_register(&out->op[2], rm, 8, A64DEC_ZR);
+			out->operand_count = 3;
+			return 0;
+		}
+		if ((option == 2 || option == 6) && ext_shift <= 4) {
+			a64dec_start(out, "add");
+			if (op)
+				a64dec_start(out, "sub");
+			a64dec_register(&out->op[0], rd, 8, A64DEC_SP);
+			a64dec_register(&out->op[1], rn, 8, A64DEC_SP);
+			a64dec_register(&out->op[2], rm, 4, A64DEC_ZR);
+			memset(&out->op[3], 0, sizeof(out->op[3]));
+			out->op[3].kind = A64_OPD_EXTEND;
+			out->op[3].value = option;
+			out->op[3].shift_amount = ext_shift;
+			out->operand_count = 4;
+			return 0;
+		}
+		return -1;
 	}
 
 	/* A shifted register cannot rotate, and a 32-bit shift amount has 5 bits. */
@@ -1508,6 +1613,8 @@ a64dec_two_source(
 		a64dec_start(out, "lsr");
 	else if (opcode == 10)
 		a64dec_start(out, "asr");
+	else if (opcode == 11)
+		a64dec_start(out, "ror");
 	else
 		return -1;
 

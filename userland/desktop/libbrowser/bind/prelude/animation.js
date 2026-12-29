@@ -688,9 +688,9 @@
           out[out.length] = kf;
           return out;
         }
-        rule = findKeyframes(a._cssName);
-        if (!rule) return out;
         cs = a._cssTarget ? REFLECT_APPLY(nativeGetComputedStyle, g, [a._cssTarget, a._cssPseudo || undefined]) : null;
+        rule = findKeyframes(a._cssName, cs ? native.animationRoot(cs) : null);
+        if (!rule) return out;
         defaultEasing = cs ? nth(STYLE_VALUE(cs, 'animation-timing-function'), a._cssIndex) || 'ease' : 'ease';
         for (i = 0; i < rule.cssRules.length; i++) {
           rr = rule.cssRules[i];
@@ -2229,6 +2229,12 @@
       p = ease(t.easing, p);
       return framesValue(el, prop, frames, p, underlying, function (x) { return x; }, anim._composite || 'replace');
     }
+    // Whether an @supports condition holds.  CSS.supports is set up after the prelude runs, so it is taken at the first use.
+    var cssSupports = null;
+    function conditionSupported(text) {
+      if (!cssSupports && g.CSS) cssSupports = g.CSS.supports;
+      return !cssSupports || cssSupports(text);
+    }
     // The keyframes of an @keyframes rule for one property: [{offset, value, easing, composite}], and the rule's other properties' names.
     var keyframesCache = new Map();
     function findKeyframesIn(rules, name) {
@@ -2237,6 +2243,9 @@
         rule = rules[j];
         if (!rule) continue;
         if (rule.type === 7 && rule.name === name) return rule;
+        // An @media or @supports group whose condition does not hold gives no rules.
+        if (rule.type === 4 && !native.mediaMatches(rule.conditionText)) continue;
+        if (rule.type === 12 && !conditionSupported(rule.conditionText)) continue;
         if (rule.type !== 1 && rule.type !== 7 && rule.cssRules) {
           found = findKeyframesIn(rule.cssRules, name);
           if (found) return found;
@@ -2244,14 +2253,24 @@
       }
       return null;
     }
-    function findKeyframes(name) {
-      var sheets = document.styleSheets, i, rules, found;
+    // The last @keyframes rule of a name in a list of sheets, those turned off and those whose media do not hold left out.
+    function findKeyframesInSheets(sheets, name) {
+      var i, sheet, media, rules, found;
       for (i = sheets.length - 1; i >= 0; i--) {
-        try { rules = sheets[i].cssRules; } catch (e) { continue; }
+        sheet = sheets[i];
+        if (!sheet || sheet.disabled) continue;
+        media = native.sheetMedia(sheet);
+        if (media && !native.mediaMatches(media)) continue;
+        try { rules = sheet.cssRules; } catch (e) { continue; }
         found = findKeyframesIn(rules, name);
         if (found) return found;
       }
       return null;
+    }
+    // The @keyframes rule of a name in the sheets of the tree of a shadow root, the document's for null; the adopted ones come last there.
+    function findKeyframes(name, root) {
+      var scope = root || document;
+      return findKeyframesInSheets(scope.adoptedStyleSheets, name) || findKeyframesInSheets(scope.styleSheets, name);
     }
     function keyframeOffsets(text) {
       return text.split(',').map(function (s) {
@@ -2259,8 +2278,8 @@
         return s === 'from' ? 0 : s === 'to' ? 1 : parseFloat(s) / 100;
       });
     }
-    function keyframesFor(name, prop) {
-      var rule = findKeyframes(name), frames = [], i, k, rr, offs, style, v, easing, comp;
+    function keyframesFor(name, prop, root) {
+      var rule = findKeyframes(name, root), frames = [], i, k, rr, offs, style, v, easing, comp;
       if (!rule) return frames;
       for (i = 0; i < rule.cssRules.length; i++) {
         rr = rule.cssRules[i];
@@ -2279,7 +2298,7 @@
     // ones before it gave (the last one wins).  An animation's clock is kept by its name (a name twice in the list has its place after it).
     // One reading of the clock serves the whole call, so an animation first seen here is at time 0 exactly (a paused one stays there).
     function cssAnimationValue(el, prop, underlying, st, cs) {
-      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false, now = nowSeconds();
+      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false, now = nowSeconds(), root;
       if (!names || names === 'none') { st.anim = null; return null; }
       list = String(names).split(',');
       last = st.anim;
@@ -2288,6 +2307,8 @@
       for (i = 0, n = list.length; i < n; i++) {
         name = list[i].trim();
         if (name === 'none' || name === '') continue;
+        // The tree whose keyframes the names name, asked once for the list.
+        if (root === undefined) root = native.animationRoot(cs);
         count = seen[name] === undefined ? 0 : seen[name] + 1;
         seen[name] = count;
         key = count === 0 ? name : name + '\u0000' + count;
@@ -2307,7 +2328,7 @@
           elapsed = a.pausedAt;
           a.pausedAt = undefined;
         }
-        frames = keyframesFor(name, prop);
+        frames = keyframesFor(name, prop, root);
         if (frames.length === 0) continue;
         timing = nth(cs.getPropertyValue('animation-timing-function'), i);
         v = nth(cs.getPropertyValue('animation-iteration-count'), i);

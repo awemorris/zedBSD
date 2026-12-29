@@ -325,6 +325,7 @@ implementation_document(
 	struct vm_string *uri;
 	struct vm_string *qualified;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	vm_value given;
 	unsigned index;
 	unsigned registered;
@@ -378,9 +379,18 @@ implementation_document(
 			goto cleanup;
 		}
 	} else {
-		status = bind_to_atom(realm, given, 0, &qualified);
-		if (status != 0)
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, given, &units);
+		if (status != 0) {
+			wb_units_release(&units);
 			goto cleanup;
+		}
+		qualified = vm_atom_from_units(realm->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (qualified == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 
 	/* Nullable DocumentType conversion rejects nodes of any other native kind. */
@@ -1238,6 +1248,22 @@ bind_implementation_natives(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	status = js_builtin_value(realm, vm_object_of(natives_value), "getHTML", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native the engine's editing puts markup with, which asks no TrustedHTML of it. */
+	status = js_builtin_function(realm, "putMarkup", 2, bind_markup_put, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "putMarkup", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The native the prelude's sinks judge a page's string with. */
+	status = js_builtin_function(realm, "trustedString", 3, bind_trusted_string, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "trustedString", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

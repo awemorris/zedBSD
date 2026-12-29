@@ -46,7 +46,9 @@ without moving the file offset.
 .PP
 The whole of each destination buffer is checked before any data is
 transferred, so an invalid buffer fails the call even when the file is
-shorter than the buffer.
+shorter than the buffer; on a stream socket, one
+.B read
+checks and transfers at most 64 KiB per call.
 .PP
 On a regular file or block device, the call reads until the buffer is full
 or the end of the file is reached.

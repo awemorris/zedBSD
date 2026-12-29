@@ -16,6 +16,8 @@
 
 static int insertion_document(struct vm_realm *realm, const struct dom_node *parent, const struct dom_node *node, const struct dom_node *reference, const struct dom_node *replaced, int replace_all);
 static int insertion_validate(struct vm_realm *realm, const char *operation, struct dom_node *parent, struct dom_node *node, struct dom_node *reference, const struct dom_node *replaced, int replace_all);
+static struct dom_node *insertion_shadow_root(const struct dom_node *node);
+static int insertion_move_refused(struct vm_realm *realm, const struct dom_node *parent, const char *name, const char *text);
 
 /*
  * Validates ordinary insertion while retaining all current Document children.
@@ -80,6 +82,145 @@ bind_validate_replace(
 
 	/* Succeeded: replacing the child preserves the hierarchy. */
 	return 0;
+}
+
+/*
+ * Names the interface of a parent in the messages of moveBefore().
+ */
+const char *
+bind_move_interface(
+	const struct dom_node *parent)
+{
+	/* A shadow root is a DocumentFragment here. */
+	if (parent->type == DOM_DOCUMENT)
+		return "Document";
+	if (parent->type == DOM_DOCUMENT_FRAGMENT)
+		return "DocumentFragment";
+
+	/* Succeeded: any other parent is an element. */
+	return "Element";
+}
+
+/*
+ * Checks the move of a node inside its tree (moveBefore), in the order the DOM
+ * Standard names its refusals; nothing is changed.  The parent is an Element, a
+ * Document or a DocumentFragment.
+ */
+int
+bind_validate_move(
+	struct vm_realm *realm,
+	struct dom_node *parent,
+	struct dom_node *node,
+	struct dom_node *reference)
+{
+	static const char invalid[] = "State-preserving atomic move cannot be performed on nodes participating in an invalid hierarchy.";
+	const struct dom_node *child;
+	struct dom_node *parent_root;
+	struct dom_node *node_root;
+	int ancestor;
+	int error;
+
+	/* The node and the parent are of one tree, shadow trees counted with their hosts. */
+	parent_root = insertion_shadow_root(parent);
+	node_root = insertion_shadow_root(node);
+	if (node->document != parent->document || node_root != parent_root) {
+		error = insertion_move_refused(realm, parent, "HierarchyRequestError", invalid);
+		return error;
+	}
+
+	/* A node cannot go into itself or into what it holds. */
+	ancestor = dom_is_host_including_inclusive_ancestor(node, parent);
+	if (ancestor) {
+		error = insertion_move_refused(realm, parent, "HierarchyRequestError", "The new child element contains the parent.");
+		return error;
+	}
+
+	/* The reference is a child of the parent. */
+	if (reference != NULL && reference->parent != parent) {
+		error = insertion_move_refused(realm, parent, "NotFoundError",
+		    "The node before which the new node is to be inserted is not a child of this node.");
+		return error;
+	}
+
+	/* Only elements and character data move. */
+	if (node->type != DOM_ELEMENT &&
+	    node->type != DOM_TEXT &&
+	    node->type != DOM_CDATA_SECTION &&
+	    node->type != DOM_COMMENT &&
+	    node->type != DOM_PROCESSING_INSTRUCTION) {
+		error = insertion_move_refused(realm, parent, "HierarchyRequestError", invalid);
+		return error;
+	}
+
+	/* The rules of a Document's children apply to a Document parent only. */
+	if (parent->type != DOM_DOCUMENT)
+		return 0;
+
+	/* A Document holds no text. */
+	if (node->type == DOM_TEXT) {
+		error = insertion_move_refused(realm, parent, "HierarchyRequestError",
+		    "Nodes of type '#text' may not be inserted inside nodes of type '#document'.");
+		return error;
+	}
+	if (node->type == DOM_CDATA_SECTION) {
+		error = insertion_move_refused(realm, parent, "HierarchyRequestError",
+		    "Nodes of type '#cdata-section' may not be inserted inside nodes of type '#document'.");
+		return error;
+	}
+	if (node->type != DOM_ELEMENT)
+		return 0;
+
+	/* An element does not go before the doctype. */
+	for (child = reference; child != NULL; child = child->next) {
+		if (child->type == DOM_DOCUMENT_TYPE) {
+			error = insertion_move_refused(realm, parent, "HierarchyRequestError", "Can't insert an element before a doctype.");
+			return error;
+		}
+	}
+
+	/* One element child only, the node itself counted when it is there already. */
+	for (child = parent->first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT) {
+			error = insertion_move_refused(realm, parent, "HierarchyRequestError", "Only one element on document allowed.");
+			return error;
+		}
+	}
+
+	/* Succeeded: the move keeps the hierarchy. */
+	return 0;
+}
+
+/* Finds the root of a node's tree, going from shadow roots on to the trees of their hosts. */
+static struct dom_node *
+insertion_shadow_root(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *root;
+
+	root = dom_tree_root(node);
+	shadow = dom_shadow_of(root);
+	while (shadow != NULL) {
+		root = dom_tree_root(&shadow->host->node);
+		shadow = dom_shadow_of(root);
+	}
+	return root;
+}
+
+/* Throws what refuses a moveBefore() call, naming the parent's interface. */
+static int
+insertion_move_refused(
+	struct vm_realm *realm,
+	const struct dom_node *parent,
+	const char *name,
+	const char *text)
+{
+	char message[224];
+	int error;
+
+	snprintf(message, sizeof(message), "Failed to execute 'moveBefore' on '%s': %s", bind_move_interface(parent), text);
+	error = bind_throw_dom(realm, name, message);
+	return error;
 }
 
 /* Checks common hierarchy constraints without changing any participating node. */

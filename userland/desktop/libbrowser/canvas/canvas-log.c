@@ -1108,7 +1108,8 @@ canvas_log_find_ramp(
 		held = log->ramps[index];
 		if (held == ramp)
 			return held;
-		if (held->hash != ramp->hash || held->width != ramp->width)
+		if (held->hash != ramp->hash || held->width != ramp->width ||
+		    held->first_color != ramp->first_color || held->last_color != ramp->last_color)
 			continue;
 		same = memcmp(held->texels, ramp->texels, (size_t)ramp->width * sizeof(*ramp->texels));
 		if (same == 0)

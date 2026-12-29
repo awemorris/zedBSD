@@ -101,6 +101,8 @@ static int as_relax_fits(struct as_ctx *ctx, const struct as_relax_seen *seen);
 static int64_t as_relax_stretch(const struct as_ctx *ctx, const struct as_relax_seen *seen, int64_t target);
 static int as_symbol_needs_name(const struct as_ctx *ctx, const struct as_symbol *symbol);
 static int as_symbol_in_section_with(const struct as_ctx *ctx, const struct as_symbol *symbol, uint64_t flag);
+static int as_symbol_has_local_entry(const struct as_ctx *ctx, const struct as_symbol *symbol);
+static int as_fixup_keeps_local_entry(const struct as_ctx *ctx, const struct as_fixup *fixup, const struct as_symbol *symbol);
 
 /*
  * 0, or -1 after a diagnostic.
@@ -1916,12 +1918,12 @@ as_resolve_fixup(
 	if (symbol->temporary && !symbol->defined)
 		return -1;
 
-	/* A PC-relative reference to a local label of the same section is resolved here, unless the target keeps it as a relocation. */
+	/* A PC-relative reference to a local label of the same section is resolved here, unless the target keeps it as a relocation or a branch targets a distinct local entry. */
 	if (fixup->pc_relative &&
 	    symbol->defined &&
 	    symbol->section == pending->section) {
 		local_definition = as_symbol_is_local_definition(symbol);
-		if (local_definition) {
+		if (local_definition && !as_fixup_keeps_local_entry(ctx, fixup, symbol)) {
 			value = symbol->value + (uint64_t)expr.value - fixup->offset;
 			ctx->loc = pending->loc;
 			status = ctx->ops->apply_fixup(ctx, fixup, place, (int64_t)value);
@@ -1988,6 +1990,10 @@ as_relocate_symbol(
 
 	/* A label of a thread-local section is named itself, because the linker keeps the slots of the dynamic models per symbol. */
 	if (local_definition && as_symbol_in_section_with(ctx, symbol, ZC_SHF_TLS))
+		keeps_symbol = 1;
+
+	/* A branch to a symbol with a distinct local entry keeps the symbol itself so the linker sees its st_other. */
+	if (local_definition && as_fixup_keeps_local_entry(ctx, fixup, symbol))
 		keeps_symbol = 1;
 
 	/*
@@ -2110,4 +2116,42 @@ as_symbol_is_local_definition(
 
 	/* Succeeded: a local label. */
 	return 1;
+}
+
+/* Tells whether the symbol has a distinct 64-bit PowerPC ELFv2 local entry point in st_other. */
+static int
+as_symbol_has_local_entry(
+	const struct as_ctx *ctx,
+	const struct as_symbol *symbol)
+{
+	unsigned code;
+
+	/* Only 64-bit PowerPC ELFv2 uses bits 5..7 of st_other for a local entry offset. */
+	if (ctx->target->arch != ZC_ARCH_PPC64)
+		return 0;
+
+	/* Codes 0 and 1 share the global entry point; 2 and above place the local entry later. */
+	code = ((unsigned)symbol->other >> 5) & 7U;
+	if (code >= 2U)
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether a branch fixup must keep its relocation against symbol itself to enter its local entry. */
+static int
+as_fixup_keeps_local_entry(
+	const struct as_ctx *ctx,
+	const struct as_fixup *fixup,
+	const struct as_symbol *symbol)
+{
+	/* Only REL24 and REL14 branches enter the callee's local entry point. */
+	if (!as_symbol_has_local_entry(ctx, symbol))
+		return 0;
+	if (fixup->reloc_type == ZC_R_PPC64_REL24)
+		return 1;
+	if (fixup->reloc_type == ZC_R_PPC64_REL14)
+		return 1;
+
+	return 0;
 }

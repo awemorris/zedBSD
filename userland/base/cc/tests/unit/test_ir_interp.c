@@ -2592,6 +2592,35 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_int_ops();
+	/* Checks rotl.i32 and rotl.i64 execution in the interpreter, including modulo counts and negative counts. */
+	expect_output(NULL, "rotl.i32",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = rotl.i32 0x12345678, 8\n"
+	    "  v2 = rotl.i32 0x12345678, 0\n"
+	    "  v3 = rotl.i32 0x12345678, -8\n"
+	    "  v4 = icmp.eq.i32 v1, 0x34567812\n"
+	    "  v5 = icmp.eq.i32 v2, 0x12345678\n"
+	    "  v6 = icmp.eq.i32 v3, 0x78123456\n"
+	    "  v7 = and.i32 v4, v5\n"
+	    "  v8 = and.i32 v7, v6\n"
+	    "  ret v8\n"
+	    "}\n",
+	    "", 1);
+	expect_output(NULL, "rotl.i64",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = rotl.i64 0x0123456789abcdef, 16\n"
+	    "  v2 = rotl.i64 0x0123456789abcdef, 64\n"
+	    "  v3 = rotl.i64 0x0123456789abcdef, -16\n"
+	    "  v4 = icmp.eq.i64 v1, 0x456789abcdef0123\n"
+	    "  v5 = icmp.eq.i64 v2, 0x0123456789abcdef\n"
+	    "  v6 = icmp.eq.i64 v3, 0xcdef0123456789ab\n"
+	    "  v7 = and.i32 v4, v5\n"
+	    "  v8 = and.i32 v7, v6\n"
+	    "  ret v8\n"
+	    "}\n",
+	    "", 1);
 	test_int_convert_compare();
 	test_div_traps();
 	test_float_ops();
