@@ -14,4 +14,6 @@ LIBRDP_SOURCES := userland/desktop/librdp/tpkt.c \
 	userland/desktop/librdp/input.c \
 	userland/desktop/librdp/client.c \
 	userland/desktop/librdp/server.c \
-	userland/desktop/librdp/credssp.c
+	userland/desktop/librdp/credssp.c \
+	userland/desktop/librdp/zgfx.c \
+	userland/desktop/librdp/gfx-surface.c
