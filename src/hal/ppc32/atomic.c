@@ -11,6 +11,8 @@
 
 #include <hal/hal.h>
 
+#define UNUSED_PARAMETER(parameter)	((void)(parameter))
+
 /*
  * The serialization region's entry points, declared as the macros of
  * <hal/atomic.h> declare them, so that a definition which drifts from the
