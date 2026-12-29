@@ -9,8 +9,16 @@
  * The transfers of one account (fetch.h).
  *
  * Three threads take one chunk at a time of one content; a content has at most
- * one transfer at once.  The first thread works only for programs that wait.
- * A chunk is at most 8 MiB on unit boundaries.
+ * one transfer at once.  The first thread works only for programs that wait;
+ * the others also for whole files the user asked for and for reading ahead.
+ * A chunk is at most 8 MiB on unit boundaries.  A program that reads on from
+ * where the last request or chunk ended gets the next chunk read ahead.
+ *
+ * A file the user asked for that no program has open is a content of its own
+ * (a job) that the kernel does not know, written with pwrite; an OPEN of it
+ * takes the job over, and a RELEASE of a content that the user asked for
+ * turns it into a job.  Between chunks the bytes present from the start of the
+ * file are hashed, so that the last chunk need not wait for a long hash.
  *
  * The last chunk a file still lacks is never handed over before the whole
  * file (the parts already there and that chunk) has the hash of the version the
@@ -39,6 +47,7 @@
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/store.h"
+#include "userland/desktop/cloudsync/tree.h"
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/tls.h"
 
@@ -48,6 +57,7 @@
 #define FETCH_STALL_MS		60000LL			/* a transfer without a byte for longer is cancelled */
 #define FETCH_RECORD_BYTES	(64ULL * 1024ULL * 1024ULL)	/* how often the present parts are recorded */
 #define FETCH_READ_BYTES	65536U			/* the pieces a file is read in for its hash */
+#define FETCH_HASH_STEP		(1024ULL * 1024ULL)	/* hashed between looks at whether to stop */
 
 /*
  * One request that waits for units of a content.
@@ -61,6 +71,7 @@ struct cl_fetch_want {
 	void (*done)(void *context, int error);
 	void *context;
 	int error;			/* what done is told */
+	int whole;			/* the user asked for the whole file; no program waits */
 	struct cl_fetch_want *next;
 };
 
@@ -75,6 +86,14 @@ struct cl_fetch_state {
 	int64_t checked;		/* when item was read (monotonic ms) */
 	uint64_t unrecorded;		/* bytes added since cl_store_filled */
 	int advanced;			/* parts were added that the store may not know of */
+	struct cl_digest *digest;	/* of the first hashed bytes, or NULL */
+	uint64_t hashed;
+	int wanted;			/* a program has asked before */
+	uint64_t want_end;		/* the byte after the last request of a program */
+	uint64_t brought_end;		/* the byte after the last chunk */
+	int sequential;			/* the last request went on from one of them */
+	uint64_t ahead;			/* the unit to read ahead from, or 0 */
+	int adopting;			/* an OPEN is taking the content over */
 };
 
 /*
@@ -116,6 +135,7 @@ struct fetch_chunk {
 	uint64_t size;			/* of the file */
 	uint64_t content;		/* 0: not in the kernel, written with pwrite */
 	int final;			/* nothing else is missing */
+	int ahead;			/* read ahead: nobody waits for it */
 	int source;
 	int descriptor;
 	char *object;
@@ -137,10 +157,17 @@ struct fetch_sink {
 static void *fetch_thread(void *argument);
 static void *fetch_watch(void *argument);
 static struct cl_open *fetch_pick_locked(struct cl_fetch *fetch, int number);
+static int fetch_free_locked(const struct cl_open *open_content);
+static struct cl_fetch_want *fetch_first_locked(const struct cl_open *open_content, int whole);
+static int fetch_queue_locked(struct cl_fetch *fetch, struct cl_open *open_content, uint64_t offset, uint64_t length, int whole, void (*done)(void *context, int error), void *context);
 static struct cl_fetch_want *fetch_take_locked(struct cl_open *open_content, int error);
 static int fetch_units_present(const struct cl_open *open_content, uint64_t first, uint64_t last);
 static void fetch_present(struct cl_mount *mount, const struct cl_open *open_content, const struct cl_fetch_want *want);
-static int fetch_step(struct fetch_worker *worker, struct cl_open *open_content);
+static int fetch_step(struct fetch_worker *worker, struct cl_open *open_content, int *ahead);
+static void fetch_brought(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk);
+static void fetch_hash_ahead(struct fetch_worker *worker, struct cl_open *open_content);
+static int fetch_hash_stop(struct fetch_worker *worker, const struct cl_open *open_content);
+static uint64_t fetch_units(uint64_t size);
 static int fetch_chunk_begin(struct fetch_worker *worker, struct cl_open *open_content, struct fetch_chunk *chunk);
 static void fetch_chunk_end(struct fetch_chunk *chunk);
 static int fetch_from_source(const struct fetch_chunk *chunk, unsigned char *bytes);
@@ -150,6 +177,7 @@ static int fetch_sink_bytes(void *context, uint64_t offset, const void *bytes, s
 static int fetch_verify(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk, const unsigned char *bytes, char sha256[65]);
 static int fetch_hash_file(struct cl_digest *digest, int descriptor, uint64_t from, uint64_t to);
 static void fetch_distrust(struct fetch_worker *worker, struct cl_open *open_content);
+static int fetch_fill(struct fetch_worker *worker, const struct cl_open *open_content, const struct fetch_chunk *chunk, const unsigned char *bytes);
 static int fetch_deliver(struct fetch_worker *worker, struct cl_open *open_content, const struct fetch_chunk *chunk, const unsigned char *bytes, const char *sha256);
 static void fetch_record(struct fetch_worker *worker, struct cl_open *open_content, int every);
 static int fetch_line_begin(struct fetch_worker *worker, struct cl_line *line);
@@ -266,6 +294,8 @@ cl_fetch_close(
 		wants = NULL;
 		for (open_content = mount->opens; open_content != NULL && wants == NULL; open_content = open_content->next)
 			wants = fetch_take_locked(open_content, ECANCELED);
+		for (open_content = mount->jobs; open_content != NULL && wants == NULL; open_content = open_content->next)
+			wants = fetch_take_locked(open_content, ECANCELED);
 		if (mount->fetch == fetch)
 			mount->fetch = NULL;
 
@@ -274,6 +304,21 @@ cl_fetch_close(
 		if (wants == NULL)
 			break;
 		cl_fetch_fail(wants, ECANCELED);
+	}
+
+	/* The jobs no thread works on any more are finished. */
+	for (;;) {
+		(void)pthread_mutex_lock(&mount->lock);
+
+		open_content = mount->jobs;
+		if (open_content != NULL)
+			open_content->released = 1;
+
+		(void)pthread_mutex_unlock(&mount->lock);
+
+		if (open_content == NULL)
+			break;
+		cl_mount_content_finish(mount, open_content);
 	}
 
 	(void)pthread_cond_destroy(&fetch->work);
@@ -315,7 +360,9 @@ cl_fetch_want(
 }
 
 /*
- * cl_fetch_want for a caller that holds mount->lock.
+ * cl_fetch_want for a caller that holds mount->lock.  A request that goes on
+ * from the last one, or from the end of what was brought, is sequential
+ * reading.
  */
 int
 cl_fetch_want_locked(
@@ -327,58 +374,176 @@ cl_fetch_want_locked(
 	void *context)
 {
 	struct cl_fetch_state *state;
-	struct cl_fetch_want *want;
-	struct cl_fetch_want **link;
+	int error;
 
-	/* A closing fetcher and a released content take no more. */
-	if (fetch->closing != 0 || open_content->released != 0)
-		return ECANCELED;
-	if (open_content->unsound != 0)
-		return EIO;
+	/* A request lies within the file. */
 	if (length == 0U || offset >= open_content->size || length > open_content->size - offset)
 		return EINVAL;
+	error = fetch_queue_locked(fetch, open_content, offset, length, 0, done, context);
+	if (error != 0)
+		return error;
 
-	/* The content's state, made at its first want. */
+	/* Remembers where the reading has come to. */
 	state = open_content->fetching;
-	if (state == NULL) {
-		state = calloc(1U, sizeof(*state));
-		if (state == NULL)
-			return ENOMEM;
-		open_content->fetching = state;
-	}
-
-	/* Appends the want, so the earliest is served first. */
-	want = calloc(1U, sizeof(*want));
-	if (want == NULL)
-		return ENOMEM;
-	want->number = fetch->next_want++;
-	want->offset = offset;
-	want->length = length;
-	want->first = offset / USERFS_UNIT;
-	want->last = (offset + length - 1U) / USERFS_UNIT + 1U;
-	want->done = done;
-	want->context = context;
-	for (link = &state->wants; *link != NULL; link = &(*link)->next)
-		;
-	*link = want;
-	(void)pthread_cond_broadcast(&fetch->work);
+	if (state->wanted != 0 && (offset == state->want_end || offset == state->brought_end))
+		state->sequential = 1;
+	state->wanted = 1;
+	state->want_end = offset + length;
 
 	/* Succeeded: a thread calls done. */
 	return 0;
 }
 
 /*
- * A content is released: its wants are taken from it and its transfer, if
- * any, is cancelled.  Called with mount->lock held; the caller fails the
- * returned wants without it.
+ * Asks for the whole of a content, for the user.  Called with mount->lock
+ * held.
+ */
+int
+cl_fetch_whole_locked(
+	struct cl_fetch *fetch,
+	struct cl_open *open_content,
+	void (*done)(void *context, int error),
+	void *context)
+{
+	int error;
+
+	error = fetch_queue_locked(fetch, open_content, 0U, open_content->size, 1, done, context);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a thread calls done. */
+	return 0;
+}
+
+/*
+ * The user asked for a file: every byte of the object's current version is
+ * brought into the store's copy.
+ */
+int
+cl_fetch_whole(
+	struct cl_fetch *fetch,
+	const char *object,
+	void (*done)(void *context, int error),
+	void *context)
+{
+	struct cl_mount *mount;
+	struct cl_open *open_content;
+	struct cl_open *job;
+	struct cl_seen seen;
+	uint64_t node;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (fetch == NULL || object == NULL || done == NULL)
+		return EINVAL;
+	mount = fetch->mount;
+
+	/* No OPEN chooses a file while this one does. */
+	(void)pthread_mutex_lock(&mount->choosing);
+
+	/* The object's number in the tree. */
+	cl_account_lock(mount->account);
+	error = cl_tree_get(mount->account->tree, object, &seen);
+	node = 0U;
+	if (error == 0)
+		node = seen.node;
+	cl_account_unlock(mount->account);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&mount->choosing);
+		return error;
+	}
+
+	/* A content of it that is there takes the want; one leaving is waited for. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	open_content = cl_mount_content_of_node_locked(mount, node);
+	while (open_content != NULL && open_content->released != 0) {
+		(void)pthread_cond_wait(&mount->left, &mount->lock);
+		open_content = cl_mount_content_of_node_locked(mount, node);
+	}
+	if (open_content != NULL) {
+		error = cl_fetch_whole_locked(fetch, open_content, done, context);
+		(void)pthread_mutex_unlock(&mount->lock);
+		(void)pthread_mutex_unlock(&mount->choosing);
+		return error;
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	/* Else a job: a content the kernel does not know. */
+	job = NULL;
+	error = cl_mount_content_prepare(mount, node, &job);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&mount->choosing);
+		return error;
+	}
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	error = cl_fetch_whole_locked(fetch, job, done, context);
+	if (error == 0) {
+		job->next = mount->jobs;
+		mount->jobs = job;
+	} else {
+		job->released = 1;
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+	(void)pthread_mutex_unlock(&mount->choosing);
+
+	if (error != 0) {
+		cl_mount_content_finish(mount, job);
+		return error;
+	}
+
+	/* Succeeded: done is called when every byte is there. */
+	return 0;
+}
+
+/*
+ * A content is released.  One the user asked for goes on: its programs' wants
+ * are taken from it and *job is set, for the caller to make it a job.  Any
+ * other loses every want and its transfer is cancelled.  Called with
+ * mount->lock held; the caller fails the returned wants without it.
  */
 struct cl_fetch_want *
 cl_fetch_release_locked(
 	struct cl_fetch *fetch,
-	struct cl_open *open_content)
+	struct cl_open *open_content,
+	int *job)
 {
+	struct cl_fetch_state *state;
 	struct cl_fetch_want *wants;
+	struct cl_fetch_want *want;
+	struct cl_fetch_want **link;
 	int index;
+
+	*job = 0;
+	state = open_content->fetching;
+
+	/* A whole file asked for outlives the program's open. */
+	want = NULL;
+	if (state != NULL)
+		want = fetch_first_locked(open_content, 1);
+	if (fetch != NULL && fetch->closing == 0 && open_content->unsound == 0 && want != NULL) {
+		wants = NULL;
+		link = &state->wants;
+		while (*link != NULL) {
+			want = *link;
+			if (want->whole != 0) {
+				link = &want->next;
+				continue;
+			}
+			*link = want->next;
+			want->next = wants;
+			wants = want;
+		}
+		state->ahead = 0U;
+		state->sequential = 0;
+		(void)pthread_cond_broadcast(&fetch->work);
+		*job = 1;
+		return wants;
+	}
 
 	/* Stops what runs for the content now. */
 	if (fetch != NULL) {
@@ -390,6 +555,49 @@ cl_fetch_release_locked(
 
 	wants = fetch_take_locked(open_content, ECANCELED);
 	return wants;
+}
+
+/*
+ * An OPEN takes a job over: no thread picks it any more and its transfer is
+ * cancelled.  Called with mount->lock held.
+ */
+void
+cl_fetch_adopt_locked(
+	struct cl_fetch *fetch,
+	struct cl_open *open_content)
+{
+	int index;
+
+	if (open_content->fetching != NULL)
+		open_content->fetching->adopting = 1;
+	if (fetch == NULL)
+		return;
+	for (index = 0; index < FETCH_THREADS; index++) {
+		if (fetch->workers[index].open == open_content && fetch->workers[index].cancel != NULL)
+			ol_cancel_set(fetch->workers[index].cancel);
+	}
+}
+
+/* The content taken over is in a list again.  Called with mount->lock held. */
+void
+cl_fetch_adopted_locked(
+	struct cl_fetch *fetch,
+	struct cl_open *open_content)
+{
+	if (open_content->fetching != NULL)
+		open_content->fetching->adopting = 0;
+	if (fetch != NULL)
+		(void)pthread_cond_broadcast(&fetch->work);
+}
+
+/* Reports 1 when someone waits for bytes of a content.  Called with mount->lock held. */
+int
+cl_fetch_waiting_locked(
+	const struct cl_open *open_content)
+{
+	if (open_content->fetching == NULL)
+		return 0;
+	return open_content->fetching->wants != NULL ? 1 : 0;
 }
 
 /*
@@ -441,6 +649,7 @@ cl_fetch_state_free(
 		return;
 	open_content->fetching = NULL;
 	cl_fetch_fail(state->wants, ECANCELED);
+	cl_digest_free(state->digest);
 	if (state->have_item != 0)
 		cl_item_clear(&state->item);
 	free(state->looked);
@@ -456,11 +665,13 @@ fetch_thread(
 	struct cl_fetch *fetch;
 	struct cl_mount *mount;
 	struct cl_open *open_content;
+	struct cl_fetch_state *state;
 	struct cl_fetch_want *finished;
 	struct cl_fetch_want *want;
 	struct cl_fetch_want **link;
 	int released;
 	int present;
+	int ahead;
 	int error;
 
 	worker = argument;
@@ -469,7 +680,7 @@ fetch_thread(
 	(void)pthread_mutex_lock(&mount->lock);
 
 	while (fetch->closing == 0) {
-		/* The content whose want came first, if any is free. */
+		/* The content to work on, if any is free. */
 		open_content = fetch_pick_locked(fetch, worker->number);
 		if (open_content == NULL) {
 			(void)pthread_cond_wait(&fetch->work, &mount->lock);
@@ -480,17 +691,23 @@ fetch_thread(
 		(void)pthread_mutex_unlock(&mount->lock);
 
 		/* One chunk, or nothing to move when the parts are there. */
-		error = fetch_step(worker, open_content);
+		ahead = 0;
+		error = fetch_step(worker, open_content, &ahead);
 
-		/* Takes off the wants that are answered now. */
+		/*
+		 * Takes off the wants that are answered now.  A failure of a
+		 * content that is leaving, or being taken over, or of reading
+		 * ahead, fails nobody.
+		 */
 		(void)pthread_mutex_lock(&mount->lock);
 		worker->open = NULL;
+		state = open_content->fetching;
 		finished = NULL;
 		if (error != 0) {
-			if (open_content->released == 0 && fetch->closing == 0)
+			if (error != ECANCELED && open_content->released == 0 && fetch->closing == 0 && state->adopting == 0 && ahead == 0)
 				finished = fetch_take_locked(open_content, error);
 		} else {
-			link = &open_content->fetching->wants;
+			link = &state->wants;
 			while (*link != NULL) {
 				want = *link;
 				present = fetch_units_present(open_content, want->first, want->last);
@@ -515,11 +732,18 @@ fetch_thread(
 			free(want);
 		}
 
-		/* The last user of a released content lets it go. */
+		/* Hashes on while nothing else is done with the content. */
+		if (error == 0)
+			fetch_hash_ahead(worker, open_content);
+
+		/* A job nobody waits for is over; the last user lets a released one go. */
 		(void)pthread_mutex_lock(&mount->lock);
+		if (open_content->content == 0U && state->adopting == 0 && state->wants == NULL)
+			open_content->released = 1;
 		open_content->users--;
 		released = open_content->released != 0 && open_content->users == 0U;
 		(void)pthread_cond_broadcast(&fetch->work);
+		(void)pthread_cond_broadcast(&mount->left);
 		if (released != 0) {
 			(void)pthread_mutex_unlock(&mount->lock);
 			cl_mount_content_finish(mount, open_content);
@@ -572,28 +796,145 @@ fetch_watch(
 }
 
 /*
- * The free content whose earliest want came first, or NULL.  Every thread may
- * take a waiting program's want; with mount->lock held.
+ * The content to work on: the one whose program has waited longest; else, for
+ * a thread but the first, the one whose whole file was asked for first, and
+ * else one to read ahead.  With mount->lock held.
  */
 static struct cl_open *
 fetch_pick_locked(
 	struct cl_fetch *fetch,
 	int number)
 {
+	struct cl_open *lists[2];
 	struct cl_open *open_content;
 	struct cl_open *best;
+	struct cl_fetch_want *want;
+	struct cl_fetch_want *first;
+	int whole;
+	int free_now;
+	int index;
 
-	(void)number;
-	best = NULL;
-	for (open_content = fetch->mount->opens; open_content != NULL; open_content = open_content->next) {
-		if (open_content->users != 0U || open_content->released != 0 || open_content->fetching == NULL)
-			continue;
-		if (open_content->fetching->wants == NULL)
-			continue;
-		if (best == NULL || open_content->fetching->wants->number < best->fetching->wants->number)
-			best = open_content;
+	lists[0] = fetch->mount->opens;
+	lists[1] = fetch->mount->jobs;
+
+	/* Programs first, then whole files; the first thread takes no whole one. */
+	for (whole = 0; whole < 2; whole++) {
+		if (whole != 0 && number == 0)
+			return NULL;
+		best = NULL;
+		first = NULL;
+		for (index = 0; index < 2; index++) {
+			for (open_content = lists[index]; open_content != NULL; open_content = open_content->next) {
+				free_now = fetch_free_locked(open_content);
+				if (free_now == 0)
+					continue;
+				want = fetch_first_locked(open_content, whole);
+				if (want != NULL && (first == NULL || want->number < first->number)) {
+					first = want;
+					best = open_content;
+				}
+			}
+		}
+		if (best != NULL)
+			return best;
 	}
-	return best;
+
+	/* Then reading ahead. */
+	for (open_content = lists[0]; open_content != NULL; open_content = open_content->next) {
+		free_now = fetch_free_locked(open_content);
+		if (free_now != 0 && open_content->fetching->ahead != 0U)
+			return open_content;
+	}
+	return NULL;
+}
+
+/* Reports 1 when a thread may work on a content now. */
+static int
+fetch_free_locked(
+	const struct cl_open *open_content)
+{
+	const struct cl_fetch_state *state;
+
+	state = open_content->fetching;
+	if (state == NULL || open_content->users != 0U || open_content->released != 0)
+		return 0;
+	if (state->adopting != 0)
+		return 0;
+	return 1;
+}
+
+/* The earliest want of a program (whole 0) or for the whole file (whole 1). */
+static struct cl_fetch_want *
+fetch_first_locked(
+	const struct cl_open *open_content,
+	int whole)
+{
+	struct cl_fetch_want *want;
+
+	for (want = open_content->fetching->wants; want != NULL; want = want->next) {
+		if (want->whole == whole)
+			return want;
+	}
+	return NULL;
+}
+
+/* Appends a want to a content, with mount->lock held. */
+static int
+fetch_queue_locked(
+	struct cl_fetch *fetch,
+	struct cl_open *open_content,
+	uint64_t offset,
+	uint64_t length,
+	int whole,
+	void (*done)(void *context, int error),
+	void *context)
+{
+	struct cl_fetch_state *state;
+	struct cl_fetch_want *want;
+	struct cl_fetch_want **link;
+
+	/* A closing fetcher and a released content take no more. */
+	if (fetch->closing != 0 || open_content->released != 0)
+		return ECANCELED;
+	if (open_content->unsound != 0)
+		return EIO;
+
+	/* The content's state, made at its first want. */
+	state = open_content->fetching;
+	if (state == NULL) {
+		state = calloc(1U, sizeof(*state));
+		if (state == NULL)
+			return ENOMEM;
+		open_content->fetching = state;
+	}
+
+	/* Appends the want, so the earliest is served first. */
+	want = calloc(1U, sizeof(*want));
+	if (want == NULL)
+		return ENOMEM;
+	want->number = fetch->next_want++;
+	want->offset = offset;
+	want->length = length;
+	want->first = offset / USERFS_UNIT;
+	want->last = fetch_units(offset + length);
+	want->done = done;
+	want->context = context;
+	want->whole = whole;
+	for (link = &state->wants; *link != NULL; link = &(*link)->next)
+		;
+	*link = want;
+	(void)pthread_cond_broadcast(&fetch->work);
+
+	/* Succeeded: a thread calls done. */
+	return 0;
+}
+
+/* How many units cover the first size bytes. */
+static uint64_t
+fetch_units(
+	uint64_t size)
+{
+	return size / USERFS_UNIT + (size % USERFS_UNIT != 0U ? 1U : 0U);
 }
 
 /* Takes every want of a content off it, each to be told error. */
@@ -658,13 +999,14 @@ fetch_present(
 }
 
 /*
- * Brings one chunk of the earliest want of a content, unless its units are
- * there already.
+ * Brings one chunk of the earliest want of a content (or one read ahead, when
+ * nobody waits; *ahead is set), unless its units are there already.
  */
 static int
 fetch_step(
 	struct fetch_worker *worker,
-	struct cl_open *open_content)
+	struct cl_open *open_content,
+	int *ahead)
 {
 	struct cl_mount *mount;
 	struct fetch_chunk chunk;
@@ -681,6 +1023,7 @@ fetch_step(
 
 	/* The chunk to bring; nothing when the units are there. */
 	error = fetch_chunk_begin(worker, open_content, &chunk);
+	*ahead = chunk.ahead;
 	if (error != 0 || chunk.length == 0U) {
 		fetch_chunk_end(&chunk);
 		return error;
@@ -700,8 +1043,10 @@ fetch_step(
 			memcpy(sha256, open_content->sha256, sizeof(sha256));
 		if (error == 0)
 			error = fetch_deliver(worker, open_content, &chunk, bytes, sha256);
-		if (error != 0)
+		if (error != 0 && chunk.ahead == 0)
 			fetch_note(worker->fetch, node, error);
+		if (error == 0)
+			fetch_brought(worker, open_content, &chunk);
 		free(bytes);
 		fetch_chunk_end(&chunk);
 		return error;
@@ -724,10 +1069,13 @@ fetch_step(
 	if (error == 0)
 		error = fetch_deliver(worker, open_content, &chunk, bytes, sha256);
 	free(bytes);
+	if (error == 0)
+		fetch_brought(worker, open_content, &chunk);
 	fetch_chunk_end(&chunk);
 
 	/* Keeps the account's list of failed downloads. */
-	fetch_note(worker->fetch, node, error);
+	if (error == 0 || chunk.ahead == 0)
+		fetch_note(worker->fetch, node, error);
 	if (error != 0)
 		return error;
 
@@ -736,8 +1084,8 @@ fetch_step(
 }
 
 /*
- * Chooses the chunk of the earliest want of a content.  A chunk of length 0:
- * its units are there already.
+ * Chooses the chunk of a content: for the earliest want of a program, else of
+ * the whole file, else read ahead.  A chunk of length 0: nothing to bring.
  */
 static int
 fetch_chunk_begin(
@@ -746,8 +1094,10 @@ fetch_chunk_begin(
 	struct fetch_chunk *chunk)
 {
 	struct cl_mount *mount;
+	struct cl_fetch_state *state;
 	struct cl_fetch_want *want;
 	uint64_t units;
+	uint64_t from;
 	uint64_t first;
 	uint64_t last;
 	uint64_t end;
@@ -764,24 +1114,37 @@ fetch_chunk_begin(
 		(void)pthread_mutex_unlock(&mount->lock);
 		return EIO;
 	}
-	want = open_content->fetching->wants;
-	if (want == NULL || open_content->ranges.whole != 0U) {
-		(void)pthread_mutex_unlock(&mount->lock);
-		return 0;
-	}
+	state = open_content->fetching;
+	want = fetch_first_locked(open_content, 0);
+	if (want == NULL)
+		want = fetch_first_locked(open_content, 1);
 
-	/* The first missing units of the want, at most a chunk of them. */
-	units = open_content->size / USERFS_UNIT;
-	if (open_content->size % USERFS_UNIT != 0U)
-		units++;
-	error = cl_ranges_missing(&open_content->ranges, want->first, units, &first, &last);
-	if (error != 0 || first >= want->last) {
+	/* Where to look for missing units; reading ahead is tried once. */
+	from = 0U;
+	if (want != NULL) {
+		from = want->first;
+	} else {
+		from = state->ahead;
+		state->ahead = 0U;
+		chunk->ahead = 1;
+	}
+	units = fetch_units(open_content->size);
+	first = 0U;
+	last = 0U;
+	error = ENOENT;
+	if (open_content->ranges.whole == 0U && (want != NULL || from != 0U))
+		error = cl_ranges_missing(&open_content->ranges, from, units, &first, &last);
+	end = units;
+	if (want != NULL)
+		end = want->last;
+	else if (from + FETCH_CHUNK_UNITS < end)
+		end = from + FETCH_CHUNK_UNITS;
+	if (error != 0 || first >= end) {
 		(void)pthread_mutex_unlock(&mount->lock);
 		return 0;
 	}
-	end = first + FETCH_CHUNK_UNITS;
-	if (end < last)
-		last = end;
+	if (first + FETCH_CHUNK_UNITS < last)
+		last = first + FETCH_CHUNK_UNITS;
 	present = cl_ranges_units(&open_content->ranges);
 
 	chunk->first = first;
@@ -806,6 +1169,110 @@ fetch_chunk_begin(
 
 	/* Succeeded: the chunk is chosen. */
 	return 0;
+}
+
+/*
+ * Remembers where a chunk ended, and after a sequential request has the next
+ * one read ahead.
+ */
+static void
+fetch_brought(
+	struct fetch_worker *worker,
+	struct cl_open *open_content,
+	const struct fetch_chunk *chunk)
+{
+	struct cl_mount *mount;
+	struct cl_fetch_state *state;
+
+	mount = worker->fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	state = open_content->fetching;
+	state->brought_end = chunk->offset + chunk->length;
+	if (chunk->ahead == 0 && state->sequential != 0) {
+		state->sequential = 0;
+		if (chunk->last < fetch_units(open_content->size))
+			state->ahead = chunk->last;
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
+ * Adds the bytes present from the start of a file to its hash, a step at a
+ * time, until the next missing unit, or until a program waits for the content
+ * or it is wanted back.
+ */
+static void
+fetch_hash_ahead(
+	struct fetch_worker *worker,
+	struct cl_open *open_content)
+{
+	struct cl_fetch_state *state;
+	uint64_t units;
+	uint64_t first;
+	uint64_t last;
+	uint64_t end;
+	int stop;
+	int error;
+
+	state = open_content->fetching;
+	if (open_content->source >= 0 || open_content->unsound != 0 || open_content->ranges.whole != 0U)
+		return;
+	units = fetch_units(open_content->size);
+
+	/* Only the unit ranges this thread changes are read, without the lock. */
+	for (;;) {
+		stop = fetch_hash_stop(worker, open_content);
+		if (stop != 0)
+			return;
+		error = cl_ranges_missing(&open_content->ranges, state->hashed / USERFS_UNIT, units, &first, &last);
+		end = open_content->size;
+		if (error == 0 && first * USERFS_UNIT < end)
+			end = first * USERFS_UNIT;
+		if (end <= state->hashed)
+			return;
+		if (end - state->hashed > FETCH_HASH_STEP)
+			end = state->hashed + FETCH_HASH_STEP;
+		if (state->digest == NULL) {
+			error = cl_digest_new(open_content->version[0] == 'q' && open_content->version[1] == ':' ? 'q' : 's', &state->digest);
+			if (error != 0)
+				return;
+			state->hashed = 0U;
+		}
+		error = fetch_hash_file(state->digest, open_content->descriptor, state->hashed, end);
+		if (error != 0) {
+			cl_digest_free(state->digest);
+			state->digest = NULL;
+			state->hashed = 0U;
+			return;
+		}
+		state->hashed = end;
+	}
+}
+
+/* Reports 1 when hashing ahead should stop. */
+static int
+fetch_hash_stop(
+	struct fetch_worker *worker,
+	const struct cl_open *open_content)
+{
+	struct cl_mount *mount;
+	const struct cl_fetch_want *program;
+	int stop;
+
+	mount = worker->fetch->mount;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* A whole file asked for is no reason to stop: its chunks need the hash. */
+	program = fetch_first_locked(open_content, 0);
+	stop = worker->fetch->closing != 0 || open_content->released != 0 || open_content->fetching->adopting != 0 || program != NULL;
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	return stop;
 }
 
 /* Frees the strings of a chunk. */
@@ -1011,8 +1478,10 @@ fetch_verify(
 	const unsigned char *bytes,
 	char sha256[65])
 {
+	struct cl_fetch_state *state;
 	struct cl_digest *digest;
 	char version[513];
+	uint64_t start;
 	uint64_t end;
 	int hashed;
 	int compared;
@@ -1026,11 +1495,23 @@ fetch_verify(
 		hashed = 1;
 
 	/* The file as it will be: what is there, then this chunk, then the rest. */
-	error = cl_digest_new(hashed != 0 ? chunk->version[0] : 's', &digest);
-	if (error != 0)
-		return EIO;
+	state = open_content->fetching;
+	digest = state->digest;
+	start = state->hashed;
+	state->digest = NULL;
+	state->hashed = 0U;
+	if (digest != NULL && start > chunk->offset) {
+		cl_digest_free(digest);
+		digest = NULL;
+	}
+	if (digest == NULL) {
+		error = cl_digest_new(hashed != 0 ? chunk->version[0] : 's', &digest);
+		if (error != 0)
+			return EIO;
+		start = 0U;
+	}
 	end = chunk->offset + chunk->length;
-	error = fetch_hash_file(digest, chunk->descriptor, 0U, chunk->offset);
+	error = fetch_hash_file(digest, chunk->descriptor, start, chunk->offset);
 	if (error == 0)
 		error = cl_digest_add(digest, bytes, (size_t)chunk->length);
 	if (error == 0)
@@ -1142,13 +1623,11 @@ fetch_deliver(
 
 	mount = worker->fetch->mount;
 
-	/* The kernel's file is written only by FILL; it may have let the content go. */
+	/* The kernel's file is written only by FILL. */
 	if (chunk->content != 0U) {
-		error = userfs_fill(mount->session, chunk->content, chunk->offset, bytes, (size_t)chunk->length);
-		if (error == ENOENT)
-			return ECANCELED;
+		error = fetch_fill(worker, open_content, chunk, bytes);
 		if (error != 0)
-			return EIO;
+			return error;
 	} else {
 		for (done = 0U; done < chunk->length; done += (uint64_t)written) {
 			written = pwrite(chunk->descriptor, bytes + done, (size_t)(chunk->length - done), (off_t)(chunk->offset + done));
@@ -1183,6 +1662,47 @@ fetch_deliver(
 	/* Records the parts now and then, and the whole file once it is whole. */
 	fetch_record(worker, open_content, chunk->final);
 	return 0;
+}
+
+/*
+ * Hands a chunk to the kernel.  The kernel may not have a content yet that it
+ * was just given (the thread that opens it installs it after the answer), so a
+ * missing content is tried again until it is let go.
+ */
+static int
+fetch_fill(
+	struct fetch_worker *worker,
+	const struct cl_open *open_content,
+	const struct fetch_chunk *chunk,
+	const unsigned char *bytes)
+{
+	struct cl_mount *mount;
+	int64_t deadline;
+	int left;
+	int error;
+
+	mount = worker->fetch->mount;
+	deadline = cl_account_mono_now(mount->account) + FETCH_STALL_MS;
+	for (;;) {
+		error = userfs_fill(mount->session, chunk->content, chunk->offset, bytes, (size_t)chunk->length);
+		if (error == 0)
+			return 0;
+		if (error != ENOENT)
+			return EIO;
+
+		/* A content let go, or made a job, is not filled. */
+		(void)pthread_mutex_lock(&mount->lock);
+
+		left = open_content->released != 0 || open_content->content != chunk->content || worker->fetch->closing != 0;
+
+		(void)pthread_mutex_unlock(&mount->lock);
+
+		if (left != 0)
+			return ECANCELED;
+		if (cl_account_mono_now(mount->account) >= deadline)
+			return EIO;
+		(void)usleep(1000U);
+	}
 }
 
 /* Tells the store which parts are there, after enough of them or at the end. */
@@ -1238,6 +1758,8 @@ fetch_line_begin(
 
 	closing = worker->fetch->closing;
 	if (closing == 0 && worker->open != NULL && worker->open->released != 0)
+		closing = 1;
+	if (closing == 0 && worker->open != NULL && worker->open->fetching != NULL && worker->open->fetching->adopting != 0)
 		closing = 1;
 	worker->cancel = cancel;
 	worker->stalled = 0;

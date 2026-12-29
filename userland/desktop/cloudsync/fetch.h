@@ -37,5 +37,6 @@ struct cl_fetch_options {
 int cl_fetch_open(const struct cl_fetch_options *options, struct cl_fetch **fetch);
 void cl_fetch_close(struct cl_fetch *fetch);	/* cancels, ends every wait with ECANCELED, joins the threads */
 int cl_fetch_want(struct cl_fetch *fetch, struct cl_open *open, uint64_t offset, uint64_t length, void (*done)(void *context, int error), void *context);	/* 0: done is called once, on a thread of fetch; else it is not */
+int cl_fetch_whole(struct cl_fetch *fetch, const char *object, void (*done)(void *context, int error), void *context);	/* the user asked for it; the file need not be open; not with the account locked */
 
 #endif
