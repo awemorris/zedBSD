@@ -9,7 +9,8 @@
  * The record of a canvas's drawing and the frames of it.
  *
  * The drawing is recorded as runs of quads of whole pixels, each run drawn
- * in one way (over the pixels, or taking from them) or showing a picture.
+ * in one way (over the pixels, or taking from them), painted by a gradient,
+ * or showing a picture.
  * Runs have numbers from the canvas's beginning, which a full clear also
  * takes one of, so that whoever has drawn up to a number draws only the runs
  * after it.  A full clear, or an opaque rectangle over the whole canvas,
@@ -56,6 +57,9 @@ static uint64_t canvas_log_mark(void);
 static void canvas_log_forget(struct canvas_log *log);
 static struct canvas_batch *canvas_log_open_batch(struct canvas_log *log, int *opened);
 static int canvas_log_covers(const struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count);
+static int canvas_log_add(struct canvas_log *log, int kind, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
+static struct canvas_ramp *canvas_log_find_ramp(const struct canvas_log *log, const struct canvas_ramp *ramp);
+static void canvas_log_drop_ramps(struct canvas_log *log);
 static void canvas_log_count_mask(struct canvas_log *log, struct canvas_mask *mask);
 static void canvas_log_give_up(struct canvas_log *log, struct canvas_batch *batch, int opened, size_t quads_before, size_t masks_before);
 static void canvas_log_join(struct canvas_log *log);
@@ -132,6 +136,7 @@ canvas_log_destroy(
 	/* The batches and the answer go with their last holder. */
 	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, -(int64_t)log->bytes);
 	canvas_log_forget(log);
+	canvas_log_drop_ramps(log);
 	wb_vector_release(&log->batches);
 	canvas_answer_release(log->answer);
 	log->bitmap->record = NULL;
@@ -164,6 +169,7 @@ canvas_log_clear(
 	log->tile_bytes = 0;
 	log->picture_bytes = 0;
 	log->oversized = 0;
+	canvas_log_drop_ramps(log);
 	log->count_mark = canvas_log_mark();
 	log->current = 0;
 }
@@ -183,20 +189,8 @@ canvas_log_quads(
 	struct canvas_mask *const *masks,
 	size_t mask_count)
 {
-	struct canvas_batch *batch;
-	struct canvas_run run;
-	struct canvas_run *last;
-	struct canvas_quad quad;
 	uint32_t ground;
-	size_t quads_before;
-	size_t masks_before;
-	size_t counted_before;
-	size_t bytes;
-	size_t index;
-	int bounds[4];
-	int opened;
 	int covers;
-	int extends;
 	int error;
 
 	/* No quads make no run. */
@@ -212,6 +206,105 @@ canvas_log_quads(
 		canvas_log_clear(log, ground);
 		return 0;
 	}
+
+	/* The quads in the open batch, in their colors. */
+	error = canvas_log_add(log, kind, NULL, quads, count, masks, mask_count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the quads are recorded. */
+	return 0;
+}
+
+/*
+ * Records quads painted by a gradient's fill, in a run of their own, their
+ * masks as canvas_log_quads takes them.  A ramp of the same content as one the
+ * record holds is that one again; one past what the record takes makes it
+ * full.  The record holds the fill and the masks once more.  Returns 0, or
+ * ENOMEM (the record is as it was).
+ */
+int
+canvas_log_fill(
+	struct canvas_log *log,
+	struct canvas_fill *fill,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count)
+{
+	struct canvas_ramp *held;
+	struct canvas_fill *recorded;
+	size_t bytes;
+	int error;
+
+	/* No quads make no run. */
+	if (count == 0U)
+		return 0;
+
+	/* The fill with the record's ramp of that content, when it has one. */
+	held = canvas_log_find_ramp(log, fill->ramp);
+	recorded = fill;
+	if (held != NULL && held != fill->ramp) {
+		recorded = canvas_fill_create(&fill->gradient, fill->alpha, held);
+		if (recorded == NULL)
+			return ENOMEM;
+	} else {
+		canvas_fill_retain(recorded);
+	}
+
+	/* The quads in a run of the fill's own. */
+	error = canvas_log_add(log, CANVAS_RUN_OVER, recorded, quads, count, masks, mask_count);
+	canvas_fill_release(recorded);
+	if (error != 0)
+		return error;
+
+	/* A ramp the record did not have is held and counted once. */
+	if (held == NULL) {
+		bytes = (size_t)fill->ramp->width * sizeof(*fill->ramp->texels);
+		log->bytes += bytes;
+		log->fresh_bytes += bytes;
+		wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, (int64_t)bytes);
+		if (log->ramp_count < CANVAS_LOG_RAMPS_MAX) {
+			canvas_ramp_retain(fill->ramp);
+			log->ramps[log->ramp_count] = fill->ramp;
+			log->ramp_count++;
+		} else {
+			log->ramps_over = 1;
+		}
+	}
+
+	/* Succeeded: the quads are recorded. */
+	return 0;
+}
+
+/*
+ * Adds quads of one kind to the open batch, in their colors or (fill not
+ * NULL) painted by a gradient.  Returns 0, or ENOMEM (the record is as it
+ * was).
+ */
+static int
+canvas_log_add(
+	struct canvas_log *log,
+	int kind,
+	struct canvas_fill *fill,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count)
+{
+	struct canvas_batch *batch;
+	struct canvas_run run;
+	struct canvas_run *last;
+	struct canvas_quad quad;
+	size_t quads_before;
+	size_t masks_before;
+	size_t counted_before;
+	size_t bytes;
+	size_t index;
+	int bounds[4];
+	int opened;
+	int extends;
+	int error;
 
 	/* The batch that takes the new quads. */
 	batch = canvas_log_open_batch(log, &opened);
@@ -256,12 +349,12 @@ canvas_log_quads(
 			bounds[3] = quad.bottom;
 	}
 
-	/* The open batch's last run goes on when it draws the same way; a picture's run never does. */
+	/* The open batch's last run goes on when it draws the same way; a picture's run and a gradient's never do. */
 	extends = 0;
 	last = NULL;
 	if (batch->runs.count > 0U) {
 		last = wb_vector_at(&batch->runs, batch->runs.count - 1U);
-		if (last->kind == kind && last->picture.hold == NULL)
+		if (last->kind == kind && last->picture.hold == NULL && last->fill == NULL && fill == NULL)
 			extends = 1;
 	}
 
@@ -272,11 +365,13 @@ canvas_log_quads(
 		run.first = quads_before;
 		run.count = count;
 		memcpy(run.bounds, bounds, sizeof(run.bounds));
+		run.fill = fill;
 		error = wb_vector_push(&batch->runs, &run);
 		if (error != 0) {
 			canvas_log_give_up(log, batch, opened, quads_before, masks_before);
 			return ENOMEM;
 		}
+		canvas_fill_retain(fill);
 		log->end++;
 	} else {
 		last->count += count;
@@ -294,6 +389,8 @@ canvas_log_quads(
 	bytes = count * sizeof(struct canvas_quad) + mask_count * sizeof(struct canvas_mask *);
 	if (!extends)
 		bytes += sizeof(struct canvas_run);
+	if (fill != NULL)
+		bytes += sizeof(struct canvas_fill);
 	canvas_batch_account(batch, bytes);
 	counted_before = log->bytes;
 	log->bytes += bytes;
@@ -503,7 +600,7 @@ canvas_shown(
 /*
  * Tells whether a record holds more than it may: more than the canvas's own
  * pixels (at least 1 MiB), more to send than one picture of the canvas, too
- * many masks or pictures, or a picture too large.
+ * many masks, pictures or gradient ramps, or a picture too large.
  */
 int
 canvas_log_full(
@@ -530,6 +627,8 @@ canvas_log_full(
 	if (log->tile_bytes > CANVAS_LOG_TILE_BYTES_MAX)
 		return 1;
 	if (log->picture_bytes > CANVAS_LOG_PICTURE_BYTES_MAX)
+		return 1;
+	if (log->ramps_over)
 		return 1;
 
 	/* Succeeded: the record may go on. */
@@ -675,6 +774,44 @@ canvas_log_mark(void)
 	/* A mark no other record had. */
 	mark = portable_atomic_fetch_add(&canvas_log_next_mark, 1U, PORTABLE_RELAXED);
 	return mark;
+}
+
+/* Finds a ramp of the record with the same content (the ramp itself included); NULL when it holds none. */
+static struct canvas_ramp *
+canvas_log_find_ramp(
+	const struct canvas_log *log,
+	const struct canvas_ramp *ramp)
+{
+	struct canvas_ramp *held;
+	size_t index;
+	int same;
+
+	/* The hash first, then every texel. */
+	for (index = 0; index < log->ramp_count; index++) {
+		held = log->ramps[index];
+		if (held == ramp)
+			return held;
+		if (held->hash != ramp->hash || held->width != ramp->width)
+			continue;
+		same = memcmp(held->texels, ramp->texels, (size_t)ramp->width * sizeof(*ramp->texels));
+		if (same == 0)
+			return held;
+	}
+	return NULL;
+}
+
+/* Lets go of the ramps a record holds. */
+static void
+canvas_log_drop_ramps(
+	struct canvas_log *log)
+{
+	size_t index;
+
+	/* Each held once. */
+	for (index = 0; index < log->ramp_count; index++)
+		canvas_ramp_release(log->ramps[index]);
+	log->ramp_count = 0U;
+	log->ramps_over = 0;
 }
 
 /* Lets go of every batch of a record, open and closed. */
@@ -900,11 +1037,12 @@ canvas_batch_release(
 	if (refs != 0U)
 		return;
 
-	/* The pictures the runs show. */
+	/* The pictures the runs show and the fills that paint them. */
 	runs = batch->runs.items;
 	for (index = 0; index < batch->runs.count; index++) {
 		if (runs[index].picture.hold != NULL)
 			img_hold_release(runs[index].picture.hold);
+		canvas_fill_release(runs[index].fill);
 	}
 
 	/* The masks the quads name. */
@@ -922,7 +1060,7 @@ canvas_batch_release(
 
 /*
  * Appends the runs, quads and masks of a batch to another, which holds the
- * masks and pictures once more.  The runs keep their number and their order.
+ * masks, pictures and fills once more.  The runs keep their number and their order.
  * Returns 0, or ENOMEM (the batch is then only fit to be released).
  */
 static int
@@ -954,6 +1092,7 @@ canvas_batch_append(
 			return ENOMEM;
 		if (run.picture.hold != NULL)
 			img_hold_retain(&run.picture);
+		canvas_fill_retain(run.fill);
 	}
 
 	/* The quads, their masks numbered in this batch's. */
@@ -1000,13 +1139,15 @@ canvas_batch_paint(
 	quads = batch->quads.items;
 	masks = batch->masks.items;
 
-	/* Each run: its quads with their colors, or the picture they show. */
+	/* Each run: its quads with their colors, by their gradient, or the picture they show. */
 	for (index = 0; index < batch->runs.count; index++) {
-		if (runs[index].picture.hold == NULL) {
-			canvas_quads_paint(out, (enum canvas_run_kind)runs[index].kind, quads + runs[index].first, runs[index].count, masks);
-		} else {
+		if (runs[index].picture.hold != NULL) {
 			for (at = 0; at < runs[index].count; at++)
 				canvas_picture_paint(&runs[index], &quads[runs[index].first + at], out);
+		} else if (runs[index].fill != NULL) {
+			canvas_fill_paint(out, runs[index].fill, quads + runs[index].first, runs[index].count, masks);
+		} else {
+			canvas_quads_paint(out, (enum canvas_run_kind)runs[index].kind, quads + runs[index].first, runs[index].count, masks);
 		}
 	}
 }

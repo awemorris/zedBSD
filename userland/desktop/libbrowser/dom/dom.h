@@ -1362,6 +1362,8 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
 /* The element's style alone is computed again because its animations or transitions moved (a style bit, apart from STYLE). */
 #define DOM_CHANGED_STYLE_TICK		0x800U
+/* Goes with the LAYOUT bit when the node's own box may be another one (its style, its attributes or its state changed, or it came in), not only what is in it (its children or its text). */
+#define DOM_CHANGED_BOX			0x1000U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK)
@@ -1447,6 +1449,8 @@ void dom_element_set_user_state(struct dom_element *element, unsigned states, in
 void dom_changes_watch_style(struct dom_element *element, const struct vm_string *property);
 /* Gives what changed in a document since this was last asked, and forgets it (BROWSER_WATCH). */
 void dom_changes_watch_take(struct dom_document *document, struct dom_change_watch *out);
+/* Tells whether every change recorded for the layout is inside an element of the document's tree, or of its children alone (change.c). */
+int dom_changes_within(const struct dom_element *element, int (*boxless)(void *context, const struct dom_node *node), void *context);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);

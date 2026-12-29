@@ -245,4 +245,13 @@ unsigned int lscpu_cache_instances(const struct lscpu_cache *cache, unsigned int
  */
 int lscpu_range_text(const uint64_t *mask, unsigned int bits, char *text, size_t size);
 
+/*
+ * Extracts model name, RISC-V ISA flags, virtual address width, and cache
+ * descriptions from a flattened device tree blob.
+ *
+ * Returns 0 on success, ENOENT when the tree has no /cpus node, or an
+ * errno value when the blob is malformed.
+ */
+int lscpu_fdt_decode(const void *blob, size_t size, struct lscpu_identity *identity);
+
 #endif

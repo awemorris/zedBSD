@@ -29,8 +29,8 @@
 #include "ir/ir.h"
 #include "fe/fe.h"
 
-/* The largest alignment an object of automatic storage can have: the stack slots of every target are laid out at 16 at most. */
-#define AUTOMATIC_ALIGN_LIMIT		16U
+/* The largest alignment an object of automatic storage can have. */
+#define AUTOMATIC_ALIGN_LIMIT		4096U
 
 /*
  * The storage-class specifiers a compound literal was written with.

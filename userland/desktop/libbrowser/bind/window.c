@@ -5263,6 +5263,7 @@ window_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->location);
 	vm_heap_visit(heap, &window->follow_hyperlink);
 	vm_heap_visit(heap, &window->submit_form);
+	vm_heap_visit(heap, &window->validate_form);
 	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
 	vm_heap_visit(heap, &window->refresh_hook);
@@ -5276,6 +5277,7 @@ window_trace(
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
+	vm_heap_visit(heap, &window->close_hook);
 	for (held = 0; held < window->fullscreen_elements.count; held++)
 		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);

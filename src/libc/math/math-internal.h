@@ -432,6 +432,79 @@ libm_fast_two_sum(
 }
 
 /*
+ * Whether the processor's fused multiply-add instruction is used via inline
+ * assembly.  AArch64 and RISC-V (when hardware double-precision is present
+ * and the assembler accepts the instruction) execute one rounding under
+ * dynamic rounding mode and raise the hardware exception flags directly.
+ * Defining LIBM_FMA_HARDWARE to 0 selects the software path.
+ */
+#ifndef LIBM_FMA_HARDWARE
+#if defined(__aarch64__) && defined(__ARM_FP)
+#define LIBM_FMA_HARDWARE 1
+#elif defined(__riscv) && defined(__riscv_flen) && __riscv_flen >= 64 && !defined(__ZCC__)
+#define LIBM_FMA_HARDWARE 1
+#else
+#define LIBM_FMA_HARDWARE 0
+#endif
+#endif
+
+#if LIBM_FMA_HARDWARE
+/*
+ * Returns x * y + z in binary64 using one hardware fused multiply-add
+ * instruction with dynamic rounding mode.
+ */
+static __inline double
+libm_fma_hardware(
+	double x,
+	double y,
+	double z)
+{
+	double result;
+
+	/* Executes one fused multiply-add instruction with dynamic rounding. */
+#if defined(__aarch64__)
+	__asm__("fmadd %d0, %d1, %d2, %d3"
+	    : "=w"(result)
+	    : "w"(x), "w"(y), "w"(z));
+#else
+	__asm__("fmadd.d %0, %1, %2, %3, dyn"
+	    : "=f"(result)
+	    : "f"(x), "f"(y), "f"(z));
+#endif
+
+	/* Succeeded: the fused result rounded once. */
+	return result;
+}
+
+/*
+ * Returns x * y + z in binary32 using one hardware fused multiply-add
+ * instruction with dynamic rounding mode.
+ */
+static __inline float
+libm_fmaf_hardware(
+	float x,
+	float y,
+	float z)
+{
+	float result;
+
+	/* Executes one fused multiply-add instruction with dynamic rounding. */
+#if defined(__aarch64__)
+	__asm__("fmadd %s0, %s1, %s2, %s3"
+	    : "=w"(result)
+	    : "w"(x), "w"(y), "w"(z));
+#else
+	__asm__("fmadd.s %0, %1, %2, %3, dyn"
+	    : "=f"(result)
+	    : "f"(x), "f"(y), "f"(z));
+#endif
+
+	/* Succeeded: the fused result rounded once. */
+	return result;
+}
+#endif
+
+/*
  * Returns a * b as a double-double, exactly.
  *
  * Where the target has a fused multiply-add, the error of the product is
@@ -445,7 +518,7 @@ libm_two_product(
 	double b)
 {
 	struct libm_dd product;
-#ifndef __FP_FAST_FMA
+#if !LIBM_FMA_HARDWARE && !defined(__FP_FAST_FMA)
 	double a_split;
 	double a_high;
 	double a_low;
@@ -457,7 +530,10 @@ libm_two_product(
 	/* Rounds the product. */
 	product.high = a * b;
 
-#ifdef __FP_FAST_FMA
+#if LIBM_FMA_HARDWARE
+	/* The hardware fused instruction computes the rounding error directly. */
+	product.low = libm_fma_hardware(a, b, -product.high);
+#elif defined(__FP_FAST_FMA)
 	/* The fused operation computes the rounding error directly. */
 	product.low = __builtin_fma(a, b, -product.high);
 #else

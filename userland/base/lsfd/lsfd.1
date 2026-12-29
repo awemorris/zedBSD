@@ -1,0 +1,54 @@
+.TH LSFD 1
+.SH NAME
+lsfd \- list file descriptors
+.SH SYNOPSIS
+\fBlsfd\fR [\fB\-J\fR | \fB\-P\fR | \fB\-r\fR] [\fB\-l\fR] [\fB\-n\fR] [\fB\-o\fR \fILIST\fR] [\fB\-O\fR] [\fB\-p\fR \fIPID\fR] [\fB\-h\fR]
+.SH DESCRIPTION
+List open file descriptors, working and root directories, and file\-backed memory mappings held by processes. Only processes whose effective user ID matches the caller, or all processes when run by the super\-user, can be inspected.
+.PP
+The default output columns are \fBCOMMAND\fR, \fBPID\fR, \fBUSER\fR, \fBASSOC\fR, \fBMODE\fR, \fBTYPE\fR, \fBSOURCE\fR, \fBDEV\fR, \fBINODE\fR, and \fBNAME\fR. Additional columns (\fBFD\fR, \fBFLAGS\fR, \fBPOS\fR, \fBSIZE\fR, \fBRDEV\fR, \fBDELETED\fR, \fBENDPOINTS\fR, and \fBMAPLEN\fR) may be selected with \fB\-o\fR or \fB\-O\fR.
+.SH OPTIONS
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Write JSON output. The top\-level array is named \fBlsfd\fR.
+.TP
+\fB\-l\fR, \fB\-\-list\-columns\fR
+List all supported output columns with their descriptions and exit.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Do not print the header line.
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fILIST\fR
+Select the comma\-separated columns to display. A list starting with \fB+\fR appends to the default or previously selected columns.
+.TP
+\fB\-O\fR, \fB\-\-output\-all\fR
+Select all supported columns.
+.TP
+\fB\-P\fR, \fB\-\-pairs\fR
+Write output as \fBKEY="value"\fR pairs.
+.TP
+\fB\-p\fR, \fB\-\-pid\fR \fIPID\fR
+Inspect only processes matching the comma\-separated process IDs in \fIPID\fR.
+.TP
+\fB\-r\fR, \fB\-\-raw\fR
+Write raw space\-separated output with special characters escaped.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write usage information and supported columns, then exit.
+.SH LIMITS
+Filter expressions (\fB\-Q\fR) are not supported. Mount IDs (\fBMNTID\fR) do not exist on this system and are replaced by \fBDEV\fR in the default output.
+.SH FILES
+.TP
+\fB/dev/system\fR
+Queried for the process list and each process's open files and mappings.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+Invalid option or column name, collection limit exceeded, or I/O error.
+.SH SEE ALSO
+.BR lsof (1),
+.BR lslocks (1),
+.BR ps (1)

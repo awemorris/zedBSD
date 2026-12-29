@@ -24869,15 +24869,15 @@ cascade_apply(
 		}
 		break;
 	case CSS_PROP_TEXT_INDENT:
-		style->text_indent = cascade_length(engine, value, style->font_size);
+		style->text_indent = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		style->text_target.text_indent = style->text_indent;
 		break;
 	case CSS_PROP_LETTER_SPACING:
-		style->letter_spacing = cascade_length_on(engine, value, style->font_size, style->font_size);
+		style->letter_spacing = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		style->text_target.letter_spacing = style->letter_spacing;
 		break;
 	case CSS_PROP_WORD_SPACING:
-		style->word_spacing = cascade_length_on(engine, value, style->font_size, style->font_size);
+		style->word_spacing = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		style->text_target.word_spacing = style->word_spacing;
 		break;
 	case CSS_PROP_TAB_SIZE:
@@ -25196,7 +25196,7 @@ cascade_apply(
 	case CSS_PROP_TEXT_DECORATION_THICKNESS:
 		if (value->kind == CSS_VALUE_LENGTH) {
 			style->text_decoration_thickness_kind = 2;
-			style->text_decoration_thickness = cascade_length_on(engine, value, style->font_size, style->font_size);
+			style->text_decoration_thickness = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
 		} else {
 			style->text_decoration_thickness_kind = value->keyword;
 		}
@@ -25308,7 +25308,7 @@ cascade_apply(
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
 		/* The corner is every second property, horizontal before vertical. */
 		style->radius[(property - CSS_PROP_RADIUS_TOP_LEFT_X) / 2][(property - CSS_PROP_RADIUS_TOP_LEFT_X) % 2] =
-		    cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		    cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_OPACITY:
 		style->opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
@@ -25508,7 +25508,7 @@ cascade_apply(
 			style->shape_outside = cascade_shape(engine, value->shape, style->font_size);
 		break;
 	case CSS_PROP_SHAPE_MARGIN:
-		style->shape_margin = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->shape_margin = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_SCROLL_MARGIN_TOP:
 	case CSS_PROP_SCROLL_MARGIN_RIGHT:
@@ -26782,7 +26782,7 @@ cascade_tracks(
 
 			/* Resolves the independent maximum without applying its used lower floor. */
 			if (declared->kind == CSS_TRACK_LENGTH || declared->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
-				built[index].size = cascade_length(engine, &declared->size, style->font_size);
+				built[index].size = cascade_length_on(engine, &declared->size, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
 				/* Negative computed lengths are range-clamped while intrinsic rules stay separate. */
 				if (built[index].size.unit == CSS_UNIT_PX && built[index].size.value < 0)
@@ -26800,7 +26800,7 @@ cascade_tracks(
 
 			/* Its minimum, when minmax() gave a length, has the same range. */
 			if (declared->minimum_kind == CSS_TRACK_LENGTH) {
-				built[index].minimum = cascade_length(engine, &declared->minimum, style->font_size);
+				built[index].minimum = cascade_length_on(engine, &declared->minimum, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
 				/* The explicit lower length has the same nonnegative computed range. */
 				if (built[index].minimum.unit == CSS_UNIT_PX && built[index].minimum.value < 0)
@@ -32140,20 +32140,20 @@ cascade_shape_commands(
 
 		/* The end point (hline and vline use the first length alone). */
 		if (from->kind != CSS_SHAPE_CLOSE)
-			to->point[0] = cascade_length(engine, &from->point[0], font_size);
+			to->point[0] = cascade_length_on(engine, &from->point[0], font_size, CASCADE_BASIS_LAYOUT);
 		if (from->kind != CSS_SHAPE_CLOSE && from->kind != CSS_SHAPE_HLINE && from->kind != CSS_SHAPE_VLINE)
-			to->point[1] = cascade_length(engine, &from->point[1], font_size);
+			to->point[1] = cascade_length_on(engine, &from->point[1], font_size, CASCADE_BASIS_LAYOUT);
 
 		/* The control points and where each is from. */
 		for (control = 0; control < from->controls; control++) {
 			to->anchor[control] = from->anchor[control];
 			for (axis = 0; axis < 2U; axis++)
-				to->control[control][axis] = cascade_length(engine, &from->control[control][axis], font_size);
+				to->control[control][axis] = cascade_length_on(engine, &from->control[control][axis], font_size, CASCADE_BASIS_LAYOUT);
 		}
 
 		/* The radii of an arc. */
 		for (axis = 0; axis < from->radii; axis++)
-			to->radius[axis] = cascade_length(engine, &from->radius[axis], font_size);
+			to->radius[axis] = cascade_length_on(engine, &from->radius[axis], font_size, CASCADE_BASIS_LAYOUT);
 	}
 	kept = cascade_keep(engine, commands, declared->command_count * sizeof(*commands));
 	free(commands);
@@ -32171,6 +32171,16 @@ cascade_shape(
 	struct css_shape *made;
 	struct css_length (*points)[2];
 	size_t index;
+	float basis;
+	float nonnegative;
+
+	/* rect(), xywh() and a position from the end side are turned into other lengths here, which cannot carry a kept calculation. */
+	basis = -1.0f;
+	nonnegative = -1.0f;
+	if (declared->edges == 0 && !declared->at_end[0] && !declared->at_end[1]) {
+		basis = CASCADE_BASIS_LAYOUT;
+		nonnegative = CASCADE_BASIS_LAYOUT_NONNEGATIVE;
+	}
 
 	/* The shape, zeroed (the padding too, for the comparison of kept copies). */
 	memset(&shape, 0, sizeof(shape));
@@ -32187,18 +32197,18 @@ cascade_shape(
 		made->radius_keyword[index] = declared->radius_keyword[index];
 		made->at_end[index] = declared->at_end[index];
 		if (declared->kind == CSS_SHAPE_CIRCLE || declared->kind == CSS_SHAPE_ELLIPSE) {
-			made->radius[index] = cascade_length(engine, &declared->radius[index], font_size);
-			made->at[index] = cascade_length(engine, &declared->at[index], font_size);
+			made->radius[index] = cascade_length_on(engine, &declared->radius[index], font_size, nonnegative);
+			made->at[index] = cascade_length_on(engine, &declared->at[index], font_size, basis);
 		}
 	}
 
 	/* The inset's sides and corners. */
 	if (declared->kind == CSS_SHAPE_INSET) {
 		for (index = 0; index < 4U; index++) {
-			made->inset[index] = cascade_length(engine, &declared->inset[index], font_size);
+			made->inset[index] = cascade_length_on(engine, &declared->inset[index], font_size, basis);
 			if (declared->rounded) {
-				made->round[index][0] = cascade_length(engine, &declared->round[index][0], font_size);
-				made->round[index][1] = cascade_length(engine, &declared->round[index][1], font_size);
+				made->round[index][0] = cascade_length_on(engine, &declared->round[index][0], font_size, nonnegative);
+				made->round[index][1] = cascade_length_on(engine, &declared->round[index][1], font_size, nonnegative);
 			}
 		}
 		if (declared->edges != 0)
@@ -32207,7 +32217,7 @@ cascade_shape(
 
 	/* The polygon's optional corner rounding and vertices, kept apart from the shape (a shape that cannot keep them is none). */
 	if (declared->kind == CSS_SHAPE_POLYGON && declared->rounded) {
-		made->round[0][0] = cascade_length(engine, &declared->round[0][0], font_size);
+		made->round[0][0] = cascade_length_on(engine, &declared->round[0][0], font_size, nonnegative);
 		if (made->round[0][0].unit == CSS_UNIT_PX && made->round[0][0].value <= 0.0f && made->round[0][0].offset == 0.0f)
 			made->rounded = 0;
 	}
@@ -32216,8 +32226,8 @@ cascade_shape(
 		if (points == NULL)
 			return NULL;
 		for (index = 0; index < declared->point_count; index++) {
-			points[index][0] = cascade_length(engine, &declared->points[index][0], font_size);
-			points[index][1] = cascade_length(engine, &declared->points[index][1], font_size);
+			points[index][0] = cascade_length_on(engine, &declared->points[index][0], font_size, basis);
+			points[index][1] = cascade_length_on(engine, &declared->points[index][1], font_size, basis);
 		}
 		made->points = cascade_keep(engine, points, declared->point_count * sizeof(*points));
 		free(points);
@@ -32235,8 +32245,8 @@ cascade_shape(
 
 	/* The path of shape(): its start and its commands, kept apart from the shape (a shape that cannot keep them is none). */
 	if (declared->kind == CSS_SHAPE_PATH) {
-		made->from[0] = cascade_length(engine, &declared->from[0], font_size);
-		made->from[1] = cascade_length(engine, &declared->from[1], font_size);
+		made->from[0] = cascade_length_on(engine, &declared->from[0], font_size, basis);
+		made->from[1] = cascade_length_on(engine, &declared->from[1], font_size, basis);
 		made->command_count = declared->command_count;
 		made->commands = cascade_shape_commands(engine, declared, font_size);
 		if (made->commands == NULL)
@@ -32335,10 +32345,10 @@ cascade_background_item(
 		}
 
 		/* A width of lengths. */
-		style->background_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->background_size[0] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
-		style->background_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->background_size[1] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	default:
 		break;
@@ -32647,10 +32657,10 @@ cascade_mask_item(
 		}
 
 		/* A width of lengths. */
-		style->mask_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->mask_size[0] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	case CSS_PROP_MASK_SIZE_HEIGHT:
-		style->mask_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		style->mask_size[1] = cascade_nonnegative(cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 		break;
 	default:
 		break;
@@ -33567,7 +33577,7 @@ cascade_border_image(
 				image.width[side].offset = 0.0f;
 				image.width[side].unit = CSS_UNIT_NUMBER;
 			} else {
-				image.width[side] = cascade_nonnegative(cascade_length(engine, side_value, style->font_size));
+				image.width[side] = cascade_nonnegative(cascade_length_on(engine, side_value, style->font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE));
 			}
 		}
 		break;

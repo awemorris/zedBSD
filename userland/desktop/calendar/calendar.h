@@ -13,7 +13,7 @@
  * (dragged onto a date, it is kept there as a memo), and the day chosen
  * with a small desk calendar in 3D that turns its page when the day
  * changes.  The events and memos are kept under ~/Documents/Calendar as
- * iCalendar files (store.c, plan/ws155/phase001/phase.md).
+ * iCalendar files (store.c).
  *
  * The view (view.c) draws a frame with libkeiland's canvas and widgets and
  * knows nothing of the window, so that the host tests draw it into
@@ -26,6 +26,7 @@
 #include "date.h"
 #include "scene.h"
 
+#include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
 
 #include <keiland/keiland.h>
@@ -259,8 +260,24 @@ struct cal_view {
 	kl_color page_accents[SC_TEXTURES];
 };
 
-/* The events and memos kept (store.c). */
+/*
+ * The events and memos kept (store.c).  cal_store_open reads everything at
+ * once; cal_store_begin reads nothing, and cal_store_read (safe on another
+ * thread) then cal_store_adopt read and put it in place.  A group belongs to
+ * the store; a number names an item across readings.
+ */
+struct cal_data;
+
 int cal_store_open(const char *root);
+int cal_store_begin(const char *root);
+struct cal_data *cal_store_read(const char *root);
+void cal_data_free(struct cal_data *data);
+int cal_store_adopt(struct cal_data *data);
+int cal_store_stale(void);
+const struct ce_group *cal_store_group(long index);
+int64_t cal_store_number(long index);
+long cal_store_index(int64_t number);
+int cal_store_put(long index, enum cal_list list, const struct ce_group *after, long *kept);
 void cal_store_close(void);
 const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);

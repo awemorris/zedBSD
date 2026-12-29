@@ -4950,13 +4950,15 @@ structure (1 in a packed one).
 The compiler places an object of those i386 types that has static storage
 (outside a function, or static inside one) on 8 bytes, as GCC does, but one of
 automatic storage still on 4.
-An object of automatic storage cannot be aligned to more than 16, whether
+An object of automatic storage (other than a variable length array) can be
+aligned up to 4096 bytes, whether
 .BR _Alignas ,
 the
 .B aligned
-attribute or its type asks for it, nor can a parameter by the
+attribute or its type asks for it.
+A variable length array and a parameter by the
 .B aligned
-attribute: the compiler reports an error, where GCC and clang realign the stack.
+attribute cannot be aligned to more than 16: the compiler reports an error.
 A parameter of a type aligned to more than 16, and the copy of an argument or
 the returned value of such a type that a call makes, is placed at its full
 alignment on x86_64, but on 16 only on the other targets, with no diagnostic;

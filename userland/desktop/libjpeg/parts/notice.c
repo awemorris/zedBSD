@@ -106,7 +106,10 @@ const char *const zjpeg_notice_text[ZJPEG_NOTICE_COUNT] = {
 	[ZJPEG_NOTICE_SCAN_HISTORY] = "jpeg: scan does not follow the earlier scans of component %d, coefficient %d",
 
 	/* The transform number of the Adobe segment. */
-	[ZJPEG_NOTICE_ADOBE_TRANSFORM] = "jpeg: the Adobe segment asks for color transform %d, which has no meaning here"
+	[ZJPEG_NOTICE_ADOBE_TRANSFORM] = "jpeg: the Adobe segment asks for color transform %d, which has no meaning here",
+
+	/* Too many scans in one image. */
+	[ZJPEG_NOTICE_SCAN_LIMIT] = "jpeg: stopped after %d scans"
 };
 
 /*
@@ -121,7 +124,7 @@ zjpeg_notice_is_warning(
 		return 0;
 
 	/* A number past the last warning is not in the list, which makes it an error. */
-	if (notice > ZJPEG_NOTICE_ADOBE_TRANSFORM)
+	if (notice > ZJPEG_NOTICE_SCAN_LIMIT)
 		return 0;
 
 	/* Succeeded: the condition is a warning. */

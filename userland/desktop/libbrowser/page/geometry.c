@@ -24,6 +24,7 @@
  * document; the view takes it as its own).
  */
 
+#include "base/thread.h"
 #include "page/page.h"
 #include "bind/internal.h"
 
@@ -135,6 +136,9 @@ struct geometry_paint_run {
 };
 
 static int geometry_node_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_size_kept(struct page *page, struct dom_node *node, unsigned axes, struct bind_box *box);
+static int geometry_boxless(void *context, const struct dom_node *node);
+static void geometry_sizes_read(void *argument);
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state, int person);
@@ -364,6 +368,31 @@ page_layout_waiting(
 	return waiting;
 }
 
+/*
+ * Finds the size of an element's box for bind_host.node_size, without a new
+ * layout when the changes since the last one cannot move it
+ * (geometry_size_kept); otherwise as page_node_box does.  In box only the
+ * sizes of the axes asked, the borders, the zoom and whether it is a block are
+ * to be read.
+ */
+int
+page_node_size(
+	void *context,
+	struct dom_node *node,
+	unsigned axes,
+	struct bind_box *box)
+{
+	struct page *page;
+	int kept;
+
+	/* The tree that stands, when it has the answer; the layout otherwise. */
+	page = page_of_document(context, node->document);
+	kept = geometry_size_kept(page, node, axes, box);
+	if (kept)
+		return 1;
+	return geometry_node_box(page, node, box, 0);
+}
+
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
 int
 page_node_scroll_box(
@@ -508,6 +537,133 @@ geometry_node_box(
 
 	/* Succeeded: the current native primary layout supplied the node's geometry. */
 	return 1;
+}
+
+/* Reads whether the environment turns the sizes from a tree that is out of date off, once. */
+static void
+geometry_sizes_read(
+	void *argument)
+{
+	const char *value;
+	int *sizes;
+
+	sizes = argument;
+	value = getenv("BROWSER_LAYOUT_SIZES");
+	*sizes = value == NULL || strcmp(value, "off") != 0;
+}
+
+/*
+ * Answers the size of an element from the layout that stands, when a layout is
+ * due and would give the same: every change since is inside the element
+ * (dom_changes_within) and its size is not made of what is inside it
+ * (layout_size_steady).  The styles are made current first, as the layout a
+ * script forces makes them: a value a script set before it asked is one the
+ * element had.  The marks stay for the next layout, which takes all the changes
+ * at once.  With no axes (the root's client area, which is the viewport) only
+ * the styles are made current.  Returns 0 when the page is to be laid out.
+ */
+static int
+geometry_size_kept(
+	struct page *page,
+	struct dom_node *node,
+	unsigned axes,
+	struct bind_box *box)
+{
+	static struct wb_once once = WB_ONCE_INIT;
+	static int sizes;
+	const struct layout_box *first;
+	layout_unit width;
+	layout_unit height;
+	int current;
+	int found;
+	int steady;
+	int within;
+	int dirty;
+
+	/* Only when it is not turned off. */
+	memset(box, 0, sizeof(*box));
+	wb_once_run(&once, geometry_sizes_read, &sizes);
+	if (!sizes)
+		return 0;
+
+	/* The page's own document, with a layout that is out of date and that nothing is reading. */
+	if (node->type != DOM_ELEMENT || node->document != page->document || !page->laid_out || page->gate_verifying || page->painting != 0 || page->laying_out)
+		return 0;
+	dirty = page_needs_layout_boxes(page);
+	if (!dirty)
+		return 0;
+	page->cache.sizes_laid++;
+
+	/* Content that is skipped or shown by where it is, content-visibility auto, is judged by the layout. */
+	if (page->auto_count != 0)
+		return 0;
+
+	/* The element's box, and the marks there are before the styles are looked at. */
+	first = NULL;
+	if (axes != 0U) {
+		first = geometry_first_box(page, node);
+		if (first == NULL || !geometry_own_place(first) || first->node != node)
+			return 0;
+		within = dom_changes_within((const struct dom_element *)node, geometry_boxless, page);
+		if (!within)
+			return 0;
+	}
+
+	/* The styles, and what they marked. */
+	if (page->timed_changes)
+		return 0;
+	current = page_restyle_standing(page);
+	if (!current || page->timed_changes)
+		return 0;
+	if (axes != 0U) {
+		within = dom_changes_within((const struct dom_element *)node, geometry_boxless, page);
+		if (!within)
+			return 0;
+		steady = layout_size_steady(page->css, first, axes);
+		if (!steady)
+			return 0;
+
+		/* The box, as page_node_box gives it. */
+		found = geometry_tree_box(&page->layout, first, node, box, 0);
+		if (!found)
+			return 0;
+		if (page_cache_mode() == PAGE_CACHE_VERIFY) {
+			width = first->border[CSS_LEFT] + first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT] + first->border[CSS_RIGHT];
+			height = first->border[CSS_TOP] + first->padding[CSS_TOP] + first->height + first->padding[CSS_BOTTOM] + first->border[CSS_BOTTOM];
+			(void)page_verify_size(page, node, width, height, axes);
+		}
+	}
+
+	/* Succeeded: the tree that stands has the size. */
+	page->cache.sizes_laid--;
+	page->cache.sizes_kept++;
+	return 1;
+}
+
+/*
+ * Tells whether a node makes no box, in the page's layout nor now (a
+ * dom_changes_within of the page): its kept style is of no display, and the
+ * layout that stands has no box of it.
+ */
+static int
+geometry_boxless(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	const struct layout_box *box;
+	struct page *page;
+
+	page = context;
+	if (node->type != DOM_ELEMENT || page->css == NULL)
+		return 0;
+	style = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	if (style == NULL || style->display != CSS_DISPLAY_NONE)
+		return 0;
+	box = geometry_first_box(page, node);
+
+	/* Succeeded: whether the standing layout had none either. */
+	return box == NULL;
 }
 
 /* One target of page_intersections: its node, its place in the caller's items and its first box. */

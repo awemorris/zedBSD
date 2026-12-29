@@ -76,6 +76,15 @@ enum color_conversion {
 #define JPEG_SAMPLES_MAX	((size_t)1024U * 1024U * 1024U)
 
 /*
+ * The largest number of scans decoded for one image.
+ *
+ * A normal progressive JPEG file has around ten scans; capping the count
+ * prevents images packed with empty or repeated scans from spending excessive
+ * time in scan headers and per-scan setup.
+ */
+#define JPEG_SCAN_LIMIT		500
+
+/*
  * One component's decoded samples: the plane (stride bytes a row,
  * padded to whole MCUs), its rows, and the DC prediction of the scan.
  * Each block of the component is block_size by block_size samples of

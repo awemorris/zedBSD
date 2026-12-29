@@ -130,6 +130,15 @@ struct page_layout_args {
 	int *replaced;
 };
 
+/* A size answered from the tree that stands, to be compared with a layout made whole. */
+struct page_size_args {
+	struct page_layout_args layout;
+	const struct dom_node *node;
+	layout_unit width;
+	layout_unit height;
+	unsigned axes;
+};
+
 /* The style computed again of a moving pseudo-element, and its box in the tree that stands. */
 struct page_pseudo_style {
 	struct css_style *style;
@@ -247,6 +256,10 @@ static void page_viewport_engine(struct page *page);
 static int page_blank_response(const char *location, struct net_response *response);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
+static int page_restyle_standing_work(void *argument);
+static int page_verify_size_work(void *argument);
+static int page_style_timed(const struct page *page, const struct dom_element *element, const struct css_style *style);
+static void page_style_new(struct page *page, struct dom_element *element);
 static int page_child_restyle_work(void *argument);
 static void page_update_color_scheme(struct page *page);
 static void page_touch_actions_scan(struct page *page);
@@ -738,6 +751,7 @@ page_create_in(
 	}
 
 	/* The canvases record their drawing where the process asks for it; a view sets the side its GPU takes. */
+	created->canvas_spares->fills = page_canvas_fills();
 	canvas = page_canvas_mode();
 	if (canvas == PAGE_CANVAS_RECORD)
 		page_set_canvas_record(created, &page_canvas_record_edge);
@@ -3753,6 +3767,7 @@ page_layout_run(
 		else if (frames_moved)
 			page_observers_note(page, NULL, PAGE_OBSERVERS_CHANGED);
 		dom_changes_clear_layout(page->document);
+		page->timed_changes = 0;
 		page_fonts_changed_consume(page, marked_fonts);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -3818,6 +3833,7 @@ page_layout_run(
 
 	/* The changes recorded so far are in this layout (a style pass has taken the style ones already). */
 	dom_changes_clear_layout(page->document);
+	page->timed_changes = 0;
 
 	/* What it was made with (the images the work saw, not the ones its lend decided after it), for the next one to take content from it. */
 	page->reuse_engine = page->css;
@@ -4620,6 +4636,154 @@ page_restyle_work(
 		page->restyled = 1;
 		page->cache.restyles++;
 	}
+	return 0;
+}
+
+/*
+ * Makes the styles current as a layout would, with the page's layout left
+ * standing, for a question the tree that stands may answer: the elements that
+ * come out different are marked for the next layout.  Returns whether they are
+ * current and everything else the standing layout was made with (the engine and
+ * its sheets, the images, the fonts, the visited links, the view transition,
+ * the judged content, the viewport) is what the next one would be made with.
+ */
+int
+page_restyle_standing(
+	struct page *page)
+{
+	const struct layout_tree *tree;
+	uint32_t lookups;
+	int moving;
+	int missed;
+	int error;
+
+	/* What the layout was made with. */
+	tree = &page->layout;
+	if (page_cache_mode() == PAGE_CACHE_OFF || !page->laid_out || !page->reuse_valid)
+		return 0;
+	if (page->images_generation != page->laid_out_images || page->images_whole_generation != page->reuse_images_whole)
+		return 0;
+	if (page->fonts_generation != page->reuse_fonts || page->fonts_whole_generation != page->reuse_fonts_whole)
+		return 0;
+	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition ||
+	    page->transition_frame != page->reuse_transition_frame || page->auto_generation != page->laid_out_auto)
+		return 0;
+	if (tree->viewport_width != (layout_unit)page->viewport_width * LAYOUT_UNIT || tree->viewport_height != (layout_unit)page->viewport_height * LAYOUT_UNIT)
+		return 0;
+
+	/* Animations that are to be brought to the page's time first. */
+	if (page->motions != NULL && page->motion_time != page->motions_now) {
+		moving = css_motions_running(page->motions);
+		if (moving)
+			return 0;
+	}
+
+	/* A query container, whose size only a layout tells. */
+	if (page->css == NULL)
+		return 0;
+	lookups = css_engine_container_lookups(page->css);
+	if (lookups != 0U)
+		return 0;
+
+	/* The styles. */
+	error = page_update_styles(page);
+	if (error != 0 || page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
+		return 0;
+	page->restyled = 0;
+	error = page_lend(page, page_restyle_standing_work, page);
+	if (error != 0 || !page->restyled)
+		return 0;
+
+	/* Succeeded: whether the styles met no query container. */
+	lookups = css_engine_container_lookups(page->css);
+	missed = css_engine_container_missed(page->css);
+	return lookups == 0U && !missed;
+}
+
+/* Makes the styles current with the sizes of the page's layout for the query containers (a work lent by page_restyle_standing). */
+static int
+page_restyle_standing_work(
+	void *argument)
+{
+	struct page *page;
+	int error;
+
+	page = argument;
+	css_engine_set_container_lookup(page->css, page_container_size_in, &page->layout);
+	page_update_color_scheme(page);
+	error = layout_restyle(page->css, page->document);
+	if (error == 0) {
+		page->restyled = 1;
+		page->cache.restyles++;
+	}
+	css_engine_set_container_lookup(page->css, page_container_size, page);
+	return 0;
+}
+
+/*
+ * Compares a size answered from the tree that stands with the one of the
+ * document laid out whole, with an engine that kept nothing; a difference is
+ * told on standard error and counted.  The page keeps its tree and its marks.
+ */
+int
+page_verify_size(
+	struct page *page,
+	const struct dom_node *node,
+	layout_unit width,
+	layout_unit height,
+	unsigned axes)
+{
+	struct page_size_args args;
+	int error;
+
+	args.layout.page = page;
+	args.layout.width = page->viewport_width;
+	args.layout.height = page->viewport_height;
+	args.layout.replaced = NULL;
+	args.node = node;
+	args.width = width;
+	args.height = height;
+	args.axes = axes;
+	error = page_lend(page, page_verify_size_work, &args);
+
+	/* Succeeded or not: what the comparison says. */
+	return error;
+}
+
+/* Lays the document out whole and compares the size of a node's box (a work lent by page_verify_size). */
+static int
+page_verify_size_work(
+	void *argument)
+{
+	const struct page_size_args *args;
+	const struct layout_box *box;
+	struct layout_tree whole;
+	struct css_engine *fresh;
+	struct page *page;
+	layout_unit width;
+	layout_unit height;
+	int error;
+
+	args = argument;
+	page = args->layout.page;
+	error = page_layout_whole(page, &args->layout, &page->layout, 1, &whole, &fresh);
+	if (error != 0)
+		return error;
+	box = layout_box_of(&whole, args->node);
+	width = -1;
+	height = -1;
+	if (box != NULL) {
+		width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	}
+	if (((args->axes & LAYOUT_STEADY_WIDTH) != 0U && width != args->width) || ((args->axes & LAYOUT_STEADY_HEIGHT) != 0U && height != args->height)) {
+		page->cache.mismatches++;
+		fprintf(stderr, "layout-cache: size mismatch axes=%u kept=%ld,%ld whole=%ld,%ld\n", args->axes, (long)args->width, (long)args->height,
+		    (long)width, (long)height);
+	}
+	page_images_engine_moved(page, fresh, page->css);
+	layout_release(&whole);
+	css_engine_destroy(fresh);
 	return 0;
 }
 
@@ -7104,6 +7268,19 @@ page_style_restyling(
 	int ticked)
 {
 	struct page_motion_scope scope;
+	struct page *page;
+	int timed;
+
+	/* A change of an element that has a transition or an animation is one only a layout can tell the events of. */
+	page = context;
+	page->restyling_last = element;
+	if (!ticked && !page->timed_changes) {
+		timed = page_style_timed(page, element, before);
+		if (!timed)
+			timed = page_style_timed(page, element, after);
+		if (timed)
+			page->timed_changes = 1;
+	}
 
 	page_motion_scope_of(context, &scope);
 	page_restyle_note(&scope, element, before, after, ticked);
@@ -10556,6 +10733,31 @@ page_canvas_mode(
 }
 
 /*
+ * Tells whether a canvas's record keeps a gradient as what it paints from,
+ * for the GPU to color, rather than the picture it makes: the value of
+ * BROWSER_CANVAS_FILLS ("on"), read once; any other value, and none, is off.
+ */
+int
+page_canvas_fills(
+	void)
+{
+	static int fills = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&fills, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_CANVAS_FILLS");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = 1;
+	portable_atomic_store(&fills, made, PORTABLE_RELAXED);
+	return made;
+}
+
+/*
  * Lets the canvases of a page record their drawing at sides up to *edge,
  * which is read atomically as long as the page's spares live (NULL: none
  * records).  BROWSER_CANVAS overrides the caller: "cpu" records nothing,
@@ -10705,7 +10907,7 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu frame_gated=%llu frame_grafts=%llu sizes_kept=%llu sizes_laid=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
@@ -10714,7 +10916,8 @@ page_cache_report(
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
 	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.frames,
 	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
-	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts);
+	    (unsigned long long)page->cache.frame_mismatches, (unsigned long long)page->cache.frame_gated, (unsigned long long)page->cache.frame_grafts,
+	    (unsigned long long)page->cache.sizes_kept, (unsigned long long)page->cache.sizes_laid);
 }
 
 /*
@@ -11100,6 +11303,56 @@ page_svg_paint_def_changed(
 		dom_changes_mark_layout(&element->node.document->node);
 }
 
+/*
+ * Tells whether a style has a transition or an animation, or a pseudo-element
+ * of its element one that is being followed: a layout tells their events from
+ * the values it finds, so one a script forced between two changes is not left
+ * out.
+ */
+static int
+page_style_timed(
+	const struct page *page,
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	int moves;
+
+	if (style->transition_duration != NULL || style->transition_delay != NULL || style->animation_name != NULL || style->animation_more != NULL)
+		return 1;
+	if (page->motions == NULL || style->pseudo_elements == 0)
+		return 0;
+	moves = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_BEFORE);
+	if (!moves)
+		moves = css_motions_pseudo_moves(page->motions, element, CSS_PSEUDO_ELEMENT_AFTER);
+
+	/* Succeeded: whether a pseudo-element of it moves. */
+	return moves != 0;
+}
+
+/* Notes an element that was given a style: one the engine told no style before of is a new one (page_style_restyling has looked at the others). */
+static void
+page_style_new(
+	struct page *page,
+	struct dom_element *element)
+{
+	const struct css_style *kept;
+	int timed;
+
+	/* One page_style_restyling was told of just before (only once: another element may come to have its address). */
+	if (page->restyling_last == element) {
+		page->restyling_last = NULL;
+		return;
+	}
+	if (page->timed_changes || page->css == NULL)
+		return;
+	kept = css_engine_kept_style(page->css, element);
+	timed = kept == NULL;
+	if (!timed)
+		timed = page_style_timed(page, element, kept);
+	if (timed)
+		page->timed_changes = 1;
+}
+
 /* Marks an element whose style came out different (or new) for a new layout of its box. */
 static void
 page_style_changed(
@@ -11111,7 +11364,7 @@ page_style_changed(
 	page = context;
 	dom_changes_mark_layout(&element->node);
 	page_svg_paint_def_changed(element);
-	(void)page;
+	page_style_new(page, element);
 }
 
 /* Marks an element whose style came out different only in what is painted of its box, for the box to take the new values (page_paint_patch_work). */
@@ -11125,7 +11378,7 @@ page_style_painted(
 	page = context;
 	dom_changes_mark_paint(&element->node);
 	page_svg_paint_def_changed(element);
-	(void)page;
+	page_style_new(page, element);
 }
 
 /*

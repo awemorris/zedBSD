@@ -327,10 +327,13 @@ test_builtin_attributes(void)
 	CHECK_U64(errors_of("x86_64", "int a __attribute__((section(L\"x\")));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int a __attribute__((aligned(L\"x\")));\n", FE_TEST_SYNTAX_ONLY), 1);
 
-	/* An object of automatic storage or a parameter cannot be aligned above 16 by the attribute, before or after its declarator; a static one can. */
-	CHECK_U64(errors_of("x86_64", "void h(void) { __attribute__((aligned(128))) int x; }\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("x86_64", "void h(void) { int x __attribute__((aligned(32))); }\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("riscv64", "void h(void) { int x __attribute__((aligned(64))) = 0; int *p = &x; }\n", FE_TEST_SYNTAX_ONLY), 1);
+	/* An object of automatic storage can be aligned up to 4096 by the attribute, while a VLA and a named parameter remain capped at 16; a static one can exceed 4096. */
+	CHECK_U64(errors_of("x86_64", "void h(void) { __attribute__((aligned(128))) int x; }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void h(void) { int x __attribute__((aligned(32))); }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("riscv64", "void h(void) { int x __attribute__((aligned(64))) = 0; int *p = &x; }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("arm64", "void h(void) { char b[16] __attribute__((aligned(4096))); (void)b; }\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("arm64", "void h(void) { int x __attribute__((aligned(8192))); (void)x; }\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("arm64", "void h(int n) { int a[n] __attribute__((aligned(32))); (void)a; }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void h(void) { int x __attribute__((aligned)), y __attribute__((aligned(16))); }\n", FE_TEST_SYNTAX_ONLY), 0);
 	CHECK_U64(errors_of("x86_64", "void h(void) { static int s __attribute__((aligned(128))); extern int e __attribute__((aligned(64))); }\n", FE_TEST_SYNTAX_ONLY), 0);
 	CHECK_U64(errors_of("x86_64", "void f(int p __attribute__((aligned(64))));\n", FE_TEST_SYNTAX_ONLY), 1);

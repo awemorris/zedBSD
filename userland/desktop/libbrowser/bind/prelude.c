@@ -173,6 +173,7 @@ static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, con
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_step_mismatch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_control_datetime_partial(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -198,6 +199,8 @@ static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, cons
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_validator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_validate_submission(struct bind_window *window, struct dom_element *form, int *valid);
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -299,6 +302,10 @@ static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
+static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_close_call(struct bind_window *window, int op, struct dom_node *target, double client_x, double client_y, vm_value *answer);
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -3591,6 +3598,31 @@ prelude_control_step_mismatch(
 	return 0;
 }
 
+/* controlDatetimePartial(element): whether a date or time input's fields are filled only in part, or name no date. */
+static int
+prelude_control_datetime_partial(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	int partial;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlDatetimePartial: parameter 1 is not an element.");
+
+	/* Succeeded: what the fields hold, as :invalid decides it. */
+	partial = dom_datetime_partial((const struct dom_element *)node);
+	*result = vm_value_boolean(partial);
+	return 0;
+}
+
 /* The form a native's argument is (NULL for anything else). */
 static struct dom_element *
 prelude_form_argument(
@@ -4214,6 +4246,75 @@ prelude_set_submitter(
 	window = bind_window_of(realm);
 	window->submit_form = vm_value_as_cell(submitter);
 	return 0;
+}
+
+/*
+ * setFormValidator(function): the function bind_submit_form calls with a form
+ * before its submit event.  It fires invalid at the controls that do not
+ * satisfy their constraints, reports them, and returns whether there were
+ * none.
+ */
+static int
+prelude_set_validator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value validator;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can check forms. */
+	*result = VM_VALUE_UNDEFINED;
+	validator = js_argument(args, count, 0);
+	if (!vm_value_is_callable(validator))
+		return vm_throw_type_error(realm, "setFormValidator: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->validate_form = vm_value_as_cell(validator);
+	return 0;
+}
+
+/* Checks a form's constraints before a submission through the prelude's function; *valid says no control refused it. */
+static int
+prelude_validate_submission(
+	struct bind_window *window,
+	struct dom_element *form,
+	int *valid)
+{
+	struct vm_realm *realm;
+	vm_value argument;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	*valid = 1;
+	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	argument = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The function, with the form's object. */
+	status = bind_wrap(window, &form->node, &argument);
+	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->validate_form), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == 0)
+		*valid = vm_to_boolean(returned);
+
+	/* A script's exception is the console's, not a refusal of the submission. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* setViolationHook(function): the function that fires a securitypolicyviolation event; it is called as a task with the event's target (or null for the document) and the event's fields. */
@@ -8330,6 +8431,149 @@ prelude_fullscreen_call(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* setCloseHook(function): the prelude's function of close requests and light dismiss. */
+static int
+prelude_set_close_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only a function can be called later. */
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setCloseHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->close_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
+	return 0;
+}
+
+/* setCloseNeeds(bits): what the prelude has now to close (BIND_CLOSE_*). */
+static int
+prelude_set_close_needs(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value needs;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes a small integer. */
+	needs = js_argument(args, count, 0);
+	window = bind_window_of(realm);
+	window->close_needs = 0U;
+	if (vm_value_is_int32(needs))
+		window->close_needs = (unsigned)vm_value_as_int32(needs);
+
+	/* Succeeded: the engine asks for what is said. */
+	return 0;
+}
+
+/* activationStamp(): a number that changes at each of the user's activations of the window (0 before the first). */
+static int
+prelude_activation_stamp(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The time of the last one in microseconds, which a double holds exactly. */
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)(window->activation_ns / 1000U));
+
+	/* Succeeded: the stamp is given. */
+	return 0;
+}
+
+/*
+ * Calls the prelude's close hook with an op, a node (NULL: none) and a place,
+ * then runs the jobs it left.  *answer is what it returned.
+ */
+static int
+prelude_close_call(
+	struct bind_window *window,
+	int op,
+	struct dom_node *target,
+	double client_x,
+	double client_y,
+	vm_value *answer)
+{
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	vm_value arguments[4];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* The window is freed with a managed realm, which a listener can cut off. */
+	heap = window->realm->heap;
+	root = NULL;
+	if (window->realm->managed)
+		root = &window->realm->cell;
+	status = vm_heap_add_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, arguments, 4U);
+	vm_pin_local(heap, &returned);
+
+	/* The arguments. */
+	arguments[0] = vm_value_int32(op);
+	arguments[2] = vm_value_number(client_x);
+	arguments[3] = vm_value_number(client_y);
+	if (target != NULL)
+		status = bind_wrap(window, target, &arguments[1]);
+
+	/* The call, whose failure is the page's to report. */
+	if (status == 0) {
+		status = vm_call(window->realm, vm_value_cell(window->close_hook), VM_VALUE_UNDEFINED, arguments, 4U, &returned);
+		status = bind_callback_status(window, status, "a close listener");
+	}
+
+	/* The promises it settled run their reactions. */
+	if (status == 0) {
+		*answer = returned;
+		status = bind_checkpoint(window);
+	}
+
+	/* Gives the slots and the root back. */
+	vm_pin_leave(heap, mark);
+	vm_heap_remove_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hook has run. */
+	return 0;
+}
+
 /* The number of the next element of the top layer: a later one is above (counted for the process with an atomic). */
 static int
 prelude_top_layer_next(void)
@@ -8383,6 +8627,89 @@ prelude_viewport_exact(
 	sizes[0] = vm_value_number(window->viewport_exact_width);
 	sizes[1] = vm_value_number(window->viewport_exact_height);
 	return js_builtin_array(realm, sizes, 2, result);
+}
+
+/*
+ * Tells what the window's close watchers, popovers and dialogs have to
+ * close (BIND_CLOSE_*), so that a key or a press asks only then.
+ */
+unsigned
+bind_close_needs(
+	const struct bind_window *window)
+{
+	/* A window that is gone, or whose prelude set no hook, has nothing. */
+	if (window->detached || window->close_hook == NULL)
+		return 0U;
+
+	/* Succeeded: what the prelude said it has. */
+	return window->close_needs;
+}
+
+/*
+ * Asks the window to close what a close request (Escape) closes.  *handled
+ * says whether there was something, even when a listener kept it.
+ */
+int
+bind_close_request(
+	struct bind_window *window,
+	int *handled)
+{
+	vm_value answer;
+	unsigned needs;
+	int error;
+
+	/* Nothing to close leaves the key to the view. */
+	*handled = 0;
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_REQUEST) == 0U)
+		return 0;
+
+	/* The prelude closes the last group of its watchers. */
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, 0, NULL, 0.0, 0.0, &answer);
+	if (error != 0)
+		return error;
+	if (answer == VM_VALUE_TRUE)
+		*handled = 1;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
+ * Tells the window of a press (released 0) or a release on a node at a place
+ * of its viewport: what a press and a release outside close (a popover, a
+ * dialog closedby any) is closed.
+ */
+int
+bind_light_dismiss(
+	struct bind_window *window,
+	struct dom_node *target,
+	int released,
+	double client_x,
+	double client_y)
+{
+	vm_value answer;
+	unsigned needs;
+	int op;
+	int error;
+
+	/* A page with nothing to close pays no more than this. */
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_PRESS) == 0U)
+		return 0;
+
+	/* The prelude decides what the press or the release closes. */
+	op = 1;
+	if (released)
+		op = 2;
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, op, target, client_x, client_y, &answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is told. */
+	return 0;
 }
 
 /*
@@ -9405,7 +9732,8 @@ cleanup:
 }
 
 /*
- * cssAnimationControl(serial, operation, timeMs): controls a CSS animation or transition by serial.
+ * cssAnimationControl(target, serial, operation, timeMs): controls a CSS animation or transition by serial, in the
+ * document target is in now (the animation of an element moved to another document is found there, not here).
  * operation 0 returns current elapsed time in ms (or null if gone);
  * operations 1..5 (pause, play, set currentTime, finish, cancel) return 0 on success, -1 if not found, -2 if invalid state.
  */
@@ -9418,6 +9746,7 @@ prelude_css_animation_control(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_node *target;
 	uint32_t serial;
 	int32_t operation;
 	double time_ms;
@@ -9427,21 +9756,28 @@ prelude_css_animation_control(
 
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_int32(-1);
-	if (count < 2U)
+	if (count < 3U)
 		return 0;
-	status = vm_to_uint32(realm, args[0], &serial);
+	status = vm_to_uint32(realm, args[1], &serial);
 	if (status != 0)
 		return status;
-	status = vm_to_int32(realm, args[1], &operation);
+	status = vm_to_int32(realm, args[2], &operation);
 	if (status != 0)
 		return status;
 	time_ms = 0.0;
-	if (count >= 3U) {
-		status = vm_to_number(realm, args[2], &time_ms);
+	if (count >= 4U) {
+		status = vm_to_number(realm, args[3], &time_ms);
 		if (status != 0)
 			return status;
 	}
+
+	/* The animation is found in the document of its target, else in the caller's. */
+	target = bind_node_of(args[0]);
 	window = bind_window_of(realm);
+	if (target != NULL &&
+	    target->document != NULL &&
+	    target->document->view != NULL)
+		window = target->document->view;
 	if (window == NULL || window->host.css_animation_control == NULL || window->detached) {
 		if (operation == 0)
 			*result = VM_VALUE_NULL;
@@ -13489,9 +13825,10 @@ bind_follow_hyperlink(
 }
 
 /*
- * Submits a form the user activated in a window: fires submit at it (a
- * SubmitEvent with the submitter, NULL for none) and, unless a listener
- * cancels it, hands the form to the prelude, which navigates the window
+ * Submits a form the user activated in a window: checks its controls'
+ * constraints unless novalidate or the submitter's formnovalidate says not
+ * to, then fires submit at it (a SubmitEvent with the submitter, NULL for
+ * none) and, unless a control is invalid or a listener cancels it, hands the form to the prelude, which navigates the window
  * its target names.  user says the user started it.  *canceled says the
  * submission was canceled.
  */
@@ -13509,6 +13846,8 @@ bind_submit_form(
 	vm_value returned;
 	size_t mark;
 	size_t slot;
+	int valid;
+	int checks;
 	int status;
 
 	/* The window of the form's document, whose prelude submits it. */
@@ -13536,13 +13875,30 @@ bind_submit_form(
 		dom_form_set_user_validity(form);
 
 	/*
+	 * The constraints of the form's controls, unless novalidate or
+	 * formnovalidate skips them; an invalid control stops the submission.
+	 * The guard keeps a listener of invalid from submitting the form again.
+	 */
+	valid = 1;
+	checks = (window->sandbox & BIND_SANDBOX_FORMS) == 0U && window->validate_form != NULL;
+	if (form->firing_submission_events || form->constructing_entry_list)
+		checks = 0;
+	if (dom_attribute_ascii(form, "novalidate") != NULL || (submitter != NULL && dom_attribute_ascii(submitter, "formnovalidate") != NULL))
+		checks = 0;
+	if (checks) {
+		form->firing_submission_events = 1;
+		status = prelude_validate_submission(window, form, &valid);
+		form->firing_submission_events = 0;
+	}
+
+	/*
 	 * The submit event, which a listener may cancel.  A form in a sandbox that
 	 * allows no forms fires none: the submission says why it is refused, as
 	 * other browsers do.
 	 */
 	if ((window->sandbox & BIND_SANDBOX_FORMS) != 0U)
 		*canceled = 0;
-	else
+	else if (status == 0 && valid)
 		status = bind_submit_event(window, form, submitter, canceled);
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -13949,6 +14305,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlStepMismatch", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "controlDatetimePartial", 1, prelude_control_datetime_partial, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "controlDatetimePartial", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14024,6 +14384,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFormValidator", 1, prelude_set_validator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setFormValidator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
@@ -14141,7 +14505,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationSync", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
+		status = js_builtin_function(realm, "cssAnimationControl", 4, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -14480,6 +14844,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFullscreen", 2, prelude_set_fullscreen, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseHook", 1, prelude_set_close_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseNeeds", 1, prelude_set_close_needs, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseNeeds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
 	if (status == 0)

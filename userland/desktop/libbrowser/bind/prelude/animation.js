@@ -784,7 +784,7 @@
         cssAnimSyncIfNeeded(anim);
         if (!anim._cssPending) return;
         if (anim._serial !== 0 && typeof native.cssAnimationControl === 'function') {
-          live = native.cssAnimationControl(anim._serial, 0, 0);
+          live = native.cssAnimationControl(anim._cssTarget, anim._serial, 0, 0);
           if (live === null) {
             cssAnimSettleGone(anim);
             return;
@@ -864,7 +864,7 @@
       self._cssEndTimer = 0;
       if (self._cssState === 'idle' || self._cssState === 'finished') return;
       if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) { cssAnimSettleCancel(self); return; }
-      live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 0, 0) : null;
+      live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 0, 0) : null;
       total = cssAnimTotal(self);
       now = PERFORMANCE_NOW();
       if (live === null) {
@@ -897,7 +897,7 @@
       cssAnimClearTimer(self);
       if (self._cssState !== 'running') return;
       if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) return;
-      live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 0, 0) : null;
+      live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 0, 0) : null;
       if (live === null) return;
       self._cssCurrentTime = live;
       total = cssAnimTotal(self);
@@ -921,7 +921,7 @@
       cssAnimSyncIfNeeded(self);
       if (self._cssState === 'idle' || self._cssState === 'paused' || self._cssPending) return null;
       if (self._cssStartTime === null && self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
-        live = native.cssAnimationControl(self._serial, 0, 0);
+        live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
         if (live !== null && typeof live === 'number') {
           self._cssCurrentTime = live;
           self._cssStartTime = timelineNow() - live;
@@ -934,7 +934,7 @@
       cssAnimToldRun();
       if (v === null || v === undefined) {
         if (self._cssState === 'idle') return;
-        r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 6, 0) : 0;
+        r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 6, 0) : 0;
         if (r < 0) return;
         cssAnimClearTimer(self);
         if (self._cssState === 'finished') cssAnimLeaveFinished(self);
@@ -950,7 +950,7 @@
       v = +v;
       if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('startTime must be finite or null');
       ct = timelineNow() - v;
-      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 7, ct) : 0;
+      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 7, ct) : 0;
       if (r < 0) return;
       wasFinished = self._cssState === 'finished';
       total = cssAnimTotal(self);
@@ -972,7 +972,7 @@
       cssAnimToldRun();
       if (self._cssState === 'idle') return null;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
-        live = native.cssAnimationControl(self._serial, 0, 0);
+        live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
         if (live !== null && typeof live === 'number') {
           self._cssCurrentTime = live;
           return live;
@@ -989,7 +989,7 @@
       }
       v = +v;
       if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('currentTime must be finite');
-      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 3, v) : 0;
+      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 3, v) : 0;
       if (r < 0) return;
       self._cssCurrentTime = v;
       self._cssSyncRev = 0;
@@ -1024,12 +1024,12 @@
       cssAnimSyncIfNeeded(self, true);
       if (self._cssState === 'idle') return;
       if (self._cssState === 'paused') {
-        if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 1, 0);
+        if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 1, 0);
         self._cssSyncRev = 0;
         return;
       }
       cssAnimClearTimer(self);
-      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 1, 0) : 0;
+      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 1, 0) : 0;
       if (r < 0) return;
       self._cssSyncRev = 0;
       if (self._cssState === 'finished') cssAnimLeaveFinished(self);
@@ -1048,7 +1048,7 @@
       cssAnimSyncIfNeeded(self);
       if (self._cssState === 'running' && !self._cssPending) return;
       wasEnded = self._cssState === 'finished' || self._cssState === 'idle';
-      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 2, 0) : 0;
+      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 2, 0) : 0;
       if (r < 0) return;
       self._cssSyncRev = 0;
       if (wasEnded) {
@@ -1071,7 +1071,7 @@
       if (self._cssState === 'idle' || self._cssState === 'finished') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
-      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._serial, 4, 0) : 0;
+      r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 4, 0) : 0;
       if (r === -2) throw new SAFE_DOM_EXCEPTION('The animation has no end to finish at', 'InvalidStateError');
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
       total = cssAnimTotalFromTiming(t);
@@ -1099,7 +1099,7 @@
       if (self._cssState === 'idle') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
-      if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._serial, 5, 0);
+      if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 5, 0);
       if (self._cssPending) {
         self._cssPending = false;
         self._ready.reject(new SAFE_DOM_EXCEPTION('The animation was aborted', 'AbortError'));
@@ -1220,19 +1220,19 @@
         v = list[i];
         if (v._cssState === 'finished') {
           if (op === 'cancel' || op === 'gone') {
-            live = v._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(v._serial, 0, 0) : null;
+            live = v._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(v._cssTarget, v._serial, 0, 0) : null;
             if (live === null) cssAnimUnregister(v);
           }
           continue;
         }
         if (v._cssState === 'idle') continue;
         if (op === 'cancel') {
-          live = v._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(v._serial, 0, 0) : null;
+          live = v._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(v._cssTarget, v._serial, 0, 0) : null;
           if (live === null || !v._cssTarget || !NODE_IS_CONNECTED(v._cssTarget) || !cssAnimDisplayed(v._cssTarget)) cssAnimSettleCancel(v);
         } else if (op === 'end') {
           own = v._cssPseudo === null && v._cssKind === flag && (flag === 1 ? v._cssProp : v._cssName) === name;
           if (!own || v._cssState !== 'running') continue;
-          live = native.cssAnimationControl(v._serial, 0, 0);
+          live = native.cssAnimationControl(v._cssTarget, v._serial, 0, 0);
           if (live === null) live = v._cssLastLive + PERFORMANCE_NOW() - v._cssLastAt;
           total = cssAnimTotal(v);
           if (NUMBER_IS_FINITE(total) && live >= total - 35) cssAnimSettleFinish(v);
@@ -1343,7 +1343,7 @@
         obj = stale[i];
         cssAnimUnregister(obj);
         if (obj._cssState !== 'idle' && obj._cssState !== 'finished' &&
-            typeof native.cssAnimationControl === 'function' && native.cssAnimationControl(obj._serial, 0, 0) === null) {
+            typeof native.cssAnimationControl === 'function' && native.cssAnimationControl(obj._cssTarget, obj._serial, 0, 0) === null) {
           cssAnimSettleGone(obj);
         }
       }

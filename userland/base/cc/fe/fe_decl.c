@@ -5068,11 +5068,12 @@ check_alignas(
 /*
  * Checks that an object of automatic storage can have its alignment.
  *
- * The slots of the stack frames are laid out at 16 at most, so a request
- * above that, or a type that needs more, is refused (C17 6.7.5p3 and p4: an
- * object shall not be declared with an extended alignment the implementation
- * does not support for its storage duration).  requested is the strictest of
- * _Alignas and the aligned attributes of the declaration, 0 for none.
+ * Variable length arrays cannot be aligned beyond AUTOMATIC_ALIGN_LIMIT (16),
+ * while fixed-size automatic objects can be aligned up to ALIGNAS_LIMIT (4096)
+ * (C17 6.7.5p3 and p4: an object shall not be declared with an extended
+ * alignment the implementation does not support for its storage duration).
+ * requested is the strictest of _Alignas and the aligned attributes of the
+ * declaration, 0 for none.
  */
 static void
 check_automatic_alignment(
@@ -5082,14 +5083,33 @@ check_automatic_alignment(
 	const struct zc_loc *loc,
 	const char *name)
 {
+	const struct fe_type *current;
 	unsigned align;
+	int is_vla;
 
 	/* The strictest of the type's alignment and the request is the object's. */
 	align = fe_type_align(ctx, type);
 	if (requested > align)
 		align = requested;
 
-	if (align > AUTOMATIC_ALIGN_LIMIT)
+	/* A variable length array is allocated dynamically and stays capped at 16 bytes. */
+	is_vla = 0;
+	current = type;
+	while (current->kind == FE_TY_ARRAY) {
+		if (current->is_vla != 0) {
+			is_vla = 1;
+			break;
+		}
+		current = current->base;
+	}
+
+	if (is_vla != 0) {
+		if (align > AUTOMATIC_ALIGN_LIMIT)
+			zc_error(ctx->diag, loc, "requested alignment is not supported for the variable length array '%s'", name);
+		return;
+	}
+
+	if (align > ALIGNAS_LIMIT)
 		zc_error(ctx->diag, loc, "requested alignment is not supported for the automatic object '%s'", name);
 }
 

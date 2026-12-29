@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 /* The records of the list's fake devices are made by fake_device. */
+static void test_block_table_step3(void);
 
 /*
  * Makes a list of count all-zero records with no parent, as the header allows.
@@ -557,6 +558,96 @@ test_bad_input(void)
 }
 
 /*
+ * B6: step 3 fills EACCES records from a block table, including partitions
+ * and cached identities, while leaving non-EACCES records alone.
+ */
+static void
+test_block_table_step3(void)
+{
+	struct lsblk_list list;
+	struct system_block_info entries[3];
+	size_t order[3];
+	unsigned int depth[3];
+	int error;
+
+	/* Two EACCES records (whole disk and partition) plus one ENOENT record. */
+	list = fake_list(3);
+	fake_device(&list, 0, "nvme0n1", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	fake_device(&list, 1, "nvme0n1p1", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	fake_device(&list, 2, "sd0", LSBLK_KNOWN_NODE, LSBLK_TYPE_UNKNOWN, 0, 0, 0);
+	list.devices[0].refused = EACCES;
+	list.devices[1].refused = EACCES;
+	list.devices[2].refused = ENOENT;
+
+	memset(entries, 0, sizeof(entries));
+
+	entries[0].index = 0U;
+	entries[0].version = KERN_SYSTEM_BLOCK_VERSION;
+	entries[0].struct_size = sizeof(entries[0]);
+	entries[0].transport = DISK_STATS_KIND_NVME;
+	entries[0].info.version = KERN_BLOCK_VERSION;
+	entries[0].info.struct_size = sizeof(entries[0].info);
+	entries[0].info.device = 10U;
+	entries[0].info.sector_size = 512U;
+	entries[0].info.sector_count = 2000U;
+	snprintf(entries[0].info.name, sizeof(entries[0].info.name), "nvme0n1");
+
+	entries[1].index = 1U;
+	entries[1].version = KERN_SYSTEM_BLOCK_VERSION;
+	entries[1].struct_size = sizeof(entries[1]);
+	entries[1].transport = DISK_STATS_KIND_NVME;
+	entries[1].info.version = KERN_BLOCK_VERSION;
+	entries[1].info.struct_size = sizeof(entries[1].info);
+	entries[1].info.device = 11U;
+	entries[1].info.parent_device = 10U;
+	entries[1].info.flags = KERN_BLOCK_PARTITION;
+	entries[1].info.sector_size = 512U;
+	entries[1].info.sector_count = 1000U;
+	entries[1].info.parent_offset = 2048U;
+	snprintf(entries[1].info.name, sizeof(entries[1].info.name), "nvme0n1p1");
+	entries[1].identity_known = 1U;
+	entries[1].identity.flags = KERN_BLKID_TYPE | KERN_BLKID_UUID;
+	snprintf(entries[1].identity.type, sizeof(entries[1].identity.type), "ufs");
+	snprintf(entries[1].identity.uuid, sizeof(entries[1].identity.uuid), "abcd-1234");
+
+	/* An entry for sd0 must not touch a record whose refused is ENOENT. */
+	entries[2].index = 2U;
+	entries[2].version = KERN_SYSTEM_BLOCK_VERSION;
+	entries[2].struct_size = sizeof(entries[2]);
+	entries[2].info.version = KERN_BLOCK_VERSION;
+	entries[2].info.struct_size = sizeof(entries[2].info);
+	entries[2].info.device = 20U;
+	snprintf(entries[2].info.name, sizeof(entries[2].info.name), "sd0");
+
+	error = lsblk_attach_table(&list, entries, 3, LSBLK_WANT_IDENTITY);
+	CHECK_UNSIGNED(error, 0);
+	CHECK_UNSIGNED(list.devices[0].refused, 0);
+	CHECK((list.devices[0].known & LSBLK_KNOWN_GEOMETRY) != 0);
+	CHECK((list.devices[0].known & LSBLK_KNOWN_TRANSPORT) != 0);
+	CHECK_STRING(list.devices[0].transport, "nvme");
+	CHECK((list.devices[0].known & LSBLK_KNOWN_IDENTITY) == 0);
+
+	CHECK_UNSIGNED(list.devices[1].refused, 0);
+	CHECK((list.devices[1].known & LSBLK_KNOWN_GEOMETRY) != 0);
+	CHECK_UNSIGNED(list.devices[1].type, LSBLK_TYPE_PART);
+	CHECK_STRING(list.devices[1].transport, "nvme");
+	CHECK((list.devices[1].known & LSBLK_KNOWN_IDENTITY) != 0);
+	CHECK_STRING(list.devices[1].identity.uuid, "abcd-1234");
+
+	CHECK_UNSIGNED(list.devices[2].refused, ENOENT);
+	CHECK((list.devices[2].known & LSBLK_KNOWN_GEOMETRY) == 0);
+
+	/* Linking and ordering then place nvme0n1p1 under nvme0n1. */
+	CHECK_UNSIGNED(lsblk_link(&list), 0);
+	CHECK_UNSIGNED(list.devices[1].parent, 0);
+	CHECK_UNSIGNED(lsblk_order(&list, order, depth), 0);
+	CHECK_UNSIGNED(depth[0], 0);
+	CHECK_UNSIGNED(depth[1], 1);
+
+	lsblk_list_free(&list);
+}
+
+/*
  * Runs every group of checks.
  */
 int
@@ -576,6 +667,7 @@ main(
 	test_name_compare();
 	test_system_steps(argv[1]);
 	test_bad_input();
+	test_block_table_step3();
 
 	/* Reports. */
 	return check_finish("lsblk");

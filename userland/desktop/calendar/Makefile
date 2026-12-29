@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
+include $(REPO_ROOT)/userland/desktop/calendar/core/sources.mk
 
 # Calendar: Keiland's calendar -- the months, a week or a day with the
 # events of four calendars (kept as iCalendar files under
@@ -20,6 +21,7 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/scene.c \
 	userland/desktop/calendar/render3d.c \
 	userland/desktop/panes/panes.c \
-	userland/desktop/panes/panes-keep.c
+	userland/desktop/panes/panes-keep.c \
+	$(CALENDAR_CORE_SOURCES)
 
 $(eval $(call USERLAND_PACKAGE,calendar,calendar - Calendar,x86_64,n,basic,$(CALENDAR_SOURCES),y,desktop,desktop/calendar,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))

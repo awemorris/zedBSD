@@ -459,6 +459,102 @@ ce_ics_split(
 	return 0;
 }
 
+/*
+ * Gives the component of a group's master, in a file that still holds the
+ * group (ESTALE when it does not).
+ */
+int
+ce_ics_master(
+	struct ce_ics *ics,
+	const struct ce_group *group,
+	struct ce_part **part)
+{
+	struct ce_group **groups;
+	struct ce_group *current;
+	struct ce_part **parts;
+	size_t count;
+	size_t part_count;
+	int error;
+
+	if (ics == NULL || group == NULL || group->master == NULL || part == NULL)
+		return EINVAL;
+	error = ce_current_find(ics, group, &groups, &count, &current);
+	if (error != 0)
+		return error;
+	error = ce_parts_collect(ics, &parts, &part_count);
+	if (error == 0) {
+		*part = parts[current->master->source - 1];
+		free(parts);
+	}
+	ce_groups_free(groups, count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the component. */
+	return 0;
+}
+
+/*
+ * Tells whether a file holds something beside a group's components and time
+ * zones.
+ */
+int
+ce_ics_foreign(
+	struct ce_ics *ics,
+	const struct ce_group *group)
+{
+	struct ce_part *calendar;
+	struct ce_part *part;
+	const char *uid;
+	const char *other;
+	const char *name;
+	const char *kind;
+	unsigned own;
+
+	if (ics == NULL || group == NULL || group->master == NULL)
+		return 0;
+	uid = group->master->uid == NULL ? "" : group->master->uid;
+	kind = group->memo != 0 ? "VJOURNAL" : "VEVENT";
+	calendar = ce_calendar_of(ics);
+	own = 0;
+	for (part = ce_part_next(calendar, NULL, NULL); part != NULL; part = ce_part_next(calendar, NULL, part)) {
+		name = ce_part_name(part);
+		if (strcmp(name, "VTIMEZONE") == 0)
+			continue;
+		if (strcmp(name, kind) != 0)
+			return 1;
+		other = ce_first_value(part, "UID");
+		if (uid[0] != '\0') {
+			if (other == NULL || strcmp(other, uid) != 0)
+				return 1;
+		} else if (own != 0) {
+			return 1;
+		}
+		own++;
+	}
+
+	return 0;
+}
+
+/* Tells whether a file holds nothing but time zones. */
+int
+ce_ics_empty(
+	struct ce_ics *ics)
+{
+	struct ce_part *calendar;
+	struct ce_part *part;
+
+	if (ics == NULL)
+		return 0;
+	calendar = ce_calendar_of(ics);
+	for (part = ce_part_next(calendar, NULL, NULL); part != NULL; part = ce_part_next(calendar, NULL, part)) {
+		if (strcmp(ce_part_name(part), "VTIMEZONE") != 0)
+			return 0;
+	}
+
+	return 1;
+}
+
 /* Lists the events and memos of a file in order. */
 static int
 ce_parts_collect(
@@ -1156,6 +1252,7 @@ ce_event_read(
 	} else {
 		value = ce_first_value(part, "DURATION");
 		if (value != NULL) {
+			event->marks |= CE_LENGTH_DURATION;
 			error = ce_duration_parse(value, &days, &seconds);
 			if (error != 0) {
 				event->marks |= CE_END_UNREAD;

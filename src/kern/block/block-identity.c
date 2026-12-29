@@ -79,6 +79,39 @@ block_identity_get(
 }
 
 /*
+ * Returns the cached identity of a disk without issuing disk I/O.
+ *
+ * Returns ENOENT when no current cached identity is present.
+ */
+int
+block_identity_get_cached(
+	struct disk *disk,
+	struct block_identity *identity)
+{
+	int content_error;
+	int cached;
+
+	/* Rejects a missing disk or result. */
+	if (disk == NULL || identity == NULL)
+		return EINVAL;
+
+	/* Serves only an identity composed since the device was last written. */
+	cached = identity_load_cached(disk, identity, &content_error);
+	if (!cached)
+		return ENOENT;
+
+	/* Rejects a cached record that carries no usable identity fields. */
+	if (identity->flags == 0U) {
+		if (content_error != 0)
+			return content_error;
+		return ENOENT;
+	}
+
+	/* Succeeded: the cached identity is current. */
+	return 0;
+}
+
+/*
  * Resolves a device selector to a referenced disk.
  *
  * A plain name looks up the disk directly.  A UUID=, LABEL=, PARTUUID=, or

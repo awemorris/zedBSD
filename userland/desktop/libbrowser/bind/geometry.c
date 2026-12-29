@@ -1808,8 +1808,10 @@ geometry_measure(
 	double scroll_x;
 	double scroll_y;
 	double value;
+	unsigned axes;
 	int found;
 	int root;
+	int size;
 	int sized;
 	int status;
 
@@ -1820,7 +1822,22 @@ geometry_measure(
 		return status;
 	root = geometry_is_root(window, element);
 	sized = part == GEOMETRY_SCROLL_WIDTH || part == GEOMETRY_SCROLL_HEIGHT;
-	if (sized && !root)
+
+	/* A size that tells nothing of where the box is may be asked of the host alone (the root's client area needs no box). */
+	size = 0;
+	if (part == GEOMETRY_CLIENT_WIDTH || part == GEOMETRY_CLIENT_HEIGHT || part == GEOMETRY_OFFSET_WIDTH || part == GEOMETRY_OFFSET_HEIGHT)
+		size = window->host.node_size != NULL;
+	axes = 0U;
+	if (part == GEOMETRY_OFFSET_WIDTH || (part == GEOMETRY_CLIENT_WIDTH && !root))
+		axes = BIND_SIZE_WIDTH;
+	else if (part == GEOMETRY_OFFSET_HEIGHT || (part == GEOMETRY_CLIENT_HEIGHT && !root))
+		axes = BIND_SIZE_HEIGHT;
+	if (size) {
+		memset(&box, 0, sizeof(box));
+		found = window->host.node_size(window->host.context, &element->node, axes, &box);
+		if (!found)
+			memset(&box, 0, sizeof(box));
+	} else if (sized && !root)
 		found = geometry_scroll_box(window, element, &box);
 	else
 		found = geometry_box(window, element, &box);

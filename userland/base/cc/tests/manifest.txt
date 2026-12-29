@@ -82,6 +82,7 @@ i386/i386_pair.c
 i386/i386_reloc.c
 i386/i386_x87.c
 ir/ir.h
+ir/ir_align.c
 ir/ir_asm.c
 ir/ir_core.c
 ir/ir_divide.c
@@ -547,6 +548,7 @@ tests/unit/test_i386_link.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_inline_chain.c
 tests/unit/test_interp_omp.c
+tests/unit/test_ir_align.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_divide.c
 tests/unit/test_ir_rotate.c

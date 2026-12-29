@@ -1,0 +1,61 @@
+.TH LSLOCKS 1
+.SH NAME
+lslocks \- list local system locks
+.SH SYNOPSIS
+\fBlslocks\fR [\fB\-b\fR] [\fB\-J\fR | \fB\-P\fR | \fB\-r\fR] [\fB\-l\fR] [\fB\-n\fR] [\fB\-o\fR \fILIST\fR] [\fB\-O\fR] [\fB\-p\fR \fIPID\fR] [\fB\-u\fR] [\fB\-h\fR]
+.SH DESCRIPTION
+List active advisory file locks held by processes. Only processes whose effective user ID matches the caller, or all processes when run by the super\-user, can be inspected.
+.PP
+Locks sharing an open file description across forked processes (\fBOFDLCK\fR and \fBFLOCK\fR) are coalesced into one row whose \fBPID\fR is the lowest holder process ID and whose \fBHOLDERS\fR column lists every holder process ID. An \fBEND\fR offset extending to end\-of\-file is displayed as \fB0\fR.
+.PP
+The default output columns are \fBCOMMAND\fR, \fBPID\fR, \fBTYPE\fR, \fBSIZE\fR, \fBMODE\fR, \fBM\fR, \fBSTART\fR, \fBEND\fR, and \fBPATH\fR. Additional columns (\fBHOLDERS\fR, \fBINODE\fR, and \fBDEV\fR) may be selected with \fB\-o\fR or \fB\-O\fR.
+.SH OPTIONS
+.TP
+\fB\-b\fR, \fB\-\-bytes\fR
+Write \fBSIZE\fR in bytes instead of human\-readable units.
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Write JSON output. The top\-level array is named \fBlocks\fR.
+.TP
+\fB\-l\fR, \fB\-\-list\-columns\fR
+List all supported output columns with their descriptions and exit.
+.TP
+\fB\-n\fR, \fB\-\-noheadings\fR
+Do not print the header line.
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fILIST\fR
+Select the comma\-separated columns to display. A list starting with \fB+\fR appends to the default or previously selected columns.
+.TP
+\fB\-O\fR, \fB\-\-output\-all\fR
+Select all supported columns.
+.TP
+\fB\-P\fR, \fB\-\-pairs\fR
+Write output as \fBKEY="value"\fR pairs.
+.TP
+\fB\-p\fR, \fB\-\-pid\fR \fIPID\fR
+Inspect only locks held through the comma\-separated process IDs in \fIPID\fR.
+.TP
+\fB\-r\fR, \fB\-\-raw\fR
+Write raw space\-separated output with special characters escaped.
+.TP
+\fB\-u\fR, \fB\-\-notruncate\fR
+Do not truncate text in columns (text is never truncated by default).
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Write usage information and supported columns, then exit.
+.SH FILES
+.TP
+\fB/dev/system\fR
+Queried for the process list and each process's held record locks.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+Invalid option or column name, collection limit exceeded, or I/O error.
+.SH SEE ALSO
+.BR lsfd (1),
+.BR lsof (1),
+.BR flock (2),
+.BR fcntl (2)

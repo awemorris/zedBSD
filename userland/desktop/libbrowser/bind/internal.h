@@ -692,6 +692,8 @@ struct bind_window {
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
 	struct vm_cell *submit_form;
+	/* The prelude's function that checks a form's constraints before a submission, and reports them (NULL until the prelude sets it; traced). */
+	struct vm_cell *validate_form;
 	/* What a link or a form of another window sends with the one navigation it makes this window do (NULL: none; traced). */
 	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
@@ -820,6 +822,12 @@ struct bind_window {
 	struct vm_cell *viewport_hook;
 	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
 	struct vm_cell *fullscreen_hook;
+	/*
+	 * The prelude's function of close requests and light dismiss (NULL until the prelude sets it, traced), and what it has
+	 * now to close (BIND_CLOSE_*): the engine calls the function only for what it says.
+	 */
+	struct vm_cell *close_hook;
+	unsigned close_needs;
 	/* The prelude's function that fires the clipboard's events (NULL until the prelude sets it). */
 	struct vm_cell *clipboard_hook;
 	/* The Range object the document's selection holds (NULL when it is empty), and whether its focus is the start. */

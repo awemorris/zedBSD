@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks on the Linux host the fields of date and time inputs: the box they take, the keys that type, step, empty and
 # move between them, Tab among them, a press on one, the value and the input and change events that follow, the reset
-# and a script's value, and the fields in Japanese order.  The sizes are checked by what the indicator and two more
+# and a script's value, the fields in Japanese order, and the validity of a date filled in part.  The sizes are checked by what the indicator and two more
 # digits of a year add, and the values by the calendar.
 # Last line: browser-date-input-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-date-input-host-test.sh [WORK_DIR]
@@ -121,6 +121,21 @@ expect("the Japanese order", values(lines, "change a")[-1:], ["2026-01-15"])
 # A time with a meridiem: 2, 05 and p are 14:05.
 lines = run('<input type=time id=a>', '$("a").focus()', ["0", "2", "0", "5", "p"])
 expect("a time", values(lines, "change a")[-1:], ["14:05"])
+
+# A date filled in part is bad input, and a required one missing too: it is not submitted, and :user-invalid waits.
+watch = ('function V(){var v=$("a").validity;L("v "+v.badInput+" "+v.valueMissing+" "+$("a").matches(":invalid")+" "+'
+         '$("a").matches(":user-invalid"))}document.addEventListener("keyup",V);$("a").focus()')
+lines = run('<input type=date id=a required>', watch, ["1", "2"])
+expect("a part of a date", values(lines, "v")[-1:], ["true true true false"])
+lines = run('<input type=date id=a>', watch, ["0", "2", "3", "1"])
+expect("a day past its month before the year", [events(lines), values(lines, "v")[-1:]], [[], ["true false true false"]])
+lines = run('<input type=date id=a><input type=date id=b>', watch, ["1", "Tab", "Tab", "Tab"])
+expect("a part left behind", values(lines, "v")[-1:], ["true false true false"])
+lines = run('<input type=date id=a required>',
+            '$("a").oninvalid=function(){L("invalid")};$("a").focus();document.addEventListener("keyup",function(){'
+            'L("ok "+$("a").checkValidity()+" "+$("a").validationMessage)})', ["1"])
+expect("the message of a part", lines,
+       ["invalid", "ok false Please enter a valid value. The field is incomplete or has an invalid date."])
 
 print("browser-date-input-host-test: " + ("PASS" if failures == 0 else "FAIL"))
 sys.exit(1 if failures else 0)

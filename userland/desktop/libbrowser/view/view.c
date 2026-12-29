@@ -6666,6 +6666,7 @@ view_route_pointer(
 	uint32_t contact)
 {
 	struct page_pointer pointer;
+	struct page_pointer away;
 	struct view_frames *frames;
 	uint64_t frame;
 	int order;
@@ -6684,6 +6685,14 @@ view_route_pointer(
 		view->press_frame = frame;
 	} else {
 		frame = view_route_at(view, 0, x, y, &pointer);
+	}
+
+	/* A press that goes elsewhere closes the picker the frame that has the keys may have open. */
+	order = strcmp(type, "mousedown");
+	if (order == 0 && view->front != NULL && view->owner_frame != 0 && view->owner_frame != frame) {
+		memset(&away, 0, sizeof(away));
+		frames = view_front_frames(view->front);
+		(void)view_remotes_pointer(view_frames_remotes(frames), view->owner_frame, "pickerclose", &away);
 	}
 
 	/* The mouse that goes elsewhere leaves the frame it was over. */
@@ -13912,6 +13921,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_media_key(view->page, key, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* Escape closes a popover, a dialog or a CloseWatcher before it stops the load. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_close_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

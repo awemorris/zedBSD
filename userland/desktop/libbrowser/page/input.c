@@ -3889,6 +3889,54 @@ input_radio_next(
 }
 
 /*
+ * A close request: Escape, with no Ctrl, Alt or Meta, closes what the focused
+ * document's window has to close (a popover, a dialog, a CloseWatcher) rather
+ * than doing its other actions.  *handled says whether there was something,
+ * even when a listener kept it open.  A composition of an input method keeps
+ * the key.
+ */
+int
+page_close_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_document *document;
+	struct dom_element *focused;
+	struct bind_window *window;
+	int differs;
+	int error;
+
+	/* Only a plain Escape asks. */
+	*handled = 0;
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+	differs = strcmp(key, "Escape");
+	if (differs != 0)
+		return 0;
+
+	/* Escape ends what an input method composes, not what is open. */
+	focused = input_focused(page);
+	if (focused != NULL && focused->control != NULL && focused->control->composing)
+		return 0;
+	if (page->editing.composing)
+		return 0;
+
+	/* The window of the document that has the focus answers. */
+	document = input_focus_document(page);
+	window = page_input_window(page, &document->node);
+	if (window == NULL)
+		return 0;
+	error = bind_close_request(window, handled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
  * What a key does to the radio button that has the focus: the arrows move the focus to the group's next or previous
  * button, round its ends (Left and Right turn about in right-to-left text), and click it.  A key with Ctrl, Alt or
  * Meta is left to the program.  *handled says whether the key was the button's: not when the group has no other one to
