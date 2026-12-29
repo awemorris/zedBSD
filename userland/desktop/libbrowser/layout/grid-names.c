@@ -35,6 +35,7 @@ static int grid_names_has(const struct css_style *style, int columns, int line, 
 static int grid_names_template_has(const struct css_line_names *names, int tracks, const struct css_track_repeat *repeat, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_range(const struct css_line_names *names, int first, int last, const struct vm_string *name, const char *suffix);
 static int grid_names_area_edge(const struct css_grid_areas *areas, int columns, int line, const struct vm_string *name, const char *suffix);
+static int grid_names_outer_area_edge(const struct css_grid_area_edge *edges, int count, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_equal(const struct vm_string *atom, const struct vm_string *base, const char *suffix);
 static int grid_names_edge(const struct vm_string *name, const char *suffix, const struct vm_string *area, const char *edge);
 static int grid_names_find(const struct css_style *style, int columns, const struct vm_string *name, const char *suffix, int count);
@@ -561,8 +562,11 @@ grid_names_has(
 	if (same)
 		return 1;
 
-	/* A subgrid has the implicit names of the areas of the grid it sits in, on the lines it shares. */
-	same = grid_names_area_edge(style->outer_areas, columns, line + (columns ? style->outer_area_columns : style->outer_area_rows), name, suffix);
+	/* A subgrid has the implicit names of ancestor areas on the lines it shares. */
+	if (columns)
+		same = grid_names_outer_area_edge(style->column_outer_areas, style->column_outer_area_count, line, name, suffix);
+	else
+		same = grid_names_outer_area_edge(style->row_outer_areas, style->row_outer_area_count, line, name, suffix);
 	if (same)
 		return 1;
 
@@ -709,6 +713,40 @@ grid_names_area_edge(
 	}
 
 	/* No area has the line on its edge with that name. */
+	return 0;
+}
+
+/* Tells whether a line is an inherited area's NAME-start or NAME-end line in a subgrid. */
+static int
+grid_names_outer_area_edge(
+	const struct css_grid_area_edge *edges,
+	int count,
+	int line,
+	const struct vm_string *name,
+	const char *suffix)
+{
+	int index;
+	int same;
+
+	/* No inherited areas, no implicit edge names. */
+	if (edges == NULL || count <= 0)
+		return 0;
+
+	/* Checks each inherited area's clamped start and end lines. */
+	for (index = 0; index < count; index++) {
+		if (line == edges[index].start) {
+			same = grid_names_edge(name, suffix, edges[index].name, "-start");
+			if (same)
+				return 1;
+		}
+		if (line == edges[index].end) {
+			same = grid_names_edge(name, suffix, edges[index].name, "-end");
+			if (same)
+				return 1;
+		}
+	}
+
+	/* No inherited area places that name on this line. */
 	return 0;
 }
 

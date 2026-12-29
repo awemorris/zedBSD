@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks -webkit-cross-fade(): read and computed, and drawn as the two pictures mixed, at a size between theirs, in a
-# background, a mask, content and a list-style-image.
+# background, a mask, content and a list-style-image; its URLs are taken from the sheet's place, or the page's in a style
+# attribute.
 # Last line: browser-cross-fade-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-cross-fade-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -33,8 +34,12 @@ png('opaque.png', 10, 10, (0, 0, 0, 255))
 png('clear.png', 10, 10, (0, 0, 0, 0))
 PY
 
+mkdir -p "$work/sheet"
+echo '#linked{height:20px;background:-webkit-cross-fade(url(../red.png), url("../green.png"), 0.5) no-repeat, url(../red.png) 100px 0 no-repeat}' > "$work/sheet/sheet.css"
+
 cat > "$work/page.html" <<'PAGE'
 <!DOCTYPE html><meta charset="utf-8"><title>cross-fade</title>
+<link rel="stylesheet" href="sheet/sheet.css">
 <style>
 body{margin:0;font:20px/20px monospace;background:#fff}
 div{height:30px}
@@ -47,9 +52,13 @@ div{height:30px}
 <div style="height:30px"><div id="mask"></div></div>
 <div id="content"></div>
 <ul id="item"><li>ab</li></ul>
+<div id="linked"></div>
+<div id="attribute" style="background-image:-webkit-cross-fade(url(red.png), url(#x), 0.25)"></div>
 <script>
 window.onload = () => {
 	console.log('CF computed ' + getComputedStyle(document.getElementById('background')).backgroundImage);
+	console.log('CF linked ' + getComputedStyle(document.getElementById('linked')).backgroundImage);
+	console.log('CF attribute ' + getComputedStyle(document.getElementById('attribute')).backgroundImage);
 	console.log('CF supports ' + ['-webkit-cross-fade(url(a.png), url(b.png), 25%)', '-webkit-cross-fade(url(a.png), url(b.png))',
 		'-webkit-cross-fade(url(a.png), url(b.png), 1, 2)', '-webkit-cross-fade(url(a.png), red, 0.5)'].map(v => CSS.supports('background-image', v)).join(' '));
 };
@@ -57,9 +66,12 @@ window.onload = () => {
 PAGE
 
 timeout 60 "$browser" --run --settle-ms=600 --width=300 --height=200 "$work/page.html" > "$work/out" 2>&1
-grep -o 'CF .*' "$work/out" > "$work/actual"
+place=$(cd "$work" && pwd)
+grep -o 'CF .*' "$work/out" | sed "s|file://$place/|DIR/|g" > "$work/actual"
 cat > "$work/expected" <<'EXPECTED'
-CF computed -webkit-cross-fade(url("red.png"), url("green.png"), 0.5)
+CF computed -webkit-cross-fade(url("DIR/red.png"), url("DIR/green.png"), 0.5)
+CF linked -webkit-cross-fade(url("DIR/red.png"), url("DIR/green.png"), 0.5), url("DIR/red.png")
+CF attribute -webkit-cross-fade(url("DIR/red.png"), url("#x"), 0.25)
 CF supports true false false false
 EXPECTED
 failed=0
@@ -80,6 +92,7 @@ checks = [
     ('mask', (5, 35), (128, 128, 128)),
     ('content', (7, 72), (128, 128, 0)),
     ('marker', (20, 100), (128, 128, 0)),
+    ('linked', (7, 117), (128, 128, 0)),
 ]
 failed = 0
 for name, point, want in checks:

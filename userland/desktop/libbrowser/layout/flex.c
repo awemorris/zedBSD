@@ -5079,6 +5079,13 @@ flex_lay_sized(
 			own->width.offset = 0;
 		}
 
+		/*
+		 * An item stretched across takes its width from the container and not from its height through a ratio.
+		 * A width being measured counts the ratio's.
+		 */
+		if (align == CSS_ALIGN_STRETCH && own->width.unit == CSS_UNIT_AUTO && !child->replaced && !layout_measures_widths(tree))
+			own->aspect_ratio = 0.0f;
+
 		/* Its auto margins across are shared out when the line places it, not by the width it was laid out in. */
 		child->own_limits = measured && child->replaced;
 		error = flex_item_layout(tree, child, 0, box->width, 1, &final);
