@@ -509,16 +509,12 @@ js_constant_key(
 	const uint16_t *text,
 	size_t length)
 {
-	struct vm_string *string;
 	vm_value key;
 	uint32_t number;
 	int error;
 
-	/* The name as a string, then as a key. */
-	string = vm_string_from_units(fc->compiler->realm->heap, text, length);
-	if (string == NULL)
-		js_compile_out_of_memory(fc->compiler);
-	error = vm_key_from_string(fc->compiler->realm->heap, string, &key);
+	/* The name as a key: most names are atoms already, which takes no cell. */
+	error = vm_key_from_units(fc->compiler->realm->heap, text, length, &key);
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 
