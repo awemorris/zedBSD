@@ -101,7 +101,13 @@ static int wait_count(const struct world *world, const char *id, const char *pre
 static void item_prefix(const char *folder_id, char *prefix, size_t room);
 static void add_message(struct text *text, int *first, const char *folder, const char *id, int age);
 static char *mailbox_data(unsigned inbox, unsigned sent, unsigned projects);
+static void server_put(const char *folder, const char *id);
+static void send_front(struct world *world, const char *folder_id);
+static void send_sync(struct world *world, const char *id);
+static int front_until(struct world *world, const char *folder_id, const char *prefix, size_t count, int timeout_ms);
 static void test_first_fill(void);
+static void test_front_folder(void);
+static void test_quiet_round(void);
 
 static const char *const account_a =
 	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n";
@@ -129,6 +135,8 @@ main(
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
 	test_first_fill();
+	test_front_folder();
+	test_quiet_round();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -166,6 +174,145 @@ test_first_fill(void)
 
 	world_end(&world);
 	printf("D1 done\n");
+}
+
+/* A folder of the user's is read while a window looks at it, and for a week after. */
+static void
+test_front_folder(void)
+{
+	struct world world;
+	char projects[MB_KEY_ROOM];
+	char stream[MB_STREAM_ROOM];
+	char key[64];
+	char value[128];
+	char *data;
+
+	item_prefix("F-PROJ", projects, sizeof(projects));
+	data = mailbox_data(10U, 3U, 5U);
+	world_start(&world, binary_short, account_a, data);
+	free(data);
+
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(db_count(&world, ID_A, projects) == 0U);
+	CHECK(front_until(&world, "F-PROJ", projects, 5U, 10000));
+	CHECK(mb_stream("F-PROJ", stream) == 0);
+	(void)snprintf(key, sizeof(key), "k/opened/%s", stream);
+	CHECK(db_text(&world, ID_A, key, value, sizeof(value)));
+	CHECK(strstr(value, "\"at\":") != NULL);
+
+	/* The window looks away: it is read again when its time comes. */
+	server_put("F-PROJ", "PR-LATE");
+	CHECK(wait_count(&world, ID_A, projects, 6U, 15000));
+
+	/* The same after a new start. */
+	CHECK(world_stop_daemon(&world, SIGTERM) >= 0);
+	server_put("F-PROJ", "PR-LATER");
+	world_daemon(&world);
+	CHECK(wait_count(&world, ID_A, projects, 7U, 20000));
+
+	world_end(&world);
+	printf("D2 done\n");
+}
+
+/* A new message is in the table at once; a round without changes asks for one delta. */
+static void
+test_quiet_round(void)
+{
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char *data;
+	int64_t end;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	data = mailbox_data(10U, 3U, 0U);
+	world_start(&world, binary_long, account_a, data);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_A, inbox, 10U, 10000));
+
+	server_put("F-INBOX", "IN-NEW");
+	send_sync(&world, ID_A);
+	CHECK(wait_count(&world, ID_A, inbox, 11U, 1000));
+
+	/* After a round of the timer, nothing else is due: a SYNC asks for the inbox's changes alone. */
+	sleep_ms(300);
+	server_reset();
+	end = mono_ms() + 10000;
+	while (server_requests("delta") < 1 && mono_ms() < end)
+		sleep_ms(20);
+	sleep_ms(300);
+	server_reset();
+	send_sync(&world, ID_A);
+	sleep_ms(1000);
+	CHECK(server_requests("GET ") == 1);
+	CHECK(server_requests("/F-INBOX/messages/delta") == 1);
+
+	world_end(&world);
+	printf("D3 done\n");
+}
+
+/* A new message of the fake, received now. */
+static void
+server_put(
+	const char *folder,
+	const char *id)
+{
+	struct text text;
+
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"op\":\"msg_put\",\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"SECRET_SUBJECT_91 %s\","
+		"\"from\":[\"Writer\",\"secret93@example.com\"],\"date\":%lld,\"mid\":\"<%s@example.com>\"}",
+		id, folder, id, (long long)time(NULL), id);
+	server_change(text.bytes);
+	free(text.bytes);
+}
+
+/* Tells the daemon a window looks at the folder. */
+static void
+send_front(
+	struct world *world,
+	const char *folder_id)
+{
+	char stream[MB_STREAM_ROOM];
+	char json[96];
+	uint32_t request;
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\",\"stream\":\"%s\"}", stream);
+	(void)ol_watch_send(world->watch, 0U, OL_OP_FRONT, json, &request);
+}
+
+static void
+send_sync(
+	struct world *world,
+	const char *id)
+{
+	char json[96];
+	uint32_t request;
+
+	(void)snprintf(json, sizeof(json), "{\"account\":\"%s\"}", id);
+	(void)ol_watch_send(world->watch, 0U, OL_OP_SYNC, json, &request);
+}
+
+/* Keeps the folder in front until the table has count items of it. */
+static int
+front_until(
+	struct world *world,
+	const char *folder_id,
+	const char *prefix,
+	size_t count,
+	int timeout_ms)
+{
+	int64_t end;
+
+	end = mono_ms() + timeout_ms;
+	while (mono_ms() < end) {
+		send_front(world, folder_id);
+		if (db_count(world, ID_A, prefix) == count)
+			return 1;
+		sleep_ms(100);
+	}
+	return 0;
 }
 
 static void
@@ -443,6 +590,7 @@ world_daemon(
 	struct world *world)
 {
 	char base[64];
+	char host[64];
 	pid_t pid;
 	int fd;
 
@@ -452,7 +600,8 @@ world_daemon(
 		(void)setenv("HOME", world->home, 1);
 		(void)setenv("KL_ACCOUNTD_SOCKET", world->acct_sock, 1);
 		(void)setenv("MAIL_TEST_BASE", base, 1);
-		(void)setenv("MAIL_TEST_HOST", "127.0.0.1", 1);
+		(void)snprintf(host, sizeof(host), "127.0.0.1:%u", service_port);
+		(void)setenv("MAIL_TEST_HOST", host, 1);
 		(void)setenv("MAIL_TEST_CA", ca_file, 1);
 		(void)unsetenv("WAYLAND_DISPLAY");
 		(void)unsetenv("WAYLAND_SOCKET");
