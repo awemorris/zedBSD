@@ -61,6 +61,7 @@ spread_iterator_cast(
 }
 
 static void spread_iterator_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static int spread_call(const struct vm_cover *cover, const char *name, struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 static int spread_length(struct vm_realm *realm, vm_value source, uint32_t *length);
 static int spread_iterable(vm_value value);
 static int spread_is_builtin(struct vm_realm *realm, vm_value value, vm_value method);
@@ -922,10 +923,12 @@ cleanup:
 
 /*
  * Calls a function (or, with construct, constructs with it as new.target)
- * with the elements of an array as the arguments: a call with a spread.
+ * with the elements of an array as the arguments: a call with a spread.  The
+ * engine's own instructions call it, which hold no cell the collector does
+ * not know, so that the call is not counted (vm_function_call_engine).
  */
 int
-vm_call_array(
+vm_call_array_engine(
 	struct vm_realm *realm,
 	vm_value function,
 	vm_value this_value,
@@ -935,19 +938,42 @@ vm_call_array(
 {
 	int status;
 
-	/* The caller says nothing of what it holds. */
-	status = vm_call_array_from(VM_COVER_NONE, __func__, realm, function, this_value, array, construct, result);
+	/* The arguments are pinned here while the call runs. */
+	status = spread_call(NULL, NULL, realm, function, this_value, array, construct, result);
 	return status;
 }
 
 /*
- * Calls a function with the elements of an array as vm_call_array does, for C
- * code with a cover or none (vm/gc.h); name is the function that calls.  A
- * getter of the array's own runs without the cover.
+ * Calls a function with the elements of an array as vm_call_array_engine
+ * does, for C code with a cover or none (vm/gc.h); name is the function that
+ * calls.
  */
 int
 vm_call_array_from(
 	struct vm_cover cover,
+	const char *name,
+	struct vm_realm *realm,
+	vm_value function,
+	vm_value this_value,
+	vm_value array,
+	int construct,
+	vm_value *result)
+{
+	int status;
+
+	/* The call is counted by the cover. */
+	status = spread_call(&cover, name, realm, function, this_value, array, construct, result);
+	return status;
+}
+
+/*
+ * Calls a function, or constructs, with the elements of an array: counted by
+ * the cover and the name of the function that calls, or not counted when
+ * cover is NULL.  A getter of the array's own runs without the cover.
+ */
+static int
+spread_call(
+	const struct vm_cover *cover,
 	const char *name,
 	struct vm_realm *realm,
 	vm_value function,
@@ -1035,11 +1061,14 @@ vm_call_array_from(
 	}
 
 	/* The call, or the construction, with the function, its receiver and the list itself pinned. */
-	if (construct) {
-		status = vm_function_construct_from(cover, name, realm, &function, args, count, &function, result);
-	} else {
-		status = vm_function_call_from(cover, name, realm, &function, &this_value, args, count, result);
-	}
+	if (construct && cover != NULL)
+		status = vm_function_construct_from(*cover, name, realm, &function, args, count, &function, result);
+	else if (construct)
+		status = vm_function_construct_engine(realm, &function, args, count, &function, result);
+	else if (cover != NULL)
+		status = vm_function_call_from(*cover, name, realm, &function, &this_value, args, count, result);
+	else
+		status = vm_function_call_engine(realm, &function, &this_value, args, count, result);
 
 	/* Release the direct inputs and every argument on all outcomes. */
 cleanup:

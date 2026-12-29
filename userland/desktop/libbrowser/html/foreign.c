@@ -294,7 +294,7 @@ tb_foreign_content(
 	if (token->type == HTML_TOKEN_END_TAG && token->tag == DOM_TAG_SCRIPT &&
 	    current != NULL && current->ns == DOM_NS_SVG && current->tag == DOM_TAG_SCRIPT) {
 		tb_pop(p);
-		tb_run_script(p, current);
+		tb_script_ended(p, current);
 		return;
 	}
 
@@ -373,7 +373,7 @@ tb_insert_foreign(
 
 		/* A self-closing SVG script ends as its end tag would end it. */
 		if (ns == DOM_NS_SVG && element->tag == DOM_TAG_SCRIPT)
-			tb_run_script(p, element);
+			tb_script_ended(p, element);
 		return;
 	}
 

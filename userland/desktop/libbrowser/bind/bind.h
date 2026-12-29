@@ -1179,8 +1179,8 @@ struct bind_host {
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
 	 */
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
-	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
-	int (*document_write)(void *context, const uint16_t *units, size_t length);
+	/* Inserts into the active parser; ENOTSUP when no insertion point exists.  cover is the write's (vm/gc.h), for the scripts in the text. */
+	int (*document_write)(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 	/*
 	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
 	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the

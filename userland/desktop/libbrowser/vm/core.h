@@ -169,6 +169,8 @@ int vm_function_call_engine(struct vm_realm *realm, const vm_value *callee, cons
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
 int vm_function_construct_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 #define vm_function_construct(...)	vm_function_construct_from(VM_COVER_NONE, __func__, __VA_ARGS__)
+/* Constructs an object from the engine's own paths, as vm_function_call_engine calls. */
+int vm_function_construct_engine(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
 /* Calls a function, or constructs with it (the function is the new target too), with the elements of an array as its arguments. */
 int vm_function_call_array_from(struct vm_cover cover, const char *name, struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
 #define vm_function_call_array(...)	vm_function_call_array_from(VM_COVER_NONE, __func__, __VA_ARGS__)

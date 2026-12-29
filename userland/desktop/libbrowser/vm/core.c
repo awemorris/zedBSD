@@ -16,7 +16,7 @@
  * slot may be written as soon as the function below has begun.
  */
 
-/* vm_call_array and vm_promise_create, which this file calls, are of the older functions. */
+/* vm_call_array_from and vm_promise_create, which this file calls, are of the older functions. */
 #define VM_SLOT_API 1
 #define VM_SLOT_API_OLDER 1
 
