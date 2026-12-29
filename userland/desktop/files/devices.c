@@ -6,14 +6,14 @@
  */
 
 /*
- * The removable devices (ws132-p005, plan/ws132/phase004/phase.md).
+ * The removable devices.
  *
  * The desktop tells Files the USB sticks' volumes (main.c follows
  * libkeiland's kl_system_devices_*); they are shown in the sidebar's
  * Devices section and on the Today page.  A volume inserted and never
  * mounted since blinks three times when it comes (and again when Files is
  * started from the bar's media icon); a double click asks whether to mount
- * it (its name, size and file system, ws132-p009), and Mount mounts it
+ * it (its name, size and file system), and Mount mounts it
  * under /media and opens it; an eject unmounts it.  This file knows nothing
  * of libkeiland: it keeps the list, asks main.c through a request, and
  * says how bright a blinking device is.
@@ -154,7 +154,7 @@ fm_devices_blinking(
 
 /*
  * Opens a device: a mounted one's folder at once; for one not mounted, the
- * question whether to mount it (ws132-p009: a medium is not mounted on a
+ * question whether to mount it (a medium is not mounted on a
  * double click alone).
  */
 void

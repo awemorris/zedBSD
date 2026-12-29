@@ -25,9 +25,10 @@
 /* The longest path the operations handle, with the terminating NUL (FM_PATH_MAX of files.h). */
 #define FM_OPS_PATH_MAX		1024
 
-/* How many tasks run or wait at once, and how many steps of undo are kept. */
+/* How many tasks run or wait at once, how many steps of undo are kept, and how many empty folders an undo tracks. */
 #define FM_TASKS		8
 #define FM_UNDO_DEPTH		64
+#define FM_UNDO_FOLDERS_MAX	4096U
 
 /* How many bytes of a file one step of a copy moves. */
 #define FM_TASK_CHUNK		(256U * 1024U)
@@ -46,17 +47,18 @@ enum fm_task_kind {
 };
 
 /*
- * What a copy or a move does with a name its destination already has
- * (ws071 spec §5.3): keep both (the next free name, the default), replace
+ * What a copy or a move does with a name its destination already has:
+ * keep both (the next free name, the default), replace
  * the item there, or skip the source.  A folder whose name a folder has
- * may instead be merged into it (ws035-p115, F-050): its contents go into
+ * may instead be merged into it: its contents go into
  * that folder, each asked about again when its own name is taken there.
  */
 enum fm_collision {
 	FM_COLLISION_KEEP_BOTH,
 	FM_COLLISION_REPLACE,
 	FM_COLLISION_SKIP,
-	FM_COLLISION_MERGE
+	FM_COLLISION_MERGE,
+	FM_COLLISION_REPLACE_FOREVER
 };
 
 /*
@@ -75,6 +77,7 @@ enum fm_task_state {
  */
 enum fm_step_kind {
 	FM_STEP_MKDIR,
+	FM_STEP_FOLDER_DONE,
 	FM_STEP_COPY,
 	FM_STEP_SYMLINK,
 	FM_STEP_RENAME,
@@ -113,8 +116,12 @@ struct fm_step {
 	int moved;
 	size_t copied;
 
-	/* Whether the step succeeded. */
+	/* One past the FM_STEP_MKDIR step index for FM_STEP_FOLDER_DONE. */
+	size_t mkdir_step;
+
+	/* Whether the step succeeded, and whether it is skipped if its owner failed. */
 	int done;
+	int guarded;
 
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
@@ -143,6 +150,13 @@ struct fm_walk {
 
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
+	int guarded;
+
+	/* Attributes of the copied folder to apply once its children are done. */
+	mode_t mode;
+	time_t modified;
+	time_t accessed;
+	size_t mkdir_step;
 };
 
 /*
@@ -215,21 +229,32 @@ struct fm_task {
 
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
-	 * replaced nothing), in the sources' order; undo puts these back
-	 * (ws035-p110).
+	 * replaced nothing), in the sources' order; undo puts these back.
+	 * backups holds the temporary path of an item moved aside during a
+	 * permanent replacement when there is no trash, so a failure before
+	 * the new item arrives can restore it.
 	 */
 	char **replaced;
+	char **backups;
+
+	/* State of a permanent replacement's second planning phase (after the source tree is copied). */
+	int replace_pending;
+	size_t replace_owner;
+	int replace_is_dir;
+	char *replace_target;
+	char *replace_staging;
+	char *replace_backup;
 
 	/*
 	 * The folder each source goes into when it is not the destination
 	 * (NULL for the destination), in the sources' order: the contents of a
 	 * merged folder go into the folder they merge with, and a redo puts
-	 * each item back where it went (ws035-p115).
+	 * each item back where it went.
 	 */
 	char **folders;
 
 	/*
-	 * The folders a move merged into others (ws035-p115), in the order
+	 * The folders a move merged into others, in the order
 	 * they were merged: once their contents have moved they are removed
 	 * when empty, the deepest first.  Whether that removal is planned.
 	 */
@@ -268,7 +293,7 @@ enum fm_undo_kind {
  * pairs (where from, where to).  For a rename, the old and the new path.  A copy or a
  * move that replaced items keeps, per pair, where the replaced item went
  * in the trash (NULL for none; the table is NULL when nothing was
- * replaced), so that undo puts it back (ws035-p110).
+ * replaced), so that undo puts it back.
  */
 struct fm_undo_item {
 	unsigned kind;
@@ -276,6 +301,8 @@ struct fm_undo_item {
 	char **from;
 	char **to;
 	char **replaced;
+	char **folders;
+	size_t folder_count;
 };
 
 /*
@@ -316,6 +343,7 @@ int fm_task_done(const struct fm_task *task, size_t index);
 int fm_task_moved(const struct fm_task *task, size_t index, char ***from, char ***to, size_t *count);
 const char *fm_task_folder(const struct fm_task *task, size_t index);
 int fm_task_set_folder(struct fm_task *task, size_t index, const char *folder);
+int fm_task_add_empty_folder(struct fm_task *task, const char *folder);
 int fm_ops_mkdir_parents(const char *path);
 int fm_ops_rename_new(const char *source, const char *target);
 int fm_unique_name(const char *folder, const char *name, const char *suffix, char *path, size_t size);
@@ -333,6 +361,7 @@ int fm_trash_list(char ***trashes, size_t *count);
 /* The undo history (undo.c). */
 void fm_undo_push(struct fm_undo *history, unsigned kind, size_t count, char *const *from, char *const *to);
 void fm_undo_set_replaced(struct fm_undo *history, char *const *replaced, size_t count);
+void fm_undo_set_folders(struct fm_undo *history, char *const *folders, size_t count);
 void fm_undo_push_item(struct fm_undo *history, struct fm_undo_item *item);
 void fm_undo_push_redo(struct fm_undo *history, struct fm_undo_item *item);
 int fm_undo_take(struct fm_undo *history, int redo, struct fm_undo_item *item);

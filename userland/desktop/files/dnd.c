@@ -6,9 +6,8 @@
  */
 
 /*
- * Drag and drop with other windows through the compositor (ws035-p084): the
- * compositor's side of ui-drag.c, through libkeiland's window (WS131
- * p020).
+ * Drag and drop with other windows through the compositor: the
+ * compositor's side of ui-drag.c, through libkeiland's window.
  *
  * Items dragged out of the window offer their file names as
  * "text/uri-list" (file:// URIs, one per line) and as text (a path a line)
@@ -120,8 +119,8 @@ fm_dnd_answer(
 }
 
 /*
- * Answers the compositor for a picture or text over the desktop
- * (ws189-p003): taken as a copy, or not.
+ * Answers the compositor for a picture or text over the desktop:
+ * taken as a copy, or not.
  */
 void
 fm_dnd_answer_content(
@@ -138,7 +137,7 @@ fm_dnd_answer_content(
 
 /*
  * Reads the picture or the text dropped on the window and writes it into
- * a new file of a folder (ws189-p003): a picture as "Image.png", text as
+ * a new file of a folder: a picture as "Image.png", text as
  * "Text Clipping.txt" (in the user's language), with " 2", " 3" ... when
  * the name is taken.  Returns 0 with the new file's path, or an errno
  * value.

@@ -1083,7 +1083,7 @@ answer(void)
 		} else if (number < 6) {
 			fm_action_collision_all(app);
 		} else {
-			fm_action_collision(app, (unsigned)draw(4));
+			fm_action_collision(app, (unsigned)draw(5));
 		}
 	}
 }

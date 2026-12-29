@@ -6,8 +6,8 @@
  */
 
 /*
- * The information card of files (Get Info, spec §21) and the
- * opening of files with an application (spec §14).
+ * The information card of files (Get Info) and the
+ * opening of files with an application.
  *
  * The card is drawn over the window like Quick Look: a table of what
  * info.c gathered (the owner and the permissions shown fully, as a BSD
@@ -694,7 +694,7 @@ info_pill(
 	unsigned flags;
 	int width;
 
-	/* libkeiland's button fitting its label (ws090-p023); measured only when not drawn. */
+	/* libkeiland's button fitting its label; measured only when not drawn. */
 	width = fm_button_width(app, label);
 	if (draw == 0)
 		return width;

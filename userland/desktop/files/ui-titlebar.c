@@ -6,8 +6,7 @@
  */
 
 /*
- * The window's titlebar (WS070's CONTROLS presentation,
- * plan/ws070/titlebar-design.md §11): what it shows of the window's state,
+ * The window's titlebar: what it shows of the window's state,
  * and what the window does when it is used.
  *
  * The compositor draws the controls (back, forward, home, the path, the search
@@ -93,7 +92,7 @@ fm_ui_titlebar_state(
 	state->focus = app->control_focus;
 	state->focus_serial = app->control_focus_serial;
 
-	/* The path's field's suggestions, the last list made (ws127-p010). */
+	/* The path's field's suggestions, the last list made. */
 	state->suggest_serial = app->suggest_serial;
 	state->suggest_count = app->suggest_count;
 	for (index = 0; index < app->suggest_count; index++) {
@@ -184,7 +183,7 @@ titlebar_activated(
 		fm_ui_forward(app);
 		break;
 	case FM_CONTROL_HOME:
-		/* The home folder itself (ws127-p011; Today is the dashboard's place of its own). */
+		/* The home folder itself (Today is the dashboard's place of its own). */
 		memset(&location, 0, sizeof(location));
 		location.kind = FM_LOCATION_FOLDER;
 		snprintf(location.path, sizeof(location.path), "%s", app->home);
@@ -193,8 +192,7 @@ titlebar_activated(
 	case FM_CONTROL_PATH:
 		/*
 		 * A part before the last goes there; the last, the place shown, makes
-		 * the path a field to type a path in, all of it selected (ws127-p010,
-		 * as Ctrl+L does).
+		 * the path a field to type a path in, all of it selected (as Ctrl+L does).
 		 */
 		count = fm_ui_crumbs(app, crumbs, FM_CRUMBS);
 		if ((int)detail < count - 1) {
@@ -238,7 +236,7 @@ titlebar_changed(
 		return;
 	}
 
-	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests (ws127-p010). */
+	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests. */
 	if (event->id == FM_CONTROL_PATH) {
 		fm_field_set(&app->location, event->text);
 		app->focus = FM_FOCUS_LOCATION;

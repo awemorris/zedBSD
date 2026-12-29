@@ -6,7 +6,7 @@
  */
 
 /*
- * The undo history of files (spec §31): what the window changed
+ * The undo history of files: what the window changed
  * (a move, a copy, a move to the trash, a put back, a rename, a new
  * folder), newest last, with the paths needed to change it back.
  *
@@ -92,6 +92,41 @@ fm_undo_set_replaced(
 	error = undo_copy_paths(&item->replaced, replaced, count);
 	if (error != 0)
 		undo_free_paths(&item->replaced, count);
+}
+
+/*
+ * Attaches to the newest change the folders created by a partial move or
+ * trash (capped at FM_UNDO_FOLDERS_MAX) so undo removes them if empty.
+ */
+void
+fm_undo_set_folders(
+	struct fm_undo *history,
+	char *const *folders,
+	size_t count)
+{
+	struct fm_undo_item *item;
+	size_t kept;
+	int error;
+
+	/* Only the newest change, and only when folders are given and not yet attached. */
+	if (history->undo_count == 0 || count == 0U)
+		return;
+	item = &history->undo[history->undo_count - 1];
+	if (item->folders != NULL)
+		return;
+
+	/* Caps the list at FM_UNDO_FOLDERS_MAX. */
+	kept = count;
+	if (kept > FM_UNDO_FOLDERS_MAX)
+		kept = FM_UNDO_FOLDERS_MAX;
+
+	/* Copies the folder paths; on allocation failure, leaves them unattached. */
+	error = undo_copy_paths(&item->folders, folders, kept);
+	if (error != 0) {
+		undo_free_paths(&item->folders, kept);
+		return;
+	}
+	item->folder_count = kept;
 }
 
 /*
@@ -182,6 +217,7 @@ fm_undo_item_free(
 	free(item->from);
 	free(item->to);
 	undo_free_paths(&item->replaced, item->count);
+	undo_free_paths(&item->folders, item->folder_count);
 	memset(item, 0, sizeof(*item));
 }
 

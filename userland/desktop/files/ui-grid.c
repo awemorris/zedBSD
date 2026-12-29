@@ -7,7 +7,7 @@
 
 /*
  * The content panel of files: the place's title and its items as
- * a grid of icons (spec §11).
+ * a grid of icons.
  *
  * Only the rows in sight are drawn.  A folder's item count, shown under
  * its icon, is counted the first time the folder is drawn and kept with
@@ -104,7 +104,7 @@ fm_grid_draw(
 		return;
 	}
 
-	/* Empty Recents while the list is stopped says why, and where to start it (ws177-p008). */
+	/* Empty Recents while the list is stopped says why, and where to start it. */
 	if (tab->listing.count == 0 &&
 	    tab->history[tab->history_index].location.kind == FM_LOCATION_RECENTS &&
 	    app->recents_off) {
@@ -264,7 +264,7 @@ grid_title(
 	if (location->kind == FM_LOCATION_TRASH)
 		grid_trash_buttons(app, canvas, area);
 
-	/* In the recent files: Clear Recents at the right (q824). */
+	/* In the recent files: Clear Recents at the right. */
 	if (location->kind == FM_LOCATION_RECENTS)
 		grid_button(app, canvas, area->x + area->width - 20, area->y + 18, "Clear Recents", FM_BUTTON_CLEAR_RECENTS, tab->listing.count != 0U);
 
@@ -281,7 +281,7 @@ grid_title(
 	(void)kl_text_draw(app->text, canvas, area->x + 24 + width + 12, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
 }
 
-/* Draws the rows of cells that are in sight with libkeiland's grid (ws090-p024), and records each cell. */
+/* Draws the rows of cells that are in sight with libkeiland's grid, and records each cell. */
 static void
 grid_items(
 	struct fm_app *app,
@@ -313,7 +313,7 @@ grid_items(
 	}
 }
 
-/* Draws one cell: libkeiland's ground and name (ws090-p024), the icon and the detail line. */
+/* Draws one cell: libkeiland's ground and name, the icon and the detail line. */
 static void
 grid_cell(
 	struct fm_app *app,
@@ -413,14 +413,14 @@ grid_message(
 	width = kl_text_width(app->text, message, strlen(message), 15U, 0);
 	(void)kl_text_draw(app->text, canvas, inner->x + (inner->width - width) / 2, inner->y + inner->height / 2 - 20, message, strlen(message), 15U, 0, FM_COLOR_TEXT_FAINT);
 
-	/* What to do, smaller under it, when there is something (ws177-p008). */
+	/* What to do, smaller under it, when there is something. */
 	if (hint == NULL)
 		return;
 	width = kl_text_width(app->text, hint, strlen(hint), 13U, 0);
 	(void)kl_text_draw(app->text, canvas, inner->x + (inner->width - width) / 2, inner->y + inner->height / 2 + 4, hint, strlen(hint), 13U, 0, FM_COLOR_TEXT_SECONDARY);
 }
 
-/* Draws the rubber band being dragged with libkeiland's (ws090-p024). */
+/* Draws the rubber band being dragged with libkeiland's helper. */
 static void
 grid_band(
 	struct fm_app *app,
@@ -488,7 +488,7 @@ grid_status(
 	if (app->message[0] != '\0' && app->now < app->message_until)
 		snprintf(text, sizeof(text), "%s", app->message);
 
-	/* Otherwise the running operation's progress (spec §32). */
+	/* Otherwise the running operation's progress. */
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
 
@@ -506,7 +506,7 @@ grid_status(
 		}
 	}
 
-	/* libkeiland's chip, centred at the bottom (ws090-p023). */
+	/* libkeiland's chip, centred at the bottom. */
 	fm_style(app, canvas, &style);
 	kl_chip(&style, area->x + area->width / 2, area->y + area->height - 16, text);
 }
@@ -545,7 +545,7 @@ grid_button(
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button ending at the right edge (ws090-p023); a disabled one is faded and not clickable. */
+	/* libkeiland's button ending at the right edge; a disabled one is faded and not clickable. */
 	rect.width = fm_button_width(app, label);
 	rect.x = right - rect.width;
 	rect.y = y;

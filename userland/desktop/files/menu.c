@@ -6,19 +6,18 @@
  */
 
 /*
- * The menus of files: File, Edit, View, Go, Window and Help
- * (spec §36, §37).
+ * The menus of files: File, Edit, View, Go, Window and Help.
  *
  * The compositor draws them (in the window's floating title bar, or in the
  * system bar while the window is docked) from the table given to
- * libkeiland's window (kl_window_set_menu, WS131 p020; the System Menu,
- * WS070).  A choice arrives among the window's inputs as a
+ * libkeiland's window (kl_window_set_menu; the System Menu).
+ * A choice arrives among the window's inputs as a
  * KL_WINDOW_ACTION input; it is queued with them (FM_EVENT_ACTION, so a
  * shortcut and the keys typed after it are carried out in their order) and
  * carried out by fm_ui_action, after which the main loop tells the menus
  * the window's state as the actions' states and the table's labels.
  * Without the System Menu the window has no menus, and the keys still
- * work.  A context menu (ws071-p009) is a table of its own shown at the
+ * work.  A context menu is a table of its own shown at the
  * press (kl_window_popup_menu), its rows' actions moved past the menus'
  * (FM_CONTEXT_ACTION) so that their states are their own.
  *
@@ -406,7 +405,7 @@ menu_build(
 		entry->action = FM_ACTION_OPEN_WITH_FIRST + index;
 	}
 
-	/* The ways that can become the default of the selection's type (ws093-p003). */
+	/* The ways that can become the default of the selection's type. */
 	for (index = 0; index < FM_OPENERS; index++) {
 		entry = &entries[count++];
 		memset(entry, 0, sizeof(*entry));
@@ -534,7 +533,7 @@ menu_state(
 	menu_action_state(menu, FM_ACTION_NEXT_TAB, tabs, 0);
 	menu_action_state(menu, FM_ACTION_ENCLOSING, state->can_enclose, 0);
 
-	/* The ways to open the selection, the rest hidden, in both submenus (ws093-p003). */
+	/* The ways to open the selection, the rest hidden, in both submenus. */
 	for (index = 0; index < FM_OPENERS; index++) {
 		shown = 0;
 		if ((int)index < state->opener_count)

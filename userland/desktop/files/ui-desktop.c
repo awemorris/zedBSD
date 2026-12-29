@@ -6,10 +6,9 @@
  */
 
 /*
- * The desktop's icons (files --desktop, ws094-p003 to p005,
- * plan/ws094/design.md §4): the items of ~/Desktop drawn on the compositor's
- * desktop surface, over the wallpaper, in the cells desktop-layout.c gives
- * them, and what the pointer and the keys do to them.
+ * The desktop's icons (files --desktop): the items of ~/Desktop drawn on
+ * the compositor's desktop surface, over the wallpaper, in the cells
+ * desktop-layout.c gives them, and what the pointer and the keys do to them.
  *
  * Each cell has the item's icon (a picture's thumbnail) and its name under
  * it, dark with a white halo so that it reads on the light wallpaper; a
@@ -17,7 +16,7 @@
  * pill.  A click selects (Ctrl adds or takes away, Shift selects from the
  * anchor), a drag from where no item is draws a rubber band that selects
  * what it touches, a double click or Enter opens (a file with its default
- * way, WS093; a folder in a new Files window), the arrows move the
+ * way; a folder in a new Files window), the arrows move the
  * selection to the nearest item that way, Ctrl+A selects all and Esc
  * nothing.  A right press opens the context menu of the items under it or
  * of the empty desktop (ui-context.c; its actions, ui-desktop-actions.c).
@@ -56,7 +55,7 @@
 
 /*
  * How far round the rubber band its frame is drawn again when it moves
- * (pixels: its edge's smoothing reaches past its rectangle, BUG-221).
+ * (pixels: its edge's smoothing reaches past its rectangle).
  */
 #define DESKTOP_BAND_MARGIN	2
 
@@ -126,8 +125,7 @@ static int desktop_rects_meet(const struct kl_rect *a, const struct kl_rect *b);
  * Draws the desktop: clear, with each item of the tab's folder in its cell
  * and the rubber band over them.  The layout is logged when the number of
  * items changes.  When the canvas keeps the last frame and only some cells
- * changed (a click's selection), only those cells are drawn again
- * (ws094-p009).
+ * changed (a click's selection), only those cells are drawn again.
  */
 void
 fm_desktop_draw(
@@ -162,7 +160,7 @@ fm_desktop_draw(
 	if (desk->logged != (int)tab->listing.count + 1)
 		logging = 1;
 
-	/* A frame drawn whole until the kept frame allows parts (BUG-221). */
+	/* A frame drawn whole until the kept frame allows parts. */
 	app->frame_partial = 0;
 	memset(&app->frame_part, 0, sizeof(app->frame_part));
 	app->frame_part_count = 0;
@@ -208,7 +206,7 @@ fm_desktop_draw(
 	fm_overlay_draw(app, canvas);
 	fm_widgets_end(app);
 
-	/* The summary line, once for the layout, with its time and the age of the newest item (ws094-p008). */
+	/* The summary line, once for the layout, with its time and the age of the newest item. */
 	if (logging) {
 		/* Count the listing entries that received no visible grid cell. */
 		hidden = 0U;
@@ -429,7 +427,7 @@ fm_desktop_item_at(
 /*
  * Tells whether something other than the rubber band is drawn over the
  * items or across cells (a kept frame with the band alone is drawn again
- * only where the band and the cells changed, BUG-221): a drag or a drop,
+ * only where the band and the cells changed): a drag or a drop,
  * a message or an operation's progress, a question, or a name's field.
  */
 static int
@@ -519,10 +517,10 @@ desktop_partial(
 		kl_canvas_clip_pop(canvas);
 	}
 
-	/* The rubber band where it moved, came or went (BUG-221). */
+	/* The rubber band where it moved, came or went. */
 	desktop_band_partial(app, canvas);
 
-	/* Succeeded: the frame is the kept one with its changed cells, shown by them (BUG-221). */
+	/* Succeeded: the frame is the kept one with its changed cells, shown by them. */
 	app->frame_partial = 1;
 	return 1;
 }
@@ -546,7 +544,7 @@ desktop_band_draw(
 }
 
 /*
- * Draws the kept frame's rubber band again where it changed (BUG-221):
+ * Draws the kept frame's rubber band again where it changed:
  * where the kept band was and where it is now, less the part inside both,
  * whose pixels stay; the frame then has the band as it is now.
  */
@@ -594,7 +592,7 @@ desktop_band_partial(
 		inner.height = bottom - DESKTOP_BAND_MARGIN - inner.y;
 	}
 
-	/* Where the kept band was, and where the band is now, less that part; the frame changes there (BUG-221). */
+	/* Where the kept band was, and where the band is now, less that part; the frame changes there. */
 	if (desk->painted_band) {
 		desktop_band_region(app, canvas, &before, &inner);
 		fm_ui_frame_part(app, &before, DESKTOP_BAND_MARGIN);
@@ -916,7 +914,7 @@ desktop_layout(
 	/* Place the complete listing using its retained saved places. */
 	fm_desktop_arrange(names, tab->listing.count, known, known_count, width, height, desk->places);
 
-	/* A new size is logged with its grid, and each item that could not keep its place (ws094-p010). */
+	/* A new size is logged with its grid, and each item that could not keep its place. */
 	if (desk->width != width || desk->height != height) {
 		fm_desktop_grid(width, height, &columns, &rows);
 		fm_log("DESKTOP grid width=%d height=%d columns=%d rows=%d", width, height, columns, rows);
@@ -1036,8 +1034,8 @@ desktop_item(
  * (fm_desktop_label: a long name broken, a longer one with its middle left
  * out): white on a blue pill when selected, otherwise dark over a soft
  * white halo (the text drawn around it a pixel each way).  A selected
- * name is shown the same way, not whole: the cell is drawn again alone
- * (ws094-p009), so nothing is drawn outside it.
+ * name is shown the same way, not whole: the cell is drawn again alone,
+ * so nothing is drawn outside it.
  */
 static void
 desktop_name(
@@ -1195,7 +1193,7 @@ desktop_message(
 	if (text[0] == '\0')
 		return;
 
-	/* libkeiland's chip, centred at the bottom (ws090-p023). */
+	/* libkeiland's chip, centred at the bottom. */
 	fm_style(app, canvas, &style);
 	kl_chip(&style, canvas->width / 2, canvas->height - DESKTOP_PILL_BOTTOM + DESKTOP_PILL_HEIGHT, text);
 
@@ -1437,7 +1435,7 @@ desktop_press(
 		fm_select_only(tab, index);
 	}
 
-	/* The log line the tests read, and the time main.c measures the selection's frame from (ws094-p008). */
+	/* The log line the tests read, and the time main.c measures the selection's frame from. */
 	fm_log("DESKTOP select name=%s selected=%d", tab->listing.entries[index].name, tab->listing.entries[index].selected);
 	desk->select_ms = desktop_clock();
 
@@ -1576,7 +1574,7 @@ desktop_arrow(
 	return;
 }
 
-/* Opens one item: a folder in a new Files window, a file with its default way (WS093). */
+/* Opens one item: a folder in a new Files window, a file with its default way. */
 static void
 desktop_open(
 	struct fm_app *app,

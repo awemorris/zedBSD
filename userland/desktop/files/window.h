@@ -6,7 +6,7 @@
  */
 
 /*
- * The parts of files that speak to the compositor (WS131 p020: through
+ * The parts of files that speak to the compositor (through
  * libkeiland's application and window): the window or the desktop's
  * surface and its input (window.c), drag and drop (dnd.c), the frames
  * shown (present.c), the menus (menu.c), the titlebar (titlebar.c) and the
@@ -27,7 +27,7 @@
 /* How many inputs wait for the main loop at most. */
 #define FM_WINDOW_EVENTS	256U
 
-/* How many touch inputs wait for the main loop at most (ws081-p010). */
+/* How many touch inputs wait for the main loop at most. */
 #define FM_WINDOW_TOUCHES	256U
 
 /*
@@ -60,12 +60,12 @@ struct fm_window {
 	struct fm_titlebar *titlebar;
 	struct fm_menu *menu;
 
-	/* The touch inputs not yet taken by the main loop, oldest first (ws081-p010; a full queue drops the newest). */
+	/* The touch inputs not yet taken by the main loop, oldest first (a full queue drops the newest). */
 	struct fm_touch_event touches[FM_WINDOW_TOUCHES];
 	unsigned touch_count;
 
 	/*
-	 * Drag and drop (dnd.c, ws035-p084): whether this window's own drag is
+	 * Drag and drop (dnd.c): whether this window's own drag is
 	 * under way, whether a drag is over the window, and the serial a
 	 * context menu after a drop answers (the drop's).
 	 */
@@ -73,7 +73,7 @@ struct fm_window {
 	int drop_over;
 	uint32_t drop_serial;
 
-	/* Whether this is the desktop's surface (files --desktop, ws094-p003) instead of a window. */
+	/* Whether this is the desktop's surface (files --desktop) instead of a window. */
 	int desktop;
 
 	/*

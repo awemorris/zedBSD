@@ -7,10 +7,10 @@
 
 /*
  * The applications that open files: which ones fit a file, and starting
- * one on it (spec §14).
+ * one on it.
  *
  * The ways to open a file come, the first being the default, from the way
- * the user chose for the file's type (Always Open With, ws093-p003), then
+ * the user chose for the file's type (Always Open With), then
  * from three lists, the first match of the earliest list first: the user's
  * own $XDG_CONFIG_HOME/keiland/open-with, the system's
  * /etc/keiland/open-with, and the built-in table below.  A list's line is
@@ -29,7 +29,7 @@
  * them: the lists are the user's and the system's to write.
  *
  * The way chosen for a type is the desktop's setting
- * files.open-with.<type> (libkeiland's kl_settings_*, WS135: "<name><TAB>
+ * files.open-with.<type> (libkeiland's kl_settings_*: "<name><TAB>
  * <command>", kept by libkeiland in ~/.config/keiland/files.conf); Files
  * opens no settings file itself.  The lines an earlier Files wrote into the
  * user's list after a "# set by Files" comment are not read any more.
@@ -77,22 +77,22 @@
 #define APPS_TEXT_TYPES		"text/" "*,application/json,application/xml,application/x-shellscript,application/javascript"
 
 /*
- * The types that are programs: only a file of these runs (BUG-233: every
- * file of a FAT stick has its x bits, a video too, and ran in a terminal).
+ * The types that are programs: only a file of these runs directly (every
+ * file of a FAT stick has execute bits, a video too, and would otherwise run in a terminal).
  */
 #define APPS_PROGRAM_TYPE	"application/x-executable"
 #define APPS_SCRIPT_TYPE	"application/x-shellscript"
 
 /*
  * What Run in Terminal runs: the program, then a line saying it ended,
- * kept on the screen until Return (BUG-234: a command that ends at once
- * took its window with it, and looked as if nothing had happened).
+ * kept on the screen until Return (so a command that ends at once does
+ * not take its window with it and look as if nothing had happened).
  */
 #define APPS_RUN_IN_TERMINAL	"@terminal %f; status=$?; echo; echo \"[The program ended with status $status. Press Return to close this window.]\"; read reply"
 
 /*
  * The libraries a program that opens windows of its own links (a Wayland
- * client, or an X one), which Files starts without a terminal (BUG-234).
+ * client, or an X one), which Files starts without a terminal.
  */
 #define APPS_WAYLAND_LIBRARY	"libwayland-client.so"
 #define APPS_X_LIBRARY		"libX11.so"
@@ -117,10 +117,10 @@ struct apps_builtin {
 /*
  * The built-in ways, after the lists of the user and the system: the
  * system's defaults.  Each application opens the kinds it reads when it is
- * installed (ws093-p002): a PDF in PDF Viewer (ws079-p006), a PNG, JPEG or
+ * installed: a PDF in PDF Viewer, a PNG, JPEG or
  * GIF picture in Image Viewer (which reads no other kind; the others stay
- * with Quick Look), a video in Video Player (ws122-p002), an m4a song in
- * Music (ws120-p009), an HTML page in
+ * with Quick Look), a video in Video Player, an m4a song in
+ * Music, an HTML page in
  * the Browser, and text in Text Editor.
  * Anything the others do not fit is shown by less in a terminal.
  */
@@ -195,9 +195,9 @@ fm_apps_for(
 	int error;
 
 	/*
-	 * A program runs first: one that opens windows of its own by itself
-	 * (BUG-234), any other in a terminal that stays when it ends.  Only a
-	 * program's type runs (BUG-233).
+	 * A program runs first: one that opens windows of its own directly
+	 * without a terminal, any other in a terminal that stays when it ends.
+	 * Only a program's type runs.
 	 */
 	count = 0;
 	program = apps_is_program(mime, mode);
@@ -849,7 +849,7 @@ apps_program_exists(
 	return 0;
 }
 
-/* Tells whether a file is a program to run: it may run, and its type is a program's or a script's (BUG-233). */
+/* Tells whether a file is a program to run: it may run, and its type is a program's or a script's. */
 static int
 apps_is_program(
 	const struct fm_mime *mime,
@@ -881,7 +881,7 @@ apps_is_program(
 
 /*
  * Tells whether a program opens windows of its own: an ELF program that
- * links the Wayland or the X client library (BUG-234).  A file that cannot
+ * links the Wayland or the X client library, so it needs no terminal.  A file that cannot
  * be read, or that is no ELF program of 64 bits, is taken for one that
  * does not, and runs in a terminal as before.
  */

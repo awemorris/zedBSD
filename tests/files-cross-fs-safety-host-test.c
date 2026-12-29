@@ -94,6 +94,7 @@ static void check_folder_synced(void);
 static void check_folder_unsynced(int error);
 static void check_large(int error);
 static void check_empty_record(void);
+static void check_folder_attrs(void);
 
 /* Sees each sync of a folder, and fails it when the case asks. */
 int
@@ -209,6 +210,7 @@ main(
 	check_large(0);
 	check_large(EIO);
 	check_empty_record();
+	check_folder_attrs();
 
 	/* A leak is a failure too, told before anything is removed. */
 	leaked = __lsan_do_recoverable_leak_check();
@@ -517,6 +519,131 @@ check_empty_record(void)
 	expect(holds(far_at("dst/g"), "F"), "the file is where it went");
 	expect(task->step_count != 0U && task->steps[0].kind == FM_STEP_TRASHINFO && task->steps[0].done != 0, "a record was written");
 	expect(!exists(task->steps[0].target), "the record goes");
+	fm_task_free(task);
+}
+
+/* Cross-FS copy and move preserve folder modes (0555, 0700, 0750) and mtime/atime, without altering merged destination folders. */
+static void
+check_folder_attrs(void)
+{
+	struct fm_task *task;
+	struct timespec times[2];
+	struct stat status;
+	size_t added;
+	int result;
+
+	/* Cross-FS copy preserves 0555 (even with a child file), 0700, and 0750 modes and timestamps. */
+	begin("folder-attrs-copy");
+	mkdir(near_at("a/tree"), 0755);
+	mkdir(near_at("a/tree/priv"), 0755);
+	mkdir(near_at("a/tree/ro"), 0755);
+	put(near_at("a/tree/ro/f"), "inside-ro");
+	put(near_at("a/tree/priv/g"), "inside-priv");
+
+	times[0].tv_sec = 1680000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1680000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree/ro"), times, 0);
+	chmod(near_at("a/tree/ro"), 0555);
+
+	times[0].tv_sec = 1690000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1690000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree/priv"), times, 0);
+	chmod(near_at("a/tree/priv"), 0700);
+
+	times[0].tv_sec = 1700000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1700000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree"), times, 0);
+	chmod(near_at("a/tree"), 0750);
+
+	task = make_task(FM_TASK_COPY, near_at("a/tree"), NULL, far_at("dst"));
+	run(task);
+	expect(task->error_count == 0U, "folder tree copy succeeded");
+	result = lstat(far_at("dst/tree"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0750 && status.st_mtime == 1700000100 && status.st_atime == 1700000200, "copy tree mode 0750 and times preserved");
+	result = lstat(far_at("dst/tree/priv"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0700 && status.st_mtime == 1690000100 && status.st_atime == 1690000200, "copy priv mode 0700 and times preserved");
+	result = lstat(far_at("dst/tree/ro"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0555 && status.st_mtime == 1680000100 && status.st_atime == 1680000200, "copy ro mode 0555 and times preserved");
+	expect(holds(far_at("dst/tree/ro/f"), "inside-ro") && holds(far_at("dst/tree/priv/g"), "inside-priv"), "copy files inside arrived");
+	chmod(near_at("a/tree/ro"), 0755);
+	chmod(far_at("dst/tree/ro"), 0755);
+	fm_task_free(task);
+
+	/* Cross-FS move preserves 0555, 0700, and 0750 modes and timestamps before removing source. */
+	begin("folder-attrs-move");
+	mkdir(near_at("a/tree"), 0755);
+	mkdir(near_at("a/tree/priv"), 0755);
+	mkdir(near_at("a/tree/ro"), 0755);
+	put(near_at("a/tree/priv/g"), "inside-priv");
+
+	times[0].tv_sec = 1680000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1680000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree/ro"), times, 0);
+	chmod(near_at("a/tree/ro"), 0555);
+
+	times[0].tv_sec = 1690000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1690000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree/priv"), times, 0);
+	chmod(near_at("a/tree/priv"), 0700);
+
+	times[0].tv_sec = 1700000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1700000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/tree"), times, 0);
+	chmod(near_at("a/tree"), 0750);
+
+	task = make_task(FM_TASK_MOVE, near_at("a/tree"), NULL, far_at("dst"));
+	run(task);
+	expect(task->error_count == 0U, "folder tree move succeeded");
+	expect(!exists(near_at("a/tree")), "source folder tree removed");
+	result = lstat(far_at("dst/tree"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0750 && status.st_mtime == 1700000100 && status.st_atime == 1700000200, "move tree mode 0750 and times preserved");
+	result = lstat(far_at("dst/tree/priv"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0700 && status.st_mtime == 1690000100 && status.st_atime == 1690000200, "move priv mode 0700 and times preserved");
+	result = lstat(far_at("dst/tree/ro"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0555 && status.st_mtime == 1680000100 && status.st_atime == 1680000200, "move ro mode 0555 and times preserved");
+	expect(holds(far_at("dst/tree/priv/g"), "inside-priv"), "move files inside arrived");
+	chmod(far_at("dst/tree/ro"), 0755);
+	fm_task_free(task);
+
+	/* Merging into an existing folder does not overwrite that existing folder's mode or mtime. */
+	begin("folder-attrs-merge");
+	mkdir(near_at("a/mbox"), 0755);
+	put(near_at("a/mbox/same.txt"), "new");
+	times[0].tv_sec = 1650000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1650000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, near_at("a/mbox"), times, 0);
+	chmod(near_at("a/mbox"), 0700);
+
+	mkdir(far_at("dst/mbox"), 0755);
+	put(far_at("dst/mbox/same.txt"), "old");
+	times[0].tv_sec = 1710000200;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = 1710000100;
+	times[1].tv_nsec = 0;
+	utimensat(AT_FDCWD, far_at("dst/mbox"), times, 0);
+	chmod(far_at("dst/mbox"), 0755);
+
+	task = make_task(FM_TASK_MOVE, near_at("a/mbox"), NULL, far_at("dst"));
+	expect(fm_task_merge(task, 0U, &added) == 0, "merged into existing folder");
+	task->collisions[0] = FM_COLLISION_SKIP;
+	run(task);
+	expect(task->error_count == 0U, "merge move succeeded");
+	result = lstat(far_at("dst/mbox"), &status);
+	expect(result == 0 && (status.st_mode & 07777) == 0755 && status.st_mtime == 1710000100, "merged destination folder kept its mode and mtime");
 	fm_task_free(task);
 }
 

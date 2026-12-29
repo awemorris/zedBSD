@@ -6,7 +6,7 @@
  */
 
 /*
- * The field of the name being changed (ws090-p010): libkeiland's text
+ * The field of the name being changed: libkeiland's text
  * field (kl_field) in files' widgets' input (ui-widgets.c), drawn where the
  * name was in the grid, the list or on the desktop.  While a name is being
  * changed the window's keys and an input method's text go to it

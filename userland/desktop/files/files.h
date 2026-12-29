@@ -53,7 +53,7 @@
 #define FM_LIST_HEADER		30
 #define FM_LIST_ROW		28
 
-/* The desktop's wallpaper, which the dashboard's hero card shows (a PNG, ws138-p002). */
+/* The desktop's wallpaper, which the dashboard's hero card shows (a PNG). */
 #define FM_WALLPAPER		KEILAND_DATADIR "/keiland/wallpaper.png"
 
 /* The window's size when the compositor leaves it to the program. */
@@ -61,7 +61,7 @@
 #define FM_HEIGHT		720
 
 /*
- * The colors of the interface (spec §38: quiet, color only for the
+ * The colors of the interface (quiet, color only for the
  * selection): libkeiland's theme of the appearance the compositor told last,
  * with a few of Files' own (palette.c).  Every colour is read through
  * fm_palette.
@@ -106,7 +106,7 @@ struct fm_palette {
 	kl_color tile;
 	kl_color rail;
 
-	/* The ink of text and marks on the accent, and the accent as the colour of text (ws179-p001). */
+	/* The ink of text and marks on the accent, and the accent as the colour of text. */
 	kl_color accent_ink;
 	kl_color accent_text;
 };
@@ -157,7 +157,7 @@ void fm_palette_take(const struct kl_accent *values);
 
 /*
  * The kinds of input the window gives the interface.  The drop events are
- * a drag and drop from the compositor (ws035-p084): one comes over the window
+ * a drag and drop from the compositor: one comes over the window
  * (pressed: it is this window's own drag; focused: it carries file names),
  * moves, leaves, or is dropped; the part of the titlebar's path it is over
  * (action: the control, button: the part; action 0 for none); the action
@@ -321,7 +321,7 @@ struct fm_visit {
 };
 
 /*
- * One item's place on the desktop (ws094-p004): its cell, the column
+ * One item's place on the desktop: its cell, the column
  * counted from the right edge (0 the rightmost) and the row from the top;
  * column -1 when the desktop has no cell left for it.
  */
@@ -341,7 +341,7 @@ struct fm_desktop_saved {
 };
 
 /*
- * What a desktop cell was last drawn with (ws094-p009): its place, whether
+ * What a desktop cell was last drawn with: its place, whether
  * it was selected or faded (cut), and its thumbnail (NULL for none).  A
  * frame redraws only the cells whose record changed, when nothing else
  * did.
@@ -355,7 +355,7 @@ struct fm_desktop_painted {
 };
 
 /*
- * The desktop's state (files --desktop, ws094-p004, p005): each item's
+ * The desktop's state (files --desktop): each item's
  * place (places, one an entry of the tab's listing, remade when the
  * listing or the size changes), the saved places read from the layout file
  * (loaded says they were read), the places the items were shown at by name
@@ -365,11 +365,11 @@ struct fm_desktop_painted {
  * order, which a rename changes), the rubber band being
  * dragged (band, from its start to the pointer; painted_band says the kept
  * frame has the band drawn at painted_band_rect, which the next frame
- * draws again only where it changed, BUG-221), the last left click (for
+ * draws again only where it changed), the last left click (for
  * a double click: its item and time), and the number of items the last
  * logged layout had plus one (0 before the first).
  *
- * The drag of items (ws094-p006): a left press held on an item (pressing,
+ * The drag of items: a left press held on an item (pressing,
  * the item and where; press_alone when a plain click on a selected item
  * selects it alone at the release instead of at the press), which becomes the compositor's drag and drop once it
  * moves (dragging, until the drag's end); a drop over the desktop has its
@@ -378,7 +378,7 @@ struct fm_desktop_painted {
  * says a drop of the desktop's own items on the desktop moves them to
  * cells (no file moves), carried out with the drop.
  *
- * The frame kept in the canvas (ws094-p009): painted says the canvas holds
+ * The frame kept in the canvas: painted says the canvas holds
  * a whole frame of the listing (its count, time and names' hash) at
  * painted_width by painted_height with nothing over the items (no band,
  * drop target, message, question or field), and painted_cells what each
@@ -457,13 +457,13 @@ enum fm_place_section {
 	FM_SECTION_DEVICES
 };
 
-/* The most removable devices shown, and how long and how often a new one blinks (ws132-p005). */
+/* The most removable devices shown, and how long and how often a new one blinks. */
 #define FM_DEVICES_MAX		16
 #define FM_DEVICE_BLINK_MS	1800U
 #define FM_DEVICE_BLINK_PERIOD	600U
 
 /*
- * One removable device (a USB stick's volume, ws132-p005) as the desktop
+ * One removable device (a USB stick's volume) as the desktop
  * tells it: its ID, the name shown (its label), where it is mounted ("" when
  * it is not), whether it is new (inserted and never mounted since), and
  * when its blinks began (0: not blinking).
@@ -475,7 +475,7 @@ struct fm_device {
 	int mounted;
 	int fresh;
 	uint64_t blink_at;
-	/* Its file system ("fat", "ufs"; "" when not told) and size in bytes (0 when not told), for the mount's question (ws132-p009). */
+	/* Its file system ("fat", "ufs"; "" when not told) and size in bytes (0 when not told), for the mount's question. */
 	char fs[8];
 	uint64_t bytes;
 };
@@ -483,7 +483,7 @@ struct fm_device {
 /*
  * One place in the sidebar: its section, icon, label and where it leads;
  * missing marks a favorite whose folder is not there, and fixed one of the
- * two places that head the Favorites (Today and Home, ws127-p011), which
+ * two places that head the Favorites (Today and Home), which
  * the user's list of favorite folders does not hold: they cannot be taken
  * off, dragged in the list or written to it.
  */
@@ -746,18 +746,18 @@ struct fm_dashboard {
 #define FM_THUMBS		64
 #define FM_THUMB_SIDE		256
 
-/* How many thumbnails are made at once, each by a child of its own (ws177-p010, plan/ws168/preview-sandbox-design.md section 5.2). */
+/* How many thumbnails are made at once, each by a child of its own. */
 #define FM_THUMB_MAKERS		2
 
 /*
- * The pictures made without waiting besides the thumbnails (ws177-p010):
+ * The pictures made without waiting besides the thumbnails:
  * Quick Look's and the preview pane's, and the Today page's hero.
  */
 #define FM_PICTURE_PEEK		0U
 #define FM_PICTURE_HERO		1U
 #define FM_PICTURES		2U
 
-/* How many records the cache on disk holds before it is trimmed, and how many the trim leaves (ws127-p004). */
+/* How many records the cache on disk holds before it is trimmed, and how many the trim leaves. */
 #define FM_THUMB_RECORDS_MAX	2000U
 #define FM_THUMB_RECORDS_KEEP	1800U
 
@@ -768,8 +768,8 @@ struct fm_dashboard {
  *
  * failed marks a file that could not be read as a picture, so that it is
  * not read again every frame; a file changed since is another file;
- * pending marks the one a child is making (ws168-p004).  An empty path is
- * a free slot.  A failure is kept in the cache on disk too (ws177-p010),
+ * pending marks the one a child is making.  An empty path is
+ * a free slot.  A failure is kept in the cache on disk too,
  * so the file is not tried again in the next session either.
  */
 struct fm_thumb {
@@ -828,7 +828,7 @@ struct fm_opener {
 
 /*
  * One extended attribute of a file: its name (the information shows the
- * names only, WS131 D14).
+ * names only).
  */
 struct fm_attribute {
 	char name[FM_INFO_ATTRIBUTE_NAME];
@@ -953,7 +953,7 @@ enum fm_action {
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
 	FM_ACTION_USE_SYSTEM_DEFAULT = 450,
-	/* The context menu's Move To: the selection moved to the sidebar's place of this index (ws127-p002). */
+	/* The context menu's Move To: the selection moved to the sidebar's place of this index. */
 	FM_ACTION_MOVE_TO_FIRST = 500
 };
 
@@ -1056,8 +1056,7 @@ struct fm_menu_state {
 };
 
 /*
- * The controls of the window's titlebar (WS070's CONTROLS presentation,
- * drawn by the compositor): their IDs in the model titlebar.c gives the compositor.
+ * The controls of the window's titlebar (drawn by the compositor):
  */
 enum fm_control {
 	FM_CONTROL_NONE,
@@ -1076,7 +1075,7 @@ enum fm_control {
 #define FM_TITLEBAR_TEXT	1024
 #define FM_TITLEBAR_PART	65
 
-/* The most folders the path's field suggests at once (ws127-p010). */
+/* The most folders the path's field suggests at once. */
 #define FM_SUGGESTIONS		12
 
 /* The progress control's value while nothing runs (it is then not in the titlebar). */
@@ -1091,7 +1090,7 @@ enum fm_control {
  * (FM_TITLEBAR_NO_PROGRESS when none run), and the text control the
  * window last asked to give the keyboard to (FM_CONTROL_SEARCH or
  * FM_CONTROL_PATH) with the count of such requests, and the folders the
- * path's field suggests (ws127-p010: each a label and the text it puts in
+ * path's field suggests (each a label and the text it puts in
  * the field) with the count of the lists made.  titlebar.c sends it to
  * the compositor when it differs from what the titlebar shows.
  */
@@ -1165,8 +1164,8 @@ struct fm_app {
 	int focused;
 
 	/*
-	 * A change of the lit region or of a rubber band alone (BUG-221,
-	 * BUG-226): the next frame is drawn only within the damage parts,
+	 * A change of the lit region or of a rubber band alone:
+	 * the next frame is drawn only within the damage parts,
 	 * clipped to each in turn (fm_ui_damage adds to them), the rest keeping
 	 * the last frame's pixels.  damage_pending is how many parts there are
 	 * (0 for none); two regions far apart stay two parts, so the space
@@ -1176,7 +1175,7 @@ struct fm_app {
 	struct kl_rect damage[FM_DAMAGE_PARTS];
 
 	/*
-	 * What the last frame drawn changed (BUG-221): frame_partial when it
+	 * What the last frame drawn changed: frame_partial when it
 	 * was drawn by parts, which frame_part holds all of (empty when no
 	 * part changed); the frame is then shown by that part alone
 	 * (kl_window_present_part).  0 for a frame drawn whole.
@@ -1185,7 +1184,7 @@ struct fm_app {
 	struct kl_rect frame_part;
 
 	/*
-	 * The parts themselves of a window's frame drawn by parts (ws210-p014),
+	 * The parts themselves of a window's frame drawn by parts,
 	 * which it is shown by (kl_window_present_parts); 0 when the frame is
 	 * shown by frame_part (the desktop's frames, which keep only the box).
 	 */
@@ -1201,7 +1200,7 @@ struct fm_app {
 	int glass;
 
 	/*
-	 * The desktop mode (files --desktop, ws094-p003): the icons of the tab's
+	 * The desktop mode (files --desktop): the icons of the tab's
 	 * folder (~/Desktop) on the compositor's desktop surface instead of the
 	 * window, and their places, the saved places and the pointer's state
 	 * (ui-desktop.c, desktop-layout.c).
@@ -1209,13 +1208,13 @@ struct fm_app {
 	int desktop;
 	struct fm_desktop desk;
 
-	/* The user's home folder, and the name the Home page greets (the display name, ws035-p120). */
+	/* The user's home folder, and the name the Home page greets (the display name). */
 	char home[FM_PATH_MAX];
 	char user[64];
 
 	/*
 	 * The space left on the home's file system as the desktop last read it
-	 * (ws188-p002: libkeiland's kl_system_machine file systems; Files does
+	 * (via libkeiland's kl_system_machine file systems; Files does
 	 * not look at the system's mounts itself): whether it is known, the
 	 * bytes, and whether Today wants a new reading (the main loop asks the
 	 * desktop and clears it).
@@ -1237,7 +1236,7 @@ struct fm_app {
 	struct pn_panes panes;
 
 	/*
-	 * The list view's columns' widths the user dragged (BUG-220: 0 for a
+	 * The list view's columns' widths the user dragged (0 for a
 	 * column's own width), kept while Files runs; a drag of the edge before
 	 * a column (its index, -1 for none), where it started, and the widths
 	 * of the columns on either side of the edge then.
@@ -1250,12 +1249,12 @@ struct fm_app {
 
 	/*
 	 * The removable device a mount or an eject was asked for
-	 * (FM_REQUEST_DEVICE_*, ws132-p005), and the one to be opened once the
+	 * (FM_REQUEST_DEVICE_*), and the one to be opened once the
 	 * desktop says it is mounted.
 	 */
 	char device_asked[64];
 	char device_open[64];
-	/* The device whose mount is being asked about (FM_DIALOG_MOUNT, ws132-p009). */
+	/* The device whose mount is being asked about (FM_DIALOG_MOUNT). */
 	char device_confirm[64];
 
 	/* Whether the devices' rows and Today's cards were logged since the list changed (for the tests). */
@@ -1282,7 +1281,7 @@ struct fm_app {
 
 	/*
 	 * The region lit when the last frame was drawn, and whether the region
-	 * under the pointer changed since (ws210-p014 (a)): a frame draws the
+	 * under the pointer changed since: a frame draws the
 	 * region lit then and the one lit now (fm_input_hover_settle), not the
 	 * regions the pointer crossed while the frame before was being drawn.
 	 */
@@ -1343,8 +1342,8 @@ struct fm_app {
 	char drag_folder[FM_PATH_MAX];
 
 	/*
-	 * Spring-loaded folders and the scroll at the edges under a drag
-	 * (ws127-p002, F-039).  A folder the drag rests on opens after a
+	 * Spring-loaded folders and the scroll at the edges under a drag.
+	 * A folder the drag rests on opens after a
 	 * moment, which changes the listing and its selection, so a drag keeps
 	 * the paths it started with (drag_paths, drag_path_count, freed at its
 	 * end) and the folder they came from (drag_source, whose items are no
@@ -1362,7 +1361,7 @@ struct fm_app {
 	int drag_wait_ms;
 
 	/*
-	 * Drag and drop with other windows (ws035-p084): whether the dragged
+	 * Drag and drop with other windows: whether the dragged
 	 * items left the window (the compositor carries them from then on).  A drop
 	 * coming in: whether one is over the window, whether it is this
 	 * window's own drag, whether it carries file names, where it is, the
@@ -1384,14 +1383,14 @@ struct fm_app {
 	unsigned drop_operation;
 
 	/*
-	 * ws189-p003: what a drag over the window carries that it takes
+	 * What a drag over the window carries that it takes
 	 * (KL_DROP_*), and whether it is a picture or text without file
 	 * names, which the desktop takes as a new file.
 	 */
 	unsigned drop_kinds;
 	int drop_content;
 
-	/* Whether a drop dropped with "ask" waits for its choice in the context menu (ws035-p088). */
+	/* Whether a drop dropped with "ask" waits for its choice in the context menu. */
 	int drop_asking;
 
 	/* What was typed to find an item by its name, and when it was typed last. */
@@ -1421,8 +1420,8 @@ struct fm_app {
 	unsigned scale;
 
 	/*
-	 * libkeiland's widgets' input (ui-widgets.c, ws090-p023), and the name
-	 * being changed: libkeiland's field in it (rename.c, ws090-p010), what
+	 * libkeiland's widgets' input (ui-widgets.c), and the name
+	 * being changed: libkeiland's field in it (rename.c), what
 	 * its last frame did
 	 * (KL_FIELD_*), where it was drawn (window units; shown 0 until it
 	 * is), and the item's path.
@@ -1436,7 +1435,7 @@ struct fm_app {
 
 	/*
 	 * Whether the recent list was stopped when Recents was read last
-	 * (Settings' "Keep recent items" off, ws177-p008): its empty view then
+	 * (Settings' "Keep recent items" off): its empty view then
 	 * says so and where to turn it on.
 	 */
 	int recents_off;
@@ -1455,11 +1454,12 @@ struct fm_app {
 	struct fm_task *collision_task;
 	size_t collision_index;
 	int collision_all;
+	int collision_forever;
 
 	/*
 	 * Whether the held task is the paste of a cut: the clipboard is
 	 * emptied only when the task is queued, so that Esc on the question
-	 * keeps the cut items on it (ws035-p110, F-050).
+	 * keeps the cut items on it.
 	 */
 	int collision_cut;
 
@@ -1472,7 +1472,7 @@ struct fm_app {
 	uint64_t search_typed_at;
 
 	/*
-	 * The path's field's suggestions (ws127-p010): when it was last typed
+	 * The path's field's suggestions: when it was last typed
 	 * in (0 when its suggestions are up to date), and the folders it
 	 * suggests (a label and the text it puts in the field each), made a
 	 * second after the typing stops; suggest_serial counts the lists made,
@@ -1493,7 +1493,7 @@ struct fm_app {
 	/*
 	 * The dashboard: what it shows, the hero's picture as read and as
 	 * scaled for the card, whether it was asked for, and whether its child
-	 * is still making it (ws177-p010: the window does not wait for it).
+	 * is still making it (the window does not wait for it).
 	 */
 	struct fm_dashboard dashboard;
 	struct kl_image hero_source;
@@ -1613,14 +1613,14 @@ unsigned fm_panes_touch(struct fm_app *app, const struct fm_touch_event *event, 
 void fm_panes_cancel(struct fm_app *app);
 void fm_panes_drawn(struct fm_app *app, uint64_t started_us, uint64_t ended_us, int whole);
 
-/* The desktop's icons and their input (ui-desktop.c, ws094-p003, p004). */
+/* The desktop's icons and their input (ui-desktop.c). */
 void fm_desktop_draw(struct fm_app *app, struct kl_canvas *canvas);
 void fm_desktop_repaint(struct fm_desktop *desk);
 void fm_desktop_event(struct fm_app *app, const struct fm_event *event);
 void fm_desktop_open_selected(struct fm_app *app);
 int fm_desktop_item_at(struct fm_app *app, int x, int y);
 
-/* The desktop's drag of items and the drops on it (ui-desktop-drag.c, ws094-p006). */
+/* The desktop's drag of items and the drops on it (ui-desktop-drag.c). */
 void fm_desktop_drag_press(struct fm_app *app, int index, int x, int y);
 int fm_desktop_drag_motion(struct fm_app *app, int x, int y);
 void fm_desktop_drag_release(struct fm_app *app);
@@ -1629,19 +1629,19 @@ void fm_desktop_drop_draw(struct fm_app *app, struct kl_canvas *canvas);
 int fm_desktop_drop_place(struct fm_app *app);
 void fm_desktop_dropped(struct fm_app *app, char *const *paths, size_t count);
 
-/* The desktop's context menus' actions and its keys for the file operations (ui-desktop-actions.c, ws094-p005). */
+/* The desktop's context menus' actions and its keys for the file operations (ui-desktop-actions.c). */
 void fm_desktop_action(struct fm_app *app, unsigned action);
 int fm_desktop_operation_key(struct fm_app *app, const struct fm_event *event);
 void fm_desktop_rename_end(struct fm_app *app, int commit);
 int fm_desktop_can_change_wallpaper(void);
 
-/* The desktop's grid and its layout file (desktop-layout.c, ws094-p004). */
+/* The desktop's grid and its layout file (desktop-layout.c). */
 void fm_desktop_grid(int width, int height, int *columns, int *rows);
 int fm_desktop_cell_rect(int column, int row, int width, int height, struct kl_rect *rect);
 int fm_desktop_cell_at(int x, int y, int width, int height, int *column, int *row);
 void fm_desktop_arrange(const char *const *names, size_t count, const struct fm_desktop_saved *saved, size_t saved_count, int width, int height, struct fm_desktop_place *places);
 
-/* An item's name as the desktop shows it under its icon: one or two lines, the middle left out of a longer one (desktop-layout.c, ws094-p010). */
+/* An item's name as the desktop shows it under its icon: one or two lines, the middle left out of a longer one (desktop-layout.c). */
 #define FM_DESKTOP_LABEL_MAX	256U
 void fm_desktop_label(struct kl_text *text, const char *name, int width, unsigned pixels, char *first, char *second);
 int fm_desktop_layout_path(char *path, size_t size);
@@ -1675,7 +1675,7 @@ void fm_input_hover_settle(struct fm_app *app);
 void fm_input_button(struct fm_app *app, const struct fm_event *event);
 void fm_input_scroll(struct fm_app *app, int amount);
 
-/* The content's overlay scroll bar (ui-scrollbar.c, ws127-p002). */
+/* The content's overlay scroll bar (ui-scrollbar.c). */
 void fm_scrollbar_moved(struct fm_app *app);
 int fm_scrollbar_motion(struct fm_app *app, int x, int y);
 int fm_scrollbar_press(struct fm_app *app, int x, int y);
@@ -1886,7 +1886,7 @@ void fm_drag_draw(struct fm_app *app, struct kl_canvas *canvas);
 void fm_drop_event(struct fm_app *app, const struct fm_event *event);
 int fm_drag_tick(struct fm_app *app, uint64_t now);
 
-/* The thumbnails kept on disk (thumb-cache.c, ws127-p002; ws168-p004: written by keiland-preview). */
+/* The thumbnails kept on disk (thumb-cache.c; written by keiland-preview). */
 int fm_thumb_kind(const struct fm_entry *entry);
 int fm_thumb_cache_read(const char *path, struct kl_image *image);
 int fm_thumb_cache_target(const char *path, char *record, size_t record_size, char *stamp, size_t stamp_size);
@@ -1921,7 +1921,7 @@ int fm_places_move_favorite(struct fm_places *places, int moved, int to);
 const char *fm_location_name(const struct fm_location *location, const char *home);
 int fm_place_is_favorite_folder(const struct fm_place *place);
 
-/* The removable devices (devices.c, ws132-p005). */
+/* The removable devices (devices.c). */
 void fm_devices_set(struct fm_app *app, const struct fm_device *list, int count, int blink_all);
 float fm_devices_blink(const struct fm_app *app, const struct fm_device *device);
 int fm_devices_blinking(const struct fm_app *app);

@@ -7,7 +7,7 @@
 
 /*
  * The Help menu's cards: a short guide to the file manager, the keyboard
- * shortcuts (spec §35), and About.  Each is drawn over the window like the
+ * shortcuts, and About.  Each is drawn over the window like the
  * information card and closes with Esc, its close button or a click on
  * the dimmed window.
  */
@@ -162,7 +162,7 @@ fm_help_draw(
 	kl_canvas_fill(canvas, &whole, KL_RGBA(0x1b2233, 90));
 	fm_ui_hit(app, &whole, FM_HIT_OVERLAY, FM_OVERLAY_HELP_GROUND);
 
-	/* The card's lines, its width, and its height from the rows the lines take once broken at its width (ws177-p004). */
+	/* The card's lines, its width, and its height from the rows the lines take once broken at its width. */
 	help_lines(app->help, &lines, &count, &title);
 	card.width = HELP_WIDTH;
 	if (card.width > app->width - 40)

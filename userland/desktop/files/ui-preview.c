@@ -7,8 +7,8 @@
 
 /*
  * The preview of files: the pane at the right of the content
- * (spec §17) and Quick Look, the large look at one item drawn over the
- * window (spec §18).
+ * and Quick Look, the large look at one item drawn over the
+ * window.
  *
  * Both show the item the keyboard's cursor is on when it is selected, or
  * else the first selected item.  The pane also sums up a selection of

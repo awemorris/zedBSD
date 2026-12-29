@@ -6,10 +6,10 @@
  */
 
 /*
- * The context menus of files (spec §15, design §10.2): what a
+ * The context menus of files: what a
  * right press offers, on the selected items, on the empty part of a
  * folder, in the trash, or on a place of the sidebar, and the actions only
- * a context menu has.  The desktop (files --desktop, ws094-p005) has the
+ * a context menu has.  The desktop (files --desktop) has the
  * items' menu without what needs a window (a new tab, the information card)
  * and with Show in Files, and a menu of its own for the empty desktop.
  *
@@ -239,7 +239,7 @@ context_items(
 	for (index = 0; index < state->opener_count; index++)
 		context_add(context, CONTEXT_OPEN_WITH, FM_ROW_ITEM, state->openers[index], FM_ACTION_OPEN_WITH_FIRST + (unsigned)index, 1);
 
-	/* The ways that can become the default of the selection's type, and the way back to the system's (ws093-p003). */
+	/* The ways that can become the default of the selection's type, and the way back to the system's. */
 	openable = 0;
 	if (state->opener_count > 0)
 		openable = 1;
@@ -459,7 +459,7 @@ context_folder(
 }
 
 /*
- * Adds the Move To submenu (spec §15): the sidebar's favorite folders and
+ * Adds the Move To submenu: the sidebar's favorite folders and
  * mounted volumes, each a row that moves the selection there.  The folder
  * shown is left out, and so is a place the selection is in already.
  */
