@@ -70,6 +70,14 @@ int usleep(unsigned);
 #define TEST_PREFETCH_START	(TEST_SCAN_BYTES / TEST_SECTOR_BYTES)
 #define TEST_PREFETCH_SECTORS	(TEST_SCAN_BYTES / TEST_SECTOR_BYTES)
 #define TEST_PREFETCH_JOBS	16U
+#define TEST_BELOW_FLOOR_BYTES	(512U * ONE_KIB)
+#define TEST_BELOW_FLOOR_READS	1000U
+#define TEST_HOT_LINES		256U
+#define TEST_PENDING_HOLD_BYTES	(256U * ONE_KIB)
+#define TEST_PENDING_READS	64U
+#define TEST_LINE_SECTORS	(KERN_PAGE_SIZE / TEST_SECTOR_BYTES)
+#define TEST_SINGLE_RA_SECTORS	(64U * TEST_LINE_SECTORS)
+#define TEST_RACE_START_SECTOR	((5U * ONE_MIB) / TEST_SECTOR_BYTES)
 
 /* Checks one invariant, printing its location and aborting on failure. */
 #define CHECK(condition)						\
@@ -93,6 +101,21 @@ static uint8_t *disk_image;
 
 /* Simulated free physical memory tracked atomically across alloc and free. */
 static volatile uint64_t stub_free_bytes;
+
+/* Optional fixed free-memory override used to pin free memory below the floor. */
+static volatile int stub_free_fixed;
+static volatile uint64_t stub_fixed_free_bytes;
+
+/* When non-zero, every buffer admission must keep free memory above the floor. */
+static volatile int stub_expect_optional_only;
+
+/* Counts optional-path floor checks and all physical frame takes from buf.c. */
+static volatile uint64_t stub_optional_floor_checks;
+static volatile uint64_t stub_phys_takes;
+
+/* When armed, hal_pmem_free() drops free memory below floor to test the race window. */
+static volatile int stub_drop_free_on_evict;
+static volatile uint64_t stub_drop_free_triggered;
 
 /* Mandatory file-page bytes still held in cache.c; guarded by file_reclaim_lock. */
 static struct spinlock file_reclaim_lock;
@@ -129,6 +152,10 @@ static void fill_disk_image(void);
 static void verify_sector_data(uint64_t start_sector, uint32_t sector_count, const uint8_t *buffer);
 static void test_run_rotate(struct disk *disk);
 static void test_prefetch_rotate(struct disk *disk);
+static void top_up_file_pages(void);
+static void wait_for_ra_jobs(uint64_t target_jobs);
+static void test_below_floor_preserves_cache(struct disk *disk);
+static void test_optional_floor_race(struct disk *disk);
 
 /* Simulated disk operations backed by the in-memory image. */
 static const struct disk_ops test_disk_ops = {
@@ -148,7 +175,7 @@ hal_get_memstat(
 	/* Fills physical totals and current free memory. */
 	kern_memset(memory, 0, sizeof(*memory));
 	memory->physical_total = TEST_MANAGED_BYTES;
-	memory->physical_free = atomic_u64_load_acquire(&stub_free_bytes);
+	memory->physical_free = vm_free_bytes_estimate();
 }
 
 /*
@@ -174,7 +201,9 @@ hal_pmem_alloc(
 	void *memory;
 	uint64_t current;
 	uint64_t next;
+	uint64_t free_after;
 	int updated;
+	int check_floor;
 
 	/* Uses host heap storage for simulated physical frames. */
 	(void)align;
@@ -197,6 +226,13 @@ hal_pmem_alloc(
 			break;
 	}
 
+	/* Checks that no optional allocation drops the free estimate below the floor. */
+	check_floor = atomic_int_load_acquire(&stub_expect_optional_only);
+	if (check_floor != 0) {
+		free_after = vm_free_bytes_estimate();
+		CHECK(free_after >= TEST_FLOOR_BYTES);
+	}
+
 	/* Returns the host pointer as the simulated physical address. */
 	*paddr = (hal_physaddr_t)(uintptr_t)memory;
 
@@ -212,10 +248,20 @@ hal_pmem_free(
 	hal_physaddr_t *paddr,
 	size_t size)
 {
+	int drop_free;
+
 	/* Returns the frame to the host allocator and restores simulated free bytes. */
 	free((void *)(uintptr_t)*paddr);
 	*paddr = 0;
 	(void)atomic_u64_fetch_add_release(&stub_free_bytes, size);
+
+	/* Drops free memory below the floor when armed to exercise the retry race. */
+	drop_free = atomic_int_load_acquire(&stub_drop_free_on_evict);
+	if (drop_free != 0) {
+		atomic_u64_store_release(&stub_fixed_free_bytes, TEST_BELOW_FLOOR_BYTES);
+		atomic_int_store_release(&stub_free_fixed, 1);
+		(void)atomic_u64_fetch_add_release(&stub_drop_free_triggered, 1U);
+	}
 
 	/* Succeeded. */
 	return HAL_OK;
@@ -793,8 +839,19 @@ uint64_t
 vm_free_bytes_estimate(
 	void)
 {
-	/* Returns the current simulated free-memory level. */
-	return atomic_u64_load_acquire(&stub_free_bytes);
+	int fixed;
+	uint64_t free_bytes;
+
+	/* Returns the pinned free-memory override when a scenario fixes free RAM. */
+	fixed = atomic_int_load_acquire(&stub_free_fixed);
+	if (fixed != 0) {
+		free_bytes = atomic_u64_load_acquire(&stub_fixed_free_bytes);
+		return free_bytes;
+	}
+
+	/* Succeeded: reports the live simulated free-memory level. */
+	free_bytes = atomic_u64_load_acquire(&stub_free_bytes);
+	return free_bytes;
 }
 
 /*
@@ -937,9 +994,25 @@ vm_phys_take(
 	size_t pages,
 	enum vm_phys_floor floor)
 {
-	/* Physical floor enforcement is tested through cache.c directly. */
-	(void)pages;
+	int check_floor;
+	uint64_t free_now;
+	uint64_t bytes;
+
+	/* Counts every frame claim immediately following a successful reserve_bytes(). */
 	(void)floor;
+	(void)atomic_u64_fetch_add_release(&stub_phys_takes, 1U);
+
+	/* Verifies that optional admissions never leave free memory below the floor. */
+	check_floor = atomic_int_load_acquire(&stub_expect_optional_only);
+	if (check_floor != 0) {
+		free_now = vm_free_bytes_estimate();
+		bytes = (uint64_t)pages * KERN_PAGE_SIZE;
+		CHECK(free_now >= TEST_FLOOR_BYTES);
+		CHECK(free_now - TEST_FLOOR_BYTES >= bytes);
+		(void)atomic_u64_fetch_add_release(&stub_optional_floor_checks, 1U);
+	}
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -1057,6 +1130,12 @@ main(
 	/* Runs the synchronous multi-line read rotation test and the async buf_prefetch test. */
 	test_run_rotate(disk);
 	test_prefetch_rotate(disk);
+
+	/* Verifies clean buffer lines are preserved when free memory stays below the floor. */
+	test_below_floor_preserves_cache(disk);
+
+	/* Verifies a third-try race dropping below the floor never admits an optional line. */
+	test_optional_floor_race(disk);
 
 	/* Stops the read-ahead worker cleanly before dropping cache state. */
 	if (stub_worker_started != 0) {
@@ -1243,6 +1322,8 @@ test_run_rotate(
 	struct cache_memory_stats cache_stats;
 	uint64_t reclaim_before;
 	uint64_t reclaim_after;
+	uint64_t floor_checks_before;
+	uint64_t floor_checks_after;
 	uint64_t run;
 	uint64_t sector;
 	int error;
@@ -1251,6 +1332,8 @@ test_run_rotate(
 	io_stats_snapshot(&io_before);
 	buf_get_stats(&buf_before);
 	reclaim_before = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	floor_checks_before = atomic_u64_load_acquire(&stub_optional_floor_checks);
+	atomic_int_store_release(&stub_expect_optional_only, 1);
 
 	/* Sequentially reads 4 MiB in 32 KiB runs (four times the 1 MiB buffer share). */
 	for (run = 0; run < TEST_SCAN_RUNS; run++) {
@@ -1261,10 +1344,12 @@ test_run_rotate(
 	}
 
 	/* Samples counters after the 4 MiB sequential scan. */
+	atomic_int_store_release(&stub_expect_optional_only, 0);
 	io_stats_snapshot(&io_after);
 	buf_get_stats(&buf_after);
 	cache_memory_get_stats(&cache_stats);
 	reclaim_after = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	floor_checks_after = atomic_u64_load_acquire(&stub_optional_floor_checks);
 
 	/*
 	 * Every 32 KiB run must complete through the optional multi-line path
@@ -1278,9 +1363,10 @@ test_run_rotate(
 	      io_before.events[IO_BUF_RUN_READ].bytes == TEST_SCAN_BYTES);
 	CHECK(buf_after.evictions - buf_before.evictions >= 768U);
 	CHECK(reclaim_after - reclaim_before >= 768U);
+	CHECK(floor_checks_after - floor_checks_before >= 1024U);
 	CHECK(cache_stats.resident_bytes > TEST_TARGET_BYTES);
 	CHECK(cache_stats.usage[CACHE_MEMORY_BUF_DATA].resident_bytes <= TEST_FLOOR_BYTES);
-	total_checks += 6;
+	total_checks += 7;
 }
 
 /* Verifies asynchronous buf_prefetch() keeps rotating clean lines across 4 MiB above target. */
@@ -1295,14 +1381,18 @@ test_prefetch_rotate(
 	uint64_t vector_after;
 	uint64_t reclaim_before;
 	uint64_t reclaim_after;
-	uint64_t finished;
+	uint64_t floor_checks_before;
+	uint64_t floor_checks_after;
+	uint64_t finished_before;
 	uint32_t queued;
-	unsigned waited;
 
 	/* Samples counters before queuing 4 MiB of read-ahead over uncached sectors. */
 	buf_get_stats(&buf_before);
 	vector_before = atomic_u64_load_acquire(&stub_vector_read_bytes);
 	reclaim_before = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	floor_checks_before = atomic_u64_load_acquire(&stub_optional_floor_checks);
+	finished_before = atomic_u64_load_acquire(&stub_ra_jobs_finished);
+	atomic_int_store_release(&stub_expect_optional_only, 1);
 
 	/* Queues 16 read-ahead jobs of 256 KiB each (4 MiB total, four times the 1 MiB share). */
 	queued = buf_prefetch(disk, TEST_PREFETCH_START, TEST_PREFETCH_SECTORS);
@@ -1310,31 +1400,294 @@ test_prefetch_rotate(
 	total_checks++;
 
 	/* Waits for the single worker thread to complete all 16 queued jobs. */
-	for (waited = 0; waited < 50000U; waited++) {
-		finished = atomic_u64_load_acquire(&stub_ra_jobs_finished);
-		if (finished >= TEST_PREFETCH_JOBS)
-			break;
-
-		/* Waits briefly before polling the completed job counter again. */
-		(void)usleep(200U);
-	}
-
-	/* Verifies every queued read-ahead job finished before the timeout. */
-	finished = atomic_u64_load_acquire(&stub_ra_jobs_finished);
-	CHECK(finished == TEST_PREFETCH_JOBS);
-	total_checks++;
+	wait_for_ra_jobs(finished_before + TEST_PREFETCH_JOBS);
+	atomic_int_store_release(&stub_expect_optional_only, 0);
 
 	/* Samples post-prefetch counters before asserting transfer and eviction counts. */
 	buf_get_stats(&buf_after);
 	cache_memory_get_stats(&cache_stats);
 	vector_after = atomic_u64_load_acquire(&stub_vector_read_bytes);
 	reclaim_after = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	floor_checks_after = atomic_u64_load_acquire(&stub_optional_floor_checks);
 
 	/* Verifies all 4 MiB were read ahead while rotating clean lines within the 1 MiB share. */
 	CHECK(vector_after - vector_before == TEST_SCAN_BYTES);
 	CHECK(buf_after.evictions - buf_before.evictions >= 1024U);
 	CHECK(reclaim_after - reclaim_before >= 1024U);
+	CHECK(floor_checks_after - floor_checks_before >= 1024U);
 	CHECK(cache_stats.resident_bytes > TEST_TARGET_BYTES);
 	CHECK(cache_stats.usage[CACHE_MEMORY_BUF_DATA].resident_bytes <= TEST_FLOOR_BYTES);
+	total_checks += 6;
+}
+
+/* Replenishes mandatory file pages to TEST_FILE_INIT_BYTES so reclaim stays above target. */
+static void
+top_up_file_pages(
+	void)
+{
+	unsigned long irq;
+	uint64_t missing;
+	int error;
+
+	/* Computes how many mandatory file-page bytes were retired by earlier tests. */
+	irq = spin_lock_irqsave(&file_reclaim_lock);
+
+	if (stub_file_resident_bytes < TEST_FILE_INIT_BYTES)
+		missing = TEST_FILE_INIT_BYTES - stub_file_resident_bytes;
+	else
+		missing = 0;
+
+	spin_unlock_irqrestore(&file_reclaim_lock, irq);
+
+	/* Reserves and commits the missing bytes when needed. */
+	if (missing == 0)
+		return;
+
+	error = cache_memory_reserve(CACHE_MEMORY_FILE_DATA, (size_t)missing, 0);
+	CHECK(error == 0);
+	cache_memory_commit(CACHE_MEMORY_FILE_DATA, (size_t)missing);
+
+	/* Publishes the replenished file-page total for vm_object_reclaim_clean(). */
+	irq = spin_lock_irqsave(&file_reclaim_lock);
+
+	stub_file_resident_bytes += missing;
+
+	spin_unlock_irqrestore(&file_reclaim_lock, irq);
+}
+
+/* Waits until the read-ahead worker finishes at least target_jobs jobs. */
+static void
+wait_for_ra_jobs(
+	uint64_t target_jobs)
+{
+	uint64_t finished;
+	unsigned waited;
+
+	/* Polls the completed-job counter with a bounded timeout. */
+	for (waited = 0; waited < 50000U; waited++) {
+		finished = atomic_u64_load_acquire(&stub_ra_jobs_finished);
+		if (finished >= target_jobs)
+			break;
+
+		/* Waits briefly before checking the completed-job counter again. */
+		(void)usleep(200U);
+	}
+
+	/* Verifies every queued read-ahead job completed before timing out. */
+	finished = atomic_u64_load_acquire(&stub_ra_jobs_finished);
+	CHECK(finished >= target_jobs);
+	total_checks++;
+}
+
+/* Verifies reading uncached lines below the physical floor preserves BUF_DATA residency. */
+static void
+test_below_floor_preserves_cache(
+	struct disk *disk)
+{
+	uint8_t line_buffer[KERN_PAGE_SIZE];
+	struct bufcache_stats buf_before;
+	struct bufcache_stats buf_after_cold;
+	struct bufcache_stats buf_after_hot;
+	struct cache_memory_stats cache_before;
+	struct cache_memory_stats cache_after;
+	uint64_t reclaim_before;
+	uint64_t reclaim_after;
+	uint64_t takes_before;
+	uint64_t takes_after;
+	uint64_t vector_before;
+	uint64_t vector_after;
+	uint64_t finished_before;
+	uint64_t cold_misses;
+	uint64_t hot_misses;
+	uint64_t total_read_lines;
+	uint64_t buf_resident_before;
+	uint64_t buf_resident_after;
+	uint64_t line;
+	uint64_t sector;
+	uint32_t queued;
+	int error;
+
+	/* Ensures plenty of clean file pages exist to retire one per reclaim call. */
+	top_up_file_pages();
+
+	/* Samples baseline resident buffer size and counters before fixing free memory. */
+	cache_memory_get_stats(&cache_before);
+	buf_resident_before = cache_before.usage[CACHE_MEMORY_BUF_DATA].resident_bytes;
+	CHECK(buf_resident_before == TEST_FLOOR_BYTES);
+	total_checks++;
+
+	/* Pins simulated free memory below the 1 MiB physical reserve floor. */
+	atomic_u64_store_release(&stub_fixed_free_bytes, TEST_BELOW_FLOOR_BYTES);
+	atomic_int_store_release(&stub_free_fixed, 1);
+
+	/* Captures counters before reading 1,000 uncached 4 KiB lines under the floor. */
+	buf_get_stats(&buf_before);
+	reclaim_before = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	takes_before = atomic_u64_load_acquire(&stub_phys_takes);
+
+	/* Reads 1,000 uncached single lines while file-page reclaim still frees one page each. */
+	for (line = 0; line < TEST_BELOW_FLOOR_READS; line++) {
+		sector = line * TEST_LINE_SECTORS;
+		error = buf_read(disk, sector, TEST_LINE_SECTORS, line_buffer);
+		CHECK(error == 0);
+		verify_sector_data(sector, TEST_LINE_SECTORS, line_buffer);
+	}
+
+	/* Samples resident buffer size and misses right after the 1,000 uncached reads. */
+	buf_get_stats(&buf_after_cold);
+	cache_memory_get_stats(&cache_after);
+	reclaim_after = atomic_u64_load_acquire(&stub_file_reclaim_calls);
+	takes_after = atomic_u64_load_acquire(&stub_phys_takes);
+	buf_resident_after = cache_after.usage[CACHE_MEMORY_BUF_DATA].resident_bytes;
+
+	/* Re-reads the last 256 lines to count working-set misses under the floor. */
+	for (line = TEST_BELOW_FLOOR_READS - TEST_HOT_LINES;
+	     line < TEST_BELOW_FLOOR_READS;
+	     line++) {
+		sector = line * TEST_LINE_SECTORS;
+		error = buf_read(disk, sector, TEST_LINE_SECTORS, line_buffer);
+		CHECK(error == 0);
+		verify_sector_data(sector, TEST_LINE_SECTORS, line_buffer);
+	}
+
+	/* Prints residency and disk-read line counts before asserting preservation. */
+	buf_get_stats(&buf_after_hot);
+	cold_misses = buf_after_cold.misses - buf_before.misses;
+	hot_misses = buf_after_hot.misses - buf_after_cold.misses;
+	total_read_lines = cold_misses + hot_misses;
+	printf("below_floor: buf_before=%lluK buf_after=%lluK cold_misses=%llu "
+	       "hot_misses=%llu total_read_lines=%llu file_reclaims=%llu phys_takes=%llu\n",
+	       (unsigned long long)(buf_resident_before / ONE_KIB),
+	       (unsigned long long)(buf_resident_after / ONE_KIB),
+	       (unsigned long long)cold_misses,
+	       (unsigned long long)hot_misses,
+	       (unsigned long long)total_read_lines,
+	       (unsigned long long)(reclaim_after - reclaim_before),
+	       (unsigned long long)(takes_after - takes_before));
+	fflush(NULL);
+
+	/* Verifies BUF_DATA residency did not shrink and the hot set stayed cached. */
+	CHECK(cold_misses == TEST_BELOW_FLOOR_READS);
+	CHECK(reclaim_after - reclaim_before >= TEST_BELOW_FLOOR_READS);
+	CHECK(buf_resident_after == buf_resident_before);
+	CHECK(hot_misses == 0);
+	CHECK(takes_after == takes_before);
+	total_checks += 5;
+
+	/* Verifies optional read-ahead below the floor admits nothing and evicts nothing. */
+	vector_before = atomic_u64_load_acquire(&stub_vector_read_bytes);
+	takes_before = atomic_u64_load_acquire(&stub_phys_takes);
+	finished_before = atomic_u64_load_acquire(&stub_ra_jobs_finished);
+	atomic_int_store_release(&stub_expect_optional_only, 1);
+
+	queued = buf_prefetch(disk, TEST_RACE_START_SECTOR, TEST_SINGLE_RA_SECTORS);
+	CHECK(queued == TEST_SINGLE_RA_SECTORS);
+	wait_for_ra_jobs(finished_before + 1U);
+	atomic_int_store_release(&stub_expect_optional_only, 0);
+
+	/* Confirms read-ahead performed zero transfers and kept BUF_DATA intact. */
+	vector_after = atomic_u64_load_acquire(&stub_vector_read_bytes);
+	takes_after = atomic_u64_load_acquire(&stub_phys_takes);
+	cache_memory_get_stats(&cache_after);
+	CHECK(vector_after == vector_before);
+	CHECK(takes_after == takes_before);
+	CHECK(cache_after.usage[CACHE_MEMORY_BUF_DATA].resident_bytes == buf_resident_before);
+	total_checks += 4;
+
+	/*
+	 * Holds 256 KiB pending with free memory equal to floor plus 256 KiB so
+	 * headroom above the floor is zero even though free memory exceeds floor.
+	 */
+	error = cache_memory_reserve(CACHE_MEMORY_FILE_DATA, TEST_PENDING_HOLD_BYTES, 0);
+	CHECK(error == 0);
+	atomic_u64_store_release(&stub_fixed_free_bytes,
+				 TEST_FLOOR_BYTES + TEST_PENDING_HOLD_BYTES);
+	takes_before = atomic_u64_load_acquire(&stub_phys_takes);
+
+	/* Reads 64 uncached lines and checks pending bytes prevent spurious eviction. */
+	for (line = TEST_BELOW_FLOOR_READS;
+	     line < TEST_BELOW_FLOOR_READS + TEST_PENDING_READS;
+	     line++) {
+		sector = line * TEST_LINE_SECTORS;
+		error = buf_read(disk, sector, TEST_LINE_SECTORS, line_buffer);
+		CHECK(error == 0);
+		verify_sector_data(sector, TEST_LINE_SECTORS, line_buffer);
+	}
+
+	/* Releases the pending reservation and restores dynamic free-memory reporting. */
+	cache_memory_cancel(CACHE_MEMORY_FILE_DATA, TEST_PENDING_HOLD_BYTES);
+	atomic_int_store_release(&stub_free_fixed, 0);
+	atomic_u64_store_release(&stub_fixed_free_bytes, 0);
+
+	/* Verifies BUF_DATA stayed intact when pending bytes exhausted floor headroom. */
+	takes_after = atomic_u64_load_acquire(&stub_phys_takes);
+	cache_memory_get_stats(&cache_after);
+	CHECK(takes_after == takes_before);
+	CHECK(cache_after.usage[CACHE_MEMORY_BUF_DATA].resident_bytes == buf_resident_before);
+	total_checks += 3;
+}
+
+/* Verifies a free-memory drop between the floor check and third try never admits below floor. */
+static void
+test_optional_floor_race(
+	struct disk *disk)
+{
+	struct cache_memory_stats cache_before;
+	struct cache_memory_stats cache_after;
+	uint64_t vector_before;
+	uint64_t vector_after;
+	uint64_t takes_before;
+	uint64_t takes_after;
+	uint64_t triggered_before;
+	uint64_t triggered_after;
+	uint64_t finished_before;
+	uint64_t buf_resident_before;
+	uint64_t buf_resident_after;
+	uint32_t queued;
+
+	/* Replenishes file pages so total cache stays above target during the race. */
+	top_up_file_pages();
+
+	/* Verifies free memory starts well above the floor and BUF_DATA fills its share. */
+	CHECK(vm_free_bytes_estimate() > TEST_FLOOR_BYTES + KERN_PAGE_SIZE);
+	cache_memory_get_stats(&cache_before);
+	buf_resident_before = cache_before.usage[CACHE_MEMORY_BUF_DATA].resident_bytes;
+	CHECK(buf_resident_before == TEST_FLOOR_BYTES);
+	total_checks += 2;
+
+	/* Arms the race hook so buf_reclaim()'s eviction drops free memory below the floor. */
+	vector_before = atomic_u64_load_acquire(&stub_vector_read_bytes);
+	takes_before = atomic_u64_load_acquire(&stub_phys_takes);
+	triggered_before = atomic_u64_load_acquire(&stub_drop_free_triggered);
+	finished_before = atomic_u64_load_acquire(&stub_ra_jobs_finished);
+	atomic_int_store_release(&stub_expect_optional_only, 1);
+	atomic_int_store_release(&stub_drop_free_on_evict, 1);
+
+	/* Queues one uncached read-ahead job whose first line enters the third-try path. */
+	queued = buf_prefetch(disk, TEST_RACE_START_SECTOR, TEST_SINGLE_RA_SECTORS);
+	CHECK(queued == TEST_SINGLE_RA_SECTORS);
+	wait_for_ra_jobs(finished_before + 1U);
+
+	/* Disarms the race hook and restores dynamic free-memory reporting. */
+	atomic_int_store_release(&stub_drop_free_on_evict, 0);
+	atomic_int_store_release(&stub_expect_optional_only, 0);
+	atomic_int_store_release(&stub_free_fixed, 0);
+	atomic_u64_store_release(&stub_fixed_free_bytes, 0);
+
+	/* Samples post-race counters and residency. */
+	vector_after = atomic_u64_load_acquire(&stub_vector_read_bytes);
+	takes_after = atomic_u64_load_acquire(&stub_phys_takes);
+	triggered_after = atomic_u64_load_acquire(&stub_drop_free_triggered);
+	cache_memory_get_stats(&cache_after);
+	buf_resident_after = cache_after.usage[CACHE_MEMORY_BUF_DATA].resident_bytes;
+
+	/*
+	 * Confirms the race window fired once, the optional third try refused
+	 * below the floor without allocating, and at most one line was lost.
+	 */
+	CHECK(triggered_after == triggered_before + 1U);
+	CHECK(vector_after == vector_before);
+	CHECK(takes_after == takes_before);
+	CHECK(buf_resident_before - buf_resident_after == KERN_PAGE_SIZE);
 	total_checks += 5;
 }

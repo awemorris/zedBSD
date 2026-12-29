@@ -3,10 +3,12 @@
 #
 #   sh tests/cache-memory-share-host-test-mutations.sh [WORKDIR]
 #
-# Applies three targeted mutations to copies of src/kern/block/cache.c and
+# Applies six targeted mutations to copies of src/kern/block/cache.c and
 # src/kern/block/buf.c (drop the physical free-memory floor check, make the
-# buffer share check always true, and drop the third reserve_bytes() attempt)
-# and verifies tests/cache-memory-share-host-test.sh FAILS on each.
+# buffer share check always true, drop the third reserve_bytes() attempt,
+# drop the third-try floor guard, force the third-try floor guard to zero,
+# and try the third attempt as mandatory) and verifies
+# tests/cache-memory-share-host-test.sh FAILS on each.
 #
 # Nothing is removed: without a WORKDIR a fresh directory is created under
 # build/tmp each run and printed.
@@ -36,12 +38,14 @@ MUTATIONS = [
         "M1-drop-floor",
         CACHE_PATH,
         "\t\t/* Preserves the physical free-memory floor even inside a class's share. */\n"
-        "\t\tif (memory.physical_free < floor ||\n"
-        "\t\t    accounting.pending_bytes > memory.physical_free - floor ||\n"
-        "\t\t    bytes > memory.physical_free - floor - accounting.pending_bytes)\n"
+        "\t\tabove_floor = cache_above_floor(memory.physical_free, bytes);\n"
+        "\t\tif (!above_floor)\n"
         "\t\t\trefused = 1;\n",
         "\t\t/* Mutated: physical free-memory floor check removed. */\n"
-        "\t\t(void)memory;\n",
+        "\t\tabove_floor = 1;\n"
+        "\t\t(void)memory;\n"
+        "\t\tif (!above_floor)\n"
+        "\t\t\trefused = 1;\n",
         "physical free-memory floor check removed",
     ),
     (
@@ -63,13 +67,42 @@ MUTATIONS = [
     (
         "M3-drop-third-try",
         BUF_PATH,
-        "\t\tif (error != 0 && !needed) {\n"
-        "\t\t\treclaimed = buf_reclaim(size, 0);\n"
-        "\t\t\tif (reclaimed != 0)\n"
-        "\t\t\t\terror = cache_memory_reserve(kind, size, 1);\n"
+        "\t\tif (error != 0 && !needed && cache_memory_above_floor != NULL) {\n"
+        "\t\t\tabove_floor = cache_memory_above_floor(size);\n"
+        "\t\t\tif (above_floor) {\n"
+        "\t\t\t\treclaimed = buf_reclaim(size, 0);\n"
+        "\t\t\t\tif (reclaimed != 0)\n"
+        "\t\t\t\t\terror = cache_memory_reserve(kind, size, 1);\n"
+        "\t\t\t}\n"
         "\t\t}\n",
-        "\t\t/* Mutated: third try after direct buf_reclaim removed. */\n",
+        "\t\t/* Mutated: third try after direct buf_reclaim removed. */\n"
+        "\t\t(void)above_floor;\n",
         "third try in buf.c reserve_bytes() removed",
+    ),
+    (
+        "M4-drop-floor-guard",
+        BUF_PATH,
+        "\t\tif (error != 0 && !needed && cache_memory_above_floor != NULL) {\n"
+        "\t\t\tabove_floor = cache_memory_above_floor(size);\n",
+        "\t\tif (error != 0 && !needed) {\n"
+        "\t\t\tabove_floor = 1;\n",
+        "third-try floor guard removed in buf.c",
+    ),
+    (
+        "M5-floor-guard-zero",
+        BUF_PATH,
+        "\t\t\tabove_floor = cache_memory_above_floor(size);\n",
+        "\t\t\tabove_floor = 0;\n",
+        "third-try floor guard forced to zero in buf.c",
+    ),
+    (
+        "M6-third-try-mandatory",
+        BUF_PATH,
+        "\t\t\t\tif (reclaimed != 0)\n"
+        "\t\t\t\t\terror = cache_memory_reserve(kind, size, 1);\n",
+        "\t\t\t\tif (reclaimed != 0)\n"
+        "\t\t\t\t\terror = cache_memory_reserve(kind, size, 0);\n",
+        "third try in buf.c reserve_bytes() made mandatory",
     ),
 ]
 
