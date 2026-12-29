@@ -1039,10 +1039,10 @@ test_other_program(void)
 	test_expect("other-folds", test_folds_whole(after));
 	test_expect("other-alarm-again", strstr(after, "UID:alarm-uid\r\n") != NULL && strstr(after, "DESCRIPTION:Reminder\r\n") != NULL);
 
-	/* Words that no longer fit the file: not kept, the editor stays and the file is as it was. */
+	/* Words longer than are read: the end is not shown, so a change of them is not kept and the file is as it was. */
 	test_clear_store();
 	length = (size_t)snprintf(file, sizeof(file), "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:full\r\nDTSTART;VALUE=DATE:20261230\r\nSUMMARY:Full\r\nDESCRIPTION:");
-	for (i = 0; i < 61000U; i++) {
+	for (i = 0; i < 70000U; i++) {
 		file[length++] = 'x';
 		if (i % 70U == 69U) {
 			memcpy(file + length, "\r\n ", 3U);
@@ -1067,7 +1067,7 @@ test_other_program(void)
 	(void)test_read(path, after, sizeof(after));
 	test_expect("full-file", strcmp(after, file) == 0);
 	item = test_item(0);
-	test_expect("full-kept", item != NULL && item->text != NULL && strlen(item->text) == 61000U);
+	test_expect("full-kept", item != NULL && item->text != NULL && strlen(item->text) == 65536U);
 }
 
 /*
