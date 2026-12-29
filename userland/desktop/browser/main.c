@@ -243,6 +243,7 @@ static const char *const main_key_names[] = {
  */
 struct main_page {
 	const struct main_options *options;
+	struct browser_instance *instance;
 	struct browser_view *view;
 	int failed;
 	int output_failed;
@@ -1146,6 +1147,7 @@ main_open(
 {
 	struct browser_callbacks callbacks;
 	struct browser_view_options view_options;
+	struct browser_instance_options instance_options;
 	int error;
 
 	/* Every headless mode needs a page. */
@@ -1205,6 +1207,17 @@ main_open(
 			return 1;
 		}
 	}
+
+	/* An instance of the page's own, destroyed after the view, so that requests kept alive as the page closes are waited for. */
+	memset(&instance_options, 0, sizeof(instance_options));
+	instance_options.version = BROWSER_API_VERSION;
+	error = browser_instance_create(&instance_options, &page->instance);
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot make a view: %s\n", wb_os_error_text(error));
+		main_close(page);
+		return 1;
+	}
+	view_options.instance = page->instance;
 
 	/* The view. */
 	error = browser_view_create(&view_options, &page->view);
@@ -1439,6 +1452,11 @@ main_close(
 	if (page->view != NULL)
 		browser_view_destroy(page->view);
 	page->view = NULL;
+
+	/* Its instance, which gives the requests kept alive a second to end. */
+	if (page->instance != NULL)
+		(void)browser_instance_destroy(page->instance);
+	page->instance = NULL;
 
 	/* The counters read last. */
 	free(page->stats);

@@ -5355,7 +5355,9 @@ static void
 cluster_free(
 	struct view_cluster *cluster)
 {
-	/* Its client, then what it holds (the requests its pages left are dropped with the client). */
+	/* The requests its pages left that are kept alive go on on the view's client; then its client and what it holds. */
+	if (cluster->left.first != NULL)
+		view_take_left(cluster->remotes->view, &cluster->left);
 	if (cluster->client != NULL)
 		net_loader_client_close(cluster->client);
 	page_script_left_release(&cluster->left);

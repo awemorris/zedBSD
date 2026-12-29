@@ -546,6 +546,35 @@ page_script_left_release(
 	}
 }
 
+/*
+ * Moves the requests left behind by a thread that is over to another list,
+ * whose thread sends their next hops through client from now on.
+ */
+void
+page_script_left_move(
+	struct script_left *from,
+	struct script_left *to,
+	struct net_loader_client *client)
+{
+	struct page_fetch_request *entry;
+	struct page_fetch_request *first;
+
+	/* The whole list comes off first: it may be the one they go onto. */
+	first = from->first;
+	from->first = NULL;
+
+	/* Each onto the other list, its request with it. */
+	while (first != NULL) {
+		entry = first;
+		first = entry->left_next;
+		entry->left = to;
+		entry->client = client;
+		net_request_move(entry->request, client);
+		entry->left_next = to->first;
+		to->first = entry;
+	}
+}
+
 /* Cancels and frees the page's dynamic external scripts. */
 void
 page_scripts_release(
@@ -5153,6 +5182,7 @@ script_fetch_go(
 	if (error == 0 && entry->page == NULL) {
 		net_request_expire(entry->request, entry->expires);
 		net_request_uncount(entry->request);
+		net_request_keep(entry->request);
 	}
 	wb_buffer_release(&asked);
 	wb_buffer_release(&names);
@@ -5226,6 +5256,7 @@ script_fetch_detach(
 	entry->expires = now + SCRIPT_KEPT_NS;
 	net_request_expire(entry->request, entry->expires);
 	net_request_uncount(entry->request);
+	net_request_keep(entry->request);
 
 	/* On the list until it ends. */
 	entry->left_next = entry->left->first;

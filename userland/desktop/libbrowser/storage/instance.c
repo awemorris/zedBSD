@@ -29,6 +29,7 @@
 #include "net/net.h"
 #include "page/page.h"
 #include "pdf/pdf-view.h"
+#include "view/drain.h"
 #include "view/locks.h"
 #include "view/opener.h"
 
@@ -112,8 +113,9 @@ browser_instance_create(
 }
 
 /*
- * Destroys an instance: does everything its storage queue holds, closes
- * its backend and frees its cookies and Web Storage.  Returns 0, EBUSY (a
+ * Destroys an instance: gives the requests kept alive of its closed views
+ * a second to end, does everything its storage queue holds, closes its
+ * backend and frees its cookies and Web Storage.  Returns 0, EBUSY (a
  * view made with it is not destroyed yet: nothing is done), or EINVAL
  * (NULL, or the process's default instance, which lasts as long as the
  * process).
@@ -421,11 +423,15 @@ instance_make(
 		}
 	}
 
-	/* Its registry of top-level windows and cross-window queues. */
+	/* Its registry of top-level windows and cross-window queues, its locks and its drain of closed views' requests. */
 	error = view_openers_create(&made->openers);
 	if (error == 0)
 		error = view_locks_create(&made->locks);
+	if (error == 0)
+		error = view_drain_create(&made->drain);
 	if (error != 0) {
+		view_locks_destroy(made->locks);
+		view_openers_destroy(made->openers);
 		net_cache_close(made->cache);
 		wb_storage_queue_close(made->queue);
 		net_cookie_jar_close(made->cookies);
@@ -445,6 +451,9 @@ instance_free(
 	struct browser_instance *instance)
 {
 	size_t i;
+
+	/* The requests kept alive of closed views end first, while the cookies and the cache they use are there. */
+	view_drain_destroy(instance->drain);
 
 	/* localStorage areas with unsaved changes are tried once more (an unread one reads and merges first) before the queue closes. */
 	page_storage_flush(instance);

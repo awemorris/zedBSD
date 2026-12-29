@@ -347,9 +347,9 @@ struct loader_decode {
  * the network thread through the loader's incoming list; from then on the
  * network thread alone runs it (the state, the connection, cancelled and
  * retired), until it hands it back through the completed list.  The
- * caller's thread alone reads delivered, dropped and uncounted (the
- * request does not count among its client's pending ones), and frees the
- * request.  asked_cancel is under the loader's lock.  queue_next links the
+ * caller's thread alone reads delivered, dropped, uncounted (the
+ * request does not count among its client's pending ones) and kept (it
+ * goes on when what made it goes), and frees the request.  asked_cancel is under the loader's lock.  queue_next links the
  * request in whichever of the incoming, ended and completed lists holds
  * it.  The client it belongs to, the navigation's epoch it was made in and
  * whether it is waited for are fixed when it is made; its links in the
@@ -443,6 +443,7 @@ struct net_request {
 	int delivered;
 	int dropped;
 	int uncounted;
+	int kept;
 	struct net_url url;
 	int redirects;
 	/* What each redirect's next URL is asked of before it is followed (net_send), and the URL one was refused at. */

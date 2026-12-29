@@ -1983,6 +1983,7 @@ void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);
+void page_script_left_move(struct script_left *from, struct script_left *to, struct net_loader_client *client);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);

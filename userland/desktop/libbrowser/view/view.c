@@ -53,6 +53,7 @@
 #include "storage/queue.h"
 #include "view/authenticate.h"
 #include "view/clipboard.h"
+#include "view/drain.h"
 #include "view/front.h"
 #include "view/opener.h"
 #include "view/remote.h"
@@ -769,6 +770,7 @@ static void view_part_put(struct browser_view *view, size_t index, struct view_p
 static int view_history_take(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
+static void view_end_loader(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
 static void view_script_fullscreen(struct browser_view *view);
 static void view_fullscreen_left(struct browser_view *view);
@@ -1282,9 +1284,7 @@ browser_view_destroy(
 		view_frames_close(view_front_frames(view->front));
 	view_prefetch_free(&view->prefetches);
 	view_preloads_free(view, 1);
-	if (view->loader != NULL)
-		page_net_destroy(view->loader);
-	page_script_left_release(&view->left);
+	view_end_loader(view);
 	wb_buffer_release(&view->title);
 
 	/*
@@ -1301,6 +1301,36 @@ browser_view_destroy(
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
 	free(view);
+}
+
+/*
+ * Ends a closing view's loader, once no page and no other client of it is
+ * left.  Requests kept alive still on their way go with it to the
+ * instance, which ends it once they have (view/drain.c); the default
+ * instance, which is never destroyed, cannot wait for them, and they end
+ * with the view.
+ */
+static void
+view_end_loader(
+	struct browser_view *view)
+{
+	int error;
+
+	/* The frames' own requests are the loader's now. */
+	view_take_left(view, &view->left);
+
+	/* The loader with the requests to the instance's drain, or ended here. */
+	if (view->loader != NULL) {
+		error = ENOENT;
+		if (view->left.first != NULL && !view->instance->is_default)
+			error = view_drain_take(view->instance->drain, view->loader, &view->left);
+		if (error != 0)
+			page_net_destroy(view->loader);
+		view->loader = NULL;
+	}
+
+	/* What is left has no loader any more. */
+	page_script_left_release(&view->left);
 }
 
 /*
@@ -7534,6 +7564,25 @@ view_opener_settle(
 		page_left = 1;
 	frames = view_front_frames(view->front);
 	opener_lost(view->instance->openers, frames, page_left);
+}
+
+/*
+ * Takes the requests kept alive a thread that is over left behind (a
+ * worker's, a frame's) onto the view's loader's own client, whose dispatch
+ * sends their next hops from now on.
+ */
+void
+view_take_left(
+	struct browser_view *view,
+	struct script_left *left)
+{
+	/* Nothing left, or no loader that carried them. */
+	if (left->first == NULL || view->loader == NULL)
+		return;
+
+	/* Onto the view's list, then told of any that ended already. */
+	page_script_left_move(left, &view->left, net_loader_own_client(view->loader));
+	net_loader_ring(view->loader);
 }
 
 /* Reports a view's loader (NULL when it reads every page at once); it lives as long as the view. */
