@@ -5836,7 +5836,7 @@ test_lower_fold_load(void)
 					add_mem_count += 100;
 			}
 		}
-		if (idx < 5 || idx >= 6) {
+		if (idx < 5 || idx == 6) {
 			CHECK_U64(add_mem_count, 0);
 			CHECK_U64(sub_mem_count, 0);
 		} else {
