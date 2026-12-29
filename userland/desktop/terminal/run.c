@@ -1250,7 +1250,8 @@ run_target_display_apply(
 
 /*
  * Keeps whether the keys type kana (the input method's mode), and draws the
- * grid again when it changes: the cursor is a blue block then.
+ * grid or settings page again when it changes: the cursor is a blue block
+ * then.
  */
 static void
 run_text_mode_follow(
@@ -1265,8 +1266,11 @@ run_text_mode_follow(
 	if (kana == run_window.kana)
 		return;
 
+	/* Records the new input mode and requests a redraw of the active view. */
 	run_window.kana = kana;
 	run_screen->changed = 1;
+	if (run_window.page_active)
+		terminal_page_shown(&run_window);
 }
 
 /*

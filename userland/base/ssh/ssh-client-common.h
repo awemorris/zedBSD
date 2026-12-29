@@ -47,14 +47,18 @@
 #define SSH_CLIENT_RECEIVE_SIZE		16384U
 
 /*
- * The most bytes written to a stream that is not a regular file in one
- * call: poll reports a pipe writable when this much fits (POSIX's
- * smallest PIPE_BUF), so the write does not block.
+ * The most bytes written in one call to a stream that may block (a
+ * terminal, another device, or a pipe or socket whose O_NONBLOCK flag
+ * could not be set): poll reports a pipe writable when this much fits
+ * (POSIX's smallest PIPE_BUF), so the write does not block.
  */
 #define SSH_CLIENT_STREAM_CHUNK		512U
 
 /* The most bytes written to a regular file in one call. */
 #define SSH_CLIENT_FILE_CHUNK		65536U
+
+/* The most bytes written to a non-blocking pipe or socket in one call. */
+#define SSH_CLIENT_NONBLOCK_CHUNK	65536U
 
 /* The bytes read from the standard input at once. */
 #define SSH_CLIENT_INPUT_CHUNK		16384U
@@ -415,6 +419,12 @@ int ssh_client_read_file(const char *path, struct ssh_buf *out, size_t limit);
  * terminal is raw.  client may be NULL (level INFO is then assumed).
  */
 void ssh_client_log(const struct ssh_client *client, int level, const char *format, ...);
+
+/*
+ * Writes size bytes directly to the standard error descriptor, waiting
+ * with poll when the descriptor does not block and has no room yet.
+ */
+void ssh_client_write_stderr(const void *bytes, size_t size);
 
 /*
  * Asks the user on the controlling terminal (/dev/tty): writes prompt,

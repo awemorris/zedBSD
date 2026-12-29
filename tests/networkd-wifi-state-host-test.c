@@ -61,6 +61,9 @@ static void test_missing_file_enoent(void);
 static void test_wifi_off_blocks_restore(void);
 static void test_disabled_keeps_active_sessions(void);
 static void test_utmpx_matching_and_filtering(void);
+static void test_owner_logout_restore(void);
+static void test_paused_format_and_parse(void);
+static void test_paused_restore_and_is_paused(void);
 static void test_permission_and_symlink_safety(void);
 
 /*
@@ -85,6 +88,9 @@ main(
 	test_wifi_off_blocks_restore();
 	test_disabled_keeps_active_sessions();
 	test_utmpx_matching_and_filtering();
+	test_owner_logout_restore();
+	test_paused_format_and_parse();
+	test_paused_restore_and_is_paused();
 	test_permission_and_symlink_safety();
 
 	/* Reports the summary and exits nonzero if any check failed. */
@@ -527,6 +533,476 @@ test_utmpx_matching_and_filtering(
 		   plan.sessions[0] == (uid_t)1000 &&
 		   plan.sessions[1] == (uid_t)1001,
 		   "inactive UIDs dropped and active UIDs keep oldest-first order", __LINE__);
+}
+
+/* Tests policy owner handling across all recorded-session logout combinations. */
+static void
+test_owner_logout_restore(
+	void)
+{
+	char dir[256];
+	char state_path[320];
+	char off_path[320];
+	struct networkd_wifi_state state;
+	struct networkd_wifi_restore_plan plan;
+	struct fake_active_set active;
+	int wrote;
+	int result;
+
+	/* Prepares shared scratch paths with no /var/db/wifi-off marker. */
+	(void)snprintf(dir, sizeof(dir), "%s/owner-dir", work_root);
+	(void)snprintf(state_path, sizeof(state_path), "%s/wifi-state", dir);
+	(void)snprintf(off_path, sizeof(off_path), "%s/absent-wifi-off", work_root);
+
+	/* Owner 1000 with session 1000 still active on seat0 keeps ownership. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1000;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 1000 session 1000 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "active owner keeps ownership", __LINE__);
+
+	/* Owner 1000 with session 1000 no longer active falls back to uid 0. */
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "logged-out owner falls back to uid 0", __LINE__);
+
+	/* Owner 1000 gone while uid 1001 logged in still falls back to uid 0. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1001;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "logged-out owner falls back to uid 0 when another user logs in", __LINE__);
+
+	/* Owner 1000 who logged out and back in is active again and keeps ownership. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "re-logged-in owner retains ownership", __LINE__);
+
+	/* NULL session_active treats all sessions as inactive -> owner 0. */
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  NULL,
+						  NULL,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "NULL session callback drops owner recorded in sessions", __LINE__);
+
+	/* Owner 1000 leaving while session 1001 stays resets owner to 0 and keeps 1001. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1000;
+	state.sessions[1] = (uid_t)1001;
+	state.session_count = 2U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 1000 sessions 1000 and 1001 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1001;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1001,
+		   "owner leaving resets owner to 0 while keeping remaining session", __LINE__);
+
+	/* Non-owner 1001 leaving while owner 1000 stays keeps owner 1000. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "non-owner leaving keeps owner 1000", __LINE__);
+
+	/* Owner 1000 not listed in sessions (terminal/ssh enable) keeps ownership. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1001;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write non-session owner 1000 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 && plan.session_count == 0U,
+		   "owner not listed in sessions keeps ownership", __LINE__);
+
+	/* Root owner with root session logged out keeps owner 0. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)0;
+	state.sessions[0] = (uid_t)0;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 0 session 0 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "root logout keeps owner 0", __LINE__);
+}
+
+/* Tests formatting, parsing, compatibility, and validation of the paused field. */
+static void
+test_paused_format_and_parse(
+	void)
+{
+	static const char *const bad_paused_inputs[] = {
+		"enabled 1\nowner 1000\npaused 2\n",
+		"enabled 1\nowner 1000\npaused 1\npaused 1\n",
+		"enabled 1\nowner 1000\npaused 0\npaused 1\n",
+		"enabled 1\nowner 1000\npaused\n",
+		"enabled 1\nowner 1000\npaused \n",
+		"enabled 1\nowner 1000\npaused 1 x\n"
+	};
+	char dir[256];
+	char path[320];
+	char formatted[256];
+	struct networkd_wifi_state input;
+	struct networkd_wifi_state loaded;
+	size_t formatted_length;
+	size_t index;
+	int result;
+
+	/* Formats and round-trips paused == 1 through both memory and disk. */
+	(void)snprintf(dir, sizeof(dir), "%s/paused-dir", work_root);
+	(void)snprintf(path, sizeof(path), "%s/wifi-state", dir);
+	networkd_wifi_state_init(&input);
+	input.enabled = 1;
+	input.owner_uid = (uid_t)1000;
+	input.paused = 1;
+	input.sessions[0] = (uid_t)1000;
+	input.session_count = 1U;
+	result = networkd_wifi_state_format(&input,
+					    formatted,
+					    sizeof(formatted),
+					    &formatted_length);
+	check_cond(result == 0 &&
+		   strcmp(formatted, "enabled 1\nowner 1000\npaused 1\nsession 1000\n") == 0,
+		   "paused 1 formats directly after owner", __LINE__);
+	result = networkd_wifi_state_write_file(dir, path, &input);
+	check_cond(result == 0, "write paused 1 state file", __LINE__);
+	result = networkd_wifi_state_read_file(path, &loaded);
+	check_cond(result == 0 && loaded.enabled == 1 &&
+		   loaded.owner_uid == (uid_t)1000 && loaded.paused == 1 &&
+		   loaded.session_count == 1U && loaded.sessions[0] == (uid_t)1000,
+		   "paused 1 round-trips through disk", __LINE__);
+
+	/* Formats paused == 0 without emitting a paused line. */
+	networkd_wifi_state_init(&input);
+	input.enabled = 1;
+	input.owner_uid = (uid_t)1000;
+	input.paused = 0;
+	result = networkd_wifi_state_format(&input,
+					    formatted,
+					    sizeof(formatted),
+					    &formatted_length);
+	check_cond(result == 0 && strstr(formatted, "paused") == NULL,
+		   "paused 0 omits paused line", __LINE__);
+
+	/* Parses an older record without a paused line as paused == 0. */
+	result = networkd_wifi_state_parse("enabled 1\nowner 1000\nsession 1000\n",
+					   34U,
+					   &loaded);
+	check_cond(result == 0 && loaded.enabled == 1 &&
+		   loaded.owner_uid == (uid_t)1000 && loaded.paused == 0,
+		   "record without paused line parses as paused == 0", __LINE__);
+
+	/* Accepts explicit paused 0 line. */
+	result = networkd_wifi_state_parse("enabled 1\nowner 1000\npaused 0\n",
+					   30U,
+					   &loaded);
+	check_cond(result == 0 && loaded.paused == 0,
+		   "explicit paused 0 line accepted", __LINE__);
+
+	/* Allows enabled 0 with paused 1 in format and parse (ignored on restore). */
+	networkd_wifi_state_init(&input);
+	input.enabled = 0;
+	input.owner_uid = (uid_t)1000;
+	input.paused = 1;
+	result = networkd_wifi_state_format(&input,
+					    formatted,
+					    sizeof(formatted),
+					    &formatted_length);
+	check_cond(result == 0, "format allows enabled 0 with paused 1", __LINE__);
+	result = networkd_wifi_state_parse(formatted, formatted_length, &loaded);
+	check_cond(result == 0 && loaded.enabled == 0 && loaded.paused == 1,
+		   "parse allows enabled 0 with paused 1", __LINE__);
+
+	/* Rejects out-of-range paused values in format with EINVAL. */
+	networkd_wifi_state_init(&input);
+	input.enabled = 1;
+	input.paused = 2;
+	errno = 0;
+	result = networkd_wifi_state_format(&input,
+					    formatted,
+					    sizeof(formatted),
+					    &formatted_length);
+	check_cond(result == -1 && errno == EINVAL,
+		   "format rejects paused == 2 with EINVAL", __LINE__);
+	input.paused = -1;
+	errno = 0;
+	result = networkd_wifi_state_format(&input,
+					    formatted,
+					    sizeof(formatted),
+					    &formatted_length);
+	check_cond(result == -1 && errno == EINVAL,
+		   "format rejects paused == -1 with EINVAL", __LINE__);
+
+	/* Rejects malformed or duplicate paused lines with EINVAL. */
+	for (index = 0U;
+	     index < sizeof(bad_paused_inputs) / sizeof(bad_paused_inputs[0]);
+	     index++) {
+		errno = 0;
+		result = networkd_wifi_state_parse(bad_paused_inputs[index],
+						   strlen(bad_paused_inputs[index]),
+						   &loaded);
+		check_cond(result == -1 && errno == EINVAL,
+			   "malformed paused input rejected with EINVAL", __LINE__);
+	}
+}
+
+/* Tests paused restore planning and the pure paused-state classifier. */
+static void
+test_paused_restore_and_is_paused(
+	void)
+{
+	char dir[256];
+	char state_path[320];
+	char off_path[320];
+	char present_off_path[320];
+	struct networkd_wifi_state state;
+	struct networkd_wifi_restore_plan plan;
+	struct fake_active_set active;
+	int wrote;
+	int result;
+	int paused;
+
+	/* Prepares scratch paths with both absent and present wifi-off markers. */
+	(void)snprintf(dir, sizeof(dir), "%s/paused-plan-dir", work_root);
+	(void)snprintf(state_path, sizeof(state_path), "%s/wifi-state", dir);
+	(void)snprintf(off_path, sizeof(off_path), "%s/absent-wifi-off", work_root);
+	(void)snprintf(present_off_path, sizeof(present_off_path), "%s/paused-wifi-off", work_root);
+	wrote = write_raw_file(present_off_path, "", 0U, 0644);
+	check_cond(wrote == 0, "create paused wifi-off marker", __LINE__);
+
+	/* Writes an enabled paused state owned by uid 1000 with session 1000. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.paused = 1;
+	state.sessions[0] = (uid_t)1000;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write paused enabled state", __LINE__);
+
+	/* Active owner keeps both ownership and paused == 1 on restore. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 && plan.paused == 1,
+		   "paused record restores with restore_enable == 1 and paused == 1", __LINE__);
+
+	/* Logged-out owner resets both owner_uid to 0 and paused to 0. */
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.paused == 0,
+		   "logged-out owner clears paused and resets owner to 0", __LINE__);
+
+	/* Present /var/db/wifi-off suppresses restore_enable and keeps paused == 0. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  present_off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 0 && plan.paused == 0,
+		   "wifi-off suppresses paused restore", __LINE__);
+
+	/* Disabled record with paused == 1 ignores paused on restore. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 0;
+	state.owner_uid = (uid_t)1000;
+	state.paused = 1;
+	state.sessions[0] = (uid_t)1000;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write disabled paused state", __LINE__);
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 0 && plan.paused == 0,
+		   "disabled state ignores paused on restore", __LINE__);
+
+	/* Root owner with root session logged out keeps owner 0 and paused == 1. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)0;
+	state.paused = 1;
+	state.sessions[0] = (uid_t)0;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write root paused state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.paused == 1,
+		   "root logout preserves paused == 1", __LINE__);
+
+	/* Non-session owner (e.g. ssh) keeps ownership and paused == 1. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.paused = 1;
+	state.session_count = 0U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write non-session paused state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 && plan.paused == 1,
+		   "non-session owner preserves paused == 1", __LINE__);
+
+	/* Asleep with MANUAL live state and CONNECTED recorded is not paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       1,
+					       NETWORKD_WLAN_CONNECTED,
+					       0);
+	check_cond(paused == 0, "asleep with recorded CONNECTED is not paused", __LINE__);
+
+	/* Asleep with MANUAL live state and MANUAL recorded stays paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       NETWORKD_WLAN_AUTO_SEARCHING,
+					       1,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0);
+	check_cond(paused == 1, "asleep with recorded MANUAL is paused", __LINE__);
+
+	/* Pending wake resume back to automatic search is not paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0,
+					       NETWORKD_WLAN_CONNECTED,
+					       1);
+	check_cond(paused == 0, "search_due overrides live MANUAL as not paused", __LINE__);
+
+	/* Retiring toward MANUAL_DISCONNECTED is paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_RETIRING,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0,
+					       NETWORKD_WLAN_DISABLED,
+					       0);
+	check_cond(paused == 1, "RETIRING toward MANUAL is paused", __LINE__);
+
+	/* Retiring toward AUTO_SEARCHING is not paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_RETIRING,
+					       NETWORKD_WLAN_AUTO_SEARCHING,
+					       0,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0);
+	check_cond(paused == 0, "RETIRING toward AUTO is not paused", __LINE__);
+
+	/* Awake CONNECTED is not paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_CONNECTED,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0);
+	check_cond(paused == 0, "CONNECTED is not paused", __LINE__);
+
+	/* Awake MANUAL_DISCONNECTED is paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       NETWORKD_WLAN_AUTO_SEARCHING,
+					       0,
+					       NETWORKD_WLAN_DISABLED,
+					       0);
+	check_cond(paused == 1, "awake MANUAL_DISCONNECTED is paused", __LINE__);
+
+	/* Awake AUTO_SEARCHING is not paused. */
+	paused = networkd_wifi_state_is_paused(NETWORKD_WLAN_AUTO_SEARCHING,
+					       NETWORKD_WLAN_MANUAL_DISCONNECTED,
+					       0,
+					       NETWORKD_WLAN_DISABLED,
+					       0);
+	check_cond(paused == 0, "awake AUTO_SEARCHING is not paused", __LINE__);
 }
 
 /* Tests that world/group-accessible files and symlinks are refused. */
