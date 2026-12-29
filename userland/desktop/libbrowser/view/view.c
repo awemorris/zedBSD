@@ -12450,6 +12450,17 @@ view_drag_at(
 	return 1;
 }
 
+/* A drag from outside comes over the view, or what it dropped arrives. */
+int
+browser_view_drag_offer(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	(void)view;
+	(void)drop;
+	return 0;
+}
+
 /* The view's own drag moves over the view: what a drop there would do is told (drag_answer). */
 int
 browser_view_drag_over(
