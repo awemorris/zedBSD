@@ -6528,6 +6528,8 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
+	{ "text-wrap", "text-wrap-mode text-wrap-style" },
+	{ "white-space", "white-space-collapse text-wrap-mode" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },

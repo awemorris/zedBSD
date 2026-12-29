@@ -947,6 +947,14 @@ enum css_white_space {
 /* The two parts of a white-space value. */
 #define CSS_WHITE_SPACE_COLLAPSE_MASK	3
 
+/* The values of text-wrap-style. */
+enum css_text_wrap_style {
+	CSS_TEXT_WRAP_STYLE_AUTO,
+	CSS_TEXT_WRAP_STYLE_BALANCE,
+	CSS_TEXT_WRAP_STYLE_STABLE,
+	CSS_TEXT_WRAP_STYLE_PRETTY
+};
+
 /* Tells whether a white-space value keeps white space as written. */
 static inline int
 css_white_space_preserves(
@@ -2517,6 +2525,7 @@ struct css_style {
 	int orphans_target;
 	int widows_target;
 	int white_space;
+	int text_wrap_style;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
