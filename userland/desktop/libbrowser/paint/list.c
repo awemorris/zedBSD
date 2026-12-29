@@ -3657,12 +3657,12 @@ list_mask_picture(
 		walk->error = error;
 }
 
-/* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
+/* Tells whether a box blends with what is under it (an image of a view transition does, over the other of its pair). */
 static int
 list_box_blends(
 	const struct layout_box *box)
 {
-	return box->parent != NULL && box->style->mix_blend_mode != 0 && !box->vt_tree;
+	return box->parent != NULL && box->style->mix_blend_mode != 0;
 }
 
 /* Tells whether a box is a stacking context (not the root). */
