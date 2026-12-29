@@ -291,6 +291,49 @@ mutate M10 present \
 		chunk[word_index] |= bit_mask;
 		present->units++;"
 
+# M11: always add 32 in userfs_present_mark()'s aligned word path regardless of existing bits.
+mutate M11 present \
+	"		/* Handles a full aligned 32-unit word in one step when already full or empty. */
+		if (bit_index == 0U &&
+		    last_unit - unit >= USERFS_PRESENT_WORD_BITS - 1U) {
+			/* Skips words whose 32 units are already marked present. */
+			if (chunk[word_index] == USERFS_PRESENT_WORD_ALL) {
+				unit += USERFS_PRESENT_WORD_BITS;
+				continue;
+			}
+
+			/* Fills completely absent words in one step and credits all 32 units. */
+			if (chunk[word_index] == 0U) {
+				chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+				present->units += USERFS_PRESENT_WORD_BITS;
+				unit += USERFS_PRESENT_WORD_BITS;
+				continue;
+			}
+		}" \
+	"		/* Handles a full aligned 32-unit word in one step when already full or empty. */
+		if (bit_index == 0U &&
+		    last_unit - unit >= USERFS_PRESENT_WORD_BITS - 1U) {
+			chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+			present->units += USERFS_PRESENT_WORD_BITS;
+			unit += USERFS_PRESENT_WORD_BITS;
+			continue;
+		}"
+
+# M12: add 32 in userfs_present_mark()'s aligned word path even for partially set words.
+mutate M12 present \
+	"			/* Fills completely absent words in one step and credits all 32 units. */
+			if (chunk[word_index] == 0U) {
+				chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+				present->units += USERFS_PRESENT_WORD_BITS;
+				unit += USERFS_PRESENT_WORD_BITS;
+				continue;
+			}" \
+	"			/* Fills completely absent words in one step and credits all 32 units. */
+			chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+			present->units += USERFS_PRESENT_WORD_BITS;
+			unit += USERFS_PRESENT_WORD_BITS;
+			continue;"
+
 echo "checks: $total"
 if [ "$total" -eq 0 ] || [ "$survived" -ne 0 ]; then
 	echo "userfs-queue-host-test-mutations.sh: FAIL"

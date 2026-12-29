@@ -74,6 +74,7 @@ static int model_next_absent(const struct naive_model *model, uint64_t offset, u
 static void test_init_and_limits(void);
 static void test_chunks_and_teardown(void);
 static void test_duplicate_mark_no_overcount(void);
+static void test_word_mark_edges(void);
 static void test_word_and_chunk_boundaries(void);
 static void test_overflow_and_edge_cases(void);
 static void run_model_suite_for_size(uint64_t size, unsigned operations, int is_huge);
@@ -94,6 +95,7 @@ main(void)
 	test_init_and_limits();
 	test_chunks_and_teardown();
 	test_duplicate_mark_no_overcount();
+	test_word_mark_edges();
 	test_word_and_chunk_boundaries();
 	test_overflow_and_edge_cases();
 
@@ -738,6 +740,137 @@ test_duplicate_mark_no_overcount(void)
 	check_uint(freed, 1U, "65537 dup test freed 1 chunk");
 }
 
+/* Exercises 32-unit word marking across partial words, full words, edges and chunk boundaries. */
+static void
+test_word_mark_edges(void)
+{
+	struct userfs_present present;
+	uint64_t size;
+	uint64_t u;
+	uint64_t base;
+	unsigned freed;
+	int error;
+
+	/* Uses a 200-unit file so partial and full words never flip all prematurely. */
+	size = (uint64_t)200U * USERFS_UNIT;
+	error = userfs_present_init(&present, size, 0);
+	check_int(error, 0, "word_mark init 200 units");
+	ensure_chunks_for_range(&present, 0U, size);
+
+	/*
+	 * Prepares words 0..5 before a broad mark:
+	 *   word 0 (units 0..31):   unaligned leading edge starts inside word 0 (unit 30)
+	 *   word 1 (units 32..63):  completely empty -> word-fill (+32)
+	 *   word 2 (units 64..95):  partially set (units 64, 79, 95) -> bit-by-bit (+29)
+	 *   word 3 (units 96..127): completely full -> word-skip (+0)
+	 *   word 4 (units 128..159): partially set (31 of 32 bits) -> bit-by-bit (+1)
+	 *   word 5 (units 160..191): unaligned trailing edge ends at unit 162 (+2)
+	 */
+	userfs_present_mark(&present, (uint64_t)64U * USERFS_UNIT, (uint64_t)65U * USERFS_UNIT);
+	userfs_present_mark(&present, (uint64_t)79U * USERFS_UNIT, (uint64_t)80U * USERFS_UNIT);
+	userfs_present_mark(&present, (uint64_t)95U * USERFS_UNIT, (uint64_t)96U * USERFS_UNIT);
+	userfs_present_mark(&present, (uint64_t)96U * USERFS_UNIT, (uint64_t)128U * USERFS_UNIT);
+	userfs_present_mark(&present, (uint64_t)128U * USERFS_UNIT, (uint64_t)159U * USERFS_UNIT);
+	check_u64(present.units, 66U, "word_mark setup count");
+	check_uint(present.all, 0U, "word_mark setup all == 0");
+
+	/* Marks [unit 30, unit 162) spanning edges, empty, partial and full words. */
+	userfs_present_mark(&present, (uint64_t)30U * USERFS_UNIT, (uint64_t)162U * USERFS_UNIT);
+	check_u64(present.units, 132U, "word_mark mixed span exact units");
+	check_uint(present.all, 0U, "word_mark mixed span keeps all == 0");
+
+	/* Verifies every unit bit in [0, 200) matches the expected span [30, 162). */
+	for (u = 0U; u < 200U; u++) {
+		if (u >= 30U && u < 162U) {
+			check_int(userfs_present_unit(&present, u * (uint64_t)USERFS_UNIT), 1, "word_mark inside present");
+		} else {
+			check_int(userfs_present_unit(&present, u * (uint64_t)USERFS_UNIT), 0, "word_mark outside absent");
+		}
+	}
+
+	/* Re-marking the exact same span (now all full words) must add zero units. */
+	userfs_present_mark(&present, (uint64_t)30U * USERFS_UNIT, (uint64_t)162U * USERFS_UNIT);
+	check_u64(present.units, 132U, "word_mark repeat keeps units unchanged");
+	check_uint(present.all, 0U, "word_mark repeat keeps all == 0");
+
+	/* Re-marking aligned words 1..4 alone must also add zero units. */
+	userfs_present_mark(&present, (uint64_t)32U * USERFS_UNIT, (uint64_t)160U * USERFS_UNIT);
+	check_u64(present.units, 132U, "word_mark aligned full words add zero");
+	free_all_chunks(&present, &freed);
+	check_uint(freed, 1U, "word_mark 200 freed 1 chunk");
+
+	/* Exercises exact 31-unit, 32-unit, and unaligned 32-unit range edge cases. */
+	error = userfs_present_init(&present, (uint64_t)96U * USERFS_UNIT, 0);
+	check_int(error, 0, "word_mark edges init");
+	ensure_chunks_for_range(&present, 0U, (uint64_t)96U * USERFS_UNIT);
+
+	/* [0, 31 units) must leave unit 31 clear. */
+	userfs_present_mark(&present, 0U, (uint64_t)31U * USERFS_UNIT);
+	check_u64(present.units, 31U, "word_mark [0, 31) units");
+	check_int(userfs_present_unit(&present, (uint64_t)31U * USERFS_UNIT), 0, "word_mark unit 31 clear");
+
+	/* Unaligned 32-unit span [33, 65) starts at bit 1 and crosses into word 2 bit 0. */
+	userfs_present_mark(&present, (uint64_t)33U * USERFS_UNIT, (uint64_t)65U * USERFS_UNIT);
+	check_u64(present.units, 63U, "word_mark unaligned [33, 65) units");
+	check_int(userfs_present_unit(&present, (uint64_t)32U * USERFS_UNIT), 0, "word_mark unit 32 clear");
+	check_int(userfs_present_unit(&present, (uint64_t)33U * USERFS_UNIT), 1, "word_mark unit 33 set");
+	check_int(userfs_present_unit(&present, (uint64_t)64U * USERFS_UNIT), 1, "word_mark unit 64 set");
+	check_int(userfs_present_unit(&present, (uint64_t)65U * USERFS_UNIT), 0, "word_mark unit 65 clear");
+
+	/* Aligned [32, 64) covers a 31-bit-set partial word; must add only 1 unit, not 32. */
+	userfs_present_mark(&present, (uint64_t)32U * USERFS_UNIT, (uint64_t)64U * USERFS_UNIT);
+	check_u64(present.units, 64U, "word_mark partial word [32, 64) adds 1");
+	check_uint(present.all, 0U, "word_mark partial word keeps all == 0");
+	free_all_chunks(&present, &freed);
+	check_uint(freed, 1U, "word_mark edges freed 1 chunk");
+
+	/* Exercises partial-tail EOF landing on bit 31 (word-aligned total) vs bit 30. */
+	error = userfs_present_init(&present, ((uint64_t)32U * USERFS_UNIT) - 123U, 0);
+	check_int(error, 0, "word_mark tail32 init");
+	ensure_chunks_for_range(&present, 0U, present.size);
+	userfs_present_mark(&present, 0U, present.size);
+	check_u64(present.units, 32U, "word_mark tail32 units");
+	check_uint(present.all, 1U, "word_mark tail32 sets all");
+	free_all_chunks(&present, &freed);
+
+	error = userfs_present_init(&present, ((uint64_t)31U * USERFS_UNIT) - 123U, 0);
+	check_int(error, 0, "word_mark tail31 init");
+	ensure_chunks_for_range(&present, 0U, present.size);
+	userfs_present_mark(&present, 0U, present.size);
+	check_u64(present.units, 31U, "word_mark tail31 units");
+	check_uint(present.all, 1U, "word_mark tail31 sets all");
+	free_all_chunks(&present, &freed);
+
+	/* Exercises 2 GiB chunk 0 / chunk 1 boundary with empty, partial, full words and unaligned edges. */
+	size = CHUNK_BYTES_FILE + ((uint64_t)128U * USERFS_UNIT);
+	error = userfs_present_init(&present, size, 0);
+	check_int(error, 0, "word_mark chunk boundary init");
+	base = (uint64_t)CHUNK_UNITS;
+	ensure_chunks_for_range(&present, (base - 96U) * (uint64_t)USERFS_UNIT, (base + 96U) * (uint64_t)USERFS_UNIT);
+
+	/* Sets last word of chunk 0 partially and first word of chunk 1 completely. */
+	userfs_present_mark(&present, (base - 17U) * (uint64_t)USERFS_UNIT, (base - 15U) * (uint64_t)USERFS_UNIT);
+	userfs_present_mark(&present, base * (uint64_t)USERFS_UNIT, (base + 32U) * (uint64_t)USERFS_UNIT);
+	check_u64(present.units, 34U, "word_mark chunk boundary setup");
+
+	/* Marks [base - 65, base + 65) across chunk 0/1 boundary: total 130 units (96 new). */
+	userfs_present_mark(&present, (base - 65U) * (uint64_t)USERFS_UNIT, (base + 65U) * (uint64_t)USERFS_UNIT);
+	check_u64(present.units, 130U, "word_mark across chunk boundary exact units");
+	check_uint(present.all, 0U, "word_mark across chunk boundary all == 0");
+	check_int(userfs_present_unit(&present, (base - 66U) * (uint64_t)USERFS_UNIT), 0, "before chunk span clear");
+	check_int(userfs_present_unit(&present, (base - 65U) * (uint64_t)USERFS_UNIT), 1, "start of chunk span set");
+	check_int(userfs_present_unit(&present, (base - 1U) * (uint64_t)USERFS_UNIT), 1, "last unit chunk 0 set");
+	check_int(userfs_present_unit(&present, base * (uint64_t)USERFS_UNIT), 1, "first unit chunk 1 set");
+	check_int(userfs_present_unit(&present, (base + 64U) * (uint64_t)USERFS_UNIT), 1, "end of chunk span set");
+	check_int(userfs_present_unit(&present, (base + 65U) * (uint64_t)USERFS_UNIT), 0, "after chunk span clear");
+
+	/* Re-marks exact aligned chunk boundary words [base - 64, base + 64): must add 0. */
+	userfs_present_mark(&present, (base - 64U) * (uint64_t)USERFS_UNIT, (base + 64U) * (uint64_t)USERFS_UNIT);
+	check_u64(present.units, 130U, "word_mark repeat chunk boundary adds 0");
+	free_all_chunks(&present, &freed);
+	check_uint(freed, 2U, "word_mark chunk boundary freed 2 chunks");
+}
+
 /* Exercises 32-bit word boundaries and 2 GiB chunk boundaries in ready and next_absent. */
 static void
 test_word_and_chunk_boundaries(void)
@@ -931,6 +1064,12 @@ run_model_suite_for_size(
 				offset = size;
 
 			end = offset + ((prng_next() % 48U) * (uint64_t)USERFS_UNIT) + (prng_next() % USERFS_UNIT);
+			if ((prng_next() % 8U) == 0U)
+				end = offset + ((64U + (prng_next() % 1024U)) * (uint64_t)USERFS_UNIT) + (prng_next() % USERFS_UNIT);
+
+			if ((prng_next() % 64U) == 0U)
+				end = offset + (((uint64_t)CHUNK_UNITS + 128U) * (uint64_t)USERFS_UNIT);
+
 			if (op == 3U && (prng_next() % 4U) == 0U)
 				end = size;
 		} else {
@@ -955,6 +1094,11 @@ run_model_suite_for_size(
 					offset = size + (prng_next() % 1024U);
 
 				end = offset + ((prng_next() % 40U) * (uint64_t)USERFS_UNIT) + (prng_next() % USERFS_UNIT);
+				if ((prng_next() % 8U) == 0U)
+					end = offset + ((64U + (prng_next() % 512U)) * (uint64_t)USERFS_UNIT) + (prng_next() % USERFS_UNIT);
+
+				if ((prng_next() % 64U) == 0U)
+					end = offset + ((2048U + (prng_next() % 4096U)) * (uint64_t)USERFS_UNIT);
 			}
 		}
 

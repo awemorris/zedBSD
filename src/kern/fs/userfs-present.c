@@ -486,8 +486,11 @@ userfs_present_unit(
  * Marks all units overlapping [start, end) as present.
  *
  * Assumes the caller has already installed every chunk covering [start, end).
- * Only newly set bits advance present->units; once every unit of the file is
- * present, present->all is raised so future checks bypass the bitmap.
+ * Aligned 32-unit words fully inside the range are skipped when already full
+ * or filled in one step when empty; partially set words and unaligned edges
+ * fall back to per-unit bit updates so present->units counts only clear-to-set
+ * transitions.  Once every unit of the file is present, present->all is raised
+ * so future checks bypass the bitmap.
  */
 void
 userfs_present_mark(
@@ -498,10 +501,12 @@ userfs_present_mark(
 	uint64_t first_unit;
 	uint64_t last_unit;
 	uint64_t unit;
+	uint64_t next_chunk_unit;
 	uint64_t total_units;
 	unsigned chunk_index;
 	unsigned in_chunk;
 	unsigned word_index;
+	unsigned bit_index;
 	uint32_t bit_mask;
 	uint32_t *chunk;
 
@@ -521,26 +526,59 @@ userfs_present_mark(
 	if (end <= start)
 		return;
 
-	/* Sets each unit bit in [first_unit, last_unit], counting only clear-to-set transitions. */
+	/* Sets each unit bit in [first_unit, last_unit], using 32-unit words where aligned. */
 	first_unit = start / USERFS_UNIT;
 	last_unit = (end - 1U) / USERFS_UNIT;
-	for (unit = first_unit; unit <= last_unit; unit++) {
+	unit = first_unit;
+	while (unit <= last_unit) {
 		/* Guards against a missing chunk pointer if called outside the precondition. */
 		chunk_index = (unsigned)(unit / USERFS_PRESENT_CHUNK_UNITS);
 		chunk = present->chunks[chunk_index];
-		if (chunk == NULL)
-			continue;
+		if (chunk == NULL) {
+			next_chunk_unit = ((uint64_t)chunk_index + 1U) * (uint64_t)USERFS_PRESENT_CHUNK_UNITS;
+			if (next_chunk_unit > last_unit + 1U) {
+				unit = last_unit + 1U;
+			} else {
+				unit = next_chunk_unit;
+			}
 
-		/* Locates the unit's bit within its chunk word. */
+			continue;
+		}
+
+		/* Locates the unit's word and bit position within its chunk. */
 		in_chunk = (unsigned)(unit % USERFS_PRESENT_CHUNK_UNITS);
 		word_index = in_chunk / USERFS_PRESENT_WORD_BITS;
-		bit_mask = 1U << (in_chunk % USERFS_PRESENT_WORD_BITS);
+		bit_index = in_chunk % USERFS_PRESENT_WORD_BITS;
+
+		/* Handles a full aligned 32-unit word in one step when already full or empty. */
+		if (bit_index == 0U &&
+		    last_unit - unit >= USERFS_PRESENT_WORD_BITS - 1U) {
+			/* Skips words whose 32 units are already marked present. */
+			if (chunk[word_index] == USERFS_PRESENT_WORD_ALL) {
+				unit += USERFS_PRESENT_WORD_BITS;
+				continue;
+			}
+
+			/* Fills completely absent words in one step and credits all 32 units. */
+			if (chunk[word_index] == 0U) {
+				chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+				present->units += USERFS_PRESENT_WORD_BITS;
+				unit += USERFS_PRESENT_WORD_BITS;
+				continue;
+			}
+		}
+
+		/* Computes the single-unit mask for partially set words and unaligned edges. */
+		bit_mask = 1U << bit_index;
 
 		/* Advances present->units only when the bit transitions from absent to present. */
 		if ((chunk[word_index] & bit_mask) == 0U) {
 			chunk[word_index] |= bit_mask;
 			present->units++;
 		}
+
+		/* Advances to the next unit within the range. */
+		unit++;
 	}
 
 	/* Switches to the all-present fast path once every unit in the file has been marked. */
