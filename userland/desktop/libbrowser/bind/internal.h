@@ -303,9 +303,13 @@ struct bind_task {
 #define BIND_TASK_RANK_VISIBLE		2U
 #define BIND_TASK_RANK_BLOCKING		4U
 
-/* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
+/*
+ * How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, to run
+ * again each period, and (BIND_TIMER_FRONT) due at once, ahead of the timers queued before it.
+ */
 #define BIND_TIMER_OWN		0x1U
 #define BIND_TIMER_REPEAT	0x2U
+#define BIND_TIMER_FRONT	0x8U
 
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
@@ -450,6 +454,13 @@ struct bind_window {
 	/* Error dispatch and extraction are separately bounded across reentrant reporting. */
 	int reporting_error;
 	unsigned exception_reports;
+	/*
+	 * The number by which a promise told of as unhandled names the window
+	 * again (vm_heap_rejection_number), and whether the task that takes the
+	 * realm's notices is queued.
+	 */
+	uint32_t rejection_number;
+	int rejection_task;
 	/*
 	 * A task of the window's scripts was asked to end (VM_TERMINATED) at
 	 * least once: terminated stays set for the window's life, and
