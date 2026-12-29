@@ -155,6 +155,7 @@ static size_t cookie_domain_victim(const struct net_cookie_jar *jar, const char 
 static void cookie_trim_domain(struct net_cookie_jar *jar, const char *domain, int64_t now);
 static int cookie_store(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *header, size_t length, int from_script);
 static int cookie_pairs(struct net_cookie_jar *jar, const struct net_url *url, int context, int for_script, struct wb_buffer *out);
+static void cookie_order_by_path(struct cookie **chosen, size_t count);
 static int cookie_sent(const struct cookie *cookie, int context, int64_t now);
 static const char *cookie_site_scheme(const char *scheme);
 static int64_t cookie_now(void);
@@ -1051,8 +1052,9 @@ cookie_store(
 
 /*
  * Appends the name and value pairs of the cookies for a URL, separated by
- * "; " (only the ones a script may see when for_script is set).  An
- * expired cookie is removed instead; each one written is marked used.
+ * "; " (only the ones a script may see when for_script is set), the ones
+ * with the longer paths first.  An expired cookie is removed instead; each
+ * one written is marked used.
  */
 static int
 cookie_pairs(
@@ -1062,25 +1064,33 @@ cookie_pairs(
 	int for_script,
 	struct wb_buffer *out)
 {
+	struct cookie **chosen;
 	struct cookie *cookie;
 	const char *host;
 	size_t index;
+	size_t count;
 	int64_t now;
 	int secure_url;
 	int written;
 	int matches;
 	int error;
 
-	/* Each cookie whose domain, path and security fit the URL. */
+	/* A URL without a host, or an empty jar, has no cookie. */
 	host = url->host;
-	if (host == NULL)
+	if (host == NULL || jar->count == 0)
 		return 0;
+
+	/* Room to hold every cookie of the jar. */
+	chosen = malloc(jar->count * sizeof(*chosen));
+	if (chosen == NULL)
+		return ENOMEM;
+
+	/* Each cookie whose domain, path and security fit the URL, in the jar's order. */
 	now = cookie_now();
 	secure_url = cookie_secure_url(url);
-	written = 0;
-	error = 0;
+	count = 0;
 	index = 0;
-	while (error == 0 && index < jar->count) {
+	while (index < jar->count) {
 		cookie = &jar->cookies[index];
 
 		/* An expired cookie goes, the next one moving into its place. */
@@ -1110,6 +1120,20 @@ cookie_pairs(
 		if (!cookie_sent(cookie, context, now))
 			continue;
 
+		/* It goes; a removal later only moves the entries after it, so the pointer stays. */
+		chosen[count] = cookie;
+		count++;
+	}
+
+	/* The longer paths are listed first (RFC 6265 section 5.4). */
+	cookie_order_by_path(chosen, count);
+
+	/* The pairs are written. */
+	written = 0;
+	error = 0;
+	for (index = 0; error == 0 && index < count; index++) {
+		cookie = chosen[index];
+
 		/* "; " between them. */
 		if (written)
 			error = wb_buffer_append_string(out, "; ");
@@ -1122,6 +1146,7 @@ cookie_pairs(
 		if (error == 0)
 			error = wb_buffer_append_string(out, cookie->value);
 	}
+	free(chosen);
 
 	/* Reports a buffer that could not grow. */
 	if (error != 0)
@@ -1129,6 +1154,34 @@ cookie_pairs(
 
 	/* Succeeded: the pairs are written (or there was none). */
 	return 0;
+}
+
+/* Orders cookies to be written by the length of their paths, the longest first (an insertion sort keeps equal ones in place). */
+static void
+cookie_order_by_path(
+	struct cookie **chosen,
+	size_t count)
+{
+	struct cookie *moving;
+	size_t index;
+	size_t place;
+	size_t length;
+	size_t before;
+
+	/* Each cookie moves down past the shorter-pathed ones before it. */
+	for (index = 1; index < count; index++) {
+		moving = chosen[index];
+		length = strlen(moving->path);
+		place = index;
+		while (place > 0) {
+			before = strlen(chosen[place - 1U]->path);
+			if (before >= length)
+				break;
+			chosen[place] = chosen[place - 1U];
+			place--;
+		}
+		chosen[place] = moving;
+	}
 }
 
 /* Tells whether a cookie's SameSite lets it go with a request (or a script) in a context (a NET_COOKIE_*). */
