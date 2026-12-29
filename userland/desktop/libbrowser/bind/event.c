@@ -1980,6 +1980,9 @@ bind_event_construct_prototype(
 	event_object = vm_value_cell(vm_object_of(*result));
 	if (fallback_value == VM_VALUE_EMPTY)
 		fallback_value = vm_value_cell(vm_object_prototype(vm_object_of(event_object)));
+	subclass = vm_object_of(fallback_value);
+
+	/* An event the engine makes for itself has no new.target, and keeps the interface's prototype. */
 	if (vm_value_is_object(realm->new_target)) {
 		target = vm_object_of(realm->new_target);
 		if (target->kind == VM_KIND_FUNCTION) {
@@ -1991,10 +1994,12 @@ bind_event_construct_prototype(
 			if (target_realm != NULL && target_realm != realm && target_realm->object_prototype != NULL)
 				fallback_value = vm_value_cell(target_realm->object_prototype);
 		}
+
+		/* What new.target says, or the fallback. */
+		status = vm_construct_prototype(realm, realm->new_target, vm_object_of(fallback_value), &subclass);
+		if (status != 0)
+			goto cleanup;
 	}
-	status = vm_construct_prototype(realm, realm->new_target, vm_object_of(fallback_value), &subclass);
-	if (status != 0)
-		goto cleanup;
 	vm_object_put_prototype(realm->heap, vm_object_now(vm_object_of(event_object)), subclass);
 
 	/* The init's flags. */

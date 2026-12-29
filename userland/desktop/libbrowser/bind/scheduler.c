@@ -33,6 +33,8 @@ static int scheduler_native_set_support(struct vm_realm *realm, vm_value this_va
 static int scheduler_native_support(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_enqueue(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int scheduler_native_reprioritise(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int scheduler_native_priority_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_before(const struct bind_task *first, const struct bind_task *second);
 static int scheduler_push(struct bind_window *window, const struct bind_task *task);
@@ -44,6 +46,8 @@ const struct bind_group_native bind_scheduler_group_natives[] = {
 	{ "support", 0, scheduler_native_support },
 	{ "enqueue", 3, scheduler_native_enqueue },
 	{ "active", 0, scheduler_native_active },
+	{ "reprioritise", 2, scheduler_native_reprioritise },
+	{ "priorityEvent", 1, scheduler_native_priority_event },
 	{ NULL, 0, NULL }
 };
 
@@ -400,6 +404,96 @@ scheduler_native_active(
 	window = bind_window_of(realm);
 	*result = vm_value_boolean(!window->detached);
 	return 0;
+}
+
+/* reprioritise(group, rank): gives every waiting task of a group the rank of its new priority. */
+static int
+scheduler_native_reprioritise(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_task *task;
+	struct bind_task moved;
+	uint32_t group;
+	uint32_t rank;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The group and the new rank; no task is of the group 0. */
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_uint32(realm, js_argument(args, count, 0), &group);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, js_argument(args, count, 1), &rank);
+	if (status != 0)
+		return status;
+	if (group == 0U)
+		return 0;
+
+	/* Each task of the group takes the rank; a continuation stays one (the odd rank above its priority's). */
+	window = bind_window_of(realm);
+	for (index = 0; index < window->tasks.count; index++) {
+		task = wb_vector_at(&window->tasks, index);
+		if (task->group == group)
+			task->rank = rank | (task->rank & 1U);
+	}
+
+	/* The heap is made again, the tasks keeping their sequence and so their order within a rank. */
+	for (index = window->tasks.count / 2U; index > 0; index--) {
+		moved = *(const struct bind_task *)wb_vector_at(&window->tasks, index - 1U);
+		scheduler_sink(window, index - 1U, &moved);
+	}
+	return 0;
+}
+
+/* priorityEvent(init): this window's TaskPriorityChangeEvent of the type prioritychange. */
+static int
+scheduler_native_priority_event(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value arguments[2];
+	vm_value new_target;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = js_argument(args, count, 0);
+	new_target = realm->new_target;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &new_target);
+
+	/* The interface, and the event's type. */
+	status = bind_surface_number("TaskPriorityChangeEvent", &number);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = bind_string(realm, "prioritychange", &arguments[0]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The event is made as new would make it, but for the interface's own prototype whatever called this. */
+	realm->new_target = VM_VALUE_UNDEFINED;
+	status = bind_surface_event_make(realm, number, arguments, 2U, result);
+	realm->new_target = new_target;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Whether a task runs before another: the higher rank, and the older one of the same rank. */

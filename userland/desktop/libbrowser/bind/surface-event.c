@@ -24,6 +24,7 @@
 #include "bind/surface.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The most interfaces of the table an interface and its table parents are together. */
@@ -36,7 +37,8 @@ static int surface_event_named(uint32_t number, const char *name, uint32_t *slot
 static int surface_event_this(struct vm_realm *realm, vm_value this_value, uint32_t number, struct bind_event **event);
 static int surface_event_init(struct vm_realm *realm, vm_value init, uint32_t number, struct bind_event *event);
 static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const struct surface_interface *entry, uint32_t first_slot, struct bind_event *event);
-static int surface_event_convert(struct vm_realm *realm, const struct surface_member *member, vm_value given, vm_value *value);
+static int surface_event_convert(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
+static int surface_event_task_priority(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
 static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
 static int surface_event_range_seen(const struct bind_event *event);
@@ -58,13 +60,10 @@ bind_surface_event_construct(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
-	struct bind_event *event;
-	struct vm_object *prototype;
-	struct vm_cell *event_root;
+	const struct surface_interface *entry;
+	char text[192];
 	uint32_t number;
 	uint32_t index;
-	int ancestor;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -73,6 +72,48 @@ bind_surface_event_construct(
 	status = bind_surface_callee(realm, &number, &index);
 	if (status != 0)
 		return status;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* An interface whose init has a required member requires the init too. */
+	if (entry->length >= 2U && count < entry->length) {
+		snprintf(text, sizeof(text), "Failed to construct '%s': %u arguments required, but only %u present.", entry->name, (unsigned)entry->length, count);
+		status = vm_throw_type_error(realm, text);
+		return status;
+	}
+
+	/* The event, as any other use makes it. */
+	status = bind_surface_event_make(realm, number, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is made. */
+	return 0;
+}
+
+/*
+ * Makes an event of the table's interface of a surface number from the
+ * arguments of its constructor (the type and the init), in the realm's
+ * window.  The arguments are pinned by the caller; new.target is the
+ * realm's.
+ */
+int
+bind_surface_event_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_event *event;
+	struct vm_object *prototype;
+	struct vm_cell *event_root;
+	int ancestor;
+	int status;
+
+	/* The ancestor of the interface the binding makes the event of. */
 	status = bind_surface_bind_ancestor(number, &ancestor);
 	if (status != 0)
 		return status;
@@ -205,7 +246,7 @@ bind_surface_event_set(
 	vm_pin_local(realm->heap, &value);
 
 	/* The value as the attribute's type, and nothing else happens (the event is not canceled by it). */
-	status = surface_event_convert(realm, member, js_argument(args, count, 0), &value);
+	status = surface_event_convert(realm, entry, member, js_argument(args, count, 0), &value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	event->surface_value[slot] = value;
@@ -867,6 +908,7 @@ surface_event_init_entry(
 	const struct surface_member *member;
 	const struct surface_member *next;
 	const char *last;
+	char text[256];
 	vm_value given;
 	vm_value value;
 	uint32_t position;
@@ -911,11 +953,19 @@ surface_event_init_entry(
 		status = bind_get_option(realm, init, next->name, &present, &given);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
-		if (!present)
+		if (!present) {
+			/* A TaskPriority member of an init is a required one. */
+			if (next->idl == SURFACE_IDL_TASK_PRIORITY) {
+				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
+				    entry->name, next->name, entry->name);
+				status = vm_throw_type_error(realm, text);
+				return vm_pin_return(realm->heap, mark, status);
+			}
 			continue;
+		}
 
 		/* The value of its type, kept by the event. */
-		status = surface_event_convert(realm, next, given, &value);
+		status = surface_event_convert(realm, entry, next, given, &value);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		event->surface_value[next_slot] = value;
@@ -930,6 +980,7 @@ surface_event_init_entry(
 static int
 surface_event_convert(
 	struct vm_realm *realm,
+	const struct surface_interface *entry,
 	const struct surface_member *member,
 	vm_value given,
 	vm_value *value)
@@ -968,6 +1019,11 @@ surface_event_convert(
 			return status;
 		*value = vm_value_cell(text);
 		break;
+	case SURFACE_IDL_TASK_PRIORITY:
+		status = surface_event_task_priority(realm, entry, member, given, value);
+		if (status != 0)
+			return status;
+		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		status = vm_to_uint32(realm, given, &number);
 		if (status != 0)
@@ -994,6 +1050,72 @@ surface_event_convert(
 	return 0;
 }
 
+/* Converts a value of a member of the type TaskPriority: its string, which must be one of the three names. */
+static int
+surface_event_task_priority(
+	struct vm_realm *realm,
+	const struct surface_interface *entry,
+	const struct surface_member *member,
+	vm_value given,
+	vm_value *value)
+{
+	static const char *const priorities[] = { "user-blocking", "user-visible", "background" };
+	struct vm_string *string;
+	struct wb_units units;
+	struct wb_buffer text;
+	size_t index;
+	int matched;
+	int status;
+
+	/* The value's string, as WebIDL converts an enumeration's. */
+	status = bind_to_string(realm, given, &string);
+	if (status != 0)
+		return status;
+	*value = vm_value_cell(string);
+
+	/* Compares it with each name. */
+	matched = 0;
+	for (index = 0; index < sizeof(priorities) / sizeof(priorities[0]) && !matched; index++)
+		matched = vm_string_equal_ascii(string, priorities[index]);
+
+	/* A name of the enumeration. */
+	if (matched)
+		return 0;
+
+	/* The refused value's units, which the message quotes. */
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The message quotes the value, in UTF-8. */
+	wb_buffer_init(&text);
+	status = wb_buffer_append_string(&text, "Failed to construct '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, entry->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "': Failed to read the '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, member->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "' property from '");
+	if (status == 0)
+		status = wb_buffer_append_string(&text, entry->name);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "Init': The provided value '");
+	if (status == 0)
+		status = wb_units_to_utf8(units.data, units.length, &text);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, "' is not a valid enum value of type TaskPriority.");
+	if (status == 0)
+		status = vm_throw_type_error(realm, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	wb_units_release(&units);
+	return status;
+}
+
 /* Gives what an attribute reads when no value was given: false, the empty text, 0 or null by its type. */
 static int
 surface_event_default(
@@ -1016,6 +1138,7 @@ surface_event_default(
 		break;
 	case SURFACE_IDL_DOMSTRING:
 	case SURFACE_IDL_USVSTRING:
+	case SURFACE_IDL_TASK_PRIORITY:
 		status = bind_string(realm, "", value);
 		if (status != 0)
 			return status;
