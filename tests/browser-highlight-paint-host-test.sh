@@ -268,6 +268,16 @@ check("inherit-6 widths", all(e is not None and e[1] - e[0] >= 1 for e in extent
 check("inherit-6 neighbours", all(a is not None and b is not None and abs(b[0] - a[1]) <= 1
                                   for a, b in zip(extents, extents[1:])), "%r" % (extents,))
 
+# A lam and an alef are one glyph in any Arabic font: each takes half of it, the lam the right one.
+data = render("inherit6-lam", '<p id="t" style="font-family:sans-serif">\u0644\u0627</p>',
+              "H('c0',R(t('t'),0,t('t'),1));H('c1',R(t('t'),1,t('t'),2));", rules)
+halves = []
+for color in colors[:2]:
+    xs = [x for x in range(W) if near(pixel(data, x, top + 36), color)]
+    halves.append((min(xs), max(xs) + 1) if xs else None)
+check("inherit-6 lam alef", None not in halves and abs((halves[0][1] - halves[0][0]) - (halves[1][1] - halves[1][0])) <= 1
+      and abs(halves[1][1] - halves[0][0]) <= 1, "%r" % (halves,))
+
 # A rule of an element three thousand levels up reaches the text.
 script = ("var e=document.getElementById('o');for(var k=0;k<3000;k++){var d=document.createElement('div');"
           "e.appendChild(d);e=d;}e.textContent='XXXXX';H('n',R(e.firstChild,0,e.firstChild,5));")
