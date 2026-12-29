@@ -14,6 +14,9 @@ zlib or PNG.
 
 `qs40/` is the user's own character model (`QS-40-49244 r4.fbx`); the user
 holds its copyright and permitted committing it and its conversion.
+`qs40-lite/` is its lightweight reduction (under 9,000 triangles, at most two
+bone influences per vertex, textures bounded to 512 pixels on the longer side)
+generated deterministically from `qs40/` by `../tools/mview2lite.py`.
 
 ## Format `mview 1`
 

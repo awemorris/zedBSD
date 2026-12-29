@@ -54,6 +54,7 @@ Build outputs placed under `$(GPU0_LINUX_BUILD)`:
 - `bin/vkquad`
 - `bin/vkcompute`
 - `share/mview/qs40/` (`model.txt`, `rig.txt` and `tex/*.pam`)
+- `share/mview/qs40-lite/` (`model.txt`, `rig.txt` and `tex/*.pam`)
 
 To install into a target root filesystem:
 

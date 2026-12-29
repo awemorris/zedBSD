@@ -9,3 +9,7 @@ $(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40/model.txt,userland/tests/mvi
 $(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40/rig.txt,userland/tests/mview/models/qs40/rig.txt))
 KEILAND_MVIEW_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40/tex/*.pam))
 $(foreach texture,$(KEILAND_MVIEW_TEXTURES),$(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40/tex/$(notdir $(texture)),$(texture))))
+$(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40-lite/model.txt,userland/tests/mview/models/qs40-lite/model.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40-lite/rig.txt,userland/tests/mview/models/qs40-lite/rig.txt))
+KEILAND_MVIEW_LITE_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40-lite/tex/*.pam))
+$(foreach texture,$(KEILAND_MVIEW_LITE_TEXTURES),$(eval $(call KEILAND_FREEBSD_DATA,share/mview/qs40-lite/tex/$(notdir $(texture)),$(texture))))

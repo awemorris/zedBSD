@@ -56,10 +56,14 @@ GPU0_LINUX_ALL_OBJS := \
 	$(GPU0_LINUX_VKCOMPUTE_OBJS)
 
 GPU0_LINUX_MVIEW_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40/tex/*.pam))
+GPU0_LINUX_MVIEW_LITE_TEXTURES := $(sort $(wildcard userland/tests/mview/models/qs40-lite/tex/*.pam))
 GPU0_LINUX_MVIEW_DATA_REL := \
 	share/mview/qs40/model.txt \
 	share/mview/qs40/rig.txt \
-	$(patsubst userland/tests/mview/models/qs40/tex/%,share/mview/qs40/tex/%,$(GPU0_LINUX_MVIEW_TEXTURES))
+	$(patsubst userland/tests/mview/models/qs40/tex/%,share/mview/qs40/tex/%,$(GPU0_LINUX_MVIEW_TEXTURES)) \
+	share/mview/qs40-lite/model.txt \
+	share/mview/qs40-lite/rig.txt \
+	$(patsubst userland/tests/mview/models/qs40-lite/tex/%,share/mview/qs40-lite/tex/%,$(GPU0_LINUX_MVIEW_LITE_TEXTURES))
 
 GPU0_LINUX_LIBVULKAN := $(GPU0_LINUX_BUILD)/lib/libvulkan.a
 GPU0_LINUX_LIBWAYLAND := $(GPU0_LINUX_BUILD)/lib/libwayland-client.a
@@ -129,6 +133,18 @@ $(GPU0_LINUX_BUILD)/share/mview/qs40/rig.txt: userland/tests/mview/models/qs40/r
 	cp $< $@
 
 $(GPU0_LINUX_BUILD)/share/mview/qs40/tex/%: userland/tests/mview/models/qs40/tex/%
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GPU0_LINUX_BUILD)/share/mview/qs40-lite/model.txt: userland/tests/mview/models/qs40-lite/model.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GPU0_LINUX_BUILD)/share/mview/qs40-lite/rig.txt: userland/tests/mview/models/qs40-lite/rig.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GPU0_LINUX_BUILD)/share/mview/qs40-lite/tex/%: userland/tests/mview/models/qs40-lite/tex/%
 	@mkdir -p $(dir $@)
 	cp $< $@
 
