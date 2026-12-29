@@ -88,6 +88,8 @@ static int system_get_resources(uintptr_t argument);
 static int system_get_process(uintptr_t argument);
 static int system_get_process_arguments(uintptr_t argument);
 static int system_get_file_usage(uintptr_t argument);
+int system_get_process_file(uintptr_t argument);
+int system_get_process_lock(uintptr_t argument);
 static int system_swap_ioctl(unsigned long request, uintptr_t argument);
 static int system_sleep(uintptr_t argument);
 static int sleep_request_empty(const struct system_sleep_request *request);
@@ -783,6 +785,12 @@ system_ioctl(
 		break;
 	case KERN_SYSTEM_GET_FILE_USAGE:
 		error = system_get_file_usage(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_FILE:
+		error = system_get_process_file(argument);
+		break;
+	case KERN_SYSTEM_GET_PROCESS_LOCK:
+		error = system_get_process_lock(argument);
 		break;
 	case KERN_SYSTEM_SWAP_ADD:
 	case KERN_SYSTEM_SWAP_REMOVE:
