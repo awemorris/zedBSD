@@ -8,6 +8,7 @@
 /* Canonical SVG text interfaces count live native addressable UTF16 data in its actual CSS context. */
 
 #include "bind/internal.h"
+#include "bind/svg-reflect.h"
 #include "css/css.h"
 
 #include <errno.h>
@@ -44,6 +45,7 @@ static const struct bind_attribute svg_element_attributes[] = {
 
 /* The geometry of SVG's graphics elements: where they are and which viewports they are in (svg-geometry.c). */
 static const struct bind_attribute svg_graphics_attributes[] = {
+    {"transform", bind_svg_graphics_transform_get, NULL},
     {"nearestViewportElement", bind_svg_nearest_viewport_get, NULL},
     {"farthestViewportElement", bind_svg_farthest_viewport_get, NULL},
     {NULL, NULL, NULL}};
