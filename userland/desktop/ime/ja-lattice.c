@@ -25,6 +25,11 @@
  * reading.  A word the table does not know has 1 to 8 kana and is written in
  * katakana when its reading looks katakana, else as read.
  *
+ * A particle listed by the table also keeps, at most LATTICE_SECONDS at a
+ * position, a second way to it whose word before is another one.  Following
+ * a particle costs what the table keeps for the word before it and the
+ * particle, when that is lower than what following the particle alone costs.
+ *
  * The user's choices are kept by a reading.  The newest three of a key take
  * cost off the words written so; a chosen writing that no word of the reading
  * has joins the lattice as a common noun (or as a number or a symbol).
@@ -59,7 +64,10 @@
 /* The cheapest words kept at a position, and the most words added for kinds not among them. */
 #define LATTICE_LEFT		40U
 #define LATTICE_KINDS		8U
-#define LATTICE_KEPT		(LATTICE_LEFT + LATTICE_KINDS)
+
+/* The most second ways to a particle kept at a position, after the other words. */
+#define LATTICE_SECONDS		8U
+#define LATTICE_KEPT		(LATTICE_LEFT + LATTICE_KINDS + LATTICE_SECONDS)
 
 /* The kinds of class (the table's eight, and one more for the word the table does not know). */
 #define LATTICE_KIND_UNKNOWN	8U
@@ -239,9 +247,19 @@ struct ja_lattice {
 	struct lattice_entry entries[LATTICE_POSITIONS * LATTICE_KEPT];
 	uint8_t entry_count[LATTICE_POSITIONS];
 
+	/* The number of the word before the one left of the range; 0 when there is none. */
+	uint32_t before;
+
+	/* For each kept word, the table's row of costs after it for the word before it; 0 for none. */
+	uint32_t across_row[LATTICE_POSITIONS * LATTICE_KEPT];
+
 	/* For the positions not yet reached, the cheapest word of each kind, and which kinds have one. */
 	struct lattice_entry kind_best[LATTICE_RING][LATTICE_KIND_COUNT];
 	uint16_t kind_present[LATTICE_RING];
+
+	/* For the positions not yet reached, the second ways to particles, the cheapest first, and how many. */
+	struct lattice_entry seconds[LATTICE_RING][LATTICE_SECONDS];
+	uint8_t second_count[LATTICE_RING];
 
 	/* The words starting at one position, and their order by word number. */
 	struct lattice_word words[LATTICE_BATCH];
@@ -279,8 +297,15 @@ static struct lattice_word *lattice_new_word(struct ja_lattice *lattice, size_t 
 static void lattice_join(struct ja_lattice *lattice, size_t position);
 static void lattice_join_classes(struct ja_lattice *lattice, size_t position);
 static void lattice_join_pairs(struct ja_lattice *lattice, size_t position);
-static void lattice_merge_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end);
-static void lattice_search_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end);
+static void lattice_join_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static void lattice_merge_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static void lattice_search_row(struct ja_lattice *lattice, uint16_t left, uint32_t first, uint32_t end, bool across);
+static bool lattice_follower(const struct ja_lattice *lattice, bool across, uint32_t index, uint32_t *right, uint32_t *cost);
+static uint32_t lattice_before_lexeme(const struct ja_lattice *lattice, const struct lattice_entry *entry);
+static bool lattice_across(const struct ja_lattice *lattice, uint32_t row, uint32_t right, uint32_t *cost);
+static int32_t lattice_step(const struct ja_lattice *lattice, uint16_t left, const struct lattice_entry *right);
+static void lattice_second(struct ja_lattice *lattice, size_t position, const struct lattice_word *word);
+static void lattice_keep_second(struct ja_lattice *lattice, const struct lattice_entry *entry);
 static void lattice_offer(struct lattice_word *word, int32_t cost, uint16_t left);
 static void lattice_sort_words(struct ja_lattice *lattice);
 static void lattice_keep(struct ja_lattice *lattice, const struct lattice_entry *entry);
@@ -894,6 +919,7 @@ lattice_forward(
 	count = lattice->token_count;
 	memset(lattice->entry_count, 0, sizeof(lattice->entry_count));
 	memset(lattice->kind_present, 0, sizeof(lattice->kind_present));
+	memset(lattice->second_count, 0, sizeof(lattice->second_count));
 	lattice->word_count = 0;
 
 	/* The piece starts from the word before it. */
@@ -925,12 +951,14 @@ lattice_root(
 	uint32_t lexeme;
 	uint32_t word_class;
 
-	/* The start of a sentence is word 0. */
+	/* The start of a sentence is word 0, with nothing before it. */
 	lexeme = 0;
 	surface = "^";
+	lattice->before = 0;
 	if (left != NULL && left->surface != NULL) {
 		lexeme = left->lexeme;
 		surface = left->surface;
+		lattice->before = left->before;
 	}
 
 	/* The root is the only word at position 0 and has no word before it. */
@@ -944,6 +972,9 @@ lattice_root(
 	root->form = JA_MODEL_TEXT;
 	root->back = LATTICE_NONE;
 	lattice->entry_count[0] = 1;
+
+	/* The row of costs after it, for the word before it. */
+	lattice->across_row[0] = ja_model_across_key(lattice->model, lattice->before, lexeme);
 }
 
 /*
@@ -1438,9 +1469,10 @@ lattice_join(
 	lattice_sort_words(lattice);
 	lattice_join_pairs(lattice, position);
 
-	/* Each word now has its cost up to itself. */
+	/* Each word now has its cost up to itself; a particle may keep a second way to it. */
 	for (at = 0; at < lattice->word_count; at++) {
 		word = &lattice->words[at];
+		lattice_second(lattice, position, word);
 		word->entry.cost += (int32_t)word->entry.reading_cost;
 		lattice_keep(lattice, &word->entry);
 	}
@@ -1468,7 +1500,7 @@ lattice_join_classes(
 	int32_t cost;
 	bool seen;
 
-	/* The kept words are in cost order, so the first of each class is its cheapest. */
+	/* The cheapest of each class, the first of them when costs are equal: the words added after the cheapest may be cheaper. */
 	class_count = 0;
 	for (i = 0; i < lattice->entry_count[position]; i++) {
 		left = &lattice->entries[position * LATTICE_KEPT + i];
@@ -1476,8 +1508,11 @@ lattice_join_classes(
 
 		/* Looks for the class among those already taken. */
 		for (j = 0; j < class_count && !seen; j++) {
-			if (lattice->entries[firsts[j]].word_class == left->word_class)
+			if (lattice->entries[firsts[j]].word_class == left->word_class) {
 				seen = true;
+				if (left->cost < lattice->entries[firsts[j]].cost)
+					firsts[j] = (uint16_t)(position * LATTICE_KEPT + i);
+			}
 		}
 
 		if (!seen) {
@@ -1502,7 +1537,7 @@ lattice_join_classes(
 
 /*
  * Offers each word of the batch the pairs the table keeps with the words
- * before.
+ * before, and the costs it keeps across a particle before.
  */
 static void
 lattice_join_pairs(
@@ -1525,15 +1560,35 @@ lattice_join_pairs(
 			continue;
 
 		ja_model_row(lattice->model, left->lexeme, &first, &end);
-		if (first == end)
-			continue;
+		lattice_join_row(lattice, index, first, end, false);
 
-		/* A short row is read along with the words; a long one is searched for each word. */
-		if (end - first <= 4U * lattice->word_count) {
-			lattice_merge_row(lattice, index, first, end);
-		} else {
-			lattice_search_row(lattice, index, first, end);
-		}
+		/* The followers of the word before it and this particle. */
+		ja_model_across_row(lattice->model, lattice->across_row[index], &first, &end);
+		lattice_join_row(lattice, index, first, end, true);
+	}
+}
+
+/*
+ * Offers each word of the batch one row of followers of a word before, either
+ * of its pairs or across the particle it is.
+ */
+static void
+lattice_join_row(
+	struct ja_lattice *lattice,
+	uint16_t left,
+	uint32_t first,
+	uint32_t end,
+	bool across)
+{
+	/* An empty row offers nothing. */
+	if (first == end)
+		return;
+
+	/* A short row is read along with the words; a long one is searched for each word. */
+	if (end - first <= 4U * lattice->word_count) {
+		lattice_merge_row(lattice, left, first, end, across);
+	} else {
+		lattice_search_row(lattice, left, first, end, across);
 	}
 }
 
@@ -1546,7 +1601,8 @@ lattice_merge_row(
 	struct ja_lattice *lattice,
 	uint16_t left,
 	uint32_t first,
-	uint32_t end)
+	uint32_t end,
+	bool across)
 {
 	struct lattice_word *word;
 	uint32_t at;
@@ -1560,7 +1616,7 @@ lattice_merge_row(
 	/* Walks the followers and the words together. */
 	next = 0;
 	for (at = first; at < end; at++) {
-		good = ja_model_follower(lattice->model, at, &right, &pair_cost);
+		good = lattice_follower(lattice, across, at, &right, &pair_cost);
 		if (!good)
 			continue;
 
@@ -1589,7 +1645,8 @@ lattice_search_row(
 	struct ja_lattice *lattice,
 	uint16_t left,
 	uint32_t first,
-	uint32_t end)
+	uint32_t end,
+	bool across)
 {
 	struct lattice_word *word;
 	uint32_t low;
@@ -1612,7 +1669,7 @@ lattice_search_row(
 		high = end;
 		while (low < high) {
 			middle = low + (high - low) / 2U;
-			good = ja_model_follower(lattice->model, middle, &right, &pair_cost);
+			good = lattice_follower(lattice, across, middle, &right, &pair_cost);
 			if (!good)
 				break;
 
@@ -1626,13 +1683,221 @@ lattice_search_row(
 		if (low >= end)
 			continue;
 
-		good = ja_model_follower(lattice->model, low, &right, &pair_cost);
+		good = lattice_follower(lattice, across, low, &right, &pair_cost);
 		if (!good || right != word->entry.lexeme)
 			continue;
 
 		cost = lattice->entries[left].cost + (int32_t)pair_cost - word->discount;
 		lattice_offer(word, cost, left);
 	}
+}
+
+/* Reads one follower of a row, either of pairs or across a particle. */
+static bool
+lattice_follower(
+	const struct ja_lattice *lattice,
+	bool across,
+	uint32_t index,
+	uint32_t *right,
+	uint32_t *cost)
+{
+	bool good;
+
+	/* The two kinds of rows are read the same way from their own tables. */
+	if (across) {
+		good = ja_model_across_follower(lattice->model, index, right, cost);
+	} else {
+		good = ja_model_follower(lattice->model, index, right, cost);
+	}
+
+	/* Reports whether the follower was read. */
+	return good;
+}
+
+/* The number of the word before a kept word; 0 when it is one of the user's own. */
+static uint32_t
+lattice_before_lexeme(
+	const struct ja_lattice *lattice,
+	const struct lattice_entry *entry)
+{
+	const struct lattice_entry *previous;
+
+	/* The word the piece starts from has the one before the range. */
+	if (entry->back == LATTICE_NONE)
+		return lattice->before;
+
+	previous = &lattice->entries[entry->back];
+	if (previous->extra)
+		return 0;
+
+	/* Succeeded: the number of the word before. */
+	return previous->lexeme;
+}
+
+/* Looks a word's number up in a row of costs across a particle. */
+static bool
+lattice_across(
+	const struct ja_lattice *lattice,
+	uint32_t row,
+	uint32_t right,
+	uint32_t *cost)
+{
+	uint32_t first;
+	uint32_t end;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+	uint32_t found;
+	bool good;
+
+	/* The followers of a row are in the order of their numbers. */
+	ja_model_across_row(lattice->model, row, &first, &end);
+	low = first;
+	high = end;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		good = ja_model_across_follower(lattice->model, middle, &found, cost);
+		if (!good)
+			return false;
+
+		if (found < right) {
+			low = middle + 1U;
+		} else {
+			high = middle;
+		}
+	}
+
+	if (low >= end)
+		return false;
+
+	good = ja_model_across_follower(lattice->model, low, &found, cost);
+	if (!good || found != right)
+		return false;
+
+	/* Succeeded: the cost the table keeps across the particle. */
+	return true;
+}
+
+/*
+ * Gives what it costs for a word to follow a kept word: the pair's or the
+ * classes' cost, or the one across the particle the kept word is when that
+ * is lower.
+ */
+static int32_t
+lattice_step(
+	const struct ja_lattice *lattice,
+	uint16_t left,
+	const struct lattice_entry *right)
+{
+	uint32_t across;
+	int32_t cost;
+	bool found;
+
+	cost = lattice_connect(lattice, &lattice->entries[left], right);
+
+	/* A common noun of the user's own has no costs across. */
+	if (right->extra)
+		return cost;
+
+	found = lattice_across(lattice, lattice->across_row[left], right->lexeme, &across);
+	if (found && (int32_t)across < cost)
+		cost = (int32_t)across;
+
+	/* The lower of the two. */
+	return cost;
+}
+
+/*
+ * Keeps a second way to a listed particle whose word before is another one
+ * than on the way it took; the word still has its cost without its reading.
+ */
+static void
+lattice_second(
+	struct ja_lattice *lattice,
+	size_t position,
+	const struct lattice_word *word)
+{
+	const struct lattice_entry *left;
+	struct lattice_entry second;
+	uint16_t index;
+	uint16_t best;
+	uint32_t taken;
+	int32_t cost;
+	int32_t cheapest;
+	size_t i;
+	bool particle;
+
+	/* Only a particle whose costs across the table lists. */
+	if (word->entry.extra)
+		return;
+
+	particle = ja_model_particle(lattice->model, word->entry.lexeme, NULL);
+	if (!particle)
+		return;
+
+	/* The cheapest word before with another number than the one the word took. */
+	taken = lattice->entries[word->entry.back].lexeme;
+	best = LATTICE_NONE;
+	cheapest = 0;
+	for (i = 0; i < lattice->entry_count[position]; i++) {
+		index = (uint16_t)(position * LATTICE_KEPT + i);
+		left = &lattice->entries[index];
+		if (left->lexeme == taken)
+			continue;
+
+		cost = left->cost + lattice_step(lattice, index, &word->entry);
+		if (best == LATTICE_NONE || cost < cheapest) {
+			best = index;
+			cheapest = cost;
+		}
+	}
+
+	if (best == LATTICE_NONE)
+		return;
+
+	second = word->entry;
+	second.back = best;
+	second.cost = cheapest + (int32_t)second.reading_cost - word->discount;
+	lattice_keep_second(lattice, &second);
+}
+
+/*
+ * Keeps a second way at its end position, among the cheapest LATTICE_SECONDS
+ * of them.
+ */
+static void
+lattice_keep_second(
+	struct ja_lattice *lattice,
+	const struct lattice_entry *entry)
+{
+	struct lattice_entry *kept;
+	size_t slot;
+	size_t count;
+	size_t at;
+	bool before;
+
+	slot = entry->end % LATTICE_RING;
+	kept = lattice->seconds[slot];
+	count = lattice->second_count[slot];
+	at = count;
+	while (at > 0U) {
+		before = lattice_before(entry, &kept[at - 1U]);
+		if (!before)
+			break;
+		at--;
+	}
+
+	/* Too costly for a full set. */
+	if (at >= LATTICE_SECONDS)
+		return;
+
+	/* The last one falls off a full set. */
+	if (count == LATTICE_SECONDS)
+		count--;
+
+	memmove(&kept[at + 1U], &kept[at], (count - at) * sizeof(kept[0]));
+	kept[at] = *entry;
+	lattice->second_count[slot] = (uint8_t)(count + 1U);
 }
 
 /*
@@ -1764,6 +2029,7 @@ lattice_settle(
 	size_t added;
 	size_t kind;
 	size_t i;
+	uint32_t before_lexeme;
 	unsigned int present;
 	bool before;
 
@@ -1806,9 +2072,26 @@ lattice_settle(
 		count++;
 	}
 
+	/* The second ways to particles come after them, in their order. */
+	for (i = 0; i < lattice->second_count[slot]; i++) {
+		kept[count] = lattice->seconds[slot][i];
+		count++;
+	}
+
+	/* The row of costs after each word, which only an attached word can have. */
+	for (i = 0; i < count; i++) {
+		lattice->across_row[position * LATTICE_KEPT + i] = 0;
+		if (kept[i].kind != LATTICE_KIND_ATTACHED)
+			continue;
+
+		before_lexeme = lattice_before_lexeme(lattice, &kept[i]);
+		lattice->across_row[position * LATTICE_KEPT + i] = ja_model_across_key(lattice->model, before_lexeme, kept[i].lexeme);
+	}
+
 	/* The slot is free for a position further on. */
 	lattice->entry_count[position] = (uint8_t)count;
 	lattice->kind_present[slot] = 0;
+	lattice->second_count[slot] = 0;
 }
 
 /*

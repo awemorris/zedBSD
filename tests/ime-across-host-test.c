@@ -9,9 +9,11 @@
  * Host test of the kana-kanji conversion with a small table of words: the
  * number of the word before the last one, as the candidates of the lattice,
  * the candidates written from outside it and the context kept after a
- * partial commit carry it.  The words and their numbers are those of
- * tests/ime-across-model.txt; the runner builds it without its particle and
- * across lines (v1.model) in the working directory.
+ * partial commit carry it, and the clauses a reading is split into when a
+ * particle's costs depend on the word before it.  The words and their
+ * numbers are those of tests/ime-across-model.txt; the runner builds it as
+ * written (v2.model) and without its particle and across lines (v1.model)
+ * in the working directory.
  */
 
 #include "engine.h"
@@ -44,6 +46,66 @@
 #define WORD_LUCK_WO_CUT	WORD_LUCK_WO WORD_CUT
 #define WORD_FUKUWO_CUT		KANA_FUKUWO WORD_CUT
 
+/* The most code points of a reading and clauses of a split case. */
+#define SPLIT_UNITS_MAX		8U
+#define SPLIT_SPANS_MAX		3U
+
+/* One clause a split gives: where it lies and the numbers of its first and last words. */
+struct split_span {
+	size_t start;
+	size_t end;
+	uint32_t first;
+	uint32_t last;
+};
+
+/*
+ * A reading split after an optional word (its number and the one before it),
+ * and what each version of the table gives.
+ */
+struct split_case {
+	const char *what;
+	uint32_t codes[SPLIT_UNITS_MAX];
+	size_t count;
+	bool has_left;
+	uint32_t left_lexeme;
+	uint32_t left_before;
+	struct split_span plain[SPLIT_SPANS_MAX];
+	size_t plain_count;
+	struct split_span across[SPLIT_SPANS_MAX];
+	size_t across_count;
+};
+
+/* The readings of the split cases. */
+static const struct split_case split_cases[] = {
+	{ "P1 clothes to wear", { 0x3075U, 0x304fU, 0x3092U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 20U, 17U }, { 3U, 5U, 19U, 19U } }, 2U,
+	  { { 0U, 3U, 16U, 17U }, { 3U, 5U, 18U, 18U } }, 2U },
+	{ "P2 costs as usual", { 0x3075U, 0x304fU, 0x3082U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 20U, 23U }, { 3U, 5U, 19U, 19U } }, 2U,
+	  { { 0U, 3U, 20U, 23U }, { 3U, 5U, 19U, 19U } }, 2U },
+	{ "P3 a costly word before", { 0x304bU, 0x307fU, 0x3092U, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 21U, 17U }, { 3U, 5U, 19U, 19U } }, 2U,
+	  { { 0U, 3U, 21U, 17U }, { 3U, 5U, 19U, 19U } }, 2U },
+	{ "P4 a particle before", { 0x3075U, 0x304fU, 0x3092U, 0x3082U, 0x304dU, 0x308bU }, 6U, false, 0U, 0U,
+	  { { 0U, 4U, 20U, 23U }, { 4U, 6U, 19U, 19U } }, 2U,
+	  { { 0U, 4U, 20U, 23U }, { 4U, 6U, 19U, 19U } }, 2U },
+	{ "P5 a particle not listed", { 0x3075U, 0x304fU, 0x306bU, 0x304dU, 0x308bU }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 20U, 25U }, { 3U, 5U, 19U, 19U } }, 2U,
+	  { { 0U, 3U, 20U, 25U }, { 3U, 5U, 19U, 19U } }, 2U },
+	{ "P6 twice", { 0x3075U, 0x304fU, 0x3092U, 0x3075U, 0x304fU, 0x3092U, 0x304dU, 0x308bU }, 8U, false, 0U, 0U,
+	  { { 0U, 3U, 20U, 17U }, { 3U, 6U, 20U, 17U }, { 6U, 8U, 19U, 19U } }, 3U,
+	  { { 0U, 3U, 20U, 17U }, { 3U, 6U, 16U, 17U }, { 6U, 8U, 18U, 18U } }, 3U },
+	{ "P7 after the noun kept", { 0x304dU, 0x308bU }, 2U, true, 17U, 16U,
+	  { { 0U, 2U, 19U, 19U } }, 1U,
+	  { { 0U, 2U, 18U, 18U } }, 1U },
+	{ "P8 after another noun", { 0x304dU, 0x308bU }, 2U, true, 17U, 20U,
+	  { { 0U, 2U, 19U, 19U } }, 1U,
+	  { { 0U, 2U, 19U, 19U } }, 1U },
+	{ "P8 after no noun", { 0x304dU, 0x308bU }, 2U, true, 17U, 0U,
+	  { { 0U, 2U, 19U, 19U } }, 1U,
+	  { { 0U, 2U, 19U, 19U } }, 1U }
+};
+
 /* Working directory passed by the runner script. */
 static const char *test_workdir;
 
@@ -62,6 +124,7 @@ static void case_lattice_words(struct ja_lattice *lattice);
 static void case_lattice_left(struct ja_lattice *lattice);
 static void case_described_words(struct ja_lattice *lattice);
 static void case_described_attached(struct ja_lattice *lattice);
+static void case_splits(struct ja_lattice *lattice, bool across);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -116,6 +179,29 @@ main(
 	case_lattice_left(lattice);
 	case_described_words(lattice);
 	case_described_attached(lattice);
+	case_splits(lattice, false);
+	ja_lattice_free(lattice);
+	ja_model_close(&model);
+
+	/* The splits with the table's costs across particles. */
+	written = snprintf(path, sizeof(path), "%s/v2.model", test_workdir);
+	if (written <= 0 || (size_t)written >= sizeof(path)) {
+		fprintf(stderr, "FAIL workdir path too long\n");
+		return 2;
+	}
+	memset(&model, 0, sizeof(model));
+	error = ja_model_open(&model, path);
+	if (error != 0) {
+		fprintf(stderr, "FAIL cannot open %s\n", path);
+		return 2;
+	}
+	lattice = NULL;
+	error = ja_lattice_create(&lattice, &model);
+	if (error != 0) {
+		fprintf(stderr, "FAIL cannot make the lattice\n");
+		return 2;
+	}
+	case_splits(lattice, true);
 	ja_lattice_free(lattice);
 	ja_model_close(&model);
 
@@ -361,6 +447,68 @@ case_described_attached(
 	ja_lattice_describe(lattice, &text, &segment, 1U);
 	holds = has_before(&segment, WORD_CLOTHES_WOMO, LEXEME_WO);
 	check(holds, "describe: two attached words keep the first candidate's number");
+}
+
+/* The clauses and their words of every split case, with or without the costs across particles. */
+static void
+case_splits(
+	struct ja_lattice *lattice,
+	bool across)
+{
+	static struct ja_span spans[JA_UNITS_MAX];
+	const struct split_case *one;
+	const struct split_span *expected;
+	struct ja_text text;
+	struct ja_left left;
+	const struct ja_left *before;
+	size_t expected_count;
+	size_t count;
+	size_t index;
+	size_t at;
+	bool split;
+	bool same;
+
+	/* Each reading in turn. */
+	for (index = 0; index < sizeof(split_cases) / sizeof(split_cases[0]); index++) {
+		one = &split_cases[index];
+		expected = one->plain;
+		expected_count = one->plain_count;
+		if (across) {
+			expected = one->across;
+			expected_count = one->across_count;
+		}
+
+		/* The word left of the reading, when the case has one. */
+		memset(&left, 0, sizeof(left));
+		before = NULL;
+		if (one->has_left) {
+			left.lexeme = one->left_lexeme;
+			left.before = one->left_before;
+			left.surface = KANA_WO;
+			left.clause = KANA_WO;
+			before = &left;
+		}
+
+		build_text(&text, one->codes, one->count);
+		count = 0;
+		split = ja_lattice_split(lattice, &text, 0, text.unit_count, before, NULL, spans, &count);
+
+		/* Every clause as expected. */
+		same = split && count == expected_count;
+		for (at = 0; same && at < count; at++) {
+			if (spans[at].start != expected[at].start || spans[at].end != expected[at].end)
+				same = false;
+			if (spans[at].first_lexeme != expected[at].first || spans[at].last_lexeme != expected[at].last)
+				same = false;
+		}
+		if (!same) {
+			for (at = 0; at < count; at++)
+				fprintf(stderr, "  %zu-%zu %u..%u\n", spans[at].start, spans[at].end,
+					(unsigned)spans[at].first_lexeme, (unsigned)spans[at].last_lexeme);
+			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
+		}
+		check(same, one->what);
+	}
 }
 
 /* Opens a core over the table and the dictionary, with a user dictionary of its own. */
