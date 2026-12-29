@@ -46,3 +46,61 @@ msg	This key wants a new PIN before it can be used.
 msg	This key cannot be used for this request.
 msg	This key has no room for another registration.
 msg	The security key could not be used.
+# The reasons and next steps of a file that could not be synced (libonline words.c), drawn with kl_tr in cloud-bar.c.
+msg	The service gave an unexpected reply.
+msg	Check the details and try again.
+msg	This name cannot be used at the service.
+msg	Rename it.
+msg	The folder path and name are too long.
+msg	Shorten the name or move it to a higher folder.
+msg	This is larger than the service allows.
+msg	Split it or move it to a local folder.
+msg	Changes cannot be saved in this location.
+msg	Move it to another folder.
+msg	The destination folder was deleted at the service.
+msg	The file on this computer cannot be read.
+msg	Check the original file.
+msg	This was also changed elsewhere.
+msg	Choose which version to keep.
+msg	An earlier change this depends on was discarded.
+msg	Try again or discard this change.
+msg	This change was made while the account was removed.
+msg	Choose whether to send or discard it.
+msg	It is not known whether it was sent.
+msg	Check the service. Sending again may send it twice.
+msg	The saved record is damaged.
+msg	Check the contents and save again.
+msg	The address was refused.
+msg	Check the address.
+msg	This occurrence cannot cross a neighboring one.
+msg	Choose another date or time.
+msg	This repeat rule cannot be used at the service.
+msg	Change how it repeats.
+msg	You are not invited to this event.
+msg	Check with the organizer.
+msg	The service will not share this file.
+msg	Check it at the service.
+msg	No progress for 5 minutes.
+msg	Sync will try again automatically. You can also start over.
+msg	Failed repeatedly.
+msg	This item is still in use.
+msg	Close the application using it to sync.
+msg	Another person has this open.
+msg	Sync will continue automatically once it is closed.
+msg	This computer is out of storage.
+msg	Free up some space on this computer.
+msg	The service is out of storage.
+msg	Free up some space.
+msg	You need to sign in again.
+msg	Sign in.
+msg	This cannot be used with this account.
+msg	Check with your administrator.
+msg	Offline.
+msg	Sync will continue when connected.
+msg	This record was created by a newer version and cannot sync here.
+msg	Update the system to continue. Nothing was erased.
+msg	A folder cannot be created in this location.
+msg	Check Settings.
+msg	There are too many files, so only some are shown.
+msg	The service is having trouble.
+msg	Sync will try again automatically.

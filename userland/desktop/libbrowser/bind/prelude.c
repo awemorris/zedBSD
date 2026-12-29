@@ -338,6 +338,7 @@ static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, c
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_transition_endpoints(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_css_color(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static const char *prelude_pseudo_name(int pseudo);
 static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -10903,6 +10904,47 @@ prelude_transition_change(
 	return status;
 }
 
+/*
+ * cssColor(text): the 8-bit color (0xAARRGGBB) of a CSS color's text, for the blends of the colors written in a space of
+ * their own (lab(), oklch(), color()); undefined for no color and for currentcolor.
+ */
+static int
+prelude_css_color(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	uint32_t color;
+	int current;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 1U)
+		return 0;
+
+	/* The text's units, parsed as a color. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, args[0], &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+	status = css_canvas_color(units.data, units.length, &color, &current);
+	wb_units_release(&units);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0 || current)
+		return 0;
+
+	/* Succeeded: the color as a number. */
+	*result = vm_value_double((double)color);
+	return 0;
+}
+
 /* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
 static int
 prelude_view_transition_time(
@@ -15268,6 +15310,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "cssColor", 1, prelude_css_color, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cssColor", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionTime", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -15743,6 +15789,8 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_worker_base_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
 	if (status == 0)

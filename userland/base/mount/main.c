@@ -42,6 +42,7 @@ static const struct mount_flag_option mount_flag_options[] = {
 };
 
 static void print_mount_options(const struct kern_mount_info *entry);
+static void print_sanitized(const char *text, size_t limit);
 static int option_flag(const char *option);
 static int apply_command_options(char *options, int *flags, const char **source);
 static const char *program_name(const char *path);
@@ -78,10 +79,23 @@ list_mounts(void)
 	}
 	for (i = 0; i < query->count; i++) {
 		const struct kern_mount_info *entry = &query->entries[i];
-		printf("%s%s on %s type %s (",
-		    entry->device != 0 && !(entry->kind & KERN_MOUNT_INFO_BIND) ?
-		    "/dev/" : "", entry->source[0] ? entry->source : entry->type,
-		    entry->target, entry->type);
+		const char *source_text;
+		size_t source_limit;
+
+		/* Prints source and target with control bytes replaced so terminals are not spoofed. */
+		if (entry->source[0] != '\0') {
+			source_text = entry->source;
+			source_limit = sizeof(entry->source);
+		} else {
+			source_text = entry->type;
+			source_limit = sizeof(entry->type);
+		}
+		if (entry->device != 0 && !(entry->kind & KERN_MOUNT_INFO_BIND))
+			fputs("/dev/", stdout);
+		print_sanitized(source_text, source_limit);
+		fputs(" on ", stdout);
+		print_sanitized(entry->target, sizeof(entry->target));
+		printf(" type %.*s (", (int)sizeof(entry->type), entry->type);
 		print_mount_options(entry);
 		printf(")\n");
 	}
@@ -203,6 +217,25 @@ main(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/* Prints a bounded string, replacing control bytes (< 0x20 or 0x7f) with '?'. */
+static void
+print_sanitized(
+	const char *text,
+	size_t limit)
+{
+	size_t index;
+	unsigned char ch;
+
+	/* Replaces every control byte so mount output cannot inject terminal escapes. */
+	for (index = 0U; index < limit && text[index] != '\0'; index++) {
+		ch = (unsigned char)text[index];
+		if (ch < 0x20U || ch == 0x7fU)
+			putchar('?');
+		else
+			putchar((int)ch);
+	}
 }
 
 /* Prints the options of one mounted filesystem, as mount -o names them. */

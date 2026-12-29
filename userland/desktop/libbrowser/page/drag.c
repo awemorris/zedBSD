@@ -9,7 +9,10 @@
  * Dragging over a page and dropping into it.  The page's own drags of its
  * selected text go through the program: it drags them out of its window and
  * gives back what comes over the view (browser_view_drag_*), so that a drag
- * may as well leave the page.
+ * may as well leave the page.  A drag from outside the page is told of first
+ * (page_drag_offer_types, then page_drag_offer_items at its drop); it has no
+ * source node, so no drag or dragend is fired, allows every operation, and is
+ * over with its drop or when it leaves the view.
  *
  * A drag is a session of the page: the node it starts at hears dragstart,
  * whose listeners may cancel it or replace its data, the mouse's press is
@@ -59,6 +62,8 @@ struct drag_target {
 	unsigned action;
 };
 
+static int drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+static int drag_offer_add(struct page *page, const struct browser_clipboard_item *item);
 static int drag_step(const struct page *page, uint32_t began);
 static int drag_enter(struct page *page, struct dom_node *found, const struct page_pointer *pointer, const struct bind_clipboard_data *forms);
 static int drag_default(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, unsigned *effect);
@@ -370,8 +375,8 @@ page_drag_forget(
 /*
  * Moves the drag over the page: drag at the source, dragenter and dragleave as
  * the element under the pointer changes, then dragover.  *action is what a
- * drop there would do (a BROWSER_DRAG_*): nothing where nothing takes it, and
- * for a drag that is not the view's own or once it ended (page.h).
+ * drop there would do (a BROWSER_DRAG_*): nothing where nothing takes it, for
+ * a call that is not of the drag under way (own) and once it ended (page.h).
  */
 int
 page_drag_over(
@@ -393,15 +398,16 @@ page_drag_over(
 	int step;
 	int error;
 
-	/* Only the view's own drag under way; another's is off the page. */
+	/* Only the drag under way, the view's own or one from outside; another's is off the page. */
 	*action = BROWSER_DRAG_NONE;
 	if (!page->drag.active)
 		return 0;
-	if (!own) {
+	if (own != !page->drag.outside) {
 		error = page_drag_leave(page);
 		return error;
 	}
 	began = page->drag.generation;
+	page->drag.moved = 1;
 	drag_place(page, pointer);
 	page->drag.action = BROWSER_DRAG_NONE;
 
@@ -518,10 +524,194 @@ page_drag_leave(
 /*
  * Drops the drag at the pointer, and tells in *action what was done with it
  * (BROWSER_DRAG_NONE: nothing took it).  A drop where the last move was not
- * moves there first, so that the page answers for this place (page.h).
+ * moves there first, so that the page answers for this place.  A drag from
+ * outside is over with it (page.h).
  */
 int
 page_drag_drop(
+	struct page *page,
+	const struct page_pointer *pointer,
+	const struct bind_clipboard_data *forms,
+	int own,
+	unsigned *action)
+{
+	uint32_t began;
+	int outside;
+	int error;
+
+	/* The drop. */
+	outside = page->drag.active && page->drag.outside;
+	began = page->drag.generation;
+	error = drag_drop(page, pointer, forms, own, action);
+
+	/* A drag from outside is over with its drop, whatever it did. */
+	if (outside && page->drag.generation == began)
+		page_drag_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drop is carried out. */
+	return 0;
+}
+
+/*
+ * Starts a drag from outside with the types it offers, in place of one there.
+ * *taken says the page can be given one of them; else there is no drag (page.h).
+ */
+int
+page_drag_offer_types(
+	struct page *page,
+	const char *const *types,
+	size_t count,
+	int *taken)
+{
+	struct bind_window *window;
+	const char *type;
+	uint32_t began;
+	size_t index;
+	size_t known;
+	int differs;
+	int error;
+
+	/* A drag there before ends: one from outside leaves, the page's own ends with nothing done. */
+	*taken = 0;
+	if (page->drag.active) {
+		began = page->drag.generation;
+		if (page->drag.outside) {
+			error = page_drag_leave(page);
+			if (page->drag.generation == began)
+				page_drag_forget(page);
+		} else {
+			error = page_drag_end(page, BROWSER_DRAG_NONE);
+		}
+		if (error != 0)
+			return error;
+
+		/* A listener may have begun another. */
+		if (page->drag.active)
+			return 0;
+	}
+
+	/* Only a drag with a type the page is given, over a document. */
+	known = 0U;
+	for (index = 0; index < count; index++) {
+		type = page_drag_type(types[index]);
+		if (type != NULL)
+			known++;
+	}
+	if (known == 0U || page->document == NULL)
+		return 0;
+
+	/* The session, which allows every operation. */
+	page_drag_forget(page);
+	page->drag.active = 1;
+	page->drag.outside = 1;
+	page->drag.allowed = BROWSER_DRAG_COPY | BROWSER_DRAG_MOVE | BROWSER_DRAG_LINK;
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, NULL, &page->drag.store);
+	if (error != 0) {
+		page_drag_forget(page);
+		return error;
+	}
+
+	/* The types with nothing in them yet; the program's own data tells its types only once read. */
+	for (index = 0; index < count; index++) {
+		type = page_drag_type(types[index]);
+		if (type == NULL)
+			continue;
+		differs = strcmp(type, bind_clipboard_types[BIND_CLIPBOARD_WEB]);
+		if (!differs)
+			continue;
+		error = bind_drag_add(window, page->drag.store, type, "", 0U);
+		if (error != 0) {
+			page_drag_forget(page);
+			return error;
+		}
+	}
+
+	/* Succeeded: the drag is under way. */
+	*taken = 1;
+	return 0;
+}
+
+/* Gives the drag from outside under way what was dropped: a new data of the same drag (page.h). */
+int
+page_drag_offer_items(
+	struct page *page,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct bind_window *window;
+	const char *type;
+	size_t index;
+	int differs;
+	int web;
+	int error;
+
+	/* Only a drag from outside under way. */
+	if (!page->drag.active || !page->drag.outside || page->document == NULL)
+		return 0;
+
+	/* A data of its own, kept by the page before it is filled. */
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, NULL, &page->drag.store);
+	if (error != 0)
+		return error;
+
+	/* The program's own data last, so that it gives none of the types the drag already has. */
+	for (web = 0; web < 2; web++) {
+		for (index = 0; index < count; index++) {
+			type = page_drag_type(items[index].type);
+			if (type == NULL)
+				continue;
+			differs = strcmp(type, bind_clipboard_types[BIND_CLIPBOARD_WEB]);
+			if ((differs == 0) != web)
+				continue;
+			error = drag_offer_add(page, &items[index]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the data can be read at the drop. */
+	return 0;
+}
+
+/* The page's type of a type a program offers, or NULL for one it is not given (page.h). */
+const char *
+page_drag_type(
+	const char *name)
+{
+	static const char *const plain[] = {
+		"text/plain", "text/plain;charset=utf-8", "UTF8_STRING", "STRING", "TEXT"
+	};
+	static const char *const same[] = {
+		"text/html", "text/uri-list", "application/x-keiland-web-data"
+	};
+	size_t index;
+	int differs;
+
+	/* The names of plain text are one type. */
+	for (index = 0; index < sizeof(plain) / sizeof(plain[0]); index++) {
+		differs = strcmp(name, plain[index]);
+		if (!differs)
+			return "text/plain";
+	}
+
+	/* The others the page is given under their own names. */
+	for (index = 0; index < sizeof(same) / sizeof(same[0]); index++) {
+		differs = strcmp(name, same[index]);
+		if (!differs)
+			return same[index];
+	}
+
+	/* Not a type the page is given. */
+	return NULL;
+}
+
+/* Carries out the drop of the drag under way. */
+static int
+drag_drop(
 	struct page *page,
 	const struct page_pointer *pointer,
 	const struct bind_clipboard_data *forms,
@@ -539,9 +729,11 @@ page_drag_drop(
 	int step;
 	int error;
 
-	/* Only the view's own drag under way. */
+	/* Only the drag under way; one from outside that never moved over the page drops nothing. */
 	*action = BROWSER_DRAG_NONE;
-	if (!page->drag.active || !own)
+	if (!page->drag.active || own != !page->drag.outside)
+		return 0;
+	if (page->drag.outside && !page->drag.moved)
 		return 0;
 	began = page->drag.generation;
 
@@ -689,7 +881,7 @@ drag_fire(
 	event.type = type;
 	event.mode = mode;
 	event.effect = effect;
-	event.over = over;
+	event.over = over || page->drag.outside;
 	event.mouse = &mouse;
 	event.related = related;
 	error = bind_drag_fire(page_input_window(page, target), target, &event, page->drag.store, left, &allowed, canceled);
@@ -699,6 +891,27 @@ drag_fire(
 		page->drag.allowed = allowed;
 
 	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Gives the drag's data one form of what was dropped. */
+static int
+drag_offer_add(
+	struct page *page,
+	const struct browser_clipboard_item *item)
+{
+	struct bind_window *window;
+	const char *type;
+	int error;
+
+	/* Under the page's type. */
+	type = page_drag_type(item->type);
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_add(window, page->drag.store, type, item->data, item->length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the data has it. */
 	return 0;
 }
 

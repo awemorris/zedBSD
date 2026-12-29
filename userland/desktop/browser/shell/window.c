@@ -133,7 +133,7 @@ shell_window_open(
 	 * drag of any type; the drags no page takes are refused (a system without
 	 * drops refuses every drag).
 	 */
-	(void)kl_window_accept_drops(window->kui, KL_DROP_ANY | KL_DROP_TEXT);
+	(void)kl_window_accept_drops(window->kui, KL_DROP_ANY | KL_DROP_TEXT | KL_DROP_URIS);
 
 	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);

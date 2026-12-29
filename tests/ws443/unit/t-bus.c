@@ -1345,6 +1345,17 @@ test_alert(void)
 	CHECK_EQ_U32(sdwmodel_command_word(&model, first + 1), 0x21004000U);
 	CHECK_EQ_INT(still, 0);
 	CHECK_EQ_U32(sdwmodel_peripheral_get_byte(&model, 0, 0x40), 0);
+
+	/*
+	 * The codec asks again before any pass saw it quiet: it is a new
+	 * request.  One whose register turns out empty is over as well.
+	 */
+	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
+	CHECK_EQ_U32(changes.alert, 2);
+	CHECK_EQ_INT(sdw_bus_alert_read(&bus, 1, &int1), 0);
+	CHECK_EQ_U32(int1, 0);
+	CHECK_EQ_INT(sdw_bus_service(&bus, &changes), 0);
+	CHECK_EQ_U32(changes.alert, 2);
 	sdwmodel_peripheral_set_byte(&model, 0, 0x40, 0x04);
 	model.peripheral[0].int1_sticky = 0x04;
 	CHECK_EQ_INT(sdw_bus_alert_ack(&bus, 1, 0x04, &still), 0);
