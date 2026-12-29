@@ -35,6 +35,8 @@
 #define CE_ITEM_SERIES_MAX 512U
 #define CE_ITEM_RULES_MAX 64U
 #define CE_ITEM_RULE_MAX (128U * 1024U)
+#define CE_PERSON_NAME_MAX 256U
+#define CE_PERSON_MAIL_MAX 320U
 
 /*
  * One event of an account, as the table holds it under i/<stream>/<id>.

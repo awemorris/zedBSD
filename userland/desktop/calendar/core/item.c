@@ -22,6 +22,19 @@
 #include "userland/desktop/calendar/core/record.h"
 #include "userland/desktop/libonline/json.h"
 
+/* The most words a set may hold in a record. */
+#define ITEM_WORDS_MAX 64U
+
+/* The most people a record counts, and the marks of what a change tells. */
+#define ITEM_PEOPLE_ALL_MAX 1000000
+#define ITEM_TELLS_MARKS (CE_TELLS_CHANGE | CE_TELLS_DELETE | CE_TELLS_ALARM)
+
+/* One word of the record and the bit or number it stands for. */
+struct item_word {
+	const char *word;
+	unsigned value;
+};
+
 /*
  * The words of the kinds in a record, the word of kind n at n - 1.  They are
  * the whole set: a record with another word is refused.
@@ -42,11 +55,81 @@ static const char *const item_rule_names[] = {
 	"EXRULE"
 };
 
+/*
+ * The words of the record's sets and single values.  A set is written in the
+ * order of its table.  A word that is not in its table is passed over.
+ */
+static const struct item_word item_can[] = {
+	{ "change", CE_CAN_CHANGE },
+	{ "when", CE_CAN_WHEN },
+	{ "notes", CE_CAN_NOTES },
+	{ "delete", CE_CAN_DELETE },
+	{ "answer", CE_CAN_ANSWER },
+	{ "alarm", CE_CAN_ALARM },
+	{ "quiet", CE_CAN_QUIET },
+	{ "quiet_one", CE_CAN_QUIET_ONE }
+};
+
+/* What an event holds that the record does not. */
+static const struct item_word item_more[] = {
+	{ "attachments", CE_MORE_ATTACHMENTS },
+	{ "online", CE_MORE_ONLINE },
+	{ "categories", CE_MORE_CATEGORIES },
+	{ "color", CE_MORE_COLOR },
+	{ "private", CE_MORE_PRIVATE },
+	{ "show", CE_MORE_SHOW },
+	{ "rich", CE_MORE_RICH },
+	{ "other", CE_MORE_OTHER }
+};
+
+/* Which changes the service tells the other people about. */
+static const struct item_word item_tells[] = {
+	{ "change", CE_TELLS_CHANGE },
+	{ "delete", CE_TELLS_DELETE },
+	{ "alarm", CE_TELLS_ALARM }
+};
+
+/* How the time shows to others. */
+static const struct item_word item_show[] = {
+	{ "busy", CE_SHOW_BUSY },
+	{ "free", CE_SHOW_FREE },
+	{ "tentative", CE_SHOW_TENTATIVE },
+	{ "away", CE_SHOW_AWAY },
+	{ "elsewhere", CE_SHOW_ELSEWHERE }
+};
+
+/* An answer to an invitation. */
+static const struct item_word item_answer[] = {
+	{ "none", CE_ANSWER_NONE },
+	{ "yes", CE_ANSWER_YES },
+	{ "maybe", CE_ANSWER_MAYBE },
+	{ "no", CE_ANSWER_NO },
+	{ "host", CE_ANSWER_HOST }
+};
+
+/* What a person is in the meeting. */
+static const struct item_word item_part[] = {
+	{ "must", CE_PART_MUST },
+	{ "may", CE_PART_MAY },
+	{ "room", CE_PART_ROOM }
+};
+
+static int item_words_read(struct mj_value *root, const char *key, const struct item_word *table, size_t count, unsigned *bits);
+static int item_words_write(struct mj_value *root, const char *key, const struct item_word *table, size_t count, unsigned bits);
+static int item_word_read(struct mj_value *object, const char *key, const struct item_word *table, size_t count, unsigned absent, unsigned *value);
+static int item_word_write(struct mj_value *object, const char *key, const struct item_word *table, size_t count, unsigned value);
+static int item_string_append(struct mj_value *array, const char *text);
+static int item_choices_read(struct mj_value *root, struct ce_event *event);
+static int item_people_read(struct mj_value *root, struct ce_event *event);
+static int item_person_read(struct mj_value *object, struct ce_person *person);
+static int item_choices_write(struct mj_value *root, const struct ce_event *event);
+static int item_people_write(struct mj_value *root, const struct ce_event *event);
+static int item_person_write(struct mj_value *array, const struct ce_person *person);
 static int item_kind_read(struct mj_value *root, struct ce_item *item);
 static int item_kind_of_turn(unsigned kind);
 static int item_names_read(struct mj_value *root, struct ce_item *item);
 static int item_master_read(struct mj_value *root, struct ce_item *item);
-static int item_words_read(struct mj_value *root, struct ce_event *event);
+static int item_texts_read(struct mj_value *root, struct ce_event *event);
 static int item_mark_read(struct mj_value *root, const char *key, unsigned mark, unsigned *marks);
 static int item_times_read(struct mj_value *root, struct ce_event *event);
 static int item_end_read(struct mj_value *root, struct ce_event *event);
@@ -55,7 +138,7 @@ static int item_alarms_read(struct mj_value *root, struct ce_event *event);
 static int item_rule_check(const char *line);
 static int item_check(const struct ce_item *item);
 static int item_names_write(struct mj_value *root, const struct ce_item *item);
-static int item_words_write(struct mj_value *root, const struct ce_event *event);
+static int item_texts_write(struct mj_value *root, const struct ce_event *event);
 static int item_times_write(struct mj_value *root, const struct ce_event *event);
 static int item_when_write(struct mj_value *root, const char *key, const struct ce_when *when);
 static int item_rules_write(struct mj_value *root, const struct ce_item *item);
@@ -152,7 +235,7 @@ ce_item_read(
 	if (error == 0)
 		error = item_master_read(root, parsed);
 	if (error == 0)
-		error = item_words_read(root, parsed->event);
+		error = item_texts_read(root, parsed->event);
 
 	/* A removed turn has no time. */
 	if (error == 0 && parsed->kind != CE_ITEM_GONE)
@@ -161,6 +244,10 @@ ce_item_read(
 		error = item_rules_read(root, parsed);
 	if (error == 0)
 		error = item_alarms_read(root, parsed->event);
+	if (error == 0)
+		error = item_choices_read(root, parsed->event);
+	if (error == 0)
+		error = item_people_read(root, parsed->event);
 	mj_free(root);
 
 	/* Drops the half read item when any field was refused. */
@@ -212,7 +299,7 @@ ce_item_write(
 	if (error == 0)
 		error = item_names_write(root, item);
 	if (error == 0)
-		error = item_words_write(root, item->event);
+		error = item_texts_write(root, item->event);
 
 	/* A removed turn has no time. */
 	if (error == 0 && item->kind != CE_ITEM_GONE)
@@ -221,6 +308,10 @@ ce_item_write(
 		error = item_rules_write(root, item);
 	if (error == 0)
 		error = item_alarms_write(root, item->event);
+	if (error == 0)
+		error = item_choices_write(root, item->event);
+	if (error == 0)
+		error = item_people_write(root, item->event);
 
 	/* Serializes the object. */
 	if (error == 0)
@@ -480,7 +571,7 @@ item_master_read(
 
 /* Reads the title, the place, the notes and the link. */
 static int
-item_words_read(
+item_texts_read(
 	struct mj_value *root,
 	struct ce_event *event)
 {
@@ -798,6 +889,12 @@ item_check(
 			return EINVAL;
 	}
 
+	/* The people are there, and no more than can be counted. */
+	if (event->person_count != 0 && event->people == NULL)
+		return EINVAL;
+	if (event->person_count > ITEM_PEOPLE_ALL_MAX || event->people_all > ITEM_PEOPLE_ALL_MAX)
+		return EINVAL;
+
 	/* Succeeded: the record can be read back. */
 	return 0;
 }
@@ -845,7 +942,7 @@ item_names_write(
 
 /* Writes the title, the place, the notes with their marks, and the link. */
 static int
-item_words_write(
+item_texts_write(
 	struct mj_value *root,
 	const struct ce_event *event)
 {
@@ -951,7 +1048,6 @@ item_rules_write(
 	const struct ce_item *item)
 {
 	struct mj_value *array;
-	struct mj_value *element;
 	size_t at;
 	int error;
 
@@ -969,15 +1065,9 @@ item_rules_write(
 
 		/* Adds one string for each line. */
 		for (at = 0; at < item->rule_count; at++) {
-			element = mj_new(MJ_STRING);
-			if (element == NULL)
-				return ENOMEM;
-			element->text = strdup(item->rules[at]);
-			if (element->text == NULL) {
-				mj_free(element);
-				return ENOMEM;
-			}
-			mj_append(array, element);
+			error = item_string_append(array, item->rules[at]);
+			if (error != 0)
+				return error;
 		}
 	}
 
@@ -1025,5 +1115,453 @@ item_alarms_write(
 		return error;
 
 	/* Succeeded: the alarms are written. */
+	return 0;
+}
+
+/* Reads a set of words into bits; a missing set holds none. */
+static int
+item_words_read(
+	struct mj_value *root,
+	const char *key,
+	const struct item_word *table,
+	size_t count,
+	unsigned *bits)
+{
+	struct mj_value *node;
+	struct mj_value *child;
+	unsigned used;
+	size_t at;
+	int same;
+
+	*bits = 0;
+
+	/* A missing set is empty. */
+	node = mj_get(root, key);
+	if (node == NULL)
+		return 0;
+	if (node->type != MJ_ARRAY)
+		return EINVAL;
+
+	/* Adds the bit of every word that is known. */
+	used = 0;
+	for (child = node->child; child != NULL; child = child->next) {
+		if (child->type != MJ_STRING || child->text == NULL)
+			return EINVAL;
+		if (used >= ITEM_WORDS_MAX)
+			return EINVAL;
+		used++;
+		for (at = 0; at < count; at++) {
+			same = strcmp(child->text, table[at].word);
+			if (same == 0)
+				*bits |= table[at].value;
+		}
+	}
+
+	/* Succeeded: the set is read. */
+	return 0;
+}
+
+/* Writes the words of the bits, in the order of the table; none for 0. */
+static int
+item_words_write(
+	struct mj_value *root,
+	const char *key,
+	const struct item_word *table,
+	size_t count,
+	unsigned bits)
+{
+	struct mj_value *array;
+	size_t at;
+	int error;
+
+	/* An empty set is left out. */
+	if (bits == 0)
+		return 0;
+
+	/* The record owns the list as soon as it is attached. */
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	error = mj_attach(root, key, array);
+	if (error != 0) {
+		mj_free(array);
+		return error;
+	}
+
+	/* Adds the word of every bit that is set. */
+	for (at = 0; at < count; at++) {
+		if ((bits & table[at].value) == 0)
+			continue;
+		error = item_string_append(array, table[at].word);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the set is written. */
+	return 0;
+}
+
+/* Reads one word into its number; a missing or unknown one gives absent. */
+static int
+item_word_read(
+	struct mj_value *object,
+	const char *key,
+	const struct item_word *table,
+	size_t count,
+	unsigned absent,
+	unsigned *value)
+{
+	struct mj_value *node;
+	size_t at;
+	int same;
+
+	*value = absent;
+
+	/* A missing word gives the usual value. */
+	node = mj_get(object, key);
+	if (node == NULL)
+		return 0;
+	if (node->type != MJ_STRING || node->text == NULL)
+		return EINVAL;
+
+	/* Looks for the word in the table. */
+	for (at = 0; at < count; at++) {
+		same = strcmp(node->text, table[at].word);
+		if (same == 0)
+			*value = table[at].value;
+	}
+
+	/* Succeeded: the word is read. */
+	return 0;
+}
+
+/* Writes the word of a number; 0, the usual value, is left out. */
+static int
+item_word_write(
+	struct mj_value *object,
+	const char *key,
+	const struct item_word *table,
+	size_t count,
+	unsigned value)
+{
+	size_t at;
+	int error;
+
+	/* The usual value is what a missing word reads as. */
+	if (value == 0)
+		return 0;
+
+	/* Writes the first word that stands for the number. */
+	for (at = 0; at < count; at++) {
+		if (table[at].value != value)
+			continue;
+		error = ol_json_set_text(object, key, table[at].word);
+		if (error != 0)
+			return error;
+		break;
+	}
+
+	/* Succeeded: the word is written. */
+	return 0;
+}
+
+/* Adds one string to a list. */
+static int
+item_string_append(
+	struct mj_value *array,
+	const char *text)
+{
+	struct mj_value *element;
+
+	/* Makes the element and copies the text into it. */
+	element = mj_new(MJ_STRING);
+	if (element == NULL)
+		return ENOMEM;
+	element->text = strdup(text);
+	if (element->text == NULL) {
+		mj_free(element);
+		return ENOMEM;
+	}
+
+	/* The list owns the element from here. */
+	mj_append(array, element);
+
+	/* Succeeded: the string is added. */
+	return 0;
+}
+
+/* Reads one's answer, how the time shows, and what may be done. */
+static int
+item_choices_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	unsigned tells;
+	int error;
+
+	/* The single values. */
+	error = item_word_read(root, "answer", item_answer, sizeof(item_answer) / sizeof(item_answer[0]), CE_ANSWER_NONE, &event->answer);
+	if (error != 0)
+		return error;
+	error = item_word_read(root, "show", item_show, sizeof(item_show) / sizeof(item_show[0]), CE_SHOW_BUSY, &event->show);
+	if (error != 0)
+		return error;
+
+	/* Without "can" an event is only looked at. */
+	error = item_words_read(root, "can", item_can, sizeof(item_can) / sizeof(item_can[0]), &event->can);
+	if (error != 0)
+		return error;
+	error = item_words_read(root, "more", item_more, sizeof(item_more) / sizeof(item_more[0]), &event->more);
+	if (error != 0)
+		return error;
+
+	/* What a change tells the others, and whether the event is private. */
+	error = item_words_read(root, "tells", item_tells, sizeof(item_tells) / sizeof(item_tells[0]), &tells);
+	if (error != 0)
+		return error;
+	event->marks |= tells;
+	error = item_mark_read(root, "private", CE_PRIVATE, &event->marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the choices are read. */
+	return 0;
+}
+
+/* Reads the people of the meeting and how many there are in all. */
+static int
+item_people_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	struct mj_value *node;
+	struct mj_value *child;
+	size_t count;
+	int64_t all;
+	int error;
+
+	node = mj_get(root, "people");
+	if (node != NULL && node->type != MJ_ARRAY)
+		return EINVAL;
+
+	/* Counts the people before anything is made for them. */
+	count = 0;
+	if (node != NULL) {
+		for (child = node->child; child != NULL; child = child->next)
+			count++;
+	}
+
+	/* Refuses more than an event keeps. */
+	if (count > CE_PEOPLE_MAX)
+		return EINVAL;
+
+	/* Reads them one by one; the event counts each before it is filled. */
+	if (count != 0) {
+		event->people = calloc(count, sizeof(*event->people));
+		if (event->people == NULL)
+			return ENOMEM;
+		for (child = node->child; child != NULL; child = child->next) {
+			if (child->type != MJ_OBJECT)
+				return EINVAL;
+			event->person_count++;
+			error = item_person_read(child, &event->people[event->person_count - 1]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The number of all is never below the number told. */
+	error = ce_json_number(root, "people_count", 0, ITEM_PEOPLE_ALL_MAX, 0, &all);
+	if (error != 0)
+		return error;
+	if ((size_t)all < event->person_count)
+		all = (int64_t)event->person_count;
+	event->people_all = (unsigned)all;
+
+	/* Succeeded: the people are read. */
+	return 0;
+}
+
+/* Reads one person. */
+static int
+item_person_read(
+	struct mj_value *object,
+	struct ce_person *person)
+{
+	int64_t self;
+	int64_t host;
+	int error;
+
+	/* The name and the mail may be missing. */
+	error = ce_json_copy(object, "name", CE_PERSON_NAME_MAX, &person->name);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(object, "mail", CE_PERSON_MAIL_MAX, &person->mail);
+	if (error != 0)
+		return error;
+
+	/* What the person answered and is in the meeting. */
+	error = item_word_read(object, "answer", item_answer, sizeof(item_answer) / sizeof(item_answer[0]), CE_ANSWER_NONE, &person->answer);
+	if (error != 0)
+		return error;
+	error = item_word_read(object, "part", item_part, sizeof(item_part) / sizeof(item_part[0]), CE_PART_MUST, &person->part);
+	if (error != 0)
+		return error;
+
+	/* Whether it is oneself, and whether it holds the meeting. */
+	error = ce_json_number(object, "self", 0, 1, 0, &self);
+	if (error != 0)
+		return error;
+	person->self = (int)self;
+	error = ce_json_number(object, "host", 0, 1, 0, &host);
+	if (error != 0)
+		return error;
+	person->host = (int)host;
+
+	/* Succeeded: the person is read. */
+	return 0;
+}
+
+/* Writes one's answer, how the time shows, and what may be done. */
+static int
+item_choices_write(
+	struct mj_value *root,
+	const struct ce_event *event)
+{
+	int error;
+
+	/* The single values. */
+	error = item_word_write(root, "answer", item_answer, sizeof(item_answer) / sizeof(item_answer[0]), event->answer);
+	if (error != 0)
+		return error;
+	error = item_word_write(root, "show", item_show, sizeof(item_show) / sizeof(item_show[0]), event->show);
+	if (error != 0)
+		return error;
+
+	/* The sets. */
+	error = item_words_write(root, "can", item_can, sizeof(item_can) / sizeof(item_can[0]), event->can);
+	if (error != 0)
+		return error;
+	error = item_words_write(root, "more", item_more, sizeof(item_more) / sizeof(item_more[0]), event->more);
+	if (error != 0)
+		return error;
+	error = item_words_write(root, "tells", item_tells, sizeof(item_tells) / sizeof(item_tells[0]), event->marks & ITEM_TELLS_MARKS);
+	if (error != 0)
+		return error;
+
+	/* Private is a mark of its own, not the "private" of "more". */
+	if ((event->marks & CE_PRIVATE) != 0) {
+		error = ol_json_set_integer(root, "private", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the choices are written. */
+	return 0;
+}
+
+/* Writes the people, at most as many as an event keeps, and their number. */
+static int
+item_people_write(
+	struct mj_value *root,
+	const struct ce_event *event)
+{
+	struct mj_value *array;
+	size_t at;
+	size_t all;
+	size_t written;
+	int error;
+
+	/* The number of all is at least the number held. */
+	all = event->person_count;
+	if (event->people_all > all)
+		all = event->people_all;
+	written = 0;
+
+	/* The record owns the list as soon as it is attached. */
+	if (event->person_count != 0) {
+		array = mj_new(MJ_ARRAY);
+		if (array == NULL)
+			return ENOMEM;
+		error = mj_attach(root, "people", array);
+		if (error != 0) {
+			mj_free(array);
+			return error;
+		}
+
+		/* Writes the first ones. */
+		for (at = 0; at < event->person_count && written < CE_PEOPLE_MAX; at++) {
+			error = item_person_write(array, &event->people[at]);
+			if (error != 0)
+				return error;
+			written++;
+		}
+	}
+
+	/* Tells the number only when it says more than the list. */
+	if (all > written) {
+		error = ol_json_set_integer(root, "people_count", (int64_t)all);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the people are written. */
+	return 0;
+}
+
+/* Adds one person to the list. */
+static int
+item_person_write(
+	struct mj_value *array,
+	const struct ce_person *person)
+{
+	struct mj_value *object;
+	size_t length;
+	int cut;
+	int error;
+
+	/* The list owns the person from here. */
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+	mj_append(array, object);
+
+	/* A long name is cut. */
+	cut = 0;
+	error = ce_json_put(object, "name", person->name, CE_PERSON_NAME_MAX, &cut);
+	if (error != 0)
+		return error;
+
+	/* A cut mail would name somebody else, so a long one is left out. */
+	length = 0;
+	if (person->mail != NULL)
+		length = strlen(person->mail);
+	if (length <= CE_PERSON_MAIL_MAX) {
+		error = ce_json_put(object, "mail", person->mail, CE_PERSON_MAIL_MAX, NULL);
+		if (error != 0)
+			return error;
+	}
+
+	/* The answer and the part. */
+	error = item_word_write(object, "answer", item_answer, sizeof(item_answer) / sizeof(item_answer[0]), person->answer);
+	if (error != 0)
+		return error;
+	error = item_word_write(object, "part", item_part, sizeof(item_part) / sizeof(item_part[0]), person->part);
+	if (error != 0)
+		return error;
+
+	/* The two flags are told only when set. */
+	if (person->self != 0) {
+		error = ol_json_set_integer(object, "self", 1);
+		if (error != 0)
+			return error;
+	}
+	if (person->host != 0) {
+		error = ol_json_set_integer(object, "host", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the person is added. */
 	return 0;
 }
