@@ -2856,12 +2856,18 @@ static void
 install_signals(
 	void)
 {
-	/* One handler reads the signal's number. */
-	(void)signal(SIGHUP, signal_handler);
-	(void)signal(SIGINT, signal_handler);
-	(void)signal(SIGTERM, signal_handler);
-	(void)signal(SIGUSR1, signal_handler);
-	(void)signal(SIGUSR2, signal_handler);
+	struct sigaction action;
+
+	/* One handler reads the signal's number and interrupts blocking waits. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = signal_handler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(SIGHUP, &action, NULL);
+	(void)sigaction(SIGINT, &action, NULL);
+	(void)sigaction(SIGTERM, &action, NULL);
+	(void)sigaction(SIGUSR1, &action, NULL);
+	(void)sigaction(SIGUSR2, &action, NULL);
 }
 
 /* Supports the signal handler operation. */

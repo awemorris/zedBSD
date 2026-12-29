@@ -79,6 +79,10 @@ Esc).
 | Lock, Lock Screen | ロック, 画面をロック | |
 | Restart | 再起動 | |
 | Shut Down, Power Off | シャットダウン, 電源を切る | |
+| Power Mode | 電源モード | |
+| Power Saving | 省電力 | |
+| Balanced | バランス | |
+| Performance | パフォーマンス | |
 | Cancel | キャンセル | |
 | Apply | 適用 | |
 | Skip / Back / Next | スキップ / 戻る / 次へ | the Welcome's steps |

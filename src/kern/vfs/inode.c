@@ -85,6 +85,17 @@ extern int vm_object_discard_mount_refs(struct mount *, struct inode *, unsigned
 /* How many cached inodes a filesystem with its own storage may evict for one inode. */
 #define INODE_STORAGE_EVICT_MAX 4U
 
+/*
+ * Maximum parent steps walked by inode_is_ancestor().
+ *
+ * PATH_MAX is 4096 bytes, so any reachable path with single-character
+ * directory names has at most 2048 components (PATH_MAX / 2).  Allowing
+ * 4096 parent steps therefore never limits a normal filesystem tree while
+ * bounding an external filesystem that invents a fresh parent on every ".."
+ * lookup and defeats cycle detection.
+ */
+#define INODE_ANCESTOR_DEPTH_MAX 4096U
+
 static struct inode common_pool[INODE_COMMON_MAX] VFS_BSS;
 static uint8_t common_used[INODE_COMMON_MAX] VFS_BSS;
 static struct inode *inode_cache[INODE_CACHE_MAX] VFS_BSS;
@@ -150,6 +161,7 @@ static void inode_initialize(struct inode *inode, struct mount *mountp);
 static void destroy_inode(struct inode *inode);
 static int reserve_cache_slot(struct inode **victim);
 static int readonly(const struct inode *inode);
+static int inode_is_external(const struct inode *inode);
 static int inode_content_io_lock(struct inode *inode);
 static int creation_request_valid(const struct inode_creation_request *request);
 static int inode_creation_preserve_acl(struct inode *source, struct inode *child, const char *name);
@@ -967,10 +979,22 @@ inode_touch(
 	unsigned mask)
 {
 	struct inode_time now;
+	int external;
 
-	/* Stamps the requested timestamps with one reading of the clock. */
+	/* Ignores a missing inode. */
 	if (inode == NULL)
 		return;
+
+	/*
+	 * External filesystems run namespace mutations without the shared
+	 * transaction gate and keep timestamps under their own lock; writing
+	 * the 16-byte timestamps here without a lock would race.
+	 */
+	external = inode_is_external(inode);
+	if (external)
+		return;
+
+	/* Stamps the requested timestamps with one reading of the clock. */
 	clock_realtime(&now.tv_sec, &now.tv_nsec);
 	if (mask & INODE_ATTR_ATIME)
 		inode->i_atime = now;
@@ -989,16 +1013,28 @@ inode_dir_changed(
 	struct inode *inode)
 {
 	uint64_t sequence;
+	uint64_t next;
+	int exchanged;
 
-	/* Advances the directory sequence, purging rather than reusing it. */
+	/* Ignores a missing inode or one that is not a directory. */
 	if (inode == NULL || inode->i_type != INODE_DIR)
 		return;
+
+	/* Advances the sequence atomically, purging cached names before a wrap. */
 	sequence = atomic_u64_load_acquire(&inode->i_dirseq);
-	if (sequence == UINT64_MAX) {
-		namecache_purge_inode(inode);
-		atomic_u64_store_release(&inode->i_dirseq, 1);
-	} else {
-		atomic_u64_store_release(&inode->i_dirseq, sequence + 1U);
+	for (;;) {
+		if (sequence == UINT64_MAX) {
+			namecache_purge_inode(inode);
+			next = 1U;
+		} else {
+			next = sequence + 1U;
+		}
+
+		exchanged = atomic_u64_compare_exchange(&inode->i_dirseq,
+							&sequence,
+							next);
+		if (exchanged)
+			break;
 	}
 }
 
@@ -1072,6 +1108,21 @@ inode_setattr(
 		mask &= ~INODE_ATTR_SIZE;
 		if (mask == 0)
 			return 0;
+	}
+
+	/*
+	 * Delegates directly for a filesystem that must not be called under
+	 * i_io_lock once validation, timestamps, and any size change are done.
+	 */
+	if (i->i_op != NULL && i->i_op->setattr_unlocked != NULL) {
+		if (mask == 0)
+			return 0;
+		error = i->i_op->setattr_unlocked(i, &requested, mask);
+		if (error != 0)
+			return error;
+
+		/* Succeeded. */
+		return 0;
 	}
 
 	/*
@@ -2116,6 +2167,7 @@ inode_is_ancestor(
 	int error;
 	int at_root;
 	unsigned step;
+	unsigned depth;
 
 	if (source == NULL || new_parent == NULL || result == NULL)
 		return EINVAL;
@@ -2124,13 +2176,15 @@ inode_is_ancestor(
 	current = new_parent;
 	fast = new_parent;
 	error = 0;
+	depth = 0;
 
 	/*
 	 * A directory cannot become a child of itself.  Walk the
 	 * destination parent chain in the generic layer so every filesystem
 	 * gets identical semantics.  The second cursor is Floyd cycle
 	 * detection: a malformed pre-existing tree is reported as EIO
-	 * instead of making rename loop forever.
+	 * instead of making rename loop forever.  The depth bound stops a
+	 * filesystem that returns a fresh parent on every ".." lookup.
 	 */
 	inode_ref(current);
 	inode_ref(fast);
@@ -2143,6 +2197,14 @@ inode_is_ancestor(
 		error = inode_parent_step(&current, &at_root);
 		if (error != 0 || at_root)
 			break;
+
+		/* Enforces the bounded ancestry depth after each parent step. */
+		depth++;
+		if (depth > INODE_ANCESTOR_DEPTH_MAX) {
+			error = ELOOP;
+			break;
+		}
+
 		if (fast == NULL)
 			continue;
 		for (step = 0; step < 2; step++) {
@@ -2520,6 +2582,8 @@ inode_rename_locked(
 	int target_guarded;
 	int error;
 	int ancestor;
+	int external;
+	unsigned op_flags;
 
 	target_guarded = 0;
 	replaced = NULL;
@@ -2660,9 +2724,20 @@ inode_rename_locked(
 		return ENOTDIR;
 	}
 
+	/*
+	 * External filesystems run without the namespace transaction gate and
+	 * must enforce RENAME_NOREPLACE atomically themselves; in-kernel
+	 * filesystems already had it checked under the gate and expect zero.
+	 */
+	external = inode_is_external(od);
+	if (external)
+		op_flags = flags;
+	else
+		op_flags = 0U;
+
 	/* Runs the filesystem rename and updates both directories. */
 	if (od->i_op != NULL && od->i_op->rename != NULL)
-		error = od->i_op->rename(od, on, nd, nn, 0);
+		error = od->i_op->rename(od, on, nd, nn, op_flags);
 	else
 		error = EOPNOTSUPP;
 	if (error == 0) {
@@ -3316,6 +3391,25 @@ readonly(
 	return 0;
 }
 
+/* Tests whether an inode belongs to an external filesystem mount. */
+static int
+inode_is_external(
+	const struct inode *inode)
+{
+	/* Rejects a missing inode, mount, or filesystem type. */
+	if (inode == NULL ||
+	    inode->i_mount == NULL ||
+	    inode->i_mount->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((inode->i_mount->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
 /* Takes a regular file's I/O lock outside any content or resize transaction. */
 static int
 inode_content_io_lock(
@@ -3523,6 +3617,19 @@ inode_truncate_transaction_impl(
 		return EBUSY;
 	if (readonly(i))
 		return EROFS;
+
+	/*
+	 * Delegates directly for a filesystem that must not be called under
+	 * i_io_lock or a VM resize publication on the outer inode.
+	 */
+	if (i->i_op != NULL && i->i_op->truncate_unlocked != NULL) {
+		error = i->i_op->truncate_unlocked(i, request, result);
+		if (error != 0)
+			return error;
+
+		/* Succeeded. */
+		return 0;
+	}
 
 	/* Prepares copy-up before entering the inode I/O domain. */
 	if (i->i_op != NULL && i->i_op->prepare_mutation != NULL) {

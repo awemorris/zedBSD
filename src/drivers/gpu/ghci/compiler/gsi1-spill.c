@@ -153,13 +153,17 @@ gsi1_spill_prologue(
 	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, base, base, GSI1_LANE);
 	gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SLL, GSI1_F7_BASE, base, base, 2U));
 
-	/* Plus the scratch memory's address, read from the driver's table. */
-	mark = gsi1_scratch_mark(lowering);
-	error = gsi1_driver_word(lowering, scratch_word(lowering->ir->stage), &address);
-	if (error != 0)
-		return error;
-	gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, base, base, address);
-	gsi1_scratch_release(lowering, mark);
+	/* Plus the scratch memory's address: c0 for a native kernel, else the driver's table. */
+	if (lowering->ir->native_abi != 0U) {
+		gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, base, base, GSI1_C(GSI1_ABI_NATIVE_SCRATCH_LO));
+	} else {
+		mark = gsi1_scratch_mark(lowering);
+		error = gsi1_driver_word(lowering, scratch_word(lowering->ir->stage), &address);
+		if (error != 0)
+			return error;
+		gsi1_emit_alu(lowering, GSI1_F3_ADD, GSI1_F7_BASE, base, base, address);
+		gsi1_scratch_release(lowering, mark);
+	}
 
 	/* A list that could not grow fails the compile. */
 	if (lowering->out_of_memory != 0)

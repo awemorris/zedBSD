@@ -85,6 +85,12 @@ static void test_unicode_info_packet(void);
 static int pump_to_client_error(struct rdp_client *c, struct loopback_peer *cp, struct rdp_server *s, struct loopback_peer *sp);
 static void feed_io(struct rdp_client *c, const struct rdp_buf *io);
 static void feed_error_info(struct rdp_client *c, uint32_t value);
+static int feed_gfx_pdu(struct rdp_client *c, const struct rdp_buf *gfx);
+static void test_dimension_bounds(void);
+static void test_gfx_rect_bounds(void);
+static void test_server_dimension_bounds(void);
+static void test_security0_exact_bytes(void);
+static void test_nla_negotiation_and_mcs(void);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -114,6 +120,15 @@ main(
 	/* Tests that names and passwords outside ASCII arrive as typed. */
 	test_unicode_info_packet();
 	test_unicode_logon();
+
+	/* Tests display dimension and rectangle range validation. */
+	test_dimension_bounds();
+	test_gfx_rect_bounds();
+	test_server_dimension_bounds();
+
+	/* Tests byte-identical TLS-only (security=0) output and NLA negotiation/MCS checks. */
+	test_security0_exact_bytes();
+	test_nla_negotiation_and_mcs();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -391,7 +406,7 @@ test_wire_codecs(
 
 	/* Tests MCS Connect-Initial roundtrip. */
 	rdp_buf_clear(&buf);
-	assert(rdp_mcs_encode_connect_initial(&buf, 1920U, 1080U, 1) == RDP_OK);
+	assert(rdp_mcs_encode_connect_initial(&buf, 1920U, 1080U, 1, RDP_NEG_PROTO_SSL) == RDP_OK);
 	assert(rdp_mcs_decode_connect_initial(buf.data, buf.len, &mcs_ci) == RDP_OK);
 	assert(mcs_ci.width == 1920U);
 	assert(mcs_ci.height == 1080U);
@@ -1152,4 +1167,900 @@ pump_to_client_error(
 	}
 	rdp_buf_free(&tmp);
 	return error;
+}
+
+/* Hands the client one RDPEGFX PDU over the graphics dynamic channel. */
+static int
+feed_gfx_pdu(
+	struct rdp_client *c,
+	const struct rdp_buf *gfx)
+{
+	struct rdp_buf dyn;
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	rdp_buf_init(&dyn);
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_dynvc_encode_data(&dyn, 1U, gfx->data, gfx->len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn.len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, dyn.data, dyn.len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_DRDYNVC_CHANNEL, vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(c, tpkt.data, tpkt.len);
+	rdp_buf_free(&dyn);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	return error;
+}
+
+/* Advances a client-server pair up to DemandActive and feeds a custom DemandActive size. */
+static int
+demand_active_with_size(
+	uint32_t width,
+	uint32_t height,
+	uint32_t *out_w,
+	uint32_t *out_h)
+{
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	struct rdp_buf io;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	sp.hold_auth = 1;
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_disconnect = peer_on_disconnect;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(sp.auth_called == 1);
+
+	/* Sends license valid, then DemandActive with the requested width and height. */
+	rdp_buf_init(&io);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_sec_encode_license_valid(&io) == RDP_OK);
+	feed_io(c, &io);
+	rdp_buf_clear(&io);
+	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, width, height, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL, io.data, io.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(c, tpkt.data, tpkt.len);
+	if (error == RDP_OK) {
+		rdp_buf_clear(&io);
+		assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		feed_io(c, &io);
+		assert(cp.connected == 1);
+		if (out_w != NULL)
+			*out_w = cp.width;
+		if (out_h != NULL)
+			*out_h = cp.height;
+	} else {
+		assert(cp.connected == 0);
+		assert(rdp_client_is_connected(c) == 0);
+	}
+	rdp_buf_free(&io);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+	return error;
+}
+
+/* Tests dimension range checks on DemandActive, RESET_GRAPHICS, CREATE_SURFACE, and client APIs. */
+static void
+test_dimension_bounds(void)
+{
+	static const uint32_t bad_reset[][2] = {
+		{ 0U, 0U },
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U },
+		{ 65536U, 65536U },
+		{ 0x80000000U, 0x80000000U }
+	};
+	static const uint32_t bad_active[][2] = {
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U },
+		{ 65535U, 65535U }
+	};
+	static const uint16_t bad_surf[][2] = {
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U }
+	};
+	struct ack_ctx x;
+	struct rdp_callbacks ccb;
+	struct rdp_client *c;
+	struct rdp_client_config ccfg;
+	struct loopback_peer cp;
+	struct rdp_buf gfx;
+	uint32_t w;
+	uint32_t h;
+	size_t i;
+
+	/* DemandActive 0x0 keeps the initial dimensions; 1x1 and 8192x8192 succeed. */
+	w = 0U;
+	h = 0U;
+	assert(demand_active_with_size(0U, 0U, &w, &h) == RDP_OK);
+	assert(w == 1280U && h == 720U);
+	assert(demand_active_with_size(1U, 1U, &w, &h) == RDP_OK);
+	assert(w == 1U && h == 1U);
+	assert(demand_active_with_size(8192U, 8192U, &w, &h) == RDP_OK);
+	assert(w == 8192U && h == 8192U);
+
+	/* Out-of-range DemandActive dimensions fail with RDP_ERR_PROTO. */
+	for (i = 0U; i < sizeof(bad_active) / sizeof(bad_active[0]); i++)
+		assert(demand_active_with_size(bad_active[i][0], bad_active[i][1], NULL, NULL) == RDP_ERR_PROTO);
+
+	/* Valid RESET_GRAPHICS boundaries succeed and notify on_resize. */
+	rdp_buf_init(&gfx);
+	ack_open(&x);
+	x.cp.resize_called = 0;
+	assert(rdp_gfx_encode_reset_graphics(&gfx, 1U, 1U) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_OK);
+	assert(rdp_client_is_connected(x.c) == 1);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_reset_graphics(&gfx, 8192U, 8192U) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_OK);
+	assert(rdp_client_is_connected(x.c) == 1);
+	ack_close(&x);
+
+	/* Out-of-range RESET_GRAPHICS dimensions fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_reset) / sizeof(bad_reset[0]); i++) {
+		ack_open(&x);
+		x.cp.resize_called = 0;
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_reset_graphics(&gfx, bad_reset[i][0], bad_reset[i][1]) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(x.cp.resize_called == 0);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Out-of-range CREATE_SURFACE dimensions fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_surf) / sizeof(bad_surf[0]); i++) {
+		ack_open(&x);
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_create_surface(&gfx, 0U, bad_surf[i][0], bad_surf[i][1]) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Out-of-range client API arguments return RDP_ERR_INVAL. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 8193U;
+	ccfg.height = 720U;
+	assert(rdp_client_connect(c, &ccfg) == RDP_ERR_INVAL);
+	ccfg.width = 1280U;
+	ccfg.height = 8193U;
+	assert(rdp_client_connect(c, &ccfg) == RDP_ERR_INVAL);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+
+	ack_open(&x);
+	assert(rdp_client_request_resize(x.c, 8193U, 720U) == RDP_ERR_INVAL);
+	assert(rdp_client_request_resize(x.c, 1280U, 8193U) == RDP_ERR_INVAL);
+	ack_close(&x);
+	rdp_buf_free(&gfx);
+}
+
+/* Tests rectangle validation on WIRE_TO_SURFACE_1 destRect and AVC region rectangles. */
+static void
+test_gfx_rect_bounds(void)
+{
+	static const struct rdp_avc_rect bad_rects[] = {
+		{ 10U, 0U, 10U, 20U },
+		{ 20U, 0U, 10U, 20U },
+		{ 0U, 10U, 20U, 10U },
+		{ 0U, 20U, 20U, 10U },
+		{ 0U, 0U, 8193U, 20U },
+		{ 0U, 0U, 20U, 8193U }
+	};
+	struct ack_ctx x;
+	struct rdp_buf gfx;
+	struct rdp_avc_stream avc;
+	struct rdp_avc_quant quant;
+	uint8_t data[16];
+	size_t i;
+
+	rdp_buf_init(&gfx);
+	memset(data, 0x22, sizeof(data));
+	quant.qp = 22U;
+	quant.quality = 100U;
+
+	/* Invalid AVC420 regionRects fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_rects) / sizeof(bad_rects[0]); i++) {
+		ack_open(&x);
+		memset(&avc, 0, sizeof(avc));
+		avc.luma.rect_count = 1U;
+		avc.luma.rects = &bad_rects[i];
+		avc.luma.quants = &quant;
+		avc.luma.data = data;
+		avc.luma.data_len = sizeof(data);
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 1280U, 720U, &avc) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Invalid destRect (width > 8192) fails with RDP_ERR_PROTO and disconnect. */
+	ack_open(&x);
+	memset(&avc, 0, sizeof(avc));
+	avc.luma.rect_count = 1U;
+	avc.luma.rects = &x.rect;
+	avc.luma.quants = &quant;
+	avc.luma.data = data;
+	avc.luma.data_len = sizeof(data);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 8193U, 720U, &avc) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+	assert(rdp_client_is_connected(x.c) == 0);
+	ack_close(&x);
+
+	/* Invalid destRect (0x0) fails with RDP_ERR_PROTO and disconnect. */
+	ack_open(&x);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 0U, 0U, &avc) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+	assert(rdp_client_is_connected(x.c) == 0);
+	ack_close(&x);
+	rdp_buf_free(&gfx);
+}
+
+/* Tests dimension range validation on the server side (MCS Connect-Initial, RDPEDISP, and APIs). */
+static void
+test_server_dimension_bounds(void)
+{
+	struct loopback_peer sp;
+	struct rdp_callbacks scb;
+	struct rdp_server_config scfg;
+	struct rdp_server *s;
+	struct rdp_buf disp;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	struct rdp_buf cr;
+	uint32_t w;
+	uint32_t h;
+
+	/* Server config outside 1..8192 is refused. */
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&sp.tx);
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.width = 8193U;
+	scfg.height = 720U;
+	assert(rdp_server_create(&scb, &sp, &scfg) == NULL);
+
+	/* RDPEDISP monitor layout decoder rejects 0 and > 8192. */
+	rdp_buf_init(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 0U, 720U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_clear(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 8193U, 720U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_clear(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 0x80000000U, 100U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_free(&disp);
+
+	/* Server rejects MCS Connect-Initial with dimensions > 8192. */
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	assert(rdp_server_resize(s, 8193U, 720U) == RDP_ERR_INVAL);
+	rdp_buf_init(&cr);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_x224_encode_cr(&cr, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_server_feed(s, cr.data, cr.len) == RDP_OK);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_mcs_encode_connect_initial(&mcs, 8193U, 720U, 1, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	assert(rdp_server_feed(s, tpkt.data, tpkt.len) == RDP_ERR_PROTO);
+	rdp_buf_free(&cr);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	rdp_server_destroy(s);
+	rdp_buf_free(&sp.tx);
+}
+
+struct sec0_peer {
+	struct rdp_buf tx;
+	struct rdp_buf all_tx;
+	int tls_needed;
+	int connected;
+	struct rdp_server *srv;
+};
+
+static int
+sec0_send(
+	void *u,
+	const uint8_t *d,
+	size_t n)
+{
+	struct sec0_peer *p;
+
+	p = (struct sec0_peer *)u;
+	assert(rdp_buf_append(&p->tx, d, n) == RDP_OK);
+	assert(rdp_buf_append(&p->all_tx, d, n) == RDP_OK);
+	return 0;
+}
+
+static void
+sec0_tls(
+	void *u)
+{
+	((struct sec0_peer *)u)->tls_needed = 1;
+}
+
+static void
+sec0_conn(
+	void *u,
+	uint32_t w,
+	uint32_t h)
+{
+	UNUSED_PARAMETER(w);
+	UNUSED_PARAMETER(h);
+	((struct sec0_peer *)u)->connected = 1;
+}
+
+static void
+sec0_auth(
+	void *u,
+	const char *d,
+	const char *us,
+	const char *pw)
+{
+	struct sec0_peer *p;
+
+	UNUSED_PARAMETER(d);
+	UNUSED_PARAMETER(us);
+	UNUSED_PARAMETER(pw);
+	p = (struct sec0_peer *)u;
+	assert(rdp_server_accept_auth(p->srv) == RDP_OK);
+}
+
+static void
+sec0_pump(
+	struct rdp_client *c,
+	struct sec0_peer *cp,
+	struct rdp_server *s,
+	struct sec0_peer *sp)
+{
+	int moved;
+
+	moved = 1;
+	while (moved != 0) {
+		moved = 0;
+		if (cp->tx.len > 0U) {
+			uint8_t *tmp = (uint8_t *)malloc(cp->tx.len);
+			size_t n = cp->tx.len;
+			assert(tmp != NULL);
+			memcpy(tmp, cp->tx.data, n);
+			rdp_buf_clear(&cp->tx);
+			assert(rdp_server_feed(s, tmp, n) == RDP_OK);
+			free(tmp);
+			moved = 1;
+		}
+		if (sp->tx.len > 0U) {
+			uint8_t *tmp = (uint8_t *)malloc(sp->tx.len);
+			size_t n = sp->tx.len;
+			assert(tmp != NULL);
+			memcpy(tmp, sp->tx.data, n);
+			rdp_buf_clear(&sp->tx);
+			assert(rdp_client_feed(c, tmp, n) == RDP_OK);
+			free(tmp);
+			moved = 1;
+		}
+	}
+}
+
+/* Verifies that a security=0 client emits byte-for-byte identical output to the pre-NLA baseline. */
+static void
+test_security0_exact_bytes(void)
+{
+	static const uint8_t golden[1466] = {
+		0x03U, 0x00U, 0x00U, 0x13U, 0x0EU, 0xE0U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x08U, 0x00U, 0x01U,
+		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U, 0x81U, 0x02U, 0xF0U, 0x80U, 0x7FU, 0x65U, 0x82U, 0x01U, 0x75U, 0x04U,
+		0x01U, 0x01U, 0x04U, 0x01U, 0x01U, 0x01U, 0x01U, 0xFFU, 0x30U, 0x1AU, 0x02U, 0x01U, 0x22U, 0x02U, 0x01U, 0x02U,
+		0x02U, 0x01U, 0x00U, 0x02U, 0x01U, 0x01U, 0x02U, 0x01U, 0x00U, 0x02U, 0x01U, 0x01U, 0x02U, 0x03U, 0x00U, 0xFFU,
+		0xFFU, 0x02U, 0x01U, 0x02U, 0x30U, 0x19U, 0x02U, 0x01U, 0x01U, 0x02U, 0x01U, 0x01U, 0x02U, 0x01U, 0x01U, 0x02U,
+		0x01U, 0x01U, 0x02U, 0x01U, 0x00U, 0x02U, 0x01U, 0x01U, 0x02U, 0x02U, 0x04U, 0x20U, 0x02U, 0x01U, 0x02U, 0x30U,
+		0x20U, 0x02U, 0x03U, 0x00U, 0xFFU, 0xFFU, 0x02U, 0x03U, 0x00U, 0xFCU, 0x17U, 0x02U, 0x03U, 0x00U, 0xFFU, 0xFFU,
+		0x02U, 0x01U, 0x01U, 0x02U, 0x01U, 0x00U, 0x02U, 0x01U, 0x01U, 0x02U, 0x03U, 0x00U, 0xFFU, 0xFFU, 0x02U, 0x01U,
+		0x02U, 0x04U, 0x82U, 0x01U, 0x0FU, 0x00U, 0x05U, 0x00U, 0x14U, 0x7CU, 0x00U, 0x01U, 0x81U, 0x06U, 0x00U, 0x08U,
+		0x00U, 0x10U, 0x00U, 0x01U, 0xC0U, 0x00U, 0x44U, 0x75U, 0x63U, 0x61U, 0x80U, 0xF8U, 0x01U, 0xC0U, 0xD8U, 0x00U,
+		0x04U, 0x00U, 0x08U, 0x00U, 0x00U, 0x05U, 0xD0U, 0x02U, 0x01U, 0xCAU, 0x03U, 0xAAU, 0x09U, 0x04U, 0x00U, 0x00U,
+		0x28U, 0x0AU, 0x00U, 0x00U, 0x7AU, 0x00U, 0x65U, 0x00U, 0x64U, 0x00U, 0x42U, 0x00U, 0x53U, 0x00U, 0x44U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0CU, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x01U, 0xCAU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x18U, 0x00U, 0x0FU, 0x00U, 0x03U, 0x04U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x01U, 0x00U, 0x00U, 0x00U, 0x02U, 0xC0U, 0x0CU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x03U, 0xC0U, 0x14U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x64U, 0x72U, 0x64U, 0x79U, 0x6EU, 0x76U, 0x63U, 0x00U,
+		0x00U, 0x00U, 0x80U, 0xC0U, 0x03U, 0x00U, 0x00U, 0x0CU, 0x02U, 0xF0U, 0x80U, 0x04U, 0x01U, 0x00U, 0x01U, 0x00U,
+		0x03U, 0x00U, 0x00U, 0x08U, 0x02U, 0xF0U, 0x80U, 0x28U, 0x03U, 0x00U, 0x00U, 0x0CU, 0x02U, 0xF0U, 0x80U, 0x38U,
+		0x00U, 0x01U, 0x03U, 0xEBU, 0x03U, 0x00U, 0x00U, 0x0CU, 0x02U, 0xF0U, 0x80U, 0x38U, 0x00U, 0x01U, 0x03U, 0xEAU,
+		0x03U, 0x00U, 0x00U, 0x0CU, 0x02U, 0xF0U, 0x80U, 0x38U, 0x00U, 0x01U, 0x03U, 0xECU, 0x03U, 0x00U, 0x01U, 0x07U,
+		0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U, 0x80U, 0xF8U, 0x40U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x59U, 0x01U, 0x00U, 0x00U, 0x06U, 0x00U, 0x06U, 0x00U, 0x0EU, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x5AU, 0x00U, 0x45U, 0x00U, 0x44U, 0x00U, 0x00U, 0x00U, 0x61U, 0x00U, 0x77U, 0x00U, 0x65U, 0x00U, 0x00U,
+		0x00U, 0x70U, 0x00U, 0x61U, 0x00U, 0x73U, 0x00U, 0x73U, 0x00U, 0x31U, 0x00U, 0x32U, 0x00U, 0x33U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x01U, 0x45U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U,
+		0x81U, 0x36U, 0x34U, 0x01U, 0x13U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U, 0xEAU, 0x03U, 0x04U, 0x00U,
+		0x22U, 0x01U, 0x52U, 0x44U, 0x50U, 0x00U, 0x0AU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x18U, 0x00U, 0x01U, 0x00U,
+		0x03U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1DU, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x02U, 0x00U, 0x1CU, 0x00U, 0x20U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x05U,
+		0xD0U, 0x02U, 0x00U, 0x00U, 0x01U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U,
+		0x58U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x08U, 0x00U, 0x0AU, 0x00U, 0x01U, 0x00U, 0x14U, 0x00U, 0x14U, 0x00U,
+		0x09U, 0x00U, 0x08U, 0x00U, 0xEAU, 0x03U, 0x00U, 0x00U, 0x0DU, 0x00U, 0x58U, 0x00U, 0x35U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x14U, 0x00U, 0x0CU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x40U, 0x06U, 0x00U, 0x00U, 0x1CU, 0x00U, 0x0CU, 0x00U,
+		0x52U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1AU, 0x00U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U,
+		0x1EU, 0x00U, 0x08U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x24U, 0x02U, 0xF0U, 0x80U, 0x64U,
+		0x00U, 0x01U, 0x03U, 0xEBU, 0x70U, 0x16U, 0x16U, 0x00U, 0x17U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U,
+		0x00U, 0x01U, 0x08U, 0x00U, 0x1FU, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0xEBU, 0x03U, 0x03U, 0x00U, 0x00U, 0x28U,
+		0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U, 0x1AU, 0x1AU, 0x00U, 0x17U, 0x00U, 0xEAU, 0x03U,
+		0xEAU, 0x03U, 0x01U, 0x00U, 0x00U, 0x01U, 0x0CU, 0x00U, 0x14U, 0x00U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x28U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU,
+		0x70U, 0x1AU, 0x1AU, 0x00U, 0x17U, 0x00U, 0xEAU, 0x03U, 0xEAU, 0x03U, 0x01U, 0x00U, 0x00U, 0x01U, 0x0CU, 0x00U,
+		0x14U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x28U,
+		0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xEBU, 0x70U, 0x1AU, 0x1AU, 0x00U, 0x17U, 0x00U, 0xEAU, 0x03U,
+		0xEAU, 0x03U, 0x01U, 0x00U, 0x00U, 0x01U, 0x0CU, 0x00U, 0x27U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x03U, 0x00U, 0x32U, 0x00U, 0x03U, 0x00U, 0x00U, 0x22U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU,
+		0x70U, 0x14U, 0x0CU, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x50U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U,
+		0x03U, 0xECU, 0x70U, 0x0EU, 0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x10U, 0x01U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x46U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x38U,
+		0x30U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x30U, 0x01U, 0x12U, 0x00U, 0x00U, 0x00U, 0x2EU, 0x00U,
+		0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x06U, 0x0AU, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x04U, 0x0AU, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x05U, 0x01U, 0x08U, 0x00U,
+		0x04U, 0x00U, 0x00U, 0x00U, 0x11U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x1CU, 0x02U, 0xF0U, 0x80U, 0x64U,
+		0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x0EU, 0x06U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x10U, 0x02U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x04U, 0x00U, 0x1EU, 0x04U, 0x09U, 0x20U, 0x00U, 0x08U, 0x64U, 0x00U, 0xC8U,
+		0x00U, 0x03U, 0x00U, 0x00U, 0x50U, 0x02U, 0xF0U, 0x80U, 0x64U, 0x00U, 0x01U, 0x03U, 0xECU, 0x70U, 0x42U, 0x3AU,
+		0x00U, 0x00U, 0x00U, 0x03U, 0x00U, 0x00U, 0x00U, 0x30U, 0x02U, 0x02U, 0x00U, 0x00U, 0x00U, 0x38U, 0x00U, 0x00U,
+		0x00U, 0x28U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U, 0x07U, 0x00U, 0x00U, 0x38U, 0x04U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U, 0x00U, 0x64U, 0x00U, 0x00U,
+		0x00U, 0x03U, 0x00U, 0x00U, 0x09U, 0x02U, 0xF0U, 0x80U, 0x21U, 0x80U
+	};
+	struct sec0_peer cp;
+	struct sec0_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	struct rdp_server_config scfg;
+
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&cp.all_tx);
+	rdp_buf_init(&sp.tx);
+	rdp_buf_init(&sp.all_tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = sec0_send;
+	ccb.on_tls_required = sec0_tls;
+	ccb.on_connected = sec0_conn;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = sec0_send;
+	scb.on_tls_required = sec0_tls;
+	scb.on_connected = sec0_conn;
+	scb.on_auth_request = sec0_auth;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.width = 1280U;
+	scfg.height = 720U;
+	s = rdp_server_create(&scb, &sp, &scfg);
+	assert(s != NULL);
+	sp.srv = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.domain = "ZED";
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	ccfg.client_name = "hosttest";
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	sec0_pump(c, &cp, s, &sp);
+	assert(cp.tls_needed == 1 && sp.tls_needed == 1);
+	assert(rdp_client_selected_protocol(c) == RDP_NEG_PROTO_SSL);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	sec0_pump(c, &cp, s, &sp);
+	assert(cp.connected == 1 && sp.connected == 1);
+	assert(rdp_client_send_key(c, 0x1EU, 0U) == RDP_OK);
+	assert(rdp_client_send_mouse(c, RDP_PTR_FLAG_MOVE, 100U, 200U) == RDP_OK);
+	assert(rdp_client_request_resize(c, 1920U, 1080U) == RDP_OK);
+	assert(rdp_client_disconnect(c) == RDP_OK);
+	sec0_pump(c, &cp, s, &sp);
+	assert(cp.all_tx.len == sizeof(golden));
+	assert(memcmp(cp.all_tx.data, golden, sizeof(golden)) == 0);
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&cp.all_tx);
+	rdp_buf_free(&sp.tx);
+	rdp_buf_free(&sp.all_tx);
+}
+
+static int
+nla_lookup_cb(
+	void *user,
+	const char *domain,
+	const char *user_name,
+	uint8_t out_nt_hash[16])
+{
+	UNUSED_PARAMETER(user);
+	UNUSED_PARAMETER(domain);
+	if (strcmp(user_name, "awe") != 0)
+		return -1;
+	rdp_ntlm_nt_hash("pass123", out_nt_hash);
+	return 0;
+}
+
+/* Exercises NLA negotiation, server key check, X.224 trailing bytes, HYBRID_EX early result, and MCS tamper detection. */
+static void
+test_nla_negotiation_and_mcs(void)
+{
+	static const uint8_t mini_cert[] = {
+		0x30U, 0x27U,
+		0x30U, 0x25U,
+		0x02U, 0x01U, 0x01U,
+		0x30U, 0x00U,
+		0x30U, 0x00U,
+		0x30U, 0x00U,
+		0x30U, 0x00U,
+		0x30U, 0x18U,
+		0x30U, 0x00U,
+		0x03U, 0x14U, 0x00U,
+		0x30U, 0x11U, 0x02U, 0x03U, 0x01U, 0x00U, 0x01U,
+		0x02U, 0x0AU, 0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U, 0x77U, 0x88U, 0x99U, 0xAAU
+	};
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	struct rdp_server_config scfg;
+	struct rdp_failure fail;
+	struct rdp_buf cc;
+	struct rdp_buf mcs_rsp;
+	struct rdp_buf tpkt;
+	uint32_t ref_code;
+
+	/* 1. Full in-memory NLA loopback between rdp_client (NLA_OR_TLS) and rdp_server with NTLM lookup. */
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_tls_required = peer_on_tls;
+	ccb.on_connected = peer_on_connected;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_tls_required = peer_on_tls;
+	scb.on_connected = peer_on_connected;
+	scb.on_auth_request = peer_on_auth;
+	scb.on_ntlm_lookup = nla_lookup_cb;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.width = 1280U;
+	scfg.height = 720U;
+	scfg.tls_cert_der = mini_cert;
+	scfg.tls_cert_der_len = sizeof(mini_cert);
+	s = rdp_server_create(&scb, &sp, &scfg);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.domain = "ZED";
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	ccfg.client_name = "hosttest";
+	ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+	ccfg.server_name = "desk.example";
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(cp.tls_needed == 1 && sp.tls_needed == 1);
+	assert(rdp_client_selected_protocol(c) == RDP_NEG_PROTO_HYBRID);
+	/* Calling tls_established before set_server_key must fail with RDP_ERR_STATE. */
+	assert(rdp_client_tls_established(c) == RDP_ERR_STATE);
+	assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(rdp_client_credentials_sent(c) == 1);
+	assert(cp.connected == 1 && sp.connected == 1);
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+
+	/* 2. RDP_SECURITY_NLA against an SSL-selecting server fails with RDP_FAIL_NEGOTIATION code 5. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	ccfg.security = RDP_SECURITY_NLA;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	rdp_buf_init(&cc);
+	assert(rdp_x224_encode_cc(&cc, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_client_feed(c, cc.data, cc.len) == RDP_ERR_UNSUPPORTED);
+	assert(cp.tls_needed == 0);
+	ref_code = 0U;
+	assert(rdp_client_refusal(c, &ref_code) == 1 && ref_code == 5U);
+	rdp_client_failure(c, &fail);
+	assert(fail.kind == RDP_FAIL_NEGOTIATION && fail.code == 5U);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+
+	/* 3. Trailing bytes after X.224 CC must fail with RDP_FAIL_PROTOCOL BEFORE on_tls_required. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	assert(rdp_buf_append_u8(&cc, 0x03U) == RDP_OK);
+	assert(rdp_client_feed(c, cc.data, cc.len) == RDP_ERR_PROTO);
+	assert(cp.tls_needed == 0);
+	rdp_client_failure(c, &fail);
+	assert(fail.kind == RDP_FAIL_PROTOCOL);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&cc);
+
+	/* 4. Tampered clientRequestedProtocols in MCS Connect-Response yields RDP_FAIL_SERVER_KEY code 1. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	rdp_buf_init(&cc);
+	assert(rdp_x224_encode_cc(&cc, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_client_feed(c, cc.data, cc.len) == RDP_OK);
+	assert(cp.tls_needed == 1);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	rdp_buf_init(&mcs_rsp);
+	rdp_buf_init(&tpkt);
+	/* Client offered 0x0B; server echoes 0x01 (downgraded). */
+	assert(rdp_mcs_encode_connect_response(&mcs_rsp, 1U, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs_rsp.data, mcs_rsp.len) == RDP_OK);
+	assert(rdp_client_feed(c, tpkt.data, tpkt.len) == RDP_ERR_AUTH);
+	rdp_client_failure(c, &fail);
+	assert(fail.kind == RDP_FAIL_SERVER_KEY && fail.code == 1U);
+	assert(rdp_client_credentials_sent(c) == 0);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&cc);
+	rdp_buf_free(&mcs_rsp);
+	rdp_buf_free(&tpkt);
+
+	/* 5. HYBRID_EX Early User Authorization Result: 0 succeeds, 5 fails ACCESS, 0x30 fails SIGN_IN. */
+	{
+		static const uint8_t early_ok[4] = { 0x00U, 0x00U, 0x00U, 0x00U };
+		static const uint8_t early_deny[4] = { 0x05U, 0x00U, 0x00U, 0x00U };
+		struct rdp_ts_request err_ts;
+		struct rdp_buf err_pdu;
+		int mode;
+
+		for (mode = 0; mode < 4; mode++) {
+			memset(&cp, 0, sizeof(cp));
+			memset(&sp, 0, sizeof(sp));
+			rdp_buf_init(&cp.tx);
+			rdp_buf_init(&sp.tx);
+			s = rdp_server_create(&scb, &sp, &scfg);
+			assert(s != NULL);
+			sp.srv_handle = s;
+			c = rdp_client_create(&ccb, &cp);
+			assert(c != NULL);
+			ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+			assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+			assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+			rdp_buf_clear(&cp.tx);
+			/* Modes 0..2 select HYBRID_EX; mode 3 keeps HYBRID for post-authInfo 0x30 TSRequest. */
+			if (mode < 3) {
+				rdp_buf_clear(&sp.tx);
+				assert(rdp_x224_encode_cc(&sp.tx, RDP_NEG_PROTO_HYBRID_EX) == RDP_OK);
+			}
+			assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+			rdp_buf_clear(&sp.tx);
+			assert(cp.tls_needed == 1 && sp.tls_needed == 1);
+			assert(rdp_client_selected_protocol(c) ==
+			       (mode < 3 ? RDP_NEG_PROTO_HYBRID_EX : RDP_NEG_PROTO_HYBRID));
+			assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
+			assert(rdp_server_tls_established(s) == RDP_OK);
+			assert(rdp_client_tls_established(c) == RDP_OK);
+			/* Run NLA steps 1..4 until client sends authInfo. */
+			while (rdp_client_credentials_sent(c) == 0) {
+				if (cp.tx.len > 0U) {
+					assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+					rdp_buf_clear(&cp.tx);
+				}
+				if (sp.tx.len > 0U) {
+					assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+					rdp_buf_clear(&sp.tx);
+				}
+			}
+			if (mode == 0) {
+				/* HYBRID_EX Early Result 0 -> sends MCS and connects. */
+				assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+				rdp_buf_clear(&cp.tx);
+				assert(rdp_client_feed(c, early_ok, sizeof(early_ok)) == RDP_OK);
+				pump_loopback(c, &cp, s, &sp, 0);
+				assert(cp.connected == 1 && sp.connected == 1);
+			} else if (mode == 1) {
+				/* HYBRID_EX Early Result 5 -> RDP_FAIL_ACCESS, code 5. */
+				assert(rdp_client_feed(c, early_deny, sizeof(early_deny)) == RDP_ERR_AUTH);
+				rdp_client_failure(c, &fail);
+				assert(fail.kind == RDP_FAIL_ACCESS && fail.code == 5U);
+				assert(rdp_client_credentials_sent(c) == 1);
+			} else if (mode == 2 || mode == 3) {
+				/* 0x30 TSRequest errorCode after authInfo (HYBRID_EX and HYBRID). */
+				memset(&err_ts, 0, sizeof(err_ts));
+				err_ts.version = RDP_CREDSSP_VERSION;
+				err_ts.has_error_code = 1;
+				err_ts.error_code = (mode == 2) ? 0xC0000071U : 0xC000006DU;
+				rdp_buf_init(&err_pdu);
+				assert(rdp_ts_request_encode(&err_ts, &err_pdu) == RDP_OK);
+				assert(err_pdu.len > 0U && err_pdu.data[0] == 0x30U);
+				assert(rdp_client_feed(c, err_pdu.data, err_pdu.len) == RDP_ERR_AUTH);
+				rdp_client_failure(c, &fail);
+				assert(fail.kind == RDP_FAIL_SIGN_IN);
+				assert(fail.code == err_ts.error_code);
+				rdp_buf_free(&err_pdu);
+			}
+			rdp_client_destroy(c);
+			rdp_server_destroy(s);
+			rdp_buf_free(&cp.tx);
+			rdp_buf_free(&sp.tx);
+		}
+	}
+
+	/* 6. Disconnecting during RDP_CLI_NLA must NOT emit an MCS Disconnect PDU. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	rdp_buf_init(&cc);
+	assert(rdp_x224_encode_cc(&cc, RDP_NEG_PROTO_HYBRID) == RDP_OK);
+	assert(rdp_client_feed(c, cc.data, cc.len) == RDP_OK);
+	assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	rdp_buf_clear(&cp.tx);
+	assert(rdp_client_disconnect(c) == RDP_OK);
+	assert(cp.tx.len == 0U);
+	assert(rdp_client_credentials_sent(c) == 0);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&cc);
+
+	/* 7. Tampered clientRequestedProtocols after NLA yields RDP_FAIL_SERVER_KEY with credentials_sent == 1. */
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	s = rdp_server_create(&scb, &sp, &scfg);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	ccfg.security = RDP_SECURITY_NLA_OR_TLS;
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(rdp_client_set_server_key(c, mini_cert, sizeof(mini_cert)) == RDP_OK);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	while (rdp_client_credentials_sent(c) == 0) {
+		if (cp.tx.len > 0U) {
+			assert(rdp_server_feed(s, cp.tx.data, cp.tx.len) == RDP_OK);
+			rdp_buf_clear(&cp.tx);
+		}
+		if (sp.tx.len > 0U) {
+			assert(rdp_client_feed(c, sp.tx.data, sp.tx.len) == RDP_OK);
+			rdp_buf_clear(&sp.tx);
+		}
+	}
+	rdp_buf_init(&mcs_rsp);
+	rdp_buf_init(&tpkt);
+	assert(rdp_mcs_encode_connect_response(&mcs_rsp, 1U, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs_rsp.data, mcs_rsp.len) == RDP_OK);
+	assert(rdp_client_feed(c, tpkt.data, tpkt.len) == RDP_ERR_AUTH);
+	rdp_client_failure(c, &fail);
+	assert(fail.kind == RDP_FAIL_SERVER_KEY && fail.code == 1U);
+	assert(rdp_client_credentials_sent(c) == 1);
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+	rdp_buf_free(&mcs_rsp);
+	rdp_buf_free(&tpkt);
 }

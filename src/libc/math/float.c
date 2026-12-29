@@ -14,6 +14,8 @@
 
 #include <math.h>
 
+#include "src/libc/math/math-fenv.h"
+
 /*
  * Rounds a binary32 value towards zero to an integral value.
  */

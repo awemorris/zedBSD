@@ -122,6 +122,7 @@ KERN_SOURCES := \
 	src/kern/vm/vmspace-map.c \
 	src/kern/vm/vmspace-lock.c \
 	src/kern/vm/vm-lock-table.c \
+	src/kern/vm/vm-lock-tree.c \
 	src/kern/vm/vmspace-region.c \
 	src/kern/vm/vm-data-limit.c \
 	src/kern/vm/vmspace-unmap.c \
@@ -597,6 +598,12 @@ KERN_CPPFLAGS += \
 KERN_MANPAGES += gpu
 endif
 
+# [GPU Native Compute]
+# The drivers that take native kernels add their own source for it below.
+ifneq ($(filter y,$(CONFIG_GPU_NATIVE_COMPUTE)),)
+KERN_CPPFLAGS += -DCONFIG_GPU_NATIVE_COMPUTE=1
+endif
+
 # [Legacy 2D Graphics Core]
 # Every platform has a backend for it (PC/AT, PC-98, the boot framebuffer),
 # so the core also registers /dev/graphics.
@@ -736,6 +743,9 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/vk/vk-video-h265.c \
 	src/drivers/gpu/i915/vk/vk-video-hcp.c \
 	src/drivers/gpu/i915/vk/vk.c
+ifneq ($(filter y,$(CONFIG_GPU_NATIVE_COMPUTE)),)
+KERN_SOURCES += src/drivers/gpu/i915/vk/vk-native.c
+endif
 KERN_MANPAGES += i915
 KERN_REQ_FIRMWARE += i915-firmware
 endif
@@ -1342,6 +1352,9 @@ KERN_SOURCES += \
 	src/drivers/gpu/ghci/vk/vk-pass.c \
 	src/drivers/gpu/ghci/vk/vk-execute.c \
 	src/drivers/gpu/ghci/vk/vk-meta.c
+ifneq ($(filter y,$(CONFIG_GPU_NATIVE_COMPUTE)),)
+KERN_SOURCES += src/drivers/gpu/ghci/vk/vk-native.c
+endif
 KERN_MANPAGES += ghci
 endif
 

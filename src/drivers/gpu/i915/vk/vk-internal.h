@@ -200,6 +200,11 @@ struct i915_render_session {
 	/* The batches handed to the GPU so far, on any engine (counted before each runs). */
 	uint64_t gpu_sends;
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Cumulative nanoseconds spent in native dispatches during the open submission. */
+	uint64_t native_submit_ns;
+#endif
+
 	/*
 	 * How deep the command streams being run are nested, and the bytes the
 	 * current frame has copied for them.  The GPU core admits one operation

@@ -70,10 +70,10 @@ only these existing calls; it adds nothing to the HAL.
 2. **Begin.** The event `sleep.begin` is sent. User processes are
    frozen, except the caller.
 3. **Devices.** Devices are suspended children first. A device without
-   suspend support is stopped and restarted after wake instead; Wi-Fi and
-   audio take this path for now. If any device refuses, the devices
-   already suspended are resumed, the sleep is abandoned, and the request
-   reports the device that refused.
+   suspend support is stopped and restarted after wake instead; Wi-Fi
+   takes this path for now, while audio is handled by its drivers. If any
+   device refuses, the devices already suspended are resumed, the sleep is
+   abandoned, and the request reports the device that refused.
 4. **Firmware.** The LPS0 device is told "display off", then "low-power
    entry". Only the wake GPEs stay enabled.
 5. **Interrupts.** `hal_irq_suspend()` masks every system interrupt
@@ -112,11 +112,13 @@ frozen.
 | Display and GPU (i915) | Scanout stops, the display power wells go to their lowest state, the GPU goes to RC6, and the device goes to D3hot. | The display returns to the outputs that were in use before sleep, including Keiland's choices, not to the firmware's boot output. Keiland is told. |
 | NVMe | Writes are flushed and the controller is shut down to its deepest power state. | Reinitialized. |
 | xHCI (USB) | The connected ports go to U3 (a USB 3 link has 100 ms), the controller is stopped, its command ring emptied, its state saved and PME enabled, so USB devices can wake the machine. | State restored; each suspended port is brought back to U0 (a USB 3 link has up to 500 ms, a USB 2 port signals Resume for 20 ms and its device then has 10 ms to recover). A device whose port does not come back is taken away and enumerated again. A controller whose state did not come back is reset and all its devices are enumerated again. |
-| Wi-Fi, audio | Stopped before sleep (networkd disconnects and turns the radio off; audiod closes streams). | Started again. |
+| Wi-Fi | Stopped before sleep (networkd disconnects and turns the radio off). | Started again. |
+| Audio | Suspended by the drivers (`audiod` does nothing before sleep). HDA (`pci-hda`) saves each stream's programming, stops and resets the streams, masks interrupts, stops its command rings, and holds the controller in reset while keeping `/dev/dsp` published. Intel ACE (`ace-pci`) quiesces its setup worker, parks running streams as stalled (voiding prepared streams), suspends amplifiers, powers off the codec, and holds the controller and SoundWire link in reset. USB audio (`usb-audio`) only provides `quiesce` (stopping streams and resetting alternate 0 on USB shutdown) and has no sleep suspend callback; an active isochronous stream causes xHCI suspend to refuse sleep with `EBUSY`, while an idle device sleeps with its USB port. | HDA takes the controller out of reset, restores its command rings and codec configuration, writes back the saved streams, and restarts those that were running (with DMA position restarting at the beginning of the ring). ACE brings the controller and SoundWire link out of reset and schedules its worker to rebuild the peripheral side (re-enumerating the codec, restoring route and volume, and unparking stalled streams; hardware bring-up failures are retried by the worker). USB audio has no driver resume path; an idle device returns with its USB port (or re-enumerates if the port does not recover). |
 | Embedded controller | Keeps running: it is a wake source. | — |
 
-Required for sleep: display, NVMe and xHCI. Wi-Fi and audio only need to be
-stopped.
+Required for sleep: display, NVMe, xHCI, and the PCI audio drivers (HDA or
+ACE). Wi-Fi only needs to be stopped; an active USB audio stream refuses
+sleep at xHCI.
 
 ## Interface: `/dev/system`
 

@@ -87,6 +87,11 @@
  */
 #define I915_WORKER_TIMEOUT_MS		10000U
 #define I915_WORKER_VIDEO_TIMEOUT_MS	1000U
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+#define I915_WORKER_NATIVE_TIMEOUT_MS	2000U
+#define I915_WORKER_NATIVE_HANG_LIMIT	8U
+#define I915_WORKER_NATIVE_DECAY_MS	(10U * 60U * 1000U)
+#endif
 
 /*
  * The longest sleep between two looks at the context status buffer, in
@@ -214,6 +219,11 @@ struct i915_worker_sync {
 	/* A batch: the context it runs in, and the batch's address in its space. */
 	struct i915_context *context;
 	uint64_t batch_va;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Nonzero for a native compute dispatch batch, and the session that submitted it. */
+	int native;
+	struct i915_session *session;
+#endif
 
 	/* A presentation: the frame, read by the worker while the caller sleeps. */
 	const struct i915_worker_present *present;
@@ -261,6 +271,18 @@ struct i915_worker {
 	 */
 	unsigned render_hangs;
 	unsigned render_recovered;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/*
+	 * Non-native render hangs (checked against I915_WORKER_RENDER_HANG_LIMIT),
+	 * native compute hangs with 10-minute decay, whether native compute is
+	 * closed until a checked reset, and whether RCS0 holds uncleaned state.
+	 */
+	unsigned render_ordinary_hangs;
+	unsigned native_hangs;
+	uint64_t native_hang_ticks;
+	int native_disabled;
+	int render_state_dirty;
+#endif
 
 	/*
 	 * Nonzero once the video engine is stopped for good: its engine reset
@@ -343,12 +365,19 @@ static void i915_worker_run_sync_item(struct i915_worker *worker, struct i915_wo
 static int i915_worker_queue_sync(struct i915_device *device, struct i915_worker_sync *item);
 static int i915_worker_run(struct i915_worker *worker, struct i915_context *context, uint64_t batch_va, int has_batch, uint32_t label);
 static int i915_worker_emit(struct i915_gt_request *rq, uint64_t batch_va, int has_batch);
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+static int i915_worker_run_ext(struct i915_worker *worker, struct i915_context *context, uint64_t batch_va, int has_batch, uint32_t label, int native, struct i915_session *native_session);
+static int i915_worker_wait_ext(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label, int native);
+static void i915_worker_native_decay_locked(struct i915_worker *worker, uint64_t now);
+static void i915_worker_render_hung_kind(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error, int native, struct i915_session *native_session);
+#else
 static int i915_worker_wait(struct i915_worker *worker, int gt_index, struct i915_gt_request *rq, uint64_t batch_va, uint32_t label);
+static void i915_worker_render_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
+#endif
 static struct i915_worker_context *i915_worker_find(struct i915_worker *worker, const struct i915_context *context);
 static int i915_worker_context_fill(struct i915_device *device, struct i915_worker_context *record, int gt_index, uint32_t sw_id, struct i915_context *context);
 static void i915_worker_vm_running(struct i915_worker *worker, struct i915_ppgtt *vm);
 static void i915_worker_vm_stopped(struct i915_worker *worker);
-static void i915_worker_render_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
 static void i915_worker_video_hung(struct i915_worker *worker, struct i915_context *context, struct i915_worker_context *record, int error);
 static int i915_worker_engine_reset(struct i915_worker *worker, int gt_index);
 static void i915_worker_render_reclaim(struct i915_device *device);
@@ -1108,6 +1137,117 @@ drv_i915_worker_run_sync(
 	return 0;
 }
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+/*
+ * Runs one native compute batch to its end with the shorter native timeout
+ * and separate hang accounting.
+ */
+int
+drv_i915_worker_run_sync_native(
+	struct i915_device *device,
+	struct i915_session *session,
+	struct i915_context *context,
+	uint64_t batch_va)
+{
+	struct i915_worker_sync item;
+	uint64_t start;
+	int error;
+
+	/* Describes the native compute batch and its owning session. */
+	kern_memset(&item, 0, sizeof(item));
+	item.kind = I915_WORKER_SYNC_BATCH;
+	item.context = context;
+	item.batch_va = batch_va;
+	item.native = 1;
+	item.session = session;
+
+	/* Queues the batch and sleeps until it has run. */
+	start = drv_i915_perf_now();
+	item.queued_at = start;
+	error = i915_worker_queue_sync(device, &item);
+	drv_i915_perf_add(&device->perf, I915_PERF_RUN, start);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the native batch ran to its end. */
+	return 0;
+}
+
+/* Reports nonzero when the native compute entry is closed on this device. */
+int
+drv_i915_worker_native_disabled(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+	unsigned long irq;
+	int disabled;
+
+	worker = device->worker;
+	if (worker == NULL)
+		return 0;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+	disabled = (worker->render_dead != 0 || worker->native_disabled != 0);
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+	return disabled;
+}
+
+/* Reopens the native compute entry after a checked reset. */
+void
+drv_i915_worker_native_reset(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+	unsigned long irq;
+
+	worker = device->worker;
+	if (worker == NULL)
+		return;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+	worker->native_hangs = 0U;
+	worker->native_hang_ticks = 0U;
+	worker->native_disabled = 0;
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+}
+
+/* Reports nonzero when RCS0 has run work since the last state reset. */
+int
+drv_i915_worker_render_dirty(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+	unsigned long irq;
+	int dirty;
+
+	worker = device->worker;
+	if (worker == NULL)
+		return 0;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+	dirty = worker->render_state_dirty;
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+	return dirty;
+}
+
+/* Marks RCS0 state as freshly cleared. */
+void
+drv_i915_worker_render_mark_clean(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+	unsigned long irq;
+
+	worker = device->worker;
+	if (worker == NULL)
+		return;
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+	worker->render_state_dirty = 0;
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+}
+#endif
+
 /*
  * Waits until the engine no longer runs an address space.
  *
@@ -1812,7 +1952,11 @@ i915_worker_run_sync_item(
 	case I915_WORKER_SYNC_BATCH:
 		/* Runs the batch to its end, timing it on the engine, and counts how it ended. */
 		start = drv_i915_perf_now();
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+		error = i915_worker_run_ext(worker, item->context, item->batch_va, 1, 0U, item->native, item->session);
+#else
 		error = i915_worker_run(worker, item->context, item->batch_va, 1, 0U);
+#endif
 		drv_i915_perf_add(&device->perf, I915_PERF_GPU, start);
 
 		/* The context's time in the queue and to the end. */
@@ -1900,6 +2044,21 @@ i915_worker_run(
 	int has_batch,
 	uint32_t label)
 {
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	return i915_worker_run_ext(worker, context, batch_va, has_batch, label, 0, NULL);
+}
+
+static int
+i915_worker_run_ext(
+	struct i915_worker *worker,
+	struct i915_context *context,
+	uint64_t batch_va,
+	int has_batch,
+	uint32_t label,
+	int native,
+	struct i915_session *native_session)
+{
+#endif
 	struct i915_device *device;
 	struct i915_worker_context *record;
 	struct i915_gt_request *rq;
@@ -1938,6 +2097,14 @@ i915_worker_run(
 			return ENODEV;
 		if (worker->render_dead != 0)
 			return ECANCELED;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+		if (native != 0) {
+			if (worker->native_disabled != 0)
+				return ECANCELED;
+			if (native_session != NULL && native_session->native_lost != 0U)
+				return EIO;
+		}
+#endif
 	} else if (context->engine->index == I915_ENGINE_VCS0) {
 		if (gt_index < 0)
 			return ENODEV;
@@ -2023,7 +2190,11 @@ i915_worker_run(
 
 		/* Waits for the request to end, counting the engine's time to its context. */
 		start = drv_i915_perf_now();
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+		error = i915_worker_wait_ext(worker, gt_index, rq, batch_va, label, native);
+#else
 		error = i915_worker_wait(worker, gt_index, rq, batch_va, label);
+#endif
 		record->engine_ns += drv_i915_perf_now() - start;
 		record->engine_runs++;
 
@@ -2032,10 +2203,23 @@ i915_worker_run(
 
 		/* A request that hung or failed retains its context and has its engine reset. */
 		if (error != 0) {
-			if (context->engine->index == I915_ENGINE_RCS0)
+			if (context->engine->index == I915_ENGINE_RCS0) {
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+				i915_worker_render_hung_kind(worker, context, record, error, native, native_session);
+#else
 				i915_worker_render_hung(worker, context, record, error);
-			else if (context->engine->index == I915_ENGINE_VCS0)
+#endif
+			} else if (context->engine->index == I915_ENGINE_VCS0) {
 				i915_worker_video_hung(worker, context, record, error);
+			}
+		} else if (context->engine->index == I915_ENGINE_RCS0) {
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+			unsigned long dirty_irq;
+
+			dirty_irq = spin_lock_irqsave(&device->irq_lock);
+			worker->render_state_dirty = 1;
+			spin_unlock_irqrestore(&device->irq_lock, dirty_irq);
+#endif
 		}
 	}
 
@@ -2106,6 +2290,16 @@ i915_worker_emit(
  * sleeps until the engine's next interrupt, a millisecond at most.  Without
  * an interrupt handler it polls every 50 microseconds instead.
  */
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+static int
+i915_worker_wait_ext(
+	struct i915_worker *worker,
+	int gt_index,
+	struct i915_gt_request *rq,
+	uint64_t batch_va,
+	uint32_t label,
+	int native)
+#else
 static int
 i915_worker_wait(
 	struct i915_worker *worker,
@@ -2113,6 +2307,7 @@ i915_worker_wait(
 	struct i915_gt_request *rq,
 	uint64_t batch_va,
 	uint32_t label)
+#endif
 {
 	struct i915_device *device;
 	struct i915_gt_engine *ge;
@@ -2129,10 +2324,14 @@ i915_worker_wait(
 	ge = &device->gt.engines.ge[gt_index];
 	el = &device->gt.engines.el[gt_index];
 
-	/* The engine's timeout: the video engine's shorter one. */
+	/* The engine's timeout: the video engine's shorter one, or native compute's. */
 	timeout_ms = I915_WORKER_TIMEOUT_MS;
 	if (gt_index == worker->video_index)
 		timeout_ms = I915_WORKER_VIDEO_TIMEOUT_MS;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	else if (native != 0)
+		timeout_ms = I915_WORKER_NATIVE_TIMEOUT_MS;
+#endif
 
 	/* Looks at the status buffer until the request ends, for at most the timeout, sleeping a millisecond at most between looks. */
 	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
@@ -2552,6 +2751,159 @@ i915_worker_engine_hung(
 	    engine_name);
 }
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+/*
+ * Decays the native compute hang count by one per ten-minute window elapsed.
+ * Caller holds device->irq_lock.
+ */
+static void
+i915_worker_native_decay_locked(
+	struct i915_worker *worker,
+	uint64_t now)
+{
+	uint64_t step;
+	uint64_t elapsed;
+	uint64_t decays;
+
+	/* Once closed, native compute stays closed until a checked reset. */
+	if (worker->native_disabled != 0)
+		return;
+	if (worker->native_hangs == 0U) {
+		worker->native_hang_ticks = now;
+		return;
+	}
+
+	step = kern_ms_to_ticks(I915_WORKER_NATIVE_DECAY_MS);
+	if (step == 0U)
+		step = 1U;
+	if (now <= worker->native_hang_ticks)
+		return;
+
+	elapsed = now - worker->native_hang_ticks;
+	decays = elapsed / step;
+	if (decays >= (uint64_t)worker->native_hangs) {
+		worker->native_hangs = 0U;
+		worker->native_hang_ticks = now;
+	} else if (decays > 0U) {
+		worker->native_hangs -= (unsigned)decays;
+		worker->native_hang_ticks += decays * step;
+	}
+}
+
+/*
+ * Handles a render engine hang, keeping render_hangs, render_recovered and
+ * record->retained strictly monotonic while tracking native hangs separately
+ * from the render engine's stop limit.
+ */
+static void
+i915_worker_render_hung_kind(
+	struct i915_worker *worker,
+	struct i915_context *context,
+	struct i915_worker_context *record,
+	int error,
+	int native,
+	struct i915_session *native_session)
+{
+	struct i915_device *device;
+	unsigned long irq;
+	unsigned hang;
+	unsigned ordinary_count;
+	unsigned native_count;
+	uint32_t sw_id;
+	int reset_error;
+
+	device = worker->device;
+	sw_id = 0U;
+	if (record->owner != NULL)
+		sw_id = record->owner->sw_id;
+
+	/* Monotonic hang sequence numbers the retained record for later reclaim. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	worker->render_hangs++;
+	hang = worker->render_hangs;
+	record->retained = hang;
+	record->owner = NULL;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: render: request failed (error %d); hang %u (%s), context sw_id=%u retained\n",
+	    error,
+	    hang,
+	    native != 0 ? "native" : "render",
+	    sw_id);
+
+	/* Dumps engine state before resetting RCS0. */
+	drv_i915_engine_dump(&device->gt.engines.ge[worker->render_index],
+	    &device->gt.engines.el[worker->render_index],
+	    &device->gt.mmio,
+	    native != 0 ? "native hang" : "render hang");
+
+	/* Resets and resumes RCS0; a failed reset stops the whole render engine. */
+	reset_error = i915_worker_engine_reset(worker, worker->render_index);
+	if (reset_error != 0) {
+		irq = spin_lock_irqsave(&device->irq_lock);
+
+		worker->render_dead = 1;
+		worker->native_disabled = 1;
+		if (native != 0 && native_session != NULL)
+			native_session->native_lost = 1U;
+		context->vm->held = 1U;
+
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+
+		kern_logf("i915: render: engine reset failed (rc=%d); render engine stopped until a checked reset\n",
+		    reset_error);
+		return;
+	}
+
+	/* Reset succeeded: advances render_recovered and applies kind-specific limit. */
+	ordinary_count = 0U;
+	native_count = 0U;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	worker->render_recovered = hang;
+	worker->render_state_dirty = 0;
+	if (native != 0) {
+		if (native_session != NULL)
+			native_session->native_lost = 1U;
+		i915_worker_native_decay_locked(worker, clock_ticks());
+		worker->native_hangs++;
+		native_count = worker->native_hangs;
+		if (native_count >= I915_WORKER_NATIVE_HANG_LIMIT)
+			worker->native_disabled = 1;
+	} else {
+		worker->render_ordinary_hangs++;
+		ordinary_count = worker->render_ordinary_hangs;
+		if (ordinary_count > I915_WORKER_RENDER_HANG_LIMIT)
+			worker->render_dead = 1;
+	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	if (native != 0) {
+		if (native_count >= I915_WORKER_NATIVE_HANG_LIMIT) {
+			kern_logf("i915: render: %u native hangs; native compute closed until a checked reset\n",
+			    native_count);
+		} else {
+			kern_logf("i915: render: engine reset after native hang %u (native count %u); render takes work again\n",
+			    hang,
+			    native_count);
+		}
+		return;
+	}
+
+	if (ordinary_count > I915_WORKER_RENDER_HANG_LIMIT) {
+		kern_logf("i915: render: %u hangs; render engine stopped until a checked reset\n",
+		    ordinary_count);
+		return;
+	}
+
+	kern_logf("i915: render: engine reset after hang %u; render takes work again\n", hang);
+}
+#endif
+
+#if !(defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE)
 static void
 i915_worker_render_hung(
 	struct i915_worker *worker,
@@ -2571,6 +2923,7 @@ i915_worker_render_hung(
 	    &worker->render_recovered,
 	    &worker->render_dead);
 }
+#endif
 
 static void
 i915_worker_video_hung(

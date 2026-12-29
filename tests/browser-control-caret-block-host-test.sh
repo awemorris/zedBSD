@@ -47,12 +47,17 @@ def write(name, text):
 	with open(work + '/' + name, 'w') as out:
 		out.write('<!DOCTYPE html><meta charset=utf-8>' + text)
 
-# The frame's field, its caret red, with the caret before a character.
+# The frame's field, its caret red, with the caret before a character; a second frame page for navigation in kana input.
 write('frame.html', '<body style="margin:0;font:16px/20px monospace">'
 	'<input id=p value=abc style="border:0;padding:0;outline:0;caret-color:#ff0000;font:16px/20px monospace;'
-	'width:200px;height:20px" autofocus><script>p.setSelectionRange(1,1);p.focus()</script>')
-write('top.html', '<body style="margin:0"><iframe style="border:0;width:300px;height:100px" '
-	'src="http://127.0.0.1:%d/frame.html"></iframe>' % frame)
+	'width:200px;height:20px">')
+write('frame2.html', '<body style="margin:0;font:16px/20px monospace">'
+	'<input id=p value=xyz style="border:0;padding:0;outline:0;caret-color:#ff0000;font:16px/20px monospace;'
+	'width:200px;height:20px">')
+write('top.html', '<body style="margin:0">'
+	'<iframe id=f style="border:0;display:block;width:300px;height:100px" src="http://127.0.0.1:%d/frame.html"></iframe>'
+	'<input id=outer value=def style="border:0;padding:0;outline:0;font:16px/20px monospace;width:200px;height:20px">'
+	'<script>addEventListener("keydown",function(e){if(e.key==="F3"){f.src="http://127.0.0.1:%d/frame2.html";}});</script>' % (frame, frame))
 
 sys.exit(subprocess.run([work + '/test', work, 'http://127.0.0.1:%d' % page], timeout=300).returncode)
 PY

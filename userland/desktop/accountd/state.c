@@ -79,7 +79,7 @@ ac_live_get(
 			return error;
 	}
 
-	/* Reads the file into a new state. */
+	/* Reads the file into a new state with a fresh generation number. */
 	held = calloc(1, sizeof(*held));
 	if (held == NULL)
 		return ENOMEM;
@@ -88,6 +88,12 @@ ac_live_get(
 		free(held);
 		return error;
 	}
+
+	/* Generation distinguishes a reloaded state from any earlier one even when versions reset. */
+	store->live_generation++;
+	if (store->live_generation == 0U)
+		store->live_generation++;
+	held->generation = store->live_generation;
 	held->next = store->lives;
 	store->lives = held;
 
@@ -144,7 +150,86 @@ ac_live_save(
 	}
 
 	/* Reports how the write went. */
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the state is saved on disk. */
+	return 0;
+}
+
+/*
+ * Removes the account at index from live and saves the updated user file.
+ *
+ * If saving fails with an error other than ESTALE, the account array is
+ * restored to its exact prior state and none of the parallel token, hold or
+ * dirty entries are touched.  On success, the removed account's cached token
+ * and secret material are wiped and the parallel arrays shift to match.
+ */
+int
+ac_live_remove_account(
+	struct ac_store *store,
+	struct ac_live *live,
+	size_t index)
+{
+	struct ac_account *backup;
+	size_t after;
+	int error;
+
+	/* Refuses an out-of-range account slot. */
+	if (live == NULL || index >= live->user.account_count)
+		return EINVAL;
+
+	/* Backs up the account off the stack so a save failure restores memory cleanly. */
+	backup = malloc(sizeof(*backup));
+	if (backup == NULL)
+		return ENOMEM;
+	memcpy(backup, &live->user.accounts[index], sizeof(*backup));
+
+	/* Temporarily removes the account from live->user and writes the file. */
+	after = live->user.account_count - index - 1U;
+	if (after != 0U)
+		memmove(&live->user.accounts[index], &live->user.accounts[index + 1U], after * sizeof(*live->user.accounts));
+	live->user.account_count--;
+	pk_crypto_wipe(&live->user.accounts[live->user.account_count], sizeof(*live->user.accounts));
+
+	error = ac_live_save(store, live, 0);
+	if (error == ESTALE) {
+		/* ac_live_save already dropped live and notified listed clients. */
+		pk_crypto_wipe(backup, sizeof(*backup));
+		free(backup);
+		return ESTALE;
+	}
+	if (error != 0) {
+		/* Restores the account array identically because the file kept the old state. */
+		if (after != 0U)
+			memmove(&live->user.accounts[index + 1U], &live->user.accounts[index], after * sizeof(*live->user.accounts));
+		memcpy(&live->user.accounts[index], backup, sizeof(*backup));
+		live->user.account_count++;
+		pk_crypto_wipe(backup, sizeof(*backup));
+		free(backup);
+		return error;
+	}
+
+	/* Wipes the backup now that the removal is durable on disk. */
+	pk_crypto_wipe(backup, sizeof(*backup));
+	free(backup);
+
+	/* Wipes the removed account's cached token and shifts parallel per-account metadata down. */
+	ac_token_clear(&live->tokens[index]);
+	pk_crypto_wipe(&live->tokens[index], sizeof(live->tokens[index]));
+	pk_crypto_wipe(&live->holds[index], sizeof(live->holds[index]));
+	live->dirty[index] = 0;
+	if (after != 0U) {
+		memmove(&live->tokens[index], &live->tokens[index + 1U], after * sizeof(live->tokens[0]));
+		memmove(&live->holds[index], &live->holds[index + 1U], after * sizeof(live->holds[0]));
+		memmove(&live->dirty[index], &live->dirty[index + 1U], after * sizeof(live->dirty[0]));
+	}
+	pk_crypto_wipe(&live->tokens[live->user.account_count], sizeof(live->tokens[0]));
+	pk_crypto_wipe(&live->holds[live->user.account_count], sizeof(live->holds[0]));
+	live->dirty[live->user.account_count] = 0;
+
+	/* Succeeded: account removed from disk and memory. */
+	return 0;
 }
 
 /*
@@ -181,7 +266,8 @@ ac_changed(
 }
 
 /*
- * Drops the states whose users had no client for AC_LIVE_SECONDS.
+ * Drops the states whose users had no client and no running job for
+ * AC_LIVE_SECONDS.
  *
  * now is CLOCK_MONOTONIC.  Returns the milliseconds until the next state is
  * due, or -1 when none is waiting.
@@ -203,7 +289,7 @@ ac_live_expire(
 	while (*link != NULL) {
 		live = *link;
 
-		/* A state in use waits for nothing. */
+		/* A state with a connected client or active job stays alive. */
 		used = live_in_use(store, live->user.uid);
 		if (used) {
 			live->unused = 0;
@@ -235,6 +321,172 @@ ac_live_expire(
 	return (int)next;
 }
 
+/*
+ * Returns the next non-zero token serial number for store.
+ */
+uint64_t
+ac_store_next_serial(
+	struct ac_store *store)
+{
+	/* Counts on from the random start, skipping 0 which means no rejected serial. */
+	store->serial++;
+	if (store->serial == 0U)
+		store->serial++;
+
+	/* Succeeded: the fresh token serial. */
+	return store->serial;
+}
+
+/*
+ * Wipes and releases the cached access token bytes while preserving serial.
+ */
+void
+ac_token_clear(
+	struct ac_token *token)
+{
+	/* Wipes and frees the cached secret when present. */
+	if (token->value != NULL) {
+		pk_crypto_wipe(token->value, token->length);
+		free(token->value);
+		token->value = NULL;
+	}
+
+	/* Resets validity fields so the slot is treated as uncached. */
+	token->length = 0U;
+	token->good.tv_sec = 0;
+	token->good.tv_nsec = 0;
+	token->good_real = 0;
+	token->given.tv_sec = 0;
+	token->given.tv_nsec = 0;
+	token->renewed = 0;
+	token->checked.tv_sec = 0;
+	token->checked.tv_nsec = 0;
+	token->has_checked = 0;
+}
+
+/*
+ * Computes the whole seconds a token still has remaining at steady_now and
+ * real_now, taking the sooner of the monotonic and calendar expiry times.
+ */
+long
+ac_token_left_at(
+	const struct ac_token *token,
+	const struct timespec *steady_now,
+	time_t real_now)
+{
+	long steady;
+	long calendar;
+
+	/* Without a cached value or steady clock sample, nothing remains. */
+	if (token == NULL || token->value == NULL || steady_now == NULL)
+		return 0;
+
+	/* What is left on the monotonic clock, counting only whole remaining seconds. */
+	steady = (long)(token->good.tv_sec - steady_now->tv_sec);
+	if (steady_now->tv_nsec > token->good.tv_nsec)
+		steady--;
+
+	/* What is left by the calendar clock, which advances across system sleep. */
+	calendar = (long)(token->good_real - real_now);
+
+	/* Succeeded: the sooner of the two remaining lifetimes, floored at 0. */
+	if (calendar < steady)
+		steady = calendar;
+	if (steady < 0)
+		steady = 0;
+	return steady;
+}
+
+/*
+ * Reports whether token was handed out as a replacement for a rejected token
+ * fewer than AC_REJECT_HOLD seconds before steady_now.
+ */
+int
+ac_token_refused_recently_at(
+	const struct ac_token *token,
+	const struct timespec *steady_now)
+{
+	long elapsed;
+
+	/* Only a replacement token triggers the five-minute rejection cooldown. */
+	if (token == NULL || token->value == NULL || token->renewed == 0 || steady_now == NULL)
+		return 0;
+
+	/* Whole seconds elapsed on the monotonic clock since the replacement was stored. */
+	elapsed = (long)(steady_now->tv_sec - token->given.tv_sec);
+	if (steady_now->tv_nsec < token->given.tv_nsec)
+		elapsed--;
+	if (elapsed < AC_REJECT_HOLD)
+		return 1;
+
+	/* Cooldown has passed. */
+	return 0;
+}
+
+/*
+ * Reports whether an Apple account's password was verified valid over IMAP
+ * fewer than AC_REJECT_HOLD seconds before steady_now.
+ */
+int
+ac_token_checked_recently_at(
+	const struct ac_token *token,
+	const struct timespec *steady_now)
+{
+	long elapsed;
+
+	/* No cooldown before a verification has succeeded. */
+	if (token == NULL || token->has_checked == 0 || steady_now == NULL)
+		return 0;
+
+	/* Whole seconds elapsed on the monotonic clock since the verification succeeded. */
+	elapsed = (long)(steady_now->tv_sec - token->checked.tv_sec);
+	if (steady_now->tv_nsec < token->checked.tv_nsec)
+		elapsed--;
+	if (elapsed < AC_REJECT_HOLD)
+		return 1;
+
+	/* Cooldown has passed. */
+	return 0;
+}
+
+/*
+ * Reports whether a failure hold is still active at steady_now, and stores
+ * the remaining seconds (clamped to 1..600) in *retry_after when requested.
+ */
+int
+ac_hold_active_at(
+	const struct ac_hold *hold,
+	const struct timespec *steady_now,
+	uint32_t *retry_after)
+{
+	long remaining;
+
+	/* Inactive when no hold result was recorded. */
+	if (hold == NULL || hold->result == 0U || steady_now == NULL)
+		return 0;
+
+	/* Expired once steady_now reaches or passes hold->until. */
+	if (steady_now->tv_sec > hold->until.tv_sec)
+		return 0;
+	if (steady_now->tv_sec == hold->until.tv_sec && steady_now->tv_nsec >= hold->until.tv_nsec)
+		return 0;
+
+	/* Computes remaining whole seconds rounded up, clamped to protocol Retry-After bounds. */
+	if (retry_after != NULL) {
+		remaining = (long)(hold->until.tv_sec - steady_now->tv_sec);
+		if (hold->until.tv_nsec > steady_now->tv_nsec)
+			remaining++;
+		if (remaining < (long)ACP_RETRY_AFTER_MIN)
+			remaining = (long)ACP_RETRY_AFTER_MIN;
+		if (remaining > (long)ACP_RETRY_AFTER_MAX)
+			remaining = (long)ACP_RETRY_AFTER_MAX;
+		*retry_after = (uint32_t)remaining;
+	}
+
+	/* Succeeded: hold is still in effect. */
+	return 1;
+}
+
 /* The state of a user, or NULL. */
 static struct ac_live *
 live_find(
@@ -261,12 +513,8 @@ live_free(
 	size_t i;
 
 	/* The access tokens. */
-	for (i = 0; i < AC_ACCOUNTS_MAX; i++) {
-		if (live->tokens[i].value == NULL)
-			continue;
-		pk_crypto_wipe(live->tokens[i].value, live->tokens[i].length);
-		free(live->tokens[i].value);
-	}
+	for (i = 0; i < AC_ACCOUNTS_MAX; i++)
+		ac_token_clear(&live->tokens[i]);
 
 	/* The accounts and secrets, then the room itself. */
 	ac_user_free(&live->user);
@@ -274,13 +522,14 @@ live_free(
 	free(live);
 }
 
-/* Whether a client of the user is connected. */
+/* Whether a client of the user is connected or a refresh job for the user is active. */
 static int
 live_in_use(
 	const struct ac_store *store,
 	uid_t uid)
 {
 	size_t i;
+	int active_job;
 
 	/* Walks the clients. */
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
@@ -289,6 +538,11 @@ live_in_use(
 		if (store->connections[i].uid == uid)
 			return 1;
 	}
+
+	/* Keeps the state while a job for this user is running or queued. */
+	active_job = ac_refresh_has_uid(store, uid);
+	if (active_job != 0)
+		return 1;
 
 	/* Reports that none is. */
 	return 0;

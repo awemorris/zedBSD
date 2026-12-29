@@ -67,13 +67,20 @@ enum layout_box_kind {
 };
 
 /*
+ * Special mask_layer value for layout_image_lookup: asks whether the element's
+ * picture is missing or failed (*density receives 1.0f when broken and 0.0f
+ * otherwise; the call always returns NULL).
+ */
+#define LAYOUT_IMAGE_BROKEN	(-1)
+
+/*
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
- */
-/*
- * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of
- * element that has none other than 1).  mask_layer is the number of the style's mask layer a <mask> element is asked for
- * (0 for any other element).
+ *
+ * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the
+ * element has no picture, or for a kind of element that has none other than 1).
+ * mask_layer is the number of the style's mask layer a <mask> element is asked
+ * for (0 for any other element, or LAYOUT_IMAGE_BROKEN to query broken state).
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
@@ -267,6 +274,32 @@ struct layout_margin_collapse {
 	layout_unit neg;
 };
 
+/*
+ * How many min-content widths a box keeps.  A ratio box is measured in turn with
+ * its ratio and with it set aside, and a keyword limit sets a box's limits aside
+ * for one measurement; were fewer kept, each would measure another's away, at
+ * every level of a nest.
+ */
+#define LAYOUT_KEPT_NARROW	3
+
+/*
+ * A min-content width a box was measured to have, with what it was measured
+ * under: the box's own sizes that the measurement keeps, its box-sizing and
+ * aspect-ratio, and the containing block's height.  box is the box's own width
+ * as the measurement left it (a table's is at least its columns' least).
+ */
+struct layout_kept_narrow {
+	int known;
+	layout_unit width;
+	struct css_length sizes[5];
+	int sizing;
+	float ratio;
+	layout_unit containing;
+	int definite;
+	int indefinite;
+	layout_unit box;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -288,18 +321,10 @@ struct layout_memo_out {
 	layout_unit table_caption_top;
 	layout_unit table_caption_bottom;
 	/*
-	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
+	 * The narrowest width of the content and what it was measured under (layout_box.min_content[0]): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content;
 	/* Whether the layout was recorded for a later tree (layout_reuse_record), so that a later tree may put it back. */
 	int recorded;
 };
@@ -710,6 +735,8 @@ struct layout_box {
 	const struct img_bitmap *image;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
+	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
+	unsigned char broken;
 
 	/*
 	 * A form control's box (control.c): its kind (DOM_CONTROL_*, NONE for
@@ -827,25 +854,14 @@ struct layout_box {
 	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
-	 * The width of the box's content laid out in no room (its min-content
-	 * width before a flex row's sum of its items), once it has been
-	 * measured, with what it was measured under: the box's own sizes that
-	 * the measurement keeps, its aspect-ratio and the containing block's
-	 * height.  Nested
+	 * The widths of the box's content laid out in no room (its min-content
+	 * width before a flex row's sum of its items), once measured, the last
+	 * measured or used first.  The first is the one read.  Nested
 	 * shrink-to-fit boxes each measure their content again while their
-	 * ancestors are measured; without the kept width that is exponential in
+	 * ancestors are measured; without the kept widths that is exponential in
 	 * their depth.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	/* The box's own width as that measurement left it (a table's is at least its columns' least). */
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content[LAYOUT_KEPT_NARROW];
 	/* Set when the width is measured or taken; a flex container's record of an item clears it before a layout of the item, to tell whether that layout measures it. */
 	unsigned char min_content_asked;
 
@@ -1111,6 +1127,16 @@ struct layout_overlay_rect {
 	int width;
 	int height;
 	uint32_t color;
+	int radius;
+};
+
+/* One line of ASCII text drawn over a replaced element's overlay, in overlay pixels (x: left edge, y: vertical centre). */
+struct layout_overlay_text {
+	int x;
+	int y;
+	int size;
+	uint32_t color;
+	char text[32];
 };
 
 /* The most rectangles drawn over one picture. */
@@ -1118,9 +1144,10 @@ struct layout_overlay_rect {
 
 /*
  * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
- * controls), at most capacity, in painting order; the count (0: none).
+ * or audio's controls), at most capacity, in painting order, and an optional line of text in *text; dark is nonzero
+ * under a dark colour scheme.  Returns the count of rectangles (0: none).
  */
-typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
@@ -2273,6 +2300,7 @@ struct layout_range {
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
 int layout_range_reversed(const struct css_style *style);
@@ -2290,14 +2318,26 @@ void layout_control_select_inset(const struct css_style *style, layout_unit *sta
  */
 #define LAYOUT_PEN_MAX		(((layout_unit)1 << 30) - ((layout_unit)1 << 24))
 
-/* Moves a pen over a control's text by an advance, no further than LAYOUT_PEN_MAX. */
+/* Moves a pen over a control's text by an advance, clamped to [-LAYOUT_PEN_MAX, LAYOUT_PEN_MAX]. */
 static inline layout_unit
 layout_pen_advance(
 	layout_unit pen,
 	layout_unit advance)
 {
+	/* Clamps negative advances so signed subtraction and addition stay within bounds. */
+	if (advance < 0) {
+		if (pen < -LAYOUT_PEN_MAX - advance)
+			return -LAYOUT_PEN_MAX;
+
+		/* Applies the in-range negative advance. */
+		return pen + advance;
+	}
+
+	/* Clamps positive advances at the furthest pen position. */
 	if (pen > LAYOUT_PEN_MAX - advance)
 		return LAYOUT_PEN_MAX;
+
+	/* Applies the in-range advance. */
 	return pen + advance;
 }
 
@@ -2311,6 +2351,8 @@ struct layout_units_walk {
 	struct text_shape_walk shape;
 	/* Where the glyphs passed end. */
 	layout_unit pen;
+	/* Whether at least one glyph has been read and its cluster's trailing letter-spacing is pending. */
+	int seen;
 	/* The glyph held, with those drawn for the same characters: its first unit, its units and its advance. */
 	int held;
 	size_t offset;

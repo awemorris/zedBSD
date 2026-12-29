@@ -86,6 +86,7 @@
       var ns = el.namespaceURI, name = el.localName;
       if (ns === NS_HTML) {
         if (/^(a|area|button|frame|iframe|input|object|select|textarea)$/.test(name)) return 0;
+        if ((name === 'audio' || name === 'video') && el.hasAttribute('controls')) return 0;
         if (name === 'summary' && isDetailsSummary(el)) return 0;
       } else if (ns === NS_SVG && name === 'a') {
         return 0;
@@ -103,6 +104,7 @@
           type = el.getAttribute('type');
           return !el.hasAttribute('disabled') && (type === null || type.toLowerCase() !== 'hidden');
         }
+        if ((name === 'audio' || name === 'video') && el.hasAttribute('controls')) return true;
         if (name === 'iframe') return true;
         if (name === 'summary' && isDetailsSummary(el)) return true;
         if (name === 'dialog') return el.hasAttribute('open');

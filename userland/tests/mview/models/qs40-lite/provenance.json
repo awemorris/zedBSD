@@ -1,0 +1,233 @@
+{
+  "source": {
+    "directory": "userland/tests/mview/models/qs40",
+    "model_txt_sha256": "39294a078a857ae17761e1d3859b64f6682f76366443012574b3c51b1cba6972",
+    "rig_txt_sha256": "5da931733d5ee6a6bd04490e2d02647aac679a715ec2c6330c5e864492a26318"
+  },
+  "converter": {
+    "path": "userland/tests/mview/tools/mview2lite.py",
+    "sha256": "ba2465923d6c6aec18078af540f556488e94a815e02245a58be746a754e05446"
+  },
+  "command": "python3 userland/tests/mview/tools/mview2lite.py userland/tests/mview/models/qs40 userland/tests/mview/models/qs40-lite --max-texture-side 512 --max-bones 2 --date 2026-12-29",
+  "date": "2026-12-29",
+  "copyright": "the zedBSD project author (user); commit permitted",
+  "format": "mview 1 and mview-rig 1, userland/tests/mview/models/README.md",
+  "downscale": "an image whose longer side exceeds 512 is resized so that side is 512, keeping the aspect ratio (Pillow LANCZOS on RGBA); smaller images are kept at their size",
+  "max_vertex_bones": 2,
+  "model_txt_sha256": "3953d234091fed1258db42618b95203c145984e24247d0221c836c93e55b9946",
+  "rig_txt_sha256": "b9d6ab09e6cca07cdef10c9fc410fd921bdb53e422617abbc4f95ae7fd4469b9",
+  "counts": {
+    "meshes": 4,
+    "vertices": 7201,
+    "triangles": 8491,
+    "materials": 16,
+    "textures": 13,
+    "bones": 83
+  },
+  "meshes": [
+    {
+      "name": "Body",
+      "vertices": 2325,
+      "triangles": 3088
+    },
+    {
+      "name": "Face",
+      "vertices": 1233,
+      "triangles": 1898
+    },
+    {
+      "name": "Hair",
+      "vertices": 2956,
+      "triangles": 2850
+    },
+    {
+      "name": "laukku_Tekstuuri_0",
+      "vertices": 687,
+      "triangles": 655
+    }
+  ],
+  "textures": [
+    {
+      "index": 0,
+      "file": "tex/0.pam",
+      "source_size": [
+        1024,
+        1024
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "ccecfc8cebf283d6801aecdd547efc3c84ae156c21686610d07d9baf38971554",
+      "pam_sha256": "bea7601152a7485a3366cc2cb85d7014112767c5ad8faac5a360019355d49f6a"
+    },
+    {
+      "index": 1,
+      "file": "tex/1.pam",
+      "source_size": [
+        1024,
+        1024
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "55a6205afbd9ccc51855e21d2b8a5e965f8e61e49b5a1da4c2fd5de475af1dd5",
+      "pam_sha256": "c2e565e91f1a59062e6f36b008ccedd2e928c2f46c8cfb05e0185ee011f4797c"
+    },
+    {
+      "index": 2,
+      "file": "tex/2.pam",
+      "source_size": [
+        512,
+        512
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "b67371a214cf9b0df2704552b827e6fdeea88fdf85c2507fa04dd47beec25369",
+      "pam_sha256": "b67371a214cf9b0df2704552b827e6fdeea88fdf85c2507fa04dd47beec25369"
+    },
+    {
+      "index": 3,
+      "file": "tex/3.pam",
+      "source_size": [
+        1024,
+        1024
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "f007539b70aa2414b6e432a6e409fe249d8089dcf4eaa1a17a13573515962de2",
+      "pam_sha256": "b53a5e504a6680993f452f58abb05eaaadda98f5e8fb939950e0f685aa94dd4d"
+    },
+    {
+      "index": 4,
+      "file": "tex/4.pam",
+      "source_size": [
+        512,
+        1024
+      ],
+      "size": [
+        256,
+        512
+      ],
+      "source_pam_sha256": "1746b4de0768468eab15394fc3343ab68f95640e67bb1f8cbec239a52082b40f",
+      "pam_sha256": "d3b753ee48ea967d899c8e041469b881aa0f7aeb24758ea8dfec21c4a22e7692"
+    },
+    {
+      "index": 5,
+      "file": "tex/5.pam",
+      "source_size": [
+        512,
+        512
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "807982a6f8bbc727aa44b500de7d2a0d887574788cf90630f27b4cbab73bb2f3",
+      "pam_sha256": "807982a6f8bbc727aa44b500de7d2a0d887574788cf90630f27b4cbab73bb2f3"
+    },
+    {
+      "index": 6,
+      "file": "tex/6.pam",
+      "source_size": [
+        1024,
+        512
+      ],
+      "size": [
+        512,
+        256
+      ],
+      "source_pam_sha256": "fb6957d2fa7613b20f449b67edf2d0f4daf96fe121157b1634b18462e91f712a",
+      "pam_sha256": "19e52ab4642ea907b85017c9c8c038a336ecc3645849282948b48b325ffa447e"
+    },
+    {
+      "index": 7,
+      "file": "tex/7.pam",
+      "source_size": [
+        1024,
+        512
+      ],
+      "size": [
+        512,
+        256
+      ],
+      "source_pam_sha256": "e547ef88382ebd9b97c3f2e0ed930468221af837ca0ced2c0cdabaf9ba1c6958",
+      "pam_sha256": "b68c14bc2a72cda3c3e1c0e575bda4b2aa2f3e414056cf1cd3dc59a1e8339644"
+    },
+    {
+      "index": 8,
+      "file": "tex/8.pam",
+      "source_size": [
+        1024,
+        1024
+      ],
+      "size": [
+        512,
+        512
+      ],
+      "source_pam_sha256": "6fe5af7e6c034c7463ec6e153c38f2343ce0d649f7168fea922ebc4bcd1ed299",
+      "pam_sha256": "b3d6efb4f47181a34db6114b70e6acc5719ad6cfe5e95e7e8c3ffe38e2b314ba"
+    },
+    {
+      "index": 9,
+      "file": "tex/9.pam",
+      "source_size": [
+        1024,
+        512
+      ],
+      "size": [
+        512,
+        256
+      ],
+      "source_pam_sha256": "89b29c172a441c65565b54f3fe674ddd4497c2606aadd94cac309a658e68eabe",
+      "pam_sha256": "8db244c5f2ea85d0b117fa02b2bdd7c8680d69c7d54e3458186a6eb326509d88"
+    },
+    {
+      "index": 10,
+      "file": "tex/10.pam",
+      "source_size": [
+        1024,
+        256
+      ],
+      "size": [
+        512,
+        128
+      ],
+      "source_pam_sha256": "29050ccca74cbd8e7bf08147852ddec9dbf87a4a8d021c854ac88d65bb4e22ca",
+      "pam_sha256": "333823078b3991b7e79dfa6bf0f70e75c98b8faccc72c19e97e0c8762ddff733"
+    },
+    {
+      "index": 11,
+      "file": "tex/11.pam",
+      "source_size": [
+        1024,
+        256
+      ],
+      "size": [
+        512,
+        128
+      ],
+      "source_pam_sha256": "7f324db457f9e66b4a0672644b74342b529aec9f89c93a0bcc9c84e2df7e4710",
+      "pam_sha256": "58378162b572f1bc6eb53c888df537b76816267987a07f93fe36b7bfdbaa2a57"
+    },
+    {
+      "index": 12,
+      "file": "tex/12.pam",
+      "source_size": [
+        512,
+        1024
+      ],
+      "size": [
+        256,
+        512
+      ],
+      "source_pam_sha256": "39d5baa63c88fd729ade29cc2124196cad264cdc8b8b8061120b3127e3f4b37a",
+      "pam_sha256": "7f75be21f9c1669c811964bb52fe6b7600845530f2b7e465e4537cfe9bee757f"
+    }
+  ]
+}

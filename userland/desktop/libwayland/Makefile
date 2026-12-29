@@ -28,6 +28,7 @@ LIBWAYLAND_SOURCES := userland/desktop/libwayland/client.c \
 	userland/desktop/libwayland/edit-protocol.c \
 	userland/desktop/libwayland/activation-protocol.c \
 	userland/desktop/libwayland/content-type-protocol.c \
+	userland/desktop/libwayland/cursor-shape-protocol.c \
 	userland/desktop/libwayland/theme-protocol.c \
 	userland/desktop/libwayland/game-protocol.c \
 	userland/desktop/libwayland/fractional-scale-protocol.c \

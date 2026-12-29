@@ -22,6 +22,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <signal.h>
 #include <stdio.h>
@@ -59,6 +60,9 @@
 /* The longest command line read from a file or a pipe, its NUL counted. */
 #define SFTP_LINE_MAX		16384
 
+/* Initial room in ssh_arguments when the first option is added. */
+#define SFTP_SSH_ARGUMENTS_INITIAL	16U
+
 /* The exit statuses. */
 #define SFTP_EXIT_SUCCESS	0
 #define SFTP_EXIT_FAILURE	1
@@ -77,6 +81,7 @@ struct sftp_options {
 	const char *batch;
 	const char **ssh_arguments;
 	unsigned ssh_argument_count;
+	unsigned ssh_argument_capacity;
 	unsigned port;
 	unsigned requests;
 	unsigned chunk;
@@ -91,7 +96,7 @@ struct sftp_options {
 };
 
 static int main_parse_options(int argc, char *const *argv, struct sftp_options *options);
-static void main_add_ssh(struct sftp_options *options, const char *argument);
+static int main_add_ssh(struct sftp_options *options, const char *argument);
 static int main_parse_number(const char *text, unsigned long maximum, unsigned long *value);
 static void main_usage(void);
 static int main_place(const char *text, struct xfer_place *place);
@@ -112,7 +117,6 @@ main(
 	struct sftp_options options;
 	struct xfer_place place;
 	FILE *batch;
-	size_t capacity;
 	char *local;
 	int operands;
 	int status;
@@ -122,16 +126,10 @@ main(
 	/* The names a server sends are printed as the user's locale reads them. */
 	(void)setlocale(LC_CTYPE, "");
 
-	/* Room for every option that goes to ssh. */
+	/* Defaults; ssh_arguments grows as options are read. */
 	memset(&options, 0, sizeof(options));
 	options.ssh = SFTP_SSH;
 	options.subsystem = SFTP_SUBSYSTEM;
-	capacity = (size_t)argc * 2U + 1U;
-	options.ssh_arguments = calloc(capacity, sizeof(*options.ssh_arguments));
-	if (options.ssh_arguments == NULL) {
-		fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(ENOMEM));
-		return SFTP_EXIT_FAILURE;
-	}
 
 	/* The options, then the destination (which -D does without) and a local name. */
 	status = main_parse_options(argc, argv, &options);
@@ -212,7 +210,7 @@ main_parse_options(
 			break;
 		case 'b':
 			options->batch = optarg;
-			main_add_ssh(options, "-oBatchMode=yes");
+			error = main_add_ssh(options, "-oBatchMode=yes");
 			break;
 		case 'B':
 			error = main_parse_number(optarg, SFTP_CHUNK_MAX, &value);
@@ -226,16 +224,19 @@ main_parse_options(
 			options->server = optarg;
 			break;
 		case 'F':
-			main_add_ssh(options, "-F");
-			main_add_ssh(options, optarg);
+			error = main_add_ssh(options, "-F");
+			if (error == 0)
+				error = main_add_ssh(options, optarg);
 			break;
 		case 'i':
-			main_add_ssh(options, "-i");
-			main_add_ssh(options, optarg);
+			error = main_add_ssh(options, "-i");
+			if (error == 0)
+				error = main_add_ssh(options, optarg);
 			break;
 		case 'o':
-			main_add_ssh(options, "-o");
-			main_add_ssh(options, optarg);
+			error = main_add_ssh(options, "-o");
+			if (error == 0)
+				error = main_add_ssh(options, optarg);
 			break;
 		case 'l':
 			error = main_parse_number(optarg, SFTP_LIMIT_MAX, &value);
@@ -258,7 +259,7 @@ main_parse_options(
 			break;
 		case 'q':
 			options->quiet = 1;
-			main_add_ssh(options, "-q");
+			error = main_add_ssh(options, "-q");
 			break;
 		case 'r':
 			options->recurse = 1;
@@ -276,7 +277,7 @@ main_parse_options(
 			break;
 		case 'v':
 			options->verbose = 1;
-			main_add_ssh(options, "-v");
+			error = main_add_ssh(options, "-v");
 			break;
 		case ':':
 			fprintf(stderr, "%s: option requires an argument -- %c\n", SFTP_NAME, optopt);
@@ -297,6 +298,12 @@ main_parse_options(
 			return SFTP_EXIT_FAILURE;
 		}
 
+		/* Growing ssh_arguments failed. */
+		if (error == ENOMEM) {
+			fprintf(stderr, "%s: %s\n", SFTP_NAME, strerror(error));
+			return SFTP_EXIT_FAILURE;
+		}
+
 		/* A number out of range. */
 		if (error != 0) {
 			main_usage();
@@ -308,15 +315,41 @@ main_parse_options(
 	return SFTP_EXIT_SUCCESS;
 }
 
-/* Appends one argument of ssh; the array has room for every option of argv. */
-static void
+/* Appends one argument of ssh, growing the array as needed; returns 0 or ENOMEM. */
+static int
 main_add_ssh(
 	struct sftp_options *options,
 	const char *argument)
 {
+	const char **grown;
+	size_t capacity;
+	size_t limit;
+
+	/* Makes room when the array is full. */
+	if (options->ssh_argument_count >= options->ssh_argument_capacity) {
+		limit = (size_t)-1 / sizeof(*options->ssh_arguments);
+		if (limit > (size_t)UINT_MAX)
+			limit = (size_t)UINT_MAX;
+		if (options->ssh_argument_capacity == 0U) {
+			capacity = SFTP_SSH_ARGUMENTS_INITIAL;
+		} else if ((size_t)options->ssh_argument_capacity > limit / 2U) {
+			if ((size_t)options->ssh_argument_capacity >= limit)
+				return ENOMEM;
+			capacity = limit;
+		} else {
+			capacity = (size_t)options->ssh_argument_capacity * 2U;
+		}
+		grown = realloc(options->ssh_arguments, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		options->ssh_arguments = grown;
+		options->ssh_argument_capacity = (unsigned)capacity;
+	}
+
 	/* The order written is the order ssh reads. */
 	options->ssh_arguments[options->ssh_argument_count] = argument;
 	options->ssh_argument_count++;
+	return 0;
 }
 
 /* Reads a decimal number from 1 to maximum; returns 0 or EINVAL. */

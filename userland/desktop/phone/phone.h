@@ -26,6 +26,7 @@
 #define PHONE_PHONE_H
 
 #include <keiland/keiland.h>
+#include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -274,6 +275,20 @@ struct ph_view {
 	int keypad;
 	int cannot_send;
 	int quit;
+
+	/* Resizable contacts sidebar width state and divider interaction. */
+	struct pn_panes panes;
+
+	/*
+	 * Previous timeline layout state used to keep the first visible item
+	 * or bottom edge in place when the conversation width changes.
+	 */
+	int timeline_valid;
+	long timeline_contact;
+	size_t timeline_count;
+	int timeline_width;
+	int timeline_content;
+	int timeline_has_heights;
 };
 
 /* The contacts and their timelines (store.c). */

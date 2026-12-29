@@ -119,6 +119,9 @@
 #define LATTICE_USER_LEFT	(6 * 256)
 #define LATTICE_USER_RANKS	3U
 
+/* The most extra connection cost a standalone choice may pay over the candidate it replaces (3 bits). */
+#define LATTICE_REPLACE_MARGIN	(3U * 256U)
+
 /* A key of the user's choices is shorter than this. */
 #define LATTICE_KEY_MAX		160U
 
@@ -346,6 +349,8 @@ static size_t lattice_word_bytes(const struct ja_lattice *lattice, const struct 
 static bool lattice_text(const struct ja_lattice *lattice, uint16_t link, bool flip, char *out, struct ja_candidate_words *words);
 static void lattice_list(struct ja_segment *segment, const char *text, const struct ja_candidate_words *words);
 static void lattice_place_flipped(struct ja_segment *segment, const char *flipped, size_t limit);
+static bool lattice_pair_writing(const struct ja_model_word *word, const char *reading, size_t reading_length, char *buffer, size_t size, const char **writing, size_t *length);
+static uint32_t lattice_attached_cost(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, uint32_t attached_class, const char *surface, size_t surface_length);
 static bool lattice_find_word(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const char *candidate, uint32_t *lexeme);
 
 /*
@@ -682,6 +687,50 @@ ja_lattice_describe(
 		words->last_lexeme = JA_MODEL_WORD_SYMBOL;
 		words->content_known = true;
 	}
+}
+
+/*
+ * Tells whether value can stand where held stands before an attached word:
+ * both are written for the reading of [start, end), and value may cost at
+ * most LATTICE_REPLACE_MARGIN more than held to be followed by attached_class.
+ */
+bool
+ja_lattice_replaces(
+	const struct ja_lattice *lattice,
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	uint32_t attached_class,
+	const char *held,
+	size_t held_length,
+	const char *value,
+	size_t value_length)
+{
+	uint32_t held_cost;
+	uint32_t value_cost;
+
+	/* Refuses missing inputs, an invalid range, or no following attached class. */
+	if (lattice == NULL ||
+	    text == NULL ||
+	    attached_class == 0U ||
+	    start >= end ||
+	    end > text->unit_count ||
+	    held == NULL ||
+	    held_length == 0U ||
+	    value == NULL ||
+	    value_length == 0U)
+		return false;
+
+	/* Finds each writing's lowest connection cost to the first attached word's class. */
+	held_cost = lattice_attached_cost(lattice, text, start, end, attached_class, held, held_length);
+	value_cost = lattice_attached_cost(lattice, text, start, end, attached_class, value, value_length);
+
+	/* Rejects a replacement whose connection cost exceeds the margin over held. */
+	if (value_cost > held_cost + LATTICE_REPLACE_MARGIN)
+		return false;
+
+	/* Succeeded: value fits before attached_class within the cost margin. */
+	return true;
 }
 
 /*
@@ -2943,6 +2992,7 @@ lattice_text(
 	size_t content_bytes;
 	size_t content_units;
 	uint32_t kind;
+	uint16_t attached_class;
 	uint16_t at;
 	bool fits;
 	bool content;
@@ -2958,6 +3008,7 @@ lattice_text(
 	word_start = 0;
 	content_bytes = 0;
 	content_units = 0;
+	attached_class = 0;
 	content = false;
 	known = false;
 	content_known = false;
@@ -2982,14 +3033,17 @@ lattice_text(
 		if (word_choice)
 			chosen_any = true;
 
-		/* The content runs to the last word that is not attached. */
+		/* The content runs to the last word that is not attached; record the first attached word after it. */
 		kind = ja_model_class_kind(lattice->model, entry->word_class);
 		if (kind != LATTICE_KIND_ATTACHED) {
 			content = true;
 			content_bytes = length;
 			content_units = lattice_units(lattice, 0, entry->end);
+			attached_class = 0;
 			content_known = known;
 			content_chosen = chosen_any;
+		} else if (content && attached_class == 0U) {
+			attached_class = entry->word_class;
 		}
 
 		words->last_lexeme = entry->lexeme;
@@ -3010,6 +3064,7 @@ lattice_text(
 	words->last_start = (uint8_t)word_start;
 	words->content_bytes = (uint8_t)content_bytes;
 	words->content_units = (uint8_t)content_units;
+	words->attached_class = attached_class;
 	words->content_known = content_known;
 	words->user_choice = content_chosen;
 
@@ -3105,6 +3160,143 @@ lattice_place_flipped(
 }
 
 /*
+ * Resolves a table word's written form for its reading, rendering katakana into
+ * buffer (size bytes) when needed; returns false when the katakana form does
+ * not fit.
+ */
+static bool
+lattice_pair_writing(
+	const struct ja_model_word *word,
+	const char *reading,
+	size_t reading_length,
+	char *buffer,
+	size_t size,
+	const char **writing,
+	size_t *length)
+{
+	size_t written_length;
+	bool fits;
+
+	/* Stored text points directly into the table. */
+	if (word->form == JA_MODEL_TEXT) {
+		*writing = word->surface;
+		*length = word->surface_length;
+		return true;
+	}
+
+	/* A reading-form word is written as the reading itself. */
+	if (word->form == JA_MODEL_READING) {
+		*writing = reading;
+		*length = reading_length;
+		return true;
+	}
+
+	/* A katakana-form word is converted from the reading into buffer. */
+	written_length = 0;
+	fits = lattice_katakana(reading, reading_length, buffer, size, &written_length);
+	if (!fits)
+		return false;
+
+	/* Succeeded: buffer holds the katakana writing. */
+	*writing = buffer;
+	*length = written_length;
+	return true;
+}
+
+/*
+ * Finds the lowest class connection cost to attached_class among the table
+ * words for [start, end) whose writing matches surface, or the common noun
+ * class's connection cost when no matching word exists in the table.
+ */
+static uint32_t
+lattice_attached_cost(
+	const struct ja_lattice *lattice,
+	const struct ja_text *text,
+	size_t start,
+	size_t end,
+	uint32_t attached_class,
+	const char *surface,
+	size_t surface_length)
+{
+	struct ja_model_word found;
+	const char *reading;
+	const char *writing;
+	char katakana[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t writing_length;
+	size_t unit;
+	uint32_t node;
+	uint32_t code;
+	uint32_t first;
+	uint32_t last;
+	uint32_t pair;
+	uint32_t cost;
+	uint32_t best;
+	bool moved;
+	bool good;
+	bool fits;
+	bool same;
+	bool matched;
+
+	/* Walks the trie with the reading's kana; an unseen reading falls back to common noun. */
+	node = 0;
+	for (unit = start; unit < end; unit++) {
+		code = lattice_unit_code(text, unit);
+		moved = ja_model_step(lattice->model, &node, code);
+		if (!moved) {
+			best = ja_model_connect_class(lattice->model, JA_MODEL_CLASS_NOUN, attached_class);
+			return best;
+		}
+	}
+
+	reading = text->bytes + text->offsets[start];
+	reading_length = text->offsets[end] - text->offsets[start];
+
+	/* Limits the pairs inspected at one node as the lattice builder does. */
+	ja_model_pairs(lattice->model, node, &first, &last);
+	if (last - first > LATTICE_NODE_PAIRS_MAX)
+		last = first + LATTICE_NODE_PAIRS_MAX;
+
+	/* Takes the lowest connection cost among every matching table word. */
+	matched = false;
+	best = 0;
+	for (pair = first; pair < last; pair++) {
+		good = ja_model_word(lattice->model, pair, &found);
+		if (!good)
+			continue;
+
+		fits = lattice_pair_writing(&found,
+					    reading,
+					    reading_length,
+					    katakana,
+					    sizeof(katakana),
+					    &writing,
+					    &writing_length);
+		if (!fits)
+			continue;
+
+		same = ja_bytes_equal(writing, writing_length, surface, surface_length);
+		if (!same)
+			continue;
+
+		cost = ja_model_connect_class(lattice->model, found.word_class, attached_class);
+		if (!matched || cost < best) {
+			best = cost;
+			matched = true;
+		}
+	}
+
+	/* Falls back to common noun when no word of the table carries this writing. */
+	if (!matched) {
+		best = ja_model_connect_class(lattice->model, JA_MODEL_CLASS_NOUN, attached_class);
+		return best;
+	}
+
+	/* Succeeded: lowest class connection cost among matching table words. */
+	return best;
+}
+
+/*
  * Finds the first word of the table, in its node's order, whose reading is the
  * whole range and whose writing is the candidate.
  */
@@ -3159,19 +3351,15 @@ lattice_find_word(
 		if (!good)
 			continue;
 
-		writing = found.surface;
-		writing_length = found.surface_length;
-		if (found.form == JA_MODEL_READING) {
-			writing = reading;
-			writing_length = reading_length;
-		} else if (found.form == JA_MODEL_KATAKANA) {
-			writing_length = 0;
-			fits = lattice_katakana(reading, reading_length, katakana, sizeof(katakana), &writing_length);
-			if (!fits)
-				continue;
-
-			writing = katakana;
-		}
+		fits = lattice_pair_writing(&found,
+					    reading,
+					    reading_length,
+					    katakana,
+					    sizeof(katakana),
+					    &writing,
+					    &writing_length);
+		if (!fits)
+			continue;
 
 		same = ja_bytes_equal(writing, writing_length, candidate, candidate_length);
 		if (same) {

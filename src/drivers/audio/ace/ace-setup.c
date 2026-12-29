@@ -1864,6 +1864,8 @@ setup_revive(
 	struct ace_fn_inst *fn;
 	uint32_t relid;
 	unsigned link;
+	unsigned has_route;
+	unsigned clock_held;
 	int error;
 
 	/* No amplifier needs to be set up again unless the checks below say so. */
@@ -1924,11 +1926,40 @@ setup_revive(
 			*amps_stale = setup_amps_verify(ctl);
 	}
 
+	/* Checks whether a route has to be written back, which requires the codec's clock. */
+	has_route = 0;
+
+	mutex_lock(&ctl->ctl_mutex);
+
+	if (ctl->route_out != ACE_OUT_NONE || ctl->route_in != ACE_IN_NONE)
+		has_route = 1;
+
+	mutex_unlock(&ctl->ctl_mutex);
+
+	/*
+	 * Holds the codec's clock across the route restore and the stream
+	 * restart so the amplifiers can start up and any stalled stream
+	 * inherits the running clock without cycling it.
+	 */
+	clock_held = 0;
+	if (has_route != 0U) {
+		*stage = "clock";
+		error = fn->ops->clock_get(fn->priv, cancel);
+		if (error != 0)
+			return error;
+
+		clock_held = 1;
+	}
+
 	/* The route and the volume the codec lost are written back. */
 	*stage = "route";
 	error = setup_route_restore(ctl, cancel);
-	if (error != 0)
+	if (error != 0) {
+		if (clock_held != 0U)
+			fn->ops->clock_put(fn->priv);
+
 		return error;
+	}
 
 	/* The streams that stalled run again from where the framework counted. */
 	*stage = "unpark";
@@ -1938,6 +1969,11 @@ setup_revive(
 
 	mutex_unlock(&ctl->ctl_mutex);
 
+	/* Drops the temporary clock reference; any restarted stream holds its own. */
+	if (clock_held != 0U)
+		fn->ops->clock_put(fn->priv);
+
+	/* Reports a failed stream restart after returning the clock reference. */
 	if (error != 0)
 		return error;
 

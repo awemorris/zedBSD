@@ -75,6 +75,7 @@ static int lower_uniform_word(struct gsi1_lowering *lowering, const struct drv_g
 static int lower_storage(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_atomic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int lower_shared(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
+static int lower_raw(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t dst);
 static int shared_atomic_address(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction, uint32_t *address);
 static int lower_sync(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_inst *instruction);
 static int atomic_sub(uint32_t operation, uint32_t *sub);
@@ -110,8 +111,13 @@ gsi1_memory_prepare(
 		return error;
 	}
 
-	/* The push constants are 128 bytes at most (c0-c23 and c32-c39). */
-	if (ir->push_bytes > GSI1_ABI_PUSH_BYTES) {
+	/* Push constants are 128 bytes in ordinary pipelines and up to 1024 bytes in native kernels. */
+	if (ir->native_abi != 0U) {
+		if (ir->push_bytes > GSI1_ABI_NATIVE_PUSH_BYTES) {
+			error = gsi1_refuse(lowering, ENOTSUP, "more than 1024 bytes of native push data");
+			return error;
+		}
+	} else if (ir->push_bytes > GSI1_ABI_PUSH_BYTES) {
 		error = gsi1_refuse(lowering, ENOTSUP, "more than 128 bytes of push constants");
 		return error;
 	}
@@ -165,6 +171,11 @@ gsi1_memory_lower(
 	case DRV_GPU_IR_LOAD_SHARED:
 	case DRV_GPU_IR_STORE_SHARED:
 		error = lower_shared(lowering, instruction, dst);
+		break;
+	case DRV_GPU_IR_LOAD_RAW:
+	case DRV_GPU_IR_STORE_RAW:
+	case DRV_GPU_IR_ATOMIC_RAW:
+		error = lower_raw(lowering, instruction, dst);
 		break;
 	case DRV_GPU_IR_BARRIER:
 	case DRV_GPU_IR_FENCE:
@@ -886,8 +897,19 @@ lower_uniform_word(
 		return 0;
 	ir = lowering->ir;
 
-	/* A push-constant word: bytes 0-95 are c0-c23, bytes 96-127 c32-c39. */
+	/* A push-constant word: c4..c259 in a native kernel, or c0-c23 and c32-c39 otherwise. */
 	if (instruction->op == DRV_GPU_IR_LOAD_PUSH) {
+		if (ir->native_abi != 0U) {
+			if ((instruction->immediate & 3U) != 0U ||
+			    ir->push_bytes < 4U ||
+			    instruction->immediate > ir->push_bytes - 4U) {
+				error = gsi1_refuse(lowering, EINVAL, "a native push word past the push data");
+				return error;
+			}
+			word = GSI1_ABI_NATIVE_PUSH_BASE + instruction->immediate / 4U;
+			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LWC, dst, GSI1_ZERO, (int32_t)word, 0U));
+			return 0;
+		}
 		word = instruction->immediate / 4U;
 		if (word >= GSI1_ABI_PUSH_LOW_WORDS + GSI1_ABI_PUSH_HIGH_WORDS) {
 			error = gsi1_refuse(lowering, EINVAL, "a push-constant word past 128 bytes");
@@ -1418,6 +1440,178 @@ lower_shared(
 	gsi1_restore_exec(lowering, save);
 
 	/* Succeeded: the access is lowered. */
+	return 0;
+}
+
+/*
+ * Lowers a native kernel's raw global or shared memory load, store or
+ * 32-bit atomic: lw/sw/atom in global space, lds/sts/atoms in shared space,
+ * predicated by the IR predicate and, for writes and atomics, by a padded
+ * group's active mask.
+ */
+static int
+lower_raw(
+	struct gsi1_lowering *lowering,
+	const struct drv_gpu_shader_ir_inst *instruction,
+	uint32_t dst)
+{
+	struct gsi1_extra extra;
+	uint32_t address;
+	uint32_t data;
+	uint32_t compare;
+	uint32_t predicate;
+	uint32_t save;
+	uint32_t sub;
+	uint32_t pred_index;
+	uint32_t constant;
+	int32_t immediate;
+	int shared;
+	int known;
+	int fits;
+	int error;
+
+	/* Raw accesses belong to native compute kernels. */
+	if (lowering->ir->native_abi == 0U || lowering->ir->stage != DRV_GPU_STAGE_COMPUTE) {
+		error = gsi1_refuse(lowering, EINVAL, "a raw access outside a native compute kernel");
+		return error;
+	}
+
+	/* Only global and shared spaces are lowered here; private is refused above. */
+	shared = 0;
+	if (instruction->location == DRV_GPU_IR_SPACE_SHARED)
+		shared = 1;
+	else if (instruction->location != DRV_GPU_IR_SPACE_GLOBAL) {
+		error = gsi1_refuse(lowering, ENOTSUP, "the raw address space is not compiled for GSI1");
+		return error;
+	}
+
+	/* Atomic raw access. */
+	if (instruction->op == DRV_GPU_IR_ATOMIC_RAW) {
+		error = atomic_sub(instruction->immediate, &sub);
+		if (error != 0) {
+			error = gsi1_refuse(lowering, EINVAL, "an atomic operation that is not one of the IR's");
+			return error;
+		}
+		if (shared != 0)
+			sub |= GSI1_ATOM_SHARED;
+
+		/* The 32-bit address and the value operand. */
+		error = gsi1_source(lowering, instruction->src[0], &address);
+		if (error != 0)
+			return error;
+		error = gsi1_source(lowering, instruction->src[2], &data);
+		if (error != 0)
+			return error;
+
+		/* The compare operand of a compare-and-exchange. */
+		compare = 0U;
+		pred_index = 3U;
+		if (instruction->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG) {
+			error = gsi1_source(lowering, instruction->src[3], &compare);
+			if (error != 0)
+				return error;
+			pred_index = 4U;
+		}
+
+		/* The predicate narrows EXEC before any memory access. */
+		save = GSI1_NO_OPERAND;
+		if (instruction->component != 0U) {
+			predicate = instruction->src[pred_index];
+			error = predicate_begin(lowering, predicate, &save);
+			if (error != 0)
+				return error;
+		}
+
+		/*
+		 * In a padded group whose loops contain a barrier, lanes past the
+		 * workgroup keep their shared pre-read so they see a consistent LDS
+		 * value, while global atomics leave EXEC before touching memory so
+		 * surplus lanes never issue global pre-reads.
+		 */
+		if (lowering->padded_active != GSI1_NO_OPERAND) {
+			if (shared != 0 && dst != GSI1_NO_OPERAND && lowering->last_use[instruction->dst] != 0U)
+				gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_CUSTOM0, GSI1_F3_LDS, dst, address, 0, 0U));
+			error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
+			if (error != 0)
+				return error;
+		}
+
+		/* atom/atoms dst, (address), data[, compare]. */
+		kern_memset(&extra, 0, sizeof(extra));
+		extra.sub = sub;
+		gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM0, GSI1_F3_ATOM, dst, address, data, compare, &extra));
+		gsi1_restore_exec(lowering, save);
+		return 0;
+	}
+
+	/* Load or store: a constant shared offset fits in the immediate. */
+	immediate = 0;
+	address = GSI1_ZERO;
+	if (shared != 0) {
+		known = gsi1_value_constant(lowering, instruction->src[0], &constant);
+		fits = 0;
+		if (known != 0)
+			fits = gsi1_immediate_fits((int64_t)(int32_t)constant);
+		if (fits != 0) {
+			immediate = (int32_t)constant;
+		} else {
+			error = gsi1_source(lowering, instruction->src[0], &address);
+			if (error != 0)
+				return error;
+		}
+	} else {
+		error = gsi1_source(lowering, instruction->src[0], &address);
+		if (error != 0)
+			return error;
+	}
+
+	/* The value of a raw store. */
+	data = 0U;
+	if (instruction->op == DRV_GPU_IR_STORE_RAW) {
+		error = gsi1_source(lowering, instruction->src[2], &data);
+		if (error != 0)
+			return error;
+	}
+
+	/* The predicate narrows EXEC, and a padded group's active mask narrows stores. */
+	save = GSI1_NO_OPERAND;
+	if (instruction->component != 0U) {
+		predicate = instruction->src[2];
+		if (instruction->op == DRV_GPU_IR_STORE_RAW)
+			predicate = instruction->src[3];
+		error = predicate_begin(lowering, predicate, &save);
+		if (error != 0)
+			return error;
+	}
+	/*
+	 * A padded group's active mask narrows all raw stores and global raw
+	 * loads so surplus lanes never issue global reads or memory writes;
+	 * shared raw loads remain unmasked.
+	 */
+	if (lowering->padded_active != GSI1_NO_OPERAND &&
+	    (instruction->op == DRV_GPU_IR_STORE_RAW || shared == 0)) {
+		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
+		if (error != 0)
+			return error;
+	}
+
+	/* Emits the 32-bit raw memory access. */
+	if (instruction->op == DRV_GPU_IR_LOAD_RAW) {
+		if (shared != 0)
+			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_CUSTOM0, GSI1_F3_LDS, dst, address, immediate, 0U));
+		else
+			gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, GSI1_LD_PLAIN));
+	} else {
+		if (shared != 0)
+			gsi1_emit(lowering, gsi1_encode_s(GSI1_OP_CUSTOM0, GSI1_F3_STS, address, data, immediate));
+		else
+			gsi1_emit(lowering, gsi1_encode_s(GSI1_OP_STORE, GSI1_F3_SW, address, data, 0));
+	}
+
+	/* EXEC comes back. */
+	gsi1_restore_exec(lowering, save);
+
+	/* Succeeded: the raw access is lowered. */
 	return 0;
 }
 

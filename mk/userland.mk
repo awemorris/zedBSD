@@ -180,6 +180,7 @@ $(BUILD)/packages/noct/.stamp: $(BUILD)/packages/libegl/.stamp $(BUILD)/packages
 
 # Library dependencies
 $(BUILD)/packages/libvulkan/.stamp: $(BUILD)/packages/libwayland/.stamp
+$(BUILD)/packages/libopencl/.stamp: $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/libpng/.stamp: $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/libpdf/.stamp: $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libtruetype/.stamp
 $(BUILD)/packages/libkeiland/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libtruetype/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libcrypto/.stamp
@@ -230,6 +231,7 @@ $(BUILD)/packages/gpudemo/.stamp:       $(BUILD)/packages/libegl/.stamp $(BUILD)
 $(BUILD)/packages/glescompute/.stamp:   $(BUILD)/packages/libegl/.stamp $(BUILD)/packages/libglesv2/.stamp
 $(BUILD)/packages/vkdemo/.stamp:        $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkcompute/.stamp:     $(BUILD)/packages/libvulkan/.stamp
+$(BUILD)/packages/clvadd/.stamp:        $(BUILD)/packages/libopencl/.stamp
 $(BUILD)/packages/vkimage/.stamp:       $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/nv12-cached-probe/.stamp: $(BUILD)/packages/libvulkan/.stamp
 $(BUILD)/packages/vkstage/.stamp:       $(BUILD)/packages/libvulkan/.stamp

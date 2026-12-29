@@ -20,6 +20,7 @@
 
 #include "store.h"
 #include "ops.h"
+#include "privsep.h"
 #include "protocol.h"
 #include "state.h"
 #include "userland/base/libpasskey/crypto.h"
@@ -36,35 +37,46 @@
 #include <unistd.h>
 
 /* The first uid of people; the accounts below it, but root, are not served. */
-#define AC_PEOPLE_UID	1000
+#define AC_PEOPLE_UID		1000
+
+/* Fixed poll entries before clients: listener socket and starting process life pipe. */
+#define AC_STORE_FIXED_POLL	2U
 
 static void set_flags(int descriptor);
 static int peer_uid(int descriptor, uid_t *uid);
 static void accept_client(struct ac_store *store);
-static void close_client(struct ac_connection *connection);
+static void close_client(struct ac_store *store, struct ac_connection *connection);
 static void close_broken(struct ac_store *store);
+static void store_shutdown(struct ac_store *store);
 static void read_client(struct ac_store *store, struct ac_connection *connection);
 static void flush_client(struct ac_connection *connection);
 static void refuse_frame(struct ac_connection *connection);
 
 /*
  * Serves the clients of the listening socket until the process is told to
- * end.  channel leads to the parent of the network workers, users is the
- * directory of the users' files, key the 32 bytes of the machine key, which
- * the caller keeps while the store runs.
+ * end or the starting process's life pipe closes.  channel leads to the parent
+ * of the network workers, users is the directory of the users' files,
+ * parent_life is the read end of the starting process's life pipe (-1: none),
+ * and key the 32 bytes of the machine key, which the caller keeps while the
+ * store runs.
  */
 void
 ac_store_run(
 	int listener,
 	int channel,
 	int users,
+	int parent_life,
 	const unsigned char *key)
 {
 	static struct ac_store store;
 	struct ac_connection *connection;
-	struct pollfd watched[AC_CONNECTIONS_MAX + 1U];
-	size_t owner[AC_CONNECTIONS_MAX + 1U];
+	struct pollfd watched[AC_CONNECTIONS_MAX + AC_JOBS_MAX + AC_STORE_FIXED_POLL];
+	size_t owner[AC_CONNECTIONS_MAX + AC_STORE_FIXED_POLL];
 	struct timespec now;
+	char drained[64];
+	ssize_t got;
+	size_t client_count;
+	size_t job_count;
 	size_t count;
 	size_t i;
 	int timeout;
@@ -77,16 +89,23 @@ ac_store_run(
 	store.users = users;
 	store.key = key;
 	store.lives = NULL;
+	store.jobs = NULL;
+	store.live_generation = 0U;
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++)
 		store.connections[i].descriptor = -1;
 	set_flags(listener);
 	set_flags(channel);
 	(void)fcntl(users, F_SETFD, FD_CLOEXEC);
 
+	/* Keeps the starting process's life pipe non-blocking and closed across exec when present. */
+	if (parent_life >= 0)
+		set_flags(parent_life);
+
 	/* The serials start at random, so that a restart does not repeat them. */
 	error = pk_crypto_random((uint8_t *)&store.serial, sizeof(store.serial));
 	if (error != 0) {
 		syslog(LOG_ERR, "the store has no random bytes");
+		store_shutdown(&store);
 		return;
 	}
 
@@ -97,12 +116,16 @@ ac_store_run(
 		timeout = -1;
 		if (status == 0)
 			timeout = ac_live_expire(&store, &now);
+		timeout = ac_refresh_poll_timeout(&store, timeout);
 
-		/* The listener and every client, those owed answers also for room. */
+		/* The listener, the starting process's pipe, every client, and every running worker job socket. */
 		watched[0].fd = store.listener;
 		watched[0].events = POLLIN;
 		watched[0].revents = 0;
-		count = 1;
+		watched[1].fd = parent_life;
+		watched[1].events = POLLIN;
+		watched[1].revents = 0;
+		count = AC_STORE_FIXED_POLL;
 		for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
 			connection = &store.connections[i];
 			if (connection->descriptor < 0)
@@ -115,17 +138,36 @@ ac_store_run(
 			owner[count] = i;
 			count++;
 		}
+		client_count = count;
+		job_count = ac_refresh_poll_fill(&store, watched + client_count, AC_JOBS_MAX);
+		count += job_count;
 
 		status = poll(watched, (nfds_t)count, timeout);
 		if (status < 0) {
 			if (errno == EINTR)
 				continue;
 			syslog(LOG_ERR, "the store could not wait: %m");
-			return;
+			break;
 		}
 
-		/* The clients first: what they can take, then what they send. */
-		for (i = 1; i < count; i++) {
+		/* The starting process is gone: nothing is ever written to its pipe. */
+		if (watched[1].revents != 0) {
+			got = read(parent_life, drained, sizeof(drained));
+			if (got == 0 ||
+			    (got < 0 &&
+			     errno != EAGAIN &&
+			     errno != EWOULDBLOCK &&
+			     errno != EINTR)) {
+				syslog(LOG_ERR, "the starting process ended: store ending");
+				break;
+			}
+		}
+
+		/* Worker job sockets first so refreshed tokens are ready for waiting clients. */
+		ac_refresh_poll_handle(&store, watched + client_count, job_count);
+
+		/* The clients next: what they can take, then what they send. */
+		for (i = AC_STORE_FIXED_POLL; i < client_count; i++) {
 			connection = &store.connections[owner[i]];
 			if ((watched[i].revents & POLLOUT) != 0 && !connection->broken)
 				flush_client(connection);
@@ -138,6 +180,9 @@ ac_store_run(
 		if (watched[0].revents != 0)
 			accept_client(&store);
 	}
+
+	/* Releases jobs, closes clients and wipes cached secrets before returning. */
+	store_shutdown(&store);
 }
 
 /*
@@ -251,19 +296,6 @@ peer_uid(
 	int descriptor,
 	uid_t *uid)
 {
-#ifdef __linux__
-	struct ucred credentials;
-	socklen_t size;
-	int status;
-
-	/* Linux (the host tests): SO_PEERCRED. */
-	size = sizeof(credentials);
-	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
-	if (status != 0)
-		return errno;
-	*uid = credentials.uid;
-	return 0;
-#else
 	gid_t gid;
 	int status;
 
@@ -274,7 +306,6 @@ peer_uid(
 
 	/* Succeeded: the user. */
 	return 0;
-#endif
 }
 
 /* Takes one new client into a free slot, or closes it at once. */
@@ -346,8 +377,12 @@ accept_client(
 /* Closes a client, forgets its waiting requests and wipes what went to and from it. */
 static void
 close_client(
+	struct ac_store *store,
 	struct ac_connection *connection)
 {
+	/* Detaches waiting requests from any running refresh jobs (jobs keep running). */
+	ac_refresh_drop_connection(store, connection);
+
 	pk_crypto_wipe(connection->input, ACP_FRAME_MAX);
 	free(connection->input);
 	connection->input = NULL;
@@ -376,8 +411,32 @@ close_broken(
 	/* Every client in use. */
 	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
 		if (store->connections[i].descriptor >= 0 && store->connections[i].broken)
-			close_client(&store->connections[i]);
+			close_client(store, &store->connections[i]);
 	}
+}
+
+/* Closes running jobs and clients, drops all user states and wipes store memory. */
+static void
+store_shutdown(
+	struct ac_store *store)
+{
+	size_t i;
+
+	/* Releases running and queued worker jobs first. */
+	ac_refresh_shutdown(store);
+
+	/* Closes every connected client and wipes its buffers. */
+	for (i = 0; i < AC_CONNECTIONS_MAX; i++) {
+		if (store->connections[i].descriptor >= 0)
+			close_client(store, &store->connections[i]);
+	}
+
+	/* Wipes and drops every loaded user state, token and secret. */
+	while (store->lives != NULL)
+		ac_live_drop(store, store->lives->user.uid);
+
+	/* Clears the remaining store fields before returning to the caller. */
+	pk_crypto_wipe(store, sizeof(*store));
 }
 
 /* Receives from a client up to the end of its current frame, and runs a whole one. */

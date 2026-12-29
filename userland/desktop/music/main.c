@@ -141,6 +141,7 @@ static int mu_pixel(int units, unsigned scale);
 static void mu_logical_size(struct mu_window *music);
 static void mu_part_pixels(const struct mu_window *music, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
 static void mu_draw(struct mu_window *music, uint64_t now_us);
+static void mu_pane_finish(struct mu_window *music, uint64_t now_us, int save_all);
 static int mu_wait(const struct mu_window *music, uint64_t now_us);
 
 /*
@@ -181,12 +182,13 @@ main(
 	/* The songs, and the file named. */
 	file_error = mu_library_start(file, &song);
 
-	/* The view's state. */
+	/* The view's state, with any saved albums column width loaded before the first frame. */
 	error = mu_view_init(&music.view);
 	if (error != 0) {
 		mu_log("FAILED operation=view error=%d", error);
 		return 1;
 	}
+	pn_keep_load(&music.view.panes, "music");
 
 	/* Nothing waits to play; a file named that cannot be played says why (ws177-p021). */
 	music.pending = -1;
@@ -269,8 +271,9 @@ main(
 	if (song >= 0)
 		mu_play_song(&music, song, kl_clock_us());
 
-	/* The loop until the window closes. */
+	/* The loop until the window closes, flushing any deferred pane width save on exit. */
 	status = mu_loop(&music, timeout);
+	mu_pane_finish(&music, kl_clock_us(), 1);
 
 	/* Everything goes. */
 	mu_player_release(&music.player);
@@ -467,6 +470,7 @@ mu_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
 	int status;
 	int taken;
 	int wait;
@@ -546,8 +550,16 @@ mu_loop(
 			music->dirty = 1;
 		}
 
-		/* A frame. */
+		/* Advances pane timers (delayed keyboard saves and reset redraws). */
+		pane_flags = pn_tick(&music->view.panes, music->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			music->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			music->lit_changed = 1;
+
+		/* A frame, followed by any completed drag report or due pane save. */
 		mu_draw(music, now);
+		mu_pane_finish(music, now, 0);
 	}
 }
 
@@ -560,6 +572,7 @@ mu_input(
 	struct mu_window *music,
 	const struct kl_window_event *event)
 {
+	unsigned pane_flags;
 	int taken;
 
 	/* Ctrl+Q quits. */
@@ -567,6 +580,15 @@ mu_input(
 		music->view.quit = 1;
 		return;
 	}
+
+	/* Lets the resizable albums divider handle pointer, touch, focus and Escape first. */
+	pane_flags = pn_input(&music->view.panes, music->ui, event, music->scale);
+	if ((pane_flags & PN_WHOLE) != 0U)
+		music->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		music->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
 
 	/*
 	 * A motion of the pointer draws again only when it lights another
@@ -1266,9 +1288,13 @@ mu_draw(
 	struct kl_glass_panel panels[MU_PANELS_MAX];
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
 	struct kl_event event;
+	uint64_t started_us;
+	uint64_t ended_us;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int need;
 	int pace;
 	int status;
@@ -1305,6 +1331,12 @@ mu_draw(
 			part_count = 0;
 	}
 	music->lit_changed = 0;
+
+	/* Records the frame start time and whether the whole window is being drawn. */
+	started_us = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
 
 	/* The view, all of it. */
 	music->dirty = 0;
@@ -1358,16 +1390,57 @@ mu_draw(
 	if (music->present_busy)
 		music->dirty = 1;
 
-	/* The keys no widget took are the view's; it draws again. */
+	/* Reports the completed frame duration for live/guide drag mode selection. */
+	ended_us = kl_clock_us();
+	pn_drawn(&music->view.panes, started_us, ended_us, whole);
+
+	/* The keys no widget took go to the focused pane divider first, then the view. */
 	for (;;) {
 		taken = kl_ui_take(music->ui, &event);
 		if (!taken)
 			break;
 		if (event.kind == KL_EVENT_KEY) {
+			pane_flags = pn_key(&music->view.panes, music->ui, &event, now_us);
+			if ((pane_flags & PN_WHOLE) != 0U)
+				music->dirty = 1;
+			if ((pane_flags & PN_PART) != 0U)
+				music->lit_changed = 1;
+			if ((pane_flags & PN_TOOK) != 0U)
+				continue;
 			mu_view_key(&music->view, event.code, event.modifiers, now_us);
 			music->dirty = 1;
 		}
 	}
+}
+
+/* Logs any completed pane drag report and persists due pane width changes. */
+static void
+mu_pane_finish(
+	struct mu_window *music,
+	uint64_t now_us,
+	int save_all)
+{
+	struct pn_report report;
+	int has_report;
+	int error;
+
+	/* Emits one log line when a pointer or touch drag finished. */
+	has_report = pn_take_report(&music->view.panes, &report);
+	if (has_report) {
+		mu_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+		       report.index,
+		       report.from,
+		       report.to,
+		       report.way,
+		       report.frames,
+		       (unsigned long long)report.longest_us,
+		       (unsigned long long)report.whole_us);
+	}
+
+	/* Writes due width changes (or all pending widths at exit) and logs any write error once. */
+	error = pn_keep_save(&music->view.panes, "music", now_us, save_all);
+	if (error != 0)
+		mu_log("PANE save error=%d", error);
 }
 
 /*
@@ -1382,7 +1455,13 @@ mu_wait(
 	uint64_t now_us)
 {
 	int pace;
+	int pane_wait;
 	int wait;
+
+	/* Wakes at once when a pane reset redraw or delayed settings save is due. */
+	pane_wait = pn_wait(&music->view.panes, now_us);
+	if (pane_wait == 0)
+		return 0;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes). */
 	pace = -1;
@@ -1403,6 +1482,10 @@ mu_wait(
 	wait = mu_view_wait(&music->view, now_us);
 	if (wait < 0 || wait > MU_IDLE_MS)
 		wait = MU_IDLE_MS;
+
+	/* Caps the wait by the next delayed pane width save if sooner. */
+	if (pane_wait > 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* The compositor's answer, waited for at most so long. */
 	if (pace > 0 && pace < wait)

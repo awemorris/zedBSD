@@ -690,6 +690,7 @@
       function DateTimeFormat() {
         var self = new.target ? this : OBJECT_CREATE(DateTimeFormat.prototype);
         WEAK_MAP_SET(DTF_STATE, self, createState(arguments[0], arguments[1], 'any', 'date'));
+        BRAND_PLATFORM(self, 'Intl.DateTimeFormat');
         return self;
       }
       tag(DateTimeFormat, 'Intl.DateTimeFormat');
@@ -1217,6 +1218,7 @@
       function NumberFormat() {
         var self = new.target ? this : OBJECT_CREATE(NumberFormat.prototype);
         WEAK_MAP_SET(NF_STATE, self, createNumberState(arguments[0], arguments[1], NUMBER_WHO, false));
+        BRAND_PLATFORM(self, 'Intl.NumberFormat');
         return self;
       }
       tag(NumberFormat, 'Intl.NumberFormat');
@@ -1312,6 +1314,7 @@
       function PluralRules() {
         if (!new.target) throw new TypeError("Constructor Intl.PluralRules requires 'new'");
         WEAK_MAP_SET(PR_STATE, this, createNumberState(arguments[0], arguments[1], PLURAL_WHO, true));
+        BRAND_PLATFORM(this, 'Intl.PluralRules');
         return this;
       }
       tag(PluralRules, 'Intl.PluralRules');
@@ -1381,6 +1384,7 @@
           numeric: numeric,
           numbers: createNumberState(resolved.base, undefined, RTF_WHO, false)
         });
+        BRAND_PLATFORM(this, 'Intl.RelativeTimeFormat');
         return this;
       }
       tag(RelativeTimeFormat, 'Intl.RelativeTimeFormat');
@@ -1427,6 +1431,7 @@
           if (!(this instanceof C)) return new C(l, o);
           hidden(this, '_l', resolveLocale(canonicalizeLocaleList(l), []).base);
           hidden(this, '_o', o || {});
+          BRAND_PLATFORM(this, 'Intl.' + name);
         };
         OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
         Object.keys(methods).forEach(function (k) { hidden(C.prototype, k, methods[k]); });

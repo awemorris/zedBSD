@@ -55,7 +55,7 @@ static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
-static int window_message_takes_buffer(struct vm_realm *realm, vm_value list, int *takes);
+static int window_message_needs_copy(struct vm_realm *realm, vm_value value, vm_value list, int *needs);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, vm_value list, vm_value *ports);
 static int window_message_write(struct vm_realm *realm, struct bind_window *sender, vm_value value, vm_value list, struct bind_tape *tape, int *kept);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2977,6 +2977,25 @@ bind_window_of_object(
 }
 
 /*
+ * Reports whether an object is a Window global object, whether its document
+ * is still live or detached; nothing of the page runs.
+ */
+int
+bind_window_is_global(
+	const struct vm_object *object)
+{
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
+
+	/* Only Window globals carry the window named-access operations. */
+	if (object->native_operations != &window_named_native)
+		return 0;
+
+	/* Succeeded: the object is a Window global. */
+	return 1;
+}
+
+/*
  * Reports the window a realm is the global object of.
  */
 struct bind_window *
@@ -4242,58 +4261,57 @@ window_message_transfer(
 }
 
 /*
- * Tells whether a message to a window of the sender's own origin has to be copied for its transfer list: one that takes
- * an ArrayBuffer away from the sender does (the receiver's has the bytes), and so does a list that is no array, which
- * only the writer reads.
+ * Tells whether a message to a window of the sender's own origin has to be written and read back.  Only a primitive
+ * other than a symbol, sent with no transfer list or an empty array, is the same in both windows and goes as it is.
  */
 static int
-window_message_takes_buffer(
+window_message_needs_copy(
 	struct vm_realm *realm,
+	vm_value value,
 	vm_value list,
-	int *takes)
+	int *needs)
 {
-	vm_value item;
 	vm_value length;
-	uint32_t index;
-	int is_object;
 	size_t mark;
+	int is_object;
+	int is_symbol;
 	int status;
 
-	/* No list takes nothing. */
-	*takes = 0;
-	is_object = vm_value_is_object(list);
-	if (!is_object)
+	/* An object is copied, and a symbol is the writer's to refuse. */
+	*needs = 1;
+	is_object = vm_value_is_object(value);
+	is_symbol = 0;
+	if (vm_value_is_cell(value))
+		is_symbol = vm_value_as_cell(value)->type == &vm_symbol_type;
+	if (is_object || is_symbol)
 		return 0;
 
-	/* What is no array is the writer's to read. */
-	if (vm_object_of(list)->kind != VM_KIND_ARRAY) {
-		*takes = 1;
+	/* A primitive with no list goes as it is; what is no array is the writer's to read. */
+	if (list == VM_VALUE_UNDEFINED || list == VM_VALUE_NULL) {
+		*needs = 0;
 		return 0;
 	}
+	is_object = vm_value_is_object(list);
+	if (!is_object || vm_object_of(list)->kind != VM_KIND_ARRAY)
+		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &list);
-	vm_pin_local(realm->heap, &item);
 	vm_pin_local(realm->heap, &length);
 
-	/* An array's items, until an ArrayBuffer of any window's. */
+	/* An array's length is a number of its own; an empty array transfers nothing. */
 	status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length);
-	for (index = 0; status == 0 && !*takes && (double)index < vm_value_as_number(length); index++) {
-		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
-		if (status == 0 && vm_value_is_object(item))
-			*takes = vm_object_of(item)->kind == VM_KIND_ARRAY_BUFFER;
-	}
-
-	/* Succeeded, or what a getter of the array threw. */
+	if (status == 0 && vm_value_as_number(length) == 0.0)
+		*needs = 0;
 	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
- * Makes the array of the objects a postMessage call transfers to a window of the sender's own origin.  The objects are
- * kept as they are (a transferred port stays usable in both windows); an empty array when there are none.  The list is
- * read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver must
- * not get an object of the sender's realm).
+ * Makes the array of the ports a postMessage call transfers to a window of the sender's own origin, when the message
+ * goes as it is.  The ports are kept as they are (usable in both windows); an empty array when there are none.  The list
+ * is read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver
+ * must not get an object of the sender's realm).
  */
 static int
 window_message_ports(
@@ -4304,6 +4322,7 @@ window_message_ports(
 {
 	vm_value items[16];
 	vm_value item;
+	vm_value kind;
 	vm_value length_value;
 	double length;
 	size_t used;
@@ -4334,7 +4353,13 @@ window_message_ports(
 			status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
-			items[used++] = item;
+
+			/* What else the list transfers is no part of the event's ports. */
+			status = bind_port_kind(realm, VM_VALUE_UNDEFINED, &item, 1U, &kind);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
+			if (kind != vm_value_int32(0))
+				items[used++] = item;
 		}
 	}
 	status = js_builtin_array(home, used != 0 ? items : NULL, used, ports);
@@ -4423,9 +4448,9 @@ window_post_message(
 
 /*
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
- * target's, the options and the ports are read in the realm given (the one whose script asked).  Unless the sender,
- * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap;
- * so they are when the message takes an ArrayBuffer away from the sender, unless it holds what the copy cannot carry.
+ * target's, the options and the ports are read in the realm given (the one whose script asked).  The value and the
+ * ports are copied into the target's realm.  Between windows of one origin a primitive that transfers nothing goes as
+ * it is, and so does a message that holds what the copy cannot carry.
  */
 int
 bind_window_post(
@@ -4522,10 +4547,10 @@ bind_window_post(
 	}
 
 	/*
-	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, or when an
-	 * ArrayBuffer is transferred, the target gets a copy made of its own objects.  A value that cannot be cloned throws
-	 * whatever the target origin is, and the ports and buffers of the transfer list leave the sender before the origin is
-	 * judged.  Between windows of one origin a message the copy cannot carry goes as it is.
+	 * The target gets a copy made of its own objects, but for a primitive with nothing to transfer between windows of one
+	 * origin.  A value that cannot be cloned throws whatever the target origin is, and the ports and buffers of the
+	 * transfer list leave the sender before the origin is judged.  Between windows of one origin a message the copy
+	 * cannot carry goes as it is.
 	 */
 	message = js_argument(args, count, 0);
 	message_ports = VM_VALUE_UNDEFINED;
@@ -4536,7 +4561,7 @@ bind_window_post(
 	may_keep = 0;
 	kept = 0;
 	if (!copied) {
-		status = window_message_takes_buffer(realm, list, &copied);
+		status = window_message_needs_copy(realm, message, list, &copied);
 		if (status != 0)
 			goto cleanup;
 		may_keep = copied;

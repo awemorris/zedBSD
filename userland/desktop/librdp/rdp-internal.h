@@ -13,6 +13,9 @@
 #define LIBRDP_RDP_INTERNAL_H
 
 #include "rdp.h"
+#include "ntlm.h"
+#include "credssp-wire.h"
+#include "credssp-client.h"
 
 #define UNUSED_PARAMETER(x)	((void)(x))
 
@@ -150,6 +153,8 @@ struct rdp_mcs_connect_info {
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
 	int has_drdynvc;
+	int has_client_requested_protocols;
+	uint32_t client_requested_protocols;
 };
 
 /*
@@ -223,6 +228,8 @@ enum rdp_client_state {
 	RDP_CLI_INIT = 0,
 	RDP_CLI_WAIT_X224_CC,
 	RDP_CLI_WAIT_TLS,
+	RDP_CLI_NLA,
+	RDP_CLI_NLA_RESULT,
 	RDP_CLI_WAIT_MCS_CONNECT_RSP,
 	RDP_CLI_WAIT_ATTACH_CONFIRM,
 	RDP_CLI_WAIT_JOIN_IO,
@@ -257,13 +264,9 @@ enum rdp_server_state {
 	RDP_SRV_DISCONNECTED
 };
 
-/* RC4 stream cipher state and CredSSP/NTLM session state (credssp.c). */
-struct rdp_rc4 {
-	uint8_t s[256];
-	uint8_t i;
-	uint8_t j;
-};
-
+/*
+ * Per-connection CredSSP/NTLM server state machine context (credssp.c).
+ */
 struct rdp_credssp {
 	uint32_t version;
 	uint32_t ntlm_flags;
@@ -271,18 +274,13 @@ struct rdp_credssp {
 	uint8_t server_challenge[8];
 	uint8_t client_nonce[32];
 	int has_client_nonce;
-	uint8_t cli_sign_key[16];
-	uint8_t srv_sign_key[16];
-	struct rdp_rc4 seal_rx;
-	struct rdp_rc4 seal_tx;
-	uint32_t rx_seq;
-	uint32_t tx_seq;
+	struct rdp_buf neg_msg;
+	struct rdp_buf chal_msg;
+	struct rdp_ntlm_seal seal_rx;
+	struct rdp_ntlm_seal seal_tx;
 	int keys_ready;
 };
 
-int rdp_credssp_pdu_len(const uint8_t *data, size_t len, size_t *out_pdu_len);
-int rdp_credssp_extract_pubkey(const uint8_t *cert_der, size_t cert_len,
-			       const uint8_t **out_pk, size_t *out_pk_len);
 int rdp_credssp_handle_pdu(
 	struct rdp_credssp *cs, enum rdp_server_state *state,
 	const uint8_t *pdu, size_t pdu_len,
@@ -295,8 +293,10 @@ int rdp_credssp_handle_pdu(
 int rdp_credssp_send_error(struct rdp_credssp *cs, uint32_t ntstatus,
 			   int (*send_raw_cb)(void *, const struct rdp_buf *),
 			   void *cb_user);
+void rdp_credssp_wipe(struct rdp_credssp *cs);
 
 /* Buffer and wire reader/writer helpers (tpkt.c). */
+int rdp_dimensions_valid(uint32_t width, uint32_t height);
 /* The strings of the protocol are UTF-16LE; the library's callers use UTF-8. */
 int rdp_utf8_to_utf16le(struct rdp_buf *out, const char *utf8);
 int rdp_utf16le_to_utf8(const uint8_t *data, size_t len, char *out, size_t out_size);
@@ -337,11 +337,13 @@ int rdp_x224_decode(const uint8_t *tpdu, size_t tpdu_len,
 
 /* MCS T.125 and GCC codec (mcs.c). */
 int rdp_mcs_encode_connect_initial(struct rdp_buf *out, uint32_t width,
-				   uint32_t height, int want_drdynvc);
+				   uint32_t height, int want_drdynvc,
+				   uint32_t selected_protocol);
 int rdp_mcs_decode_connect_initial(const uint8_t *data, size_t len,
 				   struct rdp_mcs_connect_info *info);
 int rdp_mcs_encode_connect_response(struct rdp_buf *out,
-				    uint16_t channel_count);
+				    uint16_t channel_count,
+				    uint32_t client_requested_protocols);
 int rdp_mcs_decode_connect_response(const uint8_t *data, size_t len,
 				    struct rdp_mcs_connect_info *info);
 int rdp_mcs_encode_erect_domain(struct rdp_buf *out);

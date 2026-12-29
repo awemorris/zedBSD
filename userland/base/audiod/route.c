@@ -235,6 +235,7 @@ static void route_broken(struct route_endpoint *endpoint);
 static void route_volume_gain(const struct route_endpoint *endpoint, float gain[2]);
 static void route_ring_fade(struct route_endpoint *endpoint, uint64_t position, size_t frames, int rising);
 static void route_call_hold(void);
+static void route_mix_floats(const int64_t *mix, float *stereo, uint32_t frames);
 
 /*
  * Starts the endpoints and routes: device:out and device:in when the kernel
@@ -392,6 +393,10 @@ audiod_route_tick(
 	struct route_endpoint *endpoint;
 	int64_t limit_ns;
 	unsigned desired;
+
+	/* Expires the media grace timer even when no daemon endpoint holds the media output. */
+	if (route_media_last_ns != 0)
+		(void)route_media_in_use(now_ns);
 
 	/* Each daemon's endpoint. */
 	for (endpoint = route_endpoints; endpoint != NULL; endpoint = endpoint->next) {
@@ -2145,10 +2150,6 @@ audiod_flow_playback(
 	if (frames > ROUTE_PERIOD_MAX)
 		return;
 
-	/* The mix as floats. */
-	for (index = 0U; index < frames * 2U; index++)
-		stereo[index] = (float)((double)mix[index] / ROUTE_MIX_SCALE);
-
 	/* A call: the far voice to the user's output, the user's voice from a daemon's source to the far side. */
 	flowing = route_flowing();
 	if (flowing) {
@@ -2164,6 +2165,7 @@ audiod_flow_playback(
 				mix[index] += (int64_t)((double)voice[index] * ROUTE_MIX_SCALE);
 		} else {
 			/* On a headset: the voice with the mix under it, the device silent. */
+			route_mix_floats(mix, stereo, frames);
 			for (index = 0U; index < frames * 2U; index++) {
 				voice[index] += stereo[index];
 				mix[index] = 0;
@@ -2187,6 +2189,9 @@ audiod_flow_playback(
 	output = route_find(route_media.output);
 	if (output == NULL || output->owner == NULL)
 		return;
+
+	/* Converts the mixed period to floats for the daemon sink and silences the device mix. */
+	route_mix_floats(mix, stereo, frames);
 	for (index = 0U; index < frames * 2U; index++)
 		mix[index] = 0;
 	(void)route_write_sink(output, stereo, frames);
@@ -2807,4 +2812,18 @@ route_call_hold(
 	if (!speaker && route_media.lost)
 		reason = AUDIOD_REASON_OUTPUT_LOST;
 	route_held_changed(speaker || route_media.lost, reason);
+}
+
+/* Converts a stereo mixed period from the integer mix scale to floats. */
+static void
+route_mix_floats(
+	const int64_t *mix,
+	float *stereo,
+	uint32_t frames)
+{
+	uint32_t index;
+
+	/* Scales each stereo sample into normalized floating-point range. */
+	for (index = 0U; index < frames * 2U; index++)
+		stereo[index] = (float)((double)mix[index] / ROUTE_MIX_SCALE);
 }

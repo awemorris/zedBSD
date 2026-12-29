@@ -34,6 +34,9 @@
 
 #include "../../compiler/spirv.h"
 
+/* The smallest shared local memory allocation a workgroup takes, in bytes (1 KiB). */
+#define XE_PIPELINE_SHARED_UNIT		1024U
+
 static int xe_pipeline_compile_stage(struct xe_vk_session *session, const struct xe_gfx_shader *shader, enum drv_gpu_shader_stage stage, const struct xe_shader_binary *producer, uint32_t features, uint32_t view, uint32_t *reads_view, struct xe_shader_binary **result);
 static int xe_pipeline_prepare_view(struct xe_vk_session *session, struct xe_gfx_pipeline *pipeline, uint32_t view, uint32_t *reads_view);
 static uint32_t xe_pipeline_first_view(uint32_t view_mask);
@@ -344,6 +347,7 @@ xe_pipeline_compile_stage(
 	struct xe_shader_binary **result)
 {
 	struct drv_gpu_shader_ir *ir;
+	struct drv_gpu_shader_shared_memory shared;
 	struct drv_gpu_compile_diagnostic diagnostic;
 	const char *reason;
 	int error;
@@ -405,6 +409,19 @@ xe_pipeline_compile_stage(
 	/* gl_ViewIndex reads the view the kernel is compiled for (0 outside a multiview subpass). */
 	*reads_view = ir->uses_view_index;
 	drv_gpu_shader_ir_bind_view(ir, view);
+
+	/* Prepares a compute shader's shared memory so unwritten words read as zero and offsets wrap inside it. */
+	shared.unit = XE_PIPELINE_SHARED_UNIT;
+	shared.power_of_two = 1U;
+	shared.contain = 1U;
+	error = drv_gpu_shader_ir_clear_shared(ir, &shared);
+	if (error != 0) {
+		kern_logf("xe: vk: %s shader refused while preparing shared memory: error %d\n",
+			  xe_pipeline_stage_name(stage),
+			  error);
+		drv_gpu_shader_ir_free(ir);
+		return error;
+	}
 
 	/* Compiles the IR for the device's instruction set, after the producer when there is one; the IR is freed either way. */
 	error = drv_xe_shader_compile_for(session->vk->shader_target, ir, producer, result);

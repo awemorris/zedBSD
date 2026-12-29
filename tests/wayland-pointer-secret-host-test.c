@@ -28,10 +28,10 @@
 #undef apply_report
 #include "userland/desktop/wayland/cursor-thread.c"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 /* Where the faked on-screen keyboard begins: the lower part of the screen. */
@@ -43,8 +43,10 @@ static struct kwl_server test_server;
 /* Whether the focused surface has an enabled text input. */
 static int test_enabled = 1;
 
-/* The log taken instead of the standard output. */
-static FILE *test_log;
+/* The pipe and buffer holding what the compositor wrote to stdout. */
+static int test_log_fd = -1;
+static char test_log_buf[65536];
+static size_t test_log_len;
 
 /* The checks done and failed. */
 static unsigned test_checks;
@@ -107,15 +109,33 @@ check(
 	}
 }
 
+/* Drains everything written to stdout into the in-memory log buffer. */
+static void
+log_drain(void)
+{
+	ssize_t got;
+
+	fflush(stdout);
+
+	/* Reads all buffered output without blocking. */
+	for (;;) {
+		if (test_log_len + 1U >= sizeof(test_log_buf))
+			break;
+		got = read(test_log_fd, test_log_buf + test_log_len, sizeof(test_log_buf) - 1U - test_log_len);
+		if (got <= 0)
+			break;
+		test_log_len += (size_t)got;
+	}
+	test_log_buf[test_log_len] = '\0';
+}
+
 /* The bytes written to the log so far. */
 static long
 log_size(void)
 {
-	struct stat status;
-
-	fflush(stdout);
-	fstat(fileno(test_log), &status);
-	return (long)status.st_size;
+	/* Collects any newly flushed stdout lines first. */
+	log_drain();
+	return (long)test_log_len;
 }
 
 /* The log since an offset, as a string. */
@@ -123,15 +143,11 @@ static const char *
 log_since(
 	long since)
 {
-	static char buffer[65536];
-	ssize_t got;
-
-	fflush(stdout);
-	got = pread(fileno(test_log), buffer, sizeof(buffer) - 1U, (off_t)since);
-	if (got < 0)
-		got = 0;
-	buffer[got] = '\0';
-	return buffer;
+	/* Collects any newly flushed stdout lines first. */
+	log_drain();
+	if (since < 0 || (size_t)since > test_log_len)
+		return "";
+	return test_log_buf + since;
 }
 
 /* A mouse's motion to a place on an output, as the input thread hands it over. */
@@ -156,6 +172,7 @@ move(
 static void
 case_mouse(void)
 {
+	const char *log;
 	long before;
 	int hidden;
 
@@ -173,17 +190,35 @@ case_mouse(void)
 	move(1U, 120, 100);
 	hidden = kwl_pointer_hidden(&test_server);
 	check(hidden == 0, "the place after a move is said");
-	check(strstr(log_since(before), "KWL POINTER output=1") != NULL, "an ordinary crossing is said");
+	log = log_since(before);
+	check(strstr(log, "KWL POINTER output=1 x=120 y=100") != NULL, "an ordinary crossing is said with its place");
 
-	/* On a key of the keyboard with no text input to say what it types into. */
-	move(0U, 200, TEST_KEYS_TOP + 10);
+	/* Crossing onto an on-screen keyboard key while nothing tells the field leaves out the place. */
 	test_enabled = 0;
+	before = log_size();
+	move(0U, 200, TEST_KEYS_TOP + 10);
+	log = log_since(before);
+	check(strstr(log, "KWL POINTER output=0") != NULL && strstr(log, "x=") == NULL, "a crossing onto a key hides the place while nothing tells the field");
 	hidden = kwl_pointer_hidden(&test_server);
 	check(hidden == 1, "a place on a key is unsaid while nothing tells the field");
+
+	/* Crossing onto a key in an ordinary field still hides the place unless KL_LOG_TEXT=1. */
 	test_enabled = 1;
+	move(1U, 120, 100);
+	before = log_size();
+	move(0U, 200, TEST_KEYS_TOP + 10);
+	log = log_since(before);
+	check(strstr(log, "KWL POINTER output=0") != NULL && strstr(log, "x=") == NULL, "a crossing onto a key hides the place while typed texts are not asked for");
 	hidden = kwl_pointer_hidden(&test_server);
 	check(hidden == 1, "a place on a key is unsaid while the typed texts are not asked for");
+
+	/* With KL_LOG_TEXT=1 in an ordinary field, crossing onto a key logs its place. */
 	(void)setenv("KL_LOG_TEXT", "1", 1);
+	move(1U, 120, 100);
+	before = log_size();
+	move(0U, 200, TEST_KEYS_TOP + 10);
+	log = log_since(before);
+	check(strstr(log, "KWL POINTER output=0 x=200 y=510") != NULL, "a crossing onto a key says the place in an ordinary field when typed texts are asked for");
 	hidden = kwl_pointer_hidden(&test_server);
 	check(hidden == 0, "a place on a key is said in an ordinary field when they are");
 	(void)unsetenv("KL_LOG_TEXT");
@@ -322,12 +357,21 @@ case_cursor_thread(void)
 int
 main(void)
 {
-	/* The log goes to a file whose size is watched. */
-	test_log = tmpfile();
-	if (test_log == NULL || dup2(fileno(test_log), STDOUT_FILENO) < 0) {
+	int pipes[2];
+	int flags;
+
+	/* Captures stdout through a non-blocking pipe without touching /tmp. */
+	if (pipe(pipes) != 0) {
 		fprintf(stderr, "cannot take the log\n");
 		return 1;
 	}
+	flags = fcntl(pipes[0], F_GETFL, 0);
+	if (flags < 0 || fcntl(pipes[0], F_SETFL, flags | O_NONBLOCK) < 0 || dup2(pipes[1], STDOUT_FILENO) < 0) {
+		fprintf(stderr, "cannot take the log\n");
+		return 1;
+	}
+	close(pipes[1]);
+	test_log_fd = pipes[0];
 	test_server.width = 1280U;
 	test_server.height = 800U;
 

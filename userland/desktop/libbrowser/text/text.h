@@ -365,9 +365,12 @@ struct text_chain {
  * faces lack come from the Japanese fallback before the general one (the
  * text's language is Japanese: its kanji take the Japanese forms), the
  * width of the outline its glyphs are drawn as in place of their ink (in
- * 1/256 pixels; 0: the ink), and the default face the style chose (the
+ * 1/256 pixels; 0: the ink), the default face the style chose (the
  * sans or the monospaced face, text_select_font), which draws what no
- * member of the composite draws (yet) when the face is a member's.
+ * member of the composite draws (yet) when the face is a member's, and
+ * letter (the extra spacing after each grapheme cluster of a form control's
+ * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
+ * cache).
  */
 struct text_font {
 	int face;
@@ -378,6 +381,7 @@ struct text_font {
 	int japanese;
 	unsigned stroke;
 	int default_face;
+	int letter;
 };
 
 /*

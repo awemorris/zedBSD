@@ -82,7 +82,8 @@ static const struct japanese_key typed_extended_keys[] = {
 	{ "Delete", 111U, 0x53U, 0x4CU, 111U },
 	{ "Right Ctrl", 97U, 0x1DU, 0xE4U, 97U },
 	{ "Right Alt", 100U, 0x38U, 0xE6U, 100U },
-	{ "Keypad Enter", 96U, 0x1CU, 0x58U, 96U }
+	{ "Keypad Enter", 96U, 0x1CU, 0x58U, 96U },
+	{ "Menu", 127U, 0x5DU, 0x65U, 127U }
 };
 
 /* The HID usages of the scancodes 0x00 to 0x58, as they were. */
@@ -112,7 +113,7 @@ static const struct {
 	{ 0x49U, 0x4BU, 104U }, { 0x4BU, 0x50U, 105U }, { 0x4DU, 0x4FU, 106U },
 	{ 0x4FU, 0x4DU, 107U }, { 0x50U, 0x51U, 108U }, { 0x51U, 0x4EU, 109U },
 	{ 0x52U, 0x49U, 110U }, { 0x53U, 0x4CU, 111U }, { 0x5BU, 0xE3U, 125U },
-	{ 0x5CU, 0xE7U, 126U }
+	{ 0x5CU, 0xE7U, 126U }, { 0x5DU, 0x65U, 127U }
 };
 
 #define COUNT(table)	(sizeof(table) / sizeof((table)[0]))
@@ -415,6 +416,14 @@ kl_mutex_unlock(
 /* Stands in for waking a worker. */
 void
 kl_socket_waker_ring(
+	struct kl_socket_waker *waker)
+{
+	(void)waker;
+}
+
+/* Stands in for closing a worker's waker. */
+void
+kl_socket_waker_close(
 	struct kl_socket_waker *waker)
 {
 	(void)waker;

@@ -33,9 +33,9 @@
   },
   {
    "id": "khronos-headers",
-   "name": "Khronos headers (EGL, GLES, Vulkan) in /usr/include",
+   "name": "Khronos headers (EGL, GLES) in /usr/include",
    "when": "always",
-   "license": "Apache-2.0 OR MIT (per header)",
+   "license": "MIT AND Apache-2.0 (per header)",
    "upstream": "Khronos Group",
    "version": "",
    "notices": [],
@@ -43,10 +43,22 @@
     "include/libc/EGL/",
     "include/libc/GLES2/",
     "include/libc/GLES3/",
-    "include/libc/vulkan/",
     "include/libc/KHR/"
    ],
    "note": "Each header carries its own license text, which travels with it into the development root filesystem."
+  },
+  {
+   "id": "vulkan-headers",
+   "name": "Vulkan API headers in /usr/include/vulkan",
+   "when": "always",
+   "license": "MIT",
+   "upstream": "Khronos Group",
+   "version": "",
+   "notices": [],
+   "paths": [
+    "include/libc/vulkan/"
+   ],
+   "note": "Public API declarations generated from the Khronos XML registries (vk.xml and video.xml), taken under the MIT option. The MIT license text travels with the headers as /usr/include/vulkan/LICENSE-API."
   },
   {
    "id": "browser-data",

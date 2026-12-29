@@ -54,6 +54,7 @@
 #include "view/authenticate.h"
 #include "view/clipboard.h"
 #include "view/front.h"
+#include "view/opener.h"
 #include "view/remote.h"
 #include "view/frames.h"
 #include "view/stats.h"
@@ -635,6 +636,8 @@ struct browser_view {
 	 * it waits.  pending_path stays the load's until it is shown.
 	 */
 	struct page *finishing;
+	/* The page published to the window registry and not yet shown (NULL: none); only compared by address. */
+	struct page *opener_page;
 	char *finishing_url;
 	/* Whether the document that arrived last came with no-store, the sandboxing flags its headers set, and the pages kept for Back and Forward, the oldest first. */
 	int arrived_no_store;
@@ -832,6 +835,8 @@ static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
+static void view_opener_publish(struct browser_view *view, struct page *page);
+static void view_opener_shown(struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -7351,6 +7356,53 @@ view_front_of(
 	return view->front;
 }
 
+/*
+ * Reports the instance a view belongs to.
+ */
+struct browser_instance *
+view_instance_of(
+	const struct browser_view *view)
+{
+	/* The instance given at creation, or the process's default instance. */
+	return view->instance;
+}
+
+/*
+ * Reports to the window registry when a published page disappeared before
+ * being shown.
+ *
+ * A page still being parsed or waiting for style sheets stays published; any
+ * other address is gone, so the registry drops its queued posts and either
+ * resumes delivery to the previous shown page or reverts LIVE to OPENING.
+ */
+void
+view_opener_settle(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+	int page_left;
+
+	/* Only own-thread views join the registry. */
+	if (view->front == NULL)
+		return;
+
+	/* Nothing published is waiting to be shown. */
+	if (view->opener_page == NULL)
+		return;
+
+	/* The published page is still parsing or waiting for sheets (pointer compared only). */
+	if (view->opener_page == view->parsing || view->opener_page == view->finishing)
+		return;
+
+	/* Clears the remembered address and notifies the registry. */
+	view->opener_page = NULL;
+	page_left = 0;
+	if (view->page != NULL)
+		page_left = 1;
+	frames = view_front_frames(view->front);
+	opener_lost(view->instance->openers, frames, page_left);
+}
+
 /* Reports a view's loader (NULL when it reads every page at once); it lives as long as the view. */
 struct net_loader *
 view_loader(
@@ -7946,6 +7998,7 @@ view_open_page(
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
+	view_opener_publish(view, loaded);
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
@@ -8618,6 +8671,7 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
 	view->press_frame = 0;
@@ -9397,6 +9451,41 @@ view_navigation_timing(
 	    view_navigation_type(view->pending_step, view->pending_revalidate));
 }
 
+/* Publishes a new page to the window registry before its first script runs. */
+static void
+view_opener_publish(
+	struct browser_view *view,
+	struct page *page)
+{
+	struct view_frames *frames;
+
+	/* Only own-thread views join the registry. */
+	if (view->front == NULL)
+		return;
+
+	/* Remembers the page address until it is shown or settles as lost. */
+	view->opener_page = page;
+	frames = view_front_frames(view->front);
+	opener_publish(view->instance->openers, frames);
+}
+
+/* Marks the published page as shown in the window registry so delivery resumes. */
+static void
+view_opener_shown(
+	struct browser_view *view)
+{
+	struct view_frames *frames;
+
+	/* Only own-thread views join the registry. */
+	if (view->front == NULL)
+		return;
+
+	/* Clears the pending address and resumes delivery on this window's row. */
+	view->opener_page = NULL;
+	frames = view_front_frames(view->front);
+	opener_shown(view->instance->openers, frames);
+}
+
 /*
  * Makes the document that arrived the page shown, in a new page at its
  * final URL; a page that could not be made is reported and the page shown
@@ -9464,6 +9553,7 @@ view_commit_document(
 	/* The document, at its final URL: a PDF's viewer, or the parse (an HTML one waits for its style sheets without blocking). */
 	finish = 0;
 	if (error == 0) {
+		view_opener_publish(view, page);
 		if (pdf != NULL)
 			error = page_load_pdf(page, pdf, url);
 		else
@@ -9685,6 +9775,8 @@ view_restore(
 	page_text_mode(kept.page, view->text_mode);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+	view_opener_publish(view, kept.page);
+	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
 	view->press_button = -1;
 	view->press_frame = 0;
@@ -10072,8 +10164,10 @@ view_prefetch_page(
 			view_navigation_timing(view, page, url, mime, mime_length, length);
 		if (error == 0)
 			error = page_set_referrer(page, view->pending_referrer, view->pending_referrer_policy, url);
-		if (error == 0)
+		if (error == 0) {
+			view_opener_publish(view, page);
 			error = page_load_start(page, bytes, length, url, mime, mime_length, &pieces);
+		}
 		if (error != 0)
 			page_destroy(page);
 	}
@@ -11618,6 +11712,98 @@ view_clipboard_spot(
 	view_pointer_at(view, x, y, 0, 0U, &pointer);
 	*page_x = pointer.x;
 	*page_y = pointer.y;
+}
+
+/*
+ * Hands forms copied or cut in a frame of another agent to the view's clipboard.
+ *
+ * Called on the page's own thread when an upward clipboard write is delivered.
+ */
+int
+view_remote_clipboard_write(
+	struct browser_view *view,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	uint64_t id;
+	int error;
+
+	/* Only a frame of the page currently shown may write to the clipboard. */
+	if (page != view->page)
+		return EPERM;
+
+	/* Forwards the forms to the program as a person-initiated write. */
+	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, PAGE_CLIPBOARD_PERSON, NULL, data, &id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the write was handed to the program. */
+	return 0;
+}
+
+/*
+ * Starts a clipboard read on behalf of a frame of another agent.
+ *
+ * Called on the page's own thread when an upward clipboard read is delivered.
+ */
+int
+view_remote_clipboard_read(
+	struct browser_view *view,
+	struct page *page,
+	uint64_t frame,
+	uint64_t serial,
+	int wanted,
+	int64_t due_us)
+{
+	int error;
+
+	/* Cancels immediately when the frame no longer belongs to the page shown. */
+	if (page != view->page) {
+		(void)view_clipboard_frame_reply(view, frame, serial, ECANCELED, NULL);
+		return 0;
+	}
+
+	/* Submits the read through the view's clipboard without blocking main-page input. */
+	error = view_clipboard_frame_read(&view->clipboard, view, &view->callbacks, frame, serial, wanted, due_us);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the read was started or immediately answered. */
+	return 0;
+}
+
+/*
+ * Delivers a clipboard read answer back down to a frame of another agent.
+ *
+ * Called on the page's own thread from view_clipboard_answer, expire, or read refusal.
+ */
+int
+view_clipboard_frame_reply(
+	struct browser_view *view,
+	uint64_t frame,
+	uint64_t serial,
+	int error,
+	const struct bind_clipboard_data *data)
+{
+	struct view_frames *frames;
+	int status;
+
+	/* A view without remote frames has no frame to notify. */
+	if (view->front == NULL)
+		return ENOENT;
+
+	/* Resolves the view's frames controller. */
+	frames = view_front_frames(view->front);
+	if (frames == NULL)
+		return ENOENT;
+
+	/* Queues the clipboard answer into the frame's inbox. */
+	status = view_remotes_clipboard_answer(view_frames_remotes(frames), frame, serial, error, data);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer is queued for the frame. */
+	return 0;
 }
 
 /* Puts the forms a page copies on the program's clipboard (page_clipboard_host). */
@@ -13543,6 +13729,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_radio_key(view->page, key, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* A focused media element with controls takes Space and horizontal arrows for playback and seeking. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_media_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

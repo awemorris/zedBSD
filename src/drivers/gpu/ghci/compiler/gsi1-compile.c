@@ -129,6 +129,7 @@ static int compile_parsed(const struct drv_gpu_shader_ir *parsed, const struct g
 static int compile_sunk(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic);
 static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gsi1_options *options, int spill, struct ghci_gsi1_program **program, struct ghci_gsi1_diagnostic *diagnostic, int *short_of_registers);
 static int prepare(struct gsi1_lowering *lowering);
+static int native_uses_shared(const struct drv_gpu_shader_ir *ir);
 static int group_is_padded(const struct gsi1_lowering *lowering);
 static int barrier_in_loop(const struct drv_gpu_shader_ir *ir);
 static int padded_in_loops(const struct gsi1_lowering *lowering);
@@ -581,6 +582,28 @@ gsi1_ir_sources(
 		if (instruction->component != 0U)
 			count = 3U;
 		break;
+	case DRV_GPU_IR_LOAD_RAW:
+		/* The address pair, and the predicate of a guarded load. */
+		if (instruction->component > 1U)
+			return -1;
+		count = 2U + instruction->component;
+		break;
+	case DRV_GPU_IR_STORE_RAW:
+		/* The address pair and the value, and the predicate of a guarded store. */
+		if (instruction->component > 1U)
+			return -1;
+		count = 3U + instruction->component;
+		break;
+	case DRV_GPU_IR_ATOMIC_RAW:
+		/* The address pair, the value, an optional compare, and the predicate. */
+		if (instruction->component > 1U)
+			return -1;
+		count = 3U;
+		if (instruction->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
+			count++;
+		if (instruction->component != 0U)
+			count++;
+		break;
 	default:
 		/* An operation the compiler does not lower (a geometry shader's). */
 		return -1;
@@ -615,6 +638,7 @@ gsi1_ir_defines(
 	case DRV_GPU_IR_SKIP_END:
 	case DRV_GPU_IR_STORE_STORAGE:
 	case DRV_GPU_IR_STORE_SHARED:
+	case DRV_GPU_IR_STORE_RAW:
 	case DRV_GPU_IR_IMAGE_WRITE:
 	case DRV_GPU_IR_BARRIER:
 	case DRV_GPU_IR_FENCE:
@@ -1674,6 +1698,42 @@ compile_once(
 }
 
 /*
+ * Reports whether a native compute program uses workgroup shared memory,
+ * either via a fixed allocation (shared_bytes) or via any instruction
+ * targeting shared memory.
+ */
+static int
+native_uses_shared(
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *instruction;
+	uint32_t index;
+
+	/* Fixed workgroup local memory always marks the program as shared. */
+	if (ir->shared_bytes != 0U)
+		return 1;
+
+	/* Scans for any instruction that accesses workgroup shared memory. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		if (instruction->op == DRV_GPU_IR_LOAD_SHARED ||
+		    instruction->op == DRV_GPU_IR_STORE_SHARED)
+			return 1;
+		if (instruction->op == DRV_GPU_IR_ATOMIC &&
+		    instruction->location == DRV_GPU_IR_LOCATION_SHARED)
+			return 1;
+		if ((instruction->op == DRV_GPU_IR_LOAD_RAW ||
+		     instruction->op == DRV_GPU_IR_STORE_RAW ||
+		     instruction->op == DRV_GPU_IR_ATOMIC_RAW) &&
+		    instruction->location == DRV_GPU_IR_SPACE_SHARED)
+			return 1;
+	}
+
+	/* No fixed shared bytes and no shared-memory instructions. */
+	return 0;
+}
+
+/*
  * Reports whether a compute program runs in a group larger than its own
  * workgroup: one with shared memory whose invocations leave a warp of the
  * shader unit free (unit_lanes - 32 or fewer).  The shared memory is
@@ -1687,9 +1747,20 @@ group_is_padded(
 	const struct drv_gpu_shader_ir *ir;
 	uint64_t invocations;
 	uint32_t unit;
+	int uses_shared;
+
+	/* A native compute program with shared memory is always prepared for a padded group. */
+	ir = lowering->ir;
+	if (ir->native_abi != 0U) {
+		if (ir->stage == DRV_GPU_STAGE_COMPUTE) {
+			uses_shared = native_uses_shared(ir);
+			if (uses_shared != 0)
+				return 1;
+		}
+		return 0;
+	}
 
 	/* Only a compute program with shared memory, on a unit whose size is known. */
-	ir = lowering->ir;
 	unit = lowering->options.unit_lanes;
 	if (ir->stage != DRV_GPU_STAGE_COMPUTE || ir->shared_bytes == 0U || unit <= GSI1_UNIT_WARP_LANES)
 		return 0;
@@ -1782,6 +1853,35 @@ compute_prologue(
 	if (padded == 0)
 		return 0;
 
+	/* A native program reads the runtime invocation count from the upper half of c3. */
+	ir = lowering->ir;
+	if (ir->native_abi != 0U) {
+		error = gsi1_take_register(lowering, &reg);
+		if (error != 0)
+			return error;
+		mark = gsi1_scratch_mark(lowering);
+		error = gsi1_scratch(lowering, &limit);
+		if (error != 0) {
+			gsi1_give_register(lowering, reg);
+			return error;
+		}
+		gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, limit, GSI1_C(GSI1_ABI_NATIVE_LOCAL_ZN), 16U));
+		gsi1_emit_alu(lowering, GSI1_F3_SLTU, GSI1_F7_BASE, reg, GSI1_LIDN, limit);
+		gsi1_scratch_release(lowering, mark);
+
+		/* A barrier in a loop keeps the extra invocations on, with the Boolean kept to the end. */
+		looped = barrier_in_loop(ir);
+		if (looped != 0) {
+			lowering->padded_active = (uint8_t)reg;
+			return 0;
+		}
+
+		/* Otherwise the extra invocations are switched off now. */
+		gsi1_emit_exec(lowering, GSI1_EXEC_AND, reg);
+		gsi1_give_register(lowering, reg);
+		return 0;
+	}
+
 	/* A hardware group the pipeline state cannot hold is refused before anything is lowered. */
 	need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
 	if (need > GSI1_GROUP_INVOCATIONS_MAX) {
@@ -1855,6 +1955,34 @@ prepare(
 	    ir->stage != DRV_GPU_STAGE_FRAGMENT) {
 		error = gsi1_refuse(lowering, ENOTSUP, "only compute, vertex and fragment shaders are compiled");
 		return error;
+	}
+
+	/* A native kernel is a standalone compute program without bound resources or private space. */
+	if (ir->native_abi != 0U) {
+		if (ir->native_abi != 1U) {
+			error = gsi1_refuse(lowering, ENOTSUP, "native ABI version is not supported by GSI1");
+			return error;
+		}
+		if (ir->stage != DRV_GPU_STAGE_COMPUTE) {
+			error = gsi1_refuse(lowering, EINVAL, "a native program outside the compute stage");
+			return error;
+		}
+		if (ir->uniform_count != 0U || ir->input_count != 0U || ir->output_count != 0U) {
+			error = gsi1_refuse(lowering, EINVAL, "a native program with bound resources or stage IO");
+			return error;
+		}
+		if ((ir->push_bytes & 3U) != 0U) {
+			error = gsi1_refuse(lowering, EINVAL, "native push data must be a whole number of words");
+			return error;
+		}
+		if (ir->push_bytes > GSI1_ABI_NATIVE_PUSH_BYTES) {
+			error = gsi1_refuse(lowering, ENOTSUP, "more than 1024 bytes of native push data");
+			return error;
+		}
+		if (ir->private_bytes != 0U) {
+			error = gsi1_refuse(lowering, ENOTSUP, "native private memory is not compiled for GSI1");
+			return error;
+		}
 	}
 
 	/* The registers of a lane: none given, or more than GSI1 has, reads as r0-r62. */
@@ -2028,6 +2156,7 @@ check_instructions(
 	uint32_t sources[GSI1_MAX_SOURCES];
 	uint32_t index;
 	uint32_t source;
+	uint32_t raw_size;
 	int count;
 	int defines;
 	int error;
@@ -2039,6 +2168,78 @@ check_instructions(
 	for (index = 0U; index < ir->instruction_count; index++) {
 		instruction = &ir->instructions[index];
 		lowering->index = index;
+
+		/* Raw accesses belong to native compute kernels and have bounded spaces, predicates and sizes. */
+		if (instruction->op == DRV_GPU_IR_LOAD_RAW ||
+		    instruction->op == DRV_GPU_IR_STORE_RAW ||
+		    instruction->op == DRV_GPU_IR_ATOMIC_RAW) {
+			if (ir->native_abi == 0U) {
+				error = gsi1_refuse(lowering, EINVAL, "a raw access outside a native kernel");
+				return error;
+			}
+			if (instruction->component > 1U) {
+				error = gsi1_refuse(lowering, EINVAL, "a raw access with an invalid predicate mark");
+				return error;
+			}
+			if (instruction->location > DRV_GPU_IR_SPACE_PRIVATE) {
+				error = gsi1_refuse(lowering, EINVAL, "a raw access in an unknown address space");
+				return error;
+			}
+			if (instruction->location == DRV_GPU_IR_SPACE_PRIVATE) {
+				error = gsi1_refuse(lowering, ENOTSUP, "private raw memory is not compiled for GSI1");
+				return error;
+			}
+			if (instruction->op == DRV_GPU_IR_LOAD_RAW) {
+				if ((instruction->immediate & ~(0xffU | DRV_GPU_IR_RAW_VOLATILE)) != 0U) {
+					error = gsi1_refuse(lowering, EINVAL, "a raw load with unknown flags");
+					return error;
+				}
+				raw_size = instruction->immediate & 0xffU;
+				if (raw_size != 1U && raw_size != 2U && raw_size != 4U) {
+					error = gsi1_refuse(lowering, EINVAL, "a raw load of an invalid width");
+					return error;
+				}
+				if (raw_size != 4U) {
+					error = gsi1_refuse(lowering, ENOTSUP, "narrow raw loads are not compiled for GSI1");
+					return error;
+				}
+			} else if (instruction->op == DRV_GPU_IR_STORE_RAW) {
+				raw_size = instruction->immediate;
+				if (raw_size != 1U && raw_size != 2U && raw_size != 4U) {
+					error = gsi1_refuse(lowering, EINVAL, "a raw store of an invalid width");
+					return error;
+				}
+				if (raw_size != 4U) {
+					error = gsi1_refuse(lowering, ENOTSUP, "narrow raw stores are not compiled for GSI1");
+					return error;
+				}
+			} else {
+				/* Validates the raw atomic operation tag before lowering. */
+				switch (instruction->immediate) {
+				case DRV_GPU_IR_ATOMIC_AND:
+				case DRV_GPU_IR_ATOMIC_OR:
+				case DRV_GPU_IR_ATOMIC_XOR:
+				case DRV_GPU_IR_ATOMIC_XCHG:
+				case DRV_GPU_IR_ATOMIC_ADD:
+				case DRV_GPU_IR_ATOMIC_SUB:
+				case DRV_GPU_IR_ATOMIC_SMAX:
+				case DRV_GPU_IR_ATOMIC_SMIN:
+				case DRV_GPU_IR_ATOMIC_UMAX:
+				case DRV_GPU_IR_ATOMIC_UMIN:
+				case DRV_GPU_IR_ATOMIC_CMPXCHG:
+					break;
+				default:
+					error = gsi1_refuse(lowering, EINVAL, "an atomic operation that is not one of the IR's");
+					return error;
+				}
+			}
+		}
+
+		/* A native kernel with a barrier must declare uses_barrier for the blob header. */
+		if (instruction->op == DRV_GPU_IR_BARRIER && ir->native_abi != 0U && ir->uses_barrier == 0U) {
+			error = gsi1_refuse(lowering, EINVAL, "a native kernel has a barrier without uses_barrier");
+			return error;
+		}
 
 		/* The sources of an operation the compiler covers. */
 		count = gsi1_ir_sources(instruction, sources);
@@ -2103,10 +2304,14 @@ classify_values(
 	int defines;
 	int known;
 	int padded_loops;
+	int native_shared;
 
 	/* Names the module being classified, and whether its extra invocations wrap their index. */
 	ir = lowering->ir;
 	padded_loops = padded_in_loops(lowering);
+	native_shared = 0;
+	if (ir->native_abi != 0U)
+		native_shared = native_uses_shared(ir);
 
 	/* Each instruction that defines one value. */
 	for (index = 0U; index < ir->instruction_count; index++) {
@@ -2153,16 +2358,32 @@ classify_values(
 			if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X ||
 			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y ||
 			    instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z) {
-				/*
-				 * The shader unit's per-axis operands (LIDX, LIDY, LIDZ) are not
-				 * used: an axis of size 1 is zero, the only axis wider than one is
-				 * the linear index, and any other is made from the linear index
-				 * (also the one wider axis of a padded group that keeps its extra
-				 * invocations on, from the index it wraps: lower_local_id()).
-				 */
-				special = local_id_operand(ir, instruction->component);
-				if (special == GSI1_LIDN && padded_loops != 0)
-					special = GSI1_NO_OPERAND;
+				if (ir->native_abi != 0U) {
+					/*
+					 * Without shared memory the group is never padded, so the hardware's
+					 * per-axis operands match; with shared memory they are computed from
+					 * lidn and c2.
+					 */
+					if (native_shared == 0) {
+						if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_X)
+							special = GSI1_LIDX;
+						else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Y)
+							special = GSI1_LIDY;
+						else
+							special = GSI1_LIDZ;
+					}
+				} else {
+					/*
+					 * The shader unit's per-axis operands (LIDX, LIDY, LIDZ) are not
+					 * used: an axis of size 1 is zero, the only axis wider than one is
+					 * the linear index, and any other is made from the linear index
+					 * (also the one wider axis of a padded group that keeps its extra
+					 * invocations on, from the index it wraps: lower_local_id()).
+					 */
+					special = local_id_operand(ir, instruction->component);
+					if (special == GSI1_LIDN && padded_loops != 0)
+						special = GSI1_NO_OPERAND;
+				}
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_INDEX) {
 				special = GSI1_LIDN;
 				if (padded_loops != 0)
@@ -2230,13 +2451,24 @@ classify_values(
 			}
 		}
 
-		/* A push-constant word of c0-c23 is a c operand. */
+		/* A push-constant word in the direct bank range is a c operand. */
 		if (instruction->op == DRV_GPU_IR_LOAD_PUSH && (instruction->immediate & 3U) == 0U) {
-			word = GSI1_ABI_BANK_PUSH_LOW + instruction->immediate / 4U;
-			if (word < GSI1_ABI_PUSH_LOW_WORDS) {
-				lowering->kind[dst] = GSI1_VALUE_OPERAND;
-				lowering->operand[dst] = (uint8_t)GSI1_C(word);
-				continue;
+			if (ir->native_abi != 0U) {
+				if (ir->push_bytes >= 4U && instruction->immediate <= ir->push_bytes - 4U) {
+					word = GSI1_ABI_NATIVE_PUSH_BASE + instruction->immediate / 4U;
+					if (word < GSI1_C_COUNT) {
+						lowering->kind[dst] = GSI1_VALUE_OPERAND;
+						lowering->operand[dst] = (uint8_t)GSI1_C(word);
+						continue;
+					}
+				}
+			} else {
+				word = GSI1_ABI_BANK_PUSH_LOW + instruction->immediate / 4U;
+				if (word < GSI1_ABI_PUSH_LOW_WORDS) {
+					lowering->kind[dst] = GSI1_VALUE_OPERAND;
+					lowering->operand[dst] = (uint8_t)GSI1_C(word);
+					continue;
+				}
 			}
 		}
 
@@ -2367,7 +2599,11 @@ find_dead(
 		defines = gsi1_ir_defines(instruction);
 		if (defines == 0)
 			continue;
-		if (instruction->op == DRV_GPU_IR_ATOMIC)
+		if (instruction->op == DRV_GPU_IR_ATOMIC ||
+		    instruction->op == DRV_GPU_IR_ATOMIC_RAW)
+			continue;
+		if (instruction->op == DRV_GPU_IR_LOAD_RAW &&
+		    (instruction->immediate & DRV_GPU_IR_RAW_VOLATILE) != 0U)
 			continue;
 
 		/* Every value it defines is unread. */
@@ -3078,7 +3314,21 @@ emit_wrapped_index(
 {
 	const uint32_t *size;
 	uint64_t invocations;
+	uint32_t count;
+	uint32_t mark;
 	int error;
+
+	/* A native program divides by the runtime invocation count in the upper half of c3. */
+	if (lowering->ir->native_abi != 0U) {
+		mark = gsi1_scratch_mark(lowering);
+		error = gsi1_scratch(lowering, &count);
+		if (error != 0)
+			return error;
+		gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, count, GSI1_C(GSI1_ABI_NATIVE_LOCAL_ZN), 16U));
+		gsi1_emit_alu(lowering, GSI1_F3_REMU, GSI1_F7_MULDIV, dst, GSI1_LIDN, count);
+		gsi1_scratch_release(lowering, mark);
+		return 0;
+	}
 
 	/* The workgroup's size, which a padded group's check kept below the unit. */
 	size = lowering->ir->local_size;
@@ -3113,6 +3363,8 @@ lower_local_id(
 	uint32_t axis;
 	uint32_t index;
 	uint32_t quotient;
+	uint32_t extent;
+	uint32_t mark;
 	int error;
 
 	/* The workgroup's size and the axis. */
@@ -3122,6 +3374,35 @@ lower_local_id(
 		axis = 1U;
 	else if (component == DRV_GPU_IR_SYSTEM_LOCAL_ID_Z)
 		axis = 2U;
+
+	/* A native program with shared memory derives x, y and z from lidn and c2 at run time. */
+	if (lowering->ir->native_abi != 0U) {
+		index = GSI1_LIDN;
+		if (lowering->padded_active != GSI1_NO_OPERAND) {
+			error = emit_wrapped_index(lowering, dst);
+			if (error != 0)
+				return error;
+			index = dst;
+		}
+		mark = gsi1_scratch_mark(lowering);
+		error = gsi1_scratch(lowering, &extent);
+		if (error != 0)
+			return error;
+		gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, extent, GSI1_C(GSI1_ABI_NATIVE_LOCAL_XY), 0xffff);
+		if (axis == 0U) {
+			gsi1_emit_alu(lowering, GSI1_F3_REMU, GSI1_F7_MULDIV, dst, index, extent);
+			gsi1_scratch_release(lowering, mark);
+			return 0;
+		}
+		gsi1_emit_alu(lowering, GSI1_F3_DIVU, GSI1_F7_MULDIV, dst, index, extent);
+		gsi1_emit(lowering, gsi1_encode_shift(GSI1_F3_SRL, GSI1_F7_BASE, extent, GSI1_C(GSI1_ABI_NATIVE_LOCAL_XY), 16U));
+		if (axis == 1U)
+			gsi1_emit_alu(lowering, GSI1_F3_REMU, GSI1_F7_MULDIV, dst, dst, extent);
+		else
+			gsi1_emit_alu(lowering, GSI1_F3_DIVU, GSI1_F7_MULDIV, dst, dst, extent);
+		gsi1_scratch_release(lowering, mark);
+		return 0;
+	}
 
 	/* An axis of size 1 (or none declared) is always zero, written into dst all the same. */
 	if (size[axis] <= 1U) {
@@ -4318,30 +4599,36 @@ build_program(
 	uint32_t registers;
 	uint32_t need;
 	int padded;
+	int uses_shared;
 	int error;
 
 	/* Names the module being written. */
 	ir = lowering->ir;
 
-	/* A compute program's hardware group: its workgroup, or a padded group's whole unit but the last warp's lanes less one. */
-	group[0] = ir->local_size[0];
-	group[1] = ir->local_size[1];
-	group[2] = ir->local_size[2];
-	padded = group_is_padded(lowering);
-	if (padded != 0) {
-		need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+	/* A compute program's hardware group: zero for a runtime-sized native program, else its workgroup or padded group. */
+	group[0] = 0U;
+	group[1] = 0U;
+	group[2] = 0U;
+	if (ir->native_abi == 0U) {
+		group[0] = ir->local_size[0];
+		group[1] = ir->local_size[1];
+		group[2] = ir->local_size[2];
+		padded = group_is_padded(lowering);
+		if (padded != 0) {
+			need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
 
-		/* A unit whose padded group would run more invocations than a hardware group can. */
-		if (need > GSI1_GROUP_INVOCATIONS_MAX) {
-			error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup of more invocations than a hardware group runs");
-			return error;
-		}
+			/* A unit whose padded group would run more invocations than a hardware group can. */
+			if (need > GSI1_GROUP_INVOCATIONS_MAX) {
+				error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup of more invocations than a hardware group runs");
+				return error;
+			}
 
-		error = factor_group(need, lowering->options.unit_lanes, group);
-		if (error != 0) {
-			/* compute_prologue() refused such a group before the lowering. */
-			error = gsi1_refuse(lowering, EINVAL, "a padded hardware group that does not factor");
-			return error;
+			error = factor_group(need, lowering->options.unit_lanes, group);
+			if (error != 0) {
+				/* compute_prologue() refused such a group before the lowering. */
+				error = gsi1_refuse(lowering, EINVAL, "a padded hardware group that does not factor");
+				return error;
+			}
 		}
 	}
 
@@ -4391,26 +4678,39 @@ build_program(
 	program->flags = lowering->flags;
 	program->color_outputs = lowering->color_outputs;
 
-	/* A compute program's shared memory and workgroup (power-of-two LDS bytes). */
+	/* A compute program's shared memory and workgroup (exact bytes for native, power-of-two otherwise). */
 	if (ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		uint32_t lds = ir->shared_bytes;
 
-		if (lds != 0U) {
-			uint32_t p2 = 1U;
+		if (ir->native_abi != 0U) {
+			uses_shared = native_uses_shared(ir);
+			if (uses_shared != 0)
+				program->flags |= GHCI_GSI1_FLAG_NATIVE_SHARED;
+			program->lds_bytes = lds;
+			program->local_size[0] = 0U;
+			program->local_size[1] = 0U;
+			program->local_size[2] = 0U;
+			program->hardware_size[0] = 0U;
+			program->hardware_size[1] = 0U;
+			program->hardware_size[2] = 0U;
+		} else {
+			if (lds != 0U) {
+				uint32_t p2 = 1U;
 
-			while (p2 < lds && p2 < (1U << 31))
-				p2 <<= 1;
-			lds = p2;
+				while (p2 < lds && p2 < (1U << 31))
+					p2 <<= 1;
+				lds = p2;
+			}
+			program->lds_bytes = lds;
+			program->local_size[0] = ir->local_size[0];
+			program->local_size[1] = ir->local_size[1];
+			program->local_size[2] = ir->local_size[2];
+
+			/* The hardware's group: the workgroup, or the padded group found above. */
+			program->hardware_size[0] = group[0];
+			program->hardware_size[1] = group[1];
+			program->hardware_size[2] = group[2];
 		}
-		program->lds_bytes = lds;
-		program->local_size[0] = ir->local_size[0];
-		program->local_size[1] = ir->local_size[1];
-		program->local_size[2] = ir->local_size[2];
-
-		/* The hardware's group: the workgroup, or the padded group found above. */
-		program->hardware_size[0] = group[0];
-		program->hardware_size[1] = group[1];
-		program->hardware_size[2] = group[2];
 	}
 
 	/* The constant bank's words, the scratch memory and the pipeline's tables for the executor. */

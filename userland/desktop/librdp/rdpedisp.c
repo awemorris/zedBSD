@@ -113,6 +113,7 @@ rdp_disp_decode_monitor_layout(
 	uint32_t pdu_len;
 	uint32_t layout_sz;
 	uint32_t num_mon;
+	int valid;
 	int error;
 
 	/* Initializes the cursor and validates the Display Control header. */
@@ -143,5 +144,13 @@ rdp_disp_decode_monitor_layout(
 	error = rdp_read_u32_le(&r, width);
 	if (error != RDP_OK)
 		return error;
-	return rdp_read_u32_le(&r, height);
+	error = rdp_read_u32_le(&r, height);
+	if (error != RDP_OK)
+		return error;
+	valid = rdp_dimensions_valid(*width, *height);
+	if (valid == 0)
+		return RDP_ERR_PROTO;
+
+	/* Succeeded: primary monitor dimensions decoded. */
+	return RDP_OK;
 }

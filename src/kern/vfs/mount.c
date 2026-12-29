@@ -49,6 +49,9 @@
 /* How often kern_root_wait() looks at the root while it waits, in milliseconds. */
 #define ROOT_WAIT_POLL_MS 10U
 
+/* How many times mount_external() retries a concurrent-rename EAGAIN before EBUSY. */
+#define MOUNT_EXTERNAL_EAGAIN_RETRIES 8U
+
 /*
  * How long a mount's sync takes, in milliseconds, before it is named in the
  * log.  A sync is normally quick; one this long is worth knowing about
@@ -139,6 +142,9 @@ static int unmount_owned(struct mount *mountp);
 static int unmount_revoked_owned(struct mount *mountp);
 static int same_inode(const struct inode *left, const struct inode *right);
 static void unlink_global(struct mount *mountp);
+static int namespace_gate_join(void);
+static void namespace_gate_leave(void);
+static int mount_is_external(const struct mount *mountp);
 
 /*
  * Enters a mount's VFS namespace transaction.
@@ -147,7 +153,8 @@ void
 mount_vfs_transaction_enter(
 	struct mount *mountp)
 {
-	if (mountp != NULL)
+	/* An external mount carries no namespace transaction gate. */
+	if (mountp != NULL && mountp->m_vfs_transaction_lock != NULL)
 		mutex_lock(mountp->m_vfs_transaction_lock);
 }
 
@@ -158,8 +165,27 @@ void
 mount_vfs_transaction_leave(
 	struct mount *mountp)
 {
-	if (mountp != NULL)
+	/* An external mount carries no namespace transaction gate. */
+	if (mountp != NULL && mountp->m_vfs_transaction_lock != NULL)
 		mutex_unlock(mountp->m_vfs_transaction_lock);
+}
+
+/*
+ * Reports whether the calling thread holds the shared namespace transaction gate.
+ */
+int
+mount_namespace_gate_owned(
+	void)
+{
+	int owned;
+
+	/* Queries ownership of the shared namespace transaction mutex directly. */
+	owned = mutex_owned(&namespace_transaction);
+	if (owned != 0)
+		return 1;
+
+	/* Reports that the gate is not held by the caller. */
+	return 0;
 }
 
 /*
@@ -489,7 +515,7 @@ mount_root_create(
 	mountp = mount_alloc();
 	if (mountp == NULL)
 		return ENOSPC;
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	if (root_mount != NULL)
@@ -504,7 +530,7 @@ mount_root_create(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	if (error != 0) {
 		mount_free(mountp);
 		return error;
@@ -512,14 +538,14 @@ mount_root_create(
 
 	kern_strcpy(mountp->m_path, "/");
 	error = mount_filesystem(mountp, type_name, flags, data);
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	if (error != 0) {
 		root_mount = NULL;
 		spin_unlock_irqrestore(&namespace_lock, irq);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 		mount_free(mountp);
 		return error;
 	}
@@ -531,7 +557,7 @@ mount_root_create(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	backing_mutation_end(&mountp->m_backing_guard);
 
 	/* Starts the delayed write-back the file system asks for by default. */
@@ -661,6 +687,7 @@ mount_bind_at(
 {
 	struct mount *mountp;
 	unsigned long irq;
+	int external;
 	int error;
 	int entered;
 
@@ -675,11 +702,25 @@ mount_bind_at(
 	    !valid_component(name))
 		return EINVAL;
 
+	/* Refuses binding from or onto an external filesystem before taking the gate. */
+	external = mount_is_external(source->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(source->p_inode->i_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_inode->i_mount);
+	if (external)
+		return EOPNOTSUPP;
+
 	/* Fills a slot that shares the source mount's type, flags, and transaction lock. */
 	mountp = mount_alloc();
 	if (mountp == NULL)
 		return ENOSPC;
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	error = source->p_mount->m_state == MOUNT_STATE_LIVE ? 0 : EBUSY;
@@ -709,7 +750,7 @@ mount_bind_at(
 
 	inode_dir_changed(directory->p_inode);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	if (result != NULL)
 		*result = mountp;
 
@@ -717,7 +758,7 @@ mount_bind_at(
 	return 0;
 fail:
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	mount_free(mountp);
 
 	/* Reports the failure. */
@@ -795,7 +836,7 @@ mount_private_promote_root(
 		return EINVAL;
 
 	/* Requires no existing root and a live, childless mount. */
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	if (root_mount != NULL)
@@ -817,7 +858,7 @@ mount_private_promote_root(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	if (error == 0 && result != NULL)
 		*result = mountp;
 
@@ -1157,6 +1198,7 @@ mount_statvfs(
 	struct mount *mountp,
 	struct statvfs *result)
 {
+	int external;
 	int error;
 
 	error = 0;
@@ -1204,11 +1246,12 @@ flags:
 	    (uint64_t)ST_LOCAL);
 
 	/*
-	 * Every filesystem this kernel mounts is one this machine holds.
-	 * There is no network filesystem here yet, and when there is, this
-	 * is where it will report that it is not local.
+	 * In-kernel filesystems are marked local; external filesystems wait on
+	 * userland and may be backed remotely, so they omit ST_LOCAL.
 	 */
-	result->f_flag |= ST_LOCAL;
+	external = mount_is_external(mountp);
+	if (!external)
+		result->f_flag |= ST_LOCAL;
 	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0 ||
 	    (mountp->m_disk != NULL &&
 	    (mountp->m_disk->d_flags & DISK_READ_ONLY) != 0))
@@ -1364,6 +1407,7 @@ mount_context(
 	struct componentname component;
 	char *canonical;
 	char name[NAME_MAX + 1U];
+	int external;
 	int error;
 
 	/* Takes the buffer the resolved path of the directory is built in. */
@@ -1385,6 +1429,11 @@ mount_context(
 	error = namei_path_at(snapshot, directory, &target);
 	if (error == 0 && target.p_inode->i_type != INODE_DIR)
 		error = ENOTDIR;
+	if (error == 0) {
+		external = mount_is_external(target.p_mount);
+		if (external)
+			error = EOPNOTSUPP;
+	}
 	if (error == 0 && same_inode(target.p_inode, target.p_mount->m_root))
 		error = EBUSY;
 
@@ -1420,6 +1469,255 @@ mount_context(
 		return error;
 
 	/* Succeeded: the resolved directory is covered by the new mount. */
+	return 0;
+}
+
+/*
+ * Mounts an external filesystem without a disk on an already-open directory.
+ *
+ * Does not require search permission on the covered directory itself, refuses
+ * external mounts and mount roots before taking the namespace gate, and
+ * retries bounded EAGAIN races from concurrent renames.  *result is not a new
+ * reference.
+ */
+int
+mount_external(
+	const struct path *directory,
+	const char *type_name,
+	int flags,
+	void *data,
+	struct mount **result)
+{
+	struct mount *root;
+	struct cwdinfo context;
+	struct path parent;
+	struct componentname component;
+	char *canonical;
+	char name[NAME_MAX + 1U];
+	unsigned attempt;
+	int external;
+	int is_root;
+	int root_cmp;
+	int error;
+
+	/* Rejects missing operands or a non-directory target. */
+	if (directory == NULL ||
+	    directory->p_mount == NULL ||
+	    directory->p_inode == NULL ||
+	    type_name == NULL)
+		return EINVAL;
+	if (directory->p_inode->i_type != INODE_DIR)
+		return ENOTDIR;
+
+	/* Refuses external mounts and mount roots before taking the gate. */
+	external = mount_is_external(directory->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_inode->i_mount);
+	if (external)
+		return EOPNOTSUPP;
+	is_root = same_inode(directory->p_inode, directory->p_mount->m_root);
+	if (is_root)
+		return EOPNOTSUPP;
+
+	/* Requires a live namespace root before constructing the temporary cwdinfo. */
+	root = mount_root_get_ref();
+	if (root == NULL)
+		return EBUSY;
+
+	/* Takes the path scratch buffer used to reconstruct the directory path. */
+	canonical = kern_path_buffer_get();
+	if (canonical == NULL) {
+		mount_release(root);
+		return ENOMEM;
+	}
+
+	/*
+	 * Builds a temporary cwdinfo directly instead of calling fs_chdir_path(),
+	 * which requires X_OK and would reject owner directories with mode 0400
+	 * or 0000.
+	 */
+	kern_memset(&context, 0, sizeof(context));
+	spin_init(&context.lock, LOCK_RANK_PROCESS_RESOURCE, "mount external");
+	path_set(&context.root, root, root->m_root);
+	path_set(&context.cwd, directory->p_mount, directory->p_inode);
+	mount_release(root);
+
+	/* Resolves the attachment parent and mounts, retrying EAGAIN up to 8 times. */
+	error = EAGAIN;
+	for (attempt = 0U; attempt <= MOUNT_EXTERNAL_EAGAIN_RETRIES; attempt++) {
+		path_init(&parent);
+		error = fs_getcwd(&context, canonical, KERN_PATH_BUFFER_BYTES);
+		if (error == 0) {
+			/* Refuses mounting on the namespace root. */
+			root_cmp = kern_strcmp(canonical, "/");
+			if (root_cmp == 0)
+				error = EOPNOTSUPP;
+		}
+
+		if (error == 0) {
+			/* Resolves the parent directory and final component name. */
+			error = namei_parent_path_at(&context, canonical,
+						     &parent, &component, name);
+		}
+
+		if (error == 0) {
+			/* Mounts onto the resolved directory, verifying the expected inode. */
+			error = mount_at_target(type_name, &parent, name, flags,
+						data, result, directory->p_inode);
+		}
+
+		path_release(&parent);
+		if (error != EAGAIN)
+			break;
+	}
+
+	/* Exhausted concurrent-rename retries report EBUSY. */
+	if (error == EAGAIN)
+		error = EBUSY;
+
+	path_release(&context.cwd);
+	path_release(&context.root);
+	kern_path_buffer_put(canonical);
+
+	/* Reports why the external mount failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Updates m_flags and m_label of the live external mount carrying data.
+ *
+ * Preserves MOUNT_NOSUID while reflecting MOUNT_READ_ONLY and MOUNT_NOEXEC
+ * from flags, and stores a NUL-terminated label under namespace_lock.
+ */
+int
+mount_external_update(
+	const struct filesystem_type *type,
+	const void *data,
+	int flags,
+	const char *label)
+{
+	struct mount *mountp;
+	unsigned long irq;
+	unsigned updated_flags;
+	unsigned i;
+	int external;
+	int found;
+
+	/* Rejects a missing filesystem type. */
+	if (type == NULL)
+		return EINVAL;
+
+	/* Updates the matching live external mount under namespace_lock. */
+	found = 0;
+	irq = spin_lock_irqsave(&namespace_lock);
+
+	/* Scans the mount table for the live external entry with this data pointer. */
+	for (i = 0U; i < MOUNT_MAX; i++) {
+		if (!mount_used[i])
+			continue;
+		mountp = &mounts[i];
+		if (mountp->m_state != MOUNT_STATE_LIVE)
+			continue;
+		if (mountp->m_type != type)
+			continue;
+		external = mount_is_external(mountp);
+		if (!external)
+			continue;
+		if (mountp->m_data != data)
+			continue;
+
+		updated_flags = (mountp->m_flags &
+		    ~(MOUNT_READ_ONLY | MOUNT_NOEXEC)) | MOUNT_NOSUID;
+		if ((flags & MOUNT_READ_ONLY) != 0)
+			updated_flags |= MOUNT_READ_ONLY;
+		if ((flags & MOUNT_NOEXEC) != 0)
+			updated_flags |= MOUNT_NOEXEC;
+		mountp->m_flags = updated_flags;
+
+		kern_memset(mountp->m_label, 0, sizeof(mountp->m_label));
+		if (label != NULL) {
+			kern_strncpy(mountp->m_label, label,
+				     sizeof(mountp->m_label) - 1U);
+			mountp->m_label[sizeof(mountp->m_label) - 1U] = '\0';
+		}
+
+		found = 1;
+		break;
+	}
+
+	spin_unlock_irqrestore(&namespace_lock, irq);
+
+	/* Reports when no matching live external mount exists. */
+	if (!found)
+		return ENOENT;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Unmounts the live external mount matching type and data.
+ *
+ * Takes a mount reference under namespace_lock and transfers it to
+ * unmount_owned(), which consumes the reference on every outcome.
+ */
+int
+mount_unmount_external(
+	const struct filesystem_type *type,
+	const void *data)
+{
+	struct mount *mountp;
+	struct mount *target;
+	unsigned long irq;
+	unsigned i;
+	int external;
+	int error;
+
+	/* Rejects a missing filesystem type. */
+	if (type == NULL)
+		return EINVAL;
+
+	/* Locates the live external mount and references it under namespace_lock. */
+	target = NULL;
+	irq = spin_lock_irqsave(&namespace_lock);
+
+	/* Scans the mount table for the live external entry with this data pointer. */
+	for (i = 0U; i < MOUNT_MAX; i++) {
+		if (!mount_used[i])
+			continue;
+		mountp = &mounts[i];
+		if (mountp->m_state != MOUNT_STATE_LIVE)
+			continue;
+		if (mountp->m_type != type)
+			continue;
+		external = mount_is_external(mountp);
+		if (!external)
+			continue;
+		if (mountp->m_data != data)
+			continue;
+
+		target = mountp;
+		mount_ref(target);
+		break;
+	}
+
+	spin_unlock_irqrestore(&namespace_lock, irq);
+
+	/* Reports when no matching live external mount exists. */
+	if (target == NULL)
+		return ENOENT;
+
+	/* Unmounts the mount, consuming the reference taken above. */
+	error = unmount_owned(target);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -1715,14 +2013,14 @@ unmount_private(
 
 	if (vm_object_cache_drain != NULL)
 		(void)vm_object_cache_drain(mountp);
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	if (!mount_is_private(mountp) || mountp->m_state != MOUNT_STATE_LIVE ||
 	    mountp->m_children != NULL || refcount_load(&mountp->m_refs) != expected_refs) {
 		spin_unlock_irqrestore(&namespace_lock, irq);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 		mount_io_finish(&boundary, 0);
 		return EBUSY;
 	}
@@ -1732,7 +2030,7 @@ unmount_private(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	error = prepare_filesystem_destroy(mountp, expected_refs);
 	if (error != 0) {
 		irq = spin_lock_irqsave(&namespace_lock);
@@ -1816,6 +2114,7 @@ mount_info_snapshot(
 	struct path targets[MOUNT_MAX], sources[MOUNT_MAX];
 	struct cwdinfo context;
 	unsigned count = 0, i;
+	int external;
 	int error = 0;
 	unsigned long irq;
 	struct kern_mount_info *info;
@@ -1845,13 +2144,22 @@ mount_info_snapshot(
 	for (mountp = mount_head; mountp != NULL; mountp = mountp->m_next) {
 		if (mountp->m_state != MOUNT_STATE_LIVE)
 			continue;
-		path_set(&targets[count], mountp, mountp->m_root);
+		path_init(&targets[count]);
 		path_init(&sources[count]);
 		snapshot[count] = mountp;
 		mount_ref(mountp);
 		info = &entries[count++];
 		kern_memset(info, 0, sizeof(*info));
 		info->flags = mountp->m_flags;
+		external = mount_is_external(mountp);
+		if (external) {
+			/* External mounts report their recorded path without calling fs_getcwd(). */
+			kern_strncpy(info->target, mountp->m_path,
+				     sizeof(info->target) - 1U);
+			info->target[sizeof(info->target) - 1U] = '\0';
+		} else {
+			path_set(&targets[count - 1], mountp, mountp->m_root);
+		}
 		source = mountp->m_bind_source;
 		if (source != NULL) {
 			info->kind = KERN_MOUNT_INFO_BIND;
@@ -1861,8 +2169,13 @@ mount_info_snapshot(
 				path_set(&sources[count - 1], source, mountp->m_root);
 		} else {
 			source = mountp;
-			if (source->m_disk != NULL)
+			if (source->m_disk != NULL) {
 				kern_strcpy(info->source, source->m_disk->d_name);
+			} else if (source->m_label[0] != '\0') {
+				kern_strncpy(info->source, source->m_label,
+					     sizeof(source->m_label) - 1U);
+				info->source[sizeof(source->m_label) - 1U] = '\0';
+			}
 		}
 
 		if (source->m_disk != NULL)
@@ -1881,10 +2194,13 @@ mount_info_snapshot(
 	 * getcwd's bounded concurrent-rename semantics, not a rename transaction.
 	 */
 	for (i = 0; i < count && error == 0; i++) {
-		path_set(&context.cwd, targets[i].p_mount, targets[i].p_inode);
-		error = fs_getcwd(&context, entries[i].target,
-		    sizeof(entries[i].target));
-		path_release(&context.cwd);
+		if (targets[i].p_inode != NULL) {
+			path_set(&context.cwd, targets[i].p_mount,
+				 targets[i].p_inode);
+			error = fs_getcwd(&context, entries[i].target,
+					  sizeof(entries[i].target));
+			path_release(&context.cwd);
+		}
 		if (error == 0 && sources[i].p_inode != NULL) {
 			path_set(&context.cwd, sources[i].p_mount, sources[i].p_inode);
 			error = fs_getcwd(&context, entries[i].source,
@@ -2290,6 +2606,10 @@ mount_filesystem_on_disk(
 			return error;
 		return EIO;
 	}
+
+	/* An external filesystem runs callbacks without the namespace transaction gate. */
+	if ((type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		mountp->m_vfs_transaction_lock = NULL;
 
 	/* Reports the mounted filesystem. */
 	return 0;
@@ -3028,6 +3348,51 @@ reserve_mount(
 	return 0;
 }
 
+/* Joins the shared namespace transaction gate unless the caller already owns it. */
+static int
+namespace_gate_join(
+	void)
+{
+	int owned;
+
+	/* Leaves an already-owned gate alone so only the outermost owner releases it. */
+	owned = mutex_owned(&namespace_transaction);
+	if (owned != 0)
+		return 0;
+
+	/* Acquires the shared namespace transaction gate directly. */
+	mutex_lock(&namespace_transaction);
+
+	/* Succeeded: this caller acquired the gate. */
+	return 1;
+}
+
+/* Releases the shared namespace transaction gate acquired by namespace_gate_join(). */
+static void
+namespace_gate_leave(
+	void)
+{
+	/* Releases the shared namespace transaction mutex directly. */
+	mutex_unlock(&namespace_transaction);
+}
+
+/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
+static int
+mount_is_external(
+	const struct mount *mountp)
+{
+	/* Rejects a missing mount or filesystem type. */
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
 /* Compares canonical inode identities within one filesystem. */
 static int
 same_inode(
@@ -3122,6 +3487,7 @@ mount_at_target(
 {
 	struct mount *mountp;
 	unsigned long irq;
+	int external;
 	int error;
 	int entered;
 
@@ -3134,22 +3500,30 @@ mount_at_target(
 	    !valid_component(name))
 		return EINVAL;
 
+	/* Refuses mounting under an external filesystem before taking the gate. */
+	external = mount_is_external(directory->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_inode->i_mount);
+	if (external)
+		return EOPNOTSUPP;
+
 	/* Allocates a slot before reserving its name under the transaction. */
 	mountp = mount_alloc();
 	if (mountp == NULL)
 		return ENOSPC;
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	error = reserve_mount(mountp, directory, name, expected);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	if (error != 0)
 		goto fail;
 	error = mount_filesystem(mountp, type_name, flags, data);
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	if (error != 0) {
 		detach_mount(mountp);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 		goto fail;
 	}
 
@@ -3161,7 +3535,7 @@ mount_at_target(
 
 	inode_dir_changed(directory->p_inode);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	backing_mutation_end(&mountp->m_backing_guard);
 
 	/* Starts the delayed write-back the file system asks for by default. */
@@ -3222,7 +3596,7 @@ unmount_revoked_owned(
 	if (error != 0)
 		goto out;
 
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 	error = EBUSY;
 	if (mountp->m_state == MOUNT_STATE_LIVE && mountp->m_children == NULL) {
@@ -3232,7 +3606,7 @@ unmount_revoked_owned(
 	}
 	spin_unlock_irqrestore(&namespace_lock, irq);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	if (error != 0)
 		goto out;
 
@@ -3273,23 +3647,23 @@ unmount_revoked_owned(
 	/* The disk retirement owner later disposes shared physical buffers. */
 	mount_io_finish(&boundary, 1);
 	finalize_filesystem_destroy(mountp);
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	inode_dir_changed(mountp->m_cover.p_inode);
 	detach_mount(mountp);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	mount_release(mountp);
 	mount_free(mountp);
 	return 0;
 
 out:
 	if (reserved) {
-		entered = mount_vfs_transaction_join(mountp);
+		entered = namespace_gate_join();
 		irq = spin_lock_irqsave(&namespace_lock);
 		mountp->m_state = MOUNT_STATE_LIVE;
 		spin_unlock_irqrestore(&namespace_lock, irq);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 	}
 	mount_io_finish(&boundary, 0);
 	mount_release(mountp);
@@ -3333,25 +3707,26 @@ unmount_owned(
 		(void)vm_object_cache_drain(mountp);
 
 	/* The root, a dying mount, or a busy one cannot be unmounted. */
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	irq = spin_lock_irqsave(&namespace_lock);
 
 	if (mountp == root_mount || mountp->m_state != MOUNT_STATE_LIVE) {
+		mount_release(mountp);
 		spin_unlock_irqrestore(&namespace_lock, irq);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 		mount_io_finish(&boundary, 0);
-		mount_release(mountp);
 		return EBUSY;
 	}
 
 	if (mountp->m_children != NULL ||
 	    refcount_load(&mountp->m_refs) != expected_refs) {
+		/* Drops this caller's ref under namespace_lock so a peer unmount does not also see EBUSY. */
+		mount_release(mountp);
 		spin_unlock_irqrestore(&namespace_lock, irq);
 		if (entered)
-			mount_vfs_transaction_leave(mountp);
+			namespace_gate_leave();
 		mount_io_finish(&boundary, 0);
-		mount_release(mountp);
 		return EBUSY;
 	}
 
@@ -3361,7 +3736,7 @@ unmount_owned(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	/*
 	 * Keep the DYING attachment reserved through every failure-capable step.
 	 * Readers cannot acquire new references or fall through to covered data.
@@ -3370,12 +3745,12 @@ unmount_owned(
 	if ((mountp->m_internal_flags & MOUNT_BIND_INTERNAL) == 0) {
 		error = prepare_filesystem_destroy(mountp, expected_refs);
 		if (error != 0) {
-			entered = mount_vfs_transaction_join(mountp);
+			entered = namespace_gate_join();
 			irq = spin_lock_irqsave(&namespace_lock);
 			mountp->m_state = MOUNT_STATE_LIVE;
 			spin_unlock_irqrestore(&namespace_lock, irq);
 			if (entered)
-				mount_vfs_transaction_leave(mountp);
+				namespace_gate_leave();
 			mount_io_finish(&boundary, 0);
 			mount_release(mountp);
 			return error;
@@ -3386,7 +3761,7 @@ unmount_owned(
 	}
 
 	mount_io_finish(&boundary, 1);
-	entered = mount_vfs_transaction_join(mountp);
+	entered = namespace_gate_join();
 	inode_dir_changed(mountp->m_cover.p_inode);
 	detach_mount(mountp);
 	if ((mountp->m_internal_flags & MOUNT_BIND_INTERNAL) != 0 &&
@@ -3395,7 +3770,7 @@ unmount_owned(
 	if (mountp->m_bind_source != NULL)
 		mount_release(mountp->m_bind_source);
 	if (entered)
-		mount_vfs_transaction_leave(mountp);
+		namespace_gate_leave();
 	mount_release(mountp);
 	mount_free(mountp);
 

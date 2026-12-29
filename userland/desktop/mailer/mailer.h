@@ -216,6 +216,7 @@ void ml_store_release(void);
 /* The accounts on the disk (account.c, secret.c). */
 int ml_config_folder(char *folder, size_t size);
 int ml_accounts_load(const char *folder, struct ml_account_config *accounts, size_t capacity, size_t *count);
+int ml_accounts_passwords(const char *folder, struct ml_account_config *accounts, size_t count);
 int ml_accounts_save(const char *folder, const struct ml_account_config *accounts, size_t count);
 int ml_secret_load(const char *folder, const char *address, char *password, size_t size);
 int ml_secret_save(const char *folder, const char *address, const char *password);

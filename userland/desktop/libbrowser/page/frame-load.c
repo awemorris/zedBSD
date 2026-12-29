@@ -409,9 +409,15 @@ page_frame_detach(
 	struct dom_element *element)
 {
 	struct page *page;
+	struct bind_window *child;
+
+	/* Retires active sheet faces belonging to the detached child document's scope. */
+	page = context;
+	child = bind_frame_child(&element->node);
+	if (child != NULL && child->document != NULL && child->document->font_scope != 0U)
+		page_fonts_detach_scope(page, child->document->font_scope);
 
 	/* Only what the page's calls gave: the frame of another agent it shows, then its thread. */
-	page = context;
 	if (page->frame_calls == NULL)
 		return;
 	if (element->frame_remote != NULL && page->frame_calls->remote_close != NULL)
@@ -4357,6 +4363,7 @@ page_frame_stream_start(
 
 	/* Its scripts go as the frame's parse runs them. */
 	html_parser_set_script_hook(parser, frame_load_inline, window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 
 	/* Succeeded: the stream parses as the frame's own parser does. */
 	return 0;
@@ -4416,6 +4423,7 @@ frame_load_html(
 	html_parser_transfer_ownership(parser);
 	html_parser_set_script_hook(parser, frame_load_inline, window);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
+	html_parser_set_style_hook(parser, page_style_parsed, window->host.context);
 
 	/* The element made around a picture is given the bytes that came, not a fetch, and its markup keeps its own style. */
 	if (choice == NULL || choice->kind != PAGE_DOCUMENT_IMAGE)
@@ -5766,17 +5774,28 @@ frame_cache_get(
 }
 
 /*
- * An iframe element is leaving its document: its entry stops naming an element (the address may be used again by
- * another).  Only the address is compared, nothing is read from the element.  The entry stays (it may be on a
- * stack) and goes at the next prune.  The iframes of the document it showed leave through their own calls.
+ * An iframe element is leaving its document: retires its child document's active
+ * sheet faces and clears the cached frame entry's element pointer (the address
+ * may be reused by another element).  The entry stays (it may be on a stack) and
+ * goes at the next prune.  The iframes of the document it showed leave through
+ * their own calls.
  */
 void
 page_frame_removed(
 	void *context,
 	struct dom_element *element)
 {
+	struct page *page;
+	struct bind_window *child;
 	struct frame_cache_entry *entry;
 
+	/* Clears active sheet face ranks for the child document leaving its frame. */
+	page = context;
+	child = bind_frame_child(&element->node);
+	if (child != NULL && child->document != NULL && child->document->font_scope != 0U)
+		page_fonts_detach_scope(page, child->document->font_scope);
+
+	/* Detaches any cached frame picture entry referencing this element address. */
 	entry = frame_cache_find(context, element);
 	if (entry != NULL)
 		entry->element = NULL;

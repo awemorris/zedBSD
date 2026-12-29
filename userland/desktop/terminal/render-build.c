@@ -27,6 +27,7 @@
 
 static int build_rows_usable(struct terminal_build *build, const struct terminal_screen *screen, const struct terminal_font *font, const struct terminal_theme *theme, unsigned blank);
 static int build_kana_cursor(const struct terminal_screen *screen, const struct terminal_window *window);
+static uint32_t build_kana_color(const struct terminal_theme *theme);
 static unsigned build_kana_cells(struct terminal_screen *screen, unsigned long line);
 static void build_row_range(const struct terminal_screen *screen, unsigned long line, struct terminal_render_row *state);
 static int build_row_same(const struct terminal_build *build, const struct terminal_render_row *kept, const struct terminal_render_row *state, const struct terminal_cell *cells, unsigned columns, unsigned index);
@@ -345,9 +346,7 @@ terminal_build_frame(
 			/* The cursor's cell is drawn with its colours swapped: a block cursor, blue in kana input. */
 			if (cursor_here && kana) {
 				foreground = theme->background;
-				background = BUILD_KANA_ON_DARK;
-				if (theme == &build_themes[TERMINAL_THEME_LIGHT])
-					background = BUILD_KANA_ON_LIGHT;
+				background = build_kana_color(theme);
 			} else if (cursor_here) {
 				foreground = build_color(theme, cell->background);
 				background = build_color(theme, cell->foreground);
@@ -506,6 +505,19 @@ build_kana_cursor(
 
 	/* Succeeded: the kana block. */
 	return 1;
+}
+
+/* Reports the kana block cursor colour for the active theme. */
+static uint32_t
+build_kana_color(
+	const struct terminal_theme *theme)
+{
+	/* Uses the darker accent blue on the light theme for contrast. */
+	if (theme == &build_themes[TERMINAL_THEME_LIGHT])
+		return BUILD_KANA_ON_LIGHT;
+
+	/* Uses the lighter accent blue on dark and high-contrast themes. */
+	return BUILD_KANA_ON_DARK;
 }
 
 /*
@@ -812,6 +824,7 @@ build_search_bar(
 	uint32_t codepoint;
 	uint32_t foreground;
 	uint32_t background;
+	uint32_t kana_color;
 	size_t at;
 	size_t used;
 	size_t caret;
@@ -819,7 +832,10 @@ build_search_bar(
 	unsigned cells;
 	unsigned slot;
 	unsigned marks;
+	unsigned caret_cells;
 	int wide;
+	int kana;
+	int next_blank;
 	float x;
 	float y;
 
@@ -835,11 +851,18 @@ build_search_bar(
 	if (window->search_length != 0U && !window->search_found)
 		snprintf(text + caret, sizeof(text) - caret, "   not found");
 
+	/* Uses the blue block cursor in kana mode when nothing is being composed. */
+	kana = 0;
+	if (window->kana && window->preedit[0] == '\0')
+		kana = 1;
+	kana_color = build_kana_color(theme);
+
 	/* The last row of the grid, from its first column. */
 	y = (float)(font->padding + (screen->rows - 1U) * font->cell_height);
 	start = build->vertices;
 	column = 0U;
 	at = 0;
+	caret_cells = 0U;
 
 	/* Each cell of the row: a character of the words, the block, or the bar's background. */
 	while (column < screen->columns) {
@@ -854,9 +877,28 @@ build_search_bar(
 		codepoint = ' ';
 		marks = 0U;
 		if (at == caret) {
-			background = theme->foreground;
-			at++;
+			/* Starts the caret block, advancing past a placeholder space if present. */
+			if (text[at] != '\0')
+				at++;
 			caret = (size_t)-1;
+			if (kana) {
+				background = kana_color;
+
+				/* Extends to a second cell when it fits and the next character is blank or the end. */
+				next_blank = 0;
+				if (at >= sizeof(text) || text[at] == '\0' || text[at] == ' ')
+					next_blank = 1;
+				if (column + 1U < screen->columns && next_blank)
+					caret_cells = 1U;
+			} else {
+				background = theme->foreground;
+			}
+		} else if (caret_cells > 0U) {
+			/* Draws the second cell of the kana caret, consuming one space so following text stays aligned. */
+			background = kana_color;
+			if (at < sizeof(text) && text[at] == ' ')
+				at++;
+			caret_cells--;
 		} else if (at < sizeof(text) && text[at] != '\0') {
 			codepoint = build_text_next(text, &at, &marks);
 		}

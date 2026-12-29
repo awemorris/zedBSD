@@ -1380,7 +1380,7 @@ the reach of the path.  Each step builds and is checked on its own.
   `SND.UNA <= SEG.SEQ < SND.NXT` (RFC 5927 section 4.1; `send_max`, the
   most ever sent, stands for `SND.NXT` as BSD's `snd_max` does).  The MTU
   is kept in a table of 16 destinations in `icmp.c` for ten minutes (RFC 1191
-  section 6.3), as ICMPv6 keeps its own, and `tcp_path_mss()` takes it for
+  section 6.3), as ICMPv6 keeps its own tables, and `tcp_path_mss()` takes it for
   later connections; `tcp4_path_mtu_lowered()` cuts the connections to the
   destination at once.  The cut is shared with IPv6's Packet Too Big
   (`tcp_path_mss_lower_locked()`): the segment size less the timestamps
@@ -1392,6 +1392,22 @@ the reach of the path.  Each step builds and is checked on its own.
   is never before `SND.UNA`.  The 1460-byte cap towards a
   gateway stays as the starting point.  With the switch off, the messages
   are ignored.
+- **IPv6 path MTU discovery (RFC 8201).**  A Packet Too Big is taken only when
+  it quotes a packet this host sent and could not have fitted the MTU it
+  gives.  A TCP segment must be one of a connection's past its handshake,
+  with its sequence number in the unacknowledged data (RFC 5927 section 4.1;
+  `tcp6_path_mtu_quotes_segment()`); a UDP datagram must have a socket it
+  could have come from (`udp6_path_mtu_quotes_datagram()`); an echo request,
+  an open raw ICMPv6 socket (`icmp6_raw_sends()`).  A quoted packet with an
+  extension header, or too short to show those fields, is ignored: this
+  host's unicast packets carry none, and a router quotes as much as 1280
+  bytes hold (RFC 4443 section 3.2).  `icmp6.c` keeps what TCP's segments
+  taught apart from what the others did (two tables of 16 destinations kept
+  for ten minutes): everything sent to the destination respects the first,
+  and TCP does not use the second, for which less can be checked.  IPv6
+  output does not fragment, so a datagram or an echo larger than the path is
+  refused with `EMSGSIZE`.  A message giving an MTU under 1280 is ignored,
+  and `net.tcp.pmtud` does not apply.
 - **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
   Linux's `tcp_mtu_probing` = 1).**  When the retransmission timeout of a
   full-sized segment fires the second time in a row past the handshake, with
@@ -1778,6 +1794,24 @@ network configuration without manual user intervention.
   that turns Wi-Fi on, off or disconnects logs one line with the user's id. A
   failed join says which of two states `networkd` is left in: paused until
   the next Wi-Fi request (the user disconnected), or not paused.
+  Across a daemon restart or crash recovery, `networkd` preserves its non-secret
+  Wi-Fi policy intent (`enabled`, owner UID, whether automatic joining is
+  `paused` because the user left Wi-Fi enabled and unconnected, and open login
+  session UIDs) in `/run/networkd/wifi-state` (0600, owned by root, updated
+  atomically via rename on enable, disable, manual disconnect, manual join
+  success or failure, owner transfer, and session open/close, and never
+  overwritten during shutdown teardown). After signaling `READY`, startup reads
+  this record and restores only session UIDs that still match an active `seat0`
+  `USER_PROCESS` entry in `utmpx`. If the recorded non-root owner appeared in
+  the recorded sessions and is no longer active on `seat0`, restore falls back
+  to UID 0 (root) and clears `paused`, matching live logout behavior; an owner
+  not listed in the recorded sessions keeps ownership. When `enabled` is 1 and
+  `/var/db/wifi-off` is absent, startup re-enables Wi-Fi for that owner; if
+  `paused` remains set, it places the enabled policy in `manual-disconnected`
+  without scheduling automatic search (while still preparing the radios) and
+  logs `networkd: Wi-Fi policy restored for uid N after a restart; automatic joining stays paused`
+  (otherwise `networkd: Wi-Fi policy restored for uid N after a restart`).
+  Because `/run` is empty after a reboot, cold-boot behavior is unchanged.
 - **Saved Keys**:
   A key typed for a network is not kept before it is known to work.
   The compositor stages it first (saved with the automatic join off, keeping

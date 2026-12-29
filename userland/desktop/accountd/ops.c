@@ -9,27 +9,28 @@
  * The requests of accountd's clients (ops.h).
  *
  * Every request works on the state of the connection's own user (state.h), so
- * no request can name another user.  A list and a token are answered from the
- * state; a named secret is saved, given or erased in the user's file.  Signing
- * in, changing an account's uses and removing an account are not done yet, and
- * renewing a token answers that the service cannot be reached.
+ * no request can name another user.  A list and a cached token are answered
+ * from the state; an expired or rejected OAuth token starts or joins a single
+ * background refresh job (refresh.c); an Apple password sign-in or rejected
+ * password re-check runs in a network worker; uses changes and removals update
+ * the user's file atomically; and a named secret is saved, given or erased in
+ * the user's file.
  *
  * Answers are put together in one buffer, which is wiped after each, since
  * they may carry secrets.
  */
 
 #include "ops.h"
+#include "provider.h"
 #include "state.h"
 #include "userland/base/libpasskey/crypto.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include <keiland/keiland_online_account.h>
-
-/* A token with less than this left is renewed before it is given out. */
-#define AC_TOKEN_MARGIN		300
 
 /* The uses a service can be put to. */
 #define AC_OFFERED_ALL		(KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR | KL_ONLINE_USE_STORAGE)
@@ -43,24 +44,25 @@ static unsigned char answer_frame[ACP_FRAME_MAX];
 
 static void run_list(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_token(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
-static void run_cancel(struct ac_connection *connection, uint32_t request);
+static void run_sign_in(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
+static void run_cancel(struct ac_store *store, struct ac_connection *connection, uint32_t request);
+static void run_set_uses(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
+static void run_remove(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_secret_save(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_secret_load(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_secret_erase(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
-static uint32_t ac_refresh_start(struct ac_store *store, struct ac_live *live, size_t index);
-static void refresh(struct ac_store *store, struct ac_connection *connection, uint32_t request, struct ac_live *live, size_t index);
+static int ascii_lower(int ch);
+static int valid_apple_address(const char *address);
+static int valid_apple_password(const unsigned char *bytes, size_t length);
+static void lowercase_copy(const char *source, char *dest, size_t size);
 static void put_account(struct acp_writer *writer, const struct ac_account *account);
 static void send_answer(struct ac_connection *connection, struct acp_writer *writer);
-static void send_end(struct ac_connection *connection, uint32_t request, uint32_t result);
 static void send_secret_end(struct ac_connection *connection, uint32_t request, uint32_t number);
-static void send_secret(struct ac_connection *connection, uint32_t request, const char *secret, size_t length, const char *user, uint64_t serial, uint32_t valid);
 static uint32_t protocol_error(int error);
 static int find_item(const void *body, size_t length, uint16_t tag, struct acp_item *item);
 static uint32_t item_number(const void *body, size_t length, uint16_t tag);
 static uint64_t item_wide(const void *body, size_t length, uint16_t tag);
 static int item_text(const void *body, size_t length, uint16_t tag, char *text, size_t size);
-static uint64_t next_serial(struct ac_store *store);
-static long token_left(const struct ac_token *token);
 
 /*
  * Carries out one request and answers it, or marks the connection broken.
@@ -81,8 +83,17 @@ op_run(
 	case ACP_OP_TOKEN:
 		run_token(store, connection, header->request, body, length);
 		break;
+	case ACP_OP_SIGN_IN:
+		run_sign_in(store, connection, header->request, body, length);
+		break;
 	case ACP_OP_CANCEL:
-		run_cancel(connection, header->request);
+		run_cancel(store, connection, header->request);
+		break;
+	case ACP_OP_SET_USES:
+		run_set_uses(store, connection, header->request, body, length);
+		break;
+	case ACP_OP_REMOVE:
+		run_remove(store, connection, header->request, body, length);
 		break;
 	case ACP_OP_SECRET_SAVE:
 		run_secret_save(store, connection, header->request, body, length);
@@ -94,10 +105,248 @@ op_run(
 		run_secret_erase(store, connection, header->request, body, length);
 		break;
 	default:
-		/* Signing in, the uses, removing, and operations this version does not know. */
-		send_end(connection, header->request, KL_ONLINE_FAILED);
+		/* Operations this version does not know. */
+		op_send_end(connection, header->request, KL_ONLINE_FAILED, NULL, 0U);
 		break;
 	}
+}
+
+/*
+ * Evaluates a TOKEN request for one account from the beginning.
+ *
+ * Used both when a client first asks for a token and when an in-flight
+ * refresh's result is discarded because the account's version or file changed.
+ */
+void
+op_token_serve(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *id,
+	uint32_t use,
+	uint64_t rejected)
+{
+	const struct ac_account *account;
+	struct ac_token *token;
+	struct ac_hold *hold;
+	struct ac_live *live;
+	struct timespec now;
+	time_t real_now;
+	uint32_t retry_after;
+	size_t index;
+	long left;
+	int status;
+	int recent;
+	int held;
+	int for_rejected;
+	int error;
+
+	/* Ignores a connection that closed or broke before a retried request ran. */
+	if (connection->descriptor < 0 || connection->broken)
+		return;
+
+	/* The account, among the user's own. */
+	error = ac_live_get(store, connection->uid, &live);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	account = ac_account_find(&live->user, id);
+	if (account == NULL) {
+		op_send_end(connection, request, KL_ONLINE_GONE, NULL, 0U);
+		return;
+	}
+
+	/* The user's choice of uses, then the account's state. */
+	if ((account->uses & use) == 0U) {
+		op_send_end(connection, request, KL_ONLINE_USE_OFF, NULL, 0U);
+		return;
+	}
+
+	/* An account that is not in order gives nothing until the user signs in again. */
+	if (account->state != KL_ONLINE_OK) {
+		op_send_end(connection, request, KL_ONLINE_SIGN_IN, NULL, 0U);
+		return;
+	}
+	index = (size_t)(account - live->user.accounts);
+	token = &live->tokens[index];
+	hold = &live->holds[index];
+
+	/* A service with a password gives the one it keeps, unless that very one was refused. */
+	if (account->service == KL_ONLINE_SERVICE_APPLE) {
+		/* Without a password kept, only signing in again gives one. */
+		if (account->secret[0] == '\0') {
+			op_send_end(connection, request, KL_ONLINE_SIGN_IN, NULL, 0U);
+			return;
+		}
+
+		/* The password is named by one serial from the first time it is given. */
+		if (token->serial == 0U)
+			token->serial = ac_store_next_serial(store);
+
+		/* A refusal of the current serial re-verifies the password against IMAP (at most once per 5 minutes). */
+		if (rejected != 0U && rejected == token->serial) {
+			status = clock_gettime(CLOCK_MONOTONIC, &now);
+			if (status != 0) {
+				op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+				return;
+			}
+			recent = ac_token_checked_recently_at(token, &now);
+			if (recent != 0) {
+				op_send_end(connection, request, KL_ONLINE_SERVER, NULL, AC_REJECT_HOLD);
+				return;
+			}
+			retry_after = 0U;
+			held = ac_hold_active_at(hold, &now, &retry_after);
+			if (held != 0) {
+				if (hold->result == KL_ONLINE_SERVER)
+					op_send_end(connection, request, hold->result, NULL, retry_after);
+				else
+					op_send_end(connection, request, hold->result, NULL, 0U);
+				return;
+			}
+			hold->result = 0U;
+			ac_apple_check_request(store, connection, request, live, index, use, rejected);
+			return;
+		}
+
+		/* The password, with the name to use it with. */
+		op_send_secret(connection, request, account->secret, strlen(account->secret), account->user, token->serial, 0U);
+		return;
+	}
+
+	/* An OAuth account without a refresh token cannot be renewed. */
+	if (account->secret[0] == '\0') {
+		op_send_end(connection, request, KL_ONLINE_SIGN_IN, NULL, 0U);
+		return;
+	}
+
+	/* Samples both clocks for expiry, rejection-cooldown and failure-hold checks. */
+	status = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (status != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	real_now = time(NULL);
+
+	/*
+	 * Handles a cached access token: an older serial or no rejection uses it
+	 * while more than AC_TOKEN_MARGIN seconds remain; rejecting a token that
+	 * was itself just renewed within five minutes returns SERVER (300s)
+	 * without changing the account's state.
+	 */
+	for_rejected = 0;
+	if (token->value != NULL) {
+		if (rejected != 0U && rejected == token->serial) {
+			recent = ac_token_refused_recently_at(token, &now);
+			if (recent != 0) {
+				op_send_end(connection, request, KL_ONLINE_SERVER, NULL, AC_REJECT_HOLD);
+				return;
+			}
+
+			/* Drops the rejected token bytes so concurrent callers wait on the renewal. */
+			ac_token_clear(token);
+			for_rejected = 1;
+		} else {
+			left = ac_token_left_at(token, &now, real_now);
+			if (left > AC_TOKEN_MARGIN) {
+				op_send_secret(connection, request, token->value, token->length, NULL, token->serial, (uint32_t)left);
+				return;
+			}
+		}
+	}
+
+	/* Repeats an active OFFLINE (5s) or SERVER (retry_after) hold without calling the service. */
+	retry_after = 0U;
+	held = ac_hold_active_at(hold, &now, &retry_after);
+	if (held != 0) {
+		if (hold->result == KL_ONLINE_SERVER)
+			op_send_end(connection, request, hold->result, hold->detail[0] != '\0' ? hold->detail : NULL, retry_after);
+		else
+			op_send_end(connection, request, hold->result, NULL, 0U);
+		return;
+	}
+	hold->result = 0U;
+
+	/* Starts or coalesces onto the single refresh job for this account. */
+	ac_refresh_request(store, connection, request, live, index, use, rejected, for_rejected);
+}
+
+/*
+ * Sends an ACP_OP_END answer with optional detail and retry_after (1..600).
+ */
+void
+op_send_end(
+	struct ac_connection *connection,
+	uint32_t request,
+	uint32_t result,
+	const char *detail,
+	uint32_t retry_after)
+{
+	struct acp_writer writer;
+
+	/* Builds the END frame with the optional diagnostic items allowed by the protocol. */
+	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_END, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, result);
+	if (detail != NULL && detail[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_DETAIL, detail);
+	if (retry_after >= ACP_RETRY_AFTER_MIN && retry_after <= ACP_RETRY_AFTER_MAX)
+		acp_put_u32(&writer, ACP_TAG_RETRY_AFTER, retry_after);
+	send_answer(connection, &writer);
+}
+
+/*
+ * Sends an ACP_OP_END answer carrying a completed sign-in's account identifier.
+ */
+void
+op_send_end_id(
+	struct ac_connection *connection,
+	uint32_t request,
+	uint32_t result,
+	const char *id)
+{
+	struct acp_writer writer;
+
+	/* Builds the END frame with the account identifier when provided. */
+	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_END, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, result);
+	if (id != NULL && id[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_ID, id);
+	send_answer(connection, &writer);
+}
+
+/*
+ * Sends an ACP_OP_SECRET answer carrying an access token (user == NULL) or
+ * an Apple app password (user != NULL).
+ */
+void
+op_send_secret(
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *secret,
+	size_t length,
+	const char *user,
+	uint64_t serial,
+	uint32_t valid)
+{
+	struct acp_writer writer;
+	uint32_t password;
+
+	/* Only a password comes with the name to use it with. */
+	password = 0U;
+	if (user != NULL)
+		password = 1U;
+
+	/* The SECRET of the request. */
+	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_SECRET, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_OK);
+	acp_put_bytes(&writer, ACP_TAG_SECRET, secret, length);
+	acp_put_u32(&writer, ACP_TAG_PASSWORD, password);
+	acp_put_u64(&writer, ACP_TAG_SERIAL, serial);
+	acp_put_u32(&writer, ACP_TAG_VALID, valid);
+	if (user != NULL)
+		acp_put_text(&writer, ACP_TAG_USER, user);
+	send_answer(connection, &writer);
 }
 
 /* Answers the user's accounts, those used for any of the asked uses (0: all). */
@@ -125,14 +374,14 @@ run_list(
 	connection->listed = 1;
 	connection->told = 0;
 	if (error != 0) {
-		send_end(connection, request, KL_ONLINE_FAILED);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
 
-	/* The answer, without any service that can be added: signing in is not done yet. */
+	/* Apple is always available to add because it needs no client identifier. */
 	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_ACCOUNTS, request);
 	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_OK);
-	acp_put_u32(&writer, ACP_TAG_SERVICES, 0);
+	acp_put_u32(&writer, ACP_TAG_SERVICES, 1U << KL_ONLINE_SERVICE_APPLE);
 	for (i = 0; i < live->user.account_count; i++) {
 		account = &live->user.accounts[i];
 		if (uses != 0 && (account->uses & uses) == 0)
@@ -142,7 +391,7 @@ run_list(
 	send_answer(connection, &writer);
 }
 
-/* Answers a token, or the password, of one account for one use. */
+/* Decodes a TOKEN request and hands it to op_token_serve. */
 static void
 run_token(
 	struct ac_store *store,
@@ -151,97 +400,318 @@ run_token(
 	const void *body,
 	size_t length)
 {
-	const struct ac_account *account;
-	struct ac_token *token;
-	struct ac_live *live;
 	char id[ACP_ID_LEN + 1U];
 	uint64_t rejected;
 	uint32_t use;
-	size_t index;
-	long left;
 	int error;
 
 	/* What is asked: the account, the use and the token the service refused. */
 	error = item_text(body, length, ACP_TAG_ID, id, sizeof(id));
 	if (error != 0) {
-		send_end(connection, request, KL_ONLINE_FAILED);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
 	use = item_number(body, length, ACP_TAG_USES);
 	rejected = item_wide(body, length, ACP_TAG_SERIAL);
 
-	/* The account, among the user's own. */
+	/* Serves from cache or starts/joins a refresh job. */
+	op_token_serve(store, connection, request, id, use, rejected);
+}
+
+/* Starts adding or re-signing-in an Apple account with an app-specific password. */
+static void
+run_sign_in(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	const struct ac_account *existing;
+	struct ac_live *live;
+	struct acp_item secret_item;
+	char target_id[ACP_ID_LEN + 1U];
+	char address[ACP_ADDRESS_MAX + 1U];
+	char subject[ACP_SUBJECT_MAX + 1U];
+	char *password;
+	uint32_t service;
+	uint32_t uses;
+	int has_id;
+	int has_address;
+	int found_secret;
+	int valid_addr;
+	int valid_pass;
+	int differs;
+	int error;
+
+	/* Decodes required service and desired uses; only Apple password sign-in is handled here. */
+	service = item_number(body, length, ACP_TAG_SERVICE);
+	uses = item_number(body, length, ACP_TAG_USES);
+	if (service != KL_ONLINE_SERVICE_APPLE) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Apple accounts only offer mail and calendar; refuse storage. */
+	if ((uses & ~AC_OFFERED_APPLE) != 0U) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Loads the user's current account state. */
 	error = ac_live_get(store, connection->uid, &live);
 	if (error != 0) {
-		send_end(connection, request, KL_ONLINE_FAILED);
-		return;
-	}
-	account = ac_account_find(&live->user, id);
-	if (account == NULL) {
-		send_end(connection, request, KL_ONLINE_GONE);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
 
-	/* The user's choice of uses, then the account's state. */
-	if ((account->uses & use) == 0) {
-		send_end(connection, request, KL_ONLINE_USE_OFF);
+	/* Validates the password bytes locally so control bytes or UTF-8 never reach IMAP. */
+	found_secret = find_item(body, length, ACP_TAG_SECRET, &secret_item);
+	if (found_secret == 0) {
+		op_send_end(connection, request, KL_ONLINE_BAD_PASSWORD, NULL, 0U);
+		return;
+	}
+	valid_pass = valid_apple_password(secret_item.data, secret_item.length);
+	if (valid_pass == 0) {
+		op_send_end(connection, request, KL_ONLINE_BAD_PASSWORD, NULL, 0U);
 		return;
 	}
 
-	/* An account that is not in order gives nothing until the user signs in again. */
-	if (account->state != KL_ONLINE_OK) {
-		send_end(connection, request, KL_ONLINE_SIGN_IN);
-		return;
-	}
-	index = (size_t)(account - live->user.accounts);
-	token = &live->tokens[index];
+	/* Extracts optional existing account id and address. */
+	has_id = 0;
+	target_id[0] = '\0';
+	error = item_text(body, length, ACP_TAG_ID, target_id, sizeof(target_id));
+	if (error == 0)
+		has_id = 1;
+	has_address = 0;
+	address[0] = '\0';
+	error = item_text(body, length, ACP_TAG_ADDRESS, address, sizeof(address));
+	if (error == 0 && address[0] != '\0')
+		has_address = 1;
 
-	/* A service with a password gives the one it keeps, unless that very one was refused. */
-	if (account->service == KL_ONLINE_SERVICE_APPLE) {
-		/* Without a password kept, only signing in again gives one. */
-		if (account->secret[0] == '\0') {
-			send_end(connection, request, KL_ONLINE_SIGN_IN);
+	/* Checks re-sign-in target or capacity for a new account before contacting IMAP. */
+	if (has_id != 0) {
+		existing = ac_account_find(&live->user, target_id);
+		if (existing == NULL) {
+			op_send_end(connection, request, KL_ONLINE_GONE, NULL, 0U);
 			return;
 		}
-
-		/* The password is named by one serial from the first time it is given. */
-		if (token->serial == 0)
-			token->serial = next_serial(store);
-
-		/* The one refused is checked again with the service before it is given. */
-		if (rejected == token->serial) {
-			refresh(store, connection, request, live, index);
+		if (existing->service != KL_ONLINE_SERVICE_APPLE) {
+			op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 			return;
 		}
+		if (has_address == 0)
+			memcpy(address, existing->address, sizeof(address));
+		valid_addr = valid_apple_address(address);
+		if (valid_addr == 0) {
+			op_send_end(connection, request, KL_ONLINE_BAD_PASSWORD, NULL, 0U);
+			return;
+		}
+		lowercase_copy(address, subject, sizeof(subject));
+		if (existing->subject[0] != '\0') {
+			differs = strcmp(existing->subject, subject);
+			if (differs != 0) {
+				op_send_end(connection, request, KL_ONLINE_OTHER_ACCOUNT, NULL, 0U);
+				return;
+			}
+		}
+	} else {
+		if (has_address == 0) {
+			op_send_end(connection, request, KL_ONLINE_BAD_PASSWORD, NULL, 0U);
+			return;
+		}
+		valid_addr = valid_apple_address(address);
+		if (valid_addr == 0) {
+			op_send_end(connection, request, KL_ONLINE_BAD_PASSWORD, NULL, 0U);
+			return;
+		}
+		lowercase_copy(address, subject, sizeof(subject));
+		existing = ac_account_match(&live->user, KL_ONLINE_SERVICE_APPLE, subject);
+		if (existing == NULL && live->user.account_count >= AC_ACCOUNTS_MAX) {
+			op_send_end(connection, request, KL_ONLINE_FULL, NULL, 0U);
+			return;
+		}
+	}
 
-		/* The password, with the name to use it with. */
-		send_secret(connection, request, account->secret, strlen(account->secret), account->user, token->serial, 0);
+	/* Copies the validated password into a NUL-terminated buffer for the job scheduler and wipes it. */
+	password = malloc(secret_item.length + 1U);
+	if (password == NULL) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
+	memcpy(password, secret_item.data, secret_item.length);
+	password[secret_item.length] = '\0';
 
-	/* The token held, while it has long enough left and was not the one refused. */
-	if (token->value != NULL && rejected != token->serial) {
-		left = token_left(token);
-		if (left > AC_TOKEN_MARGIN) {
-			send_secret(connection, request, token->value, token->length, NULL, token->serial, (uint32_t)left);
-			return;
-		}
-	}
-	refresh(store, connection, request, live, index);
+	ac_apple_sign_in_request(store,
+				 connection,
+				 request,
+				 has_id != 0 ? target_id : NULL,
+				 uses,
+				 address,
+				 subject,
+				 password);
+	pk_crypto_wipe(password, secret_item.length + 1U);
+	free(password);
 }
 
 /* Ends a waiting request as cancelled; a number nothing waits under is ignored. */
 static void
 run_cancel(
+	struct ac_store *store,
 	struct ac_connection *connection,
 	uint32_t request)
 {
 	int waited;
 
+	/* Detaches the request from any refresh job so it will not be answered twice. */
+	ac_refresh_cancel_request(store, connection, request);
+
 	/* A cancel has no answer of its own: the request it names ends. */
 	waited = ac_connection_done(connection, request);
 	if (waited)
-		send_end(connection, request, KL_ONLINE_CANCELLED);
+		op_send_end(connection, request, KL_ONLINE_CANCELLED, NULL, 0U);
+}
+
+/* Changes the enabled uses of an account, preserving its cached token when scopes suffice. */
+static void
+run_set_uses(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	const struct ac_provider *provider;
+	struct ac_account *account;
+	struct ac_live *live;
+	char id[ACP_ID_LEN + 1U];
+	uint32_t uses;
+	uint32_t old_uses;
+	uint32_t offered;
+	uint32_t added;
+	uint32_t covered;
+	int error;
+
+	/* Decodes the target account id and desired uses bitmask. */
+	error = item_text(body, length, ACP_TAG_ID, id, sizeof(id));
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	uses = item_number(body, length, ACP_TAG_USES);
+
+	/* Looks up the user's account. */
+	error = ac_live_get(store, connection->uid, &live);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	account = ac_account_find(&live->user, id);
+	if (account == NULL) {
+		op_send_end(connection, request, KL_ONLINE_GONE, NULL, 0U);
+		return;
+	}
+
+	/* Refuses any use bit that the service does not offer. */
+	offered = AC_OFFERED_ALL;
+	if (account->service == KL_ONLINE_SERVICE_APPLE)
+		offered = AC_OFFERED_APPLE;
+	if ((uses & ~offered) != 0U) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Adding a use requires granted scopes to cover every desired use; otherwise ask to sign in again. */
+	added = uses & ~account->uses;
+	if (added != 0U) {
+		if (account->service == KL_ONLINE_SERVICE_APPLE) {
+			covered = AC_OFFERED_APPLE;
+		} else {
+			provider = ac_provider_find(account->service);
+			if (provider == NULL) {
+				op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+				return;
+			}
+			covered = ac_uses_of_scopes(provider, account->scopes);
+		}
+		if ((uses & ~covered) != 0U) {
+			op_send_end(connection, request, KL_ONLINE_SIGN_IN, NULL, 0U);
+			return;
+		}
+	}
+
+	/* Leaves the file and version alone when the uses bitmask is unchanged. */
+	if (uses == account->uses) {
+		op_send_end(connection, request, KL_ONLINE_OK, NULL, 0U);
+		return;
+	}
+
+	/* Saves the updated uses atomically; restores memory if the write fails. */
+	old_uses = account->uses;
+	account->uses = uses;
+	error = ac_live_save(store, live, 0);
+	if (error == ESTALE) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	if (error != 0) {
+		account->uses = old_uses;
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Bumps version so stale in-flight refreshes discard their results, keeping cached token intact. */
+	account->version++;
+	ac_changed(store, connection->uid);
+	op_send_end(connection, request, KL_ONLINE_OK, NULL, 0U);
+}
+
+/* Removes an account, wipes its cache and secret, cancels in-flight jobs and notifies clients. */
+static void
+run_remove(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	struct ac_account *account;
+	struct ac_live *live;
+	char id[ACP_ID_LEN + 1U];
+	size_t index;
+	int error;
+
+	/* Decodes the target account identifier. */
+	error = item_text(body, length, ACP_TAG_ID, id, sizeof(id));
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Finds the account among the user's own. */
+	error = ac_live_get(store, connection->uid, &live);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	account = ac_account_find(&live->user, id);
+	if (account == NULL) {
+		op_send_end(connection, request, KL_ONLINE_GONE, NULL, 0U);
+		return;
+	}
+
+	/* Saves the removal atomically first; if saving fails, memory and running jobs stay intact. */
+	index = (size_t)(account - live->user.accounts);
+	error = ac_live_remove_account(store, live, index);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Closes in-flight jobs for the removed account, answers waiters with GONE, and broadcasts CHANGED. */
+	ac_refresh_remove_account(store, connection->uid, id);
+	ac_changed(store, connection->uid);
+	op_send_end(connection, request, KL_ONLINE_OK, NULL, 0U);
 }
 
 /* Keeps a named secret in the user's file. */
@@ -370,47 +840,91 @@ run_secret_erase(
 	send_secret_end(connection, request, protocol_error(error));
 }
 
-/*
- * Starts renewing the token of an account, and gives how the request ends
- * now.  Nothing speaks to a service yet, so it cannot be reached.
- */
-static uint32_t
-ac_refresh_start(
-	struct ac_store *store,
-	struct ac_live *live,
-	size_t index)
+/* Lowercases one ASCII letter without depending on locale. */
+static int
+ascii_lower(
+	int ch)
 {
-	(void)store;
-	(void)live;
-	(void)index;
+	/* Maps 'A'..'Z' to 'a'..'z'. */
+	if (ch >= 'A' && ch <= 'Z')
+		return ch + ('a' - 'A');
 
-	/* Succeeded: the answer is that the service is out of reach. */
-	return KL_ONLINE_OFFLINE;
+	/* Leaves other bytes unchanged. */
+	return ch;
 }
 
-/* Waits for a renewal of the account's token, within the waiting requests one client may have. */
-static void
-refresh(
-	struct ac_store *store,
-	struct ac_connection *connection,
-	uint32_t request,
-	struct ac_live *live,
-	size_t index)
+/* Checks that an Apple address is printable non-space ASCII with one interior '@'. */
+static int
+valid_apple_address(
+	const char *address)
 {
-	uint32_t result;
-	int error;
+	size_t length;
+	size_t index;
+	size_t at_pos;
+	int at_count;
+	unsigned char byte;
 
-	/* A client with too many waiting is told so at once. */
-	error = ac_connection_wait(connection, request);
-	if (error != 0) {
-		send_end(connection, request, KL_ONLINE_FAILED);
-		return;
+	/* Enforces non-empty length within protocol limits. */
+	length = strnlen(address, ACP_ADDRESS_MAX + 1U);
+	if (length == 0U || length > ACP_ADDRESS_MAX)
+		return 0;
+
+	/* Accepts printable non-space ASCII only and requires one interior '@'. */
+	at_count = 0;
+	at_pos = 0U;
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)address[index];
+		if (byte <= 0x20U || byte >= 0x7fU)
+			return 0;
+		if (byte == '@') {
+			at_pos = index;
+			at_count++;
+		}
+	}
+	if (at_count != 1 || at_pos == 0U || at_pos + 1U >= length)
+		return 0;
+
+	/* Succeeded. */
+	return 1;
+}
+
+/* Checks that raw Apple password bytes are 1..8192 printable ASCII bytes (no controls, NUL or UTF-8). */
+static int
+valid_apple_password(
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t index;
+
+	/* Enforces non-empty length within named-secret bounds. */
+	if (bytes == NULL || length == 0U || length > ACP_NAMED_SECRET_MAX)
+		return 0;
+
+	/* Rejects C0 controls, NUL, DEL and any non-ASCII byte. */
+	for (index = 0U; index < length; index++) {
+		if (bytes[index] < 0x20U || bytes[index] > 0x7eU)
+			return 0;
 	}
 
-	/* The renewal ends at once, and the request with it. */
-	result = ac_refresh_start(store, live, index);
-	(void)ac_connection_done(connection, request);
-	send_end(connection, request, result);
+	/* Succeeded. */
+	return 1;
+}
+
+/* Copies source into dest while lowercasing ASCII letters. */
+static void
+lowercase_copy(
+	const char *source,
+	char *dest,
+	size_t size)
+{
+	size_t index;
+
+	/* Copies up to size - 1 bytes lowercased. */
+	if (size == 0U)
+		return;
+	for (index = 0U; index + 1U < size && source[index] != '\0'; index++)
+		dest[index] = (char)ascii_lower((unsigned char)source[index]);
+	dest[index] = '\0';
 }
 
 /* Puts one account of a list: what names it and what it is used for, never its secret. */
@@ -462,21 +976,6 @@ send_answer(
 	pk_crypto_wipe(answer_frame, writer->length);
 }
 
-/* Ends a request with a result. */
-static void
-send_end(
-	struct ac_connection *connection,
-	uint32_t request,
-	uint32_t result)
-{
-	struct acp_writer writer;
-
-	/* The END of the request. */
-	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_END, request);
-	acp_put_u32(&writer, ACP_TAG_RESULT, result);
-	send_answer(connection, &writer);
-}
-
 /* Ends a request for a named secret with the protocol's error number. */
 static void
 send_secret_end(
@@ -496,37 +995,6 @@ send_secret_end(
 	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_END, request);
 	acp_put_u32(&writer, ACP_TAG_RESULT, result);
 	acp_put_u32(&writer, ACP_TAG_ERRNO, number);
-	send_answer(connection, &writer);
-}
-
-/* Answers a token, or with a user a password. */
-static void
-send_secret(
-	struct ac_connection *connection,
-	uint32_t request,
-	const char *secret,
-	size_t length,
-	const char *user,
-	uint64_t serial,
-	uint32_t valid)
-{
-	struct acp_writer writer;
-	uint32_t password;
-
-	/* Only a password comes with the name to use it with. */
-	password = 0;
-	if (user != NULL)
-		password = 1;
-
-	/* The SECRET of the request. */
-	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_SECRET, request);
-	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_OK);
-	acp_put_bytes(&writer, ACP_TAG_SECRET, secret, length);
-	acp_put_u32(&writer, ACP_TAG_PASSWORD, password);
-	acp_put_u64(&writer, ACP_TAG_SERIAL, serial);
-	acp_put_u32(&writer, ACP_TAG_VALID, valid);
-	if (user != NULL)
-		acp_put_text(&writer, ACP_TAG_USER, user);
 	send_answer(connection, &writer);
 }
 
@@ -643,49 +1111,4 @@ item_text(
 
 	/* Succeeded: the text is copied. */
 	return 0;
-}
-
-/* The next serial of a token, never 0. */
-static uint64_t
-next_serial(
-	struct ac_store *store)
-{
-	/* Counts on from the random start, passing over 0. */
-	store->serial++;
-	if (store->serial == 0)
-		store->serial++;
-
-	/* Succeeded: the serial. */
-	return store->serial;
-}
-
-/* The whole seconds a token still has by both clocks, the sooner end counting. */
-static long
-token_left(
-	const struct ac_token *token)
-{
-	struct timespec now;
-	long steady;
-	long calendar;
-	int status;
-
-	/* A clock that cannot be read leaves the token no time. */
-	status = clock_gettime(CLOCK_MONOTONIC, &now);
-	if (status != 0)
-		return 0;
-
-	/* What is left on the monotonic clock, a started second not counted. */
-	steady = (long)(token->good.tv_sec - now.tv_sec);
-	if (now.tv_nsec > token->good.tv_nsec)
-		steady--;
-
-	/* What is left by the calendar, which moves on while the machine sleeps. */
-	calendar = (long)(token->good_real - time(NULL));
-
-	/* Succeeded: the sooner of the two. */
-	if (calendar < steady)
-		steady = calendar;
-	if (steady < 0)
-		steady = 0;
-	return steady;
 }

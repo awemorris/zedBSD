@@ -463,6 +463,7 @@ direct_tokens(
 	connection->descriptor = -1;
 	(void)close(pair[0]);
 	(void)close(pair[1]);
+	ac_refresh_shutdown(store);
 	ac_live_drop(store, getuid());
 }
 
@@ -500,6 +501,7 @@ struct daemon {
 	pid_t process;
 	char directory[1024];
 	char socket[1100];
+	char providers[1100];
 	char log[1100];
 };
 
@@ -537,6 +539,7 @@ start_daemon(
 
 	(void)snprintf(daemon->directory, sizeof(daemon->directory), "%s/db", base);
 	(void)snprintf(daemon->socket, sizeof(daemon->socket), "%s/sock", base);
+	(void)snprintf(daemon->providers, sizeof(daemon->providers), "%s/providers.conf", base);
 	(void)snprintf(daemon->log, sizeof(daemon->log), "%s/daemon.log", base);
 	(void)fflush(stdout);
 	daemon->process = fork();
@@ -547,7 +550,7 @@ start_daemon(
 			(void)dup2(output, 2);
 			(void)close(output);
 		}
-		execl(program, program, "-d", "-s", daemon->socket, "-D", daemon->directory, (char *)NULL);
+		execl(program, program, "-d", "-s", daemon->socket, "-D", daemon->directory, "-P", daemon->providers, (char *)NULL);
 		_exit(127);
 	}
 	for (i = 0; i < 1000; i++) {
@@ -769,7 +772,7 @@ list_accounts(
 	}
 	CHECK(frame.header.op == ACP_OP_ACCOUNTS && frame.header.request == request);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == 0);
-	CHECK(number_of(frame.body, frame.length, ACP_TAG_SERVICES) == 0);
+	CHECK(number_of(frame.body, frame.length, ACP_TAG_SERVICES) == (1U << KL_ONLINE_SERVICE_APPLE));
 	count = 0;
 	acp_read(&reader, frame.body, frame.length);
 	while (acp_next(&reader, &item) == 1) {
@@ -896,9 +899,9 @@ accounts(
 	CHECK(list_accounts(watcher, KL_ONLINE_USE_MAIL, list, 17U, NULL) == 2);
 	CHECK(list_accounts(watcher, KL_ONLINE_USE_STORAGE, list, 17U, NULL) == 1);
 
-	/* Tokens: no refresh reaches a service yet; the refresh token is never given. */
+	/* Tokens: no client identifier is configured here, so OAuth refresh ends with FAILED; the refresh token is never given. */
 	token_call(watcher, gee.id, KL_ONLINE_USE_MAIL, 0, &frame, NULL);
-	CHECK(ended(&frame, 3));
+	CHECK(ended(&frame, 6));
 	token_call(watcher, gee.id, KL_ONLINE_USE_CALENDAR, 0, &frame, NULL);
 	CHECK(ended(&frame, 1));
 	token_call(watcher, "00000000000000000000000000000000", KL_ONLINE_USE_MAIL, 0, &frame, NULL);
@@ -924,7 +927,7 @@ accounts(
 	token_call(watcher, ay.id, KL_ONLINE_USE_CALENDAR, 0, &frame, NULL);
 	CHECK(ended(&frame, 1));
 
-	/* Signing in, changing the uses and removing are not done yet. */
+	/* OAuth sign-in is not done yet; SET_USES and REMOVE on an absent account answer GONE. */
 	for (op = ACP_OP_SIGN_IN; op <= ACP_OP_REMOVE; op++) {
 		struct acp_writer writer;
 
@@ -934,19 +937,19 @@ accounts(
 		if (op == ACP_OP_SIGN_IN)
 			acp_put_u32(&writer, ACP_TAG_SERVICE, 3U);
 		else
-			acp_put_text(&writer, ACP_TAG_ID, gee.id);
+			acp_put_text(&writer, ACP_TAG_ID, "00000000000000000000000000000000");
 		if (op != ACP_OP_REMOVE)
 			acp_put_u32(&writer, ACP_TAG_USES, 1U);
 		length = acp_end(&writer);
 		CHECK(send_bytes(watcher, bytes, length) == 0);
-		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, 6));
+		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, op == ACP_OP_SIGN_IN ? 6 : 5));
 	}
 	CHECK(list_accounts(watcher, -1, list, 17U, NULL) == 3);
 
 	/* One CHANGED for the client that listed, told by another client's request. */
 	seed(seeder, &daemon, "one");
 	token_call(other, gee.id, KL_ONLINE_USE_MAIL, 0, &frame, NULL);
-	CHECK(ended(&frame, 3));
+	CHECK(ended(&frame, 6));
 	CHECK(read_frame(watcher, &frame) == 0 && frame.header.op == ACP_OP_CHANGED && frame.header.request == 0);
 	seed(seeder, &daemon, "one");
 	token_call(other, gee.id, KL_ONLINE_USE_MAIL, 0, &frame, NULL);

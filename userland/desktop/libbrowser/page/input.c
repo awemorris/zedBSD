@@ -21,6 +21,13 @@
  * the keyboard moved it there, or it takes text) and the view has its program's
  * focus: page_paint adds it on top of the display list, so the CPU and the GPU
  * renderers draw it alike.
+ *
+ * The page also tracks the sequential focus navigation starting point
+ * (tab_from): focusing an element or pressing a non-focusable node places it
+ * there, and removing that node or an ancestor turns it into a gap in the
+ * parent's child list so Tab and Shift+Tab continue from the same tree
+ * position after focus is lost.  Crossing either end of the focus order clears
+ * the starting point so the next Tab begins from that end.
  */
 
 #include "page/page.h"
@@ -91,6 +98,7 @@ struct input_radio_groups {
 
 #define INPUT_STOP_FOCUS	0x1U
 #define INPUT_STOP_SCOPE	0x2U
+#define INPUT_STOP_MARK		0x4U
 #define INPUT_DEPTH_SCOPES	128
 #define INPUT_SCOPE_ROOM	16U
 
@@ -122,6 +130,7 @@ static struct dom_element *input_focus_held(struct page *page);
 static void input_focus_states(struct page *page);
 static struct dom_document *input_focus_document(struct page *page);
 static int input_focus_window(struct page *page, struct dom_document *document);
+static int input_frame_shown(struct page *page, struct dom_element *element);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
@@ -167,6 +176,7 @@ static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
+static struct dom_node *input_gap_next(struct dom_node *parent, struct dom_node *previous);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
 static int input_press_control(struct page *page, struct dom_element *element, int *canceled, int *changed);
 static int input_radio_stops(struct input_radio_groups *groups, const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
@@ -531,12 +541,14 @@ input_focus_node(
 	struct dom_element *host;
 	struct bind_window *window;
 	struct bind_origin pressed;
+	struct dom_node *pressed_node;
 	struct dom_node *start;
 	struct dom_node *end;
 	uint32_t start_offset;
 	uint32_t end_offset;
 	long order;
 	int backward;
+	int connected;
 	int delegated;
 	int depth;
 	int focusable;
@@ -546,6 +558,9 @@ input_focus_node(
 	int visible;
 	int selected;
 	int error;
+
+	/* Saves the originally hit node for the Tab starting point when nothing takes focus. */
+	pressed_node = node;
 
 	/* The node's document (the iframe's when it is in one, the page's own when there is no node). */
 	document = page->document;
@@ -629,6 +644,23 @@ input_focus_node(
 	if (error != 0)
 		return error;
 	page->press_fixed = fixed;
+
+	/* Records the pressed node as the Tab starting point when no focusable element took focus. */
+	if (node == NULL && shown == NULL && page->focused == NULL) {
+		connected = 0;
+		if (pressed_node != NULL)
+			connected = dom_is_connected(pressed_node);
+
+		/* Keeps the hit node only if listeners left it connected. */
+		if (connected)
+			page->tab_from = pressed_node;
+		else
+			page->tab_from = NULL;
+
+		/* Places the starting point directly at that node rather than in a gap. */
+		page->tab_from_prev = NULL;
+		page->tab_from_gap = 0;
+	}
 
 	/* Whether the focus is where the person pressed, as far as origins tell apart. */
 	document = input_focus_document(page);
@@ -735,15 +767,28 @@ page_focus_move(
 	struct input_stop *stops;
 	struct dom_document *focus_document;
 	struct dom_element *current;
+	const struct dom_element *skip;
+	struct dom_node *mark_node;
 	struct input_stop *chosen;
 	size_t count;
 	size_t index;
+	size_t kept;
 	size_t place;
+	size_t mark_place;
 	size_t next;
 	long order;
+	int connected;
 	int from_negative;
+	int has_mark;
+	int mark_before;
+	int mark_end;
+	int mark_tree;
+	int mark_wrap;
 	int remote;
+	int set;
 	int stops_here;
+	int use_mark;
+	int wrap;
 	int error;
 
 	/* The room for the order's elements. */
@@ -752,12 +797,104 @@ page_focus_move(
 	if (stops == NULL)
 		return ENOMEM;
 
-	/* The order, with the iframes' documents in their places. */
+	/* Inspects the current focus and resolves any sequential starting point when nothing is focused. */
+	current = input_focused(page);
+	focus_document = input_focus_document(page);
+	use_mark = 0;
+	mark_end = 0;
+	mark_wrap = 0;
+	mark_node = NULL;
+	mark_before = 0;
+	mark_tree = 0;
+	if (current == NULL &&
+	    page->tab_from != NULL &&
+	    page->tab_from->document == focus_document) {
+		connected = dom_is_connected(page->tab_from);
+
+		/* Resolves a connected anchor either to the node itself or to the node after its gap. */
+		if (connected) {
+			if (page->tab_from_gap == 0) {
+				mark_node = page->tab_from;
+				mark_before = 0;
+				mark_wrap = 1;
+				use_mark = 1;
+
+				/* Negative tabindex disables sorting so Tab continues in tree order. */
+				if (mark_node->type == DOM_ELEMENT) {
+					set = input_tabindex(page, (const struct dom_element *)mark_node, &order);
+					if (set == INPUT_TABINDEX_SET && order < 0)
+						mark_tree = 1;
+				}
+			} else {
+				mark_node = input_gap_next(page->tab_from, page->tab_from_prev);
+				mark_before = 1;
+				use_mark = 1;
+
+				/* A gap with no following node stands at the end of the document. */
+				if (mark_node == NULL)
+					mark_end = 1;
+			}
+		}
+	}
+
+	/* The order, with the iframes' documents in their places and any starting-point mark inserted. */
 	count = 0;
+	if (use_mark && !mark_end) {
+		page->tab_mark = mark_node;
+		page->tab_mark_before = mark_before;
+		page->tab_mark_tree = mark_tree;
+	}
+
+	/* Gathers the sequential focus order and clears the temporary mark state. */
 	error = input_order(page, page->document, stops, &count, 0);
+	page->tab_mark = NULL;
+	page->tab_mark_before = 0;
+	page->tab_mark_tree = 0;
 	if (error != 0) {
 		free(stops);
 		return error;
+	}
+
+	/* Extracts any starting-point mark from stops before inspecting element pointers. */
+	has_mark = 0;
+	mark_place = count;
+	if (use_mark && !mark_end) {
+		/* Compacts stops while recording the index of the first mark encountered. */
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			if ((stops[index].kind & INPUT_STOP_MARK) != 0) {
+				if (!has_mark) {
+					mark_place = kept;
+					has_mark = 1;
+				}
+				continue;
+			}
+
+			/* Preserves every non-mark stop in its original relative order. */
+			if (kept != index)
+				stops[kept] = stops[index];
+
+			/* Advances the compacted output length. */
+			kept++;
+		}
+
+		/* Shrinks count to the remaining real stops. */
+		count = kept;
+	} else if (use_mark && mark_end) {
+		/* A gap past the end of the focused document stands after its stops. */
+		has_mark = 1;
+		mark_place = count;
+		if (focus_document != page->document) {
+			/* Finds the position just after the last stop belonging to the focused frame. */
+			for (index = count; index > 0; index--) {
+				if (stops[index - 1U].document == focus_document ||
+				    (stops[index - 1U].document == NULL &&
+				     stops[index - 1U].element->node.document == focus_document)) {
+					mark_place = index;
+					break;
+				}
+			}
+		}
 	}
 
 	/*
@@ -765,8 +902,6 @@ page_focus_move(
 	 * has the focus without one, its own stop, or else the place of its
 	 * first stop (count when it is in none).
 	 */
-	current = input_focused(page);
-	focus_document = input_focus_document(page);
 	place = count;
 	for (index = 0; index < count; index++) {
 		if (current != NULL && stops[index].document == NULL && stops[index].element == current)
@@ -795,11 +930,26 @@ page_focus_move(
 		place = count;
 	}
 
+	/* A starting point at an element itself skips that element when moving forward or backward. */
+	skip = current;
+	if (skip == NULL &&
+	    has_mark &&
+	    !mark_before &&
+	    mark_node != NULL &&
+	    mark_node->type == DOM_ELEMENT)
+		skip = (const struct dom_element *)mark_node;
+
 	/*
-	 * The next stop: from nothing, the first (or the last going back); past an end, nothing.  Past the start the index
-	 * wraps to SIZE_MAX, which is past the end too.
+	 * The next stop: from a starting-point mark, the stop at or before it; from
+	 * nothing, the first (or the last going back); past an end, nothing.  Past
+	 * the start the index wraps to SIZE_MAX, which is past the end too.
 	 */
-	if (index == count && place != count) {
+	if (has_mark) {
+		if (!backward)
+			next = mark_place;
+		else
+			next = mark_place - 1U;
+	} else if (index == count && place != count) {
 		/* A document without its own stop: forward its first, back the one before it. */
 		if (!backward)
 			next = place;
@@ -816,18 +966,23 @@ page_focus_move(
 		next = index - 1U;
 	}
 
-	/* Radio buttons of a group that are not its stop are passed by; from a negative tabindex, forward goes round once. */
+	/* Radio buttons of a group that are not its stop are passed by; from a negative tabindex or an in-tree starting point, forward goes round once. */
+	wrap = 0;
+	if (!backward &&
+	    count > 0 &&
+	    (from_negative || (has_mark && mark_wrap)))
+		wrap = 1;
 	chosen = NULL;
 	memset(&groups, 0, sizeof(groups));
-	while (next < count || (from_negative && !backward)) {
+	while (next < count || wrap) {
 		if (next >= count) {
-			from_negative = 0;
+			wrap = 0;
 			next = 0;
 			continue;
 		}
 		stops_here = 1;
 		if (stops[next].document == NULL)
-			stops_here = stops[next].element != current && input_radio_stops(&groups, stops, count, current, stops[next].element);
+			stops_here = stops[next].element != skip && input_radio_stops(&groups, stops, count, current, stops[next].element);
 		if (stops_here) {
 			chosen = &stops[next];
 			break;
@@ -844,6 +999,9 @@ page_focus_move(
 	/* The focus moves there, with its ring: an element, an iframe's document, a frame of another agent, or past the end the page's document. */
 	if (chosen == NULL) {
 		*left = 1;
+		page->tab_from = NULL;
+		page->tab_from_prev = NULL;
+		page->tab_from_gap = 0;
 		error = input_set_focus_in(page, page->document, NULL, 1);
 	} else if (chosen->document != NULL) {
 		error = input_set_focus_in(page, chosen->document, NULL, 1);
@@ -942,6 +1100,46 @@ input_scope_next(
 	return NULL;
 }
 
+/* Resolves a removed starting-point gap to the next node in tree order, or NULL at the document end. */
+static struct dom_node *
+input_gap_next(
+	struct dom_node *parent,
+	struct dom_node *previous)
+{
+	struct dom_node *next;
+	struct dom_node *walk;
+	struct dom_element *host;
+
+	/* Uses the sibling after the anchor when it still sits in parent, else parent's first child. */
+	if (previous != NULL && previous->parent == parent)
+		next = previous->next;
+	else
+		next = parent->first_child;
+
+	/* Returns the immediate child following the gap when one exists. */
+	if (next != NULL)
+		return next;
+
+	/* Climbs ancestors (crossing shadow roots to their hosts) to find the first following sibling. */
+	walk = parent;
+	while (walk != NULL) {
+		/* Stops at the first ancestor that has a following sibling. */
+		if (walk->next != NULL)
+			return walk->next;
+
+		/* Steps up to the ordinary parent, or from a shadow root to its host. */
+		if (walk->parent != NULL) {
+			walk = walk->parent;
+		} else {
+			host = dom_shadow_host(walk);
+			walk = host != NULL ? &host->node : NULL;
+		}
+	}
+
+	/* Reached the end of the document with no following node. */
+	return NULL;
+}
+
 /* Adds the members of a subtree of a scope (from top, top included) to own (own_room of them fit; it grows). */
 static int
 input_scope_gather(
@@ -957,6 +1155,7 @@ input_scope_gather(
 	struct dom_element *element;
 	size_t room;
 	struct dom_node *node;
+	long mark_order;
 	long order;
 	long value;
 	int focusable;
@@ -966,6 +1165,45 @@ input_scope_gather(
 
 	for (node = top; node != NULL && *own_count < INPUT_FOCUS_MAX; node = input_scope_next(node, top)) {
 		(*position)++;
+
+		/* Inserts a starting-point mark ahead of the node itself (including non-element nodes). */
+		if (node == page->tab_mark) {
+			/* Inherits tabindex order when the mark stands at an element itself. */
+			mark_order = 0;
+			if (!page->tab_mark_before && node->type == DOM_ELEMENT) {
+				set = input_tabindex(page, (const struct dom_element *)node, &value);
+				if (set == INPUT_TABINDEX_SET)
+					mark_order = value;
+			}
+
+			/* Grows the scope array when full so the mark can be appended. */
+			if (*own_count == *own_room) {
+				room = *own_room * 2U;
+				if (room > INPUT_FOCUS_MAX)
+					room = INPUT_FOCUS_MAX;
+
+				grown = realloc(*own, room * sizeof(*grown));
+				if (grown == NULL)
+					return ENOMEM;
+
+				*own = grown;
+				*own_room = room;
+			}
+
+			/* Appends the mark stop at the current tree position. */
+			(*own)[*own_count].element = NULL;
+			(*own)[*own_count].document = NULL;
+			(*own)[*own_count].order = mark_order;
+			(*own)[*own_count].position = *position;
+			(*own)[*own_count].kind = INPUT_STOP_MARK;
+			(*own_count)++;
+
+			/* Stops gathering once the focus-order cap is reached. */
+			if (*own_count >= INPUT_FOCUS_MAX)
+				break;
+		}
+
+		/* Skips non-element nodes after checking for the starting-point mark. */
 		if (node->type != DOM_ELEMENT)
 			continue;
 
@@ -1087,7 +1325,7 @@ input_scope_order(
 	}
 
 	/* The order: tabindex 1 and up first, in their order, then the others; ties in the scope's order. */
-	for (index = 1; index < own_count && page->tab_start == NULL; index++) {
+	for (index = 1; index < own_count && page->tab_start == NULL && !page->tab_mark_tree; index++) {
 		stop = own[index];
 
 		/* The element moves back past every one that goes after it. */
@@ -1107,6 +1345,13 @@ input_scope_order(
 	/* Into the order, each iframe's document and each owned scope in its place. */
 	error = 0;
 	for (index = 0; index < own_count && *count < INPUT_FOCUS_MAX && error == 0; index++) {
+		/* Copies a starting-point mark straight into stops without frame or scope expansion. */
+		if ((own[index].kind & INPUT_STOP_MARK) != 0) {
+			stops[*count] = own[index];
+			(*count)++;
+			continue;
+		}
+
 		element = own[index].element;
 
 		/* An element that is not an iframe is a stop, and so is an iframe of another agent's document; an iframe's document of the page's agent stands for its own order, or for itself when that is empty. */
@@ -1499,12 +1744,31 @@ page_focus_node_removed(
 	struct page *page,
 	struct dom_node *node)
 {
+	int in_removed;
 	int lost;
 	int shown;
 
 	/* Ignores calls without a page or removed node. */
 	if (page == NULL || node == NULL)
 		return;
+
+	/* Preserves the Tab starting point as a gap in the parent when it or its anchor leaves the tree. */
+	if (page->tab_from != NULL) {
+		in_removed = input_node_in_subtree(page->tab_from, node);
+		if (in_removed) {
+			if (node->parent != NULL) {
+				page->tab_from = node->parent;
+				page->tab_from_prev = node->previous;
+				page->tab_from_gap = 1;
+			} else {
+				page->tab_from = NULL;
+				page->tab_from_prev = NULL;
+				page->tab_from_gap = 0;
+			}
+		} else if (page->tab_from_gap != 0 && page->tab_from_prev == node) {
+			page->tab_from_prev = node->previous;
+		}
+	}
 
 	/* Drops a pending focus target that lives inside the removed subtree. */
 	if (page->focus_coming != NULL && input_node_in_subtree(&page->focus_coming->node, node))
@@ -1833,7 +2097,13 @@ page_focus_host(
 		return 0;
 	laid_out = page_layout_current(page);
 	if (laid_out) {
-		rendered = input_shown(page, &element->node);
+		/* Checks the page's layout for its own document, or lays out an iframe's document. */
+		if (element->node.document == page->document)
+			rendered = input_shown(page, &element->node);
+		else
+			rendered = input_frame_shown(page, element);
+
+		/* Refuses an element that is not drawn. */
 		if (rendered == 0)
 			return 0;
 	}
@@ -2126,10 +2396,12 @@ input_click_control(
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 
-	/* A video with controls plays, pauses or goes to a time (ws121-p006). */
+	/* A media element with controls plays, pauses, seeks or absorbs clicks on its UI. */
 	handled = page_media_click(page, (struct dom_element *)node, x, y);
-	if (handled)
+	if (handled) {
+		*activated = 1;
 		return 0;
+	}
 
 	/* Its activation as a control, or that of the button it is in (nothing for another element). */
 	error = input_click_activate(page, (struct dom_element *)node, href, found, activated);
@@ -2186,9 +2458,12 @@ input_click_follow(
 	struct dom_node *target,
 	struct dom_node *anchor,
 	int frames_only,
+	int x,
+	int y,
 	int *handled)
 {
 	struct wb_buffer href;
+	int media_handled;
 	int activated;
 	int found;
 	int error;
@@ -2200,8 +2475,11 @@ input_click_follow(
 		return 0;
 	*handled = 1;
 
-	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
+	/* A media element or form control in an iframe's document does what it does there. */
 	if (target->document != page->document) {
+		media_handled = page_media_click(page, (struct dom_element *)target, x, y);
+		if (media_handled)
+			return 0;
 		wb_buffer_init(&href);
 		error = input_click_activate(page, (struct dom_element *)target, &href, &found, &activated);
 		wb_buffer_release(&href);
@@ -2264,7 +2542,7 @@ input_click_run(
 	int error;
 
 	/* A click in an iframe's document is that document's. */
-	error = input_click_follow(page, blank ? NULL : target, anchor, 1, &found);
+	error = input_click_follow(page, blank ? NULL : target, anchor, 1, x, y, &found);
 	if (error != 0 || found)
 		return error;
 
@@ -4342,6 +4620,10 @@ input_move_focus(
 	page->focus_generation++;
 	page->document->compose_session++;
 
+	/* Closes any open undo step so edits after returning focus do not join earlier ones. */
+	if (old != NULL && old->control != NULL)
+		old->control->undo_open = 0;
+
 	/* What was typed at a select is not carried to the next one. */
 	page->select_typed_length = 0;
 
@@ -4400,6 +4682,9 @@ input_move_focus(
 	/* An iframe whose frame of another agent gets the focus is its document's active element from now, which a listener of the window's blur finds. */
 	if (remote) {
 		page->focused = element;
+		page->tab_from = &element->node;
+		page->tab_from_prev = NULL;
+		page->tab_from_gap = 0;
 		page->focus_quiet = quiet;
 		page->focus_generation++;
 		input_focus_states(page);
@@ -4438,8 +4723,11 @@ input_move_focus(
 		}
 	}
 
-	/* The new element has the focus while it hears of it. */
+	/* The new element has the focus and becomes the sequential navigation starting point. */
 	page->focused = element;
+	page->tab_from = &element->node;
+	page->tab_from_prev = NULL;
+	page->tab_from_gap = 0;
 	page->focus_visible = visible;
 	page->focus_quiet = quiet;
 	page->focus_generation++;
@@ -4567,6 +4855,12 @@ input_focusable_kind(
 	/* A link or an image map's area with an href. */
 	if (element->tag == DOM_TAG_A || element->tag == DOM_TAG_AREA) {
 		present = input_has_attribute(page, element, "href", &attribute);
+		return present;
+	}
+
+	/* An <audio> or <video> with controls is focusable in the sequential focus order. */
+	if (element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_VIDEO) {
+		present = input_has_attribute(page, element, "controls", &attribute);
 		return present;
 	}
 
@@ -4992,6 +5286,41 @@ input_shown(
 	if (!found)
 		return -1;
 	return input_rendered(page, tree, node);
+}
+
+/*
+ * Tells whether an element in an iframe's document is drawn in that document's
+ * current layout, laying out the frame rather than reading its last painted tree.
+ */
+static int
+input_frame_shown(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct page_child_tree *record;
+	const struct layout_box *layout_box;
+	const struct dom_node *drawn;
+	struct bind_box box;
+	int found;
+
+	/* Lays out the frame's document and checks whether the element generates a box. */
+	drawn = input_box_node(element);
+	found = page_node_box(page, (struct dom_node *)drawn, &box);
+	if (!found)
+		return 0;
+
+	/* Finds the frame layout just updated to inspect the box's visibility. */
+	record = page_child_tree_find(page, element->node.document);
+	if (record == NULL || !record->on)
+		return 1;
+
+	/* Rejects elements hidden by visibility: hidden or collapse. */
+	layout_box = layout_box_of(&record->tree, drawn);
+	if (layout_box != NULL && layout_box->style->visibility != 0)
+		return 0;
+
+	/* Succeeded: the element has a visible box in the frame's current layout. */
+	return 1;
 }
 
 /*

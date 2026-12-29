@@ -2536,9 +2536,10 @@ vm_object_sync_range_buffer(
  * A batch that fails for its own bytes, or that was taken in part before the
  * room ran out, does not keep the ones behind it from the disk: the pass goes
  * on until its failures have taken failing_limit_ms.  It reports the first
- * failure.  Every page of the pass before *written_end is on the volume or
- * marked as failed; it is 0 after any other failure, which leaves every page
- * as it was.
+ * failure; a batch refused for lack of room or quota whose pages are all
+ * written in smaller batches is not one.  Every page of the pass before
+ * *written_end is on the volume or marked as failed; it is 0 after any other
+ * failure, which leaves every page as it was.
  */
 static int
 write_dirty_pages(
@@ -2587,10 +2588,14 @@ write_dirty_pages(
 	int partly;
 	int splitting;
 	int split_wrote;
+	int split_failed_before;
 	int split_retry;
 	int stop_pass;
 	int marked_failed;
+	int batch_failed_before;
+	int last_try;
 	int first_error;
+	int split_error;
 	int error;
 
 	/*
@@ -2637,8 +2642,11 @@ write_dirty_pages(
 	split_limit = 0;
 	split_max = 0;
 	split_wrote = 0;
+	split_failed_before = 0;
 	marked_failed = 0;
+	batch_failed_before = 0;
 	first_error = 0;
+	split_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
 	progress_now = progress_started;
@@ -2687,10 +2695,6 @@ write_dirty_pages(
 					splitting = 0;
 			}
 		} else if (batch_open) {
-			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
-			if (first_error == 0 || error == EROFS)
-				first_error = error;
-
 			split_retry = 0;
 			stop_pass = 0;
 
@@ -2698,7 +2702,9 @@ write_dirty_pages(
 				/*
 				 * A multi-page batch refused for lack of space or quota
 				 * is split in place without marking or counting its pages,
-				 * so pages that already have blocks are still written.
+				 * so pages that already have blocks are still written.  The
+				 * refusal is not reported while every page of the batch may
+				 * still be written.
 				 */
 				split_retry = 1;
 			} else if (splitting && (error == ENOSPC || error == EDQUOT)) {
@@ -2709,25 +2715,35 @@ write_dirty_pages(
 				 */
 				mark_write_failed(object, generation, batch_start, position, position, error, 0);
 				marked_failed = 1;
+
+				/* A page marked as failed is a failure the caller has to hear of. */
+				if (first_error == 0)
+					first_error = error;
+
+				/* Notes a partial transfer as progress inside the split range. */
 				if (partly)
 					split_wrote = 1;
+
+				/* Leaves splitting once the entire original batch is covered. */
 				if (position >= split_end) {
 					splitting = 0;
+
+					/*
+					 * Not one page of the split range could be
+					 * written: lift write_limit on the rest of
+					 * the pass once, and stop only on a first-time
+					 * failure so previously failed hole groups can
+					 * advance in a single pass.
+					 */
 					if (!split_wrote) {
-						/*
-						 * Not one page of the split range could be
-						 * written: lift write_limit on the rest of
-						 * the pass once and stop the pass as an
-						 * unsplit ENOSPC does.
-						 */
 						mark_write_failed(object, generation, split_end, split_end, last_end, error, 0);
-						stop_pass = 1;
+
+						/* Stops on a first-time all-hole batch; advances on a repeated one. */
+						if (!split_failed_before)
+							stop_pass = 1;
 					}
 				}
 			} else {
-				/* Any other error ends splitting and follows the existing rules. */
-				splitting = 0;
-
 				/*
 				 * Notes the pages of the batch that failed, for the count of
 				 * their failures; a failure that says nothing of the medium
@@ -2752,14 +2768,31 @@ write_dirty_pages(
 				/*
 				 * Stops at a failure that is not of these bytes alone, except
 				 * past a batch of which a part was taken before the volume or
-				 * a quota ran out of room: the batches behind it may have
-				 * their blocks already.  A pass may go on only past a batch
-				 * whose pages are marked as failed, as the release of the
-				 * pages cleans every unmarked one before written_end.
+				 * a quota ran out of room (the batches behind it may have
+				 * their blocks already), or past a batch whose leading page
+				 * already failed in an earlier pass (scattered holes advance
+				 * together).  A pass may go on only past a batch whose pages
+				 * are marked as failed, as the release of the pages cleans
+				 * every unmarked one before written_end.
 				 */
 				if (error != EIO && error != EFBIG &&
-				    !(partly && (error == ENOSPC || error == EDQUOT)))
+				    !((partly || batch_failed_before) &&
+				      (error == ENOSPC || error == EDQUOT)))
 					stop_pass = 1;
+
+				/*
+				 * A pass that stops inside a split leaves pages refused for
+				 * lack of room unwritten, so that refusal came first.
+				 */
+				if (stop_pass && splitting && first_error == 0)
+					first_error = split_error;
+
+				/* Any other error ends splitting. */
+				splitting = 0;
+
+				/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
+				if (first_error == 0 || error == EROFS)
+					first_error = error;
 			}
 
 			/*
@@ -2773,26 +2806,37 @@ write_dirty_pages(
 			}
 
 			/*
+			 * Measures the failed write and checks whether the pass
+			 * must still probe the leading page alone before stopping:
+			 * when a slow split refusal reaches the time limit with
+			 * nothing resolved yet, trying one page resolves at least
+			 * that page without marking pages that still have room.
+			 */
+			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
+			last_try = 0;
+			if (split_retry && pages_written == 0 && !marked_failed)
+				last_try = 1;
+
+			/*
 			 * Time-limit exit: on a split retry, [batch_start, position)
 			 * has not been resolved yet, so *written_end stops at
 			 * batch_start (every page before batch_start was written or
-			 * marked failed), or marks this batch and stops at 0 if no
-			 * page has progressed yet; otherwise [batch_start, position)
-			 * was just marked failed, so every page before position is
-			 * written or marked failed.
+			 * marked failed); otherwise [batch_start, position) was just
+			 * marked failed, so every page before position is written or
+			 * marked failed.
 			 */
-			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
-			if (failing_ms >= failing_limit_ms) {
+			if (failing_ms >= failing_limit_ms && !last_try) {
 				if (split_retry) {
-					if (pages_written == 0 && !marked_failed) {
-						mark_write_failed(object, generation, batch_start, position, last_end, error, 0);
-						*written_end = 0;
-					} else {
-						*written_end = batch_start;
-					}
+					/* The refused pages stay unwritten, so the refusal is reported. */
+					if (first_error == 0)
+						first_error = error;
+
+					/* Keeps *written_end before the unresolved split retry. */
+					*written_end = batch_start;
 				} else {
 					*written_end = position;
 				}
+
 				break;
 			}
 
@@ -2800,11 +2844,18 @@ write_dirty_pages(
 			if (split_retry) {
 				if (!splitting) {
 					splitting = 1;
+					split_error = error;
 					split_end = position;
 					split_max = (unsigned)batch_pages;
 					split_wrote = 0;
+					split_failed_before = batch_failed_before;
 				}
 				split_limit = (unsigned)(batch_pages / 2U);
+
+				/* Probes only the leading page once the failure budget is spent. */
+				if (failing_ms >= failing_limit_ms)
+					split_limit = 1U;
+
 				position = batch_start;
 			}
 
@@ -2870,6 +2921,11 @@ write_dirty_pages(
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
 			stored = 1;
+
+		/* Remembers whether the leading page already failed in an earlier pass. */
+		batch_failed_before = 0;
+		if (page->write_failures != 0)
+			batch_failed_before = 1;
 
 		/* Limits the batch to what a write that failed before allows. */
 		most = (unsigned)(capacity / PAGE_SIZE);
@@ -3239,9 +3295,10 @@ run_stored(
  * the pass up to last_end, so that a volume that fails for another reason is
  * not tried page by page.
  *
- * Smaller writes change only the size of a batch: every failed pass still
- * counts a failure against its batch's first page at least, and a page is
- * given up at its last one, so a volume that keeps refusing comes to an end.
+ * Smaller writes change only the size of a batch: every pass over a volume
+ * that keeps refusing writes at least one page or counts a failure against
+ * one, and a page is given up at its last failure, so such a volume comes to
+ * an end.
  */
 static void
 mark_write_failed(

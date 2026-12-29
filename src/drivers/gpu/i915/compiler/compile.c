@@ -100,6 +100,11 @@
  *                          the channels that go round again; a channel that stops waits after
  *                          the WHILE until the others stop too, so it no longer writes a register.
  * Geometry shader:         compile-geometry.inc.
+ * Native kernels:          a compute kernel given raw addresses (the IR's native_abi, version 1) takes its
+ *                          arguments as the push data from r1 in whole registers, with no block; its workgroup's
+ *                          size is given at the dispatch, so a workgroup barrier always sends its message.  Its
+ *                          LOAD_RAW, STORE_RAW and ATOMIC_RAW of global memory are A64 untyped messages of the
+ *                          word at each channel's address; only a native kernel has them.
  *
  * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_fs_visitor.cpp
  * (emit_urb_writes), brw_fs_thread_payload.cpp (setup_fs_payload_gfx9),
@@ -107,6 +112,9 @@
  * (generate_scratch_header), brw_fs_nir.cpp (sample_mask_flag_subreg),
  * brw_eu_emit.c (brw_WHILE).
  */
+
+/* The version of the native argument layout this code generator places (the IR's native_abi). */
+#define COMPILE_NATIVE_ABI	1U
 
 /* Vertex: the push data starts here. */
 #define COMPILE_PAYLOAD_GRF	2U
@@ -218,7 +226,11 @@
  */
 #define COMPILE_GS_WRITE_HEADER_REGS	2U
 
-/* The spilled values one instruction reads at most (three sources), and defines at most (a sample's four). */
+/*
+ * The spilled values one instruction reads at most (a texture message's
+ * parameters and one more; a raw compare and exchange reads five), and defines
+ * at most (a sample's four).
+ */
 #define COMPILE_MAX_FILLS	(DRV_GPU_IR_TEXTURE_MAX_PARAMS + 1U)
 #define COMPILE_MAX_SPILLS	4U
 
@@ -653,6 +665,7 @@ static uint32_t i915_compile_operands(const struct drv_gpu_shader_ir_inst *inst)
 static void i915_compile_guarded_texture(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_skips(struct i915_compile_state *state);
 static int i915_compile_skip_region(struct i915_compile_state *state, uint32_t begin, uint32_t end);
+static int i915_compile_volatile_load(const struct drv_gpu_shader_ir_inst *inst);
 static int i915_compile_skip_garbage(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint64_t garbage[COMPILE_SKIP_WORDS]);
 static const uint64_t *i915_compile_skip_value_garbage(const struct i915_compile_state *state, uint32_t value);
 static int i915_compile_bool_table(struct i915_compile_state *state, uint32_t value, uint64_t table[COMPILE_SKIP_WORDS], uint32_t depth);
@@ -696,6 +709,10 @@ static void i915_compile_load_block(struct i915_compile_state *state, const stru
 static void i915_compile_load_pulled(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t block, uint32_t payload_inputs);
 static int i915_compile_block_indirect(const struct i915_compile_state *state, uint32_t uniform);
 static void i915_compile_storage(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst, uint32_t payload_inputs);
+static void i915_compile_a64_payload(struct i915_compile_state *state, uint32_t payload, uint32_t low_grf, uint32_t high_grf);
+static void i915_compile_raw(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void i915_compile_raw_atomic(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void i915_compile_raw_predicate(struct i915_compile_state *state, uint32_t predicate_grf);
 static void i915_compile_store_output(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_arithmetic(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_negate(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
@@ -733,6 +750,8 @@ static void i915_compile_interface(struct i915_compile_state *state);
 static void i915_compile_fragment_payload(struct i915_compile_state *state);
 static void i915_compile_frag_coord(struct i915_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void i915_compile_blocks(struct i915_compile_state *state);
+static int i915_compile_native_check(const struct drv_gpu_shader_ir *ir);
+static int i915_compile_raw_check(const struct drv_gpu_shader_ir *ir);
 static void i915_compile_prologue(struct i915_compile_state *state);
 static void i915_compile_vue_written(const struct i915_compile_state *state, uint8_t written[COMPILE_MAX_GRF + 1U]);
 static void i915_compile_terminate(struct i915_compile_state *state);
@@ -866,6 +885,16 @@ drv_i915_shader_compile_gen(
 		return EINVAL;
 	if (producer != NULL && producer->stage != DRV_GPU_STAGE_VERTEX)
 		return EINVAL;
+
+	/* A native kernel must be one this argument layout can place. */
+	error = i915_compile_native_check(ir);
+	if (error != 0)
+		return error;
+
+	/* Its raw accesses must be ones the IR defines, before any pass reads their operands. */
+	error = i915_compile_raw_check(ir);
+	if (error != 0)
+		return error;
 
 	/* Allocates the binary and records what is known before lowering. */
 	binary = kern_calloc(1U, sizeof(*binary));
@@ -1270,6 +1299,20 @@ i915_compile_operands(
 		/* The offset and the word, and the predicate of a predicated store. */
 		return 2U + inst->component;
 
+	case DRV_GPU_IR_LOAD_RAW:
+		/* The address's two words, and the predicate of a predicated load. */
+		return 2U + inst->component;
+
+	case DRV_GPU_IR_STORE_RAW:
+		/* The address's two words and the value, and the predicate of a predicated store. */
+		return 3U + inst->component;
+
+	case DRV_GPU_IR_ATOMIC_RAW:
+		/* The address's two words and the value, the comparator of a compare and exchange, then a predicate. */
+		if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
+			return 4U + inst->component;
+		return 3U + inst->component;
+
 	case DRV_GPU_IR_LOAD_VERTEX_INPUT:
 		/* The vertex's number when it is chosen at run time. */
 		if (inst->immediate == DRV_GPU_IR_VERTEX_DYNAMIC)
@@ -1330,6 +1373,7 @@ i915_compile_results(
 	case DRV_GPU_IR_STORE_OUTPUT:
 	case DRV_GPU_IR_STORE_STORAGE:
 	case DRV_GPU_IR_STORE_SHARED:
+	case DRV_GPU_IR_STORE_RAW:
 	case DRV_GPU_IR_BARRIER:
 	case DRV_GPU_IR_FENCE:
 	case DRV_GPU_IR_KILL:
@@ -1654,7 +1698,8 @@ i915_compile_forwarding(
 			continue;
 		if (inst->op == DRV_GPU_IR_LOAD_PUSH &&
 		    (inst->immediate & 3U) == 0U &&
-		    inst->immediate + 4U <= ir->push_bytes)
+		    ir->push_bytes >= 4U &&
+		    inst->immediate <= ir->push_bytes - 4U)
 			state->forward[inst->dst] = COMPILE_FORWARD_PUSH;
 		if (inst->op == DRV_GPU_IR_CONST)
 			state->forward[inst->dst] = COMPILE_FORWARD_IMM;
@@ -2498,6 +2543,12 @@ i915_compile_instruction(
 		i915_compile_storage(state, inst, payload_inputs);
 		break;
 
+	case DRV_GPU_IR_LOAD_RAW:
+	case DRV_GPU_IR_STORE_RAW:
+	case DRV_GPU_IR_ATOMIC_RAW:
+		i915_compile_raw(state, inst);
+		break;
+
 	case DRV_GPU_IR_LOAD_SYSTEM:
 		/* A geometry thread's built-in is in its own payload; a compute thread's in its. */
 		if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
@@ -2920,7 +2971,9 @@ i915_compile_load_push(
 	uint32_t dst;
 
 	/* Not a word inside the declared push-constant bytes. */
-	if ((inst->immediate & 3U) != 0U || inst->immediate + 4U > state->ir->push_bytes) {
+	if ((inst->immediate & 3U) != 0U ||
+	    state->ir->push_bytes < 4U ||
+	    inst->immediate > state->ir->push_bytes - 4U) {
 		state->error = 1;
 		return;
 	}
@@ -3145,7 +3198,6 @@ i915_compile_storage(
 {
 	struct i915_eu_reg low;
 	struct i915_eu_reg high;
-	struct i915_eu_reg interleaved;
 	struct i915_eu_reg null;
 	uint32_t block;
 	uint32_t push_grf;
@@ -3211,12 +3263,8 @@ i915_compile_storage(
 			drv_i915_eu_grf_ud(offset_grf));
 	drv_i915_eu_alu2(&state->code, I915_EU_ADD, drv_i915_eu_grf_ud(carry), high, drv_i915_eu_negate(drv_i915_eu_grf_ud(carry)));
 
-	/* Interleaves them: low words at the even dwords of the payload, high words at the odd ones. */
-	interleaved = drv_i915_eu_grf_ud(payload);
-	interleaved.hstride = EU_HSTRIDE_2;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(sum));
-	interleaved.subnr = 4U;
-	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(carry));
+	/* Gathers each channel's address words into the message's address registers. */
+	i915_compile_a64_payload(state, payload, sum, carry);
 
 	/* A predicated load reads where the predicate is not zero; the other channels keep what the register held. */
 	if (inst->op == DRV_GPU_IR_LOAD_STORAGE && inst->component != 0U) {
@@ -3289,6 +3337,305 @@ i915_compile_storage(
 	state->grf_busy[payload + 1U] = 0U;
 	state->grf_busy[sum] = 0U;
 	state->grf_busy[carry] = 0U;
+}
+
+/*
+ * Fills the two address registers of an A64 message of SIMD8 from the low and
+ * the high word of each channel's 64-bit address: the low words at the even
+ * dwords of the two registers, the high words at the odd ones.
+ */
+static void
+i915_compile_a64_payload(
+	struct i915_compile_state *state,
+	uint32_t payload,
+	uint32_t low_grf,
+	uint32_t high_grf)
+{
+	struct i915_eu_reg interleaved;
+
+	/* The destination skips every other dword, so one move fills the low words and one the high words. */
+	interleaved = drv_i915_eu_grf_ud(payload);
+	interleaved.hstride = EU_HSTRIDE_2;
+	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(low_grf));
+	interleaved.subnr = 4U;
+	drv_i915_eu_mov(&state->code, interleaved, drv_i915_eu_grf_ud(high_grf));
+}
+
+/*
+ * Lowers a raw memory access of the shared IR (LOAD_RAW, STORE_RAW and
+ * ATOMIC_RAW): an A64 untyped message of one word at each channel's address,
+ * which the IR gives as a pair of values, the low word and the high word.
+ * Only global memory and 4-byte words are lowered; the shared and private
+ * spaces and the smaller sizes are refused.  A predicated access runs for the
+ * channels whose predicate is not zero and touches no memory for the others.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
+ * (brw_dp_a64_untyped_surface_rw_desc), as for a storage buffer
+ * (COMPILE_DESC_A64_READ, COMPILE_DESC_A64_WRITE).
+ */
+static void
+i915_compile_raw(
+	struct i915_compile_state *state,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	uint32_t low_grf;
+	uint32_t high_grf;
+	uint32_t data_grf;
+	uint32_t predicate_grf;
+	uint32_t payload;
+	uint32_t operands;
+	uint32_t dst;
+	uint32_t bytes;
+
+	/* Only global memory has a message here; shared and private memory are refused. */
+	if (inst->location != DRV_GPU_IR_SPACE_GLOBAL) {
+		state->unsupported = 1;
+		return;
+	}
+
+	/* An atomic changes a word by its own message. */
+	if (inst->op == DRV_GPU_IR_ATOMIC_RAW) {
+		i915_compile_raw_atomic(state, inst);
+		return;
+	}
+
+	/* A load's size carries its volatile mark beside it; only whole words are lowered. */
+	bytes = inst->immediate;
+	if (inst->op == DRV_GPU_IR_LOAD_RAW)
+		bytes &= ~DRV_GPU_IR_RAW_VOLATILE;
+	if (bytes != 4U) {
+		state->unsupported = 1;
+		return;
+	}
+
+	/* Reads the address's registers, a store's value and the predicate, which is the last operand. */
+	operands = i915_compile_operands(inst);
+	low_grf = i915_compile_grf(state, inst->src[0]);
+	high_grf = i915_compile_grf(state, inst->src[1]);
+	data_grf = 0U;
+	if (inst->op == DRV_GPU_IR_STORE_RAW)
+		data_grf = i915_compile_grf(state, inst->src[2]);
+	predicate_grf = 0U;
+	if (inst->component != 0U)
+		predicate_grf = i915_compile_grf(state, inst->src[operands - 1U]);
+
+	/* A load's word gets its register, even when nothing reads it. */
+	dst = 0U;
+	if (inst->op == DRV_GPU_IR_LOAD_RAW)
+		dst = i915_compile_define(state, inst->dst, 1U);
+
+	/* Takes the address payload. */
+	payload = i915_compile_temporaries(state, 2U);
+
+	/* Gives up when the registers ran out; the compile reports it. */
+	if (state->out_of_registers != 0)
+		return;
+
+	/* Gathers each channel's address words into the message's address registers. */
+	i915_compile_a64_payload(state, payload, low_grf, high_grf);
+
+	/* A predicated access runs where the predicate is not zero. */
+	if (inst->component != 0U)
+		i915_compile_raw_predicate(state, predicate_grf);
+
+	/* Sends the message: a load replies with the word, a store sends it in a second run. */
+	if (inst->op == DRV_GPU_IR_LOAD_RAW && inst->component != 0U) {
+		drv_i915_eu_send_masked(&state->code,
+					I915_EU_FLAG_F0_0,
+					drv_i915_eu_grf(dst),
+					drv_i915_eu_grf(payload),
+					drv_i915_eu_null(),
+					COMPILE_SFID_DATA_CACHE_1,
+					COMPILE_DESC_A64_READ,
+					0U,
+					0,
+					0);
+	} else if (inst->op == DRV_GPU_IR_LOAD_RAW) {
+		drv_i915_eu_send(&state->code,
+				 drv_i915_eu_grf(dst),
+				 drv_i915_eu_grf(payload),
+				 drv_i915_eu_null(),
+				 COMPILE_SFID_DATA_CACHE_1,
+				 COMPILE_DESC_A64_READ,
+				 0U,
+				 0,
+				 0);
+	} else if (inst->component != 0U) {
+		drv_i915_eu_send_masked(&state->code,
+					I915_EU_FLAG_F0_0,
+					drv_i915_eu_null(),
+					drv_i915_eu_grf(payload),
+					drv_i915_eu_grf(data_grf),
+					COMPILE_SFID_DATA_CACHE_1,
+					COMPILE_DESC_A64_WRITE,
+					COMPILE_EX_MLEN(1U),
+					0,
+					0);
+	} else {
+		drv_i915_eu_send(&state->code,
+				 drv_i915_eu_null(),
+				 drv_i915_eu_grf(payload),
+				 drv_i915_eu_grf(data_grf),
+				 COMPILE_SFID_DATA_CACHE_1,
+				 COMPILE_DESC_A64_WRITE,
+				 COMPILE_EX_MLEN(1U),
+				 0,
+				 0);
+	}
+
+	/* The address payload is free again. */
+	state->grf_busy[payload] = 0U;
+	state->grf_busy[payload + 1U] = 0U;
+}
+
+/*
+ * Lowers ATOMIC_RAW on a word of global memory: one SIMD8 A64 untyped atomic
+ * message of the channels that run it.  The data run is the value, or for a
+ * compare and exchange the comparator then the new value; the old value comes
+ * back only when an instruction reads it.
+ *
+ * Values referenced: Mesa 25.0.7 src/intel/compiler/brw_eu.h
+ * (brw_dp_a64_untyped_atomic_desc), brw_lower_logical_sends.cpp
+ * (MEMORY_LOGICAL_DATA0, MEMORY_LOGICAL_DATA1).
+ */
+static void
+i915_compile_raw_atomic(
+	struct i915_compile_state *state,
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	struct i915_eu_reg reply;
+	uint32_t descriptor;
+	uint32_t control;
+	uint32_t low_grf;
+	uint32_t high_grf;
+	uint32_t value_grf;
+	uint32_t compare_grf;
+	uint32_t predicate_grf;
+	uint32_t data_grf;
+	uint32_t data_regs;
+	uint32_t operands;
+	uint32_t payload;
+	uint32_t dst;
+	int returns;
+
+	/* Reads the address's registers and the value. */
+	operands = i915_compile_operands(inst);
+	low_grf = i915_compile_grf(state, inst->src[0]);
+	high_grf = i915_compile_grf(state, inst->src[1]);
+	value_grf = i915_compile_grf(state, inst->src[2]);
+
+	/* A compare and exchange also reads its comparator. */
+	compare_grf = 0U;
+	if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
+		compare_grf = i915_compile_grf(state, inst->src[3]);
+
+	/* A predicated atomic reads its predicate, the last operand. */
+	predicate_grf = 0U;
+	if (inst->component != 0U)
+		predicate_grf = i915_compile_grf(state, inst->src[operands - 1U]);
+
+	/* The old value is asked for only when a later instruction reads it. */
+	returns = 0;
+	if (state->last_use[inst->dst] > state->index)
+		returns = 1;
+
+	/* The result gets its register, which the reply fills when the old value is asked for. */
+	dst = i915_compile_define(state, inst->dst, 1U);
+
+	/* Takes the address payload. */
+	payload = i915_compile_temporaries(state, 2U);
+
+	/* Two data values -- a compare and exchange's -- take a run of their own; one is sent from its register. */
+	data_grf = value_grf;
+	data_regs = 1U;
+	if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG) {
+		data_grf = i915_compile_temporaries(state, 2U);
+		data_regs = 2U;
+	}
+
+	/* Gives up when the registers ran out; the compile reports it. */
+	if (state->out_of_registers != 0)
+		return;
+
+	/* Gathers each channel's address words into the message's address registers. */
+	i915_compile_a64_payload(state, payload, low_grf, high_grf);
+
+	/* A compare and exchange sends the comparator, then the new value. */
+	if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG) {
+		drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(data_grf), drv_i915_eu_grf_ud(compare_grf));
+		drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(data_grf + 1U), drv_i915_eu_grf_ud(value_grf));
+	}
+
+	/* The message: two address registers, the data run, and one reply register when the old value is read. */
+	control = inst->immediate;
+	descriptor = (2U << EU_DESC_MLEN_SHIFT) |
+		     (EU_DP_A64_UNTYPED_ATOMIC << EU_DP_TYPE_SHIFT) |
+		     EU_BTI_STATELESS_NON_COHERENT;
+	reply = drv_i915_eu_null();
+	if (returns != 0) {
+		control |= EU_DP_ATOMIC_RETURN;
+		descriptor |= 1U << EU_DESC_RLEN_SHIFT;
+		reply = drv_i915_eu_grf(dst);
+	}
+
+	/* The message control -- the operation and the reply bit -- goes into the descriptor. */
+	descriptor |= control << EU_DP_CONTROL_SHIFT;
+
+	/* A predicated atomic changes the word only for the channels whose predicate is not zero. */
+	if (inst->component != 0U) {
+		i915_compile_raw_predicate(state, predicate_grf);
+		drv_i915_eu_send_masked(&state->code,
+					I915_EU_FLAG_F0_0,
+					reply,
+					drv_i915_eu_grf(payload),
+					drv_i915_eu_grf(data_grf),
+					EU_SFID_DATA_CACHE_1,
+					descriptor,
+					COMPILE_EX_MLEN(data_regs),
+					0,
+					0);
+	} else {
+		/* An atomic outside every predicate changes the word for every channel. */
+		drv_i915_eu_send(&state->code,
+				 reply,
+				 drv_i915_eu_grf(payload),
+				 drv_i915_eu_grf(data_grf),
+				 EU_SFID_DATA_CACHE_1,
+				 descriptor,
+				 COMPILE_EX_MLEN(data_regs),
+				 0,
+				 0);
+	}
+
+	/* The address payload is free again. */
+	state->grf_busy[payload] = 0U;
+	state->grf_busy[payload + 1U] = 0U;
+
+	/* So is a compare and exchange's run of two data values. */
+	if (inst->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG) {
+		state->grf_busy[data_grf] = 0U;
+		state->grf_busy[data_grf + 1U] = 0U;
+	}
+}
+
+/* Puts into f0.0 the channels whose predicate, a Boolean, is not zero. */
+static void
+i915_compile_raw_predicate(
+	struct i915_compile_state *state,
+	uint32_t predicate_grf)
+{
+	struct i915_eu_reg null;
+
+	/* The comparison writes the flag and no register. */
+	null = drv_i915_eu_null();
+	null.type = COMPILE_TYPE_D;
+	drv_i915_eu_cmp(&state->code,
+			I915_EU_COND_NE,
+			I915_EU_FLAG_F0_0,
+			0,
+			null,
+			drv_i915_eu_grf_d(predicate_grf),
+			drv_i915_eu_imm_d(0U));
 }
 
 /* Lowers an output store: the component leaves through its staging register. */
@@ -4771,11 +5118,12 @@ i915_compile_skips(
  * selection only where it takes the garbage, an AND only where the other
  * side is true, an OR only where it is false).  A value whose garbage is
  * confined to channels inside P is clean.  The region may not be skipped
- * when garbage outside P could reach an output, a storage or shared-memory
- * store, an atomic, a discard, a loop move, a loop end or another region's
- * predicate, or when its body has an effect that is not under P or a
- * workgroup barrier or a fence (every thread of the group must reach a
- * barrier).  Returns 1 when it may be skipped.
+ * when garbage outside P could reach an output, a storage, shared-memory or
+ * raw store, an atomic, a raw load, a discard, a loop move, a loop end or
+ * another region's predicate, or when its body has an effect that is not
+ * under P (a volatile raw load is one) or a workgroup barrier or a fence
+ * (every thread of the group must reach a barrier).  Returns 1 when it may be
+ * skipped.
  */
 static int
 i915_compile_skip_region(
@@ -4792,6 +5140,7 @@ i915_compile_skip_region(
 	uint32_t value;
 	uint32_t results;
 	uint32_t operands;
+	int volatile_load;
 	int known;
 	int clean;
 	int word;
@@ -4850,6 +5199,22 @@ i915_compile_skip_region(
 				return 0;
 		}
 
+		/* So must a raw store or atomic, and a volatile raw load, whose predicate is its last source. */
+		volatile_load = i915_compile_volatile_load(inst);
+		if (inst->op == DRV_GPU_IR_STORE_RAW ||
+		    inst->op == DRV_GPU_IR_ATOMIC_RAW ||
+		    volatile_load != 0) {
+			if (inst->component == 0U)
+				return 0;
+			operands = i915_compile_operands(inst);
+			known = i915_compile_bool_table(state, inst->src[operands - 1U], table, 0U);
+			if (!known)
+				return 0;
+			clean = i915_compile_table_within(table, inside);
+			if (!clean)
+				return 0;
+		}
+
 		/* So must an atomic, whose predicate is its last source. */
 		if (inst->op == DRV_GPU_IR_ATOMIC) {
 			if (inst->component == 0U)
@@ -4885,9 +5250,16 @@ i915_compile_skip_region(
 		if (known)
 			clean = i915_compile_table_within(garbage, inside);
 
-		/* Garbage that could be seen must not reach an effect or control. */
+		/*
+		 * Garbage that could be seen must not reach an effect or control; a
+		 * raw load is one whatever reads its word, since its address and
+		 * predicate reach memory.
+		 */
 		if (!clean &&
-		    (inst->op == DRV_GPU_IR_STORE_OUTPUT ||
+		    (inst->op == DRV_GPU_IR_LOAD_RAW ||
+		     inst->op == DRV_GPU_IR_STORE_RAW ||
+		     inst->op == DRV_GPU_IR_ATOMIC_RAW ||
+		     inst->op == DRV_GPU_IR_STORE_OUTPUT ||
 		     inst->op == DRV_GPU_IR_EMIT_VERTEX ||
 		     inst->op == DRV_GPU_IR_END_PRIMITIVE ||
 		     inst->op == DRV_GPU_IR_STORE_STORAGE ||
@@ -4911,6 +5283,21 @@ i915_compile_skip_region(
 	}
 
 	/* Succeeded: nothing the region makes is seen where it could exist. */
+	return 1;
+}
+
+/* Says whether an instruction is a raw load that must happen even when nothing reads it. */
+static int
+i915_compile_volatile_load(
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	/* Only a LOAD_RAW carries the mark beside its size. */
+	if (inst->op != DRV_GPU_IR_LOAD_RAW)
+		return 0;
+	if ((inst->immediate & DRV_GPU_IR_RAW_VOLATILE) == 0U)
+		return 0;
+
+	/* Succeeded: a volatile load. */
 	return 1;
 }
 
@@ -5391,8 +5778,17 @@ i915_compile_interface(
 	int linear;
 	int extras;
 
-	/* Lays out the push data: the push constants, then the uniform blocks. */
-	i915_compile_blocks(state);
+	/*
+	 * Lays out the push data: a native kernel's arguments, in whole
+	 * registers from r1; otherwise the push constants, then the uniform
+	 * blocks.
+	 */
+	if (state->ir->native_abi != 0U) {
+		state->push_constant_regs = (state->ir->push_bytes + 31U) / 32U;
+		state->push_regs = state->push_constant_regs;
+	} else {
+		i915_compile_blocks(state);
+	}
 
 	/* Lists every input read and, for a vertex shader, every varying written; notes a discard. */
 	for (index = 0U; index < state->ir->instruction_count; index++) {
@@ -5723,6 +6119,125 @@ i915_compile_blocks(
 
 	/* The push data takes whole registers. */
 	state->push_regs = bytes / 32U;
+}
+
+/*
+ * Checks a native kernel (the IR's native_abi not zero): the argument layout
+ * must be the version placed here, on a compute shader that names no
+ * descriptor, whose arguments are whole words that fit one dispatch's push
+ * data, that takes no private memory and that declares the barrier it waits
+ * at.  Returns 0 for such a kernel or for a shader that is not native,
+ * ENOTSUP for what has no lowering, EINVAL for inconsistent IR.
+ */
+static int
+i915_compile_native_check(
+	const struct drv_gpu_shader_ir *ir)
+{
+	uint32_t index;
+
+	/* A shader of the graphics API has no native layout. */
+	if (ir->native_abi == 0U)
+		return 0;
+
+	/* Only one version of the layout is placed here. */
+	if (ir->native_abi != COMPILE_NATIVE_ABI)
+		return ENOTSUP;
+
+	/* A native kernel is a compute kernel. */
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE)
+		return EINVAL;
+
+	/* It names no descriptor: its arguments are its push data. */
+	if (ir->uniform_count != 0U)
+		return EINVAL;
+
+	/* Its arguments must fit the push data of one dispatch. */
+	if (ir->push_bytes > I915_SHADER_MAX_PUSH_BYTES)
+		return ENOTSUP;
+
+	/* The arguments are whole words. */
+	if ((ir->push_bytes & 3U) != 0U)
+		return EINVAL;
+
+	/* Private memory has no lowering yet. */
+	if (ir->private_bytes != 0U)
+		return ENOTSUP;
+
+	/*
+	 * A kernel that waits at a barrier says so: a native group's size is not
+	 * known here, so its barrier always sends its message, and the dispatch
+	 * gives the group a barrier only by that mark.
+	 */
+	if (ir->uses_barrier == 0U) {
+		for (index = 0U; index < ir->instruction_count; index++) {
+			if (ir->instructions[index].op == DRV_GPU_IR_BARRIER)
+				return EINVAL;
+		}
+	}
+
+	/* Succeeded: the kernel can be placed. */
+	return 0;
+}
+
+/*
+ * Checks the fields of every raw access (LOAD_RAW, STORE_RAW and ATOMIC_RAW)
+ * that the lowering reads before it can refuse them: a predicated mark of 0 or
+ * 1, a space the IR has, a result among the values, and an atomic operation
+ * the IR defines, which goes into the message as it is.  Only a native kernel
+ * computes its own addresses.  Returns 0, or EINVAL for inconsistent IR.
+ */
+static int
+i915_compile_raw_check(
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t index;
+
+	/* Looks at each raw access of the program. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+		if (inst->op != DRV_GPU_IR_LOAD_RAW &&
+		    inst->op != DRV_GPU_IR_STORE_RAW &&
+		    inst->op != DRV_GPU_IR_ATOMIC_RAW)
+			continue;
+
+		/* A shader of the graphics API names its memory by descriptors. */
+		if (ir->native_abi == 0U)
+			return EINVAL;
+
+		/* The predicate's mark and the space decide how many operands are read and how. */
+		if (inst->component > 1U || inst->location > DRV_GPU_IR_SPACE_PRIVATE)
+			return EINVAL;
+
+		/* A load and an atomic define one of the IR's values. */
+		if (inst->op != DRV_GPU_IR_STORE_RAW && inst->dst >= ir->value_count)
+			return EINVAL;
+
+		/* Only an atomic names an operation. */
+		if (inst->op != DRV_GPU_IR_ATOMIC_RAW)
+			continue;
+
+		/* An atomic's operation is one the IR defines. */
+		switch (inst->immediate) {
+		case DRV_GPU_IR_ATOMIC_AND:
+		case DRV_GPU_IR_ATOMIC_OR:
+		case DRV_GPU_IR_ATOMIC_XOR:
+		case DRV_GPU_IR_ATOMIC_XCHG:
+		case DRV_GPU_IR_ATOMIC_ADD:
+		case DRV_GPU_IR_ATOMIC_SUB:
+		case DRV_GPU_IR_ATOMIC_SMAX:
+		case DRV_GPU_IR_ATOMIC_SMIN:
+		case DRV_GPU_IR_ATOMIC_UMAX:
+		case DRV_GPU_IR_ATOMIC_UMIN:
+		case DRV_GPU_IR_ATOMIC_CMPXCHG:
+			break;
+		default:
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: every raw access is one the IR defines. */
+	return 0;
 }
 
 /* Reports whether the shader reads uniform `uniform` at an offset known only at run time. */
@@ -6562,6 +7077,8 @@ i915_compile_describe(
 		for (index = 0U; index < state->ir->instruction_count; index++) {
 			if (state->ir->instructions[index].op == DRV_GPU_IR_STORE_STORAGE ||
 			    state->ir->instructions[index].op == DRV_GPU_IR_ATOMIC ||
+			    state->ir->instructions[index].op == DRV_GPU_IR_STORE_RAW ||
+			    state->ir->instructions[index].op == DRV_GPU_IR_ATOMIC_RAW ||
 			    state->ir->instructions[index].op == DRV_GPU_IR_IMAGE_WRITE)
 				binary->writes_memory = 1U;
 		}

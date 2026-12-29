@@ -22,6 +22,7 @@
  * compared in constant time.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -355,6 +356,58 @@ d2i_X509(
 
 	/* Succeeded: a certificate with one reference, owned by the caller. */
 	return certificate;
+}
+
+/*
+ * Writes a certificate's DER encoding (OpenSSL's i2d convention): returns
+ * only the byte length when out is NULL; allocates and stores the buffer
+ * start in *out when *out is NULL; copies into *out and advances *out
+ * past the encoding otherwise.
+ */
+int
+i2d_X509(
+	const X509 *certificate,
+	unsigned char **out)
+{
+	unsigned char *buffer;
+
+	/* Refuses a missing certificate. */
+	if (certificate == NULL) {
+		x509_fail(CRYC_R_PASSED_NULL_PARAMETER);
+		return -1;
+	}
+
+	/* Refuses an uninitialized encoding or one whose length does not fit in int. */
+	if (certificate->der == NULL || certificate->der_size == 0U ||
+	    certificate->der_size > (size_t)INT_MAX) {
+		x509_fail(CRYC_R_INTERNAL_ERROR);
+		return -1;
+	}
+
+	/* Length query only when out is NULL. */
+	if (out == NULL)
+		return (int)certificate->der_size;
+
+	/* Allocates a new buffer and stores its start in *out when *out is NULL. */
+	if (*out == NULL) {
+		buffer = (unsigned char *)malloc(certificate->der_size);
+		if (buffer == NULL) {
+			x509_fail(CRYC_R_MALLOC_FAILURE);
+			return -1;
+		}
+		memcpy(buffer, certificate->der, certificate->der_size);
+		*out = buffer;
+
+		/* Succeeded: caller owns *out and frees it with free. */
+		return (int)certificate->der_size;
+	}
+
+	/* Copies into the caller-provided buffer and advances *out past the DER. */
+	memcpy(*out, certificate->der, certificate->der_size);
+	*out += certificate->der_size;
+
+	/* Succeeded: DER copied and *out advanced. */
+	return (int)certificate->der_size;
 }
 
 /*

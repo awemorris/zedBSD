@@ -28,6 +28,9 @@
 #include "../perf.h"
 #include "../session.h"
 #include "../worker.h"
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+#include "../compiler/compiler.h"
+#endif
 
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/klog.h>
@@ -161,6 +164,12 @@ drv_i915_gfx_session_close(
 	/* Destroys the scratch buffer the spilling kernels had. */
 	if (work->scratch != NULL)
 		i915_draw_object_destroy(session, work->scratch);
+
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Frees the cached compute state-reset kernel binary, if built. */
+	if (work->native_clear_binary != NULL)
+		drv_i915_shader_binary_free(work->native_clear_binary);
+#endif
 
 	/* Forgets the record, so a later draw makes new objects. */
 	kern_free(work);
@@ -590,12 +599,18 @@ drv_i915_gfx_flush(
 	struct i915_gfx_session *work)
 {
 	uint64_t start;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	int native_batch;
+#endif
 	int error;
 
 	/* An empty batch has nothing to run. */
 	if (work->ops_pending == 0U) {
 		work->cursor.count = 0U;
 		work->slot_next = 0U;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+		work->native_batch = 0;
+#endif
 		return 0;
 	}
 
@@ -604,7 +619,20 @@ drv_i915_gfx_flush(
 
 	/* Runs the batch to its end on the session's render context, timing it for the frame timing. */
 	start = drv_i915_perf_now();
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	native_batch = work->native_batch;
+	work->native_batch = 0;
+	if (native_batch != 0) {
+		drv_i915_gfx_emit_batch_end(&work->cursor);
+		kern_io_write_barrier();
+		session->gpu_sends++;
+		error = drv_i915_worker_run_sync_native(session->vk->i915, session->gpu, &session->gpu->contexts[I915_ENGINE_RCS0], work->batch->va);
+	} else {
+		error = drv_i915_gfx_batch_run(session, &work->cursor, work->batch->va, I915_ENGINE_RCS0);
+	}
+#else
 	error = drv_i915_gfx_batch_run(session, &work->cursor, work->batch->va, I915_ENGINE_RCS0);
+#endif
 	work->stat_run_ns += drv_i915_perf_now() - start;
 	work->stat_runs++;
 	work->stat_ops += work->ops_pending;

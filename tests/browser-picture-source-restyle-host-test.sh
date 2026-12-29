@@ -53,8 +53,8 @@ var i2 = document.getElementById('i2');
 // Initial state + one-sided source width/height rules
 check('init-i1', dim(i1), '100pxx50px|auto 2 / 1');
 check('init-i2', dim(i2), '100pxx50px|auto 2 / 1');
-check('source-width-only', dim(document.getElementById('i_wonly')), '80pxx0px|auto');
-check('source-height-only', dim(document.getElementById('i_honly')), '0pxx40px|auto');
+check('source-width-only', dim(document.getElementById('i_wonly')), '16pxx16px|auto');
+check('source-height-only', dim(document.getElementById('i_honly')), '16pxx16px|auto');
 check('source-neither-fallback', dim(document.getElementById('i_neither')), '20pxx30px|auto 0.666667 / 1');
 
 // Attribute mutations on s1 (must restyle i1 and NOT affect identical i2)

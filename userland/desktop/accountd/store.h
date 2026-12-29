@@ -33,6 +33,7 @@ extern "C" {
 #define AC_WAITING_MAX		64U
 
 struct ac_live;
+struct ac_jobs;
 
 /*
  * One client: its socket, who is at its other end, the frame being received
@@ -65,16 +66,20 @@ struct ac_store {
 	const unsigned char *key;
 	struct ac_connection connections[AC_CONNECTIONS_MAX];
 	struct ac_live *lives;		/* one for each user being served (state.h) */
+	struct ac_jobs *jobs;		/* running and queued worker jobs (refresh.c) */
 	uint64_t serial;		/* the last serial given to a token */
+	uint64_t live_generation;	/* increased each time a user's state is loaded */
 };
 
 /*
  * Serves the clients of the listening socket until the process is told to
- * end.  channel leads to the parent of the network workers, users is the
- * directory of the users' files, key the 32 bytes of the machine key, which
- * the caller keeps while the store runs.
+ * end or the starting process's life pipe closes.  channel leads to the parent
+ * of the network workers, users is the directory of the users' files,
+ * parent_life is the read end of the starting process's life pipe (-1: none),
+ * and key the 32 bytes of the machine key, which the caller keeps while the
+ * store runs.
  */
-void ac_store_run(int listener, int channel, int users, const unsigned char *key);
+void ac_store_run(int listener, int channel, int users, int parent_life, const unsigned char *key);
 
 /* Sends a whole frame to a client, or keeps what it does not take yet; a client that takes too little is marked broken. */
 void ac_connection_send(struct ac_connection *connection, const void *frame, size_t length);

@@ -18,7 +18,7 @@ Close the window after this many seconds, as if it were closed. It is for tests.
 The accounts, except the passwords: an \fBaccount\fR line starts each account, and \fBkey=value\fR lines follow (\fBname\fR, \fBaddress\fR, \fBuser\fR, \fBimap\fR, \fBsmtp\fR, and \fBimap_pin\fR and \fBsmtp_pin\fR for the certificates the user trusts although they do not verify).
 .TP
 ~/.config/keiland/mailer\-accounts
-The passwords, one line \fBaddress\fR\fITAB\fR\fBpassword\fR for each account, in plain text, readable only by the owner (mode 0600).
+The legacy plain\-text password file (mode 0600, one \fBaddress\fR\fITAB\fR\fBpassword\fR line for each account). Passwords are kept by \fBaccountd\fR(8) under labels of the form \fBmail \fR\fIaddress\fR; as each account is loaded, its entry in this file is moved to \fBaccountd\fR(8) and removed from this file (the file is removed once its last line moves). On a system without \fBaccountd\fR(8), this file is still used. Removing the plain\-text file does not erase old blocks that may remain on a solid\-state drive.
 .SH EXIT STATUS
 .TP
 0
@@ -30,5 +30,6 @@ The application could not be started.
 2
 The usage was wrong.
 .SH SEE ALSO
+.BR accountd (8),
 .BR browser (1),
 .BR settings (1)

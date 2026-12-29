@@ -503,6 +503,8 @@ test_delete(void)
 static void
 test_new_and_close(void)
 {
+	static struct rdp_host_list file;
+
 	folder_new();
 	memset(&seen, 0, sizeof(seen));
 	save_list("first", "second");
@@ -529,6 +531,18 @@ test_new_and_close(void)
 	seen.closed = 0U;
 	send(KL_WINDOW_CLOSE, 0U, 0, 0, 0U);
 	check(app.hosts == NULL && seen.closed == 1U, "a close closes");
+
+	/* Saving from the close confirmation writes the change and closes the window. */
+	seen.closed = 0U;
+	reopen();
+	seen.closed = 0U;
+	kl_field_set(&app.hosts->view.name, "saved-on-close");
+	send(KL_WINDOW_CLOSE, 0U, 0, 0, 0U);
+	check(app.hosts != NULL && app.hosts->view.asking == HOSTS_ASKING_UNSAVED, "close asks after edit");
+	press(KL_KEY_ENTER, 0U);
+	check(app.hosts == NULL && seen.closed == 1U, "save from close closes the window");
+	assert(rdp_store_hosts_load(app.folder, &file) == 0);
+	check(file.count == 2U && strcmp(file.entries[0].name, "saved-on-close") == 0, "save from close writes the edit");
 }
 
 /* A file that cannot be read or holds too many is never written. */

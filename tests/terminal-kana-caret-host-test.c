@@ -117,6 +117,9 @@ open_screen(const char *text)
 	window.kana = 0;
 	window.preedit[0] = '\0';
 	window.search_open = 0;
+	window.search_query[0] = '\0';
+	window.search_length = 0U;
+	window.search_found = 0;
 	cpu.whole = 1;
 	draw();
 	memcpy(saved, cpu.pixels, sizeof(saved));
@@ -126,6 +129,73 @@ static int
 same(void)
 {
 	return memcmp(saved, cpu.pixels, sizeof(saved)) == 0;
+}
+
+/* Whether the grid rows above the search bar match the saved frame. */
+static int
+same_grid(void)
+{
+	unsigned limit_y;
+	int diff;
+
+	limit_y = font.padding + (screen.rows - 1U) * font.cell_height;
+	diff = memcmp(saved, cpu.pixels, (size_t)limit_y * TEST_WIDTH * sizeof(uint32_t));
+	return diff == 0;
+}
+
+/*
+ * Whether the search bar row has a solid caret block of colour covering
+ * [first, first + cells), and neither immediately adjacent pixel column
+ * shows a solid block of that colour.
+ */
+static int
+bar_block(unsigned first, unsigned cells, uint32_t colour)
+{
+	unsigned x;
+	unsigned y;
+	unsigned top;
+	unsigned bottom;
+	unsigned left;
+	unsigned right;
+
+	top = font.padding + (screen.rows - 1U) * font.cell_height;
+	bottom = top + font.cell_height;
+	left = font.padding + first * font.cell_width;
+	right = left + cells * font.cell_width;
+	for (y = top; y < bottom; y++) {
+		for (x = left; x < right; x++) {
+			if (cpu.pixels[y * TEST_WIDTH + x] != colour)
+				return 0;
+		}
+	}
+	if (left > 0U && cpu.pixels[top * TEST_WIDTH + left - 1U] == colour)
+		return 0;
+	if (right < TEST_WIDTH && cpu.pixels[top * TEST_WIDTH + right] == colour)
+		return 0;
+	return 1;
+}
+
+/* Whether the search bar pixels from column onward match the saved frame. */
+static int
+bar_tail_same(unsigned column)
+{
+	unsigned y;
+	unsigned top;
+	unsigned bottom;
+	unsigned start_x;
+	size_t count;
+	int diff;
+
+	top = font.padding + (screen.rows - 1U) * font.cell_height;
+	bottom = top + font.cell_height;
+	start_x = font.padding + column * font.cell_width;
+	count = (size_t)(TEST_WIDTH - start_x) * sizeof(uint32_t);
+	for (y = top; y < bottom; y++) {
+		diff = memcmp(&saved[y * TEST_WIDTH + start_x], &cpu.pixels[y * TEST_WIDTH + start_x], count);
+		if (diff != 0)
+			return 0;
+	}
+	return 1;
 }
 
 /* The blue on the top pixel row of the grid's first row: the columns [first, first + cells), and no other. */
@@ -171,8 +241,12 @@ kana(void)
 static void
 test_theme(unsigned theme)
 {
+	uint32_t fg;
+	char edge_query[34];
+
 	window.theme = theme;
 	blue = theme == TERMINAL_THEME_LIGHT ? BLUE_ON_LIGHT : BLUE_ON_DARK;
+	fg = 0xff000000U | terminal_build_theme(&window)->foreground;
 
 	/* At the line's end: two cells; the rows built again only for the mode. */
 	open_screen("abc");
@@ -235,14 +309,62 @@ test_theme(unsigned theme)
 	kana();
 	check(same(), "a selection: as direct");
 
-	/* The search bar taking the keys: the direct frame's pixels. */
+	/* The search bar taking the keys: the grid rows stay as in direct input. */
 	open_screen("abc");
 	window.search_open = 1;
 	cpu.whole = 1;
 	draw();
 	memcpy(saved, cpu.pixels, sizeof(saved));
 	kana();
-	check(same(), "the search bar: as direct");
+	check(same_grid(), "the search bar: as direct");
+
+	/* Search bar (a): direct input draws a 1-cell foreground caret block. */
+	open_screen("abc");
+	window.search_open = 1;
+	cpu.whole = 1;
+	draw();
+	check(bar_block(6U, 1U, fg) && no_blue(), "search bar direct: 1-cell foreground");
+
+	/* Search bar (b): kana input draws a 2-cell blue caret block. */
+	kana();
+	check(bar_block(6U, 2U, blue), "search bar kana: 2-cell blue");
+
+	/* Search bar (c): kana with not-found keeps "not found" at the same column as direct. */
+	open_screen("abc");
+	window.search_open = 1;
+	snprintf(window.search_query, sizeof(window.search_query), "xyz");
+	window.search_length = 3U;
+	window.search_found = 0;
+	cpu.whole = 1;
+	draw();
+	memcpy(saved, cpu.pixels, sizeof(saved));
+	kana();
+	check(bar_block(9U, 2U, blue) && bar_tail_same(11U), "search bar kana not found: aligned");
+
+	/* Search bar (d): composing in the search bar shows no caret block. */
+	open_screen("abc");
+	window.search_open = 1;
+	snprintf(window.preedit, sizeof(window.preedit), "%s", "\xe3\x81\x82");
+	window.preedit_begin = 3;
+	window.preedit_end = 3;
+	cpu.whole = 1;
+	draw();
+	memcpy(saved, cpu.pixels, sizeof(saved));
+	kana();
+	check(same() && no_blue() && !bar_block(6U, 1U, fg), "search bar composing: no block");
+
+	/* Search bar right edge: kana input shrinks to 1 cell when 2 cells do not fit. */
+	memset(edge_query, 'a', 33U);
+	edge_query[33] = '\0';
+	open_screen("abc");
+	window.search_open = 1;
+	snprintf(window.search_query, sizeof(window.search_query), "%s", edge_query);
+	window.search_length = 33U;
+	window.search_found = 1;
+	cpu.whole = 1;
+	draw();
+	kana();
+	check(bar_block(39U, 1U, blue), "search bar right edge: 1-cell blue");
 }
 
 int

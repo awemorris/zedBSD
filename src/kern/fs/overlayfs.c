@@ -534,6 +534,7 @@ overlay_mount_at(
 	const char *name;
 	const char *separator;
 	int mount_flags;
+	int supported;
 	int error;
 
 	/* Rejects a missing operand or a target that is not one component. */
@@ -549,6 +550,11 @@ overlay_mount_at(
 	separator = kern_strchr(name, '/');
 	if (name[0] == '\0' || separator != NULL)
 		return EINVAL;
+
+	/* Refuses unsupported layer topologies before taking the namespace gate. */
+	supported = overlay_layers_supported(args);
+	if (!supported)
+		return EOPNOTSUPP;
 
 	/* Mounts under the namespace root. */
 	if (args->flags == OVERLAY_READ_ONLY)
@@ -713,7 +719,7 @@ overlay_content_host_layers_supported(
 }
 #endif
 
-/* Tests that neither layer is itself an overlay. */
+/* Tests that neither layer is itself an overlay or an external filesystem. */
 static int
 overlay_layers_supported(
 	const struct overlay_mount_args *args)
@@ -721,10 +727,14 @@ overlay_layers_supported(
 	if (args == NULL)
 		return 0;
 	if (args->upper.p_mount != NULL &&
-	    args->upper.p_mount->m_type == &overlay_filesystem_type)
+	    args->upper.p_mount->m_type != NULL &&
+	    (args->upper.p_mount->m_type == &overlay_filesystem_type ||
+	     (args->upper.p_mount->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U))
 		return 0;
 	if (args->lower.p_mount != NULL &&
-	    args->lower.p_mount->m_type == &overlay_filesystem_type)
+	    args->lower.p_mount->m_type != NULL &&
+	    (args->lower.p_mount->m_type == &overlay_filesystem_type ||
+	     (args->lower.p_mount->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U))
 		return 0;
 	return 1;
 }

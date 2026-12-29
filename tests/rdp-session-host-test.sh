@@ -32,13 +32,82 @@ $(list userland/desktop/librdp/sources.mk LIBRDP_SOURCES)
 userland/desktop/libkeiland/platform/socket-posix.c
 userland/desktop/libkeiland/platform/thread-posix.c"
 
-# The server's certificate, and its fingerprint as the host's openssl writes it.
+# The server's certificates, DER bytes, and SHA-256 fingerprints.
 certs=$out/certs
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
 	-keyout "$certs/self.key" -out "$certs/self.pem" -subj "/CN=self" \
 	-addext "subjectAltName=DNS:localhost" 2>/dev/null
+openssl x509 -in "$certs/self.pem" -outform DER -out "$certs/self.der" 2>/dev/null
 fingerprint=$(openssl x509 -in "$certs/self.pem" -noout -fingerprint -sha256 |
 	sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')
+
+# RSA 2048 self-signed certificate with only keyUsage = keyEncipherment, dataEncipherment.
+cat > "$certs/rsa-ku.cnf" << 'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = v3_ext
+prompt = no
+[dn]
+CN = rsa-ku-only
+[v3_ext]
+keyUsage = critical, keyEncipherment, dataEncipherment
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+	-keyout "$certs/rsa-ku.key" -out "$certs/rsa-ku.pem" \
+	-config "$certs/rsa-ku.cnf" 2>/dev/null
+openssl x509 -in "$certs/rsa-ku.pem" -outform DER -out "$certs/rsa-ku.der" 2>/dev/null
+rsa_ku_fp=$(openssl x509 -in "$certs/rsa-ku.pem" -noout -fingerprint -sha256 |
+	sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')
+
+# Minimal host-OpenSSL TLS server serving the RSA 2048 keyUsage-only certificate.
+cat > "$out/rsa-ku-server.py" << 'PYEOF'
+import socket, ssl, struct, sys
+
+cert, key, port_file, bytes_file = sys.argv[1:5]
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(certfile=cert, keyfile=key)
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(4)
+with open(port_file, "w") as f:
+    f.write(str(srv.getsockname()[1]))
+    f.flush()
+srv.settimeout(30.0)
+conn, _ = srv.accept()
+conn.settimeout(10.0)
+cr = conn.recv(4096)
+# Reply X.224 CC selecting PROTOCOL_HYBRID (0x02).
+cc = bytearray(19)
+cc[0] = 3
+cc[3] = 19
+cc[4] = 14
+cc[5] = 0xD0
+cc[11] = 0x02
+cc[13] = 8
+cc[15] = 0x02
+conn.sendall(cc)
+tls_bytes = 0
+try:
+    sconn = ctx.wrap_socket(conn, server_side=True)
+    sconn.settimeout(2.0)
+    try:
+        data = sconn.recv(4096)
+        tls_bytes = len(data)
+    except (socket.timeout, ssl.SSLError, OSError):
+        pass
+    try:
+        sconn.close()
+    except OSError:
+        pass
+except (ssl.SSLError, OSError) as exc:
+    with open(bytes_file, "w") as f:
+        f.write("err:" + str(exc))
+    sys.exit(1)
+with open(bytes_file, "w") as f:
+    f.write(str(tls_bytes))
+srv.close()
+PYEOF
 
 # Short time limits, so that each is reached.
 limits="-DRDP_CONNECT_TIMEOUT_MS=1000 -DRDP_TLS_TIMEOUT_MS=1500
@@ -70,9 +139,35 @@ for check in address,undefined thread; do
 	# The whole suite, then the start and stop loop; neither may print the password.
 	for run in cases stress; do
 		log=$obj/$run.log
+		rsa_port=0
+		rsa_pid=""
+		if [ "$run" = "cases" ]; then
+			port_file=$obj/rsa-ku.port
+			bytes_file=$obj/rsa-ku.bytes
+			/usr/bin/python3 "$out/rsa-ku-server.py" \
+				"$certs/rsa-ku.pem" "$certs/rsa-ku.key" "$port_file" "$bytes_file" \
+				> "$obj/rsa-ku-srv.log" 2>&1 &
+			rsa_pid=$!
+			tries=0
+			while [ ! -s "$port_file" ] && [ $tries -lt 50 ]; do
+				sleep 0.1
+				tries=$((tries + 1))
+			done
+			rsa_port=$(cat "$port_file")
+		fi
 		status=0
-		timeout 120 "$obj/rdp-session-host-test" "$certs" "$fingerprint" $run > "$log" 2>&1 ||
+		timeout 120 "$obj/rdp-session-host-test" "$certs" "$fingerprint" "$rsa_ku_fp" "$rsa_port" $run > "$log" 2>&1 ||
 			status=$?
+		if [ -n "$rsa_pid" ]; then
+			wait "$rsa_pid" || status=$?
+			if [ $status -eq 0 ]; then
+				got_bytes=$(cat "$bytes_file" 2>/dev/null || echo "missing")
+				if [ "$got_bytes" != "0" ]; then
+					echo "rdp-session: FAIL (1): rsa-ku server saw $got_bytes TLS bytes"
+					exit 1
+				fi
+			fi
+		fi
 		cat "$log"
 		if grep -q -a 'Pa55-Secret' "$log"; then
 			echo "rdp-session: FAIL (1): the output holds the password"
