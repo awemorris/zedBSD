@@ -675,9 +675,16 @@ written for GCC and clang often use:
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca` (in the GNU dialect of C89 also a call of `alloca` that is
-  not declared, in a hosted program), `__builtin_expect` and `__builtin_trap` (the target's
+  not declared, in a hosted program), `__builtin_alloca_with_align` (constant
+  power-of-two bit alignments from 8 to 32768 bits, rounding allocations over
+  16 bytes upward), `__builtin_launder`, `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
-  `trap` on ppc, `illegal` on m68k; control never goes on after it);
+  `trap` on ppc, `illegal` on m68k; control never goes on after it),
+  `__builtin_debugtrap` (resumable trap via basic volatile `IR_ASM` on
+  `x86_64`, `i386`, `arm64` and `riscv64`, falling back to `ir_emit_trap`
+  elsewhere), `__builtin_ia32_pause` (`pause` on `x86_64` and `i386` only),
+  `__builtin_flt_rounds` (reads `MXCSR` on `x86_64`, `FPCR` on `arm64`,
+  `frm` on `riscv64`, and returns `1` on soft float or other targets);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
   `__zcc_unreachable` and `__zcc_complex`),
   `__builtin_frame_address` and `__builtin_return_address` (level 0 only, on
@@ -687,8 +694,9 @@ written for GCC and clang often use:
   every target is the address as it is), `__builtin_unwind_init` (the
   prologue saves every register that a call preserves),
   `__builtin___clear_cache` (no instruction on x86; the other targets call
-  `__clear_cache`), the three `__builtin_add_overflow`, `sub_overflow` and
-  `mul_overflow`, and `__builtin_constant_p` (the `int` 1 when the operand
+  `__clear_cache`), `__builtin_add_overflow`, `sub_overflow` and
+  `mul_overflow` (along with the eighteen typed `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
+  forms and the constant-foldable `_overflow_p` forms), and `__builtin_constant_p` (the `int` 1 when the operand
   folds to a constant, 0 otherwise; the operand is never evaluated),
   `__builtin_expect_with_probability` (typed as `__builtin_expect`; the
   probability must be a constant from 0.0 to 1.0, and one outside that range
@@ -702,13 +710,20 @@ written for GCC and clang often use:
   `__builtin_cpu_init`, `__builtin_cpu_supports` and `__builtin_cpu_is` (no
   code; the two queries fold to the `int` 0, so a program takes the code for
   a cpu without the feature);
-- the bit-counting builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`
-  and `ffs`, each with the `l` and `ll` forms), which are expanded into
+- the bit-counting and bit-reordering builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`,
+  `ffs` and `clrsb`, each with the `l` and `ll` forms, plus fixed-width
+  `__builtin_rotateleft{8,16,32,64}`, `rotateright{8,16,32,64}` and
+  `bitreverse{8,16,32,64}`), which are expanded into
   branch-free integer operations that every target has and are folded when
   the argument is a constant; and the builtins of the functions of
-  `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like), which
-  need no declaration and call the function of the same name, except that a
-  `memcpy` or `memset` of constant length is a block copy or fill;
+  `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like) and C
+  library functions (`malloc`, `calloc`, `realloc`, `free`, `abort`, `exit`,
+  `_exit`, `abs`, `labs`, `llabs`, `printf`, `fprintf` when declared,
+  `sprintf`, `snprintf`, `vsnprintf`, `puts`, `putchar`, `strdup`, `strndup`),
+  which need no declaration (except `fprintf`) and call the function of the
+  same name, except that a `memcpy` or `memset` of constant length is a block
+  copy or fill, `abs`/`labs`/`llabs` fold constants, and `abort`/`exit`/`_exit`
+  emit `IR_UNREACHABLE` after the call;
 - the builtins of the functions of `<math.h>` (`__builtin_sqrt`, `fmax`, `fma`
   and the others, each with the `f` and `l` forms), which need no
   declaration and call the function of the same name; the classification
