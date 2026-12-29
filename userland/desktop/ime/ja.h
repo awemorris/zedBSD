@@ -435,6 +435,11 @@ struct ja_model {
 	/* The class after the last noun: the nouns are the classes from JA_MODEL_CLASS_NOUN up to but not including it. */
 	uint32_t noun_end;
 
+	/* The numbers of particles, across-particle keys and across-particle pairs; all 0 in a version 1 table. */
+	uint32_t particle_count;
+	uint32_t across_key_count;
+	uint32_t across_count;
+
 	/* Where each part begins, in bytes from the start of the file. */
 	uint32_t label_offset;
 	uint32_t child_offset;
@@ -446,6 +451,10 @@ struct ja_model {
 	uint32_t connect_offset;
 	uint32_t row_offset;
 	uint32_t bigram_offset;
+	uint32_t particle_offset;
+	uint32_t across_key_offset;
+	uint32_t across_row_offset;
+	uint32_t across_offset;
 };
 
 /*
@@ -651,6 +660,14 @@ uint32_t ja_model_connect_class(const struct ja_model *model, uint32_t left_clas
 uint32_t ja_model_connect(const struct ja_model *model, uint32_t left, uint32_t right);
 void ja_model_row(const struct ja_model *model, uint32_t left, uint32_t *first, uint32_t *end);
 bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *right, uint32_t *cost);
+/* Says whether a word is a particle that costs are kept across, and gives its place in the list. */
+bool ja_model_particle(const struct ja_model *model, uint32_t lexeme, uint32_t *index);
+/* Gives the number of the row for a word before a particle and the particle: 0 when there is none. */
+uint32_t ja_model_across_key(const struct ja_model *model, uint32_t before, uint32_t particle);
+/* Gives the range of a row's followers; empty for row 0 or a damaged one. */
+void ja_model_across_row(const struct ja_model *model, uint32_t row, uint32_t *first, uint32_t *end);
+/* Gives one follower and its cost. */
+bool ja_model_across_follower(const struct ja_model *model, uint32_t index, uint32_t *right, uint32_t *cost);
 
 /* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
 int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
