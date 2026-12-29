@@ -136,15 +136,15 @@ R	CSSFontFeatureValuesRule	global:CSSRule
 # SVG value types: interfaces only; nothing in the page creates an object of them.
 X	SVGUnitTypes	lazy	illegal	none
 X	SVGTransformList	lazy	illegal	wrap
-X	SVGTransform	lazy	illegal	none
+X	SVGTransform	lazy	illegal	wrap
 X	SVGStringList	lazy	illegal	none
 X	SVGRect	lazy	illegal	wrap
 X	SVGPreserveAspectRatio	lazy	illegal	wrap
 X	SVGPointList	lazy	illegal	none
-X	SVGPoint	lazy	illegal	none
+X	SVGPoint	lazy	illegal	wrap
 X	SVGNumberList	lazy	illegal	none
-X	SVGNumber	lazy	illegal	none
-X	SVGMatrix	lazy	illegal	none
+X	SVGNumber	lazy	illegal	wrap
+X	SVGMatrix	lazy	illegal	wrap
 X	SVGLengthList	lazy	illegal	none
 X	SVGAnimatedTransformList	lazy	illegal	wrap
 X	SVGAnimatedRect	lazy	illegal	wrap
@@ -156,7 +156,7 @@ X	SVGAnimatedInteger	lazy	illegal	wrap
 X	SVGAnimatedEnumeration	lazy	illegal	wrap
 X	SVGAnimatedBoolean	lazy	illegal	wrap
 X	SVGAnimatedAngle	lazy	illegal	none
-X	SVGAngle	lazy	illegal	none
+X	SVGAngle	lazy	illegal	wrap
 R	SVGUnitTypes	object
 R	SVGTransformList	object
 R	SVGTransform	object
@@ -416,26 +416,26 @@ M	SVGSVGElement	zoomAndPan	absent
 M	SVGSVGElement	animationsPaused	absent
 M	SVGSVGElement	checkEnclosure	absent
 M	SVGSVGElement	checkIntersection	absent
-M	SVGSVGElement	createSVGAngle	absent
-M	SVGSVGElement	createSVGLength	absent
-M	SVGSVGElement	createSVGMatrix	absent
-M	SVGSVGElement	createSVGNumber	absent
-M	SVGSVGElement	createSVGPoint	absent
-M	SVGSVGElement	createSVGRect	absent
-M	SVGSVGElement	createSVGTransform	absent
-M	SVGSVGElement	createSVGTransformFromMatrix	absent
+M	SVGSVGElement	createSVGAngle	script:svg-values
+M	SVGSVGElement	createSVGLength	native:bind_svg_create_length
+M	SVGSVGElement	createSVGMatrix	script:svg-values
+M	SVGSVGElement	createSVGNumber	script:svg-values
+M	SVGSVGElement	createSVGPoint	script:svg-values
+M	SVGSVGElement	createSVGRect	native:bind_svg_create_rect
+M	SVGSVGElement	createSVGTransform	script:svg-values
+M	SVGSVGElement	createSVGTransformFromMatrix	script:svg-values
 M	SVGSVGElement	deselectAll	absent
-M	SVGSVGElement	forceRedraw	absent
+M	SVGSVGElement	forceRedraw	script:svg-values
 M	SVGSVGElement	getCurrentTime	absent
-M	SVGSVGElement	getElementById	absent
+M	SVGSVGElement	getElementById	native:bind_svg_get_element_by_id
 M	SVGSVGElement	getEnclosureList	absent
 M	SVGSVGElement	getIntersectionList	absent
 M	SVGSVGElement	pauseAnimations	absent
 M	SVGSVGElement	setCurrentTime	absent
-M	SVGSVGElement	suspendRedraw	absent
+M	SVGSVGElement	suspendRedraw	script:svg-values
 M	SVGSVGElement	unpauseAnimations	absent
-M	SVGSVGElement	unsuspendRedraw	absent
-M	SVGSVGElement	unsuspendRedrawAll	absent
+M	SVGSVGElement	unsuspendRedraw	script:svg-values
+M	SVGSVGElement	unsuspendRedrawAll	script:svg-values
 M	SVGRadialGradientElement	cx	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	cy	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	r	native:bind_svg_reflect_length
@@ -803,6 +803,43 @@ M	SVGAnimatedPreserveAspectRatio	baseVal	native:bind_svg_animated_base_get
 M	SVGAnimatedPreserveAspectRatio	animVal	native:bind_svg_animated_anim_get
 M	SVGAnimatedTransformList	baseVal	native:bind_svg_animated_base_get
 M	SVGAnimatedTransformList	animVal	native:bind_svg_animated_anim_get
+# The value types the svg element makes (bind/surface-js/svg-values.js).
+M	SVGPoint	x	script:svg-values
+M	SVGPoint	y	script:svg-values
+M	SVGPoint	matrixTransform	script:svg-values
+M	SVGMatrix	a	script:svg-values
+M	SVGMatrix	b	script:svg-values
+M	SVGMatrix	c	script:svg-values
+M	SVGMatrix	d	script:svg-values
+M	SVGMatrix	e	script:svg-values
+M	SVGMatrix	f	script:svg-values
+M	SVGMatrix	flipX	script:svg-values
+M	SVGMatrix	flipY	script:svg-values
+M	SVGMatrix	inverse	script:svg-values
+M	SVGMatrix	multiply	script:svg-values
+M	SVGMatrix	rotate	script:svg-values
+M	SVGMatrix	rotateFromVector	script:svg-values
+M	SVGMatrix	scale	script:svg-values
+M	SVGMatrix	scaleNonUniform	script:svg-values
+M	SVGMatrix	skewX	script:svg-values
+M	SVGMatrix	skewY	script:svg-values
+M	SVGMatrix	translate	script:svg-values
+M	SVGTransform	type	script:svg-values
+M	SVGTransform	matrix	script:svg-values
+M	SVGTransform	angle	script:svg-values
+M	SVGTransform	setMatrix	script:svg-values
+M	SVGTransform	setRotate	script:svg-values
+M	SVGTransform	setScale	script:svg-values
+M	SVGTransform	setSkewX	script:svg-values
+M	SVGTransform	setSkewY	script:svg-values
+M	SVGTransform	setTranslate	script:svg-values
+M	SVGNumber	value	script:svg-values
+M	SVGAngle	unitType	script:svg-values
+M	SVGAngle	value	script:svg-values
+M	SVGAngle	valueInSpecifiedUnits	script:svg-values
+M	SVGAngle	valueAsString	script:svg-values
+M	SVGAngle	convertToSpecifiedUnits	script:svg-values
+M	SVGAngle	newValueSpecifiedUnits	script:svg-values
 M	SVGRect	x	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	y	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	width	native:bind_svg_rect_get,bind_svg_rect_set

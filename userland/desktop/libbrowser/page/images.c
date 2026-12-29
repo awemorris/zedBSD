@@ -4934,6 +4934,54 @@ page_svg_element_place(
 }
 
 /*
+ * Finds the svg of tree that draws an SVG element (the nearest svg at or around
+ * it that a box shows) and works out the element's matrices and bounding box in
+ * its picture (page_svg_geometry), with that svg's box and the origin of the
+ * picture's pixels in the layout.  Tells whether it did.
+ */
+int
+page_svg_element_geometry(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box **svg_box,
+	layout_unit *left,
+	layout_unit *top,
+	struct page_svg_place *place)
+{
+	const struct dom_node *up;
+	const struct dom_element *holder;
+	const struct layout_box *box;
+	struct page_svg_paint paint;
+	int shown;
+	int known;
+
+	/* The element itself when it is an svg a box shows, else the nearest svg around it that one shows. */
+	holder = NULL;
+	for (up = &element->node; up != NULL && up->type == DOM_ELEMENT; up = up->parent) {
+		holder = (const struct dom_element *)up;
+		if (holder->ns != DOM_NS_SVG)
+			return 0;
+		if (holder->tag == DOM_TAG_SVG && layout_box_of(tree, up) != NULL)
+			break;
+		holder = NULL;
+	}
+	if (holder == NULL)
+		return 0;
+
+	/* The element in the picture of the size the box shows. */
+	shown = images_svg_shown(tree, holder, &box, left, top, &paint);
+	if (!shown)
+		return 0;
+	known = page_svg_geometry(holder, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), element, place);
+	if (!known)
+		return 0;
+	*svg_box = box;
+
+	/* Succeeded: the element is in the svg's picture. */
+	return 1;
+}
+
+/*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
  * point (the picture is drawn at the svg's content box size), or the svg

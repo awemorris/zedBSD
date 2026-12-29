@@ -928,6 +928,13 @@ struct bind_host {
 	 */
 	int (*node_local_point)(void *context, struct dom_node *node, double *x, double *y);
 	/*
+	 * The matrices and the bounding box of an SVG element in an svg that is shown, the page laid out as it is now: near
+	 * takes the element's space to its nearest viewport's and screen to the document's (CSS pixels, before the document's
+	 * scroll), both as a, b, c, d, e, f; box is x, y, width, height in the element's own space.  Returns 0 (nothing
+	 * written) for one in no shown svg.  NULL: no element is in one.
+	 */
+	int (*node_svg_matrix)(void *context, struct dom_node *node, double near[6], double screen[6], double box[4]);
+	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
 	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level

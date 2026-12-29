@@ -123,7 +123,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 
 /* The groups and their natives.  Constant for the life of the program. */
 static const struct surface_group_natives surface_group_lists[] = {
-	{ "geometry", bind_geometry_natives }
+	{ "geometry", bind_geometry_natives },
+	{ "svg-values", bind_svg_values_natives }
 };
 
 /*
@@ -411,6 +412,61 @@ bind_surface_script_construct(
 
 	/* Succeeded: the object the constructor filled. */
 	*result = receiver;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Calls a function of the group that implements an interface of the table (by
+ * the interface's name), in the running realm's window, with arguments that are
+ * no cells (numbers).  For a member written in C that gives an object of a
+ * script group.
+ */
+int
+bind_surface_group_call(
+	struct vm_realm *realm,
+	const char *interface,
+	const char *name,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the interface's group entry in the surface table. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number(interface, &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &function);
+	function = VM_VALUE_UNDEFINED;
+
+	/* Loads the group and calls its function. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = surface_group_own(realm, group, name, &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = vm_call(realm, function, VM_VALUE_UNDEFINED, args, count, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: what the function returned. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
