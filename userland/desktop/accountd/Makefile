@@ -19,6 +19,7 @@ ACCOUNTD_SOURCES := \
 	userland/desktop/accountd/provider.c \
 	userland/desktop/accountd/provider-table.c \
 	userland/desktop/accountd/oauth.c \
+	userland/desktop/accountd/apple.c \
 	userland/desktop/accountd/records.c \
 	userland/desktop/accountd/vault.c \
 	userland/desktop/accountd/key.c \

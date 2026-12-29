@@ -81,3 +81,10 @@ const struct ac_provider ac_providers[] = {
  * The number of rows in ac_providers.
  */
 const unsigned ac_provider_count = (unsigned)(sizeof(ac_providers) / sizeof(ac_providers[0]));
+
+/*
+ * The Apple iCloud IMAP endpoint used to verify app-specific passwords over TLS.
+ */
+const struct ac_endpoint ac_apple_imap = {
+	"imap.mail.me.com", 993U, NULL, NULL
+};
