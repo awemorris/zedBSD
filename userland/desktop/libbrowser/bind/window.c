@@ -5076,6 +5076,7 @@ window_trace(
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
+	vm_heap_visit(heap, &window->close_hook);
 	for (held = 0; held < window->fullscreen_elements.count; held++)
 		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);

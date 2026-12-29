@@ -1793,6 +1793,14 @@ int bind_run_script_external(struct bind_window *window, const uint16_t *source,
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
+
+/* What a window's close hook has to close: something a close request (Escape) closes, something a press outside does. */
+#define BIND_CLOSE_REQUEST	1U
+#define BIND_CLOSE_PRESS	2U
+
+unsigned bind_close_needs(const struct bind_window *window);
+int bind_close_request(struct bind_window *window, int *handled);
+int bind_light_dismiss(struct bind_window *window, struct dom_node *target, int released, double client_x, double client_y);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);
 int bind_window_was_terminated(const struct bind_window *window);

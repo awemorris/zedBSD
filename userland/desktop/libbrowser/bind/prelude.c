@@ -297,6 +297,10 @@ static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
+static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_close_call(struct bind_window *window, int op, struct dom_node *target, double client_x, double client_y, vm_value *answer);
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8220,6 +8224,149 @@ prelude_fullscreen_call(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* setCloseHook(function): the prelude's function of close requests and light dismiss. */
+static int
+prelude_set_close_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Only a function can be called later. */
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setCloseHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->close_hook = vm_value_as_cell(hook);
+
+	/* Succeeded: the hook is kept. */
+	return 0;
+}
+
+/* setCloseNeeds(bits): what the prelude has now to close (BIND_CLOSE_*). */
+static int
+prelude_set_close_needs(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value needs;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The prelude passes a small integer. */
+	needs = js_argument(args, count, 0);
+	window = bind_window_of(realm);
+	window->close_needs = 0U;
+	if (vm_value_is_int32(needs))
+		window->close_needs = (unsigned)vm_value_as_int32(needs);
+
+	/* Succeeded: the engine asks for what is said. */
+	return 0;
+}
+
+/* activationStamp(): a number that changes at each of the user's activations of the window (0 before the first). */
+static int
+prelude_activation_stamp(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The time of the last one in microseconds, which a double holds exactly. */
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)(window->activation_ns / 1000U));
+
+	/* Succeeded: the stamp is given. */
+	return 0;
+}
+
+/*
+ * Calls the prelude's close hook with an op, a node (NULL: none) and a place,
+ * then runs the jobs it left.  *answer is what it returned.
+ */
+static int
+prelude_close_call(
+	struct bind_window *window,
+	int op,
+	struct dom_node *target,
+	double client_x,
+	double client_y,
+	vm_value *answer)
+{
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	vm_value arguments[4];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* The window is freed with a managed realm, which a listener can cut off. */
+	heap = window->realm->heap;
+	root = NULL;
+	if (window->realm->managed)
+		root = &window->realm->cell;
+	status = vm_heap_add_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	for (slot = 0; slot < 4U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, arguments, 4U);
+	vm_pin_local(heap, &returned);
+
+	/* The arguments. */
+	arguments[0] = vm_value_int32(op);
+	arguments[2] = vm_value_number(client_x);
+	arguments[3] = vm_value_number(client_y);
+	if (target != NULL)
+		status = bind_wrap(window, target, &arguments[1]);
+
+	/* The call, whose failure is the page's to report. */
+	if (status == 0) {
+		status = vm_call(window->realm, vm_value_cell(window->close_hook), VM_VALUE_UNDEFINED, arguments, 4U, &returned);
+		status = bind_callback_status(window, status, "a close listener");
+	}
+
+	/* The promises it settled run their reactions. */
+	if (status == 0) {
+		*answer = returned;
+		status = bind_checkpoint(window);
+	}
+
+	/* Gives the slots and the root back. */
+	vm_pin_leave(heap, mark);
+	vm_heap_remove_root(heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hook has run. */
+	return 0;
+}
+
 /* The number of the next element of the top layer: a later one is above (counted for the process with an atomic). */
 static int
 prelude_top_layer_next(void)
@@ -8273,6 +8420,89 @@ prelude_viewport_exact(
 	sizes[0] = vm_value_number(window->viewport_exact_width);
 	sizes[1] = vm_value_number(window->viewport_exact_height);
 	return js_builtin_array(realm, sizes, 2, result);
+}
+
+/*
+ * Tells what the window's close watchers, popovers and dialogs have to
+ * close (BIND_CLOSE_*), so that a key or a press asks only then.
+ */
+unsigned
+bind_close_needs(
+	const struct bind_window *window)
+{
+	/* A window that is gone, or whose prelude set no hook, has nothing. */
+	if (window->detached || window->close_hook == NULL)
+		return 0U;
+
+	/* Succeeded: what the prelude said it has. */
+	return window->close_needs;
+}
+
+/*
+ * Asks the window to close what a close request (Escape) closes.  *handled
+ * says whether there was something, even when a listener kept it.
+ */
+int
+bind_close_request(
+	struct bind_window *window,
+	int *handled)
+{
+	vm_value answer;
+	unsigned needs;
+	int error;
+
+	/* Nothing to close leaves the key to the view. */
+	*handled = 0;
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_REQUEST) == 0U)
+		return 0;
+
+	/* The prelude closes the last group of its watchers. */
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, 0, NULL, 0.0, 0.0, &answer);
+	if (error != 0)
+		return error;
+	if (answer == VM_VALUE_TRUE)
+		*handled = 1;
+
+	/* Succeeded: the request is answered. */
+	return 0;
+}
+
+/*
+ * Tells the window of a press (released 0) or a release on a node at a place
+ * of its viewport: what a press and a release outside close (a popover, a
+ * dialog closedby any) is closed.
+ */
+int
+bind_light_dismiss(
+	struct bind_window *window,
+	struct dom_node *target,
+	int released,
+	double client_x,
+	double client_y)
+{
+	vm_value answer;
+	unsigned needs;
+	int op;
+	int error;
+
+	/* A page with nothing to close pays no more than this. */
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_PRESS) == 0U)
+		return 0;
+
+	/* The prelude decides what the press or the release closes. */
+	op = 1;
+	if (released)
+		op = 2;
+	answer = VM_VALUE_UNDEFINED;
+	error = prelude_close_call(window, op, target, client_x, client_y, &answer);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is told. */
+	return 0;
 }
 
 /*
@@ -14365,6 +14595,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFullscreen", 2, prelude_set_fullscreen, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseHook", 1, prelude_set_close_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCloseNeeds", 1, prelude_set_close_needs, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCloseNeeds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
 	if (status == 0)

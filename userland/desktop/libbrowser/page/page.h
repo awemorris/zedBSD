@@ -2172,6 +2172,7 @@ int page_range_touch_up(struct page *page, struct page_pointer_state *state);
 unsigned page_range_pan(struct page *page, const struct dom_element *element, int x, int y);
 int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+int page_close_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
