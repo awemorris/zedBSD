@@ -45,7 +45,6 @@
 /* The shortest wait of the loop when something is already due, in milliseconds. */
 #define ONLINE_SOON_MS		10
 
-static int peer_uid(int descriptor, uid_t *uid);
 static int link_closing(struct kl_online_accounts *accounts);
 static void link_push(struct kl_online_accounts *accounts, struct keiui_online_block *block);
 static void link_forget_changed(struct kl_online_accounts *accounts);
@@ -190,7 +189,7 @@ keiui_online_connect(
 
 	/* Reads the listening peer's effective user before sending any bytes. */
 	peer = (uid_t)-1;
-	error = peer_uid(opened, &peer);
+	error = keiui_peer_uid(opened, &peer);
 	if (error != 0) {
 		(void)close(opened);
 		return error;
@@ -255,50 +254,6 @@ keiui_online_run(
 
 	/* Ended. */
 	return NULL;
-}
-
-/* Reports the effective user at the other end of a connected socket; 0 or an errno value. */
-static int
-peer_uid(
-	int descriptor,
-	uid_t *uid)
-{
-#ifdef __linux__
-	struct ucred credentials;
-	socklen_t size;
-	int status;
-	int error;
-
-	/* Linux host tests query peer credentials through SO_PEERCRED. */
-	size = sizeof(credentials);
-	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
-	if (status != 0) {
-		error = errno;
-		if (error == 0)
-			error = EIO;
-		return error;
-	}
-
-	/* Succeeded: reports the peer's effective user. */
-	*uid = credentials.uid;
-	return 0;
-#else
-	gid_t gid;
-	int status;
-	int error;
-
-	/* Queries the peer's effective user recorded by the kernel. */
-	status = getpeereid(descriptor, uid, &gid);
-	if (status != 0) {
-		error = errno;
-		if (error == 0)
-			error = EIO;
-		return error;
-	}
-
-	/* Succeeded: reports the peer's effective user. */
-	return 0;
-#endif
 }
 
 /* Tells whether the handle is closing. */
