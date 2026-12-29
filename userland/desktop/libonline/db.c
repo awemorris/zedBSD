@@ -53,8 +53,12 @@
 #define DB_OP_DELETE		2U
 
 /* Compaction threshold, target frame size and backup retention limits. */
+#ifndef DB_COMPACT_MIN_SIZE
 #define DB_COMPACT_MIN_SIZE	(4U * 1024U * 1024U)
+#endif
+#ifndef DB_COMPACT_FRAME_TARGET
 #define DB_COMPACT_FRAME_TARGET	(1024U * 1024U)
+#endif
 #define DB_BAD_KEEP_MAX		3U
 
 /* IEEE 802.3 CRC-32 reflected polynomial and streaming buffer size. */
