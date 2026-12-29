@@ -915,6 +915,7 @@ main(
 	const char *cert_path;
 	const char *key_path;
 	SSL_CTX *ssl_ctx;
+	struct sigaction action;
 	int listen_fd;
 	int opt;
 	struct sockaddr_in addr;
@@ -966,9 +967,13 @@ main(
 		}
 	}
 
-	/* Installs signal handlers and initializes server TLS context. */
-	signal(SIGINT, on_sig);
-	signal(SIGTERM, on_sig);
+	/* Installs signal handlers without SA_RESTART so accept returns EINTR. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_sig;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(SIGINT, &action, NULL);
+	(void)sigaction(SIGTERM, &action, NULL);
 	signal(SIGPIPE, SIG_IGN);
 	{
 		struct sigaction sa;

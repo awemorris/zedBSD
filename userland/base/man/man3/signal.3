@@ -32,10 +32,18 @@ or one of
 is a thin layer over
 .BR sigaction (2).
 It installs the action with an empty signal mask to be blocked during the
-handler and with no flags at all.
+handler and with
+.B SA_RESTART
+set, unless
+.B siginterrupt
+has been called with a non-zero
+.I flag
+for
+.IR sig .
 Because
 .B SA_RESTART
-is not set, a slow system call that is interrupted by the signal fails with
+is set by default, a restartable system call that is interrupted by the
+signal is automatically restarted rather than failing with
 .BR EINTR .
 Because
 .B SA_RESETHAND
@@ -43,6 +51,15 @@ is not set, the handler stays installed after a signal is delivered.
 .B SA_NODEFER
 is not set either, so the kernel's default for blocking the signal while its
 handler runs applies.
+Use
+.BR sigaction (2)
+instead when portable behavior, explicit control over
+.I sa_flags
+(such as requiring
+.B EINTR
+without
+.BR SA_RESTART ),
+or an explicit signal mask is needed.
 .PP
 .B siginterrupt
 changes whether a signal interrupts system calls.
@@ -60,7 +77,18 @@ If
 .I flag
 is zero, it sets
 .BR SA_RESTART .
-It then installs the changed action.
+It then installs the changed action and atomically records this choice so
+that subsequent calls to
+.B signal
+for
+.I sig
+preserve it.
+Calling
+.BR sigaction (2)
+directly, whether setting or clearing
+.BR SA_RESTART ,
+does not modify the state remembered by
+.BR siginterrupt .
 .PP
 .B siginterrupt
 is declared only when the legacy interfaces of the header are visible.
@@ -103,7 +131,9 @@ The semantics of
 .B signal
 are those of BSD: the handler remains installed and is not reset to
 .BR SIG_DFL ,
-and interrupted system calls are not restarted.
+and restartable system calls are automatically restarted unless disabled
+with
+.BR siginterrupt .
 .SH SEE ALSO
 .BR sigaction (2),
 .BR sigprocmask (2),

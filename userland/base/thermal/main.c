@@ -1822,6 +1822,7 @@ command_watch(
 {
 	struct thermal_subscription subscription;
 	struct thermal_event events[WATCH_BATCH];
+	struct sigaction action;
 	uint32_t type;
 	ssize_t got;
 	size_t count;
@@ -1853,9 +1854,13 @@ command_watch(
 	if (error != 0)
 		return refused("watch", error);
 
-	/* Ends at an interrupt or a termination. */
-	(void)signal(SIGINT, watch_stop);
-	(void)signal(SIGTERM, watch_stop);
+	/* Ends at an interrupt or a termination without restarting reads. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = watch_stop;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(SIGINT, &action, NULL);
+	(void)sigaction(SIGTERM, &action, NULL);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	/* Prints each record as it comes. */
