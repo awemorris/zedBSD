@@ -11,15 +11,15 @@
  * The file starts with two identical 16-byte header copies carrying the magic
  * "OLDB0001" and an 8-byte per-file random nonce.  Every commit verifies the
  * on-disk file size, appends one frame whose CRC-32 covers the nonce, payload
- * length, strictly increasing serial number and payload bytes, then calls
- * fsync before updating the in-memory sorted key index.  Writer open checks
- * the format version before touching any file, refuses newer format versions
- * with ENOTSUP, always flushes the file and directory on a clean open, and
- * persists damage across reopens in "<path>.damaged" until ol_db_damage_done
- * clears it.  Compaction re-verifies every existing frame's CRC before
- * rewriting live keys in sorted order into "<path>.new" within the file size
- * ceiling, flushes the new file, renames it over the original, and flushes
- * the directory.
+ * length, strictly increasing serial number and payload bytes, calls fsync,
+ * and then updates both the in-memory sorted key index and any open watchers
+ * under the same writer lock.  Writer open checks the format version before
+ * touching any file, refuses newer format versions with ENOTSUP, always
+ * flushes the file and directory on a clean open, and persists damage across
+ * reopens in "<path>.damaged" until ol_db_damage_done clears it.  Compaction
+ * re-verifies every existing frame's CRC before rewriting live keys in sorted
+ * order into "<path>.new" within the file size ceiling, flushes the new file,
+ * renames it over the original, and flushes the directory.
  */
 
 #include "userland/desktop/libonline/db.h"
@@ -63,6 +63,10 @@
 
 /* Maximum decimal suffix tries when two backups fall in the same second. */
 #define DB_BAD_SUFFIX_MAX	1000U
+
+/* Per-watch pending limits before coalescing into a full-table rescan. */
+#define DB_WATCH_KEYS_MAX	20000U
+#define DB_WATCH_BYTES_MAX	(4U * 1024U * 1024U)
 
 /*
  * One live entry kept in the handle's sorted in-memory index.
@@ -144,11 +148,39 @@ struct db_bad_entry {
 };
 
 /*
+ * Per-watcher queue of distinct keys committed since the previous take.
+ *
+ * Protected by lock, which is strictly inner to ol_db.lock so take, wait and
+ * stop never touch the database lock.  keys holds NUL-terminated copies whose
+ * ownership transfers directly to ol_db_changes on take without allocating;
+ * buckets is an open-addressed hash table storing (index + 1) into keys for
+ * O(1) deduplication.
+ */
+struct ol_db_watch {
+	struct ol_db *db;
+	struct ol_db_watch *next;
+	struct ol_db_watch *prev;
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
+	char **keys;
+	size_t key_count;
+	size_t key_cap;
+	size_t key_bytes;
+	size_t *buckets;
+	size_t bucket_cap;
+	uint64_t serial;
+	int all;
+	int has_changes;
+	int stopped;
+};
+
+/*
  * An open database handle, safe for concurrent use across threads.
  *
  * lock protects every mutable field and keeps fd open while pread runs.
  * broken becomes 1 after an fsync or ftruncate failure on a writer handle,
  * after which operations fail with EIO until the handle is reopened.
+ * watches lists open ol_db_watch instances linked under lock.
  */
 struct ol_db {
 	pthread_rwlock_t lock;
@@ -169,6 +201,7 @@ struct ol_db {
 	char *base_name;
 	struct db_entry *entries;
 	size_t count;
+	struct ol_db_watch *watches;
 };
 
 /*
@@ -246,6 +279,12 @@ static int db_open_reader(struct ol_db *db);
 static int db_refresh_reopen_locked(struct ol_db *db);
 static size_t db_lower_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
 static size_t db_upper_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
+static uint64_t db_hash_key(const char *key, size_t key_len);
+static void db_watch_discard_keys_locked(struct ol_db_watch *watch);
+static void db_watch_set_all_locked(struct ol_db_watch *watch);
+static int db_watch_grow_buckets_locked(struct ol_db_watch *watch, size_t need_entries);
+static void db_watch_add_key_locked(struct ol_db_watch *watch, const char *key, size_t key_len);
+static void db_watches_notify_locked(struct ol_db *db, const struct db_batch_item *const *uniq, size_t uniq_count, uint64_t serial);
 
 /*
  * Opens a database file for reading or writing.
@@ -1356,6 +1395,10 @@ ol_db_commit(
 	db->read_offset = db->file_size;
 	db->serial = new_serial;
 
+	/* Notifies open watches under the same writer lock so commits remain atomic. */
+	if (db->watches != NULL)
+		db_watches_notify_locked(db, uniq, uniq_count, new_serial);
+
 	/* Releases temporary commit buffers. */
 	free(frame_buf);
 	free(rel_val_offsets);
@@ -1399,6 +1442,349 @@ fail:
 
 	/* Reports why the commit did not complete. */
 	return error;
+}
+
+/*
+ * Opens a change watcher on a writer handle.
+ *
+ * The watcher receives every distinct key committed after it is opened; its
+ * first ol_db_watch_take always reports all = 1 so the caller initializes its
+ * in-memory mirror from the full table.  Returns EROFS on a reader handle.
+ */
+int
+ol_db_watch_open(
+	struct ol_db *db,
+	struct ol_db_watch **watch)
+{
+	struct ol_db_watch *created;
+	pthread_condattr_t cond_attr;
+	int attr_ready;
+	int lock_ready;
+	int cond_ready;
+	int error;
+
+	/* Validates arguments and clears output before allocating. */
+	if (watch == NULL)
+		return EINVAL;
+	*watch = NULL;
+	if (db == NULL)
+		return EINVAL;
+
+	/* Allocates the watcher structure. */
+	created = calloc(1U, sizeof(*created));
+	if (created == NULL)
+		return ENOMEM;
+
+	/* Initializes the watcher's private mutex and monotonic condition variable. */
+	lock_ready = 0;
+	cond_ready = 0;
+	attr_ready = 0;
+	error = pthread_mutex_init(&created->lock, NULL);
+	if (error != 0)
+		goto fail;
+	lock_ready = 1;
+
+	error = pthread_condattr_init(&cond_attr);
+	if (error != 0)
+		goto fail;
+	attr_ready = 1;
+
+	error = pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC);
+	if (error != 0)
+		goto fail;
+
+	error = pthread_cond_init(&created->cond, &cond_attr);
+	(void)pthread_condattr_destroy(&cond_attr);
+	attr_ready = 0;
+	if (error != 0)
+		goto fail;
+	cond_ready = 1;
+
+	/* Links the watcher onto the writer handle under db->lock. */
+	error = pthread_rwlock_wrlock(&db->lock);
+	if (error != 0)
+		goto fail;
+
+	/* Refuses watchers on read-only or broken handles. */
+	if ((db->flags & OL_DB_WRITE) == 0U) {
+		(void)pthread_rwlock_unlock(&db->lock);
+		error = EROFS;
+		goto fail;
+	}
+	if (db->broken != 0) {
+		(void)pthread_rwlock_unlock(&db->lock);
+		error = EIO;
+		goto fail;
+	}
+
+	/* Seeds the watcher so the very first take requests a full scan. */
+	created->db = db;
+	created->all = 1;
+	created->has_changes = 1;
+	created->serial = db->serial;
+	created->next = db->watches;
+	created->prev = NULL;
+	if (db->watches != NULL)
+		db->watches->prev = created;
+	db->watches = created;
+
+	(void)pthread_rwlock_unlock(&db->lock);
+
+	*watch = created;
+
+	/* Succeeded: caller owns *watch and closes it before ol_db_close. */
+	return 0;
+
+fail:
+	if (attr_ready != 0)
+		(void)pthread_condattr_destroy(&cond_attr);
+	if (cond_ready != 0)
+		(void)pthread_cond_destroy(&created->cond);
+	if (lock_ready != 0)
+		(void)pthread_mutex_destroy(&created->lock);
+	free(created);
+
+	/* Reports why the watcher could not be created. */
+	return error;
+}
+
+/*
+ * Transfers all pending committed keys from a watcher to the caller without
+ * allocating or waiting on the database lock.
+ *
+ * Returns 1 when changes were transferred (which the caller frees with
+ * ol_db_changes_clear) or 0 when nothing has been committed since the last
+ * take.
+ */
+int
+ol_db_watch_take(
+	struct ol_db_watch *watch,
+	struct ol_db_changes *changes)
+{
+	int error;
+
+	/* Always clears the output structure first. */
+	if (changes != NULL) {
+		changes->keys = NULL;
+		changes->count = 0U;
+		changes->all = 0;
+		changes->serial = 0U;
+	}
+	if (watch == NULL || changes == NULL)
+		return 0;
+
+	/* Takes only the watcher's own mutex, never db->lock. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return 0;
+
+	/* Reports nothing when no commit has arrived since the last take. */
+	if (watch->has_changes == 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return 0;
+	}
+
+	/* Transfers accumulated keys directly to the caller without allocation. */
+	changes->all = watch->all;
+	changes->serial = watch->serial;
+	if (watch->all == 0) {
+		changes->keys = watch->keys;
+		changes->count = watch->key_count;
+		watch->keys = NULL;
+		watch->key_count = 0U;
+		watch->key_cap = 0U;
+		watch->key_bytes = 0U;
+		free(watch->buckets);
+		watch->buckets = NULL;
+		watch->bucket_cap = 0U;
+	}
+	watch->all = 0;
+	watch->has_changes = 0;
+
+	(void)pthread_mutex_unlock(&watch->lock);
+
+	/* Succeeded: caller owns the transferred change set. */
+	return 1;
+}
+
+/*
+ * Waits until a watcher has changes ready to take, the timeout expires, or
+ * ol_db_watch_stop is called.
+ *
+ * Pass milliseconds == -1 to wait without a timeout.  Returns 0 when changes
+ * are ready, ETIMEDOUT on timeout, or ECANCELED once stopped.
+ */
+int
+ol_db_watch_wait(
+	struct ol_db_watch *watch,
+	int64_t milliseconds)
+{
+	struct timespec deadline;
+	int64_t add_sec;
+	int64_t add_nsec;
+	int infinite;
+	int was_stopped;
+	int wait_err;
+	int error;
+
+	/* Validates arguments before locking. */
+	if (watch == NULL || milliseconds < -1)
+		return EINVAL;
+
+	/* Locks only the watcher's own mutex. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return error;
+
+	/* Returns immediately if already stopped or changes are already queued. */
+	if (watch->stopped != 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return ECANCELED;
+	}
+	if (watch->has_changes != 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return 0;
+	}
+	if (milliseconds == 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return ETIMEDOUT;
+	}
+
+	/* Computes the monotonic deadline once for bounded waits. */
+	infinite = 0;
+	if (milliseconds < 0) {
+		infinite = 1;
+	} else {
+		(void)clock_gettime(CLOCK_MONOTONIC, &deadline);
+		add_sec = milliseconds / 1000LL;
+		add_nsec = (milliseconds % 1000LL) * 1000000LL;
+		if (add_sec > (int64_t)(INT64_MAX - (int64_t)deadline.tv_sec - 1LL)) {
+			infinite = 1;
+		} else {
+			deadline.tv_sec += (time_t)add_sec;
+			deadline.tv_nsec += (long)add_nsec;
+			if (deadline.tv_nsec >= 1000000000L) {
+				deadline.tv_sec += 1;
+				deadline.tv_nsec -= 1000000000L;
+			}
+		}
+	}
+
+	/* Waits until stopped, notified of commits, or the deadline passes. */
+	while (watch->stopped == 0 && watch->has_changes == 0) {
+		if (infinite != 0) {
+			wait_err = pthread_cond_wait(&watch->cond, &watch->lock);
+		} else {
+			wait_err = pthread_cond_timedwait(&watch->cond, &watch->lock, &deadline);
+			if (wait_err == ETIMEDOUT) {
+				if (watch->stopped != 0 || watch->has_changes != 0)
+					break;
+				(void)pthread_mutex_unlock(&watch->lock);
+				return ETIMEDOUT;
+			}
+		}
+		if (wait_err != 0 && wait_err != EINTR) {
+			(void)pthread_mutex_unlock(&watch->lock);
+			return wait_err;
+		}
+	}
+
+	was_stopped = watch->stopped;
+	(void)pthread_mutex_unlock(&watch->lock);
+
+	/* Reports cancellation if stop woke or preceded the return. */
+	if (was_stopped != 0)
+		return ECANCELED;
+
+	/* Succeeded: changes are ready for ol_db_watch_take. */
+	return 0;
+}
+
+/*
+ * Permanently wakes all current and future ol_db_watch_wait calls with ECANCELED.
+ */
+void
+ol_db_watch_stop(
+	struct ol_db_watch *watch)
+{
+	int error;
+
+	/* Accepts NULL as a no-op. */
+	if (watch == NULL)
+		return;
+
+	/* Sets stopped under the watcher's mutex and wakes every waiting thread. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return;
+
+	watch->stopped = 1;
+	(void)pthread_cond_broadcast(&watch->cond);
+
+	(void)pthread_mutex_unlock(&watch->lock);
+}
+
+/*
+ * Unlinks and destroys a watcher after all threads using it have finished.
+ *
+ * Must be called before ol_db_close on the owning database handle.
+ */
+void
+ol_db_watch_close(
+	struct ol_db_watch *watch)
+{
+	struct ol_db *db;
+	int error;
+
+	/* Accepts NULL as a no-op. */
+	if (watch == NULL)
+		return;
+
+	/* Unlinks the watcher from its owning database handle under db->lock. */
+	db = watch->db;
+	error = pthread_rwlock_wrlock(&db->lock);
+	if (error == 0) {
+		if (watch->prev != NULL)
+			watch->prev->next = watch->next;
+		else
+			db->watches = watch->next;
+		if (watch->next != NULL)
+			watch->next->prev = watch->prev;
+		watch->prev = NULL;
+		watch->next = NULL;
+		(void)pthread_rwlock_unlock(&db->lock);
+	}
+
+	/* Releases queued keys, hash table and synchronization primitives. */
+	db_watch_discard_keys_locked(watch);
+	(void)pthread_cond_destroy(&watch->cond);
+	(void)pthread_mutex_destroy(&watch->lock);
+	free(watch);
+}
+
+/*
+ * Releases the key array transferred by ol_db_watch_take and resets *changes.
+ */
+void
+ol_db_changes_clear(
+	struct ol_db_changes *changes)
+{
+	size_t i;
+
+	/* Accepts NULL as a no-op. */
+	if (changes == NULL)
+		return;
+
+	/* Frees every owned key string and the pointer array. */
+	if (changes->keys != NULL) {
+		for (i = 0U; i < changes->count; i++)
+			free(changes->keys[i]);
+		free(changes->keys);
+	}
+	changes->keys = NULL;
+	changes->count = 0U;
+	changes->all = 0;
+	changes->serial = 0U;
 }
 
 /* Calls open or the test build's injected replacement. */
@@ -4403,4 +4789,219 @@ db_upper_bound(
 
 	/* Returns the first index > key. */
 	return lo;
+}
+
+/* Computes a 64-bit FNV-1a hash of a key for O(1) watcher deduplication. */
+static uint64_t
+db_hash_key(
+	const char *key,
+	size_t key_len)
+{
+	uint64_t hash;
+	size_t i;
+
+	/* Folds every byte of the key using the standard 64-bit FNV-1a constants. */
+	hash = 14695981039346656037ULL;
+	for (i = 0U; i < key_len; i++) {
+		hash ^= (uint64_t)(unsigned char)key[i];
+		hash *= 1099511628211ULL;
+	}
+
+	/* Returns the 64-bit key hash. */
+	return hash;
+}
+
+/* Frees all queued key strings and hash buckets held by a watcher. */
+static void
+db_watch_discard_keys_locked(
+	struct ol_db_watch *watch)
+{
+	size_t i;
+
+	/* Frees every owned key string before freeing the pointer and bucket arrays. */
+	if (watch->keys != NULL) {
+		for (i = 0U; i < watch->key_count; i++)
+			free(watch->keys[i]);
+		free(watch->keys);
+	}
+	free(watch->buckets);
+	watch->keys = NULL;
+	watch->key_count = 0U;
+	watch->key_cap = 0U;
+	watch->key_bytes = 0U;
+	watch->buckets = NULL;
+	watch->bucket_cap = 0U;
+}
+
+/* Switches a watcher to full-rescan mode and discards individual queued keys. */
+static void
+db_watch_set_all_locked(
+	struct ol_db_watch *watch)
+{
+	/* Releases queued per-key state and records that a full rescan is needed. */
+	db_watch_discard_keys_locked(watch);
+	watch->all = 1;
+	watch->has_changes = 1;
+}
+
+/* Allocates a larger power-of-two bucket table and rehashes all queued keys. */
+static int
+db_watch_grow_buckets_locked(
+	struct ol_db_watch *watch,
+	size_t need_entries)
+{
+	size_t *new_buckets;
+	size_t new_cap;
+	size_t mask;
+	size_t slot;
+	size_t i;
+	uint64_t hash;
+
+	/* Picks the smallest power of two >= 64 keeping load factor at or below 0.5. */
+	new_cap = 64U;
+	while (new_cap < need_entries * 2U)
+		new_cap *= 2U;
+
+	/* Allocates zero-initialized empty buckets (0 marks an unoccupied slot). */
+	new_buckets = calloc(new_cap, sizeof(*new_buckets));
+	if (new_buckets == NULL)
+		return ENOMEM;
+
+	/* Reinserts every currently queued key into the new table. */
+	mask = new_cap - 1U;
+	for (i = 0U; i < watch->key_count; i++) {
+		hash = db_hash_key(watch->keys[i], strlen(watch->keys[i]));
+		slot = (size_t)(hash & (uint64_t)mask);
+		while (new_buckets[slot] != 0U)
+			slot = (slot + 1U) & mask;
+		new_buckets[slot] = i + 1U;
+	}
+
+	free(watch->buckets);
+	watch->buckets = new_buckets;
+	watch->bucket_cap = new_cap;
+
+	/* Succeeded: bucket table has room for need_entries without crowding. */
+	return 0;
+}
+
+/* Adds one distinct key to a watcher, falling back to all = 1 on limit or OOM. */
+static void
+db_watch_add_key_locked(
+	struct ol_db_watch *watch,
+	const char *key,
+	size_t key_len)
+{
+	char **grown;
+	char *key_copy;
+	size_t mask;
+	size_t slot;
+	size_t idx;
+	size_t new_cap;
+	uint64_t hash;
+	int cmp;
+	int error;
+
+	/* Already in full-rescan mode: no per-key tracking is needed. */
+	if (watch->all != 0)
+		return;
+
+	/* Probes the open-addressed hash table for an existing entry in O(1). */
+	hash = db_hash_key(key, key_len);
+	if (watch->bucket_cap > 0U) {
+		mask = watch->bucket_cap - 1U;
+		slot = (size_t)(hash & (uint64_t)mask);
+		while (watch->buckets[slot] != 0U) {
+			idx = watch->buckets[slot] - 1U;
+			cmp = strcmp(watch->keys[idx], key);
+			if (cmp == 0)
+				return;
+			slot = (slot + 1U) & mask;
+		}
+	}
+
+	/* Switches to full-rescan mode when adding this key would exceed the caps. */
+	if (watch->key_count >= DB_WATCH_KEYS_MAX ||
+	    key_len > DB_WATCH_BYTES_MAX - watch->key_bytes) {
+		db_watch_set_all_locked(watch);
+		return;
+	}
+
+	/* Ensures the dense key pointer array has room for one more entry. */
+	if (watch->key_count == watch->key_cap) {
+		new_cap = 32U;
+		if (watch->key_cap > 0U)
+			new_cap = watch->key_cap * 2U;
+		grown = realloc(watch->keys, new_cap * sizeof(*grown));
+		if (grown == NULL) {
+			db_watch_set_all_locked(watch);
+			return;
+		}
+		watch->keys = grown;
+		watch->key_cap = new_cap;
+	}
+
+	/* Ensures the bucket table stays at or below 50% load factor. */
+	if ((watch->key_count + 1U) * 2U > watch->bucket_cap) {
+		error = db_watch_grow_buckets_locked(watch, watch->key_count + 1U);
+		if (error != 0) {
+			db_watch_set_all_locked(watch);
+			return;
+		}
+	}
+
+	/* Copies the key string into watcher-owned memory. */
+	key_copy = malloc(key_len + 1U);
+	if (key_copy == NULL) {
+		db_watch_set_all_locked(watch);
+		return;
+	}
+	memcpy(key_copy, key, key_len);
+	key_copy[key_len] = '\0';
+
+	/* Appends the key and records its index in the bucket table. */
+	idx = watch->key_count;
+	watch->keys[idx] = key_copy;
+	watch->key_count++;
+	watch->key_bytes += key_len;
+	mask = watch->bucket_cap - 1U;
+	slot = (size_t)(hash & (uint64_t)mask);
+	while (watch->buckets[slot] != 0U)
+		slot = (slot + 1U) & mask;
+	watch->buckets[slot] = idx + 1U;
+}
+
+/* Records all keys of a committed batch into every open watcher under db->lock. */
+static void
+db_watches_notify_locked(
+	struct ol_db *db,
+	const struct db_batch_item *const *uniq,
+	size_t uniq_count,
+	uint64_t serial)
+{
+	struct ol_db_watch *watch;
+	size_t j;
+	int error;
+
+	/* Notifies each watcher atomically under its own inner mutex. */
+	for (watch = db->watches; watch != NULL; watch = watch->next) {
+		error = pthread_mutex_lock(&watch->lock);
+		if (error != 0)
+			continue;
+
+		watch->serial = serial;
+		if (watch->all == 0) {
+			for (j = 0U; j < uniq_count; j++) {
+				db_watch_add_key_locked(watch,
+							uniq[j]->key,
+							(size_t)uniq[j]->key_len);
+				if (watch->all != 0)
+					break;
+			}
+		}
+		watch->has_changes = 1;
+		(void)pthread_cond_broadcast(&watch->cond);
+
+		(void)pthread_mutex_unlock(&watch->lock);
+	}
 }
