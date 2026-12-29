@@ -42,6 +42,7 @@
 #include "userland/desktop/cloudsync/account.h"
 #include "userland/desktop/cloudsync/digest.h"
 #include "userland/desktop/cloudsync/engine.h"
+#include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -76,6 +77,7 @@ static int mount_setattr(void *context, struct userfs_call *call, uint64_t node,
 static int mount_opendir(void *context, struct userfs_call *call, uint64_t node);
 static int mount_open(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint32_t flags);
 static int mount_fetch(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint64_t offset, uint64_t length);
+static void mount_fetched(void *context, int error);
 static int mount_modify(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
 static int mount_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
 static int mount_create(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
@@ -84,6 +86,8 @@ static int mount_unlink(void *context, struct userfs_call *call, uint64_t direct
 static int mount_rmdir(void *context, struct userfs_call *call, uint64_t directory, const char *name);
 static int mount_rename(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to, const char *new_name, uint32_t flags);
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
+static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
+static int mount_complete(struct cl_open *open_content);
 static int mount_hook_open(void *context, const char *object);
 static void mount_hook_moved(void *context, const char *from, const char *to);
 static int mount_node_copy(const struct cl_seen *seen, struct mount_node *node);
@@ -609,7 +613,7 @@ mount_open(
 	return 0;
 }
 
-/* Answers FETCH. */
+/* Keeps FETCH until the transfers have brought the bytes. */
 static int
 mount_fetch(
 	void *context,
@@ -619,15 +623,48 @@ mount_fetch(
 	uint64_t offset,
 	uint64_t length)
 {
-	(void)context;
-	(void)call;
-	(void)node;
-	(void)content;
-	(void)offset;
-	(void)length;
+	struct cl_mount *mount;
+	struct cl_open *open_content;
+	int error;
 
-	/* No fetcher: the missing bytes cannot be had. */
-	return EIO;
+	(void)node;
+	mount = (struct cl_mount *)context;
+
+	/* The content cannot leave while its want is queued. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	open_content = cl_mount_find_locked(mount, content);
+	if (open_content == NULL)
+		error = ESTALE;
+	else if (mount->fetch == NULL)
+		error = EIO;
+	else
+		error = cl_fetch_want_locked(mount->fetch, open_content, offset, length, mount_fetched, call);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	/* Refused: the call is answered at once. */
+	if (error != 0)
+		return cl_mount_errno(error);
+
+	/* Succeeded: mount_fetched answers it. */
+	return 0;
+}
+
+/* Answers a FETCH that waited. */
+static void
+mount_fetched(
+	void *context,
+	int error)
+{
+	struct userfs_call *call;
+
+	call = (struct userfs_call *)context;
+	if (error != 0) {
+		(void)userfs_answer_error(call, cl_mount_errno(error));
+		return;
+	}
+	(void)userfs_answer_done(call);
 }
 
 /* The bytes of a file do not change through this mount. */
@@ -748,8 +785,11 @@ mount_rename(
 }
 
 /*
- * Takes a RELEASE: the content leaves the table and its file is let go.  A
- * written file keeps its k/w record.
+ * The kernel is done with a content.  Two kinds stay in the table until they
+ * are finished, so that the next OPEN waits for that: one whose bytes still
+ * come from a payload (the next OPEN must not find a part of bytes that only
+ * this machine has), and one whose bytes are not its version's (its copy must
+ * be gone first).
  */
 static void
 mount_release(
@@ -761,6 +801,7 @@ mount_release(
 {
 	struct cl_mount *mount;
 	struct cl_open *open_content;
+	struct cl_fetch_want *wants;
 	unsigned users;
 
 	(void)node;
@@ -768,22 +809,183 @@ mount_release(
 	(void)attr;
 	mount = (struct cl_mount *)context;
 
-	/* Takes the content out of the table and wakes an OPEN that waits for it. */
+	/* Takes the content's wants from it and lets it leave the table. */
 	(void)pthread_mutex_lock(&mount->lock);
 
 	open_content = cl_mount_find_locked(mount, content);
 	users = 0U;
+	wants = NULL;
 	if (open_content != NULL) {
-		mount_content_remove_locked(mount, open_content);
 		open_content->released = 1;
+		wants = cl_fetch_release_locked(mount->fetch, open_content);
+		if (open_content->unsound == 0 && (open_content->source < 0 || open_content->ranges.whole != 0U))
+			mount_content_remove_locked(mount, open_content);
 		users = open_content->users;
 	}
 
 	(void)pthread_mutex_unlock(&mount->lock);
 
-	/* A fetch thread still at work frees it when it is done. */
+	cl_fetch_fail(wants, ECANCELED);
+
+	/* A fetch thread still at work finishes it when it is done. */
 	if (open_content != NULL && users == 0U)
-		mount_content_drop(mount, open_content);
+		cl_mount_content_finish(mount, open_content);
+}
+
+/*
+ * Records the parts of a content that are there; called by the only thread
+ * that changes its ranges, without mount->lock.
+ */
+void
+cl_mount_content_record(
+	struct cl_mount *mount,
+	struct cl_open *open_content)
+{
+	char *object;
+	const char *sha256;
+
+	/* A link's bytes are no copy of the store. */
+	if (open_content->file == 0ULL)
+		return;
+
+	/* The object may be renamed by the account meanwhile. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	object = strdup(open_content->object);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (object == NULL)
+		return;
+
+	/* The hash of the whole is kept only once every byte is there. */
+	sha256 = "";
+	if (open_content->ranges.whole != 0U)
+		sha256 = open_content->sha256;
+
+	/* A copy the store has replaced meanwhile is not its concern any more. */
+	(void)cl_store_filled(mount->account->store, object, open_content->file, &open_content->ranges, sha256);
+	free(object);
+}
+
+/*
+ * Frees a released content that no fetch thread uses: gives up a copy whose
+ * bytes are not its version's, or completes a file whose bytes come from a
+ * payload and records its parts; then gives up its hold.
+ */
+void
+cl_mount_content_finish(
+	struct cl_mount *mount,
+	struct cl_open *open_content)
+{
+	int advanced;
+	int completed;
+
+	/* The kernel writes it no more, so the rest of the payload goes in. */
+	completed = 0;
+	if (open_content->source >= 0 && open_content->ranges.whole == 0U && open_content->unsound == 0)
+		completed = mount_complete(open_content);
+
+	/* Records what came, unless the copy is not to be kept. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	advanced = cl_fetch_advanced_locked(open_content);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (open_content->unsound != 0)
+		mount_content_forget(mount, open_content);
+	else if (advanced != 0 || completed != 0)
+		cl_mount_content_record(mount, open_content);
+
+	/* Out of the table, waking an OPEN that waits, and gone. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	mount_content_remove_locked(mount, open_content);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	mount_content_drop(mount, open_content);
+}
+
+/* Gives up the store's copy of a content, which its own hold would keep. */
+static void
+mount_content_forget(
+	struct cl_mount *mount,
+	struct cl_open *open_content)
+{
+	char *object;
+
+	if (open_content->file == 0ULL)
+		return;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	object = strdup(open_content->object);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (object == NULL)
+		return;
+
+	/* The kernel has let the file go; a copy replaced meanwhile is left alone. */
+	cl_store_hold(mount->account->store, open_content->file, 0);
+	(void)cl_store_forget(mount->account->store, object, open_content->file);
+	cl_store_hold(mount->account->store, open_content->file, 1);
+	free(object);
+}
+
+/* Copies the units a file lacks from its payload; 1 when it is whole now. */
+static int
+mount_complete(
+	struct cl_open *open_content)
+{
+	unsigned char *buffer;
+	uint64_t units;
+	uint64_t first;
+	uint64_t last;
+	uint64_t offset;
+	uint64_t end;
+	ssize_t got;
+	ssize_t written;
+	size_t want;
+	int error;
+
+	buffer = malloc(USERFS_UNIT);
+	if (buffer == NULL)
+		return 0;
+	units = open_content->size / (uint64_t)USERFS_UNIT;
+	if (open_content->size % (uint64_t)USERFS_UNIT != 0ULL)
+		units++;
+
+	/* Each hole, a unit at a time; what cannot be copied stays a hole. */
+	for (;;) {
+		error = cl_ranges_missing(&open_content->ranges, 0ULL, units, &first, &last);
+		if (error != 0)
+			break;
+		offset = first * (uint64_t)USERFS_UNIT;
+		end = offset + (uint64_t)USERFS_UNIT;
+		if (end > open_content->size)
+			end = open_content->size;
+		want = (size_t)(end - offset);
+		got = pread(open_content->source, buffer, want, (off_t)offset);
+		if (got != (ssize_t)want)
+			break;
+		written = pwrite(open_content->descriptor, buffer, want, (off_t)offset);
+		if (written != (ssize_t)want)
+			break;
+		error = cl_ranges_add(&open_content->ranges, first, first + 1ULL);
+		if (error != 0)
+			break;
+	}
+	free(buffer);
+
+	/* A file with every unit is whole. */
+	error = cl_ranges_missing(&open_content->ranges, 0ULL, units, &first, &last);
+	if (error != ENOENT)
+		return 0;
+	open_content->ranges.whole = 1U;
+	return 1;
 }
 
 /* Reports 1 when a program has object open; called with the account locked. */
@@ -1638,6 +1840,7 @@ mount_content_free(
 		(void)close(open_content->source);
 	if (open_content->descriptor >= 0)
 		(void)close(open_content->descriptor);
+	cl_fetch_state_free(open_content);
 	cl_ranges_clear(&open_content->ranges);
 	free(open_content->object);
 	free(open_content->version);

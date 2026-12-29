@@ -19,14 +19,18 @@
 #include "userland/desktop/cloudsync/account.h"
 #include "userland/desktop/cloudsync/digest.h"
 #include "userland/desktop/cloudsync/engine.h"
+#include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
+#include "userland/desktop/libonline/tls.h"
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/libonline/queue-internal.h"
 #include "userland/desktop/libonline/session.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -54,6 +58,14 @@
  */
 #define QUICK_ABC	"YRDDGAAAAAAAAAAAAwAAAAAAAAA="
 
+/* A mebibyte, and the size of the file the transfer tests read (three chunks). */
+#define MEBIBYTE	(1024ULL * 1024ULL)
+#define BIG_SIZE	(20ULL * MEBIBYTE + 12345ULL)
+
+/* The monotonic clock of the tests runs ahead by what a test has added. */
+static pthread_mutex_t clock_lock = PTHREAD_MUTEX_INITIALIZER;
+static int64_t clock_ahead;
+
 /*
  * One account with its database, queue and store, as the program starts them.
  */
@@ -66,9 +78,12 @@ struct env {
 	struct cl_store_options options;
 	struct cl_mount *mount;
 	struct userfs_session *session;
+	struct cl_fetch *fetch;
 	unsigned payloads;	/* how many payload files were made, for their names */
 };
 
+static int64_t test_mono(void);
+static void test_advance(int64_t delta_ms);
 static void env_open(struct env *env, const char *base, const char *name, struct cl_model *model);
 static void env_close(struct env *env);
 static void env_round(struct env *env);
@@ -87,6 +102,47 @@ static void test_listing(const char *base);
 static void test_fifty_thousand(const char *base);
 static void test_unsettled_is_what_opens(const char *base);
 static void test_release_and_open_cross(const char *base);
+static unsigned char *pattern(uint64_t size, unsigned seed);
+static int read_range(struct fake_file *file, uint64_t offset, uint64_t length, const unsigned char *want);
+static int read_all(struct fake_file *file, const unsigned char *want);
+static int drain(struct fake_file *file);
+static void add_fault(struct cl_model *model, enum cl_model_fault_kind kind, unsigned outcome, uint64_t at, int delay_ms, int64_t advance_ms);
+static void put_big(struct cl_model *model, const char *name, const unsigned char *bytes, uint64_t size, char id[128]);
+static void expect_no_copy(struct env *env, const char *id);
+static int fetch_word(struct env *env, const char *word);
+static void *reader_thread(void *argument);
+static void send_changes(struct env *env);
+static void write_change(struct env *env, const char *id, const char *name, const unsigned char *bytes, uint64_t size);
+static void expect_not_a_payload(struct env *env, struct fake_file *file);
+static void test_read_ways(const char *base);
+static void test_changed_while_fetching(const char *base);
+static void test_wrong_bytes(const char *base);
+static void test_sending_and_read(const char *base);
+static void test_moved_while_open(const char *base);
+
+/* The monotonic clock in milliseconds, ahead by what the tests added. */
+static int64_t
+test_mono(void)
+{
+	struct timespec now;
+	int64_t ahead;
+
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+	(void)pthread_mutex_lock(&clock_lock);
+	ahead = clock_ahead;
+	(void)pthread_mutex_unlock(&clock_lock);
+	return (int64_t)now.tv_sec * 1000LL + (int64_t)now.tv_nsec / 1000000LL + ahead;
+}
+
+/* Moves the tests' clock forward. */
+static void
+test_advance(
+	int64_t delta_ms)
+{
+	(void)pthread_mutex_lock(&clock_lock);
+	clock_ahead += delta_ms;
+	(void)pthread_mutex_unlock(&clock_lock);
+}
 
 /* Opens an account the way the program does. */
 static void
@@ -98,6 +154,7 @@ env_open(
 {
 	struct cl_account_options options;
 	struct userfs_options session_options;
+	struct cl_fetch_options fetch_options;
 	char path[1024];
 	char rescue[1024];
 	char database[1024];
@@ -124,6 +181,8 @@ env_open(
 	options.remote = &model->vtable;
 	options.remote_ctx = model;
 	options.root_id = model->root_id;
+	options.now_mono = test_mono;
+	model->advance_clock = test_advance;
 	CHECK(cl_account_open(&options, &env->account) == 0);
 	CHECK(cl_mount_new(env->account, &env->mount) == 0);
 	CHECK(ol_queue_open(env->db, env->dir, damaged, cl_engine_queue_ops(), env->account, &env->queue) == 0);
@@ -144,7 +203,10 @@ env_open(
 	session_options.directory = env->dir;
 	session_options.name = "cloud";
 	CHECK(userfs_session_open(&session_options, cl_mount_operations(), env->mount, &env->session) == 0);
-	cl_mount_serving(env->mount, env->session, NULL);
+	memset(&fetch_options, 0, sizeof(fetch_options));
+	fetch_options.mount = env->mount;
+	CHECK(cl_fetch_open(&fetch_options, &env->fetch) == 0);
+	cl_mount_serving(env->mount, env->session, env->fetch);
 	fake_run(env->session);
 }
 
@@ -155,6 +217,7 @@ env_close(
 {
 	cl_account_stop(env->account);
 	fake_halt(env->session);
+	cl_fetch_close(env->fetch);
 	userfs_session_close(env->session);
 	cl_mount_free(env->mount);
 	cl_account_close(env->account);
@@ -771,6 +834,613 @@ test_unsettled_is_what_opens(
 	cl_model_destroy(&model);
 }
 
+/* Bytes that differ everywhere, so that a wrong place shows. */
+static unsigned char *
+pattern(
+	uint64_t size,
+	unsigned seed)
+{
+	unsigned char *bytes;
+	uint64_t index;
+
+	bytes = malloc((size_t)size);
+	CHECK(bytes != NULL);
+	for (index = 0ULL; index < size; index++)
+		bytes[index] = (unsigned char)(index * 31ULL + (index >> 16) * 7ULL + seed);
+	return bytes;
+}
+
+/* Reads a range and compares it; the errno of a failed read. */
+static int
+read_range(
+	struct fake_file *file,
+	uint64_t offset,
+	uint64_t length,
+	const unsigned char *want)
+{
+	unsigned char *bytes;
+	size_t got;
+	int error;
+
+	bytes = malloc((size_t)length);
+	CHECK(bytes != NULL);
+	got = 0U;
+	error = fake_read(file, offset, bytes, (size_t)length, &got);
+	if (error == 0) {
+		CHECK(got == (size_t)length);
+		CHECK(memcmp(bytes, want + offset, (size_t)length) == 0);
+	}
+	free(bytes);
+	return error;
+}
+
+/* Reads a whole file in pieces, as cp does; the errno of the first failure. */
+static int
+read_all(
+	struct fake_file *file,
+	const unsigned char *want)
+{
+	uint64_t size;
+	uint64_t offset;
+	uint64_t length;
+	int error;
+
+	size = fake_size(file);
+	for (offset = 0ULL; offset < size; offset += length) {
+		length = MEBIBYTE;
+		if (size - offset < length)
+			length = size - offset;
+		error = read_range(file, offset, length, want);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
+/* Reads a whole file without looking at it; the errno of the first failure. */
+static int
+drain(
+	struct fake_file *file)
+{
+	unsigned char *bytes;
+	uint64_t size;
+	uint64_t offset;
+	size_t got;
+	int error;
+
+	bytes = malloc((size_t)MEBIBYTE);
+	CHECK(bytes != NULL);
+	size = fake_size(file);
+	error = 0;
+	for (offset = 0ULL; offset < size && error == 0; offset += MEBIBYTE) {
+		got = 0U;
+		error = fake_read(file, offset, bytes, (size_t)MEBIBYTE, &got);
+	}
+	free(bytes);
+	return error;
+}
+
+/* One fault of the next read call. */
+static void
+add_fault(
+	struct cl_model *model,
+	enum cl_model_fault_kind kind,
+	unsigned outcome,
+	uint64_t at,
+	int delay_ms,
+	int64_t advance_ms)
+{
+	struct cl_model_fault fault;
+
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 8;
+	fault.kind = kind;
+	fault.outcome_kind = outcome;
+	fault.cut_mid_bytes = at;
+	fault.delay_ms = delay_ms;
+	fault.advance_mono_ms = advance_ms;
+	cl_model_add_fault(model, &fault);
+}
+
+/* Puts a file into the top of the service. */
+static void
+put_big(
+	struct cl_model *model,
+	const char *name,
+	const unsigned char *bytes,
+	uint64_t size,
+	char id[128])
+{
+	CHECK(cl_model_put_file(model, model->root_id, name, bytes, (size_t)size, 1000, id) == 0);
+}
+
+/* The store holds no copy of an object, once the RELEASE has been served. */
+static void
+expect_no_copy(
+	struct env *env,
+	const char *id)
+{
+	struct cl_copy copy;
+	unsigned waited;
+	int error;
+
+	for (waited = 0U; waited < 500U; waited++) {
+		error = cl_store_copy(env->store, id, &copy);
+		if (error == ENOENT)
+			return;
+		CHECK(error == 0);
+		cl_copy_clear(&copy);
+		(void)usleep(10000U);
+	}
+	CHECK(!"a copy was kept");
+}
+
+/* 1 when the account's list of failed downloads names a word. */
+static int
+fetch_word(
+	struct env *env,
+	const char *word)
+{
+	size_t index;
+	int found;
+
+	found = 0;
+	cl_account_lock(env->account);
+	for (index = 0U; index < env->account->fetch_fail_count; index++) {
+		if (strcmp(env->account->fetch_fails[index].word, word) == 0)
+			found = 1;
+	}
+	cl_account_unlock(env->account);
+	return found;
+}
+
+/* One program that reads the same place of an open file. */
+struct reading {
+	struct fake_file *file;
+	const unsigned char *want;
+	int error;
+};
+
+/* Reads a MiB at 9 MiB. */
+static void *
+reader_thread(
+	void *argument)
+{
+	struct reading *reading;
+
+	reading = argument;
+	reading->error = read_range(reading->file, 0ULL, MEBIBYTE, reading->want);
+	return NULL;
+}
+
+/* Sends every change that waits, without waiting for its timer. */
+static void
+send_changes(
+	struct env *env)
+{
+	char cursor[OL_DB_KEY_MAX + 1U];
+	char key[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	struct ol_change change;
+	int64_t next_time;
+	int has_cursor;
+	int unreadable;
+	int dirty;
+	int again;
+
+	do {
+		test_advance(15000LL);
+		ol_queue_lock(env->queue);
+		CHECK(ol_batch_new(&batch) == 0);
+		has_cursor = 0;
+		dirty = 0;
+		while (ol_db_next(env->db, "q/", has_cursor != 0 ? cursor : NULL, key, sizeof(key)) == 0) {
+			(void)snprintf(cursor, sizeof(cursor), "%s", key);
+			has_cursor = 1;
+			memset(&change, 0, sizeof(change));
+			unreadable = 0;
+			if (ol_queue_db_read_change(env->db, key, &change, &unreadable) == 0 && unreadable == 0 &&
+			    change.state == OL_CHANGE_WAITING && change.next_time > 0) {
+				change.next_time = 0;
+				CHECK(ol_queue_db_put_change(batch, &change) == 0);
+				dirty = 1;
+			}
+			ol_change_clear(&change);
+		}
+		if (dirty != 0) {
+			CHECK(ol_db_commit(env->db, batch) == 0);
+			ol_queue_note_db_commit_locked(env->queue);
+		}
+		ol_batch_free(batch);
+		ol_queue_unlock(env->queue);
+		next_time = 0;
+		again = 0;
+		CHECK(cl_engine_sender_step(env->account, NULL, &next_time, &again) == 0);
+	} while (again != 0);
+}
+
+/* A program's write of a file at the service, finished and not sent yet. */
+static void
+write_change(
+	struct env *env,
+	const char *id,
+	const char *name,
+	const unsigned char *bytes,
+	uint64_t size)
+{
+	struct cl_write as;
+	struct cl_write write;
+	struct cl_store_result result;
+	struct cl_seen seen;
+	char version[513];
+	char root[1025];
+	int descriptor;
+
+	cl_account_lock(env->account);
+	CHECK(cl_tree_get(env->account->tree, id, &seen) == 0);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	(void)snprintf(root, sizeof(root), "%s", env->account->root_id);
+	cl_account_unlock(env->account);
+	memset(&as, 0, sizeof(as));
+	as.object = (char *)id;
+	as.base = version;
+	as.parent = root;
+	as.name = (char *)name;
+	as.modified = -1;
+	descriptor = -1;
+	CHECK(cl_store_truncate(env->store, &as, &descriptor, &write) == 0);
+	write_all(descriptor, bytes, (size_t)size);
+	CHECK(close(descriptor) == 0);
+	CHECK(cl_store_finish(env->store, write.file, 0, NULL, &result) == 0);
+	cl_write_clear(&write);
+}
+
+/* The file handed over is none of the payloads. */
+static void
+expect_not_a_payload(
+	struct env *env,
+	struct fake_file *file)
+{
+	struct stat given;
+	struct stat info;
+	struct dirent *entry;
+	DIR *directory;
+	char path[1024];
+	unsigned files;
+
+	CHECK(fstat(fake_descriptor(file), &given) == 0);
+	(void)snprintf(path, sizeof(path), "%s/payload", env->dir);
+	directory = opendir(path);
+	CHECK(directory != NULL);
+	files = 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (entry->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/payload/%s", env->dir, entry->d_name);
+		CHECK(stat(path, &info) == 0);
+		CHECK(info.st_dev != given.st_dev || info.st_ino != given.st_ino);
+		files++;
+	}
+	CHECK(closedir(directory) == 0);
+	CHECK(files == 1U);
+}
+
+/* Reading from the head, here and there, by many at once, and through faults. */
+static void
+test_read_ways(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	struct reading readings[8];
+	pthread_t threads[8];
+	unsigned char *big;
+	unsigned char *other;
+	char id[128];
+	unsigned index;
+	unsigned reads;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	big = pattern(BIG_SIZE, 1U);
+	other = pattern(9ULL * MEBIBYTE, 2U);
+	put_big(&model, "big.bin", big, BIG_SIZE, id);
+	put_big(&model, "jump.bin", big, BIG_SIZE, id);
+	put_big(&model, "same.bin", other, 9ULL * MEBIBYTE, id);
+	put_big(&model, "cut.bin", other, 9ULL * MEBIBYTE, id);
+	put_big(&model, "short.bin", other, 9ULL * MEBIBYTE, id);
+	put_big(&model, "slow.bin", other, MEBIBYTE, id);
+	put_big(&model, "who.bin", other, MEBIBYTE, id);
+	put_big(&model, "none.bin", NULL, 0ULL, id);
+	env_open(&env, base, "ways", &model);
+	env_round(&env);
+
+	/* From the head: three chunks of at most 8 MiB, then the copy. */
+	CHECK(fake_open(env.session, "big.bin", 0U, &file) == 0);
+	CHECK(fake_present(file) == 0);
+	CHECK(read_all(file, big) == 0);
+	CHECK(model.read_count == 3U);
+	fake_close(file);
+	CHECK(fake_open(env.session, "big.bin", 0U, &file) == 0);
+	CHECK(fake_present(file) == 1);
+	CHECK(read_all(file, big) == 0);
+	CHECK(model.read_count == 3U);
+	fake_close(file);
+	/* 20 MiB and 12345 bytes are 40961 blocks of 512, and 24 more. */
+	expect_stat(&env, "big.bin", S_IFREG | 0600U, BIG_SIZE, 40985U);
+
+	/* Here and there: 15 to 20 MiB, 0 to 8, 10 to 15, then what is left. */
+	reads = model.read_count;
+	CHECK(fake_open(env.session, "jump.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 15ULL * MEBIBYTE, 4096ULL, big) == 0);
+	CHECK(read_range(file, 0ULL, 4096ULL, big) == 0);
+	CHECK(read_range(file, 10ULL * MEBIBYTE, 4096ULL, big) == 0);
+	CHECK(model.read_count == reads + 3U);
+	CHECK(read_all(file, big) == 0);
+	fake_close(file);
+
+	/* Eight at once at the same place: one transfer serves them. */
+	reads = model.read_count;
+	CHECK(fake_open(env.session, "same.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_NONE, OL_DONE, 0ULL, 200, 0);
+	for (index = 0U; index < 8U; index++) {
+		readings[index].file = file;
+		readings[index].want = other;
+		CHECK(pthread_create(&threads[index], NULL, reader_thread, &readings[index]) == 0);
+	}
+	for (index = 0U; index < 8U; index++) {
+		CHECK(pthread_join(threads[index], NULL) == 0);
+		CHECK(readings[index].error == 0);
+	}
+	CHECK(model.read_count == reads + 1U);
+	fake_close(file);
+
+	/* A line that drops: unreachable now, and the next read goes on. */
+	CHECK(fake_open(env.session, "cut.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_CUT_MID, OL_OFFLINE, MEBIBYTE, 0, 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, other) == ENETUNREACH);
+	CHECK(fetch_word(&env, "failing") == 0);
+	CHECK(read_all(file, other) == 0);
+	fake_close(file);
+
+	/* Fewer bytes than asked: nothing more of this content. */
+	CHECK(fake_open(env.session, "short.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_CUT_MID, OL_DONE, MEBIBYTE, 0, 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, other) == EIO);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, other) == EIO);
+	CHECK(fetch_word(&env, "failing") == 1);
+	fake_close(file);
+	CHECK(fake_open(env.session, "short.bin", 0U, &file) == 0);
+	CHECK(read_all(file, other) == 0);
+	fake_close(file);
+
+	/* A service that sends nothing for a minute. */
+	CHECK(fake_open(env.session, "slow.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_NONE, OL_DONE, 0ULL, 20000, 61000);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, other) == ETIMEDOUT);
+	CHECK(fetch_word(&env, "stalled") == 1);
+	CHECK(read_all(file, other) == 0);
+	CHECK(fetch_word(&env, "stalled") == 0);
+	fake_close(file);
+
+	/* A sign in that is gone. */
+	CHECK(fake_open(env.session, "who.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_OUTCOME, OL_SIGN_IN, 0ULL, 0, 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, other) == EACCES);
+	CHECK(fetch_word(&env, "denied") == 1);
+	fake_close(file);
+
+	/* An empty file has every byte at once. */
+	reads = model.read_count;
+	CHECK(fake_open(env.session, "none.bin", 0U, &file) == 0);
+	CHECK(fake_present(file) == 1);
+	fake_close(file);
+	CHECK(model.read_count == reads);
+
+	free(big);
+	free(other);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* The service's file changes while it is read. */
+static void
+test_changed_while_fetching(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *old;
+	unsigned char *new;
+	char id[128];
+	char id2[128];
+	unsigned reads;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	old = pattern(BIG_SIZE, 1U);
+	new = pattern(BIG_SIZE, 9U);
+	put_big(&model, "c.bin", old, BIG_SIZE, id);
+	put_big(&model, "d.bin", old, BIG_SIZE, id2);
+	env_open(&env, base, "changed", &model);
+	env_round(&env);
+
+	/* Within a minute of the look: the new bytes fail the hash at the end. */
+	CHECK(fake_open(env.session, "c.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, old) == 0);
+	CHECK(cl_model_update_file(&model, id, new, (size_t)BIG_SIZE, 2000) == 0);
+	CHECK(read_range(file, 9ULL * MEBIBYTE, MEBIBYTE, new) == 0);
+	CHECK(drain(file) == EIO);
+	CHECK(drain(file) == EIO);
+	fake_close(file);
+	expect_no_copy(&env, id);
+
+	/* After the next round the new version opens. */
+	env_round(&env);
+	CHECK(fake_open(env.session, "c.bin", 0U, &file) == 0);
+	CHECK(read_all(file, new) == 0);
+	fake_close(file);
+
+	/* After a minute the look sees it before any byte is taken. */
+	CHECK(fake_open(env.session, "d.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, old) == 0);
+	CHECK(cl_model_update_file(&model, id2, new, (size_t)BIG_SIZE, 2000) == 0);
+	test_advance(61000LL);
+	reads = model.read_count;
+	CHECK(read_range(file, 9ULL * MEBIBYTE, MEBIBYTE, new) == EIO);
+	CHECK(model.read_count == reads);
+	fake_close(file);
+	expect_no_copy(&env, id2);
+
+	free(old);
+	free(new);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* One wrong byte anywhere: a program that reads all of the file gets an error. */
+static void
+test_wrong_bytes(
+	const char *base)
+{
+	static const char hashes[] = { 'q', 's' };
+	static const uint64_t places[] = { 3ULL * 1024ULL * 1024ULL, 19ULL * 1024ULL * 1024ULL };
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *big;
+	char id[128];
+	char name[16];
+	char label[32];
+	unsigned hash;
+	unsigned place;
+
+	big = pattern(BIG_SIZE, 3U);
+	for (hash = 0U; hash < 2U; hash++) {
+		cl_model_init(&model, hashes[hash], 0, 0, 0U);
+		put_big(&model, "w0.bin", big, BIG_SIZE, id);
+		put_big(&model, "w1.bin", big, BIG_SIZE, id);
+		(void)snprintf(label, sizeof(label), "wrong-%c", hashes[hash]);
+		env_open(&env, base, label, &model);
+		env_round(&env);
+		for (place = 0U; place < 2U; place++) {
+			(void)snprintf(name, sizeof(name), "w%u.bin", place);
+			CHECK(fake_open(env.session, name, 0U, &file) == 0);
+			if (place == 1U) {
+				CHECK(read_range(file, 0ULL, 16ULL * MEBIBYTE, big) == 0);
+			}
+			add_fault(&model, CL_MODEL_FAULT_WRONG_BYTE, OL_DONE, places[place], 0, 0);
+			CHECK(drain(file) == EIO);
+			fake_close(file);
+			CHECK(fake_open(env.session, name, 0U, &file) == 0);
+			CHECK(fake_present(file) == 0);
+			CHECK(read_all(file, big) == 0);
+			fake_close(file);
+		}
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+
+	/* A version without a hash: the item is looked at again before the end. */
+	cl_model_init(&model, 'e', 0, 0, 0U);
+	put_big(&model, "e.bin", big, BIG_SIZE, id);
+	env_open(&env, base, "wrong-e", &model);
+	env_round(&env);
+	CHECK(fake_open(env.session, "e.bin", 0U, &file) == 0);
+	CHECK(read_all(file, big) == 0);
+	fake_close(file);
+	env_close(&env);
+	cl_model_destroy(&model);
+	free(big);
+}
+
+/* A file whose bytes are not sent yet is read from them. */
+static void
+test_sending_and_read(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *old;
+	unsigned char *new;
+	char id[128];
+	char id2[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	old = pattern(MEBIBYTE, 4U);
+	new = pattern(BIG_SIZE, 5U);
+	put_big(&model, "s.bin", old, MEBIBYTE, id);
+	put_big(&model, "h.bin", old, MEBIBYTE, id2);
+	env_open(&env, base, "sending", &model);
+	env_round(&env);
+
+	/* Half read, closed, read again: nothing comes from the service. */
+	write_change(&env, id2, "h.bin", new, BIG_SIZE);
+	CHECK(fake_open(env.session, "h.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, new) == 0);
+	fake_close(file);
+	CHECK(fake_open(env.session, "h.bin", 0U, &file) == 0);
+	CHECK(read_all(file, new) == 0);
+	fake_close(file);
+	CHECK(model.read_count == 0U);
+	send_changes(&env);
+
+	/* Half read, then sent, and the service rewrites it: the rest is what it was. */
+	write_change(&env, id, "s.bin", new, BIG_SIZE);
+	CHECK(fake_open(env.session, "s.bin", 0U, &file) == 0);
+	CHECK(fake_size(file) == BIG_SIZE);
+	expect_not_a_payload(&env, file);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, new) == 0);
+	model.rewrite_bytes = 1;
+	send_changes(&env);
+	CHECK(read_all(file, new) == 0);
+	fake_close(file);
+	CHECK(model.read_count == 0U);
+
+	free(old);
+	free(new);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* A thing gets another id while it is open: the rest is asked by that id. */
+static void
+test_moved_while_open(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *big;
+	char id[128];
+	char other[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	big = pattern(BIG_SIZE, 6U);
+	put_big(&model, "m.bin", big, BIG_SIZE, id);
+	put_big(&model, "n.bin", big, BIG_SIZE, other);
+	env_open(&env, base, "moved", &model);
+	env_round(&env);
+
+	CHECK(fake_open(env.session, "m.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, big) == 0);
+	CHECK(cl_model_trash(&model, id) == 0);
+	cl_account_lock(env.account);
+	env.account->hooks.moved(env.account->hooks.context, id, other);
+	cl_account_unlock(env.account);
+	CHECK(read_all(file, big) == 0);
+	fake_close(file);
+
+	free(big);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 /* What a thread that opens a file came back with. */
 struct opening {
 	struct userfs_session *session;
@@ -872,6 +1542,16 @@ main(
 	printf("cloud-read: unsettled_is_what_opens ok\n");
 	test_release_and_open_cross(base);
 	printf("cloud-read: release_and_open_cross ok\n");
+	test_read_ways(base);
+	printf("cloud-read: read_ways ok\n");
+	test_changed_while_fetching(base);
+	printf("cloud-read: changed_while_fetching ok\n");
+	test_wrong_bytes(base);
+	printf("cloud-read: wrong_bytes ok\n");
+	test_sending_and_read(base);
+	printf("cloud-read: sending_and_read ok\n");
+	test_moved_while_open(base);
+	printf("cloud-read: moved_while_open ok\n");
 	printf("cloud-read: PASS\n");
 	return 0;
 }
