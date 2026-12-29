@@ -30,10 +30,10 @@
  * back.  A picture decoded after its time has passed is dropped unseen
  * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
  * keeps up with the sound still shows the picture move.  Pictures that keep
- * coming late make the decoder's deblocking filter cheaper, step by step,
- * as Video Player's reader does.  While the pictures come out of the
- * decoder late, an H.264 packet whose picture no other is predicted from is
- * not decoded at all.
+ * coming late make the decoder's deblocking filter cheaper (leaving
+ * reference pictures exact), as Video Player's reader does.  While the
+ * pictures come out of the decoder late, an H.264 packet whose picture no
+ * other is predicted from is not decoded at all.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -94,13 +94,14 @@
  * late is added up, a picture counting for ENGINE_LATE_STEP at most, and
  * half of the time in time is taken off it: a decoder late for more than a
  * third of the time comes to ENGINE_LATE_SECONDS even if it catches up now
- * and then, and a passing hold-up does not.  That takes the filter one
- * step cheaper (exact, fast, off); no late picture for the calm time
- * takes it one step back.  The calm time starts
- * at ENGINE_CALM_SECONDS and doubles, up to ENGINE_CALM_MAX_SECONDS, each
- * time the pictures fall late again within ENGINE_RELAPSE_SECONDS of a
- * step back, so that a file the decoder only just keeps up with does not
- * swing.  The times are the engine's clock (seconds).
+ * and then, and a passing hold-up does not.  That takes the filter from
+ * exact to fast (leaving reference pictures exact; off is never chosen
+ * automatically); no late picture for the calm time takes it back.  The calm
+ * time starts at ENGINE_CALM_SECONDS and doubles, up to
+ * ENGINE_CALM_MAX_SECONDS, each time the pictures fall late again within
+ * ENGINE_RELAPSE_SECONDS of a step back, so that a file the decoder only
+ * just keeps up with does not swing.  The times are the engine's clock
+ * (seconds).
  */
 #define ENGINE_LATE_SECONDS	1.0
 #define ENGINE_LATE_STEP	0.25
@@ -3988,19 +3989,23 @@ engine_deblock_follow(
 	if (engine->late_time < ENGINE_LATE_SECONDS)
 		return;
 
-	/* Late for long enough: falling late soon after a step back makes the next step back wait longer. */
-	if (engine->stepped_back >= 0.0) {
-		if (clock - engine->stepped_back < ENGINE_RELAPSE_SECONDS) {
-			engine->calm_needed *= 2.0;
-			if (engine->calm_needed > ENGINE_CALM_MAX_SECONDS)
-				engine->calm_needed = ENGINE_CALM_MAX_SECONDS;
+	/* One step cheaper, up to fast (leaving reference pictures exact). */
+	if (engine->deblock < MEDIA_DEBLOCK_FAST) {
+		/* Falling late soon after a step back makes the next step back wait longer. */
+		if (engine->stepped_back >= 0.0) {
+			if (clock - engine->stepped_back < ENGINE_RELAPSE_SECONDS) {
+				engine->calm_needed *= 2.0;
+				if (engine->calm_needed > ENGINE_CALM_MAX_SECONDS)
+					engine->calm_needed = ENGINE_CALM_MAX_SECONDS;
+			}
 		}
-	}
-	engine->stepped_back = -1.0;
 
-	/* One step cheaper, unless the filter is already off; the late time starts again. */
-	if (engine->deblock != MEDIA_DEBLOCK_OFF)
+		/* Moves the filter one step cheaper and clears the earlier step back. */
+		engine->stepped_back = -1.0;
 		engine_deblock_choose(engine, engine->deblock + 1U, clock);
+	}
+
+	/* The late time starts again. */
 	engine->late_time = 0.0;
 }
 
