@@ -435,7 +435,10 @@ page_wheel_turn(
 	/* Nothing listens in a blank document. */
 	if (target != NULL && !blank)
 		error = input_fire_wheel(page, target, pointer, 1, canceled);
-	if (error == 0 && !*canceled) {
+	/* Control with the wheel over a PDF viewer zooms it; nothing scrolls then. */
+	if (error == 0 && !*canceled && (pointer->modifiers & BIND_MOD_CTRL) != 0U && page_pdf_wheel(page, target, pointer))
+		*scrolled = 1;
+	if (error == 0 && !*canceled && !*scrolled) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
 

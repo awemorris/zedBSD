@@ -247,6 +247,7 @@ static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
+static void page_pdf_point(struct page *page, const struct dom_document *document, const struct page_pointer *pointer, double *x, double *y);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
 static const char *page_styles_again(struct page *page, unsigned *asks);
@@ -1214,6 +1215,100 @@ page_pdf_key(
 
 	/* Reports whether the viewer took it. */
 	return taken;
+}
+
+/*
+ * Gives a finger to the PDF viewers of the page.
+ */
+int
+page_pdf_finger(
+	struct page *page,
+	const struct dom_node *node,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+	int on_pages;
+	int others;
+
+	/* A finger that goes down is the viewer's of the document it goes down in; a later one is the viewer's that has it. */
+	if (page->pdfs == NULL)
+		return 0;
+	if (what == PAGE_TOUCH_DOWN)
+		document = node != NULL ? node->document : NULL;
+	else
+		document = pdf_view_finger_document(page->pdfs, contact);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+
+	/* Its place in the viewer's viewport. */
+	page_pdf_point(page, document, pointer, &x, &y);
+	on_pages = node != NULL && document->pdf_box != NULL && node == &document->pdf_box->node;
+	others = pdf_view_finger(document->pdf, what, contact, x, y, on_pages);
+	return others;
+}
+
+/*
+ * Gives a turn of the wheel under Control to the PDF viewer of a node's
+ * document.
+ */
+int
+page_pdf_wheel(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+
+	/* The viewer of the document under the pointer. */
+	document = node != NULL ? node->document : NULL;
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	page_pdf_point(page, document, pointer, &x, &y);
+	pdf_view_wheel(document->pdf, x, y, pointer->delta_y);
+
+	/* Succeeded: the viewer took the turn. */
+	return 1;
+}
+
+/*
+ * Reports how long until a PDF viewer's zoom has rested.
+ */
+int
+page_pdf_timeout(
+	const struct page *page)
+{
+	int timeout;
+
+	/* The soonest of the viewers'. */
+	timeout = pdf_view_timeout(page->pdfs);
+	return timeout;
+}
+
+/* Places a pointer in the viewport of a document the page shows (its own, or an iframe's), in device pixels. */
+static void
+page_pdf_point(
+	struct page *page,
+	const struct dom_document *document,
+	const struct page_pointer *pointer,
+	double *x,
+	double *y)
+{
+	struct bind_mouse mouse;
+
+	/* The page's own viewport, unless the document is an iframe's. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)pointer->client_x;
+	mouse.client_y = (double)pointer->client_y;
+	if (document->pdf_box != NULL)
+		page_input_frame_point(page, &document->pdf_box->node, pointer->x, pointer->y, &mouse);
+	*x = mouse.client_x;
+	*y = mouse.client_y;
 }
 
 /*
