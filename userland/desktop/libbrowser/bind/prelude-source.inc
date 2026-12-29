@@ -22150,7 +22150,8 @@ static const char prelude_source_74[] =
 	"    }\n"
 	"  })();\n"
 	"  // ---- createImageBitmap: the picture of an image source, taken at the call and given as an ImageBitmap in a task of its own (HTML\n"
-	"  // Standard, \"ImageBitmap\").  The picture is made by native.bitmapMake (bind/image-bitmap.c); every error rejects the promise.\n"
+	"  // Standard, \"ImageBitmap\").  The picture is made by native.bitmapMake (bind/image-bitmap.c); every error rejects the promise.\n";
+static const char prelude_source_74[] =
 	"  if (typeof g.ImageBitmap === 'function') (function () {\n"
 	"    var O = \"Failed to execute 'createImageBitmap' on 'Window': \";\n"
 	"    var COLOR_SPACES = ['default', 'none'], ORIENTATIONS = ['from-image', 'flipY', 'none'], ALPHAS = ['default', 'premultiply', 'none'];\n"
@@ -22506,7 +22507,8 @@ static const char prelude_source_76[] =
 	"          // With no element left the window may still be fullscreen for the document: then the program is asked to leave.\n"
 	"          if (stack.length === 0 && !shown) { ask.resolve(); continue; }\n"
 	"          if (stack.length > 1) {\n"
-	"            inner = ARRAY_POP(stack);\n"
+	"            inner = ARRAY_POP(stack);\n";
+static const char prelude_source_75[] =
 	"            native.setFullscreen(inner.element, false);\n"
 	"            note(inner.prefixed, 'fullscreenchange', inner.element);\n"
 	"            ask.resolve();\n"
@@ -22771,7 +22773,8 @@ static const char prelude_source_77[] =
 	"      if (format === undefined) {\n"
 	"        kept = [];\n"
 	"        for (i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'file') push(kept, s.entries[i]);\n"
-	"        s.entries = kept;\n"
+	"        s.entries = kept;\n";
+static const char prelude_source_76[] =
 	"      } else if ((i = find(s, kind(format))) >= 0) {\n"
 	"        SPLICE(s.entries, i, 1);\n"
 	"      }\n"
@@ -23036,7 +23039,8 @@ static const char prelude_source_78[] =
 	"      for (node = NODE_FIRST(body); node !== null; node = next) {\n"
 	"        if (NODE_KIND(node) !== 1) {\n"
 	"          comment = foreign > 0 && NODE_KIND(node) === 8;\n"
-	"          next = following(node);\n"
+	"          next = following(node);\n";
+static const char prelude_source_77[] =
 	"          if (comment) NODE_REMOVE(NODE_PARENT(node), node);\n"
 	"          continue;\n"
 	"        }\n"
@@ -23332,7 +23336,8 @@ static const char prelude_source_79[] =
 	"        requests.forEach(function (r) { r.reject(e); });\n"
 	"        reader._closedReject(e);\n"
 	"      }\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_78[] =
 	"    function desiredSize(c) {\n"
 	"      var s = c._stream;\n"
 	"      if (s._state === 'errored') return null;\n"
@@ -23634,7 +23639,8 @@ static const char prelude_source_80[] =
 	"    }\n"
 	"    function sinkClose(u) {\n"
 	"      try { return PROMISE_RESOLVE(u.close ? native.callAs(u.t, u.close, u.sink) : undefined); } catch (e) { return PROMISE_REJECT(e); }\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_79[] =
 	"    function sinkAbort(u, reason) {\n"
 	"      try { return PROMISE_RESOLVE(u.abort ? native.callAs(u.t, u.abort, u.sink, reason) : undefined); } catch (e) { return PROMISE_REJECT(e); }\n"
 	"    }\n"
@@ -23967,7 +23973,8 @@ static const char prelude_source_81[] =
 	"        dReject(d, e);\n"
 	"      });\n"
 	"      return d.promise;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_80[] =
 	"    function tsSinkAbort(s, reason) {\n"
 	"      var c = s._controller, rs = s._readable, d;\n"
 	"      if (c._finish) return c._finish.promise;\n"
@@ -24292,7 +24299,8 @@ static const char prelude_source_82[] =
 	"          if (OBJECT_TO_STRING(r.value) !== '[object Uint8Array]') throw 0;\n"
 	"          total += TA_LENGTH(r.value);\n"
 	"        } catch (x) {\n"
-	"          e = new TypeError('Failed to fetch');\n"
+	"          e = new TypeError('Failed to fetch');\n";
+static const char prelude_source_81[] =
 	"          PROMISE_THEN(rsCancel(stream, e), undefined, noop);\n"
 	"          dReject(d, e);\n"
 	"          return;\n"
@@ -24614,7 +24622,8 @@ static const char prelude_source_83[] =
 	"  }\n"
 	"  OBJECT_DEFINE_PROPERTY(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });\n"
 	"  function mediaRangeIndex(ranges, args, which) {\n"
-	"    var index;\n"
+	"    var index;\n";
+static const char prelude_source_82[] =
 	"    if (args.length < 1) throw new TypeError(\"Failed to execute '\" + which + \"' on 'TimeRanges': 1 argument required, but only 0 present.\");\n"
 	"    index = Number(args[0]) >>> 0;\n"
 	"    if (index >= ranges._r.length / 2) {\n"
@@ -24886,7 +24895,8 @@ static const char prelude_source_84[] =
 	"  def(g, 'MediaCapabilities', MediaCapabilities);\n"
 	"  (function () {\n"
 	"    var capabilities = new MediaCapabilities(mediaCapabilitiesToken);\n"
-	"    var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);\n"
+	"    var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);\n";
+static const char prelude_source_83[] =
 	"    OBJECT_DEFINE_PROPERTY(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });\n"
 	"  })();\n"
 	"  function Audio(src = undefined) {\n"
@@ -25180,7 +25190,8 @@ static const char prelude_source_84[] =
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': 1 argument required, but only 0 present.\");\n";
 static const char prelude_source_85[] =
 	"      text = String(type);\n"
-	"      if (text === '') throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.\");\n"
+	"      if (text === '') throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.\");\n";
+static const char prelude_source_84[] =
 	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
 	"      if (this._sb._items.length >= MSE_BUFFERS_MAX) native.mseFull();\n"
 	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n"
@@ -25497,7 +25508,8 @@ static const char prelude_source_86[] =
 	"    t = Math.floor(t) % 4294967296;\n"
 	"    return Math.min(600000, Math.max(10000, t));\n"
 	"  }\n"
-	"\n"
+	"\n";
+static const char prelude_source_85[] =
 	"  // The request's record from the options of a get.\n"
 	"  function waGetRecord(pk, out) {\n"
 	"    var ext;\n"
@@ -25778,7 +25790,8 @@ static const char prelude_source_87[] =
 	"  }\n"
 	"\n"
 	"  class CredentialsContainer {\n"
-	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
+	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n";
+static const char prelude_source_86[] =
 	"    get(options) {\n"
 	"      var o, pk, signal, mediation, extras = {};\n"
 	"      try {\n"

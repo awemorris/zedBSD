@@ -203,6 +203,8 @@ struct canvas_source {
 	struct vec_stop *stops;
 	size_t stop_count;
 	size_t stop_capacity;
+	/* The ramp of the stops, made by the first drawing that paints from them (NULL until then, and after a stop is added). */
+	struct canvas_ramp *ramp;
 	struct img_bitmap image;
 	int repeat_x;
 	int repeat_y;
@@ -298,6 +300,8 @@ struct canvas_spares {
 	int closed;
 	/* The longest side a canvas of the page may record its drawing at, read atomically (NULL: none records). */
 	const unsigned *record_edge;
+	/* Whether a record keeps a gradient as what it paints (BROWSER_CANVAS_FILLS), not the picture it makes. */
+	int fills;
 };
 
 /*
@@ -418,8 +422,8 @@ typedef uint32_t (*canvas_shader)(void *context, int x, int y);
 struct canvas_shading {
 	const struct canvas_source *source;
 	struct vec_gradient gradient;
-	uint32_t *ramp;
-	int ramp_width;
+	/* A gradient's ramp, held once. */
+	struct canvas_ramp *ramp;
 	/* Painted nowhere (a gradient without stops, or one the numbers make empty). */
 	int empty;
 	/* A pattern: the device pixel to the picture's pixel, and whether the pixels are blended. */
@@ -441,6 +445,7 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 int canvas_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
+int canvas_may_record(const struct canvas_surface *surface);
 int canvas_settle(struct canvas_surface *surface);
 void canvas_clip_release(struct canvas_clip *clip);
 struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
@@ -478,6 +483,7 @@ void canvas_draw_nothing(struct canvas_surface *surface, int *note);
  */
 void canvas_emit_quads(struct canvas_surface *surface, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 void canvas_emit_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
+int canvas_emit_fill(struct canvas_surface *surface, struct canvas_fill *fill, const struct vec_coverage *shape);
 int canvas_layer_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, struct canvas_layer *layer);
 void canvas_layer_end(struct canvas_surface *surface, struct canvas_layer *layer);
 
