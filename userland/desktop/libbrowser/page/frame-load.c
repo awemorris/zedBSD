@@ -189,6 +189,17 @@ struct frame_element {
 	int depth;
 };
 
+/*
+ * What an <object> or <embed> keeps of the size of the SVG document it shows:
+ * the picture it tells of, which is first because the element points at it, and
+ * the document and generation it was measured at.
+ */
+struct frame_shape {
+	struct img_bitmap picture;
+	const struct dom_document *document;
+	uint32_t generation;
+};
+
 /* The entry at a place of the page's frame cache. */
 static struct frame_cache_entry *
 frame_cache_at(
@@ -263,6 +274,8 @@ static int frame_load_inline(void *context, struct dom_element *script, uint32_t
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_end(struct frame_load *load, struct bind_window *window);
+static void frame_shape_update(struct page *page, struct bind_window *window);
+static int frame_shape_same(const struct img_bitmap *first, const struct img_bitmap *second);
 static int frame_load_settle(struct frame_load *load, struct bind_window *window);
 static int frame_load_rewritten(const struct frame_load *load, const struct bind_window *window);
 static int frame_load_tell_element(struct bind_window *owner, struct dom_element *element);
@@ -6063,6 +6076,109 @@ page_frames_size(
 {
 	if (page->laid_out && page->layout.root != NULL)
 		frame_size_walk(page, page->layout.root);
+}
+
+/*
+ * Tells each <object> and <embed> that shows an SVG document the size the
+ * document gives it now, and marks one whose size changed for a new layout.
+ * Nothing is done while the page is laid out or painted.
+ */
+void
+page_frame_shapes_sync(
+	struct page *page)
+{
+	struct bind_window *window;
+
+	/* A layout or a painting reads the sizes: they stay as they are until it is done. */
+	if (page->laying_out || page->painting || page->gate_verifying)
+		return;
+
+	/* Every window of a frame, the frames inside frames too. */
+	for (window = page->windows; window != NULL; window = window->list_next)
+		frame_shape_update(page, window);
+}
+
+/*
+ * Measures a frame's SVG document for the <object> or <embed> that shows it,
+ * when the document changed since it was measured.  An element whose frame
+ * shows a document of another kind is told no size.
+ */
+static void
+frame_shape_update(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct img_bitmap picture;
+	struct dom_element *element;
+	struct dom_element *svg;
+	struct dom_document *document;
+	struct frame_shape *shape;
+	int same;
+	int error;
+
+	/* Only a window an <object> or <embed> shows now. */
+	element = window->frame;
+	document = window->document;
+	if (element == NULL || document == NULL || window->detached)
+		return;
+	if (element->ns != DOM_NS_HTML ||
+	    (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED))
+		return;
+	if (element->child_context != &window->realm->cell)
+		return;
+
+	/* One never told a size needs one only for an SVG document. */
+	shape = (struct frame_shape *)element->child_shape;
+	if (shape == NULL && document->content != DOM_CONTENT_SVG)
+		return;
+
+	/* The document measured already, unchanged since. */
+	if (shape != NULL && shape->document == document && shape->generation == document->generation)
+		return;
+
+	/* The size the root gives, none for another kind of document or one with no <svg> yet. */
+	memset(&picture, 0, sizeof(picture));
+	if (document->content == DOM_CONTENT_SVG) {
+		svg = page_svg_first(document);
+		if (svg != NULL) {
+			error = page_svg_measure_document(page, svg, &picture);
+			if (error != 0)
+				memset(&picture, 0, sizeof(picture));
+		}
+	}
+
+	/* The element keeps the size; without memory it keeps the default object size. */
+	if (shape == NULL) {
+		shape = calloc(1, sizeof(*shape));
+		if (shape == NULL)
+			return;
+		element->child_shape = &shape->picture;
+	}
+	same = frame_shape_same(&shape->picture, &picture);
+	shape->picture = picture;
+	shape->document = document;
+	shape->generation = document->generation;
+
+	/* A new size lays the element out again. */
+	if (!same)
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+}
+
+/* Tells whether two measured sizes lay a box out the same. */
+static int
+frame_shape_same(
+	const struct img_bitmap *first,
+	const struct img_bitmap *second)
+{
+	return first->vector == second->vector &&
+	    first->width == second->width &&
+	    first->height == second->height &&
+	    first->no_ratio == second->no_ratio &&
+	    first->has_natural == second->has_natural &&
+	    first->natural_width == second->natural_width &&
+	    first->natural_height == second->natural_height &&
+	    !(first->view_ratio < second->view_ratio) &&
+	    !(first->view_ratio > second->view_ratio);
 }
 
 /* Finds the entry the page keeps for an iframe (NULL when it has none). */

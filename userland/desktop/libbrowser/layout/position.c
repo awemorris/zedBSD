@@ -2384,6 +2384,7 @@ position_measured_width(
 	int own_context;
 	int columns;
 	int verifying;
+	const struct img_bitmap *picture;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -2421,8 +2422,9 @@ position_measured_width(
 		/* One that fills its containing block. */
 		if (layout_replaced_fills(box))
 			return box->width;
-		if (box->image != NULL)
-			return layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
+		picture = layout_replaced_picture(box);
+		if (picture != NULL)
+			return layout_from_px((float)img_natural_width(picture) * box->style->zoom_eff / layout_image_density(box));
 		if (box->natural_width > 0 && box->broken == 0)
 			return box->natural_width;
 	}

@@ -826,7 +826,7 @@ static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int 
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
-static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
+static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed, int measure);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length, int root);
 static int svg_style_attr_needs_css(const struct vm_string *style, int root);
@@ -9793,9 +9793,32 @@ page_svg_decode(
 	if (error == 0 && !page->text_open && page->font_paths != NULL)
 		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
-		error = svg_image_render(page, svg, bitmap, width, height, dashed);
+		error = svg_image_render(page, svg, bitmap, width, height, dashed, 0);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
+}
+
+/*
+ * Tells the size an SVG document's root element gives it, styled by the
+ * document's own sheets as an image of it is, with no pixels
+ * (page_svg_measure).
+ *
+ * Returns 0, or an errno value (EINVAL for an svg with no area).
+ */
+int
+page_svg_measure_document(
+	struct page *page,
+	struct dom_element *svg,
+	struct img_bitmap *bitmap)
+{
+	int error;
+
+	error = svg_image_render(page, svg, bitmap, 0, 0, 0, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bitmap tells the size. */
+	return 0;
 }
 
 /*
@@ -9914,7 +9937,8 @@ svg_image_render(
 	struct img_bitmap *bitmap,
 	int width,
 	int height,
-	int dashed)
+	int dashed,
+	int measure)
 {
 	struct dom_element *chain[SVG_DEPTH + 1];
 	struct page_svg_paint paint;
@@ -9938,7 +9962,11 @@ svg_image_render(
 	}
 	if (error != 0 || engine == NULL) {
 		css_engine_destroy(engine);
-		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
+		if (error != 0)
+			return error;
+		if (measure)
+			return page_svg_measure(svg, NULL, bitmap);
+		return svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
 	}
 
 	/* The root's style, from the document's element down to it. */
@@ -9969,7 +9997,10 @@ svg_image_render(
 		paint.font_weight = styles[0].font_weight;
 		paint.monospace = styles[0].generic_family == CSS_FAMILY_MONOSPACE;
 		paint.text = &page->text;
-		error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
+		if (measure)
+			error = page_svg_measure(svg, &paint, bitmap);
+		else
+			error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
 	}
 	free(styles);
 	css_engine_destroy(engine);

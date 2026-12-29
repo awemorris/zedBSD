@@ -397,6 +397,10 @@ bind_frame_retire(
 	frame_follow_prepare(parent, element, retired, &follow);
 	element->child_context = NULL;
 
+	/* The size its SVG document told goes with the document. */
+	if (element->child_shape != NULL)
+		memset(element->child_shape, 0, sizeof(*element->child_shape));
+
 	/* A proxy the element's scripts were given goes on as the frame's window. */
 	if (element->frame_window == NULL && element->frame_proxy != NULL) {
 		element->frame_window = element->frame_proxy;
@@ -759,6 +763,10 @@ bind_frame_install(
 				bind_window_detach(retired);
 			}
 		}
+
+		/* The size the last document told goes with it; the new one is measured before the next layout. */
+		if (element->child_shape != NULL)
+			memset(element->child_shape, 0, sizeof(*element->child_shape));
 
 		/* The native element now owns the new actual global and Document pair. */
 		element->child_context = &realm->cell;

@@ -733,6 +733,8 @@ struct layout_box {
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
 	const struct img_bitmap *image;
+	/* For an <object> or <embed> that shows an SVG document: what the document tells of its size, a picture with no pixels, or NULL. */
+	const struct img_bitmap *shape;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
 	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
@@ -1813,6 +1815,14 @@ layout_image_density(
 	const struct layout_box *box)
 {
 	return box->image_density > 0 ? box->image_density : 1.0f;
+}
+
+/* The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL. */
+static inline const struct img_bitmap *
+layout_replaced_picture(
+	const struct layout_box *box)
+{
+	return box->image != NULL ? box->image : box->shape;
 }
 
 /* Whether the content of a laid out box is skipped (it has no boxes in a tree that is not an unskipped one). */
