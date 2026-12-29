@@ -33,6 +33,9 @@ void op_token_serve(struct ac_store *store, struct ac_connection *connection, ui
 /* Sends an ACP_OP_END reply with optional detail text and retry_after delay (1..600). */
 void op_send_end(struct ac_connection *connection, uint32_t request, uint32_t result, const char *detail, uint32_t retry_after);
 
+/* Sends an ACP_OP_END reply carrying an account identifier (for a completed sign-in). */
+void op_send_end_id(struct ac_connection *connection, uint32_t request, uint32_t result, const char *id);
+
 /* Sends an ACP_OP_SECRET reply for a token (user == NULL) or password (user != NULL). */
 void op_send_secret(struct ac_connection *connection, uint32_t request, const char *secret, size_t length, const char *user, uint64_t serial, uint32_t valid);
 

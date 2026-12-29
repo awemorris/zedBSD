@@ -60,6 +60,8 @@ struct ac_token {
 	time_t good_real;		/* the same end by the calendar, so that sleep counts */
 	struct timespec given;		/* when the token was stored, on CLOCK_MONOTONIC */
 	int renewed;			/* 1 when this token replaced one the service rejected */
+	struct timespec checked;	/* when an Apple password last verified OK, on CLOCK_MONOTONIC */
+	int has_checked;		/* 1 once checked holds a valid verification timestamp */
 };
 
 /* The answer repeated for a while after a refresh failed. */
@@ -94,6 +96,9 @@ void ac_live_drop(struct ac_store *store, uid_t uid);
 /* Writes the state to the user's file (vault.h); on ESTALE the state is dropped and live is gone. */
 int ac_live_save(struct ac_store *store, struct ac_live *live, int create);
 
+/* Removes account at index atomically on disk and shifts parallel token/hold arrays; restores memory on save failure. */
+int ac_live_remove_account(struct ac_store *store, struct ac_live *live, size_t index);
+
 /* Sends one CHANGED to each of the user's clients that has listed. */
 void ac_changed(struct ac_store *store, uid_t uid);
 
@@ -112,11 +117,23 @@ long ac_token_left_at(const struct ac_token *token, const struct timespec *stead
 /* Reports 1 when token was renewed for a rejection less than AC_REJECT_HOLD seconds ago. */
 int ac_token_refused_recently_at(const struct ac_token *token, const struct timespec *steady_now);
 
+/* Reports 1 when an Apple password was verified OK less than AC_REJECT_HOLD seconds ago. */
+int ac_token_checked_recently_at(const struct ac_token *token, const struct timespec *steady_now);
+
 /* Reports 1 while hold is active at steady_now, setting *retry_after (1..600) for SERVER holds. */
 int ac_hold_active_at(const struct ac_hold *hold, const struct timespec *steady_now, uint32_t *retry_after);
 
 /* Starts or joins a token refresh job for one account and queues the client's waiting request. */
 void ac_refresh_request(struct ac_store *store, struct ac_connection *connection, uint32_t request, struct ac_live *live, size_t index, uint32_t use, uint64_t rejected, int for_rejected);
+
+/* Starts or joins an Apple password re-verification job for a rejected serial. */
+void ac_apple_check_request(struct ac_store *store, struct ac_connection *connection, uint32_t request, struct ac_live *live, size_t index, uint32_t use, uint64_t rejected);
+
+/* Starts an Apple password sign-in job, cancelling any earlier sign-in of the same user. */
+void ac_apple_sign_in_request(struct ac_store *store, struct ac_connection *connection, uint32_t request, const char *target_id, uint32_t uses, const char *address, const char *subject, const char *password);
+
+/* Closes all running or queued jobs for an account being removed and answers their waiters with GONE. */
+void ac_refresh_remove_account(struct ac_store *store, uid_t uid, const char *account_id);
 
 /* Detaches one cancelled request from any refresh job it was waiting on. */
 void ac_refresh_cancel_request(struct ac_store *store, struct ac_connection *connection, uint32_t request);
