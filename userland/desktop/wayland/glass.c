@@ -6548,10 +6548,10 @@ glass_sharp_place(
  * Works out a glass shape's values that are the same over the whole shape,
  * from its constants as pushed (its final colour and mode),
  * into the texture slot the glass does not sample by: whether it is white
- * (step(0.9, the least of its colour's channels)), whether it is dark glass
- * (step(mode, -0.5)), its sheen from the top (0.05 less as it is flatter,
- * none at shape.z 1) and one over its box's height (at least 1).  The
- * shader once worked each of them out for every pixel.
+ * (step(0.9, the least of its colour's channels), and dark glass never),
+ * whether it is dark glass (step(mode, -0.5)), its sheen from the top (0.05
+ * less as it is flatter, none at shape.z 1) and one over its box's height
+ * (at least 1).  The shader once worked each of them out for every pixel.
  */
 static void
 glass_shape_glass_constants(
@@ -6561,20 +6561,26 @@ glass_shape_glass_constants(
 	float flat;
 	float height;
 
-	/* Glass whose colour is white in every channel is lifted over a dark wallpaper. */
+	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
+	constants[5] = 0.0f;
+	if (constants[17] <= -0.5f)
+		constants[5] = 1.0f;
+
+	/*
+	 * Light glass whose colour is white in every channel is lifted over a dark
+	 * wallpaper.  Dark glass never is: the dark appearance turns glass of no
+	 * colour (black, of opacity 0) over to white, and lifting it would draw
+	 * what only blurs as white over a dark wallpaper.
+	 */
 	least = constants[12];
 	if (constants[13] < least)
 		least = constants[13];
 	if (constants[14] < least)
 		least = constants[14];
 	constants[4] = 0.0f;
-	if (least >= GLASS_WHITE_LEAST)
+	if (least >= GLASS_WHITE_LEAST &&
+	    constants[5] == 0.0f)
 		constants[4] = 1.0f;
-
-	/* Dark glass (mode -1) is darkened over a bright wallpaper. */
-	constants[5] = 0.0f;
-	if (constants[17] <= -0.5f)
-		constants[5] = 1.0f;
 
 	/* The sheen from the top, less on flatter glass (shape.z clamped to 0 to 1). */
 	flat = constants[18];

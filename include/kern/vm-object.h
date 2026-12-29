@@ -649,6 +649,18 @@ int
 vm_object_inode_resize_active(
 	struct inode *inode);
 
+void
+vm_object_write_hold(
+	struct inode *inode);
+
+int
+vm_object_write_hold_wait(
+	struct inode *inode);
+
+void
+vm_object_write_hold_end(
+	struct inode *inode);
+
 int
 vm_object_content_read_begin(
 	struct inode *inode);

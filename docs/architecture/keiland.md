@@ -254,8 +254,11 @@ grounds are the theme's.
 These do not follow the rule:
 
 - glass of another colour, which has its lightness turned over as every other
-  colour of little saturation has (the clear gaps between a window's cards,
-  which only blur, stay clear);
+  colour of little saturation has;
+- glass of no colour, which only blurs: the gaps between a window's cards, and
+  the ground of Wiseview. It takes no colour and is never whitened. It shows
+  the blurred scene, darkened over a bright one as all dark glass is, so that
+  no gap between dark cards is a light band;
 - the wash over the whole login or lock screen, which is turned over too, so
   that the card stands out from it;
 - glass drawn in its light colours for a client that does not know the
