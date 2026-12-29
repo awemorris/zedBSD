@@ -363,7 +363,8 @@ static const struct {
 	{ "schedule", IR_PASS_SCHEDULE },
 	{ "place-order", IR_PASS_PLACE_ORDER },
 	{ "test-branch", IR_PASS_TEST_BRANCH },
-	{ "rotate", IR_PASS_ROTATE }
+	{ "rotate", IR_PASS_ROTATE },
+	{ "wide-mul", IR_PASS_WIDE_MUL }
 };
 
 /*
