@@ -1082,6 +1082,7 @@ detail_buf_has_secret(
 	unsigned char *dec_buf)
 {
 	const unsigned char *sec;
+	const void *pct;
 	unsigned char *sec_dec;
 	size_t k;
 	size_t slen;
@@ -1118,7 +1119,8 @@ detail_buf_has_secret(
 			return 1;
 
 		/* Also checks the percent-decoded form of a secret containing '%'. */
-		if (memchr(sec, '%', slen) != NULL) {
+		pct = memchr(sec, '%', slen);
+		if (pct != NULL) {
 			sec_dec = malloc(slen + 1U);
 			if (sec_dec == NULL)
 				return -1;
@@ -1247,6 +1249,7 @@ detail_contains_secret(
 	unsigned char *dec1;
 	unsigned char *dec2;
 	unsigned char *scratch;
+	const void *mark;
 	size_t dec1_len;
 	size_t dec2_len;
 	int found;
@@ -1271,21 +1274,30 @@ detail_contains_secret(
 	found = detail_buf_has_secret(said, slen, secrets, count, scratch);
 
 	/* View 2: checks single percent-decoded bytes when '%' is present. */
-	if (found == 0 && memchr(said, '%', slen) != NULL) {
-		dec1_len = detail_percent_decode(said, slen, 0, dec1);
-		found = detail_buf_has_secret(dec1, dec1_len, secrets, count, scratch);
+	if (found == 0) {
+		mark = memchr(said, '%', slen);
+		if (mark != NULL) {
+			dec1_len = detail_percent_decode(said, slen, 0, dec1);
+			found = detail_buf_has_secret(dec1, dec1_len, secrets, count, scratch);
 
-		/* View 3: checks double percent-decoded bytes when '%' remains. */
-		if (found == 0 && memchr(dec1, '%', dec1_len) != NULL) {
-			dec2_len = detail_percent_decode(dec1, dec1_len, 0, dec2);
-			found = detail_buf_has_secret(dec2, dec2_len, secrets, count, scratch);
+			/* View 3: checks double percent-decoded bytes when '%' remains. */
+			if (found == 0) {
+				mark = memchr(dec1, '%', dec1_len);
+				if (mark != NULL) {
+					dec2_len = detail_percent_decode(dec1, dec1_len, 0, dec2);
+					found = detail_buf_has_secret(dec2, dec2_len, secrets, count, scratch);
+				}
+			}
 		}
 	}
 
 	/* View 4: checks form-style '+'-as-space decoding when '+' is present. */
-	if (found == 0 && memchr(said, '+', slen) != NULL) {
-		dec1_len = detail_percent_decode(said, slen, 1, dec1);
-		found = detail_buf_has_secret(dec1, dec1_len, secrets, count, scratch);
+	if (found == 0) {
+		mark = memchr(said, '+', slen);
+		if (mark != NULL) {
+			dec1_len = detail_percent_decode(said, slen, 1, dec1);
+			found = detail_buf_has_secret(dec1, dec1_len, secrets, count, scratch);
+		}
 	}
 
 	/* Wipes all temporary buffers before freeing so secrets do not linger on heap. */
