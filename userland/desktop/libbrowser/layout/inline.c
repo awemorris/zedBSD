@@ -419,6 +419,9 @@ static int inline_first_baseline(const struct layout_box *box, layout_unit *base
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
 static const struct layout_box *inline_table_edge(const struct layout_box *table, int last, int placed);
+static layout_unit inline_line_across(const struct layout_box *box, const struct layout_line *line, int logical);
+static int inline_item_line_baseline(const struct layout_box *container, const struct layout_box *item, int last, layout_unit total, layout_unit *offset);
+static layout_unit inline_item_made_baseline(const struct css_style *style, int across, layout_unit total);
 static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -9286,12 +9289,12 @@ inline_vertical_baseline(
 			return 0;
 	}
 
-	/* A block of lines: the line's centre (a vertical box's lines keep their physical offset from the content box's left edge). */
+	/* A block of lines: the line's baseline across it (a vertical box's lines keep their physical offset from the content box's left edge). */
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		centre = line->y + line->height / 2;
+		centre = line->y + inline_line_across(box, line, 0);
 		*offset = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + centre;
 		return 1;
 	}
@@ -9374,13 +9377,15 @@ inline_logical_central(
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + line->height / 2;
+		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + inline_line_across(box, line, 1);
 		if (last && layout_multicol_wanted(box)) {
+			layout_unit below;
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2 > *offset)
-					*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2;
+				below = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + inline_line_across(box, &box->lines[at], 1);
+				if (below > *offset)
+					*offset = below;
 			}
 		}
 		return 1;
@@ -9415,4 +9420,209 @@ layout_last_baseline(
 	layout_unit *baseline)
 {
 	return inline_border_baseline(box, baseline, 1, 0);
+}
+
+/*
+ * Finds where an item of a flex container (or a grid) has its first (or last)
+ * baseline across an axis of the container's coordinates (across is 1 for its
+ * horizontal one), as a distance from the item's border box's left (or top)
+ * edge, and whether its group is flush to the axis's end.  An axis across the
+ * item's lines takes the item's line; one along them, or an item without a
+ * line, takes a made baseline of the container's kind.
+ */
+void
+layout_item_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int across,
+	int last,
+	layout_unit *offset,
+	int *at_end)
+{
+	const struct css_style *style;
+	layout_unit total;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+	int physical_across;
+	int found;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* The item's length along the axis. */
+	total = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	if (across)
+		total = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+
+	/* Whether the physical axis aligned is the one the item's lines follow one another on. */
+	physical_across = across;
+	if (vertical)
+		physical_across = !across;
+
+	found = 0;
+	if (physical_across == item_vertical) {
+		/* The item's own line, its group at the item's block start. */
+		found = inline_item_line_baseline(container, item, last, total, offset);
+		if (!vertical)
+			*at_end = item_vertical && item_mode == CSS_WRITING_VERTICAL_RL;
+		else if (item_vertical)
+			*at_end = item_mode != style->writing_mode;
+		else
+			*at_end = style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1;
+	} else {
+		/* No line across: its group is at the container's start of the axis. */
+		*at_end = across && style->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* An item without a line there has a made baseline. */
+	if (!found)
+		*offset = inline_item_made_baseline(style, across, total);
+
+	/* The last baselines' group is at the other end. */
+	if (last)
+		*at_end = !*at_end;
+}
+
+/*
+ * The distance from a vertical line's box's start to its baseline: the middle
+ * of the line for upright text, the line's alphabetic baseline for sideways
+ * text (logical is 1 for a box laid out in the logical frame).
+ */
+static layout_unit
+inline_line_across(
+	const struct layout_box *box,
+	const struct layout_line *line,
+	int logical)
+{
+	const struct css_style *style;
+
+	/* The style of the box whose line it is. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* Upright text is centred on its line. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return line->height / 2;
+
+	/* In the frame the line's top is the glyphs' top. */
+	if (logical)
+		return line->baseline;
+
+	/* Turned clockwise, the glyphs' bottom is on the left. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
+ * The baseline of an item's own line across the axis aligned, as a distance
+ * from its border box's start (total long).  Reports whether it has one.
+ */
+static int
+inline_item_line_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int last,
+	layout_unit total,
+	layout_unit *offset)
+{
+	const struct css_style *style;
+	layout_unit first_inner;
+	layout_unit last_inner;
+	layout_unit inner;
+	unsigned found;
+	int central;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* A horizontal item of a horizontal container: its first or last line (a control's text too). */
+	if (!vertical && !item_vertical) {
+		if (last)
+			return layout_last_baseline(item, offset);
+		return layout_first_baseline(item, offset);
+	}
+
+	/* A replaced box has no line across. */
+	if (item->replaced)
+		return 0;
+
+	/* A vertical item of a horizontal container. */
+	if (!vertical)
+		return layout_vertical_baseline(item, last, offset);
+
+	/* A vertical item of a vertical container, measured from its own block start. */
+	if (item_vertical) {
+		central = layout_logical_central_baseline(item, last, offset);
+		if (!central)
+			return 0;
+		if (item_mode != style->writing_mode)
+			*offset = total - (*offset - item->border[CSS_TOP] - item->padding[CSS_TOP] +
+			    item->border[CSS_BOTTOM] + item->padding[CSS_BOTTOM]);
+		return 1;
+	}
+
+	/* A horizontal item of a vertical container: its content's top is the frame's left (its right in sideways-lr). */
+	found = layout_inner_baselines(item, &first_inner, &last_inner);
+	inner = first_inner;
+	if (last)
+		inner = last_inner;
+	if (last && (found & 2U) == 0U)
+		return 0;
+	if (!last && (found & 1U) == 0U)
+		return 0;
+	*offset = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + inner;
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+		*offset = total - (item->border[CSS_RIGHT] + item->padding[CSS_RIGHT] + inner);
+	return 1;
+}
+
+/*
+ * The baseline made for an item without one, by the container's writing mode:
+ * the middle of its border box for upright vertical text, else its left edge
+ * across a physical horizontal axis and its bottom edge along a vertical one.
+ */
+static layout_unit
+inline_item_made_baseline(
+	const struct css_style *style,
+	int across,
+	layout_unit total)
+{
+	/* A horizontal container: the left edge, or the bottom one. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (across)
+			return 0;
+		return total;
+	}
+
+	/* Upright vertical text is centred. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return total / 2;
+
+	/* The frame's horizontal axis is physical down (up in sideways-lr): its bottom edge. */
+	if (across) {
+		if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+			return 0;
+		return total;
+	}
+
+	/* The frame's vertical axis is physical across, from the right in vertical-rl: the left edge. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return total;
+	return 0;
 }
