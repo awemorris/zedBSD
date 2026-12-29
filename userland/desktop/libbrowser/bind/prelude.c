@@ -8518,7 +8518,8 @@ bind_window_fullscreen_left(
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
- * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  serial is the
+ * one of the animation named (the one its Animation object has), 0 for the other ops and for none.
  */
 int
 bind_animation_sync(
@@ -8528,10 +8529,11 @@ bind_animation_sync(
 	const struct vm_string *name,
 	double delay,
 	double duration,
-	double iterations)
+	double iterations,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -8539,9 +8541,9 @@ bind_animation_sync(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -8560,7 +8562,8 @@ bind_animation_sync(
 	arguments[3] = vm_value_number(delay);
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
-	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "an animation event");
 
 	/* Gives the answer back. */
@@ -8585,8 +8588,8 @@ bind_transition_begin(
 }
 
 /*
- * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, and
- * the transition's delay and duration in milliseconds.
+ * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, the
+ * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).
  */
 int
 bind_transition_start(
@@ -8595,10 +8598,11 @@ bind_transition_start(
 	const char *name,
 	int property,
 	double delay,
-	double duration)
+	double duration,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -8606,9 +8610,9 @@ bind_transition_start(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -8624,7 +8628,8 @@ bind_transition_start(
 	arguments[3] = vm_value_int32(property);
 	arguments[4] = vm_value_number(delay);
 	arguments[5] = vm_value_number(duration);
-	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "a transition event");
 
 	/* Gives the answer back. */

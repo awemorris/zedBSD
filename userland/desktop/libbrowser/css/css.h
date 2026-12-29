@@ -3123,6 +3123,10 @@ int css_motions_moved(const struct css_motions *motions, const struct dom_elemen
 int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
 double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The serial of the transition that runs on a channel of an element (the one css_motions_control takes); 0 when none runs. */
+uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The serial of an element's animation (the index of its name in animation-name, not of a pseudo-element); 0 when it has no clock. */
+uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int index);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
