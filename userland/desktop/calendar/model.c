@@ -125,6 +125,8 @@ static void model_result_free(struct model_result *result);
 static void model_want(void);
 static void model_today(struct cal_date *today);
 static struct cal_picture *model_build(const struct cal_data *data, const struct model_span *span);
+static int model_today_outside(const struct model_span *span, struct cal_date *next);
+static int model_finish(struct cal_picture *picture);
 static void model_calendars(struct cal_picture *picture, unsigned hidden);
 static int model_expand(struct cal_picture *picture, const struct cal_data *data, const struct cal_date *from, const struct cal_date *to);
 static int model_memo_turn(struct model_walk *walk);
@@ -629,6 +631,7 @@ model_build(
 {
 	struct cal_picture *picture;
 	struct cal_date next;
+	int outside;
 	int error;
 
 	picture = calloc(1U, sizeof(*picture));
@@ -639,20 +642,13 @@ model_build(
 
 	/* The range, and today's when it lies outside (the reminders look at it). */
 	error = model_expand(picture, data, &span->from, &span->to);
-	if (error == 0 &&
-	    (model_date_day(&span->today) < model_date_day(&span->from) ||
-	     model_date_day(&span->today) >= model_date_day(&span->to))) {
-		next = span->today;
-		cal_add_days(&next, 1);
+	outside = model_today_outside(span, &next);
+	if (error == 0 && outside != 0)
 		error = model_expand(picture, data, &span->today, &next);
-	}
 
-	if (error == 0) {
-		model_trim(picture, (model_midnight(&span->from) + model_midnight(&span->to)) / 2);
-		if (picture->count != 0)
-			qsort(picture->turns, picture->count, sizeof(*picture->turns), model_day_compare);
-		error = model_index(picture);
-	}
+	/* The turns cut to the most, sorted and listed for each day. */
+	if (error == 0)
+		error = model_finish(picture);
 	if (error != 0) {
 		model_picture_free(picture);
 		return NULL;
@@ -660,6 +656,45 @@ model_build(
 
 	/* Succeeded: the picture is the caller's. */
 	return picture;
+}
+
+/* Tells whether today lies outside a span's days, and gives the day after today. */
+static int
+model_today_outside(
+	const struct model_span *span,
+	struct cal_date *next)
+{
+	int64_t today;
+	int64_t from;
+	int64_t to;
+
+	*next = span->today;
+	cal_add_days(next, 1);
+	today = model_date_day(&span->today);
+	from = model_date_day(&span->from);
+	to = model_date_day(&span->to);
+
+	return today < from || today >= to;
+}
+
+/* Cuts a picture's turns to the most, sorts them and lists each day's. */
+static int
+model_finish(
+	struct cal_picture *picture)
+{
+	int64_t center;
+	int error;
+
+	center = (model_midnight(&picture->span.from) + model_midnight(&picture->span.to)) / 2;
+	model_trim(picture, center);
+	if (picture->count != 0)
+		qsort(picture->turns, picture->count, sizeof(*picture->turns), model_day_compare);
+	error = model_index(picture);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is ready. */
+	return 0;
 }
 
 /* Puts the local calendars into a picture. */
