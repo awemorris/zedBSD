@@ -349,11 +349,15 @@ kl_text_area(
 		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
-	/* The caret: in kana input a block over the next character (nothing selected or composed), else a bar. */
+	/*
+	 * The caret: in kana input a block over the next character (nothing
+	 * selected, or a text composed with the input method's cursor shown),
+	 * else a bar.
+	 */
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
 	cell = 0;
-	if (focused && preedit == NULL && area->caret == area->anchor)
+	if (focused && (preedit != NULL ? range.caret : area->caret == area->anchor))
 		cell = area_caret_block(ui, style, &layout, caret_line, caret_offset);
 	if (cell > 0) {
 		block.x = rect->x + AREA_SIDE + caret_x;
@@ -361,7 +365,7 @@ kl_text_area(
 		block.width = cell;
 		block.height = AREA_LINE - 4;
 		baseline = kl_text_center(AREA_TEXT, y, AREA_LINE);
-		if (area->length == 0U && placeholder != NULL)
+		if (area->length == 0U && preedit == NULL && placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 		else
 			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line],

@@ -62,7 +62,7 @@ static void field_erase(struct kl_field *field);
 static size_t field_prev(const struct kl_field *field, size_t at);
 static size_t field_next(const struct kl_field *field, size_t at);
 static size_t field_shown(const struct kl_field *field, char *out, size_t size, size_t through);
-static int field_caret_block(struct kl_ui *ui, const struct kl_style *style, const struct kl_field *field, const char *shown, int caret_x);
+static int field_caret_block(struct kl_ui *ui, const struct kl_style *style, const struct kl_field *field, const char *preedit, const char *shown, size_t length, size_t caret_offset, int caret_x);
 static size_t field_at(const struct kl_style *style, const struct kl_field *field, int x);
 static unsigned field_input(struct kl_field *field, const struct keiui_input *input);
 static unsigned field_take(struct kl_ui *ui, uint32_t id, struct kl_field *field, const struct keiui_input *input);
@@ -284,10 +284,10 @@ kl_field(
 	left_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, start), FIELD_TEXT, 0);
 	right_x = kl_text_width(style->text, shown, field_shown(field, NULL, 0U, end), FIELD_TEXT, 0);
 
-	/* In kana input the caret is a block over the next character (0: a bar). */
+	/* In kana input the caret is a block over the next character (0: a bar), also while a text is composed and the input method shows a cursor. */
 	cell = 0;
-	if (focused && preedit == NULL)
-		cell = field_caret_block(ui, style, field, shown, caret_x);
+	if (focused && (preedit == NULL || range.caret))
+		cell = field_caret_block(ui, style, field, preedit, shown, length, caret_offset, caret_x);
 
 	/* The text scrolls across just enough to keep the caret inside (a finger dragging a handle scrolls it itself); a block needs its own width at the right. */
 	width = rect->width - 2 * FIELD_SIDE;
@@ -337,7 +337,7 @@ kl_field(
 		block.y = rect->y + 8;
 		block.width = cell;
 		block.height = rect->height - 16;
-		if (field->length == 0 && placeholder != NULL)
+		if (field->length == 0 && preedit == NULL && placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + FIELD_SIDE, baseline, FIELD_TEXT, theme->accent, theme->panel);
 		else
 			keiui_caret_block_draw(style, &block, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, FIELD_TEXT, theme->accent, theme->panel);
@@ -511,17 +511,22 @@ field_caret_block(
 	struct kl_ui *ui,
 	const struct kl_style *style,
 	const struct kl_field *field,
+	const char *preedit,
 	const char *shown,
+	size_t length,
+	size_t caret_offset,
 	int caret_x)
 {
 	size_t next;
 	int kana;
 	int cell;
 
-	/* A field that takes no input method keeps its bar, as one with a selection does. */
+	/* A field that takes no input method keeps its bar. */
 	if (field->secret || field->plain)
 		return 0;
-	if (field->caret != field->anchor)
+
+	/* So does a selection, unless a text is composed (it takes the selection's place then). */
+	if (preedit == NULL && field->caret != field->anchor)
 		return 0;
 
 	/* Only kana input shows a block. */
@@ -529,12 +534,14 @@ field_caret_block(
 	if (!kana)
 		return 0;
 
-	/* At the end of the text, and in an empty field, one full-width character. */
-	if (field->caret >= field->length)
+	/* At the end of the text shown, and in an empty field, one full-width character. */
+	if (caret_offset >= length)
 		return (int)FIELD_TEXT;
 
-	/* Else the next character's width; one of none (a combining mark) keeps the bar. */
-	next = field_next(field, field->caret);
+	/* Else the next character's width in the text shown (with the composed one); one of none (a combining mark) keeps the bar. */
+	next = caret_offset + 1U;
+	while (next < length && ((unsigned char)shown[next] & 0xc0U) == 0x80U)
+		next++;
 	cell = kl_text_width(style->text, shown, next, FIELD_TEXT, 0) - caret_x;
 	if (cell < 1)
 		return 0;
