@@ -525,6 +525,12 @@ struct view_remote {
 	/* The frame's thread's: the pages it has shown, which the text session counts, and the number of the last text entry it ran or dropped. */
 	uint32_t documents;
 	uint64_t text_done;
+	/*
+	 * The frame's thread's: the page (its number among documents; 0: none yet) and the document's embed_generation that
+	 * frames_count was last counted of, so that the document is walked again only after its iframes may have changed.
+	 */
+	uint32_t counted_documents;
+	uint32_t counted_embeds;
 	/* The view's agent's holder's: the number of the last text entry it queued for the frame, and how many documents of another agent the iframe was given. */
 	uint64_t text_sent;
 	uint32_t moves;
@@ -748,8 +754,7 @@ static void remote_seen_give(struct view_remote *remote, struct page *page, int 
 static void remote_layers_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
-static int remote_count_frames(struct page *page);
-static int remote_count_document(struct dom_document *document);
+static void remote_note_frames(struct view_remote *remote);
 static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
 static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
@@ -3502,8 +3507,11 @@ child_post(
 	struct remote_up up;
 	int error;
 
-	/* The entry: the tape is the queue's from now on. */
+	/* Who hears the message finds the frames the sender's window has now, which its proxies tell. */
 	remote = context;
+	remote_note_frames(remote);
+
+	/* The entry: the tape is the queue's from now on. */
 	if (kind == BIND_REMOTE_WINDOW)
 		return child_post_window(remote, from, frame, tape, target_origin, origin);
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
@@ -7405,16 +7413,10 @@ remote_loaded_check(
 	struct view_remote *remote)
 {
 	struct remote_up up;
-	int count;
 	int waiting;
 
 	/* The frames' count its proxies tell. */
-	count = remote_count_frames(remote->own);
-	wb_mutex_lock(&remote->remotes->lock);
-
-	remote->frames_count = count;
-
-	wb_mutex_unlock(&remote->remotes->lock);
+	remote_note_frames(remote);
 
 	/* Once, after the load ran. */
 	if (remote->told || remote->own->load_pending)
@@ -7902,44 +7904,32 @@ remote_time(
 	return (double)((wb_os_monotonic_ns() - remote->epoch_ns) / 100000U) / 10.0;
 }
 
-/* Counts the iframes of a page's document (what window.length tells, near enough). */
-static int
-remote_count_frames(
-	struct page *page)
+/* Tells the frame's proxies how many frames its window has now (their window.length); on the frame's thread. */
+static void
+remote_note_frames(
+	struct view_remote *remote)
 {
-	/* The document's. */
-	if (page == NULL)
-		return 0;
-	return remote_count_document(page->document);
-}
-
-/* Counts the iframes of a document. */
-static int
-remote_count_document(
-	struct dom_document *document)
-{
-	struct dom_node *walk;
+	const struct dom_document *document;
 	int count;
-	int is_iframe;
 
-	/* Each iframe element. */
-	count = 0;
-	if (document == NULL)
-		return 0;
-	walk = document->node.first_child;
-	while (walk != NULL) {
-		if (walk->type == DOM_ELEMENT) {
-			is_iframe = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME);
-			if (is_iframe)
-				count++;
-		}
+	/* Nothing for a frame that shows no document. */
+	if (remote->own == NULL)
+		return;
 
-		/* Moves on to the next node of the document. */
-		walk = bind_following(walk, &document->node);
-	}
+	/* The count told stays while the page's iframes are the ones it was counted of: a message costs no walk then. */
+	document = remote->own->document;
+	if (remote->counted_documents == remote->documents && remote->counted_embeds == document->embed_generation)
+		return;
+	remote->counted_documents = remote->documents;
+	remote->counted_embeds = document->embed_generation;
 
-	/* Succeeded: reports how many iframes the document has. */
-	return count;
+	/* The count, which the proxies of the frame read under the frames' lock. */
+	count = (int)bind_window_frame_count(remote->own->window);
+	wb_mutex_lock(&remote->remotes->lock);
+
+	remote->frames_count = count;
+
+	wb_mutex_unlock(&remote->remotes->lock);
 }
 
 /* Lets go of a hold on a frame; the last frees it (its inbox, its scene, its lock). */

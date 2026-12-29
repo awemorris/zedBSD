@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds libbrowser for the Linux host (apps/browser/linux/Makefile) and runs
-# tests/browser-frame-title-host-test.c against it, from the top of the tree.
+# tests/browser-frame-title-host-test.c against it, from the top of the tree,
+# with a server on this machine at two origins for the page whose frame is of
+# another origin.
 # Last line: browser-frame-title-host-test: PASS or FAIL.
 #   sh tests/browser-frame-title-host-test.sh [BUILD_DIR]
 # LIB_DIR names another build of libbrowser to test (nothing is built then).
@@ -30,4 +32,23 @@ ${CC:-clang} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror ${TEST_CFLAGS
     userland/tests/browser-threads/threads-posix.c -lpthread \
     -L"$lib" -lbrowser -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$out/test" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
-timeout 300 "$out/test" "$out"
+/usr/bin/python3 -I - "$out" <<'PY'
+import http.server, subprocess, sys, threading
+
+work = sys.argv[1]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+	def __init__(self, *args, **named):
+		super().__init__(*args, directory=work, **named)
+
+	def log_message(self, *args):
+		pass
+
+# Two origins: the page's and its frame's.
+servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) for _ in range(2)]
+for server in servers:
+	threading.Thread(target=server.serve_forever, daemon=True).start()
+urls = ['http://127.0.0.1:%d' % server.server_port for server in servers]
+
+sys.exit(subprocess.run([work + '/test', work] + urls, timeout=300).returncode)
+PY
