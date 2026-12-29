@@ -1845,6 +1845,10 @@ int page_deferred_waiting(struct page *page, struct bind_window *window);
 int page_frame_stop(struct page *page, const struct bind_window *window);
 /* Stops pending child frame fetches of a window's document without firing their load events (frame-load.c). */
 void page_frames_stop(struct page *page, struct bind_window *window);
+/* Queues a javascript: URL task on an iframe whose src attribute was set (frame-load.c). */
+int page_frame_script(void *context, struct dom_element *element, struct vm_string *old_value);
+/* Replaces a framed window's document with the HTML string a javascript: URL returned (frame-load.c). */
+int page_frame_made(void *context, struct bind_window *window, const uint16_t *units, size_t length);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */

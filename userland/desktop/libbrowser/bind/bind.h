@@ -1061,6 +1061,10 @@ struct bind_host {
 	int (*document_stream_end)(void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
 	int (*stop_parser)(void *context, struct bind_window *window);
+	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
+	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
+	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */
+	int (*frame_made)(void *context, struct bind_window *window, const uint16_t *units, size_t length);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */

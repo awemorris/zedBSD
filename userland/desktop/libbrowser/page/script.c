@@ -2101,6 +2101,8 @@ page_start_scripts(
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
+	host.frame_script = page_frame_script;
+	host.frame_made = page_frame_made;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
