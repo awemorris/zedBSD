@@ -8054,6 +8054,7 @@ cascade_compute(
 		style->list_style_inside = parent->list_style_inside;
 		style->list_style_image = parent->list_style_image;
 		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_image_set = parent->list_style_image_set;
 		style->list_style_density = parent->list_style_density;
 		if ((parent->flex_keywords & 0x4000000u) != 0U) {
 			style->justify_items = parent->justify_items;
@@ -25701,14 +25702,24 @@ cascade_apply(
 	case CSS_PROP_LIST_STYLE_IMAGE:
 		style->list_style_image = NULL;
 		style->list_style_gradient = NULL;
+		style->list_style_image_set = NULL;
 		style->list_style_density = 1.0f;
 		if (value->kind == CSS_VALUE_URL) {
 			style->list_style_image = value->url;
 			if (value->number > 0.0f)
 				style->list_style_density = value->number;
-		}
-		if (value->kind == CSS_VALUE_GRADIENT)
+		} else if (value->kind == CSS_VALUE_IMAGE_SET && value->image_set != NULL) {
+			style->list_style_image_set = cascade_image_set(engine, value->image_set, style->font_size);
+			if (style->list_style_image_set != NULL) {
+				cascade_image_set_select(engine,
+							 style->list_style_image_set,
+							 &style->list_style_image,
+							 &style->list_style_gradient,
+							 &style->list_style_density);
+			}
+		} else if (value->kind == CSS_VALUE_GRADIENT) {
 			style->list_style_gradient = cascade_gradient(engine, value->gradient, style->font_size);
+		}
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = value->keyword;
@@ -27053,6 +27064,7 @@ cascade_inherit(
 	case CSS_PROP_LIST_STYLE_IMAGE:
 		style->list_style_image = parent->list_style_image;
 		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_image_set = parent->list_style_image_set;
 		style->list_style_density = parent->list_style_density;
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
@@ -34613,11 +34625,13 @@ cascade_gradients_color(
 	int slot;
 	int wants;
 
-	/* The background's first layer and the mask. */
+	/* The background's first layer, the mask, and the list marker image. */
 	style->background_gradient = cascade_gradient_color(engine, style->background_gradient, style->color);
 	style->background_image_set = cascade_image_set_color(engine, style->background_image_set, style->color);
 	style->mask_gradient = cascade_gradient_color(engine, style->mask_gradient, style->color);
 	style->mask_image_set = cascade_image_set_color(engine, style->mask_image_set, style->color);
+	style->list_style_gradient = cascade_gradient_color(engine, style->list_style_gradient, style->color);
+	style->list_style_image_set = cascade_image_set_color(engine, style->list_style_image_set, style->color);
 
 	/* The background's other layers (slot 0 is the first layer, which comes out the same copy). */
 	if (style->background_more != NULL) {

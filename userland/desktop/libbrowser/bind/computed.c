@@ -5588,8 +5588,10 @@ computed_write_keyword(
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
-		/* A gradient, the URL in quotes, or none. */
-		if (style->list_style_gradient != NULL)
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (style->list_style_image_set != NULL)
+			error = computed_write_image_set(style->list_style_image_set, out);
+		else if (style->list_style_gradient != NULL)
 			error = computed_gradient(style->list_style_gradient, out);
 		else if (style->list_style_image != NULL)
 			error = computed_write_url(style->list_style_image, out);

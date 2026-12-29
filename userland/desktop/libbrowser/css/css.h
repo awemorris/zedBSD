@@ -2479,6 +2479,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
