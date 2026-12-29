@@ -690,6 +690,68 @@ bind_csp_style_attribute(
 }
 
 /*
+ * Asks the policies of a window whether a connected <style> element may apply
+ * its inline text as a style sheet.
+ *
+ * The text is the element's child text content, which a hash source may name.
+ * A report-only policy admits it and only tells of it.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_style_element(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *admitted)
+{
+	static const uint16_t empty_text[1] = { 0U };
+	struct bind_csp_request request;
+	struct wb_units units;
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	int error;
+
+	/* Without a live window under a policy, nothing refuses. */
+	*admitted = 1;
+	if (window == NULL || window->detached || window->csp_count == 0)
+		return 0;
+
+	/* Collects the element's direct text children, whose hash a policy may match. */
+	wb_units_init(&units);
+	error = bind_child_text_content(&element->node, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Roots the element across nonce reading and violation event allocation. */
+	heap = element->node.document->heap;
+	root = &element->node.cell;
+	error = vm_heap_add_root(heap, &root);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Asks the policies, which tell of a violation with the style element as its target. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_STYLE_ELEM;
+	request.text = units.length != 0U ? units.data : empty_text;
+	request.text_length = units.length;
+	request.element = element;
+	error = bind_csp_check(window, &request, admitted, NULL);
+	vm_heap_remove_root(heap, &root);
+	wb_units_release(&units);
+	if (error != 0) {
+		*admitted = 0;
+		return error;
+	}
+
+	/* Succeeded: the answer is in admitted. */
+	return 0;
+}
+
+/*
  * Asks the policy about the style attributes of an element tree made without a
  * parser that asks them: the node, then every node after it to the end of its
  * tree, and the shadow trees and template contents of the elements on the way.

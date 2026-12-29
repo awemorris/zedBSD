@@ -600,6 +600,10 @@ sheets_walk(
 		if (!css)
 			return 0;
 
+		/* A style element refused by Content-Security-Policy gives no rules and fetches no @import. */
+		if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+			return 0;
+
 		/* Its sheet. */
 		error = sheets_add_style(gathering, element, 0);
 		return error;
@@ -760,6 +764,8 @@ sheets_add_style(
 	error = sheets_style_entry(page, element, &entry);
 	if (error != 0)
 		return error;
+	if (entry == NULL)
+		return 0;
 
 	/* The element's media list. */
 	error = sheets_element_media(page->css, element, chain);
@@ -877,6 +883,12 @@ sheets_style_entry(
 	size_t index;
 	int differs;
 	int error;
+
+	/* A style element refused by Content-Security-Policy yields an empty entry without parsing its text. */
+	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U) {
+		*found = NULL;
+		return 0;
+	}
 
 	/* The base URL the element's URLs belong to (NULL for a frame's document, or when it is not noted: they stand as written). */
 	style_base = page_base_of(page, element);
@@ -2954,42 +2966,94 @@ sheets_is_style_element(
 }
 
 /*
- * Queues a load event for a connected <style> element whose children changed
- * or which was just inserted (HTML update a style block).  Sheets with @import
- * wait for sheets_put_style so load/error fires once their imports settle.
+ * Updates a connected <style> element's block: judges it against the owning
+ * window's Content-Security-Policy (style-src-elem), sets or clears
+ * DOM_NODE_STYLE_REFUSED, and queues its load or error event.  Admitted sheets
+ * with @import wait for sheets_put_style so load/error fires once their imports
+ * settle; refused sheets queue error immediately and fetch no imports.
  */
 int
 page_sheets_style_changed(
 	struct page *page,
 	struct dom_element *element)
 {
+	struct bind_window *window;
 	struct page_link_event event;
+	int admitted;
+	int connected;
 	int error;
 
+	/* Only a connected HTML or SVG <style> element with a CSS type updates a style block. */
 	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
 		return 0;
 	if (!bind_style_type_css(element))
 		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Evaluates inline style policy against the owning document's live window. */
+	window = element->node.document->view;
+	admitted = 1;
+	if (window != NULL && !window->detached && window->csp_count != 0U) {
+		error = bind_csp_style_element(window, element, &admitted);
+		if (error != 0) {
+			element->node.flags |= DOM_NODE_STYLE_REFUSED;
+			element->style_sheet = NULL;
+			return error;
+		}
+	}
+
+	/* A refused style element drops any previous CSSOM sheet, marks itself refused, and queues an error event. */
+	if (!admitted) {
+		element->node.flags |= DOM_NODE_STYLE_REFUSED;
+		element->style_sheet = NULL;
+		memset(&event, 0, sizeof(event));
+		event.element = element;
+		event.failed = 1;
+		element->node.flags |= DOM_NODE_LINK_LOADED;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the style element was refused and its error event queued. */
+		return 0;
+	}
+
+	/* Clears any prior refusal now that the updated style block was admitted. */
+	element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_REFUSED;
 	if (sheets_style_has_import(element)) {
 		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 		return 0;
 	}
+
+	/* Queues a load event for the admitted inline style sheet. */
+	memset(&event, 0, sizeof(event));
 	event.element = element;
 	event.failed = 0;
 	element->node.flags |= DOM_NODE_LINK_LOADED;
 	error = wb_vector_push(&page->link_events, &event);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was admitted and its load event queued. */
+	return 0;
 }
 
-/* Queues load events for connected <style> elements in a newly inserted subtree. */
+/*
+ * Updates connected <style> elements in a newly inserted subtree, including
+ * any shadow trees attached to elements in that subtree.
+ */
 int
 page_sheets_style_inserted(
 	struct page *page,
 	struct dom_node *root)
 {
 	struct dom_node *node;
+	struct dom_element *element;
 	int error;
 
+	/* Walks the subtree, skipping inert template contents and descending into attached shadow roots. */
 	if (page == NULL || root == NULL)
 		return 0;
 	node = root;
@@ -2999,6 +3063,14 @@ page_sheets_style_inserted(
 			if (error != 0)
 				return error;
 		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = page_sheets_style_inserted(page, element->shadow_root);
+				if (error != 0)
+					return error;
+			}
+		}
 		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
 			node = node->first_child;
 			continue;
@@ -3007,6 +3079,31 @@ page_sheets_style_inserted(
 			node = node->parent;
 		node = node == root ? NULL : node->next;
 	}
+
+	/* Succeeded: every style element in the subtree was updated. */
+	return 0;
+}
+
+/*
+ * Parser hook called when an HTML or SVG <style> element closes in a live document.
+ */
+int
+page_style_parsed(
+	void *context,
+	struct dom_element *style)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page that owns the parsed document. */
+	if (context == NULL || style == NULL)
+		return 0;
+	page = page_of_document(context, style->node.document);
+	error = page_sheets_style_changed(page, style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parsed style element was judged once. */
 	return 0;
 }
 
@@ -3061,6 +3158,11 @@ page_sheets_fire_links(
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
 		if (target_window == NULL || target_window->detached)
+			continue;
+
+		/* Delivers any queued CSP violation events before the element's load or error event. */
+		error = bind_run_violations(target_window);
+		if (error != 0 || target_window->detached)
 			continue;
 		error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
 		if (error == 0)
@@ -3127,7 +3229,8 @@ sheets_frame_style(
 
 	/* Most style elements import nothing: the frame's window keeps their sheets. */
 	*found = NULL;
-	if (!sheets_is_style_element(&element->node) || !bind_style_type_css(element) || !sheets_style_has_import(element))
+	if (!sheets_is_style_element(&element->node) || (element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U ||
+	    !bind_style_type_css(element) || !sheets_style_has_import(element))
 		return 0;
 
 	/* The entry of its text, as the CSSOM left it. */
@@ -3161,6 +3264,8 @@ sheets_frame_add_style(
 	int error;
 
 	/* The element's sheet and media list, then the sheet after its imports. */
+	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+		return ENOENT;
 	error = sheets_frame_style(page, element, base, &entry);
 	if (error == 0 && entry == NULL)
 		return ENOENT;

@@ -1805,8 +1805,12 @@ style_context_element(
 	if (!gathering->take)
 		return 0;
 
-	/* A style element contributes an author sheet only when its type is CSS. */
+	/* A style element contributes an author sheet only when its type is CSS and policy admitted it. */
 	if (style) {
+		/* A refused style element contributes no sheet and triggers no @import fetches. */
+		if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+			return 0;
+
 		/* Another type contributes nothing. */
 		css = bind_style_type_css(element);
 		if (!css)

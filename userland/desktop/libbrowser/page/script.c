@@ -443,6 +443,7 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
+static int script_style_changed(void *context, struct dom_element *element);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
@@ -2051,6 +2052,7 @@ page_start_scripts(
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
 	host.node_removed = script_node_removed;
+	host.style_changed = script_style_changed;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;
 	host.request = script_request;
@@ -5283,9 +5285,28 @@ script_node_removed(
 	page = (struct page *)context;
 	if (page == NULL || node == NULL)
 		return;
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT && dom_is_connected(node))
-		(void)page_sheets_style_changed(page, (struct dom_element *)node->parent);
 	page_focus_node_removed(page, node);
+}
+
+/* Updates a connected <style> element after its children, text, or type changed. */
+static int
+script_style_changed(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+	page = page_of_document(context, element->node.document);
+	error = page_sheets_style_changed(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was re-evaluated. */
+	return 0;
 }
 
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
@@ -5347,12 +5368,7 @@ script_node_inserted(
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
-	/* A node inserted into a script element prepares that script first: its children changed. */
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT) {
-		error = page_sheets_style_changed(page, (struct dom_element *)node->parent);
-		if (error != 0)
-			return error;
-	}
+	/* Any <style> elements inside the newly inserted subtree update their style blocks. */
 	error = page_sheets_style_inserted(page, node);
 	if (error != 0)
 		return error;
@@ -5452,6 +5468,7 @@ script_document_stream_start(
 	/* Its scripts and images go as the page's own parser's do. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 
 	/* Opened while the window's load is being dispatched, the end of its input fires no load of its own. */
 	page->stream_in_load = !page->window->load_ended && strcmp(page->window->ready_state, "complete") == 0;

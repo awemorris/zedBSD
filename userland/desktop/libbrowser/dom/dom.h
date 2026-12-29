@@ -46,6 +46,9 @@ struct paint_list;
 /* A script of a frame's parser waited for the sheet the element names, whose media held then: it waits on, whatever they do later. */
 #define DOM_NODE_SHEET_AWAITED 0x400000U
 
+/* A style element whose inline sheet was refused by its document's Content-Security-Policy (cleared when re-admitted or removed from the document). */
+#define DOM_NODE_STYLE_REFUSED 0x800000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 

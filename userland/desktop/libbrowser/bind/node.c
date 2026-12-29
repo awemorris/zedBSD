@@ -558,7 +558,54 @@ bind_remove_node(
 	if (status != 0)
 		return status;
 
+	/* Updates a connected parent <style> element after its child has been unlinked. */
+	status = bind_notify_style_parent(parent);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the node is out and its removal recorded. */
+	return 0;
+}
+
+/*
+ * Notifies the host once when a connected HTML or SVG <style> element's children
+ * or text content have finished changing.
+ */
+int
+bind_notify_style_parent(
+	struct dom_node *parent)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+	int is_style;
+	int connected;
+	int status;
+
+	/* Only a connected HTML or SVG <style> element updates a style block. */
+	if (parent == NULL || parent->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)parent;
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return 0;
+	connected = dom_is_connected(parent);
+	if (!connected)
+		return 0;
+
+	/* Dispatches to the owning document's live window host. */
+	window = parent->document->view;
+	if (window == NULL || window->detached || window->host.style_changed == NULL)
+		return 0;
+	status = window->host.style_changed(window->host.context, element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the style element's block was updated. */
 	return 0;
 }
 
@@ -761,6 +808,10 @@ bind_replace_all(
 	/* The host hears of the new nodes (and runs inserted scripts) before the parent's record, as replace all does. */
 	finish = bind_insert_finish(window, &added);
 
+	/* Updates a connected parent <style> element once for the whole replacement. */
+	if (finish == 0)
+		finish = bind_notify_style_parent(parent);
+
 	/* One record for the whole change; an empty parent made empty has none.  The record is made even when the host failed. */
 	if (added.count != 0 || removed.count != 0) {
 		status = bind_environment_children_mutation(window, parent, added.nodes, added.count, removed.nodes, removed.count, NULL, NULL);
@@ -843,6 +894,8 @@ bind_replace_child(
 	if (status != 0)
 		goto cleanup;
 	status = bind_insert_finish(window, &added);
+	if (status == 0)
+		status = bind_notify_style_parent(parent);
 
 cleanup:
 	/* The nodes are held until the record owns them. */
@@ -927,6 +980,9 @@ bind_insert(
 		status = node_notify_owned_script(node);
 		if (status != 0)
 			return status;
+		status = bind_notify_style_parent(parent);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: the node is in the parent. */
 		return 0;
@@ -938,6 +994,8 @@ bind_insert(
 		status = bind_environment_children_mutation(window, parent, inserted.nodes, inserted.count, NULL, 0, previous, reference);
 		if (status == 0)
 			status = bind_insert_finish(window, &inserted);
+		if (status == 0)
+			status = bind_notify_style_parent(parent);
 	}
 	bind_node_snapshot_release(&inserted);
 	if (status != 0)

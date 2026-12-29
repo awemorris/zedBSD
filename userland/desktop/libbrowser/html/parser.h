@@ -156,6 +156,9 @@ struct html_parser {
 	/* What reads the pragma of a meta element when it is inserted (NULL: nothing). */
 	html_meta_hook meta_hook;
 	void *meta_context;
+	/* What updates a style element's block when it is closed (NULL: nothing). */
+	html_style_hook style_hook;
+	void *style_context;
 	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
 	uint32_t script_line;
 	uint32_t script_column;

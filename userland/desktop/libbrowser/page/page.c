@@ -1764,6 +1764,7 @@ page_parse_start(
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -2615,6 +2616,7 @@ page_xml_scripts_run(
 	size_t total;
 	int eligible;
 	int meta;
+	int style;
 	int module;
 	int classic;
 	int source;
@@ -2692,6 +2694,15 @@ page_xml_scripts_run(
 			(*entry)->flags |= DOM_NODE_META_PENDING;
 			continue;
 		}
+
+		/* A style element awaits its turn in document order so prior meta policies apply to it. */
+		style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+		    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+		    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+		if (style) {
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			continue;
+		}
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2716,6 +2727,9 @@ page_xml_scripts_run(
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
 			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+			    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+			    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
 			eligible = page_xhtml_eligible(*entry, document);
 			if (!eligible) {
 				/*
@@ -2727,6 +2741,8 @@ page_xml_scripts_run(
 					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 					continue;
 				}
+				if (style)
+					continue;
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2755,6 +2771,16 @@ page_xml_scripts_run(
 				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
 				if (!governed && document->style_admitted != NULL) {
 					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
+				continue;
+			}
+
+			/* A style element updates its style block in document order, under the policies in force at its place. */
+			if (style) {
+				if (window->host.context != NULL) {
+					error = page_sheets_style_changed(page_of_document(window->host.context, document), (struct dom_element *)*entry);
 					if (error != 0)
 						break;
 				}
@@ -12280,7 +12306,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
@@ -12608,6 +12634,8 @@ page_xhtml_eligible(
 	same = vm_string_equal_ascii(element->local_name, "script");
 	if (!same && html)
 		same = vm_string_equal_ascii(element->local_name, "meta");
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)
 		return 0;
 

@@ -1004,6 +1004,7 @@ struct bind_host {
 	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
 	void (*node_removed)(void *context, struct dom_node *node);
+	int (*style_changed)(void *context, struct dom_element *element);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -1477,8 +1478,9 @@ int bind_csp_take(struct bind_window *to, const char *carried);
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
-/* A document's style_admitted hook, and the asking of a tree that was made without a parser that asks. */
+/* A document's style_admitted hook, style element check, and the asking of a tree that was made without a parser that asks. */
 int bind_csp_style_attribute(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+int bind_csp_style_element(struct bind_window *window, struct dom_element *element, int *admitted);
 int bind_csp_styles_made(struct dom_node *node);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
@@ -1783,6 +1785,7 @@ void *bind_element_runner(const struct dom_element *element);
 /* The timers (timer.c). */
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
+int bind_run_violations(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
 

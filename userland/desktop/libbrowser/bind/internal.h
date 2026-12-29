@@ -2129,6 +2129,7 @@ int bind_insert_nodes(struct bind_window *window, struct dom_node *parent, struc
 int bind_insert_finish(struct bind_window *window, const struct bind_node_snapshot *inserted);
 int bind_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_replace_child(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
+int bind_notify_style_parent(struct dom_node *parent);
 
 /*
  * The nodes of the arguments of append, prepend and replaceChildren, converted to one node: a node as it is, any other value

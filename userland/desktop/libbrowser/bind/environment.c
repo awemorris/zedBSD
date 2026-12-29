@@ -1456,6 +1456,14 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* A style element whose type attribute changed re-evaluates its style block. */
+	if (window != NULL && ns == DOM_NS_NONE && element->tag == DOM_TAG_STYLE &&
+	    vm_string_equal_ascii(name, "type")) {
+		status = bind_notify_style_parent(&element->node);
+		if (status != 0)
+			return status;
+	}
+
 	/* A script element whose src is set is prepared, through the insertion hook; one in a document without a window is only marked started, by the window the document is of. */
 	if (toggle_window != NULL && ns == DOM_NS_NONE &&
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SCRIPT &&

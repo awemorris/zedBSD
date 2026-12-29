@@ -37,6 +37,7 @@ static struct dom_node *parser_insertion_parent(struct html_parser *p, struct do
 static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
+static void parser_style_closed(struct html_parser *p, struct dom_element *element);
 static void parser_clear_open(struct html_parser *p);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
@@ -281,6 +282,20 @@ html_parser_set_meta_hook(
 	/* The hook and what it is given. */
 	p->meta_hook = hook;
 	p->meta_context = context;
+}
+
+/*
+ * Sets what updates each style element when the parser closes it.
+ */
+void
+html_parser_set_style_hook(
+	struct html_parser *p,
+	html_style_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->style_hook = hook;
+	p->style_context = context;
 }
 
 /*
@@ -1041,6 +1056,9 @@ tb_pop(
 	assert(p->open_tags[current->tag] > 0U);
 	p->open_tags[current->tag]--;
 	wb_vector_pop(&p->open);
+
+	/* Notifies the host once a document-level style element closes with its text complete. */
+	parser_style_closed(p, current);
 }
 
 /*
@@ -2492,6 +2510,12 @@ void
 tb_stop(
 	struct html_parser *p)
 {
+	/* Closes remaining open elements on normal end-of-file so unclosed SVG style elements are judged once. */
+	if (!p->aborted && !p->failed) {
+		while (p->open.count > 0 && !p->aborted && !p->failed)
+			tb_pop(p);
+	}
+
 	/* Pops everything and stops. */
 	parser_clear_open(p);
 	p->stopped = 1;
@@ -2952,6 +2976,41 @@ parser_template_contents(
 
 	/* Anything else takes the node itself. */
 	return parent;
+}
+
+/* Notifies the host when a document-level HTML or SVG <style> element closes in the tree. */
+static void
+parser_style_closed(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int connected;
+	int error;
+
+	/* Only whole-document parses of untrusted markup notify on <style> close. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+
+	/* Checks whether the closed element is an HTML or exact-case SVG <style>. */
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return;
+
+	/* Skips elements inside templates or detached by an earlier script. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Runs the host's style-block update hook (never runs script). */
+	error = p->style_hook(p->style_context, element);
+	if (error != 0)
+		parser_nomem(p);
 }
 
 /* Empties the stack of open elements and zeroes its per-tag counts. */
