@@ -19,6 +19,9 @@
  * non-lattice candidate through the lattice.  Without an open table, every
  * split and candidate list goes through the dictionaries alone.
  *
+ * For an everyday word the dictionary's first candidate goes before the
+ * table's, unless the word before a particle decided the table's candidate.
+ *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
  */
@@ -62,6 +65,7 @@ static bool convert_alone_fits(const struct ja_convert *convert, const struct ja
 static size_t convert_recall_end(const struct ja_core *core, const struct ja_text *text, const struct ja_convert_walk *walk, const char *clause);
 static uint32_t convert_span_right(const struct ja_span *spans, size_t count, size_t index);
 static bool convert_is_kana_copy(const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t length);
+static bool convert_across_wins(const struct ja_text *text, const struct ja_segment *segment, const char *dictionary);
 static size_t convert_build_katakana(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
 static size_t convert_build_half(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
 static size_t convert_collect_tails(const struct ja_text *text, size_t start, size_t end, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], size_t lengths[CONVERT_TAILS_MAX]);
@@ -530,6 +534,7 @@ ja_convert_candidates(
 	size_t i;
 	uint32_t alone_attached_class;
 	bool promote_dict;
+	bool across_wins;
 	bool alone_fits;
 	bool kana_copy;
 	bool is_tail;
@@ -693,12 +698,17 @@ ja_convert_candidates(
 	work->end = segment->end;
 	ja_segment_candidates(&dict_lexicon, text, work);
 
-	/* Decides whether the dictionary's first candidate belongs at the front. */
+	/*
+	 * Decides whether the dictionary's first candidate belongs at the front.
+	 * An everyday word of the dictionary goes first unless the table's
+	 * candidate 0 was decided by the word before a particle.
+	 */
 	promote_dict = false;
 	if (work->candidate_count != 0U) {
 		if (source == JA_SPAN_EVERYDAY &&
 		    (segment->candidate_count == 0U || !segment->words[0].user_choice)) {
-			promote_dict = true;
+			across_wins = convert_across_wins(text, segment, work->candidates[0]);
+			promote_dict = !across_wins;
 		} else if (segment->candidate_count == 0U || !segment->words[0].content_known) {
 			candidate = work->candidates[0];
 			candidate_length = strlen(candidate);
@@ -2148,6 +2158,48 @@ convert_span_right(
 
 	/* Otherwise leaves the right-side word undecided. */
 	return UINT32_MAX;
+}
+
+/*
+ * Tells whether candidate 0, decided by the word before a particle, stays
+ * ahead of the dictionary's writing: not when that writing is the reading
+ * copied in kana or begins as candidate 0 does up to the word so decided.
+ */
+static bool
+convert_across_wins(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const char *dictionary)
+{
+	size_t across;
+	size_t length;
+	bool kana_copy;
+	int differs;
+
+	/* Nothing to keep, or nothing decided by the word before a particle. */
+	if (segment->candidate_count == 0U)
+		return false;
+
+	across = segment->words[0].across_bytes;
+	if (across == 0U)
+		return false;
+
+	/* A word written in kana stays written so. */
+	length = strlen(dictionary);
+	kana_copy = convert_is_kana_copy(text, segment->start, segment->end, dictionary, length);
+	if (kana_copy)
+		return false;
+
+	/* A shorter writing cannot begin as candidate 0 does up to there. */
+	if (length < across)
+		return true;
+
+	differs = memcmp(dictionary, segment->candidates[0], across);
+	if (differs == 0)
+		return false;
+
+	/* Succeeded: the dictionary's word differs where the word before decided. */
+	return true;
 }
 
 /*

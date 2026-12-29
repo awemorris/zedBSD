@@ -290,6 +290,9 @@ struct ja_candidate_words {
 	/* The candidate without the attached words at its end, in bytes. */
 	uint8_t content_bytes;
 
+	/* From the candidate's start to the end of the last word that is not attached and was priced after the word before a particle, in bytes; 0 when none. */
+	uint8_t across_bytes;
+
 	/* The characters of the reading which that part has. */
 	uint8_t content_units;
 

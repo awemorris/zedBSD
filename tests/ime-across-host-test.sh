@@ -29,6 +29,7 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-poin
 grep -v -e '^particle' -e '^across' tests/ime-across-model.txt > "$WORK/v1.txt"
 /usr/bin/python3 -I "$D/dict/ja-model.py" "$WORK/v1.txt" "$WORK/v1.model"
 printf ';; okuri-ari entries.\n;; okuri-nasi entries.\n\343\201\265\343\201\217 /\345\211\257/\347\246\217/\n' > "$WORK/dict.skk"
+printf ';; okuri-ari entries.\n;; okuri-nasi entries.\n\343\201\202\343\202\213 /\343\201\202\343\202\213/\n\343\201\213\343\201\221\343\202\213 /\351\247\206\343\201\221\343\202\213/\n\343\201\215\343\202\213 /\345\210\207\343\202\213/\347\235\200\343\202\213/\n\343\201\215\343\202\213\343\201\253 /\347\235\200\343\202\213\350\215\267/\n\343\201\227\343\202\213 /\346\261\201/\n' > "$WORK/supplement.skk"
 
 $CC -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $SAN \
 	-Iapps/keiland/include \
