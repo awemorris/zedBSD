@@ -39,6 +39,7 @@ own path, not the current directory).
 | `ssh/id_ed25519` | you, or the settings tab's Make Key | the default private key |
 | `ssh/known_hosts` | mikuterm | the host keys you accepted |
 | `rdp/hosts` | you | RDP hosts (optional) |
+| `rdp/known_hosts` | mikuterm | the RDP server certificates you accepted |
 | `fonts/` | you | your fonts, found before `share/fonts/` |
 | `share/fonts/`, `share/licenses/` | the ZIP | the fonts (`keiland-mono.ttf`, `keiland-fallback.ttf`, `keiland-fallback-mono.ttf`, and others) and their licences |
 
@@ -321,6 +322,19 @@ A connection that ends normally closes its tab. One that fails shows why and
   only. `UserKnownHostsFile /dev/null` reads and keeps nothing.
 - A changed key is never replaced from the tab: delete the line the warning
   names (the settings tab's Keys pane can remove it).
+
+RDP connections check the server's TLS certificate before recalling or asking
+for a password, and keep accepted self-signed or private certificates in
+`rdp/known_hosts` (one `host:port sha256:<64 hex digits>` line per server, with
+IPv6 addresses in brackets as `[address]:port`). Certificates trusted by the
+system's authorities are accepted without prompting; otherwise an unknown
+certificate shows its SHA-256 fingerprint and asks `yes`, `no`, or the
+fingerprint (ignoring spaces and case) before saving it, while a changed
+certificate warns with the offending line number and refuses the connection
+until you remove that line from `rdp/known_hosts`. If `rdp/known_hosts` exists
+but cannot be read, mikuterm refuses to connect; if it cannot be written after
+you accept a new certificate, mikuterm warns and trusts it for that connection
+only.
 
 ## The settings tab
 

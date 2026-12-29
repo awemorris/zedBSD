@@ -11,6 +11,7 @@
 
 #include "rdp-internal.h"
 
+#include <crypto/crypto.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,11 +51,16 @@ struct rdp_client {
 	struct rdp_avc_quant chroma_quants[RDP_MAX_AVC_RECTS];
 	struct rdp_buf frame_copy;
 	size_t chroma_off;
+	int refused;
+	uint32_t refusal_code;
+	int credentials_sent;
 };
 
 static int send_raw(struct rdp_client *c, const struct rdp_buf *buf);
 static int send_mcs_dt(struct rdp_client *c, const struct rdp_buf *mcs);
 static int send_io_data(struct rdp_client *c, const struct rdp_buf *sec_pdu);
+static int send_info_packet(struct rdp_client *c);
+static int handle_error_info(struct rdp_client *c, const uint8_t *body, size_t body_len);
 static int send_dynvc_chunk_cb(void *ctx, const uint8_t *chunk, size_t len);
 static int send_dynvc_msg(struct rdp_client *c, uint32_t chan_id, const struct rdp_buf *payload);
 static int copy_str(char *dst, size_t dst_sz, const char *src);
@@ -110,6 +116,7 @@ rdp_client_destroy(
 	rdp_dynvc_stream_reset(&client->gfx_stream);
 	rdp_dynvc_stream_reset(&client->disp_stream);
 	rdp_buf_free(&client->frame_copy);
+	OPENSSL_cleanse(client->pass_buf, sizeof(client->pass_buf));
 	free(client);
 }
 
@@ -129,6 +136,8 @@ rdp_client_connect(
 		return RDP_ERR_INVAL;
 	if (client->state != RDP_CLI_INIT)
 		return RDP_ERR_STATE;
+	if (cfg->width > RDP_MAX_DIMENSION || cfg->height > RDP_MAX_DIMENSION)
+		return RDP_ERR_INVAL;
 
 	/* Stores connection configuration strings locally. */
 	copy_str(client->domain_buf, sizeof(client->domain_buf), cfg->domain);
@@ -263,6 +272,43 @@ rdp_client_is_connected(
 	if (client->state == RDP_CLI_CONNECTED)
 		return 1;
 	return 0;
+}
+
+/*
+ * Returns nonzero when the server turned the connection request down.
+ *
+ * *code takes the failure code of the server's negotiation answer, or 0 when
+ * it answered without one or chose a protocol other than TLS.
+ */
+int
+rdp_client_refusal(
+	const struct rdp_client *client,
+	uint32_t *code)
+{
+	/* Nothing was refused unless the answer said so. */
+	if (client == NULL || client->refused == 0)
+		return 0;
+
+	if (code != NULL)
+		*code = client->refusal_code;
+
+	/* Succeeded: the server refused. */
+	return 1;
+}
+
+/*
+ * Returns nonzero once the user's name and password were handed to
+ * send_bytes.
+ */
+int
+rdp_client_credentials_sent(
+	const struct rdp_client *client)
+{
+	if (client == NULL)
+		return 0;
+
+	/* Succeeded. */
+	return client->credentials_sent;
 }
 
 /*
@@ -457,8 +503,11 @@ rdp_client_request_resize(
 	uint32_t height)
 {
 	struct rdp_buf disp;
+	int valid;
 	int error;
-	if (client == NULL || width == 0U || height == 0U)
+
+	valid = rdp_dimensions_valid(width, height);
+	if (client == NULL || valid == 0)
 		return RDP_ERR_INVAL;
 	if (client->state != RDP_CLI_CONNECTED || client->has_disp_dynvc == 0)
 		return RDP_ERR_STATE;
@@ -527,6 +576,87 @@ send_io_data(
 	error = send_mcs_dt(c, &mcs);
 	rdp_buf_free(&mcs);
 	return error;
+}
+
+/*
+ * Sends the Client Info PDU, which carries the user's name and password.
+ *
+ * Every buffer the password passes through is sized at once and erased, and
+ * the client's own copy is erased once the packet is out.
+ */
+static int
+send_info_packet(
+	struct rdp_client *c)
+{
+	struct rdp_buf info;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	rdp_buf_init(&info);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+
+	/* Takes all three buffers in full, so none grows with the password in it. */
+	error = rdp_buf_reserve(&info, RDP_INFO_ROOM);
+	if (error == RDP_OK)
+		error = rdp_buf_reserve(&mcs, RDP_INFO_ROOM);
+	if (error == RDP_OK)
+		error = rdp_buf_reserve(&tpkt, RDP_INFO_ROOM);
+
+	/* Wraps the info packet in MCS and X.224 and hands it to the transport. */
+	if (error == RDP_OK)
+		error = rdp_sec_encode_info_pkt(&info, &c->cfg);
+	if (error == RDP_OK)
+		error = rdp_mcs_encode_send_data_req(&mcs, c->user_id, c->io_channel, info.data, info.len);
+	if (error == RDP_OK)
+		error = rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len);
+	if (error == RDP_OK) {
+		c->state = RDP_CLI_WAIT_LICENSE;
+		c->credentials_sent = 1;
+		error = send_raw(c, &tpkt);
+		OPENSSL_cleanse(c->pass_buf, sizeof(c->pass_buf));
+	}
+
+	rdp_buf_wipe(&info);
+	rdp_buf_wipe(&mcs);
+	rdp_buf_wipe(&tpkt);
+	return error;
+}
+
+/*
+ * Ends the session for a Set Error Info PDU that reports an error.
+ */
+static int
+handle_error_info(
+	struct rdp_client *c,
+	const uint8_t *body,
+	size_t body_len)
+{
+	struct rdp_reader r;
+	uint32_t err_info;
+	int error;
+
+	/* The body is the 32-bit error number. */
+	if (body_len < 4U)
+		return RDP_ERR_PROTO;
+
+	err_info = 0U;
+	rdp_reader_init(&r, body, body_len);
+	error = rdp_read_u32_le(&r, &err_info);
+	if (error != RDP_OK)
+		return error;
+
+	/* Zero reports no error: the session goes on. */
+	if (err_info == 0U)
+		return RDP_OK;
+
+	c->state = RDP_CLI_DISCONNECTED;
+	if (c->cb.on_disconnect != NULL)
+		c->cb.on_disconnect(c->user, err_info);
+
+	/* Succeeded. */
+	return RDP_OK;
 }
 
 /* Chunk callback sending one static virtual channel fragment on drdynvc. */
@@ -604,13 +734,24 @@ handle_tpkt_packet(
 	const uint8_t *dt_pay;
 	size_t dt_len;
 	int error;
+	if (c->state == RDP_CLI_DISCONNECTED)
+		return RDP_ERR_STATE;
 	error = rdp_x224_decode(tpdu, len, &neg, &dt_pay, &dt_len);
 	if (error != RDP_OK)
 		return error;
 	if (c->state == RDP_CLI_WAIT_X224_CC) {
-		if (neg.tpdu_code != 0xD0U || neg.neg_type != 0x02U ||
-		    (neg.protocols & RDP_NEG_PROTO_SSL) == 0U)
+		if (neg.tpdu_code != 0xD0U)
 			return RDP_ERR_UNSUPPORTED;
+
+		/* A refusal is kept so that the caller can name its reason. */
+		if (neg.neg_type != 0x02U ||
+		    (neg.protocols & RDP_NEG_PROTO_SSL) == 0U) {
+			c->refused = 1;
+			c->refusal_code = 0U;
+			if (neg.neg_type == 0x03U)
+				c->refusal_code = neg.protocols;
+			return RDP_ERR_UNSUPPORTED;
+		}
 		c->state = RDP_CLI_WAIT_TLS;
 		if (c->cb.on_tls_required != NULL)
 			c->cb.on_tls_required(c->user);
@@ -697,25 +838,13 @@ handle_mcs_pdu(
 				error = send_mcs_dt(c, &out);
 			}
 		} else {
-			error = rdp_sec_encode_info_pkt(&out, &c->cfg);
-			if (error == RDP_OK) {
-				c->state = RDP_CLI_WAIT_LICENSE;
-				error = send_io_data(c, &out);
-			}
+			error = send_info_packet(c);
 		}
 		rdp_buf_free(&out);
 		return error;
 	}
-	if (c->state == RDP_CLI_WAIT_JOIN_DYNVC && pdu.choice == 15U) {
-		rdp_buf_init(&out);
-		error = rdp_sec_encode_info_pkt(&out, &c->cfg);
-		if (error == RDP_OK) {
-			c->state = RDP_CLI_WAIT_LICENSE;
-			error = send_io_data(c, &out);
-		}
-		rdp_buf_free(&out);
-		return error;
-	}
+	if (c->state == RDP_CLI_WAIT_JOIN_DYNVC && pdu.choice == 15U)
+		return send_info_packet(c);
 	if (pdu.choice != 26U)
 		return RDP_OK;
 	if (pdu.channel_id == c->io_channel)
@@ -747,9 +876,9 @@ handle_io_pdu(
 	uint32_t share_id;
 	const uint8_t *body;
 	size_t body_len;
-	uint32_t err_info;
-	struct rdp_reader r;
 	int error;
+	int valid;
+	int header;
 	if (c->state == RDP_CLI_WAIT_LICENSE) {
 		error = rdp_sec_decode_license_valid(data, len);
 		if (error == RDP_OK) {
@@ -761,10 +890,24 @@ handle_io_pdu(
 		error = rdp_sec_decode_active_pdu(data, len,
 						  RDP_PDUTYPE_DEMANDACTIVE,
 						  &act);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			/* A server may report an error here instead of going on. */
+			header = rdp_sec_decode_share_hdr(data, len, &pdu_type, &pdu_type2,
+							  &share_id, &body, &body_len);
+			if (header == RDP_OK &&
+			    pdu_type == RDP_PDUTYPE_DATAPDU &&
+			    pdu_type2 == RDP_PDUTYPE2_SET_ERROR_INFO)
+				return handle_error_info(c, body, body_len);
 			return error;
+		}
 		c->share_id = act.share_id;
-		if (act.width > 0U && act.height > 0U) {
+		if (act.width != 0U || act.height != 0U) {
+			/* Rejects server desktop dimensions outside the permitted range. */
+			valid = rdp_dimensions_valid(act.width, act.height);
+			if (valid == 0) {
+				c->state = RDP_CLI_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
 			c->cfg.width = act.width;
 			c->cfg.height = act.height;
 		}
@@ -815,6 +958,12 @@ handle_io_pdu(
 	UNUSED_PARAMETER(share_id);
 	if (pdu_type == RDP_PDUTYPE_DATAPDU && pdu_type2 == RDP_PDUTYPE2_FONTMAP) {
 		if (c->state == RDP_CLI_WAIT_FINALIZE) {
+			/* Verifies negotiated desktop dimensions before activating the session. */
+			valid = rdp_dimensions_valid(c->cfg.width, c->cfg.height);
+			if (valid == 0) {
+				c->state = RDP_CLI_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
 			c->state = RDP_CLI_CONNECTED;
 			if (c->cb.on_connected != NULL)
 				c->cb.on_connected(c->user, c->cfg.width,
@@ -823,15 +972,8 @@ handle_io_pdu(
 		return RDP_OK;
 	}
 	if (pdu_type == RDP_PDUTYPE_DATAPDU &&
-	    pdu_type2 == RDP_PDUTYPE2_SET_ERROR_INFO) {
-		err_info = 0U;
-		rdp_reader_init(&r, body, body_len);
-		rdp_read_u32_le(&r, &err_info);
-		c->state = RDP_CLI_DISCONNECTED;
-		if (c->cb.on_disconnect != NULL)
-			c->cb.on_disconnect(c->user, err_info);
-		return RDP_OK;
-	}
+	    pdu_type2 == RDP_PDUTYPE2_SET_ERROR_INFO)
+		return handle_error_info(c, body, body_len);
 	return RDP_OK;
 }
 
@@ -915,10 +1057,15 @@ handle_gfx_pdu(
 	uint32_t ver;
 	uint32_t w;
 	uint32_t h;
+	uint16_t surf_id;
+	uint16_t surf_w;
+	uint16_t surf_h;
+	uint8_t pix_fmt;
 	uint32_t ts;
 	uint32_t fid;
 	struct rdp_avc_stream avc;
 	struct rdp_buf zgfx_unwrapped;
+	int valid;
 	int error;
 	rdp_buf_init(&zgfx_unwrapped);
 	if (len >= 2U && data[0] == 0xE0U && (data[1] & 0x20U) == 0U) {
@@ -968,12 +1115,41 @@ handle_gfx_pdu(
 		error = rdp_read_u32_le(&r, &h);
 		if (error != RDP_OK)
 			goto out;
+		/* Rejects display sizes outside the permitted range. */
+		valid = rdp_dimensions_valid(w, h);
+		if (valid == 0) {
+			c->state = RDP_CLI_DISCONNECTED;
+			error = RDP_ERR_PROTO;
+			goto out;
+		}
 		if (w != c->cfg.width || h != c->cfg.height) {
 			c->cfg.width = w;
 			c->cfg.height = h;
 			if (c->cb.on_resize != NULL)
 				c->cb.on_resize(c->user, w, h);
 		}
+		error = RDP_OK;
+		goto out;
+	} else if (cmd_id == RDPGFX_CMD_CREATE_SURFACE) {
+		/* Validates surface dimensions against the permitted range. */
+		rdp_reader_init(&r, body, body_len);
+		error = rdp_read_u16_le(&r, &surf_id);
+		if (error == RDP_OK)
+			error = rdp_read_u16_le(&r, &surf_w);
+		if (error == RDP_OK)
+			error = rdp_read_u16_le(&r, &surf_h);
+		if (error == RDP_OK)
+			error = rdp_read_u8(&r, &pix_fmt);
+		valid = 0;
+		if (error == RDP_OK)
+			valid = rdp_dimensions_valid(surf_w, surf_h);
+		if (error != RDP_OK || valid == 0) {
+			c->state = RDP_CLI_DISCONNECTED;
+			error = RDP_ERR_PROTO;
+			goto out;
+		}
+		UNUSED_PARAMETER(surf_id);
+		UNUSED_PARAMETER(pix_fmt);
 		error = RDP_OK;
 		goto out;
 	} else if (cmd_id == RDPGFX_CMD_START_FRAME) {
@@ -994,8 +1170,11 @@ handle_gfx_pdu(
 			body, body_len, &c->cur_codec_id, &avc,
 			c->luma_rects, c->luma_quants,
 			c->chroma_rects, c->chroma_quants, RDP_MAX_AVC_RECTS);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			if (error == RDP_ERR_PROTO)
+				c->state = RDP_CLI_DISCONNECTED;
 			goto out;
+		}
 		rdp_buf_clear(&c->frame_copy);
 		c->chroma_off = 0U;
 		if (avc.luma.data != NULL && avc.luma.data_len > 0U) {

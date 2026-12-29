@@ -138,11 +138,13 @@ uint64_t ghci_range_free_bytes(const struct ghci_range_map *map);
 /* Reports whether [address, address + bytes) lies wholly inside one run in use: 1 when it does. */
 int ghci_range_holds(const struct ghci_range_map *map, uint32_t address, uint32_t bytes);
 
+struct ghci_device;
+
 /*
  * Fills the capability record of the native renderer protocol that
  * libvulkan reads into data (GHCI_CAPSET_BYTES bytes).
  */
-void ghci_capset_fill(uint8_t *data);
+void ghci_capset_fill(const struct ghci_device *device, uint8_t *data);
 
 /* Empties a session's table of job markers. */
 void ghci_jobs_init(struct ghci_job_table *table);

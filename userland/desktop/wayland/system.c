@@ -645,6 +645,9 @@ kwl_system_tick(
 	if ((changed & KL_BACKEND_VOLUMES_CHANGED_RESULT) != 0U)
 		system_devices_answers(server);
 
+	/* The online accounts: a notification for one that has to be signed in to again (accounts.c). */
+	kwl_accounts_tick(server);
+
 	/* The sound as volume.c has it, told to every sound object when it changed. */
 	{
 		struct kl_backend_audio_endpoint endpoints[KL_BACKEND_AUDIO_ENDPOINTS_MAX];

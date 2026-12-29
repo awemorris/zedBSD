@@ -5874,10 +5874,18 @@ parser_font_face(
 	size_t count)
 {
 	struct css_font_face face;
+	struct wb_units descriptors;
+	uint16_t *kept;
+	uint16_t separator;
 	size_t start;
 	size_t index;
 	size_t colon;
 	size_t name;
+	size_t value_start;
+	size_t value_end;
+	size_t span_start;
+	size_t span_end;
+	int is_src;
 	int error;
 
 	/* A face covers every weight at normal style until it says otherwise. */
@@ -5891,6 +5899,9 @@ parser_font_face(
 	face.descent_override = -1.0f;
 	face.line_gap_override = -1.0f;
 	face.size_adjust = 1.0f;
+
+	/* Gathers non-src descriptors as written so FontFace objects can expose them. */
+	wb_units_init(&descriptors);
 
 	/* Each descriptor runs to a semicolon. */
 	start = 0;
@@ -5907,9 +5918,61 @@ parser_font_face(
 		while (colon < index && tokens[colon].type == CSS_TOKEN_WHITESPACE)
 			colon++;
 		if (name < index && tokens[name].type == CSS_TOKEN_IDENT && colon < index && tokens[colon].type == CSS_TOKEN_COLON) {
+			/* Parses the descriptor into the structured face fields. */
 			error = parser_font_descriptor(state, &tokens[name], tokens + colon + 1U, index - colon - 1U, &face);
-			if (error == ENOMEM)
+			if (error == ENOMEM) {
+				wb_units_release(&descriptors);
 				return error;
+			}
+
+			/* Records every non-src descriptor from the sheet's source units so data: payloads are not duplicated. */
+			if (state->units != NULL) {
+				is_src = css_ident_equal(&tokens[name], "src");
+				if (!is_src) {
+					value_start = colon + 1U;
+					while (value_start < index && tokens[value_start].type == CSS_TOKEN_WHITESPACE)
+						value_start++;
+					value_end = index;
+					while (value_end > value_start && tokens[value_end - 1U].type == CSS_TOKEN_WHITESPACE)
+						value_end--;
+					if (value_start < value_end) {
+						/* Separates consecutive descriptors with a semicolon. */
+						if (descriptors.length != 0U) {
+							separator = ';';
+							error = wb_units_append(&descriptors, &separator, 1U);
+							if (error != 0) {
+								wb_units_release(&descriptors);
+								return error;
+							}
+						}
+
+						/* Appends the descriptor name followed by a colon. */
+						error = wb_units_append(&descriptors, tokens[name].text, tokens[name].length);
+						if (error != 0) {
+							wb_units_release(&descriptors);
+							return error;
+						}
+
+						separator = ':';
+						error = wb_units_append(&descriptors, &separator, 1U);
+						if (error != 0) {
+							wb_units_release(&descriptors);
+							return error;
+						}
+
+						/* Appends the descriptor value slice as written in the sheet text. */
+						span_start = tokens[value_start].source_start;
+						span_end = tokens[value_end - 1U].source_end;
+						if (span_end > span_start) {
+							error = wb_units_append(&descriptors, state->units + span_start, span_end - span_start);
+							if (error != 0) {
+								wb_units_release(&descriptors);
+								return error;
+							}
+						}
+					}
+				}
+			}
 		}
 
 		/* The next descriptor starts after the semicolon. */
@@ -5917,8 +5980,26 @@ parser_font_face(
 	}
 
 	/* A face without a family or a source names nothing to load. */
-	if (face.family == NULL || face.source_count == 0)
+	if (face.family == NULL || face.source_count == 0) {
+		wb_units_release(&descriptors);
 		return 0;
+	}
+
+	/* Moves the collected descriptor text into the sheet's arena. */
+	if (descriptors.length != 0U) {
+		kept = wb_arena_alloc(&state->sheet->arena, descriptors.length * sizeof(*kept));
+		if (kept == NULL) {
+			wb_units_release(&descriptors);
+			return ENOMEM;
+		}
+
+		memcpy(kept, descriptors.data, descriptors.length * sizeof(*kept));
+		face.descriptors = kept;
+		face.descriptors_length = descriptors.length;
+	}
+
+	/* Releases the temporary descriptor buffer. */
+	wb_units_release(&descriptors);
 
 	/* Keeps the face. */
 	error = wb_vector_push(&state->font_faces, &face);

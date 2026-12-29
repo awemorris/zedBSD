@@ -1405,6 +1405,9 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
+	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
+	const uint16_t *descriptors;
+	size_t descriptors_length;
 };
 
 /* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
@@ -2752,6 +2755,8 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
+/* Tells whether one of the engine's sheets belongs to a shadow tree rather than the document tree. */
+int css_engine_sheet_in_shadow(const struct css_engine *engine, size_t index);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);

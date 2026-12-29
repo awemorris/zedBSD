@@ -611,6 +611,10 @@ static void list_preedit_underline(struct list_walk *walk, const struct layout_u
 static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct list_area *band, uint32_t ground, uint32_t ink);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
+static int list_caret_blocks(const struct list_walk *walk, const struct layout_box *box, const struct dom_element *element);
+static void list_caret_cell(struct list_walk *walk, const struct layout_units_line *line, const struct text_font *font, size_t unit, layout_unit caret, layout_unit *left, layout_unit *right);
+static void list_caret_block(struct list_walk *walk, const struct layout_box *box, const struct layout_units_line *line, const struct text_font *font, layout_unit text_x, layout_unit baseline, layout_unit left, layout_unit right, const struct list_area *clip);
+static double list_linear_channel(uint32_t channel);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
@@ -6584,7 +6588,9 @@ list_fragment_marks(
 	const struct layout_mark *mark;
 	struct paint_item marked;
 	struct list_area area;
+	layout_unit middle;
 	layout_unit right;
+	uint32_t ground;
 	size_t index;
 	int error;
 
@@ -6600,6 +6606,13 @@ list_fragment_marks(
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
 			continue;
 
+		/* A kana input's caret covers one character of the fragment its middle lies in. */
+		if (mark->caret) {
+			middle = mark->rect.x + mark->rect.width / 2;
+			if (middle < item->x || middle > item->x + item->width)
+				continue;
+		}
+
 		/* Its part across the fragment starts no earlier than the fragment. */
 		area.x = mark->rect.x;
 		if (area.x < item->x)
@@ -6610,15 +6623,26 @@ list_fragment_marks(
 		if (right > item->x + item->width)
 			right = item->x + item->width;
 
-		/* A mark of this line may lie wholly beside the fragment. */
+		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
 		if (right <= area.x)
+			continue;
+		if (mark->caret && right - area.x < LAYOUT_UNIT)
 			continue;
 		area.y = mark->rect.y;
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
-		/* The ground, and the glyphs over it unless the fragment's do not show yet. */
-		list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(mark->ground, opacity));
+		/* A block caret whose ground or text does not show keeps the usual line instead. */
+		ground = list_faded_color(mark->ground, opacity);
+		if (mark->caret &&
+		    ((ground >> 24) == 0U ||
+		     (!hidden && (item->color >> 24) == 0U)))
+			continue;
+
+		/* The ground, and the glyphs over it unless the fragment's do not show yet; a kana input's caret drawn so needs no line. */
+		list_rect(walk, area.x, area.y, area.width, area.height, ground);
+		if (mark->caret)
+			walk->list->caret_blocked = 1;
 		if (hidden)
 			continue;
 		list_clip_rect(walk, &area);
@@ -8957,8 +8981,12 @@ list_control_text(
 	layout_unit caret_x;
 	uint32_t color;
 	int editable;
+	layout_unit cell_left;
+	layout_unit cell_right;
+	layout_unit reach;
 	int composing;
 	int grounded;
+	int blocked;
 	int hinted;
 	int empty;
 	int rtl;
@@ -8982,6 +9010,7 @@ list_control_text(
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
+	font.letter = (int)layout_letter_spacing(box->style);
 	error = layout_control_text_line(walk->source != NULL ? walk->source : walk->tree, box, &line, &ascent);
 	if (error != 0) {
 		walk->error = error;
@@ -9024,6 +9053,7 @@ list_control_text(
 	if (error == 0 && hinted) {
 		shown_style = list_placeholder_style(box);
 		list_style_font(walk, shown_style, &shown_font);
+		shown_font.letter = (int)layout_letter_spacing(shown_style);
 	}
 
 	if (error == 0)
@@ -9102,10 +9132,32 @@ list_control_text(
 	if (empty)
 		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
 
+	/* A kana input's caret covers the next character, or a character's width at the line's end and in an empty field. */
+	blocked = list_caret_blocks(walk, box, element);
+	cell_left = 0;
+	cell_right = 0;
+	if (blocked && empty) {
+		cell_left = caret_lead - lead;
+		if (rtl)
+			cell_left -= layout_from_px(font.size);
+		cell_right = cell_left + layout_from_px(font.size);
+		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+	} else if (blocked) {
+		list_caret_cell(walk, &ordered, &font, layout_shown_unit(&shown, control->caret), caret, &cell_left, &cell_right);
+		blocked = cell_right - cell_left >= LAYOUT_UNIT;
+	}
+
 	/* A line that starts at the left of its box keeps a pixel past it for the caret; an aligned or right-to-left one ends at the box. */
 	room = 0;
 	if (!rtl && lead == indent)
 		room = LAYOUT_UNIT;
+
+	/* A left-to-right line keeps the whole of a block in sight. */
+	if (blocked && !rtl) {
+		reach = lead + cell_right - (caret_lead + caret);
+		if (reach > room)
+			room = reach;
+	}
 
 	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
 	bound = lead;
@@ -9143,6 +9195,8 @@ list_control_text(
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing)
 		list_preedit_underline(walk, &ordered, control, &shown, left, top + ascent, color);
+	if (blocked)
+		list_caret_block(walk, box, &ordered, &font, left, top + ascent, cell_left, cell_right, &clip);
 	list_unclip(walk);
 	layout_units_line_end(&ordered);
 	layout_shown_release(&shown);
@@ -9365,12 +9419,15 @@ list_textarea(
 	layout_unit place;
 	layout_unit edge;
 	layout_unit pitch;
+	layout_unit cell_left;
+	layout_unit cell_right;
 	size_t caret;
 	size_t directed;
 	size_t paragraph;
 	uint32_t color;
 	int composing;
 	int grounded;
+	int blocked;
 	int hinted;
 	int found;
 	int rtl;
@@ -9413,6 +9470,7 @@ list_textarea(
 		color = list_placeholder_color(box);
 		shown_style = list_placeholder_style(box);
 		list_style_font(walk, shown_style, &shown_font);
+		shown_font.letter = (int)layout_letter_spacing(shown_style);
 
 		/* Its lines are as tall as its own style's. */
 		if (box->placeholder != NULL) {
@@ -9448,6 +9506,11 @@ list_textarea(
 
 	/* What an input method composes shows on its grounds, unless the text's color does not show. */
 	grounded = composing && (color >> 24) != 0U;
+
+	/* A kana input's caret covers the next character on its line. */
+	blocked = list_caret_blocks(walk, box, element);
+	cell_left = 0;
+	cell_right = 0;
 
 	/* Each line, and the caret on the line it is in. */
 	control->scroll_x = shift_x;
@@ -9500,6 +9563,16 @@ list_textarea(
 				caret_x = content->x - shift_x + lead;
 			}
 
+			/* A block is a character's width there, and at a line's end; else it covers the next character of the line. */
+			if (blocked && hinted) {
+				cell_left = caret_x - left;
+				if (rtl)
+					cell_left -= layout_from_px(font->size);
+				cell_right = cell_left + layout_from_px(font->size);
+			} else if (blocked) {
+				list_caret_cell(walk, &ordered, font, caret, place, &cell_left, &cell_right);
+			}
+
 			/* At the right of a placed line, the caret is kept a pixel inside the box, so that it shows. */
 			edge = content->x + content->width - LAYOUT_UNIT;
 			if ((rtl || lead > 0) && (lines.wrap || ordered.width <= content->width) && caret_x > edge)
@@ -9517,6 +9590,8 @@ list_textarea(
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing)
 			list_preedit_underline(walk, &ordered, control, &shown, left, y + row_ascent, color);
+		if (on && blocked && cell_right - cell_left >= LAYOUT_UNIT)
+			list_caret_block(walk, box, &ordered, font, left, y + row_ascent, cell_left, cell_right, content);
 		layout_units_line_end(&ordered);
 
 		/* The next line below it. */
@@ -10031,6 +10106,200 @@ list_compose_caret(
 		control->caret_color = colors->ink;
 }
 
+/*
+ * Tells whether a control's caret is a kana input's block: the tree says so,
+ * its line is horizontal and the caret's color shows.
+ */
+static int
+list_caret_blocks(
+	const struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element)
+{
+	const struct layout_tree *tree;
+	uint32_t color;
+	uint32_t text_color;
+
+	/* The tree the walk paints says what takes a block. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (tree->caret_block_control != element)
+		return 0;
+
+	/* A vertical line keeps the usual caret. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+
+	/* A caret whose color does not show is drawn by nothing, a block included. */
+	color = css_caret_color(box->style);
+	if ((color >> 24) == 0U)
+		return 0;
+
+	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
+	text_color = list_control_color(box->style);
+	if ((text_color >> 24) == 0U)
+		return 0;
+
+	/* The control takes a block caret. */
+	return 1;
+}
+
+/*
+ * Finds what a block caret covers on a control's line, from the line's left:
+ * the first cluster from the caret's unit that shows with a width (no wider
+ * than a character for a tab), else a character's width past the caret, to
+ * the left of it on a right-to-left line.
+ */
+static void
+list_caret_cell(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	const struct text_font *font,
+	size_t unit,
+	layout_unit caret,
+	layout_unit *left,
+	layout_unit *right)
+{
+	layout_unit from;
+	layout_unit to;
+	layout_unit em;
+	size_t next;
+	size_t index;
+	int shown;
+	int error;
+
+	/* A character's width. */
+	em = layout_from_px(font->size);
+
+	/* Each cluster from the caret on, by what its runs show of it. */
+	while (unit < line->end && walk->error == 0) {
+		next = text_cluster_end(line->units, line->end, unit);
+		shown = 0;
+		for (index = 0; index < line->count; index++) {
+			error = layout_units_run_span(line, index, unit, next, &from, &to);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			if (to <= from)
+				continue;
+			if (!shown || from < *left)
+				*left = from;
+			if (!shown || to > *right)
+				*right = to;
+			shown = 1;
+		}
+
+		/* The first that shows is what the caret covers. */
+		if (shown && *right - *left >= LAYOUT_UNIT) {
+			if (line->units[unit] == 0x09U && *right - *left > em) {
+				if (em < LAYOUT_UNIT) {
+					unit = next;
+					continue;
+				}
+				if (line->rtl || caret >= *right - LAYOUT_UNIT)
+					*left = *right - em;
+				else
+					*right = *left + em;
+			}
+			return;
+		}
+		unit = next;
+	}
+
+	/* The line ends at the caret. */
+	*left = caret;
+	if (line->rtl)
+		*left = caret - em;
+	*right = *left + em;
+}
+
+/*
+ * Draws a kana input's caret on a control's line: a block of the caret's color
+ * as tall as the glyphs of the control's font, and the line's text again in
+ * the ink that suits it, cut to the block.  A block that would not show within
+ * the clip is left out, so that the line's caret is drawn.
+ */
+static void
+list_caret_block(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_units_line *line,
+	const struct text_font *font,
+	layout_unit text_x,
+	layout_unit baseline,
+	layout_unit left,
+	layout_unit right,
+	const struct list_area *clip)
+{
+	struct text_metrics metrics;
+	struct list_area area;
+	layout_unit seen_left;
+	layout_unit seen_right;
+	uint32_t ground;
+	int error;
+
+	/* The height the caret's line has. */
+	error = text_font_metrics(walk->text, font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	area.x = text_x + left;
+	area.width = right - left;
+	area.y = baseline - (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	area.height = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
+
+	/* One that would show less than a pixel of its width is not drawn. */
+	seen_left = area.x > clip->x ? area.x : clip->x;
+	seen_right = area.x + area.width;
+	if (seen_right > clip->x + clip->width)
+		seen_right = clip->x + clip->width;
+	if (seen_right - seen_left < LAYOUT_UNIT)
+		return;
+
+	/* The block, and the text over it. */
+	ground = css_caret_color(box->style);
+	list_rect(walk, area.x, area.y, area.width, area.height, ground);
+	list_clip_rect(walk, &area);
+	list_units_line(walk, line, paint_contrast_ink(ground), text_x, baseline);
+	list_unclip(walk);
+	walk->list->caret_blocked = 1;
+}
+
+/* Gives the ink a character reads in on a ground of a color (0xAARRGGBB): black or white, whichever contrasts more. */
+uint32_t
+paint_contrast_ink(
+	uint32_t ground)
+{
+	double luminance;
+	double lifted;
+
+	/* The ground's relative luminance (sRGB's primaries). */
+	luminance = 0.2126 * list_linear_channel((ground >> 16) & 0xffU) +
+	    0.7152 * list_linear_channel((ground >> 8) & 0xffU) +
+	    0.0722 * list_linear_channel(ground & 0xffU);
+
+	/* Black contrasts more where (L + 0.05) / 0.05 is over 1.05 / (L + 0.05). */
+	lifted = luminance + 0.05;
+	if (lifted * lifted > 0.05 * 1.05)
+		return 0xff000000U;
+	return 0xffffffffU;
+}
+
+/* Gives an sRGB channel's (0 to 255) linear light, 0 to 1. */
+static double
+list_linear_channel(
+	uint32_t channel)
+{
+	double value;
+
+	/* sRGB's transfer function. */
+	value = (double)channel / 255.0;
+	if (value <= 0.04045)
+		return value / 12.92;
+	return pow((value + 0.055) / 1.055, 2.4);
+}
+
 /* Picks the font a style draws text with (as the layout picks it). */
 static void
 list_style_font(
@@ -10067,6 +10336,7 @@ list_text_run(
 	struct text_shaped shaped;
 	layout_unit *ends;
 	layout_unit pen;
+	layout_unit letter;
 	float larger;
 	float reach;
 	size_t count;
@@ -10097,6 +10367,7 @@ list_text_run(
 	}
 
 	/* Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own). */
+	letter = (layout_unit)font->letter;
 	count = 0;
 	pen = 0;
 	reach = 0.0f;
@@ -10106,6 +10377,11 @@ list_text_run(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
+		/* Inserts letter-spacing before each grapheme cluster after the first. */
+		if (letter != 0 && shaped.starts && count > 0U)
+			pen = layout_pen_advance(pen, letter);
+
+		/* Measures the glyph for this code point or ligature. */
 		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
@@ -10129,6 +10405,10 @@ list_text_run(
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* Adds trailing letter-spacing after the last cluster for item width and turned runs. */
+	if (letter != 0 && count > 0U)
+		pen = layout_pen_advance(pen, letter);
 
 	/* A run in a web font still on its way is not shown for now. */
 	if (hidden)
@@ -10395,11 +10675,12 @@ list_image_shown(
 }
 
 /*
- * Adds what the page draws over the picture of a video (its controls) as
- * rectangles over the rectangle the picture is stretched over: the page
- * gives them in the picture's pixels.  They are items of the list like any
- * other, so the picture itself may be drawn by the GPU or shown by a layer
- * below the window.
+ * Adds what the page draws over a video's picture or an audio's box (its
+ * controls) as items over the rectangle the media occupies: the page gives
+ * them in the picture's pixels (or, for an audio without a picture, the box's
+ * unzoomed CSS pixels).  They are items of the list like any other, so a
+ * video's picture itself may be drawn by the GPU or shown by a layer below
+ * the window.
  */
 static void
 list_image_overlay(
@@ -10411,32 +10692,172 @@ list_image_overlay(
 	layout_unit height)
 {
 	struct layout_overlay_rect rects[LAYOUT_OVERLAY_RECTS];
+	struct layout_overlay_text overlay_text;
+	struct list_shape pill;
+	struct list_shape rounded_rect;
+	struct text_font font;
+	struct text_metrics metrics;
+	uint16_t units[32];
 	const struct dom_element *element;
 	const struct img_bitmap *image;
+	const struct vm_string *controls;
 	layout_unit left;
 	layout_unit top;
+	layout_unit rect_width;
+	layout_unit rect_height;
+	layout_unit pill_y;
+	layout_unit pill_height;
+	layout_unit radius;
+	layout_unit text_x;
+	layout_unit center_y;
+	layout_unit baseline;
+	uint32_t ground;
+	float zoom;
+	float css_width;
+	float css_height;
+	float font_px;
+	int pic_width;
+	int pic_height;
+	int bar_height;
+	int bar_top;
+	int corner;
+	int dark;
+	int is_audio;
+	int metrics_error;
 	size_t count;
 	size_t index;
+	size_t text_length;
 
-	/* Only a video's picture of a size, of a page that draws over it. */
-	image = box->image;
-	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL || image == NULL)
+	/* Requires a healthy walk, an overlay provider, a non-empty box, and an HTML element. */
+	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL)
 		return;
-	if (image->width <= 0 || image->height <= 0 || width <= 0 || height <= 0)
+	if (width <= 0 || height <= 0)
 		return;
 	if (box->node == NULL || box->node->type != DOM_ELEMENT)
 		return;
+
+	/* Dispatches only HTML <video> and <audio> elements. */
 	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_VIDEO)
+	if (element->ns != DOM_NS_HTML)
+		return;
+	is_audio = 0;
+	if (element->tag == DOM_TAG_AUDIO)
+		is_audio = 1;
+	if (!is_audio && element->tag != DOM_TAG_VIDEO)
 		return;
 
-	/* Each rectangle, its edges mapped from the picture's pixels (so that rectangles that meet there meet here). */
-	count = walk->source->overlay_lookup(walk->source->image_context, element, image->width, image->height, rects, LAYOUT_OVERLAY_RECTS);
+	/* Checks whether the box uses a dark colour scheme. */
+	dark = 0;
+	if (box->style != NULL && box->style->scheme_dark)
+		dark = 1;
+
+	/* Resolves the coordinate grid: the picture's pixels for video, or unzoomed CSS pixels for audio. */
+	image = box->image;
+	if (is_audio) {
+		/* An audio box paints controls only when it has no bitmap and carries the controls attribute. */
+		if (image != NULL)
+			return;
+		controls = dom_attribute_ascii(element, "controls");
+		if (controls == NULL)
+			return;
+
+		/* Divides out effective zoom (which includes device scale) to obtain CSS pixel dimensions. */
+		zoom = 1.0f;
+		if (box->style != NULL && box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+		css_width = layout_to_px(width) / zoom;
+		css_height = layout_to_px(height) / zoom;
+		if (css_width < 1.0f || css_height < 1.0f)
+			return;
+		if (css_width > 1000000.0f)
+			css_width = 1000000.0f;
+		if (css_height > 1000000.0f)
+			css_height = 1000000.0f;
+		pic_width = (int)(css_width + 0.5f);
+		pic_height = (int)(css_height + 0.5f);
+		if (pic_width <= 0 || pic_height <= 0)
+			return;
+
+		/* Places the rounded control pill at the bottom of the content box, capped at 54 CSS pixels tall. */
+		bar_height = pic_height;
+		if (bar_height > 54)
+			bar_height = 54;
+		bar_top = pic_height - bar_height;
+		pill_y = list_overlay_at(y, height, bar_top, pic_height);
+		pill_height = y + height - pill_y;
+
+		/* Draws the rounded pill ground in light or dark scheme colour. */
+		memset(&pill, 0, sizeof(pill));
+		pill.x = x;
+		pill.y = pill_y;
+		pill.width = width;
+		pill.height = pill_height;
+		radius = pill_height / 2;
+		if (width < pill_height)
+			radius = width / 2;
+		for (corner = 0; corner < 4; corner++) {
+			pill.radius[corner][0] = radius;
+			pill.radius[corner][1] = radius;
+		}
+		ground = dark ? 0xff3b3b3bU : 0xfff1f3f4U;
+		list_round_fill(walk, &pill, ground);
+	} else {
+		/* A video draws controls over its existing bitmap picture. */
+		if (image == NULL || image->width <= 0 || image->height <= 0)
+			return;
+		pic_width = image->width;
+		pic_height = image->height;
+	}
+
+	/* Queries the page for the control rectangles and optional label text. */
+	memset(&overlay_text, 0, sizeof(overlay_text));
+	count = walk->source->overlay_lookup(walk->source->image_context, element, pic_width, pic_height, dark, rects, LAYOUT_OVERLAY_RECTS, &overlay_text);
+
+	/* Maps each control rectangle from overlay pixels into layout coordinates. */
 	for (index = 0; index < count && index < LAYOUT_OVERLAY_RECTS; index++) {
-		left = list_overlay_at(x, width, rects[index].x, image->width);
-		top = list_overlay_at(y, height, rects[index].y, image->height);
-		list_rect(walk, left, top, list_overlay_at(x, width, rects[index].x + rects[index].width, image->width) - left,
-		    list_overlay_at(y, height, rects[index].y + rects[index].height, image->height) - top, rects[index].color);
+		left = list_overlay_at(x, width, rects[index].x, pic_width);
+		top = list_overlay_at(y, height, rects[index].y, pic_height);
+		rect_width = list_overlay_at(x, width, rects[index].x + rects[index].width, pic_width) - left;
+		rect_height = list_overlay_at(y, height, rects[index].y + rects[index].height, pic_height) - top;
+		if (rects[index].radius > 0) {
+			/* Draws rounded overlay elements such as the audio timeline track. */
+			memset(&rounded_rect, 0, sizeof(rounded_rect));
+			rounded_rect.x = left;
+			rounded_rect.y = top;
+			rounded_rect.width = rect_width;
+			rounded_rect.height = rect_height;
+			radius = list_overlay_at(0, height, rects[index].radius, pic_height);
+			if (radius > rect_height / 2)
+				radius = rect_height / 2;
+			if (radius > rect_width / 2)
+				radius = rect_width / 2;
+			for (corner = 0; corner < 4; corner++) {
+				rounded_rect.radius[corner][0] = radius;
+				rounded_rect.radius[corner][1] = radius;
+			}
+			list_round_fill(walk, &rounded_rect, rects[index].color);
+		} else {
+			list_rect(walk, left, top, rect_width, rect_height, rects[index].color);
+		}
+	}
+
+	/* Draws the optional ASCII time label vertically centred in the sans UI font. */
+	if (walk->error == 0 && walk->text != NULL && overlay_text.text[0] != '\0' && overlay_text.size > 0) {
+		font_px = (float)overlay_text.size * layout_to_px(height) / (float)pic_height;
+		text_select_font(walk->text, 0, font_px, 400, &font);
+		metrics_error = text_font_metrics(walk->text, &font, &metrics);
+		if (metrics_error == 0) {
+			/* Converts ASCII bytes to UTF-16 units for list_text_run. */
+			text_length = 0;
+			while (text_length < sizeof(overlay_text.text) - 1U && overlay_text.text[text_length] != '\0') {
+				units[text_length] = (unsigned char)overlay_text.text[text_length];
+				text_length++;
+			}
+			text_x = list_overlay_at(x, width, overlay_text.x, pic_width);
+			center_y = list_overlay_at(y, height, overlay_text.y, pic_height);
+			baseline = center_y + (layout_unit)(metrics.ascent - metrics.descent) * LAYOUT_UNIT / 2;
+			list_text_run(walk, &font, overlay_text.color, units, text_length, 0U, text_length, text_x, baseline, 0);
+		}
 	}
 }
 

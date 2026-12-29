@@ -1,0 +1,53 @@
+.TH ACCOUNTD 8
+.SH NAME
+accountd \- online account daemon
+.SH SYNOPSIS
+\fBaccountd\fR [\fB\-d\fR] [\fB\-s\fR \fIsocket\fR] [\fB\-D\fR \fIdirectory\fR] [\fB\-P\fR \fIproviders\fR]
+.SH DESCRIPTION
+\fBaccountd\fR keeps the online accounts and the named secrets of the users, and is the only program that holds them. Programs speak to it over its socket, which every user may connect to.
+.PP
+It runs as several processes. The one that starts it stays root, holds nothing and only waits: when either of the two below ends, it ends the other and exits with 1, so that the service manager starts the daemon again. When the starting process itself ends unexpectedly, the store and the network processes end as well. The store runs as the user \fB_account\fR and has the socket, the machine key and the users' files; it does not read anything from the network. The other runs as the user \fB_accountnet\fR, never holds the machine key, and forks one short\-lived process for each job that speaks to a server. When a system's account files have no such users, the numbers 82 and 83 are used, unless another user or group has them, in which case the daemon does not start. When it is not started by root, every process runs as the user who started it.
+.PP
+The daemon stays in the foreground and writes to the system log.
+.PP
+It serves \fBroot\fR and users with a uid of 1000 or more, each only the user's own accounts and secrets: at most 16 connections of one user and 64 in all.
+.PP
+This version keeps the named secrets, lists the accounts, changes the uses of an account and removes one. It signs in to an Apple account and gives its password. It gives and renews the access token of a Microsoft or Google account, which needs the client identifier in \fB/etc/keiland/account\-providers.conf\fR, but it does not yet sign in to one.
+.SH OPTIONS
+.TP
+\fB\-d\fR
+Write the log to standard error as well, and keep the standard input, output and error.
+.TP
+\fB\-s\fR \fIsocket\fR
+The socket (default \fB/run/accountd.sock\fR).
+.TP
+\fB\-D\fR \fIdirectory\fR
+Where the files are kept (default \fB/var/db/accountd\fR).
+.TP
+\fB\-P\fR \fIproviders\fR
+A file of the services' settings, for tests.
+.SH FILES
+.TP
+/run/accountd.sock
+The socket of the clients.
+.TP
+/etc/keiland/account\-providers.conf
+The client identifiers of the services.
+.TP
+/var/db/accountd/key
+The machine key, readable by root alone. Without it the users' files cannot be read, so it is never made again while it is there.
+.TP
+/var/db/accountd/users/\fIuid\fR
+The accounts and secrets of one user, encrypted with the machine key; only \fB_account\fR can read them. \fBaccount\-admin\fR removes them with the user.
+.SH EXIT STATUS
+.TP
+0
+The daemon was told to end (by \fBSIGTERM\fR or \fBSIGINT\fR).
+.TP
+1
+It could not start, or one of its processes ended.
+.SH SEE ALSO
+.BR account\-providers.conf (5),
+.BR account\-admin (8),
+.BR sessiond (8),
+.BR service (8)

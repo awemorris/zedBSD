@@ -310,6 +310,7 @@ main(
 	se_network_close(&main_app);
 	se_bluetooth_close(&main_app);
 	se_storage_close(&main_app);
+	se_cloud_close(&main_app);
 	se_licenses_close(&main_app);
 	se_updates_close(&main_app);
 	se_languages_close(&main_app);
@@ -571,6 +572,7 @@ main_loop(
 		se_storage_poll(&main_app, now);
 		se_licenses_poll(&main_app);
 		se_sharing_poll(&main_app);
+		se_cloud_poll(&main_app);
 		se_remote_desktop_poll(&main_app);
 		se_printers_poll(&main_app);
 		se_bluetooth_poll(&main_app);

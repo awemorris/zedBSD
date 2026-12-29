@@ -1,0 +1,23 @@
+# Remote Desktop's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# A card's title and why a session ended (session-view.c view_ended), drawn with kl_tr(title) and kl_tr(pattern).
+msg	Could not connect
+msg	The connection has ended
+msg	The address of {1} was not found. Check the address.
+msg	{1} refused the connection to port {2}. Check that its Remote Desktop is running and that the port is right.
+msg	{1} cannot be reached. Check the network.
+msg	{1} did not answer.
+msg	A secure connection to {1} could not be made.
+msg	{1} asks for Network Level Authentication, which this version does not support yet.
+msg	{1} does not offer a secure connection, so nothing was sent to it.
+msg	This computer could not start its video decoder.
+msg	{1} sent something this program does not understand.
+msg	There is not enough memory.
+msg	{1} closed the connection.
+# The cards' buttons (session-view.c view_buttons_of), drawn with kl_tr(buttons->left) and kl_tr(buttons->right).
+msg	Cancel
+msg	Close
+msg	Try Again
+msg	Connect
+msg	Remember and Connect
+msg	Remember the New Certificate and Connect
+msg	Do Not Connect

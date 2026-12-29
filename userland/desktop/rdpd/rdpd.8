@@ -4,6 +4,8 @@ rdpd \- remote desktop server
 .SH SYNOPSIS
 \fBrdpd\fR [\fB\-p\fR \fIport\fR] [\fB\-c\fR \fIcertificate\fR] [\fB\-k\fR \fIkey\fR]
 .br
+\fBrdpd\fR \fB\-\-fingerprint\fR [\fB\-c\fR \fIcertificate\fR]
+.br
 \fBrdpd\fR \fB\-\-has\-user\fR \fIname\fR
 .br
 \fBrdpd\fR \fB\-\-add\-user\fR \fIname\fR
@@ -13,6 +15,8 @@ rdpd \- remote desktop server
 Each session gets a new directory of its own in the user's runtime directory, made as the user. If a directory cannot be made, the one that is there is a link or belongs to someone else, or the input device of the session cannot be opened, no session is started, the connection is closed, and the reason is written to the system log.
 .PP
 The certificate and the key are read from \fB/var/db/rdpd/cert.pem\fR and \fB/var/db/rdpd/key.pem\fR unless \fB\-c\fR and \fB\-k\fR name others; if they cannot be read, a self\-signed certificate (named \fBzedbsd\-rdpd\fR) is made and saved there.
+.PP
+A client that cannot verify the certificate by a certificate authority, as is the case for a self\-signed one, asks its user to compare its SHA\-256 fingerprint the first time, and remembers it. \fB\-\-fingerprint\fR shows the fingerprint to compare with. The saved certificate stays the same when the server is started again. When the certificate is replaced, for example because the files were removed or could not be read and a new one was made, \fBrdp\fR(1) warns that the certificate has changed, shows the ends of the old and the new fingerprint, and does not connect unless its user chooses to trust the new one.
 .SH OPTIONS
 .TP
 \fB\-p\fR \fIport\fR
@@ -23,6 +27,9 @@ The certificate file, in PEM.
 .TP
 \fB\-k\fR \fIkey\fR
 The private key file, in PEM.
+.TP
+\fB\-\-fingerprint\fR
+Print the SHA\-256 fingerprint of the certificate (of \fB/var/db/rdpd/cert.pem\fR, or of the file of \fB\-c\fR) and exit: one line of 64 small hexadecimal digits, and one line of the same digits in capitals in groups of four, as \fBrdp\fR(1) shows them. The key is not read and no certificate is made. A \fB\-c\fR with no file after it is an error. The directory \fB/var/db/rdpd\fR is made for the superuser only, so reading the saved certificate needs the superuser.
 .TP
 \fB\-\-has\-user\fR \fIname\fR
 Exit with 0 if the user \fIname\fR has an entry in the NTLM users file, 1 if not. Nothing else is done.
@@ -45,10 +52,10 @@ The session started for a user.
 .SH EXIT STATUS
 .TP
 0
-The server was stopped (by \fBSIGINT\fR or \fBSIGTERM\fR), or \fB\-\-has\-user\fR found the user.
+The server was stopped (by \fBSIGINT\fR or \fBSIGTERM\fR), \fB\-\-fingerprint\fR printed the fingerprint, or \fB\-\-has\-user\fR found the user.
 .TP
 1
-The server could not start, or \fB\-\-has\-user\fR did not find the user, or \fB\-\-add\-user\fR failed.
+The server could not start, \fB\-\-fingerprint\fR could not read the certificate, or \fB\-\-has\-user\fR did not find the user, or \fB\-\-add\-user\fR failed.
 .SH EXAMPLES
 Add a user and start the server:
 .RS

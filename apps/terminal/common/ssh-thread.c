@@ -48,6 +48,7 @@
 #include "userland/base/ssh/ssh-client-engine.h"
 #include "userland/base/ssh/ssh-crypto.h"
 #include "userland/base/ssh/ssh-key.h"
+#include "userland/desktop/librdp/rdp-known.h"
 
 #include <crypto/crypto.h>
 
@@ -95,6 +96,12 @@
 
 /* Where the settings of the hosts are, inside the folder. */
 #define THREAD_SSH_CONFIG	"ssh/config"
+
+/* Where the accepted RDP server certificates are kept, inside the folder. */
+#define THREAD_RDP_KNOWN_HOSTS	"rdp/known_hosts"
+
+/* Room for a SHA-256 fingerprint formatted as 16 four-character uppercase groups. */
+#define THREAD_RDP_FP_GROUPED_MAX	84U
 
 /* The launch screen's title: the name (with the Greek mu, in UTF-8) and the version. */
 #define THREAD_TITLE		"Mik\xce\xbcTerm " MIKUTERM_VERSION_TEXT
@@ -182,6 +189,18 @@
 #define THREAD_ASKED_HOST_KEY	1U
 #define THREAD_ASKED_PASSWORD	2U
 #define THREAD_ASKED_PASSPHRASE	3U
+
+/*
+ * Input and output hooks for the RDP certificate check, so the launch
+ * screen's thread and a host test drive the same prompt, decision, and
+ * file update.
+ */
+struct thread_rdp_cert_io {
+	void (*say)(void *user, const char *text);
+	void (*status)(void *user, const char *text);
+	int (*ask)(void *user, const char *prompt, unsigned kind, char *answer, size_t size);
+	void *user;
+};
 
 /*
  * What the user chose to connect to: the name given (a Host of ssh\config,
@@ -340,6 +359,15 @@ static int thread_stop(void *data);
 static int thread_host_named(void *data, const char *name, size_t size);
 static int thread_parse_target(const char *text, struct thread_target *target);
 static int thread_ssh_rdp_check(const struct thread_target *target, struct rdp_host_entry *rdp_target);
+static int thread_rdp_certificate(struct thread_choice *choice, const struct rdp_host_entry *target, char *pin, size_t pin_size);
+static int thread_rdp_certificate_run(const struct rdp_host_entry *target, unsigned connect_timeout, const struct thread_rdp_cert_io *io, char *pin, size_t pin_size);
+static void thread_rdp_cert_say(void *user, const char *text);
+static void thread_rdp_cert_status(void *user, const char *text);
+static int thread_rdp_cert_ask(void *user, const char *prompt, unsigned kind, char *answer, size_t size);
+static void thread_rdp_say_error(const struct thread_rdp_cert_io *io, const char *text);
+static void thread_rdp_format_fingerprint(const char *fingerprint, char *out, size_t size);
+static int thread_rdp_confirm(const char *answer, const char *fingerprint);
+static int thread_rdp_known_add(const char *path, const char *shown, const char *address, const char *host, uint16_t port, const char *fingerprint, const struct thread_rdp_cert_io *io);
 static int thread_launch_rdp_target(struct thread_choice *choice, struct rdp_host_entry *target);
 static int thread_attempt(struct thread_link *link);
 static int thread_settings(struct thread_link *link);
@@ -745,13 +773,16 @@ thread_choose(
 			rdp_tab_set_target_mode(tab, 1);
 #ifdef MIKUTERM_HAVE_LIBMEDIA
 			error = rdp_thread_start(tab, &target, &rdp_media_decoder_ops,
-						 choice->session->connect_timeout);
+						 choice->session->connect_timeout,
+						 RDP_THREAD_VERIFY_NONE, NULL);
 #elif defined(__ANDROID__)
 			error = rdp_thread_start(tab, &target, &rdp_mediacodec_decoder_ops,
-						 choice->session->connect_timeout);
+						 choice->session->connect_timeout,
+						 RDP_THREAD_VERIFY_NONE, NULL);
 #else
 			error = rdp_thread_start(tab, &target, &rdp_h264sw_decoder_ops,
-						 choice->session->connect_timeout);
+						 choice->session->connect_timeout,
+						 RDP_THREAD_VERIFY_NONE, NULL);
 #endif
 			OPENSSL_cleanse(target.password, sizeof(target.password));
 			if (error != 0) {
@@ -1015,9 +1046,464 @@ thread_ssh_rdp_check(
 	return found;
 }
 
+/* Writes a line to the launch tab during the RDP certificate check. */
+static void
+thread_rdp_cert_say(
+	void *user,
+	const char *text)
+{
+	struct thread_choice *choice;
+
+	/* Forwards the text to the session output ring. */
+	choice = (struct thread_choice *)user;
+	session_say(choice->session, text);
+}
+
+/* Records a status message on the launch screen for the next redraw. */
+static void
+thread_rdp_cert_status(
+	void *user,
+	const char *text)
+{
+	struct thread_choice *choice;
+
+	/* Keeps the line visible when the launch screen returns. */
+	choice = (struct thread_choice *)user;
+	launch_say(&choice->screen, text);
+}
+
+/* Prompts the user on the launch tab during the RDP certificate check. */
+static int
+thread_rdp_cert_ask(
+	void *user,
+	const char *prompt,
+	unsigned kind,
+	char *answer,
+	size_t size)
+{
+	struct thread_choice *choice;
+	int error;
+
+	/* Reads one answer line from the session tab. */
+	choice = (struct thread_choice *)user;
+	error = thread_ask(choice->session, prompt, kind, answer, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: answer received. */
+	return 0;
+}
+
+/* Emits a single error line to both the tab stream and the launch screen status. */
+static void
+thread_rdp_say_error(
+	const struct thread_rdp_cert_io *io,
+	const char *text)
+{
+	char line[THREAD_LINE_MAX];
+
+	/* Writes the error line to the tab output. */
+	(void)snprintf(line, sizeof(line), "\r\n%s\r\n", text);
+	io->say(io->user, line);
+
+	/* Keeps the same message on the launch screen if a status hook is present. */
+	if (io->status != NULL)
+		io->status(io->user, text);
+}
+
+/* Formats a 64-digit lowercase SHA-256 fingerprint as 4-character uppercase groups. */
+static void
+thread_rdp_format_fingerprint(
+	const char *fingerprint,
+	char *out,
+	size_t size)
+{
+	size_t src;
+	size_t dst;
+	char ch;
+
+	/* Refuses an empty destination buffer. */
+	if (out == NULL || size == 0U)
+		return;
+
+	/* Copies digits in uppercase, inserting a space between every 4 digits. */
+	dst = 0U;
+	for (src = 0U; fingerprint != NULL && fingerprint[src] != '\0'; src++) {
+		if (src > 0U && (src % 4U) == 0U) {
+			if (dst + 1U >= size)
+				break;
+			out[dst] = ' ';
+			dst++;
+		}
+		if (dst + 1U >= size)
+			break;
+		ch = fingerprint[src];
+		if (ch >= 'a' && ch <= 'f')
+			ch = (char)(ch - 'a' + 'A');
+		out[dst] = ch;
+		dst++;
+	}
+	out[dst] = '\0';
+}
+
+/* Compares an answer against yes, no, or the expected SHA-256 fingerprint. */
+static int
+thread_rdp_confirm(
+	const char *answer,
+	const char *fingerprint)
+{
+	const char *start;
+	const char *end;
+	const char *cur;
+	size_t len;
+	size_t matched;
+	char ch;
+	char lower;
+
+	/* Trims leading and trailing spaces and tabs. */
+	if (answer == NULL || fingerprint == NULL)
+		return THREAD_CONFIRM_NO;
+	start = answer;
+	while (*start == ' ' || *start == '\t')
+		start++;
+	end = start + strlen(start);
+	while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+		end--;
+	len = (size_t)(end - start);
+
+	/* Empty input declines the connection. */
+	if (len == 0U)
+		return THREAD_CONFIRM_NO;
+
+	/* Checks for "no" in any ASCII case. */
+	if (len == 2U &&
+	    (start[0] == 'n' || start[0] == 'N') &&
+	    (start[1] == 'o' || start[1] == 'O'))
+		return THREAD_CONFIRM_NO;
+
+	/* Checks for "yes" in any ASCII case. */
+	if (len == 3U &&
+	    (start[0] == 'y' || start[0] == 'Y') &&
+	    (start[1] == 'e' || start[1] == 'E') &&
+	    (start[2] == 's' || start[2] == 'S'))
+		return THREAD_CONFIRM_YES;
+
+	/* Skips an optional "SHA256 " or "SHA256:" prefix pasted from the prompt or file. */
+	cur = start;
+	if (len > 6U &&
+	    (cur[0] == 's' || cur[0] == 'S') &&
+	    (cur[1] == 'h' || cur[1] == 'H') &&
+	    (cur[2] == 'a' || cur[2] == 'A') &&
+	    cur[3] == '2' && cur[4] == '5' && cur[5] == '6' &&
+	    (cur[6] == ':' || cur[6] == ' ' || cur[6] == '\t')) {
+		cur += 7;
+	}
+
+	/* Compares remaining non-blank characters case-insensitively with the 64-digit fingerprint. */
+	matched = 0U;
+	for (; cur < end; cur++) {
+		ch = *cur;
+		if (ch == ' ' || ch == '\t')
+			continue;
+		if (fingerprint[matched] == '\0')
+			return THREAD_CONFIRM_AGAIN;
+		lower = ch;
+		if (lower >= 'A' && lower <= 'Z')
+			lower = (char)(lower - 'A' + 'a');
+		if (lower != fingerprint[matched])
+			return THREAD_CONFIRM_AGAIN;
+		matched++;
+	}
+	if (matched == RDP_KNOWN_FINGERPRINT - 1U && fingerprint[matched] == '\0')
+		return THREAD_CONFIRM_YES;
+
+	/* Unrecognized response: prompt again. */
+	return THREAD_CONFIRM_AGAIN;
+}
+
+/* Saves an accepted RDP certificate fingerprint into rdp/known_hosts. */
+static int
+thread_rdp_known_add(
+	const char *path,
+	const char *shown,
+	const char *address,
+	const char *host,
+	uint16_t port,
+	const char *fingerprint,
+	const struct thread_rdp_cert_io *io)
+{
+	/* Serializes concurrent reads and writes of rdp/known_hosts across tabs. */
+	static struct kl_mutex rdp_known_hosts_lock = KL_MUTEX_INIT;
+	char *current;
+	size_t current_size;
+	char *made;
+	size_t made_size;
+	char line[THREAD_LINE_MAX];
+	char status[LAUNCH_STATUS_MAX];
+	int error;
+
+	/* Reads the latest file contents, updates the entry, and writes it back atomically. */
+	kl_mutex_lock(&rdp_known_hosts_lock);
+
+	current = NULL;
+	current_size = 0U;
+	made = NULL;
+	made_size = 0U;
+	error = mikuterm_file_read(path, MIKUTERM_HOSTS_MAX, &current, &current_size);
+	if (error == ENOENT) {
+		current = NULL;
+		current_size = 0U;
+		error = 0;
+	}
+	if (error == 0) {
+		error = rdp_known_set(current, current_size, host, port,
+				      fingerprint, &made, &made_size);
+	}
+	free(current);
+	if (error == 0) {
+		error = mikuterm_file_replace(path, made, made_size);
+		if (error == ENOENT) {
+			/* Creates the rdp directory and initial file when the folder does not exist yet. */
+			error = mikuterm_file_create(path, made, made_size, 0);
+			if (error == EEXIST)
+				error = mikuterm_file_replace(path, made, made_size);
+		}
+	}
+	free(made);
+
+	kl_mutex_unlock(&rdp_known_hosts_lock);
+
+	/* Warns if the file could not be updated; the caller still connects for this session. */
+	if (error != 0) {
+		(void)snprintf(status, sizeof(status),
+			       "Failed to add the computer to the list of known hosts (%s).",
+			       shown);
+		(void)snprintf(line, sizeof(line), "%s\r\n", status);
+		io->say(io->user, line);
+		if (io->status != NULL)
+			io->status(io->user, status);
+		return error;
+	}
+
+	/* Reports that the certificate fingerprint was stored permanently. */
+	(void)snprintf(line, sizeof(line),
+		       "Warning: Permanently added '%s' to the list of known hosts.\r\n",
+		       address);
+	io->say(io->user, line);
+
+	/* Succeeded: rdp/known_hosts updated. */
+	return 0;
+}
+
 /*
- * Prompts for RDP password if missing, opens an RDP tab, and starts its
- * worker thread.
+ * Probes an RDP server's certificate, checks it against rdp/known_hosts, and
+ * prompts or refuses before any password is recalled or sent.
+ */
+static int
+thread_rdp_certificate_run(
+	const struct rdp_host_entry *target,
+	unsigned connect_timeout,
+	const struct thread_rdp_cert_io *io,
+	char *pin,
+	size_t pin_size)
+{
+	char path[MIKUTERM_PATH_MAX];
+	char shown[MIKUTERM_PATH_MAX];
+	char address[RDP_HOSTS_ADDRESS_MAX];
+	char known_pin[RDP_KNOWN_FINGERPRINT];
+	char fingerprint[RDP_KNOWN_FINGERPRINT];
+	char grouped[THREAD_RDP_FP_GROUPED_MAX];
+	char answer[SESSION_LINE_MAX];
+	char line[THREAD_LINE_MAX];
+	char msg[THREAD_LINE_MAX];
+	char status[LAUNCH_STATUS_MAX];
+	char *text;
+	size_t size;
+	enum rdp_tls_trust trust;
+	unsigned changed_line;
+	const char *prompt;
+	int confirmed;
+	int addr_err;
+	int error;
+
+	/* Refuses missing arguments or an undersized pin buffer. */
+	if (target == NULL || io == NULL || io->say == NULL || io->ask == NULL)
+		return EINVAL;
+	if (pin == NULL || pin_size < RDP_KNOWN_FINGERPRINT)
+		return EINVAL;
+	pin[0] = '\0';
+
+	/* Formats the server's display address as host:port or [ipv6]:port. */
+	addr_err = rdp_hosts_address_text(target->host_name, target->port,
+					  address, sizeof(address));
+	if (addr_err != 0)
+		(void)snprintf(address, sizeof(address), "%s", target->host_name);
+
+	/* Resolves and reads rdp/known_hosts; any error other than ENOENT stops the connection. */
+	error = mikuterm_path(path, sizeof(path), THREAD_RDP_KNOWN_HOSTS);
+	if (error != 0) {
+		(void)snprintf(msg, sizeof(msg), "Could not open %s (%s).",
+			       THREAD_RDP_KNOWN_HOSTS, thread_error_text(error));
+		thread_rdp_say_error(io, msg);
+		return EAGAIN;
+	}
+	mikuterm_path_shown(path, shown, sizeof(shown));
+	text = NULL;
+	size = 0U;
+	error = mikuterm_file_read(path, MIKUTERM_HOSTS_MAX, &text, &size);
+	if (error == ENOENT) {
+		text = NULL;
+		size = 0U;
+		error = 0;
+	}
+	if (error != 0) {
+		(void)snprintf(msg, sizeof(msg), "Could not read %s (%s).",
+			       shown, thread_error_text(error));
+		thread_rdp_say_error(io, msg);
+		return EAGAIN;
+	}
+
+	/* Looks up any remembered fingerprint for this server. */
+	known_pin[0] = '\0';
+	error = rdp_known_find(text, size, target->host_name, target->port,
+			       known_pin, sizeof(known_pin));
+	if (error != 0) {
+		free(text);
+		(void)snprintf(msg, sizeof(msg), "Could not check %s (%s).",
+			       shown, thread_error_text(error));
+		thread_rdp_say_error(io, msg);
+		return EAGAIN;
+	}
+
+	/* Probes the server up to TLS completion without sending credentials. */
+	trust = RDP_TLS_TRUST_UNKNOWN;
+	fingerprint[0] = '\0';
+	error = rdp_thread_probe(target, known_pin, connect_timeout,
+				 &trust, fingerprint, sizeof(fingerprint));
+	if (error != 0) {
+		free(text);
+		if (error == EOPNOTSUPP) {
+			(void)snprintf(msg, sizeof(msg),
+				       "The computer asks for network level authentication, which is not supported yet.");
+		} else if (error == EPROTONOSUPPORT) {
+			(void)snprintf(msg, sizeof(msg),
+				       "The computer does not support TLS.");
+		} else if (error == EPROTO) {
+			(void)snprintf(msg, sizeof(msg),
+				       "Could not negotiate TLS with %s.", address);
+		} else {
+			(void)snprintf(msg, sizeof(msg),
+				       "Could not connect to %s (%s).",
+				       address, thread_error_text(error));
+		}
+		thread_rdp_say_error(io, msg);
+		return EAGAIN;
+	}
+
+	/* A CA-verified or already-remembered certificate proceeds without prompting. */
+	if (trust == RDP_TLS_TRUST_CA || trust == RDP_TLS_TRUST_PIN) {
+		free(text);
+		(void)snprintf(pin, pin_size, "%s", fingerprint);
+		return 0;
+	}
+
+	/* Formats the observed fingerprint for the warning or confirmation prompt. */
+	thread_rdp_format_fingerprint(fingerprint, grouped, sizeof(grouped));
+
+	/* A changed certificate is warned about and refused without prompting or replacing. */
+	if (trust == RDP_TLS_TRUST_CHANGED) {
+		changed_line = rdp_known_line(text, size, target->host_name, target->port);
+		free(text);
+		io->say(io->user, "\r\n");
+		io->say(io->user, THREAD_WARNING_RULE);
+		io->say(io->user, "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n");
+		io->say(io->user, THREAD_WARNING_RULE);
+		io->say(io->user, "The computer's certificate is not the one known_hosts holds for it.\r\n");
+		io->say(io->user, "Someone may be listening in on the connection (a man-in-the-middle\r\n");
+		io->say(io->user, "attack), or the computer's certificate may have been replaced.\r\n");
+		io->say(io->user, "The fingerprint for the certificate sent by the remote computer is\r\n");
+		(void)snprintf(line, sizeof(line), "SHA256 %s.\r\n", grouped);
+		io->say(io->user, line);
+		if (changed_line != 0U) {
+			(void)snprintf(line, sizeof(line),
+				       "Remove line %u of %s to accept the new certificate.\r\n",
+				       changed_line, shown);
+			io->say(io->user, line);
+			(void)snprintf(status, sizeof(status),
+				       "Certificate changed for %s. Remove line %u of %s to accept the new certificate.",
+				       address, changed_line, shown);
+		} else {
+			(void)snprintf(status, sizeof(status),
+				       "Certificate changed for %s.", address);
+		}
+		if (io->status != NULL)
+			io->status(io->user, status);
+		return EAGAIN;
+	}
+	free(text);
+
+	/* An unknown certificate prompts for confirmation in the same style as SSH host keys. */
+	io->say(io->user, "\r\n");
+	(void)snprintf(line, sizeof(line),
+		       "The authenticity of computer '%s' can't be established.\r\n",
+		       address);
+	io->say(io->user, line);
+	(void)snprintf(line, sizeof(line),
+		       "Certificate fingerprint is SHA256 %s.\r\n",
+		       grouped);
+	io->say(io->user, line);
+	prompt = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+	for (;;) {
+		error = io->ask(io->user, prompt, SESSION_ASK_LINE, answer, sizeof(answer));
+		if (error == EPIPE)
+			return EPIPE;
+		if (error != 0)
+			return EAGAIN;
+		confirmed = thread_rdp_confirm(answer, fingerprint);
+		if (confirmed == THREAD_CONFIRM_YES)
+			break;
+		if (confirmed == THREAD_CONFIRM_NO)
+			return EAGAIN;
+		prompt = "Please type 'yes', 'no' or the fingerprint: ";
+	}
+
+	/* Remembers the accepted certificate (or warns and still connects once on write failure). */
+	(void)thread_rdp_known_add(path, shown, address, target->host_name,
+				   target->port, fingerprint, io);
+	(void)snprintf(pin, pin_size, "%s", fingerprint);
+
+	/* Succeeded: certificate accepted and pinned for the worker thread. */
+	return 0;
+}
+
+/* Verifies an RDP server's certificate on the launch screen before asking for a password. */
+static int
+thread_rdp_certificate(
+	struct thread_choice *choice,
+	const struct rdp_host_entry *target,
+	char *pin,
+	size_t pin_size)
+{
+	struct thread_rdp_cert_io io;
+	int error;
+
+	/* Binds the launch tab's output, status bar, and prompt hooks. */
+	io.say = thread_rdp_cert_say;
+	io.status = thread_rdp_cert_status;
+	io.ask = thread_rdp_cert_ask;
+	io.user = choice;
+	error = thread_rdp_certificate_run(target, choice->session->connect_timeout,
+					   &io, pin, pin_size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: certificate verified and pinned. */
+	return 0;
+}
+
+/*
+ * Verifies the server certificate, prompts for RDP password if missing, opens
+ * an RDP tab, and starts its worker thread.
  */
 static int
 thread_launch_rdp_target(
@@ -1025,9 +1511,17 @@ thread_launch_rdp_target(
 	struct rdp_host_entry *target)
 {
 	struct rdp_tab *tab;
+	char pin[RDP_KNOWN_FINGERPRINT];
 	int recalled;
 	int error;
 
+	/* Checks the server's certificate before recalling or asking for any password. */
+	pin[0] = '\0';
+	error = thread_rdp_certificate(choice, target, pin, sizeof(pin));
+	if (error != 0)
+		return error;
+
+	/* Recalls or prompts for the password after the server is trusted. */
 	recalled = 0;
 	if (target->password[0] == '\0') {
 		if (mikuterm_rdp_password_recall(target->host_name, target->port,
@@ -1084,27 +1578,32 @@ thread_launch_rdp_target(
 		}
 	}
 
-	mikuterm_log("thread_launch_rdp_target: host=%s port=%u user=%s size=%ux%u",
-		     target->host_name, (unsigned)target->port, target->user,
+	mikuterm_log("thread_launch_rdp_target: host=%s port=%u size=%ux%u",
+		     target->host_name, (unsigned)target->port,
 		     target->width, target->height);
 	error = rdp_tab_create(target->host_name, target->width, target->height,
 			       1, choice->session->app,
 			       choice->session->number, &tab);
 	if (error != 0) {
+		OPENSSL_cleanse(target->password, sizeof(target->password));
 		mikuterm_log("thread_launch_rdp_target: rdp_tab_create failed error=%d", error);
 		return EAGAIN;
 	}
 
 #ifdef MIKUTERM_HAVE_LIBMEDIA
 	error = rdp_thread_start(tab, target, &rdp_media_decoder_ops,
-				 choice->session->connect_timeout);
+				 choice->session->connect_timeout,
+				 RDP_THREAD_VERIFY_PIN, pin);
 #elif defined(__ANDROID__)
 	error = rdp_thread_start(tab, target, &rdp_mediacodec_decoder_ops,
-				 choice->session->connect_timeout);
+				 choice->session->connect_timeout,
+				 RDP_THREAD_VERIFY_PIN, pin);
 #else
 	error = rdp_thread_start(tab, target, &rdp_h264sw_decoder_ops,
-				 choice->session->connect_timeout);
+				 choice->session->connect_timeout,
+				 RDP_THREAD_VERIFY_PIN, pin);
 #endif
+	OPENSSL_cleanse(target->password, sizeof(target->password));
 	if (error != 0) {
 		mikuterm_log("thread_launch_rdp_target: rdp_thread_start failed error=%d", error);
 		rdp_tab_release(tab);
@@ -1163,6 +1662,7 @@ thread_rdp(
 	char key[LAUNCH_KEY_MAX];
 	char label[LAUNCH_LABEL_MAX];
 	char note[LAUNCH_NOTE_MAX];
+	char address[RDP_HOSTS_ADDRESS_MAX];
 	unsigned event;
 	int taken;
 	struct rdp_host_entry target;
@@ -1216,9 +1716,11 @@ thread_rdp(
 				       choice->rdp_hosts.entries[index].name);
 		}
 
-		(void)snprintf(note, sizeof(note), "(%s:%u)",
-			       choice->rdp_hosts.entries[index].host_name,
-			       (unsigned)choice->rdp_hosts.entries[index].port);
+		/* Shows the server with its port; an IPv6 address is in brackets. */
+		(void)rdp_hosts_address_text(choice->rdp_hosts.entries[index].host_name,
+					     choice->rdp_hosts.entries[index].port,
+					     address, sizeof(address));
+		(void)snprintf(note, sizeof(note), "(%s)", address);
 		(void)launch_add(screen, key, LAUNCH_RDP_HOST, label, note);
 	}
 

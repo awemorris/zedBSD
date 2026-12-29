@@ -1,0 +1,134 @@
+.TH SFTP 1
+.SH NAME
+sftp \- transfer files over SSH interactively or from a batch file
+.SH SYNOPSIS
+\fBsftp\fR [\fB\-aCNpqrv\fR] [\fB\-B\fR \fIbuffer_size\fR] [\fB\-b\fR \fIbatchfile\fR] [\fB\-D\fR \fIsftp_server_path\fR] [\fB\-F\fR \fIssh_config\fR] [\fB\-i\fR \fIidentity_file\fR] [\fB\-l\fR \fIlimit\fR] [\fB\-o\fR \fIssh_option\fR] [\fB\-P\fR \fIport\fR] [\fB\-R\fR \fInum_requests\fR] [\fB\-S\fR \fIprogram\fR] [\fB\-s\fR \fIsubsystem\fR] \fIdestination\fR [\fIlocal_path\fR]
+.SH DESCRIPTION
+Work with the files of another machine over the SFTP protocol of an SSH connection. The destination is [\fIuser\fR@]\fIhost\fR[:\fIpath\fR], with an IPv6 address in brackets, or a URI \fBsftp://\fR[\fIuser\fR@]\fIhost\fR[:\fIport\fR][/\fIpath\fR]. A path that names a directory is where the session starts; any other path is fetched into \fIlocal_path\fR or the current directory, and \fBsftp\fR ends.
+.PP
+Commands are read from the terminal, with line editing and history, from standard input, or from the file of \fB\-b\fR. Commands read from somewhere else than a terminal are shown before they run.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Continue transfers that stopped: what is already there is kept.
+.TP
+\fB\-B\fR \fIbuffer_size\fR
+Ask for at most this many bytes a request, up to 65536.
+.TP
+\fB\-b\fR \fIbatchfile\fR
+Read the commands from the file, or from standard input for \fB\-\fR. A command that fails ends \fBsftp\fR with 1 unless it starts with \fB\-\fR. No password is asked for (\fBBatchMode=yes\fR) and no progress is shown.
+.TP
+\fB\-C\fR
+Accepted; the data is not compressed.
+.TP
+\fB\-D\fR \fIsftp_server_path\fR
+Run this SFTP server here instead of connecting; the destination may then be left out.
+.TP
+\fB\-l\fR \fIlimit\fR
+Use at most \fIlimit\fR Kbit/s.
+.TP
+\fB\-N\fR
+Show what is done and the progress even with \fB\-b\fR.
+.TP
+\fB\-P\fR \fIport\fR
+The port to connect to; the port of a URI wins.
+.TP
+\fB\-p\fR
+Keep the modification times, access times and modes of copied files.
+.TP
+\fB\-q\fR
+Show no progress and no messages of what is done, and pass \fB\-q\fR to ssh.
+.TP
+\fB\-R\fR \fInum_requests\fR
+Keep at most this many requests in flight, up to 64.
+.TP
+\fB\-r\fR
+Copy directories and everything in them with \fBget\fR and \fBput\fR.
+.TP
+\fB\-s\fR \fIsubsystem\fR
+The subsystem asked of the server (default \fBsftp\fR). A value with a \fB/\fR is the path of the server program on the other machine.
+.TP
+\fB\-v\fR
+Pass \fB\-v\fR to ssh.
+.TP
+\fB\-i\fR \fIidentity_file\fR, \fB\-F\fR \fIssh_config\fR, \fB\-o\fR \fIssh_option\fR
+Passed to ssh.
+.TP
+\fB\-S\fR \fIprogram\fR
+The program that makes the connection instead of \fBssh\fR.
+.PP
+The options \fB\-4\fR, \fB\-6\fR, \fB\-A\fR, \fB\-c\fR, \fB\-f\fR, \fB\-J\fR and \fB\-X\fR of other implementations are not supported.
+.SH COMMANDS
+Command names are not case sensitive. Arguments are separated by blanks; \fB'\fR and \fB"\fR group, and \fB\e\fR takes the next character as it is. A quoted \fB*\fR, \fB?\fR or \fB[\fR is not a wildcard. A \fB#\fR at the start of a word ends the line. A path that does not start with \fB/\fR is from the current directory.
+.TP
+\fBbye\fR, \fBexit\fR, \fBquit\fR
+Leave.
+.TP
+\fBcd\fR [\fIpath\fR]
+Change the remote directory, without a path to the starting one.
+.TP
+\fBpwd\fR, \fBlpwd\fR
+Show the remote or the local directory.
+.TP
+\fBlcd\fR [\fIpath\fR]
+Change the local directory, without a path to \fBHOME\fR.
+.TP
+\fBls\fR [\fB\-1afhlnrSt\fR] [\fIpath\fR]
+List remote files: one a line, with hidden ones, unsorted, with sizes in units, long form, long form with numbers, reversed, by size, by time.
+.TP
+\fBlls\fR [\fIoptions\fR] [\fIpath\fR]
+Run \fBls\fR(1) here.
+.TP
+\fBget\fR [\fB\-apPrR\fR] \fIremote\fR [\fIlocal\fR], \fBreget\fR
+Download the files that \fIremote\fR matches; \fB\-a\fR and \fBreget\fR continue a download that stopped.
+.TP
+\fBput\fR [\fB\-apPrR\fR] \fIlocal\fR [\fIremote\fR], \fBreput\fR
+Upload the files that \fIlocal\fR matches; \fB\-a\fR and \fBreput\fR continue an upload that stopped.
+.PP
+\fBget \-r\fR and \fBput \-r\fR do not follow symbolic links inside a tree; links and special files are named and left out, and do not make the command fail.
+.TP
+\fBmkdir\fR \fIpath\fR, \fBrmdir\fR \fIpath\fR
+Make or remove a remote directory.
+.TP
+\fBrm\fR \fIpath\fR
+Remove the remote files that match.
+.TP
+\fBrename\fR \fIold new\fR
+Rename a remote file.
+.TP
+\fBln \-s\fR \fItarget link\fR, \fBsymlink\fR \fItarget link\fR
+Make a remote symbolic link; the target is taken as written.
+.TP
+\fBchmod\fR \fImode path\fR
+Set the mode, in octal.
+.TP
+\fBchown\fR \fIuid path\fR, \fBchgrp\fR \fIgid path\fR
+Set the user or the group, as numbers.
+.TP
+\fBlmkdir\fR \fIpath\fR
+Make a local directory.
+.TP
+\fBlumask\fR \fImask\fR
+Set the local umask.
+.TP
+\fBprogress\fR
+Turn the progress line on or off.
+.TP
+\fBversion\fR
+Show the protocol version.
+.TP
+\fB!\fR \fIcommand\fR
+Run a command in the local shell; \fB!\fR alone starts a shell.
+.TP
+\fBhelp\fR, \fB?\fR
+Show the commands.
+.PP
+A command line may start with \fB\-\fR, so that its failure does not end a batch run, and with \fB@\fR, so that it is not shown.
+.PP
+The commands \fBdf\fR, \fBcp\fR and \fBcopy\fR, hard links, \fB\-f\fR of \fBget\fR and \fBput\fR, and \fB\-h\fR of \fBchmod\fR, \fBchown\fR and \fBchgrp\fR need extensions of the server and are not supported.
+.SH EXIT STATUS
+0 when the input ended or the user left; 1 for a wrong command line, a failed batch command or a failed fetch; 255 when a connection could not be made or was lost.
+.SH SEE ALSO
+.BR ssh (1),
+.BR scp (1),
+.BR sftp-server (8)

@@ -1542,6 +1542,10 @@ page_paint_caret_in(
 	if (!types)
 		return 0;
 
+	/* A kana input's block stands for the line. */
+	if (list->caret_blocked)
+		return 0;
+
 	/* Composed text on its grounds may show no caret. */
 	if (control->caret_off)
 		return 0;
@@ -1573,6 +1577,91 @@ page_paint_caret_in(
 
 	/* Succeeded: the caret is drawn. */
 	return 0;
+}
+
+/*
+ * Finds what the caret is a block in while the keys type kana: the focused
+ * text field or textarea that takes typing (not a password's, which takes no
+ * input method), or the editing host that takes an input method's text; NULL
+ * when the caret is the usual line, as when the view has not its program's
+ * focus, something is selected or composed, or the keys type something else.
+ */
+struct dom_element *
+form_caret_block(
+	struct page *page)
+{
+	struct dom_element *element;
+	struct dom_element *host;
+	struct dom_control *control;
+	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	int backward;
+	int found;
+	int types;
+	int kind;
+
+	/* Only in kana input, where the view has its program's focus. */
+	if (!page->window_focused || page->text_mode != PAGE_TEXT_MODE_KANA)
+		return NULL;
+
+	/* A text field or a textarea that takes typing, with nothing selected or composed. */
+	element = page_focused_element(page);
+	if (element != NULL) {
+		kind = dom_control_kind(element);
+		if (kind != DOM_CONTROL_NONE) {
+			types = form_types(element);
+			if (!types || kind == DOM_CONTROL_PASSWORD)
+				return NULL;
+
+			/* A field not yet drawn has no state yet, which is one with the caret alone. */
+			control = dom_control_of(element);
+			if (control == NULL || control->compose_length != 0 || control->caret != control->anchor)
+				return NULL;
+			return element;
+		}
+	}
+
+	/* Else the editing host, with nothing composed in it. */
+	host = page_editing_host(page);
+	if (host == NULL || page->editing.composing)
+		return NULL;
+
+	/* Its document's selection, collapsed. */
+	window = page->window;
+	if (host->node.document != page->document)
+		window = host->node.document->view;
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found || start != end || start_offset != end_offset)
+		return NULL;
+	return host;
+}
+
+/*
+ * Tells the page what the keys type into its view's text input.  The page is
+ * painted again only when that changes how its caret looks.  No script hears
+ * of it.
+ */
+void
+page_text_mode(
+	struct page *page,
+	unsigned mode)
+{
+	struct dom_element *before;
+	struct dom_element *after;
+
+	/* No change is nothing to do. */
+	if (page->text_mode == mode)
+		return;
+
+	/* A block that comes or goes is painted. */
+	before = form_caret_block(page);
+	page->text_mode = mode;
+	after = form_caret_block(page);
+	if (before != after)
+		page->focus_generation++;
 }
 
 /*
@@ -5955,7 +6044,7 @@ form_place_of(
 
 	/* The point from the text's start, as the text was scrolled. */
 	target = point_x - control->content_x + control->scroll_x;
-	layout_font_of(tree, box->style, &font);
+	layout_control_font(tree, box->style, &font);
 
 	/* The value, and the text its text-transform makes of it (a password's units as bullets). */
 	wb_units_init(&value);

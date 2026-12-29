@@ -39,7 +39,9 @@ typedef void (*kern_irq_handler_t)(int irq, kern_irq_ack_t acknowledge,
  * Install or remove a handler for one numbered interrupt.
  *
  * Removal requires the same handler and argument that were registered.
- * Both report 0 on success.
+ * Both report 0 on success.  Both return EBUSY, without waiting, while
+ * another of these calls for the same irq, handler and argument has not
+ * returned.
  */
 int kern_irq_register(int irq, kern_irq_handler_t handler, void *argument);
 int kern_irq_unregister(int irq, kern_irq_handler_t handler, void *argument);
@@ -73,7 +75,9 @@ int kern_irq_unregister_msi(int mapped_irq);
  * longer sends; it reports EBUSY while a handler is still attached.
  *
  * All report 0 on success, and ENOTSUP on a platform without this kind
- * of message-signalled interrupt.
+ * of message-signalled interrupt.  kern_irq_attach_msi() and
+ * kern_irq_detach_msi_sync() return EBUSY while a kern_irq_attach_msi()
+ * of the same vector, handler and argument has not returned.
  */
 int kern_irq_alloc_msi(const char *source, int *mapped_irq,
 		       uint64_t *mapped_address, uint32_t *mapped_event);

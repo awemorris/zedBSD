@@ -1,0 +1,360 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the Cloud page asks of the system's online accounts and keeps of
+ * them (libkeiland's kl_online_accounts_*).
+ *
+ * The connection is opened when the page is first shown or the Welcome
+ * starts.  The library's own thread wakes Settings' loop with a post to the
+ * application; the loop then takes every answer (se_cloud_poll) on the
+ * thread that draws.  Each answer is copied into app->cloud and freed at
+ * once.  The library says when the accounts changed, and the list is then
+ * asked for again.  Settings never takes a token or a password of an account
+ * here, and logs no address.
+ */
+
+#include "settings.h"
+
+#include <keiland/keiland.h>
+#include <keiland/keiland_online_account.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The code of the event that wakes the loop (the window's dispatch drops it; the loop then polls). */
+#define CLOUD_POSTED		0x636c6f75U
+
+static void cloud_wake(void *context);
+static void cloud_list(struct se_app *app);
+static void cloud_apply(struct se_app *app, const struct kl_online_answer *answer);
+static void cloud_take_list(struct se_cloud *cloud, const struct kl_online_answer *answer);
+static void cloud_copy(struct se_cloud_account *account, const struct kl_online_account *from);
+static void cloud_end(struct se_app *app, const struct kl_online_answer *answer);
+static void cloud_lost(struct se_cloud *cloud);
+
+/*
+ * Connects to the online accounts and asks for their list, once; a system
+ * without them leaves the page saying so (and the Welcome without its step).
+ */
+void
+se_cloud_open(
+	struct se_app *app)
+{
+	struct kl_online_accounts_options options;
+	struct se_cloud *cloud;
+	int error;
+
+	/* Once a run. */
+	cloud = &app->cloud;
+	if (cloud->listing != SE_CLOUD_NOT_OPENED)
+		return;
+
+	/* The library's thread wakes the loop through the application. */
+	memset(&options, 0, sizeof(options));
+	options.size = sizeof(options);
+	options.notify = cloud_wake;
+	options.context = app->kl_app;
+	error = kl_online_accounts_open(&options, &cloud->handle);
+	if (error != 0) {
+		se_log("CLOUD open error=%d", error);
+		cloud->handle = NULL;
+		cloud->listing = SE_CLOUD_UNREADABLE;
+		if (error == ENOTSUP)
+			cloud->listing = SE_CLOUD_UNSUPPORTED;
+		return;
+	}
+
+	/* The list. */
+	cloud->listing = SE_CLOUD_READING;
+	cloud_list(app);
+}
+
+/*
+ * Takes every answer the library has, and marks the frame due when there
+ * was one.
+ */
+void
+se_cloud_poll(
+	struct se_app *app)
+{
+	struct kl_online_answer *answer;
+	int taken;
+
+	/* Nothing to take before the page was shown, or without accounts. */
+	if (app->cloud.handle == NULL)
+		return;
+
+	/* Each answer, copied and freed. */
+	for (;;) {
+		answer = NULL;
+		taken = kl_online_accounts_take(app->cloud.handle, &answer);
+		if (taken == 0)
+			break;
+		cloud_apply(app, answer);
+		kl_online_answer_free(answer);
+		app->dirty = 1;
+	}
+}
+
+/*
+ * Closes the popup and the connection (before the application it wakes).
+ */
+void
+se_cloud_close(
+	struct se_app *app)
+{
+	/* A sign-in that waits is given up. */
+	se_cloud_dialog_end(app);
+
+	/* The library's thread ends here. */
+	if (app->cloud.handle == NULL)
+		return;
+	kl_online_accounts_close(app->cloud.handle);
+	app->cloud.handle = NULL;
+}
+
+/*
+ * Turns one use of an account on or off, unless a change of it still waits
+ * or its service cannot be used that way.  The page shows the use asked
+ * until the answer comes.
+ */
+void
+se_cloud_set_use(
+	struct se_app *app,
+	unsigned index,
+	unsigned use)
+{
+	struct se_cloud *cloud;
+	struct se_cloud_account *account;
+	unsigned uses;
+	int error;
+
+	/* An account of the list, with a connection to ask. */
+	cloud = &app->cloud;
+	if (cloud->handle == NULL || index >= cloud->count)
+		return;
+
+	/* One change of it at a time, of a use its service has. */
+	account = &cloud->accounts[index];
+	if (account->request != 0U || (account->offered & use) == 0U)
+		return;
+
+	/* The uses with that one turned over. */
+	uses = account->uses ^ use;
+	account->note = 0U;
+	error = kl_online_accounts_set_uses(cloud->handle, account->id, uses, &account->request);
+	if (error != 0) {
+		se_log("CLOUD uses error=%d", error);
+		account->request = 0U;
+		account->note = KL_ONLINE_FAILED;
+	} else {
+		account->wanted = uses;
+		se_log("CLOUD uses account=%u uses=0x%x", index, uses);
+	}
+
+	/* The switch moves at once. */
+	app->dirty = 1;
+}
+
+/* Wakes the loop from the library's thread; without an application there is no loop to wake. */
+static void
+cloud_wake(
+	void *context)
+{
+	/* A post the window's dispatch drops. */
+	if (context == NULL)
+		return;
+	(void)kl_app_post(context, CLOUD_POSTED, NULL);
+}
+
+/* Asks for the list of the accounts; only the latest list asked for is taken. */
+static void
+cloud_list(
+	struct se_app *app)
+{
+	struct se_cloud *cloud;
+	int error;
+
+	/* Every account, whatever its uses. */
+	cloud = &app->cloud;
+	error = kl_online_accounts_list(cloud->handle, 0U, &cloud->list_request);
+	if (error != 0) {
+		se_log("CLOUD list error=%d", error);
+		cloud->list_request = 0U;
+		if (cloud->listing != SE_CLOUD_LISTED)
+			cloud->listing = SE_CLOUD_UNREADABLE;
+	}
+}
+
+/* Takes one answer of the library. */
+static void
+cloud_apply(
+	struct se_app *app,
+	const struct kl_online_answer *answer)
+{
+	struct se_cloud *cloud;
+
+	/* By its kind. */
+	cloud = &app->cloud;
+	switch (answer->kind) {
+	case KL_ONLINE_ANSWER_ACCOUNTS:
+		if (answer->request == cloud->list_request)
+			cloud_take_list(cloud, answer);
+		se_cloud_dialog_answer(app, answer);
+		break;
+	case KL_ONLINE_ANSWER_OPEN:
+		se_cloud_dialog_answer(app, answer);
+		break;
+	case KL_ONLINE_ANSWER_END:
+		cloud_end(app, answer);
+		se_cloud_dialog_answer(app, answer);
+		break;
+	case KL_ONLINE_ANSWER_CHANGED:
+		cloud_list(app);
+		break;
+	case KL_ONLINE_ANSWER_LOST:
+		cloud_lost(cloud);
+		se_cloud_dialog_lost(app);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes the list asked for: the accounts, keeping each one's waiting change
+ * and note, and the services that can be added.  A list that failed keeps
+ * what was listed before.
+ */
+static void
+cloud_take_list(
+	struct se_cloud *cloud,
+	const struct kl_online_answer *answer)
+{
+	struct se_cloud_account old[SE_CLOUD_ACCOUNTS];
+	struct se_cloud_account *account;
+	unsigned old_count;
+	unsigned index;
+	unsigned before;
+	size_t count;
+	int differs;
+
+	/* The list asked for has come. */
+	cloud->list_request = 0U;
+	if (answer->result != KL_ONLINE_OK) {
+		se_log("CLOUD list result=%u", answer->result);
+		if (cloud->listing != SE_CLOUD_LISTED)
+			cloud->listing = SE_CLOUD_UNREADABLE;
+		return;
+	}
+
+	/* The list before, for what of it goes on. */
+	old_count = cloud->count;
+	memcpy(old, cloud->accounts, sizeof(old));
+
+	/* As many accounts as the page keeps. */
+	count = answer->account_count;
+	if (count > SE_CLOUD_ACCOUNTS)
+		count = SE_CLOUD_ACCOUNTS;
+
+	/* Each account, with its waiting change and its note when it was listed. */
+	for (index = 0U; index < count; index++) {
+		account = &cloud->accounts[index];
+		cloud_copy(account, answer->accounts[index]);
+		for (before = 0U; before < old_count; before++) {
+			differs = strcmp(old[before].id, account->id);
+			if (differs != 0)
+				continue;
+			account->request = old[before].request;
+			account->wanted = old[before].wanted;
+			account->note = old[before].note;
+			break;
+		}
+	}
+
+	/* The list is in. */
+	cloud->count = (unsigned)count;
+	cloud->services = answer->services;
+	cloud->listing = SE_CLOUD_LISTED;
+	se_log("CLOUD accounts=%u services=0x%x", cloud->count, cloud->services);
+}
+
+/* Copies one account of an answer, its texts cut to the page's room. */
+static void
+cloud_copy(
+	struct se_cloud_account *account,
+	const struct kl_online_account *from)
+{
+	/* Its identity and texts. */
+	memset(account, 0, sizeof(*account));
+	(void)snprintf(account->id, sizeof(account->id), "%s", from->id);
+	(void)snprintf(account->address, sizeof(account->address), "%s", from->address);
+	(void)snprintf(account->name, sizeof(account->name), "%s", from->name);
+
+	/* Its service and state. */
+	account->service = from->service;
+	account->uses = from->uses;
+	account->offered = from->offered;
+	account->state = from->state;
+	account->used = from->used;
+}
+
+/* Takes the end of a change of an account's uses. */
+static void
+cloud_end(
+	struct se_app *app,
+	const struct kl_online_answer *answer)
+{
+	struct se_cloud *cloud;
+	struct se_cloud_account *account;
+	unsigned index;
+
+	/* The account whose change this ends. */
+	cloud = &app->cloud;
+	for (index = 0U; index < cloud->count; index++) {
+		if (cloud->accounts[index].request == answer->request)
+			break;
+	}
+
+	/* An end nobody waits for (no request is 0). */
+	if (answer->request == 0U || index == cloud->count)
+		return;
+	account = &cloud->accounts[index];
+	account->request = 0U;
+	se_log("CLOUD uses account=%u result=%u", index, answer->result);
+
+	/* Done: the uses are the ones asked. */
+	if (answer->result == KL_ONLINE_OK) {
+		account->uses = account->wanted;
+		return;
+	}
+
+	/* The service wants the user's consent first: it is asked about. */
+	if (answer->result == KL_ONLINE_SIGN_IN) {
+		se_cloud_dialog_more(app, index, account->wanted);
+		return;
+	}
+
+	/* Anything else is said under the account. */
+	account->note = answer->result;
+}
+
+/* Forgets what waited: a lost connection answers nothing more, and the list is asked again when it is back. */
+static void
+cloud_lost(
+	struct se_cloud *cloud)
+{
+	unsigned index;
+
+	/* Each switch goes back to what was last listed. */
+	se_log("CLOUD lost");
+	cloud->list_request = 0U;
+	for (index = 0U; index < cloud->count; index++)
+		cloud->accounts[index].request = 0U;
+}

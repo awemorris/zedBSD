@@ -356,7 +356,10 @@ struct ssh_engine_identity {
  * second X11 channel.  more_sessions 1 omits no-more-sessions@openssh.com
  * and allows ssh_engine_open_subsystem (reducing the forwarded channel
  * limit by SSH_ENGINE_SUBSYSTEMS_MAX); 0 sends it after the session
- * starts and refuses subsystem opens with EPERM.
+ * starts and refuses subsystem opens with EPERM.  subsystem 1 asks the
+ * session for a subsystem instead of a command: command and command_size
+ * are then its name (1 to SSH_CHANNEL_ENV_NAME_MAX printable characters
+ * without blanks or NUL), session must be 1 and pty 0.
  */
 struct ssh_engine_options {
 	const char *user;
@@ -382,6 +385,7 @@ struct ssh_engine_options {
 	const char *x11_cookie;
 	int x11_single;
 	int more_sessions;
+	int subsystem;
 };
 
 /*

@@ -200,6 +200,8 @@ struct remote_entry {
 	int held;
 	int focused;
 	int enter;
+	/* What the keys type in the view's text input, told with the focus (page_text_mode). */
+	unsigned text_mode;
 	/* An input method's text: what it does (a VIEW_TEXT_), the composing's cursor, what a commit deletes, and the field's session. */
 	int op;
 	int begin;
@@ -494,6 +496,8 @@ struct view_remote {
 	 */
 	int held;
 	int focused;
+	/* What the keys type in the view's text input, as the frame was told last. */
+	unsigned text_mode;
 	/* The frame's thread's: its last round ran a presented animation frame first (the next runs the timers and images first). */
 	int frame_ran;
 	/* What the view's text input is told of the frame's focused field (the frames' lock; its text is its own). */
@@ -549,7 +553,7 @@ struct view_remotes {
 	struct browser_scroll_target gesture_target;
 	/*
 	 * The focus, the holder of the view's agent's: the frame that was told that it has it (0: none), whether the view had its
-	 * program's then, and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
+	 * program's then, what the keys typed in its text input (page_text_mode), and the frame a press went into that has not said yet whether it took the focus (0: none).  The presses
 	 * that wait for an answer are numbered (press_serial: the last one's); press_first is the first of those that went into
 	 * pressed_frame with none elsewhere since, and press_back says that an earlier one took the focus in vain, which the frame
 	 * is told if the last one takes none.  key_owner is the frame the keys go to by all that (0: the page), and
@@ -558,6 +562,7 @@ struct view_remotes {
 	 */
 	uint64_t focus_frame;
 	int focus_window;
+	unsigned focus_mode;
 	uint64_t pressed_frame;
 	uint64_t press_serial;
 	uint64_t press_first;
@@ -688,7 +693,7 @@ static void remote_focus_decline(struct view_remote *remote, uint64_t serial);
 static uint64_t remote_press_begin(const struct view_remotes *remotes, uint64_t frame);
 static void remote_press_done(struct view_remotes *remotes, uint64_t frame, uint64_t serial);
 static void remote_press_over(struct view_remotes *remotes);
-static int remote_focus_tell(struct view_remotes *remotes, uint64_t frame, int held, int focused, int enter);
+static int remote_focus_tell(struct view_remotes *remotes, uint64_t frame, int held, int focused, int enter, unsigned text_mode);
 static void remote_focus_deliver(struct view_remotes *remotes, struct view_remote *remote, int op, uint64_t serial);
 static void remote_focus_moved(struct view_remotes *remotes, struct view_remote *remote, struct remote_entry *entry);
 static void remote_focus_lost(struct view_remotes *remotes, struct view_remote *remote, struct dom_element *element);
@@ -2518,7 +2523,8 @@ view_remotes_text_changes(
 
 /*
  * Tells the frames which of them has the keys (the view's agent held): the
- * one the page's focused iframe shows.  The frame that had the focus hears that
+ * one the page's focused iframe shows, which is also told what they type in
+ * the view's text input (text_mode).  The frame that had the focus hears that
  * it lost it before the next one hears that it got it, so that never two have
  * it.  Reports the frame a key goes to now, and notes when that changed.
  */
@@ -2526,7 +2532,8 @@ uint64_t
 view_remotes_focus(
 	struct view_remotes *remotes,
 	struct page *page,
-	int window_focused)
+	int window_focused,
+	unsigned text_mode)
 {
 	struct dom_element *element;
 	struct view_remote *remote;
@@ -2557,15 +2564,17 @@ view_remotes_focus(
 	/* The change, told to the one that had it, then to the one that has it; what could not be told is told the next time. */
 	error = 0;
 	if (frame != remotes->focus_frame && remotes->focus_frame != 0) {
-		error = remote_focus_tell(remotes, remotes->focus_frame, 0, 0, 0);
+		error = remote_focus_tell(remotes, remotes->focus_frame, 0, 0, 0, text_mode);
 		if (error == 0)
 			remotes->focus_frame = 0;
 	}
-	if (error == 0 && frame != 0 && (frame != remotes->focus_frame || window_focused != remotes->focus_window || enter != 0))
-		error = remote_focus_tell(remotes, frame, 1, window_focused, enter);
+	if (error == 0 && frame != 0 &&
+	    (frame != remotes->focus_frame || window_focused != remotes->focus_window || text_mode != remotes->focus_mode || enter != 0))
+		error = remote_focus_tell(remotes, frame, 1, window_focused, enter, text_mode);
 	if (error == 0) {
 		remotes->focus_frame = frame;
 		remotes->focus_window = window_focused;
+		remotes->focus_mode = text_mode;
 		if (page != NULL)
 			page->focus_enter = 0;
 	}
@@ -2654,7 +2663,7 @@ remote_press_over(
 
 	/* The frame that has the page's focus keeps it. */
 	if (back && frame != remotes->focus_frame)
-		(void)remote_focus_tell(remotes, frame, 0, 0, 0);
+		(void)remote_focus_tell(remotes, frame, 0, 0, 0, remotes->focus_mode);
 }
 
 /* Reports the count of the view's navigations, which tells what a frame asks for from what it asked for before another. */
@@ -2673,7 +2682,8 @@ remote_focus_tell(
 	uint64_t frame,
 	int held,
 	int focused,
-	int enter)
+	int enter,
+	unsigned text_mode)
 {
 	struct view_remote *remote;
 	struct remote_entry entry;
@@ -2685,6 +2695,7 @@ remote_focus_tell(
 	entry.held = held;
 	entry.focused = focused;
 	entry.enter = enter;
+	entry.text_mode = text_mode;
 	bind_tape_init(&entry.tape);
 
 	/* To the frame, if it is there (an entry without memory of its own needs no freeing). */
@@ -2749,7 +2760,7 @@ remote_focus_deliver(
 	if (remote->element == NULL || page_focused_element(remote->page) == element)
 		return;
 	if (remotes->focus_frame != remote->number)
-		(void)remote_focus_tell(remotes, remote->number, 0, 0, 0);
+		(void)remote_focus_tell(remotes, remote->number, 0, 0, 0, remotes->focus_mode);
 }
 
 /*
@@ -2787,6 +2798,7 @@ remote_focus_moved(
 	entry->moved = 1;
 	entry->held = remotes->focus_frame == remote->number;
 	entry->focused = remotes->focus_window;
+	entry->text_mode = remotes->focus_mode;
 	if (remotes->pressed_frame != remote->number)
 		return;
 
@@ -5916,6 +5928,7 @@ remote_round_inbox(
 		if (entry->kind == REMOTE_ENTRY_FOCUS) {
 			remote->held = entry->held;
 			remote->focused = entry->focused;
+			remote->text_mode = entry->text_mode;
 		}
 
 		/* A text is counted as run or dropped either way, so that the view is answered. */
@@ -6115,6 +6128,7 @@ remote_show(
 	if (entry->moved) {
 		remote->held = entry->held;
 		remote->focused = entry->focused;
+		remote->text_mode = entry->text_mode;
 	}
 
 	/* The size and the relatives its parent gives. */
@@ -6198,8 +6212,9 @@ remote_show(
 	remote->laid_screen_height = screen_height;
 	remote->press_button = -1;
 
-	/* The focus the frame has, which the document's scripts may take. */
+	/* The focus the frame has, which the document's scripts may take, and what the keys type. */
 	(void)page_window_focus(made, remote->held && remote->focused);
+	page_text_mode(made, remote->text_mode);
 	made->focus_claim = remote_focus_claim;
 	made->focus_claim_context = remote;
 
@@ -6550,6 +6565,8 @@ remote_key(
 		return;
 	if (page_radio_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
+	if (page_media_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
+		return;
 
 	/* The view's own action of the key, which the view does. */
 	if (entry->history != VIEW_HISTORY_NONE) {
@@ -6822,7 +6839,8 @@ remote_focus_set(
 		}
 	}
 
-	/* The page's focus, then the stop. */
+	/* The page's focus, with what the keys type, then the stop. */
+	page_text_mode(remote->own, remote->text_mode);
 	(void)page_frame_focus(remote->own, entry->held, entry->focused);
 	if (entry->enter != 0)
 		(void)page_focus_move(remote->own, entry->enter < 0, &left);

@@ -369,6 +369,10 @@ struct page_cache_counts {
  * the last to move the focus.  focus_generation counts the
  * changes of the three, and painted_focus is its value when the display
  * list was made, so a change paints the page again without a new layout.
+ * text_mode is what the keys type into the view's text input, as the view
+ * was told (PAGE_TEXT_MODE_KANA or another value): in kana input the caret
+ * of what takes text is a block over the next character (form_caret_block).
+ * No script sees it.
  *
  * The geometry scripts ask for (geometry.c): query_css is the
  * style engine their selectors are matched with (made when first needed,
@@ -1255,6 +1259,8 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
+	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
+	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -1363,6 +1369,7 @@ struct page {
 	/* The editing host a press with shift is moving the focus to, while it moves (NULL otherwise; only compared with, never followed). */
 	const struct dom_node *press_extending;
 	int window_focused;
+	unsigned text_mode;
 	int focus_quiet;
 	int focus_enter;
 	/* Whether the last press left the focus in a document of the origin it was on (0: a listener took it to another's). */
@@ -1904,7 +1911,10 @@ int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
-int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id, int start);
+int page_fonts_list(void *context, struct dom_document *document, struct wb_vector *faces);
+int page_fonts_describe(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
+int page_fonts_matching(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, struct wb_vector *ids);
 int page_fonts_watch(void *context, struct dom_document *document);
 int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
@@ -2016,6 +2026,11 @@ int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
+
+/* What the keys type in kana input (BROWSER_TEXT_MODE_KANA), and telling the page of it. */
+#define PAGE_TEXT_MODE_KANA	1U
+void page_text_mode(struct page *page, unsigned mode);
+struct dom_element *form_caret_block(struct page *page);
 /* Before the styles are looked at: the states of the focus follow what left the page or moved in it since they were given. */
 void page_focus_settle(struct page *page);
 void page_focus_node_removed(struct page *page, struct dom_node *node);
@@ -2120,6 +2135,7 @@ int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
+void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 
@@ -2790,7 +2806,7 @@ void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
-size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
@@ -2822,6 +2838,7 @@ int page_media_sounding(void *context);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
+int page_media_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
 void page_set_video_layers(struct page *page, int layers);

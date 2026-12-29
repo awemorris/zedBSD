@@ -47,6 +47,7 @@
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
+#include <uapi/netinet.h>
 #include <uapi/route.h>
 #include "kern/klog.h"
 
@@ -430,14 +431,14 @@ ipv6_route_way(
 	if (error != 0)
 		return error;
 
-	/* The interface's hop limit and the path's MTU. */
+	/* The interface's hop limit and TCP's path MTU (only TCP uses a kept way). */
 	error = ipv6_link_get(found, &link);
 	if (error != 0) {
 		net_device_release(found);
 		return error;
 	}
 	way->hop_limit = link.hop_limit;
-	way->mtu = icmp6_path_mtu(destination, link.mtu);
+	way->mtu = icmp6_path_mtu(destination, link.mtu, IPPROTO_TCP);
 
 	/* Succeeded: the interface held and the way. */
 	*output = found;
@@ -504,14 +505,14 @@ ipv6_route_source(
 		}
 	}
 
-	/* The path MTU, when it is asked for. */
+	/* The path MTU TCP's segments learned, when it is asked for; a smaller one for another protocol is refused by ipv6_output. */
 	if (mtu != NULL) {
 		error = ipv6_link_get(device, &link);
 		if (error != 0) {
 			net_device_release(device);
 			return error;
 		}
-		*mtu = icmp6_path_mtu(destination, link.mtu);
+		*mtu = icmp6_path_mtu(destination, link.mtu, IPPROTO_TCP);
 	}
 
 	/* Succeeded: the source (and the MTU). */
@@ -1774,7 +1775,7 @@ ipv6_header_push(
 		return error;
 	if (hop_limit == 0U)
 		hop_limit = link.hop_limit;
-	mtu = icmp6_path_mtu(destination, link.mtu);
+	mtu = icmp6_path_mtu(destination, link.mtu, next_header);
 
 	/* No fragment is made: a payload that does not fit is refused. */
 	payload = packet->length;

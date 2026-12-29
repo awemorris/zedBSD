@@ -6,127 +6,15 @@
  */
 
 /*
- * Command-line target parser and evdev-to-PS/2 Set 1 scancode translation
- * for zedBSD's native RDP client.
+ * The evdev-to-PS/2 Set 1 scancode translation for the Remote Desktop
+ * client's keyboard.
  */
 
 #include "rdp-client.h"
 
 #include "userland/desktop/librdp/rdp.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <stdlib.h>
-#include <string.h>
-
-static void copy_str_slice(char *dst, size_t dst_sz, const char *src, size_t len);
-static int parse_port(const char *s, uint16_t *out);
-
-/*
- * Parses CLI options and [domain\][user@]host[:port] into target.
- */
-int
-rdp_parse_args(
-	int argc,
-	char **argv,
-	struct rdp_app_target *target)
-{
-	int i;
-	const char *arg;
-	const char *pos_arg;
-	const char *at;
-	const char *slash;
-	const char *colon;
-	unsigned long val;
-	int m1;
-	int m2;
-	int m3;
-	int m4;
-	int rdp_uri;
-	int prc;
-	const char *rbracket;
-	if (target == NULL)
-		return EINVAL;
-	memset(target, 0, sizeof(*target));
-	target->port = RDP_DEFAULT_PORT;
-	target->width = 1280U;
-	target->height = 720U;
-	pos_arg = NULL;
-	for (i = 1; i < argc; i++) {
-		arg = argv[i];
-		m1 = strncmp(arg, "--width=", 8U);
-		m2 = strncmp(arg, "--height=", 9U);
-		m3 = strncmp(arg, "--domain=", 9U);
-		m4 = strncmp(arg, "--password=", 11U);
-		if (m1 == 0) {
-			val = strtoul(arg + 8, NULL, 10);
-			if (val >= 320UL && val <= 7680UL)
-				target->width = (uint32_t)val;
-		} else if (m2 == 0) {
-			val = strtoul(arg + 9, NULL, 10);
-			if (val >= 200UL && val <= 4320UL)
-				target->height = (uint32_t)val;
-		} else if (m3 == 0) {
-			copy_str_slice(target->domain, sizeof(target->domain),
-				       arg + 9, strlen(arg + 9));
-		} else if (m4 == 0) {
-			copy_str_slice(target->password,
-				       sizeof(target->password), arg + 11,
-				       strlen(arg + 11));
-		} else if (arg[0] != '-') {
-			pos_arg = arg;
-		}
-	}
-
-	/* Extracts optional rdp:// prefix and [domain\][user@]host[:port]. */
-	if (pos_arg == NULL || pos_arg[0] == '\0')
-		return EINVAL;
-	rdp_uri = strncmp(pos_arg, "rdp://", 6U);
-	if (rdp_uri == 0)
-		pos_arg += 6;
-	at = strchr(pos_arg, '@');
-	if (at != NULL) {
-		slash = strchr(pos_arg, '\\');
-		if (slash != NULL && slash < at) {
-			copy_str_slice(target->domain, sizeof(target->domain),
-				       pos_arg, (size_t)(slash - pos_arg));
-			copy_str_slice(target->user, sizeof(target->user),
-				       slash + 1, (size_t)(at - (slash + 1)));
-		} else {
-			copy_str_slice(target->user, sizeof(target->user),
-				       pos_arg, (size_t)(at - pos_arg));
-		}
-
-		/* Advances past the @ separator to the host[:port] part. */
-		pos_arg = at + 1;
-	}
-
-	/* Parses optional :port suffix and copies the hostname. */
-	colon = strrchr(pos_arg, ':');
-	if (colon != NULL) {
-		rbracket = strchr(colon, ']');
-		if (rbracket == NULL) {
-			prc = parse_port(colon + 1, &target->port);
-			if (prc != 0)
-				return EINVAL;
-			copy_str_slice(target->host, sizeof(target->host),
-				       pos_arg, (size_t)(colon - pos_arg));
-		} else {
-			copy_str_slice(target->host, sizeof(target->host),
-				       pos_arg, strlen(pos_arg));
-		}
-	} else {
-		copy_str_slice(target->host, sizeof(target->host), pos_arg,
-			       strlen(pos_arg));
-	}
-
-	/* Ensures a non-empty hostname was provided. */
-	if (target->host[0] == '\0')
-		return EINVAL;
-
-	/* Succeeded: CLI arguments parsed. */
-	return 0;
-}
+#include <stddef.h>
 
 /*
  * Maps an evdev keycode to a PS/2 Set 1 scancode and RDP Fast-Path flags.
@@ -141,7 +29,14 @@ rdp_evdev_to_scancode(
 		uint32_t evdev;
 		uint16_t scan;
 		uint16_t ext;
-	} ext_map[] = {
+	} key_map[] = {
+		/* The Japanese keyboard's own keys; 85 must not pass as its own number. */
+		{ 85U, 0x29U, 0U },	/* Zenkaku/Hankaku */
+		{ 89U, 0x73U, 0U },	/* Ro */
+		{ 92U, 0x79U, 0U },	/* Henkan */
+		{ 93U, 0x70U, 0U },	/* Katakana/Hiragana */
+		{ 94U, 0x7BU, 0U },	/* Muhenkan */
+		{ 124U, 0x7DU, 0U },	/* Yen */
 		{ 96U, 0x1CU, RDP_KBD_FLAG_EXTENDED },
 		{ 97U, 0x1DU, RDP_KBD_FLAG_EXTENDED },
 		{ 98U, 0x35U, RDP_KBD_FLAG_EXTENDED },
@@ -162,63 +57,22 @@ rdp_evdev_to_scancode(
 	};
 	size_t i;
 	*flags = 0U;
+
+	/* Searches the keys whose scancode is not their evdev number. */
+	for (i = 0U; i < sizeof(key_map) / sizeof(key_map[0]); i++) {
+		if (key_map[i].evdev == evdev_code) {
+			*scancode = key_map[i].scan;
+			*flags = key_map[i].ext;
+			return 1;
+		}
+	}
+
+	/* The main block's scancodes are the evdev numbers. */
 	if (evdev_code >= 1U && evdev_code <= 88U) {
 		*scancode = (uint16_t)evdev_code;
 		return 1;
 	}
 
-	/* Searches the extended evdev keycode table. */
-	for (i = 0U; i < sizeof(ext_map) / sizeof(ext_map[0]); i++) {
-		if (ext_map[i].evdev == evdev_code) {
-			*scancode = ext_map[i].scan;
-			*flags = ext_map[i].ext;
-			return 1;
-		}
-	}
-
 	/* Unmapped evdev keycode. */
-	return 0;
-}
-
-/* Copies up to dst_sz - 1 bytes into dst and NUL-terminates it. */
-static void
-copy_str_slice(
-	char *dst,
-	size_t dst_sz,
-	const char *src,
-	size_t len)
-{
-	size_t n;
-	if (dst_sz == 0U)
-		return;
-	n = len;
-	if (n >= dst_sz)
-		n = dst_sz - 1U;
-	memcpy(dst, src, n);
-	dst[n] = '\0';
-}
-
-/* Parses a TCP port number in [1, 65535]. */
-static int
-parse_port(
-	const char *s,
-	uint16_t *out)
-{
-	unsigned long v;
-	size_t i;
-	int dig;
-	if (s == NULL || s[0] == '\0')
-		return EINVAL;
-	for (i = 0U; s[i] != '\0'; i++) {
-		dig = isdigit((unsigned char)s[i]);
-		if (dig == 0)
-			return EINVAL;
-	}
-
-	/* Parses and range-checks the port number. */
-	v = strtoul(s, NULL, 10);
-	if (v < 1UL || v > 65535UL)
-		return EINVAL;
-	*out = (uint16_t)v;
 	return 0;
 }

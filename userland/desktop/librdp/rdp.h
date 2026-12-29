@@ -18,6 +18,10 @@
 /* Default TCP port for RDP connections. */
 #define RDP_DEFAULT_PORT		3389U
 
+/* Permitted desktop width and height range in pixels. */
+#define RDP_MIN_DIMENSION		1U
+#define RDP_MAX_DIMENSION		8192U
+
 /* Return codes shared by all librdp entry points. */
 #define RDP_OK				0
 #define RDP_ERR_INVAL			(-1)
@@ -172,6 +176,8 @@ int rdp_client_feed(struct rdp_client *client, const uint8_t *data,
 		    size_t len);
 int rdp_client_needs_tls(const struct rdp_client *client);
 int rdp_client_is_connected(const struct rdp_client *client);
+int rdp_client_refusal(const struct rdp_client *client, uint32_t *code);
+int rdp_client_credentials_sent(const struct rdp_client *client);
 int rdp_client_disconnect(struct rdp_client *client);
 
 /* Client input, acknowledgement, and resize requests. */

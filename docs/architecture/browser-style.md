@@ -249,6 +249,18 @@ resolving URLs or allocating.
   family even when a sheet is added later. Script `FontFace` entries are kept
   apart from sheet entries (`script_id != 0`) and tracked by `dropped` rather
   than `place`.
+- **Exposing sheet faces to `document.fonts`**: Each active non-shadow sheet
+  face carries a fresh `sheet_id` assigned from the same counter as
+  `script_id` whenever it becomes visible in `document.fonts`, plus a copy of
+  its non-`src` descriptors captured at parse time (`css/parser.c`). The C side
+  holds only ids and never retains JS objects: `document.fonts` queries the
+  ordered list of `(id, state)` pairs (`fontsList`), materializes `FontFace`
+  objects lazily when enumerated, matched by `load()`, or reported by
+  `loadingdone`/`loadingerror` (`fontsDescribe`, `fontsMatching`), and
+  disconnects materialized objects whose id leaves the list (continuing any
+  in-flight fetch via the shared leader). Rules that appear only inside shadow
+  trees still participate in rendering (`fonts_in_shadow`) but are omitted from
+  `document.fonts`.
 
 ## Where an SVG shape is placed
 

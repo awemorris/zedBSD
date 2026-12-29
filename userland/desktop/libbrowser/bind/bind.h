@@ -108,6 +108,15 @@ enum bind_fonts_state {
 	BIND_FONTS_FAILED
 };
 
+/*
+ * One active sheet face of a document in cascade order (bind_host.fonts_list):
+ * its document-set identifier and its current enum bind_fonts_state.
+ */
+struct bind_font_place {
+	uint32_t id;
+	int state;
+};
+
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
 #define BIND_PICTURE_TAINTED	0x2U
@@ -425,7 +434,10 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * the server's leave first even when its method and headers need none (the
  * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go
  * on when the window that made it goes (the keepalive flag of Fetch): no
- * callback of it is called any more then.
+ * callback of it is called any more then.  blob (non-zero) carries the Blob
+ * captured when a blob: request was constructed: blob_bytes (borrowed for the
+ * duration of the synchronous call, valid across GC), blob_length, and
+ * blob_type (UTF-8 MIME type string, or NULL).
  */
 struct bind_request {
 	const char *method;
@@ -444,6 +456,10 @@ struct bind_request {
 	bind_request_sent sent;
 	int preflight;
 	int keepalive;
+	int blob;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
+	const char *blob_type;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -1132,7 +1148,13 @@ struct bind_host {
 	 */
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
-	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
+	/* Lists the active non-shadow sheet faces of a document in cascade order (struct bind_font_place). */
+	int (*fonts_list)(void *context, struct dom_document *document, struct wb_vector *faces);
+	/* Writes the family, non-src descriptors, and resolved CSS src list of one sheet face id; ENOENT when absent. */
+	int (*fonts_describe)(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
+	/* Lists the uint32_t ids of active non-quiet faces of a document matching font and text code points. */
+	int (*fonts_matching)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, struct wb_vector *ids);
 	/*
 	 * Notes that the document's set of faces wants to hear of fetches that begin (the page then calls the
 	 * function the document keeps for it at its next turn), and gives how many faces of the document's sheets failed.

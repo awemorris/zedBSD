@@ -139,8 +139,25 @@ rdpd_ps2_to_hid_usage(
 		case 0x53U: return 0x4CU; /* Delete */
 		case 0x5BU: return 0xE3U; /* Left GUI */
 		case 0x5CU: return 0xE7U; /* Right GUI */
+		case 0x5DU: return 0x65U; /* Application */
 		default: return 0x00U;
 		}
+	}
+
+	/* The Japanese keyboard's own keys, which lie above the base table. */
+	switch (scancode) {
+	case 0x70U:
+		return 0x88U; /* Katakana/Hiragana */
+	case 0x73U:
+		return 0x87U; /* Ro */
+	case 0x79U:
+		return 0x8AU; /* Henkan */
+	case 0x7BU:
+		return 0x8BU; /* Muhenkan */
+	case 0x7DU:
+		return 0x89U; /* Yen */
+	default:
+		break;
 	}
 
 	/* Falls back to the base PS/2 Set 1 table. */

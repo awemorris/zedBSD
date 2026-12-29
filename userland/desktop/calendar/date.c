@@ -6,11 +6,13 @@
  */
 
 /*
- * Calendar's days (WS155 p000; calendar.h): the Gregorian months, the day
- * of the week, and moving by months.
+ * Calendar's days (date.h): the Gregorian months, the day of the week, and
+ * moving by months and days.
  */
 
-#include "calendar.h"
+#include "date.h"
+
+#include <stddef.h>
 
 /* The months' and the days' names. */
 static const char *const date_months[] = {
@@ -59,14 +61,22 @@ cal_weekday(
 {
 	static const int shifts[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
 	int year;
+	int weekday;
+
+	/* A day outside the Gregorian months has no weekday. */
+	if (date == NULL || date->month < 1 || date->month > 12 || date->day < 1)
+		return 0;
 
 	/* January and February count as the year before's. */
 	year = date->year;
 	if (date->month < 3)
 		year--;
 
-	/* The day of the week. */
-	return (year + year / 4 - year / 100 + year / 400 + shifts[date->month - 1] + date->day) % 7;
+	/* The day of the week, kept in 0 to 6. */
+	weekday = (year + year / 4 - year / 100 + year / 400 + shifts[date->month - 1] + date->day) % 7;
+	if (weekday < 0)
+		weekday += 7;
+	return weekday;
 }
 
 /*

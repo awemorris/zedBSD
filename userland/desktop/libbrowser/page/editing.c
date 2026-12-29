@@ -45,6 +45,7 @@
 
 #include "page/page.h"
 #include "paint/paint.h"
+#include "text/text.h"
 #include "userland/desktop/artwork/compose.h"
 
 #include <errno.h>
@@ -69,6 +70,10 @@
 
 /* An opacity that shows nothing (as the painting skips it). */
 #define EDITING_OPACITY_NONE	0.002f
+
+/* The most nodes, and clusters of their text, looked through for the character after a caret. */
+#define EDITING_CARET_NODES	256
+#define EDITING_CARET_CLUSTERS	256
 
 /* The units of an empty text, told where a text of none has no units of its own. */
 static const uint16_t editing_empty[1] = { 0 };
@@ -101,6 +106,9 @@ static struct dom_node *editing_after(struct dom_node *node);
 static struct dom_node *editing_next(struct dom_node *node);
 static struct dom_node *editing_child(struct dom_node *node, uint32_t offset);
 static void editing_finder(struct page *page, const struct layout_tree *tree, struct layout_finder *find);
+static void editing_caret_block(struct page *page, struct layout_tree *tree, struct dom_element *host);
+static int editing_caret_next(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct dom_node *node, uint32_t offset, const struct layout_rect *caret, struct dom_node **text, struct layout_rect *rect);
+static int editing_same_line(const struct layout_rect *caret, const struct layout_rect *glyph);
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
 static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset, uint32_t ink);
 static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
@@ -771,9 +779,263 @@ page_compose_marks(
 		mark->rect = rects[index];
 		mark->ground = index < whole ? colors->ground : colors->focus_ground;
 		mark->ink = index < whole ? colors->ink : colors->focus_ink;
+		mark->caret = 0;
 	}
 	tree->composition_marked = 1;
 	tree->composition_ink = colors->ink;
+}
+
+/*
+ * Gives a tree of a document what a kana input's caret is a block in
+ * (form_caret_block): the text control, or, for an editing host, the mark of
+ * the character its caret covers, or that it stands at its line's end.  Comes
+ * after page_compose_marks, which starts the tree's marks again.
+ */
+void
+page_caret_block(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	struct dom_element *target;
+	int kind;
+
+	/* The usual caret until something takes a block. */
+	tree->caret_block_control = NULL;
+	tree->caret_block_end = 0;
+
+	/* What takes one, of this tree's document. */
+	target = form_caret_block(page);
+	if (target == NULL || target->node.document != document)
+		return;
+
+	/* A text control draws it as it draws its text. */
+	kind = dom_control_kind(target);
+	if (kind != DOM_CONTROL_NONE) {
+		tree->caret_block_control = target;
+		return;
+	}
+
+	/* An editing host's is a mark on the text. */
+	editing_caret_block(page, tree, target);
+}
+
+/*
+ * Marks the character the caret of the focused editing host covers, filled
+ * with the caret's color and read in the ink that suits it, or notes that the
+ * caret stands at its line's end.  Nothing where the line is vertical or the
+ * caret's color does not show.
+ */
+static void
+editing_caret_block(
+	struct page *page,
+	struct layout_tree *tree,
+	struct dom_element *host)
+{
+	const struct layout_box *box;
+	struct layout_finder find;
+	struct layout_rect caret;
+	struct layout_rect glyph;
+	struct layout_mark *mark;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *start;
+	struct dom_node *end;
+	struct dom_node *text;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	uint32_t color;
+	uint32_t text_color;
+	int backward;
+	int found;
+
+	/* The collapsed selection in the host, as form_caret_block saw it. */
+	window = page->window;
+	if (host->node.document != page->document)
+		window = host->node.document->view;
+	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+	if (!found || page_editing_host_of_node(start) != host)
+		return;
+
+	/* The caret's element, whose box its color comes from. */
+	element = NULL;
+	if (start->type == DOM_ELEMENT)
+		element = (struct dom_element *)start;
+	else if (start->parent != NULL && start->parent->type == DOM_ELEMENT)
+		element = (struct dom_element *)start->parent;
+	if (element == NULL)
+		return;
+	editing_finder(page, tree, &find);
+	box = find.lookup(find.context, &element->node);
+	if (box == NULL)
+		box = find.lookup(find.context, &host->node);
+	if (box == NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return;
+
+	/* A caret whose color does not show is drawn by nothing, a block included. */
+	color = css_caret_color(box->style);
+	found = page_box_seen(box);
+	if ((color >> 24) == 0U || !found)
+		return;
+
+	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
+	text_color = box->style->color;
+	if (box->style->text_fill_set)
+		text_color = box->style->text_fill_color;
+	if ((text_color >> 24) == 0U)
+		return;
+
+	/* Where the caret is, and the character it would move over on its line. */
+	found = layout_caret_rect(tree, &find, start, start_offset, &caret);
+	if (!found)
+		return;
+	found = editing_caret_next(tree, &find, host, start, start_offset, &caret, &text, &glyph);
+	if (!found) {
+		tree->caret_block_end = 1;
+		return;
+	}
+
+	/* The block is as tall as the caret, and as wide as the character. */
+	mark = &tree->marks[0];
+	mark->node = text;
+	mark->rect.x = glyph.x;
+	mark->rect.width = glyph.width;
+	mark->rect.y = caret.y;
+	mark->rect.height = caret.height;
+	mark->ground = color;
+	mark->ink = paint_contrast_ink(color);
+	mark->caret = 1;
+	tree->mark_count = 1;
+}
+
+/*
+ * Finds the character the Right key would move over from a caret in an
+ * editing host, on the caret's line: the next cluster of the host's text that
+ * shows with a width, whatever text node it is in.  Returns 1 with its node
+ * and rectangle, or 0 when the line ends at the caret.
+ */
+static int
+editing_caret_next(
+	const struct layout_tree *tree,
+	const struct layout_finder *find,
+	const struct dom_element *host,
+	struct dom_node *node,
+	uint32_t offset,
+	const struct layout_rect *caret,
+	struct dom_node **text,
+	struct layout_rect *rect)
+{
+	const struct dom_character_data *data;
+	const struct layout_box *box;
+	struct layout_rect piece;
+	struct dom_node *current;
+	layout_unit em;
+	size_t from;
+	size_t end;
+	size_t count;
+	unsigned nodes;
+	unsigned clusters;
+	int seen;
+	int same;
+	int inside;
+
+	/* A caret in a text node starts there; one between nodes starts at the node after it. */
+	from = 0;
+	if (node->type == DOM_TEXT) {
+		current = node;
+		from = offset;
+	} else {
+		current = editing_child(node, offset);
+		if (current == NULL)
+			current = editing_after(node);
+	}
+
+	/* The nodes of the host from there on, in tree order. */
+	clusters = 0;
+	for (nodes = 0; current != NULL && nodes < EDITING_CARET_NODES; nodes++) {
+		inside = editing_inside(&host->node, current);
+		if (!inside)
+			return 0;
+
+		/* A node that is no text is passed, its children looked at. */
+		if (current->type != DOM_TEXT) {
+			current = editing_next(current);
+			continue;
+		}
+
+		/* A text with no box, or one not seen, shows nothing. */
+		box = find->lookup(find->context, current);
+		seen = 0;
+		if (box != NULL && box->kind == LAYOUT_TEXT)
+			seen = page_box_seen(box);
+		data = (const struct dom_character_data *)current;
+		while (seen && from < data->data.length && clusters < EDITING_CARET_CLUSTERS) {
+			clusters++;
+			end = text_cluster_end(data->data.data, data->data.length, from);
+			count = layout_text_rects(tree, find, current, from, end, &piece, 1);
+			if (count == 1 && piece.width >= LAYOUT_UNIT) {
+				same = editing_same_line(caret, &piece);
+				if (!same)
+					return 0;
+
+				/* A tab is no wider than a character, kept on the caret's side. */
+				if (data->data.data[from] == 0x09U) {
+					em = layout_from_px(box->style->font_size);
+					if (piece.width > em) {
+						if (em < LAYOUT_UNIT) {
+							from = end;
+							continue;
+						}
+						if (caret->x >= piece.x + piece.width / 2)
+							piece.x = piece.x + piece.width - em;
+						piece.width = em;
+					}
+				}
+				*text = current;
+				*rect = piece;
+				return 1;
+			}
+			from = end;
+		}
+
+		/* The next node, from its start. */
+		from = 0;
+		current = editing_next(current);
+	}
+
+	/* Nothing more in the host. */
+	return 0;
+}
+
+/* Tells whether a character stands on the caret's line: their heights overlap by more than half the lesser. */
+static int
+editing_same_line(
+	const struct layout_rect *caret,
+	const struct layout_rect *glyph)
+{
+	layout_unit top;
+	layout_unit bottom;
+	layout_unit lesser;
+
+	/* What both cover, up and down. */
+	top = caret->y;
+	if (glyph->y > top)
+		top = glyph->y;
+	bottom = caret->y + caret->height;
+	if (glyph->y + glyph->height < bottom)
+		bottom = glyph->y + glyph->height;
+
+	/* The lesser of their heights. */
+	lesser = caret->height;
+	if (glyph->height < lesser)
+		lesser = glyph->height;
+
+	/* On the same line when more than half of the lesser height overlaps. */
+	if ((bottom - top) * 2 > lesser)
+		return 1;
+
+	/* On another line. */
+	return 0;
 }
 
 /*
@@ -845,8 +1107,8 @@ page_paint_editing(
 	if (error != 0)
 		return error;
 
-	/* What was drawn, when anything was. */
-	if (list->items.count != first)
+	/* What was drawn, when anything was (a kana input's caret over a character is drawn with the text). */
+	if (list->items.count != first || (list->caret_blocked && start == end && start_offset == end_offset))
 		bind_selection_drawn(window, start, start_offset, end, end_offset);
 
 	/* Succeeded: the selection is shown. */
@@ -1649,8 +1911,14 @@ editing_paint_caret(
 	size_t first;
 	uint32_t color;
 	uint32_t pin;
+	layout_unit width;
+	layout_unit em;
 	int found;
 	int error;
+
+	/* A kana input's block over the next character stands for the line. */
+	if (list->caret_blocked)
+		return 0;
 
 	/* Only in the host that has the focus. */
 	element = NULL;
@@ -1691,9 +1959,20 @@ editing_paint_caret(
 	if (ink != 0U && (color >> 24) != 0U)
 		color = ink;
 
+	/* At its line's end a kana input's caret is a block one character wide, to the left of its place in a right-to-left paragraph; narrower than a pixel stays a line. */
+	width = LAYOUT_UNIT;
+	if (tree->caret_block_end) {
+		em = layout_from_px(box->style->font_size);
+		if (em >= LAYOUT_UNIT) {
+			width = em;
+			if (box->style->direction == CSS_DIRECTION_RTL)
+				rect.x -= width;
+		}
+	}
+
 	/* The line itself. */
 	first = list->items.count;
-	error = paint_add_rect(list, rect.x, rect.y, LAYOUT_UNIT, rect.height, color);
+	error = paint_add_rect(list, rect.x, rect.y, width, rect.height, color);
 	if (error != 0)
 		return error;
 	pin = layout_pin_of(tree, box);

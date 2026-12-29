@@ -12,6 +12,7 @@
 
 #include "rdp-internal.h"
 
+#include <crypto/crypto.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,24 @@
 #define X224_NEG_TYPE_RSP		0x02U
 #define X224_NEG_TYPE_FAILURE		0x03U
 #define X224_NEG_LEN			8U
+
+/*
+ * Reports whether width and height are within the supported pixel range.
+ */
+int
+rdp_dimensions_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
+}
 
 /*
  * Initializes an empty dynamic byte buffer.
@@ -54,6 +73,19 @@ rdp_buf_free(
 	buf->data = NULL;
 	buf->len = 0;
 	buf->cap = 0;
+}
+
+/*
+ * Erases the whole allocation of a buffer that held a secret, then frees it.
+ */
+void
+rdp_buf_wipe(
+	struct rdp_buf *buf)
+{
+	/* The capacity, not the length: the secret may lie past the used bytes. */
+	if (buf->data != NULL)
+		OPENSSL_cleanse(buf->data, buf->cap);
+	rdp_buf_free(buf);
 }
 
 /*

@@ -206,11 +206,12 @@ uint32_t view_remotes_text_changes(const struct view_remotes *remotes);
 /*
  * Tells the frames which of them has the keys, on the page's own thread: the
  * one the page's focused iframe shows, while window_focused says the view has
- * its program's focus.  The ones that got or lost the focus hear of it.
+ * its program's focus, with what the keys type in the view's text input
+ * (text_mode, page_text_mode).  The ones that got or lost the focus hear of it.
  * Reports the number of the frame a key goes to now (0: the page): the frame
  * a press went into counts until it said whether it took the focus.
  */
-uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int window_focused);
+uint64_t view_remotes_focus(struct view_remotes *remotes, struct page *page, int window_focused, unsigned text_mode);
 
 /* A press moved the page's focus, on the page's own thread: no frame that a press went into before has the keys for it. */
 void view_remotes_page_pressed(struct view_remotes *remotes);

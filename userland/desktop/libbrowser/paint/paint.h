@@ -473,6 +473,8 @@ struct paint_list {
 	int canvas_set;
 	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()) or masked by a <mask> element (mask: url()), which a change to that element moves. */
 	int url_clips;
+	/* Whether the items draw the caret of a kana input as a block over a character, so that no line is drawn for it. */
+	int caret_blocked;
 	/* The documents of <iframe> elements painted into the items: each its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
 	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */
@@ -502,6 +504,9 @@ struct paint_list {
 	/* What the frame's url() programs may cost, which a renderer sets on its own copy of the list (NULL: every one runs). */
 	struct paint_budget *budget;
 };
+
+/* The ink a character reads in on a ground of a color (0xAARRGGBB): black or white, whichever contrasts more. */
+uint32_t paint_contrast_ink(uint32_t ground);
 
 /* Gives a list something to let go with it; 0 or ENOMEM (the caller then still holds it). */
 static inline int

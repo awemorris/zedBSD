@@ -620,6 +620,8 @@ struct browser_view {
 	int clicks_last;
 	int clicks;
 	int has_focus;
+	/* What the keys type into the view's text input (browser_view_text_mode), which each page shown is told. */
+	unsigned text_mode;
 	uint32_t page_serial;
 	struct browser_instance *instance;
 	struct wb_vector session_areas;
@@ -4289,6 +4291,44 @@ browser_view_focus(
 	return 0;
 }
 
+/*
+ * The keys type something else into the view's text input: the caret of what
+ * takes text shows it (a block over the next character in kana input).  No
+ * page script hears of it.
+ */
+int
+browser_view_text_mode(
+	struct browser_view *view,
+	unsigned mode)
+{
+	int windowed;
+	int error;
+
+	/* A value not known types the characters themselves. */
+	if (mode > BROWSER_TEXT_MODE_COMPOSE)
+		mode = BROWSER_TEXT_MODE_DIRECT;
+
+	/* A view of its own threads: the program's thread only queues the mode. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_text_mode(view, mode);
+		return error;
+	}
+
+	/* The view's own record, which a new page starts from. */
+	view->text_mode = mode;
+	if (view->page == NULL)
+		return 0;
+
+	/* The page's, and the frame's of another agent that has the page's focus. */
+	page_text_mode(view->page, mode);
+	(void)view_focus_settle(view);
+	view_changed(view);
+
+	/* Succeeded: the mode is told. */
+	return 0;
+}
+
 /* Tells the view when the program handed over the input that is about to run on the view's own thread (0: it did not wait). */
 void
 view_set_input_time(
@@ -4311,7 +4351,7 @@ view_focus_settle(
 	/* Only a view of its own threads has frames of other agents. */
 	frame = 0;
 	if (view->front != NULL) {
-		frame = view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
+		frame = view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus, view->text_mode);
 		moved_us = view_remotes_moved(view_frames_remotes(view_front_frames(view->front)));
 		if (moved_us != 0)
 			view->owner_since_us = moved_us;
@@ -8522,8 +8562,9 @@ view_show_page(
 
 	wb_mutex_unlock(&view->render_lock);
 
-	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
+	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made), and what the keys type. */
 	(void)page_window_focus(page, view->has_focus);
+	page_text_mode(page, view->text_mode);
 
 	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */
 	if (view->page != NULL)
@@ -9641,6 +9682,7 @@ view_restore(
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
 	(void)page_window_focus(kept.page, view->has_focus);
+	page_text_mode(kept.page, view->text_mode);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
 	view_clipboard_shown(&view->clipboard);
@@ -13501,6 +13543,18 @@ view_key_default(
 	if (view->page != NULL) {
 		handled = 0;
 		error = page_radio_key(view->page, key, view_bind_modifiers(modifiers), &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* A focused media element with controls takes Space and horizontal arrows for playback and seeking. */
+	if (view->page != NULL) {
+		handled = 0;
+		error = page_media_key(view->page, key, view_bind_modifiers(modifiers), &handled);
 		if (error != 0)
 			return error;
 		if (handled) {

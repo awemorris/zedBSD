@@ -113,6 +113,9 @@ static int firmware_file_finish(struct kern_firmware_file *file);
  */
 #define FILE_OPEN_CREATE_ATTEMPTS 8U
 
+/* How many times an external open retries ESTALE from the head of the path. */
+#define FILE_OPEN_EXTERNAL_ESTALE_RETRIES 8U
+
 #ifdef KERN_USER_ABI_LP64
 #define OFF_T_MAX ((off_t)INT64_MAX)
 #define OFF_T_MIN ((off_t)INT64_MIN)
@@ -280,7 +283,9 @@ static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_io_start(struct file *file, enum file_io_kind kind, off_t offset, unsigned internal_flags, const struct ucred *credential, struct file_io *io, int position_held);
-static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created);
+static int file_mount_is_external(const struct mount *mountp);
+static int file_openat_once(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file *file, int *file_owned, struct file **result, int exec_image, int *external_stale_out);
+static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created, int *external_stale);
 static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
@@ -406,17 +411,11 @@ file_openat_common(
 	struct file **result,
 	int exec_image)
 {
-	struct path found;
-	struct inode *inode;
 	struct file *file;
-	struct file *substitute;
+	unsigned stale_retries;
+	int file_owned;
+	int external_stale;
 	int error;
-	unsigned attempts;
-	int requested;
-	int created;
-
-	inode = NULL;
-	created = 0;
 
 	/* Rejects unsupported or inconsistent flags. */
 	if (context == NULL || path == NULL || result == NULL)
@@ -451,6 +450,75 @@ file_openat_common(
 		return ENFILE;
 
 	/*
+	 * Runs the open, retrying from the head of path up to eight times when
+	 * an external filesystem reports ESTALE during create, O_TRUNC, or
+	 * f_ops->open, and reporting ENOENT on the ninth ESTALE.
+	 */
+	file_owned = 1;
+	error = 0;
+	for (stale_retries = 0U; ; stale_retries++) {
+		external_stale = 0;
+		error = file_openat_once(context,
+					 cred,
+					 path,
+					 flags,
+					 mode,
+					 file,
+					 &file_owned,
+					 result,
+					 exec_image,
+					 &external_stale);
+		if (error == ESTALE && external_stale != 0) {
+			if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES)
+				continue;
+
+			error = ENOENT;
+		}
+
+		break;
+	}
+
+	/* Releases the reserved file description if this call still owns it. */
+	if (error != 0) {
+		if (file_owned != 0)
+			file_free(file);
+		return error;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Runs one open attempt with an already-reserved file description. */
+static int
+file_openat_once(
+	struct cwdinfo *context,
+	const struct ucred *cred,
+	const char *path,
+	int flags,
+	mode_t mode,
+	struct file *file,
+	int *file_owned,
+	struct file **result,
+	int exec_image,
+	int *external_stale_out)
+{
+	struct path found;
+	struct inode *inode;
+	struct file *substitute;
+	unsigned attempts;
+	int requested;
+	int created;
+	int external_stale;
+	int external_mount;
+	int error;
+
+	inode = NULL;
+	created = 0;
+	external_stale = 0;
+	*external_stale_out = 0;
+
+	/*
 	 * Another opener can make the name between this open's lookup and its
 	 * creation.  Without O_EXCL that is not a failure: the name is looked
 	 * up again, so the existing file is opened with the same symbolic-link,
@@ -462,17 +530,28 @@ file_openat_common(
 	 */
 	attempts = 0;
 	do {
-		error = file_open_lookup_or_create(context, cred, path, flags,
-		    mode, &found, &created);
+		external_stale = 0;
+		error = file_open_lookup_or_create(context,
+						   cred,
+						   path,
+						   flags,
+						   mode,
+						   &found,
+						   &created,
+						   &external_stale);
 		attempts++;
 	} while (error == EEXIST &&
 	    (flags & O_EXCL) == 0 &&
 	    attempts < FILE_OPEN_CREATE_ATTEMPTS);
-	if (error != 0)
+	if (error != 0) {
+		if (error == ESTALE && external_stale != 0)
+			*external_stale_out = 1;
 		goto fail_file;
+	}
 
 	/* Checks the object type and the access the flags need. */
 	inode = found.p_inode;
+	external_mount = file_mount_is_external(found.p_mount);
 	if ((flags & O_NOFOLLOW) != 0 && inode->i_type == INODE_SYMLINK) {
 		path_release(&found);
 		error = ELOOP;
@@ -588,18 +667,23 @@ file_openat_common(
 	 * Truncation and set-id removal are one inode content transaction.
 	 * A metadata failure must fail open before the backend is changed.
 	 * A file this open made is empty already, and truncating it would
-	 * take away the set-id bits the creation asked for.
+	 * take away the set-id bits the creation asked for.  A filesystem
+	 * with truncate_unlocked handles O_TRUNC inside its open callback
+	 * so it does not fetch content before discarding it.
 	 */
 	if ((flags & O_TRUNC) != 0 &&
 	    created == 0 &&
 	    inode->i_type == INODE_REG &&
-	    file_access_writable(flags)) {
-		error = inode_truncate_limited_cred(inode, 0, UINT64_MAX, cred,
-		    NULL);
+	    file_access_writable(flags) &&
+	    (inode->i_op == NULL || inode->i_op->truncate_unlocked == NULL)) {
+		error = inode_truncate_limited_cred(inode, 0, UINT64_MAX,
+		    cred, NULL);
 		if (error != 0) {
 			inode_write_access_end(file->f_write_access);
 			file->f_write_access = NULL;
 			path_release(&found);
+			if (error == ESTALE && external_mount != 0)
+				*external_stale_out = 1;
 			goto fail_file;
 		}
 	}
@@ -621,10 +705,17 @@ file_openat_common(
 				inode_write_access_end(file->f_write_access);
 			file->f_write_access = NULL;
 			path_release(&file->f_path);
+			file->f_inode = NULL;
+			file->f_vm_inode = NULL;
+			file->f_ops = NULL;
+			file->f_data = NULL;
+			file->f_offset = 0;
+			atomic_store_release(&file->f_flags, 0U);
+			if (error == ESTALE && external_mount != 0)
+				*external_stale_out = 1;
 			goto fail_file;
 		}
 	}
-
 
 	/* A node that stands for a descriptor gives back that descriptor. */
 	if (file->f_inode != NULL && file->f_inode->i_descriptor_alias != 0U) {
@@ -632,19 +723,19 @@ file_openat_common(
 		    &substitute);
 		path_release(&file->f_path);
 		file_free(file);
+		*file_owned = 0;
 		if (error != 0)
 			return error;
 		*result = substitute;
 		return 0;
 	}
 
+	*file_owned = 0;
 	*result = file;
 	return 0;
 
 fail_file:
-	file_free(file);
-
-	/* Reports the failure. */
+	/* Reports the failure; caller retains ownership of file. */
 	if (error != 0)
 		return error;
 
@@ -841,6 +932,23 @@ file_substitute_descriptor(
 	return 0;
 }
 
+/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
+static int
+file_mount_is_external(
+	const struct mount *mountp)
+{
+	/* Rejects a missing mount or filesystem type. */
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
 /*
  * Finds the object an open names, or creates the regular file it asks for.
  *
@@ -867,16 +975,19 @@ file_open_lookup_or_create(
 	int flags,
 	mode_t mode,
 	struct path *found,
-	int *created)
+	int *created,
+	int *external_stale)
 {
 	struct path parent;
 	struct componentname last;
 	char storage[NAME_MAX + 1U];
 	unsigned namei_flags;
+	int parent_external;
 	int error;
 
 	/* Nothing is made until the creation below succeeds. */
 	*created = 0;
+	*external_stale = 0;
 
 	/*
 	 * O_NOFOLLOW refuses a final symbolic link instead of following it, and
@@ -930,6 +1041,11 @@ file_open_lookup_or_create(
 
 	/* Ends the transaction whatever the creation reported. */
 	mount_vfs_transaction_leave(parent.p_mount);
+
+	/* Notes external ESTALE before dropping the parent directory path. */
+	parent_external = file_mount_is_external(parent.p_mount);
+	if (error == ESTALE && parent_external != 0)
+		*external_stale = 1;
 
 	/* Drops the directory; a created file holds its own reference. */
 	path_release(&parent);

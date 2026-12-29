@@ -503,6 +503,8 @@ layout_reuse_list_rows(
 	const struct dom_document *document;
 	const struct reuse_entry *entry;
 	const struct layout_box *box;
+	layout_unit old_letter;
+	layout_unit new_letter;
 
 	/* Nothing under the select changed, and nothing asks for everything; the marks in a shadow tree do not tell of what its slots show. */
 	if (tree->reuse == NULL)
@@ -523,6 +525,14 @@ layout_reuse_list_rows(
 	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
+
+	/* Rebuilds the rows when the select's letter-spacing changed. */
+	old_letter = layout_letter_spacing(box->style);
+	new_letter = layout_letter_spacing(style);
+	if (old_letter != new_letter)
+		return NULL;
+
+	/* Reuses the unchanged list box rows. */
 	return box->list_rows;
 }
 

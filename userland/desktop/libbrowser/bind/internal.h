@@ -2162,8 +2162,10 @@ void bind_converted_nodes_release(struct bind_converted *converted);
 int bind_array_create(struct vm_realm *realm, struct vm_object **array);
 /* Adds the media natives (mediaState, mediaCall, ...) to the object the prelude is given (media.c). */
 int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
-/* Adds the object URL natives (setObjectUrlReader) to the object the prelude is given (object-url.c). */
+/* Adds the object URL natives (setObjectUrlReader, objectUrlLeaves) to the object the prelude is given (object-url.c). */
 int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds the object URL native (objectUrlRecord) to the object the network prelude is given (object-url.c). */
+int bind_object_url_net_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
 /*

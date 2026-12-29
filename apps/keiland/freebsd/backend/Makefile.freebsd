@@ -25,6 +25,7 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	apps/keiland/freebsd/backend/unsupported/account-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/backlight-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/volume-unsupported.c \
+	apps/keiland/freebsd/backend/unsupported/accounts-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/bluetooth-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/phone-unsupported.c \
 	apps/keiland/freebsd/backend/unsupported/sharing-unsupported.c \

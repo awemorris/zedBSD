@@ -24,13 +24,15 @@
  */
 #define RDP_HOST_BLOCK_MAX	(sizeof(struct rdp_host_entry) + 256U)
 
-/* The most characters a string field gives, as the precision of a "%.*s". */
-#define RDP_FIELD_LENGTH(field)	((int)(sizeof(field) - 1U))
-
 static int eq_ci(const char *a, const char *b);
 static void trim_span(const char *line, size_t len, const char **start, const char **end);
 static void copy_field(char *dst, size_t dst_sz, const char *src, size_t src_len);
+static void copy_host(char *dst, size_t dst_sz, const char *src, size_t src_len);
 static int parse_u32(const char *s, size_t len, uint32_t *out);
+static int field_valid(const char *field, size_t size);
+static size_t format_field(char *out, size_t room, const char *keyword, const char *value, size_t size);
+static int target_field(char *dst, size_t dst_sz, const char *src, size_t src_len);
+static int target_port(const char *s, uint16_t *port);
 
 /*
  * Parses rdp/hosts text into list using default_port when Port is omitted.
@@ -97,6 +99,7 @@ rdp_hosts_parse(
 		/* Starts a new Host block when Host is encountered. */
 		if (eq_ci(kw, "Host")) {
 			if (list->count >= RDP_HOSTS_MAX) {
+				list->dropped++;
 				cur = NULL;
 				continue;
 			}
@@ -106,15 +109,15 @@ rdp_hosts_parse(
 			has_port = 0;
 			copy_field(cur->name, sizeof(cur->name), val,
 				   (size_t)(e - val));
-			copy_field(cur->host_name, sizeof(cur->host_name), val,
-				   (size_t)(e - val));
+			copy_host(cur->host_name, sizeof(cur->host_name), val,
+				  (size_t)(e - val));
 			continue;
 		}
 		if (cur == NULL)
 			continue;
 		if (eq_ci(kw, "HostName")) {
-			copy_field(cur->host_name, sizeof(cur->host_name), val,
-				   (size_t)(e - val));
+			copy_host(cur->host_name, sizeof(cur->host_name), val,
+				  (size_t)(e - val));
 		} else if (eq_ci(kw, "User")) {
 			copy_field(cur->user, sizeof(cur->user), val,
 				   (size_t)(e - val));
@@ -151,7 +154,9 @@ rdp_hosts_parse(
 }
 
 /*
- * Formats an rdp_host_list back into ssh_config-style Host blocks.
+ * Formats an rdp_host_list back into ssh_config-style Host blocks.  A field
+ * with a control character cannot be written in this form (EINVAL, and
+ * nothing is made); passwords are never written.
  */
 int
 rdp_hosts_format(
@@ -162,12 +167,35 @@ rdp_hosts_format(
 	size_t cap;
 	size_t len;
 	char *buf;
+	char *grown;
 	unsigned i;
 	int n;
+	int valid;
 	const struct rdp_host_entry *e;
+
+	/* Refuses missing arguments and a count the list cannot hold. */
 	if (list == NULL || out == NULL || out_size == NULL ||
 	    list->count > RDP_HOSTS_MAX)
 		return EINVAL;
+
+	/* Refuses the whole list before anything is made, when one field cannot be written. */
+	for (i = 0U; i < list->count; i++) {
+		e = &list->entries[i];
+		valid = field_valid(e->name, sizeof(e->name));
+		if (valid == 0)
+			return EINVAL;
+		valid = field_valid(e->host_name, sizeof(e->host_name));
+		if (valid == 0)
+			return EINVAL;
+		valid = field_valid(e->user, sizeof(e->user));
+		if (valid == 0)
+			return EINVAL;
+		valid = field_valid(e->domain, sizeof(e->domain));
+		if (valid == 0)
+			return EINVAL;
+	}
+
+	/* Makes the first buffer of the text. */
 	cap = 4096U;
 	buf = (char *)malloc(cap);
 	if (buf == NULL)
@@ -181,7 +209,6 @@ rdp_hosts_format(
 
 		/* Makes room for the largest block, so that none is cut short. */
 		if (cap - len < RDP_HOST_BLOCK_MAX) {
-			char *grown;
 			cap *= 2U;
 			grown = (char *)realloc(buf, cap);
 			if (grown == NULL) {
@@ -190,34 +217,24 @@ rdp_hosts_format(
 			}
 			buf = grown;
 		}
-		n = snprintf(buf + len, cap - len, "Host %.*s\n",
-			     RDP_FIELD_LENGTH(e->name), e->name);
-		if (n > 0)
-			len += (size_t)n;
-		if (e->host_name[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    HostName %.*s\n",
-				     RDP_FIELD_LENGTH(e->host_name), e->host_name);
-			if (n > 0)
-				len += (size_t)n;
-		}
+
+		/* Writes the block's name line and its text settings. */
+		len += format_field(buf + len, cap - len, "Host ", e->name, sizeof(e->name));
+		if (e->host_name[0] != '\0')
+			len += format_field(buf + len, cap - len, "    HostName ", e->host_name, sizeof(e->host_name));
 		if (e->port != 0U && e->port != 3389U) {
 			n = snprintf(buf + len, cap - len, "    Port %u\n",
 				     (unsigned)e->port);
 			if (n > 0)
 				len += (size_t)n;
 		}
-		if (e->user[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    User %.*s\n",
-				     RDP_FIELD_LENGTH(e->user), e->user);
-			if (n > 0)
-				len += (size_t)n;
-		}
-		if (e->domain[0] != '\0') {
-			n = snprintf(buf + len, cap - len, "    Domain %.*s\n",
-				     RDP_FIELD_LENGTH(e->domain), e->domain);
-			if (n > 0)
-				len += (size_t)n;
-		}
+
+		if (e->user[0] != '\0')
+			len += format_field(buf + len, cap - len, "    User ", e->user, sizeof(e->user));
+		if (e->domain[0] != '\0')
+			len += format_field(buf + len, cap - len, "    Domain ", e->domain, sizeof(e->domain));
+
+		/* Writes the desktop size and the blank line that ends the block. */
 		if (e->width > 0U && e->height > 0U) {
 			n = snprintf(buf + len, cap - len,
 				     "    Width %u\n    Height %u\n",
@@ -237,7 +254,11 @@ rdp_hosts_format(
 }
 
 /*
- * Parses [rdp://][domain\][user@]host[:port] into an rdp_host_entry.
+ * Parses [rdp://][domain\][user@]host[:port] into an rdp_host_entry.  The
+ * user ends at the last '@', so that a user name may hold one.  An IPv6
+ * address is taken in brackets ([::1], [::1]:3390) or, without them, whole
+ * when it holds two colons or more; it is kept without brackets.  A part
+ * longer than its field, or a control character, is refused with EINVAL.
  */
 int
 rdp_hosts_parse_target(
@@ -249,11 +270,21 @@ rdp_hosts_parse_target(
 	const char *at;
 	const char *slash;
 	const char *colon;
-	uint32_t port_num;
+	const char *next_colon;
+	const char *close;
+	const char *stray;
+	size_t host_length;
+	uint16_t port;
+	int valid;
+	int error;
+
+	/* Refuses missing arguments and starts from an empty entry. */
 	if (spec == NULL || out == NULL)
 		return EINVAL;
 	memset(out, 0, sizeof(*out));
 	out->port = default_port > 0U ? default_port : 3389U;
+
+	/* Skips leading blanks and the optional scheme. */
 	s = spec;
 	while (*s != '\0' && isspace((unsigned char)*s))
 		s++;
@@ -262,43 +293,147 @@ rdp_hosts_parse_target(
 	if (*s == '\0')
 		return EINVAL;
 
-	/* Splits optional [domain\]user@ prefix. */
-	at = strchr(s, '@');
+	/* Refuses a control character anywhere in the target. */
+	valid = rdp_hosts_text_valid(s);
+	if (valid == 0)
+		return EINVAL;
+
+	/* Splits the optional [domain\]user@ prefix at the last '@'. */
+	at = strrchr(s, '@');
 	if (at != NULL) {
 		slash = strchr(s, '\\');
 		if (slash != NULL && slash < at) {
-			copy_field(out->domain, sizeof(out->domain), s,
-				   (size_t)(slash - s));
-			copy_field(out->user, sizeof(out->user), slash + 1,
-				   (size_t)(at - (slash + 1)));
+			error = target_field(out->domain, sizeof(out->domain), s, (size_t)(slash - s));
+			if (error != 0)
+				return error;
+			error = target_field(out->user, sizeof(out->user), slash + 1, (size_t)(at - (slash + 1)));
+			if (error != 0)
+				return error;
 		} else {
-			copy_field(out->user, sizeof(out->user), s,
-				   (size_t)(at - s));
+			error = target_field(out->user, sizeof(out->user), s, (size_t)(at - s));
+			if (error != 0)
+				return error;
 		}
 		s = at + 1;
 	}
 	if (*s == '\0')
 		return EINVAL;
 
-	/* Splits optional :port suffix (ignoring IPv6 bracketed literals). */
-	colon = strrchr(s, ':');
-	if (colon != NULL && strchr(colon, ']') == NULL) {
-		if (parse_u32(colon + 1, strlen(colon + 1), &port_num) != 0 ||
-		    port_num < 1U || port_num > 65535U) {
+	/* Takes a bracketed address, with nothing but :port after it. */
+	if (*s == '[') {
+		close = strchr(s + 1, ']');
+		if (close == NULL)
+			return EINVAL;
+		s++;
+		host_length = (size_t)(close - s);
+		stray = (const char *)memchr(s, '[', host_length);
+		if (stray != NULL)
+			return EINVAL;
+		if (close[1] == ':') {
+			error = target_port(close + 2, &port);
+			if (error != 0)
+				return error;
+			out->port = port;
+		} else if (close[1] != '\0') {
 			return EINVAL;
 		}
-		out->port = (uint16_t)port_num;
-		copy_field(out->host_name, sizeof(out->host_name), s,
-			   (size_t)(colon - s));
 	} else {
-		copy_field(out->host_name, sizeof(out->host_name), s, strlen(s));
+		/* A bracket anywhere else is not a part of a host. */
+		stray = strpbrk(s, "[]");
+		if (stray != NULL)
+			return EINVAL;
+
+		/* One colon is followed by the port; two or more make the whole text an address. */
+		colon = strchr(s, ':');
+		next_colon = NULL;
+		if (colon != NULL)
+			next_colon = strchr(colon + 1, ':');
+		if (colon != NULL && next_colon == NULL) {
+			error = target_port(colon + 1, &port);
+			if (error != 0)
+				return error;
+			out->port = port;
+			host_length = (size_t)(colon - s);
+		} else {
+			host_length = strlen(s);
+		}
 	}
-	if (out->host_name[0] == '\0')
+
+	/* Keeps the host whole, and names the entry after it. */
+	if (host_length == 0U)
 		return EINVAL;
+	error = target_field(out->host_name, sizeof(out->host_name), s, host_length);
+	if (error != 0)
+		return error;
 	copy_field(out->name, sizeof(out->name), out->host_name,
 		   strlen(out->host_name));
 
 	/* Succeeded: target specification parsed. */
+	return 0;
+}
+
+/*
+ * Tells whether a text can be kept in rdp/hosts: 1 when it holds no byte
+ * under 0x20 and no 0x7f.
+ */
+int
+rdp_hosts_text_valid(
+	const char *text)
+{
+	size_t i;
+	unsigned char byte;
+
+	/* A missing text is not one. */
+	if (text == NULL)
+		return 0;
+
+	/* Refuses the first control byte. */
+	for (i = 0U; text[i] != '\0'; i++) {
+		byte = (unsigned char)text[i];
+		if (byte < 0x20U)
+			return 0;
+		if (byte == 0x7fU)
+			return 0;
+	}
+
+	/* Succeeded: every byte can be kept. */
+	return 1;
+}
+
+/*
+ * Writes a host and port as they are shown together: "host:port", or
+ * "[address]:port" for a host holding a colon (an IPv6 address).  EINVAL for
+ * a missing argument, ERANGE when the text does not fit.
+ */
+int
+rdp_hosts_address_text(
+	const char *host,
+	uint16_t port,
+	char *out,
+	size_t size)
+{
+	const char *colon;
+	int n;
+
+	/* Refuses missing arguments. */
+	if (host == NULL || out == NULL || size == 0U)
+		return EINVAL;
+
+	/* Writes the text, with an address in brackets so that its colons are not read as the port's. */
+	colon = strchr(host, ':');
+	if (colon != NULL) {
+		n = snprintf(out, size, "[%s]:%u", host, (unsigned)port);
+	} else {
+		n = snprintf(out, size, "%s:%u", host, (unsigned)port);
+	}
+
+	/* A text that does not fit is not shown cut. */
+	if (n < 0 || (size_t)n >= size) {
+		out[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: the text is written. */
 	return 0;
 }
 
@@ -357,6 +492,24 @@ copy_field(
 	dst[n] = '\0';
 }
 
+/* Copies a host into dst, without the brackets around an IPv6 address. */
+static void
+copy_host(
+	char *dst,
+	size_t dst_sz,
+	const char *src,
+	size_t src_len)
+{
+	/* Takes off the one pair of brackets the whole value is in. */
+	if (src_len >= 2U && src[0] == '[' && src[src_len - 1U] == ']') {
+		src++;
+		src_len -= 2U;
+	}
+
+	/* Keeps the rest as any field. */
+	copy_field(dst, dst_sz, src, src_len);
+}
+
 /* Parses an unsigned decimal integer from a fixed-length string slice. */
 static int
 parse_u32(
@@ -366,16 +519,132 @@ parse_u32(
 {
 	size_t i;
 	uint32_t v;
+	uint32_t digit;
+
+	/* Refuses an empty number. */
 	if (len == 0U)
 		return EINVAL;
+
+	/* Adds each digit, refusing a value that does not fit 32 bits. */
 	v = 0U;
 	for (i = 0U; i < len; i++) {
 		if (!isdigit((unsigned char)s[i]))
 			return EINVAL;
-		if (v > 429496729U)
+		digit = (uint32_t)(s[i] - '0');
+		if (v > (UINT32_MAX - digit) / 10U)
 			return ERANGE;
-		v = v * 10U + (uint32_t)(s[i] - '0');
+		v = v * 10U + digit;
 	}
 	*out = v;
+
+	/* Succeeded: the number is read. */
+	return 0;
+}
+
+/* Tells whether a fixed field, read up to its size less the NUL, can be written. */
+static int
+field_valid(
+	const char *field,
+	size_t size)
+{
+	size_t i;
+	unsigned char byte;
+
+	/* Looks at the bytes that would be written. */
+	for (i = 0U; i + 1U < size; i++) {
+		byte = (unsigned char)field[i];
+		if (byte == '\0')
+			break;
+		if (byte < 0x20U)
+			return 0;
+		if (byte == 0x7fU)
+			return 0;
+	}
+
+	/* Succeeded: the field holds no control character. */
+	return 1;
+}
+
+/*
+ * Writes one "keyword value" line and returns its length.  A value the parser
+ * would not read back as written (it starts with a blank, '"' or '=', or ends
+ * with a blank) is put in quotes, of which the parser takes off one pair.
+ */
+static size_t
+format_field(
+	char *out,
+	size_t room,
+	const char *keyword,
+	const char *value,
+	size_t size)
+{
+	const char *quote;
+	const char *end;
+	size_t length;
+	int n;
+
+	/* Finds the length of the value, cut at its field's size. */
+	end = (const char *)memchr(value, '\0', size - 1U);
+	length = size - 1U;
+	if (end != NULL)
+		length = (size_t)(end - value);
+
+	/* Chooses quotes for a value the parser would otherwise change. */
+	quote = "";
+	if (length > 0U) {
+		if (value[0] == ' ' || value[0] == '"' || value[0] == '=')
+			quote = "\"";
+		else if (value[length - 1U] == ' ')
+			quote = "\"";
+	}
+
+	/* Writes the line; the caller has made room for the largest block. */
+	n = snprintf(out, room, "%s%s%.*s%s\n", keyword, quote, (int)length, value, quote);
+	if (n < 0)
+		return 0U;
+
+	/* Succeeded: the bytes the line took. */
+	return (size_t)n;
+}
+
+/* Copies a part of a target into its field, refusing one that does not fit. */
+static int
+target_field(
+	char *dst,
+	size_t dst_sz,
+	const char *src,
+	size_t src_len)
+{
+	/* A part longer than its field would be cut into another name. */
+	if (src_len >= dst_sz)
+		return EINVAL;
+
+	/* Copies the whole part. */
+	copy_field(dst, dst_sz, src, src_len);
+
+	/* Succeeded: the field holds the part. */
+	return 0;
+}
+
+/* Reads the port that ends a target, 1 to 65535. */
+static int
+target_port(
+	const char *s,
+	uint16_t *port)
+{
+	uint32_t number;
+	size_t length;
+	int error;
+
+	/* Reads the whole rest of the target as the number. */
+	length = strlen(s);
+	error = parse_u32(s, length, &number);
+	if (error != 0)
+		return EINVAL;
+	if (number < 1U || number > 65535U)
+		return EINVAL;
+	*port = (uint16_t)number;
+
+	/* Succeeded: the port is read. */
 	return 0;
 }

@@ -317,6 +317,7 @@ tb_insert_foreign(
 	struct vm_string *local_name;
 	struct vm_cell *element_root;
 	const char *renamed;
+	int stays_open;
 	int error;
 
 	/* SVG element names get their capitals back. */
@@ -355,8 +356,13 @@ tb_insert_foreign(
 	/* Gives it the adjusted attributes. */
 	foreign_add_attributes(p, element, token, ns);
 
+	/* A self-closing foreign tag pops immediately and does not remain open. */
+	stays_open = 1;
+	if (token->raw->self_closing)
+		stays_open = 0;
+
 	/* Inserts it; a self-closing tag is closed at once.  The tree holds it from here. */
-	tb_insert_node(p, &element->node, NULL);
+	tb_insert_node(p, &element->node, NULL, stays_open);
 	vm_heap_remove_root(p->heap, &element_root);
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
 		tb_image_inserted(p, element);
@@ -642,7 +648,6 @@ foreign_add_attributes(
 {
 	const struct html_token_attribute *attribute;
 	const struct foreign_attribute *special;
-	struct dom_attribute *existing;
 	const char *renamed;
 	struct vm_string *name;
 	struct vm_string *prefix;
@@ -697,10 +702,7 @@ foreign_add_attributes(
 			return 1;
 		}
 
-		/* Adds it unless the element has it already. */
-		existing = dom_element_find_attribute(element, attribute_ns, name);
-		if (existing != NULL)
-			continue;
+		/* Adds it (the tokenizer dropped the repeated names, and no two names are adjusted to one). */
 		error = dom_element_add_attribute(element, attribute_ns, prefix, name, value);
 		if (error != 0) {
 			p->failed = 1;

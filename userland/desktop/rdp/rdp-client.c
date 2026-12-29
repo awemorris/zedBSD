@@ -9,19 +9,29 @@
  * Native zedBSD RDP session thread: TCP connect via libkeiland, TLS via
  * libssl, librdp protocol state machine, and H.264 decoding via
  * libmedia's media_decoder (vkvideo or h264sw fallback).
+ *
+ * The server's certificate is judged after the TLS handshake and before the
+ * user's name and password are sent.  The thread keeps the first cause that
+ * ends it, sets ended and posts END.  Every wait watches the waker too, so
+ * that rdp_app_session_cancel stops it at once; only the name lookup cannot
+ * be interrupted.
  */
 
 #include "rdp-client.h"
 
 #include "userland/desktop/libmedia/media-decoder.h"
 #include "userland/desktop/librdp/rdp.h"
+#include "userland/desktop/librdp/rdp-tls.h"
 
+#include <crypto/crypto.h>
 #include <ssl/ssl.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define UNUSED_PARAMETER(x)	((void)(x))
 
@@ -32,6 +42,31 @@
 #define RDP_IN_KEY		1U
 #define RDP_IN_UNICODE		2U
 #define RDP_IN_MOUSE		3U
+
+/* The time limits of one connect, the TLS handshake, the logon and one send; a test may shorten them. */
+#ifndef RDP_CONNECT_TIMEOUT_MS
+#define RDP_CONNECT_TIMEOUT_MS	10000
+#endif
+#ifndef RDP_TLS_TIMEOUT_MS
+#define RDP_TLS_TIMEOUT_MS	15000
+#endif
+#ifndef RDP_LOGON_TIMEOUT_MS
+#define RDP_LOGON_TIMEOUT_MS	60000
+#endif
+#ifndef RDP_SEND_TIMEOUT_MS
+#define RDP_SEND_TIMEOUT_MS	5000
+#endif
+
+/* The longest the thread sleeps before it looks at its inputs again. */
+#define RDP_POLL_MS		200
+
+/* Set Error Info: the server denied the connection (MS-RDPBCGR 2.2.5.1.1). */
+#define RDP_ERRINFO_DENIED	0x00000007U
+
+/* The failure codes of the server's answer to the connection request (MS-RDPBCGR 2.2.1.2.2). */
+#define RDP_FAILURE_SSL_NOT_ALLOWED	0x00000002U
+#define RDP_FAILURE_NO_CERTIFICATE	0x00000003U
+#define RDP_FAILURE_HYBRID_REQUIRED	0x00000005U
 
 /*
  * One queued user input event for the RDP worker thread.
@@ -64,6 +99,7 @@ struct rdp_app_session {
 	uint32_t width;
 	uint32_t height;
 	uint32_t *fb;
+	size_t fb_cap;
 	uint32_t fb_w;
 	uint32_t fb_h;
 	uint32_t *scratch;
@@ -75,9 +111,22 @@ struct rdp_app_session {
 	uint32_t wanted_w;
 	uint32_t wanted_h;
 	int wanted_resize;
+	struct rdp_app_end end;		/* Under lock: the first cause. */
+	int ended;			/* Under lock: the thread is done. */
+	int connected;			/* Under lock: the desktop arrived. */
+	int64_t deadline;		/* The thread's: when this step is too late, or 0. */
+	int logon_sent;			/* The thread's: the logon's time limit runs. */
 };
 
 static void rdp_thread_entry(void *arg);
+static void session_run(struct rdp_app_session *s);
+static void session_receive(struct rdp_app_session *s);
+static void session_feed_failed(struct rdp_app_session *s);
+static void session_closed(struct rdp_app_session *s, uint32_t error_info);
+static void session_end(struct rdp_app_session *s, enum rdp_end_reason reason, uint32_t error_info, const char *fingerprint);
+static int session_stopped(struct rdp_app_session *s);
+static int64_t session_now(void);
+static int session_wait(struct rdp_app_session *s, struct kl_socket *socket, unsigned events, int64_t deadline);
 static int session_connect_tcp(struct rdp_app_session *s);
 static int session_send_bytes(void *user, const uint8_t *data, size_t len);
 static void session_on_tls(void *user);
@@ -87,6 +136,7 @@ static void session_on_resize(void *user, uint32_t width, uint32_t height);
 static void session_on_disconnect(void *user, uint32_t error_info);
 static void session_drain_inputs(struct rdp_app_session *s);
 static void queue_input(struct rdp_app_session *s, unsigned kind, uint16_t code, uint16_t flags, uint16_t x, uint16_t y);
+static int session_size_valid(uint32_t width, uint32_t height);
 
 /*
  * Starts the RDP client session thread for target.
@@ -102,6 +152,8 @@ rdp_app_session_start(
 	struct kl_thread_options opts;
 	int error;
 	if (app == NULL || window == NULL || target == NULL || out == NULL)
+		return EINVAL;
+	if (target->width > RDP_MAX_DIMENSION || target->height > RDP_MAX_DIMENSION)
 		return EINVAL;
 	*out = NULL;
 	s = (struct rdp_app_session *)calloc(1U, sizeof(*s));
@@ -150,10 +202,7 @@ rdp_app_session_stop(
 {
 	if (session == NULL)
 		return;
-	kl_mutex_lock(&session->lock);
-	session->stop = 1;
-	kl_mutex_unlock(&session->lock);
-	kl_socket_waker_ring(session->waker);
+	rdp_app_session_cancel(session);
 	if (session->thread != NULL)
 		(void)kl_thread_join(session->thread);
 	if (session->scaler != NULL)
@@ -170,7 +219,69 @@ rdp_app_session_stop(
 	kl_mutex_destroy(&session->lock);
 	free(session->fb);
 	free(session->scratch);
+	OPENSSL_cleanse(session->target.password, sizeof(session->target.password));
 	free(session);
+}
+
+/*
+ * Asks the session's thread to stop, and returns at once.  The thread posts
+ * END when it is done.
+ */
+void
+rdp_app_session_cancel(
+	struct rdp_app_session *session)
+{
+	if (session == NULL)
+		return;
+
+	kl_mutex_lock(&session->lock);
+	session->stop = 1;
+	kl_mutex_unlock(&session->lock);
+	kl_socket_waker_ring(session->waker);
+}
+
+/*
+ * Tells how a session ended.  Returns 1, filling *end when it is not NULL, once
+ * the thread is done; 0 while it runs.
+ */
+int
+rdp_app_session_end(
+	struct rdp_app_session *session,
+	struct rdp_app_end *end)
+{
+	int ended;
+
+	if (session == NULL)
+		return 0;
+
+	kl_mutex_lock(&session->lock);
+	ended = session->ended;
+	if (ended != 0 && end != NULL)
+		*end = session->end;
+	kl_mutex_unlock(&session->lock);
+
+	/* Succeeded: whether the thread is done. */
+	return ended;
+}
+
+/*
+ * Returns nonzero once the remote desktop has arrived.
+ */
+int
+rdp_app_session_connected(
+	struct rdp_app_session *session)
+{
+	int connected;
+
+	if (session == NULL)
+		return 0;
+
+	kl_mutex_lock(&session->lock);
+	connected = session->connected;
+	kl_mutex_unlock(&session->lock);
+
+	/* Succeeded. */
+	return connected;
 }
 
 /*
@@ -222,11 +333,22 @@ rdp_app_session_request_resize(
 	uint32_t width,
 	uint32_t height)
 {
-	if (session == NULL || width == 0U || height == 0U)
+	uint32_t aligned_w;
+	uint32_t aligned_h;
+	int valid;
+
+	valid = session_size_valid(width, height);
+	if (session == NULL || valid == 0)
 		return;
+	aligned_w = (width + 1U) & ~1U;
+	aligned_h = (height + 1U) & ~1U;
+	if (aligned_w > RDP_MAX_DIMENSION)
+		aligned_w = RDP_MAX_DIMENSION;
+	if (aligned_h > RDP_MAX_DIMENSION)
+		aligned_h = RDP_MAX_DIMENSION;
 	kl_mutex_lock(&session->lock);
-	session->wanted_w = (width + 1U) & ~1U;
-	session->wanted_h = (height + 1U) & ~1U;
+	session->wanted_w = aligned_w;
+	session->wanted_h = aligned_h;
 	session->wanted_resize = 1;
 	kl_mutex_unlock(&session->lock);
 	kl_socket_waker_ring(session->waker);
@@ -245,20 +367,26 @@ rdp_app_session_copy_frame(
 	uint32_t y;
 	uint32_t copy_w;
 	uint32_t copy_h;
+	size_t need;
+	int valid;
 	int copied;
-	if (session == NULL || pixels == NULL)
+	if (session == NULL || pixels == NULL || width == 0U || height == 0U)
 		return 0;
 	copied = 0;
 	kl_mutex_lock(&session->lock);
-	if (session->fb != NULL && session->fb_w > 0U && session->fb_h > 0U) {
-		copy_w = session->fb_w < width ? session->fb_w : width;
-		copy_h = session->fb_h < height ? session->fb_h : height;
-		for (y = 0U; y < copy_h; y++) {
-			memcpy(pixels + (size_t)y * width,
-			       session->fb + (size_t)y * session->fb_w,
-			       (size_t)copy_w * sizeof(*pixels));
+	valid = session_size_valid(session->fb_w, session->fb_h);
+	if (session->fb != NULL && valid != 0) {
+		need = (size_t)session->fb_w * (size_t)session->fb_h;
+		if (session->fb_cap >= need) {
+			copy_w = session->fb_w < width ? session->fb_w : width;
+			copy_h = session->fb_h < height ? session->fb_h : height;
+			for (y = 0U; y < copy_h; y++) {
+				memcpy(pixels + (size_t)y * width,
+				       session->fb + (size_t)y * session->fb_w,
+				       (size_t)copy_w * sizeof(*pixels));
+			}
+			copied = 1;
 		}
-		copied = 1;
 	}
 
 	kl_mutex_unlock(&session->lock);
@@ -290,23 +418,53 @@ rdp_app_session_frame_size(
 	return ready;
 }
 
-/* Worker thread entry point running TCP, TLS, librdp, and libmedia decode. */
+/* Worker thread entry point: runs the session, then tells the program. */
 static void
 rdp_thread_entry(
 	void *arg)
 {
 	struct rdp_app_session *s;
+	int stopping;
+
+	s = (struct rdp_app_session *)arg;
+	session_run(s);
+
+	/* A stop asked for is the cause when nothing else came first. */
+	stopping = session_stopped(s);
+	if (stopping != 0)
+		session_end(s, RDP_END_CANCELLED, 0U, NULL);
+
+	/* Leaves the protocol; the client erases its copy of the password. */
+	if (s->client != NULL) {
+		rdp_client_disconnect(s->client);
+		rdp_client_destroy(s->client);
+		s->client = NULL;
+	}
+	OPENSSL_cleanse(s->target.password, sizeof(s->target.password));
+
+	/* Ended, with a cause on every path. */
+	kl_mutex_lock(&s->lock);
+	if (s->end.reason == RDP_END_NONE)
+		s->end.reason = RDP_END_PROTOCOL;
+	s->ended = 1;
+	kl_mutex_unlock(&s->lock);
+	(void)kl_app_post(s->app, RDP_APP_POST_END, s);
+}
+
+/* Connects, then runs the protocol until something ends the session. */
+static void
+session_run(
+	struct rdp_app_session *s)
+{
 	struct media_track track;
 	struct rdp_callbacks cb;
 	struct rdp_client_config cfg;
 	struct kl_socket_wait waits[2];
 	size_t ready;
-	uint8_t rxbuf[16384];
-	size_t got;
-	int ssl_rc;
+	int64_t left;
+	int timeout;
 	int stopping;
 	int error;
-	s = (struct rdp_app_session *)arg;
 
 	/* Opens libmedia H.264 decoder (vkvideo or h264sw fallback). */
 	memset(&track, 0, sizeof(track));
@@ -314,10 +472,18 @@ rdp_thread_entry(
 	track.codec = MEDIA_CODEC_H264;
 	track.width = s->width;
 	track.height = s->height;
-	if (media_decoder_open(&track, &s->decoder) != 0)
-		goto done;
-	if (session_connect_tcp(s) != 0)
-		goto done;
+	error = media_decoder_open(&track, &s->decoder);
+	if (error != 0) {
+		session_end(s, RDP_END_DECODER, 0U, NULL);
+		return;
+	}
+
+	/* The TCP connection, with its own reason when it fails. */
+	error = session_connect_tcp(s);
+	if (error != 0)
+		return;
+
+	/* The protocol state machine. */
 	memset(&cb, 0, sizeof(cb));
 	cb.send_bytes = session_send_bytes;
 	cb.on_tls_required = session_on_tls;
@@ -326,8 +492,12 @@ rdp_thread_entry(
 	cb.on_resize = session_on_resize;
 	cb.on_disconnect = session_on_disconnect;
 	s->client = rdp_client_create(&cb, s);
-	if (s->client == NULL)
-		goto done;
+	if (s->client == NULL) {
+		session_end(s, RDP_END_MEMORY, 0U, NULL);
+		return;
+	}
+
+	/* The connection request; the client takes its own copy of the password. */
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.width = s->width;
 	cfg.height = s->height;
@@ -335,96 +505,312 @@ rdp_thread_entry(
 	cfg.user_name = s->target.user;
 	cfg.password = s->target.password;
 	cfg.client_name = "zedbsd-rdp";
-	if (rdp_client_connect(s->client, &cfg) != RDP_OK)
-		goto done;
+	s->deadline = session_now() + RDP_TLS_TIMEOUT_MS;
+	error = rdp_client_connect(s->client, &cfg);
+	OPENSSL_cleanse(s->target.password, sizeof(s->target.password));
+	if (error != RDP_OK) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+		return;
+	}
+
+	/* Receives, and sends the queued input, until something ends the session. */
 	for (;;) {
-		kl_mutex_lock(&s->lock);
-		stopping = s->stop;
-		kl_mutex_unlock(&s->lock);
+		stopping = session_stopped(s);
 		if (stopping != 0 || s->disconnected != 0)
 			break;
 		session_drain_inputs(s);
+		if (s->disconnected != 0)
+			break;
+
+		/* A step that takes too long ends the session. */
+		timeout = RDP_POLL_MS;
+		if (s->deadline != 0) {
+			left = s->deadline - session_now();
+			if (left <= 0) {
+				session_end(s, RDP_END_TIMEOUT, 0U, NULL);
+				break;
+			}
+			if (left < timeout)
+				timeout = (int)left;
+		}
+
 		memset(waits, 0, sizeof(waits));
 		waits[0].socket = s->sock;
 		waits[0].events = KL_SOCKET_READABLE;
 		waits[1].waker = s->waker;
 		waits[1].events = KL_SOCKET_READABLE;
 		ready = 0U;
-		error = kl_socket_poll(waits, 2U, 200, &ready);
-		if (error != 0 && error != ETIMEDOUT)
+		error = kl_socket_poll(waits, 2U, timeout, &ready);
+		if (error != 0) {
+			session_closed(s, 0U);
 			break;
-		if (waits[0].ready == 0U)
-			continue;
-		for (;;) {
-			if (s->tls_active != 0) {
-				ssl_rc = SSL_read(s->ssl, rxbuf,
-						  (int)sizeof(rxbuf));
-				if (ssl_rc <= 0) {
-					int err;
-					err = SSL_get_error(s->ssl, ssl_rc);
-					if (err == SSL_ERROR_WANT_READ ||
-					    err == SSL_ERROR_WANT_WRITE)
-						break;
-					s->disconnected = 1;
-					break;
-				}
-				got = (size_t)ssl_rc;
-			} else {
-				error = kl_socket_receive(s->sock, rxbuf,
-							  sizeof(rxbuf), &got);
-				if (error == EAGAIN || error == EWOULDBLOCK)
-					break;
-				if (error != 0 || got == 0U) {
-					s->disconnected = 1;
-					break;
-				}
-			}
-			if (rdp_client_feed(s->client, rxbuf, got) != RDP_OK) {
-				s->disconnected = 1;
-				break;
-			}
 		}
+		if (waits[0].ready != 0U)
+			session_receive(s);
 	}
-
-done:
-	if (s->client != NULL) {
-		rdp_client_disconnect(s->client);
-		rdp_client_destroy(s->client);
-		s->client = NULL;
-	}
-	(void)kl_app_post(s->app, RDP_APP_POST_END, NULL);
 }
 
-/* Resolves and connects a non-blocking TCP socket to the RDP server. */
+/* Reads everything the socket holds and feeds it to the protocol. */
+static void
+session_receive(
+	struct rdp_app_session *s)
+{
+	uint8_t rxbuf[16384];
+	size_t got;
+	int64_t now;
+	int ssl_rc;
+	int ssl_error;
+	int stopping;
+	int sent;
+	int error;
+
+	for (;;) {
+		/* A server that keeps sending must not outlast a stop or a time limit. */
+		stopping = session_stopped(s);
+		if (stopping != 0 || s->disconnected != 0)
+			return;
+		now = session_now();
+		if (s->deadline != 0 && now >= s->deadline) {
+			session_end(s, RDP_END_TIMEOUT, 0U, NULL);
+			s->disconnected = 1;
+			return;
+		}
+
+		/* Plain bytes before TLS, records after. */
+		if (s->tls_active != 0) {
+			ssl_rc = SSL_read(s->ssl, rxbuf, (int)sizeof(rxbuf));
+			if (ssl_rc <= 0) {
+				ssl_error = SSL_get_error(s->ssl, ssl_rc);
+				if (ssl_error == SSL_ERROR_WANT_READ ||
+				    ssl_error == SSL_ERROR_WANT_WRITE)
+					return;
+				session_closed(s, 0U);
+				s->disconnected = 1;
+				return;
+			}
+			got = (size_t)ssl_rc;
+		} else {
+			error = kl_socket_receive(s->sock, rxbuf, sizeof(rxbuf), &got);
+			if (error == EAGAIN)
+				return;
+			if (error != 0 || got == 0U) {
+				session_closed(s, 0U);
+				s->disconnected = 1;
+				return;
+			}
+		}
+
+		error = rdp_client_feed(s->client, rxbuf, got);
+		if (error != RDP_OK) {
+			session_feed_failed(s);
+			s->disconnected = 1;
+			return;
+		}
+
+		/* The logon's time limit runs from the sending of the name and password. */
+		sent = rdp_client_credentials_sent(s->client);
+		if (sent != 0 && s->logon_sent == 0 && s->deadline != 0) {
+			s->logon_sent = 1;
+			s->deadline = session_now() + RDP_LOGON_TIMEOUT_MS;
+		}
+	}
+}
+
+/* Names the cause when the protocol turns down what the server sent. */
+static void
+session_feed_failed(
+	struct rdp_app_session *s)
+{
+	enum rdp_end_reason reason;
+	uint32_t code;
+	int refused;
+
+	/* Anything but a refused connection request is a protocol error. */
+	reason = RDP_END_PROTOCOL;
+	code = 0U;
+	refused = rdp_client_refusal(s->client, &code);
+	if (refused != 0) {
+		if (code == RDP_FAILURE_HYBRID_REQUIRED)
+			reason = RDP_END_NEED_NLA;
+		if (code == 0U ||
+		    code == RDP_FAILURE_SSL_NOT_ALLOWED ||
+		    code == RDP_FAILURE_NO_CERTIFICATE)
+			reason = RDP_END_NO_TLS;
+	}
+
+	session_end(s, reason, 0U, NULL);
+}
+
+/*
+ * Names the cause when the server ends the connection: a logon turned down
+ * when it comes after the name and password and before the desktop.
+ */
+static void
+session_closed(
+	struct rdp_app_session *s,
+	uint32_t error_info)
+{
+	enum rdp_end_reason reason;
+	int sent;
+
+	reason = RDP_END_CLOSED;
+	sent = 0;
+	if (s->client != NULL)
+		sent = rdp_client_credentials_sent(s->client);
+	if (sent != 0 &&
+	    s->connected == 0 &&
+	    (error_info == 0U || error_info == RDP_ERRINFO_DENIED))
+		reason = RDP_END_AUTH;
+
+	session_end(s, reason, error_info, NULL);
+}
+
+/* Keeps the first cause that ends the session; a stop asked for outranks it. */
+static void
+session_end(
+	struct rdp_app_session *s,
+	enum rdp_end_reason reason,
+	uint32_t error_info,
+	const char *fingerprint)
+{
+	kl_mutex_lock(&s->lock);
+	if (s->end.reason == RDP_END_NONE) {
+		if (s->stop != 0) {
+			reason = RDP_END_CANCELLED;
+			error_info = 0U;
+			fingerprint = NULL;
+		}
+		s->end.reason = reason;
+		s->end.error_info = error_info;
+		if (fingerprint != NULL)
+			(void)snprintf(s->end.fingerprint, sizeof(s->end.fingerprint), "%s", fingerprint);
+	}
+	kl_mutex_unlock(&s->lock);
+}
+
+/* Tells whether a stop was asked for. */
+static int
+session_stopped(
+	struct rdp_app_session *s)
+{
+	int stopping;
+
+	kl_mutex_lock(&s->lock);
+	stopping = s->stop;
+	kl_mutex_unlock(&s->lock);
+
+	/* Succeeded. */
+	return stopping;
+}
+
+/* The monotonic clock in milliseconds. */
+static int64_t
+session_now(void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* Succeeded. */
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/*
+ * Waits until the socket is ready for the events.  Returns 0 then, ECANCELED
+ * when a stop is asked for, ETIMEDOUT past the deadline (0 for none), or the
+ * error of the poll.  A waker rung for input only does not end the wait.
+ */
+static int
+session_wait(
+	struct rdp_app_session *s,
+	struct kl_socket *socket,
+	unsigned events,
+	int64_t deadline)
+{
+	struct kl_socket_wait waits[2];
+	size_t ready;
+	int64_t left;
+	int timeout;
+	int stopping;
+	int error;
+
+	for (;;) {
+		stopping = session_stopped(s);
+		if (stopping != 0)
+			return ECANCELED;
+
+		/* The time left of the limit. */
+		timeout = KL_SOCKET_FOREVER;
+		if (deadline != 0) {
+			left = deadline - session_now();
+			if (left <= 0)
+				return ETIMEDOUT;
+			if (left > INT_MAX)
+				left = INT_MAX;
+			timeout = (int)left;
+		}
+
+		memset(waits, 0, sizeof(waits));
+		waits[0].socket = socket;
+		waits[0].events = events;
+		waits[1].waker = s->waker;
+		waits[1].events = KL_SOCKET_READABLE;
+		ready = 0U;
+		error = kl_socket_poll(waits, 2U, timeout, &ready);
+		if (error != 0)
+			return error;
+		if (waits[0].ready != 0U)
+			break;
+	}
+
+	/* Succeeded: the socket is ready. */
+	return 0;
+}
+
+/*
+ * Resolves the host and connects a non-blocking socket to the first address
+ * that answers; the session ends with the last address's cause when none does.
+ */
 static int
 session_connect_tcp(
 	struct rdp_app_session *s)
 {
 	struct kl_address addrs[8];
+	enum rdp_end_reason reason;
 	size_t count;
 	size_t i;
 	struct kl_socket *sock;
-	struct kl_socket_wait wait;
-	size_t ready;
+	int stopping;
 	int error;
+
+	/* The name lookup cannot be interrupted; a stop is looked at after it. */
 	count = 0U;
-	if (kl_socket_resolve(s->target.host, s->target.port, KL_ADDRESS_ANY,
-			      KL_SOCKET_STREAM, addrs, 8U, &count) != 0 ||
-	    count == 0U) {
+	error = kl_socket_resolve(s->target.host, s->target.port, KL_ADDRESS_ANY,
+				  KL_SOCKET_STREAM, addrs, 8U, &count);
+	if (error != 0 || count == 0U) {
+		session_end(s, RDP_END_RESOLVE, 0U, NULL);
 		return EHOSTUNREACH;
 	}
+
+	reason = RDP_END_UNREACHABLE;
 	for (i = 0U; i < count; i++) {
+		stopping = session_stopped(s);
+		if (stopping != 0) {
+			session_end(s, RDP_END_CANCELLED, 0U, NULL);
+			return ECANCELED;
+		}
 		error = kl_socket_open(addrs[i].family, KL_SOCKET_STREAM,
 				       KL_SOCKET_NONBLOCKING, &sock);
-		if (error != 0)
+		if (error != 0) {
+			reason = RDP_END_UNREACHABLE;
 			continue;
+		}
+
+		/* A connect in progress is waited for, up to its limit. */
 		error = kl_socket_connect(sock, &addrs[i]);
-		if (error == EINPROGRESS || error == EWOULDBLOCK) {
-			memset(&wait, 0, sizeof(wait));
-			wait.socket = sock;
-			wait.events = KL_SOCKET_WRITABLE;
-			ready = 0U;
-			error = kl_socket_poll(&wait, 1U, 10000, &ready);
+		if (error == EINPROGRESS) {
+			error = session_wait(s, sock, KL_SOCKET_WRITABLE,
+					     session_now() + RDP_CONNECT_TIMEOUT_MS);
 			if (error == 0)
 				error = kl_socket_connect_result(sock);
 		}
@@ -434,7 +820,20 @@ session_connect_tcp(
 			return 0;
 		}
 		kl_socket_close(sock);
+		if (error == ECANCELED) {
+			session_end(s, RDP_END_CANCELLED, 0U, NULL);
+			return ECANCELED;
+		}
+
+		/* The cause of this address; the last one is reported. */
+		reason = RDP_END_UNREACHABLE;
+		if (error == ECONNREFUSED)
+			reason = RDP_END_REFUSED;
+		if (error == ETIMEDOUT)
+			reason = RDP_END_TIMEOUT;
 	}
+
+	session_end(s, reason, 0U, NULL);
 	return ECONNREFUSED;
 }
 
@@ -448,89 +847,152 @@ session_send_bytes(
 	struct rdp_app_session *s;
 	size_t off;
 	size_t sent;
-	int rc;
-	struct kl_socket_wait wait;
-	size_t ready;
+	unsigned events;
+	int64_t limit;
+	int ssl_rc;
+	int ssl_error;
 	int error;
+
+	/* The send's own limit, or the step's when that comes first. */
 	s = (struct rdp_app_session *)user;
+	limit = session_now() + RDP_SEND_TIMEOUT_MS;
+	if (s->deadline != 0 && s->deadline < limit)
+		limit = s->deadline;
+
 	off = 0U;
+	error = 0;
 	while (off < len) {
+		events = KL_SOCKET_WRITABLE;
 		if (s->tls_active != 0) {
-			rc = SSL_write(s->ssl, data + off, (int)(len - off));
-			if (rc > 0) {
-				off += (size_t)rc;
+			ssl_rc = SSL_write(s->ssl, data + off, (int)(len - off));
+			if (ssl_rc > 0) {
+				off += (size_t)ssl_rc;
 				continue;
 			}
-			rc = SSL_get_error(s->ssl, rc);
-			if (rc != SSL_ERROR_WANT_WRITE &&
-			    rc != SSL_ERROR_WANT_READ)
-				return -1;
+			ssl_error = SSL_get_error(s->ssl, ssl_rc);
+			if (ssl_error != SSL_ERROR_WANT_WRITE &&
+			    ssl_error != SSL_ERROR_WANT_READ) {
+				error = EIO;
+				break;
+			}
+			if (ssl_error == SSL_ERROR_WANT_READ)
+				events = KL_SOCKET_READABLE;
 		} else {
-			error = kl_socket_send(s->sock, data + off, len - off,
-					       &sent);
+			error = kl_socket_send(s->sock, data + off, len - off, &sent);
 			if (error == 0) {
 				off += sent;
 				continue;
 			}
-			if (error != EAGAIN && error != EWOULDBLOCK)
-				return -1;
+			if (error != EAGAIN)
+				break;
 		}
-		memset(&wait, 0, sizeof(wait));
-		wait.socket = s->sock;
-		wait.events = KL_SOCKET_WRITABLE;
-		ready = 0U;
-		if (kl_socket_poll(&wait, 1U, 5000, &ready) != 0)
-			return -1;
+		error = session_wait(s, s->sock, events, limit);
+		if (error != 0)
+			break;
 	}
+
+	/* A send that cannot finish ends the session. */
+	if (off < len) {
+		if (error == ECANCELED) {
+			session_end(s, RDP_END_CANCELLED, 0U, NULL);
+		} else if (error == ETIMEDOUT) {
+			session_end(s, RDP_END_TIMEOUT, 0U, NULL);
+		} else {
+			session_closed(s, 0U);
+		}
+		s->disconnected = 1;
+		return -1;
+	}
+
+	/* Succeeded. */
 	return 0;
 }
 
-/* Performs TLS client handshake using libssl. */
+/*
+ * Performs the TLS handshake and judges the server's certificate, before the
+ * protocol sends anything more.
+ */
 static void
 session_on_tls(
 	void *user)
 {
 	struct rdp_app_session *s;
-	int rc;
-	int err;
-	struct kl_socket_wait wait;
-	size_t ready;
+	enum rdp_tls_trust trust;
+	enum rdp_end_reason reason;
+	char fingerprint[RDP_KNOWN_FINGERPRINT];
+	unsigned events;
+	int ssl_rc;
+	int ssl_error;
+	int error;
+
+	/* The connection's TLS state. */
 	s = (struct rdp_app_session *)user;
-	s->ssl_ctx = SSL_CTX_new(TLS_client_method());
+	s->ssl_ctx = rdp_tls_context_new();
 	if (s->ssl_ctx == NULL) {
+		session_end(s, RDP_END_MEMORY, 0U, NULL);
 		s->disconnected = 1;
 		return;
 	}
-	SSL_CTX_set_verify(s->ssl_ctx, SSL_VERIFY_NONE, NULL);
-	s->ssl = SSL_new(s->ssl_ctx);
+	s->ssl = rdp_tls_new(s->ssl_ctx, s->target.host);
 	if (s->ssl == NULL) {
+		session_end(s, RDP_END_MEMORY, 0U, NULL);
 		s->disconnected = 1;
 		return;
 	}
 	(void)SSL_set_fd(s->ssl, (int)kl_socket_native(s->sock));
-	(void)SSL_set_tlsext_host_name(s->ssl, s->target.host);
+
+	/* The handshake, within the step's limit. */
 	for (;;) {
-		rc = SSL_connect(s->ssl);
-		if (rc == 1)
+		ssl_rc = SSL_connect(s->ssl);
+		if (ssl_rc == 1)
 			break;
-		err = SSL_get_error(s->ssl, rc);
-		if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+		ssl_error = SSL_get_error(s->ssl, ssl_rc);
+		error = EPROTO;
+		if (ssl_error == SSL_ERROR_WANT_READ || ssl_error == SSL_ERROR_WANT_WRITE) {
+			events = KL_SOCKET_READABLE;
+			if (ssl_error == SSL_ERROR_WANT_WRITE)
+				events = KL_SOCKET_WRITABLE;
+			error = session_wait(s, s->sock, events, s->deadline);
+		}
+		if (error == 0)
+			continue;
+		reason = RDP_END_TLS;
+		if (error == ECANCELED)
+			reason = RDP_END_CANCELLED;
+		if (error == ETIMEDOUT)
+			reason = RDP_END_TIMEOUT;
+		session_end(s, reason, 0U, NULL);
+		s->disconnected = 1;
+		return;
+	}
+
+	/* The certificate: only a verified or remembered one gets the password. */
+	if (s->target.verify == RDP_VERIFY_PIN) {
+		error = rdp_tls_judge(s->ssl, s->target.pin, &trust, fingerprint, sizeof(fingerprint));
+		if (error != 0) {
+			session_end(s, RDP_END_TLS, 0U, NULL);
 			s->disconnected = 1;
 			return;
 		}
-		memset(&wait, 0, sizeof(wait));
-		wait.socket = s->sock;
-		wait.events = (err == SSL_ERROR_WANT_WRITE) ?
-			      KL_SOCKET_WRITABLE : KL_SOCKET_READABLE;
-		ready = 0U;
-		if (kl_socket_poll(&wait, 1U, 10000, &ready) != 0) {
+		if (trust != RDP_TLS_TRUST_CA && trust != RDP_TLS_TRUST_PIN) {
+			(void)SSL_shutdown(s->ssl);
+			reason = RDP_END_CERT_UNKNOWN;
+			if (trust == RDP_TLS_TRUST_CHANGED)
+				reason = RDP_END_CERT_CHANGED;
+			session_end(s, reason, 0U, fingerprint);
 			s->disconnected = 1;
 			return;
 		}
 	}
+
+	/* The protocol goes on over TLS; the logon has its own limit. */
 	s->tls_active = 1;
-	if (rdp_client_tls_established(s->client) != RDP_OK)
+	s->deadline = session_now() + RDP_LOGON_TIMEOUT_MS;
+	error = rdp_client_tls_established(s->client);
+	if (error != RDP_OK) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
 		s->disconnected = 1;
+	}
 }
 
 /* Records initial remote desktop dimensions on connect. */
@@ -541,9 +1003,23 @@ session_on_connected(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	int valid;
+
 	s = (struct rdp_app_session *)user;
+	valid = session_size_valid(width, height);
+	if (valid == 0) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+		s->disconnected = 1;
+		return;
+	}
 	s->width = width;
 	s->height = height;
+	kl_mutex_lock(&s->lock);
+	s->connected = 1;
+	kl_mutex_unlock(&s->lock);
+
+	/* The desktop is here: no step's limit runs any more. */
+	s->deadline = 0;
 }
 
 /* Decodes an incoming H.264 AVC frame via libmedia and notifies UI. */
@@ -559,9 +1035,15 @@ session_on_avc_frame(
 	struct media_frame *frame;
 	struct media_frame *last;
 	int64_t pts;
+	uint32_t width;
+	uint32_t height;
 	size_t need;
+	size_t bytes;
 	uint32_t *nb;
 	uint32_t *dst;
+	int scaled;
+	int posted;
+	int valid;
 	int rc;
 
 	UNUSED_PARAMETER(codec_id);
@@ -612,40 +1094,49 @@ session_on_avc_frame(
 		}
 	}
 	if (last != NULL) {
-		need = (size_t)s->width * (size_t)s->height;
-		if (need > s->scratch_cap) {
-			nb = (uint32_t *)realloc(
-				s->scratch, need * sizeof(*s->scratch));
-			if (nb != NULL) {
-				s->scratch = nb;
-				s->scratch_cap = need;
-			}
-		}
-		if (s->scratch != NULL &&
-		    media_frame_scale(last, &s->scaler, s->scratch,
-				      (size_t)s->width * 4U,
-				      (int)s->width,
-				      (int)s->height) == 0) {
-			kl_mutex_lock(&s->lock);
-			if (s->fb == NULL || s->fb_w != s->width ||
-			    s->fb_h != s->height) {
-				dst = (uint32_t *)realloc(
-					s->fb, need * sizeof(*s->fb));
-				if (dst != NULL) {
-					s->fb = dst;
-					s->fb_w = s->width;
-					s->fb_h = s->height;
+		width = s->width;
+		height = s->height;
+		valid = session_size_valid(width, height);
+		if (valid != 0) {
+			need = (size_t)width * (size_t)height;
+			if (need <= SIZE_MAX / sizeof(*s->scratch)) {
+				bytes = need * sizeof(*s->scratch);
+				if (need > s->scratch_cap) {
+					nb = (uint32_t *)realloc(s->scratch, bytes);
+					if (nb != NULL) {
+						s->scratch = nb;
+						s->scratch_cap = need;
+					}
+				}
+				if (s->scratch != NULL && s->scratch_cap >= need) {
+					scaled = media_frame_scale(last, &s->scaler,
+								   s->scratch,
+								   (size_t)width * sizeof(*s->scratch),
+								   (int)width,
+								   (int)height);
+					if (scaled == 0) {
+						posted = 0;
+						kl_mutex_lock(&s->lock);
+						if (s->fb == NULL || s->fb_cap < need) {
+							dst = (uint32_t *)realloc(s->fb, bytes);
+							if (dst != NULL) {
+								s->fb = dst;
+								s->fb_cap = need;
+							}
+						}
+						if (s->fb != NULL && s->fb_cap >= need) {
+							s->fb_w = width;
+							s->fb_h = height;
+							memcpy(s->fb, s->scratch, bytes);
+							posted = 1;
+						}
+
+						kl_mutex_unlock(&s->lock);
+						if (posted != 0)
+							(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
+					}
 				}
 			}
-			if (s->fb != NULL && s->fb_w == s->width &&
-			    s->fb_h == s->height) {
-				memcpy(s->fb, s->scratch,
-				       need * sizeof(*s->fb));
-			}
-
-			kl_mutex_unlock(&s->lock);
-			(void)kl_app_post(s->app, RDP_APP_POST_FRAME,
-					  NULL);
 		}
 		media_frame_free(&last);
 	}
@@ -660,12 +1151,20 @@ session_on_resize(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	int valid;
+
 	s = (struct rdp_app_session *)user;
+	valid = session_size_valid(width, height);
+	if (valid == 0) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+		s->disconnected = 1;
+		return;
+	}
 	s->width = width;
 	s->height = height;
 }
 
-/* Marks the session disconnected. */
+/* The server ends the session: names the cause and stops. */
 static void
 session_on_disconnect(
 	void *user,
@@ -673,8 +1172,8 @@ session_on_disconnect(
 {
 	struct rdp_app_session *s;
 
-	UNUSED_PARAMETER(error_info);
 	s = (struct rdp_app_session *)user;
+	session_closed(s, error_info);
 	s->disconnected = 1;
 }
 
@@ -741,4 +1240,20 @@ queue_input(
 
 	kl_mutex_unlock(&s->lock);
 	kl_socket_waker_ring(s->waker);
+}
+
+/* Reports whether width and height are within the supported pixel range. */
+static int
+session_size_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
 }

@@ -105,6 +105,7 @@ enum front_kind {
 	FRONT_KEY,
 	FRONT_FOCUS,
 	FRONT_FOCUS_FIELD,
+	FRONT_TEXT_MODE,
 	FRONT_COMPOSE,
 	FRONT_COMMIT,
 	FRONT_IMAGE,
@@ -1194,6 +1195,27 @@ view_front_focus(
 		return error;
 
 	/* Succeeded: the focus is queued. */
+	return 0;
+}
+
+/* Queues what the keys type into the view's text input. */
+int
+view_front_text_mode(
+	struct browser_view *view,
+	unsigned mode)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_TEXT_MODE;
+	item.number = (int)mode;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the mode is queued. */
 	return 0;
 }
 
@@ -2752,6 +2774,9 @@ front_execute(
 		break;
 	case FRONT_FOCUS:
 		error = browser_view_focus(view, item->number);
+		break;
+	case FRONT_TEXT_MODE:
+		error = browser_view_text_mode(view, (unsigned)item->number);
 		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */

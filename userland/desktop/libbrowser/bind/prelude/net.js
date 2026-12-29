@@ -5,13 +5,15 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
 // type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
 // type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
 // which still has the whole body (the parts are its start); the body
-// of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
-// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
-// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
+// of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
+// for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
+// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
+// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
+// objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
 // headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would
 // make more than one,
@@ -950,6 +952,7 @@
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
+      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);
       // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of
       // one as it is read: a page's getter or toString cannot give the checks one value and the request another.
       givenBody = init.body;
@@ -1052,7 +1055,7 @@
       hidden(this, '_signal', followSignal(baseSignal));
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
-      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
+      if (this._keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
       // Only after every check succeeds is the source Request's body marked used/transferred.
       if (src && src._body !== null) {
@@ -1087,6 +1090,7 @@
         throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
       r = OBJECT_CREATE(Request.prototype);
       hidden(r, '_url', this._url);
+      hidden(r, '_blob', this._blob);
       hidden(r, '_method', this._method);
       hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
       hidden(r, '_body', this._body);
@@ -1123,13 +1127,13 @@
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
   // keepalive (optional) lets the request go on when the page goes.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -1150,7 +1154,7 @@
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;
-      if (REGEXP_TEST(/^(data|blob|file):/i, request._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|file):/i, request._url)) headers = new Headers();
       // A request kept alive whose body does not fit under the limit with the others fails.
       if (request._keepalive && isWebURL(request._url)) {
         kept = body === null ? 0 : sentLength(body);
@@ -1239,7 +1243,7 @@
         }
         // The next part of the body.
         if (live) liveChunk(live, new Uint8Array(a));
-      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }
+      }, undefined, false, request._keepalive, request._blob); } catch (e) { release(); throw e; }
       if (signal) {
         onabort = function () {
           var reason;
@@ -1412,6 +1416,7 @@
       hidden(this, '_state', 0);
       hidden(this, '_method', 'GET');
       hidden(this, '_url', '');
+      hidden(this, '_blob', null);
       hidden(this, '_async', true);
       hidden(this, '_headers', new Headers());
       hidden(this, '_status', 0);
@@ -1545,6 +1550,7 @@
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
+      this._blob = REGEXP_TEST(/^blob:/i, this._url) ? native.objectUrlRecord(this._url) : null;
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
@@ -1736,7 +1742,7 @@
       headers = new Headers(this._headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
-      if (REGEXP_TEST(/^(data|blob|file):/i, this._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|file):/i, this._url)) headers = new Headers();
       // The lines are made before the request counts as sent: a line the native refuses is thrown out of send().
       lines = headerLines(headers);
       this._sent = true;
@@ -1756,7 +1762,7 @@
       if (!this._async) {
         // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
-          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
+          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
           return;
@@ -1789,7 +1795,7 @@
         else self._onChunk(id, new Uint8Array(a));
       }, this._uploadLength > 0 ? function (sent, total) {
         if (self._id === id) self._onSent(sent, total);
-      } : undefined, this._uploadLength >= 0);
+      } : undefined, this._uploadLength >= 0, false, this._blob);
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;

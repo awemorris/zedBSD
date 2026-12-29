@@ -21,7 +21,7 @@ function T(k, v) { console.log('@@ ' + k + ' = ' + JSON.stringify(v)); }
 (function () {
   var h = document.createElement('div');
   var sr = h.attachShadow({ mode: 'open' });
-  var depth = 200000, step = 5000, root = null, sl = null, i, piece, leaf;
+  var depth = 200000, step = 500, root = null, sl = null, i, piece, leaf;
   for (i = 0; i < depth; i += step) {
     piece = document.createElement('div');
     piece.innerHTML = '<div>'.repeat(step) + (i === 0 ? '<slot></slot>' : '');

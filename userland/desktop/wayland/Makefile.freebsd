@@ -127,6 +127,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/volume.c \
 	userland/desktop/wayland/language.c \
 	userland/desktop/wayland/media.c \
+	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/settings.c \
 	userland/desktop/wayland/settings-store.c \
 	userland/desktop/wayland/shot-none.c \

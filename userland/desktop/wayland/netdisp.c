@@ -16,6 +16,7 @@
 #include "netdisp-send.h"
 #include "rdp-headless.h"
 #include "apps/terminal/common/netdisp-proto.h"
+#include "userland/desktop/librdp/rdp.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 
@@ -1328,7 +1329,8 @@ ps2_to_evdev(
 	uint32_t scancode,
 	uint32_t flags)
 {
-	if ((flags & 0x0100U) != 0U) {
+	/* rdpd passes on the key flags of librdp. */
+	if ((flags & RDP_KBD_FLAG_EXTENDED) != 0U) {
 		switch (scancode) {
 		case 0x1CU: return 96U;
 		case 0x1DU: return 97U;
@@ -1346,9 +1348,28 @@ ps2_to_evdev(
 		case 0x53U: return 111U;
 		case 0x5BU: return 125U;
 		case 0x5CU: return 126U;
+		case 0x5DU: return 127U;
 		default: return 0U;
 		}
 	}
+
+	/* The Japanese keyboard's own keys, whose evdev codes differ from their scancodes. */
+	switch (scancode) {
+	case 0x70U:
+		return 93U; /* Katakana/Hiragana */
+	case 0x73U:
+		return 89U; /* Ro */
+	case 0x79U:
+		return 92U; /* Henkan */
+	case 0x7BU:
+		return 94U; /* Muhenkan */
+	case 0x7DU:
+		return 124U; /* Yen */
+	default:
+		break;
+	}
+
+	/* The rest of the main block is numbered as evdev numbers it. */
 	if (scancode < 128U)
 		return scancode;
 	return 0U;

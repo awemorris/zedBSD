@@ -83,7 +83,8 @@ struct client_stream {
 /*
  * The state of the loop.
  *
- * want_session is 0 for -N and SessionType none.  input holds the user's bytes read and passed
+ * want_session is 0 for -N and SessionType none (which -s overrides), and
+ * subsystem is 1 for -s.  input holds the user's bytes read and passed
  * through the escapes but not yet taken by the engine (input_size of
  * them, from input_offset).  input_end is 1 once the standard input
  * reached its end (or -n, -N, "~."), eof_given 1 once the engine was told.
@@ -107,6 +108,7 @@ struct client_stream {
 struct client_session {
 	struct ssh_client *client;
 	int want_session;
+	int subsystem;
 	struct client_stream output;
 	struct client_stream error;
 	uint8_t input[SSH_CLIENT_INPUT_CHUNK + 1];
@@ -337,9 +339,10 @@ client_session_setup(
 	memset(session, 0, sizeof(*session));
 	session->client = client;
 
-	/* -N and SessionType none open no session and read no input; -n reads no input. */
+	/* -N and SessionType none open no session and read no input, but -s always opens one. */
+	session->subsystem = args->subsystem;
 	session->want_session = 1;
-	if (args->no_command || client->config.session_type_none) {
+	if (args->no_command || (client->config.session_type_none && !args->subsystem)) {
 		session->want_session = 0;
 		session->input_end = 1;
 	}
@@ -431,9 +434,10 @@ client_open_engine(
 		}
 	}
 
-	/* The command to run instead of a shell. */
+	/* The command to run instead of a shell, or with -s the subsystem's name. */
 	options.command = command;
 	options.command_size = size;
+	options.subsystem = session->subsystem;
 
 	/* The escapes work only on the user's own terminal. */
 	terminal = isatty(STDIN_FILENO);
@@ -515,6 +519,7 @@ client_put_terminal(
  * Decides whether to ask for a terminal (ssh_config(5) RequestTTY): with
  * auto, when no command is given and the standard input is a terminal;
  * with yes, when the standard input is a terminal; with force, always.
+ * A subsystem (-s) gets none, whatever the setting.
  */
 static int
 client_wants_pty(
@@ -522,6 +527,10 @@ client_wants_pty(
 	size_t command_size)
 {
 	int terminal;
+
+	/* A subsystem speaks its own protocol, which a terminal would alter. */
+	if (session->subsystem)
+		return 0;
 
 	/* Notes whether the standard input is a terminal. */
 	terminal = isatty(STDIN_FILENO);
@@ -1125,12 +1134,15 @@ client_note_rekeys(
 
 /*
  * Makes the signal pipe and installs the handlers: SIGWINCH (the window
- * size changed), SIGINT, SIGTERM and SIGHUP (end the program).
+ * size changed), SIGINT, SIGTERM and SIGHUP (end the program).  One of the
+ * last three that the program was started to ignore stays ignored.
  */
 static int
 client_signals_start(void)
 {
+	static const int ending[] = { SIGINT, SIGTERM, SIGHUP };
 	struct sigaction action;
+	struct sigaction old;
 	int status;
 	int index;
 	int flags;
@@ -1154,9 +1166,14 @@ client_signals_start(void)
 	sigemptyset(&action.sa_mask);
 	action.sa_flags = 0;
 	(void)sigaction(SIGWINCH, &action, NULL);
-	(void)sigaction(SIGINT, &action, NULL);
-	(void)sigaction(SIGTERM, &action, NULL);
-	(void)sigaction(SIGHUP, &action, NULL);
+
+	/* Catches the ending signals, but leaves one the program was started to ignore as it is. */
+	for (index = 0; index < (int)(sizeof(ending) / sizeof(ending[0])); index++) {
+		status = sigaction(ending[index], NULL, &old);
+		if (status == 0 && old.sa_handler == SIG_IGN)
+			continue;
+		(void)sigaction(ending[index], &action, NULL);
+	}
 
 	/* Succeeded: signals now wake the loop. */
 	return 0;
