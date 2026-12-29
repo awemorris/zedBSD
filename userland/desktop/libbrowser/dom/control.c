@@ -59,6 +59,7 @@ static int control_range_constraint_name(const struct vm_string *name);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
 static int control_collapse(const struct wb_units *text, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
+static void control_files_clear(struct dom_control *control);
 static int control_selected_by(struct dom_element *element);
 static int control_validity(struct dom_element *element);
 
@@ -164,6 +165,7 @@ dom_control_of(
 	wb_units_init(&control->unedited);
 	wb_units_init(&control->compose_replaced);
 	wb_units_init(&control->composed);
+	wb_units_init(&control->file_name);
 
 	/* The element owns it from now on. */
 	element->control = control;
@@ -961,6 +963,7 @@ dom_control_free(
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->compose_replaced);
 	wb_units_release(&element->control->composed);
+	wb_units_release(&element->control->file_name);
 	free(element->control->datetime);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
@@ -1143,6 +1146,17 @@ dom_input_clone_value(
 	if (!matched)
 		return 0;
 
+	/* A file input's chosen files go with its clone; a list never changes, so the two share it. */
+	if (source->control != NULL && source->control->file_count != 0) {
+		status = dom_input_set_files(destination,
+					     source->control->files,
+					     source->control->file_count,
+					     source->control->file_name.data,
+					     source->control->file_name.length);
+		if (status != 0)
+			return status;
+	}
+
 	/* Clean controls follow copied attributes or child text unless a range constraint initialized their value. */
 	if (source->control == NULL || (!source->control->dirty && !source->control->value_initialized))
 		return 0;
@@ -1232,6 +1246,7 @@ dom_input_range_after_attribute(
 	struct dom_control *control;
 	struct wb_units sanitized;
 	int status;
+	int type;
 
 	/* Only HTML input elements with control state need updating. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
@@ -1255,6 +1270,12 @@ dom_input_range_after_attribute(
 
 	/* Leaving the range state while clean discards the cached range value. */
 	if (vm_string_equal_ascii(name, "type")) {
+		/* An input that is no file input any more forgets its chosen files. */
+		type = dom_input_type(element);
+		if (type != DOM_INPUT_FILE)
+			control_files_clear(control);
+
+		/* A clean range value is dropped by an input that is no slider any more. */
 		if (!control->dirty && control->value_initialized && dom_input_type(element) != DOM_INPUT_RANGE) {
 			control->value_initialized = 0;
 			wb_units_clear(&control->value);
@@ -1283,6 +1304,113 @@ dom_input_range_after_attribute(
 	}
 }
 
+/*
+ * Keeps the files a file input holds: the page's FileList of count files (NULL
+ * with count 0: none), the first named by the units.  The styles and the layout
+ * that show them are made again when what they show changed; an element that
+ * is no file input is left alone.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_set_files(
+	struct dom_element *element,
+	struct vm_object *files,
+	size_t count,
+	const uint16_t *name,
+	size_t length)
+{
+	struct dom_control *control;
+	struct wb_units copy;
+	int validity;
+	int now;
+	int type;
+	int same;
+	int error;
+
+	/* Only an HTML input of the file type holds files. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE)
+		return 0;
+
+	/* An input without state holds no file to take out. */
+	if (files == NULL && element->control == NULL)
+		return 0;
+
+	/* Copies the name before anything changes, so that a failure leaves the input as it was. */
+	wb_units_init(&copy);
+	error = wb_units_append(&copy, name, length);
+	if (error != 0) {
+		wb_units_release(&copy);
+		return error;
+	}
+
+	/* The state that holds the files. */
+	control = dom_control_of(element);
+	if (control == NULL) {
+		wb_units_release(&copy);
+		return ENOMEM;
+	}
+
+	/* What the input shows is the number of files and the first one's name. */
+	same = 0;
+	if (control->file_count == count && control->file_name.length == copy.length) {
+		same = 1;
+		if (copy.length != 0)
+			same = memcmp(control->file_name.data, copy.data, copy.length * sizeof(uint16_t)) == 0;
+	}
+
+	/* Publishes the list, its count and the first name. */
+	validity = control_validity(element);
+	control->files = files;
+	control->file_count = count;
+	wb_units_release(&control->file_name);
+	control->file_name = copy;
+	if (files != NULL)
+		dom_node_barrier(&element->node, files);
+
+	/* Has what shows them made again, or else what reads the validity. */
+	now = control_validity(element);
+	if (!same)
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	else if (now != validity || now < 0)
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+
+	/* Succeeded: the input holds the files. */
+	return 0;
+}
+
+/*
+ * Writes the value a script reads of a file input into cleared output storage:
+ * empty, or "C:\fakepath\" and the first file's name.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_file_value(
+	const struct dom_element *element,
+	struct wb_units *out)
+{
+	static const uint16_t prefix[] = {'C', ':', '\\', 'f', 'a', 'k', 'e', 'p', 'a', 't', 'h', '\\'};
+	const struct dom_control *control;
+	int error;
+
+	/* Without a chosen file the value is empty. */
+	wb_units_clear(out);
+	control = element->control;
+	if (control == NULL || control->file_count == 0)
+		return 0;
+
+	/* The path a page is told in place of the real one, then the name. */
+	error = wb_units_append(out, prefix, sizeof(prefix) / sizeof(prefix[0]));
+	if (error != 0)
+		return error;
+	error = wb_units_append(out, control->file_name.data, control->file_name.length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is written. */
+	return 0;
+}
+
 /* Tells whether an attribute name is one of a range input's constraint attributes. */
 static int
 control_range_constraint_name(
@@ -1296,6 +1424,17 @@ control_range_constraint_name(
 		return 1;
 
 	return 0;
+}
+
+/* Takes the chosen files out of the state of an input that is no file input any more. */
+static void
+control_files_clear(
+	struct dom_control *control)
+{
+	/* No list, no file and no name. */
+	control->files = NULL;
+	control->file_count = 0;
+	wb_units_clear(&control->file_name);
 }
 
 /* Tells whether a string is an ASCII word in any case (the word is in lower case). */

@@ -496,6 +496,13 @@ struct dom_control {
 	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
+	/*
+	 * What the user or a script chose in a file input: the page's FileList (NULL: none was made yet), how many files it
+	 * holds, and the first one's name.
+	 */
+	struct vm_object *files;
+	size_t file_count;
+	struct wb_units file_name;
 	/* The fields a date or time input shows and the user fills (datetime.c), made when first asked for; NULL until then. */
 	struct dom_datetime *datetime;
 };
@@ -1833,6 +1840,15 @@ int dom_input_set_value(struct dom_element *element, const uint16_t *units, size
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
+
+/*
+ * The files of a file input (control.c).  dom_input_set_files keeps a list of count files, whose first is named by the
+ * units (count 0: none), and has the styles and the layout that show them made again when what they show changed; an
+ * element that is no file input is left alone.  dom_input_file_value writes the value a script reads: empty, or
+ * "C:\fakepath\" and the first file's name.  Both return 0 or ENOMEM.
+ */
+int dom_input_set_files(struct dom_element *element, struct vm_object *files, size_t count, const uint16_t *name, size_t length);
+int dom_input_file_value(const struct dom_element *element, struct wb_units *out);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);

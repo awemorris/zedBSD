@@ -1112,6 +1112,11 @@ form_reset_control(
 	/* The value follows the attribute (or a textarea's text) again. */
 	control = element->control;
 	if (control != NULL) {
+		/* A file input's chosen files go back to none. */
+		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
+		if (status != 0)
+			return status;
+
 		/* The value as it is, to tell whether the default is another one. */
 		wb_units_init(&previous);
 		status = dom_control_value(element, &previous);

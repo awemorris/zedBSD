@@ -288,9 +288,16 @@ input_value_get(
 	type = input_type(element);
 	mode = input_mode(type);
 
-	/* No selected-file service exists; script cannot synthesize a filename. */
+	/* A file input's value is made of its chosen files, never of the value attribute. */
 	if (mode == INPUT_FILENAME) {
-		status = bind_string(realm, "", result);
+		wb_units_init(&units);
+		status = dom_input_file_value(element, &units);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		status = bind_units(realm, units.data, units.length, result);
+		wb_units_release(&units);
 		if (status != 0)
 			return status;
 		return 0;
@@ -382,7 +389,10 @@ input_value_set(
 			return status;
 		}
 
-		/* Empty file value has no selected files or owned text to expose. */
+		/* The empty value takes the chosen files out. */
+		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
+		if (status != 0)
+			return status;
 		return 0;
 	}
 
