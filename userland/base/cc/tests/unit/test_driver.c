@@ -3383,10 +3383,11 @@ test_machine_features(void)
 	}
 	CHECK_U64(found, 3);
 	pp_options_free(&pp_options);
+	/* m68k: 68030 and 68040 with hard float both define __HAVE_68881__ once; soft float drops it. */
 	pp_options_init(&pp_options, &zc_target_m68k);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_040);
-	CHECK_U64(pp_options.predefines.count, base + 2 + 10);
+	CHECK_U64(pp_options.predefines.count, base + 3 + 10);
 	count = 0;
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
@@ -3396,8 +3397,21 @@ test_machine_features(void)
 		different = strcmp(define->text, "__mc68040=1");
 		if (different == 0)
 			count++;
+		different = strcmp(define->text, "__HAVE_68881__=1");
+		if (different == 0)
+			count++;
 	}
-	CHECK_U64(count, 2);
+	CHECK_U64(count, 3);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_m68k);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_040 | ZC_FEAT_SOFT_FLOAT);
+	CHECK_U64(pp_options.predefines.count, base + 2 + 10);
+	pp_options_free(&pp_options);
+	pp_options_init(&pp_options, &zc_target_m68k);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_m68k, ZC_FEAT_M68K_040 | ZC_FEAT_M68K_881);
+	CHECK_U64(pp_options.predefines.count, base + 3 + 10);
 	pp_options_free(&pp_options);
 	pp_options_init(&pp_options, &zc_target_m68k);
 	base = pp_options.predefines.count;
@@ -4932,9 +4946,13 @@ test_machine_end_to_end(void)
 		{ "--target i386 -march=i686 -march=i486", "has486", "has686" },
 		{ "--target m68k", "has030", "has040" },
 		{ "--target m68k", "has881", "has040" },
-		{ "--target m68k -m68040", "has040", "has881" },
+		{ "--target m68k -m68030", "has881", "has040" },
+		{ "--target m68k -m68040", "has040", "has030" },
+		{ "--target m68k -m68040", "has881", "has030" },
 		{ "--target m68k -msoft-float", "has030", "has881" },
-		{ "--target m68k -m68040 -msoft-float", "has040", "has030" },
+		{ "--target m68k -mno-68881", "has030", "has881" },
+		{ "--target m68k -m68040 -msoft-float", "has040", "has881" },
+		{ "--target m68k -m68040 -mno-68881", "has040", "has881" },
 		{ "--target ppc32 -mcpu=ppc", NULL, "has486" },
 		{ "--target x86_64", NULL, "has486" }
 	};
