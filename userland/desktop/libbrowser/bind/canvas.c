@@ -201,7 +201,14 @@ enum canvas_op {
 	CANVAS_OP_SMOOTHING_GET,
 	CANVAS_OP_SMOOTHING_SET,
 	CANVAS_OP_GET_TRANSFORM,
-	CANVAS_OP_RESET
+	CANVAS_OP_RESET,
+	CANVAS_OP_EFFECT_GET,
+	CANVAS_OP_EFFECT_SET
+};
+
+/* Which member of the drawing's effects CANVAS_OP_EFFECT_GET and CANVAS_OP_EFFECT_SET name: the prelude uses the same numbers. */
+enum canvas_effect_member {
+	CANVAS_EFFECT_COMPOSITE
 };
 
 /* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
@@ -322,6 +329,7 @@ static int canvas_spacing_set(struct vm_realm *realm, vm_value this_value, const
 static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
 static int canvas_picture_source_of(vm_value value, struct canvas_picture_source *source);
+static void canvas_draw_undrawn(struct vm_realm *realm, struct canvas_context *context, const struct canvas_picture_source *source, const double *numbers, unsigned count);
 static int canvas_draw_source(struct vm_realm *realm, const struct canvas_picture_source *source, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_draw_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, int alpha, int frequently, struct vm_object **made);
@@ -2187,6 +2195,14 @@ canvas_native_op(
 		else if (n[1] >= 0.0 && n[1] <= 2.0)
 			surface->state.smoothing_quality = (int)n[1];
 		break;
+	case CANVAS_OP_EFFECT_GET:
+		if (n[0] == (double)CANVAS_EFFECT_COMPOSITE)
+			*result = vm_value_number((double)surface->state.composite);
+		break;
+	case CANVAS_OP_EFFECT_SET:
+		if (n[0] == (double)CANVAS_EFFECT_COMPOSITE && n[1] >= 0.0 && n[1] <= (double)CANVAS_COMPOSITE_CLEAR)
+			surface->state.composite = (int)n[1];
+		break;
 	case CANVAS_OP_GET_TRANSFORM:
 		matrix[0] = surface->state.matrix.a;
 		matrix[1] = surface->state.matrix.b;
@@ -3175,8 +3191,10 @@ canvas_draw_image_method(
 	status = canvas_draw_source(realm, &source, "'drawImage' on 'CanvasRenderingContext2D'", &bitmap, &flags, &skip);
 	if (status != 0)
 		return status;
-	if (skip)
+	if (skip) {
+		canvas_draw_undrawn(realm, context, &source, numbers, count - 1U);
 		return 0;
+	}
 
 	/* The rectangles: the whole picture at (dx, dy), at a size, or a part of it. */
 	if (count == 3U) {
@@ -3252,6 +3270,45 @@ canvas_picture_source_of(
 	/* Succeeded: the element. */
 	source->element = element;
 	return 1;
+}
+
+/*
+ * Takes drawImage of a canvas nothing was drawn on as a drawing of nothing,
+ * which the compositing modes that change every pixel of the clip clear by;
+ * a picture not there yet draws nothing at all.  numbers are the call's
+ * (count of them, after the picture): all numbers, and the destination's size
+ * not zero.
+ */
+static void
+canvas_draw_undrawn(
+	struct vm_realm *realm,
+	struct canvas_context *context,
+	const struct canvas_picture_source *source,
+	const double *numbers,
+	unsigned count)
+{
+	unsigned index;
+	int canvas;
+	int note;
+
+	/* A canvas, on screen or off it. */
+	canvas = source->offscreen != NULL || (source->element != NULL && source->element->tag == DOM_TAG_CANVAS);
+	if (!canvas)
+		return;
+
+	/* The call's numbers make a drawing. */
+	for (index = 0; index < count; index++) {
+		if (!isfinite(numbers[index]))
+			return;
+	}
+	if (count == 4U && (numbers[2] == 0.0 || numbers[3] == 0.0))
+		return;
+	if (count == 8U && (numbers[2] == 0.0 || numbers[3] == 0.0 || numbers[6] == 0.0 || numbers[7] == 0.0))
+		return;
+
+	/* Nothing drawn, by the compositing. */
+	canvas_draw_nothing(&context->surface, &note);
+	canvas_notify(realm, context, note);
 }
 
 /*

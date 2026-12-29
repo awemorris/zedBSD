@@ -315,8 +315,8 @@ pdf_view_attach(
 	document->pdf_paint = view_paint;
 	document->pdf_fragment = view_fragment;
 
-	/* The reader starts the helper, unless the document is hidden. */
-	pdf->visible = !window->hidden;
+	/* The reader starts the helper, unless the document is hidden; a frame's waits until the page saw it show. */
+	pdf->visible = !window->hidden && window->frame == NULL;
 	wb_pdf_client_set_visible(pdf->client, pdf->visible);
 
 	/* Succeeded: the answers come by wake. */
@@ -435,6 +435,30 @@ pdf_view_step(
 }
 
 /*
+ * Tells whether a viewer's window changed size since its pages were arranged.
+ */
+int
+pdf_view_resized(
+	const struct page_pdf *first)
+{
+	const struct page_pdf *pdf;
+	double viewport;
+	double height;
+
+	/* Any viewer shown of a window of another width or scale. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (!pdf->visible || pdf->window->document == NULL || pdf->window->document->pdf != pdf)
+			continue;
+		bind_window_viewport_exact(pdf->window, &viewport, &height);
+		if (viewport != pdf->viewport || pdf->window->device_scale != pdf->scale)
+			return 1;
+	}
+
+	/* None changed. */
+	return 0;
+}
+
+/*
  * Tells whether a tile that came waits to be put into its record.
  */
 int
@@ -479,8 +503,13 @@ pdf_view_lost(
 	const struct page_pdf *pdf;
 	int lost;
 
-	/* Each viewer of the page: what it was told, and what the table has decided since. */
+	/*
+	 * The page's own viewer: what it was told, and what the table has decided since.  A frame's is left to
+	 * its note, so that the page around it, with its forms and its POST, is not loaded again.
+	 */
 	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (pdf->window->frame != NULL)
+			continue;
 		if (pdf->failure == WB_PDF_FAILURE_LOST || pdf->failure == WB_PDF_FAILURE_NO_ROOM)
 			return 1;
 		lost = wb_pdf_client_lost(pdf->client);
@@ -738,6 +767,14 @@ view_toolbar_hide(
 	struct page_pdf *pdf,
 	struct dom_document *document)
 {
+	double scroll_x;
+	double scroll_y;
+
+	/* The room above the box goes; a place past the old room stays where it was in the pages. */
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	if (pdf->opened && pdf->top > VIEW_TOP_BARE && scroll_y > pdf->top)
+		bind_window_scroll_move(pdf->window, scroll_x, scroll_y - (pdf->top - VIEW_TOP_BARE));
+
 	/* The room above the box, as the style now says. */
 	pdf->top = VIEW_TOP_BARE;
 	view_show(document, "pdf-bar", 0);

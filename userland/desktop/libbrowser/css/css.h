@@ -134,6 +134,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_METER_WORST 23
 /* The hint an empty text field or textarea shows. */
 #define CSS_PSEUDO_ELEMENT_PLACEHOLDER 24
+/* The indicator of a date or time input, which opens its picker. */
+#define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -2807,6 +2809,8 @@ struct css_media_env {
 	float width;
 	float height;
 	int dark;
+	/* Nonzero when the program's window is fullscreen (the display-mode media feature). */
+	int fullscreen;
 	float resolution;
 	float device_width;
 	float device_height;
@@ -2844,6 +2848,8 @@ int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Sets whether the program's window is fullscreen, which display-mode tests (an engine starts windowed). */
+void css_engine_set_window_fullscreen(struct css_engine *engine, int fullscreen);
 /* Sets the color scheme the document asks for (its color-scheme meta; the CSS_COLOR_SCHEME_ bits, 0 for none): the one an element whose color-scheme is normal is used in. */
 void css_engine_set_page_color_scheme(struct css_engine *engine, unsigned bits);
 /* Reads the content of a color-scheme meta (the value of the property, in UTF-16) as its CSS_COLOR_SCHEME_ bits; 0 for normal or a content that is not a color-scheme's. */
@@ -3519,8 +3525,11 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
  * filter, opacity, a clip-path, a mask, a blend mode), a stacking context of
  * an inline box (opacity, a filter, a backdrop filter: what gives one its
  * layer), a stacking context of a block (all of those, isolation, a
- * position, a view transition name), and a containing block of absolute
- * boxes only (a position; the fixed ones contain those too).
+ * position, a view transition name), a containing block of absolute
+ * boxes only (a position; the fixed ones contain those too), containment
+ * (contain, which only applies where containment does), and a filter or
+ * backdrop filter (which also makes an inline box a containing block of
+ * fixed and absolute boxes).
  */
 #define CSS_WILL_CHANGE_FIXED 0x01
 #define CSS_WILL_CHANGE_BACKDROP 0x02
@@ -3528,6 +3537,7 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
 #define CSS_WILL_CHANGE_CONTAIN 0x20
+#define CSS_WILL_CHANGE_FILTER 0x40
 
 /* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
 #define CSS_SNAP_NONE 0

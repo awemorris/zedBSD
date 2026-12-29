@@ -609,11 +609,14 @@ init_aggregate_list(
 			if (is_array == 0 && is_union == 0 && record->has_flexible_member != 0) {
 				member = &record->members[record->member_count - 1];
 				init_flexible(ctx, init, member, offset + member->offset, is_static);
+				failed = 1;
+			} else if (depth == 0 && is_array != 0 && has_bound != 0 && type->array_length == 0) {
+				zc_warning(ctx->diag, &token->loc, "excess elements in initializer");
 			} else {
 				zc_error(ctx->diag, &token->loc, "excess elements in initializer");
+				failed = 1;
 			}
 
-			failed = 1;
 			skip_to_list_end(ctx);
 			break;
 		}
@@ -992,8 +995,12 @@ init_char_array(
 	copied = literal->element_count;
 	if (type->array_complete != 0) {
 		if (copied - 1 > type->array_length) {
-			zc_error(ctx->diag, &loc, "initializer-string for array is too long");
-			return -1;
+			if (is_whole != 0 && type->array_length == 0) {
+				zc_warning(ctx->diag, &loc, "initializer-string for array is too long");
+			} else {
+				zc_error(ctx->diag, &loc, "initializer-string for array is too long");
+				return -1;
+			}
 		}
 
 		if (copied > type->array_length)

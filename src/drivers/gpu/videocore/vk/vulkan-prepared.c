@@ -413,7 +413,9 @@ snapshot_descriptors(
 		for (index = 0; index < program->uniform_count; index++) {
 			uniform = &program->uniforms[index];
 			type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			if (uniform->kind == BCM2711_SHADER_BLOCK) {
+			if (uniform->kind == BCM2711_SHADER_BLOCK ||
+			    uniform->kind == BCM2711_SHADER_BLOCK_BASE ||
+			    uniform->kind == BCM2711_SHADER_BLOCK_LIMIT) {
 				type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 			} else if (uniform->kind == BCM2711_SHADER_STORAGE_BASE ||
 				   uniform->kind == BCM2711_SHADER_STORAGE_LIMIT ||
@@ -444,7 +446,9 @@ snapshot_descriptors(
 			event->used[uniform->set] |= 1U << slot;
 
 			/* A uniform buffer's copy starts where this draw reads it, after a dynamic buffer's offset. */
-			if (uniform->kind == BCM2711_SHADER_BLOCK) {
+			if (uniform->kind == BCM2711_SHADER_BLOCK ||
+			    uniform->kind == BCM2711_SHADER_BLOCK_BASE ||
+			    uniform->kind == BCM2711_SHADER_BLOCK_LIMIT) {
 				error = bcm2711_vulkan_draw_dynamic_offset(state, uniform, descriptor, &event->descriptors[uniform->set][slot].offset);
 				if (error != 0)
 					return error;

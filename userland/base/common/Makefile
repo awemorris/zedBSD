@@ -18,6 +18,7 @@ COMMON_SOURCES := \
 	userland/base/common/lstable.c \
 	userland/base/common/lzw.c \
 	userland/base/common/pager.c \
+	userland/base/common/procfile.c \
 	userland/base/common/sccs.c \
 	userland/base/common/sha256.c \
 	userland/base/common/terminfo.c \

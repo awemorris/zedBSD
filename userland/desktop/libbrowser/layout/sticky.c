@@ -178,6 +178,8 @@ layout_sticky_apply(
 	layout_unit port_right;
 	layout_unit port_top;
 	layout_unit port_bottom;
+	layout_unit port_width;
+	layout_unit port_height;
 	layout_unit natural_x;
 	layout_unit natural_y;
 	layout_unit lead_inset;
@@ -261,6 +263,19 @@ layout_sticky_apply(
 			port_top = scroll_y;
 			port_bottom = scroll_y + tree->viewport_height;
 		}
+
+		/* Records the sticky box's non-auto insets resolved against its scrollport. */
+		port_width = port_right - port_left;
+		port_height = port_bottom - port_top;
+		box->used_inset[CSS_TOP] = 0;
+		box->used_inset[CSS_RIGHT] = 0;
+		box->used_inset[CSS_BOTTOM] = 0;
+		box->used_inset[CSS_LEFT] = 0;
+		(void)sticky_edge(&box->style->offset[CSS_TOP], port_height, &box->used_inset[CSS_TOP]);
+		(void)sticky_edge(&box->style->offset[CSS_RIGHT], port_width, &box->used_inset[CSS_RIGHT]);
+		(void)sticky_edge(&box->style->offset[CSS_BOTTOM], port_height, &box->used_inset[CSS_BOTTOM]);
+		(void)sticky_edge(&box->style->offset[CSS_LEFT], port_width, &box->used_inset[CSS_LEFT]);
+		box->used_inset_known = 1;
 
 		/* Where the border box would be without the move, and the room its containing block's content box less its margins gives. */
 		natural_x = box->x - box->sticky_dx;

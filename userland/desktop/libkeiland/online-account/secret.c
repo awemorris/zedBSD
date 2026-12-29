@@ -299,7 +299,7 @@ connect_until(
 
 	/* Each try until one works, a system without a daemon, or the time. */
 	for (;;) {
-		error = keiui_online_connect(path, descriptor);
+		error = keiui_online_connect(path, overridden, descriptor);
 		if (error == 0)
 			break;
 

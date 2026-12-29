@@ -52,6 +52,8 @@
 
 int signgam;
 
+static LIBM_NOINLINE double libm_lgamma_core(double x);
+static LIBM_NOINLINE double libm_tgamma_core(double x);
 static struct libm_dd libm_stirling(struct libm_dd y);
 static void libm_shift_up(double x, struct libm_dd *shifted, struct libm_dd *product);
 static struct libm_dd libm_sin_pi(double magnitude);
@@ -67,6 +69,64 @@ static int libm_is_integer(double x);
  */
 double
 lgamma(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_lgamma_core, x);
+}
+
+/*
+ * Returns the gamma function of x.
+ */
+double
+tgamma(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_tgamma_core, x);
+}
+
+/*
+ * Returns log |gamma(x)| in binary32, leaving the sign in signgam.
+ */
+float
+lgammaf(
+	float x)
+{
+	double value;
+
+	/* Computes in double, which sets signgam, and rounds once more. */
+	value = lgamma((double)x);
+
+	/* Succeeded: log gamma of a float is inside the float range. */
+	return (float)value;
+}
+
+/*
+ * Returns the gamma function of x in binary32.
+ */
+float
+tgammaf(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = tgamma((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Computes lgamma(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_lgamma_core(
 	double x)
 {
 	struct libm_dd value;
@@ -109,10 +169,10 @@ lgamma(
 }
 
 /*
- * Returns the gamma function of x.
+ * Computes tgamma(x) in round-to-nearest.
  */
-double
-tgamma(
+static LIBM_NOINLINE double
+libm_tgamma_core(
 	double x)
 {
 	struct libm_dd shifted;
@@ -209,42 +269,6 @@ tgamma(
 
 	/* Succeeded: gamma(x) rounded once. */
 	return result;
-}
-
-/*
- * Returns log |gamma(x)| in binary32, leaving the sign in signgam.
- */
-float
-lgammaf(
-	float x)
-{
-	double value;
-
-	/* Computes in double, which sets signgam, and rounds once more. */
-	value = lgamma((double)x);
-
-	/* Succeeded: log gamma of a float is inside the float range. */
-	return (float)value;
-}
-
-/*
- * Returns the gamma function of x in binary32.
- */
-float
-tgammaf(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = tgamma((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
 }
 
 /*

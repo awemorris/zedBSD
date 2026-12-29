@@ -473,10 +473,21 @@ fdim(
 	if (x <= y)
 		return 0.0;
 
-	/* A subtraction of finite values that became infinite overflowed. */
+	/*
+	 * A subtraction of finite values that became infinite, or hit DBL_MAX
+	 * while the exact half-difference reached 2^1023 under directed rounding,
+	 * overflowed the binary64 range.
+	 */
 	difference = x - y;
-	if (difference == HUGE_VAL && x != HUGE_VAL && y != -HUGE_VAL)
-		return __libm_overflow(0U);
+	if (x != HUGE_VAL && y != -HUGE_VAL) {
+		if (difference == HUGE_VAL)
+			return __libm_overflow(0U);
+		if (difference == 0x1.fffffffffffffp+1023 &&
+		    x >= 0x1p971 &&
+		    y <= -0x1p971 &&
+		    x * 0.5 - y * 0.5 >= 0x1p1023)
+			return __libm_overflow(0U);
+	}
 
 	/* Succeeded: the rounded difference is the result. */
 	return difference;
@@ -919,10 +930,13 @@ libm_step(
 	/* The neighbour is the value of the moved encoding. */
 	result = libm_from_bits(bits);
 
-	/* Stepping off the largest finite value overflows. */
+	/* Stepping off the largest finite value overflows to infinity directly. */
 	magnitude = bits & LIBM_DOUBLE_MAGNITUDE;
-	if (magnitude == LIBM_DOUBLE_INFINITY)
-		return __libm_overflow((unsigned int)(bits >> 63));
+	if (magnitude == LIBM_DOUBLE_INFINITY) {
+		errno = ERANGE;
+		(void)feraiseexcept(FE_OVERFLOW | FE_INEXACT);
+		return result;
+	}
 
 	/* A subnormal or zero neighbour is reported as an underflow. */
 	if (magnitude < LIBM_DOUBLE_HIDDEN)

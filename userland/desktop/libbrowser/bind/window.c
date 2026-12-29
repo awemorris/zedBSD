@@ -50,12 +50,13 @@
 #define WINDOW_CLOCK_GRAIN_NS	100000U
 
 static int window_visibility_update(struct bind_window *window, int leaving);
+static int window_stop_loading(struct bind_window *window, unsigned depth);
 static struct bind_window *window_top(struct bind_window *window);
 static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_transfer(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *list);
-static int window_message_takes_buffer(struct vm_realm *realm, vm_value list, int *takes);
+static int window_message_needs_copy(struct vm_realm *realm, vm_value value, vm_value list, int *needs);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, vm_value list, vm_value *ports);
 static int window_message_write(struct vm_realm *realm, struct bind_window *sender, vm_value value, vm_value list, struct bind_tape *tape, int *kept);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -490,6 +491,7 @@ bind_window_create(
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
+	wb_vector_init(&made->fullscreen_elements, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 
@@ -979,36 +981,140 @@ bind_window_set_load_ended(
 
 /*
  * Stops the loading of the window's document (window.stop): aborts its
- * parser, if one is active, and makes the document complete without the
- * events that follow a parse. Returns the readiness event's status.
+ * parser, if one is active, makes the document complete without the
+ * events that follow a parse, and stops the loading of its document's
+ * child frames.  Returns the readiness event's status.
  */
 int
 bind_window_stop_loading(
 	struct bind_window *window)
 {
-	int aborted;
+	int status;
 
-	/* A window that is gone, or whose parse was aborted before, has nothing to stop. */
-	aborted = 0;
-	if (window->detached || window->parser_aborted)
+	/* Stops this window and its nested frames from depth 0. */
+	status = window_stop_loading(window, 0U);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: loading stopped for the window and its child frames. */
+	return 0;
+}
+
+/* Stops loading of one window and recursively stops its live child frames. */
+static int
+window_stop_loading(
+	struct bind_window *window,
+	unsigned depth)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct bind_window *child;
+	struct bind_window **children;
+	struct vm_cell **roots;
+	size_t count;
+	size_t index;
+	size_t rooted;
+	int active;
+	int aborted;
+	int host_aborted;
+	int status;
+
+	/* A detached window, or one past the frame nesting limit, has nothing to stop. */
+	if (window->detached || depth > 64U)
 		return 0;
 
-	/* A frame's own parse and a script-created one belong to the window; the page's own parse to the host. */
-	if (window->document_parser != NULL) {
-		if (html_parser_active(window->document_parser)) {
+	/* Aborts an active parser owned by the window before consulting the host. */
+	aborted = 0;
+	if (!window->parser_aborted && window->document_parser != NULL) {
+		active = html_parser_active(window->document_parser);
+		if (active) {
 			html_parser_abort(window->document_parser);
 			aborted = 1;
+			window->parser_aborted = 1;
 		}
-	} else if (window->host.stop_parser != NULL) {
-		aborted = window->host.stop_parser(window->host.context, window);
 	}
-	if (!aborted)
+
+	/*
+	 * Tells the host to abort a host-owned parse or frame wait, drop queued
+	 * scripts if aborted, and cancel pending fetches of child frames even
+	 * when this window itself is already complete.
+	 */
+	host_aborted = 0;
+	if (window->host.stop_parser != NULL)
+		host_aborted = window->host.stop_parser(window->host.context, window);
+	if (!window->parser_aborted && !aborted && host_aborted) {
+		aborted = 1;
+		window->parser_aborted = 1;
+	}
+
+	/* Updates readiness before descending so listeners see this document complete first. */
+	status = 0;
+	if (aborted) {
+		bind_window_set_load_ended(window);
+		status = bind_window_update_ready_state(window, "complete");
+		if (status != 0 || window->detached)
+			return status;
+	}
+
+	/* Counts live child windows in tree order so their realms can be rooted across callbacks. */
+	if (window->document == NULL || depth >= 64U)
+		return 0;
+	count = 0;
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&element->node);
+		if (child != NULL && !child->detached)
+			count++;
+	}
+	if (count == 0)
 		return 0;
 
-	/* The flag is set before the event, so a listener's write does nothing. */
-	window->parser_aborted = 1;
-	bind_window_set_load_ended(window);
-	return bind_window_update_ready_state(window, "complete");
+	/* Allocates the snapshot of child windows and their realm roots. */
+	children = calloc(count, sizeof(*children));
+	if (children == NULL)
+		return ENOMEM;
+	roots = calloc(count, sizeof(*roots));
+	if (roots == NULL) {
+		free(children);
+		return ENOMEM;
+	}
+
+	/* Snapshots live child windows and pins each child realm before any nested event runs. */
+	index = 0;
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL && index < count; element = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&element->node);
+		if (child != NULL && !child->detached) {
+			children[index] = child;
+			roots[index] = &child->realm->cell;
+			index++;
+		}
+	}
+	count = index;
+	for (rooted = 0; rooted < count; rooted++) {
+		status = vm_heap_add_root(window->realm->heap, &roots[rooted]);
+		if (status != 0)
+			break;
+	}
+
+	/* Recursively stops each still-live child frame in tree order. */
+	for (index = 0; status == 0 && index < count; index++) {
+		if (!children[index]->detached)
+			status = window_stop_loading(children[index], depth + 1U);
+	}
+
+	/* Releases every registered root in reverse order before freeing the snapshot arrays. */
+	while (rooted != 0) {
+		rooted--;
+		vm_heap_remove_root(window->realm->heap, &roots[rooted]);
+	}
+	free(roots);
+	free(children);
+
+	/* Propagates any readiness or allocation error from a child frame. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: this window and its child frames have stopped loading. */
+	return 0;
 }
 
 /*
@@ -1253,6 +1359,25 @@ bind_window_set_color_scheme(
 	window->dark = 0;
 	if (dark)
 		window->dark = 1;
+}
+
+/*
+ * Tells the window whether the program's window is fullscreen (fullscreen
+ * nonzero), which its display-mode media queries and matchMedia see.
+ */
+void
+bind_window_set_window_fullscreen(
+	struct bind_window *window,
+	int fullscreen)
+{
+	/* The media query lists are asked again when it changes. */
+	if ((fullscreen != 0) != (window->window_fullscreen != 0))
+		window->media_changed = 1;
+
+	/* As 0 or 1. */
+	window->window_fullscreen = 0;
+	if (fullscreen)
+		window->window_fullscreen = 1;
 }
 
 /*
@@ -4463,58 +4588,57 @@ window_message_transfer(
 }
 
 /*
- * Tells whether a message to a window of the sender's own origin has to be copied for its transfer list: one that takes
- * an ArrayBuffer away from the sender does (the receiver's has the bytes), and so does a list that is no array, which
- * only the writer reads.
+ * Tells whether a message to a window of the sender's own origin has to be written and read back.  Only a primitive
+ * other than a symbol, sent with no transfer list or an empty array, is the same in both windows and goes as it is.
  */
 static int
-window_message_takes_buffer(
+window_message_needs_copy(
 	struct vm_realm *realm,
+	vm_value value,
 	vm_value list,
-	int *takes)
+	int *needs)
 {
-	vm_value item;
 	vm_value length;
-	uint32_t index;
-	int is_object;
 	size_t mark;
+	int is_object;
+	int is_symbol;
 	int status;
 
-	/* No list takes nothing. */
-	*takes = 0;
-	is_object = vm_value_is_object(list);
-	if (!is_object)
+	/* An object is copied, and a symbol is the writer's to refuse. */
+	*needs = 1;
+	is_object = vm_value_is_object(value);
+	is_symbol = 0;
+	if (vm_value_is_cell(value))
+		is_symbol = vm_value_as_cell(value)->type == &vm_symbol_type;
+	if (is_object || is_symbol)
 		return 0;
 
-	/* What is no array is the writer's to read. */
-	if (vm_object_of(list)->kind != VM_KIND_ARRAY) {
-		*takes = 1;
+	/* A primitive with no list goes as it is; what is no array is the writer's to read. */
+	if (list == VM_VALUE_UNDEFINED || list == VM_VALUE_NULL) {
+		*needs = 0;
 		return 0;
 	}
+	is_object = vm_value_is_object(list);
+	if (!is_object || vm_object_of(list)->kind != VM_KIND_ARRAY)
+		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &list);
-	vm_pin_local(realm->heap, &item);
 	vm_pin_local(realm->heap, &length);
 
-	/* An array's items, until an ArrayBuffer of any window's. */
+	/* An array's length is a number of its own; an empty array transfers nothing. */
 	status = vm_get(realm, list, vm_value_cell(vm_atom_from_ascii(realm->heap, "length")), &length);
-	for (index = 0; status == 0 && !*takes && (double)index < vm_value_as_number(length); index++) {
-		status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
-		if (status == 0 && vm_value_is_object(item))
-			*takes = vm_object_of(item)->kind == VM_KIND_ARRAY_BUFFER;
-	}
-
-	/* Succeeded, or what a getter of the array threw. */
+	if (status == 0 && vm_value_as_number(length) == 0.0)
+		*needs = 0;
 	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
- * Makes the array of the objects a postMessage call transfers to a window of the sender's own origin.  The objects are
- * kept as they are (a transferred port stays usable in both windows); an empty array when there are none.  The list is
- * read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver must
- * not get an object of the sender's realm).
+ * Makes the array of the ports a postMessage call transfers to a window of the sender's own origin, when the message
+ * goes as it is.  The ports are kept as they are (usable in both windows); an empty array when there are none.  The list
+ * is read in the realm of the script that asked, and the array is made in the home realm (the receiver's: the receiver
+ * must not get an object of the sender's realm).
  */
 static int
 window_message_ports(
@@ -4525,6 +4649,7 @@ window_message_ports(
 {
 	vm_value items[16];
 	vm_value item;
+	vm_value kind;
 	vm_value length_value;
 	double length;
 	size_t used;
@@ -4555,7 +4680,13 @@ window_message_ports(
 			status = vm_get(realm, list, vm_value_int32((int32_t)index), &item);
 			if (status != 0)
 				return vm_pin_return(realm->heap, mark, status);
-			items[used++] = item;
+
+			/* What else the list transfers is no part of the event's ports. */
+			status = bind_port_kind(realm, VM_VALUE_UNDEFINED, &item, 1U, &kind);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
+			if (kind != vm_value_int32(0))
+				items[used++] = item;
 		}
 	}
 	status = js_builtin_array(home, used != 0 ? items : NULL, used, ports);
@@ -4644,9 +4775,9 @@ window_post_message(
 
 /*
  * Queues a message for the target Window, which the sender posts: the event, the timer and the origin are the
- * target's, the options and the ports are read in the realm given (the one whose script asked).  Unless the sender,
- * the window of that realm and the target are of one origin, the value and the ports are copied into the target's heap;
- * so they are when the message takes an ArrayBuffer away from the sender, unless it holds what the copy cannot carry.
+ * target's, the options and the ports are read in the realm given (the one whose script asked).  The value and the
+ * ports are copied into the target's realm.  Between windows of one origin a primitive that transfers nothing goes as
+ * it is, and so does a message that holds what the copy cannot carry.
  */
 int
 bind_window_post(
@@ -4743,10 +4874,10 @@ bind_window_post(
 	}
 
 	/*
-	 * Unless the sender, the window of the realm that handles the call and the target are all of one origin, or when an
-	 * ArrayBuffer is transferred, the target gets a copy made of its own objects.  A value that cannot be cloned throws
-	 * whatever the target origin is, and the ports and buffers of the transfer list leave the sender before the origin is
-	 * judged.  Between windows of one origin a message the copy cannot carry goes as it is.
+	 * The target gets a copy made of its own objects, but for a primitive with nothing to transfer between windows of one
+	 * origin.  A value that cannot be cloned throws whatever the target origin is, and the ports and buffers of the
+	 * transfer list leave the sender before the origin is judged.  Between windows of one origin a message the copy
+	 * cannot carry goes as it is.
 	 */
 	message = js_argument(args, count, 0);
 	message_ports = VM_VALUE_UNDEFINED;
@@ -4757,7 +4888,7 @@ bind_window_post(
 	may_keep = 0;
 	kept = 0;
 	if (!copied) {
-		status = window_message_takes_buffer(realm, list, &copied);
+		status = window_message_needs_copy(realm, message, list, &copied);
 		if (status != 0)
 			goto cleanup;
 		may_keep = copied;
@@ -5048,6 +5179,8 @@ window_release(
 	for (index = 0; index < window->registered_sheets.count; index++)
 		css_sheet_destroy(*(struct css_sheet **)wb_vector_at(&window->registered_sheets, index));
 	wb_vector_release(&window->registered_sheets);
+	dom_removal_unsubscribe(window->fullscreen_removal);
+	wb_vector_release(&window->fullscreen_elements);
 	if (window->realm->host == window)
 		window->realm->host = NULL;
 	window->realm->host_trace = NULL;
@@ -5087,6 +5220,7 @@ window_trace(
 	void *context)
 {
 	struct bind_window *window;
+	size_t held;
 	int index;
 
 	/* The owned Document remains available even if global.document was removed. */
@@ -5142,6 +5276,8 @@ window_trace(
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
+	for (held = 0; held < window->fullscreen_elements.count; held++)
+		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);
 	vm_heap_visit(heap, &window->selection_range);
 	vm_heap_visit(heap, &window->editing_hook);

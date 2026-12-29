@@ -202,6 +202,7 @@ static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value,
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_unchanged(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_layout_waiting(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -263,6 +264,8 @@ static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -290,6 +293,10 @@ static int prelude_fullscreen_enabled(struct vm_realm *realm, vm_value this_valu
 static int prelude_ask_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_fullscreen(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fullscreen_watch(struct bind_window *window, struct dom_element *element);
+static void prelude_fullscreen_unwatch(struct bind_window *window, const struct dom_element *element);
+static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
+static void prelude_fullscreen_ancestor(struct bind_window *window);
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_top_layer_next(void);
@@ -6522,6 +6529,93 @@ prelude_take_activation(
 	return 0;
 }
 
+/* openPicker(element): asks the host to open the element's picker (an element that has none opens nothing). */
+static int
+prelude_open_picker(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a picker. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "openPicker: parameter 1 is not an element.");
+
+	/* The page draws the picker; a host without one opens nothing. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->host.open_picker == NULL)
+		return 0;
+	status = window->host.open_picker(window->host.context, (struct dom_element *)node);
+	return status;
+}
+
+/* crossOriginFrame(): whether this window is a frame whose origin is not the top-level window's. */
+static int
+prelude_cross_origin_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+	struct bind_window *parent;
+	const char *lines;
+	const char *origin;
+	size_t length;
+	size_t start;
+	unsigned depth;
+	int cross;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The outermost window of this agent. */
+	window = bind_window_of(realm);
+	root = window;
+	for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
+		status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == root)
+			break;
+		root = parent;
+	}
+
+	/* Of another agent's page, the top-level window is known by its origin only: the last line of those that embed. */
+	cross = 0;
+	if (root->remote_framed) {
+		lines = (const char *)root->embedder_origins.data;
+		length = root->embedder_origins.length;
+		if (length != 0U && lines[length - 1U] == '\n')
+			length--;
+		start = length;
+		while (start > 0U && lines[start - 1U] != '\n')
+			start--;
+		origin = bind_window_origin(window)->text;
+		cross = strcmp(origin, "null") == 0 || strlen(origin) != length - start ||
+		    length == start || memcmp(origin, lines + start, length - start) != 0;
+	} else if (root != window) {
+		cross = !bind_origin_same(bind_window_origin(window), bind_window_origin(root));
+	}
+
+	/* Succeeded. */
+	*result = vm_value_boolean(cross);
+	return 0;
+}
+
 /* isOpaque(): whether this window's document has an opaque origin (a sandboxed frame without allow-same-origin). */
 static int
 prelude_is_opaque(
@@ -6841,9 +6935,6 @@ bind_undo_note(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
-	/* This edit is newer than any of an editing host. */
-	window->host_edit_newest = 0;
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
@@ -6881,33 +6972,6 @@ bind_undo_note(
 
 	/* Succeeded: the history holds the edit. */
 	return vm_pin_return(window->realm->heap, mark, 0);
-}
-
-/*
- * Says that an editing host of the window was edited, which the history does
- * not record.
- */
-void
-bind_undo_host_edit(
-	struct bind_window *window)
-{
-	/* A window that is gone keeps no history to stand against. */
-	if (window == NULL)
-		return;
-	window->host_edit_newest = 1;
-}
-
-/*
- * Tells whether the newest edit of a window was in an editing host.
- */
-int
-bind_undo_host_newest(
-	const struct bind_window *window)
-{
-	/* None without a window. */
-	if (window == NULL)
-		return 0;
-	return window->host_edit_newest;
 }
 
 /*
@@ -7625,6 +7689,7 @@ bind_window_media_env(
 	env->viewport_width = env->width;
 	env->viewport_height = env->height;
 	env->dark = window->dark;
+	env->fullscreen = window->window_fullscreen;
 	env->resolution = (float)window->device_scale;
 	env->device_width = (float)window->screen_width;
 	env->device_height = (float)window->screen_height;
@@ -8013,8 +8078,8 @@ prelude_set_fullscreen(
 	int on;
 	int order;
 	int root;
+	int error;
 
-	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
@@ -8027,6 +8092,15 @@ prelude_set_fullscreen(
 	on = 0;
 	if (wanted == VM_VALUE_TRUE)
 		on = 1;
+
+	/* A fullscreen element's removal from the document is watched for. */
+	if (on) {
+		error = prelude_fullscreen_watch(bind_window_of(realm), element);
+		if (error != 0)
+			return error;
+	} else {
+		prelude_fullscreen_unwatch(bind_window_of(realm), element);
+	}
 
 	/*
 	 * Any but the document element takes a place in the top layer, above what was opened before; the document element
@@ -8046,11 +8120,142 @@ prelude_set_fullscreen(
 	if (order != 0)
 		node->document->modal_opened = 1;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	prelude_fullscreen_ancestor(bind_window_of(realm));
 	if (order != 0)
 		prelude_top_layer_reveal(node);
 
 	/* Succeeded: the element is as asked. */
 	return 0;
+}
+
+/* Watches the window's document for the removal of an element made fullscreen.  Returns 0, or an errno value. */
+static int
+prelude_fullscreen_watch(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct vm_cell *cell;
+	struct vm_cell **held;
+	size_t index;
+	int error;
+
+	/* Kept already. */
+	cell = &element->node.cell;
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held == cell)
+			return 0;
+	}
+
+	/* The document's removals are told from the first one on. */
+	if (window->fullscreen_removal == NULL) {
+		error = dom_removal_subscribe(window->document, window, prelude_fullscreen_removed, &window->fullscreen_removal);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the element is kept. */
+	return wb_vector_push(&window->fullscreen_elements, &cell);
+}
+
+/* Watches an element no more: it is fullscreen no longer. */
+static void
+prelude_fullscreen_unwatch(
+	struct bind_window *window,
+	const struct dom_element *element)
+{
+	struct vm_cell **held;
+	struct vm_cell **last;
+	size_t index;
+
+	/* The last takes its place. */
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held != &element->node.cell)
+			continue;
+		last = wb_vector_at(&window->fullscreen_elements, window->fullscreen_elements.count - 1U);
+		*held = *last;
+		wb_vector_pop(&window->fullscreen_elements);
+		return;
+	}
+}
+
+/*
+ * A node is about to leave the document: a fullscreen element in it (it, or
+ * one below it, through shadow trees too) is watched no longer, and the
+ * script hears of it at the next rendering update (the DOM takes its state
+ * as it goes out).  Nothing runs here.
+ */
+static void
+prelude_fullscreen_removed(
+	void *context,
+	struct dom_node *removed)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_cell **held;
+	struct vm_cell **last;
+	size_t index;
+	int inside;
+
+	/* Each fullscreen element the node takes out. */
+	window = context;
+	index = 0;
+	while (index < window->fullscreen_elements.count) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		element = (struct dom_element *)(void *)*held;
+		inside = removed == &element->node || dom_shadow_including_ancestor(removed, &element->node);
+		if (!inside) {
+			index++;
+			continue;
+		}
+
+		/* It leaves full screen. */
+		window->fullscreen_removed = 1;
+		last = wb_vector_at(&window->fullscreen_elements, window->fullscreen_elements.count - 1U);
+		*held = *last;
+		wb_vector_pop(&window->fullscreen_elements);
+	}
+}
+
+/*
+ * Marks the document element while the window holds a fullscreen element
+ * below it, whose root does not scroll then (the user agent's sheet), and
+ * takes the mark away otherwise; the document element fullscreen itself keeps
+ * its own state.
+ */
+static void
+prelude_fullscreen_ancestor(
+	struct bind_window *window)
+{
+	struct dom_node *child;
+	struct dom_element *root;
+	struct vm_cell **held;
+	size_t index;
+	int mark;
+
+	/* The document element. */
+	for (child = window->document->node.first_child; child != NULL && child->type != DOM_ELEMENT; child = child->next)
+		;
+	if (child == NULL)
+		return;
+	root = (struct dom_element *)child;
+	if (root->fullscreen == 1)
+		return;
+
+	/* Whether an element below it is fullscreen. */
+	mark = 0;
+	for (index = 0; index < window->fullscreen_elements.count; index++) {
+		held = wb_vector_at(&window->fullscreen_elements, index);
+		if (*held != &root->node.cell)
+			mark = 2;
+	}
+
+	/* The page is styled again when the mark changes. */
+	if (root->fullscreen == mark)
+		return;
+	root->fullscreen = mark;
+	dom_note_change(&root->node, DOM_CHANGE_STATE, NULL, NULL);
 }
 
 /* fullscreenNote(): fullscreen events wait for the next rendering update. */
@@ -8194,7 +8399,7 @@ bind_viewport_steps_pending(
 		return 0;
 
 	/* A state of the window's full screen the hook has not had, or fullscreen events not fired. */
-	if (window->fullscreen_hook != NULL && (window->fullscreen_told_count != 0U || window->fullscreen_events))
+	if (window->fullscreen_hook != NULL && (window->fullscreen_told_count != 0U || window->fullscreen_events || window->fullscreen_removed))
 		return 1;
 
 	/* A window with no size yet has no others. */
@@ -8236,6 +8441,15 @@ bind_viewport_steps(
 	/* Nothing waits. */
 	if (!bind_viewport_steps_pending(window))
 		return 0;
+
+	/* The fullscreen elements taken out of the document since: the script drops them, and the window goes out with the last. */
+	if (window->fullscreen_removed && window->fullscreen_hook != NULL) {
+		window->fullscreen_removed = 0;
+		prelude_fullscreen_ancestor(window);
+		status = prelude_fullscreen_call(window, 3, 0);
+		if (status != 0)
+			return status;
+	}
 
 	/* The window's full screen states the program told, oldest first. */
 	while (window->fullscreen_told_count != 0U && window->fullscreen_hook != NULL) {
@@ -8396,6 +8610,7 @@ bind_window_fullscreen_left(
 	window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
 	window->fullscreen_told_count = 0U;
 	window->fullscreen_events = 0;
+	window->fullscreen_removed = 0;
 
 	/* The script drops its elements (one whose script was stopped runs no more, and its failures are its own). */
 	stopped = bind_window_was_terminated(window);
@@ -11170,6 +11385,8 @@ bind_javascript_url_allowed(
 /*
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ * When a framed window's script ends with a string and the same document still stands, the string replaces that
+ * frame's document; top-level windows intentionally leave their document unchanged.
  */
 static int
 prelude_javascript_url_run(
@@ -11180,19 +11397,50 @@ prelude_javascript_url_run(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_document *before_document;
+	struct vm_cell *root;
 	struct wb_units source;
+	struct wb_units made;
+	int string;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
 
-	/* The script's text. */
+	/* Pins the current document across script execution so we only replace if it did not change. */
+	before_document = window->document;
+	root = &before_document->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Runs the script; only a framed window captures a string return value (top-level keeps its document). */
 	wb_units_init(&source);
+	wb_units_init(&made);
+	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
-	if (status == 0)
-		status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	if (status == 0) {
+		if (window->frame != NULL && window->host.frame_made != NULL)
+			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
+		else
+			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	}
 	wb_units_release(&source);
+
+	/* Replaces the frame's document when a string was returned and the same window and document remain active. */
+	before_document = (struct dom_document *)root;
+	if (status == 0 && string &&
+	    !window->detached &&
+	    window->frame != NULL &&
+	    window->document == before_document &&
+	    bind_frame_child(&window->frame->node) == window &&
+	    window->host.frame_made != NULL)
+		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	wb_units_release(&made);
+	vm_heap_remove_root(realm->heap, &root);
 
 	/* The script was stopped, or memory ran out. */
 	if (status != 0)
@@ -11634,6 +11882,37 @@ prelude_paint_unchanged(
 
 	/* Succeeded: document state still matches the FCP snapshot. */
 	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/*
+ * layoutWaiting(): reports true when the page that shows the window's document
+ * is to be laid out again.  It makes neither styles nor layout.
+ */
+static int
+prelude_layout_waiting(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int waiting;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window without a document or a page that does not say has nothing waiting. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(0);
+	if (window == NULL || window->document == NULL || window->host.layout_waiting == NULL)
+		return 0;
+	waiting = window->host.layout_waiting(window->host.context, window->document);
+
+	/* Succeeded: the page's answer. */
+	*result = vm_value_boolean(waiting);
 	return 0;
 }
 
@@ -13770,6 +14049,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "paintUnchanged", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "layoutWaiting", 0, prelude_layout_waiting, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "layoutWaiting", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "focus", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14093,6 +14376,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "takeActivation", 1, prelude_take_activation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "crossOriginFrame", 0, prelude_cross_origin_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "crossOriginFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

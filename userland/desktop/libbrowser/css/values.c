@@ -2121,7 +2121,6 @@ static double values_fixed_round(int strategy, double value, double step);
 static int values_fixed_length(const struct css_token *token, double *pixels);
 static int values_resolution_token(const struct css_token *token, double *dppx);
 static int values_math_extended(const struct css_token *token);
-static int values_nests_too_deeply(const struct css_token *tokens, size_t count);
 static int values_math_fold(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
@@ -2570,7 +2569,7 @@ css_parse_property(
 		return EINVAL;
 
 	/* A value whose functions nest too deeply is none (each level is a recursion of its parser). */
-	too_deep = values_nests_too_deeply(tokens, count);
+	too_deep = css_value_nests_too_deeply(tokens, count);
 	if (too_deep)
 		return EINVAL;
 
@@ -4264,7 +4263,7 @@ css_parse_color(
 	int error;
 
 	/* A color whose functions nest too deeply is none. */
-	too_deep = values_nests_too_deeply(tokens, count);
+	too_deep = css_value_nests_too_deeply(tokens, count);
 	if (too_deep)
 		return EINVAL;
 
@@ -9554,8 +9553,11 @@ values_single(
 				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "contain"))
 				value->keyword |= CSS_WILL_CHANGE_CONTAIN | CSS_WILL_CHANGE_CONTEXT;
-			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
-				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "filter") ||
+			    css_ident_equal(&tokens[at], "backdrop-filter") ||
+			    css_ident_equal(&tokens[at], "-webkit-filter") ||
+			    css_ident_equal(&tokens[at], "-webkit-backdrop-filter"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT | CSS_WILL_CHANGE_FILTER;
 			if (css_ident_equal(&tokens[at], "opacity"))
 				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||
@@ -17580,8 +17582,8 @@ values_math_put(
  * parsers follow, which is by recursion: a calculation may nest
  * VALUES_MATH_NEST_MAX deep, as in Chromium, and a value VALUES_NEST_MAX.
  */
-static int
-values_nests_too_deeply(
+int
+css_value_nests_too_deeply(
 	const struct css_token *tokens,
 	size_t count)
 {
@@ -23661,7 +23663,7 @@ css_transform_fn_valid(
 		return 0;
 
 	/* Refuses a value that nests too deeply for the recursive math evaluator. */
-	too_deep = values_nests_too_deeply(tokens, count);
+	too_deep = css_value_nests_too_deeply(tokens, count);
 	if (too_deep)
 		return 0;
 
@@ -25580,7 +25582,7 @@ values_computed_transform_fn(
 		return 0;
 
 	/* Folds round(), abs() and the like into calc(), as the check of the value's syntax did. */
-	too_deep = values_nests_too_deeply(in, count);
+	too_deep = css_value_nests_too_deeply(in, count);
 	if (too_deep)
 		return 0;
 	memset(&parse, 0, sizeof(parse));

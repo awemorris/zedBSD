@@ -55,7 +55,8 @@ static int libm_reduce(double x, struct libm_dd *reduced);
 static int libm_reduce_large(double magnitude, struct libm_dd *reduced);
 static uint32_t libm_two_over_pi_word(int first_bit);
 static uint64_t libm_product_bits(const uint32_t *limbs, int top);
-static double libm_trig(double x, enum libm_trig_function function);
+static LIBM_NOINLINE double libm_trig(double x, enum libm_trig_function function);
+static double libm_trig_guarded(double x, enum libm_trig_function function);
 static double libm_power_of_two(int exponent);
 
 /*
@@ -67,8 +68,8 @@ sin(
 {
 	double result;
 
-	/* Evaluates the shared reduction and kernel. */
-	result = libm_trig(x, LIBM_SINE);
+	/* Evaluates the shared reduction and kernel under the guard. */
+	result = libm_trig_guarded(x, LIBM_SINE);
 
 	/* Succeeded: sin x rounded once. */
 	return result;
@@ -83,8 +84,8 @@ cos(
 {
 	double result;
 
-	/* Evaluates the shared reduction and kernel. */
-	result = libm_trig(x, LIBM_COSINE);
+	/* Evaluates the shared reduction and kernel under the guard. */
+	result = libm_trig_guarded(x, LIBM_COSINE);
 
 	/* Succeeded: cos x rounded once. */
 	return result;
@@ -99,8 +100,8 @@ tan(
 {
 	double result;
 
-	/* Evaluates the shared reduction and kernel. */
-	result = libm_trig(x, LIBM_TANGENT);
+	/* Evaluates the shared reduction and kernel under the guard. */
+	result = libm_trig_guarded(x, LIBM_TANGENT);
 
 	/* Succeeded: tan x rounded once. */
 	return result;
@@ -242,9 +243,31 @@ __libm_sin_cos_dd(
 }
 
 /*
- * Evaluates one of the three functions at x.
+ * Evaluates one of the three trigonometric functions under the rounding guard.
  */
 static double
+libm_trig_guarded(
+	double x,
+	enum libm_trig_function function)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return libm_trig(x, function);
+
+	/* Keeps the core call between the rounding mode transitions. */
+	LIBM_OPT_BARRIER(x);
+	result = libm_trig(x, function);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+/*
+ * Evaluates one of the three functions at x.
+ */
+static LIBM_NOINLINE double
 libm_trig(
 	double x,
 	enum libm_trig_function function)

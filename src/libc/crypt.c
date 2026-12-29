@@ -24,7 +24,7 @@
 
 #include "des-internal.h"
 
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
+#if defined(KERN_DYNAMIC_LIBC) || defined(ZEDBSD_STATIC_TLS)
 #define CRYPT_THREAD_LOCAL _Thread_local
 #else
 #define CRYPT_THREAD_LOCAL

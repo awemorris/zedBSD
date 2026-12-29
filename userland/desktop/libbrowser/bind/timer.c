@@ -357,6 +357,32 @@ bind_window_set_screen_tree(
 }
 
 /*
+ * Tells the window, and the frames nested in its document, whether the
+ * program's window is fullscreen (bind_window_set_window_fullscreen).
+ */
+void
+bind_window_set_window_fullscreen_tree(
+	struct bind_window *window,
+	int fullscreen)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	/* The window's own. */
+	bind_window_set_window_fullscreen(window, fullscreen);
+
+	/* The frames' documents, to the depth the timers go to. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL && !child->detached)
+			bind_window_set_window_fullscreen_tree(child, fullscreen);
+	}
+}
+
+/*
  * Runs the timers due at the window's time, earliest first, each
  * followed by a microtask checkpoint.  Returns 0, or ENOMEM.
  */
@@ -427,14 +453,16 @@ bind_run_timers_covered(
 }
 
 /*
- * Runs any queued securitypolicyviolation event tasks of a window ahead of a
- * resource's load or error event so that violation observers see the violation
- * before the element's error event.  Other timers stay queued.
+ * Runs the queued securitypolicyviolation event tasks of a window's style
+ * elements and style sheets ahead of a sheet's load or error event, so that
+ * violation observers see the violation before the element's error event.
+ * The violations of other resources (an image the parser met before the script
+ * that listens for them) and other timers stay queued for their own turn.
  *
  * Returns 0, or ENOMEM.
  */
 int
-bind_run_violations(
+bind_run_style_violations(
 	struct bind_window *window)
 {
 	struct vm_cell *owner;
@@ -469,7 +497,7 @@ bind_run_violations(
 	vm_pin_local(window->realm->heap, &timer.arguments);
 	vm_pin_local(window->realm->heap, &timer.callback);
 
-	/* Runs only violation tasks that were queued before this flush, in sequence order. */
+	/* Runs only style violation tasks that were queued before this flush, in sequence order. */
 	limit = window->next_sequence;
 	status = 0;
 	for (;;) {
@@ -480,7 +508,7 @@ bind_run_violations(
 		best = 0U;
 		for (index = 0; index < window->timers.count; index++) {
 			queued = wb_vector_at(&window->timers, index);
-			if (queued->id != 0U || queued->animation || queued->callback != hook)
+			if (queued->id != 0U || queued->animation || queued->callback != hook || !queued->style_violation)
 				continue;
 			if (queued->sequence >= limit)
 				continue;
@@ -511,7 +539,7 @@ bind_run_violations(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: all queued violation tasks ran before the caller's event. */
+	/* Succeeded: all queued style violation tasks ran before the caller's event. */
 	return 0;
 }
 

@@ -1327,7 +1327,7 @@ images_env_same(
 	const struct css_media_env *a,
 	const struct css_media_env *b)
 {
-	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->resolution == b->resolution &&
+	return a->width == b->width && a->height == b->height && a->dark == b->dark && a->fullscreen == b->fullscreen && a->resolution == b->resolution &&
 	    a->device_width == b->device_width && a->device_height == b->device_height && a->scripting == b->scripting &&
 	    a->em == b->em && a->rem == b->rem;
 }

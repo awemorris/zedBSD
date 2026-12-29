@@ -592,6 +592,7 @@ bind_frame_viewport(
 
 			/* The screen is the same, in the frame's pixels. */
 			bind_window_inherit_screen(window, parent);
+			bind_window_set_window_fullscreen(window, parent->window_fullscreen);
 		}
 	}
 

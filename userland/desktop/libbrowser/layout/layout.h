@@ -274,6 +274,32 @@ struct layout_margin_collapse {
 	layout_unit neg;
 };
 
+/*
+ * How many min-content widths a box keeps.  A ratio box is measured in turn with
+ * its ratio and with it set aside, and a keyword limit sets a box's limits aside
+ * for one measurement; were fewer kept, each would measure another's away, at
+ * every level of a nest.
+ */
+#define LAYOUT_KEPT_NARROW	3
+
+/*
+ * A min-content width a box was measured to have, with what it was measured
+ * under: the box's own sizes that the measurement keeps, its box-sizing and
+ * aspect-ratio, and the containing block's height.  box is the box's own width
+ * as the measurement left it (a table's is at least its columns' least).
+ */
+struct layout_kept_narrow {
+	int known;
+	layout_unit width;
+	struct css_length sizes[5];
+	int sizing;
+	float ratio;
+	layout_unit containing;
+	int definite;
+	int indefinite;
+	layout_unit box;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -295,18 +321,10 @@ struct layout_memo_out {
 	layout_unit table_caption_top;
 	layout_unit table_caption_bottom;
 	/*
-	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
+	 * The narrowest width of the content and what it was measured under (layout_box.min_content[0]): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content;
 	/* Whether the layout was recorded for a later tree (layout_reuse_record), so that a later tree may put it back. */
 	int recorded;
 };
@@ -836,25 +854,14 @@ struct layout_box {
 	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
-	 * The width of the box's content laid out in no room (its min-content
-	 * width before a flex row's sum of its items), once it has been
-	 * measured, with what it was measured under: the box's own sizes that
-	 * the measurement keeps, its aspect-ratio and the containing block's
-	 * height.  Nested
+	 * The widths of the box's content laid out in no room (its min-content
+	 * width before a flex row's sum of its items), once measured, the last
+	 * measured or used first.  The first is the one read.  Nested
 	 * shrink-to-fit boxes each measure their content again while their
-	 * ancestors are measured; without the kept width that is exponential in
+	 * ancestors are measured; without the kept widths that is exponential in
 	 * their depth.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	/* The box's own width as that measurement left it (a table's is at least its columns' least). */
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content[LAYOUT_KEPT_NARROW];
 	/* Set when the width is measured or taken; a flex container's record of an item clears it before a layout of the item, to tell whether that layout measures it. */
 	unsigned char min_content_asked;
 
@@ -910,6 +917,8 @@ struct layout_box {
 	const struct layout_box *range_thumb;
 	/* A text field's placeholder that the page has rules for (NULL: no rules), outside the tree as above: only its style is read. */
 	const struct layout_box *placeholder;
+	/* A date input's picker indicator that the page has rules for (NULL: no rules), outside the tree: only its style is read. */
+	const struct layout_box *picker_icon;
 	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
 	struct layout_collapsed *collapsed;
 
@@ -976,11 +985,38 @@ struct layout_box {
 	struct layout_motion *motion;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
+	/* The words the block's text was cut into, kept for its next layout in this tree (NULL: none), and the tree that last cut them (0: never). */
+	struct layout_cuts *cuts;
+	uint64_t cut_serial;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
 	uint64_t trace;
 	/* The weight and the height of the box and all below it, for the tasks of a parallel layout (0: not weighed yet). */
 	uint32_t task_weight;
 	uint32_t task_height;
+};
+
+/*
+ * The words a block's inline content was cut into, kept on the block's box from one of its layouts to the next in the
+ * same tree: in a block the words do not read the width of (inline.c, inline_cuts_plain) they come out the same each time,
+ * so a flex or grid container that lays its items out several times cuts each one once.  The tree lists every record,
+ * and releases them all when its layout ends (layout_cuts_release), as a box may go on to the next tree.
+ */
+struct layout_cuts {
+	struct layout_cuts *next;
+	/* The box the words are kept on, whose cuts points back while it holds the record. */
+	struct layout_box *box;
+	/* The pieces and the boxes noted beside them (inline.c); both empty while the record holds no words. */
+	struct wb_vector pieces;
+	struct wb_vector lone;
+	/* The tree that cut the words (0: none held), and what the fonts' picks held under as it did (text_select_serial). */
+	uint64_t tree_serial;
+	uint64_t select_serial;
+	/* The bytes of the two vectors, counted against the tree's limit. */
+	size_t bytes;
+	/* What the cut found: a box repeats its borders on each line, one isolates its content, the lines are reordered. */
+	int clones;
+	int isolates;
+	int bidi;
 };
 
 /*
@@ -1412,6 +1448,9 @@ struct layout_tree {
 	uint64_t memo_stretch;
 	/* How many layouts of items the flex containers made (those not left out). */
 	uint64_t memo_laid;
+	/* Every record of the words kept for the blocks (struct layout_cuts), and the bytes they hold; released when the layout ends. */
+	struct layout_cuts *cuts;
+	size_t cuts_bytes;
 	/*
 	 * Set (counted) while a flex container measures an item's content height, when only the sizes of what is
 	 * laid out are read; and how many size queries were answered without a layout (entries made above them are hollow).
@@ -2071,6 +2110,10 @@ layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 void layout_forget_widths(struct layout_box *box);
+/* The words kept for blocks (inline.c): drop what a box holds, move a list of records onto another, release a tree's records. */
+void layout_cuts_discard(struct layout_box *box);
+void layout_cuts_join(struct layout_cuts **into, struct layout_cuts *list);
+void layout_cuts_release(struct layout_tree *tree);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);
@@ -2288,6 +2331,46 @@ struct layout_range {
 	layout_unit moved_x;
 	layout_unit moved_y;
 };
+
+/* The most UTF-16 units one field or separator of a date input shows. */
+#define LAYOUT_DATETIME_UNITS	16
+
+/* One field (by its index, -1 for a separator) of a date or time input as it is drawn: its text and its place from the content box's left. */
+struct layout_datetime_part {
+	int field;
+	uint16_t units[LAYOUT_DATETIME_UNITS];
+	size_t length;
+	layout_unit x;
+	layout_unit width;
+	layout_unit pad;
+};
+
+/*
+ * Where the content of a date or time input goes (layout_control_datetime), which its size, its painting and the place
+ * of a press share: the fields and separators, the part of the box they show in, and the picker's indicator.
+ */
+struct layout_datetime {
+	struct layout_datetime_part parts[DOM_DATETIME_PIECE_MAX];
+	int count;
+	/* The width the fields show in, from the content box's left (they are cut there), and their line. */
+	layout_unit clip_width;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	/* The indicator: whether it is drawn, a clock (a time) or a calendar, its square in the content box and its color. */
+	int icon_drawn;
+	int icon_clock;
+	layout_unit icon_x;
+	layout_unit icon_y;
+	layout_unit icon_size;
+	uint32_t icon_color;
+	/* The size the content takes of itself. */
+	layout_unit natural_width;
+	layout_unit natural_height;
+};
+
+/* Lays out the content of a date input's box; returns 0 with *edit, ENOENT for a box that is not one with fields, or an error. */
+int layout_control_datetime(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_datetime *edit);
 
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */

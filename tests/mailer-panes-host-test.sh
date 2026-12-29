@@ -1,0 +1,72 @@
+#!/bin/sh
+# Builds and runs tests/mailer-panes-host-test.c against Mail's view, main,
+# store, account file, the shared panes component, and libkeiland's drawing, input, and
+# settings code under ASan and UBSan with an isolated HOME inside OUTDIR.
+#
+#   sh tests/mailer-panes-host-test.sh [OUTDIR]
+#
+# The last line is `mailer-panes-host-test: PASS` or `FAIL (N)`; exits 2 if
+# it cannot build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+OUT=${1:-$ROOT/build/tmp/mailer-panes-host-test}
+case "$OUT" in
+	/*) ;;
+	*) OUT="$PWD/$OUT" ;;
+esac
+CC=${CC:-cc}
+
+mkdir -p "$OUT/inc/truetype" "$OUT/inc/keiland" "$OUT/obj" || exit 2
+cp "$ROOT/include/libc/truetype/truetype.h" "$OUT/inc/truetype/" || exit 2
+cp "$ROOT"/include/libc/keiland/keiland*.h "$OUT/inc/keiland/" || exit 2
+for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do
+	ln -sfn "$ROOT/include/libc/$name" "$OUT/inc/$name" || exit 2
+done
+
+cd "$ROOT" || exit 2
+U=userland/desktop
+K=$U/libkeiland/ui
+L=$U/libkeiland
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+
+compile() {
+	prefix=$1
+	flags=$2
+	shift 2
+	for src in "$@"; do
+		obj="$OUT/obj/$prefix-$(basename "$src" .c).o"
+		timeout 120 "$CC" $flags $SAN -c "$src" -o "$obj" || exit 2
+		OBJECTS="$OBJECTS $obj"
+	done
+}
+
+OBJECTS=""
+STRICT="-std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -Wdeclaration-after-statement -I$OUT/inc -I."
+TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -Wno-maybe-uninitialized -I$OUT/inc -I. -I$L"
+UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
+TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
+
+compile ml "$STRICT" "$U/mailer/account.c" "$U/mailer/view.c" "$U/mailer/store.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
+compile test "$TEST_FLAGS" tests/mailer-panes-host-test.c
+compile ui "$UI_FLAGS" \
+	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
+	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \
+	"$K/text-bar.c" "$K/text-select.c" "$K/ui.c" "$K/widgets.c" \
+	"$K/field.c" "$K/text-area.c" "$K/list.c" "$K/cards.c"
+compile kl "$UI_FLAGS" \
+	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+	"$L/settings-cache.c" "$L/settings-app.c" "$U/settings-keys/settings-keys.c" \
+	"$U/picture/color-glyph.c" \
+	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
+	"$U/libpng/read.c"
+compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
+
+timeout 120 "$CC" $SAN -o "$OUT/mailer-panes-host-test" $OBJECTS -lm || exit 2
+
+home_dir=$(mktemp -d "$OUT/home.XXXXXX") || exit 2
+F=$U/fonts
+exec timeout 300 "$OUT/mailer-panes-host-test" \
+	"$F/mahora/Mahora-Regular.ttf" \
+	"$F/droid-sans-fallback/DroidSansFallbackFull.ttf" \
+	"$home_dir"

@@ -788,6 +788,7 @@ video_plane_place(
 	struct kwl_scale_rect pixels;
 	float plane[4];
 	int boxed;
+	int cut;
 
 	/* A head draws at its own scale. */
 	if (server->view_width != 0U)
@@ -803,7 +804,7 @@ video_plane_place(
 	if (!boxed)
 		return 0;
 
-	/* The plane's pixels in the desktop's units. */
+	/* The whole place in the desktop's units, which the drawing is compared with. */
 	pixels.x = destination.x;
 	pixels.y = destination.y;
 	pixels.width = destination.width;
@@ -814,6 +815,18 @@ video_plane_place(
 	if (fabsf(x - plane[0]) > 1.0f || fabsf(y - plane[1]) > 1.0f ||
 	    fabsf(width - plane[2]) > 1.0f || fabsf(height - plane[3]) > 1.0f)
 		return 0;
+
+	/* A place partly off the output is cut as the plane's is, so that the picture does not move between them. */
+	cut = 0;
+	if (server->compose != NULL)
+		cut = kwl_overlay_clip(&source, &destination, server->compose->mode_width, server->compose->mode_height);
+	if (cut) {
+		pixels.x = destination.x;
+		pixels.y = destination.y;
+		pixels.width = destination.width;
+		pixels.height = destination.height;
+		kwl_scale_unsnap_rect(&pixels, server->scale120, plane);
+	}
 
 	/* The place, and the part of the picture the plane takes. */
 	memcpy(place, plane, sizeof(plane));

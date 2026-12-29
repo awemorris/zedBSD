@@ -960,6 +960,11 @@ struct bind_host {
 	 */
 	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 	/*
+	 * Tells whether the page that shows document is to be laid out again (a change of its own document or of a
+	 * frame's).  It only reads: neither styles nor layout are made.  NULL: the page does not say.
+	 */
+	int (*layout_waiting)(void *context, const struct dom_document *document);
+	/*
 	 * The caret's rectangle at a boundary point, in the page's pixels, where the layout places it or (painted) where the
 	 * transforms of its boxes draw it; 0 when it has none.
 	 */
@@ -1061,6 +1066,10 @@ struct bind_host {
 	int (*document_stream_end)(void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
 	int (*stop_parser)(void *context, struct bind_window *window);
+	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
+	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
+	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */
+	int (*frame_made)(void *context, struct bind_window *window, const uint16_t *units, size_t length);
 	/* A media element's state and what a script asks of it (BIND_MEDIA_*); fills state. */
 	int (*media)(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 	/* Appends a media element's time ranges (BIND_MEDIA_BUFFERED, _SEEKABLE or _PLAYED) as pairs of doubles, start and end. */
@@ -1178,6 +1187,8 @@ struct bind_host {
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
+	/* Opens the picker of a control, as its showPicker() asks; nothing opens for one that has none (may be NULL). */
+	int (*open_picker)(void *context, struct dom_element *element);
 	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
 	int (*press_extends)(void *context, const struct dom_node *node);
 	/*
@@ -1567,6 +1578,9 @@ void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element 
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
+/* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
+void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);
+void bind_window_set_window_fullscreen_tree(struct bind_window *window, int fullscreen);
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
@@ -1813,7 +1827,7 @@ void *bind_element_runner(const struct dom_element *element);
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
 int bind_run_timers_covered(struct vm_cover cover, struct bind_window *window);
-int bind_run_violations(struct bind_window *window);
+int bind_run_style_violations(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_run_presented_frame_covered(struct vm_cover cover, struct bind_window *window, int *ran);
@@ -1908,16 +1922,12 @@ int bind_editing_remove_around(struct bind_window *window, struct dom_node *host
  * bind_undo_next gives the element whose edit the next undo (redo: the next
  * redo) takes in *element (NULL: none), and bind_undo_apply takes it back or
  * makes it again, *applied saying whether the history still named element.
- * bind_undo_host_edit says that an editing host was edited, which the history
- * does not record; bind_undo_host_newest, whether that is still the newest
- * edit (the next one a text control records is newer).
+ * The edits of editing hosts are recorded by the prelude itself.
  */
 int bind_undo_note(struct bind_window *window, struct dom_element *element, int kind, size_t at, const uint16_t *removed, size_t removed_length,
     const uint16_t *inserted, size_t inserted_length, size_t start, size_t end, int backward, uint32_t serial, int open);
 int bind_undo_next(struct bind_window *window, struct dom_document *document, int redo, struct dom_element **element);
 int bind_undo_apply(struct bind_window *window, struct dom_element *element, int redo, int *applied);
-void bind_undo_host_edit(struct bind_window *window);
-int bind_undo_host_newest(const struct bind_window *window);
 
 /* The composed text of a window's editing host: bind_composition_points gives its start and end, returning 0 without one; bind_composition_clear forgets it. */
 int bind_composition_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
@@ -1939,10 +1949,11 @@ void bind_composition_clear(struct bind_window *window);
  * selection keeps it; with BIND_SELECT_WORD or BIND_SELECT_PARAGRAPH, the word
  * or paragraph there; with BIND_SELECT_EXTEND it is a press with shift, which
  * extends from where the selection started), BIND_SELECT_EXTEND (from the start
- * to the point) or
+ * to the point),
  * BIND_SELECT_DROP (the release of a press that kept the selection: emptied, or
- * in an editing host the caret there), and *answer is a BIND_SELECT_* of what
- * came of it.
+ * in an editing host the caret there) or BIND_SELECT_INSIDE (changes nothing:
+ * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
+ * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  */
 #define BIND_SELECT_EXTEND	0x1
 #define BIND_SELECT_WORD	0x2
@@ -1950,6 +1961,7 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_START	0x8
 #define BIND_SELECT_KEEP	0x10
 #define BIND_SELECT_DROP	0x20
+#define BIND_SELECT_INSIDE	0x40
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

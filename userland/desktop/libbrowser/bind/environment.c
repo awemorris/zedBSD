@@ -1529,6 +1529,8 @@ bind_environment_attribute_mutation(
 {
 	struct bind_window *window;
 	struct bind_window *toggle_window;
+	struct vm_cell *roots[4];
+	unsigned registered;
 	int handler_type;
 	int existed;
 	int toggled;
@@ -1645,6 +1647,46 @@ bind_environment_attribute_mutation(
 	    vm_string_equal_ascii(name, "src") &&
 	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL) {
 		status = window->host.media(window->host.context, element, BIND_MEDIA_LOAD, -1.0, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/*
+	 * A connected iframe whose src attribute was set without srcdoc notifies
+	 * the host so a javascript: URL queues a task without advancing child_epoch
+	 * or running script synchronously.  All borrowed snapshots stay rooted in
+	 * case queuing allocates (console warning or pending-load policy check).
+	 */
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_IFRAME &&
+	    window->host.frame_script != NULL &&
+	    vm_string_equal_ascii(name, "src") &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL &&
+	    dom_attribute_ascii(element, "srcdoc") == NULL &&
+	    element->node.document == window->document &&
+	    dom_is_connected(&element->node)) {
+		roots[0] = &element->node.cell;
+		roots[1] = &name->cell;
+		roots[2] = namespace_uri != NULL ? &namespace_uri->cell : NULL;
+		roots[3] = old_value != NULL ? &old_value->cell : NULL;
+		status = 0;
+		for (registered = 0; registered < 4U; registered++) {
+			status = vm_heap_add_root(document->heap, &roots[registered]);
+			if (status != 0)
+				break;
+		}
+		if (status == 0)
+			status = window->host.frame_script(window->host.context, (struct dom_element *)roots[0], (struct vm_string *)roots[3]);
+		while (registered != 0U) {
+			registered--;
+			vm_heap_remove_root(document->heap, &roots[registered]);
+		}
+		element = (struct dom_element *)roots[0];
+		name = (struct vm_string *)roots[1];
+		namespace_uri = (struct vm_string *)roots[2];
+		old_value = (struct vm_string *)roots[3];
+		document = element->node.document;
 		if (status != 0)
 			return status;
 	}
@@ -2271,7 +2313,7 @@ static const char environment_structured_clone[] =
 	"      if (is === BIGINT) { r = B.Object(B.bigintValue(x)); B.mapSet(seen, x, r); return r; }\n"
 	"      if (is === BUFFER) {\n"
 	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        r = B.abSlice(x, 0); B.mapSet(seen, x, r); return r;\n"
+	"        r = B.taBuffer(new B.Uint8Array(new B.Uint8Array(x))); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        b = B.dvBuffer(x);\n"

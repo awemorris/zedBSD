@@ -133,7 +133,7 @@
     }
     // how: 8 begins at the point (with 1, a press with shift: extends from what the selection started with; with 2 or 4, the
     // word or the paragraph there; with 16, a point inside the selection keeps it), 1 extends to it from the start, 32 is the
-    // release of a press that kept the selection.  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
+    // release of a press that kept the selection, 64 asks whether the point is still inside it (nothing changes).  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
     // select), 2 the selection kept.
     SELECTION.pointer = function (node, offset, hit, how) {
       var doc = g.document, at, range, from, extend, kept, keptUnit, s, held;
@@ -142,6 +142,11 @@
       function refused() {
         if (extend) { base = kept; unit = keptUnit; }
         return 1;
+      }
+      // Whether the point is still inside the selection the pointer left, which changes nothing: a drag of it may then begin.
+      if (how & 64) {
+        at = unchanged(doc) && outside(node, offset, hit, collapsedAt(hit, 0));
+        return at && inside(SELECTION.range(doc), at) ? 2 : 1;
       }
       if (how & 8) {
         reach = null;

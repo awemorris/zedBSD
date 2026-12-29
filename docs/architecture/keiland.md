@@ -701,9 +701,17 @@ it, canceling `mousemove` does not.
   element not edited inside the edited content, as a chip or a mention) is
   taken whole or not at all: a drag from the content stops before or after it,
   and one that began in it stops at its start or end.
-- **A press inside the selection** waits: a drag from it begins a new
-  selection (there is no drag and drop of text), and a release without moving
-  empties it, or puts the caret there in an editing host. A click handler that
+- **A press inside the selection** waits: a release without moving empties it,
+  or puts the caret there in an editing host, and a move from it of the mouse's
+  main button alone, without Shift, drags the selected text out of the window
+  when the program takes it (the `drag_text` callback of
+  [browser.h](../../include/libc/browser/browser.h); the Browser App offers
+  `text/plain` and `text/html` as a copy, without a picture). Its forms are
+  those a copy gives, with no `copy` event and the clipboard left alone, and
+  the selection stays. A finger, a selection the page changed or emptied since
+  the press, or a program without the callback begins a new selection instead.
+  The page sees no drag and drop of its own (no `dragstart`, no drop on the
+  page). A click handler that
   selects something else keeps what it selected.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
@@ -1292,6 +1300,17 @@ Events the stop takes meanwhile may ask for another switch or a close; they
 are carried out after it.  Closing the front tab shows its neighbor (the right
 one, else the left) before the view is destroyed; the last tab closes the
 window.
+
+Tab past the last element of the front page, or Shift+Tab past its first,
+gives the keyboard to the location's field, as Ctrl+L does. `libbrowser` tells
+its program with the `focus_left` callback (in a view of its own threads it is
+queued to the program's thread, and the page does not wait for it). The shell
+takes it only for the page in front of a window that has the keyboard and is
+not fullscreen, and does nothing otherwise: the next Tab then starts from that
+end of the page. While the field has the keys the shell tells the page it has
+lost the focus, and gives it back when the editing ends. The end of an editing
+has no direction, so Shift+Tab out of the field leaves the page with no element
+focused rather than on its last one.
 
 A page asks to open another through the view's `open_window` callback, which
 only queues a copy of the request; the main loop carries it out after the

@@ -147,6 +147,8 @@ KERN_SOURCES := \
 	src/kern/tty/console-device.c \
 	src/kern/dev/memory-device.c \
 	src/kern/dev/system-device.c \
+	src/kern/dev/system-process-file.c \
+	src/kern/dev/system-process-file-logic.c \
 	src/drivers/generic/dma.c
 
 KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs

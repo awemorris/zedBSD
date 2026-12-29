@@ -93,6 +93,8 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static layout_unit bounds_inside_marker_shift(const struct layout_tree *tree, const struct layout_box *holder, const struct layout_line *line);
+static int bounds_clone_edge(const struct layout_box *holder, size_t line_index, const struct layout_box *owner, int edge);
+static int bounds_collapsed_space_before(const struct layout_fragment *at, const struct layout_box *box, const struct layout_box *holder);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 static layout_unit bounds_empty_line_x(const struct layout_box *block);
 static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
@@ -785,6 +787,148 @@ bounds_inside_marker_shift(
 	return marker->width + gap;
 }
 
+/* Reports whether an ancestor's opening or closing edge on a line is a cloned continuation edge. */
+static int
+bounds_clone_edge(
+	const struct layout_box *holder,
+	size_t line_index,
+	const struct layout_box *owner,
+	int edge)
+{
+	const struct layout_line *line;
+	size_t check;
+	size_t item;
+	int inside;
+
+	/* Only box-decoration-break: clone repeats edges across wrapped lines. */
+	if (owner->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
+		return 0;
+
+	/* A cloned opening edge follows an earlier line that already holds part of the same box. */
+	if (edge == 1) {
+		for (check = line_index; check > 0; check--) {
+			line = &holder->lines[check - 1U];
+			if (line->fragment_count == 0)
+				continue;
+			for (item = 0; item < line->fragment_count; item++) {
+				inside = bounds_boxed_in(line->fragments[item].box, owner);
+				if (inside)
+					return 1;
+			}
+			return 0;
+		}
+		return 0;
+	}
+
+	/* A cloned closing edge precedes a later line that still holds part of the same box. */
+	if (edge == 2) {
+		for (check = line_index + 1U; check < holder->line_count; check++) {
+			line = &holder->lines[check];
+			if (line->fragment_count == 0)
+				continue;
+			for (item = 0; item < line->fragment_count; item++) {
+				inside = bounds_boxed_in(line->fragments[item].box, owner);
+				if (inside)
+					return 1;
+			}
+			return 0;
+		}
+		return 0;
+	}
+
+	/* Any other edge kind is not a cloned boundary. */
+	return 0;
+}
+
+/* Reports whether only collapsible whitespace separates the end of a fragment from an empty inline box. */
+static int
+bounds_collapsed_space_before(
+	const struct layout_fragment *at,
+	const struct layout_box *box,
+	const struct layout_box *holder)
+{
+	const struct layout_box *walk;
+	size_t pos;
+	int ws;
+	int collapses;
+	int space;
+	int has_space;
+
+	/* Starts by checking trailing text left inside the fragment's own text box after the fragment. */
+	has_space = 0;
+	if (at->edge == 0 && at->box != NULL && at->box->kind == LAYOUT_TEXT &&
+	    at->box->text != NULL && at->unit != SIZE_MAX) {
+		ws = at->box->style->white_space;
+		collapses = 1;
+		if (ws == CSS_WHITE_SPACE_PRE ||
+		    ws == CSS_WHITE_SPACE_PRE_WRAP ||
+		    ws == CSS_WHITE_SPACE_BREAK_SPACES)
+			collapses = 0;
+		for (pos = at->unit + at->length; pos < at->box->text_length; pos++) {
+			if (!collapses)
+				return 0;
+			space = text_is_space(at->box->text[pos]);
+			if (!space)
+				return 0;
+			if (at->box->text[pos] == 0x0aU && ws == CSS_WHITE_SPACE_PRE_LINE)
+				return 0;
+			has_space = 1;
+		}
+	}
+
+	/* Walks boxes in tree order between the fragment and the empty inline box. */
+	walk = bounds_after(at->box, holder, at->edge == 1);
+	while (walk != NULL && walk != box) {
+		/* Floats and out-of-flow boxes do not participate in the inline break opportunity. */
+		if (walk->out_of_flow || walk->floating) {
+			walk = bounds_after(walk, holder, 0);
+			continue;
+		}
+
+		/* Atomic inline content, replaced boxes and forced breaks are not collapsible whitespace. */
+		if (walk->atomic || walk->kind == LAYOUT_REPLACED || walk->kind == LAYOUT_LINE_BREAK)
+			return 0;
+
+		/* Enters inline wrappers to inspect any whitespace or empty inline descendants. */
+		if (walk->kind == LAYOUT_INLINE) {
+			walk = bounds_after(walk, holder, 1);
+			continue;
+		}
+
+		/* Accepts text boxes whose characters are all collapsible whitespace. */
+		if (walk->kind == LAYOUT_TEXT) {
+			ws = walk->style->white_space;
+			collapses = 1;
+			if (ws == CSS_WHITE_SPACE_PRE ||
+			    ws == CSS_WHITE_SPACE_PRE_WRAP ||
+			    ws == CSS_WHITE_SPACE_BREAK_SPACES)
+				collapses = 0;
+			for (pos = 0; pos < walk->text_length; pos++) {
+				if (!collapses)
+					return 0;
+				space = text_is_space(walk->text[pos]);
+				if (!space)
+					return 0;
+				if (walk->text[pos] == 0x0aU && ws == CSS_WHITE_SPACE_PRE_LINE)
+					return 0;
+				has_space = 1;
+			}
+			walk = bounds_after(walk, holder, 0);
+			continue;
+		}
+
+		/* Any other box kind breaks the whitespace-only span. */
+		return 0;
+	}
+
+	/* Requires reaching the target box with at least one collapsed whitespace character before it. */
+	if (walk != box || !has_space)
+		return 0;
+
+	/* Succeeded: a collapsed space immediately precedes the empty inline box. */
+	return 1;
+}
+
 /*
  * Lists the one empty rectangle of an inline box that has nothing on its lines, on the lines of its paragraph (those
  * the forced breaks before and after it end): where the last piece before it in tree order ends, else where the first
@@ -823,6 +967,8 @@ bounds_empty_place(
 	size_t index;
 	size_t item;
 	int reordered;
+	int cloned;
+	int space_break;
 	int outer;
 	int right;
 	int solid;
@@ -865,6 +1011,14 @@ bounds_empty_place(
 				continue;
 			for (up = box->parent; up != holder && up != fragment->box; up = up->parent)
 				;
+
+			/* Ignores cloned opening or closing edges repeated on continuation lines of an ancestor. */
+			if (up == fragment->box && (fragment->edge == 1 || fragment->edge == 2)) {
+				cloned = bounds_clone_edge(holder, index, up, fragment->edge);
+				if (cloned)
+					continue;
+			}
+
 			if (bounds_before(box, fragment->box, holder) || (up == fragment->box && fragment->edge == 2)) {
 				if (!solid)
 					solid = bounds_solid(fragment);
@@ -920,9 +1074,12 @@ bounds_empty_place(
 			memo->from_item = (size_t)(at - at_line->fragments);
 	}
 
-	/* It goes with the content before it, else with that after it. */
+	/* It goes with the content before it, else with that after it (also after a trailing space that wrapped to the next line). */
 	end = 1;
-	if (at == NULL && after != NULL) {
+	space_break = 0;
+	if (at != NULL && after != NULL && (size_t)(after_line - holder->lines) > (size_t)(at_line - holder->lines))
+		space_break = bounds_collapsed_space_before(at, box, holder);
+	if ((at == NULL || space_break) && after != NULL) {
 		at = after;
 		at_line = after_line;
 		end = 0;

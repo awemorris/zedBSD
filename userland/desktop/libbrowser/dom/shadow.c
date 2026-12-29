@@ -454,7 +454,7 @@ dom_element_top_modal(
 		return 0;
 
 	/* Succeeded: a modal dialog or a fullscreen element, not a popover. */
-	return element->dialog_modal != 0 || element->fullscreen != 0;
+	return element->dialog_modal != 0 || element->fullscreen == 1;
 }
 
 /*
@@ -777,7 +777,7 @@ shadow_modal_walk(
 			}
 
 			/* The highest fullscreen element. */
-			if (blocks && element->fullscreen != 0) {
+			if (blocks && element->fullscreen == 1) {
 				if (*fullscreen == NULL || element->popover_open > (*fullscreen)->popover_open)
 					*fullscreen = element;
 			}

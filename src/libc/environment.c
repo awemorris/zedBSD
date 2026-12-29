@@ -43,6 +43,14 @@ static char **environment_array;
 static size_t environment_capacity;
 
 /*
+ * How many times libc replaced its environment array.
+ *
+ * Protected by environment_lock so allocation retries notice concurrent
+ * updates to the table.
+ */
+static size_t environment_generation;
+
+/*
  * The empty environment, used for a process started without one and after
  * clearenv before libc has an array of its own.
  *
@@ -64,8 +72,7 @@ static void environment_unlock(void);
 static int environment_valid_name(const char *name);
 static int environment_name(const char *entry, const char *name);
 static size_t environment_count(void);
-static int environment_adopt(void);
-static int environment_grow(void);
+static int environment_insert(const char *name, size_t name_length, char *entry, int overwrite, int *inserted);
 static size_t environment_slot(const char *name, size_t name_length, int *found);
 
 /*
@@ -137,10 +144,10 @@ setenv(
 	size_t name_length;
 	size_t value_length;
 	char *entry;
-	size_t slot;
-	int found;
 	int valid;
-	int failed;
+	int inserted;
+	int error;
+	int saved_errno;
 
 	/* Refuses a name that no variable can have, and a missing value. */
 	valid = environment_valid_name(name);
@@ -163,44 +170,9 @@ setenv(
 		return -1;
 	}
 
-	/* The environment is libc's own array before it changes. */
-	environment_lock();
-	failed = environment_adopt();
-	if (failed) {
-		environment_unlock();
-		errno = ENOMEM;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The variable's own slot, or the end of the environment. */
-	slot = environment_slot(name, name_length, &found);
-
-	/* An existing variable is kept unless the caller overwrites it. */
-	if (found && !overwrite) {
-		environment_unlock();
-
-		/* Reports successful completion. */
-		return 0;
-	}
-
-	/* A new variable needs a free slot, so a full array grows. */
-	if (!found && slot == environment_capacity) {
-		failed = environment_grow();
-		if (failed) {
-			environment_unlock();
-			errno = ENOMEM;
-
-			/* Reports operation failure. */
-			return -1;
-		}
-	}
-
-	/* Allocates the entry. */
+	/* Allocates and formats the entry before taking environment_lock. */
 	entry = malloc(name_length + value_length + 2U);
 	if (entry == NULL) {
-		environment_unlock();
 		errno = ENOMEM;
 
 		/* Reports operation failure. */
@@ -212,12 +184,20 @@ setenv(
 	entry[name_length] = '=';
 	memcpy(entry + name_length + 1U, value, value_length + 1U);
 
-	/* Stores the entry; a replaced entry's string stays (getenv's values live on). */
-	environ[slot] = entry;
-	if (!found)
-		environ[slot + 1U] = NULL;
+	/* Inserts or replaces the entry without holding the lock across malloc/free. */
+	inserted = 0;
+	error = environment_insert(name, name_length, entry, overwrite, &inserted);
 
-	environment_unlock();
+	/* Releases the unused entry outside the lock when kept or failed. */
+	if (!inserted) {
+		saved_errno = errno;
+		free(entry);
+		errno = saved_errno;
+	}
+
+	/* Propagates an insertion failure. */
+	if (error != 0)
+		return -1;
 
 	/* Reports successful completion. */
 	return 0;
@@ -277,9 +257,8 @@ putenv(
 	char *entry)
 {
 	char *equal;
-	size_t slot;
-	int found;
-	int failed;
+	int inserted;
+	int error;
 
 	/* Finds the '=' that ends the name. */
 	equal = NULL;
@@ -294,38 +273,14 @@ putenv(
 		return -1;
 	}
 
-	/* The environment is libc's own array before it changes. */
-	environment_lock();
-	failed = environment_adopt();
-	if (failed) {
-		environment_unlock();
-		errno = ENOMEM;
+	/* Stores the caller's entry, replacing any existing binding for its name. */
+	inserted = 0;
+	error = environment_insert(entry, (size_t)(equal - entry), entry, 1,
+				   &inserted);
 
-		/* Reports operation failure. */
+	/* Propagates an insertion failure. */
+	if (error != 0)
 		return -1;
-	}
-
-	/* The variable's own slot, or the end of the environment. */
-	slot = environment_slot(entry, (size_t)(equal - entry), &found);
-
-	/* A new variable needs a free slot, so a full array grows. */
-	if (!found && slot == environment_capacity) {
-		failed = environment_grow();
-		if (failed) {
-			environment_unlock();
-			errno = ENOMEM;
-
-			/* Reports operation failure. */
-			return -1;
-		}
-	}
-
-	/* Stores the caller's string as the entry. */
-	environ[slot] = entry;
-	if (!found)
-		environ[slot + 1U] = NULL;
-
-	environment_unlock();
 
 	/* Reports successful completion. */
 	return 0;
@@ -350,6 +305,7 @@ clearenv(
 	} else {
 		environ = environment_empty;
 	}
+	environment_generation++;
 
 	environment_unlock();
 
@@ -439,100 +395,140 @@ environment_count(
 }
 
 /*
- * Makes environ libc's own array, with the environment lock held.
- *
- * The array the kernel passed, or one the program assigned to environ, is
- * copied and left as it is.  The copy has room for more variables.  Returns
- * 0, or -1 when memory is not available.
+ * Inserts ENTRY for NAME into the environment array, allocating or freeing
+ * backing arrays only outside environment_lock.
  */
 static int
-environment_adopt(
-	void)
+environment_insert(
+	const char *name,
+	size_t name_length,
+	char *entry,
+	int overwrite,
+	int *inserted)
 {
+	char **new_array;
+	size_t new_capacity;
+	char **old_array;
+	size_t seen_generation;
 	size_t count;
-	size_t capacity;
+	size_t slot;
+	size_t wanted_capacity;
 	size_t index;
-	char **array;
+	int found;
+	int need_adopt;
+	int fit;
 
-	/* libc's own array needs nothing. */
-	if (environment_array != NULL && environ == environment_array)
-		return 0;
+	*inserted = 0;
+	new_array = NULL;
+	new_capacity = 0;
+	seen_generation = 0;
+	old_array = NULL;
 
-	/* Refuses a count whose doubled room does not fit in memory. */
-	count = environment_count();
-	if (count > SIZE_MAX / 2U / sizeof(char *) - 2U)
-		return -1;
+	/* Retries until the entry is stored or an allocation limit is hit. */
+	for (;;) {
+		environment_lock();
 
-	/* The room is twice the entries, and at least sixteen. */
-	capacity = 16U;
-	if (count + 1U >= 16U)
-		capacity = (count + 1U) * 2U;
+		need_adopt = environment_array == NULL ||
+			     environ != environment_array;
+		slot = 0;
+		found = 0;
+		if (environ != NULL)
+			slot = environment_slot(name, name_length, &found);
 
-	/* Allocates the array with its terminator. */
-	array = malloc((capacity + 1U) * sizeof(char *));
-	if (array == NULL)
-		return -1;
+		/* Keeps an existing binding when overwrite is zero. */
+		if (found && !overwrite) {
+			environment_unlock();
+			free(new_array);
 
-	/* Copies the entries. */
-	for (index = 0; index < count; index++)
-		array[index] = environ[index];
+			return 0;
+		}
 
-	/* Ends the array. */
-	array[count] = NULL;
+		/* Uses libc's current array directly when it already has room. */
+		if (!need_adopt && (found || slot < environment_capacity)) {
+			environ[slot] = entry;
+			if (!found)
+				environ[slot + 1U] = NULL;
+			*inserted = 1;
 
-	/* The array of an earlier program assignment is no longer in use. */
-	free(environment_array);
+			environment_unlock();
+			free(new_array);
 
-	/* Publishes the array. */
-	environment_array = array;
-	environment_capacity = capacity;
-	environ = environment_array;
+			return 0;
+		}
 
-	/* Reports successful completion. */
-	return 0;
-}
+		/* Computes the table capacity needed to adopt or grow. */
+		count = environment_count();
+		if (!need_adopt) {
+			if (environment_capacity > SIZE_MAX / 2U / sizeof(char *) - 2U) {
+				environment_unlock();
+				free(new_array);
+				errno = ENOMEM;
 
-/*
- * Doubles the room of libc's own array, with the environment lock held.
- *
- * It is called when the array is full.  Returns 0, or -1 when memory is not
- * available, and then the array is as it was.
- */
-static int
-environment_grow(
-	void)
-{
-	size_t capacity;
-	size_t index;
-	char **array;
+				return -1;
+			}
+			wanted_capacity = environment_capacity * 2U;
+		} else {
+			if (count > SIZE_MAX / 2U / sizeof(char *) - 2U) {
+				environment_unlock();
+				free(new_array);
+				errno = ENOMEM;
 
-	/* Refuses a doubling that does not fit in memory. */
-	if (environment_capacity > SIZE_MAX / 2U / sizeof(char *) - 2U)
-		return -1;
+				return -1;
+			}
+			wanted_capacity = 16U;
+			if (count + 1U >= 16U)
+				wanted_capacity = (count + 1U) * 2U;
+		}
 
-	/* Allocates the larger array with its terminator. */
-	capacity = environment_capacity * 2U;
-	array = malloc((capacity + 1U) * sizeof(char *));
-	if (array == NULL)
-		return -1;
+		/* Publishes the preallocated array if its generation or room still fits. */
+		fit = 0;
+		if (new_array != NULL) {
+			if (seen_generation == environment_generation ||
+			    (found ? count <= new_capacity : count + 1U <= new_capacity))
+				fit = 1;
+		}
+		if (fit) {
+			for (index = 0; index < count; index++)
+				new_array[index] = environ[index];
+			new_array[count] = NULL;
 
-	/* Copies the entries. */
-	for (index = 0; index < environment_capacity; index++)
-		array[index] = environment_array[index];
+			old_array = environment_array;
+			environment_array = new_array;
+			environment_capacity = new_capacity;
+			environment_generation++;
+			environ = environment_array;
 
-	/* Ends the array. */
-	array[environment_capacity] = NULL;
+			environ[slot] = entry;
+			if (!found)
+				environ[slot + 1U] = NULL;
+			*inserted = 1;
 
-	/* The smaller array is no longer in use. */
-	free(environment_array);
+			environment_unlock();
+			free(old_array);
 
-	/* Publishes the array. */
-	environment_array = array;
-	environment_capacity = capacity;
-	environ = environment_array;
+			return 0;
+		}
 
-	/* Reports successful completion. */
-	return 0;
+		seen_generation = environment_generation;
+
+		environment_unlock();
+
+		/* Releases an array that became too small before allocating a larger one. */
+		if (new_array != NULL) {
+			free(new_array);
+			new_array = NULL;
+			new_capacity = 0;
+		}
+
+		/* Allocates the larger array outside environment_lock. */
+		new_array = malloc((wanted_capacity + 1U) * sizeof(char *));
+		if (new_array == NULL) {
+			errno = ENOMEM;
+
+			return -1;
+		}
+		new_capacity = wanted_capacity;
+	}
 }
 
 /*

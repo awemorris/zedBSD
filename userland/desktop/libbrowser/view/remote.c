@@ -241,10 +241,11 @@ enum remote_up_kind {
 	REMOTE_UP_CLIPBOARD
 };
 
-/* What a frame asks of the view's clipboard (REMOTE_UP_CLIPBOARD). */
+/* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
 enum remote_clipboard_op {
 	REMOTE_CLIPBOARD_WRITE,
-	REMOTE_CLIPBOARD_READ
+	REMOTE_CLIPBOARD_READ,
+	REMOTE_CLIPBOARD_DRAG
 };
 
 /* A step of the program's scroll gesture (REMOTE_ENTRY_SCROLL): its beginning, a move or its end. */
@@ -525,6 +526,12 @@ struct view_remote {
 	/* The frame's thread's: the pages it has shown, which the text session counts, and the number of the last text entry it ran or dropped. */
 	uint32_t documents;
 	uint64_t text_done;
+	/*
+	 * The frame's thread's: the page (its number among documents; 0: none yet) and the document's embed_generation that
+	 * frames_count was last counted of, so that the document is walked again only after its iframes may have changed.
+	 */
+	uint32_t counted_documents;
+	uint32_t counted_embeds;
 	/* The view's agent's holder's: the number of the last text entry it queued for the frame, and how many documents of another agent the iframe was given. */
 	uint64_t text_sent;
 	uint32_t moves;
@@ -555,8 +562,9 @@ struct remote_authentication {
 struct view_remotes {
 	struct view_frames *frames;
 	struct browser_view *view;
-	/* Whether the view had a clipboard callback when created (set once in view_remotes_set_view). */
+	/* Whether the view had a clipboard callback, and one for dragged text, when created (set once in view_remotes_set_view). */
 	int has_clipboard;
+	int has_drag_text;
 	struct wb_mutex lock;
 	struct wb_vector live;
 	/* The clusters (struct view_cluster *), those that end too until their thread was joined. */
@@ -748,8 +756,7 @@ static void remote_seen_give(struct view_remote *remote, struct page *page, int 
 static void remote_layers_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
-static int remote_count_frames(struct page *page);
-static int remote_count_document(struct dom_document *document);
+static void remote_note_frames(struct view_remote *remote);
 static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
 static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
@@ -779,6 +786,7 @@ static void remote_paste_discard(struct view_remote *remote);
 static void remote_paste_drain(struct view_remote *remote);
 static int remote_paste_answer(struct view_remote *remote, struct remote_entry *entry);
 static int remote_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
+static int remote_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
 static void remote_clipboard_forget(void *context, uint64_t id);
 static int remote_clipboard_read(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
 static int remote_clipboard_read_state(void *context, struct page *page);
@@ -907,10 +915,13 @@ view_remotes_set_view(
 	/* Records the view and whether the program provided a clipboard callback. */
 	remotes->view = view;
 	remotes->has_clipboard = 0;
+	remotes->has_drag_text = 0;
 	if (view != NULL) {
 		callbacks = view_clipboard_callbacks(view);
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
+		if (callbacks->drag_text != NULL)
+			remotes->has_drag_text = 1;
 	}
 
 	/* Tells the view's workers their view as well. */
@@ -1805,12 +1816,16 @@ view_remotes_deliver(
 	struct dom_element *element;
 	struct vm_agent *agent;
 	struct vm_string *name;
+	struct browser_view *view;
+	const struct page *left_page;
 	size_t index;
 	size_t kept;
 	uint64_t focused_frame;
 	int pushed;
 	int delivered;
 	int action;
+	int left;
+	int left_backward;
 	int error;
 
 	/* The runner's entries, taken out of the queue. */
@@ -1841,6 +1856,8 @@ view_remotes_deliver(
 
 	/* Each, unless its frame ended meanwhile. */
 	action = VIEW_HISTORY_NONE;
+	left_page = NULL;
+	left_backward = 0;
 	for (index = 0; index < taken.count; index++) {
 		up = wb_vector_at(&taken, index);
 
@@ -1944,8 +1961,17 @@ view_remotes_deliver(
 				remote_focus_deliver(remotes, remote, up->op, up->serial);
 			break;
 		case REMOTE_UP_LEAVE:
-			if (up->cluster == remote->cluster->number)
-				error = page_focus_leave_frame(remote->page, element, up->op);
+			if (up->cluster != remote->cluster->number)
+				break;
+
+			/* Past an end of the page, the program is told once the entries are done. */
+			left = 0;
+			error = page_focus_leave_frame(remote->page, element, up->op, &left);
+			if (error == 0 && left) {
+				left_page = remote->page;
+				left_backward = up->op;
+			}
+
 			break;
 		case REMOTE_UP_HISTORY:
 			/* A key from before another navigation, or of a document the frame has left, asks for nothing any more. */
@@ -1967,6 +1993,8 @@ view_remotes_deliver(
 			/* Dispatches a frame's clipboard write or focused read request. */
 			if (up->op == REMOTE_CLIPBOARD_WRITE && up->data != NULL) {
 				error = view_remote_clipboard_write(remotes->view, remote->page, up->data);
+			} else if (up->op == REMOTE_CLIPBOARD_DRAG && up->data != NULL) {
+				view_remote_drag_text(remotes->view, remote->page, up->data);
 			} else if (up->op == REMOTE_CLIPBOARD_READ) {
 				focused_frame = remote_focused_frame(remote->page);
 				if (focused_frame == remote->number) {
@@ -1999,9 +2027,14 @@ view_remotes_deliver(
 	/* Releases the table of the entries taken. */
 	wb_vector_release(&taken);
 
+	/* The program hears that Tab went past an end of the page; what it does may end the frames, so the view is kept here. */
+	view = remotes->view;
+	if (left_page != NULL)
+		view_focus_left(view, left_page, left_backward);
+
 	/* The view's own action of the last key a frame left alone, which may end the page and its frames. */
 	if (action != VIEW_HISTORY_NONE)
-		view_history_do(remotes->view, action);
+		view_history_do(view, action);
 }
 
 /* Wakes the frames out of their waited requests and asks their tasks to end (the view navigates away or ends). */
@@ -3502,8 +3535,11 @@ child_post(
 	struct remote_up up;
 	int error;
 
-	/* The entry: the tape is the queue's from now on. */
+	/* Who hears the message finds the frames the sender's window has now, which its proxies tell. */
 	remote = context;
+	remote_note_frames(remote);
+
+	/* The entry: the tape is the queue's from now on. */
 	if (kind == BIND_REMOTE_WINDOW)
 		return child_post_window(remote, from, frame, tape, target_origin, origin);
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
@@ -6401,6 +6437,10 @@ remote_show(
 	/* Its clipboard writes go to the view's clipboard through the frame. */
 	page_set_clipboard(made, &remote_clipboard_host, remote);
 
+	/* So does the selected text its pointer drags out, when the program takes drags. */
+	if (remote->remotes->has_drag_text)
+		page_set_drag_text(made, remote_drag_text, remote);
+
 	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
 	page_set_wake(made, cluster_notify, cluster);
 
@@ -7436,16 +7476,10 @@ remote_loaded_check(
 	struct view_remote *remote)
 {
 	struct remote_up up;
-	int count;
 	int waiting;
 
 	/* The frames' count its proxies tell. */
-	count = remote_count_frames(remote->own);
-	wb_mutex_lock(&remote->remotes->lock);
-
-	remote->frames_count = count;
-
-	wb_mutex_unlock(&remote->remotes->lock);
+	remote_note_frames(remote);
 
 	/* Once, after the load ran. */
 	if (remote->told || remote->own->load_pending)
@@ -7648,6 +7682,9 @@ remote_commit(
 
 	wb_mutex_unlock(&remotes->lock);
 
+	/* The PDF viewers of its frames first, the page as it was. */
+	page_pdf_frame(page);
+
 	/* Laid out again when the page or its size changed, painted again when it shows otherwise (or its scene renewed). */
 	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || zoom != remote->laid_zoom ||
@@ -7743,6 +7780,9 @@ remote_commit(
 			changed = 1;
 		}
 	}
+
+	/* The PDF viewers again, over what was painted: the tiles of a new list are asked. */
+	page_pdf_frame(page);
 
 	/* Checks a cached scene when a hidden remote document or child frame becomes visible, or an unrecorded remote scrolls. */
 	scroll_x = layout_from_px((float)page->scroll_x);
@@ -7933,44 +7973,32 @@ remote_time(
 	return (double)((wb_os_monotonic_ns() - remote->epoch_ns) / 100000U) / 10.0;
 }
 
-/* Counts the iframes of a page's document (what window.length tells, near enough). */
-static int
-remote_count_frames(
-	struct page *page)
+/* Tells the frame's proxies how many frames its window has now (their window.length); on the frame's thread. */
+static void
+remote_note_frames(
+	struct view_remote *remote)
 {
-	/* The document's. */
-	if (page == NULL)
-		return 0;
-	return remote_count_document(page->document);
-}
-
-/* Counts the iframes of a document. */
-static int
-remote_count_document(
-	struct dom_document *document)
-{
-	struct dom_node *walk;
+	const struct dom_document *document;
 	int count;
-	int is_iframe;
 
-	/* Each iframe element. */
-	count = 0;
-	if (document == NULL)
-		return 0;
-	walk = document->node.first_child;
-	while (walk != NULL) {
-		if (walk->type == DOM_ELEMENT) {
-			is_iframe = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME);
-			if (is_iframe)
-				count++;
-		}
+	/* Nothing for a frame that shows no document. */
+	if (remote->own == NULL)
+		return;
 
-		/* Moves on to the next node of the document. */
-		walk = bind_following(walk, &document->node);
-	}
+	/* The count told stays while the page's iframes are the ones it was counted of: a message costs no walk then. */
+	document = remote->own->document;
+	if (remote->counted_documents == remote->documents && remote->counted_embeds == document->embed_generation)
+		return;
+	remote->counted_documents = remote->documents;
+	remote->counted_embeds = document->embed_generation;
 
-	/* Succeeded: reports how many iframes the document has. */
-	return count;
+	/* The count, which the proxies of the frame read under the frames' lock. */
+	count = (int)bind_window_frame_count(remote->own->window);
+	wb_mutex_lock(&remote->remotes->lock);
+
+	remote->frames_count = count;
+
+	wb_mutex_unlock(&remote->remotes->lock);
 }
 
 /* Lets go of a hold on a frame; the last frees it (its inbox, its scene, its lock). */
@@ -8782,6 +8810,47 @@ remote_paste_answer(
 
 	/* Succeeded: the active paste was completed. */
 	return 1;
+}
+
+/* Forwards the selected text a frame's page drags out to the view's agent (page_set_drag_text). */
+static int
+remote_drag_text(
+	void *context,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+	struct bind_clipboard_data *copy;
+	int error;
+
+	UNUSED_PARAMETER(page);
+
+	/* The forms, copied for the view's thread. */
+	remote = context;
+	copy = NULL;
+	error = remote_clipboard_data_copy(data, &copy);
+	if (error != 0)
+		return error;
+
+	/* Queued for the view's agent, which tells the program. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_CLIPBOARD;
+	up.target = BIND_REMOTE_TOP;
+	up.op = REMOTE_CLIPBOARD_DRAG;
+	up.cluster = remote->home->number;
+	up.data = copy;
+	bind_tape_init(&up.tape);
+	error = remote_up(remote, &up);
+
+	/* A frame taken off the page drags nothing. */
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is on its way. */
+	return 0;
 }
 
 /* Handles a clipboard write from a frame's page by forwarding it to the view's agent. */

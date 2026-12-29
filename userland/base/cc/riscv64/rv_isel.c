@@ -228,6 +228,8 @@ static void rv_lower_shift(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_icmp(struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
 static void rv_lower_int_conversion(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_load(struct rv_isel *isel, const struct ir_inst *inst);
+static int rv_load_extend_fused(const struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+static void rv_lower_load_extend(struct rv_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void rv_lower_store(struct rv_isel *isel, const struct ir_inst *inst);
 static void rv_lower_memcpy(struct rv_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
 static void rv_lower_memset(struct rv_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
@@ -695,6 +697,7 @@ rv_count_uses(
 	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	isel->def_count = definition_count;
 	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	memset(isel->use_count, 0, register_total * sizeof(unsigned));
@@ -1117,6 +1120,9 @@ rv_lower_block(
 		rv_lower_inst(isel, inst, next);
 
 		fused = rv_branch_fused(isel, inst, next);
+		if (!fused)
+			fused = rv_load_extend_fused(isel, inst, next);
+
 		if (fused)
 			inst_number++;
 	}
@@ -1231,6 +1237,8 @@ rv_lower_inst(
 	case IR_LOAD:
 		if (ir_type_is_float(inst->type))
 			rv_fp_lower(isel, inst, next);
+		else if (rv_load_extend_fused(isel, inst, next))
+			rv_lower_load_extend(isel, inst, next);
 		else
 			rv_lower_load(isel, inst);
 		break;
@@ -2075,10 +2083,12 @@ rv_branch_fused(
 }
 
 /*
- * Tells whether a symbol is defined in this module and bound here.
+ * Tells whether a symbol is bound in this module.
  *
  * Such a symbol cannot be replaced by another module's definition, so its
- * address needs no GOT slot.
+ * address needs no GOT slot.  A non-weak undefined symbol with hidden or
+ * internal visibility must be defined in the same linked output, so it needs
+ * no GOT slot either.
  */
 static int
 rv_symbol_is_local(
@@ -2089,9 +2099,14 @@ rv_symbol_is_local(
 
 	definition = ir_symbol_at(module, symbol);
 
-	/* A symbol this module does not define is somebody else's. */
-	if (!definition->defined)
+	/* An undefined symbol is bound here only when it is non-weak and hidden or internal. */
+	if (!definition->defined) {
+		if (definition->weak)
+			return 0;
+		if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_INTERNAL)
+			return 1;
 		return 0;
+	}
 
 	/* A static definition and a definition that is not exported cannot be interposed. */
 	if (definition->linkage == IR_LINK_INTERNAL)
@@ -2646,6 +2661,71 @@ rv_lower_load(
 	/* The loads extend the sign, which is the canonical form of the register. */
 	rv_address(isel, &inst->a[0], inst->offset, &base, &disp, &slot);
 	rv_emit2(isel, rv_load_opcode(size), rv_reg_operand(isel->vreg_map[inst->result]), rv_memory(base, disp, slot, size));
+}
+
+/* Tells whether an IR_LOAD and the following ZEXT or SEXT combine into one extending load. */
+static int
+rv_load_extend_fused(
+	const struct rv_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	unsigned size;
+	unsigned align;
+
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) == 0)
+		return 0;
+
+	if (next == NULL || inst->op != IR_LOAD || ir_type_is_float(inst->type) || inst->result == 0)
+		return 0;
+
+	if (next->op != IR_ZEXT && next->op != IR_SEXT)
+		return 0;
+
+	if (next->a[0].kind != IR_OPD_VREG || next->a[0].u.vreg != inst->result)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	/* Unaligned loads read byte or halfword pieces and keep their separate canonicalization. */
+	size = ir_type_size(inst->type);
+	align = inst->align;
+	if (align == 0)
+		align = size;
+
+	if (align < size)
+		return 0;
+
+	/* lwu zero-extends 32 bits to 64, which is only valid when the result is I64. */
+	if (next->op == IR_ZEXT && size == 4 && next->type != IR_I64)
+		return 0;
+
+	/* Succeeded: the load and extension lower as one instruction. */
+	return 1;
+}
+
+/* Lowers a fused IR_LOAD followed immediately by IR_ZEXT or IR_SEXT into one instruction. */
+static void
+rv_lower_load_extend(
+	struct rv_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	cg_reg base;
+	int64_t disp;
+	int32_t slot;
+	unsigned size;
+	uint32_t opcode;
+
+	size = ir_type_size(inst->type);
+	if (next->op == IR_ZEXT)
+		opcode = rv_load_zero_opcode(size);
+	else
+		opcode = rv_load_opcode(size);
+
+	rv_address(isel, &inst->a[0], inst->offset, &base, &disp, &slot);
+	rv_emit2(isel, opcode, rv_reg_operand(isel->vreg_map[next->result]), rv_memory(base, disp, slot, size));
 }
 
 /* Lowers a store of each size. */

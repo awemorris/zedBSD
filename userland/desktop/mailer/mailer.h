@@ -28,6 +28,7 @@
 #include "sync.h"
 
 #include <keiland/keiland.h>
+#include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -150,6 +151,10 @@ struct ml_view {
 	struct kl_scroll reader_scroll;
 	struct kl_scroll sidebar_scroll;
 	int sidebar_height;
+	struct pn_panes panes;
+	long reader_message;
+	int reader_width;
+	int reader_height;
 	size_t *shown;
 	size_t shown_capacity;
 

@@ -362,6 +362,18 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_bswap16", FE_BUILTIN_BSWAP16, 1 },
 	{ "__builtin_bswap32", FE_BUILTIN_BSWAP32, 1 },
 	{ "__builtin_bswap64", FE_BUILTIN_BSWAP64, 1 },
+	{ "__builtin_rotateleft8", FE_BUILTIN_ROTATELEFT8, 2 },
+	{ "__builtin_rotateleft16", FE_BUILTIN_ROTATELEFT16, 2 },
+	{ "__builtin_rotateleft32", FE_BUILTIN_ROTATELEFT32, 2 },
+	{ "__builtin_rotateleft64", FE_BUILTIN_ROTATELEFT64, 2 },
+	{ "__builtin_rotateright8", FE_BUILTIN_ROTATERIGHT8, 2 },
+	{ "__builtin_rotateright16", FE_BUILTIN_ROTATERIGHT16, 2 },
+	{ "__builtin_rotateright32", FE_BUILTIN_ROTATERIGHT32, 2 },
+	{ "__builtin_rotateright64", FE_BUILTIN_ROTATERIGHT64, 2 },
+	{ "__builtin_bitreverse8", FE_BUILTIN_BITREVERSE8, 1 },
+	{ "__builtin_bitreverse16", FE_BUILTIN_BITREVERSE16, 1 },
+	{ "__builtin_bitreverse32", FE_BUILTIN_BITREVERSE32, 1 },
+	{ "__builtin_bitreverse64", FE_BUILTIN_BITREVERSE64, 1 },
 	{ "__builtin_inff", FE_BUILTIN_INFF, 0 },
 	{ "__builtin_inf", FE_BUILTIN_INF, 0 },
 	{ "__builtin_infl", FE_BUILTIN_INFL, 0 },
@@ -375,6 +387,8 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nans", FE_BUILTIN_NANS, 1 },
 	{ "__builtin_nansl", FE_BUILTIN_NANSL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
+	{ "__builtin_alloca_with_align", FE_BUILTIN_ALLOCA_WITH_ALIGN, 2 },
+	{ "__builtin_launder", FE_BUILTIN_LAUNDER, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
 	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
@@ -386,9 +400,33 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
 	{ "__builtin_sub_overflow", FE_BUILTIN_SUB_OVERFLOW, 3 },
 	{ "__builtin_mul_overflow", FE_BUILTIN_MUL_OVERFLOW, 3 },
+	{ "__builtin_sadd_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_saddl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_saddll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssub_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssubl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_ssubll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smul_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smull_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_smulll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uadd_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uaddl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_uaddll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usub_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usubl_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_usubll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umul_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umull_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_umulll_overflow", FE_BUILTIN_TYPED_OVERFLOW, 3 },
+	{ "__builtin_add_overflow_p", FE_BUILTIN_ADD_OVERFLOW_P, 3 },
+	{ "__builtin_sub_overflow_p", FE_BUILTIN_SUB_OVERFLOW_P, 3 },
+	{ "__builtin_mul_overflow_p", FE_BUILTIN_MUL_OVERFLOW_P, 3 },
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__builtin_trap", FE_BUILTIN_TRAP, 0 },
+	{ "__builtin_debugtrap", FE_BUILTIN_DEBUGTRAP, 0 },
+	{ "__builtin_ia32_pause", FE_BUILTIN_IA32_PAUSE, 0 },
+	{ "__builtin_flt_rounds", FE_BUILTIN_FLT_ROUNDS, 0 },
 	{ "__builtin_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__builtin_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__builtin_expect_with_probability", FE_BUILTIN_EXPECT_PROBABILITY, 3 },
@@ -454,6 +492,9 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_ffs", FE_BUILTIN_FFS, 1 },
 	{ "__builtin_ffsl", FE_BUILTIN_FFSL, 1 },
 	{ "__builtin_ffsll", FE_BUILTIN_FFSLL, 1 },
+	{ "__builtin_clrsb", FE_BUILTIN_CLRSB, 1 },
+	{ "__builtin_clrsbl", FE_BUILTIN_CLRSBL, 1 },
+	{ "__builtin_clrsbll", FE_BUILTIN_CLRSBLL, 1 },
 	{ "__builtin_memcpy", FE_BUILTIN_MEMCPY, 3 },
 	{ "__builtin_memmove", FE_BUILTIN_MEMMOVE, 3 },
 	{ "__builtin_memset", FE_BUILTIN_MEMSET, 3 },
@@ -472,6 +513,25 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_strspn", FE_BUILTIN_STRSPN, 2 },
 	{ "__builtin_strcspn", FE_BUILTIN_STRCSPN, 2 },
 	{ "__builtin_strpbrk", FE_BUILTIN_STRPBRK, 2 },
+	{ "__builtin_malloc", FE_BUILTIN_MALLOC, 1 },
+	{ "__builtin_calloc", FE_BUILTIN_CALLOC, 2 },
+	{ "__builtin_realloc", FE_BUILTIN_REALLOC, 2 },
+	{ "__builtin_free", FE_BUILTIN_FREE, 1 },
+	{ "__builtin_abort", FE_BUILTIN_ABORT, 0 },
+	{ "__builtin_exit", FE_BUILTIN_EXIT, 1 },
+	{ "__builtin__exit", FE_BUILTIN__EXIT, 1 },
+	{ "__builtin_abs", FE_BUILTIN_ABS, 1 },
+	{ "__builtin_labs", FE_BUILTIN_LABS, 1 },
+	{ "__builtin_llabs", FE_BUILTIN_LLABS, 1 },
+	{ "__builtin_printf", FE_BUILTIN_PRINTF, 1 },
+	{ "__builtin_fprintf", FE_BUILTIN_FPRINTF, 2 },
+	{ "__builtin_sprintf", FE_BUILTIN_SPRINTF, 2 },
+	{ "__builtin_snprintf", FE_BUILTIN_SNPRINTF, 3 },
+	{ "__builtin_vsnprintf", FE_BUILTIN_VSNPRINTF, 4 },
+	{ "__builtin_puts", FE_BUILTIN_PUTS, 1 },
+	{ "__builtin_putchar", FE_BUILTIN_PUTCHAR, 1 },
+	{ "__builtin_strdup", FE_BUILTIN_STRDUP, 1 },
+	{ "__builtin_strndup", FE_BUILTIN_STRNDUP, 2 },
 	{ "__builtin_isnan", FE_BUILTIN_ISNAN, 1 },
 	{ "__builtin_isinf", FE_BUILTIN_ISINF, 1 },
 	{ "__builtin_isfinite", FE_BUILTIN_ISFINITE, 1 },
@@ -494,6 +554,46 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_copysignf", FE_BUILTIN_COPYSIGNF, 2 },
 	{ "__builtin_copysignl", FE_BUILTIN_COPYSIGNL, 2 },
 	{ "__builtin_choose_expr", FE_BUILTIN_CHOOSE_EXPR, 3 }
+};
+
+/*
+ * One typed overflow builtin: its name, the generic overflow operation it
+ * turns into, and the integer type of its operands and result pointer.
+ */
+struct typed_overflow_entry {
+	const char *name;
+	enum fe_builtin operation;
+	enum fe_type_kind type_kind;
+};
+
+/*
+ * The eighteen typed overflow builtins: signed and unsigned add, sub and mul
+ * in int, long and long long widths.
+ *
+ * The table is read-only and lives for the whole run.
+ *
+ * Values referenced: the GCC manual "Built-in Functions to Perform
+ * Arithmetic with Overflow Checking".
+ */
+static const struct typed_overflow_entry typed_overflow_table[] = {
+	{ "__builtin_sadd_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_INT },
+	{ "__builtin_saddl_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_saddll_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_ssub_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_INT },
+	{ "__builtin_ssubl_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_ssubll_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_smul_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_INT },
+	{ "__builtin_smull_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_LONG },
+	{ "__builtin_smulll_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_LLONG },
+	{ "__builtin_uadd_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_uaddl_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_uaddll_overflow", FE_BUILTIN_ADD_OVERFLOW, FE_TY_ULLONG },
+	{ "__builtin_usub_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_usubl_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_usubll_overflow", FE_BUILTIN_SUB_OVERFLOW, FE_TY_ULLONG },
+	{ "__builtin_umul_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_UINT },
+	{ "__builtin_umull_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_ULONG },
+	{ "__builtin_umulll_overflow", FE_BUILTIN_MUL_OVERFLOW, FE_TY_ULLONG }
 };
 
 /*
@@ -540,58 +640,86 @@ static const struct sync_entry sync_table[] = {
 };
 
 /*
- * The kinds of type that the functions of <string.h> use in their prototypes.
+ * The kinds of type that the library builtins use in their prototypes.
  */
 enum library_kind {
 	LIBRARY_NONE,
+	LIBRARY_VOID,
 	LIBRARY_VOID_POINTER,
 	LIBRARY_CONST_VOID_POINTER,
 	LIBRARY_CHAR_POINTER,
 	LIBRARY_CONST_CHAR_POINTER,
 	LIBRARY_SIZE,
-	LIBRARY_INT
+	LIBRARY_INT,
+	LIBRARY_LONG,
+	LIBRARY_LLONG,
+	LIBRARY_VA_LIST,
+	LIBRARY_FPRINTF_FILE
 };
 
 /*
- * The most arguments of a function of the library table.
+ * The most fixed arguments of a function of the library table.
  */
-#define LIBRARY_MAX_ARGUMENTS 3
+#define LIBRARY_MAX_ARGUMENTS 4
 
 /*
- * One function of <string.h> that is also a builtin: the builtin, the name of
- * the function it calls, and the types of its result and its arguments.
+ * One library function that is also a builtin: the builtin, the name of the
+ * function it calls, the number of fixed arguments, whether it is variadic,
+ * whether it does not return, and the types of its result and its arguments.
  */
 struct library_entry {
 	enum fe_builtin builtin;
 	const char *name;
+	unsigned arg_count;
+	int variadic;
+	int noreturn;
 	enum library_kind result;
 	enum library_kind arguments[LIBRARY_MAX_ARGUMENTS];
 };
 
 /*
- * The functions of <string.h> that the builtins of the same names call.
+ * The library functions that the builtins of the same names call.
  *
  * The table is read-only and lives for the whole run.
  */
 static const struct library_entry library_table[] = {
-	{ FE_BUILTIN_MEMCPY, "memcpy", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_MEMMOVE, "memmove", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_MEMSET, "memset", LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE } },
-	{ FE_BUILTIN_MEMCMP, "memcmp", LIBRARY_INT, { LIBRARY_CONST_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_MEMCHR, "memchr", LIBRARY_VOID_POINTER, { LIBRARY_CONST_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE } },
-	{ FE_BUILTIN_STRLEN, "strlen", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRCMP, "strcmp", LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRNCMP, "strncmp", LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_STRCPY, "strcpy", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRNCPY, "strncpy", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_STRCAT, "strcat", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRNCAT, "strncat", LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE } },
-	{ FE_BUILTIN_STRCHR, "strchr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRRCHR, "strrchr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRSTR, "strstr", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRSPN, "strspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRCSPN, "strcspn", LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
-	{ FE_BUILTIN_STRPBRK, "strpbrk", LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } }
+	{ FE_BUILTIN_MEMCPY, "memcpy", 3, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_MEMMOVE, "memmove", 3, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_MEMSET, "memset", 3, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_MEMCMP, "memcmp", 3, 0, 0, LIBRARY_INT, { LIBRARY_CONST_VOID_POINTER, LIBRARY_CONST_VOID_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_MEMCHR, "memchr", 3, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_CONST_VOID_POINTER, LIBRARY_INT, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRLEN, "strlen", 1, 0, 0, LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCMP, "strcmp", 2, 0, 0, LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCMP, "strncmp", 3, 0, 0, LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCPY, "strcpy", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCPY, "strncpy", 3, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCAT, "strcat", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNCAT, "strncat", 3, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCHR, "strchr", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRRCHR, "strrchr", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRSTR, "strstr", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRSPN, "strspn", 2, 0, 0, LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRCSPN, "strcspn", 2, 0, 0, LIBRARY_SIZE, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRPBRK, "strpbrk", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_MALLOC, "malloc", 1, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_SIZE, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_CALLOC, "calloc", 2, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_SIZE, LIBRARY_SIZE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_REALLOC, "realloc", 2, 0, 0, LIBRARY_VOID_POINTER, { LIBRARY_VOID_POINTER, LIBRARY_SIZE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_FREE, "free", 1, 0, 0, LIBRARY_VOID, { LIBRARY_VOID_POINTER, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_ABORT, "abort", 0, 0, 1, LIBRARY_VOID, { LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_EXIT, "exit", 1, 0, 1, LIBRARY_VOID, { LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN__EXIT, "_exit", 1, 0, 1, LIBRARY_VOID, { LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_ABS, "abs", 1, 0, 0, LIBRARY_INT, { LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_LABS, "labs", 1, 0, 0, LIBRARY_LONG, { LIBRARY_LONG, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_LLABS, "llabs", 1, 0, 0, LIBRARY_LLONG, { LIBRARY_LLONG, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_PRINTF, "printf", 1, 1, 0, LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_FPRINTF, "fprintf", 2, 1, 0, LIBRARY_INT, { LIBRARY_FPRINTF_FILE, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_SPRINTF, "sprintf", 2, 1, 0, LIBRARY_INT, { LIBRARY_CHAR_POINTER, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_SNPRINTF, "snprintf", 3, 1, 0, LIBRARY_INT, { LIBRARY_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE } },
+	{ FE_BUILTIN_VSNPRINTF, "vsnprintf", 4, 0, 0, LIBRARY_INT, { LIBRARY_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_CONST_CHAR_POINTER, LIBRARY_VA_LIST } },
+	{ FE_BUILTIN_PUTS, "puts", 1, 0, 0, LIBRARY_INT, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_PUTCHAR, "putchar", 1, 0, 0, LIBRARY_INT, { LIBRARY_INT, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRDUP, "strdup", 1, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_NONE, LIBRARY_NONE, LIBRARY_NONE } },
+	{ FE_BUILTIN_STRNDUP, "strndup", 2, 0, 0, LIBRARY_CHAR_POINTER, { LIBRARY_CONST_CHAR_POINTER, LIBRARY_SIZE, LIBRARY_NONE, LIBRARY_NONE } }
 };
 
 /*
@@ -763,9 +891,24 @@ static void report_ignored_place(struct fe_ctx *ctx, const struct zc_loc *loc, c
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
 static struct fe_expr *convert_integer_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
 static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, enum fe_type_kind kind);
+static const struct fe_type *fixed_unsigned_type(struct fe_ctx *ctx, unsigned width);
+static enum fe_int_const_type fixed_unsigned_const_type(const struct fe_ctx *ctx, unsigned width);
+static struct fe_expr *builtin_rotate(struct fe_ctx *ctx, struct fe_expr *call, unsigned width, int is_left);
+static int rotate_fold(struct fe_ctx *ctx, const struct fe_expr *call, unsigned width, int is_left, uint64_t *folded);
+static int irgen_rotate(struct fe_irgen *gen, const struct fe_expr *call, unsigned width, int is_left, struct fe_value *value);
+static struct fe_expr *builtin_bitreverse(struct fe_ctx *ctx, struct fe_expr *call, unsigned width);
+static int bitreverse_fold(struct fe_ctx *ctx, const struct fe_expr *call, unsigned width, uint64_t *folded);
+static int irgen_bitreverse(struct fe_irgen *gen, const struct fe_expr *call, unsigned width, struct fe_value *value);
 static struct fe_expr *builtin_bits(struct fe_ctx *ctx, struct fe_expr *call);
 static int bits_fold(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
+static struct fe_expr *builtin_clrsb(struct fe_ctx *ctx, struct fe_expr *call);
+static int clrsb_fold(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
+static int irgen_clrsb(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static struct ir_operand bits_leading(struct fe_irgen *gen, enum ir_type type, struct ir_operand x);
+static struct ir_operand bswap_operand(struct fe_irgen *gen, enum ir_type ir_type, struct ir_operand operand, unsigned bytes);
 static struct fe_expr *builtin_library(struct fe_ctx *ctx, struct fe_expr *call);
+static int library_fold_abs(struct fe_ctx *ctx, struct fe_expr *call);
+static const struct fe_type *library_fprintf_file_type(struct fe_ctx *ctx);
 static const struct library_entry *library_find(enum fe_builtin builtin);
 static const struct fe_type *library_type(struct fe_ctx *ctx, enum library_kind kind);
 static enum ir_ext library_ext(struct fe_ctx *ctx, const struct fe_type *type);
@@ -788,6 +931,15 @@ static int irgen_classify(struct fe_irgen *gen, const struct fe_expr *call, stru
 static void parse_nan_payload(const struct fe_string *string, uint64_t *high, uint64_t *low);
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int nan_kind);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_alloca_with_align(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_alloca_with_align(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static struct fe_expr *builtin_launder(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_ia32_pause(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_flt_rounds(struct fe_ctx *ctx, struct fe_expr *call);
+static int irgen_debugtrap(struct fe_irgen *gen, struct fe_value *value);
+static int irgen_ia32_pause(struct fe_irgen *gen, struct fe_value *value);
+static int irgen_flt_rounds(struct fe_irgen *gen, struct fe_value *value);
+static void emit_basic_volatile_asm(struct fe_irgen *gen, const char *text);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_constant_p(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_frame_address(struct fe_ctx *ctx, struct fe_expr *call);
@@ -795,9 +947,13 @@ static struct fe_expr *builtin_unwind_init(struct fe_ctx *ctx, struct fe_expr *c
 static struct fe_expr *builtin_clear_cache(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_clear_cache(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct fe_expr *builtin_overflow(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_typed_overflow(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_overflow_p(struct fe_ctx *ctx, struct fe_expr *call);
+static int overflow_fold_p(struct fe_ctx *ctx, const struct fe_expr *call, uint64_t *folded);
 static int irgen_frame_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_return_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_overflow(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_overflow_core(struct fe_irgen *gen, const struct fe_expr *call, const struct fe_type *target, unsigned bits, int store, struct fe_value *value);
 static struct ir_operand overflow_cut(struct fe_irgen *gen, struct ir_operand operand, enum ir_type type);
 static struct ir_operand overflow_widen(struct fe_irgen *gen, struct fe_value *operand, int is_signed);
 static struct ir_operand overflow_binary(struct fe_irgen *gen, enum ir_op op, struct ir_operand left, struct ir_operand right);
@@ -1532,15 +1688,26 @@ fe_builtin_sema(
 	}
 
 	/* Refuses a call with the wrong number of arguments. */
-	optional = builtin_optional_arguments(call->builtin);
-	if (call->arg_count < entry->argument_count || call->arg_count > entry->argument_count + optional) {
-		if (optional == 0)
-			zc_error(ctx->diag, &call->loc, "'%s' takes %u argument(s), not %u", entry->name, entry->argument_count, call->arg_count);
-		else
-			zc_error(ctx->diag, &call->loc, "'%s' takes %u to %u argument(s), not %u", entry->name, entry->argument_count, entry->argument_count + optional, call->arg_count);
+	if (call->builtin == FE_BUILTIN_PRINTF ||
+	    call->builtin == FE_BUILTIN_FPRINTF ||
+	    call->builtin == FE_BUILTIN_SPRINTF ||
+	    call->builtin == FE_BUILTIN_SNPRINTF) {
+		if (call->arg_count < entry->argument_count) {
+			zc_error(ctx->diag, &call->loc, "'%s' takes at least %u argument(s), not %u", entry->name, entry->argument_count, call->arg_count);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	} else {
+		optional = builtin_optional_arguments(call->builtin);
+		if (call->arg_count < entry->argument_count || call->arg_count > entry->argument_count + optional) {
+			if (optional == 0)
+				zc_error(ctx->diag, &call->loc, "'%s' takes %u argument(s), not %u", entry->name, entry->argument_count, call->arg_count);
+			else
+				zc_error(ctx->diag, &call->loc, "'%s' takes %u to %u argument(s), not %u", entry->name, entry->argument_count, entry->argument_count + optional, call->arg_count);
 
-		node = fe_sema_error(ctx, &call->loc);
-		return node;
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
 	}
 
 	/* Chooses the typing by the builtin. */
@@ -1560,6 +1727,54 @@ fe_builtin_sema(
 		else
 			node = builtin_bswap(ctx, call, FE_TY_ULLONG);
 
+		break;
+
+	case FE_BUILTIN_ROTATELEFT8:
+		node = builtin_rotate(ctx, call, 8, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT16:
+		node = builtin_rotate(ctx, call, 16, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT32:
+		node = builtin_rotate(ctx, call, 32, 1);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT64:
+		node = builtin_rotate(ctx, call, 64, 1);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT8:
+		node = builtin_rotate(ctx, call, 8, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT16:
+		node = builtin_rotate(ctx, call, 16, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT32:
+		node = builtin_rotate(ctx, call, 32, 0);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT64:
+		node = builtin_rotate(ctx, call, 64, 0);
+		break;
+
+	case FE_BUILTIN_BITREVERSE8:
+		node = builtin_bitreverse(ctx, call, 8);
+		break;
+
+	case FE_BUILTIN_BITREVERSE16:
+		node = builtin_bitreverse(ctx, call, 16);
+		break;
+
+	case FE_BUILTIN_BITREVERSE32:
+		node = builtin_bitreverse(ctx, call, 32);
+		break;
+
+	case FE_BUILTIN_BITREVERSE64:
+		node = builtin_bitreverse(ctx, call, 64);
 		break;
 
 	case FE_BUILTIN_INFF:
@@ -1605,6 +1820,14 @@ fe_builtin_sema(
 		node = builtin_alloca(ctx, call);
 		break;
 
+	case FE_BUILTIN_ALLOCA_WITH_ALIGN:
+		node = builtin_alloca_with_align(ctx, call);
+		break;
+
+	case FE_BUILTIN_LAUNDER:
+		node = builtin_launder(ctx, call);
+		break;
+
 	case FE_BUILTIN_COMPLEX:
 		node = builtin_complex(ctx, call);
 		break;
@@ -1615,7 +1838,16 @@ fe_builtin_sema(
 
 	case FE_BUILTIN_UNREACHABLE:
 	case FE_BUILTIN_TRAP:
+	case FE_BUILTIN_DEBUGTRAP:
 		node = builtin_unreachable(ctx, call);
+		break;
+
+	case FE_BUILTIN_IA32_PAUSE:
+		node = builtin_ia32_pause(ctx, call);
+		break;
+
+	case FE_BUILTIN_FLT_ROUNDS:
+		node = builtin_flt_rounds(ctx, call);
 		break;
 
 	case FE_BUILTIN_EXPECT_PROBABILITY:
@@ -1666,6 +1898,16 @@ fe_builtin_sema(
 		node = builtin_overflow(ctx, call);
 		break;
 
+	case FE_BUILTIN_TYPED_OVERFLOW:
+		node = builtin_typed_overflow(ctx, call);
+		break;
+
+	case FE_BUILTIN_ADD_OVERFLOW_P:
+	case FE_BUILTIN_SUB_OVERFLOW_P:
+	case FE_BUILTIN_MUL_OVERFLOW_P:
+		node = builtin_overflow_p(ctx, call);
+		break;
+
 	case FE_BUILTIN_CLZ:
 	case FE_BUILTIN_CLZL:
 	case FE_BUILTIN_CLZLL:
@@ -1682,6 +1924,12 @@ fe_builtin_sema(
 	case FE_BUILTIN_FFSL:
 	case FE_BUILTIN_FFSLL:
 		node = builtin_bits(ctx, call);
+		break;
+
+	case FE_BUILTIN_CLRSB:
+	case FE_BUILTIN_CLRSBL:
+	case FE_BUILTIN_CLRSBLL:
+		node = builtin_clrsb(ctx, call);
 		break;
 
 	case FE_BUILTIN_MEMCPY:
@@ -1702,6 +1950,25 @@ fe_builtin_sema(
 	case FE_BUILTIN_STRSPN:
 	case FE_BUILTIN_STRCSPN:
 	case FE_BUILTIN_STRPBRK:
+	case FE_BUILTIN_MALLOC:
+	case FE_BUILTIN_CALLOC:
+	case FE_BUILTIN_REALLOC:
+	case FE_BUILTIN_FREE:
+	case FE_BUILTIN_ABORT:
+	case FE_BUILTIN_EXIT:
+	case FE_BUILTIN__EXIT:
+	case FE_BUILTIN_ABS:
+	case FE_BUILTIN_LABS:
+	case FE_BUILTIN_LLABS:
+	case FE_BUILTIN_PRINTF:
+	case FE_BUILTIN_FPRINTF:
+	case FE_BUILTIN_SPRINTF:
+	case FE_BUILTIN_SNPRINTF:
+	case FE_BUILTIN_VSNPRINTF:
+	case FE_BUILTIN_PUTS:
+	case FE_BUILTIN_PUTCHAR:
+	case FE_BUILTIN_STRDUP:
+	case FE_BUILTIN_STRNDUP:
 		node = builtin_library(ctx, call);
 		break;
 
@@ -1811,6 +2078,54 @@ fe_builtin_irgen(
 		status = irgen_bswap(gen, call, 8, value);
 		break;
 
+	case FE_BUILTIN_ROTATELEFT8:
+		status = irgen_rotate(gen, call, 8, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT16:
+		status = irgen_rotate(gen, call, 16, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT32:
+		status = irgen_rotate(gen, call, 32, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATELEFT64:
+		status = irgen_rotate(gen, call, 64, 1, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT8:
+		status = irgen_rotate(gen, call, 8, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT16:
+		status = irgen_rotate(gen, call, 16, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT32:
+		status = irgen_rotate(gen, call, 32, 0, value);
+		break;
+
+	case FE_BUILTIN_ROTATERIGHT64:
+		status = irgen_rotate(gen, call, 64, 0, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE8:
+		status = irgen_bitreverse(gen, call, 8, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE16:
+		status = irgen_bitreverse(gen, call, 16, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE32:
+		status = irgen_bitreverse(gen, call, 32, value);
+		break;
+
+	case FE_BUILTIN_BITREVERSE64:
+		status = irgen_bitreverse(gen, call, 64, value);
+		break;
+
 	case FE_BUILTIN_ALLOCA:
 		/* The size is a register or a constant; the memory lives to the end of the function. */
 		status = fe_irgen_rvalue(gen, call->args[0], &argument);
@@ -1828,6 +2143,14 @@ fe_builtin_irgen(
 		value->type = ir_pointer_type(gen->module);
 		value->operand = ir_opd_vreg(result);
 		status = 0;
+		break;
+
+	case FE_BUILTIN_ALLOCA_WITH_ALIGN:
+		status = irgen_alloca_with_align(gen, call, value);
+		break;
+
+	case FE_BUILTIN_LAUNDER:
+		status = fe_irgen_rvalue(gen, call->args[0], value);
 		break;
 
 	case FE_BUILTIN_EXPECT:
@@ -1909,6 +2232,9 @@ fe_builtin_irgen(
 	case FE_BUILTIN_ADD_OVERFLOW:
 	case FE_BUILTIN_SUB_OVERFLOW:
 	case FE_BUILTIN_MUL_OVERFLOW:
+	case FE_BUILTIN_ADD_OVERFLOW_P:
+	case FE_BUILTIN_SUB_OVERFLOW_P:
+	case FE_BUILTIN_MUL_OVERFLOW_P:
 		/* The result and whether it overflowed are computed on 64-bit numbers. */
 		status = irgen_overflow(gen, call, value);
 		break;
@@ -1932,6 +2258,13 @@ fe_builtin_irgen(
 		status = irgen_bits(gen, call, value);
 		break;
 
+	case FE_BUILTIN_CLRSB:
+	case FE_BUILTIN_CLRSBL:
+	case FE_BUILTIN_CLRSBLL:
+		/* Count leading redundant sign bits via XOR with the sign mask and clz. */
+		status = irgen_clrsb(gen, call, value);
+		break;
+
 	case FE_BUILTIN_MEMCPY:
 	case FE_BUILTIN_MEMMOVE:
 	case FE_BUILTIN_MEMSET:
@@ -1950,6 +2283,25 @@ fe_builtin_irgen(
 	case FE_BUILTIN_STRSPN:
 	case FE_BUILTIN_STRCSPN:
 	case FE_BUILTIN_STRPBRK:
+	case FE_BUILTIN_MALLOC:
+	case FE_BUILTIN_CALLOC:
+	case FE_BUILTIN_REALLOC:
+	case FE_BUILTIN_FREE:
+	case FE_BUILTIN_ABORT:
+	case FE_BUILTIN_EXIT:
+	case FE_BUILTIN__EXIT:
+	case FE_BUILTIN_ABS:
+	case FE_BUILTIN_LABS:
+	case FE_BUILTIN_LLABS:
+	case FE_BUILTIN_PRINTF:
+	case FE_BUILTIN_FPRINTF:
+	case FE_BUILTIN_SPRINTF:
+	case FE_BUILTIN_SNPRINTF:
+	case FE_BUILTIN_VSNPRINTF:
+	case FE_BUILTIN_PUTS:
+	case FE_BUILTIN_PUTCHAR:
+	case FE_BUILTIN_STRDUP:
+	case FE_BUILTIN_STRNDUP:
 		/* The function of the library is called, or a block is copied or filled. */
 		status = irgen_library(gen, call, value);
 		break;
@@ -2004,6 +2356,18 @@ fe_builtin_irgen(
 
 		ir_emit_trap(&gen->builder);
 		status = 0;
+		break;
+
+	case FE_BUILTIN_DEBUGTRAP:
+		status = irgen_debugtrap(gen, value);
+		break;
+
+	case FE_BUILTIN_IA32_PAUSE:
+		status = irgen_ia32_pause(gen, value);
+		break;
+
+	case FE_BUILTIN_FLT_ROUNDS:
+		status = irgen_flt_rounds(gen, value);
 		break;
 
 	case FE_BUILTIN_ATOMIC_LOAD:
@@ -4309,6 +4673,364 @@ builtin_alloca(
 }
 
 /*
+ * Types __builtin_alloca_with_align(size, align_bits): align_bits is an
+ * integer constant power of two from 8 to 32768 bits (1 to 4096 bytes).
+ */
+static struct fe_expr *
+builtin_alloca_with_align(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *converted;
+	struct fe_expr *align_node;
+	struct fe_expr *node;
+	uint64_t bits;
+	int is_integer;
+	int status;
+
+	/* The size converts to size_t. */
+	converted = convert_integer_argument(ctx, call, 0, ctx->size_type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+
+	/* The alignment is an integer constant power of two from 8 to 32768 bits. */
+	is_integer = fe_type_is_integer(call->args[1]->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &call->args[1]->loc, "the argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	status = fe_const_int(ctx, call->args[1], "the alignment of __builtin_alloca_with_align", &bits);
+	if (status == 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if (bits < 8 || bits > 32768 || (bits & (bits - 1)) != 0) {
+		zc_error(ctx->diag, &call->args[1]->loc, "the alignment of '%s' must be a power of 2 between 8 and 32768 bits", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Stores the byte alignment in args[1] for IR generation. */
+	align_node = fe_expr_new(ctx, FE_E_INT, &call->args[1]->loc);
+	align_node->type = ctx->size_type;
+	align_node->int_type = FE_ICT_ULONG;
+	align_node->int_value = bits / 8;
+	call->args[1] = align_node;
+
+	call->type = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+	call->is_lvalue = 0;
+
+	if (ctx->function != NULL)
+		ctx->function->calls_alloca = 1;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Generates __builtin_alloca_with_align: allocations aligned up to 16 bytes
+ * use ir_emit_alloca directly; larger alignments allocate size + align - 16
+ * and round the returned address up to align.
+ */
+static int
+irgen_alloca_with_align(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand alloc_size;
+	struct ir_operand sum;
+	enum ir_type pointer_type;
+	uint64_t align;
+	uint64_t extra;
+	ir_vreg raw;
+	ir_vreg vreg;
+	ir_vreg result;
+	int status;
+
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	pointer_type = ir_pointer_type(gen->module);
+	align = call->args[1]->int_value;
+
+	/* All targets guarantee 16-byte stack alignment for ir_emit_alloca. */
+	if (align <= 16) {
+		result = ir_emit_alloca(&gen->builder, argument.operand, 16);
+	} else {
+		extra = align - 16;
+		if (argument.operand.kind == IR_OPD_IMM) {
+			alloc_size = ir_opd_imm(argument.operand.u.imm + extra);
+		} else {
+			vreg = ir_emit_binary(&gen->builder, IR_ADD, pointer_type, argument.operand, ir_opd_imm(extra));
+			alloc_size = ir_opd_vreg(vreg);
+		}
+
+		raw = ir_emit_alloca(&gen->builder, alloc_size, 16);
+		vreg = ir_emit_binary(&gen->builder, IR_ADD, pointer_type, ir_opd_vreg(raw), ir_opd_imm(align - 1));
+		sum = ir_opd_vreg(vreg);
+		result = ir_emit_binary(&gen->builder, IR_AND, pointer_type, sum, ir_opd_imm(~(uint64_t)(align - 1)));
+	}
+
+	atomic_set_scalar(value, pointer_type, ir_opd_vreg(result));
+
+	/* Succeeded: the aligned stack pointer. */
+	return 0;
+}
+
+/*
+ * Types __builtin_launder(p): returns p with the exact same pointer type for
+ * any pointer to an object or void, refusing pointers to functions.
+ */
+static struct fe_expr *
+builtin_launder(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+
+	/* Only pointers to objects or void are valid. */
+	if (call->args[0]->type->kind != FE_TY_POINTER || call->args[0]->type->base->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not a pointer to an object", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->type = call->args[0]->type;
+	call->is_lvalue = 0;
+
+	/* Succeeded: the pointer as typed. */
+	return call;
+}
+
+/*
+ * Types __builtin_ia32_pause(): supported only on x86_64 and i386.
+ */
+static struct fe_expr *
+builtin_ia32_pause(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+
+	/* Other targets reject the x86 pause builtin as unsupported. */
+	if (ctx->target->arch != ZC_ARCH_X86_64 && ctx->target->arch != ZC_ARCH_I386) {
+		zc_error(ctx->diag, &call->loc, "unsupported builtin '%s'", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->type = ctx->basic[FE_TY_VOID];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the void pause call. */
+	return call;
+}
+
+/*
+ * Types __builtin_flt_rounds(): returns an int with no arguments.
+ */
+static struct fe_expr *
+builtin_flt_rounds(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	call->type = ctx->basic[FE_TY_INT];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the int call. */
+	return call;
+}
+
+/*
+ * Emits a basic volatile IR_ASM instruction with no operands or clobbers.
+ */
+static void
+emit_basic_volatile_asm(
+	struct fe_irgen *gen,
+	const char *text)
+{
+	struct ir_asm *inline_asm;
+
+	inline_asm = ir_asm_new(gen->module, 0, 0);
+	inline_asm->text = zc_arena_strndup(&gen->module->arena, text, strlen(text));
+	inline_asm->flags = IR_ASM_BASIC;
+	ir_emit_asm(&gen->builder, inline_asm, IR_FLAG_VOLATILE);
+}
+
+/*
+ * Generates __builtin_debugtrap(): non-terminating IR_ASM on targets with
+ * inline asm support, falling back to ir_emit_trap on other targets.
+ */
+static int
+irgen_debugtrap(
+	struct fe_irgen *gen,
+	struct fe_value *value)
+{
+	atomic_open_block(gen);
+
+	/* Emits the target breakpoint instruction without ending the block. */
+	switch (gen->ctx->target->arch) {
+	case ZC_ARCH_X86_64:
+	case ZC_ARCH_I386:
+		emit_basic_volatile_asm(gen, "int3");
+		break;
+
+	case ZC_ARCH_ARM64:
+		emit_basic_volatile_asm(gen, "brk #0xf000");
+		break;
+
+	case ZC_ARCH_RISCV64:
+		emit_basic_volatile_asm(gen, "ebreak");
+		break;
+
+	default:
+		ir_emit_trap(&gen->builder);
+		break;
+	}
+
+	atomic_set_none(value);
+
+	/* Succeeded: the breakpoint instruction. */
+	return 0;
+}
+
+/*
+ * Generates __builtin_ia32_pause(): the x86 pause instruction via IR_ASM.
+ */
+static int
+irgen_ia32_pause(
+	struct fe_irgen *gen,
+	struct fe_value *value)
+{
+	atomic_open_block(gen);
+	emit_basic_volatile_asm(gen, "pause");
+	atomic_set_none(value);
+
+	/* Succeeded: the pause instruction. */
+	return 0;
+}
+
+/*
+ * Generates __builtin_flt_rounds(): reads MXCSR on x86_64, FPCR on arm64
+ * and frm on riscv64, returning 1 for soft float or any other target.
+ */
+static int
+irgen_flt_rounds(
+	struct fe_irgen *gen,
+	struct fe_value *value)
+{
+	struct ir_asm *inline_asm;
+	struct ir_operand addr;
+	struct ir_operand table;
+	struct ir_operand shift;
+	struct ir_operand shifted;
+	struct ir_operand res;
+	struct ir_operand rmode;
+	struct ir_operand plus1;
+	struct ir_operand masked;
+	struct ir_operand frm32;
+	struct ir_operand bad;
+	struct ir_operand mask;
+	struct ir_operand mapped;
+	enum zc_arch arch;
+	uint32_t slot;
+	ir_vreg addr_vreg;
+	ir_vreg reg_val;
+	ir_vreg vreg;
+	const char *text;
+
+	atomic_open_block(gen);
+	arch = gen->ctx->target->arch;
+
+	/* Soft float and targets without an FPU reader default to round-to-nearest (1). */
+	if ((gen->module->features & (ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY)) != 0 ||
+	    (arch != ZC_ARCH_X86_64 && arch != ZC_ARCH_ARM64 && arch != ZC_ARCH_RISCV64)) {
+		atomic_set_scalar(value, IR_I32, ir_opd_imm(1));
+		return 0;
+	}
+
+	if (arch == ZC_ARCH_X86_64) {
+		/* MXCSR[14:13]: 0=nearest(1), 1=-inf(3), 2=+inf(2), 3=zero(0), packed as 0x2d. */
+		slot = ir_slot_new(gen->func, 4, 4, NULL);
+		ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
+		addr_vreg = ir_emit_slotaddr(&gen->builder, slot);
+		addr = ir_opd_vreg(addr_vreg);
+
+		text = "stmxcsr %0";
+		inline_asm = ir_asm_new(gen->module, 1, 0);
+		inline_asm->text = zc_arena_strndup(&gen->module->arena, text, strlen(text));
+		inline_asm->output_count = 1;
+		inline_asm->operands[0].letter = 'm';
+		inline_asm->operands[0].flags = IR_ASM_OPD_OUT;
+		inline_asm->operands[0].type = IR_VOID;
+		inline_asm->operands[0].value = addr;
+		ir_emit_asm(&gen->builder, inline_asm, IR_FLAG_VOLATILE);
+
+		reg_val = ir_emit_load(&gen->builder, IR_I32, addr, 0, 4, 0);
+		shift = bits_binary(gen, IR_LSHR, IR_I32, ir_opd_vreg(reg_val), ir_opd_imm(12));
+		shift = bits_binary(gen, IR_AND, IR_I32, shift, ir_opd_imm(6));
+		vreg = ir_emit_copy(&gen->builder, IR_I32, ir_opd_imm(0x2d));
+		table = ir_opd_vreg(vreg);
+		shifted = bits_binary(gen, IR_LSHR, IR_I32, table, shift);
+		res = bits_binary(gen, IR_AND, IR_I32, shifted, ir_opd_imm(3));
+		atomic_set_scalar(value, IR_I32, res);
+		return 0;
+	}
+
+	/* arm64 and riscv64 read their 64-bit system/CSR register into a general register output. */
+	slot = ir_slot_new(gen->func, 8, 8, NULL);
+	ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
+	addr_vreg = ir_emit_slotaddr(&gen->builder, slot);
+	addr = ir_opd_vreg(addr_vreg);
+
+	text = (arch == ZC_ARCH_ARM64) ? "mrs %0, fpcr" : "csrr %0, frm";
+	inline_asm = ir_asm_new(gen->module, 1, 0);
+	inline_asm->text = zc_arena_strndup(&gen->module->arena, text, strlen(text));
+	inline_asm->output_count = 1;
+	inline_asm->operands[0].letter = 'r';
+	inline_asm->operands[0].flags = IR_ASM_OPD_OUT;
+	inline_asm->operands[0].type = IR_I64;
+	inline_asm->operands[0].value = addr;
+	ir_emit_asm(&gen->builder, inline_asm, IR_FLAG_VOLATILE);
+
+	reg_val = ir_emit_load(&gen->builder, IR_I64, addr, 0, 8, 0);
+	if (arch == ZC_ARCH_ARM64) {
+		/* FPCR[23:22]: 0=nearest(1), 1=+inf(2), 2=-inf(3), 3=zero(0) -> (rmode + 1) & 3. */
+		rmode = bits_binary(gen, IR_LSHR, IR_I64, ir_opd_vreg(reg_val), ir_opd_imm(22));
+		plus1 = bits_binary(gen, IR_ADD, IR_I64, rmode, ir_opd_imm(1));
+		masked = bits_binary(gen, IR_AND, IR_I64, plus1, ir_opd_imm(3));
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I32, IR_I64, masked);
+		res = ir_opd_vreg(vreg);
+	} else {
+		/* frm[2:0]: 0=nearest(1), 1=zero(0), 2=-inf(3), 3=+inf(2); >3 -> -1. */
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I32, IR_I64, ir_opd_vreg(reg_val));
+		frm32 = bits_binary(gen, IR_AND, IR_I32, ir_opd_vreg(vreg), ir_opd_imm(7));
+		vreg = ir_emit_compare(&gen->builder, IR_ICMP, IR_UGT, IR_I32, frm32, ir_opd_imm(3));
+		bad = ir_opd_vreg(vreg);
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, IR_I32, bad);
+		mask = ir_opd_vreg(vreg);
+		mapped = bits_binary(gen, IR_XOR, IR_I32, frm32, ir_opd_imm(1));
+		res = bits_binary(gen, IR_OR, IR_I32, mapped, mask);
+	}
+
+	atomic_set_scalar(value, IR_I32, res);
+
+	/* Succeeded: the rounding mode. */
+	return 0;
+}
+
+/*
  * Types __builtin_expect(e, c): both arguments are converted to long and the value is e.
  */
 static struct fe_expr *
@@ -4926,6 +5648,296 @@ builtin_overflow(
 }
 
 /*
+ * Types the eighteen typed overflow builtins: both numeric arguments convert
+ * to the named type by the rules of assignment, and the third points to that
+ * type (without const) so the generic checker and generator finish the rest.
+ */
+static struct fe_expr *
+builtin_typed_overflow(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct typed_overflow_entry *entry;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	const struct fe_type *expected;
+	const struct fe_type *pointee;
+	size_t count;
+	size_t index;
+	int different;
+	int failed;
+	int compatible;
+
+	/* Finds the generic operation and the integer type for the spelling. */
+	entry = NULL;
+	count = sizeof(typed_overflow_table) / sizeof(typed_overflow_table[0]);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		different = strcmp(call->name, typed_overflow_table[index].name);
+		if (different == 0) {
+			entry = &typed_overflow_table[index];
+			break;
+		}
+	}
+
+	if (entry == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Converts the two value arguments to the fixed type by the assignment rules. */
+	expected = ctx->basic[entry->type_kind];
+	failed = 0;
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		converted = fe_sema_assign_convert(ctx, call->args[index], expected, "argument");
+		if (is_failed_operand(ctx, converted) != 0)
+			failed = 1;
+
+		call->args[index] = converted;
+	}
+
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The third argument must point to a non-const object of the exact integer type. */
+	if (call->args[2]->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	pointee = call->args[2]->type->base;
+	if ((pointee->quals & FE_QUAL_CONST) != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' points to a const object", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	compatible = 0;
+	if (pointee->kind != FE_TY_ENUM)
+		compatible = fe_type_compatible_unqualified(pointee, expected);
+
+	if (compatible == 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' has an incompatible pointer type", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Hands off to the generic overflow typing; IR generation stays shared. */
+	call->builtin = entry->operation;
+	node = builtin_overflow(ctx, call);
+
+	/* Succeeded: the typed generic overflow call. */
+	return node;
+}
+
+/*
+ * Types __builtin_{add,sub,mul}_overflow_p(a, b, c): c is an integer or
+ * bit-field whose value is not evaluated, and constant a and b fold to a
+ * _Bool constant expression.
+ */
+static struct fe_expr *
+builtin_overflow_p(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	const struct fe_type *target;
+	uint64_t folded;
+	unsigned index;
+	int is_integer;
+	int is_int128;
+	int is_folded;
+
+	/* The first two operands are integers that fit 64 bits. */
+	for (index = 0;
+	     index < 2;
+	     index++) {
+		is_int128 = fe_type_is_int128(call->args[index]->type);
+		if (is_int128 != 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "'%s' does not support 128-bit integers", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		is_integer = fe_type_is_integer(call->args[index]->type);
+		if (is_integer == 0 || call->args[index]->type->kind == FE_TY_BITINT || call->args[index]->type->kind == FE_TY_UBITINT) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The third argument supplies only the target integer type or bit-field width. */
+	target = call->args[2]->type->unqualified;
+	is_int128 = fe_type_is_int128(target);
+	if (is_int128 != 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "'%s' does not support 128-bit integers", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	is_integer = fe_type_is_integer(target);
+	if (is_integer == 0 || target->kind == FE_TY_BOOL || target->kind == FE_TY_ENUM || target->kind == FE_TY_BITINT || target->kind == FE_TY_UBITINT) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The answer is a _Bool and not an lvalue. */
+	call->type = ctx->basic[FE_TY_BOOL];
+	call->is_lvalue = 0;
+
+	/* Constant operands fold to an integral constant expression; c is not evaluated. */
+	is_folded = overflow_fold_p(ctx, call, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = FE_ICT_BOOL;
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded _Bool constant. */
+	return call;
+}
+
+/*
+ * Folds __builtin_{add,sub,mul}_overflow_p when its two operand arguments are
+ * integer constants: 1 with *folded holding 0 or 1, else 0.
+ */
+static int
+overflow_fold_p(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	uint64_t *folded)
+{
+	struct fe_const first_const;
+	struct fe_const second_const;
+	const struct fe_type *target;
+	uint64_t val_a;
+	uint64_t val_b;
+	uint64_t mag_a;
+	uint64_t mag_b;
+	uint64_t mag;
+	uint64_t positive_limit;
+	uint64_t limit;
+	uint64_t unsigned_max;
+	unsigned neg_a;
+	unsigned neg_b;
+	unsigned neg;
+	unsigned carry;
+	unsigned bits;
+	int a_signed;
+	int b_signed;
+	int target_signed;
+	int is_constant;
+	int status;
+
+	/* Only constant operands fold; c is never evaluated. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	is_constant = fe_const_probe(ctx, call->args[1]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &first_const);
+	if (status != 1 || first_const.kind != FE_CONST_INT)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[1], FE_CONST_INTEGRAL, &second_const);
+	if (status != 1 || second_const.kind != FE_CONST_INT)
+		return 0;
+
+	/* Splits each 64-bit operand into sign and unsigned magnitude without UB. */
+	a_signed = fe_type_is_signed(ctx, call->args[0]->type);
+	b_signed = fe_type_is_signed(ctx, call->args[1]->type);
+	val_a = first_const.bits;
+	val_b = second_const.bits;
+	neg_a = 0;
+	mag_a = val_a;
+	if (a_signed != 0 && (val_a >> 63) != 0) {
+		neg_a = 1;
+		mag_a = (uint64_t)0 - val_a;
+	}
+
+	neg_b = 0;
+	mag_b = val_b;
+	if (b_signed != 0 && (val_b >> 63) != 0) {
+		neg_b = 1;
+		mag_b = (uint64_t)0 - val_b;
+	}
+
+	/* Computes the exact sign, magnitude and 64-bit carry of the operation. */
+	carry = 0;
+	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW_P) {
+		neg = neg_a ^ neg_b;
+		mag = mag_a * mag_b;
+		if (mag_a != 0 && mag_b > (~(uint64_t)0) / mag_a)
+			carry = 1;
+	} else {
+		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW_P)
+			neg_b ^= 1U;
+
+		if (neg_a == neg_b) {
+			neg = neg_a;
+			mag = mag_a + mag_b;
+			if (mag < mag_a)
+				carry = 1;
+		} else if (mag_a >= mag_b) {
+			neg = neg_a;
+			mag = mag_a - mag_b;
+		} else {
+			neg = neg_b;
+			mag = mag_b - mag_a;
+		}
+	}
+
+	/* Finds the bit width and signedness of the target type or bit-field. */
+	target = call->args[2]->type->unqualified;
+	target_signed = fe_type_is_signed(ctx, target);
+	if (call->args[2]->is_bitfield != 0 && call->args[2]->member != NULL)
+		bits = call->args[2]->member->bit_width;
+	else
+		bits = (unsigned)(fe_type_size(ctx, target, &call->loc) * 8);
+
+	/* Checks whether the mathematical result fits in that range. */
+	*folded = 0;
+	if (carry != 0) {
+		*folded = 1;
+		return 1;
+	}
+
+	if (target_signed != 0) {
+		if (bits == 64)
+			positive_limit = ((uint64_t)1 << 63) - 1;
+		else
+			positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+
+		limit = positive_limit + neg;
+		if (mag > limit)
+			*folded = 1;
+	} else {
+		unsigned_max = ~(uint64_t)0;
+		if (bits < 64)
+			unsigned_max = ((uint64_t)1 << bits) - 1;
+
+		if (mag > unsigned_max || (neg != 0 && mag != 0))
+			*folded = 1;
+	}
+
+	/* Succeeded: whether the operation overflows. */
+	return 1;
+}
+
+/*
  * Generates __builtin_frame_address(0): the frame pointer of the function.
  */
 static int
@@ -5325,6 +6337,50 @@ irgen_overflow(
 	const struct fe_expr *call,
 	struct fe_value *value)
 {
+	const struct fe_type *target;
+	uint64_t size;
+	unsigned bits;
+	int store;
+	int status;
+
+	/* The pointer forms evaluate the destination and store the cut result; the _p forms inspect only the target's range. */
+	if (call->builtin == FE_BUILTIN_ADD_OVERFLOW ||
+	    call->builtin == FE_BUILTIN_SUB_OVERFLOW ||
+	    call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
+		store = 1;
+		target = call->args[2]->type->base->unqualified;
+		size = fe_type_size(gen->ctx, target, &call->loc);
+		bits = (unsigned)(size * 8);
+	} else {
+		store = 0;
+		target = call->args[2]->type->unqualified;
+		if (call->args[2]->is_bitfield != 0 && call->args[2]->member != NULL) {
+			bits = call->args[2]->member->bit_width;
+		} else {
+			size = fe_type_size(gen->ctx, target, &call->loc);
+			bits = (unsigned)(size * 8);
+		}
+	}
+
+	status = irgen_overflow_core(gen, call, target, bits, store, value);
+
+	/* Succeeded or failed in generating the overflow check. */
+	return status;
+}
+
+/*
+ * Emits the 64-bit arithmetic and range check for target of width bits,
+ * storing the cut result through the third argument when store is nonzero.
+ */
+static int
+irgen_overflow_core(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	const struct fe_type *target,
+	unsigned bits,
+	int store,
+	struct fe_value *value)
+{
 	struct fe_value first;
 	struct fe_value second;
 	struct fe_value pointer;
@@ -5351,22 +6407,24 @@ irgen_overflow(
 	struct ir_operand quotient;
 	struct ir_operand unsigned_max;
 	struct ir_operand overflowed;
-	const struct fe_type *target;
 	enum ir_type target_type;
-	uint64_t size;
 	uint64_t size_a;
 	uint64_t size_b;
 	uint64_t positive_limit;
-	unsigned bits;
 	unsigned align;
 	unsigned store_flags;
 	int a_signed;
 	int b_signed;
 	int target_signed;
+	int is_sub;
+	int is_mul;
 	struct ir_operand flag;
 	int status;
 
-	/* The two numbers, then the place the result goes to. */
+	is_sub = (call->builtin == FE_BUILTIN_SUB_OVERFLOW || call->builtin == FE_BUILTIN_SUB_OVERFLOW_P);
+	is_mul = (call->builtin == FE_BUILTIN_MUL_OVERFLOW || call->builtin == FE_BUILTIN_MUL_OVERFLOW_P);
+
+	/* The two numbers, then the place the result goes to when storing. */
 	status = fe_irgen_rvalue(gen, call->args[0], &first);
 	if (status != 0)
 		return -1;
@@ -5375,15 +6433,15 @@ irgen_overflow(
 	if (status != 0)
 		return -1;
 
-	status = fe_irgen_rvalue(gen, call->args[2], &pointer);
-	if (status != 0)
-		return -1;
+	memset(&pointer, 0, sizeof(pointer));
+	if (store != 0) {
+		status = fe_irgen_rvalue(gen, call->args[2], &pointer);
+		if (status != 0)
+			return -1;
+	}
 
 	atomic_open_block(gen);
-	target = call->args[2]->type->base->unqualified;
 	target_type = fe_type_ir(gen->ctx, target);
-	size = fe_type_size(gen->ctx, target, &call->loc);
-	bits = (unsigned)(size * 8);
 	align = fe_type_align(gen->ctx, target);
 	a_signed = fe_type_is_signed(gen->ctx, call->args[0]->type);
 	b_signed = fe_type_is_signed(gen->ctx, call->args[1]->type);
@@ -5392,18 +6450,21 @@ irgen_overflow(
 	b = overflow_widen(gen, &second, b_signed);
 
 	/* The 64-bit result that is stored after it is cut to the type. */
-	if (call->builtin == FE_BUILTIN_ADD_OVERFLOW)
-		wrapped = overflow_binary(gen, IR_ADD, a, b);
-	else if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
-		wrapped = overflow_binary(gen, IR_SUB, a, b);
-	else
-		wrapped = overflow_binary(gen, IR_MUL, a, b);
+	wrapped = ir_opd_imm(0);
+	if (store != 0) {
+		if (is_mul != 0)
+			wrapped = overflow_binary(gen, IR_MUL, a, b);
+		else if (is_sub != 0)
+			wrapped = overflow_binary(gen, IR_SUB, a, b);
+		else
+			wrapped = overflow_binary(gen, IR_ADD, a, b);
+	}
 
 	/* The sign and the size of each number; the second of a subtraction is negated. */
 	overflow_split(gen, a, a_signed, &negative_a, &magnitude_a);
 	overflow_split(gen, b, b_signed, &negative_b, &magnitude_b);
 	carry = ir_opd_imm(0);
-	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
+	if (is_mul != 0) {
 		/* The sign is the difference of the signs; the size is the product. */
 		negative = overflow_binary(gen, IR_XOR, negative_a, negative_b);
 		magnitude = overflow_binary(gen, IR_MUL, magnitude_a, magnitude_b);
@@ -5422,7 +6483,7 @@ irgen_overflow(
 			carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
 		}
 	} else {
-		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
+		if (is_sub != 0)
 			negative_b = overflow_binary(gen, IR_XOR, negative_b, ir_opd_imm(1));
 
 		/* Equal signs add the sizes, and a carry out of 64 bits is an overflow. */
@@ -5445,7 +6506,11 @@ irgen_overflow(
 
 	/* The range of the type: a signed one reaches 2^(N-1) below zero and 2^(N-1)-1 above, an unsigned one 2^N-1 above and nothing below. */
 	if (target_signed != 0) {
-		positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+		if (bits == 64)
+			positive_limit = ((uint64_t)1 << 63) - 1;
+		else
+			positive_limit = ((uint64_t)1 << (bits - 1)) - 1;
+
 		limit = overflow_binary(gen, IR_ADD, ir_opd_imm(positive_limit), negative);
 		fits = overflow_compare(gen, IR_ULE, magnitude, limit);
 	} else {
@@ -5464,13 +6529,15 @@ irgen_overflow(
 	overflowed = overflow_binary(gen, IR_XOR, fits, ir_opd_imm(1));
 	overflowed = overflow_binary(gen, IR_OR, overflowed, carry);
 
-	/* The cut result is stored, whatever the answer is; a store to a volatile object is kept as it is. */
-	store_flags = 0;
-	if ((call->args[2]->type->base->quals & FE_QUAL_VOLATILE) != 0)
-		store_flags = IR_FLAG_VOLATILE;
+	/* The cut result is stored when requested; a store to a volatile object is kept as it is. */
+	if (store != 0) {
+		store_flags = 0;
+		if ((call->args[2]->type->base->quals & FE_QUAL_VOLATILE) != 0)
+			store_flags = IR_FLAG_VOLATILE;
 
-	wrapped = overflow_cut(gen, wrapped, target_type);
-	ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, store_flags);
+		wrapped = overflow_cut(gen, wrapped, target_type);
+		ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, store_flags);
+	}
 
 	/* The answer is a _Bool: one byte holding 0 or 1. */
 	flag = overflow_cut(gen, overflowed, IR_I8);
@@ -5612,44 +6679,28 @@ irgen_complex(
 }
 
 /*
- * Generates a byte swap of bytes bytes: each byte is taken out of its place
- * with a shift and a mask, moved to the mirrored place and merged.
+ * Swaps the low bytes bytes of operand in ir_type and returns the merged result.
  */
-static int
-irgen_bswap(
+static struct ir_operand
+bswap_operand(
 	struct fe_irgen *gen,
-	const struct fe_expr *call,
-	unsigned bytes,
-	struct fe_value *value)
+	enum ir_type ir_type,
+	struct ir_operand operand,
+	unsigned bytes)
 {
-	struct fe_value argument;
-	struct ir_block *block;
 	struct ir_operand part;
 	struct ir_operand merged;
-	enum ir_type ir_type;
 	ir_vreg vreg;
 	unsigned index;
 	unsigned target;
-	int status;
 
-	/* The argument was converted to the unsigned type of the swap. */
-	status = fe_irgen_rvalue(gen, call->args[0], &argument);
-	if (status != 0)
-		return -1;
-
-	if (gen->builder.block == NULL) {
-		block = ir_block_new(gen->func);
-		ir_builder_set_block(&gen->builder, block);
-	}
-
-	ir_type = fe_type_ir(gen->ctx, call->type);
 	merged = ir_opd_imm(0);
 
 	/* Each byte goes to the mirrored place. */
 	for (index = 0;
 	     index < bytes;
 	     index++) {
-		part = argument.operand;
+		part = operand;
 		if (index != 0) {
 			vreg = ir_emit_binary(&gen->builder, IR_LSHR, ir_type, part, ir_opd_imm(8 * index));
 			part = ir_opd_vreg(vreg);
@@ -5672,12 +6723,466 @@ irgen_bswap(
 		}
 	}
 
+	/* Succeeded: the byte-swapped value. */
+	return merged;
+}
+
+/*
+ * Generates a byte swap of bytes bytes: each byte is taken out of its place
+ * with a shift and a mask, moved to the mirrored place and merged.
+ */
+static int
+irgen_bswap(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned bytes,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_block *block;
+	struct ir_operand merged;
+	enum ir_type ir_type;
+	int status;
+
+	/* The argument was converted to the unsigned type of the swap. */
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+
+	ir_type = fe_type_ir(gen->ctx, call->type);
+	merged = bswap_operand(gen, ir_type, argument.operand, bytes);
+
 	memset(value, 0, sizeof(*value));
 	value->kind = FE_VALUE_SCALAR;
 	value->type = ir_type;
 	value->operand = merged;
 
 	/* Succeeded: the swapped value. */
+	return 0;
+}
+
+/*
+ * Returns the unsigned integer type of width 8, 16, 32 or 64 bits.
+ */
+static const struct fe_type *
+fixed_unsigned_type(
+	struct fe_ctx *ctx,
+	unsigned width)
+{
+	/* Chooses the fixed-width unsigned type for the target's integer sizes. */
+	if (width == 8)
+		return ctx->basic[FE_TY_UCHAR];
+
+	if (width == 16)
+		return ctx->basic[FE_TY_USHORT];
+
+	if (width == 32)
+		return ctx->basic[FE_TY_UINT];
+
+	if (ctx->target->size[ZC_CT_LONG] == 8)
+		return ctx->basic[FE_TY_ULONG];
+
+	return ctx->basic[FE_TY_ULLONG];
+}
+
+/*
+ * Returns the constant-node suffix kind matching fixed_unsigned_type(width).
+ */
+static enum fe_int_const_type
+fixed_unsigned_const_type(
+	const struct fe_ctx *ctx,
+	unsigned width)
+{
+	if (width == 32)
+		return FE_ICT_UINT;
+
+	if (width == 64) {
+		if (ctx->target->size[ZC_CT_LONG] == 8)
+			return FE_ICT_ULONG;
+
+		return FE_ICT_ULLONG;
+	}
+
+	return FE_ICT_INT;
+}
+
+/*
+ * Types __builtin_rotateleft{8,16,32,64} and __builtin_rotateright{8,16,32,64}
+ * and folds constant arguments.
+ */
+static struct fe_expr *
+builtin_rotate(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned width,
+	int is_left)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Both the value and the shift count convert to the unsigned type of width. */
+	type = fixed_unsigned_type(ctx, width);
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+
+	converted = convert_integer_argument(ctx, call, 1, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[1] = converted;
+	call->type = type;
+	call->is_lvalue = 0;
+
+	/* Folds constant operands into an integer constant expression. */
+	is_folded = rotate_fold(ctx, call, width, is_left, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = fixed_unsigned_const_type(ctx, width);
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds a rotate builtin whose arguments are constants: 1 with *folded, else 0.
+ */
+static int
+rotate_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned width,
+	int is_left,
+	uint64_t *folded)
+{
+	struct fe_const first_const;
+	struct fe_const second_const;
+	uint64_t mask;
+	uint64_t x;
+	unsigned count;
+	int is_constant;
+	int status;
+
+	/* Only constant operands fold. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	is_constant = fe_const_probe(ctx, call->args[1]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &first_const);
+	if (status != 1 || first_const.kind != FE_CONST_INT)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[1], FE_CONST_INTEGRAL, &second_const);
+	if (status != 1 || second_const.kind != FE_CONST_INT)
+		return 0;
+
+	/* Masks the value to width and the shift count to width - 1. */
+	mask = ~(uint64_t)0;
+	if (width < 64)
+		mask = ((uint64_t)1 << width) - 1;
+
+	x = first_const.bits & mask;
+	count = (unsigned)(second_const.bits & (width - 1));
+	if (count == 0) {
+		*folded = x;
+		return 1;
+	}
+
+	if (is_left != 0)
+		*folded = ((x << count) | (x >> (width - count))) & mask;
+	else
+		*folded = ((x >> count) | (x << (width - count))) & mask;
+
+	/* Succeeded: the rotated constant. */
+	return 1;
+}
+
+/*
+ * Generates a bit rotation of width bits in 32-bit or 64-bit IR registers.
+ */
+static int
+irgen_rotate(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned width,
+	int is_left,
+	struct fe_value *value)
+{
+	struct fe_value val;
+	struct fe_value amt;
+	struct ir_operand x;
+	struct ir_operand n;
+	struct ir_operand count;
+	struct ir_operand other;
+	struct ir_operand part1;
+	struct ir_operand part2;
+	struct ir_operand result;
+	enum ir_type target_type;
+	enum ir_type work_type;
+	ir_vreg vreg;
+	unsigned mask;
+	int status;
+
+	/* Evaluates the value and the shift count in order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &val);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &amt);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	target_type = fe_type_ir(gen->ctx, call->type);
+	work_type = (width == 64) ? IR_I64 : IR_I32;
+	mask = width - 1;
+
+	/* Narrower widths compute in I32 and truncate at the end. */
+	x = val.operand;
+	n = amt.operand;
+	if (width < 32) {
+		if (x.kind == IR_OPD_IMM) {
+			x = ir_opd_imm(x.u.imm & (((uint64_t)1 << width) - 1));
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, x);
+			x = ir_opd_vreg(vreg);
+		}
+
+		if (n.kind == IR_OPD_IMM) {
+			n = ir_opd_imm(n.u.imm & mask);
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, n);
+			n = ir_opd_vreg(vreg);
+		}
+	}
+
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, work_type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	/* Both shift counts stay in [0, width - 1] via (-n) & (width - 1). */
+	if (n.kind == IR_OPD_IMM) {
+		count = ir_opd_imm(n.u.imm & mask);
+		other = ir_opd_imm((0U - (unsigned)count.u.imm) & mask);
+	} else {
+		count = bits_binary(gen, IR_AND, work_type, n, ir_opd_imm(mask));
+		vreg = ir_emit_unary(&gen->builder, IR_NEG, work_type, count);
+		other = bits_binary(gen, IR_AND, work_type, ir_opd_vreg(vreg), ir_opd_imm(mask));
+	}
+
+	if (is_left != 0) {
+		part1 = bits_binary(gen, IR_SHL, work_type, x, count);
+		part2 = bits_binary(gen, IR_LSHR, work_type, x, other);
+	} else {
+		part1 = bits_binary(gen, IR_LSHR, work_type, x, count);
+		part2 = bits_binary(gen, IR_SHL, work_type, x, other);
+	}
+
+	result = bits_binary(gen, IR_OR, work_type, part1, part2);
+	if (width < 32) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, target_type, IR_I32, result);
+		result = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, target_type, result);
+
+	/* Succeeded: the rotated value. */
+	return 0;
+}
+
+/*
+ * Types __builtin_bitreverse{8,16,32,64} and folds constant arguments.
+ */
+static struct fe_expr *
+builtin_bitreverse(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned width)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Converts the operand to the unsigned type of width. */
+	type = fixed_unsigned_type(ctx, width);
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+	call->type = type;
+	call->is_lvalue = 0;
+
+	/* Folds a constant operand into an integer constant expression. */
+	is_folded = bitreverse_fold(ctx, call, width, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = fixed_unsigned_const_type(ctx, width);
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds a bitreverse builtin whose argument is a constant: 1 with *folded, else 0.
+ */
+static int
+bitreverse_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned width,
+	uint64_t *folded)
+{
+	struct fe_const constant;
+	uint64_t x;
+	uint64_t reversed;
+	unsigned bit;
+	int is_constant;
+	int status;
+
+	/* Only an integer constant is folded. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	/* Reverses each of the width bits. */
+	x = constant.bits;
+	reversed = 0;
+	for (bit = 0;
+	     bit < width;
+	     bit++) {
+		if (((x >> bit) & 1U) != 0)
+			reversed |= (uint64_t)1 << (width - 1 - bit);
+	}
+
+	*folded = reversed;
+
+	/* Succeeded: the bit-reversed constant. */
+	return 1;
+}
+
+/*
+ * Generates __builtin_bitreverse{8,16,32,64} by swapping 1, 2 and 4-bit
+ * pairs within each byte and then mirroring the bytes.
+ */
+static int
+irgen_bitreverse(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	unsigned width,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand x;
+	struct ir_operand left;
+	struct ir_operand right;
+	enum ir_type target_type;
+	enum ir_type work_type;
+	uint64_t m1;
+	uint64_t m2;
+	uint64_t m4;
+	ir_vreg vreg;
+	int status;
+
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	target_type = fe_type_ir(gen->ctx, call->type);
+	work_type = (width == 64) ? IR_I64 : IR_I32;
+
+	/* Narrower widths are widened to I32 and truncated after reversal. */
+	x = argument.operand;
+	if (width < 32) {
+		if (x.kind == IR_OPD_IMM) {
+			x = ir_opd_imm(x.u.imm & (((uint64_t)1 << width) - 1));
+		} else {
+			vreg = ir_emit_convert(&gen->builder, IR_ZEXT, IR_I32, target_type, x);
+			x = ir_opd_vreg(vreg);
+		}
+	}
+
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, work_type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	m1 = 0x55555555UL;
+	m2 = 0x33333333UL;
+	m4 = 0x0f0f0f0fUL;
+	if (work_type == IR_I64) {
+		m1 = ((uint64_t)0x55555555UL << 32) | 0x55555555UL;
+		m2 = ((uint64_t)0x33333333UL << 32) | 0x33333333UL;
+		m4 = ((uint64_t)0x0f0f0f0fUL << 32) | 0x0f0f0f0fUL;
+	}
+
+	/* Swaps adjacent 1-bit, 2-bit and 4-bit groups within every byte. */
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(1));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m1));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m1));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(1));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(2));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m2));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m2));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(2));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	right = bits_binary(gen, IR_LSHR, work_type, x, ir_opd_imm(4));
+	right = bits_binary(gen, IR_AND, work_type, right, ir_opd_imm(m4));
+	left = bits_binary(gen, IR_AND, work_type, x, ir_opd_imm(m4));
+	left = bits_binary(gen, IR_SHL, work_type, left, ir_opd_imm(4));
+	x = bits_binary(gen, IR_OR, work_type, right, left);
+
+	/* Mirrors the bytes for widths wider than one byte. */
+	if (width > 8)
+		x = bswap_operand(gen, work_type, x, width / 8);
+
+	if (width < 32) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, target_type, IR_I32, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, target_type, x);
+
+	/* Succeeded: the bit-reversed value. */
 	return 0;
 }
 
@@ -5739,6 +7244,118 @@ builtin_bits(
 
 	/* Succeeded: the typed call, or the constant. */
 	return call;
+}
+
+/*
+ * Types __builtin_clrsb, __builtin_clrsbl and __builtin_clrsbll and folds
+ * constant arguments.
+ */
+static struct fe_expr *
+builtin_clrsb(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	const struct fe_type *type;
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	uint64_t folded;
+	int is_folded;
+
+	/* Converts the operand to int, long or long long according to the suffix. */
+	if (call->builtin == FE_BUILTIN_CLRSBLL)
+		type = ctx->basic[FE_TY_LLONG];
+	else if (call->builtin == FE_BUILTIN_CLRSBL)
+		type = ctx->basic[FE_TY_LONG];
+	else
+		type = ctx->basic[FE_TY_INT];
+
+	converted = convert_integer_argument(ctx, call, 0, type);
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[0] = converted;
+	call->type = ctx->basic[FE_TY_INT];
+	call->is_lvalue = 0;
+
+	/* Folds a constant operand into an int constant expression. */
+	is_folded = clrsb_fold(ctx, call, &folded);
+	if (is_folded != 0) {
+		call->kind = FE_E_INT;
+		call->int_type = FE_ICT_INT;
+		call->int_value = folded;
+		call->args = NULL;
+		call->arg_count = 0;
+	}
+
+	/* Succeeded: the typed call, or the folded constant. */
+	return call;
+}
+
+/*
+ * Folds __builtin_clrsb{,l,ll} whose argument is a constant: 1 with *folded,
+ * else 0.
+ */
+static int
+clrsb_fold(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	uint64_t *folded)
+{
+	struct fe_const constant;
+	enum zc_ctype ctype;
+	uint64_t x;
+	uint64_t y;
+	uint64_t z;
+	unsigned width;
+	unsigned bit;
+	unsigned count;
+	int is_constant;
+	int status;
+
+	/* Only an integer constant is folded. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	ctype = ZC_CT_INT;
+	if (call->builtin == FE_BUILTIN_CLRSBL)
+		ctype = ZC_CT_LONG;
+	else if (call->builtin == FE_BUILTIN_CLRSBLL)
+		ctype = ZC_CT_LONG_LONG;
+
+	width = (unsigned)ctx->target->size[ctype] * 8;
+	x = constant.bits;
+	if (width < 64)
+		x &= ((uint64_t)1 << width) - 1;
+
+	/* Flips negative values so every redundant sign bit becomes a leading zero, then counts clz((y << 1) | 1). */
+	y = x;
+	if (((x >> (width - 1)) & 1U) != 0)
+		y = ~x;
+
+	if (width < 64)
+		y &= ((uint64_t)1 << width) - 1;
+
+	z = ((y << 1) | 1U);
+	if (width < 64)
+		z &= ((uint64_t)1 << width) - 1;
+
+	count = 0;
+	for (bit = width;
+	     bit > 0 && ((z >> (bit - 1)) & 1U) == 0;
+	     bit--)
+		count++;
+
+	*folded = count;
+
+	/* Succeeded: the redundant sign-bit count. */
+	return 1;
 }
 
 /*
@@ -5894,12 +7511,29 @@ library_type(
 {
 	const struct fe_type *base;
 
-	/* The integers. */
+	/* Void and the integers. */
+	if (kind == LIBRARY_VOID)
+		return ctx->basic[FE_TY_VOID];
+
 	if (kind == LIBRARY_SIZE)
 		return ctx->size_type;
 
 	if (kind == LIBRARY_INT)
 		return ctx->basic[FE_TY_INT];
+
+	if (kind == LIBRARY_LONG)
+		return ctx->basic[FE_TY_LONG];
+
+	if (kind == LIBRARY_LLONG)
+		return ctx->basic[FE_TY_LLONG];
+
+	/* Target va_list decays from array to pointer when used as a parameter type. */
+	if (kind == LIBRARY_VA_LIST) {
+		if (ctx->va_list_type->kind == FE_TY_ARRAY)
+			return fe_type_pointer(ctx, ctx->va_list_type->base);
+
+		return ctx->va_list_type;
+	}
 
 	/* A pointer to void or to char, with const for the kinds that say so. */
 	base = ctx->basic[FE_TY_CHAR];
@@ -5913,10 +7547,100 @@ library_type(
 }
 
 /*
- * Types a builtin that stands for a function of <string.h>.
+ * Returns the first parameter type of fprintf from a visible declaration,
+ * or NULL when no prototyped declaration is visible.
+ */
+static const struct fe_type *
+library_fprintf_file_type(
+	struct fe_ctx *ctx)
+{
+	const struct fe_symbol *symbol;
+
+	symbol = fe_scope_lookup(ctx, "fprintf");
+	if (symbol == NULL)
+		return NULL;
+
+	if (symbol->entity != NULL)
+		symbol = symbol->entity;
+
+	if (symbol->kind != FE_SYM_FUNCTION || symbol->type == NULL || symbol->type->kind != FE_TY_FUNCTION)
+		return NULL;
+
+	if (symbol->type->func == NULL || symbol->type->func->prototyped == 0 || symbol->type->func->param_count < 1)
+		return NULL;
+
+	/* Succeeded: the declared FILE * parameter type. */
+	return symbol->type->func->params[0].type;
+}
+
+/*
+ * Folds __builtin_abs, __builtin_labs and __builtin_llabs when the argument
+ * is a constant that is not the minimum signed value of its type: 1 if folded.
+ */
+static int
+library_fold_abs(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_const constant;
+	enum zc_ctype ctype;
+	uint64_t val;
+	uint64_t min_val;
+	uint64_t folded;
+	unsigned width;
+	int is_constant;
+	int status;
+
+	if (call->builtin != FE_BUILTIN_ABS &&
+	    call->builtin != FE_BUILTIN_LABS &&
+	    call->builtin != FE_BUILTIN_LLABS)
+		return 0;
+
+	is_constant = fe_const_probe(ctx, call->args[0]);
+	if (is_constant == 0)
+		return 0;
+
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status != 1 || constant.kind != FE_CONST_INT)
+		return 0;
+
+	ctype = ZC_CT_INT;
+	if (call->builtin == FE_BUILTIN_LABS)
+		ctype = ZC_CT_LONG;
+	else if (call->builtin == FE_BUILTIN_LLABS)
+		ctype = ZC_CT_LONG_LONG;
+
+	width = (unsigned)ctx->target->size[ctype] * 8;
+	val = constant.bits;
+	min_val = (width == 64) ? ((uint64_t)1 << 63) : (uint64_t)(~((uint64_t)0) << (width - 1));
+	if (val == min_val)
+		return 0;
+
+	folded = val;
+	if ((val >> 63) != 0)
+		folded = (uint64_t)0 - val;
+
+	call->kind = FE_E_INT;
+	call->int_type = FE_ICT_INT;
+	if (call->builtin == FE_BUILTIN_LABS)
+		call->int_type = FE_ICT_LONG;
+	else if (call->builtin == FE_BUILTIN_LLABS)
+		call->int_type = FE_ICT_ULLONG;
+
+	call->int_value = folded;
+	call->args = NULL;
+	call->arg_count = 0;
+
+	/* Succeeded: the folded constant. */
+	return 1;
+}
+
+/*
+ * Types a builtin that stands for a library function.
  *
  * Each argument is converted as the prototype of the function says, so the
- * call needs no declaration and gives the type of the function's result.
+ * call needs no declaration and gives the type of the function's result,
+ * except __builtin_fprintf which requires a visible declaration of fprintf.
  */
 static struct fe_expr *
 builtin_library(
@@ -5924,6 +7648,9 @@ builtin_library(
 	struct fe_expr *call)
 {
 	const struct library_entry *entry;
+	const struct fe_type *expected;
+	const struct fe_type *promoted;
+	const struct fe_type *file_type;
 	struct fe_expr *converted;
 	struct fe_expr *node;
 	unsigned index;
@@ -5942,14 +7669,57 @@ builtin_library(
 		return node;
 	}
 
-	/* Converts the arguments in order, whether or not an earlier one failed. */
+	/* __builtin_fprintf requires a visible declaration for the FILE * parameter. */
+	file_type = NULL;
+	if (call->builtin == FE_BUILTIN_FPRINTF) {
+		file_type = library_fprintf_file_type(ctx);
+		if (file_type == NULL) {
+			zc_error(ctx->diag, &call->loc, "unsupported builtin '%s'", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* Converts the fixed arguments, then applies default promotions to any variadic arguments. */
 	failed = 0;
-	for (index = 0; index < call->arg_count && index < LIBRARY_MAX_ARGUMENTS; index++) {
-		converted = fe_sema_assign_convert(ctx, call->args[index], library_type(ctx, entry->arguments[index]), "argument");
+	for (index = 0;
+	     index < call->arg_count && index < entry->arg_count;
+	     index++) {
+		if (entry->arguments[index] == LIBRARY_FPRINTF_FILE)
+			expected = file_type;
+		else
+			expected = library_type(ctx, entry->arguments[index]);
+
+		converted = fe_sema_assign_convert(ctx, call->args[index], expected, "argument");
 		if (is_failed_operand(ctx, converted) != 0)
 			failed = 1;
 
 		call->args[index] = converted;
+	}
+
+	for (;
+	     index < call->arg_count;
+	     index++) {
+		if (call->args[index]->type->kind == FE_TY_VOID) {
+			zc_error(ctx->diag, &call->args[index]->loc, "invalid use of void expression");
+			failed = 1;
+			continue;
+		}
+
+		if (fe_type_is_complete(call->args[index]->type) == 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "argument has incomplete type");
+			failed = 1;
+			continue;
+		}
+
+		if (call->args[index]->is_bitfield != 0 &&
+		    call->args[index]->member != NULL &&
+		    call->args[index]->member->bit_width < ctx->target->size[ZC_CT_INT] * 8)
+			promoted = ctx->basic[FE_TY_INT];
+		else
+			promoted = fe_type_default_arg(ctx, call->args[index]->type);
+
+		call->args[index] = fe_sema_convert(ctx, call->args[index], promoted);
 	}
 
 	if (failed != 0) {
@@ -5960,6 +7730,7 @@ builtin_library(
 	/* The call has the type of the result of the function. */
 	call->type = library_type(ctx, entry->result);
 	call->is_lvalue = 0;
+	library_fold_abs(ctx, call);
 
 	/* Succeeded: the typed call. */
 	return call;
@@ -6096,6 +7867,88 @@ bits_trailing(
 }
 
 /*
+ * Emits the number of leading zero bits of a nonzero register x of type.
+ */
+static struct ir_operand
+bits_leading(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand x)
+{
+	struct ir_operand result;
+	struct ir_operand t;
+	unsigned shift;
+	ir_vreg vreg;
+
+	/* The bits below the highest set bit are set, and the zeros that remain are the leading ones. */
+	result = x;
+	for (shift = 1;
+	     shift < (type == IR_I64 ? 64U : 32U);
+	     shift *= 2) {
+		t = bits_binary(gen, IR_LSHR, type, result, ir_opd_imm(shift));
+		result = bits_binary(gen, IR_OR, type, result, t);
+	}
+
+	vreg = ir_emit_unary(&gen->builder, IR_NOT, type, result);
+	result = bits_popcount(gen, type, ir_opd_vreg(vreg));
+
+	/* Succeeded: the leading-zero count. */
+	return result;
+}
+
+/*
+ * Generates __builtin_clrsb{,l,ll}: clz(((x ^ (x >> (W - 1))) << 1) | 1),
+ * which evaluates to W - 1 for 0 and -1 without relying on clz(0).
+ */
+static int
+irgen_clrsb(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value argument;
+	struct ir_operand x;
+	struct ir_operand sign;
+	struct ir_operand y;
+	struct ir_operand shifted;
+	struct ir_operand z;
+	struct ir_operand result;
+	enum ir_type type;
+	unsigned width;
+	ir_vreg vreg;
+	int status;
+
+	status = fe_irgen_rvalue(gen, call->args[0], &argument);
+	if (status != 0)
+		return -1;
+
+	atomic_open_block(gen);
+	type = fe_type_ir(gen->ctx, call->args[0]->type);
+	width = (type == IR_I64) ? 64U : 32U;
+
+	x = argument.operand;
+	if (x.kind != IR_OPD_VREG) {
+		vreg = ir_emit_copy(&gen->builder, type, x);
+		x = ir_opd_vreg(vreg);
+	}
+
+	sign = bits_binary(gen, IR_ASHR, type, x, ir_opd_imm(width - 1));
+	y = bits_binary(gen, IR_XOR, type, x, sign);
+	shifted = bits_binary(gen, IR_SHL, type, y, ir_opd_imm(1));
+	z = bits_binary(gen, IR_OR, type, shifted, ir_opd_imm(1));
+	result = bits_leading(gen, type, z);
+	if (type == IR_I64) {
+		vreg = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I32, IR_I64, result);
+		result = ir_opd_vreg(vreg);
+	}
+
+	atomic_set_scalar(value, IR_I32, result);
+
+	/* Succeeded: the redundant sign-bit count. */
+	return 0;
+}
+
+/*
  * Generates the count of a bit builtin with integer operations of the IR, which every target has.
  *
  * The leading zeros are the inverse of the value with all bits below its
@@ -6111,10 +7964,8 @@ irgen_bits(
 	struct fe_value argument;
 	struct ir_operand x;
 	struct ir_operand result;
-	struct ir_operand t;
 	struct ir_operand mask;
 	enum ir_type type;
-	unsigned shift;
 	unsigned family;
 	ir_vreg vreg;
 	int status;
@@ -6137,15 +7988,7 @@ irgen_bits(
 	family = ((unsigned)call->builtin - (unsigned)FE_BUILTIN_CLZ) / 3;
 	switch (family) {
 	case 0:
-		/* The bits below the highest set bit are set, and the zeros that remain are the leading ones. */
-		result = x;
-		for (shift = 1; shift < (type == IR_I64 ? 64U : 32U); shift *= 2) {
-			t = bits_binary(gen, IR_LSHR, type, result, ir_opd_imm(shift));
-			result = bits_binary(gen, IR_OR, type, result, t);
-		}
-
-		vreg = ir_emit_unary(&gen->builder, IR_NOT, type, result);
-		result = bits_popcount(gen, type, ir_opd_vreg(vreg));
+		result = bits_leading(gen, type, x);
 		break;
 
 	case 1:
@@ -6285,8 +8128,11 @@ irgen_library(
 		}
 	}
 
-	/* Everything else is a call. */
+	/* Everything else is a call; noreturn functions terminate the block. */
 	status = library_emit_call(gen, call, entry->name, value);
+	if (status == 0 && entry->noreturn != 0)
+		ir_emit_unreachable(&gen->builder);
+
 	return status;
 }
 
@@ -6300,10 +8146,19 @@ library_emit_call(
 	const char *function,
 	struct fe_value *value)
 {
+	const struct library_entry *entry;
 	struct fe_value argument;
 	struct ir_call *ir_call;
+	struct ir_operand copy;
+	struct ir_operand source;
+	enum ir_type pointer_type;
+	uint64_t size;
+	unsigned align;
+	unsigned copy_align;
 	uint32_t number;
+	uint32_t slot;
 	unsigned index;
+	ir_vreg vreg;
 	ir_vreg result;
 	int status;
 
@@ -6315,30 +8170,80 @@ library_emit_call(
 
 	/* The arguments are read from left to right. */
 	ir_call = ir_call_new(gen->module, call->arg_count);
+	pointer_type = ir_pointer_type(gen->module);
 	for (index = 0; index < call->arg_count; index++) {
 		status = fe_irgen_rvalue(gen, call->args[index], &argument);
 		if (status != 0)
 			return -1;
 
-		ir_call->args[index].value = argument.operand;
-		ir_call->args[index].type = fe_type_ir(gen->ctx, call->args[index]->type);
-		ir_call->args[index].ext = library_ext(gen->ctx, call->args[index]->type);
+		/* Aggregate arguments (such as va_list on arm64) are copied to a temporary slot. */
+		if (argument.kind == FE_VALUE_ADDRESS && argument.type == IR_BLK) {
+			size = fe_type_size(gen->ctx, call->args[index]->type, &call->args[index]->loc);
+			align = fe_type_align(gen->ctx, call->args[index]->type);
+			slot = ir_slot_new(gen->func, size, align, NULL);
+			ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
+			atomic_open_block(gen);
+			copy = ir_opd_vreg(ir_emit_slotaddr(&gen->builder, slot));
+			source = argument.operand;
+			if (argument.offset != 0) {
+				if (source.kind != IR_OPD_VREG) {
+					vreg = ir_emit_copy(&gen->builder, pointer_type, source);
+					source = ir_opd_vreg(vreg);
+				}
+
+				vreg = ir_emit_binary(&gen->builder, IR_ADD, pointer_type, source, ir_opd_imm((uint64_t)argument.offset));
+				source = ir_opd_vreg(vreg);
+			}
+
+			if (source.kind != IR_OPD_VREG) {
+				vreg = ir_emit_copy(&gen->builder, pointer_type, source);
+				source = ir_opd_vreg(vreg);
+			}
+
+			copy_align = align;
+			if (argument.align != 0 && argument.align < copy_align)
+				copy_align = argument.align;
+
+			if (copy_align == 0)
+				copy_align = 1;
+
+			if (size != 0)
+				ir_emit_memcpy(&gen->builder, copy, source, size, copy_align);
+
+			ir_call->args[index].value = copy;
+			ir_call->args[index].type = IR_BLK;
+			ir_call->args[index].agg = fe_type_agg(gen->ctx, call->args[index]->type);
+			ir_call->args[index].ext = IR_EXT_NONE;
+		} else {
+			ir_call->args[index].value = argument.operand;
+			ir_call->args[index].type = fe_type_ir(gen->ctx, call->args[index]->type);
+			ir_call->args[index].ext = library_ext(gen->ctx, call->args[index]->type);
+		}
 	}
 
 	atomic_open_block(gen);
 
 	/* The function is an undefined external symbol of the module. */
+	entry = library_find(call->builtin);
 	number = ir_symbol_get(gen->module, function, IR_SYM_FUNCTION);
 	ir_call->callee = ir_opd_global(number, 0);
 	ir_call->arg_count = call->arg_count;
 	ir_call->fixed_count = call->arg_count;
 	ir_call->variadic = 0;
+	if (entry != NULL && entry->variadic != 0) {
+		ir_call->variadic = 1;
+		ir_call->fixed_count = entry->arg_count;
+	}
+
 	ir_call->unprototyped = 0;
 	ir_call->ret_type = fe_type_ir(gen->ctx, call->type);
 	ir_call->ret_ext = library_ext(gen->ctx, call->type);
 
 	result = ir_emit_call(&gen->builder, ir_call);
-	atomic_set_scalar(value, ir_call->ret_type, ir_opd_vreg(result));
+	if (ir_call->ret_type == IR_VOID)
+		atomic_set_none(value);
+	else
+		atomic_set_scalar(value, ir_call->ret_type, ir_opd_vreg(result));
 
 	/* Succeeded: the result of the call. */
 	return 0;

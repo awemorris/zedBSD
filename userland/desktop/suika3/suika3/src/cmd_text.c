@@ -171,9 +171,6 @@ static bool have_voice;
 /* Voice file */
 static char *voice_file;
 
-/* Whether the voice has been stopped */
-static bool is_voice_stopped;
-
 /*
  * Click animation
  */
@@ -708,9 +705,6 @@ init_flags_and_vars(void)
 	is_inline_wait = false;
 	inline_wait_time_total = 0;
 	do_draw_all = false;
-
-	/* Set to state before voice stopped */
-	is_voice_stopped = false;
 
 	/* If registered in history but not displayed */
 	no_show = false;
@@ -1786,9 +1780,9 @@ s3i_blit_load_message(void)
 	orig_pen_x = pen_x;
 	orig_pen_y = pen_y;
 
+	save_body_color = body_color;
+	save_body_outline_color = body_outline_color;
 	if (!conf_msgbox_dim_enable) {
-		save_body_color = body_color;
-		save_body_outline_color = body_outline_color;
 		body_color = s3_make_pixel(0xff,
 					   (uint32_t)conf_msgbox_font_r,
 					   (uint32_t)conf_msgbox_font_g,

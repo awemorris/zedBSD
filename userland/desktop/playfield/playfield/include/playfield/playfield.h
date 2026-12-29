@@ -151,6 +151,17 @@ PF_DLL extern bool pf_is_f12_key_pressed;
 typedef uint32_t pf_pixel_t;
 
 /*
+ * Make a pixel value.
+ */
+PF_DLL
+pf_pixel_t
+pf_make_pixel(
+	uint32_t a,
+	uint32_t r,
+	uint32_t g,
+	uint32_t b);
+
+/*
  * Create a color texture.
  */
 PF_DLL

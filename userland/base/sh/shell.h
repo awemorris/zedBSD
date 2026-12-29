@@ -528,6 +528,7 @@ int sh_status_of(int);
 void sh_job_control_init(void);
 int sh_job_control_active(void);
 int sh_job_has_group(pid_t group);
+int sh_terminal_group_set(int, pid_t);
 int sh_jobs_builtin(int, char **);
 int sh_fg_builtin(int, char **);
 int sh_bg_builtin(int, char **);

@@ -2559,6 +2559,7 @@ probe_try_attach_control(
 	ssize_t got;
 	int devnull;
 	int status;
+	int alive;
 	int ptrace_result;
 	int poll_err;
 	int error;
@@ -2678,8 +2679,8 @@ probe_try_attach_control(
 
 	/* Ensures no grandchild sleeper can outlive a timed-out tracer before userdel. */
 	if (reported_sleeper > 0) {
-		status = kill(reported_sleeper, 0);
-		if (status == 0) {
+		alive = kill(reported_sleeper, 0);
+		if (alive == 0) {
 			(void)kill(reported_sleeper, SIGKILL);
 			probe_sleep_ms(50);
 		}

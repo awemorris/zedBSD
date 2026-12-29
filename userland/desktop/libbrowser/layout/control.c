@@ -99,6 +99,11 @@ static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
 static void list_group_close(struct list_state *state);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
+static int control_datetime_input(const struct dom_element *element);
+static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
+static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
+static size_t control_datetime_units(const char *utf8, uint16_t *units, size_t limit);
+static void control_datetime_icon(const struct layout_box *box, const struct dom_datetime *datetime, struct layout_datetime *edit, layout_unit *room, layout_unit *box_size);
 
 /*
  * Picks the font a form control measures, wraps, and draws its text with.
@@ -134,6 +139,9 @@ layout_control_measure(
 	struct wb_units label;
 	struct layout_shown shown;
 	struct layout_range range;
+	struct layout_datetime edit;
+	const struct dom_datetime *datetime;
+	int dated;
 	layout_unit line;
 	layout_unit length;
 	layout_unit thickness;
@@ -196,6 +204,22 @@ layout_control_measure(
 	error = layout_control_text_line(tree, box, &line, &ascent);
 	if (error != 0)
 		return error;
+
+	/* A date or time input is as wide as its fields and their indicator; without memory for them it is a text field. */
+	dated = control_datetime_input(element);
+	if (dated) {
+		datetime = dom_datetime_of(element);
+		if (datetime != NULL) {
+			error = layout_control_datetime(tree, tree->text, box, &edit);
+			if (error != 0)
+				return error;
+			box->natural_width = edit.natural_width;
+			box->natural_height = edit.natural_height;
+			box->control_baseline = (edit.natural_height - edit.line) / 2 + edit.ascent;
+			box->has_baseline = 1;
+			return 0;
+		}
+	}
 
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
@@ -321,6 +345,135 @@ layout_control_measure(
 	box->has_baseline = 1;
 
 	/* Succeeded: the control's box is measured. */
+	return 0;
+}
+
+/*
+ * Lays out what a date or time input's box holds: each field as wide as the
+ * widest text it can show and a pixel on each side, the separators, and the
+ * picker's indicator at the right.  In a box wider or narrower than that, the
+ * fields are aligned by text-align or cut, and the indicator stays at the
+ * right.  Only reads the input's fields, which the layout made.
+ */
+int
+layout_control_datetime(
+	const struct layout_tree *tree,
+	struct text_system *text,
+	const struct layout_box *box,
+	struct layout_datetime *edit)
+{
+	const struct dom_element *element;
+	const struct dom_datetime *datetime;
+	struct dom_datetime_piece pieces[DOM_DATETIME_PIECE_MAX];
+	struct layout_datetime_part *part;
+	struct text_font font;
+	char field_text[64];
+	const char *shown;
+	layout_unit pad;
+	layout_unit shown_width;
+	layout_unit total;
+	layout_unit natural;
+	layout_unit room;
+	layout_unit icon_box;
+	layout_unit avail;
+	layout_unit lead;
+	layout_unit height;
+	layout_unit width;
+	int count;
+	int index;
+	int dated;
+	int type;
+	int error;
+
+	/* Only an input with the fields of its type. */
+	memset(edit, 0, sizeof(*edit));
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return ENOENT;
+	element = (const struct dom_element *)box->node;
+	dated = control_datetime_input(element);
+	if (!dated || element->control == NULL || element->control->datetime == NULL)
+		return ENOENT;
+	datetime = element->control->datetime;
+	type = dom_input_type(element);
+	if (datetime->type != type)
+		return ENOENT;
+
+	/* The line the fields are set in. */
+	layout_control_font(tree, box->style, &font);
+	error = layout_control_text_line(tree, box, &edit->line, &edit->ascent);
+	if (error != 0)
+		return error;
+
+	/* The width of each field and separator, in order. */
+	count = dom_datetime_pieces(datetime, pieces, DOM_DATETIME_PIECE_MAX);
+	pad = layout_from_px(box->style->zoom_eff);
+	total = 0;
+	for (index = 0; index < count; index++) {
+		part = &edit->parts[index];
+		part->field = pieces[index].field;
+		shown = pieces[index].literal;
+		if (part->field >= 0) {
+			dom_datetime_field_text(datetime, part->field, field_text, sizeof(field_text));
+			shown = field_text;
+		}
+		part->length = control_datetime_units(shown, part->units, LAYOUT_DATETIME_UNITS);
+		if (part->field >= 0) {
+			/* A field's text is centered in the room of its widest one. */
+			error = control_datetime_widest(text, &font, datetime, part->field, &width);
+			if (error != 0)
+				return error;
+			error = layout_units_width(text, &font, part->units, part->length, &shown_width);
+			if (error != 0)
+				return error;
+			part->width = width + 2 * pad;
+			part->pad = (part->width - shown_width) / 2;
+		} else {
+			error = layout_units_width(text, &font, part->units, part->length, &part->width);
+			if (error != 0)
+				return error;
+			part->pad = 0;
+		}
+		part->x = total;
+		total += part->width;
+	}
+	edit->count = count;
+	natural = (total + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+
+	/* The indicator takes its room after the fields. */
+	control_datetime_icon(box, datetime, edit, &room, &icon_box);
+	edit->natural_width = natural + room;
+	height = edit->line + 2 * pad;
+	if (icon_box > height)
+		height = icon_box;
+	edit->natural_height = height;
+
+	/* In the box as it is (not yet known while measuring): the fields aligned in what the indicator leaves, and it at the right. */
+	width = box->width;
+	height = box->height;
+	if (width <= 0 && height <= 0) {
+		width = edit->natural_width;
+		height = edit->natural_height;
+	}
+	avail = width - room;
+	if (avail < 0)
+		avail = 0;
+	lead = 0;
+	if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
+		lead = (avail - total) / 2;
+	else if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT || box->style->text_align == CSS_TEXT_ALIGN_END)
+		lead = avail - total;
+	if (lead < 0)
+		lead = 0;
+	for (index = 0; index < count; index++)
+		edit->parts[index].x += lead;
+	edit->clip_width = avail;
+	edit->top = (height - edit->line) / 2;
+	edit->icon_x = width - (icon_box > 0 ? icon_box - (icon_box - edit->icon_size) / 2 : 0);
+	if (edit->icon_x < 0)
+		edit->icon_x = 0;
+	edit->icon_y = (height - edit->icon_size) / 2;
+
+	/* Succeeded: the content is laid out. */
 	return 0;
 }
 
@@ -2511,4 +2664,207 @@ layout_text_lines_next(
 		lines->done = 1;
 	*found = 1;
 	return 0;
+}
+
+/* Tells whether an element is an input of a date or time type. */
+static int
+control_datetime_input(
+	const struct dom_element *element)
+{
+	int type;
+
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_input_type(element);
+	if (type < DOM_INPUT_DATE || type > DOM_INPUT_DATETIME_LOCAL)
+		return 0;
+
+	return 1;
+}
+
+/* Measures the widest text a field can show: its largest number, its month names, AM and PM, or its placeholder. */
+static int
+control_datetime_widest(
+	struct text_system *text,
+	const struct text_font *font,
+	const struct dom_datetime *datetime,
+	int field,
+	layout_unit *width)
+{
+	struct dom_datetime sample;
+	layout_unit measured;
+	char shown[64];
+	int kind;
+	int month;
+	int count;
+	int index;
+	int error;
+
+	/* The placeholder of the empty field. */
+	sample = *datetime;
+	sample.fields[field].has = 0;
+	dom_datetime_field_text(&sample, field, shown, sizeof(shown));
+	error = control_datetime_width(text, font, shown, width);
+	if (error != 0)
+		return error;
+
+	/* The largest numbers of the field; a month input names each of its months. */
+	kind = datetime->fields[field].kind;
+	count = 1;
+	if (kind == DOM_DATETIME_MONTH)
+		count = 12;
+	else if (kind == DOM_DATETIME_MERIDIEM)
+		count = 2;
+	for (index = 0; index < count; index++) {
+		sample.fields[field].has = 1;
+		month = index + 1;
+		switch (kind) {
+		case DOM_DATETIME_YEAR:
+			sample.fields[field].value = datetime->year_digits == 4 ? 9999 : 275760;
+			break;
+		case DOM_DATETIME_MONTH:
+			sample.fields[field].value = month;
+			break;
+		case DOM_DATETIME_MILLISECOND:
+			sample.fields[field].value = 999;
+			break;
+		case DOM_DATETIME_MERIDIEM:
+			sample.fields[field].value = index;
+			break;
+		default:
+			sample.fields[field].value = 12;
+			break;
+		}
+		dom_datetime_field_text(&sample, field, shown, sizeof(shown));
+		error = control_datetime_width(text, font, shown, &measured);
+		if (error != 0)
+			return error;
+		if (measured > *width)
+			*width = measured;
+	}
+
+	/* Succeeded: the widest is found. */
+	return 0;
+}
+
+/* Measures a UTF-8 text of a field or a separator. */
+static int
+control_datetime_width(
+	struct text_system *text,
+	const struct text_font *font,
+	const char *utf8,
+	layout_unit *width)
+{
+	uint16_t units[LAYOUT_DATETIME_UNITS];
+	size_t length;
+	int error;
+
+	length = control_datetime_units(utf8, units, LAYOUT_DATETIME_UNITS);
+	error = layout_units_width(text, font, units, length, width);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the width is measured. */
+	return 0;
+}
+
+/* Writes a short UTF-8 text of the language table (all of it in the basic plane) as UTF-16 units. */
+static size_t
+control_datetime_units(
+	const char *utf8,
+	uint16_t *units,
+	size_t limit)
+{
+	const unsigned char *bytes;
+	uint32_t code_point;
+	size_t left;
+	size_t used;
+	size_t count;
+
+	bytes = (const unsigned char *)utf8;
+	left = strlen(utf8);
+	count = 0;
+	while (left > 0 && count < limit) {
+		used = wb_utf8_decode(bytes, left, &code_point);
+		if (used == 0)
+			break;
+		units[count] = (uint16_t)code_point;
+		count++;
+		bytes += used;
+		left -= used;
+	}
+
+	/* Succeeded: the units are written. */
+	return count;
+}
+
+/*
+ * Decides the picker's indicator of a date input: its size, the room it takes
+ * after the fields (none when it is display: none or positioned out of the
+ * flow), the box around it and whether and how it is drawn.
+ */
+static void
+control_datetime_icon(
+	const struct layout_box *box,
+	const struct dom_datetime *datetime,
+	struct layout_datetime *edit,
+	layout_unit *room,
+	layout_unit *box_size)
+{
+	const struct css_style *style;
+	struct vm_string *read_only;
+	float zoom;
+	float side;
+	float margin;
+	float gap;
+	uint32_t color;
+	uint32_t alpha;
+	int disabled;
+
+	/* An indicator of a time is a clock, slightly larger and set apart; of a date a calendar. */
+	*room = 0;
+	*box_size = 0;
+	zoom = box->style->zoom_eff;
+	side = box->style->font_size;
+	margin = 2.0f * zoom;
+	gap = 0.0f;
+	edit->icon_clock = 0;
+	if (datetime->type == DOM_INPUT_TIME) {
+		edit->icon_clock = 1;
+		side *= 1.05f;
+		margin = 3.0f * zoom;
+		gap = 8.0f * zoom;
+	}
+
+	/* The page's rules for the indicator may take it away, move it out of the flow or hide it. */
+	style = NULL;
+	if (box->picker_icon != NULL)
+		style = box->picker_icon->style;
+	if (style != NULL && style->display == CSS_DISPLAY_NONE)
+		return;
+	edit->icon_size = layout_from_px(side);
+	*box_size = edit->icon_size + 2 * layout_from_px(margin);
+	if (style != NULL && style->position == CSS_POSITION_ABSOLUTE) {
+		*box_size = 0;
+		return;
+	}
+	*room = *box_size + layout_from_px(gap);
+
+	/* Black, or white in a dark color scheme; the page's own color when a rule names one. */
+	color = 0xff000000U;
+	if (box->style->scheme_dark)
+		color = 0xffffffffU;
+	if (style != NULL && style->color != box->style->color)
+		color = style->color;
+	if (style != NULL && style->opacity < 1.0f) {
+		alpha = (uint32_t)((float)(color >> 24) * style->opacity + 0.5f);
+		color = (color & 0x00ffffffU) | (alpha << 24);
+	}
+	edit->icon_color = color;
+
+	/* A disabled or read-only input draws none, though its room stays. */
+	disabled = dom_element_disabled((const struct dom_element *)box->node);
+	read_only = dom_attribute_ascii((const struct dom_element *)box->node, "readonly");
+	if (!disabled && read_only == NULL && (color >> 24) != 0U)
+		edit->icon_drawn = 1;
 }

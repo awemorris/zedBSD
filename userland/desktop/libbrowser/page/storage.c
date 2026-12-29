@@ -35,12 +35,14 @@
  */
 
 #include "page/page.h"
+#include "base/os-time.h"
 #include "net/net.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
 #include "storage/records.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +52,9 @@
 
 /* The most collision numbers tried for the key of a local area's record. */
 #define STORAGE_COLLISIONS	16U
+
+/* Minimum interval between retries when reading an unread localStorage record before saving (5 s). */
+#define STORAGE_RETRY_NS	UINT64_C(5000000000)
 
 /*
  * One item: its key and its value, UTF-16 in memory of its own.
@@ -64,15 +69,21 @@ struct storage_item {
 /*
  * One origin's storage area of an instance: the origin, which area it is
  * (BIND_STORAGE_*), whether it is saved (a local area of a web or file:
- * page whose record has a key), the instance's queue it is saved through
- * and the key of its record, its items in the order of their keys, and
- * the bytes they take.  It lives as long as its instance
- * (page_storage_release).
+ * page whose record has a key), whether its existing disk record is still
+ * unread, whether unsaved in-memory mutations are waiting to be written
+ * (dirty), the instance's queue it is saved through and the key of its
+ * record, its items in the order of their keys, and the bytes they take.
+ * It lives as long as its instance (page_storage_release).
  */
 struct storage_area {
 	char *origin;
 	int area;
 	int saved;
+	int unread;
+	int dirty;
+	unsigned collision;
+	uint64_t retry_ns;
+	int read_error;
 	struct wb_storage_queue *queue;
 	char key[BROWSER_STORAGE_KEY_MAX + 1];
 	struct wb_vector items;
@@ -101,8 +112,10 @@ static void storage_remove_at(struct storage_area *area, size_t index);
 static void storage_empty(struct storage_area *area);
 static uint16_t *storage_copy_units(const uint16_t *units, size_t length);
 static void storage_load(struct storage_area *area);
+static int storage_retry_load(struct storage_area *area, int force, int record_error);
 static int storage_load_item(void *context, const uint16_t *key, size_t key_length, const uint16_t *value, size_t value_length);
-static void storage_save(const struct storage_area *area);
+static void storage_save(struct storage_area *area);
+static void storage_save_area(struct storage_area *area, int force_retry);
 
 /*
  * The callbacks of the window's host for Web Storage, each under the
@@ -127,6 +140,41 @@ page_storage_calls(void)
 {
 	/* The table. */
 	return &storage_calls;
+}
+
+/*
+ * Flushes localStorage areas that have unsaved in-memory changes before the
+ * instance's storage queue closes.
+ *
+ * Each dirty local area (one the queue refused, or whose disk record was
+ * still unread) is tried once.  An unread area reads its record without the
+ * five-second throttle, merges disk keys missing from memory, and queues the
+ * combined record; if reading still fails the area is left unwritten.
+ */
+void
+page_storage_flush(
+	struct browser_instance *instance)
+{
+	struct storage_area **list;
+	size_t index;
+
+	/* Ignores a missing instance. */
+	if (instance == NULL)
+		return;
+
+	/* Retries each dirty local area once under the storage lock. */
+	wb_mutex_lock(&instance->storage_lock);
+
+	list = instance->storage_areas.items;
+	for (index = 0; index < instance->storage_areas.count; index++) {
+		if (list[index]->saved == 0)
+			continue;
+		if (list[index]->dirty == 0)
+			continue;
+		storage_save_area(list[index], 1);
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
 }
 
 /*
@@ -613,6 +661,7 @@ storage_area_of(
 	size_t index;
 	int saved;
 	int same;
+	int ready;
 	int error;
 
 	/* The instance whose areas the page sees. */
@@ -638,6 +687,14 @@ storage_area_of(
 		same = strcmp(areas[index]->origin, origin);
 		if (same == 0) {
 			free(origin);
+
+			/* Retries reading an unread local area at most once every five seconds and writes pending changes if readable. */
+			if (areas[index]->saved != 0 && areas[index]->unread != 0) {
+				ready = storage_retry_load(areas[index], 0, 0);
+				if (ready != 0 && areas[index]->dirty != 0)
+					storage_save_area(areas[index], 0);
+			}
+
 			*found = areas[index];
 			return 0;
 		}
@@ -878,11 +935,12 @@ storage_empty(
 /*
  * Reads a local area's items from the instance's storage, and finds the
  * key its record is kept under: the first collision number whose record
- * is missing, or is this origin's.  A record that cannot be read or does
- * not decode is taken as this origin's lost one: the area starts empty
- * and the record is removed (the next change writes it again).  An area
- * for which no key is left, or that cannot be read for lack of memory,
- * is not saved.
+ * is missing, or is this origin's.  A read failure is retried once at
+ * once; if it still fails the record is left intact and the area is marked
+ * unread (starting empty in memory without advancing the collision number)
+ * so later saves will not overwrite the disk until the record can be read.
+ * A record that does not decode is removed.  An area for which no key is
+ * left, or that cannot be read for lack of memory, is not saved.
  */
 static void
 storage_load(
@@ -906,16 +964,24 @@ storage_load(
 		if (error != 0)
 			break;
 
-		/* The record under it. */
+		/* The record under it; a non-ENOMEM failure is retried once immediately. */
 		wb_buffer_clear(&bytes);
 		found = 0;
 		error = wb_storage_queue_read(area->queue, BROWSER_STORAGE_LOCAL, area->key, &bytes, &found);
+		if (error != 0 && error != ENOMEM) {
+			wb_buffer_clear(&bytes);
+			found = 0;
+			error = wb_storage_queue_read(area->queue, BROWSER_STORAGE_LOCAL, area->key, &bytes, &found);
+		}
 		if (error == ENOMEM)
 			break;
 
-		/* A record that could not be read is removed, and its key taken. */
+		/* A record that still cannot be read is kept intact; mark the area unread and stay at this collision. */
 		if (error != 0) {
-			(void)wb_storage_queue_remove(area->queue, BROWSER_STORAGE_LOCAL, area->key);
+			area->unread = 1;
+			area->collision = collision;
+			area->read_error = error;
+			area->retry_ns = wb_os_monotonic_ns() + STORAGE_RETRY_NS;
 			wb_buffer_release(&bytes);
 			return;
 		}
@@ -972,6 +1038,158 @@ storage_load(
 	area->key[0] = '\0';
 }
 
+/*
+ * Retries reading an unread local area (at most once every 5 s unless force
+ * is nonzero).  When the disk record becomes readable, merges keys missing
+ * from memory into area and returns 1 so the caller can write; otherwise
+ * records the error in the queue (when record_error is nonzero) and returns
+ * 0 without writing.
+ */
+static int
+storage_retry_load(
+	struct storage_area *area,
+	int force,
+	int record_error)
+{
+	struct storage_area loaded;
+	struct storage_item *items;
+	struct wb_buffer bytes;
+	const unsigned char *origin;
+	size_t origin_length;
+	size_t length;
+	size_t key_length;
+	size_t index;
+	uint64_t now;
+	unsigned collision;
+	int found;
+	int differs;
+	int error;
+
+	/* Throttles retry reads unless forced on close, so repeated script access does not stall on an unreadable file. */
+	if (force == 0) {
+		now = wb_os_monotonic_ns();
+		if (now < area->retry_ns) {
+			if (record_error != 0)
+				wb_storage_queue_record_error(area->queue, area->read_error);
+			return 0;
+		}
+	}
+
+	/* Resumes probing from the collision number where the initial read failed. */
+	length = strlen(area->origin);
+	wb_buffer_init(&bytes);
+	for (collision = area->collision; collision < STORAGE_COLLISIONS; collision++) {
+		/* The key of this collision try. */
+		error = wb_storage_key_text(area->origin, length, collision, area->key);
+		if (error != 0)
+			break;
+
+		/* Attempts to read the record at this collision number. */
+		wb_buffer_clear(&bytes);
+		found = 0;
+		error = wb_storage_queue_read(area->queue, BROWSER_STORAGE_LOCAL, area->key, &bytes, &found);
+		if (error != 0) {
+			area->collision = collision;
+			area->read_error = error;
+			area->retry_ns = wb_os_monotonic_ns() + STORAGE_RETRY_NS;
+			if (record_error != 0)
+				wb_storage_queue_record_error(area->queue, error);
+			wb_buffer_release(&bytes);
+			return 0;
+		}
+
+		/* Missing record: this key is free and ready to write. */
+		if (!found) {
+			area->unread = 0;
+			area->read_error = 0;
+			wb_buffer_release(&bytes);
+			return 1;
+		}
+
+		/* Decodes into a temporary area first so a corrupt record or hash collision never disturbs memory. */
+		memset(&loaded, 0, sizeof(loaded));
+		wb_vector_init(&loaded.items, sizeof(struct storage_item));
+		origin = NULL;
+		origin_length = 0;
+		error = wb_storage_local_decode(bytes.data, bytes.length, &origin, &origin_length, storage_load_item, &loaded);
+		if (error == ENOMEM) {
+			storage_empty(&loaded);
+			wb_vector_release(&loaded.items);
+			area->collision = collision;
+			area->read_error = ENOMEM;
+			area->retry_ns = wb_os_monotonic_ns() + STORAGE_RETRY_NS;
+			if (record_error != 0)
+				wb_storage_queue_record_error(area->queue, ENOMEM);
+			wb_buffer_release(&bytes);
+			return 0;
+		}
+
+		/* A record that does not decode is removed, and the caller writes the current items. */
+		if (error != 0) {
+			storage_empty(&loaded);
+			wb_vector_release(&loaded.items);
+			(void)wb_storage_queue_remove(area->queue, BROWSER_STORAGE_LOCAL, area->key);
+			area->unread = 0;
+			area->read_error = 0;
+			wb_buffer_release(&bytes);
+			return 1;
+		}
+
+		/* Checks whether the decoded record belongs to this origin (or is the v1 format for it). */
+		differs = 1;
+		if (origin != NULL && origin_length == length)
+			differs = memcmp(origin, area->origin, length);
+		key_length = strlen(area->key);
+		if (differs != 0 && !(origin == NULL && collision == 0 && key_length == length * 2U)) {
+			storage_empty(&loaded);
+			wb_vector_release(&loaded.items);
+			continue;
+		}
+
+		/*
+		 * Adds disk keys absent from memory (storage_load_item skips keys already set);
+		 * items removed by the page while the record was unreadable reappear.
+		 */
+		items = loaded.items.items;
+		error = 0;
+		for (index = 0; index < loaded.items.count; index++) {
+			error = storage_load_item(area,
+						  items[index].key,
+						  items[index].key_length,
+						  items[index].value,
+						  items[index].value_length);
+			if (error != 0)
+				break;
+		}
+		storage_empty(&loaded);
+		wb_vector_release(&loaded.items);
+		wb_buffer_release(&bytes);
+
+		/* Keeps the area unread if merging ran out of memory. */
+		if (error != 0) {
+			area->collision = collision;
+			area->read_error = error;
+			area->retry_ns = wb_os_monotonic_ns() + STORAGE_RETRY_NS;
+			if (record_error != 0)
+				wb_storage_queue_record_error(area->queue, error);
+			return 0;
+		}
+
+		/* Succeeded: memory now holds the merged state and may be written to disk. */
+		area->unread = 0;
+		area->read_error = 0;
+		return 1;
+	}
+
+	/* No collision key is available for this origin: keep it in memory only. */
+	wb_buffer_release(&bytes);
+	area->saved = 0;
+	area->unread = 0;
+	area->dirty = 0;
+	area->key[0] = '\0';
+	return 0;
+}
+
 /* Puts an item read from a record into an area (a key given twice keeps the first); wb_storage_local_each. */
 static int
 storage_load_item(
@@ -1002,28 +1220,52 @@ storage_load_item(
 	return 0;
 }
 
-/*
- * Queues the write of a local area's record (the origin and the items).
- * A record that cannot be made or queued leaves the area in memory; it is
- * written again at its next change, and the queue keeps a backend's error
- * for the view to tell.
- */
+/* Queues the write of a local area's record, respecting the five-second read retry interval. */
 static void
 storage_save(
-	const struct storage_area *area)
+	struct storage_area *area)
+{
+	/* Saves through the shared helper with normal retry throttling. */
+	storage_save_area(area, 0);
+}
+
+/*
+ * Queues the write of a local area's record (the origin and the items).
+ * An area whose existing disk record could not yet be read retries reading
+ * first (ignoring the five-second throttle when force_retry is nonzero) and
+ * marks itself dirty without writing while unreadable.
+ */
+static void
+storage_save_area(
+	struct storage_area *area,
+	int force_retry)
 {
 	const struct storage_item *items;
 	struct wb_storage_local_item *record;
 	struct wb_buffer out;
 	size_t index;
+	int ready;
 	int error;
+
+	/* Refuses to overwrite a disk record that has not been read yet, marking unsaved changes for a later save or close. */
+	if (area->unread != 0) {
+		ready = storage_retry_load(area, force_retry, 1);
+		if (ready == 0) {
+			if (area->saved != 0)
+				area->dirty = 1;
+			return;
+		}
+	}
 
 	/* The items as the record takes them. */
 	record = NULL;
 	if (area->items.count > 0) {
 		record = calloc(area->items.count, sizeof(*record));
-		if (record == NULL)
+		if (record == NULL) {
+			area->dirty = 1;
+			wb_storage_queue_record_error(area->queue, ENOMEM);
 			return;
+		}
 	}
 	items = area->items.items;
 	for (index = 0; index < area->items.count; index++) {
@@ -1038,8 +1280,17 @@ storage_save(
 	error = wb_storage_local_encode(area->origin, strlen(area->origin), record, area->items.count, &out);
 	free(record);
 
-	/* Queued for the storage thread, which writes it behind. */
-	if (error == 0)
-		(void)wb_storage_queue_write(area->queue, BROWSER_STORAGE_LOCAL, area->key, out.data, out.length);
+	/* Queued for the storage thread, which writes it behind; clears dirty once queued. */
+	if (error == 0) {
+		error = wb_storage_queue_write(area->queue, BROWSER_STORAGE_LOCAL, area->key, out.data, out.length);
+		if (error == 0) {
+			area->dirty = 0;
+		} else {
+			area->dirty = 1;
+		}
+	} else {
+		area->dirty = 1;
+		wb_storage_queue_record_error(area->queue, error);
+	}
 	wb_buffer_release(&out);
 }

@@ -4046,7 +4046,8 @@ vfork(
  * both the child and the parent, including on failed fork):
  *   1. __pthread_fork_prepare(): atfork_lock -> user prepare handlers ->
  *      rtld -> system_lock -> [account_lock -> utmp_lock -> log_lock ->
- *      environment_lock -> heap_lock if threads exist]
+ *      environment_lock -> heap_lock if threads exist; setenv/putenv
+ *      allocate outside environment_lock]
  *   2. __stdlib_fork_prepare(): [handler_lock -> random_lock if threads exist]
  *   3. Leaf libc locks (only when __libc_threads_created() != 0):
  *      timezone_lock -> random state_lock -> random48 global_lock ->
@@ -10195,11 +10196,20 @@ spawn_close_from(
 	long descriptor;
 	int error;
 
-	/* The limit (the kernel's own at most when it cannot be read). */
-	last = 1024L;
+	/*
+	 * Closes through the larger of the kernel descriptor limit and the soft
+	 * RLIMIT_NOFILE limit so descriptors opened before lowering the limit
+	 * are still closed.
+	 */
+	last = (long)LIBC_KERN_OPEN_MAX;
 	error = getrlimit(RLIMIT_NOFILE, &limit);
-	if (error == 0 && limit.rlim_cur != RLIM_INFINITY && (long)limit.rlim_cur < last)
-		last = (long)limit.rlim_cur;
+	if (error == 0 && limit.rlim_cur != RLIM_INFINITY &&
+	    limit.rlim_cur > (rlim_t)last) {
+		if (limit.rlim_cur > (rlim_t)INT_MAX)
+			last = (long)INT_MAX + 1L;
+		else
+			last = (long)limit.rlim_cur;
+	}
 
 	/* Each descriptor from the first (closing one that is not open fails harmlessly). */
 	for (descriptor = first; descriptor < last; descriptor++)

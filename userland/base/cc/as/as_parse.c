@@ -187,7 +187,12 @@ as_read_switch(
 		return 1;
 	}
 
-	/* What x86_64 already is; the target is checked when it is known. */
+	/* What x86_64 or i386 already is; the target is checked when it is known. */
+	comparison = strcmp(word, "--32");
+	if (comparison == 0) {
+		switches->wants_32 = 1;
+		return 1;
+	}
 	comparison = strcmp(word, "--64");
 	if (comparison == 0) {
 		switches->wants_64 = 1;
@@ -214,7 +219,11 @@ as_check_switches(
 	const struct zc_target *target,
 	struct zc_diag *diag)
 {
-	/* --64 only says what x86_64 already is, so it is refused for any other target. */
+	/* --32 and --64 only say what i386 and x86_64 already are, so each is refused for any other target. */
+	if (switches->wants_32 != 0 && target != NULL && target->arch != ZC_ARCH_I386) {
+		zc_error(diag, NULL, "option --32 needs the i386 target");
+		return -1;
+	}
 	if (switches->wants_64 != 0 && target != NULL && target->arch != ZC_ARCH_X86_64) {
 		zc_error(diag, NULL, "option --64 needs the x86_64 target");
 		return -1;
@@ -854,6 +863,21 @@ as_ctx_free(
 	/* Frees the table of section symbols, which may not have been made. */
 	free(ctx->section_symbols);
 	ctx->section_symbols = NULL;
+}
+
+/* Assembles the text of an included source file in the current assembly state. */
+int
+as_include_text(
+	struct as_ctx *ctx,
+	const char *source_name,
+	const char *text,
+	size_t length)
+{
+	int status;
+
+	/* Processes every line of the included text under source_name. */
+	status = as_process_text(ctx, source_name, text, length);
+	return status;
 }
 
 /* Processes the source line by line. */

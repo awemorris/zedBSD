@@ -69,6 +69,7 @@ static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_val
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_ports_cross(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static struct bind_window *remote_child_owner(struct dom_element *element);
@@ -115,7 +116,6 @@ static const char remote_builtins_source[] =
 	"    boolValue: U(g.Boolean.prototype.valueOf), numValue: U(g.Number.prototype.valueOf),\n"
 	"    strValue: U(g.String.prototype.valueOf), bigintValue: U(g.BigInt.prototype.valueOf),\n"
 	"    bigintToString: U(g.BigInt.prototype.toString),\n"
-	"    abSlice: U(g.ArrayBuffer.prototype.slice),\n"
 	"    taTag: get(taProto, g.Symbol.toStringTag), taBuffer: get(taProto, 'buffer'),\n"
 	"    taByteOffset: get(taProto, 'byteOffset'), taByteLength: get(taProto, 'byteLength'), taLength: get(taProto, 'length'),\n"
 	"    dvBuffer: get(g.DataView.prototype, 'buffer'), dvByteOffset: get(g.DataView.prototype, 'byteOffset'),\n"
@@ -163,11 +163,6 @@ static const char remote_source_head[] =
 	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
 	"      list = B.ArrayFrom(transfer);\n"
 	"    }\n"
-	"    // Only a message that takes an ArrayBuffer away is copied there.\n"
-	"    if (keep) {\n"
-	"      for (i = 0; i < list.length && brand(list[i]) !== BUFFER; i++);\n"
-	"      if (i === list.length) return null;\n"
-	"    }\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      t = list[i];\n"
 	"      kind = native.portKind(t);\n"
@@ -187,6 +182,9 @@ static const char remote_source_head[] =
 	"      if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
 	"      if (native.detached(t)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
+	"    // A view without frames of its own threads cannot carry a port to another agent, so a kept message that transfers only\n"
+	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
+	"    if (keep && ports.length !== 0 && ports.length === list.length && !native.portsCross()) kept = true;\n"
 	"    function put(x) {\n"
 	"      var keys, i, n, is, name, s, v, p, info;\n"
 	"      if (x === undefined) { push(tape, 'u'); return; }\n"
@@ -1736,6 +1734,7 @@ bind_remote_ready(
 		{ "readGeometry", 1, bind_clone_read_geometry },
 		{ "makeGeometry", 2, bind_clone_make_geometry },
 		{ "clonePrelude", 0, bind_clone_prelude_get },
+		{ "portsCross", 0, remote_ports_cross },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
@@ -2241,6 +2240,32 @@ remote_detached(
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* portsCross(): whether the window can carry a port it transfers to another agent (its embedder keeps the ends). */
+static int
+remote_ports_cross(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window with no embedder's registry keeps its ports where they are. */
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_open == NULL)
+		return 0;
+
+	/* Succeeded: the ends of a pair can cross. */
+	*result = VM_VALUE_TRUE;
 	return 0;
 }
 

@@ -256,7 +256,7 @@ test_cpu(void)
 	check(show() && shell_render_card_us(&render) == 0U, "no card, none shown");
 
 	/* A card: not shown when it is given, nor when its frame is drawn, but when that is presented. */
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	check(shell_render_card_us(&render) == 0U, "a card given is not shown yet");
 	wait_drawn(2);
 	check(shell_render_card_us(&render) == 0U, "a card drawn is not shown yet");
@@ -265,7 +265,7 @@ test_cpu(void)
 	check(fresh && first != 0U, "a card presented is shown");
 
 	/* Drawn again (a button's light): the same card, shown since then. */
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	wait_drawn(3);
 	check(show() && shell_render_card_us(&render) == first, "the card drawn again is the same card");
 
@@ -274,8 +274,8 @@ test_cpu(void)
 	shell_render_frame_wake(&render, tab);
 	for (waited = 0U; waited < TEST_WAIT_MS && !portable_atomic_load(&drawing, PORTABLE_ACQUIRE); waited++)
 		kl_thread_sleep(1U);
-	shell_render_overlay(&render, NULL, 0U, 0U);
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, NULL, 0U, 0U, SHELL_OVERLAY_MIDDLE);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	portable_atomic_store(&turns, 1, PORTABLE_RELEASE);
 	wait_drawn(4);
 	check(show() && shell_render_card_us(&render) == 0U, "a frame with the card before does not show the new one");
@@ -309,7 +309,7 @@ test_gpu(
 	wait_drawn(1);
 	check(shell_render_card_us(&render) == 0U, "no card, none shown by the GPU");
 	portable_atomic_store(&render.told, 0, PORTABLE_RELEASE);
-	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD);
+	shell_render_overlay(&render, card, TEST_CARD, TEST_CARD, SHELL_OVERLAY_MIDDLE);
 	wait_drawn(2);
 	shown_us = shell_render_card_us(&render);
 	if (copy) {

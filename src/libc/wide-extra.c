@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,13 +168,9 @@ wcstold(
 	return value;
 }
 
-/*
- * Implements the fgetws operation.
- *
- * A read or a conversion that fails gives no line, even after some characters.
- */
-wchar_t *
-fgetws(
+/* Reads a wide line while the stream lock is held. */
+static wchar_t *
+fgetws_locked(
 	wchar_t *s,
 	int n,
 	FILE *stream)
@@ -181,10 +178,6 @@ fgetws(
 	wint_t c;
 	int i;
 	int ended;
-
-	/* There is no place to put a line. */
-	if (s == NULL || n <= 0)
-		return NULL;
 
 	/* Takes characters up to the newline, the end or the room there is. */
 	c = 0;
@@ -216,6 +209,40 @@ fgetws(
 	/* Succeeded: the line, with its end. */
 	s[i] = 0;
 	return s;
+}
+
+/*
+ * Implements the fgetws operation.
+ *
+ * A read or a conversion that fails gives no line, even after some characters.
+ */
+wchar_t *
+fgetws(
+	wchar_t *s,
+	int n,
+	FILE *stream)
+{
+	int cancel_state;
+	int saved_errno;
+	wchar_t *result;
+
+	/* There is no place to put a line. */
+	if (s == NULL || n <= 0 || stream == NULL)
+		return NULL;
+
+	/* Holds the stream lock across the wide reads and the feof check. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+	flockfile(stream);
+
+	result = fgetws_locked(s, n, stream);
+	saved_errno = errno;
+
+	funlockfile(stream);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+	errno = saved_errno;
+
+	/* Returns the line buffer or NULL on failure or end of file. */
+	return result;
 }
 
 int fputws(const wchar_t *s, FILE *stream)

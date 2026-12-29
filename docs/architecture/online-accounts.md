@@ -100,7 +100,9 @@ Every connection with the same effective user id is treated the same. Only
 user id 0 and ids of 1000 and above are accepted. A use that the user has not
 turned on is refused. The management requests (sign in, change the uses,
 remove) are also open to every program of that user. There is no permission
-prompt and no list of programs.
+prompt and no list of programs. A connection that starts sending a frame must
+complete it within 30 seconds or the store closes it; an idle connection
+waiting between frames stays open.
 
 ## Public interface
 
@@ -136,7 +138,11 @@ The named secrets connect for each call and give up after 5 seconds. Without
 the socket and `/usr/sbin/accountd` both calls answer `ENOTSUP`.
 `KL_ACCOUNTD_SOCKET` (an absolute path of 100 bytes at most, ignored when the
 real and effective users differ) names another socket;
-`tests/accountd-fake.c` serves the protocol on one.
+`tests/accountd-fake.c` serves the protocol on one. Before sending any bytes
+on a new connection, the library checks the listening peer's effective user id
+(`getpeereid` on zedBSD): only user id 0 is accepted on the default socket,
+and on a socket named by `KL_ACCOUNTD_SOCKET` the caller's own effective user
+id is accepted as well.
 
 ## Handing out a token
 

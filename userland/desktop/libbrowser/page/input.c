@@ -848,6 +848,7 @@ page_focus_move(
 	int mark_end;
 	int mark_tree;
 	int mark_wrap;
+	int moved;
 	int remote;
 	int set;
 	int stops_here;
@@ -855,8 +856,13 @@ page_focus_move(
 	int wrap;
 	int error;
 
-	/* The room for the order's elements. */
+	/* Tab goes through the fields of a date input before it leaves it. */
 	*left = 0;
+	error = page_datetime_tab(page, backward, &moved);
+	if (error != 0 || moved)
+		return error;
+
+	/* The room for the order's elements. */
 	stops = calloc(INPUT_FOCUS_MAX, sizeof(*stops));
 	if (stops == NULL)
 		return ENOMEM;
@@ -1079,6 +1085,10 @@ page_focus_move(
 	free(stops);
 	if (error != 0)
 		return error;
+
+	/* Shift+Tab comes into a date input at its last field. */
+	if (backward)
+		page_datetime_enter(page, input_focused(page), 1);
 
 	/* The element reached in view. */
 	input_reveal(page);
@@ -1552,11 +1562,21 @@ page_window_focus(
 		error = page_compose_commit(page, element);
 		if (error != 0)
 			return error;
+
+		/* So does a number being typed into a date input. */
+		element = input_focused(page);
+		error = page_datetime_finish(page, element);
+		if (error != 0)
+			return error;
 	}
 
 	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
+
+	/* An open select picker closes with the window's focus. */
+	if (!focused)
+		(void)page_picker_close(page, 0);
 	input_focus_states(page);
 
 	/* The document that has the page's focus hears of it (the frame of another agent an iframe shows hears of it itself). */
@@ -1626,21 +1646,31 @@ page_focus_frame(
  * Tab went past an end of the frame of another agent an iframe shows, which
  * has the focus: the focus goes on after the iframe (or before it, going
  * back).  The page is laid out as it is now.  Nothing moves when the focus
- * has gone elsewhere since.
+ * has gone elsewhere since.  *left is set when the move went past an end of
+ * the page (page_focus_move).
  */
 int
 page_focus_leave_frame(
 	struct page *page,
 	struct dom_element *element,
-	int backward)
+	int backward,
+	int *left)
 {
-	int left;
+	int error;
 
 	/* The iframe still has the focus. */
+	*left = 0;
 	(void)page_layout_current(page);
 	if (input_focused(page) != element)
 		return 0;
-	return page_focus_move(page, backward, &left);
+
+	/* The focus goes on from the iframe, or past an end of the page. */
+	error = page_focus_move(page, backward, left);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the focus has moved on. */
+	return 0;
 }
 
 /*
@@ -1713,6 +1743,9 @@ input_focus_dropped(
 
 	/* As when the focus leaves it for nothing. */
 	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+	error = page_datetime_leave(page, element);
 	if (error != 0)
 		return error;
 	error = page_edit_commit(page, element);
@@ -2713,6 +2746,9 @@ page_click_activate(
 	handled = 0;
 	if (!blank && target != NULL && target->type == DOM_ELEMENT) {
 		input_mouse_place(page, target, pointer, &mouse);
+
+		/* The click a label gives its control counts the clicks in a row as this one does. */
+		mouse.detail = pointer->clicks;
 		if (page_hit_made_summary(page, pointer->x, pointer->y) == target) {
 			/* The summary a details shows in place of one it lacks, nearer than any label or link around it, opens or closes it. */
 			handled = 1;
@@ -4643,6 +4679,10 @@ input_move_focus(
 		return 0;
 	}
 
+	/* An open select picker closes when its select loses the focus. */
+	if (old != NULL && old == page->picker.owner)
+		(void)page_picker_close(page, 0);
+
 	/* The last press was elsewhere. */
 	page->press_fixed = 0;
 
@@ -4660,6 +4700,15 @@ input_move_focus(
 	 * focus is already is over.
 	 */
 	error = page_compose_commit(page, old);
+	if (error != 0)
+		return error;
+	old = input_focused(page);
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document)
+		return 0;
+
+	/* So does what was typed into the fields of a date input. */
+	error = page_datetime_leave(page, old);
 	if (error != 0)
 		return error;
 	old = input_focused(page);
@@ -4797,6 +4846,9 @@ input_move_focus(
 	page->focus_generation++;
 	page->focus_coming = NULL;
 	input_focus_states(page);
+
+	/* A date input starts at its first field. */
+	page_datetime_enter(page, element, 0);
 
 	/* A text field reached with Tab has its text selected; a textarea keeps its own selection.  No listener runs here. */
 	if (tabbed) {

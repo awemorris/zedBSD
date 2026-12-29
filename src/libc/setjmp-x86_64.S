@@ -11,13 +11,12 @@
  * setjmp, _setjmp and sigsetjmp record what the System V calling
  * convention makes the callee's responsibility: rbx, rbp and r12 to r15,
  * the stack pointer the caller will have after the return, and the return
- * address.  The control modes of the floating-point units are recorded as
- * well, the MXCSR control bits and the x87 control word, so that a jump
- * out of code that changed the rounding mode puts it back.
+ * address.  The floating-point environment is left untouched so that a
+ * jump preserves the caller's rounding direction and exception flags.
  *
  * The buffer is an array of 8-byte slots; the C side sizes it.  Slots 0 to
  * 5 hold rbx, rbp and r12 to r15, 6 the stack pointer, 7 the return
- * address, 8 the MXCSR and 9 the x87 control word.
+ * address, and 8 and 9 are reserved for layout compatibility.
  */
 
 	.text
@@ -63,10 +62,6 @@ __zed_sigsetjmp_v2:
 	movq	(%rsp), %rdx
 	movq	%rdx, 56(%rdi)
 
-	/* The floating-point control modes. */
-	stmxcsr	64(%rdi)
-	fnstcw	72(%rdi)
-
 	/*
 	 * The mask flag is written in C.  The return address is still on
 	 * the stack, so its 0 goes straight back to the caller.
@@ -80,29 +75,14 @@ __zed_sigsetjmp_v2:
  * Restores the recorded state and returns value from the matching setjmp.
  * The caller has already forced a zero value to one.
  *
- * The MXCSR exception flags are kept as they are now: only the control
- * bits go back, since the flags report what happened before the jump.
+ * The floating-point environment (MXCSR and x87 control/status) is left
+ * unchanged across the jump.
  */
 	.balign 16
 	.global __zed_jmp_restore
 	.hidden __zed_jmp_restore
 	.type __zed_jmp_restore, @function
 __zed_jmp_restore:
-	/* Merges the recorded MXCSR control bits with the present flags. */
-	subq	$8, %rsp
-	stmxcsr	(%rsp)
-	movl	(%rsp), %eax
-	andl	$0x3f, %eax
-	movl	64(%rdi), %ecx
-	andl	$~0x3f, %ecx
-	orl	%ecx, %eax
-	movl	%eax, (%rsp)
-	ldmxcsr	(%rsp)
-	addq	$8, %rsp
-
-	/* The x87 control word holds no flags and goes back whole. */
-	fldcw	72(%rdi)
-
 	/* The callee-saved general registers. */
 	movq	0(%rdi), %rbx
 	movq	8(%rdi), %rbp

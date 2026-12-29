@@ -1138,6 +1138,9 @@ form_reset_control(
 		if (status != 0)
 			return status;
 
+		/* A date input's fields are those of the default again. */
+		dom_datetime_read(element);
+
 		/* A reset to the same value keeps the undo of the edits before, and leaves the next edit joined to them as before. */
 		if (differs) {
 			control->text_serial++;

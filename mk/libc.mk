@@ -164,3 +164,5 @@ LIBM_HEADERS := \
 	src/libc/math/math-internal.h \
 	src/libc/math/math-constants.h \
 	src/libc/math/long-double-core.h
+
+LIBM_FP_CFLAGS := -frounding-math

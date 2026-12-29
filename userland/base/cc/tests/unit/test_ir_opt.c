@@ -1517,6 +1517,68 @@ test_promote_rejects(void)
 	}
 }
 
+/* Checks that promoting many slots produces the reverse-order entry constants and preserves rejections. */
+static void
+test_promote_many(void)
+{
+	struct fixture fixture;
+	struct ir_func *func;
+	struct ir_block *entry;
+	const struct ir_inst *inst;
+	struct zc_buf text;
+	uint32_t i;
+	uint32_t slot_count;
+	unsigned changes;
+	int opened;
+
+	slot_count = 2000;
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "func $f global () -> i32 {\n");
+	for (i = 0; i < slot_count; i++) {
+		if (i == 1000)
+			zc_buf_printf(&text, "  slot s%u size 4 align 4 taken\n", i);
+		else
+			zc_buf_printf(&text, "  slot s%u size 4 align 4 local\n", i);
+	}
+	zc_buf_puts(&text, "b0:\n");
+	for (i = 0; i < slot_count; i++) {
+		zc_buf_printf(&text, "  v%u = slotaddr s%u\n", i * 2U + 1U, i);
+		zc_buf_printf(&text, "  store.i32 [v%u+0], %u align 4\n", i * 2U + 1U, i);
+		zc_buf_printf(&text, "  v%u = load.i32 [v%u+0] align 4\n", i * 2U + 2U, i * 2U + 1U);
+	}
+	zc_buf_printf(&text, "  ret v%u\n}\n", slot_count * 2U);
+	zc_buf_putc(&text, '\0');
+
+	opened = fixture_open(&fixture, &zc_target_x86_64, text_of(&text), 1);
+	zc_buf_free(&text);
+	if (opened == 0) {
+		func = test_func(&fixture, "f");
+		if (func != NULL) {
+			entry = ir_block_at(func, 0);
+			ir_inst_at(entry, 0)->loc.line = 777;
+		}
+		changes = run_pass(&fixture, PASS_PROMOTE);
+		CHECK_U64(changes, slot_count - 1);
+		verify_fixture(&fixture);
+		func = test_func(&fixture, "f");
+		if (func != NULL) {
+			CHECK_U64(count_op(func, IR_LOAD), 1);
+			CHECK_U64(count_op(func, IR_STORE), 1);
+			entry = ir_block_at(func, 0);
+			inst = ir_inst_at(entry, 0);
+			CHECK_I64(inst->op, IR_CONST);
+			CHECK_U64(inst->result, slot_count * 2U + slot_count - 1U);
+			CHECK_U64(inst->loc.line, 777);
+			inst = ir_inst_at(entry, slot_count - 2U);
+			CHECK_I64(inst->op, IR_CONST);
+			CHECK_U64(inst->result, slot_count * 2U + 1U);
+			CHECK_U64(inst->loc.line, 777);
+		}
+	}
+
+	fixture_close(&fixture);
+}
+
 /*
  * Folds the program of one row and checks that the operation became the expected constant.
  */
@@ -5770,8 +5832,8 @@ test_pass_selection(void)
 	/* -O0 and -O1 run no pass; -O2 runs the passes for speed and -Os adds those for size. */
 	CHECK_U64(ir_passes_for(0, 0), 0);
 	CHECK_U64(ir_passes_for(1, 0), 0);
-	CHECK_U64(ir_passes_for(2, 0), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE);
-	CHECK_U64(ir_passes_for(2, 1), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE);
+	CHECK_U64(ir_passes_for(2, 0), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE);
+	CHECK_U64(ir_passes_for(2, 1), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE);
 
 	/* Each name is one bit of its own, and any other word is none. */
 	for (index = 0; index < ZC_COUNTOF(passes); index++) {
@@ -5954,6 +6016,7 @@ main(void)
 	test_simplify_thread_and_merge();
 	test_promote_basic();
 	test_promote_rejects();
+	test_promote_many();
 	test_fold_int();
 	test_fold_keeps_traps();
 	test_fold_float();

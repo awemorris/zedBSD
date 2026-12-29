@@ -824,6 +824,11 @@ assemble_text(
 {
 	const struct zc_target *target;
 	const char *text;
+	struct zc_vec all_include_dirs;
+	const char *const *include_dirs;
+	size_t include_dir_count;
+	size_t index;
+	const char **slot;
 	int warnings_suppressed;
 	int warnings_are_errors;
 	unsigned text_flags;
@@ -854,9 +859,27 @@ assemble_text(
 	if ((options->features & ZC_FEAT_RISCV_NO_C) != 0)
 		text_flags |= AS_TEXT_NO_COMPRESSED;
 
-	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
+	/* Assembles it for the target, with .include and .incbin searching -I and then -Wa,-I directories; the object is freed again when the assembler reported errors. */
 	zc_obj_init(obj, target);
-	status = as_assemble_compiled(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, text_flags, obj, diag);
+	if (options->assembler_include_dirs.count == 0) {
+		include_dirs = (const char *const *)options->include_dirs.items;
+		include_dir_count = options->include_dirs.count;
+	} else {
+		zc_vec_init(&all_include_dirs, sizeof(const char *));
+		for (index = 0; index < options->include_dirs.count; index++) {
+			slot = zc_vec_push(&all_include_dirs);
+			*slot = *(const char *const *)zc_vec_at(&options->include_dirs, index);
+		}
+		for (index = 0; index < options->assembler_include_dirs.count; index++) {
+			slot = zc_vec_push(&all_include_dirs);
+			*slot = *(const char *const *)zc_vec_at(&options->assembler_include_dirs, index);
+		}
+		include_dirs = (const char *const *)all_include_dirs.items;
+		include_dir_count = all_include_dirs.count;
+	}
+	status = as_assemble_compiled(name, text, assembly->length, target, include_dirs, include_dir_count, text_flags, obj, diag);
+	if (options->assembler_include_dirs.count != 0)
+		zc_vec_free(&all_include_dirs);
 
 	/* The compiler's own warnings of the next operand are not the assembler's. */
 	diag->warnings_suppressed = warnings_suppressed;
@@ -1241,13 +1264,28 @@ read_assembler_words(
 	struct zc_diag *diag)
 {
 	const char *word;
+	const char **dir;
 	size_t index;
 	int known;
 	int status;
 
-	/* The assembler knows its switches; --version ends the reading, as in the assembler's own command line. */
+	/* The assembler knows its switches and -I directories; --version ends the reading, as in the assembler's own command line. */
 	for (index = 0; index < options->assembler_words.count && options->assembler.identity == 0; index++) {
 		word = *(const char *const *)zc_vec_at(&options->assembler_words, index);
+		if (word[0] == '-' && word[1] == 'I') {
+			if (word[2] != '\0') {
+				dir = zc_vec_push(&options->assembler_include_dirs);
+				*dir = word + 2;
+			} else if (index + 1 < options->assembler_words.count) {
+				index++;
+				dir = zc_vec_push(&options->assembler_include_dirs);
+				*dir = *(const char *const *)zc_vec_at(&options->assembler_words, index);
+			} else {
+				zc_error(diag, NULL, "option -I needs an argument");
+				return -1;
+			}
+			continue;
+		}
 		known = as_read_switch(&options->assembler, word);
 		if (known == 0) {
 			zc_error(diag, NULL, "unknown assembler option `%s'", word);

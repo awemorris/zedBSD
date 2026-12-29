@@ -1275,11 +1275,16 @@ struct fe_generic_assoc {
 enum fe_builtin {
 	FE_BUILTIN_NONE,
 	FE_BUILTIN_BSWAP16, FE_BUILTIN_BSWAP32, FE_BUILTIN_BSWAP64,
+	FE_BUILTIN_ROTATELEFT8, FE_BUILTIN_ROTATELEFT16, FE_BUILTIN_ROTATELEFT32, FE_BUILTIN_ROTATELEFT64,
+	FE_BUILTIN_ROTATERIGHT8, FE_BUILTIN_ROTATERIGHT16, FE_BUILTIN_ROTATERIGHT32, FE_BUILTIN_ROTATERIGHT64,
+	FE_BUILTIN_BITREVERSE8, FE_BUILTIN_BITREVERSE16, FE_BUILTIN_BITREVERSE32, FE_BUILTIN_BITREVERSE64,
 	FE_BUILTIN_INFF, FE_BUILTIN_INF, FE_BUILTIN_INFL,
 	FE_BUILTIN_HUGE_VALF, FE_BUILTIN_HUGE_VAL, FE_BUILTIN_HUGE_VALL,
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
 	FE_BUILTIN_NANSF, FE_BUILTIN_NANS, FE_BUILTIN_NANSL,
 	FE_BUILTIN_ALLOCA,
+	FE_BUILTIN_ALLOCA_WITH_ALIGN,
+	FE_BUILTIN_LAUNDER,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
 	/* GNU stack and arithmetic builtins */
@@ -1287,6 +1292,8 @@ enum fe_builtin {
 	/* __builtin_extract_return_addr(p) and __builtin_frob_return_addr(p): the pointer p as a void pointer, since the return address of every target is the address as it is */
 	FE_BUILTIN_EXTRACT_RETURN_ADDR, FE_BUILTIN_FROB_RETURN_ADDR,
 	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
+	FE_BUILTIN_TYPED_OVERFLOW,
+	FE_BUILTIN_ADD_OVERFLOW_P, FE_BUILTIN_SUB_OVERFLOW_P, FE_BUILTIN_MUL_OVERFLOW_P,
 	/* C11 atomics for <stdatomic.h> */
 	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,
 	FE_BUILTIN_ATOMIC_CMPXCHG_STRONG, FE_BUILTIN_ATOMIC_CMPXCHG_WEAK,
@@ -1302,17 +1309,29 @@ enum fe_builtin {
 	FE_BUILTIN_UNREACHABLE,
 	/* __builtin_trap(): no argument, type void; the target's trapping instruction, after which control never goes on */
 	FE_BUILTIN_TRAP,
+	/* __builtin_debugtrap(): no argument, type void; a trap that continues when handled */
+	FE_BUILTIN_DEBUGTRAP,
+	/* __builtin_ia32_pause(): no argument, type void; x86 pause instruction */
+	FE_BUILTIN_IA32_PAUSE,
+	/* __builtin_flt_rounds(): no argument, type int; current rounding direction */
+	FE_BUILTIN_FLT_ROUNDS,
 	/* __builtin_clz and its relatives: counted with integer operations of the IR; the L and LL forms take unsigned long and unsigned long long (int, long and long long for ffs); the 15 are kept in this order and in a row, since the front end finds the family and the width from the distance to CLZ */
 	FE_BUILTIN_CLZ, FE_BUILTIN_CLZL, FE_BUILTIN_CLZLL,
 	FE_BUILTIN_CTZ, FE_BUILTIN_CTZL, FE_BUILTIN_CTZLL,
 	FE_BUILTIN_POPCOUNT, FE_BUILTIN_POPCOUNTL, FE_BUILTIN_POPCOUNTLL,
 	FE_BUILTIN_PARITY, FE_BUILTIN_PARITYL, FE_BUILTIN_PARITYLL,
 	FE_BUILTIN_FFS, FE_BUILTIN_FFSL, FE_BUILTIN_FFSLL,
+	FE_BUILTIN_CLRSB, FE_BUILTIN_CLRSBL, FE_BUILTIN_CLRSBLL,
 	/* __builtin_memcpy and the other functions of <string.h>: a call of the function of the same name, with the block copy or fill in place of a memcpy or memset of constant length */
 	FE_BUILTIN_MEMCPY, FE_BUILTIN_MEMMOVE, FE_BUILTIN_MEMSET, FE_BUILTIN_MEMCMP, FE_BUILTIN_MEMCHR,
 	FE_BUILTIN_STRLEN, FE_BUILTIN_STRCMP, FE_BUILTIN_STRNCMP, FE_BUILTIN_STRCPY, FE_BUILTIN_STRNCPY,
 	FE_BUILTIN_STRCAT, FE_BUILTIN_STRNCAT, FE_BUILTIN_STRCHR, FE_BUILTIN_STRRCHR, FE_BUILTIN_STRSTR,
 	FE_BUILTIN_STRSPN, FE_BUILTIN_STRCSPN, FE_BUILTIN_STRPBRK,
+	FE_BUILTIN_MALLOC, FE_BUILTIN_CALLOC, FE_BUILTIN_REALLOC, FE_BUILTIN_FREE,
+	FE_BUILTIN_ABORT, FE_BUILTIN_EXIT, FE_BUILTIN__EXIT,
+	FE_BUILTIN_ABS, FE_BUILTIN_LABS, FE_BUILTIN_LLABS,
+	FE_BUILTIN_PRINTF, FE_BUILTIN_FPRINTF, FE_BUILTIN_SPRINTF, FE_BUILTIN_SNPRINTF, FE_BUILTIN_VSNPRINTF,
+	FE_BUILTIN_PUTS, FE_BUILTIN_PUTCHAR, FE_BUILTIN_STRDUP, FE_BUILTIN_STRNDUP,
 	/* __builtin_expect_with_probability(e, c, p) is typed as __builtin_expect(e, c) once p is known to be a constant */
 	FE_BUILTIN_EXPECT_PROBABILITY,
 	/* __builtin_assume_aligned(p, a[, m]): the pointer p as a void pointer; the alignment is not used */

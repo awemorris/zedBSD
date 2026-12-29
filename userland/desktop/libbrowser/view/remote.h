@@ -291,6 +291,12 @@ int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
 
 /*
+ * Tells the program, on the page's own thread (view.c), that Tab (backward 1: Shift+Tab) went past an end of a page,
+ * which has no focus then; nothing when the page is not the view's page shown, or the program has no focus_left callback.
+ */
+void view_focus_left(struct browser_view *view, const struct page *page, int backward);
+
+/*
  * Scrolls what is around an iframe whose frame of another agent did not use a wheel or a key, on the page's own thread
  * (view.c): the innermost scroller around it that can move, or the page, by a key's step (a PAGE_SCROLL_) or, for
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
@@ -305,6 +311,7 @@ int view_make_remote_page(struct browser_view *view, const void *stack_base, int
 
 /* Hands forms copied or cut in a frame of another agent to the view's clipboard (view.c), on the page's own thread. */
 int view_remote_clipboard_write(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+void view_remote_drag_text(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 
 /* Starts a clipboard read on behalf of a frame of another agent (view.c), on the page's own thread. */
 int view_remote_clipboard_read(struct browser_view *view, struct page *page, uint64_t frame, uint64_t serial, int wanted, int64_t due_us);

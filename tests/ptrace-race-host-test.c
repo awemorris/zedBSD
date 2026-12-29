@@ -378,6 +378,22 @@ file_open_exec_image(struct cwdinfo *cwd, const char *path, struct file **file)
 	return 0;
 }
 
+/* The content of an ordinary file is the file itself; a case can refuse it. */
+static int content_error;
+
+int
+file_content_get(struct file *file, unsigned how, off_t offset, size_t length,
+    struct file **result)
+{
+	(void)how;
+	(void)offset;
+	(void)length;
+	if (content_error != 0)
+		return content_error;
+	*result = file;
+	return 0;
+}
+
 int
 inode_getattr(struct inode *inode, struct stat *status)
 {
@@ -599,6 +615,10 @@ test_exec(void)
 	CHECK(attach_error == 0 && target.traced && target.cred->euid == 1000);
 	CHECK(run_exec("failed", &user_cred, 04755, 3, 1) == ENOMEM);
 	CHECK(attach_error == 0 && target.traced && target.set_id == 0);
+	content_error = EIO;
+	CHECK(run_exec("no content", &user_cred, 04755, 3, 0) == EIO);
+	CHECK(attach_error == 0 && target.traced && target.set_id == 0);
+	content_error = 0;
 
 	/* The rule holds before each time the exec takes a lock. */
 	refused = 0;

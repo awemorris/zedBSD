@@ -201,6 +201,41 @@ sh_job_has_group(
 }
 
 /*
+ * Makes GROUP the foreground process group of the terminal open on DESCRIPTOR.
+ *
+ * SIGTTOU is blocked across tcsetpgrp() so the shell is not stopped or
+ * rejected when SIGTTOU is caught or temporarily reset; errno from
+ * tcsetpgrp() is preserved.
+ */
+int
+sh_terminal_group_set(
+	int descriptor,
+	pid_t group)
+{
+	sigset_t stop;
+	sigset_t saved;
+	int masked;
+	int result;
+	int saved_errno;
+
+	/* Blocks SIGTTOU while moving the terminal to the requested group. */
+	sigemptyset(&stop);
+	(void)sigaddset(&stop, SIGTTOU);
+	masked = sigprocmask(SIG_BLOCK, &stop, &saved);
+
+	result = tcsetpgrp(descriptor, group);
+	saved_errno = errno;
+
+	/* Restores the previous signal mask without losing tcsetpgrp's error. */
+	if (masked == 0)
+		(void)sigprocmask(SIG_SETMASK, &saved, NULL);
+	errno = saved_errno;
+
+	/* Reports the tcsetpgrp outcome. */
+	return result;
+}
+
+/*
  * Makes a job, not yet in the table.
  */
 void *
@@ -1591,11 +1626,11 @@ set_terminal_group(
 	pid_t group)
 {
 	/*
-	 * SIGTTOU is ignored by an interactive shell, so this is allowed.  A
-	 * shell left without the terminal takes it back when it reads its next
-	 * line (input.c).
+	 * Blocks SIGTTOU while moving the terminal so a trapped or reset
+	 * disposition cannot stop the shell.  A shell left without the
+	 * terminal takes it back when it reads its next line (input.c).
 	 */
-	(void)tcsetpgrp(job_terminal, group);
+	(void)sh_terminal_group_set(job_terminal, group);
 }
 
 /* Writes the message of a command killed by a signal. */

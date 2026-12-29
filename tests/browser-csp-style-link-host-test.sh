@@ -104,6 +104,25 @@ CSS_BODIES = {
     '/imp-mut-after.css': '#p_mut{color:rgb(21,31,41)}',
     '/imp-reins.css': '#p_reins{color:rgb(30,40,50)}',
     '/imp-post-new.css': '#p_post{color:rgb(40,50,60)}',
+    '/pshare-imp1.css': '@import "/pshare-child1.css"; #p_ps1_own{color:rgb(1,1,1)}',
+    '/pshare-child1.css': '#p_ps1{color:rgb(255,0,0)}',
+    '/pshare-imp2.css': '@import "/pshare-child2.css"; #p_ps2_own{color:rgb(2,2,2)}',
+    '/pshare-imp2b.css': '@import "/pshare-child2.css"; #p_ps2_own{color:rgb(2,2,2)}',
+    '/pshare-child2.css': '#p_ps2{color:rgb(255,0,0)}',
+    '/pshare-imp3.css': '@import "/pshare-child3.css"; #p_ps3_own{color:rgb(3,3,3)}',
+    '/pshare-child3.css': '#p_ps3{color:rgb(255,0,0)}',
+    '/pshare-keep.css': '@import "/pshare-keep-child.css"; #p_pk_own{color:rgb(4,4,4)}',
+    '/pshare-keep-child.css': '#p_pk{color:rgb(10,20,30)}',
+    '/nopol-shared.css': '#p_nps{color:rgb(15,25,35)}',
+    '/ed-ins-style.css': '#p_eis{color:rgb(255,0,0)}',
+    '/ed-ins-link.css': '@import "/ed-ins-link-child.css"; i{}',
+    '/ed-ins-link-child.css': '#p_eil{color:rgb(255,0,0)}',
+    '/ed-del-keep.css': '#p_edk{color:rgb(255,0,0)}',
+    '/ed-del-drop.css': '#p_edd{color:rgb(11,22,33)}',
+    '/ed-del-recheck.css': '#p_edr{color:rgb(255,0,0)}',
+    '/ed-med-recheck.css': '#p_emr{color:rgb(255,0,0)}',
+    '/ed-med-link.css': '@import "/ed-med-link-child.css"; i{}',
+    '/ed-med-link-child.css': '#p_eml{color:rgb(255,0,0)}',
 }
 
 PAGES = {}
@@ -621,6 +640,87 @@ PAGES['/import-meta-after'] = (
     '});</script></head><body><p id=p_pre>1</p><p id=p_mut>2</p><p id=p_reins>3</p><p id=p_post>4</p></body>'
 )
 
+# 14. New or re-inserted <link> elements after a <meta> CSP increases the policy count do not
+#     reuse remembered @import entries from prior-policy sheets, while untouched sheets stay applied.
+PAGES['/link-policy-count-same'] = (
+    [('Content-Security-Policy', "style-src 'self' 'nonce-n'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<link id=l1 nonce=n rel=stylesheet href="/pshare-imp1.css">'
+    '<link id=l2 nonce=n rel=stylesheet href="/pshare-imp2.css">'
+    '<link id=l3 nonce=n rel=stylesheet href="/pshare-imp3.css">'
+    '<link id=lk nonce=n rel=stylesheet href="/pshare-keep.css">'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'L("b4_1", C("p_ps1")); L("b4_2", C("p_ps2")); L("b4_3", C("p_ps3")); L("b4_k", C("p_pk"));'
+    'var m = document.createElement("meta");'
+    'm.httpEquiv = "Content-Security-Policy";'
+    'm.content = "style-src \'nonce-n\'";'
+    'document.head.appendChild(m);'
+    'var k1 = document.createElement("link"); k1.rel = "stylesheet"; k1.nonce = "n"; k1.href = "/pshare-imp1.css";'
+    'document.getElementById("l1").remove(); document.head.appendChild(k1);'
+    'var k2 = document.createElement("link"); k2.rel = "stylesheet"; k2.nonce = "n"; k2.href = "/pshare-imp2b.css";'
+    'document.getElementById("l2").remove(); document.head.appendChild(k2);'
+    'var x3 = document.getElementById("l3"); x3.remove(); document.head.appendChild(x3);'
+    'L("m_1", C("p_ps1")); L("m_2", C("p_ps2")); L("m_3", C("p_ps3")); L("m_k", C("p_pk"));'
+    'setTimeout(function() {'
+    'L("m2_1", C("p_ps1")); L("m2_2", C("p_ps2")); L("m2_3", C("p_ps3")); L("m2_k", C("p_pk"));'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.slice().sort().join(";")); console.log("DONE");'
+    '}, 550);'
+    '}, 120);'
+    '});</script></head><body><p id=p_ps1>1</p><p id=p_ps2>2</p><p id=p_ps3>3</p><p id=p_pk>4</p></body>'
+)
+
+# 15. Policy-less pages continue sharing external <link> sheets with a single network request.
+PAGES['/link-nopolicy-share'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<link id=la rel=stylesheet href="/nopol-shared.css">'
+    '<script>window.addEventListener("load", function() {'
+    'var lb = document.createElement("link"); lb.rel = "stylesheet"; lb.href = "/nopol-shared.css";'
+    'document.head.appendChild(lb);'
+    'setTimeout(function() { L("c", C("p_nps")); L("spv", SPVS.length); console.log("DONE"); }, 350);'
+    '});</script></head><body><p id=p_nps>1</p></body>'
+)
+
+# 16. CSSOM edits that preserve @import order and conditions keep active @import sheets after a
+#     later <meta> CSP, while edits that change @import order or conditions discard and re-judge.
+PAGES['/import-cssom-keep'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<style id=st_ins>@import "/ed-ins-style.css"; i{}</style>'
+    '<link id=lk_ins rel=stylesheet href="/ed-ins-link.css">'
+    '<style id=st_del>@import "/ed-del-keep.css"; i{}</style>'
+    '<style id=st_delimp>@import "/ed-del-drop.css"; @import "/ed-del-recheck.css"; i{}</style>'
+    '<style id=st_med>@import "/ed-med-recheck.css"; i{}</style>'
+    '<link id=lk_med rel=stylesheet href="/ed-med-link.css">'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'L("b4_ins", C("p_eis")); L("b4_ins2", C("p_eil")); L("b4_del", C("p_edk"));'
+    'L("b4_delimp", C("p_edr")); L("b4_med", C("p_emr")); L("b4_med2", C("p_eml"));'
+    'var m = document.createElement("meta");'
+    'm.httpEquiv = "Content-Security-Policy";'
+    'm.content = "style-src \'none\'";'
+    'document.head.appendChild(m);'
+    'document.getElementById("st_ins").sheet.insertRule("#p_new1{color:rgb(1,2,3)}", 1);'
+    'document.getElementById("lk_ins").sheet.insertRule("#p_new2{color:rgb(4,5,6)}", 1);'
+    'document.getElementById("st_del").sheet.deleteRule(1);'
+    'document.getElementById("st_delimp").sheet.deleteRule(0);'
+    'document.getElementById("st_med").sheet.cssRules[0].media.mediaText = "screen";'
+    'document.getElementById("lk_med").sheet.cssRules[0].media.mediaText = "screen";'
+    'L("m_ins", C("p_eis")); L("m_ins2", C("p_eil")); L("m_del", C("p_edk"));'
+    'setTimeout(function() {'
+    'L("m2_ins", C("p_eis")); L("m2_ins2", C("p_eil")); L("m2_del", C("p_edk"));'
+    'L("m2_new1", C("p_new1")); L("m2_new2", C("p_new2"));'
+    'L("m2_delimp", C("p_edr")); L("m2_med", C("p_emr")); L("m2_med2", C("p_eml"));'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.slice().sort().join(";")); console.log("DONE");'
+    '}, 550);'
+    '}, 120);'
+    '});</script></head><body>'
+    '<p id=p_eis>1</p><p id=p_eil>2</p><p id=p_edk>3</p><p id=p_edd>4</p>'
+    '<p id=p_edr>5</p><p id=p_emr>6</p><p id=p_eml>7</p><p id=p_new1>8</p><p id=p_new2>9</p>'
+    '</body>'
+)
+
 
 def make_handler(origin_name):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -948,6 +1048,69 @@ check_eq('hits A /imp-pre.css', hits[('A', '/imp-pre.css')], 1)
 check_eq('hits A /imp-reins.css', hits[('A', '/imp-reins.css')], 1)
 check_eq('hits A /imp-mut-after.css', hits[('A', '/imp-mut-after.css')], 0)
 check_eq('hits A /imp-post-new.css', hits[('A', '/imp-post-new.css')], 0)
+
+run_page('/link-policy-count-same', {
+    'b4_1': 'rgb(255, 0, 0)',
+    'b4_2': 'rgb(255, 0, 0)',
+    'b4_3': 'rgb(255, 0, 0)',
+    'b4_k': 'rgb(10, 20, 30)',
+    'm_1': 'rgb(0, 0, 0)',
+    'm_2': 'rgb(0, 0, 0)',
+    'm_3': 'rgb(0, 0, 0)',
+    'm_k': 'rgb(10, 20, 30)',
+    'm2_1': 'rgb(0, 0, 0)',
+    'm2_2': 'rgb(0, 0, 0)',
+    'm2_3': 'rgb(0, 0, 0)',
+    'm2_k': 'rgb(10, 20, 30)',
+    'spv_count': '3',
+    'spvs': (
+        'style-src-elem|@A@/pshare-child1.css|#document|enforce;'
+        'style-src-elem|@A@/pshare-child2.css|#document|enforce;'
+        'style-src-elem|@A@/pshare-child3.css|#document|enforce'
+    ),
+}, async_mode=True)
+check_eq('hits A /pshare-child1.css', hits[('A', '/pshare-child1.css')], 1)
+check_eq('hits A /pshare-child2.css', hits[('A', '/pshare-child2.css')], 1)
+check_eq('hits A /pshare-child3.css', hits[('A', '/pshare-child3.css')], 1)
+check_eq('hits A /pshare-keep-child.css', hits[('A', '/pshare-keep-child.css')], 1)
+
+run_page('/link-nopolicy-share', {
+    'c': 'rgb(15, 25, 35)',
+    'spv': '0',
+}, async_mode=True)
+check_eq('hits A /nopol-shared.css', hits[('A', '/nopol-shared.css')], 1)
+
+run_page('/import-cssom-keep', {
+    'b4_ins': 'rgb(255, 0, 0)',
+    'b4_ins2': 'rgb(255, 0, 0)',
+    'b4_del': 'rgb(255, 0, 0)',
+    'b4_delimp': 'rgb(255, 0, 0)',
+    'b4_med': 'rgb(255, 0, 0)',
+    'b4_med2': 'rgb(255, 0, 0)',
+    'm_ins': 'rgb(255, 0, 0)',
+    'm_ins2': 'rgb(255, 0, 0)',
+    'm_del': 'rgb(255, 0, 0)',
+    'm2_ins': 'rgb(255, 0, 0)',
+    'm2_ins2': 'rgb(255, 0, 0)',
+    'm2_del': 'rgb(255, 0, 0)',
+    'm2_new1': 'rgb(1, 2, 3)',
+    'm2_new2': 'rgb(4, 5, 6)',
+    'm2_delimp': 'rgb(0, 0, 0)',
+    'm2_med': 'rgb(0, 0, 0)',
+    'm2_med2': 'rgb(0, 0, 0)',
+    'spv_count': '3',
+    'spvs': (
+        'style-src-elem|@A@/ed-del-recheck.css|#document|enforce;'
+        'style-src-elem|@A@/ed-med-link-child.css|#document|enforce;'
+        'style-src-elem|@A@/ed-med-recheck.css|#document|enforce'
+    ),
+}, async_mode=True)
+check_eq('hits A /ed-ins-style.css', hits[('A', '/ed-ins-style.css')], 1)
+check_eq('hits A /ed-ins-link-child.css', hits[('A', '/ed-ins-link-child.css')], 1)
+check_eq('hits A /ed-del-keep.css', hits[('A', '/ed-del-keep.css')], 1)
+check_eq('hits A /ed-del-recheck.css', hits[('A', '/ed-del-recheck.css')], 1)
+check_eq('hits A /ed-med-recheck.css', hits[('A', '/ed-med-recheck.css')], 1)
+check_eq('hits A /ed-med-link-child.css', hits[('A', '/ed-med-link-child.css')], 1)
 
 print('checks passed=%d failed=%d' % (passed, len(failures)))
 for f in failures:

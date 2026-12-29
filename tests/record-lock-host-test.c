@@ -54,6 +54,7 @@ struct mutex {
 };
 
 struct wait_queue {
+	void *head;
 	uint64_t sequence;
 };
 
@@ -315,6 +316,137 @@ main(void)
 	    0);
 
 	record_lock_inode_destroy(&inode);
+
+	/* Verifies the three lock kinds, splitting, coalescing, and reporting. */
+	{
+		struct inode lock_inode = { INODE_REG, { 0 }, 4096, NULL };
+		struct process proc_a = { 300, 1 };
+		struct process proc_b = { 400, 1 };
+		struct file file_a1 = { &lock_inode, { 0 }, 0, O_RDWR, NULL };
+		struct file file_a2 = { &lock_inode, { 0 }, 0, O_RDWR, NULL };
+		struct file file_b = { &lock_inode, { 0 }, 0, O_RDWR, NULL };
+		struct record_lock_view view;
+		unsigned summary;
+		int wait_marker;
+
+		/* Places one POSIX lock on proc_a and one OFD lock on file_a2. */
+		request = request_make(F_RDLCK, 0, 10);
+		error = record_lock_fcntl(&proc_a, &file_a1, F_SETLK, &request);
+		expect("setup POSIX read lock", error, 0, 0, 0, 0, 0);
+
+		request = request_make(F_RDLCK, 20, 10);
+		error = record_lock_fcntl(&proc_a, &file_a2, F_OFD_SETLK, &request);
+		expect("setup OFD read lock", error, 0, 0, 0, 0, 0);
+
+		/* POSIX is reported once for proc_a on inode; OFD per file. */
+		error = record_lock_report(&lock_inode, &proc_a, &file_a1, 0, &view);
+		expect("report POSIX on file_a1", error, 0, 0, 0, 0, 0);
+		expect("POSIX kind", view.kind != RECORD_LOCK_KIND_POSIX, 0,
+		    0, 0, 0, 0);
+		expect("POSIX range", view.start != 0 || view.end != 10, 0,
+		    0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, &proc_a, &file_a1, 1, &view);
+		expect("no second lock on file_a1", error, ENOENT, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_a2, 0, &view);
+		expect("report OFD on file_a2", error, 0, 0, 0, 0, 0);
+		expect("OFD kind", view.kind != RECORD_LOCK_KIND_OFD, 0,
+		    0, 0, 0, 0);
+
+		/* Fork shares the open file description, so proc_b sees file_a2's OFD lock. */
+		error = record_lock_report(&lock_inode, &proc_b, &file_a2, 0, &view);
+		expect("forked child sees shared OFD lock", error, 0, 0, 0, 0, 0);
+		expect("shared OFD kind", view.kind != RECORD_LOCK_KIND_OFD, 0,
+		    0, 0, 0, 0);
+
+		/* Splitting an OFD lock keeps RECORD_LOCK_KIND_OFD on both halves. */
+		request = request_make(F_RDLCK, 0, 30);
+		error = record_lock_fcntl(&proc_b, &file_b, F_OFD_SETLK, &request);
+		expect("setup OFD 0..30 for split", error, 0, 0, 0, 0, 0);
+
+		request = request_make(F_UNLCK, 10, 10);
+		error = record_lock_fcntl(&proc_b, &file_b, F_OFD_SETLK, &request);
+		expect("split OFD 10..20 unlock", error, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 0, &view);
+		expect("split before present", error, 0, 0, 0, 0, 0);
+		expect("split before keeps OFD kind",
+		    view.kind != RECORD_LOCK_KIND_OFD || view.start != 0 ||
+		    view.end != 10, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 1, &view);
+		expect("split after present", error, 0, 0, 0, 0, 0);
+		expect("split after keeps OFD kind",
+		    view.kind != RECORD_LOCK_KIND_OFD || view.start != 20 ||
+		    view.end != 30, 0, 0, 0, 0, 0);
+
+		/* Releases file_b's locks and tests FLOCK split by OFD and non-coalescing. */
+		record_lock_release_file(&file_b);
+		record_lock_release_file(&file_a2);
+		record_lock_release_process_inode(&proc_a, &lock_inode);
+		error = record_lock_flock(&proc_b, &file_b, LOCK_SH | LOCK_NB);
+		expect("setup flock shared lock", error, 0, 0, 0, 0, 0);
+
+		summary = record_lock_summary(&lock_inode, NULL, &file_b);
+		expect("summary has READ and WHOLE for flock",
+		    (summary & (RECORD_LOCK_SUMMARY_READ | RECORD_LOCK_SUMMARY_WHOLE)) !=
+		    (RECORD_LOCK_SUMMARY_READ | RECORD_LOCK_SUMMARY_WHOLE),
+		    0, 0, 0, 0, 0);
+
+		/* Punching an OFD lock inside a FLOCK lock keeps FLOCK on neighbours and refuses to coalesce. */
+		request = request_make(F_RDLCK, 10, 10);
+		error = record_lock_fcntl(&proc_b, &file_b, F_OFD_SETLK, &request);
+		expect("insert OFD inside FLOCK", error, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 0, &view);
+		expect("first piece stays FLOCK",
+		    error != 0 || view.kind != RECORD_LOCK_KIND_FLOCK ||
+		    view.start != 0 || view.end != 10, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 1, &view);
+		expect("middle piece is OFD",
+		    error != 0 || view.kind != RECORD_LOCK_KIND_OFD ||
+		    view.start != 10 || view.end != 20, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 2, &view);
+		expect("tail piece stays FLOCK",
+		    error != 0 || view.kind != RECORD_LOCK_KIND_FLOCK ||
+		    view.start != 20 || view.end != RECORD_LOCK_INFINITY,
+		    0, 0, 0, 0, 0);
+
+		/* Same-kind adjacent OFD locks still coalesce. */
+		request = request_make(F_RDLCK, 20, 5);
+		error = record_lock_fcntl(&proc_b, &file_b, F_OFD_SETLK, &request);
+		expect("extend OFD 20..25", error, 0, 0, 0, 0, 0);
+
+		error = record_lock_report(&lock_inode, NULL, &file_b, 1, &view);
+		expect("adjacent OFD locks coalesced",
+		    error != 0 || view.kind != RECORD_LOCK_KIND_OFD ||
+		    view.start != 10 || view.end != 25, 0, 0, 0, 0, 0);
+
+		/* Collision rule unchanged: flock collides with fcntl. */
+		request = request_make(F_WRLCK, 0, 4);
+		error = record_lock_fcntl(&proc_a, &file_a1, F_SETLK, &request);
+		expect("POSIX write collides with FLOCK read", error, EAGAIN,
+		    0, 0, 0, 0);
+
+		error = record_lock_flock(&proc_a, &file_a1, LOCK_EX | LOCK_NB);
+		expect("FLOCK exclusive collides with OFD/FLOCK read", error,
+		    EAGAIN, 0, 0, 0, 0);
+
+		/* WAITERS flag reflects non-empty wait queue. */
+		wait_marker = 1;
+		lock_inode.i_record_locks->waiters.head = &wait_marker;
+		error = record_lock_report(&lock_inode, NULL, &file_b, 0, &view);
+		expect("WAITERS flag set when queue non-empty",
+		    error != 0 || (view.flags & RECORD_LOCK_FLAG_WAITERS) == 0,
+		    0, 0, 0, 0, 0);
+		lock_inode.i_record_locks->waiters.head = NULL;
+
+		record_lock_inode_destroy(&lock_inode);
+	}
+
 	printf("%s (%d failures)\n", failures != 0 ? "FAILED" : "OK", failures);
 	return failures != 0;
 }

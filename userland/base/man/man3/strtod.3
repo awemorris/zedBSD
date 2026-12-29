@@ -70,7 +70,8 @@ The converted value, or 0 if no conversion could be made.
 .TP
 .B ERANGE
 The value is out of range.
-An overflow gives an infinity with the sign of the number.
+An overflow returns a value determined by the current rounding direction
+and the sign of the number (infinity or the maximum finite value).
 A number that is too small for a normal number and that a subnormal number
 cannot hold exactly also sets
 .BR ERANGE ;
@@ -86,6 +87,12 @@ are C99.
 The
 .B _l
 forms are POSIX.1-2008.
+.SH NOTES
+Conversion rounds according to the current rounding direction set by
+.BR fesetround (3).
+Underflow tininess is detected after rounding, which can differ from
+hardware floating-point arithmetic on architectures such as arm64 if the
+hardware detects tininess before rounding.
 .SH SEE ALSO
 .BR atoi (3),
 .BR strtol (3),

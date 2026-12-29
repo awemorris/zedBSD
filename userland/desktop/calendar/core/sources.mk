@@ -8,4 +8,7 @@ CALENDAR_CORE_SOURCES := \
 	userland/desktop/calendar/core/zone.c \
 	userland/desktop/calendar/core/zone-data.c \
 	userland/desktop/calendar/core/windows-zones.c \
-	userland/desktop/calendar/core/ical.c
+	userland/desktop/calendar/core/ical.c \
+	userland/desktop/calendar/core/recur.c \
+	userland/desktop/calendar/core/event.c \
+	userland/desktop/calendar/core/event-ics.c

@@ -385,6 +385,8 @@ struct x64_isel {
 	int32_t *f80_slot;		/* IR vreg -> cg slot of a long double value, or -1 */
 	int32_t *slot_map;		/* IR slot -> cg slot */
 	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	unsigned *def_count;		/* IR vreg -> number of definitions in the function */
+	unsigned char *vreg_widths;	/* IR vreg -> upper bound on nonzero low bits (1..64), or NULL */
 	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
 	uint32_t current;		/* MIR block being appended to */
 	struct x64_call_layout params;	/* layout of the function's own parameters */

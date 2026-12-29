@@ -134,7 +134,9 @@ enum front_note_kind {
 	FRONT_NOTE_AUTHENTICATE,
 	FRONT_NOTE_OPEN,
 	FRONT_NOTE_FULLSCREEN,
-	FRONT_NOTE_CLIPBOARD
+	FRONT_NOTE_CLIPBOARD,
+	FRONT_NOTE_FOCUS_LEFT,
+	FRONT_NOTE_DRAG_TEXT
 };
 
 /*
@@ -413,6 +415,8 @@ static void front_script_error(void *context, struct browser_view *view, int err
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static void front_focus_left(void *context, struct browser_view *view, int backward);
+static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -471,6 +475,10 @@ view_front_create(
 		front->inner.fullscreen = front_fullscreen;
 	if (front->program.clipboard != NULL)
 		front->inner.clipboard = front_clipboard;
+	if (front->program.focus_left != NULL)
+		front->inner.focus_left = front_focus_left;
+	if (front->program.drag_text != NULL)
+		front->inner.drag_text = front_drag_text;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -4536,6 +4544,55 @@ front_fullscreen(
 	return front_note(context, &note);
 }
 
+/* Tab went past an end of the page (on the script thread): the program is told on its thread; the page does not wait. */
+static void
+front_focus_left(
+	void *context,
+	struct browser_view *view,
+	int backward)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next Tab then starts from that end of the page). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FOCUS_LEFT;
+	note.state = backward;
+	(void)front_note(context, &note);
+}
+
+/*
+ * The pointer drags the selected text out (on the script thread): the program
+ * gets a copy of the forms on its thread; the page does not wait.
+ */
+static void
+front_drag_text(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct browser_clipboard_request request;
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The forms, copied as a write of them would be. */
+	memset(&request, 0, sizeof(request));
+	request.operation = BROWSER_CLIPBOARD_WRITE;
+	request.items = items;
+	request.item_count = count;
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_DRAG_TEXT;
+	note.clipboard = view_clipboard_request_copy(&request);
+
+	/* A lack of memory drags nothing. */
+	if (note.clipboard == NULL)
+		return;
+	(void)front_note(context, &note);
+}
+
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
 static void
 front_clipboard_tell(
@@ -4738,6 +4795,14 @@ front_tell(
 		error = calls->clipboard(calls->context, view, note->clipboard);
 		if (error != 0 && note->clipboard->operation != BROWSER_CLIPBOARD_CANCEL)
 			(void)view_front_clipboard_answer(view, note->clipboard->id, error, NULL);
+		break;
+	case FRONT_NOTE_FOCUS_LEFT:
+		if (calls->focus_left != NULL)
+			calls->focus_left(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_DRAG_TEXT:
+		if (calls->drag_text != NULL)
+			calls->drag_text(calls->context, view, note->clipboard->items, note->clipboard->item_count);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

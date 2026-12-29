@@ -10,11 +10,10 @@
 #include "css/internal.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* Bound source grammar nesting independently of native stack depth. */
-#define MODEL_NESTING_MAX 128U
 /* Retired immutable entries count too, so deletion cannot bypass retained source bounds. */
 #define MODEL_ENTRIES_MAX 65536U
 
@@ -49,6 +48,7 @@ static int model_starting_style_valid(const struct css_token *tokens, size_t cou
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
 static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, size_t start, int type, unsigned closing, int semicolon);
 static size_t model_written(const struct model_source *source);
+static struct model_source *model_find(const struct css_rule_model *model, uint32_t id);
 static void model_source_destroy(struct model_source *source);
 
 /*
@@ -156,14 +156,14 @@ css_rule_model_closing(
 	uint32_t id)
 {
 	struct model_source *entry;
-	size_t index;
 
-	for (index = 0; index < model->entries.count; index++) {
-		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
-		if (entry->id == id)
-			return entry->closing;
-	}
-	return 0;
+	/* An unknown or zero identity omitted no brace. */
+	entry = model_find(model, id);
+	if (entry == NULL)
+		return 0;
+
+	/* Succeeded: the braces the retained source left open. */
+	return entry->closing;
 }
 
 /*
@@ -179,8 +179,6 @@ css_rule_model_source(
 	int *present)
 {
 	struct model_source *source;
-	struct model_source *entry;
-	size_t index;
 
 	/* Missing identities publish no borrowed source pointers. */
 	*units = NULL;
@@ -189,14 +187,7 @@ css_rule_model_source(
 	*present = 0;
 
 	/* Retired sources remain in the archive until every model handle is released. */
-	source = NULL;
-	for (index = 0; index < model->entries.count; index++) {
-		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
-		if (entry->id == id) {
-			source = entry;
-			break;
-		}
-	}
+	source = model_find(model, id);
 
 	/* An unknown or zero identity has no source in this model. */
 	if (source == NULL)
@@ -448,17 +439,14 @@ css_rule_model_present(
 	uint32_t id)
 {
 	struct model_source *entry;
-	size_t index;
 
-	/* The archive keeps deleted rules too, which say they are gone. */
-	for (index = 0; index < model->entries.count; index++) {
-		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
-		if (entry->id == id)
-			return entry->present;
-	}
+	/* The archive keeps deleted rules too, which say they are gone; an unknown identity is in no list. */
+	entry = model_find(model, id);
+	if (entry == NULL)
+		return 0;
 
-	/* An unknown identity is in no list. */
-	return 0;
+	/* Succeeded: whether the rule is still live. */
+	return entry->present;
 }
 
 /*
@@ -520,25 +508,16 @@ css_rule_model_rewrite_import(
 {
 	struct css_rule_model *candidate;
 	struct model_source *source;
-	struct model_source *entry;
 	struct model_source *made;
 	struct wb_buffer before;
 	struct wb_buffer after;
-	size_t index;
 	int named_before;
 	int named_after;
 	int differs;
 	int status;
 
 	/* The rule to rewrite, which must be an import. */
-	source = NULL;
-	for (index = 0; index < model->entries.count; index++) {
-		entry = *(struct model_source **)wb_vector_at(&model->entries, index);
-		if (entry->id == id) {
-			source = entry;
-			break;
-		}
-	}
+	source = model_find(model, id);
 	if (source == NULL)
 		return ENOENT;
 	if (source->type != 3)
@@ -781,8 +760,8 @@ model_next(
 	int *semicolon)
 {
 	size_t index;
-	unsigned grouping;
-	unsigned curly;
+	size_t grouping;
+	size_t curly;
 	int at_rule;
 	int token;
 
@@ -824,8 +803,6 @@ model_next(
 		    token == CSS_TOKEN_OPEN_PAREN ||
 		    token == CSS_TOKEN_OPEN_SQUARE) {
 			grouping++;
-			if (grouping > MODEL_NESTING_MAX)
-				return EOVERFLOW;
 		} else if (token == CSS_TOKEN_CLOSE_PAREN || token == CSS_TOKEN_CLOSE_SQUARE) {
 			if (grouping != 0)
 				grouping--;
@@ -865,15 +842,19 @@ model_next(
 		return EINVAL;
 
 	/* Nested braces are native punctuation tokens; strings and escapes cannot imitate them. */
-	curly = 1;
+	curly = 1U;
 	index++;
 	for (;
 	     index < count;
 	     index++) {
 		token = tokens[index].type;
 		if (token == CSS_TOKEN_EOF) {
+			/* Refuses an unclosed brace count that does not fit the public closing count type. */
+			if (curly > (size_t)UINT_MAX)
+				return EOVERFLOW;
+
 			/* Record implicit block closures separately from the immutable original source. */
-			*closing = curly;
+			*closing = (unsigned)curly;
 			*end = index + 1U;
 			return 0;
 		}
@@ -881,8 +862,6 @@ model_next(
 		/* Nested curly blocks must close before the outer source rule can end. */
 		if (token == CSS_TOKEN_OPEN_CURLY) {
 			curly++;
-			if (curly > MODEL_NESTING_MAX)
-				return EOVERFLOW;
 		} else if (token == CSS_TOKEN_CLOSE_CURLY) {
 			curly--;
 			if (curly == 0)
@@ -1264,6 +1243,27 @@ model_written(
 
 	/* Succeeded: the rule's length in the serialized text. */
 	return written;
+}
+
+/*
+ * Finds a retained source by identity, or NULL for one this model never gave.
+ * Every entry is appended with the next identity and only the entry just
+ * appended is ever popped, so entry i always has identity i + 1.
+ */
+static struct model_source *
+model_find(
+	const struct css_rule_model *model,
+	uint32_t id)
+{
+	struct model_source *const *entries;
+
+	/* Zero and identities past the last one given name nothing. */
+	if (id == 0U || id > model->entries.count)
+		return NULL;
+	entries = model->entries.items;
+
+	/* Succeeded: the identity is the entry's place plus one. */
+	return entries[id - 1U];
 }
 
 /* Releases immutable C source storage without inspecting any heap cell. */

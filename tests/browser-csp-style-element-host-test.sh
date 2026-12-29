@@ -427,6 +427,24 @@ PAGES['/directives-block'] = (
     '});</script>'
 )
 
+# A violation of an image waits for its own turn: the load event of an admitted <style> before it does not bring it
+# forward, so a listener that a later inline script adds still hears of it.
+PAGES['/image-turn'] = (
+    'text/html; charset=utf-8',
+    [],
+    '<!DOCTYPE html><meta charset=utf-8>'
+    '<meta http-equiv="Content-Security-Policy" content="img-src \'none\'">'
+    '<style>#x{color:rgb(1,2,3)}</style><img src="data:image/png;base64,AAAA"><p id=x>x</p>'
+    '<script>' + COMMON_JS + r'''
+var imgs = 0;
+addEventListener('securitypolicyviolation', function(e) { if (e.effectiveDirective === 'img-src' && e.blockedURI === 'data') imgs++; });
+onload = function() { setTimeout(function() {
+  L('it_color', C('x'));
+  L('it_img_spv', imgs);
+  console.log('DONE');
+}, 100); };
+''' + '</script>')
+
 # 9. XHTML document with meta CSP ordering.
 PAGES['/xhtml'] = (
     'application/xhtml+xml; charset=utf-8',
@@ -745,6 +763,11 @@ run_page('/meta-order', {
     'after_ok_sheet': 'true',
     'spv_count': '1',
     'spvs': 'style-src-elem|inline|after|enforce',
+})
+
+run_page('/image-turn', {
+    'it_color': 'rgb(1, 2, 3)',
+    'it_img_spv': '1',
 })
 
 run_page('/frames', {

@@ -5,5 +5,559 @@
 .TH C23 1
 .SH NAME
 c23 \- compile ISO C23 programs
+.SH SYNOPSIS
+\fBc23\fR
+[\fB\-cEgGs\fR]
+[\fB\-B\fR \fIkind\fR]
+[\fB\-D\fR \fIname\fR[\fB=\fR\fIvalue\fR]]...
+[\fB\-I\fR \fIdirectory\fR]...
+[\fB\-L\fR \fIdirectory\fR]...
+[\fB\-o\fR \fIoutfile\fR]
+[\fB\-O\fR\fIoptlevel\fR]
+[\fB\-R\fR \fIdirectory\fR]...
+[\fB\-U\fR \fIname\fR]...
+\fIoperand\fR...
 .SH DESCRIPTION
-To be written.
+.B c23
+is the C23 compiler utility, following the command-line form of
+.BR c17 (1).
+It translates C source files, links the objects and libraries that the
+operands name, and writes a program or a shared object.
+The language is C23 (ISO/IEC 9899:2024, whose
+.B __STDC_VERSION__
+is 202311L).
+.PP
+.B c23
+is the same program as
+.BR cc (1)
+started with C23 as the one language it accepts.
+Everything
+.BR cc (1)
+says about the stages (preprocessing, compiling, assembling and linking), the
+targets, the sysroot, the implementation-defined behaviours and the diagnostics
+holds for
+.BR c23 .
+Only these things differ:
+.IP \(bu 2
+The language is C23, and
+.B \-std=
+accepts nothing else: it takes the three names of C23 and no other value.
+.B \-ansi
+and the GNU dialect values of
+.B \-std=
+are errors.
+.IP \(bu 2
+The C library headers show only the names that C23 and POSIX define, as they
+do for
+.BR "cc \-std=c23" ,
+where plain
+.B cc
+shows every name.
+The macro
+.B __STRICT_ANSI__
+is defined, and a
+.B \-U
+option still cancels it.
+.IP \(bu 2
+The diagnostics carry the name
+.BR c23 .
+.PP
+Compared with C17, C23 adds:
+.IP \(bu 2
+Keywords:
+.BR alignas ,
+.BR alignof ,
+.BR bool ,
+.BR true ,
+.BR false ,
+.BR static_assert
+(with optional message),
+.BR thread_local ,
+.BR nullptr ,
+.BR typeof ,
+.BR typeof_unqual ,
+.B constexpr
+and
+.BR _BitInt .
+.IP \(bu 2
+Constants and literals: binary integer constants
+.RB ( 0b / 0B ),
+single-quote digit separators in integer and floating constants,
+.BR wb / uwb
+suffixes for
+.B _BitInt
+constants, and
+.B u8
+UTF-8 character constants and string literals of type
+.BR char8_t .
+.IP \(bu 2
+Declarations, types and statements:
+.B auto
+type inference, empty brace initialization
+.BR {} ,
+standard attributes
+.BI [[ ... ]]
+.RB ( deprecated ,
+.BR fallthrough ,
+.BR maybe_unused ,
+.BR nodiscard ,
+.BR noreturn ,
+.BR _Noreturn ,
+.BR reproducible ,
+.BR unsequenced ),
+enumerations with fixed underlying types
+.RB ( "enum E : T" ),
+tag redeclaration and cross-translation-unit compatibility rules,
+storage-class specifiers on compound literals, labels before declarations and at
+the end of compound statements,
+.B ()
+in function declarators equivalent to
+.BR (void) ,
+and removal of K&R function definitions.
+.IP \(bu 2
+Preprocessor:
+.BR #elifdef ,
+.BR #elifndef ,
+.BR #warning ,
+.B #embed
+(with
+.BR limit ,
+.BR prefix ,
+.B suffix
+and
+.BR if_empty ),
+.BR __has_include ,
+.BR __has_embed ,
+.BR __has_c_attribute ,
+.BR __VA_OPT__ ,
+predefined
+.BR __BITINT_MAXWIDTH__ ,
+.BR __STDC_EMBED_NOT_FOUND__ ,
+.B __STDC_EMBED_FOUND__
+and
+.BR __STDC_EMBED_EMPTY__ ,
+and removal of trigraphs.
+.IP \(bu 2
+Library interfaces in the system headers:
+.B nullptr_t
+and
+.B __STDC_VERSION_STDDEF_H__
+in
+.IR <stddef.h> ,
+width macros and
+.B BITINT_MAXWIDTH
+in
+.IR <limits.h> ,
+.I <stdckdint.h>
+.RB ( ckd_add ,
+.BR ckd_sub ,
+.BR ckd_mul ,
+.BR __STDC_VERSION_STDCKDINT_H__ ),
+and
+.B char8_t
+in
+.IR <uchar.h> .
+.SS Limitations
+.IP \(bu 2
+.B _BitInt
+and
+.B "unsigned _BitInt"
+have a maximum width of 64 bits
+.RB ( __BITINT_MAXWIDTH__
+and
+.B BITINT_MAXWIDTH
+are 64).
+.IP \(bu 2
+.B #embed
+rejects a resource whose expanded byte count exceeds 4194304 bytes (4 MiB).
+.IP \(bu 2
+Decimal floating-point types
+.RB ( _Decimal32 ,
+.BR _Decimal64 ,
+.BR _Decimal128 )
+are not supported and are diagnosed as errors.
+.IP \(bu 2
+.I <stdbit.h>
+is not provided, and
+.B mbrtoc8
+and
+.B c8rtomb
+(and
+.BR __STDC_VERSION_UCHAR_H__ )
+are not yet provided in
+.IR <uchar.h> .
+.IP \(bu 2
+Optional annexes are not supported: Annex F
+.RB ( __STDC_IEC_60559_BFP__ ),
+Annex G
+.RB ( _Imaginary ),
+Annex H
+.RB ( __STDC_IEC_60559_DFP__ ),
+Annex K
+.RB ( __STDC_LIB_EXT1__ )
+and Annex L
+.RB ( __STDC_ANALYZABLE__ ).
+.PP
+Every other option of
+.BR cc (1)
+is accepted by
+.B c23
+and means the same.
+The options used most with
+.B c23
+are described below, and the rest are described in
+.BR cc (1).
+.SH OPTIONS
+Options may be mixed with operands and are read in the order they are
+written.
+The word
+.B \-\-
+ends the options.
+The options
+.BR \-D ,
+.BR \-I ,
+.BR \-L ,
+.BR \-l ,
+.BR \-o ,
+.B \-R
+and
+.B \-U
+take their argument either attached to the option or as the next word.
+A word that begins with a hyphen and is not an option of
+.B c23
+or
+.BR cc (1)
+is a usage error.
+.TP
+.B \-c
+Preprocess, compile and assemble each source operand into an object file, and
+do not link.
+The object is named by
+.B \-o
+when there is exactly one file operand, and is otherwise named by the operand
+with its suffix replaced by
+.B .o
+in the current directory.
+.TP
+.BI \-D " name[=value]"
+Define the macro
+.I name
+as
+.I value
+(as 1 if no value is given) before the source is read.
+The
+.B \-D
+and
+.B \-U
+options are carried out in the order they are written, after the predefined
+macros.
+.TP
+.B \-E
+Stop after preprocessing, and write the preprocessed text, with line markers,
+to the standard output, or to the file named by
+.B \-o
+when there is exactly one file operand.
+.TP
+.B \-g
+Accepted.
+The symbol names are kept as usual, but no debugging information is produced.
+.TP
+.B \-G
+Link a shared object.
+It needs a name given with
+.BR \-o .
+No start file is added.
+.TP
+.BI \-I " directory"
+Search
+.I directory
+for the headers named by
+.B #include
+before the standard directory (see
+.BR "Header Search" ).
+The directories are searched in the order they are written.
+.TP
+.BI \-L " directory"
+Add
+.I directory
+to the directories that
+.B \-l
+searches, in the order written.
+.TP
+.BI \-l " name"
+Link the library
+.IR name ,
+at the place where the option stands among the operands (see
+.BR "Standard Libraries" ).
+An empty name is an error.
+.TP
+.BI \-O " optlevel"
+Choose the optimization.
+The level may be attached (\fB\-O2\fR).
+Optimization is on by default, at
+.BR \-O1 ,
+which a lone
+.B \-O
+also selects;
+.B \-O0
+turns it off, and
+.B \-O2
+and
+.B \-Os
+add the passes that
+.BR cc (1)
+describes.
+.TP
+.BI \-o " outfile"
+Name the output: the program or shared object of a link, or the one file of
+.B \-c
+or
+.BR \-E .
+Without it a link writes
+.BR a.out .
+A link with
+.B \-G
+and no
+.B \-o
+is an error, and so is
+.B \-o
+with
+.B \-c
+or
+.B \-E
+and more than one file operand that is a source.
+.TP
+.BI \-R " directory"
+Add
+.I directory
+to the run-time library search path that is written into the program or
+shared object.
+The directories are joined in the order written.
+A directory name with a colon or a dollar sign in it is an error.
+.TP
+.B \-s
+Strip the symbol table of the output of the link.
+.TP
+.BI \-U " name"
+Undefine the macro
+.IR name .
+.TP
+.BI \-B kind
+.I kind
+is
+.B static
+or
+.BR dynamic .
+.B \-Bstatic
+links a static program at a fixed address, and
+.B \-Bdynamic
+links a dynamic, position independent program that is started through the
+run-time loader.
+The kind may be attached to the option or be the next word, and any other next
+word is an error.
+.TP
+.BI \-std= standard
+Accepted only with a name of C23:
+.BR c23 ,
+.B c2x
+or
+.BR iso9899:2024 .
+Any other name of a language standard (for example
+.B c17
+or
+.BR c99 ),
+and every GNU dialect name, is an error and ends the command with status 2.
+.TP
+.B \-ansi
+Not accepted: the option selects C90, which
+.B c23
+does not translate.
+Use
+.BR c89 (1).
+.SS Other options
+Every other option of
+.BR cc (1)
+may be used.
+Among them are
+.BR \-S ,
+.BR \-v ,
+.BR \-x ,
+.BR \-static ,
+.BR \-shared ,
+.BR \-pedantic ,
+.BR \-Wall ,
+.BR \-Werror ,
+.BR \-isystem ,
+.BR \-\-target ,
+.B \-\-sysroot
+and the dependency options, and so are the words that begin with
+.B \-f
+or
+.BR \-W ,
+which are accepted and ignored.
+.SH OPERANDS
+An operand that is not an option is an input file.
+Its language is chosen by
+.B \-x
+when one was given before it, and otherwise by its suffix:
+.TP
+.B .c
+C source.
+.TP
+.B .i
+C source that is already preprocessed.
+.TP
+.B .s
+.TQ
+.B .S
+.TQ
+.B .sx
+Assembly source (the last two kinds go through the preprocessor first).
+.PP
+Any other file is an input of the link: an object
+.RB ( .o ),
+an archive
+.RB ( .a ),
+a shared object
+.RB ( .so ),
+or a name with no suffix.
+It is unused, with a warning, when the link is not done, and an error when it
+does not exist.
+Libraries are named with
+.BR \-l .
+.PP
+The operands are taken in the order they are written, and the objects made
+from sources and the files for the linker are linked in that order.
+The standard input is not an input file: the operand
+.B \-
+is an error.
+.PP
+An argument
+.BI @ file
+is replaced by the arguments written in the file, as in
+.BR cc (1).
+.SH EXTENDED DESCRIPTION
+.SS Standard Libraries
+.B \-l
+searches the directories given with
+.BR \-L ,
+and then the
+.B usr/lib
+and
+.B lib
+directories of the sysroot, for
+.BI lib name .so
+and then
+.BI lib name .a
+(only the archive when the link is static).
+The names
+.BR c ,
+.BR m ,
+.BR pthread ,
+.B rt
+and
+.B xnet
+are the standard names.
+Their functions are in the libraries that every link already has (the C
+library and, for a static link, the mathematics archive), so
+.B \-l c
+and the others need no file: when no directory has a file of that name the
+option is satisfied without one, and when a directory has it, that file is
+linked where the option stands.
+.PP
+The names
+.B l
+and
+.B y
+(the libraries of
+.B lex
+and
+.BR yacc )
+and
+.B trace
+are not provided: the system has no such library.
+.B \-l l
+fails like any library that is not found.
+The message is
+.B cannot find \-ll
+(or
+.B \-ly
+or
+.BR \-ltrace ),
+the status is 1 and no output is written.
+A file of that name in a directory named by
+.B \-L
+makes the name usable.
+.SS External Symbols
+The name of an external symbol is the name of its identifier, with no prefix or
+suffix added.
+Every character of it is significant, and upper and lower case letters are
+different.
+.SS Header Search
+A header named with quotes is looked for first in the directory of the file
+that includes it.
+Then, for both forms of
+.BR #include ,
+the directories are searched in this order: the directories of
+.B \-I
+in the order written, the directories of
+.B \-isystem
+in the order written, and the standard directory of headers, which is
+.B usr/include
+under the sysroot.
+There is no other default directory.
+.SS Programming Environments
+.B c23
+makes code for the one programming environment of its target, and no option
+selects another.
+For x86_64, arm64, riscv64 and ppc64 the environment is LP64
+.RB ( POSIX_V8_LP64_OFF64 ),
+and for i386, ppc32 and m68k it is ILP32
+.RB ( POSIX_V8_ILP32_OFF32 ).
+The threads functions are in the C library.
+.SH EXIT STATUS
+.TP
+.B 0
+Every stage of every operand went well and, for a link, the output was
+written.
+.TP
+.B 1
+A source or the link failed: an error was diagnosed while the files were
+processed, or a library was not found.
+A warning about a source counts as an error under
+.BR \-Werror .
+.TP
+.B 2
+The command line is wrong: an unknown option, a missing argument, a value that
+is not accepted (a
+.B \-std=
+value other than the names of C23, or
+.BR \-ansi ),
+a contradictory combination (for example
+.B \-c
+with
+.BR \-E ),
+a missing
+.BR \-\-sysroot ,
+or no input files.
+.SH CONSEQUENCES OF ERRORS
+A source that fails to translate is diagnosed, and the other operands are still
+processed.
+Nothing is linked after a failure, so a command that links writes no program
+when one operand fails, and no object is written for the operand that failed.
+With
+.B \-c
+every operand that is correct gets its object, whether it comes before or after
+the one that fails, and the status is 1.
+A file that cannot be read is an error of the same kind.
+A file that
+.B c23
+writes is written completely and then put in place by renaming, so that a
+failure leaves no half-written file.
+.SH SEE ALSO
+.BR cc (1),
+.BR c89 (1),
+.BR c99 (1),
+.BR c11 (1),
+.BR c17 (1),
+.BR getconf (1)

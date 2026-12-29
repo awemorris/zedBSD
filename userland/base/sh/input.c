@@ -905,8 +905,8 @@ terminal_take_back(
 			return 0;
 	}
 
-	/* SIGTTOU is ignored by an interactive shell, so this is allowed. */
-	error = tcsetpgrp(0, group);
+	/* Blocks SIGTTOU while reclaiming the terminal for the shell's group. */
+	error = sh_terminal_group_set(0, group);
 	if (error != 0)
 		return 0;
 

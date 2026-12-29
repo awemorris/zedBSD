@@ -520,6 +520,71 @@ wb_os_file_replace(
 }
 
 /*
+ * Reports the bytes this user may still write on a path's volume.
+ */
+int
+wb_os_file_space(
+	const char *path,
+	uint64_t *free_bytes)
+{
+	wchar_t *wide;
+	ULARGE_INTEGER available;
+	BOOL found;
+	int error;
+
+	/* Refuses a call with no place for the answer. */
+	if (free_bytes == NULL)
+		return EINVAL;
+	*free_bytes = 0;
+
+	/* Converts the path for the W function; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Asks for the bytes free to the caller, who may have a quota. */
+	found = GetDiskFreeSpaceExW(wide, &available, NULL, NULL);
+	error = 0;
+	if (found == 0)
+		error = os_file_error_here();
+	free(wide);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
+	*free_bytes = available.QuadPart;
+	return 0;
+}
+
+/*
+ * Flushes a directory: nothing to do on Windows, where the move that puts a
+ * replaced file in place is written through (MOVEFILE_WRITE_THROUGH).
+ */
+int
+wb_os_directory_sync(
+	const char *path)
+{
+	/* Refuses a path that names nothing, as the POSIX layer does. */
+	if (path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* Succeeded: nothing is left to flush. */
+	return 0;
+}
+
+/*
+ * Counts the directory flushes a file system could not do: none on Windows.
+ */
+unsigned long
+wb_os_directory_sync_ignored(void)
+{
+	/* Nothing is ever skipped. */
+	return 0;
+}
+
+/*
  * Removes a file, not a directory.
  */
 int

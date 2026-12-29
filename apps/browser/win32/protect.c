@@ -28,6 +28,7 @@
 #include <wincrypt.h>
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,6 +51,7 @@ static int protect_remove(void *context, unsigned space, const char *key);
 static int protect_list(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 static int protect_clear(void *context, unsigned space);
 static void protect_close(void *context);
+static int protect_space(void *context, uint64_t *free_bytes);
 static int protect_unseal(const unsigned char *bytes, size_t length, struct browser_storage_sink *sink, int *found);
 
 /* The wrapping backend's table; constant for the life of the program. */
@@ -60,7 +62,8 @@ static const struct browser_storage_calls protect_calls = {
 	protect_remove,
 	protect_list,
 	protect_clear,
-	protect_close
+	protect_close,
+	protect_space
 };
 
 /*
@@ -271,6 +274,29 @@ protect_clear(
 		return error;
 
 	/* Succeeded: the space is empty. */
+	return 0;
+}
+
+/* The wrapped backend's free space; ENOTSUP when it cannot say. */
+static int
+protect_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	struct protect_backend *backend;
+	int error;
+
+	/* A table of the version before ends before space. */
+	backend = context;
+	if (backend->inner->version < 2 || backend->inner->space == NULL)
+		return ENOTSUP;
+
+	/* The wrapped backend's answer. */
+	error = backend->inner->space(backend->inner_context, free_bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
 	return 0;
 }
 

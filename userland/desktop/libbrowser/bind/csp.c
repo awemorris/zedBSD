@@ -3854,6 +3854,8 @@ csp_event_queue(
 		task.sequence = window->next_sequence;
 		task.callback = vm_value_cell(window->violation_hook);
 		task.arguments = arguments;
+		if (check->request->kind == BIND_CSP_STYLE_ELEM)
+			task.style_violation = 1;
 		error = bind_timer_push(window, &task);
 		if (error == 0)
 			window->next_sequence++;

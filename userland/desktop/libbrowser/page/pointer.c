@@ -222,8 +222,8 @@ page_pointer_drag(
 }
 
 /*
- * The mouse is over a node, or over nothing (NULL): the elements around it, through the iframes it is in, get :hover, and the
- * ones that had it and are not around it lose it.
+ * The mouse is over a node, or over nothing (NULL): the elements around it, through the iframes it is in, get :hover, as do
+ * the labeled controls of the labels among them, and the ones that had it and are not among those lose it.
  */
 void
 page_hover_set(
@@ -231,12 +231,43 @@ page_hover_set(
 	struct dom_node *target)
 {
 	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	struct dom_element *control;
+	size_t around;
 	size_t count;
+	size_t index;
+	size_t at;
+	int is_label;
 
 	/* The elements around the node. */
 	count = 0;
 	if (target != NULL)
 		count = pointer_user_chain(page, target, items);
+
+	/*
+	 * A label under the pointer has its labeled control hovered too, though not what is around the control.  A control
+	 * around the node already, or another label's, is listed once.
+	 */
+	around = count;
+	for (index = 0; index < around && count < PAGE_POINTER_CHAIN_MAX; index++) {
+		is_label = dom_element_is(&items[index]->node, DOM_NS_HTML, DOM_TAG_LABEL);
+		if (!is_label)
+			continue;
+		control = dom_label_control(items[index]);
+		if (control == NULL)
+			continue;
+
+		/* Looks for the control among the elements listed. */
+		for (at = 0; at < count; at++) {
+			if (items[at] == control)
+				break;
+		}
+
+		/* One not listed goes after them. */
+		if (at == count) {
+			items[count] = control;
+			count++;
+		}
+	}
 
 	/* The state moves to them. */
 	pointer_user_set(&page->hover, items, count, DOM_USER_HOVER);
@@ -906,7 +937,7 @@ pointer_top_layer(
 		return 1;
 	if (element->dialog_modal)
 		return 1;
-	if (element->fullscreen)
+	if (element->fullscreen == 1)
 		return 1;
 	return 0;
 }

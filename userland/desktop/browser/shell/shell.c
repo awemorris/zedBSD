@@ -38,6 +38,10 @@
  * is asked of the compositor and answered to the view once the window is
  * fullscreen (or refused after a while), and Esc leaves it, as F11 and the
  * compositor's other ways out do; the page is told of each.
+ * Tab past the last element of the front page, or Shift+Tab past its first
+ * (the view's focus_left callback), gives the keyboard to the location's
+ * field, as Ctrl+L does.  While the field has it, the page is told it has
+ * lost the focus, and it has it back when the field's editing ends.
  * The program has one thread and one application, and any number of windows
  * in one loop.  What a page asks to open (a link or a form with a target no
  * window has the name of, a _blank one, window.open without an opener) is
@@ -256,6 +260,11 @@ struct shell_tab {
  * the tab asked for while it was (a close asked for meanwhile is marked on
  * its tab, close_asked).
  *
+ * location_blurred says the keys gave the location's field the keyboard and
+ * the page in front was told it lost the focus: the end of the field's
+ * editing gives it back, once.  The window's own focus and a switch of tabs
+ * tell the page its focus anew and clear it.
+ *
  * What is held on the page shown, which a switch lets go of: focused says
  * the window has the keyboard, held_keys (held_count of them) are the keys
  * pressed on the page and not let go, held_buttons the pointer's buttons
@@ -309,11 +318,16 @@ struct shell_state {
 	int fullscreen_before;
 	uint64_t fullscreen_deadline;
 	int fullscreen_key;
+
+	/* The notice of how to leave the page's full screen (notice.c), and whether the last press was a finger's, which words it. */
+	struct shell_notice notice;
+	int touched;
 	struct shell_stats stats;
 	struct shell_tab_row row;
 	int switching;
 	struct shell_tab *switch_next;
 	int focused;
+	int location_blurred;
 	uint32_t held_keys[SHELL_HELD_KEYS];
 	unsigned held_count;
 	unsigned held_buttons;
@@ -425,6 +439,7 @@ static void shell_follow_history(struct shell_state *state);
 static void shell_input(struct shell_state *state, const struct shell_event *event);
 static void shell_button(struct shell_state *state, const struct shell_event *event);
 static void shell_image(void *context, struct browser_view *view, int error, struct browser_image *image);
+static void shell_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
@@ -499,6 +514,8 @@ static int shell_fullscreen(void *context, struct browser_view *view, int on);
 static void shell_fullscreen_leave(struct shell_state *state);
 static int shell_fullscreen_round(struct shell_state *state, uint64_t now);
 static void shell_fullscreen_tell(struct shell_state *state, enum browser_fullscreen told);
+static void shell_focus_left(void *context, struct browser_view *view, int backward);
+static int shell_location_take(struct shell_state *state);
 static int shell_surface_open(struct shell_state *state, const struct shell_options *options);
 static VkResult shell_present_retried(struct shell_state *state, struct browser_view *view, int opening);
 static int shell_surface_fallback(struct shell_state *state);
@@ -828,6 +845,8 @@ shell_tab_create(
 	callbacks.open_window = shell_open_window;
 	callbacks.fullscreen = shell_fullscreen;
 	callbacks.clipboard = shell_clipboard;
+	callbacks.focus_left = shell_focus_left;
+	callbacks.drag_text = shell_drag_text;
 	callbacks.context = tab;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -1284,8 +1303,9 @@ shell_tab_leave(
 	if (!state->use_cpu)
 		shell_present_detach(&state->present, view);
 
-	/* The keyboard goes, and no more frames come. */
+	/* The keyboard goes, and no more frames come; the field's end has nothing to give back to this page. */
 	(void)browser_view_focus(view, 0);
+	state->location_blurred = 0;
 	browser_view_set_visible(view, 0);
 }
 
@@ -2158,6 +2178,11 @@ shell_loop(
 
 			/* Its question's and counters' times, and whether input waits. */
 			shell_timeout_min(&timeout, shell_prompt_round(&state->prompt, state->tab->view, &state->render, shell_clock()));
+
+			/* How to leave the page's full screen, told as it begins, under the question's card when that shows. */
+			shell_timeout_min(&timeout, shell_notice_round(&state->notice, state->prompt.text_open ? &state->prompt.text : NULL,
+			    state->tab->view, &state->render, state->fullscreen_told == BROWSER_FULLSCREEN_PAGE && !state->fullscreen_leaving,
+			    state->prompt.shown, state->touched, state->width, state->window.scale, shell_clock()));
 			shell_timeout_min(&timeout, state->stats_due);
 			if (shell_window_pending(&state->window))
 				pending = 1;
@@ -3251,6 +3276,10 @@ shell_input(
 	page = *event;
 	page.y -= (int)state->top;
 
+	/* A button or a key is not a finger's. */
+	if (event->type == SHELL_EVENT_BUTTON || event->type == SHELL_EVENT_KEY)
+		state->touched = 0;
+
 	/* Each kind of input to its call. */
 	error = 0;
 	switch (event->type) {
@@ -3305,7 +3334,8 @@ shell_input(
 		if (!event->pressed)
 			shell_held_forget(state, SHELL_FORGET_KEYS);
 
-		/* The page hears of the focus. */
+		/* The page hears of the focus, which is the window's from now on whatever the location's field had. */
+		state->location_blurred = 0;
 		error = browser_view_focus(state->tab->view, event->pressed);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
@@ -3656,7 +3686,7 @@ shell_shortcut(
 			/* The location's field is hidden while the page has the screen. */
 			if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE)
 				shell_fullscreen_leave(state);
-			error = shell_titlebar_edit_location(&state->titlebar);
+			error = shell_location_take(state);
 			if (error != 0)
 				printf("ZBROWSER ERROR location-edit error=%d\n", error);
 		}
@@ -3728,6 +3758,52 @@ shell_fullscreen(
 
 	/* Succeeded: the window was asked. */
 	return 0;
+}
+
+/*
+ * The view's callback: Tab (Shift+Tab) went past the last (first) element of
+ * the page, and the location's field takes the keyboard, as with Ctrl+L.  The
+ * news may come after the window moved on, and nothing happens then.
+ */
+static void
+shell_focus_left(
+	void *context,
+	struct browser_view *view,
+	int backward)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int full;
+	int error;
+
+	/* The field starts its editing the same way from either end. */
+	UNUSED_PARAMETER(backward);
+
+	/* Only the page shown, and only while no switch of tabs is taking it away. */
+	tab = context;
+	state = tab->window;
+	if (state->switching || view != state->tab->view)
+		return;
+
+	/* A window without the keyboard has none to give to its field, and one that closes has no field. */
+	if (!state->focused || state->window.closed)
+		return;
+
+	/* A fullscreen window, or one asked to be, shows no titlebar; a Tab does not end the page's full screen. */
+	full = kl_window_fullscreen(state->window.kui);
+	if (full || state->fullscreen_asked)
+		return;
+
+	/* A second end reached before the field took the keys leaves its editing as it is. */
+	if (state->location_blurred)
+		return;
+
+	/* Without a titlebar there is no field: the next Tab starts from that end of the page. */
+	error = shell_location_take(state);
+	if (error != 0 && error != ENOTSUP) {
+		printf("ZBROWSER ERROR location-edit error=%d\n", error);
+		fflush(stdout);
+	}
 }
 
 /* Leaves the page's full screen: the window is asked out without waiting for the page, whose script may be stopped. */
@@ -3820,6 +3896,37 @@ shell_fullscreen_tell(
 	browser_view_set_fullscreen(state->tab->view, told);
 }
 
+/*
+ * Gives the location's field the keyboard for the keys (Ctrl+L, or Tab past an
+ * end of the page) and tells the front page it has lost the focus until the
+ * field's editing ends.  Returns 0, or an errno value (ENOTSUP without a
+ * titlebar) with the page left as it was.
+ */
+static int
+shell_location_take(
+	struct shell_state *state)
+{
+	int full;
+	int error;
+
+	/* The field takes the keyboard. */
+	error = shell_titlebar_edit_location(&state->titlebar);
+	if (error != 0)
+		return error;
+
+	/* A window that stays fullscreen shows no field yet: the page keeps the keys until the titlebar is there. */
+	full = kl_window_fullscreen(state->window.kui);
+	if (full && !state->fullscreen_leaving)
+		return 0;
+
+	/* The page hears it has lost the focus. */
+	state->location_blurred = 1;
+	(void)browser_view_focus(state->tab->view, 0);
+
+	/* Succeeded: the field has the keyboard. */
+	return 0;
+}
+
 /* Carries out what was done with the titlebar: back, forward, reload, or the location clicked or edited. */
 static void
 shell_titlebar_input(
@@ -3846,6 +3953,13 @@ shell_titlebar_input(
 	if (event->kind == SHELL_TITLEBAR_DONE) {
 		if (event->id != SHELL_CONTROL_LOCATION)
 			return;
+
+		/* The keyboard is the page's again: the page the keys took it from hears it has the focus. */
+		if (state->location_blurred) {
+			state->location_blurred = 0;
+			if (state->focused)
+				(void)browser_view_focus(state->tab->view, 1);
+		}
 
 		/* The tab of the editing that ended (none when it closed meanwhile), and whether anything was typed in it. */
 		typing = state->titlebar.typing;
@@ -4677,6 +4791,7 @@ shell_release(
 	state->window.render = NULL;
 	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
+	shell_notice_close(&state->notice);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
 	shell_render_video_release(&state->render);
@@ -5177,6 +5292,10 @@ shell_touch_round(
 	for (index = 0; index < state->window.touch_count; index++) {
 		/* The card's fingers are the card's: the page sees none of them. */
 		input = &state->window.touches[index];
+
+		/* A finger on the screen is the last input. */
+		if (input->type == SHELL_TOUCH_DOWN)
+			state->touched = 1;
 		taken = shell_prompt_touch(&state->prompt, state->tab->view, &state->render, input, shell_clock());
 		if (taken)
 			continue;
@@ -5334,6 +5453,82 @@ shell_image(
 
 	/* The drag, with the image lent for the call. */
 	shell_drag_image(state, image);
+}
+
+/*
+ * The pointer drags the page's selected text out: the window drags its text,
+ * and its HTML when it has one, as a copy, from the press still held on the
+ * page in front (the view's drag_text callback).  What is dragged is kept out
+ * of the log.
+ */
+static void
+shell_drag_text(
+	void *context,
+	struct browser_view *view,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	struct kl_drag_data data[3];
+	size_t types;
+	size_t index;
+	uint32_t serial;
+	int front;
+	int plain;
+	int html;
+	int error;
+
+	/* Only the page in front, with the left button still held on it. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front || (state->held_buttons & 1U) == 0U)
+		return;
+
+	/* A press on the text drags no image under it. */
+	state->drag_armed = 0;
+	state->drag_asked = 0;
+
+	/* The text under both of its types, then the HTML. */
+	types = 0;
+	for (index = 0; index < count; index++) {
+		plain = strcmp(items[index].type, "text/plain") == 0;
+		html = strcmp(items[index].type, "text/html") == 0;
+		if (plain && types == 0U) {
+			data[0].type = "text/plain;charset=utf-8";
+			data[1].type = "text/plain";
+			data[0].data = items[index].data;
+			data[1].data = items[index].data;
+			data[0].length = items[index].length;
+			data[1].length = items[index].length;
+			types = 2;
+		} else if (html && types == 2U) {
+			data[2].type = "text/html";
+			data[2].data = items[index].data;
+			data[2].length = items[index].length;
+			types = 3;
+		}
+	}
+	if (types == 0U)
+		return;
+
+	/* The drag from the press, a copy. */
+	serial = kl_window_press_serial(state->window.kui);
+	error = kl_window_start_drag(state->window.kui, data, types, KL_DND_COPY, serial);
+	if (error != 0) {
+		printf("ZBROWSER DND drag text failed errno=%d\n", error);
+		fflush(stdout);
+		return;
+	}
+
+	/* The drag has the pointer now: the release of its button does not come to the window. */
+	shell_held_forget(state, SHELL_FORGET_PAGE_BUTTONS | SHELL_FORGET_ROW_BUTTONS);
+
+	/* The log line the tests read: neither what the text says nor how long it is. */
+	printf("ZBROWSER DND drag text types=%lu\n", (unsigned long)types);
+	fflush(stdout);
 }
 
 /*

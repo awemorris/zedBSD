@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +30,8 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "sysconf-internal.h"
 
 /* Descriptors to consider when the system will not say how many there are. */
 #define DESCRIPTOR_FALLBACK 1024
@@ -217,8 +220,10 @@ closefrom(
 		return -1;
 	}
 
-	/* Process each remaining element. */
+	/* Closes through the larger of the soft limit and the kernel limit. */
 	limit = descriptor_limit();
+	if (limit < LIBC_KERN_OPEN_MAX)
+		limit = LIBC_KERN_OPEN_MAX;
 	for (descriptor = lowest; descriptor < limit; descriptor++)
 		(void)close(descriptor);
 
@@ -571,17 +576,9 @@ group_from_gid(
 	return fallback;
 }
 
-/*
- * Implements the getdelim operation.
- *
- * Reads up to and including the delimiter, growing the caller's buffer to
- * fit.  The buffer and its size are published on every path that changes
- * them, including a failure, so the caller always owns what was allocated.
- * A read that fails gives -1 even after some bytes were read, so a line that
- * was cut off is never taken for a whole one.
- */
-ssize_t
-getdelim(
+/* Reads up to and including the delimiter while the stream lock is held. */
+static ssize_t
+getdelim_locked(
 	char **line,
 	size_t *capacity,
 	int delimiter,
@@ -595,14 +592,6 @@ getdelim(
 	int byte;
 	int ended;
 
-	/* Handles the arguments availability. */
-	if (line == NULL || capacity == NULL || stream == NULL ||
-	    delimiter < 0 || delimiter > 255) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
 	buffer = *line;
 	size = buffer != NULL ? *capacity : 0;
 	used = 0;
@@ -624,6 +613,7 @@ getdelim(
 			if (grown == NULL) {
 				*line = buffer;
 				*capacity = size;
+				errno = ENOMEM;
 
 				/* Reports operation failure. */
 				return -1;
@@ -658,6 +648,50 @@ getdelim(
 
 	/* Returns the computed result. */
 	return (ssize_t)used;
+}
+
+/*
+ * Implements the getdelim operation.
+ *
+ * Reads up to and including the delimiter, growing the caller's buffer to
+ * fit.  The buffer and its size are published on every path that changes
+ * them, including a failure, so the caller always owns what was allocated.
+ * A read that fails gives -1 even after some bytes were read, so a line that
+ * was cut off is never taken for a whole one.
+ */
+ssize_t
+getdelim(
+	char **line,
+	size_t *capacity,
+	int delimiter,
+	FILE *stream)
+{
+	int cancel_state;
+	int saved_errno;
+	ssize_t result;
+
+	/* Handles the arguments availability. */
+	if (line == NULL || capacity == NULL || stream == NULL ||
+	    delimiter < 0 || delimiter > 255) {
+		errno = EINVAL;
+
+		/* Reports operation failure. */
+		return -1;
+	}
+
+	/* Holds the stream lock across the read loop and the feof check. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+	flockfile(stream);
+
+	result = getdelim_locked(line, capacity, delimiter, stream);
+	saved_errno = errno;
+
+	funlockfile(stream);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+	errno = saved_errno;
+
+	/* Returns the computed result. */
+	return result;
 }
 
 /*

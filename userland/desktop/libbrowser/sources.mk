@@ -168,6 +168,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/shadow.c \
 	$(LIBBROWSER_DIR)/dom/names.c \
 	$(LIBBROWSER_DIR)/dom/control.c \
+	$(LIBBROWSER_DIR)/dom/datetime.c \
 	$(LIBBROWSER_DIR)/dom/form.c \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
@@ -306,6 +307,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/files.c \
 	$(LIBBROWSER_DIR)/storage/queue.c \
 	$(LIBBROWSER_DIR)/storage/instance.c \
+	$(LIBBROWSER_DIR)/storage/indexed-key.c \
+	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
@@ -334,6 +337,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/datetime.c \
+	$(LIBBROWSER_DIR)/page/picker.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
 	$(LIBBROWSER_DIR)/page/selecting.c \
@@ -357,6 +362,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/image/mip.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-mode.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \

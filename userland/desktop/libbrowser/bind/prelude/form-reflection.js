@@ -227,13 +227,15 @@
       if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'namedItem' on 'HTMLSelectElement': 1 argument required, but only 0 present.");
       return o.namedItem(name);
     });
-    // The engine draws no picker of its own for a select: showPicker() checks the select and uses up the user's activation.
+    // showPicker() checks the select, uses up the user's activation and opens the picker the engine draws.
     if (!('showPicker' in S)) def(S, 'showPicker', function showPicker() {
       var fail = "Failed to execute 'showPicker' on 'HTMLSelectElement': showPicker() ";
       REFLECT_APPLY(OPTIONS.get, this, []);
+      if (native.crossOriginFrame()) throw new SAFE_DOM_EXCEPTION(fail + 'called from cross-origin iframe.', 'SecurityError');
       if (native.controlDisabled(this)) throw new SAFE_DOM_EXCEPTION(fail + 'cannot be used on immutable controls.', 'InvalidStateError');
       if (native.takeActivation(false) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
       if (this.getClientRects().length === 0) throw new SAFE_DOM_EXCEPTION(fail + 'requires the select is rendered.', 'NotSupportedError');
       native.takeActivation(true);
+      native.openPicker(this);
     });
   })();

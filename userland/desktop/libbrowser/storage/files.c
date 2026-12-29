@@ -13,6 +13,14 @@
  * one, never a mixture.  The backend keeps no record in memory: each call
  * goes to the disk, builds the path from the space and the key, and uses
  * only the calls of base/os-file.h.
+ *
+ * A replace flushes the file but not its directory.  IndexedDB keeps records
+ * that name other records, so a write of BROWSER_STORAGE_INDEXED flushes the
+ * space's directory too (and once per open the directory above, which holds
+ * the space's own entry) before it succeeds; the other spaces do not, as a
+ * record of theirs stands alone.  The temporary files a crash left behind are
+ * removed before the first write of their space in an open: the lock on the
+ * directory says nobody else is writing them.
  */
 
 #include "storage/files.h"
@@ -22,11 +30,18 @@
 
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* The length of the suffix ".ls" that the files of localStorage records end in. */
 #define FILES_LOCAL_SUFFIX_LENGTH	3U
+
+/* The spaces below this number have their temporary files removed; the engine's are all below it. */
+#define FILES_SWEEP_SPACES		32U
+
+/* What the name of a replace's temporary file adds to the record's name, before two numbers. */
+#define FILES_TEMPORARY_INFIX		".tmp"
 
 /*
  * One open files backend.
@@ -34,11 +49,26 @@
  * directory is the absolute form of the directory given at open, without a
  * trailing '/', so a program that changes its current directory afterwards
  * still reaches the same files; lock is this process's hold on it.  Both
- * live from the open to the close call.
+ * live from the open to the close call.  swept has the bit of each space
+ * (below FILES_SWEEP_SPACES) whose temporary files were removed;
+ * parent_flushed says that the directory was flushed after IndexedDB's
+ * directory was made in it.  Only the one thread that calls the backend
+ * changes them.
  */
 struct files_context {
 	char *directory;
 	struct wb_os_lock *lock;
+	uint32_t swept;
+	int parent_flushed;
+};
+
+/*
+ * What a walk for temporary files carries: whether the space's records end in
+ * the localStorage suffix, and the names found, each followed by a NUL.
+ */
+struct files_sweep {
+	int is_local;
+	struct wb_buffer names;
 };
 
 /*
@@ -61,6 +91,7 @@ static int files_remove(void *context, unsigned space, const char *key);
 static int files_list(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 static int files_clear(void *context, unsigned space);
 static void files_close(void *context);
+static int files_free_space(void *context, uint64_t *free_bytes);
 
 /*
  * The table the backend hands out.  It is constant and shared by every open
@@ -73,7 +104,8 @@ static const struct browser_storage_calls files_calls = {
 	files_remove,
 	files_list,
 	files_clear,
-	files_close
+	files_close,
+	files_free_space
 };
 
 static int files_build_directory(const char *directory, char **absolute);
@@ -83,6 +115,11 @@ static int files_walk(const struct files_context *files, unsigned space, int (*e
 static int files_walk_entry(void *context, const char *name);
 static int files_remove_record(const struct files_context *files, unsigned space, const char *key);
 static int files_collect_key(void *each_context, const char *key);
+static void files_sweep_temporaries(struct files_context *files, unsigned space);
+static int files_sweep_entry(void *context, const char *name);
+static int files_is_temporary(const char *name, int is_local);
+static size_t files_skip_digits(const char *text);
+static int files_flush_indexed(struct files_context *files);
 
 /*
  * Opens the files backend over a directory.
@@ -375,7 +412,7 @@ files_write(
 	const void *bytes,
 	size_t length)
 {
-	const struct files_context *files;
+	struct files_context *files;
 	struct wb_buffer path;
 	int valid;
 	int error;
@@ -395,7 +432,7 @@ files_write(
 		return EINVAL;
 
 	/* Takes the context the engine handed over and starts the buffer. */
-	files = (const struct files_context *)context;
+	files = (struct files_context *)context;
 	wb_buffer_init(&path);
 
 	/* Makes the space's directory on its first write. */
@@ -413,6 +450,9 @@ files_write(
 		return error;
 	}
 
+	/* Removes what a crash left in the directory, once, before this open writes there. */
+	files_sweep_temporaries(files, space);
+
 	/* Builds the record's path. */
 	wb_buffer_clear(&path);
 	error = files_record_path(files, space, key, &path);
@@ -427,6 +467,13 @@ files_write(
 	wb_buffer_release(&path);
 	if (error != 0)
 		return error;
+
+	/* IndexedDB's writes succeed only once the new name is on the disk too. */
+	if (space == BROWSER_STORAGE_INDEXED) {
+		error = files_flush_indexed(files);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the record holds exactly these bytes. */
 	return 0;
@@ -548,6 +595,32 @@ files_clear(
 		return first_error;
 
 	/* Succeeded: every record of the space is gone. */
+	return 0;
+}
+
+/*
+ * Reports the bytes the records may still grow by on the directory's file
+ * system.
+ */
+static int
+files_free_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	const struct files_context *files;
+	int error;
+
+	/* Refuses a context that is missing. */
+	if (context == NULL)
+		return EINVAL;
+
+	/* Asks the operating system about the directory. */
+	files = (const struct files_context *)context;
+	error = wb_os_file_space(files->directory, free_bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
 	return 0;
 }
 
@@ -742,5 +815,223 @@ files_collect_key(
 		return error;
 
 	/* Succeeded: the key is gathered. */
+	return 0;
+}
+
+/*
+ * Removes the temporary files a replace left in a space's directory when the
+ * program ended before the rename, once per space in an open.  A failure only
+ * leaves a file that takes room.
+ */
+static void
+files_sweep_temporaries(
+	struct files_context *files,
+	unsigned space)
+{
+	struct files_sweep sweep;
+	struct wb_buffer path;
+	struct wb_buffer file_path;
+	const char *path_text;
+	const char *name;
+	const char *file_text;
+	size_t offset;
+	uint32_t bit;
+	int error;
+
+	/* Each space is swept once. */
+	if (space >= FILES_SWEEP_SPACES)
+		return;
+	bit = (uint32_t)1U << space;
+	if ((files->swept & bit) != 0)
+		return;
+	files->swept |= bit;
+
+	/* Builds the space directory's path. */
+	wb_buffer_init(&path);
+	error = files_space_path(files, space, &path);
+	if (error != 0) {
+		wb_buffer_release(&path);
+		return;
+	}
+
+	/* Gathers the temporary files first, since the directory should not change while it is walked. */
+	sweep.is_local = (space == BROWSER_STORAGE_LOCAL);
+	wb_buffer_init(&sweep.names);
+	path_text = wb_buffer_string(&path);
+	error = wb_os_list(path_text, files_sweep_entry, &sweep);
+	if (error != 0) {
+		wb_buffer_release(&sweep.names);
+		wb_buffer_release(&path);
+		return;
+	}
+
+	/* Removes each of them. */
+	wb_buffer_init(&file_path);
+	for (offset = 0;
+	     offset < sweep.names.length;
+	     offset += strlen(name) + 1U) {
+		name = (const char *)sweep.names.data + offset;
+
+		/* Builds the file's path in the space's directory. */
+		wb_buffer_clear(&file_path);
+		error = wb_buffer_printf(&file_path, "%s/%s", path_text, name);
+		if (error != 0)
+			break;
+
+		/* Removes it; a directory of such a name is left alone by the call. */
+		file_text = wb_buffer_string(&file_path);
+		(void)wb_os_file_remove(file_text);
+	}
+
+	/* Releases the names and the paths. */
+	wb_buffer_release(&file_path);
+	wb_buffer_release(&sweep.names);
+	wb_buffer_release(&path);
+}
+
+/*
+ * Keeps one directory entry when it is a temporary file of a record.
+ */
+static int
+files_sweep_entry(
+	void *context,
+	const char *name)
+{
+	struct files_sweep *sweep;
+	int temporary;
+	int error;
+
+	/* Takes the walk's state. */
+	sweep = (struct files_sweep *)context;
+
+	/* Only the names a replace gives its temporary files are kept. */
+	temporary = files_is_temporary(name, sweep->is_local);
+	if (temporary == 0)
+		return 0;
+
+	/* Adds the name with its terminating NUL. */
+	error = wb_buffer_append(&sweep->names, name, strlen(name) + 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the walk goes on. */
+	return 0;
+}
+
+/*
+ * Reports whether a name is exactly that of a replace's temporary file of a
+ * record: a key, the localStorage suffix for that space, ".tmp", a number, a
+ * dot and a number.
+ */
+static int
+files_is_temporary(
+	const char *name,
+	int is_local)
+{
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	const char *rest;
+	size_t key_length;
+	size_t digits;
+	int difference;
+	int valid;
+
+	/* The key is everything before the first dot, which no key holds. */
+	rest = strchr(name, '.');
+	if (rest == NULL)
+		return 0;
+	key_length = (size_t)(rest - name);
+	if (key_length == 0 || key_length > BROWSER_STORAGE_KEY_MAX)
+		return 0;
+	memcpy(key, name, key_length);
+	key[key_length] = '\0';
+	valid = wb_storage_key_valid(key);
+	if (valid == 0)
+		return 0;
+
+	/* A localStorage record's name has its suffix before the temporary part. */
+	if (is_local != 0) {
+		difference = strncmp(rest, WB_STORAGE_FILES_LOCAL_SUFFIX, FILES_LOCAL_SUFFIX_LENGTH);
+		if (difference != 0)
+			return 0;
+		rest += FILES_LOCAL_SUFFIX_LENGTH;
+	}
+
+	/* Then ".tmp" and the replace's counter. */
+	difference = strncmp(rest, FILES_TEMPORARY_INFIX, strlen(FILES_TEMPORARY_INFIX));
+	if (difference != 0)
+		return 0;
+	rest += strlen(FILES_TEMPORARY_INFIX);
+	digits = files_skip_digits(rest);
+	if (digits == 0)
+		return 0;
+	rest += digits;
+
+	/* Then a dot, the process's number and nothing more. */
+	if (*rest != '.')
+		return 0;
+	rest++;
+	digits = files_skip_digits(rest);
+	if (digits == 0)
+		return 0;
+	if (rest[digits] != '\0')
+		return 0;
+
+	/* Succeeded: the name is a temporary file's. */
+	return 1;
+}
+
+/*
+ * Counts the decimal digits a text starts with.
+ */
+static size_t
+files_skip_digits(
+	const char *text)
+{
+	size_t length;
+
+	/* Walks while the byte is a digit. */
+	length = 0;
+	while (text[length] >= '0' && text[length] <= '9')
+		length++;
+
+	/* How many digits there are. */
+	return length;
+}
+
+/*
+ * Flushes IndexedDB's directory after a write there, and once in an open the
+ * directory above it, so the directory's own entry is on the disk too (it may
+ * have been made by this write, or by a run that ended before flushing it).
+ */
+static int
+files_flush_indexed(
+	struct files_context *files)
+{
+	struct wb_buffer path;
+	const char *path_text;
+	int error;
+
+	/* Flushes the space's directory, which holds the record's new name. */
+	wb_buffer_init(&path);
+	error = files_space_path(files, BROWSER_STORAGE_INDEXED, &path);
+	if (error != 0) {
+		wb_buffer_release(&path);
+		return error;
+	}
+	path_text = wb_buffer_string(&path);
+	error = wb_os_directory_sync(path_text);
+	wb_buffer_release(&path);
+	if (error != 0)
+		return error;
+
+	/* Flushes the directory above until that once succeeds. */
+	if (files->parent_flushed == 0) {
+		error = wb_os_directory_sync(files->directory);
+		if (error != 0)
+			return error;
+		files->parent_flushed = 1;
+	}
+
+	/* Succeeded: the record's name is on the disk. */
 	return 0;
 }

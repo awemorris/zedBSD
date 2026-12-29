@@ -800,11 +800,12 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units, those before the user's edits and the text being composed and the one last told of, then the state. */
+	/* The value's units, those before the user's edits and the text being composed and the one last told of, the fields of a date, then the state. */
 	wb_units_release(&element->control->value);
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->compose_replaced);
 	wb_units_release(&element->control->composed);
+	free(element->control->datetime);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
 	free(element->control);
@@ -954,6 +955,9 @@ dom_input_set_value(
 	if (!same)
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
 
+	/* A date input's fields follow the value, the same one or an invalid one too. */
+	dom_datetime_read(element);
+
 	/* Succeeded: replacement storage is owned by the input and the old value is released. */
 	return 0;
 }
@@ -1079,6 +1083,10 @@ dom_input_range_after_attribute(
 	control = element->control;
 	if (control == NULL)
 		return;
+
+	/* A date input's fields follow a change of its type, and of its value attribute while it gives the value. */
+	if (vm_string_equal_ascii(name, "type") || (vm_string_equal_ascii(name, "value") && !control->dirty))
+		dom_datetime_read(element);
 
 	/* Updating the value attribute while clean discards the cached range value. */
 	if (vm_string_equal_ascii(name, "value")) {

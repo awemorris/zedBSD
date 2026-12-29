@@ -30,8 +30,9 @@
  * - portCopy(value, transfer, source, what): a message as the port's own window
  *   would receive it, [value, ports]: what the list transfers leaves the
  *   sender, and the rest is copied; null for a message that is to go as it
- *   is (the copy cannot carry it), undefined for one that goes nowhere.  what
- *   is the interface the errors name (MessagePort when there is none).
+ *   is (the copy cannot carry it, or it transfers only ports that this window
+ *   cannot carry), undefined for one that goes nowhere.  what is the
+ *   interface the errors name (MessagePort when there is none).
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
  *   true when it went as written, false when it went as an empty tape.

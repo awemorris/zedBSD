@@ -648,6 +648,7 @@ init(void)
 			s3_log_tag_error(S3_TR("Rule file is not specified."));
 			return false;
 		}
+		s = s3_get_tag_arg_string("rule", false, NULL);
 
 		/* Load the rule image. */
 		rule_img = s3_create_image_from_file(s);

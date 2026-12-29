@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		12
+#define BROWSER_API_VERSION		14
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -763,6 +763,20 @@ struct browser_clipboard_request {
  *   and answers the request (browser_view_clipboard_answer), or returns an
  *   errno value, which is the answer unless it gave one already.  NULL:
  *   nothing is copied or cut, and a paste finds nothing.
+ * - focus_left: Tab (or, backward 1, Shift+Tab) went past the last (first)
+ *   element of the page: nothing in the page has the focus.  The program may
+ *   give the keyboard to a control of its own, and tells the view with
+ *   browser_view_focus.  NULL: the next Tab starts from that end of the
+ *   page.  (BROWSER_API_VERSION 13: the callbacks gained focus_left.)
+ * - drag_text: the person moved the pointer from a press of the mouse's main
+ *   button inside the page's selection: the program may drag the selected
+ *   text out, while the button is held.  items are its forms (text/plain
+ *   always, text/html when it has one), as a copy would give them, valid
+ *   during the call only.  The selection stays, and the page does no more
+ *   with that press: a program that starts a drag lets go of the button it
+ *   holds, and one that does not loses nothing.  NULL: a move from a press
+ *   inside the selection begins a new selection.  (BROWSER_API_VERSION 14:
+ *   the callbacks gained drag_text.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -785,6 +799,8 @@ struct browser_callbacks {
 	int (*open_window)(void *context, struct browser_view *view, const struct browser_open_request *request);
 	int (*fullscreen)(void *context, struct browser_view *view, int on);
 	int (*clipboard)(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
+	void (*focus_left)(void *context, struct browser_view *view, int backward);
+	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 };
 
 /*

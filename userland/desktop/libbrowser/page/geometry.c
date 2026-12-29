@@ -250,6 +250,7 @@ page_selector_engine(
 	css_engine_set_control_check(page->query_css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
+	css_engine_set_window_fullscreen(page->query_css, page->window_fullscreen);
 	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->query_css, (float)page->device_scale);
 	return page->query_css;
@@ -341,6 +342,26 @@ page_node_box(
 	struct bind_box *box)
 {
 	return geometry_node_box(page_of_document(context, node->document), node, box, 0);
+}
+
+/*
+ * Tells for bind_host.layout_waiting whether the page that shows the document
+ * is to be laid out again.  Nothing is styled or laid out to answer.
+ */
+int
+page_layout_waiting(
+	void *context,
+	const struct dom_document *document)
+{
+	struct page *page;
+	int waiting;
+
+	/* A frame's document is shown by its own page. */
+	page = page_of_document(context, document);
+	waiting = page_needs_layout(page);
+
+	/* Succeeded: whether a layout is still to be done. */
+	return waiting;
 }
 
 /* The same with what a block scrolls over (bind_host.node_scroll_box), which walks the boxes inside it. */
@@ -3182,8 +3203,13 @@ page_scroll_to(
 	/* The page is there now, and the scroll event is due when it moved. */
 	moved = x != page->scroll_x || y != page->scroll_y;
 	geometry_scroll_place(page, x, y, laid_out);
-	if (moved)
+	if (moved) {
 		(void)bind_note_scroll(&page->document->node, 0);
+
+		/* An open select picker is placed again. */
+		if (page->picker.owner != NULL)
+			page->focus_generation++;
+	}
 
 	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
 	if (moved && laid_out) {
@@ -6069,12 +6095,12 @@ geometry_map_rect(
 	/* The corners. */
 	corner_x[0] = (float)rect->x;
 	corner_y[0] = (float)rect->y;
-	corner_x[1] = (float)(rect->x + rect->width);
+	corner_x[1] = (float)((int64_t)rect->x + (int64_t)rect->width);
 	corner_y[1] = (float)rect->y;
 	corner_x[2] = (float)rect->x;
-	corner_y[2] = (float)(rect->y + rect->height);
-	corner_x[3] = (float)(rect->x + rect->width);
-	corner_y[3] = (float)(rect->y + rect->height);
+	corner_y[2] = (float)((int64_t)rect->y + (int64_t)rect->height);
+	corner_x[3] = (float)((int64_t)rect->x + (int64_t)rect->width);
+	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;

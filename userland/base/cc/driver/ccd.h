@@ -129,6 +129,7 @@ struct ccd_options {
 	struct zc_vec library_dirs;	/* const char *, -L */
 	struct zc_vec runpath_dirs;	/* const char *, -R */
 	struct zc_vec assembler_words;	/* const char *, the words of -Wa, and -Xassembler in order; read only by a command that assembles */
+	struct zc_vec assembler_include_dirs;	/* const char *, -I directories from -Wa, and -Xassembler; appended after include_dirs */
 	struct as_switches assembler;	/* what assembler_words and -w say to the assembler; set by ccd_main before the work */
 	struct zc_vec defines;		/* struct pp_define, -D and -U */
 	enum pp_standard standard;	/* -std= */

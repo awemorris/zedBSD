@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--steps=S[;S...]] [--output=OUT.ppm] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -89,6 +89,17 @@
  * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
  * in the list presses and lets go of the mouse's button at that place of the
  * view instead, so that presses and keys can follow one another.
+ *
+ * --steps=S[;S...] (--run) carries out each step in turn, after the --key,
+ * the page settling after each: click:X,Y; down:X,Y[,B] and up:X,Y[,B] (B is
+ * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY;
+ * gesture:X,Y,DY (a scroll gesture that begins and ends there, its answer
+ * written as "ZRUN scroll-target N kind=page|inner|held"); touch:C,X,Y,K (the
+ * finger C, K is down, move, up or cancel; a down's answer is written as
+ * "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a word of --key).
+ *
+ * --output=OUT.ppm (--run) draws the view as it is after the input, with the
+ * CPU, and writes it as a PPM file.
  */
 
 #include "browser-main.h"
@@ -197,6 +208,7 @@ struct main_options {
 	float click_y[MAIN_CLICKS];
 	uint32_t click_modifiers[MAIN_CLICKS];
 	const char *keys;
+	const char *steps;
 	const char *gestures[MAIN_GESTURES];
 	int gesture_kind[MAIN_GESTURES];
 	unsigned gesture_count;
@@ -281,9 +293,13 @@ static const struct main_dump_name main_dumps[] = {
 static int main_parse(int argc, char **argv, struct main_options *options);
 static int main_dump(const struct main_options *options);
 static int main_render(const struct main_options *options);
+static int main_write_view(const struct main_options *options, struct main_page *page);
 static int main_run_page(const struct main_options *options);
 static int main_rescale(struct main_page *page);
 static int main_keys(struct main_page *page, const char *list);
+static int main_steps(struct main_page *page, const char *list);
+static int main_step(struct main_page *page, const char *step, uint32_t number);
+static int main_step_numbers(const char **at, double *values, unsigned wanted);
 static int main_gesture(struct main_page *page, const char *text, int kind, uint32_t number);
 static void main_pause(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
@@ -522,6 +538,44 @@ main_render(
 	return 0;
 }
 
+/* Draws a --run view with the CPU and writes it as a PPM file.  Reports 0, or 1 after saying why it failed. */
+static int
+main_write_view(
+	const struct main_options *options,
+	struct main_page *page)
+{
+	uint32_t *pixels;
+	unsigned width;
+	unsigned height;
+	int error;
+
+	/* The picture is the viewport's. */
+	width = options->shell.width;
+	height = options->shell.height;
+	pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
+	if (pixels == NULL) {
+		fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(ENOMEM));
+		return 1;
+	}
+	error = browser_view_draw_pixels(page->view, pixels, width, height, (size_t)width * sizeof(uint32_t));
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(error));
+		free(pixels);
+		return 1;
+	}
+
+	/* Writes the picture. */
+	error = main_write_ppm(options->output, pixels, width, height);
+	free(pixels);
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot write %s: %s\n", options->output, wb_os_error_text(error));
+		return 1;
+	}
+
+	/* Succeeded: the picture is written. */
+	return 0;
+}
+
 /*
  * Shows a settled page at the scale --rescale gave: the view's size in device pixels changes with the scale, so that its size
  * in CSS pixels stays, and the page settles again for as long once more (its timers run on to twice the budget past the time it
@@ -588,7 +642,7 @@ main_run_page(
 	}
 
 	/* The input that follows may move the page over several frames: a view of its own threads goes on being drawn. */
-	if (options->threads && (options->click_count != 0U || options->gesture_count != 0U || options->keys != NULL)) {
+	if (options->threads && (options->click_count != 0U || options->gesture_count != 0U || options->keys != NULL || options->steps != NULL)) {
 		status = main_drawer_start(&page);
 		if (status != 0) {
 			fprintf(stderr, "browser: cannot start the drawing: %s\n", wb_os_error_text(status));
@@ -621,6 +675,24 @@ main_run_page(
 	/* The keys --key named, each pressed and let go with the page settled after it. */
 	if (options->keys != NULL) {
 		status = main_keys(&page, options->keys);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
+	/* The steps --steps named, the page settled after each. */
+	if (options->steps != NULL) {
+		status = main_steps(&page, options->steps);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
+	/* The view as the input left it, drawn into the file --output named. */
+	if (options->output != NULL) {
+		status = main_write_view(options, &page);
 		if (status != 0) {
 			main_close(&page);
 			return 1;
@@ -765,6 +837,187 @@ main_keys(
 			return 0;
 		list += length + 1U;
 	}
+}
+
+/*
+ * Carries out each step of a --steps list (as the header comment says), or
+ * with page NULL only checks it.  Reports 0, EINVAL for a step it cannot read
+ * (after saying so), or 1 when a settle failed.
+ */
+static int
+main_steps(
+	struct main_page *page,
+	const char *list)
+{
+	char step[128];
+	size_t length;
+	uint32_t number;
+	int error;
+
+	/* The steps between the semicolons; a gesture takes the number of its step. */
+	number = 0U;
+	for (;;) {
+		length = strcspn(list, ";");
+		if (length == 0U || length >= sizeof(step)) {
+			fprintf(stderr, "browser: %.*s is not a step\n", (int)length, list);
+			return EINVAL;
+		}
+		memcpy(step, list, length);
+		step[length] = '\0';
+		number++;
+		error = main_step(page, step, number);
+		if (error != 0)
+			return error;
+		if (list[length] == '\0')
+			return 0;
+		list += length + 1U;
+	}
+}
+
+/* Carries out one step (or with page NULL checks it); number counts the steps. */
+static int
+main_step(
+	struct main_page *page,
+	const char *step,
+	uint32_t number)
+{
+	static const char *const kinds[] = { "down", "move", "up", "cancel" };
+	static const char *const targets[] = { "page", "inner", "held" };
+	static const char buttons[] = "lmrbf";
+	struct browser_scroll_target target;
+	const char *at;
+	const char *found;
+	double values[4];
+	unsigned actions;
+	unsigned contact;
+	int button;
+	int kind;
+	int answered;
+
+	/* A key is a word of --key. */
+	at = strchr(step, ':');
+	if (at == NULL) {
+		fprintf(stderr, "browser: %s is not a step\n", step);
+		return EINVAL;
+	}
+	at++;
+	if (strncmp(step, "key:", 4U) == 0)
+		return main_keys(page, at);
+
+	/* A press or release at a place, with the button named after it (the left one unless named). */
+	button = BROWSER_BUTTON_PRIMARY;
+	if (strncmp(step, "click:", 6U) == 0 || strncmp(step, "move:", 5U) == 0) {
+		if (!main_step_numbers(&at, values, 2U) || *at != '\0')
+			goto bad;
+		if (page == NULL)
+			return 0;
+		(void)browser_view_pointer_move(page->view, (float)values[0], (float)values[1], 0U);
+		if (step[0] == 'c') {
+			(void)browser_view_pointer_button(page->view, (float)values[0], (float)values[1], button, 1, 0U);
+			(void)browser_view_pointer_button(page->view, (float)values[0], (float)values[1], button, 0, 0U);
+		}
+	} else if (strncmp(step, "down:", 5U) == 0 || strncmp(step, "up:", 3U) == 0) {
+		if (!main_step_numbers(&at, values, 2U))
+			goto bad;
+		if (*at == ',') {
+			found = at[1] == '\0' || at[2] != '\0' ? NULL : strchr(buttons, at[1]);
+			if (found == NULL)
+				goto bad;
+			button = (int)(found - buttons);
+		} else if (*at != '\0') {
+			goto bad;
+		}
+		if (page == NULL)
+			return 0;
+		(void)browser_view_pointer_button(page->view, (float)values[0], (float)values[1], button, step[0] == 'd', 0U);
+	} else if (strncmp(step, "wheel:", 6U) == 0) {
+		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+			goto bad;
+		if (page == NULL)
+			return 0;
+		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], 0.0f, (float)values[2], 0U);
+	} else if (strncmp(step, "gesture:", 8U) == 0) {
+		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+			goto bad;
+		if (page == NULL)
+			return 0;
+		(void)browser_view_scroll_begin(page->view, number, (float)values[0], (float)values[1], 0.0f, (float)values[2]);
+		if (main_settle(page, 0U) != 0)
+			return 1;
+		answered = browser_view_scroll_target(page->view, number, &target);
+		if (answered && target.kind >= 0 && target.kind < 3)
+			printf("ZRUN scroll-target %u kind=%s\n", (unsigned)number, targets[target.kind]);
+		else
+			printf("ZRUN scroll-target %u kind=none\n", (unsigned)number);
+		fflush(stdout);
+		(void)browser_view_scroll_end(page->view, number);
+	} else if (strncmp(step, "tap:", 4U) == 0) {
+		if (!main_step_numbers(&at, values, 3U) || *at != '\0' || values[0] < 1.0)
+			goto bad;
+		if (page == NULL)
+			return 0;
+		(void)browser_view_touch_tap(page->view, (uint32_t)values[0], (float)values[1], (float)values[2], BROWSER_BUTTON_PRIMARY, 0U);
+	} else if (strncmp(step, "touch:", 6U) == 0) {
+		if (!main_step_numbers(&at, values, 3U) || *at != ',' || values[0] < 1.0)
+			goto bad;
+		for (kind = 0; kind < 4; kind++) {
+			if (strcmp(at + 1, kinds[kind]) == 0)
+				break;
+		}
+		if (kind == 4)
+			goto bad;
+		if (page == NULL)
+			return 0;
+		contact = (unsigned)values[0];
+		(void)browser_view_touch(page->view, kind, contact, (float)values[1], (float)values[2], 0U);
+		if (kind == BROWSER_TOUCH_DOWN) {
+			if (main_settle(page, 0U) != 0)
+				return 1;
+			actions = 0U;
+			answered = browser_view_touch_action(page->view, contact, &actions);
+			if (answered)
+				printf("ZRUN touch-action %u actions=0x%x\n", contact, actions);
+			else
+				printf("ZRUN touch-action %u actions=none\n", contact);
+			fflush(stdout);
+		}
+	} else {
+		goto bad;
+	}
+	if (main_settle(page, 0U) != 0)
+		return 1;
+
+	/* Succeeded: carried out. */
+	return 0;
+
+bad:
+	fprintf(stderr, "browser: %s is not a step\n", step);
+	return EINVAL;
+}
+
+/* Reads wanted numbers with commas between from *at, which is left after the last; 0 when they are not there. */
+static int
+main_step_numbers(
+	const char **at,
+	double *values,
+	unsigned wanted)
+{
+	char *end;
+	unsigned index;
+
+	for (index = 0U; index < wanted; index++) {
+		if (index != 0U) {
+			if (**at != ',')
+				return 0;
+			(*at)++;
+		}
+		errno = 0;
+		values[index] = strtod(*at, &end);
+		if (errno != 0 || end == *at || !(values[index] >= -65536.0 && values[index] <= 65536.0))
+			return 0;
+		*at = end;
+	}
+	return 1;
 }
 
 /*
@@ -2071,6 +2324,17 @@ main_parse(
 			continue;
 		}
 
+		/* Steps of the pointer, the fingers and the keys (--run), checked now. */
+		value = main_value(argv[index], "--steps=");
+		if (value != NULL) {
+			error = main_steps(NULL, value);
+			if (error != 0)
+				return error;
+
+			options->steps = value;
+			continue;
+		}
+
 		/* An unknown option is refused. */
 		if (argv[index][0] == '-') {
 			fprintf(stderr, "browser: unknown option %s\n", argv[index]);
@@ -2342,7 +2606,8 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
 		"                        [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]]\n"
-		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE\n"
+		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--steps=S[;S...]]\n"
+		"                        [--output=OUT.ppm] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

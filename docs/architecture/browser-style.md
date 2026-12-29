@@ -161,6 +161,13 @@ that keeps its sheets does not force this.
   parent's list with the registered properties that do not inherit at their
   initial values) is remembered for each list, in a memo each lane keeps of its
   own.
+- Parser and value nesting limits bound C-stack recursion across parsing and
+  parallel matching: pseudo-class selector lists and `&`-expanded nesting
+  selectors are capped at 128 levels (`PARSER_SELECTOR_DEPTH_MAX`), math
+  calculations at 100 (`VALUES_MATH_NEST_MAX`), general value functions and
+  parentheses at 128 (`VALUES_NEST_MAX`, checked for both ordinary properties
+  and typed registered custom properties), and nested style rules at 64
+  (`PARSER_STYLE_DEPTH_MAX`, with deeper bodies kept as declarations).
 
 ## What is computed again
 

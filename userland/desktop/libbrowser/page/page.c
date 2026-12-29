@@ -79,19 +79,22 @@
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
  * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
- * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
- * it is not asked of the page's style-src (as a text document's <pre style> is not).
+ * frame's corner in its own size, on what is behind the frame; a frame's media stands in the middle of the frame on a
+ * black ground).  Its style is inline, and being the browser's own markup it is not asked of the page's style-src (as
+ * a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
 static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
+static const char page_media_frame_media_body[] = "</title></head><body style=\"background:#000\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
 static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
+static const char page_media_frame_video_close[] = "\" style=\"position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%\"></video>";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -722,6 +725,7 @@ page_create_in(
 	page_autofocus_init(created);
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
+	created->picker_press = -1;
 	created->window_focused = 1;
 
 	/* The tally of its frames, and the list of its canvases that have a spare picture. */
@@ -845,6 +849,9 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
 
 	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
@@ -935,6 +942,9 @@ page_destroy(
 
 	/* The document a paste was for is no root of a heap that lasts. */
 	page_clipboard_drop(page);
+
+	/* An open select picker's table and text. */
+	page_picker_release(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -1141,6 +1151,30 @@ page_load_pdf(
 }
 
 /*
+ * Makes a frame's window the viewer of a PDF, as page_load_pdf makes the
+ * page's own.
+ */
+int
+page_frame_pdf(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *body,
+	const char *location)
+{
+	int error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	window->document->style_admitted = NULL;
+	window->document->style_elem_governed = 0;
+	error = pdf_view_attach(window, window->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame holds the viewer. */
+	return 0;
+}
+
+/*
  * Reports whether a PDF is shown in the viewer here.
  */
 int
@@ -1192,6 +1226,7 @@ page_pdf_frame(
 {
 	uint64_t began;
 	int repaint;
+	int resized;
 	int waiting;
 
 	/* A page with no viewer has nothing to bring up. */
@@ -1203,6 +1238,11 @@ page_pdf_frame(
 	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
 	if (repaint)
 		page->pdf_generation++;
+
+	/* A frame whose box took another size has its pages arranged anew: the next round reads the new width. */
+	resized = pdf_view_resized(page->pdfs);
+	if (resized)
+		page_wake(page);
 
 	/* A tile still waiting for its frame asks for the next one, once the last shows. */
 	waiting = pdf_view_waiting(page->pdfs);
@@ -1433,20 +1473,20 @@ page_parse_media(
 			shown = 1;
 	}
 
-	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	/* A picture or a media is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (page->embedder_origins.length != 0)
+		framed = 1;
+
+	/* A media gets an element unless a top-level response had no byte of it: the element would ask for it again. */
 	player = media;
-	if (!local && length == 0U)
+	if (!framed && !local && length == 0U)
 		player = 0;
 
-	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	/* The bytes are kept for a picture that can be shown, and for a non-empty media that is not read from its file. */
 	keep = shown;
-	if (player && !local)
+	if (player && !local && length != 0U)
 		keep = 1;
-
-	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
-	framed = 0;
-	if (!media && page->embedder_origins.length != 0)
-		framed = 1;
 
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
@@ -1557,8 +1597,8 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
- * and the type are the only text from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture or media.  The
+ * URL, the name and the type are the only text from outside that goes into it, and each is escaped.
  */
 int
 page_media_markup(
@@ -1575,13 +1615,22 @@ page_media_markup(
 	char size[64];
 	const char *body;
 	const char *close;
+	const char *video_close;
 	const char *space;
+	int frame_player;
 	int error;
 
 	/* How the element stands in the window, or in the frame. */
+	frame_player = 0;
+	if (framed && player)
+		frame_player = 1;
 	body = page_media_body;
 	close = page_media_image_close;
-	if (framed) {
+	video_close = page_media_video_close;
+	if (frame_player) {
+		body = page_media_frame_media_body;
+		video_close = page_media_frame_video_close;
+	} else if (framed) {
 		body = page_media_frame_body;
 		close = page_media_frame_image_close;
 	}
@@ -1590,10 +1639,10 @@ page_media_markup(
 	wb_buffer_init(&name);
 	error = page_media_name(url, &name);
 
-	/* The head: the title, with the picture's size when it is shown. */
+	/* The head: the title, empty for a frame's media, with the picture's size when it is shown. */
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_head);
-	if (error == 0)
+	if (error == 0 && !frame_player)
 		error = page_markup_escape(markup, name.data, name.length);
 	if (error == 0 && shown) {
 		space = "";
@@ -1611,7 +1660,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_video_close);
+			error = wb_buffer_append_string(markup, video_close);
 	} else if (error == 0 && shown) {
 		error = wb_buffer_append_string(markup, page_media_image_open);
 		if (error == 0)
@@ -1624,8 +1673,8 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
 	}
 
-	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
-	if (error == 0 && !shown) {
+	/* The end of a message's line: a top-level media's is hidden until it fails; a shown picture or framed media has none. */
+	if (error == 0 && !shown && !frame_player) {
 		error = page_markup_escape(markup, name.data, name.length);
 		if (error == 0)
 			error = wb_buffer_append_string(markup, " (");
@@ -3024,6 +3073,30 @@ page_set_device_scale(
 }
 
 /*
+ * Tells the page whether its view's window is fullscreen (for the page or
+ * by itself): its display-mode media queries, its frames' and its scripts'
+ * matchMedia see it, and the styles computed in the other mode are
+ * forgotten.
+ */
+void
+page_set_window_fullscreen(
+	struct page *page,
+	int fullscreen)
+{
+	/* As 0 or 1, the window objects' too. */
+	page->window_fullscreen = 0;
+	if (fullscreen)
+		page->window_fullscreen = 1;
+	bind_window_set_window_fullscreen_tree(page->window, page->window_fullscreen);
+
+	/* The engines made already test the new mode. */
+	if (page->css != NULL)
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
+	if (page->query_css != NULL)
+		css_engine_set_window_fullscreen(page->query_css, page->window_fullscreen);
+}
+
+/*
  * Tells the page its view's color scheme (dark nonzero for the dark one):
  * its media queries and its scripts' matchMedia see it, and the styles
  * computed in the other scheme are forgotten.
@@ -3198,8 +3271,13 @@ page_set_scroll(
 	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
-	if (moved)
+	if (moved) {
 		(void)bind_note_scroll(&page->document->node, user);
+
+		/* An open select picker is placed again. */
+		if (page->picker.owner != NULL)
+			page->focus_generation++;
+	}
 
 	/* A person who scrolls before a reload put the old place back keeps the place they chose. */
 	if (moved && user)
@@ -5003,6 +5081,7 @@ page_engine_fresh(
 		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 		page_update_color_scheme(page);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_base_zoom(page->css, (float)page->device_scale);
@@ -7976,6 +8055,9 @@ page_paint(
 	if (!page->laid_out)
 		return EINVAL;
 
+	/* An open select picker takes its place from the layout, before the style thread is lent the page. */
+	page_picker_place(page);
+
 	/* Throws the old display list away. */
 	if (page->painted)
 		page_paint_drop(page);
@@ -9904,6 +9986,11 @@ page_paint_work(
 
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
+	/* The picker of a select, over the page and all that is drawn on it. */
+	error = page_picker_paint(page);
 	if (error != 0)
 		return error;
 
@@ -12796,6 +12883,7 @@ page_gather_styles(
 	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);

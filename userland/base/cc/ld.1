@@ -31,6 +31,7 @@ ld \- the linker
 .RB [ \-Map
 .IR file ]
 .RB [ \-v ]
+.RB [ @\fIfile\fP ]
 .IR file ...
 .RB [ \-l
 .IR name ]...
@@ -623,6 +624,22 @@ The word
 .B \-
 alone and any word that does not begin with a hyphen are inputs.
 .TP
+.BI @ file
+Read more arguments from
+.I file
+in place of this one, before anything else is done with the command line.
+The arguments are separated by white space; one with white space in it is
+written in single or double quotes, and a backslash takes the next character
+as it is, in quotes too.
+An
+.BI @ file
+in a file is read in the same way, its name relative to the working
+directory; one command reads at most 2000 files, holding at most 64 MiB
+together.
+An
+.BI @ file
+whose file cannot be opened stays as it is.
+.TP
 .BI \-o " file"
 Write the output to
 .IR file .
@@ -1109,6 +1126,26 @@ the first version in them is the shared object itself, named by
 .B \-soname
 or else by the output file.
 With an unnamed node it has none of them.
+.TP
+.B \-\-undefined\-version
+.TQ
+.B \-\-no\-undefined\-version
+With
+.BR \-\-no\-undefined\-version ,
+report an error when a non-wildcard name listed under
+.B global:
+in a version script is not defined by any input or linker script.
+Patterns containing
+.BR * ,
+.B ?
+or
+.BR [ ,
+and names under
+.BR local: ,
+are not checked.
+Without either option, or with
+.BR \-\-undefined\-version ,
+undefined names in the script are ignored; the last option given wins.
 .TP
 .BI \-\-icf= mode
 .I mode

@@ -443,6 +443,9 @@ instance_free(
 {
 	size_t i;
 
+	/* localStorage areas with unsaved changes are tried once more (an unread one reads and merges first) before the queue closes. */
+	page_storage_flush(instance);
+
 	/* The cache's index record, if a use changed it, is queued before the queue is closed. */
 	net_cache_close(instance->cache);
 

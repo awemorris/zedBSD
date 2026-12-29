@@ -748,7 +748,7 @@ prompt_hide(
 
 	/* Nor a press a button of it holds: the next card's button under the pointer is not clicked by its release. */
 	(void)kl_ui_pointer_cancel(prompt->ui);
-	shell_render_overlay(render, NULL, 0U, 0U);
+	shell_render_overlay(render, NULL, 0U, 0U, SHELL_OVERLAY_MIDDLE);
 
 	/* No card is of a kind any more. */
 	kind = prompt->kind;
@@ -1237,7 +1237,8 @@ prompt_draw(
 	kl_canvas_release(&canvas);
 
 	/* The card, to the drawing thread. */
-	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->pixel_width, (uint32_t)prompt->pixel_height);
+	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->pixel_width, (uint32_t)prompt->pixel_height,
+	    SHELL_OVERLAY_MIDDLE);
 
 	/* Succeeded: what was clicked, if anything. */
 	return choice;

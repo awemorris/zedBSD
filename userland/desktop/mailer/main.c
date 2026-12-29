@@ -179,6 +179,8 @@ static double ml_units(unsigned scale, double pixels);
 static int ml_pixel(int units, unsigned scale);
 static void ml_logical_size(struct ml_window *mailer);
 static void ml_part_pixels(const struct ml_window *mailer, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
+static void ml_panes_report(struct ml_window *mailer);
+static void ml_panes_save(struct ml_window *mailer, uint64_t now_us, int all);
 static void ml_draw(struct ml_window *mailer, uint64_t now_us);
 static int ml_wait(const struct ml_window *mailer, uint64_t now_us);
 static void ml_servers_start(struct ml_window *mailer);
@@ -327,8 +329,15 @@ main(
 	/* The accounts, the desktop's settings and the thread that gets the mail. */
 	ml_servers_start(&mailer);
 
+	/* Loads saved pane widths before the first frame is drawn. */
+	pn_keep_load(&mailer.view.panes, "mailer");
+
 	/* The loop until the window closes. */
 	status = ml_loop(&mailer, timeout);
+
+	/* Logs any remaining drag report and saves pending pane widths before exit. */
+	ml_panes_report(&mailer);
+	ml_panes_save(&mailer, kl_clock_us(), 1);
 
 	/* Everything goes: the thread first (it ends its sessions), the chooser, then the window. */
 	ml_sync_stop(mailer.sync);
@@ -439,6 +448,7 @@ ml_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
 	int redated;
 	int status;
 	int taken;
@@ -542,12 +552,23 @@ ml_loop(
 			mailer->dirty = 1;
 		}
 
+		/* Advances pane timers (delayed saves, watch timeout, Enter/Space redraw). */
+		pane_flags = pn_tick(&mailer->view.panes, mailer->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+
 		/* Retries unreadable saved passwords once the scheduled delay elapses. */
 		if (mailer->password_retry_at != 0U && now >= mailer->password_retry_at)
 			(void)ml_retry_passwords(mailer, NULL);
 
 		/* A frame. */
 		ml_draw(mailer, now);
+
+		/* Logs any completed drag report and saves due pane widths. */
+		ml_panes_report(mailer);
+		ml_panes_save(mailer, kl_clock_us(), 0);
 
 		/* What the frame's buttons asked. */
 		ml_requests(mailer);
@@ -564,8 +585,24 @@ ml_input(
 	const struct kl_window_event *event)
 {
 	struct kl_ui *ui;
+	unsigned pane_flags;
 	int redraw;
 	int taken;
+
+	/* Lets the panes handle gap input first; ends any active drag while a question shows. */
+	if (mailer->view.question != ML_QUESTION_NONE) {
+		pane_flags = pn_let_go(&mailer->view.panes, mailer->ui);
+	} else {
+		pane_flags = pn_input(&mailer->view.panes, mailer->ui, event, mailer->scale);
+	}
+
+	/* Applies pane redraw requests and stops early if the panes consumed the event. */
+	if ((pane_flags & PN_WHOLE) != 0U)
+		mailer->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		mailer->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
 
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
@@ -739,9 +776,13 @@ ml_draw(
 	struct kl_glass_panel panels[ML_PANELS_MAX];
 	struct kl_event event;
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
+	uint64_t draw_started;
+	uint64_t draw_ended;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int status;
 	int error;
 	int taken;
@@ -779,6 +820,12 @@ ml_draw(
 			part_count = 0;
 	}
 	mailer->lit_changed = 0;
+
+	/* Records when drawing begins and whether this frame draws the whole window. */
+	draw_started = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
 
 	/* The view, all of it. */
 	mailer->dirty = 0;
@@ -843,11 +890,24 @@ ml_draw(
 	if (mailer->present_busy)
 		mailer->dirty = 1;
 
+	/* Reports frame duration from before drawing through present for drag pacing. */
+	draw_ended = kl_clock_us();
+	pn_drawn(&mailer->view.panes, draw_started, draw_ended, whole);
+
 	/* The keys no widget took, and the input that met no widget. */
 	for (;;) {
 		taken = kl_ui_take(mailer->ui, &event);
 		if (!taken)
 			break;
+
+		/* Lets a focused pane gap take navigation and reset keys before the view. */
+		pane_flags = pn_key(&mailer->view.panes, mailer->ui, &event, draw_ended);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+		if ((pane_flags & PN_TOOK) != 0U)
+			continue;
 
 		/* A key is the view's; it draws again. */
 		if (event.kind == KL_EVENT_KEY) {
@@ -869,6 +929,7 @@ ml_wait(
 {
 	uint64_t retry_left;
 	int pace;
+	int pane_wait;
 	int wait;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes, ws210-p014 F2.6). */
@@ -890,6 +951,11 @@ ml_wait(
 	wait = ml_view_wait(&mailer->view, now_us);
 	if (wait < 0 || wait > ML_IDLE_MS)
 		wait = ML_IDLE_MS;
+
+	/* Wakes in time for a pending pane redraw or delayed keyboard save. */
+	pane_wait = pn_wait(&mailer->view.panes, now_us);
+	if (pane_wait >= 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* Wakes promptly when a scheduled password retry is due. */
 	if (mailer->password_retry_at != 0U) {
@@ -2468,4 +2534,43 @@ ml_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Logs one summary line when a pane drag has finished. */
+static void
+ml_panes_report(
+	struct ml_window *mailer)
+{
+	struct pn_report report;
+	int ready;
+
+	/* Takes at most one pending drag summary. */
+	ready = pn_take_report(&mailer->view.panes, &report);
+	if (ready == 0)
+		return;
+
+	/* Writes the drag timing summary to the application log. */
+	ml_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+	       report.index,
+	       report.from,
+	       report.to,
+	       report.way,
+	       report.frames,
+	       (unsigned long long)report.longest_us,
+	       (unsigned long long)report.whole_us);
+}
+
+/* Saves due pane width changes to the application's settings file, logging any failure. */
+static void
+ml_panes_save(
+	struct ml_window *mailer,
+	uint64_t now_us,
+	int all)
+{
+	int error;
+
+	/* Writes due widths; returns immediately when nothing is pending. */
+	error = pn_keep_save(&mailer->view.panes, "mailer", now_us, all);
+	if (error != 0)
+		ml_log("PANES save-failed error=%d", error);
 }
