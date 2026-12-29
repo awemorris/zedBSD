@@ -3562,9 +3562,28 @@ void kwl_network_key_failed(struct kwl_server *server, const char *ssid, int err
 void kwl_network_saved(struct kwl_server *server, char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], size_t count);
 void kwl_network_details(struct kwl_server *server, const struct kl_backend_network_link *links, size_t link_count, const char (*dns)[KL_BACKEND_NETWORK_ADDRESS_MAX], size_t dns_count);
 void kwl_network_scan_hold(unsigned on);
+struct kwl_plain_bar;
+struct kl_backend_online_account;
+
+/* Specification of one online synchronization daemon supervised by online-daemons.c. */
+struct kwl_online_daemon_spec {
+	unsigned use;
+	const char *kind;
+	const char *program;
+	const char *key;
+};
+
 /* The notice that an online account has to be signed in to again (accounts.c). */
 void kwl_accounts_tick(struct kwl_server *server);
 void kwl_accounts_close(void);
+
+/* Launching and watching the online synchronization daemons (online-daemons.c). */
+void kwl_online_daemons_set_specs(const struct kwl_online_daemon_spec *specs, size_t count);
+void kwl_online_daemons_accounts(struct kwl_server *server, const struct kl_backend_online_account *list, size_t count);
+int kwl_online_daemons_has_use(unsigned use);
+void kwl_online_daemons_tick(struct kwl_server *server);
+int kwl_online_daemons_child_ended(struct kwl_server *server, long child, int status);
+void kwl_online_daemons_close(struct kwl_server *server);
 void kwl_volume_tick(struct kwl_server *server);
 void kwl_volume_keep(struct kwl_server *server, const char *why);
 void kwl_volume_close(struct kwl_server *server);

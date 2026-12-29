@@ -2041,6 +2041,7 @@ service_cleanup(
 	kwl_power_menu_close();
 	kwl_media_close();
 	kwl_accounts_close();
+	kwl_online_daemons_close(server);
 	kwl_volume_close(server);
 
 	/* Returns the OS resources after input and display cleanup. */
@@ -2424,6 +2425,11 @@ children_reap(
 
 		/* A media helper, whose answer its queue owns (media-library.c). */
 		taken = kwl_media_library_child((int64_t)child, status);
+		if (taken)
+			continue;
+
+		/* An online synchronization daemon (online-daemons.c). */
+		taken = kwl_online_daemons_child_ended(server, (long)child, status);
 		if (taken)
 			continue;
 
