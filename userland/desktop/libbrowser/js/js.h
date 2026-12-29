@@ -311,6 +311,8 @@ typedef int (*js_module_take)(void *context, const char *url, struct js_module *
 int js_module_graph_set_take(struct js_module_graph *graph, js_module_take take);
 /* Whether the graph already owns the module at a canonical URL. */
 int js_module_graph_has(const struct js_module_graph *graph, const char *url, int json);
+/* Whether the module at a canonical URL is in the graph, loaded and linked with all it imports: a run that failed after that failed in a script. */
+int js_module_graph_linked(struct js_module_graph *graph, const char *url);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 int js_module_graph_run(struct js_module_graph *graph, const char *url,

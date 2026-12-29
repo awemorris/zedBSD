@@ -239,9 +239,10 @@ expect page redirthrow 'msg "before"
 err ErrorEvent Uncaught TypeError: boom,/throw.js,3,3,,true,false'
 expect page blob 'msg "blob"'
 expect page data 'msg "data"'
-for key in 404 xredir blobgone drop module; do
+for key in 404 xredir blobgone drop; do
 	expect page "$key" 'err Event ,undefined,,,,true,false'
 done
+expect page module 'msg ["up","/ok.js",""]'
 case $(lines page hdr) in
 *"Accept: */* | Sec-Fetch-Site: same-origin | Sec-Fetch-Mode: same-origin | Sec-Fetch-Dest: worker | Referer: /page.html | Cookie: ck=1"*) ;;
 *) echo "page hdr: got '$(lines page hdr)'"; failed=1 ;;
