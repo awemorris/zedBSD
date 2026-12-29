@@ -119,7 +119,8 @@ struct interpreter_noted {
 };
 
 static int interpreter_push(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
-static PORTABLE_NOINLINE int interpreter_push_look(struct vm_heap *heap, struct vm_function **function, vm_value *this_value, vm_value *new_target);
+static int interpreter_push_ready(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
+static PORTABLE_NOINLINE int interpreter_push_look(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static PORTABLE_NOINLINE int interpreter_push_stub(struct interpreter *run, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target);
 static int interpreter_materialize(struct vm_realm *realm, struct vm_code *code);
 static int interpreter_depth_full(const struct vm_realm *realm);
@@ -974,6 +975,37 @@ interpreter_push(
 	vm_value new_target)
 {
 	struct vm_realm *realm;
+
+	/* A function's entry: a task asked to end or a pending old collection looks here. */
+	realm = run->realm;
+#if VM_HEAP_NEW
+	/* Nothing a collection calls runs a script. */
+	assert(!realm->heap->space.collecting);
+#endif
+	if (portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED) != 0U)
+		return interpreter_push_look(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
+
+	/* The ordinary path without polling. */
+	return interpreter_push_ready(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
+}
+
+/*
+ * Pushes the frame of a function onto the realm's stack after any pending
+ * entry check has passed.
+ */
+static int
+interpreter_push_ready(
+	struct interpreter *run,
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	uint32_t caller,
+	uint32_t return_pc,
+	uint64_t result_slot,
+	vm_value new_target)
+{
+	struct vm_realm *realm;
 	struct vm_code *code;
 	vm_value *frame;
 	uint32_t base;
@@ -982,19 +1014,8 @@ interpreter_push(
 	uint32_t result_register;
 	int status;
 
-	/* A function's entry: a task asked to end or a pending old collection looks here. */
-	realm = run->realm;
-#if VM_HEAP_NEW
-	/* Nothing a collection calls runs a script. */
-	assert(!realm->heap->space.collecting);
-#endif
-	if (portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED) != 0U) {
-		status = interpreter_push_look(realm->heap, &function, &this_value, &new_target);
-		if (status != 0)
-			return status;
-	}
-
 	/* A stub is compiled by its first call, before the frame's size is known. */
+	realm = run->realm;
 	code = function->code;
 	if ((code->flags & VM_CODE_LAZY) != 0U) {
 		status = interpreter_push_stub(run, function, this_value, args, count, caller, return_pc, result_slot, new_target);
@@ -1052,39 +1073,44 @@ interpreter_push(
 	return 0;
 }
 
-/* Runs vm_loop_look on the cold path of interpreter_push while keeping the unpushed call values pinned. */
+/*
+ * Runs vm_loop_look on the cold path of interpreter_push while keeping the
+ * unpushed call values pinned, then pushes the frame.
+ */
 static PORTABLE_NOINLINE int
 interpreter_push_look(
-	struct vm_heap *heap,
-	struct vm_function **function,
-	vm_value *this_value,
-	vm_value *new_target)
+	struct interpreter *run,
+	struct vm_function *function,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	uint32_t caller,
+	uint32_t return_pc,
+	uint64_t result_slot,
+	vm_value new_target)
 {
-	vm_value fn_value;
-	vm_value receiver;
-	vm_value target;
+	struct vm_heap *heap;
+	vm_value kept;
 	size_t mark;
 	int status;
 
 	/* Pins the three by-value call arguments across any collection vm_loop_look triggers. */
+	heap = run->realm->heap;
 	mark = vm_pin_enter(heap);
-	fn_value = vm_value_cell(*function);
-	receiver = *this_value;
-	target = *new_target;
-	vm_pin_argument(heap, &fn_value);
-	vm_pin_argument(heap, &receiver);
-	vm_pin_argument(heap, &target);
+	kept = vm_value_cell(function);
+	vm_pin_argument(heap, &kept);
+	vm_pin_argument(heap, &this_value);
+	vm_pin_argument(heap, &new_target);
 
-	/* Checks termination and runs any due old collection. */
+	/* Checks termination and runs any due old collection, then pushes the frame. */
 	status = vm_loop_look(heap);
-	*function = vm_function_of(fn_value);
-	*this_value = receiver;
-	*new_target = target;
+	if (status == 0)
+		status = interpreter_push_ready(run, vm_function_of(kept), this_value, args, count, caller, return_pc, result_slot, new_target);
 	vm_pin_leave(heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the call proceeds with updated addresses. */
+	/* Succeeded: the run goes on in the function. */
 	return 0;
 }
 
