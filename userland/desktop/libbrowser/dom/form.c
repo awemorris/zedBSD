@@ -97,6 +97,10 @@ dom_form_listed(
 	if (element == NULL)
 		return 0;
 
+	/* A form-associated custom element is a listed control whatever its name is. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		return 1;
+
 	/* Each built-in listed tag must also carry its exact HTML namespace local name. */
 	switch (element->tag) {
 	case DOM_TAG_BUTTON:
@@ -116,7 +120,7 @@ dom_form_listed(
 		break;
 	}
 
-	/* Refuses ordinary elements, images, legacy tags and unimplemented custom elements. */
+	/* Refuses ordinary elements, images, legacy tags and custom elements that are not form-associated. */
 	return 0;
 }
 
@@ -249,6 +253,10 @@ dom_form_labelable(
 {
 	struct vm_string *type;
 
+	/* A form-associated custom element takes a label as a control does. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		return 1;
+
 	switch (element->tag) {
 	case DOM_TAG_INPUT:
 		if (!form_html(element, DOM_TAG_INPUT))
@@ -268,7 +276,7 @@ dom_form_labelable(
 		break;
 	}
 
-	/* Succeeded: other elements (and the unimplemented form-associated custom elements) are not labelable. */
+	/* Succeeded: other elements are not labelable. */
 	return 0;
 }
 
@@ -830,6 +838,10 @@ dom_element_disabled(
 	default:
 		break;
 	}
+
+	/* A form-associated custom element is disabled as a control is, by its attribute or by a fieldset. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		control = 1;
 
 	/* An ordinary element's unrelated disabled attribute does not disable it. */
 	if (!control)

@@ -537,6 +537,19 @@ dom_control_barred(
 	const struct dom_element *element)
 {
 	int type;
+	int disabled;
+	int listed;
+
+	/* A form-associated custom element is validated unless it is disabled, in a datalist or read-only. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		disabled = dom_element_disabled(element);
+		if (disabled)
+			return 1;
+		listed = validity_in_datalist(element);
+		if (listed)
+			return 1;
+		return dom_attribute_ascii(element, "readonly") != NULL;
+	}
 
 	/* Only these HTML elements are validated at all. */
 	if (element->ns != DOM_NS_HTML)
@@ -782,9 +795,17 @@ dom_control_validity(
 	int edited;
 	int error;
 
-	/* The message setCustomValidity gave. */
 	*flags = 0U;
 	*unknown = 0U;
+
+	/* A form-associated custom element holds the flags its page gave it. */
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U) {
+		if (element->control != NULL)
+			*flags = element->control->internals_flags;
+		return 0;
+	}
+
+	/* The message setCustomValidity gave. */
 	if (element->control != NULL && element->control->custom_error)
 		*flags |= DOM_VALIDITY_CUSTOM_ERROR;
 	if (element->ns != DOM_NS_HTML)
