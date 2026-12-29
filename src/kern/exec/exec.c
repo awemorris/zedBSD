@@ -1418,8 +1418,8 @@ exec_target_resolve(
 			goto fail;
 		}
 
-		at_eof = target->status.st_size >= 0 &&
-			 (uint64_t)target->status.st_size <= (uint64_t)count;
+		at_eof = target->lease.size >= 0 &&
+			 (uint64_t)target->lease.size <= (uint64_t)count;
 		parsed =
 		    exec_shebang_parse(header, (size_t)count, at_eof, &shebang);
 		if (parsed < 0) {
@@ -1483,6 +1483,9 @@ exec_target_resolve(
 	}
 
 fail:
+	/* Aligns prepare EAGAIN with EIO before releasing target handles. */
+	if (error == EAGAIN && target->file != NULL && target->content == NULL)
+		error = EIO;
 	exec_target_release(target);
 
 	/* Gives the buffer back. */
