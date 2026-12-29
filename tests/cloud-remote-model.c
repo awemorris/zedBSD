@@ -24,7 +24,7 @@
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/sync.h"
 
-static void model_compute_version(struct cl_model *m, const uint8_t *bytes, size_t len, char out[65]);
+static void model_compute_version(struct cl_model *m, const uint8_t *bytes, size_t len, char out[80]);
 static int model_name_eq(const struct cl_model *m, const char *a, const char *b);
 static struct cl_model_item *model_find_id_locked(struct cl_model *m, const char *id);
 static int model_is_trashed_locked(struct cl_model *m, const struct cl_model_item *it);
@@ -335,6 +335,57 @@ cl_model_trash(
 }
 
 /*
+ * Takes an item out of the trash, as a user does on the service, when its
+ * folder is live and no live item has its name. Events name it and all that
+ * comes back with it.
+ */
+int
+cl_model_restore(
+	struct cl_model *m,
+	const char *id)
+{
+	struct cl_model_item *it;
+	struct cl_model_item *parent;
+	size_t i;
+
+	(void)pthread_mutex_lock(&m->lock);
+	it = model_find_id_locked(m, id);
+	if (it == NULL || it->trashed == 0) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return ENOENT;
+	}
+	parent = model_find_id_locked(m, it->parent);
+	if (strcmp(it->parent, m->root_id) != 0 &&
+	    (parent == NULL || model_is_trashed_locked(m, parent) != 0)) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return ENOENT;
+	}
+	if (model_find_child_locked(m, it->parent, it->name, it->id) != NULL) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return EEXIST;
+	}
+
+	it->trashed = 0;
+	model_record_event_locked(m, it->id, 0);
+	for (i = 0U; i < m->item_count; i++) {
+		struct cl_model_item *below;
+		const struct cl_model_item *up;
+
+		below = &m->items[i];
+		if (below->used == 0 || below == it || model_is_trashed_locked(m, below) != 0)
+			continue;
+		for (up = below; up != NULL; up = model_find_id_locked(m, up->parent)) {
+			if (up == it) {
+				model_record_event_locked(m, below->id, 0);
+				break;
+			}
+		}
+	}
+	(void)pthread_mutex_unlock(&m->lock);
+	return 0;
+}
+
+/*
  * Increments the delta mark epoch so existing sync marks expire with OL_MARK_GONE.
  */
 void
@@ -483,7 +534,7 @@ model_compute_version(
 	struct cl_model *m,
 	const uint8_t *bytes,
 	size_t len,
-	char out[65])
+	char out[80])
 {
 	if (m->hash_mode == 's') {
 		unsigned char dig[SHA256_DIGEST_LENGTH];
@@ -506,9 +557,9 @@ model_compute_version(
 		if (len > 0U && bytes != NULL)
 			cl_quickxor_add(&qx, bytes, len);
 		cl_quickxor_end(&qx, qbuf);
-		(void)snprintf(out, 65U, "q:%s", qbuf);
+		(void)snprintf(out, 80U, "q:%s", qbuf);
 	} else {
-		(void)snprintf(out, 65U, "e:%llu", (unsigned long long)m->next_ver);
+		(void)snprintf(out, 80U, "e:%llu", (unsigned long long)m->next_ver);
 	}
 }
 

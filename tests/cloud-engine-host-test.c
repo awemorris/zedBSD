@@ -56,6 +56,8 @@ static int g_eng_stop_skip;
 static char g_eng_fail_tag[64];
 static int g_eng_fail_err;
 static int g_skip_fsync;
+static int g_store_sha_versions;
+static void (*g_moved_extra)(void *context, const char *from, const char *to);
 
 #ifdef CL_ENGINE_TEST_HOOKS
 
@@ -250,6 +252,8 @@ hash_fd_cb(
 		sha256[i * 2U + 1U] = hex[dig[i] & 0x0fU];
 	}
 	sha256[64] = '\0';
+	if (g_store_sha_versions != 0)
+		(void)snprintf(version, 513U, "s:%s", sha256);
 }
 
 /*
@@ -294,6 +298,8 @@ hook_moved_cb(void *context, const char *from, const char *to)
 	size_t i;
 
 	env = (struct test_env *)context;
+	if (g_moved_extra != NULL)
+		g_moved_extra(context, from, to);
 	env->moved_calls++;
 	(void)snprintf(env->last_moved_from, sizeof(env->last_moved_from), "%s", from);
 	(void)snprintf(env->last_moved_to, sizeof(env->last_moved_to), "%s", to);
@@ -597,6 +603,10 @@ env_bypass_debounce_and_send_wall(struct test_env *env, int64_t wall_sec)
 	(void)pthread_mutex_unlock(&g_clock_lock);
 	env_fast_forward_queue_timers(env);
 	do {
+		/* A change added while sending opens a new coalescing window; pass it too. */
+		(void)pthread_mutex_lock(&g_clock_lock);
+		g_fake_mono += 15000LL;
+		(void)pthread_mutex_unlock(&g_clock_lock);
 		next_time = 0;
 		again = 0;
 		CHECK(cl_engine_sender_step(env->acct, NULL, &next_time, &again) == 0);
@@ -3096,6 +3106,1182 @@ make_unsure_and_blocked(
 }
 
 /*
+ * Test 13: two_machines.  Two engines share one service and work at random:
+ * create, save, save bytes with the same quickXorHash, move a file over
+ * another, rename, move, bin a folder, delete, restore on the service, sync,
+ * send with lost replies and failures, disconnect, pause and die.  At the end
+ * both are settled and every content a machine saved must be at the service
+ * (a live file, a binned one or a version), unless the same machine replaced
+ * or removed it before it was sent.  Both trees must show the service's tree.
+ * With one writing machine there is no conflict copy beyond what lost replies
+ * explain, and nothing is restored at the service: that is a change of its own.
+ */
+
+#define TWO_CONTENT_BYTES	200U
+#define TWO_CONTENTS_MAX	600U
+#define TWO_VIEW_MAX		96U
+#define TWO_FILES_MAX		14U
+#define TWO_LAST_MAX		256U
+
+/* One content the machines saved; each is a different run of bytes. */
+struct two_content {
+	uint8_t bytes[TWO_CONTENT_BYTES];
+	char version[80];
+	int excused;			/* replaced or removed by its own machine before it was sent */
+	int machine;
+};
+
+/* The content a machine last saved under an object. */
+struct two_last {
+	char object[128];
+	int content;
+};
+
+/* One machine: an engine and what the test remembers about its user. */
+struct two_machine {
+	struct test_env env;
+	char sub[64];
+	int offline;
+	int paused;
+	struct two_last last[TWO_LAST_MAX];
+	size_t last_count;
+};
+
+/* One thing a machine's tree shows. */
+struct two_seen {
+	char object[128];
+	char parent[128];
+	char name[256];
+	char version[80];
+	unsigned kind;
+	unsigned waiting;
+};
+
+/* A whole random run. */
+struct two_world {
+	struct cl_model model;
+	struct two_machine machine[2];
+	struct two_content *content;
+	size_t content_count;
+	uint64_t random;
+	unsigned seed;
+	unsigned step;
+	int writers;			/* 1: only machine 0 changes anything */
+	int calm;			/* no call fails but for the network being away */
+	unsigned lost;			/* replies lost and forks stopped: what may leave a second copy */
+	unsigned serial;
+	unsigned marks_dropped;		/* the sync waits hours after the fourth in a day */
+	unsigned ghosts;		/* see two_replacing */
+	int64_t clock;
+};
+
+/* What the runs did, for the line printed at the end. */
+struct two_totals {
+	size_t contents;
+	size_t excused;
+	unsigned copies;
+	unsigned strict;		/* seeds in which no conflict copy was allowed and none appeared */
+	unsigned ghost_seeds;
+};
+
+static struct two_world *g_two;
+static const char *g_two_base;
+
+/* Draws the next number below limit. */
+static unsigned
+two_random(
+	struct two_world *w,
+	unsigned limit)
+{
+	w->random ^= w->random << 13;
+	w->random ^= w->random >> 7;
+	w->random ^= w->random << 17;
+	return (unsigned)((w->random >> 11) % limit);
+}
+
+/* Fails with the seed and the step that found it. */
+static void
+two_fail(
+	const struct two_world *w,
+	const char *what)
+{
+	fprintf(stderr, "two_machines: seed %u step %u writers %d: %s\n",
+		w->seed, w->step, w->writers, what);
+	exit(1);
+}
+
+/* Follows an object that became another to what each machine remembers of it. */
+static void
+two_moved(
+	void *context,
+	const char *from,
+	const char *to)
+{
+	struct two_machine *m;
+	size_t i;
+	size_t at;
+
+	if (g_two == NULL)
+		return;
+	m = (context == (void *)&g_two->machine[0].env) ? &g_two->machine[0] : &g_two->machine[1];
+	for (i = 0U; i < m->last_count; i++) {
+		if (strcmp(m->last[i].object, from) != 0)
+			continue;
+		for (at = 0U; at < m->last_count; at++) {
+			if (at != i && strcmp(m->last[at].object, to) == 0)
+				m->last[at].object[0] = '\0';
+		}
+		(void)snprintf(m->last[i].object, sizeof(m->last[i].object), "%s", to);
+	}
+}
+
+/* Finds what a machine remembers of an object, adding it when asked. */
+static struct two_last *
+two_last_of(
+	struct two_machine *m,
+	const char *object,
+	int add)
+{
+	size_t i;
+
+	for (i = 0U; i < m->last_count; i++) {
+		if (strcmp(m->last[i].object, object) == 0)
+			return &m->last[i];
+	}
+	if (add == 0)
+		return NULL;
+	CHECK(m->last_count < TWO_LAST_MAX);
+	(void)snprintf(m->last[m->last_count].object, sizeof(m->last[0].object), "%s", object);
+	m->last[m->last_count].content = -1;
+	return &m->last[m->last_count++];
+}
+
+/* The user of m replaced or removed object: what it held and never sent is let go. */
+static void
+two_supersede(
+	struct two_world *w,
+	struct two_machine *m,
+	const char *object)
+{
+	struct two_last *last;
+	struct two_content *c;
+
+	last = two_last_of(m, object, 0);
+	if (last == NULL || last->content < 0)
+		return;
+	c = &w->content[last->content];
+	if (cl_model_has_bytes(&w->model, c->bytes, TWO_CONTENT_BYTES) == 0)
+		c->excused = 1;
+	last->content = -1;
+}
+
+/* Records a content's version under the hash the service uses. */
+static void
+two_version_of(
+	const struct two_world *w,
+	struct two_content *c)
+{
+	static const char hex[] = "0123456789abcdef";
+	unsigned char digest[32];
+	unsigned length;
+	size_t i;
+
+	if (w->model.hash_mode == 'q') {
+		quickxor_version(c->bytes, TWO_CONTENT_BYTES, c->version);
+		return;
+	}
+	length = 0U;
+	CHECK(EVP_Digest(c->bytes, TWO_CONTENT_BYTES, digest, &length, EVP_sha256(), NULL) == 1);
+	c->version[0] = 's';
+	c->version[1] = ':';
+	for (i = 0U; i < 32U; i++) {
+		c->version[2U + i * 2U] = hex[digest[i] >> 4];
+		c->version[3U + i * 2U] = hex[digest[i] & 0x0fU];
+	}
+	c->version[66] = '\0';
+}
+
+/* Makes bytes no other content has. */
+static int
+two_new_content(
+	struct two_world *w,
+	int machine)
+{
+	struct two_content *c;
+	uint64_t mix;
+	size_t i;
+
+	CHECK(w->content_count < TWO_CONTENTS_MAX);
+	c = &w->content[w->content_count];
+	memset(c, 0, sizeof(*c));
+	c->machine = machine;
+	mix = ((uint64_t)w->seed << 32) ^ (uint64_t)(w->content_count + 1U) * 0x9e3779b97f4a7c15ULL;
+	for (i = 0U; i < TWO_CONTENT_BYTES; i++) {
+		mix ^= mix << 13;
+		mix ^= mix >> 7;
+		mix ^= mix << 17;
+		c->bytes[i] = (uint8_t)(mix >> 24);
+	}
+	(void)snprintf((char *)c->bytes, 16U, "c%u", (unsigned)w->content_count);
+	two_version_of(w, c);
+	return (int)w->content_count++;
+}
+
+/* Makes other bytes with the same quickXorHash as old: two bytes 160 apart trade places. */
+static int
+two_twin_content(
+	struct two_world *w,
+	int machine,
+	int old)
+{
+	struct two_content *c;
+	uint8_t swap;
+	size_t at;
+	unsigned tries;
+
+	CHECK(w->content_count < TWO_CONTENTS_MAX);
+	c = &w->content[w->content_count];
+	*c = w->content[old];
+	c->excused = 0;
+	c->machine = machine;
+	at = 16U;
+	for (tries = 0U; tries < 64U; tries++) {
+		at = 16U + two_random(w, TWO_CONTENT_BYTES - 16U - 160U);
+		if (c->bytes[at] != c->bytes[at + 160U])
+			break;
+	}
+	swap = c->bytes[at];
+	c->bytes[at] = c->bytes[at + 160U];
+	c->bytes[at + 160U] = swap;
+	if (cl_model_has_bytes(&w->model, c->bytes, TWO_CONTENT_BYTES) != 0)
+		return two_new_content(w, machine);
+	two_version_of(w, c);
+	return (int)w->content_count++;
+}
+
+/* Walks a machine's tree from the top. */
+static size_t
+two_view(
+	struct two_machine *m,
+	struct two_seen *view)
+{
+	size_t count;
+	size_t next;
+	size_t at;
+	struct cl_seen seen;
+	const char *folder;
+
+	cl_account_lock(m->env.acct);
+	count = 0U;
+	next = 0U;
+	folder = "R1";
+	for (;;) {
+		at = 0U;
+		while (cl_tree_each(m->env.acct->tree, folder, &at, &seen) == 0) {
+			CHECK(count < TWO_VIEW_MAX);
+			(void)snprintf(view[count].object, sizeof(view[0].object), "%s", seen.object);
+			(void)snprintf(view[count].parent, sizeof(view[0].parent), "%s", folder);
+			(void)snprintf(view[count].name, sizeof(view[0].name), "%s", seen.name);
+			(void)snprintf(view[count].version, sizeof(view[0].version), "%s",
+				       seen.version != NULL ? seen.version : "");
+			view[count].kind = seen.kind;
+			view[count].waiting = seen.waiting;
+			count++;
+		}
+		while (next < count && view[next].kind != (unsigned)CL_FOLDER)
+			next++;
+		if (next >= count)
+			break;
+		folder = view[next].object;
+		next++;
+	}
+	cl_account_unlock(m->env.acct);
+	return count;
+}
+
+/* Picks one entry of a kind; -1: none. */
+static int
+two_pick(
+	struct two_world *w,
+	const struct two_seen *view,
+	size_t count,
+	int kind)
+{
+	int found[TWO_VIEW_MAX];
+	size_t total;
+	size_t i;
+
+	total = 0U;
+	for (i = 0U; i < count; i++) {
+		if (kind < 0 || view[i].kind == (unsigned)kind)
+			found[total++] = (int)i;
+	}
+	if (total == 0U)
+		return -1;
+	return found[two_random(w, (unsigned)total)];
+}
+
+/* 1: the folder shows the name. */
+static int
+two_name_used(
+	const struct two_seen *view,
+	size_t count,
+	const char *folder,
+	const char *name)
+{
+	size_t i;
+
+	for (i = 0U; i < count; i++) {
+		if (strcmp(view[i].parent, folder) == 0 && strcmp(view[i].name, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* 1: entry is folder or lies under it. */
+static int
+two_under(
+	const struct two_seen *view,
+	size_t count,
+	const char *entry,
+	const char *folder)
+{
+	char at[128];
+	size_t i;
+	unsigned depth;
+
+	(void)snprintf(at, sizeof(at), "%s", entry);
+	for (depth = 0U; depth < 32U; depth++) {
+		if (strcmp(at, folder) == 0)
+			return 1;
+		for (i = 0U; i < count; i++) {
+			if (strcmp(view[i].object, at) == 0)
+				break;
+		}
+		if (i == count)
+			return 0;
+		(void)snprintf(at, sizeof(at), "%s", view[i].parent);
+	}
+	return 0;
+}
+
+/* Saves content over a file the machine shows, as the mount does after it has the bytes. */
+static void
+two_save(
+	struct two_world *w,
+	struct two_machine *m,
+	const struct two_seen *file,
+	int content)
+{
+	struct cl_copy copy;
+	struct two_last *last;
+
+	two_supersede(w, m, file->object);
+	memset(&copy, 0, sizeof(copy));
+	if (cl_store_copy(m->env.store, file->object, &copy) == 0) {
+		if (copy.version == NULL || strcmp(copy.version, file->version) != 0)
+			(void)cl_store_forget(m->env.store, file->object, copy.file);
+		cl_copy_clear(&copy);
+	}
+	last = two_last_of(m, file->object, 1);
+	last->content = content;
+	env_modify_and_finish(&m->env, file->object, file->version, NULL, file->parent, file->name,
+			      w->content[content].bytes, TWO_CONTENT_BYTES, ++w->clock);
+}
+
+/* Finds the queued creation of a new object. */
+static int
+two_queued_make(
+	struct two_machine *m,
+	const char *object,
+	struct ol_change *out)
+{
+	uint64_t after;
+
+	after = 0ULL;
+	for (;;) {
+		memset(out, 0, sizeof(*out));
+		if (ol_queue_next(m->env.queue, NULL, after, out) != 0)
+			return 0;
+		after = out->seq;
+		if (out->op == CL_MAKE && out->object != NULL && strcmp(out->object, object) == 0)
+			return 1;
+		ol_change_clear(out);
+	}
+}
+
+/*
+ * Counts a move over another file, or a removal, that touches a file which
+ * still waits to replace one.  The tree hides only the newest target of an
+ * object, and nothing that a hidden object replaced, so an earlier target shows
+ * again until it is sent; work done on it meanwhile is kept as a conflict copy.
+ */
+static void
+two_replacing(
+	struct two_world *w,
+	struct two_machine *m,
+	const char *object)
+{
+	char encoded[OL_DB_KEY_MAX + 1U];
+	struct ol_change change;
+	uint64_t after;
+	const char *key;
+
+	key = object;
+	if (strncmp(object, "new-", 4U) != 0) {
+		CHECK(cl_account_encode_object(object, encoded, sizeof(encoded)) == 0);
+		key = encoded;
+	}
+	after = 0ULL;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
+			return;
+		after = change.seq;
+		if (change.object != NULL && strcmp(change.object, key) == 0 &&
+		    ol_json_text(change.patch, "replaces") != NULL)
+			w->ghosts++;
+		ol_change_clear(&change);
+	}
+}
+
+/* Stops making a thing that is not at the service yet, or queues its removal. */
+static void
+two_give_up_make(
+	struct two_machine *m,
+	const struct two_seen *entry)
+{
+	struct ol_change make;
+	uint64_t seq;
+	int done;
+
+	done = 0;
+	if (two_queued_make(m, entry->object, &make) != 0) {
+		if ((make.tried == 0 || make.unsure == 0) &&
+		    ol_queue_discard(m->env.queue, make.seq) == 0)
+			done = 1;
+		ol_change_clear(&make);
+	}
+	if (done == 0)
+		env_add_simple(&m->env, entry->object, CL_REMOVE, entry->kind == (unsigned)CL_FOLDER,
+			       NULL, NULL, entry->version, NULL, NULL, NULL,
+			       entry->kind == (unsigned)CL_FOLDER, &seq);
+	cl_account_lock(m->env.acct);
+	cl_account_unlock(m->env.acct);
+}
+
+/* The version of the service's item the machine last heard of. */
+static int
+two_item_version(
+	struct two_machine *m,
+	const char *id,
+	char out[80])
+{
+	char key[OL_DB_KEY_MAX + 1U];
+	struct cl_item item;
+	void *raw;
+	size_t length;
+	int gone;
+
+	out[0] = '\0';
+	CHECK(ol_key(key, sizeof(key), "drive", id) == 0);
+	raw = NULL;
+	length = 0U;
+	gone = 0;
+	if (ol_item_get(m->env.db, key, &raw, &length, &gone) != 0)
+		return ENOENT;
+	memset(&item, 0, sizeof(item));
+	if (gone != 0 || cl_item_read(raw, length, &item) != 0) {
+		free(raw);
+		return ENOENT;
+	}
+	(void)snprintf(out, 80U, "%s", item.version != NULL ? item.version : "");
+	cl_item_clear(&item);
+	free(raw);
+	return 0;
+}
+
+/* Moves source over target, both files, as the mount's rename over does. */
+static void
+two_move_over(
+	struct two_world *w,
+	struct two_machine *m,
+	const struct two_seen *source,
+	const struct two_seen *target)
+{
+	char target_version[80];
+	char sent_versions[CL_SENT_MAX][80];
+	unsigned sent_count;
+	char encoded[OL_DB_KEY_MAX + 1U];
+	struct ol_change change;
+	struct ol_change make;
+	struct cl_edit edit;
+	uint64_t after;
+	uint64_t seq;
+	uint64_t doomed[16];
+	size_t doomed_count;
+	size_t i;
+	int drop_make;
+	int carries;
+
+	/* The user writes over the target: what it held and never sent is let go. */
+	if (strncmp(source->object, "new-", 4U) == 0)
+		return;
+	two_supersede(w, m, target->object);
+
+	if (strncmp(target->object, "new-", 4U) == 0) {
+		drop_make = 0;
+		if (two_queued_make(m, target->object, &make) != 0) {
+			drop_make = (make.tried == 0 || make.unsure == 0) ? 1 : 0;
+			seq = make.seq;
+			ol_change_clear(&make);
+		}
+		env_add_simple(&m->env, source->object, CL_MOVE, 0, target->parent, target->name, "",
+			       NULL, drop_make != 0 ? NULL : target->object,
+			       drop_make != 0 ? NULL : target->version, 0, &after);
+		if (drop_make != 0)
+			CHECK(ol_queue_discard(m->env.queue, seq) == 0);
+		cl_account_lock(m->env.acct);
+		cl_account_unlock(m->env.acct);
+		return;
+	}
+
+	if (two_item_version(m, target->object, target_version) != 0)
+		return;
+
+	/* The target's waiting contents are what an earlier try may have left. */
+	CHECK(cl_account_encode_object(target->object, encoded, sizeof(encoded)) == 0);
+	sent_count = 0U;
+	doomed_count = 0U;
+	carries = 0;
+	after = 0ULL;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
+			break;
+		after = change.seq;
+		if (change.op == CL_CONTENT && change.object != NULL && strcmp(change.object, encoded) == 0) {
+			const char *version;
+
+			/*
+			 * One that also carries a move or a replacement must be
+			 * sent, and with it those it is based on.
+			 */
+			if (ol_json_text(change.patch, "replaces") != NULL || ol_json_text(change.patch, "name") != NULL)
+				carries = 1;
+			version = ol_json_text(change.patch, "v");
+			if (version != NULL && sent_count < CL_SENT_MAX)
+				(void)snprintf(sent_versions[sent_count++], 80U, "%s", version);
+			if (doomed_count < 16U)
+				doomed[doomed_count++] = change.seq;
+		}
+		ol_change_clear(&change);
+	}
+
+	memset(&change, 0, sizeof(change));
+	change.object = (char *)source->object;
+	change.base = "";
+	memset(&edit, 0, sizeof(edit));
+	edit.op = CL_MOVE;
+	edit.parent = (char *)target->parent;
+	edit.name = (char *)target->name;
+	edit.replaces = (char *)target->object;
+	edit.replaces_version = target_version;
+	edit.modified = -1;
+	for (i = 0U; i < sent_count; i++)
+		edit.sent[i].version = sent_versions[i];
+	edit.sent_count = sent_count;
+	cl_account_lock(m->env.acct);
+	CHECK(cl_engine_add(m->env.acct, &change, &edit, &seq) == 0);
+	cl_account_unlock(m->env.acct);
+
+	for (i = 0U; carries == 0 && i < doomed_count; i++)
+		(void)ol_queue_discard(m->env.queue, doomed[i]);
+	cl_account_lock(m->env.acct);
+	cl_account_unlock(m->env.acct);
+}
+
+/* One change the machine's user makes to the files. */
+static void
+two_user(
+	struct two_world *w,
+	int which)
+{
+	static const char *const names[6] = { "a.txt", "b.txt", "c.txt", "d.txt", "e", "f" };
+	struct two_machine *m;
+	struct two_seen view[TWO_VIEW_MAX];
+	size_t count;
+	size_t files;
+	size_t i;
+	const char *name;
+	const char *folder;
+	char object[64];
+	uint64_t seq;
+	unsigned what;
+	int pick;
+	int other;
+	int content;
+
+	m = &w->machine[which];
+	count = two_view(m, view);
+	files = 0U;
+	for (i = 0U; i < count; i++) {
+		if (view[i].kind == (unsigned)CL_FILE)
+			files++;
+	}
+	name = names[two_random(w, 6U)];
+	pick = two_pick(w, view, count, CL_FOLDER);
+	folder = (pick >= 0 && two_random(w, 2U) != 0U) ? view[pick].object : "R1";
+
+	what = two_random(w, 20U);
+	if (what < 3U) {
+		/* A new file. */
+		struct two_last *last;
+
+		if (files >= TWO_FILES_MAX || two_name_used(view, count, folder, name) != 0)
+			return;
+		(void)snprintf(object, sizeof(object), "new-%u-%u-%u", w->seed, (unsigned)which, ++w->serial);
+		content = two_new_content(w, which);
+		last = two_last_of(m, object, 1);
+		last->content = content;
+		env_create_and_finish(&m->env, object, folder, name,
+				      w->content[content].bytes, TWO_CONTENT_BYTES, ++w->clock);
+	} else if (what == 3U) {
+		/* A new folder. */
+		if (count >= TWO_VIEW_MAX / 3U || two_name_used(view, count, folder, name) != 0)
+			return;
+		(void)snprintf(object, sizeof(object), "new-d%u-%u-%u", w->seed, (unsigned)which, ++w->serial);
+		env_add_simple(&m->env, object, CL_MAKE, 1, folder, name, NULL, "", NULL, NULL, 0, &seq);
+	} else if (what < 10U) {
+		/* A save: other bytes, or other bytes with the same quickXorHash. */
+		pick = two_pick(w, view, count, CL_FILE);
+		if (pick < 0)
+			return;
+		content = -1;
+		if (what >= 8U) {
+			for (i = 0U; i < w->content_count; i++) {
+				if (strcmp(w->content[i].version, view[pick].version) == 0) {
+					content = two_twin_content(w, which, (int)i);
+					break;
+				}
+			}
+		}
+		if (content < 0)
+			content = two_new_content(w, which);
+		two_save(w, m, &view[pick], content);
+	} else if (what < 12U) {
+		/* A removal of a file. */
+		pick = two_pick(w, view, count, CL_FILE);
+		if (pick < 0)
+			return;
+		two_replacing(w, m, view[pick].object);
+		two_supersede(w, m, view[pick].object);
+		if (strncmp(view[pick].object, "new-", 4U) == 0) {
+			two_give_up_make(m, &view[pick]);
+		} else {
+			env_add_simple(&m->env, view[pick].object, CL_REMOVE, 0, NULL, NULL,
+				       view[pick].version, NULL, NULL, NULL, 0, &seq);
+		}
+	} else if (what == 12U) {
+		/* A folder put into the trash with all in it, refused when anything waits. */
+		pick = two_pick(w, view, count, CL_FOLDER);
+		if (pick < 0 || view[pick].waiting != 0U || strncmp(view[pick].object, "new-", 4U) == 0)
+			return;
+		for (i = 0U; i < count; i++) {
+			if (view[i].waiting != 0U && two_under(view, count, view[i].object, view[pick].object) != 0)
+				return;
+		}
+		env_add_simple(&m->env, view[pick].object, CL_REMOVE, 1, NULL, NULL, "",
+			       NULL, NULL, NULL, 1, &seq);
+	} else if (what < 15U) {
+		/* A rename. */
+		pick = two_pick(w, view, count, -1);
+		if (pick < 0 || two_name_used(view, count, view[pick].parent, name) != 0)
+			return;
+		env_add_simple(&m->env, view[pick].object, CL_MOVE, view[pick].kind == (unsigned)CL_FOLDER,
+			       view[pick].parent, name, "", NULL, NULL, NULL, 0, &seq);
+	} else if (what < 17U) {
+		/* A move to another folder. */
+		pick = two_pick(w, view, count, -1);
+		if (pick < 0 || strcmp(view[pick].parent, folder) == 0 ||
+		    two_under(view, count, folder, view[pick].object) != 0 ||
+		    two_name_used(view, count, folder, view[pick].name) != 0)
+			return;
+		env_add_simple(&m->env, view[pick].object, CL_MOVE, view[pick].kind == (unsigned)CL_FOLDER,
+			       folder, view[pick].name, "", NULL, NULL, NULL, 0, &seq);
+	} else {
+		/* A file moved over another. */
+		pick = two_pick(w, view, count, CL_FILE);
+		other = two_pick(w, view, count, CL_FILE);
+		if (pick < 0 || other < 0 || pick == other)
+			return;
+		two_replacing(w, m, view[pick].object);
+		two_replacing(w, m, view[other].object);
+		two_move_over(w, m, &view[pick], &view[other]);
+	}
+}
+
+/* One round of the service's changes into a machine, which may fail; 1: all read. */
+static int
+two_round(
+	struct two_machine *m)
+{
+	struct ol_outcome outcome;
+	int again;
+	int done;
+
+	do {
+		memset(&outcome, 0, sizeof(outcome));
+		again = 0;
+		(void)cl_engine_round(m->env.acct, NULL, &again, &outcome);
+		done = outcome.kind == OL_DONE ? 1 : 0;
+		if (done == 0)
+			again = 0;
+		ol_outcome_clear(&outcome);
+	} while (again != 0);
+	return done;
+}
+
+/* Lets the service fail a machine's calls the way the draw says. */
+static void
+two_faults(
+	struct two_world *w,
+	const struct two_machine *m)
+{
+	struct cl_model_fault flt;
+	unsigned draw;
+
+	memset(&flt, 0, sizeof(flt));
+	if (m->offline != 0) {
+		flt.kind = CL_MODEL_FAULT_OUTCOME;
+		flt.outcome_kind = OL_OFFLINE;
+		flt.sticky = 1;
+		cl_model_add_fault(&w->model, &flt);
+		return;
+	}
+	if (w->calm != 0)
+		return;
+	draw = two_random(w, 100U);
+	if (draw < 14U) {
+		flt.kind = (draw < 8U) ? CL_MODEL_FAULT_CUT_AFTER : CL_MODEL_FAULT_CUT_BEFORE;
+		flt.op_filter = 1 + (int)two_random(w, 4U);
+		if (flt.kind == CL_MODEL_FAULT_CUT_AFTER)
+			w->lost++;
+		cl_model_add_fault(&w->model, &flt);
+	} else if (draw < 20U) {
+		flt.kind = CL_MODEL_FAULT_OUTCOME;
+		flt.outcome_kind = (draw < 17U) ? OL_FAILED : OL_UNKNOWN;
+		flt.op_filter = 1 + (int)two_random(w, 7U);
+		cl_model_add_fault(&w->model, &flt);
+	}
+}
+
+/* Sends what a machine has waiting. */
+static void
+two_send(
+	struct two_world *w,
+	struct two_machine *m)
+{
+	static const char *const stops[4] = {
+		"fork_step2_fail", "fork_step3_fail", "fork_step4_discard_fail", "fork_step5_fail"
+	};
+
+	two_faults(w, m);
+	if (two_random(w, 8U) == 0U)
+		ol_queue_wake(m->env.queue);
+	if (w->calm == 0 && two_random(w, 20U) == 0U) {
+		(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "%s", stops[two_random(w, 4U)]);
+		g_eng_fail_err = ENOSPC;
+		w->lost++;
+	}
+	if (two_random(w, 6U) == 0U)
+		env_retry_blocked(&m->env);
+	env_bypass_debounce_and_send(&m->env);
+	g_eng_fail_tag[0] = '\0';
+	cl_model_clear_faults(&w->model);
+}
+
+/* Puts a binned item of the service back, as a user does there. */
+static void
+two_restore(
+	struct two_world *w)
+{
+	size_t i;
+	size_t start;
+
+	if (w->model.item_count == 0U)
+		return;
+	start = two_random(w, (unsigned)w->model.item_count);
+	for (i = 0U; i < w->model.item_count; i++) {
+		struct cl_model_item *it;
+
+		it = &w->model.items[(start + i) % w->model.item_count];
+		if (it->used != 0 && it->trashed != 0) {
+			(void)cl_model_restore(&w->model, it->id);
+			return;
+		}
+	}
+}
+
+/* A machine dies and is started again. */
+static void
+two_restart(
+	struct two_world *w,
+	int which)
+{
+	struct two_machine *m;
+
+	m = &w->machine[which];
+	env_close(&m->env);
+	env_open(&m->env, g_two_base, m->sub, &w->model, 1, 0);
+}
+
+/* The user takes a change out of a folder that is gone by moving it to the top. */
+static unsigned
+two_answer_gone(
+	struct two_world *w,
+	struct two_machine *m)
+{
+	struct ol_change change;
+	uint64_t after;
+	uint64_t seq;
+	char object[128];
+	char name[64];
+	unsigned answered;
+	int folder;
+
+	answered = 0U;
+	after = 0ULL;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		if (ol_queue_next(m->env.queue, NULL, after, &change) != 0)
+			break;
+		after = change.seq;
+		if (change.state != OL_CHANGE_BLOCKED || strcmp(change.error, "gone") != 0) {
+			ol_change_clear(&change);
+			continue;
+		}
+		if (cl_account_decode_item_key(change.object, object, sizeof(object)) != 0)
+			(void)snprintf(object, sizeof(object), "%s", change.object);
+		folder = 0;
+		if (change.op == CL_MAKE)
+			folder = strncmp(change.object, "new-d", 5U) == 0 ? 1 : 0;
+		(void)snprintf(name, sizeof(name), "kept-%u", ++w->serial);
+		ol_change_clear(&change);
+		env_add_simple(&m->env, object, CL_MOVE, folder, "R1", name, "",
+			       NULL, NULL, NULL, 0, &seq);
+		answered++;
+	}
+	return answered;
+}
+
+/* Brings both machines back and lets them finish. */
+static void
+two_settle(
+	struct two_world *w)
+{
+	size_t waiting[2];
+	size_t blocked[2];
+	unsigned round;
+	unsigned quiet;
+	int k;
+
+	cl_model_clear_faults(&w->model);
+	g_eng_fail_tag[0] = '\0';
+	quiet = 0U;
+	for (round = 0U; round < 60U && quiet < 2U; round++) {
+		for (k = 0; k < 2; k++) {
+			/* The network is back: what waited for it goes at once. */
+			ol_queue_wake(w->machine[k].env.queue);
+			env_retry_blocked(&w->machine[k].env);
+			fake_clock_advance(600000LL);
+			env_bypass_debounce_and_send(&w->machine[k].env);
+			(void)two_round(&w->machine[k]);
+		}
+		for (k = 0; k < 2; k++)
+			ol_queue_counts(w->machine[k].env.queue, &waiting[k], &blocked[k]);
+		if (waiting[0] + waiting[1] + blocked[0] + blocked[1] == 0U) {
+			quiet++;
+			continue;
+		}
+		quiet = 0U;
+		if (round % 4U == 3U) {
+			for (k = 0; k < 2; k++)
+				(void)two_answer_gone(w, &w->machine[k]);
+		}
+	}
+	if (quiet < 2U) {
+		for (k = 0; k < 2; k++) {
+			struct ol_change change;
+			uint64_t after;
+
+			after = 0ULL;
+			while (memset(&change, 0, sizeof(change)),
+			       ol_queue_next(w->machine[k].env.queue, NULL, after, &change) == 0) {
+				after = change.seq;
+				fprintf(stderr, "machine %d: seq %llu object %s op %u state %d error %s\n",
+					k, (unsigned long long)change.seq, change.object, change.op,
+					change.state, change.error);
+				ol_change_clear(&change);
+			}
+		}
+		two_fail(w, "changes still wait or are stuck after settling");
+	}
+}
+
+/* 1: the item and every folder above it are live. */
+static int
+two_live(
+	const struct two_world *w,
+	const struct cl_model_item *item)
+{
+	const char *parent;
+	unsigned depth;
+	size_t i;
+
+	if (item->used == 0 || item->trashed != 0)
+		return 0;
+	parent = item->parent;
+	for (depth = 0U; depth < 64U; depth++) {
+		if (strcmp(parent, "R1") == 0)
+			return 1;
+		for (i = 0U; i < w->model.item_count; i++) {
+			if (strcmp(w->model.items[i].id, parent) == 0)
+				break;
+		}
+		if (i == w->model.item_count || w->model.items[i].used == 0 || w->model.items[i].trashed != 0)
+			return 0;
+		parent = w->model.items[i].parent;
+	}
+	return 0;
+}
+
+/* Checks that a machine's tree is the service's, that nothing was lost and nothing doubled. */
+static void
+two_check(
+	struct two_world *w,
+	struct two_totals *totals)
+{
+	struct two_seen view[TWO_VIEW_MAX];
+	size_t count;
+	size_t live;
+	size_t i;
+	size_t j;
+	size_t doubled;
+	size_t copies;
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		if (two_round(&w->machine[k]) == 0)
+			two_fail(w, "a machine cannot read the service's changes after settling");
+		count = two_view(&w->machine[k], view);
+		live = 0U;
+		for (i = 0U; i < w->model.item_count; i++) {
+			const struct cl_model_item *item;
+
+			item = &w->model.items[i];
+			if (two_live(w, item) == 0)
+				continue;
+			live++;
+			for (j = 0U; j < count; j++) {
+				if (strcmp(view[j].object, item->id) == 0)
+					break;
+			}
+			if (j == count) {
+				fprintf(stderr, "machine %d misses %s %s\n", k, item->id, item->name);
+				two_fail(w, "a tree misses a thing the service has");
+			}
+			if (strcmp(view[j].parent, item->parent) != 0 || view[j].kind != item->kind ||
+			    (w->model.allow_same_name == 0 && strcmp(view[j].name, item->name) != 0) ||
+			    (item->kind == (unsigned)CL_FILE && strcmp(view[j].version, item->version) != 0)) {
+				fprintf(stderr, "machine %d shows %s as %s %s, the service %s %s\n", k,
+					item->id, view[j].parent, view[j].name, item->parent, item->name);
+				two_fail(w, "a tree shows a thing otherwise than the service");
+			}
+		}
+		if (live != count) {
+			for (j = 0U; j < count; j++)
+				fprintf(stderr, "machine %d shows %s %s in %s\n", k,
+					view[j].object, view[j].name, view[j].parent);
+			two_fail(w, "a tree shows a thing the service does not have");
+		}
+	}
+
+	for (i = 0U; i < w->content_count; i++) {
+		if (w->content[i].excused != 0)
+			continue;
+		if (cl_model_has_bytes(&w->model, w->content[i].bytes, TWO_CONTENT_BYTES) == 0) {
+			fprintf(stderr, "content c%zu of machine %d is nowhere\n", i, w->content[i].machine);
+			two_fail(w, "a saved content is lost");
+		}
+	}
+
+	doubled = 0U;
+	copies = 0U;
+	for (i = 0U; i < w->model.item_count; i++) {
+		const struct cl_model_item *item;
+
+		item = &w->model.items[i];
+		if (two_live(w, item) == 0)
+			continue;
+		if (strstr(item->name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+			copies++;
+		if (item->kind != (unsigned)CL_FILE || item->len == 0U)
+			continue;
+		for (j = 0U; j < i; j++) {
+			const struct cl_model_item *first;
+
+			first = &w->model.items[j];
+			if (two_live(w, first) != 0 && first->kind == (unsigned)CL_FILE &&
+			    first->len == item->len && memcmp(first->bytes, item->bytes, item->len) == 0) {
+				doubled++;
+				break;
+			}
+		}
+	}
+	if (doubled > w->lost + w->ghosts)
+		two_fail(w, "more second copies than lost replies can explain");
+	/*
+	 * With one writing machine only a lost reply or a stopped fork, followed
+	 * by work on what it left, or a ghost, may explain a conflict copy.
+	 */
+	if (w->writers == 1 && copies > w->lost + w->ghosts)
+		two_fail(w, "a conflict copy where only one machine changed anything");
+	for (i = 0U; i < w->content_count; i++) {
+		if (w->content[i].excused != 0)
+			totals->excused++;
+	}
+	totals->contents += w->content_count;
+	totals->copies += (unsigned)copies;
+	if (w->writers == 1 && w->lost == 0U && w->ghosts == 0U)
+		totals->strict++;
+	if (w->ghosts != 0U)
+		totals->ghost_seeds++;
+}
+
+/* Runs one seed. */
+static void
+two_run(
+	const char *base,
+	unsigned seed,
+	unsigned steps,
+	struct two_totals *totals)
+{
+	struct two_world *w;
+	char hash;
+	int k;
+
+	w = calloc(1U, sizeof(*w));
+	CHECK(w != NULL);
+	w->content = calloc(TWO_CONTENTS_MAX, sizeof(*w->content));
+	CHECK(w->content != NULL);
+	w->seed = seed;
+	w->random = 0x2545f4914f6cdd1dULL * (uint64_t)(seed + 1U);
+	w->writers = (seed % 4U < 2U) ? 2 : 1;
+	w->calm = (seed % 8U >= 6U) ? 1 : 0;
+	w->clock = 1000;
+	hash = (seed % 2U == 0U) ? 'q' : 's';
+	g_store_sha_versions = (hash == 's') ? 1 : 0;
+	cl_model_init(&w->model, hash, hash == 'q' ? 1 : 0, hash == 'q' ? 0 : 1,
+		      hash == 'q' ? CL_NAMES_ONEDRIVE : CL_NAMES_ANY);
+	w->model.now_wall = fake_wall_now;
+	w->model.advance_clock = fake_clock_advance;
+	g_two = w;
+	g_two_base = base;
+	g_moved_extra = two_moved;
+	for (k = 0; k < 2; k++) {
+		(void)snprintf(w->machine[k].sub, sizeof(w->machine[k].sub), "two_%u_%d", seed, k);
+		env_open(&w->machine[k].env, base, w->machine[k].sub, &w->model, 1, 0);
+		env_sync_round(&w->machine[k].env);
+	}
+
+	for (w->step = 0U; w->step < steps && w->content_count + 2U < TWO_CONTENTS_MAX; w->step++) {
+		struct two_machine *m;
+		unsigned what;
+
+		k = (int)two_random(w, 2U);
+		m = &w->machine[k];
+		what = two_random(w, 100U);
+		if (what < 45U) {
+			if (k < w->writers)
+				two_user(w, k);
+		} else if (what < 66U) {
+			if (m->paused == 0)
+				two_send(w, m);
+		} else if (what < 85U) {
+			if (m->paused == 0) {
+				two_faults(w, m);
+				(void)two_round(m);
+				cl_model_clear_faults(&w->model);
+			}
+		} else if (what < 89U) {
+			m->offline = m->offline == 0 ? 1 : 0;
+			if (m->offline == 0)
+				ol_queue_wake(m->env.queue);
+		} else if (what < 92U) {
+			m->paused = m->paused == 0 ? 1 : 0;
+		} else if (what < 95U) {
+			two_restart(w, k);
+		} else if (what < 98U) {
+			/*
+			 * A restore is a change made at the service: with one
+			 * writing machine it would make a conflict copy a right one.
+			 */
+			if (w->writers == 2)
+				two_restore(w);
+		} else {
+			fake_clock_advance(3600000LL);
+			if (two_random(w, 4U) == 0U && w->marks_dropped < 3U) {
+				w->marks_dropped++;
+				cl_model_invalidate_marks(&w->model);
+			}
+		}
+	}
+	for (k = 0; k < 2; k++) {
+		w->machine[k].offline = 0;
+		w->machine[k].paused = 0;
+	}
+	two_settle(w);
+	two_check(w, totals);
+
+	for (k = 0; k < 2; k++)
+		env_close(&w->machine[k].env);
+	g_moved_extra = NULL;
+	g_two = NULL;
+	g_store_sha_versions = 0;
+	cl_model_destroy(&w->model);
+	free(w->content);
+	free(w);
+}
+
+static void
+test_group13_two_machines(const char *base)
+{
+	const char *text;
+	unsigned seeds;
+	unsigned first;
+	unsigned steps;
+	unsigned seed;
+	struct two_totals totals;
+
+	text = getenv("CLOUD_TWO_SEEDS");
+	seeds = text != NULL ? (unsigned)strtoul(text, NULL, 10) : 40U;
+	text = getenv("CLOUD_TWO_FIRST");
+	first = text != NULL ? (unsigned)strtoul(text, NULL, 10) : 0U;
+	text = getenv("CLOUD_TWO_STEPS");
+	steps = text != NULL ? (unsigned)strtoul(text, NULL, 10) : 200U;
+
+	g_skip_fsync = 1;
+	memset(&totals, 0, sizeof(totals));
+	for (seed = first; seed < first + seeds; seed++)
+		two_run(base, seed, steps, &totals);
+	g_skip_fsync = 0;
+	printf("two_machines: %u seeds of %u steps, %zu contents (%zu let go by their user), %u conflict copies, "
+	       "%u seeds allowed no copy, %u seeds with a re-replaced file\n",
+	       seeds, steps, totals.contents, totals.excused, totals.copies, totals.strict, totals.ghost_seeds);
+}
+
+/*
  * Test 12: made_but_unsure_then_removed (cut_after -> blocked/waiting ->
  * remove / replaces -> recreate same/diff content without conflict).
  */
@@ -3257,7 +4443,9 @@ main(int argc, char **argv)
 	base = argv[2];
 	(void)mkdir(base, 0700);
 
-	if (strcmp(mode, "all") == 0) {
+	if (strcmp(mode, "two") == 0) {
+		test_group13_two_machines(base);
+	} else if (strcmp(mode, "all") == 0) {
 		test_group1_ops_and_sent_twice(base);
 		test_group2_same_mark_other_bytes(base);
 		test_group3_service_rewrites_bytes(base);
@@ -3270,6 +4458,7 @@ main(int argc, char **argv)
 		test_group10_race_scenarios(base);
 		test_group11_forked_killed(base);
 		test_group12_made_unsure_removed(base);
+		test_group13_two_machines(base);
 		printf("cloud-engine (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_tsan(base);

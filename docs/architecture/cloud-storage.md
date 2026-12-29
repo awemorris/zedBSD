@@ -230,4 +230,16 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   rewrites, `became_while_open`, `everything_again` rebuilds,
   `made_removed_made_again`, offline restart, 2-wide parallel uploads, stalled
   uploads vs progress, `WAIT`/`FULL`/`SIGN_IN` recovery, and the 10-second
-  coalescing cap.
+  coalescing cap.  The conflict groups cover a change that stayed stuck and was changed again
+  (every refusal word, state and follow-up), removals at one side met by
+  changes at the other, a kill at each step of a split, and a creation whose
+  reply was lost before it was removed or replaced.
+- The two-machine runs of the same test (2,000 seeds of 200 steps, half with
+  the QuickXorHash service and half with the SHA-256 one): two engines create,
+  save, rename, move, move over, remove and trash at random while calls fail,
+  replies are lost, a split is stopped, machines go offline, pause and die, and
+  binned items are restored.  After both settle, every content a user saved is
+  at the service (live, binned or a version) unless that machine replaced or
+  removed it before it was sent, both trees show the service's tree, extra
+  copies of the same bytes and conflict copies with one writing machine are no
+  more than lost replies explain, and no change is left waiting.

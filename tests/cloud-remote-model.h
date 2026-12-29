@@ -28,7 +28,7 @@
  * One historical content version recorded for an item.
  */
 struct cl_model_history {
-	char version[65];
+	char version[80];
 	uint8_t *bytes;
 	size_t len;
 	int64_t modified;
@@ -45,7 +45,7 @@ struct cl_model_item {
 	unsigned kind;
 	uint8_t *bytes;
 	size_t len;
-	char version[65];
+	char version[80];
 	char etag[65];
 	int64_t modified;
 	int64_t created;
@@ -149,6 +149,7 @@ int cl_model_mkdir(struct cl_model *m, const char *parent, const char *name, cha
 int cl_model_update_file(struct cl_model *m, const char *id, const void *bytes, size_t len, int64_t modified);
 int cl_model_move(struct cl_model *m, const char *id, const char *new_parent, const char *new_name);
 int cl_model_trash(struct cl_model *m, const char *id);
+int cl_model_restore(struct cl_model *m, const char *id);
 void cl_model_invalidate_marks(struct cl_model *m);
 
 int cl_model_find_live(struct cl_model *m, const char *parent, const char *name, struct cl_model_item *out);
