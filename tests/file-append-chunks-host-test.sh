@@ -8,9 +8,7 @@
 # src/kern/vfs/file.c of TREE) the file layer to test.  Each scenario runs in a
 # process of its own, even after one failed.
 #
-# Without names the scenarios the kernel promises to hold run.  append-whole
-# and truncate-whole ask that nobody comes between the chunks of one append,
-# which is not promised yet; they run only when they are named, and fail.
+# Without names every scenario runs.
 #
 # Nothing is removed: without a WORKDIR a new directory is made under
 # build/tmp each run, and its path is printed.
