@@ -167,6 +167,7 @@ struct target {
 	int absent;
 	unsigned writes;
 	unsigned flushes;
+	unsigned seen[256];
 };
 
 #ifdef TEST_DRIVER_UAS
@@ -230,6 +231,12 @@ static unsigned refusals_said;
 static unsigned proofs_forgotten;
 static unsigned bad_writes_said;
 
+#ifdef TEST_DRIVER_BOT
+/* The clock the Bulk-Only driver reads, and how long each REQUEST SENSE takes on it. */
+static uint64_t test_ticks = 1;
+static uint64_t sense_ticks;
+#endif
+
 /* The disks published one after the other, and how many there were. */
 static struct disk disks[4];
 static unsigned disks_used;
@@ -257,6 +264,10 @@ static void scenario_lost_write(void);
 static void scenario_nothing_lost(void);
 static void scenario_lost_attention(void);
 static void scenario_lost_before(void);
+static void scenario_deferred_retry(void);
+#ifdef TEST_DRIVER_BOT
+static void scenario_deferred_deadline(void);
+#endif
 #ifdef TEST_DRIVER_UAS
 static void scenario_lost_recovery(void);
 static void scenario_uncertain_write(void);
@@ -294,6 +305,10 @@ static const struct scenario scenarios[] = {
 	{ "nothing-lost", scenario_nothing_lost, 0 },
 	{ "lost-attention", scenario_lost_attention, 0 },
 	{ "lost-before", scenario_lost_before, 1 },
+	{ "deferred-retry", scenario_deferred_retry, 0 },
+#ifdef TEST_DRIVER_BOT
+	{ "deferred-deadline", scenario_deferred_deadline, 0 },
+#endif
 #ifdef TEST_DRIVER_UAS
 	{ "lost-recovery", scenario_lost_recovery, 0 },
 	{ "uncertain-write", scenario_uncertain_write, 0 },
@@ -579,9 +594,13 @@ scenario_lost_write(void)
 			refusals_said = 0;
 			proofs_forgotten = 0;
 
-			/* The command that brings the error was not carried out. */
+			/* Read and readiness retry once after recording the loss; writes and flushes do not. */
 			error = bring(opcodes[opcode], &lost[index]);
-			CHECK(error == EIO);
+			if (opcodes[opcode] == TEST_OPCODE_READ ||
+			    opcodes[opcode] == TARGET_READY)
+				CHECK(error == 0);
+			else
+				CHECK(error == EIO);
 
 			/* A sync with nothing new to write has to ask the disk again. */
 			CHECK(proofs_forgotten == 1U);
@@ -618,9 +637,13 @@ scenario_nothing_lost(void)
 
 	for (opcode = 0; opcode < sizeof(opcodes) / sizeof(opcodes[0]); opcode++) {
 		for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
-			/* The command fails alone. */
+			/* Current errors fail alone; deferred RECOVERED ERROR retries once and succeeds. */
 			error = bring(opcodes[opcode], &kept[index]);
-			CHECK(error == EIO);
+			if (kept[index].response == 0x71U ||
+			    kept[index].response == 0x73U)
+				CHECK(error == 0);
+			else
+				CHECK(error == EIO);
 			CHECK(device_state.flush_error == 0);
 			CHECK(proofs_forgotten == 0U);
 
@@ -679,6 +702,206 @@ scenario_lost_before(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 }
+
+/* Exercises the full deferred-retry table, retry limit, and negative guards. */
+static void
+scenario_deferred_retry(void)
+{
+	static const struct refusal def_rec = { 2U, 0x71U, 0x01U, 0x17U, 0x00U, 0, 0 };
+	static const struct refusal def_lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	static const struct refusal cur_rec = { 2U, 0x70U, 0x01U, 0x17U, 0x00U, 0, 0 };
+	static const struct refusal def_ua = { 2U, 0x71U, 0x06U, 0x29U, 0x00U, 0, 0 };
+	static const uint8_t meta_opcodes[] = {
+		TARGET_INQUIRY, TARGET_CAPACITY, TARGET_MODE_SENSE
+	};
+	struct drv_usb_scsi_sense s;
+	uint8_t cdb[10];
+	uint8_t buf[64];
+	unsigned before;
+	unsigned i;
+	int error;
+#ifdef TEST_DRIVER_UAS
+	struct drv_usb_uas_result ures;
+#endif
+
+	/* Checks the helper directly on deferred vs current, recovered vs lost, and unlisted opcodes. */
+	kern_memset(&s, 0, sizeof(s));
+	s.valid = 1;
+	s.response_code = 0x71U;
+	s.key = 0x01U;
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x28U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x88U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x00U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x12U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x25U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x9eU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x1aU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x5aU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x2aU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x8aU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x35U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x91U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x2fU) == 0);
+
+	s.key = 0x03U;
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x28U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x88U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x00U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x12U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x25U) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x1aU) == 1);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x2aU) == 0);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x8aU) == 0);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x35U) == 0);
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x91U) == 0);
+
+	s.response_code = 0x70U;
+	s.key = 0x01U;
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x28U) == 0);
+	s.response_code = 0x72U;
+	CHECK(drv_usb_scsi_deferred_retry_allowed(&s, 0x28U) == 0);
+
+	/* Deferred RECOVERED ERROR on WRITE and FLUSH retries once and leaves writes allowed. */
+	before = target.seen[TEST_OPCODE_WRITE];
+	error = bring(TEST_OPCODE_WRITE, &def_rec);
+	CHECK(error == 0);
+	CHECK(target.seen[TEST_OPCODE_WRITE] == before + 2U);
+	CHECK(device_state.flush_error == 0);
+
+	before = target.seen[TARGET_SYNC];
+	error = bring(TARGET_SYNC, &def_rec);
+	CHECK(error == 0);
+	CHECK(target.seen[TARGET_SYNC] == before + 2U);
+	CHECK(device_state.flush_error == 0);
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+
+	/* Deferred RECOVERED ERROR and lost-write on INQUIRY, READ CAPACITY, MODE SENSE retry once. */
+	for (i = 0; i < sizeof(meta_opcodes) / sizeof(meta_opcodes[0]); i++) {
+		size_t cdb_len;
+		size_t data_len;
+
+		kern_memset(cdb, 0, sizeof(cdb));
+		cdb[0] = meta_opcodes[i];
+		cdb_len = meta_opcodes[i] == TARGET_CAPACITY ? 10U : 6U;
+		if (meta_opcodes[i] == TARGET_CAPACITY)
+			data_len = 8U;
+		else if (meta_opcodes[i] == TARGET_MODE_SENSE)
+			data_len = 24U;
+		else
+			data_len = 36U;
+
+		device_state.flush_error = 0;
+		proofs_forgotten = 0;
+		before = target.seen[meta_opcodes[i]];
+		arm_refusal(meta_opcodes[i], &def_rec);
+#ifdef TEST_DRIVER_UAS
+		error = uas_command(&device_state, cdb, cdb_len, buf, data_len,
+				    DRV_USB_UAS_READ, &ures, &s);
+#else
+		error = bot_command_sense(&device_state, cdb, cdb_len, buf,
+					  data_len, 1, &s, NULL);
+#endif
+		CHECK(error == 0);
+		CHECK(target.seen[meta_opcodes[i]] == before + 2U);
+		CHECK(device_state.flush_error == 0);
+
+		before = target.seen[meta_opcodes[i]];
+		arm_refusal(meta_opcodes[i], &def_lost);
+#ifdef TEST_DRIVER_UAS
+		error = uas_command(&device_state, cdb, cdb_len, buf, data_len,
+				    DRV_USB_UAS_READ, &ures, &s);
+#else
+		error = bot_command_sense(&device_state, cdb, cdb_len, buf,
+					  data_len, 1, &s, NULL);
+#endif
+		CHECK(error == 0);
+		CHECK(target.seen[meta_opcodes[i]] == before + 2U);
+		CHECK(device_state.flush_error == EIO);
+		CHECK(proofs_forgotten == 1U);
+	}
+
+	/* Deferred lost-write on WRITE and FLUSH NEVER retries to the device. */
+	device_state.flush_error = 0;
+	proofs_forgotten = 0;
+	before = target.seen[TEST_OPCODE_WRITE];
+	error = bring(TEST_OPCODE_WRITE, &def_lost);
+	CHECK(error == EIO);
+	CHECK(target.seen[TEST_OPCODE_WRITE] == before + 1U);
+	CHECK(device_state.flush_error == EIO);
+	CHECK(proofs_forgotten == 1U);
+	/* Follow-up write does not reach the device. */
+	error = request(BIO_WRITE);
+	CHECK(error == EROFS);
+	CHECK(target.seen[TEST_OPCODE_WRITE] == before + 1U);
+
+	device_state.flush_error = 0;
+	proofs_forgotten = 0;
+	before = target.seen[TARGET_SYNC];
+	error = bring(TARGET_SYNC, &def_lost);
+	CHECK(error == EIO);
+	CHECK(target.seen[TARGET_SYNC] == before + 1U);
+	CHECK(device_state.flush_error == EIO);
+
+	/* Persistent deferred error terminates after 1 retry (2 total attempts). */
+	device_state.flush_error = 0;
+	before = target.seen[TEST_OPCODE_READ];
+	arm_refusal(TEST_OPCODE_READ, &def_lost);
+	target.fail_count = 5U;
+	error = request(BIO_READ);
+	CHECK(error == EIO);
+	CHECK(target.seen[TEST_OPCODE_READ] == before + 2U);
+	CHECK(target.fail_count == 3U);
+	CHECK(device_state.flush_error == EIO);
+	target.fail_count = 0;
+
+	/* Negative guard 1: current RECOVERED ERROR (70h) is NOT retried. */
+	device_state.flush_error = 0;
+	before = target.seen[TEST_OPCODE_READ];
+	error = bring(TEST_OPCODE_READ, &cur_rec);
+	CHECK(error == EIO);
+	CHECK(target.seen[TEST_OPCODE_READ] == before + 1U);
+
+	/* Negative guard 2: unlisted opcode (0x2f) with deferred RECOVERED ERROR is NOT retried. */
+	kern_memset(cdb, 0, sizeof(cdb));
+	cdb[0] = 0x2fU;
+	before = target.seen[0x2fU];
+	arm_refusal(0x2fU, &def_rec);
+#ifdef TEST_DRIVER_UAS
+	error = uas_command(&device_state, cdb, 10U, NULL, 0,
+			    DRV_USB_UAS_NO_DATA, &ures, &s);
+#else
+	error = bot_command_sense(&device_state, cdb, 10U, NULL, 0, 0, &s, NULL);
+#endif
+	CHECK(error == EIO);
+	CHECK(target.seen[0x2fU] == before + 1U);
+
+	/* Negative guard 3: deferred UNIT ATTENTION takes recovery action and is NOT retried. */
+	before = target.seen[TARGET_READY];
+	error = bring(TARGET_READY, &def_ua);
+	CHECK(error == EIO);
+	CHECK(target.seen[TARGET_READY] == before + 1U);
+	CHECK(device_state.disk->d_media_revoked != 0);
+}
+
+#ifdef TEST_DRIVER_BOT
+/* A deferred sense that comes back after the command's time is up is not retried. */
+static void
+scenario_deferred_deadline(void)
+{
+	static const struct refusal def_rec = { 2U, 0x71U, 0x01U, 0x17U, 0x00U, 0, 0 };
+	unsigned before;
+	int error;
+
+	/* The sense arrives after the deadline of the read it belongs to. */
+	sense_ticks = UINT32_MAX;
+	before = target.seen[TEST_OPCODE_READ];
+	error = bring(TEST_OPCODE_READ, &def_rec);
+	CHECK(error == EIO);
+	CHECK(target.seen[TEST_OPCODE_READ] == before + 1U);
+	CHECK(device_state.flush_error == 0);
+}
+#endif
 
 #ifdef TEST_DRIVER_UAS
 /* A flush whose transport is brought back by a reset does not succeed when the probe tells of a lost write. */
@@ -1112,7 +1335,8 @@ target_run(
 	*moved = 0;
 	*check = 0;
 
-	/* Counts what would change the medium. */
+	/* Counts what would change the medium and every opcode seen. */
+	target.seen[cdb[0]]++;
 	if (cdb[0] == TEST_OPCODE_WRITE)
 		target.writes++;
 	if (cdb[0] == TARGET_SYNC)
@@ -1697,6 +1921,10 @@ drv_usb_urb_submit(
 		}
 	}
 
+	/* A REQUEST SENSE takes its time as its status arrives, after its last transfer was given one. */
+	if (current_cbw.command[0] == TARGET_SENSE)
+		test_ticks += sense_ticks;
+
 	/* The status closes the command. */
 	put_le32(csw.signature, BOT_CSW_SIGNATURE);
 	kern_memcpy(csw.tag, current_cbw.tag, sizeof(csw.tag));
@@ -1800,11 +2028,11 @@ waitq_wake_all(
 	(void)queue;
 }
 
-/* Time stands still: the driver's deadlines are never reached. */
+/* Time stands still, unless a scenario lets a REQUEST SENSE take some. */
 uint64_t
 clock_ticks(void)
 {
-	return 1;
+	return test_ticks;
 }
 
 uint64_t
