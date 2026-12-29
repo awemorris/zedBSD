@@ -474,8 +474,7 @@ exception_trace(
 		VM_HEAP_TRACE_FIELD(visitor->heap, state->message);
 	if (state->trace != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, state->trace);
-	if (vm_value_is_cell(state->stack_override))
-		VM_HEAP_TRACE_VALUE(visitor->heap, state->stack_override);
+	vm_visit_value(visitor, &state->stack_override);
 }
 
 /* Marks a DOMError's name and message. */

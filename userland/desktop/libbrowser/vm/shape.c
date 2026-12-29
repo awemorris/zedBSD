@@ -914,7 +914,8 @@ shape_trace(
 	shape = (struct vm_shape *)cell;
 	if (shape->parent != NULL)
 		vm_visit_fixed(visitor, &shape->parent->head.cell);
-	vm_heap_mark_value(visitor->heap, shape->key);
+	if (vm_value_is_cell(shape->key))
+		vm_visit_fixed(visitor, vm_value_as_cell(shape->key));
 
 	/* The shapes made from it. */
 	for (index = 0; index < shape->transition_count; index++)

@@ -2204,7 +2204,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
+	vm_visit_value(visitor, &ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */

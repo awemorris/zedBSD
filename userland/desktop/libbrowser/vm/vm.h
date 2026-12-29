@@ -2054,16 +2054,13 @@ vm_heap_visit_value(
  * The mark of a field that refers to one of the script's own cells and is
  * marked by value, which pins the cell: a pointer to a cell's structure
  * (FIELD, which has the object in use from then on if it was that of a
- * replaced one), a value (VALUE), and a value marked as a word (WORD).  In the
- * programs of the test of moving (VM_GC_TEST_STACK) it is a visit instead, so
- * that a pin does not hide who else kept the cell's old address, and so it is
- * with the heap of vm/cell.h, where a mark pins nothing.
- * A field that is NULL refers to nothing.
+ * replaced one).  In the programs of the test of moving (VM_GC_TEST_STACK)
+ * it is a visit instead, so that a pin does not hide who else kept the cell's
+ * old address, and so it is with the heap of vm/cell.h, where a mark pins
+ * nothing.  A field that is NULL refers to nothing.
  */
 #if VM_GC_TEST_STACK || VM_HEAP_NEW
 #define VM_HEAP_TRACE_FIELD(heap, field)	VM_HEAP_VISIT_FIELD(heap, field)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_visit_value((heap), &(field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_visit_value((heap), &(field))
 #else
 #define VM_HEAP_TRACE_FIELD(heap, field)					\
 	do {									\
@@ -2074,8 +2071,6 @@ vm_heap_visit_value(
 		if (vm_traced_ != (struct vm_cell *)(void *)(field))		\
 			(field) = (void *)vm_traced_;				\
 	} while (0)
-#define VM_HEAP_TRACE_VALUE(heap, field)	vm_heap_mark_value((heap), (field))
-#define VM_HEAP_TRACE_WORD(heap, field)		vm_heap_mark_word((heap), (field))
 #endif
 
 /*

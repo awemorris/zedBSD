@@ -260,7 +260,7 @@ iterator_trace(
 		vm_visit_fixed(visitor, &state->root->cell);
 	if (state->reference.node != NULL)
 		vm_visit_fixed(visitor, &state->reference.node->cell);
-	VM_HEAP_TRACE_WORD(visitor->heap, state->filter);
+	vm_visit_value(visitor, &state->filter);
 
 	/* A removal callback may adjust the candidate before user filtering finishes. */
 	if (state->candidate.node != NULL)
