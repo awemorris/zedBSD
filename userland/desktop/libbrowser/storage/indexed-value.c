@@ -2015,6 +2015,7 @@ val_find_object_id(
 	uint32_t target;
 
 	/* Searches the strictly increasing object start table. */
+	*id_out = 0U;
 	low = 0;
 	high = value->object_count;
 	target = (uint32_t)pos;
@@ -2122,6 +2123,8 @@ val_next_segment(
 	size_t end;
 
 	/* Empty paths and exhausted cursors yield no further segments. */
+	segment->units = NULL;
+	segment->length = 0U;
 	if (path_length == 0 || *cursor > path_length)
 		return 0;
 
