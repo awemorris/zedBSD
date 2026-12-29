@@ -199,6 +199,7 @@
     class NavigationDestination {
       constructor(key = undefined, d) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'NavigationDestination');
         hidden(this, '_d', d);
       }
       get url() { return this._d.url; }
@@ -213,6 +214,7 @@
     class NavigationTransition {
       constructor(key = undefined, type, from) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'NavigationTransition');
         hidden(this, '_type', type);
         hidden(this, '_from', from);
         hidden(this, '_c', deferred());
@@ -229,6 +231,7 @@
     class NavigationActivation {
       constructor(key = undefined, from, entry, type) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'NavigationActivation');
         hidden(this, '_from', from);
         hidden(this, '_entry', entry);
         hidden(this, '_type', type);
@@ -1350,6 +1353,7 @@
     class History {
       constructor(key = undefined) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'History');
         OBJECT_DEFINE_PROPERTY(this, '__zedHistory', { __proto__: null, value: historySteps });
       }
       get length() { return stepsOf(this).length(); }
