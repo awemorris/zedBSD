@@ -2131,6 +2131,7 @@ int se_machine_wait(const struct se_app *app);
 /* The Updates page (page-updates.c). */
 int se_updates_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_updates_press(struct se_app *app, int index);
+void se_updates_copy(struct se_app *app);
 void se_updates_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_updates_close(struct se_app *app);
 

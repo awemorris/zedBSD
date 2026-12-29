@@ -572,6 +572,9 @@ machine_copy_install(
 		app->install_offered = offered;
 		app->dirty = 1;
 	}
+
+	/* Updates the version shown on the Updates page. */
+	se_updates_copy(app);
 }
 
 /* Copies the file systems for Home's and Storage's tiles; returns 1 when they differ from the last copy. */

@@ -19,7 +19,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define UPDATES_VERSION_PATH	"/var/db/sysinst/version"
 #define UPDATES_CHECK		1
 #define UPDATES_INSTALL		2
 #define UPDATES_REBOOT		3
@@ -27,34 +26,26 @@
 /* The exit status "sysinst upgrade" ends with when it put a kernel or a root file system down and a later step failed. */
 #define UPDATES_EXIT_PARTIAL	3
 
-static void updates_read_version(struct se_updates *u);
+static void updates_read_version(struct se_app *app);
 static void updates_ensure_loaded(struct se_app *app);
 static void updates_start_action(struct se_app *app, const char *action, unsigned kind);
 static void updates_handle_list_line(struct se_updates *u, const char *line);
-static void updates_handle_upgrade_line(struct se_updates *u, const char *line);
+static void updates_handle_upgrade_line(struct se_app *app, const char *line);
 static void updates_finish_check(struct se_updates *u, unsigned exit_kind, int exit_code);
-static void updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code);
+static void updates_finish_upgrade(struct se_app *app, unsigned exit_kind, int exit_code);
 
 static void
-updates_read_version(struct se_updates *u)
+updates_read_version(
+	struct se_app *app)
 {
-	FILE *fp;
-	char line[128];
+	struct se_updates *u;
 
-	snprintf(u->current, sizeof(u->current), "%s", "unknown");
-	fp = fopen(UPDATES_VERSION_PATH, "r");
-	if (fp == NULL)
-		return;
-	while (fgets(line, (int)sizeof(line), fp) != NULL) {
-		size_t len = strlen(line);
-		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
-			line[--len] = '\0';
-		if (strncmp(line, "tag=", 4) == 0 && line[4] != '\0') {
-			snprintf(u->current, sizeof(u->current), "%s", line + 4);
-			break;
-		}
-	}
-	fclose(fp);
+	/* Copies the release tag held by the application, or "unknown" when empty or not arrived yet. */
+	u = &app->updates;
+	if (app->install.release[0] != '\0')
+		(void)snprintf(u->current, sizeof(u->current), "%s", app->install.release);
+	else
+		(void)snprintf(u->current, sizeof(u->current), "%s", "unknown");
 }
 
 static void
@@ -66,7 +57,8 @@ updates_ensure_loaded(struct se_app *app)
 		return;
 	u->loaded = 1;
 	u->state = SE_UPDATES_IDLE;
-	updates_read_version(u);
+	se_machine_want(app, KL_MACHINE_INSTALL);
+	updates_read_version(app);
 	snprintf(u->status, sizeof(u->status), "%s", kl_tr("Not checked yet."));
 }
 
@@ -132,10 +124,13 @@ updates_handle_list_line(struct se_updates *u, const char *line)
 }
 
 static void
-updates_handle_upgrade_line(struct se_updates *u, const char *line)
+updates_handle_upgrade_line(struct se_app *app, const char *line)
 {
+	struct se_updates *u;
 	const char *argument;
 	unsigned kind;
+
+	u = &app->updates;
 
 	/* Tells what the line says. */
 	argument = "";
@@ -183,13 +178,13 @@ updates_handle_upgrade_line(struct se_updates *u, const char *line)
 		/* Only packages changed: nothing has to be restarted. */
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 0;
-		updates_read_version(u);
+		(void)se_machine_ask_now(app, KL_MACHINE_INSTALL);
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Updated."));
 		break;
 	case SE_LINE_DONE_REBOOT:
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 1;
-		updates_read_version(u);
+		(void)se_machine_ask_now(app, KL_MACHINE_INSTALL);
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
 		break;
 	default:
@@ -249,8 +244,12 @@ updates_finish_check(struct se_updates *u, unsigned exit_kind, int exit_code)
 }
 
 static void
-updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code)
+updates_finish_upgrade(struct se_app *app, unsigned exit_kind, int exit_code)
 {
+	struct se_updates *u;
+
+	u = &app->updates;
+
 	/* An update that was cancelled or killed. */
 	if (exit_kind != KL_PROCESS_EXITED) {
 		u->state = SE_UPDATES_ERROR;
@@ -262,7 +261,7 @@ updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code)
 	if (exit_code == UPDATES_EXIT_PARTIAL) {
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 1;
-		updates_read_version(u);
+		(void)se_machine_ask_now(app, KL_MACHINE_INSTALL);
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed with warnings. Restart to finish."));
 		return;
 	}
@@ -278,9 +277,28 @@ updates_finish_upgrade(struct se_updates *u, unsigned exit_kind, int exit_code)
 	if (u->state == SE_UPDATES_UPGRADING) {
 		u->state = SE_UPDATES_DONE;
 		u->reboot_required = 1;
-		updates_read_version(u);
+		(void)se_machine_ask_now(app, KL_MACHINE_INSTALL);
 		snprintf(u->status, sizeof(u->status), "%s", kl_tr("Update installed. Restart to finish."));
 	}
+}
+
+/*
+ * Replaces the installed version shown by the Updates page from the latest
+ * install state answered by the desktop.
+ */
+void
+se_updates_copy(
+	struct se_app *app)
+{
+	struct se_updates *u;
+	char previous[64];
+
+	/* Updates the version string and marks the page dirty when shown and changed. */
+	u = &app->updates;
+	(void)snprintf(previous, sizeof(previous), "%s", u->current);
+	updates_read_version(app);
+	if (u->loaded && strcmp(previous, u->current) != 0)
+		app->dirty = 1;
 }
 
 void
@@ -302,7 +320,7 @@ se_updates_process_event(
 			if (u->proc_kind == 1U)
 				updates_handle_list_line(u, line);
 			else if (u->proc_kind == 2U)
-				updates_handle_upgrade_line(u, line);
+				updates_handle_upgrade_line(app, line);
 			app->dirty = 1;
 		}
 	}
@@ -321,7 +339,7 @@ se_updates_process_event(
 		if (u->proc_kind == 1U)
 			updates_finish_check(u, exit_kind, exit_code);
 		else
-			updates_finish_upgrade(u, exit_kind, exit_code);
+			updates_finish_upgrade(app, exit_kind, exit_code);
 		kl_process_close(u->proc);
 		u->proc = NULL;
 		u->proc_kind = 0U;
