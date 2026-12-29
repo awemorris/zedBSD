@@ -714,6 +714,172 @@ test_memo(void)
 		"DESCRIPTION:Words\r\nCATEGORIES:x\r\nSUMMARY:Renamed\r\nEND:VJOURNAL\r\n"));
 }
 
+/* Short, non-digit and out-of-range dates and times are rejected without losing user data. */
+static void
+test_time_validation(void)
+{
+	static const char *const bad_starts[] = {
+		"1-1-1",
+		"1 2 3",
+		"2026",
+		"2026010a",
+		"20260101X",
+		"20260101T1",
+		"20260101T12ab",
+		"20260101T12000",
+		"20260101T120000X",
+		"20260101T120000ZZ",
+		"00000101",
+		"-0010101",
+		"20260001",
+		"20261301",
+		"20260100",
+		"20260132",
+		"20260229",
+		"20260230",
+		"20260431",
+		"20260101T240000",
+		"20260101T126000",
+		"20260101T120061"
+	};
+	static const char *const bad_ends[] = {
+		"1-1-1",
+		"20270008T150000",
+		"20270108T250000",
+		"20270108T156000",
+		"20270229T150000"
+	};
+	static char text[TEST_FILE_MAX];
+	static char padded[65536];
+	const struct cal_item *items;
+	struct cal_date bad_date;
+	size_t count;
+	size_t index;
+	size_t pad;
+	long found;
+	int weekday;
+
+	/* Short DTSTART right at the end of the file buffer must not read past the buffer. */
+	test_begin("short-eof");
+	pad = (size_t)snprintf(padded, sizeof(padded), "BEGIN:VEVENT\r\nUID:short\r\nSUMMARY:S\r\nX-P:");
+	while (pad + 17U < 65535U) {
+		padded[pad] = 'a';
+		pad++;
+	}
+	(void)snprintf(padded + pad, sizeof(padded) - pad, "\r\nDTSTART:1-1-1");
+	test_put("Work/short.ics", padded);
+	CHECK(test_open() == 0U);
+	CHECK(test_holds("Work/short.ics", padded));
+
+	/* Each invalid DTSTART is ignored and its file stays untouched. */
+	for (index = 0; index < sizeof(bad_starts) / sizeof(bad_starts[0]); index++) {
+		char case_name[32];
+
+		(void)snprintf(case_name, sizeof(case_name), "bad-start-%zu", index);
+		test_begin(case_name);
+		(void)snprintf(text, sizeof(text),
+			"BEGIN:VEVENT\r\nUID:bad\r\nDTSTART:%s\r\nSUMMARY:Bad\r\nEND:VEVENT\r\n",
+			bad_starts[index]);
+		test_put("Work/bad.ics", text);
+		CHECK(test_open() == 0U);
+		items = cal_items(&count);
+		if (count > 0U) {
+			weekday = cal_weekday(&items[0].date);
+			CHECK(weekday >= 0 && weekday <= 6);
+		}
+		CHECK(test_holds("Work/bad.ics", text));
+	}
+
+	/* Valid boundary dates and times still read with the expected values. */
+	test_begin("valid-bounds");
+	test_put("Work/leap.ics", "BEGIN:VEVENT\r\nUID:leap\r\nDTSTART:20280229\r\nSUMMARY:Leap\r\nEND:VEVENT\r\n");
+	test_put("Work/dayend.ics",
+		"BEGIN:VEVENT\r\nUID:dayend\r\nDTSTART:20270108T000000\r\nDTEND:20270108T235959\r\nSUMMARY:DayEnd\r\nEND:VEVENT\r\n");
+	test_put("Work/hm.ics",
+		"BEGIN:VEVENT\r\nUID:hm\r\nDTSTART:20270108T0915\r\nDTEND:20270108T1045\r\nSUMMARY:HM\r\nEND:VEVENT\r\n");
+	test_put("Work/leapsec.ics",
+		"BEGIN:VEVENT\r\nUID:leapsec\r\nDTSTART:20270108T050060Z\r\nSUMMARY:LeapSec\r\nEND:VEVENT\r\n");
+	test_put("Work/year1.ics", "BEGIN:VEVENT\r\nUID:year1\r\nDTSTART:00010101\r\nSUMMARY:Year1\r\nEND:VEVENT\r\n");
+	CHECK(test_open() == 5U);
+	items = cal_items(&count);
+	for (index = 0; index < count; index++) {
+		weekday = cal_weekday(&items[index].date);
+		CHECK(weekday >= 0 && weekday <= 6);
+	}
+	found = test_find("Leap");
+	CHECK(found >= 0 && items[found].date.year == 2028 && items[found].date.month == 2 && items[found].date.day == 29 && items[found].all_day == 1);
+	if (found >= 0)
+		CHECK(cal_weekday(&items[found].date) == 2);
+	found = test_find("DayEnd");
+	CHECK(found >= 0 && items[found].all_day == 0 && items[found].start == 0 && items[found].end == 23 * 60 + 59);
+	found = test_find("HM");
+	CHECK(found >= 0 && items[found].all_day == 0 && items[found].start == 9 * 60 + 15 && items[found].end == 10 * 60 + 45);
+	found = test_find("LeapSec");
+	CHECK(found >= 0 && items[found].all_day == 0 && items[found].start == 14 * 60);
+	found = test_find("Year1");
+	CHECK(found >= 0 && items[found].date.year == 1 && items[found].date.month == 1 && items[found].date.day == 1);
+	if (found >= 0)
+		CHECK(cal_weekday(&items[found].date) == 1);
+
+	/* Invalid DTEND: event loads without bad end time, time edits are refused, title edits keep DTEND. */
+	for (index = 0; index < sizeof(bad_ends) / sizeof(bad_ends[0]); index++) {
+		char case_name[32];
+		char line[64];
+
+		(void)snprintf(case_name, sizeof(case_name), "bad-end-%zu", index);
+		(void)snprintf(line, sizeof(line), "DTEND:%s\r\n", bad_ends[index]);
+		test_begin(case_name);
+		(void)snprintf(text, sizeof(text),
+			"BEGIN:VEVENT\r\nUID:be\r\nDTSTART:20270108T140000\r\n%sSUMMARY:BE\r\nEND:VEVENT\r\n",
+			line);
+		test_put("Work/be.ics", text);
+		CHECK(test_open() == 1U);
+		items = cal_items(&count);
+		CHECK(count == 1U && items[0].start == 14 * 60 && items[0].end == 0);
+		CHECK(test_change(0, "BE", CAL_WORK, 16 * 60, 17 * 60) > 0);
+		CHECK(test_holds("Work/be.ics", text));
+		CHECK(test_save(0, "Renamed", CAL_WORK) == 0);
+		CHECK(strstr(test_read("Work/be.ics"), line) != NULL);
+	}
+
+	/* Unreadable sibling events in the same file are kept across save and delete. */
+#define GOOD_EVT "BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20270108T140000\r\nSUMMARY:Good\r\nEND:VEVENT\r\n"
+#define BAD_EVT_1 "BEGIN:VEVENT\r\nUID:bad1\r\nDTSTART:1-1-1\r\nSUMMARY:Bad1\r\nEND:VEVENT\r\n"
+#define BAD_EVT_2 "BEGIN:VEVENT\r\nUID:bad2\r\nDTSTART:20261301\r\nSUMMARY:Bad2\r\nEND:VEVENT\r\n"
+	test_begin("keep-unreadable");
+	test_put("Work/mixed.ics", CALENDAR(GOOD_EVT BAD_EVT_1 BAD_EVT_2));
+	CHECK(test_open() == 1U);
+	CHECK(test_find("Good") == 0);
+	CHECK(test_save(0, "Good", CAL_PERSONAL) > 0);
+	CHECK(test_holds("Work/mixed.ics", CALENDAR(GOOD_EVT BAD_EVT_1 BAD_EVT_2)));
+	CHECK(!test_there("Personal/mixed.ics"));
+	CHECK(test_save(0, "Good edited", CAL_WORK) == 0);
+	CHECK(test_became("Work/mixed.ics", CALENDAR(
+		"BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20270108T140000\r\nSUMMARY:Good edited\r\nEND:VEVENT\r\n"
+		BAD_EVT_1 BAD_EVT_2)));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(test_there("Work/mixed.ics"));
+	CHECK(test_became("Work/mixed.ics", CALENDAR(BAD_EVT_1 BAD_EVT_2)));
+	CHECK(test_open() == 0U);
+	CHECK(test_became("Work/mixed.ics", CALENDAR(BAD_EVT_1 BAD_EVT_2)));
+
+	/* Direct cal_weekday guard on invalid months or NULL. */
+	bad_date.year = 2026;
+	bad_date.month = 0;
+	bad_date.day = 1;
+	weekday = cal_weekday(&bad_date);
+	CHECK(weekday >= 0 && weekday <= 6);
+	bad_date.month = 13;
+	weekday = cal_weekday(&bad_date);
+	CHECK(weekday >= 0 && weekday <= 6);
+	bad_date.year = 0;
+	bad_date.month = 1;
+	weekday = cal_weekday(&bad_date);
+	CHECK(weekday >= 0 && weekday <= 6);
+	weekday = cal_weekday(NULL);
+	CHECK(weekday >= 0 && weekday <= 6);
+}
+
 /* Runs the cases in the folder given. */
 int
 main(
@@ -742,6 +908,7 @@ main(
 	test_delete();
 	test_line_ends();
 	test_failed_rewrite();
+	test_time_validation();
 	cal_store_close();
 
 	if (test_failures != 0U) {
