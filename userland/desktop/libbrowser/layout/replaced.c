@@ -167,11 +167,12 @@ layout_replaced_size(
 		natural_height = box->natural_height;
 	}
 
-	/* A broken image's natural size is 16px square with a 1:1 ratio. */
+	/* A broken image's natural size is 16px square; its 1:1 ratio does not override an explicit aspect-ratio. */
 	if (box->image == NULL && box->broken != 0) {
 		natural_width = box->natural_width;
 		natural_height = box->natural_height;
-		has_ratio = 1;
+		if (box->style->aspect_ratio <= 0.0f)
+			has_ratio = 1;
 	}
 
 	/* In a vertical domain's logical coordinates the picture's width is the block size. */

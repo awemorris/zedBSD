@@ -2319,7 +2319,7 @@ position_measured_width(
 			return box->width;
 		if (box->image != NULL)
 			return layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
-		if (box->natural_width > 0)
+		if (box->natural_width > 0 && box->broken == 0)
 			return box->natural_width;
 	}
 
