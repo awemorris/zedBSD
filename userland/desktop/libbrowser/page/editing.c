@@ -1105,8 +1105,12 @@ editing_caret_block(
 		return;
 	}
 
-	/* The block is as tall as the caret, and as wide as the character. */
-	mark = &tree->marks[0];
+	/* A tree whose composed text takes every mark keeps the usual caret. */
+	if (tree->mark_count >= LAYOUT_MARKS)
+		return;
+
+	/* The block is as tall as the caret, and as wide as the character, drawn over the composed text's marks. */
+	mark = &tree->marks[tree->mark_count++];
 	mark->node = text;
 	mark->rect.x = glyph.x;
 	mark->rect.width = glyph.width;
@@ -1115,7 +1119,6 @@ editing_caret_block(
 	mark->ground = color;
 	mark->ink = paint_contrast_ink(color);
 	mark->caret = 1;
-	tree->mark_count = 1;
 }
 
 /*
@@ -2533,8 +2536,8 @@ editing_paint_caret(
 		return error;
 	color = css_caret_color(box->style);
 
-	/* A caret on a ground takes its ink, unless it does not show at all. */
-	if (ink != 0U && (color >> 24) != 0U)
+	/* A caret on a ground takes its ink, unless it does not show at all; a kana input's block at a line's end keeps the caret's color. */
+	if (ink != 0U && (color >> 24) != 0U && !tree->caret_block_end)
 		color = ink;
 
 	/* At its line's end a kana input's caret is a block one character wide, to the left of its place in a right-to-left paragraph; narrower than a pixel stays a line. */

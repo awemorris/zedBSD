@@ -1856,7 +1856,8 @@ page_paint_caret_in(
  * text field or textarea that takes typing (not a password's, which takes no
  * input method), or the editing host that takes an input method's text; NULL
  * when the caret is the usual line, as when the view has not its program's
- * focus, something is selected or composed, or the keys type something else.
+ * focus, something is selected, the keys type something else, or composed
+ * text shows no cursor (the input method hides it, or a part of it is chosen).
  */
 struct dom_element *
 form_caret_block(
@@ -1879,7 +1880,7 @@ form_caret_block(
 	if (!page->window_focused || page->text_mode != PAGE_TEXT_MODE_KANA)
 		return NULL;
 
-	/* A text field or a textarea that takes typing, with nothing selected or composed. */
+	/* A text field or a textarea that takes typing, with nothing selected, and a cursor shown in what is composed. */
 	element = page_focused_element(page);
 	if (element != NULL) {
 		kind = dom_control_kind(element);
@@ -1890,15 +1891,17 @@ form_caret_block(
 
 			/* A field not yet drawn has no state yet, which is one with the caret alone. */
 			control = dom_control_of(element);
-			if (control == NULL || control->compose_length != 0 || control->caret != control->anchor)
+			if (control == NULL || control->caret != control->anchor)
+				return NULL;
+			if (control->compose_length != 0 && !control->compose_caret)
 				return NULL;
 			return element;
 		}
 	}
 
-	/* Else the editing host, with nothing composed in it. */
+	/* Else the editing host, with a cursor shown in what is composed. */
 	host = page_editing_host(page);
-	if (host == NULL || page->editing.composing)
+	if (host == NULL || (page->editing.composing && !page->editing.caret))
 		return NULL;
 
 	/* Its document's selection, collapsed. */
