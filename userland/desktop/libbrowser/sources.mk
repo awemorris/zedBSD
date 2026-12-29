@@ -157,6 +157,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/shadow.c \
 	$(LIBBROWSER_DIR)/dom/names.c \
 	$(LIBBROWSER_DIR)/dom/control.c \
+	$(LIBBROWSER_DIR)/dom/datetime.c \
 	$(LIBBROWSER_DIR)/dom/form.c \
 	$(LIBBROWSER_DIR)/dom/select.c \
 	$(LIBBROWSER_DIR)/dom/radio.c \
