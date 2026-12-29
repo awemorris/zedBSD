@@ -926,6 +926,17 @@ struct bind_window {
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
 	/*
+	 * Web Locks (locks.c): the prelude's helpers for the script group,
+	 * the group's function that hears of the window's requests (NULL until
+	 * set), the pair of ends the registry's news comes through (0 until the
+	 * first request) and the window's client id ("" until then).
+	 */
+	struct vm_cell *lock_support;
+	struct vm_cell *lock_hook;
+	uint64_t lock_stay;
+	uint64_t lock_move;
+	char lock_client[BIND_LOCK_CLIENT_SIZE];
+	/*
 	 * Workers (worker.c): the prelude's object of the worker realm's hooks (NULL until it sets it), whether the window
 	 * is a worker's global, and whether its close() was called, after which no task of it runs.
 	 */
@@ -1884,6 +1895,14 @@ struct bind_group_native {
 	unsigned length;
 	vm_native native;
 };
+
+/* Web Locks (locks.c): the natives of the script group "locks" and of the prelude, the news of a request and the window's end. */
+extern const struct bind_group_native bind_lock_group_natives[];
+int bind_lock_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
+/* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
+int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
+void bind_locks_leave(struct bind_window *window);
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];

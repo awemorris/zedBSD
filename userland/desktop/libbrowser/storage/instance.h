@@ -52,6 +52,7 @@ struct wb_storage_queue;
 struct net_cookie_jar;
 struct net_cache;
 struct view_openers;
+struct view_locks;
 
 /*
  * The Blob of an object URL a page asks to open in a new window: read while
@@ -121,6 +122,8 @@ struct browser_instance {
 	struct net_cookie_jar *cookies;
 	struct net_cache *cache;
 	struct view_openers *openers;
+	/* The registry of the locks its views' windows hold and wait for (view/locks.c). */
+	struct view_locks *locks;
 	struct wb_vector storage_areas;
 	struct wb_mutex storage_lock;
 	char *icons[WB_INSTANCE_ICONS];

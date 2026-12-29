@@ -1205,7 +1205,7 @@ static const char prelude_net_source_4[] =
 	"      function release() { keptGoing -= kept; kept = 0; }\n"
 	"      try { request = new Request(input, init); } catch (e) { reject(e); return; }\n"
 	"      signal = request._signal;\n"
-	"      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('the signal was aborted and gave no reason', 'AbortError'); };\n"
+	"      abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };\n"
 	"      if (signal && signal.aborted) { reject(abortReason()); return; }\n"
 	"      headers = new Headers(request._headers);\n"
 	"      body = request._body;\n"

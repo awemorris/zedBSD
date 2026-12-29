@@ -199,7 +199,7 @@ static const char prelude_source_0[] =
 	"  function abort(signal, reason) {\n"
 	"    var list, i;\n"
 	"    if (SIGNAL_ABORTED(signal)) return;\n"
-	"    list = SIGNAL_ABORT(signal, reason === undefined ? new SAFE_DOM_EXCEPTION('the signal was aborted and gave no reason', 'AbortError') : reason);\n"
+	"    list = SIGNAL_ABORT(signal, reason === undefined ? new SAFE_DOM_EXCEPTION('signal is aborted without reason', 'AbortError') : reason);\n"
 	"    if (list === null) return;\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      SIGNAL_DETACH(list[i]);\n"
@@ -26602,6 +26602,36 @@ static const char prelude_source_89[] =
 	"    } }, 'credentials').get,\n"
 	"    enumerable: true, configurable: true\n"
 	"  });\n"
+	"  // ---- Web Locks: navigator.locks\n"
+	"  // The interfaces LockManager and Lock are the script group \"locks\"'s (bind/surface-js/locks.js); this part gives the\n"
+	"  // group the built-ins it needs, taken before a page can change them, and navigator.locks, which is undefined where\n"
+	"  // the program has no registry of locks (native.locksAvailable(); an insecure context has it removed).\n"
+	"  if (g.Navigator && g.navigator) {\n"
+	"    var LOCKS_PROMISE = g.Promise;\n"
+	"    var LOCKS_THEN = UNCURRY(LOCKS_PROMISE.prototype.then);\n"
+	"    var LOCKS_LISTEN = UNCURRY(EventTarget.prototype.addEventListener);\n"
+	"    var LOCKS_UNLISTEN = UNCURRY(EventTarget.prototype.removeEventListener);\n"
+	"    native.locksSupport({\n"
+	"      __proto__: null,\n"
+	"      Promise: LOCKS_PROMISE,\n"
+	"      then: function (promise, fulfilled, rejected) { return LOCKS_THEN(promise, fulfilled, rejected); },\n"
+	"      isSignal: IS_SIGNAL,\n"
+	"      aborted: SIGNAL_ABORTED,\n"
+	"      reason: SIGNAL_REASON,\n"
+	"      addAbort: function (signal, listener) { LOCKS_LISTEN(signal, 'abort', listener); },\n"
+	"      removeAbort: function (signal, listener) { LOCKS_UNLISTEN(signal, 'abort', listener); },\n"
+	"      incumbent: native.incumbent,\n"
+	"      callAs: native.callAs\n"
+	"    });\n";
+static const char prelude_source_90[] =
+	"    OBJECT_DEFINE_PROPERTY(g.Navigator.prototype, 'locks', {\n"
+	"      get: Object.getOwnPropertyDescriptor({ get locks() {\n"
+	"        NAVIGATOR_CHECK(this);\n"
+	"        return native.locksAvailable() ? native.locksManager() : undefined;\n"
+	"      } }, 'locks').get,\n"
+	"      enumerable: true, configurable: true\n"
+	"    });\n"
+	"  }\n"
 	"  publishMembers();\n"
 	"})\n"
 	"\n";
@@ -26696,4 +26726,5 @@ static const struct prelude_piece prelude_source[] = {
 	{ prelude_source_87, sizeof(prelude_source_87) - 1U },
 	{ prelude_source_88, sizeof(prelude_source_88) - 1U },
 	{ prelude_source_89, sizeof(prelude_source_89) - 1U },
+	{ prelude_source_90, sizeof(prelude_source_90) - 1U },
 };

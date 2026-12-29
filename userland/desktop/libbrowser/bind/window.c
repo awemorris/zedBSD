@@ -570,11 +570,14 @@ static const struct {
 	{ BIND_POINTER_EVENT, NULL, "getCoalescedEvents" },
 	{ BIND_NAVIGATOR, NULL, "credentials" },
 	{ BIND_NAVIGATOR, NULL, "deviceMemory" },
+	{ BIND_NAVIGATOR, NULL, "locks" },
 	{ BIND_NAVIGATOR, NULL, "userAgentData" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CryptoKey" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "Lock" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "LockManager" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "SubtleCrypto" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "Credential" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CredentialsContainer" },
@@ -696,7 +699,8 @@ bind_window_detach(
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);
 
-	/* The message ports that cross agents and are at home here are closed, and the workers it owns are ended. */
+	/* Its locks are let go while its ports still reach, then its ends and the workers it owns are ended. */
+	bind_locks_leave(window);
 	bind_port_forget(window);
 	bind_worker_forget(window);
 

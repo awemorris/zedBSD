@@ -973,3 +973,13 @@ M	DOMMatrix	fromFloat32Array	script:geometry
 M	DOMMatrix	fromFloat64Array	script:geometry
 M	DOMMatrix	fromMatrix	script:geometry
 X	WebKitCSSMatrix	alias:DOMMatrix	illegal	none
+
+# Web Locks: the manager and the locks are made by the script group "locks" (bind/surface-js/locks.js).
+X	LockManager	lazy	illegal	wrap
+R	LockManager	object
+M	LockManager	query	script:locks
+M	LockManager	request	script:locks
+X	Lock	lazy	illegal	wrap
+R	Lock	object
+M	Lock	name	script:locks
+M	Lock	mode	script:locks
