@@ -252,39 +252,70 @@ double_to_bits(
 }
 #endif
 
-/* Parses a .hex file (ignoring '#' comments and whitespace) into out. */
+/*
+ * Parses one sample of a .hex file into out, ignoring '#' comments and blanks.
+ *
+ * A line that starts with '@' begins the sample of that name; a section of
+ * NULL takes the bytes before the first such line.
+ */
 static int
 load_hex_file(
 	const char *path,
+	const char *section,
 	struct wb_buffer *out)
 {
 	FILE *file;
+	char name[64];
+	size_t name_length;
 	int ch;
 	int hi;
 	int nib;
-	int in_comment;
+	int active;
 	int error;
 
 	/* Opens the hex text file. */
 	file = fopen(path, "r");
 	if (file == NULL)
 		return errno;
+
+	/* Takes the digits of the wanted sample, two to a byte. */
 	wb_buffer_clear(out);
 	hi = -1;
-	in_comment = 0;
+	active = 0;
+	if (section == NULL)
+		active = 1;
 	for (;;) {
 		ch = fgetc(file);
 		if (ch == EOF)
 			break;
-		if (in_comment) {
-			if (ch == '\n')
-				in_comment = 0;
-			continue;
-		}
+
+		/* A comment runs to the end of its line. */
 		if (ch == '#') {
-			in_comment = 1;
+			while (ch != EOF && ch != '\n')
+				ch = fgetc(file);
 			continue;
 		}
+
+		/* A marker line names the sample that follows it. */
+		if (ch == '@') {
+			name_length = 0;
+			for (;;) {
+				ch = fgetc(file);
+				if (ch == EOF || ch == '\n')
+					break;
+				if (name_length + 1U < sizeof(name)) {
+					name[name_length] = (char)ch;
+					name_length++;
+				}
+			}
+
+			name[name_length] = '\0';
+			active = 0;
+			if (section != NULL && strcmp(name, section) == 0)
+				active = 1;
+			continue;
+		}
+
 		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
 			continue;
 		if (ch >= '0' && ch <= '9') {
@@ -297,6 +328,10 @@ load_hex_file(
 			fclose(file);
 			return EINVAL;
 		}
+
+		/* The digits of the other samples are only checked. */
+		if (!active)
+			continue;
 		if (hi < 0) {
 			hi = nib;
 		} else {
@@ -305,12 +340,17 @@ load_hex_file(
 				fclose(file);
 				return error;
 			}
+
 			hi = -1;
 		}
 	}
+
+	/* A sample holds whole bytes. */
 	fclose(file);
 	if (hi >= 0)
 		return EINVAL;
+
+	/* Succeeded: out holds the sample. */
 	return 0;
 }
 
@@ -321,7 +361,7 @@ put_ascii(
 	struct wb_buffer *buf,
 	const char *text)
 {
-	uint16_t units[128];
+	uint16_t units[256];
 	struct wb_idb_item item;
 	size_t len;
 	size_t i;
@@ -547,6 +587,366 @@ build_golden_sample(
 	if (err == 0) err = put_ascii(buf, "srgb");
 	if (err == 0) err = put_latin1(buf, img_bytes, 4U);
 	return err;
+}
+
+/*
+ * A TypedArray view of the second value sample and the size of its element.
+ */
+struct sample_view {
+	const char *name;
+	unsigned size;
+};
+
+/*
+ * A geometry interface of the second value sample and how many numbers it has.
+ */
+struct sample_geometry {
+	const char *name;
+	unsigned count;
+};
+
+/* The twelve view names and element sizes; read-only, program lifetime. */
+static const struct sample_view sample_views[] = {
+	{ "Int8Array", 1U },
+	{ "Uint8Array", 1U },
+	{ "Uint8ClampedArray", 1U },
+	{ "Int16Array", 2U },
+	{ "Uint16Array", 2U },
+	{ "Int32Array", 4U },
+	{ "Uint32Array", 4U },
+	{ "Float16Array", 2U },
+	{ "Float32Array", 4U },
+	{ "Float64Array", 8U },
+	{ "BigInt64Array", 8U },
+	{ "BigUint64Array", 8U }
+};
+
+/* The seven geometry names, each with one of its counts; read-only, program lifetime. */
+static const struct sample_geometry sample_geometries[] = {
+	{ "DOMRect", 4U },
+	{ "DOMRectReadOnly", 4U },
+	{ "DOMPoint", 4U },
+	{ "DOMPointReadOnly", 4U },
+	{ "DOMQuad", 16U },
+	{ "DOMMatrix", 16U },
+	{ "DOMMatrixReadOnly", 6U }
+};
+
+/* The seven error names a reader makes; read-only, program lifetime. */
+static const char *const sample_errors[] = {
+	"Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"
+};
+
+/* Appends a property name, the letter of an array and its count. */
+static int
+put_array_property(
+	struct wb_buffer *buf,
+	const char *name,
+	size_t count)
+{
+	int err;
+
+	err = put_ascii(buf, name);
+	if (err == 0)
+		err = put_ascii(buf, "a");
+	if (err == 0)
+		err = put_number(buf, (double)count);
+	return err;
+}
+
+/* Builds the views and the data view of the second sample, all over one buffer of 16 bytes. */
+static int
+build_sample_views(
+	struct wb_buffer *buf)
+{
+	unsigned char sixteen[16];
+	size_t i;
+	int err;
+
+	for (i = 0; i < sizeof(sixteen); i++)
+		sixteen[i] = (unsigned char)i;
+
+	err = put_array_property(buf, "views", 13U);
+
+	/* The first view holds the buffer (object 3); the others refer to it. */
+	for (i = 0; err == 0 && i < 12U; i++) {
+		err = put_ascii(buf, "V");
+		if (err == 0)
+			err = put_ascii(buf, sample_views[i].name);
+		if (err == 0 && i == 0) {
+			err = put_ascii(buf, "X");
+			if (err == 0)
+				err = put_latin1(buf, sixteen, sizeof(sixteen));
+		} else if (err == 0) {
+			err = put_ascii(buf, "r");
+			if (err == 0)
+				err = put_number(buf, 3.0);
+		}
+
+		if (err == 0)
+			err = put_number(buf, (double)sample_views[i].size);
+		if (err == 0)
+			err = put_number(buf, 1.0);
+	}
+
+	/* The data view of bytes 1 to 3. */
+	if (err == 0)
+		err = put_ascii(buf, "W");
+	if (err == 0)
+		err = put_ascii(buf, "r");
+	if (err == 0)
+		err = put_number(buf, 3.0);
+	if (err == 0)
+		err = put_number(buf, 1.0);
+	if (err == 0)
+		err = put_number(buf, 3.0);
+	return err;
+}
+
+/* Builds the geometries and the errors of the second sample. */
+static int
+build_sample_interfaces(
+	struct wb_buffer *buf)
+{
+	size_t i;
+	unsigned n;
+	int err;
+
+	/* Each geometry's numbers count up from 0. */
+	err = put_array_property(buf, "geometries", 7U);
+	for (i = 0; err == 0 && i < 7U; i++) {
+		err = put_ascii(buf, "G");
+		if (err == 0)
+			err = put_ascii(buf, sample_geometries[i].name);
+		if (err == 0)
+			err = put_number(buf, (double)sample_geometries[i].count);
+		for (n = 0; err == 0 && n < sample_geometries[i].count; n++)
+			err = put_number(buf, (double)n);
+	}
+
+	/* One error of each name. */
+	if (err == 0)
+		err = put_array_property(buf, "errors", 7U);
+	for (i = 0; err == 0 && i < 7U; i++) {
+		err = put_ascii(buf, "E");
+		if (err == 0)
+			err = put_ascii(buf, sample_errors[i]);
+		if (err == 0)
+			err = put_ascii(buf, "m");
+	}
+
+	return err;
+}
+
+/* Builds the numbers, strings and regular expressions of the second sample. */
+static int
+build_sample_scalars(
+	struct wb_buffer *buf)
+{
+	static const double numbers[] = { -0.0, 0.0, 128.0, 127.0, -1.0, 0.0, 0.0 };
+	uint16_t narrow[128];
+	uint16_t wide[128];
+	uint16_t mixed[2] = { 'a', 0x0100U };
+	uint16_t single[6] = { 0x1fU, 0x20U, 0x7eU, 0x7fU, 0xffU, 0x0100U };
+	double value;
+	size_t i;
+	int err;
+
+	/* -0, NaN, 128, 127, -1, 0 and Infinity. */
+	err = put_array_property(buf, "numbers", 7U);
+	for (i = 0; err == 0 && i < 7U; i++) {
+		value = numbers[i];
+		if (i == 1U)
+			value = double_from_bits(UINT64_C(0x7ff8000000000000));
+		if (i == 6U)
+			value = double_from_bits(UINT64_C(0x7ff0000000000000));
+		err = put_ascii(buf, "d");
+		if (err == 0)
+			err = put_number(buf, value);
+	}
+
+	/* Strings whose length takes two bytes, in both widths, and the edges of the one-unit form. */
+	for (i = 0; i < 128U; i++) {
+		narrow[i] = 'a';
+		wide[i] = 0x3042U;
+	}
+
+	if (err == 0)
+		err = put_array_property(buf, "strings", 9U);
+	if (err == 0)
+		err = put_ascii(buf, "s");
+	if (err == 0)
+		err = put_units(buf, narrow, 128U);
+	if (err == 0)
+		err = put_ascii(buf, "s");
+	if (err == 0)
+		err = put_units(buf, wide, 128U);
+	if (err == 0)
+		err = put_ascii(buf, "s");
+	if (err == 0)
+		err = put_units(buf, mixed, 2U);
+	for (i = 0; err == 0 && i < 6U; i++) {
+		err = put_ascii(buf, "s");
+		if (err == 0)
+			err = put_units(buf, single + i, 1U);
+	}
+
+	/* Both ways the flags that exclude each other can be set. */
+	if (err == 0)
+		err = put_array_property(buf, "flags", 2U);
+	if (err == 0)
+		err = put_ascii(buf, "R");
+	if (err == 0)
+		err = put_ascii(buf, "x");
+	if (err == 0)
+		err = put_ascii(buf, "dgimsuy");
+	if (err == 0)
+		err = put_ascii(buf, "R");
+	if (err == 0)
+		err = put_ascii(buf, "x");
+	if (err == 0)
+		err = put_ascii(buf, "v");
+	return err;
+}
+
+/* Builds the second value sample ("value-kinds" in the sample file). */
+static int
+build_kinds_sample(
+	struct wb_buffer *buf)
+{
+	int err;
+
+	err = wb_idb_value_begin(buf);
+	if (err == 0)
+		err = put_ascii(buf, "o");
+	if (err == 0)
+		err = put_number(buf, 6.0);
+	if (err == 0)
+		err = build_sample_views(buf);
+	if (err == 0)
+		err = build_sample_interfaces(buf);
+	if (err == 0)
+		err = build_sample_scalars(buf);
+	return err;
+}
+
+/*
+ * One item of the "items" sample: its kind, and its number or the length of
+ * its string of 'b'.
+ */
+struct sample_item {
+	int type;
+	uint64_t bits;
+	size_t length;
+};
+
+/* The items of the "items" sample, in order; read-only, program lifetime. */
+static const struct sample_item sample_items[] = {
+	{ WB_IDB_ITEM_UNDEFINED, 0, 0 },
+	{ WB_IDB_ITEM_NULL, 0, 0 },
+	{ WB_IDB_ITEM_FALSE, 0, 0 },
+	{ WB_IDB_ITEM_TRUE, 0, 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x0000000000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x405fc00000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x4060000000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0xbff0000000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x8000000000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x7ff8000000000000), 0 },
+	{ WB_IDB_ITEM_NUMBER, UINT64_C(0x3fe0000000000000), 0 },
+	{ WB_IDB_ITEM_STRING, 0, 0 },
+	{ WB_IDB_ITEM_STRING, 0, 129U }
+};
+
+/* Checks that the writer makes the "items" sample and the reader gives its items back. */
+static void
+test_item_sample(
+	const char *hex_path)
+{
+	struct wb_buffer file_bytes;
+	struct wb_buffer built;
+	struct wb_idb_value_reader reader;
+	struct wb_idb_value_item item;
+	struct wb_idb_item raw;
+	uint16_t units[129];
+	size_t i;
+	size_t n;
+	int same;
+	int err;
+
+	/* Loads the sample and writes the same items. */
+	wb_buffer_init(&file_bytes);
+	wb_buffer_init(&built);
+	err = load_hex_file(hex_path, "items", &file_bytes);
+	check(err == 0 && file_bytes.length > 0, "load the item sample");
+	for (i = 0; i < 129U; i++)
+		units[i] = 'b';
+	err = wb_idb_value_begin(&built);
+	for (i = 0; err == 0 && i < sizeof(sample_items) / sizeof(sample_items[0]); i++) {
+		memset(&raw, 0, sizeof(raw));
+		raw.type = sample_items[i].type;
+		raw.number = double_from_bits(sample_items[i].bits);
+		raw.units = units;
+		raw.length = sample_items[i].length;
+		err = wb_idb_value_put(&built, &raw);
+	}
+
+	check(err == 0, "encode the item sample");
+	check(built.length == file_bytes.length && memcmp(built.data, file_bytes.data, built.length) == 0,
+	      "the items are written as the item sample");
+
+	/* Reads the sample's bytes back into the same items. */
+	same = 1;
+	err = wb_idb_value_reader_init(&reader, file_bytes.data, file_bytes.length);
+	check(err == 0, "read the item sample");
+	for (i = 0; err == 0 && i < sizeof(sample_items) / sizeof(sample_items[0]); i++) {
+		err = wb_idb_value_reader_next(&reader, &item);
+		if (err != 0 || item.type != sample_items[i].type) {
+			same = 0;
+			break;
+		}
+
+		if (item.type == WB_IDB_ITEM_NUMBER && double_to_bits(item.number) != sample_items[i].bits)
+			same = 0;
+		if (item.type != WB_IDB_ITEM_STRING)
+			continue;
+		if (item.length != sample_items[i].length || item.width != 1U)
+			same = 0;
+		for (n = 0; n < item.length; n++) {
+			if (wb_idb_value_item_unit(&item, n) != 'b')
+				same = 0;
+		}
+	}
+
+	if (err == 0)
+		err = wb_idb_value_reader_next(&reader, &item);
+	check(same && err == 0 && item.type == WB_IDB_ITEM_DONE, "the item sample reads back as its items");
+	wb_buffer_release(&built);
+	wb_buffer_release(&file_bytes);
+}
+
+/* Checks that the writer makes the second value sample and the validator takes it. */
+static void
+test_kinds_sample(
+	const char *hex_path)
+{
+	struct wb_buffer file_bytes;
+	struct wb_buffer built;
+	struct wb_idb_value val;
+	int err;
+
+	wb_buffer_init(&file_bytes);
+	wb_buffer_init(&built);
+	err = load_hex_file(hex_path, "value-kinds", &file_bytes);
+	check(err == 0 && file_bytes.length > 0, "load the second value sample");
+	err = build_kinds_sample(&built);
+	check(err == 0, "encode the second value sample");
+	check(built.length == file_bytes.length && memcmp(built.data, file_bytes.data, built.length) == 0,
+	      "the second value is written as its sample");
+	err = wb_idb_value_open(file_bytes.data, file_bytes.length, &val);
+	check(err == 0 && val.object_count == 37U, "the second value sample opens with 37 numbered objects");
+	wb_idb_value_close(&val);
+	wb_buffer_release(&built);
+	wb_buffer_release(&file_bytes);
 }
 
 #ifndef INDEXED_TEST_ALLOC_HOOK
@@ -1342,7 +1742,7 @@ test_value_sample(
 
 	/* Loads frozen sample from disk and checks byte-for-byte match against encoder. */
 	wb_buffer_init(&built);
-	err = load_hex_file(hex_path, golden_out);
+	err = load_hex_file(hex_path, NULL, golden_out);
 	check(err == 0 && golden_out->length > 0, "load golden sample .hex");
 	err = build_golden_sample(&built);
 	check(err == 0, "encode golden sample");
@@ -1694,6 +2094,392 @@ check_injectable_ascii(
 	ans = wb_idb_value_injectable(&val, units, len);
 	wb_idb_value_close(&val);
 	return ans;
+}
+
+/*
+ * One frozen key of the sample file and the key it stands for, as words:
+ * '[' and ']' open and close an array, n and d take the 16 hex digits of a
+ * number or a date, s takes four digits a code unit and b two a byte.
+ */
+struct frozen_key {
+	const char *name;
+	const char *words;
+	const char *read_words;
+};
+
+/*
+ * One line of the key sample file.
+ */
+struct frozen_line {
+	char name[32];
+	unsigned char bytes[160];
+	size_t length;
+};
+
+/* Eight arrays opening or closing, for the key nested as deeply as a key may be. */
+#define FROZEN_OPEN_8	"[ [ [ [ [ [ [ [ "
+#define FROZEN_CLOSE_8	"] ] ] ] ] ] ] ] "
+
+/*
+ * Every frozen key; read_words are set where the comparison bytes read
+ * differently from what was written (-0 reads as +0).  Read-only, program
+ * lifetime.
+ */
+static const struct frozen_key frozen_keys[] = {
+	{ "neg-infinity", "nfff0000000000000", NULL },
+	{ "minus-one", "nbff0000000000000", NULL },
+	{ "minus-zero", "n8000000000000000", "n0000000000000000" },
+	{ "one", "n3ff0000000000000", NULL },
+	{ "infinity", "n7ff0000000000000", NULL },
+	{ "date", "d40fe240000000000", NULL },
+	{ "string-empty", "s", NULL },
+	{ "string-units", "s00610000007e007f3042407e407fd800", NULL },
+	{ "binary-empty", "b", NULL },
+	{ "binary-edges", "b007e7fff", NULL },
+	{ "view-int16", "b0304", NULL },
+	{ "view-data", "b0506", NULL },
+	{ "array-empty", "[ ]", NULL },
+	{ "array-nested", "[ [ ] n8000000000000000 ]", "[ [ ] n0000000000000000 ]" },
+	{ "array-deep",
+	  FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8 FROZEN_OPEN_8
+	  FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8 FROZEN_CLOSE_8,
+	  NULL }
+};
+
+/* Gives the value of one lowercase hex digit. */
+static unsigned
+frozen_digit(
+	char ch)
+{
+	if (ch >= '0' && ch <= '9')
+		return (unsigned)(ch - '0');
+	return (unsigned)(ch - 'a' + 10);
+}
+
+/* Reads count hex digits of a word as one number. */
+static uint64_t
+frozen_hex(
+	const char *text,
+	size_t count)
+{
+	uint64_t value;
+	size_t i;
+
+	value = 0;
+	for (i = 0; i < count; i++)
+		value = (value << 4) | (uint64_t)frozen_digit(text[i]);
+	return value;
+}
+
+/* Gives the length of the word at text, and in next the start of the one after it. */
+static size_t
+frozen_word(
+	const char *text,
+	const char **next)
+{
+	size_t length;
+
+	length = 0;
+	while (text[length] != '\0' && text[length] != ' ')
+		length++;
+	*next = text + length;
+	while (**next == ' ')
+		(*next)++;
+	return length;
+}
+
+/* Writes the key the words stand for. */
+static int
+frozen_write(
+	struct wb_idb_key_writer *writer,
+	const char *words)
+{
+	const char *next;
+	uint16_t units[16];
+	unsigned char bytes[16];
+	size_t length;
+	size_t count;
+	size_t i;
+	int err;
+
+	/* Writes each word through the key writer. */
+	err = 0;
+	while (err == 0 && *words != '\0') {
+		length = frozen_word(words, &next);
+		if (words[0] == '[') {
+			err = wb_idb_key_writer_array_open(writer);
+		} else if (words[0] == ']') {
+			err = wb_idb_key_writer_array_close(writer);
+		} else if (words[0] == 'n') {
+			err = wb_idb_key_writer_number(writer, double_from_bits(frozen_hex(words + 1, 16U)));
+		} else if (words[0] == 'd') {
+			err = wb_idb_key_writer_date(writer, double_from_bits(frozen_hex(words + 1, 16U)));
+		} else if (words[0] == 's') {
+			count = (length - 1U) / 4U;
+			for (i = 0; i < count; i++)
+				units[i] = (uint16_t)frozen_hex(words + 1 + i * 4U, 4U);
+			err = wb_idb_key_writer_string(writer, units, count);
+		} else {
+			count = (length - 1U) / 2U;
+			for (i = 0; i < count; i++)
+				bytes[i] = (unsigned char)frozen_hex(words + 1 + i * 2U, 2U);
+			err = wb_idb_key_writer_binary(writer, bytes, count);
+		}
+
+		words = next;
+	}
+
+	if (err != 0)
+		return err;
+	return wb_idb_key_writer_end(writer);
+}
+
+/* Reports whether one token of the reader is the one the word stands for. */
+static int
+frozen_token_is(
+	const struct wb_idb_key_token *token,
+	const char *word,
+	size_t length)
+{
+	size_t count;
+	size_t i;
+
+	if (word[0] == '[')
+		return token->kind == WB_IDB_KEY_ARRAY_OPEN;
+	if (word[0] == ']')
+		return token->kind == WB_IDB_KEY_ARRAY_CLOSE;
+	if (word[0] == 'n')
+		return token->kind == WB_IDB_KEY_NUMBER && double_to_bits(token->number) == frozen_hex(word + 1, 16U);
+	if (word[0] == 'd')
+		return token->kind == WB_IDB_KEY_DATE && double_to_bits(token->number) == frozen_hex(word + 1, 16U);
+	if (word[0] == 's') {
+		count = (length - 1U) / 4U;
+		if (token->kind != WB_IDB_KEY_STRING || token->length != count)
+			return 0;
+		for (i = 0; i < count; i++) {
+			if (token->units[i] != (uint16_t)frozen_hex(word + 1 + i * 4U, 4U))
+				return 0;
+		}
+
+		return 1;
+	}
+
+	count = (length - 1U) / 2U;
+	if (token->kind != WB_IDB_KEY_BINARY || token->length != count)
+		return 0;
+	for (i = 0; i < count; i++) {
+		if (token->bytes[i] != (unsigned char)frozen_hex(word + 1 + i * 2U, 2U))
+			return 0;
+	}
+
+	return 1;
+}
+
+/* Reports whether the sample's bytes read as the key the words stand for, and no more. */
+static int
+frozen_reads_as(
+	const struct frozen_line *line,
+	int original,
+	const char *words)
+{
+	struct wb_idb_key_reader reader;
+	struct wb_idb_key_token token;
+	const char *next;
+	size_t length;
+	size_t used;
+	int same;
+	int err;
+
+	/* The measure takes the whole line. */
+	used = 0;
+	if (wb_idb_key_measure(line->bytes, line->length, original, &used) != 0 || used != line->length)
+		return 0;
+
+	/* Matches each token against its word. */
+	same = 1;
+	wb_idb_key_reader_init(&reader, line->bytes, line->length, original);
+	while (same && *words != '\0') {
+		length = frozen_word(words, &next);
+		err = wb_idb_key_reader_next(&reader, &token);
+		if (err != 0 || !frozen_token_is(&token, words, length))
+			same = 0;
+		words = next;
+	}
+
+	if (same) {
+		err = wb_idb_key_reader_next(&reader, &token);
+		if (err != 0 || token.kind != WB_IDB_KEY_DONE)
+			same = 0;
+	}
+
+	wb_idb_key_reader_release(&reader);
+	return same;
+}
+
+/* Reads the lines of the key sample file. */
+static size_t
+load_key_sample(
+	const char *path,
+	struct frozen_line *lines,
+	size_t capacity)
+{
+	FILE *file;
+	char text[1024];
+	char *at;
+	size_t count;
+	size_t length;
+
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+
+	/* Each line is a name, then the bytes in hex. */
+	count = 0;
+	while (count < capacity && fgets(text, sizeof(text), file) != NULL) {
+		if (text[0] == '#' || text[0] == '\n')
+			continue;
+		at = strchr(text, ' ');
+		if (at == NULL || (size_t)(at - text) >= sizeof(lines[count].name))
+			break;
+		memcpy(lines[count].name, text, (size_t)(at - text));
+		lines[count].name[at - text] = '\0';
+		length = 0;
+		while (at[0] == ' ' && at[1] != '\0' && at[2] != '\0' && length < sizeof(lines[count].bytes)) {
+			lines[count].bytes[length] = (unsigned char)frozen_hex(at + 1, 2U);
+			length++;
+			at += 3;
+		}
+
+		lines[count].length = length;
+		count++;
+	}
+
+	fclose(file);
+	return count;
+}
+
+/* Gives the line of the given name, or NULL. */
+static const struct frozen_line *
+frozen_find(
+	const struct frozen_line *lines,
+	size_t count,
+	const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		if (strcmp(lines[i].name, name) == 0)
+			return &lines[i];
+	}
+
+	return NULL;
+}
+
+/* Reports whether the bytes are exactly the sample line's. */
+static int
+frozen_same(
+	const struct frozen_line *line,
+	const unsigned char *bytes,
+	size_t length)
+{
+	if (line == NULL || line->length != length)
+		return 0;
+	return memcmp(line->bytes, bytes, length) == 0;
+}
+
+/*
+ * Checks the frozen keys: the writer makes the sample's bytes, the bytes read
+ * as the same key, and the sample's lines are in ascending key order.
+ */
+static void
+test_frozen_keys(
+	const char *keys_path,
+	const struct wb_buffer *golden)
+{
+	static struct frozen_line lines[32];
+	const struct frozen_line *line;
+	const struct frozen_line *original_line;
+	const struct frozen_line *previous;
+	struct wb_idb_key_writer writer;
+	struct wb_idb_key_list keys;
+	char original_name[48];
+	char what[96];
+	size_t line_count;
+	size_t originals;
+	size_t shared;
+	size_t i;
+	int order;
+	int st;
+	int err;
+
+	line_count = load_key_sample(keys_path, lines, sizeof(lines) / sizeof(lines[0]));
+	originals = 0;
+	for (i = 0; i < sizeof(frozen_keys) / sizeof(frozen_keys[0]); i++) {
+		line = frozen_find(lines, line_count, frozen_keys[i].name);
+		snprintf(what, sizeof(what), "frozen key %s has a sample line", frozen_keys[i].name);
+		check(line != NULL, what);
+		if (line == NULL)
+			continue;
+		snprintf(original_name, sizeof(original_name), "%s.original", frozen_keys[i].name);
+		original_line = frozen_find(lines, line_count, original_name);
+		if (original_line != NULL)
+			originals++;
+
+		/* The writer's bytes are the sample's, and it keeps original bytes only where the sample has them. */
+		wb_idb_key_writer_begin(&writer);
+		err = frozen_write(&writer, frozen_keys[i].words);
+		snprintf(what, sizeof(what), "frozen key %s is written as its sample", frozen_keys[i].name);
+		check(err == 0 && frozen_same(line, writer.key.data, writer.key.length), what);
+		snprintf(what, sizeof(what), "frozen key %s original bytes", frozen_keys[i].name);
+		if (frozen_keys[i].read_words != NULL) {
+			check(err == 0 && writer.minus_zero && frozen_same(original_line, writer.original.data, writer.original.length), what);
+		} else {
+			check(original_line == NULL && !writer.minus_zero, what);
+		}
+
+		wb_idb_key_writer_release(&writer);
+
+		/* The sample's bytes read as the key. */
+		snprintf(what, sizeof(what), "frozen key %s reads back", frozen_keys[i].name);
+		if (frozen_keys[i].read_words != NULL) {
+			check(frozen_reads_as(line, 0, frozen_keys[i].read_words), what);
+			check(original_line != NULL && frozen_reads_as(original_line, 1, frozen_keys[i].words), what);
+		} else {
+			check(frozen_reads_as(line, 0, frozen_keys[i].words), what);
+		}
+	}
+
+	/* No line of the file is left out, and the lines are in ascending order. */
+	check(line_count == sizeof(frozen_keys) / sizeof(frozen_keys[0]) + originals, "every key sample line is checked");
+	previous = NULL;
+	for (i = 0; i < line_count; i++) {
+		if (strstr(lines[i].name, ".original") != NULL)
+			continue;
+		if (previous != NULL) {
+			shared = previous->length;
+			if (lines[i].length < shared)
+				shared = lines[i].length;
+			order = memcmp(previous->bytes, lines[i].bytes, shared);
+			if (order == 0 && previous->length < lines[i].length)
+				order = -1;
+			snprintf(what, sizeof(what), "frozen key %s sorts after %s", lines[i].name, previous->name);
+			check(order < 0 && wb_idb_key_compare(previous->bytes, previous->length, lines[i].bytes, lines[i].length) == -1, what);
+		}
+
+		previous = &lines[i];
+	}
+
+	/* The keys a view of the frozen value gives are its sample lines. */
+	wb_idb_key_list_init(&keys);
+	err = eval_path_ascii(golden, "ta", 0, NULL, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U &&
+	      frozen_same(frozen_find(lines, line_count, "view-int16"), keys.items[0].key.data, keys.items[0].key.length),
+	      "the key of the frozen Int16Array");
+	err = eval_path_ascii(golden, "dv", 0, NULL, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U &&
+	      frozen_same(frozen_find(lines, line_count, "view-data"), keys.items[0].key.data, keys.items[0].key.length),
+	      "the key of the frozen DataView");
+	wb_idb_key_list_release(&keys);
 }
 
 /* Suite 7: key paths, multiEntry, injectable, and injected overlay checks. */
@@ -2526,15 +3312,20 @@ main(
 	struct wb_buffer golden;
 	const char *hex_path;
 	const char *flip_dump_path;
+	const char *keys_path;
 
-	/* Reads golden sample path and optional passing-flips output path. */
+	/* Reads the value sample path, the optional passing-flips output path and the key sample path. */
 	hex_path = argc > 1 ? argv[1] : "tests/data/browser-indexed-value-1.hex";
 	flip_dump_path = argc > 2 ? argv[2] : NULL;
+	keys_path = argc > 3 ? argv[3] : "tests/data/browser-indexed-key-1.hex";
 	(void)flip_dump_path;
+	(void)keys_path;
 	wb_buffer_init(&golden);
 
 #ifdef INDEXED_TEST_ALLOC_HOOK
 	test_value_sample(hex_path, &golden);
+	test_kinds_sample(hex_path);
+	test_item_sample(hex_path);
 	test_corrupted_and_fuzz(&golden, NULL);
 	test_depth_and_oom(&golden);
 #else
@@ -2542,6 +3333,9 @@ main(
 	test_key_roundtrip();
 	test_key_separator();
 	test_value_sample(hex_path, &golden);
+	test_kinds_sample(hex_path);
+	test_item_sample(hex_path);
+	test_frozen_keys(keys_path, &golden);
 	test_corrupted_and_fuzz(&golden, flip_dump_path);
 	test_key_paths();
 	test_depth_and_oom(&golden);
@@ -2853,6 +3647,33 @@ test_real_engine_values(
 		"    v.fl instanceof File && v.fl.name === 'f.txt' && v.fl.lastModified === 4321 && v.fl.size === 3 &&\n"
 		"    v.im instanceof ImageData && v.im.width === 1 && v.im.height === 1 && v.im.data[3] === 255;\n"
 		"};\n";
+	static const char kinds_check_js[] =
+		"window.__ok = false; window.__check = function (v) {\n"
+		"  var views = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array',\n"
+		"    'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
+		"  var sizes = [1, 1, 1, 2, 2, 4, 4, 2, 4, 8, 8, 8], i, w, buffer = v.views[0].buffer;\n"
+		"  if (buffer.byteLength !== 16 || v.views.length !== 13) return false;\n"
+		"  for (i = 0; i < 12; i++) {\n"
+		"    w = v.views[i];\n"
+		"    if (!(w instanceof window[views[i]]) || w.buffer !== buffer || w.byteOffset !== sizes[i] || w.length !== 1) return false;\n"
+		"  }\n"
+		"  w = v.views[12];\n"
+		"  if (!(w instanceof DataView) || w.buffer !== buffer || w.byteOffset !== 1 || w.byteLength !== 3) return false;\n"
+		"  var shapes = ['DOMRect', 'DOMRectReadOnly', 'DOMPoint', 'DOMPointReadOnly', 'DOMQuad', 'DOMMatrix', 'DOMMatrixReadOnly'];\n"
+		"  for (i = 0; i < 7; i++) if (Object.getPrototypeOf(v.geometries[i]) !== window[shapes[i]].prototype) return false;\n"
+		"  if (v.geometries[0].height !== 3 || v.geometries[6].f !== 5 || v.geometries[5].m44 !== 15) return false;\n"
+		"  var errors = ['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'];\n"
+		"  for (i = 0; i < 7; i++)\n"
+		"    if (Object.getPrototypeOf(v.errors[i]) !== window[errors[i]].prototype || v.errors[i].message !== 'm') return false;\n"
+		"  var n = v.numbers;\n"
+		"  if (!Object.is(n[0], -0) || !Number.isNaN(n[1]) || n[2] !== 128 || n[3] !== 127 || n[4] !== -1 ||\n"
+		"      !Object.is(n[5], 0) || n[6] !== Infinity) return false;\n"
+		"  var s = v.strings, codes = [31, 32, 126, 127, 255, 256];\n"
+		"  if (s[0] !== 'a'.repeat(128) || s[1] !== String.fromCharCode(0x3042).repeat(128) ||\n"
+		"      s[2] !== 'a' + String.fromCharCode(256)) return false;\n"
+		"  for (i = 0; i < 6; i++) if (s[3 + i] !== String.fromCharCode(codes[i])) return false;\n"
+		"  return v.flags[0].flags === 'dgimsuy' && v.flags[1].flags === 'v' && v.flags[0].source === 'x';\n"
+		"};\n";
 	struct bind_tape src_tape;
 	struct bind_tape dst_tape;
 	struct bind_remote_source from;
@@ -2937,7 +3758,7 @@ test_real_engine_values(
 
 	/* Delivers the frozen golden sample to JS and validates all 30 fields. */
 	wb_buffer_init(&golden);
-	check(load_hex_file(hex_path, &golden) == 0, "load golden sample in real engine");
+	check(load_hex_file(hex_path, NULL, &golden) == 0, "load golden sample in real engine");
 	check(run_script_ascii(page, golden_check_js) == 0, "install golden JS checker");
 	check(wb_idb_value_open(golden.data, golden.length, &opened) == 0, "open golden in real engine");
 	wb_idb_value_close(&opened);
@@ -2951,6 +3772,24 @@ test_real_engine_values(
 		(void)global_get(page, "__ok", &val_ok);
 		check(val_ok == VM_VALUE_TRUE, "golden sample JS equality check (all 30 fields)");
 	}
+	bind_tape_release(&dst_tape);
+	wb_buffer_release(&golden);
+
+	/* Delivers the second value sample: the real reader makes every view, geometry and error of it. */
+	wb_buffer_init(&golden);
+	check(load_hex_file(hex_path, "value-kinds", &golden) == 0, "load the second sample in real engine");
+	check(run_script_ascii(page, kinds_check_js) == 0, "install the second sample's checker");
+	err = value_bytes_to_tape(golden.data, golden.length, &dst_tape);
+	check(err == 0, "decode the second sample to tape");
+	if (err == 0) {
+		check(bind_remote_deliver(page->window, &dst_tape, "http://127.0.0.1", "*", &from) == 0,
+		      "deliver the second sample");
+		(void)page_checkpoint(page);
+		val_ok = VM_VALUE_FALSE;
+		(void)global_get(page, "__ok", &val_ok);
+		check(val_ok == VM_VALUE_TRUE, "second sample JS equality check");
+	}
+
 	bind_tape_release(&dst_tape);
 	wb_buffer_release(&golden);
 

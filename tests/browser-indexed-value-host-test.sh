@@ -28,6 +28,7 @@ fi
 mkdir -p "$out" || exit 1
 name=browser-indexed-value-host-test
 golden=$root/tests/data/browser-indexed-value-1.hex
+keys=$root/tests/data/browser-indexed-key-1.hex
 flips=$out/passing-flips.bin
 
 base_srcs="userland/desktop/libbrowser/storage/indexed-key.c \
@@ -48,7 +49,7 @@ base_srcs="userland/desktop/libbrowser/storage/indexed-key.c \
 }
 
 echo "== Part 1: standalone (ASan + UBSan)"
-timeout 180 "$out/standalone-asan" "$golden" "$flips" >"$out/standalone-asan.log" 2>&1
+timeout 180 "$out/standalone-asan" "$golden" "$flips" "$keys" >"$out/standalone-asan.log" 2>&1
 rc=$?
 cat "$out/standalone-asan.log"
 if [ "$rc" -ne 0 ] || [ "$(tail -n 1 "$out/standalone-asan.log")" != "PASS" ]; then
