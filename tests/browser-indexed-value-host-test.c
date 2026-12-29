@@ -3983,6 +3983,14 @@ static const struct key_row key_rows[] = {
 	{ "a File's size", "'F 'n #1 't x616263", "size", 0, WB_IDB_KEY_FOUND, "10c008000000000000", NULL },
 	{ "a File's time", "'F 'n #1 't x616263", "lastModified", 0, WB_IDB_KEY_FOUND, "10bff0000000000000", NULL },
 
+	/*
+	 * A string's units above 0x7e take two or three bytes: 0x7f is 80 00 and
+	 * 0xe9 is 80 6a from a one-byte string; 0x3042 is af c3 and 0x8000 is
+	 * c0 80 00 from a two-byte one.
+	 */
+	{ "a one-byte string's high bytes", "'s xe97f", "", 0, WB_IDB_KEY_FOUND, "30806a800000", NULL },
+	{ "a two-byte string's units", "'s u30428000", "", 0, WB_IDB_KEY_FOUND, "30afc3c0800000", NULL },
+
 	/* A Date of -0 is the date 0. */
 	{ "a Date of -0", "'D #-0", "", 0, WB_IDB_KEY_FOUND, "208000000000000000", NULL },
 
@@ -4217,6 +4225,30 @@ test_key_rows(void)
 			      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length, row->original), what);
 	}
 
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&buf);
+}
+
+/* multiEntry takes a key from each of several different objects, in key order. */
+static void
+test_distinct_elements(void)
+{
+	struct wb_buffer buf;
+	struct wb_idb_key_list keys;
+	int st;
+	int err;
+
+	/* [["b"], ["a"], ["b"]] gives ["a"] and ["b"]. */
+	wb_buffer_init(&buf);
+	wb_idb_key_list_init(&keys);
+	err = row_value(&buf, "'a #3 'a #1 's 'b 'a #1 's 'a 'a #1 's 'b");
+	check(err == 0, "several arrays for multiEntry");
+	st = -1;
+	err = eval_path_ascii(&buf, "", 1, NULL, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 2U &&
+	      row_bytes_are(keys.items[0].key.data, keys.items[0].key.length, "5030620000") &&
+	      row_bytes_are(keys.items[1].key.data, keys.items[1].key.length, "5030630000"),
+	      "multiEntry over different arrays keeps each key");
 	wb_idb_key_list_release(&keys);
 	wb_buffer_release(&buf);
 }
@@ -4525,6 +4557,7 @@ test_table(void)
 	test_reader_rows();
 	test_view_keys();
 	test_key_rows();
+	test_distinct_elements();
 	test_injected_minus_zero();
 	test_key_size_edge();
 	test_value_ceilings();
