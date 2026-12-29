@@ -716,6 +716,68 @@ test_lost_recovers(void)
 }
 
 /*
+ * A peripheral that leaves the bus in the middle of an amplifier's register
+ * read comes back with that amplifier still selected, unless its chip was
+ * reset too.  Either way the frames after the recovery are whole: the model
+ * of the SPI master refuses a transfer that goes on inside an old select.
+ */
+static void
+test_lost_in_frame(void)
+{
+	unsigned chip_reset;
+	unsigned frames;
+	unsigned waited;
+	unsigned gone;
+
+	for (chip_reset = 0; chip_reset < 2U; chip_reset++) {
+		up();
+
+		CHECK_EQ_INT(fake_audio_open(0), 0);
+		fragments(2);
+		fake_log_clear();
+
+		/* The worker's look at the playing amplifiers is cut short. */
+		pthread_mutex_lock(&world_mutex);
+		if (chip_reset != 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, CODEC_RELID, 0);
+			sdwmodel_peripheral_set_word(&manager, 0, CODEC_TRAN_CONFIG6, 0);
+		}
+		sim.vanish_in_frame = 1;
+		pthread_mutex_unlock(&world_mutex);
+		gone = 0;
+		for (waited = 0; waited < 10000U && gone == 0U; waited++) {
+			usleep(1000);
+			pthread_mutex_lock(&world_mutex);
+			gone = sim.vanish_in_frame == 0U;
+			pthread_mutex_unlock(&world_mutex);
+		}
+		CHECK(gone != 0U);
+
+		link_pending_set(1);
+		CHECK(wait_log("ace: recover done in", 10000));
+		link_pending_set(0);
+		CHECK(wait_running(5000));
+
+		/* The amplifiers are reached again. */
+		pthread_mutex_lock(&world_mutex);
+		frames = amp_spi.frame_count;
+		pthread_mutex_unlock(&world_mutex);
+		CHECK_EQ_INT(fake_pci_suspend(&pci), 0);
+		CHECK_EQ_INT(fake_pci_resume(&pci), 0);
+		settle_rebuild();
+		CHECK(wait_running(5000));
+		pthread_mutex_lock(&world_mutex);
+		CHECK(amp_spi.frame_count > frames);
+		CHECK_EQ_INT(amp_spi.selected, -1);
+		pthread_mutex_unlock(&world_mutex);
+
+		fake_audio_close(0);
+		check_idle_hw();
+		down();
+	}
+}
+
+/*
  * A peripheral that does not come back is looked for three times, then the
  * bus is reset once; when that fails too the controller is BROKEN, the node
  * stays and the stalled stream is kept moving.
@@ -1065,6 +1127,7 @@ main(void)
 	test_restart_then_rebuild();
 	test_broken_and_rebuilt();
 	test_lost_recovers();
+	test_lost_in_frame();
 	test_lost_gives_up();
 	test_rebuild_failure_recovers();
 	test_suspend_idle_speaker();
