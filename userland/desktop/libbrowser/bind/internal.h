@@ -772,6 +772,8 @@ struct bind_window {
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
+	/* Whether a policy of the document, one that only reports included, requires trusted values at the sinks. */
+	int trusted_required;
 	/* A number no other window of the process has, by which a form's navigation names the window that sends it. */
 	uint64_t number;
 	/*
@@ -1980,6 +1982,18 @@ enum bind_trusted_kind {
 int bind_trusted_value(vm_value value, int *kind, vm_value *string);
 /* The realm's code_like hook: 1 with the string of a TrustedScript, else 0. */
 int bind_trusted_code(struct vm_realm *realm, vm_value value, vm_value *string);
+/*
+ * One place that takes a trusted value: the kind it takes, the start of the exception's message, the name the default
+ * policy and a violation's sample tell, and whether null is the empty string.
+ */
+struct bind_trusted_sink {
+	int kind;
+	const char *prefix;
+	const char *name;
+	int null_empty;
+};
+/* Turns a sink's value into the string to use, by the rules of the document's window (0, VM_THROWN or an error number); leaves it when the window requires no trusted value.  The caller has pinned value. */
+int bind_trusted_apply(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 /* Puts trustedTypes on the window's global object (0 or ENOMEM). */
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */

@@ -8,9 +8,10 @@
 /*
  * Trusted Types: the values (TrustedHTML, TrustedScript and
  * TrustedScriptURL), the window's trustedTypes, the table of which element's
- * attributes and properties take which of them, and the natives of the script
- * group "trusted-types" (bind/surface-js/trusted-types.js), which holds the
- * policy factory and the policies.
+ * attributes and properties take which of them, the judgement of a value given
+ * to a sink, and the natives of the script group "trusted-types"
+ * (bind/surface-js/trusted-types.js), which holds the policy factory and the
+ * policies.
  *
  * A value is a platform object with a cell of its own that keeps its kind and
  * its string, so the engine can tell a value it made from an object that only
@@ -40,6 +41,13 @@ enum trusted_namespace {
 	TRUSTED_NAMESPACE_OTHER
 };
 
+/* Why a sink's value was given no string by the default policy, which the message of a refusal says. */
+enum trusted_refusal {
+	TRUSTED_NO_POLICY,
+	TRUSTED_NO_CALLBACK,
+	TRUSTED_CALLBACK_FAILED
+};
+
 /*
  * One attribute or property that takes a trusted value: the element's local
  * name and namespace, the member's name, whether it is a property, and the
@@ -64,6 +72,7 @@ struct trusted_value {
 	vm_value string;
 };
 
+static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 static int trusted_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int trusted_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int trusted_attribute_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -254,6 +263,171 @@ bind_trusted_code(
 	/* Succeeded: the code. */
 	*string = held;
 	return 1;
+}
+
+/*
+ * Turns the value given to a sink of a document into the string the sink uses.
+ * A document whose window requires no trusted value, or that has no window,
+ * takes any value as it is; else a value the engine made of the sink's kind
+ * gives its string, and anything else is judged.
+ */
+int
+bind_trusted_apply(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const struct bind_trusted_sink *sink,
+	vm_value *value)
+{
+	struct bind_window *window;
+	vm_value string;
+	int kind;
+	int given;
+	int status;
+
+	/* A document whose window requires nothing, or that has no window, takes any value. */
+	window = bind_document_window(document);
+	if (window == NULL || !window->trusted_required)
+		return 0;
+
+	/* A value the engine made of the sink's kind gives its string, whatever window made it. */
+	given = bind_trusted_value(*value, &kind, &string);
+	if (given && kind == sink->kind) {
+		*value = string;
+		return 0;
+	}
+
+	/* Any other value is a string the default policy may turn into one. */
+	status = trusted_judge(realm, document, sink, value);
+	return status;
+}
+
+/*
+ * Judges a value that is no trusted value of the sink's kind: its string goes
+ * to the window's default policy, and without a string from that, the
+ * document's policies are told of the violation and may refuse it.  Returns 0
+ * with *value the string to use, VM_THROWN or an error number.
+ */
+static int
+trusted_judge(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	const struct bind_trusted_sink *sink,
+	vm_value *value)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_units units;
+	struct wb_buffer requirement;
+	struct wb_buffer message;
+	enum trusted_refusal why;
+	const char *type;
+	vm_value arguments[3];
+	vm_value keeper;
+	vm_value text;
+	vm_value returned;
+	vm_value function;
+	size_t mark;
+	int is_string;
+	int allowed;
+	int status;
+
+	/* The values live across the scripts that run; a script may move the element away from the document. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &keeper);
+	vm_pin_local(realm->heap, &text);
+	vm_pin_local(realm->heap, &returned);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	arguments[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 3U);
+	keeper = vm_value_cell(&document->node.cell);
+	wb_units_init(&units);
+	wb_buffer_init(&requirement);
+	wb_buffer_init(&message);
+
+	/* The value's string, taken once. */
+	if (sink->null_empty && *value == VM_VALUE_NULL)
+		status = bind_units(realm, NULL, 0, &text);
+	else
+		status = bind_value_to_string(realm, *value, &text);
+	if (status != 0)
+		goto cleanup;
+
+	/* The conversion ran script, so the window is asked again. */
+	window = bind_document_window(document);
+	if (window == NULL || !window->trusted_required) {
+		*value = text;
+		goto cleanup;
+	}
+
+	/* The default policy, when it has a callback of the kind, gives the string. */
+	why = TRUSTED_NO_POLICY;
+	if (window->trusted_default != NULL) {
+		arguments[0] = vm_value_int32(sink->kind);
+		arguments[1] = text;
+		status = bind_string(realm, sink->name, &arguments[2]);
+		if (status != 0)
+			goto cleanup;
+		function = vm_value_cell(window->trusted_default);
+		status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+		if (status != 0)
+			goto cleanup;
+		is_string = vm_value_is_string(returned);
+		if (is_string) {
+			*value = returned;
+			goto cleanup;
+		}
+		why = TRUSTED_CALLBACK_FAILED;
+		if (returned == VM_VALUE_UNDEFINED)
+			why = TRUSTED_NO_CALLBACK;
+	}
+
+	/* What the document requires, which says why the default policy did not give it. */
+	type = trusted_kind_name(sink->kind);
+	if (why == TRUSTED_NO_POLICY)
+		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment.", type);
+	else if (why == TRUSTED_NO_CALLBACK)
+		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment and no 'default' policy for '%s' has been defined.", type, type);
+	else
+		status = wb_buffer_printf(&requirement, "This document requires '%s' assignment and the 'default' policy failed to execute.", type);
+	if (status != 0)
+		goto cleanup;
+
+	/* The policies are told of the violation and say whether it is refused; a frame the default policy removed refuses it. */
+	window = bind_document_window(document);
+	allowed = 0;
+	if (window != NULL) {
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(text), &units);
+		if (status != 0)
+			goto cleanup;
+		memset(&request, 0, sizeof(request));
+		request.kind = BIND_CSP_TRUSTED_SINK;
+		request.text = units.data;
+		request.text_length = units.length;
+		request.sink = sink->name;
+		request.requirement = wb_buffer_string(&requirement);
+		allowed = 1;
+		status = bind_csp_check(window, &request, &allowed, NULL);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* A report-only policy lets the string through. */
+	if (allowed) {
+		*value = text;
+		goto cleanup;
+	}
+
+	/* The refusal, as the sink words it. */
+	status = wb_buffer_printf(&message, "%s: %s", sink->prefix, wb_buffer_string(&requirement));
+	if (status == 0)
+		status = vm_throw_type_error(realm, wb_buffer_string(&message));
+
+cleanup:
+	wb_buffer_release(&message);
+	wb_buffer_release(&requirement);
+	wb_units_release(&units);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
