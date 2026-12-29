@@ -70,8 +70,7 @@
 /* The bytes of the three group counts. */
 #define I915_COMPUTE_GROUP_COUNT_BYTES		12U
 
-/* Shared local memory: the smallest a group takes (1 KiB, the encoding 1) and the largest (16 KiB, 5). */
-#define I915_COMPUTE_SLM_MIN_BYTES		1024U
+/* Shared local memory: the largest encoding (16 KiB, 5; minimum unit is I915_COMPUTE_SLM_MIN_BYTES). */
 #define I915_COMPUTE_SLM_MAX_SIZE		5U
 
 /* Scratch space: the smallest per-thread space and the largest encoding (1 KiB << 11 = 2 MiB). */

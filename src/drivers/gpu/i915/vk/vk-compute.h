@@ -24,6 +24,9 @@
 
 #include <stdint.h>
 
+/* The smallest shared local memory allocation a workgroup takes, in bytes (1 KiB). */
+#define I915_COMPUTE_SLM_MIN_BYTES	1024U
+
 struct i915_gfx_batch;
 struct i915_gfx_draw_state;
 struct i915_gfx_kernels;
