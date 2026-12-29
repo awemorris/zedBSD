@@ -517,11 +517,12 @@ make_conf_path(
 	(void)snprintf(path, capacity, "%s/.config/keiland/%s.conf", home, app);
 }
 
-/* Verifies that all seven pane keys exist with exact metadata and files.pane.places is absent. */
+/* Verifies that all eight pane keys exist in settings-keys.c with exact metadata. */
 static void
 test_settings_table(void)
 {
-	static const char *const keys[7] = {
+	static const char *const keys[8] = {
+		"files.pane.places",
 		"mailer.pane.folders",
 		"mailer.pane.messages",
 		"calendar.pane.calendars",
@@ -533,8 +534,8 @@ test_settings_table(void)
 	const struct kl_settings_key *row;
 	unsigned index;
 
-	/* Checks each of the seven pane keys in settings-keys.c. */
-	for (index = 0U; index < 7U; index++) {
+	/* Checks each of the eight pane keys in settings-keys.c. */
+	for (index = 0U; index < 8U; index++) {
 		row = kl_settings_key_find(keys[index]);
 		check("table-key-found", row != NULL);
 		if (row == NULL)
@@ -546,10 +547,6 @@ test_settings_table(void)
 		check("table-key-fallback", row->fallback == 0);
 		check("table-key-flags", row->flags == 0U);
 	}
-
-	/* Confirms files.pane.places is not registered yet in this stage. */
-	row = kl_settings_key_find("files.pane.places");
-	check("table-no-files-pane-yet", row == NULL);
 }
 
 /* Checks saving, loading, resetting removes the key line, and unrelated lines remain intact. */
