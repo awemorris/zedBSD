@@ -675,6 +675,7 @@ static int fat_engine_stat_location_casefold(struct fat_mount_state *filesystem,
 	uint16_t *offset, uint32_t *first_cluster, uint8_t *attributes);
 static const char *fat_path(struct inode *inode);
 static int fat_alloc_inode(struct mount *mountp, struct inode **result);
+static int fat_inodes_reclaim(struct mount *mountp, int error);
 static int join_path(const char *parent, const struct componentname *name,
 	char output[FAT_PATH_MAX]);
 static int fat_creation_collision(struct fat_mount_state *state,
@@ -9426,6 +9427,43 @@ fat_alloc_inode(
 	return ENFILE;
 }
 
+/*
+ * Frees the inode slots that only the name cache holds, after a call failed
+ * with ENFILE, and tells whether the call is worth asking again.  The caller
+ * holds none of the driver's locks: an inode let go of here may be reclaimed,
+ * which takes its mount's lock.
+ */
+static int
+fat_inodes_reclaim(
+	struct mount *mountp,
+	int error)
+{
+	struct mount *owner;
+	unsigned long irq;
+	unsigned i;
+
+	/* Only a full table of slots is helped by this. */
+	if (error != ENFILE)
+		return 0;
+
+	/* This volume's names go first, then those of the others, since all share the slots. */
+	namecache_purge_mount(mountp);
+	for (i = 0; i < FAT_MOUNT_MAX; i++) {
+		owner = NULL;
+		irq = spin_lock_irqsave(&fat_pool_lock);
+		if (fat_mounts[i].used)
+			owner = fat_mounts[i].owner;
+		spin_unlock_irqrestore(&fat_pool_lock, irq);
+
+		/* The cache only compares the mount, so one unmounted meanwhile does no harm. */
+		if (owner != NULL && owner != mountp)
+			namecache_purge_mount(owner);
+	}
+
+	/* The call is to be asked again. */
+	return 1;
+}
+
 /* Gives an inode slot back, closing whatever it still held open. */
 static void
 fat_free_inode(
@@ -10217,12 +10255,23 @@ fat_lookup(
 {
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_lookup_unlocked(directory, name, result);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_lookup_unlocked(directory, name, result);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11258,6 +11307,10 @@ fat_readdir_unlocked(
 
 	/* Every entry reported carries the inode it names. */
 	error = fat_stat_path(file->f_inode->i_mount, child_path, &child);
+
+	/* A full table of inodes is told as it is, so the caller can free slots and ask again. */
+	if (error == ENFILE)
+		return error;
 	if (error != 0)
 		return EIO;
 
@@ -11286,12 +11339,23 @@ fat_readdir(
 {
 	struct fat_mount_state *state = fat_mount_state(file->f_inode->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_readdir_unlocked(file, entry, eof);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(file->f_inode->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_readdir_unlocked(file, entry, eof);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11511,12 +11575,23 @@ fat_lookup_casefold(
 {
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_lookup_casefold_unlocked(directory, name, result);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_lookup_casefold_unlocked(directory, name, result);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -11733,6 +11808,7 @@ fat_create(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *created = NULL;
 	int error;
+	int again;
 
 	/* A call with nowhere to report the inode it makes. */
 	if (result == NULL)
@@ -11743,6 +11819,17 @@ fat_create(
 	mutex_lock(&state->lock);
 	error = fat_create_unlocked(directory, name, request, &created);
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_create_unlocked(directory, name, request, &created);
+
+		mutex_unlock(&state->lock);
+	}
+
 	if (error != 0) {
 		/* Gives the inode back when the creation could not finish. */
 		if (created != NULL)
@@ -11985,6 +12072,7 @@ fat_mkdir(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *created = NULL;
 	int error;
+	int again;
 
 	/* A call with nowhere to report the inode it makes. */
 	if (result == NULL)
@@ -11995,6 +12083,17 @@ fat_mkdir(
 	mutex_lock(&state->lock);
 	error = fat_mkdir_unlocked(directory, name, request, &created);
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_mkdir_unlocked(directory, name, request, &created);
+
+		mutex_unlock(&state->lock);
+	}
+
 	if (error != 0) {
 		/* Gives the inode back when the creation could not finish. */
 		if (created != NULL)
@@ -12078,12 +12177,23 @@ fat_unlink(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_remove_inode_unlocked(directory, name, 0, &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_remove_inode_unlocked(directory, name, 0, &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
@@ -12106,12 +12216,23 @@ fat_rmdir(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
 	error = fat_remove_inode_unlocked(directory, name, 1, &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_remove_inode_unlocked(directory, name, 1, &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
@@ -12509,6 +12630,7 @@ fat_rename(
 	struct fat_mount_state *state = fat_mount_state(old_directory->i_mount);
 	struct inode *orphaned = NULL;
 	int error;
+	int again;
 
 	mutex_lock(&state->lock);
 
@@ -12521,6 +12643,21 @@ fat_rename(
 				    &orphaned);
 
 	mutex_unlock(&state->lock);
+
+	/* A full table of inodes is asked once more, after the name cache lets go of them. */
+	again = fat_inodes_reclaim(old_directory->i_mount, error);
+	if (again != 0) {
+		mutex_lock(&state->lock);
+
+		error = fat_rename_unlocked(old_directory,
+					    old_name,
+					    new_directory,
+					    new_name,
+					    flags,
+					    &orphaned);
+
+		mutex_unlock(&state->lock);
+	}
 
 	/* An inode whose chain outlived its name is freed here. */
 	if (orphaned != NULL)
