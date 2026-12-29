@@ -44,7 +44,7 @@ for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
-ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/ed/file.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/ed/file.c $ROOT/userland/base/ed/global.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
 # The ed whose calls in main.c and file.c are the test's (see text-regex-tools-host-ed.c).
 STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
@@ -53,7 +53,7 @@ STAND_IN="$STAND_IN -Ded_buffer_insert=ed_test_buffer_insert"
 $CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
 $CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ROOT/userland/base/ed/file.c" -o "$WORK/ed-file.o" || exit 2
 $CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
-ED_TEST_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+ED_TEST_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/ed/global.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-file.o" "$WORK/ed-stand-in.o" $ED_TEST_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 # AWK_DIR names another directory with awk's .c files, as the mutation check of awk does.
@@ -593,6 +593,75 @@ check ed-c-e-fail-then-w '?
 bar
 baz' "$(printf '1d\ne ec_no_such_file\ne ec_no_such_file\nw ec_after_e_fail\nQ\n' | run ed -s ea; cat ec_after_e_fail)"
 
+# Global and interactive global commands (g, v, G, V), command lists, undo, and scale.
+check ed-d-g-reverse 'baz
+bar
+foo' "$(printf 'g/^/m0\n,p\nQ\n' | run ed -s ea)"
+printf 'x1\ny1\nx2\nx3\ny2\n' >ed1
+check ed-d-g-del 'y1
+y2' "$(printf 'g/x/d\n,p\nQ\n' | run ed -s ed1)"
+check ed-d-g-del-pair 'y2' "$(printf 'g/x/.,+1d\n,p\nQ\n' | run ed -s ed1)"
+check ed-d-g-append 'foo
+X
+Y
+bar
+baz' "$(printf 'g/foo/a\\\nX\\\nY\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-insert 'X
+foo
+bar
+baz' "$(printf 'g/foo/i\\\nX\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-change 'X
+bar
+baz' "$(printf 'g/foo/c\\\nX\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-undo 'foo
+bar
+baz' "$(printf 'g/^/m0\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-err-undo '?
+foo
+bar
+baz' "$(printf 'g/o/s/o/X/\\\n99p\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-d-v 'foo' "$(printf 'v/ba/p\nQ\n' | run ed -s ea)"
+check ed-d-G-exact 'bar
+baz
+foo
+bAr
+bAz' "$(printf 'G/ba/\ns/a/A/\n&\n,p\nQ\n' | run ed -s ea)"
+check ed-d-G-skip 'bar
+baz
+foo
+bar
+bAz' "$(printf 'G/ba/\n\ns/a/A/\n,p\nQ\n' | run ed -s ea)"
+check ed-d-V 'foo
+FOO
+bar
+baz' "$(printf 'V/ba/\ns/foo/FOO/\n,p\nQ\n' | run ed -s ea)"
+check ed-d-neg-nest '?
+?' "$(printf 'g/o/g/a/p\ng/o/!echo hi\nQ\n' | run ed -s ea)"
+check ed-d-neg-G-a 'bar
+?' "$(printf 'G/ba/\na\nQ\n' | run ed -s ea)"
+seq 1 10000 >ed_10k
+check ed-d-scale-10k '10000
+1' "$(timeout 5 "$BIN/ed" -s ed_10k <<'EOF'
+g/^/m0
+1p
+$p
+Q
+EOF
+)"
+yes 'x' | head -n 100000 | awk '{print (NR % 2 == 0) ? "x" : "a"}' >ed_100k
+check ed-d-scale-100k-del '50000' "$(timeout 5 "$BIN/ed" -s ed_100k <<'EOF'
+g/x/d
+$=
+Q
+EOF
+)"
+check ed-d-scale-100k-sub 'b' "$(timeout 5 "$BIN/ed" -s ed_100k <<'EOF'
+,s/a/b/g
+1p
+Q
+EOF
+)"
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 
@@ -851,6 +920,7 @@ check_ed_nul() {
 	check "$tag-ed-nul-global-v" "$(printf 'no\000hit\n' | hex)" "$(printf 'v/foo/p\nQ\n' | run ed -s ed-nul-lines | hex)"
 	check "$tag-ed-nul-global-s" "$(printf 'bar\000Z\nno\000hit\na\000\000Z\n' | hex)" "$(printf 'g/foo/s/foo/Z/\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
 	check "$tag-ed-nul-global-d" "$(printf 'no\000hit\n' | hex)" "$(printf 'g/foo/d\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-G" "$(printf 'bar\000foo\na\000\000foo\nbar\000Z\nno\000hit\na\000\000Z\n' | hex)" "$(printf 'G/foo/\ns/foo/Z/\n&\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
 
 	# Random files with NULs, long lines, and with/without trailing newline.
 	check "$tag-ed-nul-random-roundtrip" ok "$(/usr/bin/python3 - "$BIN/ed" <<'PY'

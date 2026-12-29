@@ -31,14 +31,21 @@
 static void usage(void);
 static int editor_loop(struct ed_editor *editor, struct ed_input *input);
 static int parse_suffix(const char *cursor, char *suffix);
-static int execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
 static void editor_report_error(struct ed_editor *editor);
 static int read_input_lines(struct ed_editor *editor, struct ed_input *input, size_t after_line);
 static int print_line_escaped(const char *text, size_t length);
 static int print_line_number(const struct ed_editor *editor, const struct ed_range *range);
 static int join_lines(struct ed_editor *editor, size_t first, size_t last);
-static int global_print(struct ed_editor *editor, const char *command);
-static int global_command(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert);
+
+/*
+ * Reports whether an interactive interrupt signal is pending.
+ */
+int
+ed_interrupted(
+	void)
+{
+	return 0;
+}
 
 /*
  * Records an error message on editor and returns -1.
@@ -114,6 +121,10 @@ ed_editor_snapshot(
 	struct ed_editor *editor)
 {
 	struct ed_buffer snapshot;
+
+	/* Inside a global command, one outer snapshot covers the whole operation. */
+	if (editor->in_global != 0)
+		return 0;
 
 	ed_buffer_init(&snapshot);
 
@@ -315,7 +326,7 @@ editor_loop(
 			line[--length] = '\0';
 
 		/* Executes the command and reports any failure. */
-		if (execute_command(editor, input, line, &quit) != 0) {
+		if (ed_execute_command(editor, input, line, &quit) != 0) {
 			if (editor->last_error[0] == '\0')
 				(void)ed_editor_fail(editor, strerror(errno));
 			editor_report_error(editor);
@@ -360,9 +371,11 @@ parse_suffix(
 	return 0;
 }
 
-/* Executes one parsed command line. */
-static int
-execute_command(
+/*
+ * Parses and executes one command line against editor.
+ */
+int
+ed_execute_command(
 	struct ed_editor *editor,
 	struct ed_input *input,
 	char *line,
@@ -413,6 +426,16 @@ execute_command(
 
 	/* Takes the command letter. */
 	command = *cursor++;
+
+	/* Enforces nesting restrictions for g/v and G/V subcommands. */
+	if (editor->in_global == 1 && strchr("gGvV!", command) != NULL) {
+		errno = EINVAL;
+		return ed_editor_fail(editor, "command not allowed in global");
+	}
+	if (editor->in_global == 2 && strchr("aicgGvV", command) != NULL) {
+		errno = EINVAL;
+		return ed_editor_fail(editor, "command not allowed in interactive global");
+	}
 
 	/* Resets the modified-warning latch for any command other than e or q. */
 	if (command != 'e' && command != 'q')
@@ -627,19 +650,21 @@ execute_command(
 		return 0;
 	case 's':
 		result = ed_substitute_range(editor, input, range, cursor, 1);
-		if (result == 0) {
+		if (result < 0)
+			return -1;
+		if (result == 0 && editor->in_global == 0) {
 			errno = EINVAL;
 			return ed_editor_fail(editor, "no match");
 		}
-		if (result < 0)
-			return -1;
 		return 0;
 	case 'g':
-		result = global_command(editor, input, range, cursor, 0);
-		return result;
+		return ed_global_command(editor, input, range, cursor, 0, quit);
 	case 'v':
-		result = global_command(editor, input, range, cursor, 1);
-		return result;
+		return ed_global_command(editor, input, range, cursor, 1, quit);
+	case 'G':
+		return ed_global_interactive(editor, input, range, cursor, 0, quit);
+	case 'V':
+		return ed_global_interactive(editor, input, range, cursor, 1, quit);
 	case 'u':
 		if (parse_suffix(cursor, &suffix) != 0)
 			return ed_editor_fail(editor, "invalid suffix");
@@ -1077,180 +1102,4 @@ join_lines(
 
 	/* Succeeded: lines joined into line first. */
 	return 0;
-}
-
-/* Executes a print/number/escape subcommand inside g/v for the current line. */
-static int
-global_print(
-	struct ed_editor *editor,
-	const char *command)
-{
-	struct ed_range range;
-	const char *cursor;
-	char subcmd;
-
-	/* Parses any optional leading address range on the subcommand. */
-	cursor = command;
-	if (ed_parse_range(editor, &cursor, &range) != 0)
-		return -1;
-
-	/* Defaults an empty subcommand to p and rejects trailing garbage. */
-	subcmd = *cursor == '\0' ? 'p' : *cursor++;
-	while (*cursor == ' ' || *cursor == '\t')
-		cursor++;
-	if (*cursor != '\0') {
-		errno = EINVAL;
-		return ed_editor_fail(editor, "invalid command");
-	}
-
-	/* Dispatches p, n, l, or = on the resolved range. */
-	if (subcmd == 'p' || subcmd == 'n' || subcmd == 'l')
-		return ed_print_lines(editor, range.first, range.last, subcmd);
-	if (subcmd == '=')
-		return print_line_number(editor, &range);
-
-	/* Reports an unsupported subcommand inside g/v. */
-	errno = EINVAL;
-	return ed_editor_fail(editor, "invalid command");
-}
-
-/* Marks matching 1-based lines in range and runs the subcommand on each one. */
-static int
-global_command(
-	struct ed_editor *editor,
-	struct ed_input *input,
-	struct ed_range range,
-	const char *command,
-	int invert)
-{
-	char delimiter;
-	char *pattern;
-	size_t *selected;
-	size_t start;
-	size_t end;
-	size_t count;
-	size_t index;
-	size_t line_no;
-	int matched;
-	int status;
-	regmatch_t match;
-	struct ed_range subrange;
-
-	delimiter = *command++;
-	count = 0;
-
-	/* Rejects an empty, backslash, or newline delimiter. */
-	if (delimiter == '\0' || delimiter == '\\' || delimiter == '\n') {
-		errno = EINVAL;
-		return ed_editor_fail(editor, "invalid delimiter");
-	}
-
-	/* Extracts and compiles the pattern used to mark matching lines. */
-	pattern = ed_delimited_copy(&command, delimiter, 1, 0);
-	if (pattern == NULL) {
-		errno = EINVAL;
-		return ed_editor_fail(editor, "invalid pattern");
-	}
-	status = ed_compile_pattern(editor, pattern);
-	free(pattern);
-	if (status != 0)
-		return -1;
-
-	/* Returns immediately when the buffer is empty. */
-	if (editor->buffer.count == 0)
-		return 0;
-
-	/* Selects the addressed range, or the entire buffer when unaddressed. */
-	if (range.addressed) {
-		if (range.first == 0 ||
-		    range.first > range.last ||
-		    range.last > editor->buffer.count) {
-			errno = EINVAL;
-			return ed_editor_fail(editor, "invalid address");
-		}
-		start = range.first;
-		end = range.last;
-	} else {
-		start = 1;
-		end = editor->buffer.count;
-	}
-
-	/* Allocates the list of marked 1-based line numbers before running any subcommand. */
-	selected = calloc(end - start + 1, sizeof(*selected));
-	if (selected == NULL)
-		return ed_editor_fail(editor, "out of memory");
-
-	/* Marks every matching (or non-matching for v) line in the range. */
-	for (line_no = start; line_no <= end; line_no++) {
-		match.rm_so = 0;
-		match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
-		status = regexec(&editor->pattern,
-				 editor->buffer.lines[line_no - 1].text,
-				 1,
-				 &match,
-				 REG_STARTEND);
-		matched = 0;
-		if (status == 0)
-			matched = 1;
-		if (matched != invert)
-			selected[count++] = line_no;
-	}
-
-	/* Dispatches s, d, or addressed p/n/l/=/empty over the marked lines. */
-	if (*command == 's') {
-		status = ed_editor_snapshot(editor);
-		if (status != 0)
-			goto fail;
-
-		/* Runs the substitution on each marked line, skipping non-matches. */
-		for (index = 0; index < count; index++) {
-			editor->buffer.current = selected[index];
-			subrange.first = selected[index];
-			subrange.last = selected[index];
-			subrange.addressed = 1;
-			subrange.count = 1;
-
-			status = ed_substitute_range(editor, input, subrange,
-						     command + 1, 0);
-			if (status < 0)
-				goto fail;
-		}
-	} else if (strcmp(command, "d") == 0) {
-		status = ed_editor_snapshot(editor);
-		if (status != 0)
-			goto fail;
-
-		/* Deletes marked lines from bottom to top so line numbers stay valid. */
-		index = count;
-		while (index != 0) {
-			index--;
-			status = ed_buffer_delete(&editor->buffer,
-						  selected[index],
-						  selected[index]);
-			if (status != 0)
-				goto fail;
-		}
-
-		/* A command that matched no line leaves earlier changes unsaved. */
-		if (count != 0)
-			editor->modified = 1;
-	} else {
-		/* Runs p, n, l, =, or empty (with optional address) on each marked line. */
-		for (index = 0; index < count; index++) {
-			editor->buffer.current = selected[index];
-			if (global_print(editor, command) != 0)
-				goto fail;
-		}
-	}
-
-	free(selected);
-
-	/* Succeeded: all marked lines were processed. */
-	return 0;
-
-fail:
-	free(selected);
-
-	/* Reports a failed global command. */
-	return -1;
 }

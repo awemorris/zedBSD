@@ -92,6 +92,7 @@ struct ed_editor {
 	int have_replacement;
 	char *last_shell;
 	char warned_cmd;
+	int in_global;
 	unsigned long marks[26];
 	unsigned long undo_marks[26];
 	char last_error[256];
@@ -123,6 +124,10 @@ int ed_edit_file(struct ed_editor *editor, const char *path, int is_startup);
 int ed_read_file_at(struct ed_editor *editor, const char *path, size_t after_line);
 int ed_write_file(struct ed_editor *editor, const char *path, size_t first, size_t last);
 int ed_shell_command(struct ed_editor *editor, const char *raw);
+int ed_execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
+int ed_global_command(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert, int *quit);
+int ed_global_interactive(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert, int *quit);
+int ed_interrupted(void);
 
 long ed_input_line(struct ed_input *input, char **line, size_t *capacity);
 int ed_editor_fail(struct ed_editor *editor, const char *message);
