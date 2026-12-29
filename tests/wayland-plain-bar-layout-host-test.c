@@ -42,6 +42,7 @@ static void case_layout_narrow(void);
 static void case_layout_ime_battery(void);
 static void case_layout_no_status(void);
 static void case_layout_bridge(void);
+static void case_layout_online(void);
 static void case_hit(void);
 static void case_route(void);
 static void case_pick(void);
@@ -60,6 +61,7 @@ main(void)
 	case_layout_ime_battery();
 	case_layout_no_status();
 	case_layout_bridge();
+	case_layout_online();
 	case_hit();
 	case_route();
 	case_pick();
@@ -494,6 +496,34 @@ case_layout_bridge(void)
 }
 
 /*
+ * L9: adding the Cloud Storage slot widens the status pill by one slot and
+ * places online_x just before bluetooth_x while keeping every slot after it
+ * aligned identically to the right edge.
+ */
+static void
+case_layout_online(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout without_online;
+	struct kwl_plain_bar_layout with_online;
+
+	make_inputs(&in, 1280, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 3U);
+	kwl_plain_bar_layout(&in, &without_online);
+	in.online = 1U;
+	kwl_plain_bar_layout(&in, &with_online);
+
+	check_int(with_online.status_width, without_online.status_width + KWL_PLAIN_SLOT, "L9 online adds one slot");
+	check_int(with_online.status_x, without_online.status_x - KWL_PLAIN_SLOT, "L9 status_x shifts left by one slot");
+	check_int(with_online.ime_x, without_online.ime_x - KWL_PLAIN_SLOT, "L9 ime_x shifts left by one slot");
+	check_int(with_online.media_x, without_online.media_x - KWL_PLAIN_SLOT, "L9 media_x shifts left by one slot");
+	check_int(with_online.online_x, without_online.media_x, "L9 online_x sits before bluetooth_x");
+	check_int(with_online.bluetooth_x, without_online.bluetooth_x, "L9 bluetooth_x unchanged");
+	check_int(with_online.signal_x, without_online.signal_x, "L9 signal_x unchanged");
+	check_int(with_online.volume_x, without_online.volume_x, "L9 volume_x unchanged");
+	check_int(with_online.battery_x, without_online.battery_x, "L9 battery_x unchanged");
+}
+
+/*
  * H1: hits.  Each point is checked against the layouts worked out above.
  *
  * L1: the launcher is [0, 46), the clock's pill [1140, 1272), the status
@@ -811,6 +841,7 @@ case_random(void)
 		    (unsigned)(next_random() & 1U),
 		    (unsigned)(next_random() & 1U),
 		    (unsigned)(next_random() % 65U));
+		in.online = (unsigned)((next_random() >> 10) & 1U);
 		kwl_plain_bar_layout(&in, &layout);
 
 		/* A part shown stays on the output. */

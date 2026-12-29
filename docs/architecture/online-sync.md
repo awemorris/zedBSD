@@ -522,6 +522,17 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   and `ol_queue_run` while still collecting `incoming/` via `TAKE` and
   running user `urgent`/`command` calls.  `outcome->apart != 0` surfaces
   the op's error word without altering `phase`, polling intervals or `round`.
+- **Compositor supervision and status (`online-daemons.c`, `online-bar.c`,
+  `online-zedbsd.c`)**: inside an unlocked/active user session, the compositor
+  watches account lists from `accountd` and manages `mailsync`,
+  `calendarsync`, and `cloudsync` lifecycles (restarting after idle exit `0`
+  or lock contention `75` in 60 seconds, backing off crash loops from 2
+  seconds to 10 minutes after four failures in 60 seconds, and avoiding tight
+  respawns for missing executables). When at least one readable Storage
+  account and an executable `cloudsync` exist and the session is unlocked, the
+  compositor lazily opens `kl_backend_online_status_open`, displays the Cloud
+  Storage icon with 2-second start / 1-second linger busy hysteresis, and
+  exposes a 1-line status row and pause switch in the status panel.
 
 ## Leaving an account
 
@@ -594,6 +605,12 @@ loopback servers and `tests/accountd-fake.c`:
   and 10,000-page bounds, `extra` atomic commits, `OL_MARK_GONE` 6-hour
   throttling, `SWEEP` and `'X'` preservation, overlap retries, and `ol_key`
   encoding under ASan+UBSan.
+- `tests/wayland-online-status-host-test.sh` and
+  `tests/wayland-online-daemons-host-test.sh` and
+  `tests/wayland-online-bar-host-test.sh` verify the backend `ol_watch` wrapper
+  (under ASan+UBSan and TSan), compositor daemon supervision/backoff/missing
+  binary handling, and Cloud Storage bar icon, hysteresis, pause rollback, and
+  status-panel row rendering.
 - `tests/online-queue-host-test.sh` verifies CORE-only linking (no TLS or
   OpenSSL dependencies), all transition/crash rows (`T`, `S`, `R`, `O`, `U`,
   `A`, `W`, `J`, `C`), `OL_HOW_JOINS`, `apart` isolation, 2,000 randomized
