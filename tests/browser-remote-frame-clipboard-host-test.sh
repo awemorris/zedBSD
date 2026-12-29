@@ -75,8 +75,13 @@ line2</textarea>
 <p id=doc style="position:absolute;left:10px;top:185px;width:240px;height:20px;margin:0">frame document text</p>
 <button id=rd style="position:absolute;left:10px;top:210px;width:100px;height:20px">read</button>
 <input id=pbox value="keep" style="position:absolute;left:120px;top:210px;width:130px;height:20px;padding:0;border:0">
+<button id=sw_a style="position:absolute;left:255px;top:10px;width:40px;height:30px">A</button>
+<button id=sw_b style="position:absolute;left:255px;top:10px;width:40px;height:30px;display:none">B</button>
 <script>
 var blockKeys = false;
+var swapArmed = false;
+var clickA = 0;
+var clickB = 0;
 addEventListener('keydown', function (e) {
 	if (e.key === 'F2') {
 		e.preventDefault();
@@ -86,7 +91,9 @@ addEventListener('keydown', function (e) {
 			' ce_text=' + JSON.stringify(ce.textContent) +
 			' ce_html=' + JSON.stringify(ce.innerHTML) +
 			' ro=' + JSON.stringify(ro.value) +
-			' pbox=' + JSON.stringify(pbox.value));
+			' pbox=' + JSON.stringify(pbox.value) +
+			' sw_a=' + clickA +
+			' sw_b=' + clickB);
 		return;
 	}
 	if (e.key === 'F3') {
@@ -115,6 +122,26 @@ addEventListener('keydown', function (e) {
 		console.log('F BLOCK=' + (blockKeys ? '1' : '0'));
 		return;
 	}
+	if (e.key === 'F7') {
+		e.preventDefault();
+		swapArmed = true;
+		clickA = 0;
+		clickB = 0;
+		sw_a.style.display = 'block';
+		sw_b.style.display = 'none';
+		console.log('F SWAP_ARMED');
+		return;
+	}
+	if (e.key === 'F8') {
+		e.preventDefault();
+		swapArmed = false;
+		clickA = 0;
+		clickB = 0;
+		sw_a.style.display = 'block';
+		sw_b.style.display = 'none';
+		console.log('F SWAP_RESET');
+		return;
+	}
 	if (blockKeys && (e.ctrlKey || e.key === 'Copy' || e.key === 'Cut' || e.key === 'Paste' || e.key === 'Insert' || e.key === 'Delete')) {
 		e.preventDefault();
 	}
@@ -122,6 +149,26 @@ addEventListener('keydown', function (e) {
 pbox.addEventListener('paste', function (e) {
 	console.log('F PASTE_PREVENT plain=' + JSON.stringify(e.clipboardData.getData('text/plain')));
 	e.preventDefault();
+});
+inp.addEventListener('input', function () {
+	if (inp.value === '!')
+		console.log('F GOT_BANG');
+	if (inp.value === 'ONE!')
+		console.log('F GOT_ONE_BANG');
+});
+inp.addEventListener('paste', function () {
+	if (swapArmed) {
+		swapArmed = false;
+		sw_a.style.display = 'none';
+		sw_b.style.display = 'block';
+		console.log('F SWAPPED');
+	}
+});
+sw_a.addEventListener('click', function () {
+	clickA++;
+});
+sw_b.addEventListener('click', function () {
+	clickB++;
 });
 rd.addEventListener('click', function () {
 	if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
@@ -212,6 +259,10 @@ addEventListener('keydown', function (e) {
 		console.log('T STATE topinp=' + JSON.stringify(topinp.value) + ' sel=' + JSON.stringify(s));
 	}
 }, true);
+topinp.addEventListener('input', function () {
+	if (topinp.value === '!')
+		console.log('T GOT_BANG');
+});
 console.log('T READY');
 </script>
 """ % (url(frame_port, 'frame.html'),

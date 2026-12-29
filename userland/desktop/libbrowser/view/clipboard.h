@@ -171,7 +171,7 @@ int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *vi
 void view_clipboard_forget(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 int view_clipboard_read(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, struct bind_window *window, int all, uint64_t *id);
 int view_clipboard_read_state(struct view_clipboard *clipboard, struct page *page);
-int view_clipboard_frame_read(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t frame, uint64_t serial, int wanted);
+int view_clipboard_frame_read(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t frame, uint64_t serial, int wanted, int64_t due_us);
 int view_clipboard_hold(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct view_held *input, int *held);
 int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct bind_clipboard_data *data);
 int view_clipboard_timeout(const struct view_clipboard *clipboard);

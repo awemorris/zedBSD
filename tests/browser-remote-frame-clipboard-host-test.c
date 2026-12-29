@@ -114,6 +114,8 @@ static void test_paste_timeout(void);
 static void test_paste_lifecycle(void);
 static void test_prevent_and_api(void);
 static void test_main_page(void);
+static int create_test_view(const char *url, void *stack_base, int with_clipboard);
+static void test_close_after_copy(const char *url, void *stack_base);
 
 int
 main(
@@ -187,8 +189,12 @@ main(
 	test_prevent_and_api();
 	test_main_page();
 
-	/* Releases the view and reports summary. */
+	/* Releases the main test view before running teardown-race and no-callback view checks. */
 	browser_view_destroy(view);
+	view = NULL;
+	test_close_after_copy(argv[1], stack_base);
+
+	/* Reports summary. */
 	printf("browser-remote-frame-clipboard-host-test: %s (%u of %u failed)\n",
 	       failures == 0 ? "PASS" : "FAIL",
 	       failures,
@@ -906,7 +912,7 @@ test_paste_immediate(void)
 	check("s4-prevent-paste-value-kept", strstr(console_log + mark, "pbox=\"keep\"") != NULL);
 }
 
-/* Suite 5: Deferred-answer paste preserves order of subsequent keys, Enter, and mouse presses. */
+/* Suite 5: Deferred-answer paste preserves order of subsequent keys, Enter, mouse presses, and drops presses whose target changed. */
 static void
 test_paste_deferred(void)
 {
@@ -914,6 +920,7 @@ test_paste_deferred(void)
 	uint64_t session;
 	unsigned reads_before;
 	int got_read;
+	int arrived;
 
 	/* Deferred mode: paste waits until mock_answer_pending is invoked. */
 	mock.mode = MOCK_READ_DEFERRED;
@@ -977,20 +984,136 @@ test_paste_deferred(void)
 	probe_frame(&mark);
 	check("s5-deferred-ime-order", strstr(console_log + mark, "inp=\"CLIPIME\"") != NULL);
 
+	/* Held mouse click on an element replaced before drain is dropped along with its release and trailing key. */
+	clear_frame();
+	mock_offer_clear();
+	mock_offer_add("text/plain", "PASTE");
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-click-swap-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-swap-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-click-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-changed-dropped",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL);
+	check("s5-held-click-astray-key-dropped",
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* Held touch tap on an element replaced before drain is also dropped along with its trailing key. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-tap-swap-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-tap-swap-read", got_read);
+	(void)browser_view_touch_tap(view, 1U, 295.0f, 95.0f, 0, 0U);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-tap-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-tap-changed-dropped",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* Held mouse click on an element that stays in place still runs when drained. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F8", "F8", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_RESET", WAIT_MS);
+	check("s5-held-click-same-reset", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-same-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	pump(150.0);
+	mock_answer_pending(0);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-same-ran",
+	      strstr(console_log + mark, "sw_a=1") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* A subsequent held click on an unchanged element clears astray so keys after it run. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-click-recover-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-recover-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	click_no_pump(40.0f, 115.0f);
+	send_key_no_pump("w", "KeyW", "w", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-click-recover-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-recover-state",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL &&
+	      strstr(console_log + mark, "inp2=\"w\"") != NULL);
+
 	/* Restores immediate mode for subsequent suites. */
 	mock.mode = MOCK_READ_IMMEDIATE;
 }
 
-/* Suite 6: Silent program causes timeout cancellation and flushes held keys afterward. */
+/* Suite 6: Silent program causes timeout cancellation, shares the deadline across held pastes, and drops repeats until a fresh press. */
 static void
 test_paste_timeout(void)
 {
 	size_t mark;
 	double started;
+	double main_started;
+	double main_elapsed;
+	double frame_started;
+	double frame_elapsed;
+	double shared_started;
+	double shared_elapsed;
 	unsigned reads_before;
 	unsigned cancels_before;
+	int index;
 	int got_read;
 	int got_cancel;
+	int main_got;
+	int frame_got;
+	int shared_got;
 
 	/* Configures silent mode where reads are never answered. */
 	mock.mode = MOCK_READ_SILENT;
@@ -1012,6 +1135,91 @@ test_paste_timeout(void)
 	pump(REST_MS);
 	probe_frame(&mark);
 	check("s6-silent-keys-flushed", strstr(console_log + mark, "inp=\"ab\"") != NULL);
+
+	/* Measures 5x Ctrl+V + '!' on the main page under a silent program as the reference wait time. */
+	click(40.0f, 20.0f);
+	send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+	send_key("Backspace", "Backspace", NULL, 0U);
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	main_started = now_ms();
+	for (index = 0; index < 5; index++)
+		send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	main_got = wait_log(mark, "T GOT_BANG", 12000.0);
+	main_elapsed = now_ms() - main_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	pump(REST_MS);
+	check("s6-main-5paste-delivered", main_got);
+	check("s6-main-5paste-one-read", mock.reads == reads_before + 1U);
+	check("s6-main-5paste-one-cancel", got_cancel && mock.cancels == cancels_before + 1U);
+	check("s6-main-5paste-elapsed", main_elapsed >= 1500.0 && main_elapsed < 4500.0);
+
+	/* Verifies 5x Ctrl+V + '!' in the cross-origin frame finishes in one wait window like the main page. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	frame_started = now_ms();
+	for (index = 0; index < 5; index++)
+		send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	frame_got = wait_log(mark, "F GOT_BANG", 12500.0);
+	frame_elapsed = now_ms() - frame_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	pump(REST_MS);
+	check("s6-frame-5paste-delivered", frame_got);
+	check("s6-frame-5paste-one-read", mock.reads == reads_before + 1U);
+	check("s6-frame-5paste-one-cancel", got_cancel && mock.cancels == cancels_before + 1U);
+	check("s6-frame-5paste-comparable-time",
+	      frame_elapsed >= 1500.0 && frame_elapsed < 4500.0 && frame_elapsed <= main_elapsed + 1500.0);
+
+	/* Verifies a key repeat after timeout does not ask the program again. */
+	reads_before = mock.reads;
+	(void)browser_view_key(view, "v", "KeyV", NULL, 1, 1, BROWSER_MOD_CTRL);
+	(void)browser_view_key(view, "v", "KeyV", NULL, 0, 0, BROWSER_MOD_CTRL);
+	pump(REST_MS);
+	check("s6-frame-repeat-after-lost-dropped", mock.reads == reads_before);
+
+	/* Verifies a fresh non-repeat press outside a drain clears lost and resumes pasting. */
+	mock.mode = MOCK_READ_IMMEDIATE;
+	mock_offer_clear();
+	mock_offer_add("text/plain", "RECOVER");
+	reads_before = mock.reads;
+	send_key("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s6-frame-fresh-press-recovers-read", got_read);
+	probe_frame(&mark);
+	check("s6-frame-fresh-press-recovers-value", strstr(console_log + mark, "inp=\"!RECOVER\"") != NULL);
+
+	/* Verifies a second paste started during drain reuses the first paste's remaining deadline. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mock.mode = MOCK_READ_DEFERRED;
+	mock_offer_clear();
+	mock_offer_add("text/plain", "ONE");
+	reads_before = mock.reads;
+	cancels_before = mock.cancels;
+	mark = console_used;
+	shared_started = now_ms();
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	send_key_no_pump("!", "Digit1", "!", 0U);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s6-shared-first-read", got_read);
+	pump(1000.0);
+	mock.mode = MOCK_READ_SILENT;
+	mock_answer_pending(0);
+	got_read = wait_reads(reads_before + 2U, CLIP_WAIT_MS);
+	check("s6-shared-second-read", got_read);
+	shared_got = wait_log(mark, "F GOT_ONE_BANG", 4500.0);
+	shared_elapsed = now_ms() - shared_started;
+	got_cancel = wait_cancels(cancels_before + 1U, 1500.0);
+	check("s6-shared-delivered", shared_got);
+	check("s6-shared-reused-deadline", shared_elapsed >= 1500.0 && shared_elapsed < 2800.0);
+	check("s6-shared-second-canceled", got_cancel);
 
 	/* Restores immediate mode. */
 	mock.mode = MOCK_READ_IMMEDIATE;
@@ -1213,4 +1421,134 @@ test_main_page(void)
 	arrived = wait_log(mark, "T STATE topinp=\"MAINz\"", WAIT_MS);
 	check("s9-main-paste-order", arrived);
 	mock.mode = MOCK_READ_IMMEDIATE;
+}
+
+/* Creates a threaded test view, loads url, and waits for both the main page and cross-origin frame. */
+static int
+create_test_view(
+	const char *url,
+	void *stack_base,
+	int with_clipboard)
+{
+	struct browser_callbacks callbacks;
+	struct browser_view_options options;
+	struct browser_fonts fonts;
+	int loaded_main;
+	int loaded_frame;
+	int error;
+
+	/* Configures callbacks for a multi-threaded view. */
+	memset(&callbacks, 0, sizeof(callbacks));
+	memset(&options, 0, sizeof(options));
+	memset(&fonts, 0, sizeof(fonts));
+	callbacks.console = console_cb;
+	if (with_clipboard)
+		callbacks.clipboard = clipboard_cb;
+
+	/* Configures fonts and options, then creates the view. */
+	fonts.sans = "userland/desktop/fonts/mahora/Mahora-Regular.ttf";
+	fonts.mono = "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
+	fonts.fallback = "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf";
+	options.version = BROWSER_API_VERSION;
+	options.fonts = &fonts;
+	options.callbacks = &callbacks;
+	options.stack_base = stack_base;
+	options.width = VIEW_WIDTH;
+	options.height = VIEW_HEIGHT;
+	options.fetch = BROWSER_FETCH_BACKGROUND;
+	options.threading = BROWSER_THREADING_OWN;
+	error = browser_view_create(&options, &view);
+	if (error != 0)
+		return 0;
+
+	/* Focuses the view and loads the page. */
+	(void)browser_view_focus(view, 1);
+	clear_log();
+	error = browser_view_load(view, url);
+	if (error != 0) {
+		browser_view_destroy(view);
+		view = NULL;
+		return 0;
+	}
+
+	/* Waits until both the main document and cross-origin iframe report ready. */
+	loaded_main = wait_log(0U, "T READY", WAIT_MS);
+	loaded_frame = wait_log(0U, "F READY", WAIT_MS);
+	if (!loaded_main || !loaded_frame) {
+		browser_view_destroy(view);
+		view = NULL;
+		return 0;
+	}
+
+	/* Lets initial layout settle before inputs are sent. */
+	pump(100.0);
+
+	/* Succeeded: view is loaded and ready for input. */
+	return 1;
+}
+
+/* Suite 10: No-clipboard view refuses remote cut, and closing a view right after copy/cut has no data race. */
+static void
+test_close_after_copy(
+	const char *url,
+	void *stack_base)
+{
+	static const unsigned delays_us[] = {
+		500U, 1000U, 2000U, 3000U, 5000U, 8000U, 12000U, 20000U
+	};
+	size_t mark;
+	size_t index;
+	int burst;
+	int ready;
+	int all_ready;
+	int cut_kept;
+
+	/* Verifies a view without a clipboard callback does not delete selected text on remote Ctrl+X. */
+	ready = create_test_view(url, stack_base, 0);
+	check("s10-noclip-view-ready", ready);
+	if (ready) {
+		click(40.0f, 90.0f);
+		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+		send_key("x", "KeyX", NULL, BROWSER_MOD_CTRL);
+		probe_frame(&mark);
+
+		/* Confirms the input text remained intact after the refused cut. */
+		cut_kept = 0;
+		if (strstr(console_log + mark, "inp=\"hello world\"") != NULL)
+			cut_kept = 1;
+		check("s10-noclip-cut-kept", cut_kept);
+		browser_view_destroy(view);
+		view = NULL;
+	}
+
+	/* Exercises remote copy and cut immediately before browser_view_destroy across varied timings. */
+	all_ready = 1;
+	mock.mode = MOCK_READ_IMMEDIATE;
+	for (index = 0U; index < sizeof(delays_us) / sizeof(delays_us[0]); index++) {
+		ready = create_test_view(url, stack_base, 1);
+		if (!ready) {
+			all_ready = 0;
+			break;
+		}
+
+		/* Focuses the frame input, selects all, and queues a burst of copies or a cut. */
+		click(40.0f, 90.0f);
+		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+		if ((index & 1U) == 0U) {
+			for (burst = 0; burst < 24; burst++)
+				send_key_no_pump("c", "KeyC", NULL, BROWSER_MOD_CTRL);
+		} else {
+			for (burst = 0; burst < 12; burst++)
+				send_key_no_pump("c", "KeyC", NULL, BROWSER_MOD_CTRL);
+			send_key_no_pump("x", "KeyX", NULL, BROWSER_MOD_CTRL);
+		}
+
+		/* Tears down the view while the frame thread is actively processing the clipboard writes. */
+		usleep(delays_us[index]);
+		browser_view_destroy(view);
+		view = NULL;
+	}
+
+	/* Verifies every teardown-race iteration loaded and destroyed cleanly. */
+	check("s10-close-after-copy-completed", all_ready);
 }
