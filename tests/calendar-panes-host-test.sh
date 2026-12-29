@@ -46,7 +46,7 @@ TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 compile pn "$STRICT" "$U/panes/panes.c" "$U/panes/panes-keep.c"
 compile test "$CAL_FLAGS -Wdeclaration-after-statement" tests/calendar-panes-host-test.c
 compile cal "$CAL_FLAGS" \
-	"$C/view.c" "$C/store.c" "$C/date.c" "$C/event-text.c" "$C/scene.c" "$C/render3d.c"
+	"$C/view.c" "$C/store.c" "$C/core/event.c" "$C/core/event-ics.c" "$C/core/folder.c" "$C/core/ical.c" "$C/core/recur.c" "$C/core/zone.c" "$C/core/zone-data.c" "$C/core/windows-zones.c" "$C/date.c" "$C/event-text.c" "$C/scene.c" "$C/render3d.c"
 compile ui "$CAL_FLAGS" \
 	"$K/canvas.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
 	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \
@@ -61,7 +61,7 @@ compile kl "$CAL_FLAGS" \
 	"$U/libpng/read.c"
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
-timeout 120 "$CC" $SAN -o "$OUT/calendar-panes-host-test" $OBJECTS -lm || exit 2
+timeout 120 "$CC" $SAN -o "$OUT/calendar-panes-host-test" $OBJECTS -pthread -lm || exit 2
 
 home_dir=$(mktemp -d "$OUT/home.XXXXXX") || exit 2
 store_dir=$(mktemp -d "$OUT/store.XXXXXX") || exit 2

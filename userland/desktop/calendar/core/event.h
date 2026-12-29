@@ -50,6 +50,7 @@
 #define CE_ALARM_NONE 0x080U
 #define CE_ALARM_UNWRITTEN 0x100U
 #define CE_END_UNREAD 0x200U
+#define CE_LENGTH_DURATION 0x400U
 
 /* What may be done with an event. */
 #define CE_CAN_CHANGE 0x01U
@@ -222,5 +223,8 @@ void ce_groups_free(struct ce_group **groups, size_t count);
 int ce_ics_apply(struct ce_ics *ics, const struct ce_group *before, const struct ce_group *after, int64_t stamp);
 int ce_ics_new(const struct ce_group *group, int64_t stamp, struct ce_ics **ics);
 int ce_ics_split(struct ce_ics *ics, const struct ce_group *before, const struct ce_group *made, int64_t stamp, struct ce_ics **fresh);
+int ce_ics_master(struct ce_ics *ics, const struct ce_group *group, struct ce_part **part);
+int ce_ics_foreign(struct ce_ics *ics, const struct ce_group *group);
+int ce_ics_empty(struct ce_ics *ics);
 
 #endif
