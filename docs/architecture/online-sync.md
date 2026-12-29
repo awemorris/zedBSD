@@ -180,3 +180,88 @@ modifying the underlying parser:
   UTC seconds and nanoseconds, truncating fractional seconds past 9 digits,
   clamping leap second `:60` to `59`, and rejecting timestamps without an
   offset.
+
+## When a change cannot be saved
+
+When a local change cannot be applied at the service, one stuck item must not
+block unrelated items or hide why it stopped.  Three pure, clockless and
+I/O-free core modules handle reason classification, stall detection and
+sanitized technical details across mail, calendar and cloud storage:
+
+### Reason vocabulary (`words.[ch]`)
+
+`userland/desktop/libonline/words.[ch]` maps fixed machine-readable reason
+words to a handling class and short English message keys suitable for `kl_tr`:
+
+- `OL_WORD_USER`: waits for user action or a newer change to the object
+  (`name`, `long`, `large`, `read_only`, `gone`, `source`, `conflict`,
+  `needs`, `returned`, `unknown`, `unreadable`, `damaged`, `address`,
+  `crossing`, `rule`, `not_invited`, `refused`).
+- `OL_WORD_AUTO`: retried automatically every 30 minutes while remaining
+  visible as blocked until it succeeds (`stalled`, `failing`, `busy`,
+  `locked`).
+- `OL_WORD_ACCOUNT`: account-wide trouble shown on the account rather than
+  blocking every queued object (`full`, `sign_in`, `denied`, `offline`,
+  `newer`, `service`; `full` may also tag a refused upload).
+
+`ol_word_find` never returns `NULL`; unknown, empty or `NULL` words fall back
+to `"refused"`.  The word `gone` is reserved for file changes whose destination
+folder disappeared at the service; deleted calendar events or messages use
+`conflict` instead.
+
+### Progress watchdog (`stall.[ch]`)
+
+`userland/desktop/libonline/stall.[ch]` detects transfers that stop making
+progress without consulting the system clock, filesystem or threads; callers
+supply monotonic timestamps in milliseconds:
+
+- A transfer becomes `"stalled"` once counted active time without progress
+  reaches 5 minutes (`300,000` ms), or `"failing"` after 5 consecutive failed
+  attempts, whichever occurs first.
+- Time while `running == 0` (offline, sync turned off, service `Retry-After`
+  waits, or waiting in queue) is not counted.  Any single step longer than
+  60 seconds is capped at 60 seconds so host sleep jumps are not charged
+  against the 5-minute budget; callers invoke `ol_stall_run` at most every
+  30 seconds while a transfer is active.
+- Forward progress is defined as the highest confirmed byte offset (`most` —
+  bytes accepted by the service for uploads, or written to disk for downloads)
+  strictly increasing, which clears `still`, `failures` and `restarts`.
+  Starting over does not clear `most`, preventing an endless loop of cutoffs
+  at the same byte offset.
+- For the first restart after `most` last grew (including after a user or
+  30-minute automatic `ol_stall_retry`), advancing the attempt position
+  `now_at` clears `still` so a multi-gigabyte upload whose session expired can
+  take more than 5 minutes to reach its previous high-water mark.  Subsequent
+  restarts require `most` itself to grow.
+- Callers call `ol_stall_retry` at the start of every 30-minute automatic retry
+  as well as user retries so `still` and `failures` reset while `most` stays.
+  `most` and `failures` are plain integers suitable for persisting in a queued
+  change's JSON across daemon restarts.
+
+### Sanitized error details (`detail.[ch]`)
+
+`userland/desktop/libonline/detail.[ch]` stores and formats only the fixed
+structured fields of `struct ol_detail` (`time`, `status`, `code`, `text`,
+`request`, `done`, `total`, `attempts`) with no extension hook for arbitrary
+caller text:
+
+- `ol_detail_code` accepts at most 64 ASCII alphanumerics plus `.`, `_` and
+  `-`, truncating at the first disallowed byte.
+- `ol_detail_clean` inspects the complete raw input for credentials **before**
+  stripping URLs or truncating: if any supplied secret appears verbatim,
+  percent-encoded (single, double or form `+`), base64-encoded,
+  base64url-encoded or inside HTTP `Basic` credentials, or if the input
+  contains an `eyJ` token of 20 or more characters or anything after
+  `Bearer `, the entire output string is cleared to empty.  Clean messages then
+  have `user:pass@`, `?query` and `#fragment` stripped from `http://` and
+  `https://` URLs, invalid UTF-8 bytes replaced with `U+FFFD`, ASCII spaces,
+  control characters, newlines and Unicode bidirectional control characters
+  collapsed to single ASCII spaces, and output truncated to at most 500 bytes
+  on a UTF-8 character boundary.
+- `ol_detail_store` and `ol_detail_read` serialize and restore `struct ol_detail`
+  as JSON through `ol_json_*`, re-applying field sanitization in both
+  directions.
+- `ol_detail_lines` formats populated fields into up to four lines (local
+  `HH:MM` / HTTP status / code, quoted message text, decimal byte progress and
+  attempt count, and request ID), omitting empty lines so on-screen display and
+  clipboard copy produce the exact same text.
