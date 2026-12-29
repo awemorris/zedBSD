@@ -867,15 +867,16 @@ struct se_languages {
 
 /*
  * The Time zone card's state (page-date-time.c), shared by the Date & Time
- * page and the Welcome's step: whether /etc/timezone was read (it is read
- * again after a change), the name it held ("" when none), the region whose
- * zones are listed, the zone an administrator chose (its index in
- * se_timezone_zones, -1 for none), the admin action's process while a
- * change is under way with the answer line it wrote, and the last message
- * (red for a failure).
+ * page and the Welcome's step: whether the card was initialized (or a
+ * desktop answer was copied), whether the user has picked a zone row yet,
+ * the name the desktop reported ("" when none), the region whose zones are
+ * listed, the zone an administrator chose (its index in se_timezone_zones,
+ * -1 for none), the admin action's process while a change is under way
+ * with the answer line it wrote, and the last message (red for a failure).
  */
 struct se_timezone {
 	int loaded;
+	int picked;
 	char now[SE_TIMEZONE_NAME_MAX + 1];
 	int region;
 	int chosen;
@@ -1881,6 +1882,7 @@ int se_date_time_draw(struct se_app *app, struct kl_canvas *canvas, int x, int t
 void se_date_time_press(struct se_app *app, int index);
 int se_timezone_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_timezone_press(struct se_app *app, int index);
+void se_timezone_copy(struct se_app *app);
 void se_timezone_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_timezone_close(struct se_app *app);
 void se_sharing_poll(struct se_app *app);

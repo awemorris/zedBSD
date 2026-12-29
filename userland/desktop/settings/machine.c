@@ -226,6 +226,8 @@ se_machine_follow(
 			app->dirty = 1;
 			break;
 		case KL_MACHINE_TIME_ZONE:
+			se_timezone_copy(app);
+			app->dirty = 1;
 			break;
 		case KL_MACHINE_INSTALL:
 			machine_copy_install(app);
