@@ -187,6 +187,7 @@ static const struct bind_operation element_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "remove", 0, bind_remove },
 	{ "before", 0, bind_before },
 	{ "after", 0, bind_after },
