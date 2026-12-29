@@ -5,6 +5,8 @@ photos \- photo library of the desktop
 \fBphotos\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-import=\fR\fIpath\fR]
 .SH DESCRIPTION
 \fBphotos\fR shows the photos of the library, in \fB~/Pictures/Media\fR, as a grid of thumbnails by time, with favorites, albums and a slideshow. The File menu has Import Photo..., Import Folder..., Refresh and Quit (\fBCtrl+Q\fR); the Photo menu has Favorite, Rotate Left, Rotate Right, Add to Album..., Slideshow and Back to Photos. An import takes a photo, or all the photos of the folder, chosen in the file chooser, into the library. What the view changes (favorites, rotation, albums) is written to the library's database; the database is kept by \fBmediastorage\fR, which the compositor runs. The pictures the view wants are made in a background thread, and the thumbnails are kept in \fB$XDG_CACHE_HOME/keiland/photos\fR. What happens is logged to standard error as \fBPHOTOS\fR lines, which are for tests.
+.PP
+The divider between the lists column and the photo grid can be dragged horizontally with the pointer or a finger to resize the column, and double\-clicked or double\-tapped to return it to the default width. Pressing \fBTab\fR moves keyboard focus to the divider, where \fBLeft\fR and \fBRight\fR adjust the width (\fBShift\fR for larger steps), \fBHome\fR and \fBEnd\fR jump to the narrowest and widest bounds, \fBEnter\fR or \fBSpace\fR restores the default width, and \fBEsc\fR leaves focus. The chosen width is saved as \fBphotos.pane.lists\fR in \fB~/.config/keiland/photos.conf\fR.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR

@@ -23,6 +23,7 @@
 
 #include "photos.h"
 #include <keiland/keiland.h>
+#include "userland/desktop/panes/panes.h"
 
 /* A thumbnail's side, and the most thumbnails kept at once. */
 #define PH_THUMB_SIDE		160
@@ -146,6 +147,27 @@ struct ph_view {
 	double drag_press_x;
 	double drag_press_y;
 	uint64_t drag_frame;
+
+	/* Resizable lists sidebar width state and divider interaction. */
+	struct pn_panes panes;
+
+	/*
+	 * Previous grid layout and scroll anchor used to keep the first visible
+	 * photo in place when the grid width changes without user scrolling.
+	 */
+	int grid_valid;
+	int grid_list;
+	size_t grid_album;
+	unsigned grid_generation;
+	size_t grid_count;
+	int grid_width;
+	int grid_columns;
+	int grid_cell;
+	int anchor_valid;
+	size_t anchor_place;
+	double anchor_fraction;
+	double anchor_above;
+	double anchor_y;
 };
 
 /*
