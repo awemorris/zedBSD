@@ -2042,6 +2042,7 @@ service_cleanup(
 	kwl_media_close();
 	kwl_accounts_close();
 	kwl_online_daemons_close(server);
+	kwl_online_bar_close();
 	kwl_volume_close(server);
 
 	/* Returns the OS resources after input and display cleanup. */
