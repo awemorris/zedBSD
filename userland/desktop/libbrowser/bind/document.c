@@ -26,6 +26,7 @@ static int document_this(struct vm_realm *realm, vm_value this_value, struct dom
 static int document_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_writeln(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_write_text(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int newline);
+static int document_custom_parsing(struct vm_realm *realm, const struct dom_document *document, const char *refused);
 static int document_write_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, struct wb_units *text);
 static int document_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -829,6 +830,7 @@ document_write_text(
 	struct vm_string *string;
 	struct vm_cell *owner;
 	struct wb_units text;
+	const char *refused;
 	vm_value kept;
 	unsigned index;
 	int judged;
@@ -852,6 +854,14 @@ document_write_text(
 		status = bind_throw_dom(realm, "InvalidStateError", "XML documents cannot accept HTML writes.");
 		return status;
 	}
+
+	/* A custom element's constructor the parser runs writes nothing into it. */
+	refused = "Failed to execute 'write' on 'Document': Custom Element constructor should not use write().";
+	if (newline)
+		refused = "Failed to execute 'writeln' on 'Document': Custom Element constructor should not use write().";
+	status = document_custom_parsing(realm, document, refused);
+	if (status != 0)
+		return status;
 
 	/* Borrowed methods resolve the native owner rather than the callee's global. */
 	window = document->view;
@@ -1041,6 +1051,29 @@ document_write_text(
 
 	/* Succeeded: all converted arguments entered the receiver's own parser. */
 	return 0;
+}
+
+/*
+ * Throws InvalidStateError with refused when a custom element's constructor (or its first attribute callbacks) that the
+ * parser runs writes into the document.
+ */
+static int
+document_custom_parsing(
+	struct vm_realm *realm,
+	const struct dom_document *document,
+	const char *refused)
+{
+	const struct bind_window *window;
+	int status;
+
+	/* Only a document with a window has a parser a constructor could write into. */
+	window = document->view;
+	if (window == NULL || window->custom_parsing == 0U)
+		return 0;
+	status = bind_throw_dom(realm, "InvalidStateError", refused);
+
+	/* Succeeded: the call is refused. */
+	return status;
 }
 
 /* Judges the joined text of a write as one string, and puts what may be written in its place. */
@@ -1331,6 +1364,11 @@ document_open(
 		return status;
 	}
 
+	/* A custom element's constructor the parser runs opens nothing. */
+	status = document_custom_parsing(realm, document, "Failed to execute 'open' on 'Document': Custom Element constructor should not use open().");
+	if (status != 0)
+		return status;
+
 	/* A document being unloaded (its beforeunload, pagehide, hiding or unload, or being left) opens nothing. */
 	window = document->view;
 	if (count < 3U && window != NULL && !window->detached && (window->unloading || window->unload_depth != 0)) {
@@ -1417,6 +1455,11 @@ document_close(
 		status = bind_throw_dom(realm, "InvalidStateError", "XML documents cannot close HTML streams.");
 		return status;
 	}
+
+	/* A custom element's constructor the parser runs closes nothing. */
+	status = document_custom_parsing(realm, document, "Failed to execute 'close' on 'Document': Custom Element constructor should not use close().");
+	if (status != 0)
+		return status;
 
 	/* No script-created parser makes close an ordinary no-op. */
 	window = document->view;

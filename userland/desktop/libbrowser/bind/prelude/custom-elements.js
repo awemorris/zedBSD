@@ -114,10 +114,10 @@
       if (newForm) callback(element, 'formAssociatedCallback', [form]);
       if (!ownFirst && newDisabled) callback(element, 'formDisabledCallback', [disabled]);
     }
-    // What is wrong with the result of a constructor run by the method named by sync to make an element of the name element has
+    // What is wrong with the result of a constructor run by the method named by sync (null for the parser) to make an element of the name element has
     // (HTML's checks, in their order, with Chromium's messages), or null when it may be returned.
     function wrongResult(element, made, sync) {
-      var html = false, why = null, start = "Failed to execute '" + sync + "' on 'Document': The result must ";
+      var html = false, why = null, start = sync === null ? 'The result must ' : "Failed to execute '" + sync + "' on 'Document': The result must ";
       try { html = REFLECT_APPLY(nodeTypeOf, made, []) === 1 && REFLECT_APPLY(namespaceOf, made, []) === NS; } catch (ignored) { html = false; }
       if (!html) return new TypeError(start + 'implement HTMLElement interface');
       if (REFLECT_APPLY(hasAttributesOf, made, [])) why = 'not have attributes';
@@ -127,45 +127,87 @@
       else if (REFLECT_APPLY(localNameOf, made, []) !== REFLECT_APPLY(localNameOf, element, [])) why = 'have the same localName';
       return why === null ? null : new SAFE_DOM_EXCEPTION(start + why, 'NotSupportedError');
     }
+    // The error of an element the parser could not build, kept by the element that stands for it until it is in the tree (after
+    // the microtasks of its constructor), and whether it is the browser's own (a wrong result) or what the constructor threw.
+    var PARSE_ERRORS = new SAFE_WEAK_MAP();
     // createElement and createElementNS (named by sync) build element, defined while its constructor runs, and return the
     // constructor's result when it passes the checks (another element of the name too).  Otherwise the error is reported and a new
     // HTMLUnknownElement of the name and prefix is returned, which keeps FAILED as its definition; an element the constructor built
-    // stays built.
+    // stays built.  For the parser (sync null) the error is reported later (PARSE_ERRORS).
     function make(element, sync) {
-      var definition = byName.get(element.localName), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, prefix, failed;
+      var definition = byName.get(element.localName), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, wrong = false, prefix, failed;
       hidden(element, '_ce', definition);
       native.setCustomState(element, true, p.form);
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }
       stack.length = stack.length - 1;
-      if (!threw) { error = wrongResult(element, made, sync); threw = error !== null; }
+      if (!threw) { error = wrongResult(element, made, sync); threw = wrong = error !== null; }
       if (!threw) return made;
-      report(error);
+      if (sync !== null) report(error);
       prefix = REFLECT_APPLY(prefixOf, element, []);
       failed = REFLECT_APPLY(createElementNS, document, [NS, prefix === null ? definition.name : prefix + ':' + definition.name]);
       hidden(failed, '_ce', FAILED);
       native.setCustomState(failed, false);
       OBJECT_SET_PROTOTYPE_OF(failed, UNKNOWN_PROTOTYPE);
+      if (sync === null) WEAK_MAP_SET(PARSE_ERRORS, failed, { __proto__: null, error: error, wrong: wrong });
       return failed;
     }
+    // The arguments of the attributeChangedCallback calls for the attributes of element that its definition observes, read all
+    // before the first call.
+    function observedAttributesOf(definition, element) {
+      var attributes, i, a, initial = [];
+      if (!definition.observedAttributes.length) return initial;
+      attributes = element.attributes;
+      for (i = 0; i < attributes.length; i++) {
+        a = attributes[i];
+        if (definition.observedAttributes.indexOf(a.localName) >= 0) REFLECT_DEFINE_PROPERTY(initial, initial.length, { __proto__: null, value: [a.localName, null, a.value, a.namespaceURI], writable: true, enumerable: true, configurable: true });
+      }
+      return initial;
+    }
+    // A form-associated element hears of the form and disabledness it was built in.
+    function formNewsBuilt(element, p) {
+      if (p.form) formNews(element, native.internalsForm(element), native.controlDisabled(element), REFLECT_APPLY(hasAttributeOf, element, ['disabled']));
+    }
+    // What the page's parser asks as it reads a custom element (step 0: given is a name and the element is built from it, or
+    // undefined when the name is not defined; 1: the element's attributes are on; 2: it is in the tree).
+    function parsed(step, given) {
+      var initial, i, element, failure;
+      if (step === 0) {
+        if (!byName.has(given)) return undefined;
+        element = REFLECT_APPLY(createElementNS, document, [NS, given]);
+        return make(element, null);
+      }
+      failure = step === 2 ? WEAK_MAP_GET(PARSE_ERRORS, given) : undefined;
+      if (failure !== undefined) {
+        WEAK_MAP_DELETE(PARSE_ERRORS, given);
+        // A wrong result was found by the browser while it read the document, and is reported as the document's.
+        if (failure.wrong) native.reportAsDocument(failure.error);
+        else report(failure.error);
+        return undefined;
+      }
+      if (!ours(given)) return undefined;
+      if (step === 1) {
+        initial = observedAttributesOf(given._ce, given);
+        for (i = 0; i < initial.length; i++) callback(given, 'attributeChangedCallback', initial[i]);
+      } else if (given.isConnected) {
+        connect(given);
+        formNewsBuilt(given, WEAK_MAP_GET(CE_PRIVATE, given._ce));
+      }
+      return undefined;
+    }
+    native.setCustomParseHook(parsed);
     // An upgraded element is not defined (as if it failed) until its constructor succeeds: it keeps FAILED as its definition until
     // then, so no callback runs for it while its constructor moves it or changes it.  A failed element keeps FAILED as its
     // definition: it is not upgraded again, and no callback runs for it.
     // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
     function upgrade(element) {
-      var definition = byName.get(element.localName), attributes, i, a, p, stack, initial = [];
+      var definition = byName.get(element.localName), i, p, stack, initial;
       if (!definition || element._ce || element.namespaceURI !== NS) return;
       p = WEAK_MAP_GET(CE_PRIVATE, definition);
       hidden(element, '_ce', FAILED);
       // It is a form-associated element from here, so that its constructor can give it a value and a validity.
       native.setCustomState(element, false, p.form);
-      if (definition.observedAttributes.length) {
-        attributes = element.attributes;
-        for (i = 0; i < attributes.length; i++) {
-          a = attributes[i];
-          if (definition.observedAttributes.indexOf(a.localName) >= 0) REFLECT_DEFINE_PROPERTY(initial, initial.length, { __proto__: null, value: [a.localName, null, a.value, a.namespaceURI], writable: true, enumerable: true, configurable: true });
-        }
-      }
+      initial = observedAttributesOf(definition, element);
       stack = p.stack;
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       WEAK_MAP_SET(BUILDING, element, definition);
@@ -186,8 +228,7 @@
       native.setCustomState(element, true);
       for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);
       if (element.isConnected) connect(element);
-      // A form-associated element hears of the form and disabledness it was built in.
-      if (p.form) formNews(element, native.internalsForm(element), native.controlDisabled(element), REFLECT_APPLY(hasAttributeOf, element, ['disabled']));
+      formNewsBuilt(element, p);
     }
     // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
     // shadow-including tree order, closed shadow trees too.  With sweep, each shadow root met is watched first.
@@ -510,5 +551,7 @@
       watch(root);
       return root;
     });
+    // The parser builds the elements of the definitions it has when it reads them; the rest are upgraded once it is done, which
+    // also watches the shadow roots it made.
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { if (byName.size) upgradeTree(document); });
   })();

@@ -744,6 +744,12 @@ struct bind_window {
 	 */
 	int custom_forms;
 	int custom_form_ids;
+	/*
+	 * The prelude's function the page's parser calls to build a custom element (traced, NULL until the prelude sets it), and
+	 * how many of its constructors and first attribute callbacks run now: they may not write into the parser.
+	 */
+	struct vm_cell *custom_parse_hook;
+	unsigned custom_parsing;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
@@ -2125,6 +2131,7 @@ int bind_custom_concerns(const struct dom_element *element, const struct vm_stri
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_moved(struct dom_node *node);
 int bind_mutation_made(struct dom_node *root);
+int bind_custom_parsed(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
 int bind_mutation_forms_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *nodes, size_t count);
 int bind_mutation_forms_attribute(struct bind_window *window, struct dom_element *element, struct vm_string *name, int ns);
 int bind_mutation_forms_reset(struct bind_window *window, struct dom_element *form);
