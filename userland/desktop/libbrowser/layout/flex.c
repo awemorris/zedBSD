@@ -4825,6 +4825,7 @@ flex_min_content(
 {
 	struct css_style *own;
 	struct css_length given;
+	int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *);
 	int error;
 
 	/* A replaced box's content is as wide as its natural size and its height make it, whatever width it was last laid out at. */
@@ -4851,8 +4852,11 @@ flex_min_content(
 	 * The content at no width, with an auto width, while the tree measures (kept in the box once measured).  A turned
 	 * item's lines run across this axis: its narrowest width here is the block size its orthogonal measurement gives.
 	 */
+	measure = layout_narrowest;
+	if (box->turned)
+		measure = layout_min_content;
 	if (container->style->flex_direction == CSS_FLEX_ROW || container->style->flex_direction == CSS_FLEX_ROW_REVERSE)
-		error = layout_flex_item_width(tree, container, box, box->turned ? layout_min_content : layout_narrowest, width);
+		error = layout_flex_item_width(tree, container, box, measure, width);
 	else
 		error = layout_narrowest(tree, box, width);
 	if (error != 0)
