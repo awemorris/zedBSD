@@ -90,15 +90,18 @@ struct vm_incumbent_saved;
 /* The cell is an object that a larger one replaced, which its newer refers to. */
 #define VM_GC_STALE		0x80U
 
-/* How many collections have copied the cell, up to the most the field holds. */
-#define VM_GC_AGE_SHIFT		8U
-#define VM_GC_AGE_MASK		0xFF00U
-
-/* Bits 16 to 31 are the type's own. */
-#define VM_GC_TYPE_SHIFT	16U
+/* Bits 8 to 15 are the type's own. */
+#define VM_GC_TYPE_SHIFT	8U
 
 /* Of an object: its native field is the body that belongs to it. */
-#define VM_GC_NATIVE		0x10000U
+#define VM_GC_NATIVE		0x100U
+
+/*
+ * Bits 16 to 31: how many collections have copied the cell, up to the most the
+ * field holds, 65535.
+ */
+#define VM_GC_AGE_SHIFT		16U
+#define VM_GC_AGE_MASK		0xFFFF0000U
 
 /* The flags of a type: the cell begins with struct vm_object_head. */
 #define VM_CELL_OBJECT		0x1U

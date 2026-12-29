@@ -256,7 +256,8 @@ heap_space_destroy(
  * poisoned.
  * VM_GC_FAIL=n: no memory for the n-th request.
  * VM_GC_YOUNG=n[,m]: a nursery of n KiB, and halves of m KiB.
- * VM_GC_AGE=n: the copy that tenures a cell.
+ * VM_GC_AGE=n: the copy that tenures a cell.  Up to 65535, which is as far as
+ * a cell counts its copies; with more no number of them tenures it.
  *
  * What is not set, or 0, stays as it is; something else than a number ends
  * the program, which would not look for what it was started for.
