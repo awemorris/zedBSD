@@ -101,6 +101,7 @@
  *   xattr-remove-short
  *                    a removal of extended attributes short of memory changes
  *                    nothing and stops nothing
+ *   pinned-whole     a pinned write of several lines changes all of them or none
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -282,6 +283,8 @@ static void scenario_home_race(void);
 static void scenario_clean_mark_fails(void);
 static void scenario_clean_mark_back(void);
 static void scenario_xattr_remove_short(void);
+static void scenario_pinned_whole(void);
+static int pinned_write_refused(int reads, int allowed);
 static void clean_mark_fails(uint64_t flags, const char *name);
 static void clean_mark_back(uint64_t flags, int busy, const char *name);
 static void keep_medium(void);
@@ -502,7 +505,8 @@ static const struct scenario scenarios[] = {
 	{ "home-next-aligned", scenario_home_race },
 	{ "clean-mark-fails", scenario_clean_mark_fails },
 	{ "clean-mark-back", scenario_clean_mark_back },
-	{ "xattr-remove-short", scenario_xattr_remove_short }
+	{ "xattr-remove-short", scenario_xattr_remove_short },
+	{ "pinned-whole", scenario_pinned_whole }
 };
 
 /*
@@ -4443,4 +4447,82 @@ scenario_xattr_remove_short(void)
 	inode_release(file);
 	ANSWER(unmount("/vol", 0), 0);
 	volume = NULL;
+}
+
+/*
+ * A pinned write over three lines of the cache, two of them in part, gets
+ * no memory or no read from the first on, the second on and so on: one that
+ * fails leaves no line changed.
+ */
+static void
+scenario_pinned_whole(void)
+{
+	int allowed;
+	int refused;
+	int error;
+
+	/* Allocations are refused. */
+	refused = 0;
+	for (allowed = 0; allowed < 24; allowed++) {
+		error = pinned_write_refused(0, allowed);
+		if (error != 0)
+			refused++;
+	}
+	CHECK(refused >= 3 && error == 0);
+
+	/* Reads are refused. */
+	refused = 0;
+	for (allowed = 0; allowed < 4; allowed++) {
+		error = pinned_write_refused(1, allowed);
+		if (error != 0)
+			refused++;
+	}
+	CHECK(refused == 2 && error == 0);
+}
+
+/*
+ * Writes blocks 40004 to 40019 pinned with nothing in the cache and, after
+ * allowed of them, every allocation or every read refused.  Returns what the
+ * write answered.
+ */
+static int
+pinned_write_refused(
+	int reads,
+	int allowed)
+{
+	static uint8_t data[16U * TEST_SECTOR];
+	unsigned kept;
+	int error;
+
+	/* Nothing is in the cache. */
+	ANSWER(buf_invalidate_disk(volume_disk, BUF_INVALIDATE_DISCARD), 0);
+	(void)buf_reclaim((size_t)1U << 30, 0);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
+
+	/* The write, short of memory. */
+	kern_memset(data, 0x5a, sizeof(data));
+	if (reads) {
+		read_nomem_after = allowed;
+	} else {
+		pmem_too = 1;
+		malloc_after = allowed;
+	}
+	error = buf_write_pinned(volume_disk, 40004, 16, data, 7);
+	read_nomem_after = -1;
+	malloc_after = -1;
+	pmem_too = 0;
+	printf("%d %s: the write answered %d, %u lines changed\n",
+	    allowed, reads ? "reads" : "allocations", error, (unsigned)buf_dirty_lines(volume_disk));
+
+	/* All of its lines wait for the journal, or none does. */
+	if (error != 0) {
+		CHECK(error == ENOMEM);
+		CHECK(buf_dirty_lines(volume_disk) == 0);
+	} else {
+		CHECK(buf_dirty_lines(volume_disk) == 3U);
+	}
+
+	/* The pin is let go; the bytes are thrown away with the lines. */
+	(void)buf_unpin(volume_disk, 40004, 16, 7, &kept);
+	return error;
 }
