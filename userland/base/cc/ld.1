@@ -31,6 +31,7 @@ ld \- the linker
 .RB [ \-Map
 .IR file ]
 .RB [ \-v ]
+.RB [ @\fIfile\fP ]
 .IR file ...
 .RB [ \-l
 .IR name ]...
@@ -622,6 +623,22 @@ is a usage error.
 The word
 .B \-
 alone and any word that does not begin with a hyphen are inputs.
+.TP
+.BI @ file
+Read more arguments from
+.I file
+in place of this one, before anything else is done with the command line.
+The arguments are separated by white space; one with white space in it is
+written in single or double quotes, and a backslash takes the next character
+as it is, in quotes too.
+An
+.BI @ file
+in a file is read in the same way, its name relative to the working
+directory; one command reads at most 2000 files, holding at most 64 MiB
+together.
+An
+.BI @ file
+whose file cannot be opened stays as it is.
 .TP
 .BI \-o " file"
 Write the output to
