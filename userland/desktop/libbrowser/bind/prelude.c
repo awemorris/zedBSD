@@ -11579,7 +11579,7 @@ prelude_fonts_state(
 	return 0;
 }
 
-/* fontsList(document): flat array [id, state, id, state, ...] of active non-shadow sheet faces in cascade order. */
+/* fontsList(document): flat array [id, state, id, state, ...] of active sheet faces in cascade order. */
 static int
 prelude_fonts_list(
 	struct vm_realm *realm,

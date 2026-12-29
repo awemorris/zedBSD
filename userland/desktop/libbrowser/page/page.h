@@ -1571,8 +1571,6 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
-	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
-	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -2297,9 +2295,8 @@ void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
 void page_fonts_init(struct page *page);
-void page_fonts_gather_begin(struct page *page);
-int page_fonts_gather_end(struct page *page, struct dom_document *document);
-int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
+int page_fonts_gather_sheets(struct page *page);
+int page_fonts_media_update(struct page *page);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
 void page_fonts_collect(struct page *page);
 int page_fonts_install(struct page *page);

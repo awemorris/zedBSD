@@ -1434,7 +1434,8 @@ enum css_font_display {
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).
+ * local() sources are not kept).  media is the @media the rule is nested
+ * in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1456,6 +1457,7 @@ struct css_font_face {
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
+	const struct css_media *media;
 };
 
 /* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
@@ -2895,8 +2897,10 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
-/* Tells whether one of the engine's sheets belongs to a shadow tree rather than the document tree. */
-int css_engine_sheet_in_shadow(const struct css_engine *engine, size_t index);
+/* Tells whether the @font-face rules of one of the engine's sheets are the document's: a sheet of the document tree whose media hold. */
+int css_engine_sheet_fonts(const struct css_engine *engine, size_t index);
+/* A mark of what the media of the document tree's sheets with @font-face rules answer now (0: no media decides any). */
+uint64_t css_engine_font_media(const struct css_engine *engine);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);

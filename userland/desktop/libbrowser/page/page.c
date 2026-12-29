@@ -3774,6 +3774,11 @@ page_layout_run(
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
 
+	/* The web fonts again when the size changed what the media of their rules answer (their boxes are marked below). */
+	error = page_fonts_media_update(page);
+	if (error != 0)
+		goto cleanup;
+
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
 	if (error != 0)

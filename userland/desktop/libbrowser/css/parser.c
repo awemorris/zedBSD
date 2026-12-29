@@ -355,7 +355,7 @@ static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_supports_group(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
 static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count, size_t start);
-static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
+static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
@@ -2298,9 +2298,9 @@ parser_at_rule(
 	if (body_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 		body_count--;
 
-	/* An @font-face block's descriptors (under an @media list too: the face is kept whatever the medium). */
+	/* An @font-face block's descriptors (kept with the media list it is nested in, which its users test). */
 	if (is_font_face) {
-		error = parser_font_face(state, tokens + open + 1U, body_count);
+		error = parser_font_face(state, tokens + open + 1U, body_count, media);
 		if (error == ENOMEM)
 			return error;
 		return 0;
@@ -6025,7 +6025,8 @@ static int
 parser_font_face(
 	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	const struct css_media *media)
 {
 	struct css_font_face face;
 	struct wb_units descriptors;
@@ -6055,6 +6056,9 @@ parser_font_face(
 	face.descent_override = -1.0f;
 	face.line_gap_override = -1.0f;
 	face.size_adjust = 1.0f;
+
+	/* The @media around the rule. */
+	face.media = media;
 
 	/* Gathers non-src descriptors as written so FontFace objects can expose them. */
 	wb_units_init(&descriptors);

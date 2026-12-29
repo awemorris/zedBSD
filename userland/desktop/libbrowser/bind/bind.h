@@ -1297,7 +1297,7 @@ struct bind_host {
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
-	/* Lists the active non-shadow sheet faces of a document in cascade order (struct bind_font_place). */
+	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
 	int (*fonts_list)(void *context, struct dom_document *document, struct wb_vector *faces);
 	/* Writes the family, non-src descriptors, and resolved CSS src list of one sheet face id; ENOENT when absent. */
 	int (*fonts_describe)(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
