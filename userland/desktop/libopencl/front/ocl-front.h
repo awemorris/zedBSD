@@ -33,7 +33,8 @@
 #define OCL_FRONT_PUSH_GLOBAL_OFFSET	12U
 #define OCL_FRONT_PUSH_GLOBAL_SIZE	24U
 #define OCL_FRONT_PUSH_NUM_GROUPS	36U
-#define OCL_FRONT_PUSH_ARGS_OFFSET	48U
+#define OCL_FRONT_PUSH_GROUP_OFFSET	48U
+#define OCL_FRONT_PUSH_ARGS_OFFSET	64U
 
 /* Capacity bounds for kernel metadata and diagnostic messages. */
 #define OCL_FRONT_MAX_ARGS		64U

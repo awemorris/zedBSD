@@ -538,7 +538,7 @@ layout_kernel_args(
 		return EINVAL;
 	}
 
-	/* Places each declared parameter after the 48-byte built-in push header. */
+	/* Places each declared parameter after the built-in push header. */
 	fn_type = &mod->types[span->func_type];
 	offset = OCL_FRONT_PUSH_ARGS_OFFSET;
 	info->arg_count = span->param_count;
@@ -586,8 +586,11 @@ layout_kernel_args(
 			arg->kind = OCL_ARG_VALUE;
 			arg->bits = elem->width;
 			arg->align = elem->width / 8U;
-			arg->size = (elem->width / 8U) * param_type->count;
 			arg->components = param_type->count;
+			if (param_type->count == 3U)
+				arg->size = (elem->width / 8U) * 4U;
+			else
+				arg->size = (elem->width / 8U) * param_type->count;
 			if (elem->kind == OCL_TYPE_FLOAT)
 				arg->is_float = 1U;
 		} else {
@@ -813,6 +816,17 @@ select_value(
 	int error;
 
 	/* Inspects element kind and width to dispatch Boolean vs numeric SELECT. */
+	if (true_val->type_id != false_val->type_id)
+		return EINVAL;
+	if (true_val->is_builtin_ptr != 0U || false_val->is_builtin_ptr != 0U) {
+		if (true_val->is_builtin_ptr == 0U || false_val->is_builtin_ptr == 0U ||
+		    true_val->builtin_kind != false_val->builtin_kind ||
+		    true_val->builtin_comp != false_val->builtin_comp)
+			return ENOTSUP;
+		kern_memset(out_val, 0, sizeof(*out_val));
+		*out_val = *true_val;
+		return 0;
+	}
 	error = ocl_module_type_elem_info(mod, true_val->type_id, &elem_kind, &width, &count);
 	if (error != 0)
 		return error;
@@ -821,6 +835,7 @@ select_value(
 	out_val->valid = 1U;
 	out_val->type_id = true_val->type_id;
 	out_val->count = count;
+	out_val->is_volatile = (true_val->is_volatile != 0U || false_val->is_volatile != 0U) ? 1U : 0U;
 
 	/* Selects each component's low word (and high word for 64-bit values). */
 	for (comp = 0U; comp < count; comp++) {
@@ -984,6 +999,8 @@ lower_load_builtin(
 	uint32_t comp;
 	uint32_t axis;
 	uint32_t wg;
+	uint32_t grp_off;
+	uint32_t wg_abs;
 	uint32_t lsz;
 	uint32_t lid;
 	uint32_t goff;
@@ -1023,7 +1040,13 @@ lower_load_builtin(
 			break;
 
 		case OCL_BUILTIN_WORKGROUP_ID:
-			error = emit_load_system(ctx->builder, DRV_GPU_IR_SYSTEM_GROUP_ID_X + axis, &out_val->lo[comp]);
+			error = emit_load_system(ctx->builder, DRV_GPU_IR_SYSTEM_GROUP_ID_X + axis, &wg);
+			if (error != 0)
+				return error;
+			error = emit_load_push(ctx->builder, OCL_FRONT_PUSH_GROUP_OFFSET + 4U * axis, &grp_off);
+			if (error != 0)
+				return error;
+			error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_IADD, wg, grp_off, &out_val->lo[comp]);
 			if (error != 0)
 				return error;
 			break;
@@ -1062,6 +1085,12 @@ lower_load_builtin(
 			error = emit_load_system(ctx->builder, DRV_GPU_IR_SYSTEM_GROUP_ID_X + axis, &wg);
 			if (error != 0)
 				return error;
+			error = emit_load_push(ctx->builder, OCL_FRONT_PUSH_GROUP_OFFSET + 4U * axis, &grp_off);
+			if (error != 0)
+				return error;
+			error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_IADD, wg, grp_off, &wg_abs);
+			if (error != 0)
+				return error;
 			error = emit_load_push(ctx->builder, OCL_FRONT_PUSH_LOCAL_SIZE + 4U * axis, &lsz);
 			if (error != 0)
 				return error;
@@ -1071,7 +1100,7 @@ lower_load_builtin(
 			error = emit_load_push(ctx->builder, OCL_FRONT_PUSH_GLOBAL_OFFSET + 4U * axis, &goff);
 			if (error != 0)
 				return error;
-			error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_IMUL, wg, lsz, &prod);
+			error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_IMUL, wg_abs, lsz, &prod);
 			if (error != 0)
 				return error;
 			error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_IADD, prod, lid, &base);
@@ -1826,6 +1855,10 @@ lower_convert(
 	uint32_t u_hi;
 	uint32_t neg_lo;
 	uint32_t neg_hi;
+	uint32_t abs_lo;
+	uint32_t abs_hi;
+	uint32_t mag_f;
+	uint32_t neg_f;
 	uint32_t zero_i;
 	int error;
 
@@ -1888,19 +1921,41 @@ lower_convert(
 				if (error != 0)
 					return error;
 			} else {
+				/* Converts signed 64-bit integer via unsigned magnitude and sign restoration. */
+				error = ocl_emit_iconst(ctx->builder, 0U, &zero_i);
+				if (error != 0)
+					return error;
+				error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_ILT, src->hi[comp], zero_i, &is_neg);
+				if (error != 0)
+					return error;
+				error = ocl_ptr_sub64(ctx->builder, zero_i, zero_i, src->lo[comp], src->hi[comp], &neg_lo, &neg_hi);
+				if (error != 0)
+					return error;
+				error = ocl_emit_select(ctx->builder, is_neg, neg_lo, src->lo[comp], &abs_lo);
+				if (error != 0)
+					return error;
+				error = ocl_emit_select(ctx->builder, is_neg, neg_hi, src->hi[comp], &abs_hi);
+				if (error != 0)
+					return error;
 				error = emit_const_f32(ctx->builder, LOWER_F32_TWO_POW_32_BITS, &two_p32);
 				if (error != 0)
 					return error;
-				error = ocl_emit_uop(ctx->builder, DRV_GPU_IR_I2F, src->hi[comp], &f_hi);
+				error = ocl_emit_uop(ctx->builder, DRV_GPU_IR_U2F, abs_hi, &f_hi);
 				if (error != 0)
 					return error;
-				error = ocl_emit_uop(ctx->builder, DRV_GPU_IR_U2F, src->lo[comp], &f_lo);
+				error = ocl_emit_uop(ctx->builder, DRV_GPU_IR_U2F, abs_lo, &f_lo);
 				if (error != 0)
 					return error;
 				error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_FMUL, f_hi, two_p32, &scaled_hi);
 				if (error != 0)
 					return error;
-				error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_FADD, scaled_hi, f_lo, &out_val->lo[comp]);
+				error = ocl_emit_binop(ctx->builder, DRV_GPU_IR_FADD, scaled_hi, f_lo, &mag_f);
+				if (error != 0)
+					return error;
+				error = ocl_emit_uop(ctx->builder, DRV_GPU_IR_FNEG, mag_f, &neg_f);
+				if (error != 0)
+					return error;
+				error = ocl_emit_select(ctx->builder, is_neg, neg_f, mag_f, &out_val->lo[comp]);
 				if (error != 0)
 					return error;
 			}
@@ -2115,10 +2170,13 @@ lower_opencl_std(
 
 	/* Lowers the supported OpenCL.std math operations component-wise. */
 	switch (ext_op) {
-	case OCL_STD_MAD:
 	case OCL_STD_FMA:
+		ocl_diag_set(ctx->diag, OCL_OP_EXT_INST, (uint32_t)pos, "OpenCL.std fma requires a single-rounding FMA instruction");
+		return ENOTSUP;
+
+	case OCL_STD_MAD:
 		if (wc != 8U) {
-			ocl_diag_set(ctx->diag, OCL_OP_EXT_INST, (uint32_t)pos, "malformed mad/fma OpenCL.std instruction");
+			ocl_diag_set(ctx->diag, OCL_OP_EXT_INST, (uint32_t)pos, "malformed mad OpenCL.std instruction");
 			return EINVAL;
 		}
 		error = resolve_val(ctx, locals, ctx->mod->words[pos + 5U], &a, (uint32_t)pos);

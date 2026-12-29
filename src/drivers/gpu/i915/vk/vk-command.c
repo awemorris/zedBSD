@@ -5527,6 +5527,11 @@ i915_queue_submit(
 	/* Opens the batch the command buffers are recorded into. */
 	error = drv_i915_gfx_submit_begin(session);
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Resets this submission's cumulative native dispatch time budget. */
+	session->native_submit_ns = 0U;
+#endif
+
 	/* Records the command buffers in order, walking the submissions again, until one fails. */
 	walk.pass = I915_SUBMIT_WALK_EXECUTE;
 	walk.error = error;
@@ -5539,6 +5544,9 @@ i915_queue_submit(
 	 * failure is the submission's.
 	 */
 	end_error = drv_i915_gfx_submit_end(session);
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	session->native_submit_ns = 0U;
+#endif
 	if (error == 0)
 		error = end_error;
 

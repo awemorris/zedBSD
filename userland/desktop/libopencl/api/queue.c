@@ -18,6 +18,7 @@
 static void *ocl_queue_worker(void *arg);
 static cl_int ocl_queue_run_ndrange(cl_command_queue queue, struct ocl_cmd *cmd);
 static void ocl_write_u32(uint8_t *dst, uint32_t value);
+static void ocl_queue_destroy(cl_command_queue command_queue);
 
 static void
 ocl_write_u32(
@@ -49,6 +50,8 @@ ocl_cmd_free(
 	}
 	if (cmd->mem != NULL)
 		(void)clReleaseMemObject(cmd->mem);
+	if (cmd->kernel != NULL)
+		(void)clReleaseKernel(cmd->kernel);
 	if (cmd->program != NULL)
 		(void)clReleaseProgram(cmd->program);
 	if (cmd->event != NULL)
@@ -98,10 +101,11 @@ ocl_queue_run_ndrange(
 		return CL_SUCCESS;
 
 	memcpy(push, cmd->push_data, cmd->push_bytes);
-	/* Fills constant push header words (local_size, global_size, num_groups). */
+	/* Fills constant push header words (local_size, global_offset, global_size, num_groups, group_offset). */
 	ocl_write_u32(push + OCL_FRONT_PUSH_LOCAL_SIZE + 0U, cmd->local_size[0]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_LOCAL_SIZE + 4U, cmd->local_size[1]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_LOCAL_SIZE + 8U, cmd->local_size[2]);
+	ocl_write_u32(push + OCL_FRONT_PUSH_GLOBAL_OFFSET + 0U, (uint32_t)cmd->global_offset[0]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_GLOBAL_OFFSET + 4U, (uint32_t)cmd->global_offset[1]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_GLOBAL_OFFSET + 8U, (uint32_t)cmd->global_offset[2]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_GLOBAL_SIZE + 0U, (uint32_t)cmd->global_size[0]);
@@ -110,6 +114,10 @@ ocl_queue_run_ndrange(
 	ocl_write_u32(push + OCL_FRONT_PUSH_NUM_GROUPS + 0U, cmd->groups[0]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_NUM_GROUPS + 4U, cmd->groups[1]);
 	ocl_write_u32(push + OCL_FRONT_PUSH_NUM_GROUPS + 8U, cmd->groups[2]);
+	ocl_write_u32(push + OCL_FRONT_PUSH_GROUP_OFFSET + 0U, 0U);
+	ocl_write_u32(push + OCL_FRONT_PUSH_GROUP_OFFSET + 4U, 0U);
+	ocl_write_u32(push + OCL_FRONT_PUSH_GROUP_OFFSET + 8U, 0U);
+	ocl_write_u32(push + OCL_FRONT_PUSH_GROUP_OFFSET + 12U, 0U);
 
 	/* Starts with a conservative chunk width and adapts to stay near 8 ms per submit. */
 	chunk_x = total_gx;
@@ -119,7 +127,6 @@ ocl_queue_run_ndrange(
 	gx0 = 0U;
 	while (gx0 < total_gx) {
 		uint32_t piece;
-		uint64_t off_x;
 		uint64_t t0;
 		uint64_t dt;
 
@@ -130,8 +137,7 @@ ocl_queue_run_ndrange(
 		if (piece > chunk_x)
 			piece = chunk_x;
 
-		off_x = cmd->global_offset[0] + (uint64_t)gx0 * (uint64_t)cmd->local_size[0];
-		ocl_write_u32(push + OCL_FRONT_PUSH_GLOBAL_OFFSET + 0U, (uint32_t)off_x);
+		ocl_write_u32(push + OCL_FRONT_PUSH_GROUP_OFFSET + 0U, gx0);
 
 		pthread_mutex_lock(&ctx->lock);
 		if (ctx->lost != 0) {
@@ -251,10 +257,11 @@ ocl_queue_worker(
 			ocl_event_set_status(cmd->event, CL_RUNNING);
 			if (cmd->kind == OCL_CMD_WRITE_BUFFER) {
 				memcpy((uint8_t *)cmd->mem->mapped + cmd->offset, cmd->host_ptr, cmd->size);
-				status = CL_SUCCESS;
+				status = ocl_mem_sync_host(queue->context, cmd->mem, 1);
 			} else if (cmd->kind == OCL_CMD_READ_BUFFER) {
-				memcpy(cmd->host_ptr, (const uint8_t *)cmd->mem->mapped + cmd->offset, cmd->size);
-				status = CL_SUCCESS;
+				status = ocl_mem_sync_host(queue->context, cmd->mem, 0);
+				if (status == CL_SUCCESS)
+					memcpy(cmd->host_ptr, (const uint8_t *)cmd->mem->mapped + cmd->offset, cmd->size);
 			} else if (cmd->kind == OCL_CMD_NDRANGE) {
 				status = ocl_queue_run_ndrange(queue, cmd);
 			}
@@ -262,8 +269,35 @@ ocl_queue_worker(
 
 		ocl_event_set_status(cmd->event, status == CL_SUCCESS ? CL_COMPLETE : status);
 		ocl_cmd_free(cmd);
+		if (queue->self_destroy != 0) {
+			ocl_queue_destroy(queue);
+			return NULL;
+		}
 	}
 	return NULL;
+}
+
+/* Releases Vulkan objects, synchronization primitives, and storage of a drained queue. */
+static void
+ocl_queue_destroy(
+	cl_command_queue command_queue)
+{
+	cl_context ctx;
+
+	ctx = command_queue->context;
+	command_queue->magic = 0U;
+	pthread_mutex_lock(&ctx->lock);
+	if (command_queue->fence != VK_NULL_HANDLE)
+		vkDestroyFence(ctx->vk_device, command_queue->fence, NULL);
+	if (command_queue->pool != VK_NULL_HANDLE)
+		vkDestroyCommandPool(ctx->vk_device, command_queue->pool, NULL);
+	pthread_mutex_unlock(&ctx->lock);
+
+	pthread_cond_destroy(&command_queue->idle_cond);
+	pthread_cond_destroy(&command_queue->cond);
+	pthread_mutex_destroy(&command_queue->lock);
+	free(command_queue);
+	(void)clReleaseContext(ctx);
 }
 
 CL_API_ENTRY cl_command_queue CL_API_CALL
@@ -343,7 +377,12 @@ clCreateCommandQueue(
 		if (queue->pool != VK_NULL_HANDLE)
 			vkDestroyCommandPool(context->vk_device, queue->pool, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = (vres == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
+		if (vres == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = (vres == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
+		}
 		goto fail;
 	}
 	pthread_mutex_unlock(&context->lock);
@@ -449,7 +488,6 @@ clReleaseCommandQueue(
 	cl_command_queue command_queue)
 {
 	uint32_t remaining;
-	cl_context ctx;
 
 	if (command_queue == NULL || command_queue->magic != OCL_MAGIC_QUEUE)
 		return CL_INVALID_COMMAND_QUEUE;
@@ -461,26 +499,17 @@ clReleaseCommandQueue(
 	pthread_mutex_unlock(&command_queue->lock);
 
 	if (remaining == 0U) {
-		ctx = command_queue->context;
+		if (pthread_equal(pthread_self(), command_queue->worker)) {
+			command_queue->self_destroy = 1;
+			(void)pthread_detach(pthread_self());
+			return CL_SUCCESS;
+		}
 		pthread_mutex_lock(&command_queue->lock);
 		command_queue->shutdown = 1;
 		pthread_cond_broadcast(&command_queue->cond);
 		pthread_mutex_unlock(&command_queue->lock);
 		(void)pthread_join(command_queue->worker, NULL);
-
-		command_queue->magic = 0U;
-		pthread_mutex_lock(&ctx->lock);
-		if (command_queue->fence != VK_NULL_HANDLE)
-			vkDestroyFence(ctx->vk_device, command_queue->fence, NULL);
-		if (command_queue->pool != VK_NULL_HANDLE)
-			vkDestroyCommandPool(ctx->vk_device, command_queue->pool, NULL);
-		pthread_mutex_unlock(&ctx->lock);
-
-		pthread_cond_destroy(&command_queue->idle_cond);
-		pthread_cond_destroy(&command_queue->cond);
-		pthread_mutex_destroy(&command_queue->lock);
-		free(command_queue);
-		(void)clReleaseContext(ctx);
+		ocl_queue_destroy(command_queue);
 	}
 	return CL_SUCCESS;
 }

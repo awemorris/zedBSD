@@ -39,30 +39,16 @@
 #define OCL_MAX_PUSH_BYTES	1024U
 #define OCL_BUILD_LOG_MAX	4096U
 
-/* Binary cache container header ("OCLB" v1). */
+/* Fixed-width little-endian binary cache container constants ("OCLB" v2). */
 #define OCL_BIN_MAGIC		0x424C434FU
-#define OCL_BIN_VERSION		1U
+#define OCL_BIN_VERSION		2U
+#define OCL_BIN_HEADER_BYTES	32U
+#define OCL_BIN_KERNEL_BYTES	168U
+#define OCL_BIN_ARG_BYTES	160U
 
 /* Target chunk duration for adaptive NDRange splitting (8 ms). */
 #define OCL_CHUNK_TARGET_NS	8000000ULL
 #define OCL_CHUNK_GROW_NS	2000000ULL
-
-struct ocl_bin_header {
-	uint32_t magic;
-	uint32_t version;
-	uint32_t isa_family;
-	uint32_t isa_version;
-	uint32_t abi_version;
-	uint32_t kernel_count;
-	uint32_t total_bytes;
-	uint32_t reserved;
-};
-
-struct ocl_bin_entry {
-	struct ocl_front_kernel_info info;
-	uint32_t blob_offset;
-	uint32_t blob_bytes;
-};
 
 /* One OpenCL device backed by a Vulkan physical device with VK_ZEDBSD_native_compute. */
 struct _cl_device_id {
@@ -75,6 +61,7 @@ struct _cl_device_id {
 	struct gpu_native_properties native_props;
 	uint64_t global_mem_bytes;
 	uint32_t host_mem_type;
+	int host_mem_coherent;
 };
 
 /* Singleton OpenCL platform backed by one VkInstance. */
@@ -97,6 +84,8 @@ struct _cl_context {
 	PFN_vkCreateNativePipelineZEDBSD fn_create_pipeline;
 	PFN_vkGetBufferNativeAddressZEDBSD fn_get_buffer_addr;
 	PFN_vkCmdDispatchNativeZEDBSD fn_cmd_dispatch_native;
+	cl_context_properties *properties;
+	size_t properties_count;
 	int lost;
 };
 
@@ -135,6 +124,7 @@ struct _cl_program {
 	cl_build_status build_status;
 	char build_options[256];
 	char build_log[OCL_BUILD_LOG_MAX];
+	uint32_t attached_kernels;
 	uint32_t kernel_count;
 	struct ocl_program_kernel kernels[OCL_MAX_KERNELS];
 };
@@ -192,6 +182,7 @@ struct ocl_cmd {
 
 	/* NDRange fields (snapshotted at enqueue time). */
 	cl_program program;
+	cl_kernel kernel;
 	VkPipeline pipeline;
 	uint32_t local_size[3];
 	uint32_t groups[3];
@@ -221,6 +212,7 @@ struct _cl_command_queue {
 	struct ocl_cmd *tail;
 	int active;
 	int shutdown;
+	int self_destroy;
 	pthread_t worker;
 };
 
@@ -237,5 +229,6 @@ cl_int ocl_event_wait_one(cl_event event);
 
 cl_int ocl_queue_submit_cmd(cl_command_queue queue, struct ocl_cmd *cmd);
 void ocl_cmd_free(struct ocl_cmd *cmd);
+cl_int ocl_mem_sync_host(cl_context ctx, cl_mem mem, int is_flush);
 
 #endif /* LIBOPENCL_API_OCL_INTERNAL_H */

@@ -93,8 +93,8 @@ ocl_choose_local_size(
 			lim = (size_t)props->max_local_size[axis];
 			if (lim > (size_t)props->max_local_invocations / (size_t)inv)
 				lim = (size_t)props->max_local_invocations / (size_t)inv;
-			if (lim > 64U)
-				lim = 64U;
+			if (lim == 0U)
+				lim = 1U;
 			l = lim;
 			while (l > 1U && (g % l) != 0U)
 				l--;
@@ -142,6 +142,8 @@ clEnqueueWriteBuffer(
 		return CL_INVALID_CONTEXT;
 	if (ptr == NULL || size == 0U || offset > buffer->size || size > buffer->size - offset)
 		return CL_INVALID_VALUE;
+	if ((buffer->flags & (CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS)) != 0ULL)
+		return CL_INVALID_OPERATION;
 	if (ocl_context_is_lost(command_queue->context))
 		return CL_OUT_OF_RESOURCES;
 
@@ -211,6 +213,8 @@ clEnqueueReadBuffer(
 		return CL_INVALID_CONTEXT;
 	if (ptr == NULL || size == 0U || offset > buffer->size || size > buffer->size - offset)
 		return CL_INVALID_VALUE;
+	if ((buffer->flags & (CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_NO_ACCESS)) != 0ULL)
+		return CL_INVALID_OPERATION;
 	if (ocl_context_is_lost(command_queue->context))
 		return CL_OUT_OF_RESOURCES;
 
@@ -278,7 +282,12 @@ clEnqueueNDRangeKernel(
 	uint32_t local_sz[3];
 	uint32_t groups[3];
 	uint32_t shared_bytes;
+	uint32_t local_align;
+	uint32_t local_off;
+	uint32_t local_offsets[OCL_FRONT_MAX_ARGS];
 	uint32_t index;
+	uint64_t inv;
+	int zero_work;
 	cl_int err;
 
 	if (command_queue == NULL || command_queue->magic != OCL_MAGIC_QUEUE)
@@ -300,17 +309,38 @@ clEnqueueNDRangeKernel(
 	if (pk->pipeline == VK_NULL_HANDLE)
 		return CL_INVALID_PROGRAM_EXECUTABLE;
 
+	zero_work = 0;
 	for (index = 0U; index < 3U; index++) {
 		gsize[index] = (index < work_dim) ? global_work_size[index] : 1U;
+		if (gsize[index] == 0U)
+			zero_work = 1;
 		goff[index] = (global_work_offset != NULL && index < work_dim) ?
 		    (uint64_t)global_work_offset[index] : 0ULL;
-		if (goff[index] + (uint64_t)gsize[index] > (uint64_t)UINT32_MAX)
+		if (goff[index] > (uint64_t)UINT32_MAX ||
+		    (uint64_t)gsize[index] > (uint64_t)UINT32_MAX - goff[index])
 			return CL_INVALID_GLOBAL_OFFSET;
 	}
 
-	err = ocl_choose_local_size(props, info, work_dim, gsize, local_work_size, local_sz, groups);
-	if (err != CL_SUCCESS)
-		return err;
+	if (zero_work != 0) {
+		inv = 1ULL;
+		for (index = 0U; index < 3U; index++) {
+			if (local_work_size != NULL && index < work_dim) {
+				if (local_work_size[index] == 0U)
+					return CL_INVALID_WORK_GROUP_SIZE;
+				if (local_work_size[index] > (size_t)props->max_local_size[index])
+					return CL_INVALID_WORK_ITEM_SIZE;
+				inv *= (uint64_t)local_work_size[index];
+				if (inv > (uint64_t)props->max_local_invocations)
+					return CL_INVALID_WORK_GROUP_SIZE;
+			}
+			local_sz[index] = 1U;
+			groups[index] = 0U;
+		}
+	} else {
+		err = ocl_choose_local_size(props, info, work_dim, gsize, local_work_size, local_sz, groups);
+		if (err != CL_SUCCESS)
+			return err;
+	}
 
 	/* Snapshots kernel arguments and computes total local memory under kernel->lock. */
 	cmd = calloc(1U, sizeof(*cmd));
@@ -320,6 +350,7 @@ clEnqueueNDRangeKernel(
 	pthread_mutex_lock(&kernel->lock);
 	shared_bytes = info->shared_bytes;
 	for (index = 0U; index < info->arg_count; index++) {
+		local_offsets[index] = 0U;
 		if (kernel->arg_set[index] == 0U) {
 			pthread_mutex_unlock(&kernel->lock);
 			ocl_cmd_free(cmd);
@@ -331,16 +362,38 @@ clEnqueueNDRangeKernel(
 			cmd->bound_mems[cmd->bound_mem_count++] = kernel->bound_mems[index];
 		}
 		if (info->args[index].kind == OCL_ARG_LOCAL_PTR) {
-			if (shared_bytes + kernel->local_arg_bytes[index] < shared_bytes ||
-			    shared_bytes + kernel->local_arg_bytes[index] > props->max_shared_bytes) {
+			local_align = info->args[index].align;
+			if (local_align < 4U)
+				local_align = 4U;
+			if (shared_bytes > props->max_shared_bytes ||
+			    local_align - 1U > UINT32_MAX - shared_bytes) {
 				pthread_mutex_unlock(&kernel->lock);
 				ocl_cmd_free(cmd);
 				return CL_OUT_OF_RESOURCES;
 			}
-			shared_bytes += kernel->local_arg_bytes[index];
+			local_off = (shared_bytes + local_align - 1U) & ~(local_align - 1U);
+			if (local_off > props->max_shared_bytes ||
+			    kernel->local_arg_bytes[index] > props->max_shared_bytes - local_off) {
+				pthread_mutex_unlock(&kernel->lock);
+				ocl_cmd_free(cmd);
+				return CL_OUT_OF_RESOURCES;
+			}
+			local_offsets[index] = local_off;
+			shared_bytes = local_off + kernel->local_arg_bytes[index];
 		}
 	}
 	memcpy(cmd->push_data, kernel->push_args, info->push_bytes);
+	for (index = 0U; index < info->arg_count; index++) {
+		if (info->args[index].kind == OCL_ARG_LOCAL_PTR &&
+		    info->args[index].push_offset >= OCL_FRONT_PUSH_ARGS_OFFSET &&
+		    info->args[index].push_offset <= info->push_bytes &&
+		    4U <= info->push_bytes - info->args[index].push_offset) {
+			cmd->push_data[info->args[index].push_offset + 0U] = (uint8_t)(local_offsets[index] & 0xffU);
+			cmd->push_data[info->args[index].push_offset + 1U] = (uint8_t)((local_offsets[index] >> 8) & 0xffU);
+			cmd->push_data[info->args[index].push_offset + 2U] = (uint8_t)((local_offsets[index] >> 16) & 0xffU);
+			cmd->push_data[info->args[index].push_offset + 3U] = (uint8_t)((local_offsets[index] >> 24) & 0xffU);
+		}
+	}
 	pthread_mutex_unlock(&kernel->lock);
 
 	err = ocl_attach_wait_list(command_queue->context, cmd, num_events_in_wait_list, event_wait_list);
@@ -358,6 +411,7 @@ clEnqueueNDRangeKernel(
 	cmd->kind = OCL_CMD_NDRANGE;
 	cmd->event = ev;
 	cmd->program = kernel->program;
+	cmd->kernel = kernel;
 	cmd->pipeline = pk->pipeline;
 	for (index = 0U; index < 3U; index++) {
 		cmd->local_size[index] = local_sz[index];
@@ -368,6 +422,7 @@ clEnqueueNDRangeKernel(
 	cmd->shared_bytes = shared_bytes;
 	cmd->push_bytes = info->push_bytes;
 	(void)clRetainProgram(kernel->program);
+	(void)clRetainKernel(kernel);
 
 	if (event != NULL) {
 		(void)clRetainEvent(ev);

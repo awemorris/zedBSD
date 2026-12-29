@@ -39,6 +39,7 @@
 /* Forward declarations of internal blob builder helpers. */
 static void set_error_message(char *errbuf, size_t errbuf_size, const char *message);
 static int round_up_pow2_u32(uint32_t value, uint32_t *out_value);
+static int ir_uses_shared(const struct drv_gpu_shader_ir *ir);
 static int validate_common(const struct drv_gpu_shader_ir *ir, const struct ocl_front_kernel_info *info, const struct gpu_native_properties *props, char *errbuf, size_t errbuf_size);
 static int pack_blob(const struct gpu_native_program *header, const void *code, uint32_t code_bytes, uint8_t **out_blob, size_t *out_bytes, char *errbuf, size_t errbuf_size);
 static int build_i915_blob(const struct drv_gpu_shader_ir *ir, const struct ocl_front_kernel_info *info, const struct gpu_native_properties *props, uint8_t **out_blob, size_t *out_bytes, char *errbuf, size_t errbuf_size);
@@ -277,6 +278,38 @@ round_up_pow2_u32(
 	return 0;
 }
 
+/* Reports whether a compute IR uses fixed or dynamic workgroup shared memory. */
+static int
+ir_uses_shared(
+	const struct drv_gpu_shader_ir *ir)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t index;
+
+	/* Fixed local memory requires shared-memory dispatch handling. */
+	if (ir->shared_bytes != 0U)
+		return 1;
+
+	/* Scans instructions for any access targeting workgroup shared memory. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+		if (inst->op == DRV_GPU_IR_LOAD_SHARED ||
+		    inst->op == DRV_GPU_IR_STORE_SHARED)
+			return 1;
+		if (inst->op == DRV_GPU_IR_ATOMIC &&
+		    inst->location == DRV_GPU_IR_LOCATION_SHARED)
+			return 1;
+		if ((inst->op == DRV_GPU_IR_LOAD_RAW ||
+		     inst->op == DRV_GPU_IR_STORE_RAW ||
+		     inst->op == DRV_GPU_IR_ATOMIC_RAW) &&
+		    inst->location == DRV_GPU_IR_SPACE_SHARED)
+			return 1;
+	}
+
+	/* No fixed shared bytes and no shared-memory instructions. */
+	return 0;
+}
+
 /* Validates inputs and target-independent limits shared by every ISA backend. */
 static int
 validate_common(
@@ -329,7 +362,12 @@ validate_common(
 		return E2BIG;
 	}
 
-	/* Verifies fixed local memory against the device shared memory limit. */
+	/* Verifies fixed local memory consistency and device shared memory limit. */
+	if (info->shared_bytes != ir->shared_bytes) {
+		set_error_message(errbuf, errbuf_size, "local memory size mismatch between IR and kernel info");
+		return EINVAL;
+	}
+
 	if (info->shared_bytes > props->max_shared_bytes) {
 		set_error_message(errbuf, errbuf_size, "kernel local memory exceeds device limit");
 		return E2BIG;
@@ -418,6 +456,7 @@ build_i915_blob(
 	uint32_t scratch_bytes;
 	uint32_t flags;
 	uint32_t axis;
+	int uses_shared;
 	int error;
 
 	/* Verifies Gen12.0 ISA version, 64-bit addressing, SIMD8 lane support and GRF ceiling. */
@@ -487,7 +526,8 @@ build_i915_blob(
 	flags = 0U;
 	if (binary->uses_barrier != 0U || info->uses_barrier != 0U || ir->uses_barrier != 0U)
 		flags |= GPU_NATIVE_PROGRAM_BARRIER;
-	if (info->shared_bytes != 0U || ir->shared_bytes != 0U)
+	uses_shared = ir_uses_shared(ir);
+	if (uses_shared != 0)
 		flags |= GPU_NATIVE_PROGRAM_SHARED;
 
 	/* Populates the 128-byte native program header with zeroed reserved fields. */
@@ -625,11 +665,11 @@ build_gsi1_blob(
 		return E2BIG;
 	}
 
-	/* Sets barrier and local-memory flags required by the GHCI kernel executor. */
+	/* Sets barrier and local-memory flags matching the GSI1 backend's decision. */
 	flags = 0U;
 	if (info->uses_barrier != 0U || ir->uses_barrier != 0U)
 		flags |= GPU_NATIVE_PROGRAM_BARRIER;
-	if (info->shared_bytes != 0U || ir->shared_bytes != 0U)
+	if ((prog->flags & GHCI_GSI1_FLAG_NATIVE_SHARED) != 0U)
 		flags |= GPU_NATIVE_PROGRAM_SHARED;
 
 	/* Populates the 128-byte native program header with zeroed reserved fields. */

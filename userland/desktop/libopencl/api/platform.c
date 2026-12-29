@@ -206,14 +206,16 @@ ocl_platform_get(void)
 		    phys_count != 0U) {
 			phys_list = calloc(phys_count, sizeof(*phys_list));
 			if (phys_list != NULL) {
-				if (vkEnumeratePhysicalDevices(g_platform.instance, &phys_count, phys_list) == VK_SUCCESS ||
-				    phys_count != 0U) {
+				res = vkEnumeratePhysicalDevices(g_platform.instance, &phys_count, phys_list);
+				if ((res == VK_SUCCESS || res == VK_INCOMPLETE) && phys_count != 0U) {
 					for (index = 0U; index < phys_count && g_platform.device_count < OCL_MAX_DEVICES; index++) {
 						struct _cl_device_id *dev;
 						VkPhysicalDeviceNativeComputePropertiesZEDBSD np;
 						uint32_t family;
 						uint32_t mem_type;
 
+						if (phys_list[index] == VK_NULL_HANDLE)
+							continue;
 						if (!ocl_device_has_native_ext(phys_list[index]))
 							continue;
 						family = ocl_find_compute_family(phys_list[index]);
@@ -244,6 +246,9 @@ ocl_platform_get(void)
 						if (mem_type == UINT32_MAX)
 							continue;
 						dev->host_mem_type = mem_type;
+						dev->host_mem_coherent =
+						    ((dev->mem_props.memoryTypes[mem_type].propertyFlags &
+						      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0U) ? 1 : 0;
 						dev->global_mem_bytes = ocl_calc_global_mem(&dev->mem_props);
 						g_platform.device_count++;
 					}
@@ -296,7 +301,7 @@ clGetPlatformInfo(
 
 	switch (param_name) {
 	case CL_PLATFORM_PROFILE:
-		str = "FULL_PROFILE";
+		str = "EMBEDDED_PROFILE";
 		return ocl_copy_info(str, strlen(str) + 1U, param_value_size, param_value, param_value_size_ret);
 	case CL_PLATFORM_VERSION:
 		str = "OpenCL 3.0 zedBSD";

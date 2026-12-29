@@ -2846,6 +2846,8 @@ i915_worker_render_hung_kind(
 
 		worker->render_dead = 1;
 		worker->native_disabled = 1;
+		if (native != 0 && native_session != NULL)
+			native_session->native_lost = 1U;
 		context->vm->held = 1U;
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
