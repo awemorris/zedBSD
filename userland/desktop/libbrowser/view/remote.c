@@ -61,6 +61,7 @@
 
 #include "view/remote.h"
 #include "view/authenticate.h"
+#include "view/clipboard.h"
 #include "view/frames.h"
 #include "view/ports.h"
 #include "view/worker.h"
@@ -227,7 +228,14 @@ enum remote_up_kind {
 	REMOTE_UP_LEAVE,
 	REMOTE_UP_HISTORY,
 	REMOTE_UP_SCROLL,
-	REMOTE_UP_GESTURE
+	REMOTE_UP_GESTURE,
+	REMOTE_UP_CLIPBOARD
+};
+
+/* What a frame asks of the view's clipboard (REMOTE_UP_CLIPBOARD). */
+enum remote_clipboard_op {
+	REMOTE_CLIPBOARD_WRITE,
+	REMOTE_CLIPBOARD_READ
 };
 
 /* A step of the program's scroll gesture (REMOTE_ENTRY_SCROLL): its beginning, a move or its end. */
@@ -307,6 +315,8 @@ struct remote_up {
 	int popup;
 	unsigned width;
 	unsigned height;
+	/* Clipboard forms for a write queued to the view (NULL: none). */
+	struct bind_clipboard_data *data;
 };
 
 /*
@@ -732,12 +742,27 @@ static int remote_authenticator_start(void *context, struct bind_window *window,
 static void remote_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static struct remote_authentication *remote_authentication_take(struct view_remotes *remotes, uint64_t id);
 static void remote_authenticator_deliver(struct view_remote *remote, const struct remote_entry *entry);
+static int remote_clipboard_data_copy(const struct bind_clipboard_data *data, struct bind_clipboard_data **copy);
+static int remote_up_clipboard_write(struct view_remote *remote, struct remote_up *up);
+static void remote_clipboard_key(struct view_remote *remote, const struct remote_entry *entry, int command, uint32_t modifiers);
+static int remote_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
+static void remote_clipboard_forget(void *context, uint64_t id);
+static int remote_clipboard_read(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
+static int remote_clipboard_read_state(void *context, struct page *page);
 
 /* The calls of a frame's page to the program's authenticators (context is the frame). */
 static const struct bind_authenticator_calls remote_authenticator_calls = {
 	remote_authenticator_available,
 	remote_authenticator_start,
 	remote_authenticator_cancel
+};
+
+/* The calls of a frame's page to the view's clipboard (context is the frame). */
+static const struct page_clipboard_host remote_clipboard_host = {
+	remote_clipboard_write,
+	remote_clipboard_forget,
+	remote_clipboard_read,
+	remote_clipboard_read_state
 };
 
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
@@ -1884,6 +1909,10 @@ view_remotes_deliver(
 		case REMOTE_UP_GESTURE:
 			if (up->cluster == remote->cluster->number)
 				view_scroll_answered(remotes->view, up->a, up->op);
+			break;
+		case REMOTE_UP_CLIPBOARD:
+			if (up->cluster == remote->cluster->number && up->op == REMOTE_CLIPBOARD_WRITE && up->data != NULL)
+				error = view_remote_clipboard_write(remotes->view, remote->page, up->data);
 			break;
 		default:
 			break;
@@ -4634,6 +4663,11 @@ remote_up_free(
 	free(up->body);
 	free(up->referrer);
 	free(up->rules);
+	if (up->data != NULL) {
+		bind_clipboard_data_release(up->data);
+		free(up->data);
+		up->data = NULL;
+	}
 	if (up->remote != NULL)
 		remote_release(up->remote);
 	up->remote = NULL;
@@ -6160,6 +6194,9 @@ remote_show(
 	/* Its authenticators are the program's, reached through the frame. */
 	page_set_authenticator(made, &remote_authenticator_calls, remote);
 
+	/* Its clipboard writes go to the view's clipboard through the frame. */
+	page_set_clipboard(made, &remote_clipboard_host, remote);
+
 	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
 	page_set_wake(made, cluster_notify, cluster);
 
@@ -6501,6 +6538,9 @@ remote_key(
 	struct bind_key typed;
 	struct page *page;
 	unsigned held;
+	uint32_t browser_modifiers;
+	int command;
+	int known;
 	int pressed;
 	double delta_x;
 	double delta_y;
@@ -6553,6 +6593,22 @@ remote_key(
 			typed.key = entry->text;
 		if (page_key_event(page, "keypress", &typed, &canceled) != 0 || canceled)
 			return;
+	}
+
+	/* The clipboard's keys: copy, cut, paste and select all. */
+	browser_modifiers = 0U;
+	if ((entry->modifiers & BIND_MOD_SHIFT) != 0U)
+		browser_modifiers |= BROWSER_MOD_SHIFT;
+	if ((entry->modifiers & BIND_MOD_CTRL) != 0U)
+		browser_modifiers |= BROWSER_MOD_CTRL;
+	if ((entry->modifiers & BIND_MOD_ALT) != 0U)
+		browser_modifiers |= BROWSER_MOD_ALT;
+	if ((entry->modifiers & BIND_MOD_META) != 0U)
+		browser_modifiers |= BROWSER_MOD_META;
+	known = view_clipboard_command_of(entry->key, entry->code, browser_modifiers, &command);
+	if (known) {
+		remote_clipboard_key(remote, entry, command, browser_modifiers);
+		return;
 	}
 
 	/* The focused text control, then a closed select, a slider or a radio button, takes the text and the keys that are its own. */
@@ -7850,6 +7906,252 @@ remote_authenticator_deliver(
 		return;
 	(void)bind_webauthn_complete(asked->window, asked->id, entry->answer);
 	free(asked);
+}
+
+/* Copies a set of clipboard forms into a heap-allocated structure owned by the caller. */
+static int
+remote_clipboard_data_copy(
+	const struct bind_clipboard_data *data,
+	struct bind_clipboard_data **copy)
+{
+	struct bind_clipboard_data *made;
+	size_t index;
+	int error;
+
+	/* Allocates the copy structure. */
+	*copy = NULL;
+	made = malloc(sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	bind_clipboard_data_init(made);
+
+	/* Duplicates each form within the clipboard size limit. */
+	for (index = 0U; index < data->count; index++) {
+		error = bind_clipboard_data_add(made,
+						data->items[index].type,
+						data->items[index].data,
+						data->items[index].length);
+		if (error != 0) {
+			bind_clipboard_data_release(made);
+			free(made);
+			return error;
+		}
+	}
+
+	/* Succeeded: transfers ownership of the copied forms to the caller. */
+	*copy = made;
+	return 0;
+}
+
+/* Queues a frame's clipboard write to the view's agent, replacing any pending write of the same frame. */
+static int
+remote_up_clipboard_write(
+	struct view_remote *remote,
+	struct remote_up *up)
+{
+	struct view_remotes *remotes;
+	struct remote_up *queued;
+	struct bind_clipboard_data *replaced;
+	size_t index;
+	int found;
+	int error;
+
+	/* Publishes unload-listener state before handing work to the view's agent. */
+	cluster_note_hears(remote->home);
+
+	/* Replaces a waiting write of this frame in place, or appends a new entry. */
+	remotes = remote->remotes;
+	up->remote = remote;
+	replaced = NULL;
+	found = 0;
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	if (remote->attached) {
+		for (index = 0U; index < remotes->up.count; index++) {
+			queued = wb_vector_at(&remotes->up, index);
+			if (queued->remote == remote &&
+			    queued->kind == REMOTE_UP_CLIPBOARD &&
+			    queued->op == REMOTE_CLIPBOARD_WRITE) {
+				replaced = queued->data;
+				queued->data = up->data;
+				queued->cluster = up->cluster;
+				up->data = NULL;
+				found = 1;
+				error = 0;
+				view_frames_ring(remotes->frames, queued->runner);
+				break;
+			}
+		}
+
+		if (!found) {
+			up->runner = NULL;
+			portable_atomic_fetch_add(&remote->refs, 1U, PORTABLE_RELAXED);
+			error = wb_vector_push(&remotes->up, up);
+			if (error != 0) {
+				portable_atomic_fetch_sub(&remote->refs, 1U, PORTABLE_RELAXED);
+			} else {
+				view_frames_ring(remotes->frames, up->runner);
+			}
+		}
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Releases any superseded write's forms outside the lock. */
+	if (replaced != NULL) {
+		bind_clipboard_data_release(replaced);
+		free(replaced);
+	}
+
+	/* Frees the unqueued entry on failure. */
+	if (error != 0) {
+		up->remote = NULL;
+		remote_up_discard(remotes, up);
+		return error;
+	}
+
+	/* Succeeded: the write waits in the upward queue. */
+	return 0;
+}
+
+/* Executes a clipboard shortcut key on a frame's page. */
+static void
+remote_clipboard_key(
+	struct view_remote *remote,
+	const struct remote_entry *entry,
+	int command,
+	uint32_t modifiers)
+{
+	UNUSED_PARAMETER(entry);
+	UNUSED_PARAMETER(modifiers);
+
+	/* Select-all, copy, and cut are carried out through the page's clipboard command path. */
+	if (command != BIND_CLIPBOARD_PASTE)
+		(void)page_clipboard_command(remote->own, command);
+}
+
+/* Handles a clipboard write from a frame's page by forwarding it to the view's agent. */
+static int
+remote_clipboard_write(
+	void *context,
+	struct page *page,
+	int writer,
+	struct bind_window *window,
+	const struct bind_clipboard_data *data,
+	uint64_t *id)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+	struct bind_clipboard_data *copy;
+	const struct browser_clipboard_item *plain;
+	struct wb_buffer cut_text;
+	int error;
+
+	UNUSED_PARAMETER(window);
+
+	/* Refuses async script writes in cross-origin frames. */
+	remote = context;
+	*id = 0;
+	if (writer == PAGE_CLIPBOARD_PROMISE)
+		return ENOTSUP;
+
+	/* Refuses writes when the program provides no clipboard callback. */
+	if (remote->remotes->view == NULL || view_clipboard_callbacks(remote->remotes->view)->clipboard == NULL)
+		return ENOTSUP;
+
+	/* Retains a local copy of plain text for a cut before queueing the upward write. */
+	wb_buffer_init(&cut_text);
+	if (writer == PAGE_CLIPBOARD_CUT) {
+		plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+		if (plain != NULL) {
+			error = wb_buffer_append(&cut_text, plain->data, plain->length);
+			if (error != 0) {
+				wb_buffer_release(&cut_text);
+				return error;
+			}
+		}
+	}
+
+	/* Duplicates the clipboard forms for transfer to the view's thread. */
+	copy = NULL;
+	error = remote_clipboard_data_copy(data, &copy);
+	if (error != 0) {
+		wb_buffer_release(&cut_text);
+		return error;
+	}
+
+	/* Queues the write to the view's agent, superseding any earlier pending write of this frame. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_CLIPBOARD;
+	up.target = BIND_REMOTE_TOP;
+	up.op = REMOTE_CLIPBOARD_WRITE;
+	up.cluster = remote->home->number;
+	up.data = copy;
+	bind_tape_init(&up.tape);
+	error = remote_up_clipboard_write(remote, &up);
+	if (error != 0) {
+		wb_buffer_release(&cut_text);
+		return error;
+	}
+
+	/* Completes a person-initiated cut immediately after queueing the write. */
+	if (writer == PAGE_CLIPBOARD_CUT) {
+		error = page_clipboard_cut_finish(page, wb_buffer_string(&cut_text), cut_text.length);
+		wb_buffer_release(&cut_text);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the cut was queued and removed from the page. */
+		return 0;
+	}
+
+	wb_buffer_release(&cut_text);
+
+	/* Succeeded: the write was queued for the view's clipboard. */
+	return 0;
+}
+
+/* Ignores promise-forget notifications since async clipboard promises are not started in remote frames. */
+static void
+remote_clipboard_forget(
+	void *context,
+	uint64_t id)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(id);
+}
+
+/* Refuses script-initiated clipboard reads in cross-origin frames. */
+static int
+remote_clipboard_read(
+	void *context,
+	struct page *page,
+	struct bind_window *window,
+	int all,
+	uint64_t *id)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(page);
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(all);
+
+	/* Async script reads are not permitted here. */
+	*id = 0;
+	return ENOTSUP;
+}
+
+/* Reports clipboard read permission as denied for cross-origin frames. */
+static int
+remote_clipboard_read_state(
+	void *context,
+	struct page *page)
+{
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(page);
+
+	/* Succeeded: cross-origin frames have no script read grant. */
+	return BIND_CLIPBOARD_STATE_DENIED;
 }
 
 /* Copies a string of a length (NUL-terminated). */

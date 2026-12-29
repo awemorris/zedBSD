@@ -11704,6 +11704,33 @@ view_clipboard_state_asked(
 	return state;
 }
 
+/*
+ * Hands forms copied or cut in a frame of another agent to the view's clipboard.
+ *
+ * Called on the page's own thread when an upward clipboard write is delivered.
+ */
+int
+view_remote_clipboard_write(
+	struct browser_view *view,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	uint64_t id;
+	int error;
+
+	/* Only a frame of the page currently shown may write to the clipboard. */
+	if (page != view->page)
+		return EPERM;
+
+	/* Forwards the forms to the program as a person-initiated write. */
+	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, PAGE_CLIPBOARD_PERSON, NULL, data, &id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the write was handed to the program. */
+	return 0;
+}
+
 /* Answers a request of the clipboard (browser.h).  In a view of its own threads the answer is queued for the view's thread. */
 int
 browser_view_clipboard_answer(

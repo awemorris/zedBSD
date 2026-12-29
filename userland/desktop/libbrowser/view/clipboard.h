@@ -32,6 +32,9 @@ struct page_press_mark;
 /* The longest text a view puts on the clipboard or takes from it, in bytes. */
 #define VIEW_CLIPBOARD_LIMIT	BIND_CLIPBOARD_LIMIT
 
+/* How long the person's input waits for the program's clipboard answer, in microseconds. */
+#define CLIPBOARD_WAIT_US	2000000
+
 /* The kinds of input a paste or a cut that waits holds. */
 enum view_held_kind {
 	VIEW_HELD_KEY,
@@ -148,6 +151,7 @@ struct view_clipboard {
 
 void view_clipboard_init(struct view_clipboard *clipboard);
 void view_clipboard_release(struct view_clipboard *clipboard, struct page *page);
+int view_clipboard_command_of(const char *key, const char *code, uint32_t modifiers, int *command);
 int view_clipboard_key(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, const char *key, const char *code, int repeat, uint32_t modifiers, int *handled);
 int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 void view_clipboard_forget(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);

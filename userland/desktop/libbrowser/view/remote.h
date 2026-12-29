@@ -58,6 +58,7 @@ struct page;
 struct page_heap;
 struct page_pointer;
 struct page_remote_response;
+struct bind_clipboard_data;
 struct dom_element;
 struct bind_remote_calls;
 
@@ -295,5 +296,8 @@ void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page_heap *shared, struct page **page);
+
+/* Hands forms copied or cut in a frame of another agent to the view's clipboard (view.c), on the page's own thread. */
+int view_remote_clipboard_write(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 
 #endif

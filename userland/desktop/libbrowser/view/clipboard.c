@@ -40,8 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How long the person's input waits for the program, and the presses that are held at most. */
-#define CLIPBOARD_WAIT_US	2000000
+/* The presses that are held at most while a paste or a cut waits. */
 #define CLIPBOARD_HELD_MAX	1024U
 
 /* How many questions the person closes without an answer before a page is taken to be blocked. */
@@ -50,7 +49,6 @@
 /* The types a paste asks for when a listener of the paste event is there, the one liked most first (the picture of another format is not read). */
 static const int clipboard_reads[] = { BIND_CLIPBOARD_HTML, BIND_CLIPBOARD_PNG, BIND_CLIPBOARD_WEB, BIND_CLIPBOARD_PLAIN };
 
-static int clipboard_command_of(const char *key, const char *code, uint32_t modifiers, int *command);
 static int clipboard_spent(const struct view_clipboard *clipboard);
 static void clipboard_wait(struct view_clipboard *clipboard, struct page *page, uint64_t id, int cutting);
 static int clipboard_ask(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, int wanted);
@@ -129,7 +127,7 @@ view_clipboard_key(
 
 	/* The command of the key. */
 	*handled = 0;
-	known = clipboard_command_of(key, code, modifiers, &command);
+	known = view_clipboard_command_of(key, code, modifiers, &command);
 	if (!known)
 		return 0;
 	*handled = 1;
@@ -774,12 +772,13 @@ view_clipboard_request_copy(
 }
 
 /*
- * Finds the clipboard's command of a key: the keys of their own names, Ctrl
- * with C, X, V or A (V with Shift too), and Ctrl+Insert, Shift+Insert and
- * Shift+Delete.
+ * Finds the clipboard's command of a key.
+ *
+ * Recognizes the dedicated Copy, Cut and Paste keys, Ctrl with C, X, V or A
+ * (and Ctrl+Shift+V), and Ctrl+Insert, Shift+Insert and Shift+Delete.
  */
-static int
-clipboard_command_of(
+int
+view_clipboard_command_of(
 	const char *key,
 	const char *code,
 	uint32_t modifiers,
