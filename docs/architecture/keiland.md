@@ -624,7 +624,14 @@ which would say that the person had refused or closed the question.
   letter at the key's place, without Shift) put bold, italic and underline on
   what is selected, with `beforeinput` and `input` of `formatBold`,
   `formatItalic` and `formatUnderline`. A host of plain text, a `<textarea>`
-  and an `<input>` are left alone. A caret alone changes nothing.
+  and an `<input>` are left alone. At a caret the key changes nothing in the
+  DOM: the format is held for what is typed next.
+- **The held format.** It goes on the text typed next, an input method's
+  composition from its first character, and follows the caret onto a new
+  line. Text that is deleted, cut or typed over holds the format of its first
+  shown character (bold, italic, underline, strike-through; no color, class or
+  link). It is forgotten when anything else moves or sets the selection, and by
+  the next edit that does not carry it on.
 - **On or off.** The format is taken off when all the selected text already
   shows it, and put on otherwise; the elements are those of Chromium (`<b>`,
   `<i>`, `<u>`, `<strike>`), and a style that makes text bold or italic from a
@@ -632,8 +639,8 @@ which would say that the person had refused or closed the question.
 - **One edit, one step.** The DOM is changed only by the three recorded
   functions (`put`, `pull`, `write`); an element whose attributes would change
   is replaced by a changed copy, so that one undo takes one formatting back.
-- **Where.** `bind/prelude/editing-format.js` holds the edit;
-  `page/editing.c` turns the keys into it.
+- **Where.** `bind/prelude/editing-format.js` holds the edit and the held
+  format; `page/editing.c` turns the keys into it.
 
 #### The clipboard in the title bar's field
 
