@@ -1499,9 +1499,10 @@ wrap_aligned_free(
 
 #if defined(HAL_USE_OWN_PNG)
 
+#include <png/png.h>
+
 /*
- * The tree's own PNG reader and writer are not joined yet: no image is read
- * and none is written.
+ * Create an image with a PNG file using the tree's libpng.
  */
 bool
 hal_create_image_with_png(
@@ -1509,24 +1510,165 @@ hal_create_image_with_png(
 	size_t size,
 	struct hal_image **img)
 {
-	UNUSED_PARAMETER(data);
-	UNUSED_PARAMETER(size);
+	png_image png;
+	uint8_t *raw;
+	const uint8_t *src;
+	hal_pixel_t *p;
+	size_t row_bytes;
+	size_t buf_size;
+	size_t count;
+	size_t i;
 
+	assert(img != NULL);
 	*img = NULL;
-	hal_log_error("PNG is not supported yet.");
-	return false;
+
+	if (data == NULL || size == 0)
+		return false;
+
+	memset(&png, 0, sizeof(png));
+	png.version = PNG_IMAGE_VERSION;
+	if (!png_image_begin_read_from_memory(&png, data, size)) {
+		hal_log_error("%s", png.message[0] != '\0' ? png.message : "Failed to read PNG.");
+		png_image_free(&png);
+		return false;
+	}
+
+	png.format = PNG_FORMAT_RGBA;
+	if (png.width == 0 || png.height == 0 ||
+	    png.width > 16384U || png.height > 16384U) {
+		hal_log_error("PNG image size is invalid or exceeds 16384.");
+		png_image_free(&png);
+		return false;
+	}
+
+	row_bytes = (size_t)png.width * 4U;
+	if ((size_t)png.height > ((size_t)-1) / row_bytes) {
+		hal_log_error("PNG image size overflows.");
+		png_image_free(&png);
+		return false;
+	}
+	buf_size = (size_t)png.height * row_bytes;
+
+	raw = malloc(buf_size);
+	if (raw == NULL) {
+		hal_log_out_of_memory();
+		png_image_free(&png);
+		return false;
+	}
+
+	if (!png_image_finish_read(&png, NULL, raw, 0, NULL)) {
+		hal_log_error("%s", png.message[0] != '\0' ? png.message : "Failed to decode PNG.");
+		free(raw);
+		png_image_free(&png);
+		return false;
+	}
+
+	if (!hal_create_image((int)png.width, (int)png.height, img)) {
+		free(raw);
+		*img = NULL;
+		return false;
+	}
+
+	p = (*img)->pixels;
+	count = (size_t)png.width * (size_t)png.height;
+	for (i = 0; i < count; i++) {
+		src = raw + i * 4U;
+		*p++ = hal_make_pixel(src[3], src[0], src[1], src[2]);
+	}
+
+	free(raw);
+	hal_notify_image_update(*img);
+	return true;
 }
 
+/*
+ * Write an image as a PNG file using the tree's libpng.
+ */
 bool
 hal_write_image(
 	struct hal_image *image,
 	struct hal_wfile *wf)
 {
-	UNUSED_PARAMETER(image);
-	UNUSED_PARAMETER(wf);
+	png_image png;
+	uint8_t *rgba;
+	uint8_t *dst;
+	uint8_t *out_buf;
+	const hal_pixel_t *src;
+	hal_pixel_t px;
+	size_t row_bytes;
+	size_t rgba_size;
+	size_t count;
+	size_t i;
+	png_alloc_size_t out_size;
+	size_t written;
 
-	hal_log_error("Writing PNG is not supported yet.");
-	return false;
+	if (image == NULL || wf == NULL ||
+	    image->width <= 0 || image->height <= 0 ||
+	    image->pixels == NULL)
+		return false;
+
+	if ((size_t)image->width > ((size_t)-1) / 4U)
+		return false;
+	row_bytes = (size_t)image->width * 4U;
+	if ((size_t)image->height > ((size_t)-1) / row_bytes)
+		return false;
+	rgba_size = (size_t)image->height * row_bytes;
+
+	rgba = malloc(rgba_size);
+	if (rgba == NULL) {
+		hal_log_out_of_memory();
+		return false;
+	}
+
+	src = image->pixels;
+	dst = rgba;
+	count = (size_t)image->width * (size_t)image->height;
+	for (i = 0; i < count; i++) {
+		px = src[i];
+		dst[0] = (uint8_t)hal_get_pixel_r(px);
+		dst[1] = (uint8_t)hal_get_pixel_g(px);
+		dst[2] = (uint8_t)hal_get_pixel_b(px);
+		dst[3] = (uint8_t)hal_get_pixel_a(px);
+		dst += 4;
+	}
+
+	memset(&png, 0, sizeof(png));
+	png.version = PNG_IMAGE_VERSION;
+	png.width = (png_uint_32)image->width;
+	png.height = (png_uint_32)image->height;
+	png.format = PNG_FORMAT_RGBA;
+
+	out_size = 0;
+	if (!png_image_write_to_memory(&png, NULL, &out_size, 0, rgba, 0, NULL)) {
+		hal_log_error("%s", png.message[0] != '\0' ? png.message : "Failed to size PNG.");
+		free(rgba);
+		return false;
+	}
+
+	out_buf = malloc((size_t)out_size);
+	if (out_buf == NULL) {
+		hal_log_out_of_memory();
+		free(rgba);
+		return false;
+	}
+
+	if (!png_image_write_to_memory(&png, out_buf, &out_size, 0, rgba, 0, NULL)) {
+		hal_log_error("%s", png.message[0] != '\0' ? png.message : "Failed to encode PNG.");
+		free(out_buf);
+		free(rgba);
+		return false;
+	}
+	free(rgba);
+
+	written = 0;
+	if (!hal_write_wfile_plain(wf, out_buf, (size_t)out_size, &written) ||
+	    written != (size_t)out_size) {
+		free(out_buf);
+		return false;
+	}
+
+	free(out_buf);
+	return true;
 }
 
 #else
@@ -1834,6 +1976,138 @@ png_user_flush_data(
 #include <jpeg/jpeglib.h>
 #endif
 
+#if defined(HAL_USE_OWN_JPEG)
+#include <setjmp.h>
+
+struct hal_jpeg_error {
+	struct jpeg_error_mgr pub;
+	jmp_buf back;
+};
+
+static void hal_jpeg_error_exit(j_common_ptr cinfo);
+static void hal_jpeg_output_message(j_common_ptr cinfo);
+
+static void
+hal_jpeg_error_exit(
+	j_common_ptr cinfo)
+{
+	struct hal_jpeg_error *err;
+
+	err = (struct hal_jpeg_error *)cinfo->err;
+	longjmp(err->back, 1);
+}
+
+static void
+hal_jpeg_output_message(
+	j_common_ptr cinfo)
+{
+	UNUSED_PARAMETER(cinfo);
+}
+
+/*
+ * Create an image with a JPEG file using the tree's libjpeg.
+ */
+bool
+hal_create_image_with_jpeg(
+	const uint8_t *data,
+	size_t size,
+	struct hal_image **img)
+{
+	struct jpeg_decompress_struct jpeg;
+	struct hal_jpeg_error jerr;
+	struct hal_image *volatile created;
+	unsigned char *volatile line;
+	struct hal_image *created_img;
+	unsigned char *line_buf;
+	hal_pixel_t *p;
+	unsigned int width, height, x, y;
+	int components;
+
+	assert(img != NULL);
+	*img = NULL;
+
+	if (data == NULL || size == 0 || size > (size_t)ULONG_MAX)
+		return false;
+
+	created = NULL;
+	line = NULL;
+	jpeg.err = jpeg_std_error(&jerr.pub);
+	jerr.pub.error_exit = hal_jpeg_error_exit;
+	jerr.pub.output_message = hal_jpeg_output_message;
+
+	if (setjmp(jerr.back) != 0) {
+		jpeg_destroy_decompress(&jpeg);
+		free(line);
+		if (created != NULL)
+			hal_destroy_image(created);
+		*img = NULL;
+		return false;
+	}
+
+	/* Start decoding. */
+	jpeg_create_decompress(&jpeg);
+	jpeg_mem_src(&jpeg, data, (unsigned long)size);
+	jpeg_read_header(&jpeg, TRUE);
+	jpeg_start_decompress(&jpeg);
+
+	/* Get metrics. */
+	width = jpeg.output_width;
+	height = jpeg.output_height;
+	components = jpeg.out_color_components;
+	if (components != 3 || width == 0U || height == 0U ||
+	    width > 16384U || height > 16384U) {
+		jpeg_destroy_decompress(&jpeg);
+		return false;
+	}
+
+	/* Create an image. */
+	if (!hal_create_image((int)width, (int)height, &created_img)) {
+		jpeg_destroy_decompress(&jpeg);
+		*img = NULL;
+		return false;
+	}
+	created = created_img;
+
+	/* Allocate one scanline buffer (width <= 16384, so width * 3 fits size_t). */
+	line_buf = malloc((size_t)width * 3U);
+	if (line_buf == NULL) {
+		hal_log_out_of_memory();
+		jpeg_destroy_decompress(&jpeg);
+		hal_destroy_image(created_img);
+		*img = NULL;
+		return false;
+	}
+	line = line_buf;
+
+	/* Decode each line. */
+	p = created_img->pixels;
+	for (y = 0; y < height; y++) {
+		if (jpeg_read_scanlines(&jpeg, &line_buf, 1) != 1) {
+			free(line_buf);
+			jpeg_destroy_decompress(&jpeg);
+			hal_destroy_image(created_img);
+			*img = NULL;
+			return false;
+		}
+		for (x = 0; x < width; x++) {
+			*p++ = hal_make_pixel(255,
+					      line_buf[x * 3],
+					      line_buf[x * 3 + 1],
+					      line_buf[x * 3 + 2]);
+		}
+	}
+
+	/* Cleanup. */
+	free(line_buf);
+	jpeg_destroy_decompress(&jpeg);
+	*img = created_img;
+	hal_notify_image_update(*img);
+
+	return true;
+}
+
+#else
+
 /*
  * Create an image with a JPEG file.
  */
@@ -1901,6 +2175,8 @@ hal_create_image_with_jpeg(
 	return true;
 }
 
+#endif /* defined(HAL_USE_OWN_JPEG) */
+
 #else
 
 bool
@@ -1925,6 +2201,68 @@ hal_create_image_with_jpeg(
 #if !defined(HAL_TARGET_PC98) && !defined(HAL_TARGET_PCAT) && !defined(HAL_OPENWATCOM)
 
 #include <webp/decode.h>
+
+#if defined(HAL_USE_OWN_WEBP)
+
+/*
+ * Create an image with a WebP file using the tree's libwebp.
+ */
+bool
+hal_create_image_with_webp(
+	const uint8_t *data,
+	size_t size,
+	struct hal_image **img)
+{
+	hal_pixel_t *p;
+	uint8_t *pixels;
+	const uint8_t *src;
+	int width, height;
+	size_t count, i;
+
+	assert(img != NULL);
+	*img = NULL;
+
+	if (data == NULL || size == 0)
+		return false;
+
+	/* Get metrics. */
+	if (!WebPGetInfo(data, size, &width, &height))
+		return false;
+	if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
+		return false;
+
+	/* Do decoding before allocating the HAL image. */
+	pixels = WebPDecodeRGBA(data, size, &width, &height);
+	if (pixels == NULL)
+		return false;
+	if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+		WebPFree(pixels);
+		return false;
+	}
+
+	/* Create an image. */
+	if (!hal_create_image(width, height, img)) {
+		WebPFree(pixels);
+		*img = NULL;
+		return false;
+	}
+
+	/* Copy pixels. */
+	p = (*img)->pixels;
+	count = (size_t)width * (size_t)height;
+	for (i = 0; i < count; i++) {
+		src = pixels + i * 4U;
+		*p++ = hal_make_pixel(src[3], src[0], src[1], src[2]);
+	}
+
+	/* Cleanup. */
+	WebPFree(pixels);
+	hal_notify_image_update(*img);
+
+	return true;
+}
+
+#else
 
 /*
  * Create an image with a WebP file.
@@ -1972,6 +2310,8 @@ hal_create_image_with_webp(
 
 	return true;
 }
+
+#endif /* defined(HAL_USE_OWN_WEBP) */
 
 #else
 
