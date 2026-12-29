@@ -148,6 +148,7 @@ TEST_TAKES_NOTHING(kwl_arrange_button)
 TEST_TAKES_NOTHING(kwl_bar_popups_bar_press)
 TEST_TAKES_NOTHING(kwl_bluetooth_ask_button)
 TEST_TAKES_NOTHING(kwl_bluetooth_button)
+TEST_TAKES_NOTHING(kwl_cloud_button)
 TEST_TAKES_NOTHING(kwl_corner_button)
 TEST_TAKES_NOTHING(kwl_home_button)
 TEST_TAKES_NOTHING(kwl_key_ask_button)
@@ -167,6 +168,7 @@ TEST_TAKES_NOTHING(kwl_volume_button)
 TEST_TAKES_NOTHING(kwl_admin_ask_key)
 TEST_TAKES_NOTHING(kwl_arrange_key)
 TEST_TAKES_NOTHING(kwl_bluetooth_key)
+TEST_TAKES_NOTHING(kwl_cloud_key)
 TEST_TAKES_NOTHING(kwl_displays_key)
 TEST_TAKES_NOTHING(kwl_home_key)
 TEST_TAKES_NOTHING(kwl_key_ask_key)
@@ -188,6 +190,7 @@ TEST_TAKES_NOTHING(kwl_edit_key)
 /* Nor is anything of the bar's open. */
 int kwl_bar_popups_take_esc_release(uint32_t key, uint32_t state) { (void)key; (void)state; return 0; }
 int kwl_bluetooth_is_open(void) { return 0; }
+int kwl_cloud_is_open(void) { return 0; }
 int kwl_network_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }

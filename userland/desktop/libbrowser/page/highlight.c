@@ -10,11 +10,12 @@
  * painting reads them: for each text node a row of parts, each with the
  * highlights that cover it in their painting order.
  *
- * page_paint brings the window's copy of the registry up to date on the
- * page's thread (that runs script); page_highlights_make makes the table
- * from the copy when a painting starts, on whatever thread paints, and calls
- * no script; page_highlights_release frees it once the list is built.  The
- * nodes and names it keeps are those the copy keeps, for that time only.
+ * page_paint brings the copies of the windows' registries up to date on the
+ * page's thread (that runs script, page_highlights_refresh);
+ * page_highlights_make makes the table of one window's document from its copy
+ * when a painting starts, on whatever thread paints, and calls no script;
+ * page_highlights_release frees it once the list is built.  The nodes and
+ * names it keeps are those the copy keeps, for that time only.
  */
 
 #include "page/page.h"
@@ -116,6 +117,33 @@ static const struct css_style *highlight_inherited(struct highlight_making *maki
 static struct dom_element *highlight_parent(const struct dom_element *element);
 static struct highlight_memo *highlight_memo_slot(struct highlight_memo *memo, size_t capacity, const struct dom_element *element, uint32_t rank);
 static int highlight_remember(struct highlight_making *making, const struct dom_element *element, uint32_t rank, uint32_t style);
+
+/*
+ * Brings the copy of each window's custom highlights up to date, before the
+ * page is painted.  The copy is made by script, which may take windows out of
+ * the page, so the list is walked again from its head after each one.
+ */
+void
+page_highlights_refresh(
+	struct page *page)
+{
+	struct bind_window *window;
+	int stale;
+
+	/* One window at a time, until none is out of date. */
+	window = page->windows;
+	while (window != NULL) {
+		stale = bind_highlights_stale(window);
+		if (!stale) {
+			window = window->list_next;
+			continue;
+		}
+
+		/* A refreshed window is out of date no longer, whether or not its copy was made. */
+		(void)bind_highlights_refresh(window);
+		window = page->windows;
+	}
+}
 
 /*
  * Makes the table of the custom highlights of a window's document for one

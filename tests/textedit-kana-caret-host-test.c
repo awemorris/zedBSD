@@ -33,6 +33,8 @@
 static int test_passed;
 static int test_failed;
 
+static void test_bare_row(void);
+
 static struct te_text font;
 static struct te_app editor;
 static struct te_canvas canvas;
@@ -195,6 +197,53 @@ reversed(unsigned row, unsigned column, unsigned cells)
 	return count;
 }
 
+/* A document at a byte with a composed text, its cursor at an offset, drawn in kana input. */
+static void
+test_composed(const char *preedit, int cursor, const char *document, size_t at)
+{
+	open_document(document, at);
+	snprintf(editor.preedit, sizeof(editor.preedit), "%s", preedit);
+	editor.preedit_begin = cursor;
+	editor.preedit_end = cursor;
+	editor.kana = 1;
+	draw();
+}
+
+/* "ab" with "k" composed on no ground at its end draws its row as "abk" does, with no ground's colour. */
+static void
+test_bare_row(void)
+{
+	static uint32_t typed[WIDTH * HEIGHT];
+	int x;
+	int y;
+	int differ;
+	int grounds;
+
+	open_document("abk", 3U);
+	editor.kana = 1;
+	draw();
+	memcpy(typed, pixels, sizeof(pixels));
+	open_document("ab", 2U);
+	snprintf(editor.preedit, sizeof(editor.preedit), "%s", "k");
+	editor.preedit_begin = 1;
+	editor.preedit_end = -2;
+	editor.kana = 1;
+	draw();
+	differ = 0;
+	grounds = 0;
+	for (y = text_rect.y; y < text_rect.y + editor.row_height; y++) {
+		for (x = text_rect.x; x < text_rect.x + text_rect.width; x++) {
+			if (pixels[y * WIDTH + x] != typed[y * WIDTH + x])
+				differ++;
+			if (pixels[y * WIDTH + x] == 0xffb6d2f5U)
+				grounds++;
+		}
+	}
+
+	check(grounds == 0, "bare: no ground");
+	check(differ == 0, "bare: the row as the text typed, the block after it");
+}
+
 static void
 test_block(void)
 {
@@ -240,17 +289,43 @@ test_block(void)
 	draw();
 	check(block_at(0U, 0U, 1U), "the blink started again: the block");
 
-	/* A selection and composed text keep the bar. */
+	/* A selection keeps the bar. */
 	open_document(document, 2U);
 	editor.anchor = 0U;
 	draw_both();
 	check(same(), "a selection: as direct");
+
+	/* Composed "\xe3\x81\x82" before "a": the block follows it over "a", in one cell. */
+	test_composed("\xe3\x81\x82", 3, document, 0U);
+	check(block_at(0U, 2U, 1U), "composed: the block over the next character");
+	check(reversed(0U, 2U, 1U) > 0, "composed: the character redrawn inside");
+
+	/* A consonant: the same block, one cell on. */
+	test_composed("k", 1, document, 0U);
+	check(block_at(0U, 1U, 1U), "composed k: the same block");
+
+	/* A line's end and a full-width next character: two cells after the composed text. */
+	test_composed("k", 1, document, 9U);
+	check(block_at(0U, editor.layout.tab + 4U + 1U, 2U), "composed at a line's end: two cells");
+	test_composed("k", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 2U), "composed before a full-width character: two cells");
+
+	/* The cursor inside the composed text: that character's cells. */
+	test_composed("ab", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 1U), "inside the composed text: the next one's cell");
+	test_composed("a\xe3\x81\x82", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 2U), "inside the composed text: two cells of a full-width one");
+
+	/* A text on no ground: its row as that of the same text typed. */
+	test_bare_row();
+
+	/* A segment being converted: no cursor, as in direct input. */
 	open_document(document, 0U);
 	snprintf(editor.preedit, sizeof(editor.preedit), "%s", "\xe3\x81\x82");
-	editor.preedit_begin = 3;
+	editor.preedit_begin = 0;
 	editor.preedit_end = 3;
 	draw_both();
-	check(same(), "composed text: as direct");
+	check(same(), "a segment: as direct");
 
 	/* Without wrapping, revealing the end of a long line shows the full two-cell block. */
 	memset(long_line, 'a', 160U);

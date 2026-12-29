@@ -3,9 +3,9 @@
 msg	Lock Screen	Bildschirm sperren
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	Abmelden
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1064
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
 msg	Network	Netzwerk
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1062
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1066
 msg	Wi-Fi	WLAN
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	Ethernet
@@ -85,6 +85,120 @@ msg	This key cannot be used for this request.	Dieser Schlüssel kann für diese 
 msg	This key has no room for another registration.	Auf diesem Schlüssel ist kein Platz für eine weitere Registrierung.
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	Der Sicherheitsschlüssel konnte nicht verwendet werden.
+# userland/desktop/locale/wayland.keys:50
+msg	The service gave an unexpected reply.	Der Dienst hat unerwartet geantwortet.
+# userland/desktop/locale/wayland.keys:51
+msg	Check the details and try again.	Prüfen Sie die Details und versuchen Sie es erneut.
+# userland/desktop/locale/wayland.keys:52
+msg	This name cannot be used at the service.	Dieser Name ist beim Dienst nicht zulässig.
+# userland/desktop/locale/wayland.keys:53
+msg	Rename it.	Benennen Sie es um.
+# userland/desktop/locale/wayland.keys:54
+msg	The folder path and name are too long.	Ordnerpfad und Name sind zu lang.
+# userland/desktop/locale/wayland.keys:55
+msg	Shorten the name or move it to a higher folder.	Kürzen Sie den Namen oder verschieben Sie es in einen höheren Ordner.
+# userland/desktop/locale/wayland.keys:56
+msg	This is larger than the service allows.	Dies ist größer, als der Dienst erlaubt.
+# userland/desktop/locale/wayland.keys:57
+msg	Split it or move it to a local folder.	Teilen Sie es oder verschieben Sie es in einen lokalen Ordner.
+# userland/desktop/locale/wayland.keys:58
+msg	Changes cannot be saved in this location.	An diesem Ort können keine Änderungen gespeichert werden.
+# userland/desktop/locale/wayland.keys:59
+msg	Move it to another folder.	Verschieben Sie es in einen anderen Ordner.
+# userland/desktop/locale/wayland.keys:60
+msg	The destination folder was deleted at the service.	Der Zielordner wurde beim Dienst gelöscht.
+# userland/desktop/locale/wayland.keys:61
+msg	The file on this computer cannot be read.	Die Datei auf diesem Computer kann nicht gelesen werden.
+# userland/desktop/locale/wayland.keys:62
+msg	Check the original file.	Prüfen Sie die Originaldatei.
+# userland/desktop/locale/wayland.keys:63
+msg	This was also changed elsewhere.	Dies wurde auch an anderer Stelle geändert.
+# userland/desktop/locale/wayland.keys:64
+msg	Choose which version to keep.	Wählen Sie, welche Version behalten werden soll.
+# userland/desktop/locale/wayland.keys:65
+msg	An earlier change this depends on was discarded.	Eine frühere Änderung, von der dies abhängt, wurde verworfen.
+# userland/desktop/locale/wayland.keys:66
+msg	Try again or discard this change.	Versuchen Sie es erneut oder verwerfen Sie diese Änderung.
+# userland/desktop/locale/wayland.keys:67
+msg	This change was made while the account was removed.	Diese Änderung wurde vorgenommen, während das Konto entfernt war.
+# userland/desktop/locale/wayland.keys:68
+msg	Choose whether to send or discard it.	Wählen Sie, ob Sie sie senden oder verwerfen.
+# userland/desktop/locale/wayland.keys:69
+msg	It is not known whether it was sent.	Es ist nicht bekannt, ob es gesendet wurde.
+# userland/desktop/locale/wayland.keys:70
+msg	Check the service. Sending again may send it twice.	Prüfen Sie den Dienst. Erneutes Senden kann es doppelt senden.
+# userland/desktop/locale/wayland.keys:71
+msg	The saved record is damaged.	Der gespeicherte Eintrag ist beschädigt.
+# userland/desktop/locale/wayland.keys:72
+msg	Check the contents and save again.	Prüfen Sie den Inhalt und speichern Sie erneut.
+# userland/desktop/locale/wayland.keys:73
+msg	The address was refused.	Die Adresse wurde abgelehnt.
+# userland/desktop/locale/wayland.keys:74
+msg	Check the address.	Prüfen Sie die Adresse.
+# userland/desktop/locale/wayland.keys:75
+msg	This occurrence cannot cross a neighboring one.	Dieser Termin darf einen benachbarten nicht überschneiden.
+# userland/desktop/locale/wayland.keys:76
+msg	Choose another date or time.	Wählen Sie ein anderes Datum oder eine andere Uhrzeit.
+# userland/desktop/locale/wayland.keys:77
+msg	This repeat rule cannot be used at the service.	Diese Wiederholungsregel ist beim Dienst nicht möglich.
+# userland/desktop/locale/wayland.keys:78
+msg	Change how it repeats.	Ändern Sie die Wiederholung.
+# userland/desktop/locale/wayland.keys:79
+msg	You are not invited to this event.	Sie sind zu diesem Termin nicht eingeladen.
+# userland/desktop/locale/wayland.keys:80
+msg	Check with the organizer.	Wenden Sie sich an den Organisator.
+# userland/desktop/locale/wayland.keys:81
+msg	The service will not share this file.	Der Dienst gibt diese Datei nicht frei.
+# userland/desktop/locale/wayland.keys:82
+msg	Check it at the service.	Prüfen Sie sie beim Dienst.
+# userland/desktop/locale/wayland.keys:83
+msg	No progress for 5 minutes.	Seit 5 Minuten kein Fortschritt.
+# userland/desktop/locale/wayland.keys:84
+msg	Sync will try again automatically. You can also start over.	Die Synchronisierung versucht es automatisch erneut. Sie können auch neu beginnen.
+# userland/desktop/locale/wayland.keys:85
+msg	Failed repeatedly.	Wiederholt fehlgeschlagen.
+# userland/desktop/locale/wayland.keys:86, userland/desktop/wayland/cloud-bar.c:2021
+msg	This item is still in use.	Dieses Element wird noch verwendet.
+# userland/desktop/locale/wayland.keys:87
+msg	Close the application using it to sync.	Schließen Sie zum Synchronisieren die Anwendung, die es verwendet.
+# userland/desktop/locale/wayland.keys:88
+msg	Another person has this open.	Eine andere Person hat dies geöffnet.
+# userland/desktop/locale/wayland.keys:89
+msg	Sync will continue automatically once it is closed.	Die Synchronisierung wird nach dem Schließen automatisch fortgesetzt.
+# userland/desktop/locale/wayland.keys:90, userland/desktop/wayland/cloud-bar.c:2025
+msg	This computer is out of storage.	Der Speicher dieses Computers ist voll.
+# userland/desktop/locale/wayland.keys:91
+msg	Free up some space on this computer.	Schaffen Sie Platz auf diesem Computer.
+# userland/desktop/locale/wayland.keys:92
+msg	The service is out of storage.	Der Speicher beim Dienst ist voll.
+# userland/desktop/locale/wayland.keys:93
+msg	Free up some space.	Schaffen Sie Platz.
+# userland/desktop/locale/wayland.keys:94
+msg	You need to sign in again.	Sie müssen sich erneut anmelden.
+# userland/desktop/locale/wayland.keys:95
+msg	Sign in.	Melden Sie sich an.
+# userland/desktop/locale/wayland.keys:96
+msg	This cannot be used with this account.	Mit diesem Konto ist das nicht möglich.
+# userland/desktop/locale/wayland.keys:97
+msg	Check with your administrator.	Wenden Sie sich an Ihren Administrator.
+# userland/desktop/locale/wayland.keys:98
+msg	Offline.	Offline.
+# userland/desktop/locale/wayland.keys:99
+msg	Sync will continue when connected.	Die Synchronisierung wird bei Verbindung fortgesetzt.
+# userland/desktop/locale/wayland.keys:100
+msg	This record was created by a newer version and cannot sync here.	Dieser Eintrag stammt von einer neueren Version und kann hier nicht synchronisiert werden.
+# userland/desktop/locale/wayland.keys:101
+msg	Update the system to continue. Nothing was erased.	Aktualisieren Sie das System, um fortzufahren. Nichts wurde gelöscht.
+# userland/desktop/locale/wayland.keys:102
+msg	A folder cannot be created in this location.	An diesem Ort kann kein Ordner erstellt werden.
+# userland/desktop/locale/wayland.keys:103
+msg	Check Settings.	Prüfen Sie die Einstellungen.
+# userland/desktop/locale/wayland.keys:104
+msg	There are too many files, so only some are shown.	Es gibt zu viele Dateien, daher werden nur einige angezeigt.
+# userland/desktop/locale/wayland.keys:105
+msg	The service is having trouble.	Der Dienst hat Probleme.
+# userland/desktop/locale/wayland.keys:106
+msg	Sync will try again automatically.	Die Synchronisierung versucht es automatisch erneut.
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	Erneut bei {1} anmelden
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
@@ -97,7 +211,7 @@ msg	Administrator permission	Administratorberechtigung
 msg	Asked by {1}	Angefordert von {1}
 # userland/desktop/wayland/admin-ask.c:2032
 msg	Allow	Zulassen
-# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/key-ask-draw.c:1092
+# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
 msg	Cancel	Abbrechen
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	Mit diesem Gerät koppeln?
@@ -111,7 +225,7 @@ msg	Closes in {1} s	Schließt in {1} s
 msg	Pair	Koppeln
 # userland/desktop/wayland/bluetooth-bar.c:329
 msg	On	Ein
-# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728
+# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728, userland/desktop/wayland/cloud-bar.c:2019
 msg	The request failed.	Die Anfrage ist fehlgeschlagen.
 # userland/desktop/wayland/bluetooth-bar.c:612
 msg	No paired devices	Keine gekoppelten Geräte
@@ -135,6 +249,82 @@ msg	Bluetooth is not available	Bluetooth ist nicht verfügbar
 msg	Disconnect	Trennen
 # userland/desktop/wayland/bluetooth-bar.c:947
 msg	Connect	Verbinden
+# userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
+msg	Sync is not running	Synchronisation läuft nicht
+# userland/desktop/wayland/cloud-bar.c:998
+msg	Start	Starten
+# userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
+msg	Moved to "{1}"	Nach „{1}“ verschoben
+# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1426
+msg	Open	Öffnen
+# userland/desktop/wayland/cloud-bar.c:1027
+msg	Cloud settings...	Cloud-Einstellungen …
+# userland/desktop/wayland/cloud-bar.c:1045
+msg	Cloud Storage Sync	Cloud-Speicher-Synchronisierung
+# userland/desktop/wayland/cloud-bar.c:1109
+msg	{1} - syncing {2} items	{1} – {2} Elemente werden synchronisiert
+# userland/desktop/wayland/cloud-bar.c:1148
+msg	Files that could not be synced: {1}	Nicht synchronisierte Dateien: {1}
+# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+msg	Try all again	Alle erneut
+# userland/desktop/wayland/cloud-bar.c:1212
+msg	Rename	Umbenennen
+# userland/desktop/wayland/cloud-bar.c:1215
+msg	Try Again	Erneut
+# userland/desktop/wayland/cloud-bar.c:1273
+msg	Syncing: {1}	Synchronisierung: {1}
+# userland/desktop/wayland/cloud-bar.c:1299
+msg	Waiting for {1} first	Wartet zuerst auf {1}
+# userland/desktop/wayland/cloud-bar.c:1342
+msg	Recently synced files	Zuletzt synchronisierte Dateien
+# userland/desktop/wayland/cloud-bar.c:1363
+msg	Removed	Entfernt
+# userland/desktop/wayland/cloud-bar.c:1365
+msg	Restored file	Wiederhergestellte Datei
+# userland/desktop/wayland/cloud-bar.c:1411
+msg	Back	Zurück
+# userland/desktop/wayland/cloud-bar.c:1454
+msg	{1} items	{1} Elemente
+# userland/desktop/wayland/cloud-bar.c:1459
+msg	Retrying automatically.	Wird automatisch erneut versucht.
+# userland/desktop/wayland/cloud-bar.c:1493
+msg	Start Over	Neu beginnen
+# userland/desktop/wayland/cloud-bar.c:1500
+msg	Rename...	Umbenennen …
+# userland/desktop/wayland/cloud-bar.c:1502
+msg	Move to a local folder	In lokalen Ordner verschieben
+# userland/desktop/wayland/cloud-bar.c:1508
+msg	Discard Changes...	Änderungen verwerfen …
+# userland/desktop/wayland/cloud-bar.c:1534
+msg	Change	Ändern
+# userland/desktop/wayland/cloud-bar.c:1552
+msg	Discard the changes to "{1}"?	Änderungen an „{1}“ verwerfen?
+# userland/desktop/wayland/cloud-bar.c:1558
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	Es wird auf die Version vom {1} zurückgesetzt. Ihre Änderungen auf diesem Computer gehen verloren.
+# userland/desktop/wayland/cloud-bar.c:1560
+msg	This file is not kept anywhere.	Diese Datei wird nirgends sonst aufbewahrt.
+# userland/desktop/wayland/cloud-bar.c:1567
+msg	Discard	Verwerfen
+# userland/desktop/wayland/cloud-bar.c:1617
+msg	Details	Details
+# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+msg	Copy	Kopieren
+# userland/desktop/wayland/cloud-bar.c:1958
+msg	{1} more	{1} weitere
+# userland/desktop/wayland/cloud-bar.c:1985
+msg	A file with no known name {1}	Datei mit unbekanntem Namen {1}
+# userland/desktop/wayland/cloud-bar.c:2027
+msg	This name is already used.	Dieser Name wird bereits verwendet.
+# userland/desktop/wayland/cloud-bar.c:2078
+msg	Google Drive	Google Drive
+# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:336
+msg	Sign in again	Erneut anmelden
+# userland/desktop/wayland/cloud-bar.c:2103
+msg	Sign in	Anmelden
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1107
+msg	Settings	Einstellungen
+# userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
+msg	Offline	Offline
 # userland/desktop/wayland/greeter.c:796, userland/desktop/wayland/greeter.c:1613, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	Neu starten
 # userland/desktop/wayland/greeter.c:797, userland/desktop/wayland/greeter.c:1616
@@ -259,7 +449,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	Die Anfrage an den Sicherheitsschlüssel wurde abgebrochen.
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	Die Anfrage an den Sicherheitsschlüssel ist abgelaufen.
-# userland/desktop/wayland/keyboard.c:2453
+# userland/desktop/wayland/keyboard.c:2456
 msg	Keyboard	Tastatur
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{1}, {3}. {2}
@@ -421,27 +611,21 @@ msg	{1}% of the battery is left	{1}% Akku verbleibend
 msg	Battery critically low	Akkustand kritisch
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	Akkustand niedrig
-# userland/desktop/wayland/online-bar.c:299
-msg	Sync is not running	Synchronisation läuft nicht
-# userland/desktop/wayland/online-bar.c:306
+# userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	Aus – {1} Änderungen ausstehend
-# userland/desktop/wayland/online-bar.c:308
-msg	Off	Aus
 # userland/desktop/wayland/online-bar.c:318
-msg	{1} items could not be synced	{1} Objekte konnten nicht synchronisiert werden
-# userland/desktop/wayland/online-bar.c:326
-msg	Sign in again	Erneut anmelden
+msg	Off	Aus
 # userland/desktop/wayland/online-bar.c:328
+msg	{1} items could not be synced	{1} Objekte konnten nicht synchronisiert werden
+# userland/desktop/wayland/online-bar.c:338
 msg	The cloud storage is full	Der Cloud-Speicher ist voll
-# userland/desktop/wayland/online-bar.c:330
+# userland/desktop/wayland/online-bar.c:340
 msg	Needs your attention	Aufmerksamkeit erforderlich
-# userland/desktop/wayland/online-bar.c:337
-msg	Offline	Offline
-# userland/desktop/wayland/online-bar.c:344
+# userland/desktop/wayland/online-bar.c:354
 msg	Syncing {1} items	{1} Objekte werden synchronisiert
-# userland/desktop/wayland/online-bar.c:346
+# userland/desktop/wayland/online-bar.c:356
 msg	Syncing...	Wird synchronisiert...
-# userland/desktop/wayland/online-bar.c:352
+# userland/desktop/wayland/online-bar.c:362
 msg	Up to date	Aktuell
 # userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	Nicht ausgeschaltet
@@ -479,15 +663,15 @@ msg	Could not write the file ({1}).	Datei konnte nicht geschrieben werden ({1}).
 msg	The screen could not be read.	Der Bildschirm konnte nicht gelesen werden.
 # userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
 msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
-# userland/desktop/wayland/shell.c:4771
+# userland/desktop/wayland/shell.c:4789
 msg	Window	Fenster
-# userland/desktop/wayland/shell.c:4775
+# userland/desktop/wayland/shell.c:4793
 msg	Administrator: {1}	Administrator: {1}
-# userland/desktop/wayland/shell.c:4781
+# userland/desktop/wayland/shell.c:4799
 msg	{1} (not responding)	{1} (reagiert nicht)
-# userland/desktop/wayland/shell.c:9156
+# userland/desktop/wayland/shell.c:9177
 msg	No other windows	Keine weiteren Fenster
-# userland/desktop/wayland/shell.c:9162
+# userland/desktop/wayland/shell.c:9183
 msg	Swipe left or right to choose · Swipe down to open	Nach links oder rechts wischen zum Auswählen · Nach unten zum Öffnen
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	Dieser Computer kann nicht in den Ruhezustand wechseln.
@@ -515,27 +699,25 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Ruhezustan
 msg	Sleep was cancelled: Wi-Fi was busy.	Ruhezustand abgebrochen: WLAN war beschäftigt.
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	Ruhezustand
-# userland/desktop/wayland/status-panel.c:1070
+# userland/desktop/wayland/status-panel.c:1074
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1075
+# userland/desktop/wayland/status-panel.c:1079
 msg	Cloud Storage	Cloud-Speicher
-# userland/desktop/wayland/status-panel.c:1083, userland/desktop/wayland/volume.c:1669
+# userland/desktop/wayland/status-panel.c:1087, userland/desktop/wayland/volume.c:1669
 msg	Input	Eingabe
-# userland/desktop/wayland/status-panel.c:1084
+# userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	Tippen zum Sprachwechsel
-# userland/desktop/wayland/status-panel.c:1093
-msg	Battery	Akku
-# userland/desktop/wayland/status-panel.c:1095
-msg	Charging	Wird geladen
 # userland/desktop/wayland/status-panel.c:1097
+msg	Battery	Akku
+# userland/desktop/wayland/status-panel.c:1099
+msg	Charging	Wird geladen
+# userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	Angeschlossen
-# userland/desktop/wayland/status-panel.c:1103
-msg	Settings	Einstellungen
-# userland/desktop/wayland/status-panel.c:1180, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	Ton
-# userland/desktop/wayland/status-panel.c:1183, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
 msg	Muted	Stumm
-# userland/desktop/wayland/status-panel.c:1185
+# userland/desktop/wayland/status-panel.c:1189
 msg	No sound	Kein Ton
 # userland/desktop/wayland/volume.c:744
 msg	Mute	Stummschalten

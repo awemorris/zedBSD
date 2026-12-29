@@ -942,6 +942,7 @@
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'innerText', {
       get: function () { return renderedText(this, null); },
       set: function (value) {
+        value = native.trustedInnerText(this, value);
         REFLECT_APPLY(replaceChildren, this, [textFragment(this, value === null ? '' : value)]);
       },
       configurable: true, enumerable: true

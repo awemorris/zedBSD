@@ -56,8 +56,12 @@ static const char prelude_net_source_0[] =
 	"    return SAFE_ABORT_SIGNAL_ANY(list);\n"
 	"  }\n"
 	"  function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }\n"
-	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.\n"
-	"  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }\n"
+	"  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or a worker's script's.\n"
+	"  function apiBase() {\n"
+	"    var base = native.scopeBase();\n"
+	"    if (base !== null) return base;\n"
+	"    return g.document ? g.document.baseURI : g.location.href;\n"
+	"  }\n"
 	"  // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):\n"
 	"  // the address a request goes to is made and read through them.\n"
 	"  var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,\n"
@@ -230,9 +234,9 @@ static const char prelude_net_source_0[] =
 	"    value = trimHTTP(SAFE_STRING(value));\n"
 	"    if (REGEXP_TEST(/[\\0\\r\\n]/, value)) throw new SAFE_TYPE_ERROR(\"Failed to execute on 'Headers': Invalid value\");\n"
 	"    return value;\n"
-	"  }\n"
-	"  // A header's value a page gives is bytes (WebIDL's ByteString): a character above U+00FF is none, and a TypeError.  What\n";
+	"  }\n";
 static const char prelude_net_source_1[] =
+	"  // A header's value a page gives is bytes (WebIDL's ByteString): a character above U+00FF is none, and a TypeError.  What\n"
 	"  // comes from the network is not held to this (its text is kept as it was read), so normValue does not look.\n"
 	"  function byteString(value) {\n"
 	"    value = SAFE_STRING(value);\n"
@@ -521,9 +525,9 @@ static const char prelude_net_source_1[] =
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
 	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n"
-	"  var INPUT_FORM = getterOf(g.HTMLInputElement, 'form'), BUTTON_FORM = getterOf(g.HTMLButtonElement, 'form');\n"
-	"  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');\n";
+	"  var INPUT_FORM = getterOf(g.HTMLInputElement, 'form'), BUTTON_FORM = getterOf(g.HTMLButtonElement, 'form');\n";
 static const char prelude_net_source_2[] =
+	"  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');\n"
 	"  var SELECT_OPTIONS = getterOf(g.HTMLSelectElement, 'options');\n"
 	"  var OPTION_SELECTED = getterOf(g.HTMLOptionElement, 'selected'), OPTION_VALUE = getterOf(g.HTMLOptionElement, 'value');\n"
 	"  function lowerOf(s) { return STRING_LOWER(SAFE_STRING(s)); }\n"
@@ -790,10 +794,10 @@ static const char prelude_net_source_2[] =
 	"  function liveChunk(l, b) {\n"
 	"    if (l.state !== 0) return;\n"
 	"    l.chunks.push(b);\n"
-	"    l.length += b.length;\n"
-	"    l.sinks.slice().forEach(function (s) { s.chunk(b); });\n"
-	"  }\n";
+	"    l.length += b.length;\n";
 static const char prelude_net_source_3[] =
+	"    l.sinks.slice().forEach(function (s) { s.chunk(b); });\n"
+	"  }\n"
 	"  // The end: whole is the body the request's end gives, of which the parts so far are the start; the rest goes to the sinks.\n"
 	"  function liveEnd(l, whole) {\n"
 	"    var rest, sinks;\n"
@@ -1080,10 +1084,10 @@ static const char prelude_net_source_3[] =
 	"      if (givenBody !== undefined) {\n"
 	"        if (STREAMS && STREAMS.is(givenBody)) {\n"
 	"          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request body object should not be disturbed or locked\");\n"
-	"          stream = givenBody;\n"
-	"          b = { src: STREAM_BODY, type: null };\n"
-	"        } else {\n";
+	"          stream = givenBody;\n";
 static const char prelude_net_source_4[] =
+	"          b = { src: STREAM_BODY, type: null };\n"
+	"        } else {\n"
 	"          b = extractBody(givenBody);\n"
 	"        }\n"
 	"      } else if (src && src._body !== null) {\n"
@@ -1353,9 +1357,9 @@ static const char prelude_net_source_4[] =
 	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n"
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
-	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
-	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n";
+	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n";
 static const char prelude_net_source_5[] =
+	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n"
 	"    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {\n"
 	"      var body, address, length, headers = new Headers(), mode = 'no-cors';\n"
 	"      NAVIGATOR_CHECK(this);\n"
@@ -1808,7 +1812,10 @@ static const char prelude_net_source_6[] =
 	"    get responseType() { return this._responseType; }\n"
 	"    set responseType(v) {\n"
 	"      if (this._state >= 3) throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.\", 'InvalidStateError');\n"
-	"      this._responseType = String(v);\n"
+	"      var type = String(v);\n"
+	"      // A worker makes no documents, so it keeps the type it had.\n"
+	"      if (type === 'document' && native.scopeBase() !== null) return;\n"
+	"      this._responseType = type;\n"
 	"    }\n"
 	"    // The response as text, read from the bytes the first time it is asked for.\n"
 	"    _textOf() {\n"
@@ -1990,11 +1997,11 @@ static const char prelude_net_source_6[] =
 	"    // events: 0 for none, or for a body whose coding makes the bytes that come differ from it).\n"
 	"    _head(status, finalUrl, lines) {\n"
 	"      var length, coding;\n"
-	"      this._status = status;\n"
+	"      this._status = status;\n";
+static const char prelude_net_source_7[] =
 	"      this._statusText = STATUS_TEXT[status] || '';\n"
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
-	"      this._responseUrl = finalUrl;\n";
-static const char prelude_net_source_7[] =
+	"      this._responseUrl = finalUrl;\n"
 	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
 	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n"
 	"      length = this._responseHeaders.get('content-length');\n"
@@ -2109,7 +2116,7 @@ static const char prelude_net_source_7[] =
 	"      }\n"
 	"      if (!this._async) {\n"
 	"        // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.\n"
-	"        if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {\n"
+	"        if (native.syncSend && (isWebURL(this._url, apiBase()) || REGEXP_TEST(/^blob:/i, this._url))) {\n"
 	"          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);\n"
 	"          if (got === null) { this._finish(1); throw new DOMException(\"Failed to execute 'send' on 'XMLHttpRequest': Failed to load '\" + this._url + \"'.\", 'NetworkError'); }\n"
 	"          this._finish(0, got[0], got[1], got[2], got[3]);\n"

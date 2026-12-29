@@ -47,6 +47,8 @@ static uint64_t stub_wake_at = UINT64_MAX;
 static char stub_wake_name[32];
 static char stub_spawn_cmd[256];
 static unsigned stub_spawn_calls;
+static unsigned stub_cloud_opens;
+static unsigned stub_cloud_slot;
 
 static unsigned drawn_icon;
 static float drawn_icon_color[4];
@@ -148,6 +150,11 @@ int kwl_network_is_open(void) { return 0; }
 int kwl_bluetooth_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }
+int kwl_cloud_is_open(void) { return 0; }
+unsigned kwl_cloud_open_output(void) { return KWL_PLANE_SLOTS; }
+void kwl_cloud_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
+void kwl_cloud_bar_changed(struct kwl_server *server, unsigned changed) { (void)server; (void)changed; }
+void kwl_cloud_open(struct kwl_server *server, unsigned slot) { (void)server; stub_cloud_opens++; stub_cloud_slot = slot; }
 int kwl_arrange_is_open(void) { return 0; }
 int kwl_notify_log_is_open(void) { return 0; }
 void kwl_network_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
@@ -580,7 +587,7 @@ main(int argc, char **argv)
 	check(kwl_online_bar_button(&server, KWL_BUTTON_LEFT, 1U) == 0, "Alt+click ignored");
 	stub_alt_held = 0;
 	check(kwl_online_bar_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "left click on icon handled");
-	check(kwl_status_panel_is_open() == 1, "left click on icon opens status panel");
+	check(stub_cloud_opens == 1U && stub_cloud_slot == KWL_PLANE_ANCHOR, "left click on icon opens the cloud popup");
 	drawn_rows_count = 0U;
 	cur_row_x = 0;
 	cur_row_y = 0;
@@ -591,6 +598,7 @@ main(int argc, char **argv)
 	saw_cloud_title = 0U;
 	last_bt_y = -1;
 	last_cloud_y = -1;
+	kwl_status_panel_open(&server, KWL_PLANE_ANCHOR);
 	kwl_status_panel_draw(&server, &cmd);
 	check(drawn_rows_count == 7U, "status panel draws 7 rows");
 	check(saw_cloud_title == 1U, "status panel draws Cloud Storage");
@@ -723,14 +731,15 @@ main(int argc, char **argv)
 	kwl_online_bar_panel_state(&usable, &on, &alert, text, sizeof(text));
 	check(on == 0U, "paused OFF persists across daemon restart");
 
-	/* Row body click opens settings cloud and closes panel. */
+	/* Row body click opens the cloud popup and closes panel. */
 	stub_spawn_calls = 0U;
 	stub_spawn_cmd[0] = '\0';
+	stub_cloud_opens = 0U;
 	server.pointer_x = drawn_cloud_row_x + 20;
 	server.pointer_y = drawn_cloud_row_y + 20;
-	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "click row body closes panel and opens settings");
+	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "click row body closes panel and opens the cloud popup");
 	check(kwl_status_panel_is_open() == 0, "row body click closed panel");
-	check(stub_spawn_calls == 1U && strcmp(stub_spawn_cmd, KEILAND_BINDIR "/settings cloud") == 0, "spawned settings cloud");
+	check(stub_cloud_opens == 1U && stub_cloud_slot == KWL_PLANE_ANCHOR && stub_spawn_calls == 0U, "opened the cloud popup");
 
 	/* RESUME fails with EACCES -> switch rolls back to OFF. */
 	(void)pthread_mutex_lock(&srv.lock);

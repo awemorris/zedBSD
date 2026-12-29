@@ -93,10 +93,15 @@ static void worker_test_delay(long microseconds);
 /* The script a worker was given, copied. */
 struct worker_script {
 	char *url;
+	char *name;
 	unsigned char *bytes;
 	size_t length;
 	struct bind_origin origin;
 	int insecure;
+	/* A module worker's script: its Content-Type and the BIND_CREDENTIALS_* of its imports. */
+	char *mime;
+	int module;
+	int credentials;
 };
 
 /* A message that waits in a worker's inbox: the end it is for, its number and its tape. */
@@ -918,11 +923,15 @@ worker_script_copy(
 	const struct bind_worker_script *script,
 	struct worker_script *copy)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name, the type and the bytes. */
 	memset(copy, 0, sizeof(*copy));
 	copy->url = strdup(script->url);
-	if (copy->url == NULL)
+	copy->name = strdup(script->name != NULL ? script->name : "");
+	copy->mime = strdup(script->mime != NULL ? script->mime : "");
+	if (copy->url == NULL || copy->name == NULL || copy->mime == NULL) {
+		worker_script_release(copy);
 		return ENOMEM;
+	}
 	if (script->length != 0) {
 		copy->bytes = malloc(script->length);
 		if (copy->bytes == NULL) {
@@ -934,6 +943,8 @@ worker_script_copy(
 	}
 	copy->origin = *script->origin;
 	copy->insecure = script->insecure;
+	copy->module = script->module;
+	copy->credentials = script->credentials;
 
 	/* Succeeded: the copy is the caller's. */
 	return 0;
@@ -944,8 +955,10 @@ static void
 worker_script_release(
 	struct worker_script *script)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name, the type and the bytes. */
 	free(script->url);
+	free(script->name);
+	free(script->mime);
 	free(script->bytes);
 	memset(script, 0, sizeof(*script));
 }
@@ -1204,7 +1217,7 @@ worker_make_page(
 		return ECANCELED;
 	error = page_load_worker(page, worker->script.url, &worker->script.origin, worker->script.insecure);
 	if (error == 0)
-		error = bind_worker_scope(page->window, worker->move);
+		error = bind_worker_scope(page->window, worker->move, worker->script.name, worker->script.url, worker->script.module);
 	vm_agent_task_end(worker->agent);
 	if (error == VM_TERMINATED)
 		return ECANCELED;
@@ -1229,20 +1242,13 @@ worker_task_script(
 	struct view_worker *worker)
 {
 	struct wb_units units;
-	const unsigned char *bytes;
-	size_t length;
 	int begun;
+	int loaded;
 	int error;
 
 	/* The script's text, without a byte order mark (a bad sequence is U+FFFD). */
-	bytes = worker->script.bytes;
-	length = worker->script.length;
-	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3U;
-	}
 	wb_units_init(&units);
-	error = wb_utf8_to_units(bytes, length, &units);
+	error = bind_worker_script_units(worker->script.bytes, worker->script.length, &units);
 	if (error != 0) {
 		wb_units_release(&units);
 		worker_task_result(worker, error);
@@ -1261,11 +1267,25 @@ worker_task_script(
 		wb_units_release(&units);
 		return;
 	}
+	/* A module runs even when its text is empty, as its type is looked at; a classic script that is empty does nothing. */
 	error = 0;
-	if (units.length != 0)
+	loaded = 1;
+	if (worker->script.module)
+		error = page_run_worker_module(worker->page, worker->script.url, units.data, units.length, worker->script.mime,
+		    worker->script.credentials, &loaded);
+	else if (units.length != 0)
 		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 1, BIND_SCRIPT_BY_URL);
 	worker_task_result(worker, error);
-	if (error != VM_TERMINATED) {
+
+	/* A module that did not load ends the worker, which its owner hears as a failure (unless it asked for the end itself). */
+	if (!loaded && error == 0) {
+		wb_mutex_lock(&worker->lock);
+
+		if (!worker->closing)
+			worker->failed = 1;
+
+		wb_mutex_unlock(&worker->lock);
+	} else if (error != VM_TERMINATED) {
 		error = bind_worker_open(worker->page->window);
 		worker_task_result(worker, error);
 	}

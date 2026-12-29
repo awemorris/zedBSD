@@ -34,6 +34,8 @@
 static int test_passed;
 static int test_failed;
 
+static void test_field_composed(void);
+
 static struct kl_window window;
 static struct kl_canvas canvas;
 static struct kl_text font;
@@ -606,15 +608,7 @@ test_field(void)
 	(void)drain();
 
 	field.anchor = field.caret;
-	compose("はれ", 6, 6);
-	draw(1, NULL);
-	memcpy(direct_pixels, pixels, sizeof(pixels));
-	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
-	draw(1, NULL);
-	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "field: a composed text is as direct");
-	compose("", -1, -1);
-	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
-	(void)drain();
+	test_field_composed();
 
 	/* Moving from the kana field to a secret one and to a plain one: the first frame has no block. */
 	draw(1, NULL);
@@ -655,6 +649,118 @@ test_field(void)
 	check(block_at(field_rect.x + field_rect.width - 6 - 14, field_rect.y + 8, 14, field_rect.height - 16), "field: the block of a long value's end");
 }
 
+/*
+ * The block while a text is composed, the caret before "ã" of the field
+ * (æ¬æ¥ã¯ at the caret): it stays the width of the character it covers, before
+ * the composed text, inside it and after it, and a segment being converted
+ * has no caret.
+ */
+static void
+test_field_composed(void)
+{
+	static const char text[] = "本日はあいにくの雨";
+	static const char narrow[] = "ab";
+	int base;
+	int x;
+	int wide;
+
+	base = field_rect.x + 12 + width_of(text, strlen("本日は"));
+	wide = width_of(text, strlen("本日はあ")) - width_of(text, strlen("本日は"));
+
+	/* Kana, nothing composed: the block over the full-width character. */
+	draw(1, NULL);
+	check(block_at(base, field_rect.y + 8, wide, field_rect.height - 16), "composed: before, a full-width block");
+
+	/* A consonant ("k") at the end of the composed text: the same width, after it, and the composed text's ground before it. */
+	compose("k", 1, 1);
+	draw(1, NULL);
+	x = base + width_of("k", 1U);
+	check(block_at(x, field_rect.y + 8, wide, field_rect.height - 16), "composed: k, the same block after it");
+	check(count_colour(0xffb6d2f5U, base, field_rect.y + 7, x, field_rect.y + field_rect.height - 7) > 0, "composed: k stands on its ground");
+
+	/* The cursor inside the composed text: the width of the character it covers. */
+	compose("aはれ", 1, 1);
+	draw(1, NULL);
+	x = base + width_of("a", 1U);
+	check(block_at(x, field_rect.y + 8, wide, field_rect.height - 16), "composed: inside, the block over the composed character");
+
+	/* A segment being converted: no caret at all, the frame of direct input. */
+	compose("はれ", 0, 6);
+	draw(1, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	draw(1, NULL);
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "composed: a segment is as direct");
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
+	compose("", -1, -1);
+	draw(1, NULL);
+
+	/* The next character half-width: its width, before and after "k". */
+	kl_field_set(&field, narrow);
+	field.caret = 1U;
+	field.anchor = 1U;
+	draw(1, NULL);
+	base = field_rect.x + 12 + width_of(narrow, 1U);
+	wide = width_of(narrow, 2U) - width_of(narrow, 1U);
+	check(block_at(base, field_rect.y + 8, wide, field_rect.height - 16), "composed: before a half-width character");
+	compose("k", 1, 1);
+	draw(1, NULL);
+	check(block_at(base + width_of("k", 1U), field_rect.y + 8, wide, field_rect.height - 16), "composed: k before a half-width character");
+	compose("", -1, -1);
+
+	/* The text's end: one full-width character, before and after "k". */
+	kl_field_set(&field, narrow);
+	draw(1, NULL);
+	base = field_rect.x + 12 + width_of(narrow, 2U);
+	check(block_at(base, field_rect.y + 8, 14, field_rect.height - 16), "composed: at the end before k");
+	compose("k", 1, 1);
+	draw(1, NULL);
+	check(block_at(base + width_of("k", 1U), field_rect.y + 8, 14, field_rect.height - 16), "composed: at the end after k");
+	compose("", -1, -1);
+
+	/* Empty with a placeholder, composing: the placeholder goes. */
+	kl_field_set(&field, "");
+	compose("k", 1, 1);
+	draw(1, "search");
+	check(block_at(field_rect.x + 12 + width_of("k", 1U), field_rect.y + 8, 14, field_rect.height - 16), "composed: empty, 1 em after k");
+	check(count_colour(style.theme->text_faint, field_rect.x + 4, field_rect.y + 4, field_rect.x + field_rect.width - 4, field_rect.y + field_rect.height - 4) == 0,
+	    "composed: empty, no placeholder");
+	compose("", -1, -1);
+
+	/* A text on no ground: the frame of the same text typed, no ground, in kana and in direct input. */
+	kl_field_set(&field, "abk");
+	draw(1, NULL);
+	draw(1, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_field_set(&field, narrow);
+	draw(1, NULL);
+	compose("k", 1, -2);
+	draw(1, NULL);
+	check(count_colour(0xffb6d2f5U, field_rect.x, field_rect.y, field_rect.x + field_rect.width, field_rect.y + field_rect.height) == 0, "bare: no ground");
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "bare: as the text typed, the block after it");
+	compose("", -1, -1);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	kl_field_set(&field, "abk");
+	draw(1, NULL);
+	draw(1, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_field_set(&field, narrow);
+	draw(1, NULL);
+	compose("k", 1, -2);
+	draw(1, NULL);
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "bare: direct input draws the bar as the text typed");
+	compose("", -1, -1);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
+
+	/* As the test left the field. */
+	kl_field_set(&field, text);
+	field.caret = strlen("本日は");
+	field.anchor = field.caret;
+	draw(1, NULL);
+}
+
 /* The text area's block caret. */
 static void
 test_area(void)
@@ -687,6 +793,44 @@ test_area(void)
 	draw(5, NULL);
 	x = area_rect.x + 12 + width_of("本日は", strlen("本日は"));
 	check(block_at(x, area_rect.y + 8 + 2, 14, 16), "area: 1 em at a line's end");
+
+	/* Composed "k" at the line's end and before い: the same block, after it. */
+	compose("k", 1, 1);
+	draw(5, NULL);
+	check(block_at(x + width_of("k", 1U), area_rect.y + 8 + 2, 14, 16), "area: composed, 1 em at a line's end");
+	compose("", -1, -1);
+	area.caret = strlen("本日は\nあ");
+	area.anchor = area.caret;
+	draw(5, NULL);
+	compose("k", 1, 1);
+	draw(5, NULL);
+	x = area_rect.x + 12 + width_of("あ", strlen("あ")) + width_of("k", 1U);
+	check(block_at(x, top, width, 16), "area: composed, the same block after k");
+	compose("", -1, -1);
+
+	/* A text on no ground: the frame of the same text typed. */
+	kl_text_area_set(&area, "abk");
+	draw(5, NULL);
+	draw(5, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_text_area_set(&area, "ab");
+	draw(5, NULL);
+	compose("k", 1, -2);
+	draw(5, NULL);
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "area: bare as the text typed");
+	compose("", -1, -1);
+	draw(5, NULL);
+	kl_text_area_set(&area, text);
+	area.caret = strlen("本日は\nあ");
+	area.anchor = area.caret;
+	draw(5, NULL);
+
+	/* The frame of direct input before the placeholder's case, kept for the last check. */
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	draw(5, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
 
 	/* Empty, with a placeholder. */
 	kl_text_area_set(&area, "");

@@ -668,7 +668,6 @@ static void list_border_image_concrete(const struct img_bitmap *image, float are
 static layout_unit list_border_image_snap(float value);
 static float list_fit(float width, float height, float side, float pixels);
 static int list_fit_side(float pixels);
-static void list_gradient_scale(const struct css_gradient *gradient, float factor, struct css_gradient *scaled);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, size_t from, size_t to);
@@ -5168,7 +5167,7 @@ list_border_image(
 	if (style_image->gradient != NULL) {
 		fit = list_fit(area_width / (float)LAYOUT_UNIT, area_height / (float)LAYOUT_UNIT, LIST_BORDER_GRADIENT_SIDE, LIST_BORDER_GRADIENT_PIXELS);
 		if (fit < 1.0f) {
-			list_gradient_scale(style_image->gradient, fit, &scaled);
+			paint_gradient_scale(style_image->gradient, fit, &scaled);
 			image = list_gradient(walk, &scaled, (layout_unit)(area_width * fit), (layout_unit)(area_height * fit), 0);
 		} else
 			image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height, 0);
@@ -5686,33 +5685,6 @@ list_fit_side(
 	if (pixels < 1.0f)
 		return 1;
 	return (int)pixels;
-}
-
-/*
- * Copies a gradient with its lengths in pixels scaled by a factor, for a
- * bitmap smaller than the area it covers by that factor.
- */
-static void
-list_gradient_scale(
-	const struct css_gradient *gradient,
-	float factor,
-	struct css_gradient *scaled)
-{
-	unsigned index;
-
-	/* The stops (and hints) given in pixels, the radii and the center's pixels; the computed lengths are scaled when read. */
-	*scaled = *gradient;
-	scaled->scale = factor;
-	if (gradient->scale > 0.0f)
-		scaled->scale = gradient->scale * factor;
-	for (index = 0; index < scaled->count && index < CSS_GRADIENT_STOPS; index++) {
-		if (scaled->stops[index].unit == CSS_GRADIENT_AT_PX)
-			scaled->stops[index].position *= factor;
-	}
-	for (index = 0; index < 2U; index++) {
-		scaled->radius[index].pixels *= factor;
-		scaled->at[index].pixels *= factor;
-	}
 }
 
 /*
@@ -14136,12 +14108,16 @@ list_background_layer(
 	/*
 	 * The gradient is drawn at the tile's size (one pixel across the axis its color does not change along), stretched
 	 * over the tile.  A large one that changes along both axes is painted from its color ramp instead, unless text is
-	 * filled with it or it is a mask (the item's color replaces its own), which take a bitmap of the tile.
+	 * filled with it, it is a mask (the item's color replaces its own) or a cross-fade (a ramp holds one gradient's
+	 * colors), which take a bitmap of the tile.
 	 */
 	if (gradient) {
 		axis = paint_gradient_axis(layer->gradient);
 		large = 0;
-		if (!text && tint == 0U && axis == 0)
+		if (!text &&
+		    tint == 0U &&
+		    axis == 0 &&
+		    layer->gradient->kind != CSS_GRADIENT_CROSS_FADE)
 			large = list_gradient_large(tile_width, tile_height);
 		if (large)
 			image = list_gradient_ramp(walk, layer->gradient, tile_width, tile_height);
@@ -14262,7 +14238,7 @@ list_gradient(
 	/* One of too many pixels takes a smaller bitmap, the gradient's lengths scaled with it. */
 	if ((size_t)pixel_width * (size_t)pixel_height > IMG_PIXELS_MAX) {
 		fit = list_fit((float)pixel_width, (float)pixel_height, (float)INT_MAX, LIST_LARGE_GRADIENT_PIXELS);
-		list_gradient_scale(gradient, fit, &scaled);
+		paint_gradient_scale(gradient, fit, &scaled);
 		gradient = &scaled;
 		pixel_width = list_fit_side((float)pixel_width * fit);
 		pixel_height = list_fit_side((float)pixel_height * fit);

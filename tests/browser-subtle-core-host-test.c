@@ -143,15 +143,15 @@ test_hashes(void)
 	    "hkdf output too long");
 
 	/* RFC 7914 section 11's PBKDF2-HMAC-SHA-256 vectors. */
-	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"passwd", 6, (const uint8_t *)"salt", 4, 1, derived, 64) == 0, "pbkdf2 returns");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"passwd", 6, (const uint8_t *)"salt", 4, 1, derived, 64, NULL, NULL) == 0, "pbkdf2 returns");
 	test_same(derived, 64, "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783",
 	    "pbkdf2 passwd salt 1");
-	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"Password", 8, (const uint8_t *)"NaCl", 4, 80000, derived, 64) == 0, "pbkdf2 80000 returns");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"Password", 8, (const uint8_t *)"NaCl", 4, 80000, derived, 64, NULL, NULL) == 0, "pbkdf2 80000 returns");
 	test_same(derived, 64, "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d",
 	    "pbkdf2 Password NaCl 80000");
-	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 0, derived, 32) == EINVAL, "pbkdf2 zero iterations");
-	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 33) == 0, "pbkdf2 a length that is not a block");
-	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 0) == 0, "pbkdf2 of no bytes");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 0, derived, 32, NULL, NULL) == EINVAL, "pbkdf2 zero iterations");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 33, NULL, NULL) == 0, "pbkdf2 a length that is not a block");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 0, NULL, NULL) == 0, "pbkdf2 of no bytes");
 	test_check(subtle_core_hkdf(SUBTLE_HASH_SHA256, ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), derived, 0) == 0, "hkdf of no bytes");
 }
 

@@ -278,6 +278,31 @@ struct bind_timer {
 	int style_violation;
 };
 
+/*
+ * A task of window.scheduler waiting in the window's queue (bind/scheduler.c).
+ * run is the function the script group made to carry it out, due the time
+ * it was queued at and sequence its place in the count the timers share;
+ * rank is its priority (the BIND_TASK_RANK_ values, the odd ones for the
+ * continuations) and group names the tasks that change priority together (0
+ * for none).
+ */
+struct bind_task {
+	vm_value run;
+	double due;
+	uint64_t sequence;
+	uint32_t rank;
+	uint32_t group;
+};
+
+/*
+ * The ranks of a scheduled task: the higher runs first.  A user-visible task
+ * shares the timers' order, a rank above it runs ahead of every timer, and a
+ * background one runs only when nothing else does.
+ */
+#define BIND_TASK_RANK_BACKGROUND	0U
+#define BIND_TASK_RANK_VISIBLE		2U
+#define BIND_TASK_RANK_BLOCKING		4U
+
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
 #define BIND_TIMER_OWN		0x1U
 #define BIND_TIMER_REPEAT	0x2U
@@ -492,6 +517,10 @@ struct bind_window {
 	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
 	uint32_t *timer_buckets;
 	size_t timer_bucket_count;
+	/* The tasks of window.scheduler (struct bind_task, traced), a heap by the order they run in: only scheduler.c changes it. */
+	struct wb_vector tasks;
+	/* The built-ins the prelude gives the script group "scheduler" (scheduler.c), traced; NULL until it gives them. */
+	struct vm_cell *scheduler_support;
 	/* The animation frame callbacks of the rendering update now running (struct bind_timer, traced); a cancelled one is emptied. */
 	struct wb_vector frame_callbacks;
 	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
@@ -960,6 +989,8 @@ struct bind_window {
 	struct vm_cell *worker_hooks;
 	int worker;
 	int scope_closed;
+	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
+	char *worker_url;
 	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
 	struct wb_vector port_carried;
 	/* The blocks of bytes (struct bind_tape_item) the writes that run in this window copied, taken off the end likewise. */
@@ -1637,6 +1668,8 @@ int bind_remote_tape_take(struct vm_realm *realm, struct bind_tape *tape, vm_val
 int bind_remote_read(struct bind_window *window, struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds scopeBase, a worker's script's URL, to the object the network prelude is given (worker.c). */
+int bind_worker_base_natives(struct vm_realm *realm, struct vm_object *natives);
 /*
  * Tells a worker's owner of an uncaught exception its global did not cancel, with the error event's message and place
  * (worker.c).  *told says whether the worker's hook took it; the console then says nothing here.
@@ -1962,6 +1995,20 @@ int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
 int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
 void bind_locks_leave(struct bind_window *window);
 
+/*
+ * Prioritized task scheduling (scheduler.c): the natives of the script group
+ * "scheduler" and of the prelude, window.scheduler, and the window's queue of
+ * tasks that the timers' round runs from.
+ */
+extern const struct bind_group_native bind_scheduler_group_natives[];
+int bind_scheduler_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_scheduler_install(struct bind_window *window);
+int bind_scheduler_waits(const struct bind_window *window);
+const struct bind_task *bind_scheduler_first(const struct bind_window *window);
+int bind_scheduler_run_covered(struct vm_cover cover, struct bind_window *window);
+void bind_scheduler_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_scheduler_drop(struct bind_window *window);
+
 /* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
 extern const struct bind_group_native bind_streams_group_natives[];
 int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
@@ -2010,6 +2057,10 @@ struct bind_trusted_sink {
 int bind_trusted_apply(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 /* The native trustedString(value, text, name): the string to use at the sink of the name in this realm's window, from the value the page gave and its string; throws when the document refuses it. */
 int bind_trusted_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The native trustedInnerText(element, value): what innerText puts in the element, from the value the page gave (as it is but in a script whose window requires trusted values); throws when the document refuses it. */
+int bind_trusted_inner_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Judges a javascript: URL's decoded script in the window it is about to run in: puts the script to run in judged, or clears *allowed.  Runs the microtasks the default policy queued. */
+int bind_trusted_url_script(struct bind_window *window, const uint16_t *source, size_t length, struct wb_units *judged, int *allowed);
 /* Judges a string that eval or a Function constructor makes into code: 0 lets it be compiled, VM_THROWN has thrown the EvalError. */
 int bind_trusted_compile(struct vm_realm *realm, struct dom_document *document, const struct vm_string *source, int function);
 /* Judges the value given to an attribute of an element (its namespace a DOM_NS_*, its local name) by the rules of the element's window; prefix starts the exception's message.  The caller has pinned value. */
@@ -2516,6 +2567,8 @@ int bind_event_scalar_string(struct vm_realm *realm, vm_value given, struct vm_s
 /* The events of the surface table's interfaces (surface-event.c). */
 /* The one constructor of the table's event interfaces that new makes. */
 int bind_surface_event_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Makes an event of the table's interface of a surface number from its constructor's arguments, which the caller has pinned. */
+int bind_surface_event_make(struct vm_realm *realm, uint32_t number, const vm_value *args, unsigned count, vm_value *result);
 /* Makes an event of a surface interface's ancestor one of that interface, with its prototype (the ancestor's when the window has no table). */
 int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_value value, struct bind_event *event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);

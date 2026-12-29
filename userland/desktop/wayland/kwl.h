@@ -3627,7 +3627,8 @@ enum kwl_bar_popup {
 	KWL_BAR_POPUP_BLUETOOTH,
 	KWL_BAR_POPUP_ARRANGE,
 	KWL_BAR_POPUP_NOTIFY_LOG,
-	KWL_BAR_POPUP_POWER
+	KWL_BAR_POPUP_POWER,
+	KWL_BAR_POPUP_CLOUD
 };
 
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);
@@ -3648,8 +3649,61 @@ void kwl_online_bar_draw_icon(struct kwl_server *server, struct kwl_list *comman
 int kwl_online_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size);
 void kwl_online_bar_panel_switch(struct kwl_server *server);
-void kwl_online_bar_panel_open(struct kwl_server *server);
+void kwl_online_bar_panel_open(struct kwl_server *server, unsigned slot);
 void kwl_online_bar_close(void);
+struct kl_backend_online_status_watch *kwl_online_bar_watch(void);
+int kwl_online_bar_icon_place(unsigned slot, int32_t *x, int32_t *top, int32_t *width);
+int kwl_online_bar_in_icon(struct kwl_server *server, unsigned slot, int32_t x, int32_t y);
+
+/*
+ * The second level of Cloud Storage (cloud-bar.c): what a place of its popup
+ * does, and one such place as last laid out, which a press acts on.  A file
+ * is named by its account and key; path is a folder a place opens.
+ */
+enum kwl_cloud_action {
+	KWL_CLOUD_SWITCH = 1,
+	KWL_CLOUD_SIGN_IN,
+	KWL_CLOUD_AGAIN_ALL,
+	KWL_CLOUD_AGAIN,
+	KWL_CLOUD_RENAME,
+	KWL_CLOUD_DETAIL,
+	KWL_CLOUD_MORE,
+	KWL_CLOUD_OPEN_FOLDER,
+	KWL_CLOUD_SETTINGS,
+	KWL_CLOUD_START,
+	KWL_CLOUD_BACK,
+	KWL_CLOUD_COPY,
+	KWL_CLOUD_MOVE,
+	KWL_CLOUD_DISCARD,
+	KWL_CLOUD_CONFIRM_DISCARD,
+	KWL_CLOUD_CANCEL,
+	KWL_CLOUD_CHANGE
+};
+
+struct kwl_cloud_hit {
+	int32_t x;
+	int32_t y;
+	int32_t width;
+	int32_t height;
+	unsigned action;
+	unsigned focusable;
+	char account[33];
+	char key[65];
+	char path[256];
+};
+
+void kwl_cloud_open(struct kwl_server *server, unsigned slot);
+int kwl_cloud_is_open(void);
+unsigned kwl_cloud_open_output(void);
+void kwl_cloud_dismiss(struct kwl_server *server, const char *via);
+int kwl_cloud_box(struct kwl_server *server, struct kwl_overlay_box *box);
+int kwl_cloud_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_cloud_key(struct kwl_server *server, uint32_t key, uint32_t state);
+int kwl_cloud_motion(struct kwl_server *server);
+void kwl_cloud_bar_changed(struct kwl_server *server, unsigned changed);
+void kwl_cloud_bar_tick(struct kwl_server *server);
+unsigned kwl_cloud_hit_count(void);
+int kwl_cloud_hit_get(unsigned index, struct kwl_cloud_hit *hit);
 void kwl_power_menu_init(struct kwl_server *server);
 void kwl_power_menu_tick(struct kwl_server *server);
 void kwl_power_menu_source_changed(struct kwl_server *server, unsigned source);

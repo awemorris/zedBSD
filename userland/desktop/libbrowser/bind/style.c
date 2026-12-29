@@ -3663,11 +3663,11 @@ style_canonical_value(
 	return status;
 }
 
-/* Whether a value has a hex color, or the name url(, rgb, hsl, hwb or -set( in any letter case. */
+/* Whether a value has a hex color, or the name of a color function, url( or -set( in any letter case ("lab(" finds oklab() too). */
 static int
 style_value_may_have_color_url(const struct vm_string *value)
 {
-	static const char *const names[] = { "url(", "rgb", "hsl", "hwb", "-set(" };
+	static const char *const names[] = { "url(", "rgb", "hsl", "hwb", "-set(", "lab(", "lch(", "color(", "color-mix(", "contrast-color(" };
 	uint32_t index;
 	uint32_t at;
 	uint32_t length;

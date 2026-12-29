@@ -885,6 +885,13 @@ static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
 static void view_drag_forget(struct browser_view *view);
+static int view_offer_valid(const struct browser_drop *drop);
+static void view_drag_round(struct browser_view *view);
+static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
+static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
+static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
+static int view_offer_form(struct browser_view *view, const char *type, const void *data, size_t length);
+static int view_offer_urls(struct browser_view *view, const struct browser_clipboard_item *list);
 static int view_drag_at(struct browser_view *view, float x, float y, uint32_t modifiers, struct page_pointer *pointer);
 static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void view_clipboard_gone(void *context, uint64_t id);
@@ -2063,8 +2070,8 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
-	/* So is the answer to a request for files. */
-	if (page_files_ready(view->page))
+	/* So is the answer to a request for files, and a drop whose files are read. */
+	if (page_files_ready(view->page) || page_drag_ready(view->page))
 		return 0;
 
 	/* So is a script that was prepared on a parse thread. */
@@ -2274,6 +2281,11 @@ view_process_round(
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A drop whose files are read: the page hears of it. */
+	view_drag_round(view);
+	if (view->page == NULL)
+		return;
 
 	/* A request for files the program answered: its input hears of it. */
 	phase = view_front_unit_begin(view, 1);
@@ -2675,7 +2687,7 @@ browser_view_pointer_move(
 	view_page_time_sync(view);
 
 	/* While the page's drag is under way the program tells where it is (browser_view_drag_over): a move left from before reaches nothing. */
-	if (view->page != NULL && view->drag_page == view->page)
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting)
 		return 0;
 
 	/* The place, and the pointer is over the view. */
@@ -2869,7 +2881,7 @@ view_button_effect(
 	 * the drag is over though the program did not end it (no press reaches
 	 * the window during the program's drag): it ends first.
 	 */
-	if (view->page != NULL && view->drag_page == view->page) {
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting) {
 		if (!pressed)
 			return 0;
 		error = page_drag_end(view->page, BROWSER_DRAG_NONE);
@@ -12415,6 +12427,279 @@ view_drag_forget(
 	bind_clipboard_data_release(&view->drag_forms);
 }
 
+/* Carries out a drop of files whose reading is done, and lets the view's drag go with it. */
+static void
+view_drag_round(
+	struct browser_view *view)
+{
+	struct page *page;
+	void *phase;
+	int ready;
+	int error;
+
+	/* Only a drop waiting whose files are read. */
+	page = view->page;
+	ready = page_drag_ready(page);
+	if (!ready)
+		return;
+
+	/* The page's listeners hear it, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	error = page_drag_process(page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* The drag is over, unless the listeners left the page. */
+	if (view->page == page && view->drag_page == page && !page->drag.active)
+		view_drag_forget(view);
+	view_changed(view);
+}
+
+/* Tells whether the lists of a drag from outside are there, with their names. */
+static int
+view_offer_valid(
+	const struct browser_drop *drop)
+{
+	const struct browser_clipboard_item *item;
+	size_t index;
+	int absolute;
+
+	/* A list with a count. */
+	if (drop == NULL)
+		return 0;
+	if ((drop->types == NULL && drop->type_count != 0U) || (drop->items == NULL && drop->count != 0U) ||
+	    (drop->files == NULL && drop->file_count != 0U))
+		return 0;
+
+	/* Each type's name. */
+	for (index = 0; index < drop->type_count; index++) {
+		if (drop->types[index] == NULL)
+			return 0;
+	}
+
+	/* Each file's path, which is absolute. */
+	for (index = 0; index < drop->file_count; index++) {
+		absolute = drop->files[index] != NULL && wb_os_path_is_absolute(drop->files[index]);
+		if (!absolute)
+			return 0;
+	}
+
+	/* Each item's name and bytes. */
+	for (index = 0; index < drop->count; index++) {
+		item = &drop->items[index];
+		if (item->type == NULL || (item->data == NULL && item->length != 0U))
+			return 0;
+	}
+
+	/* Succeeded: the lists can be read. */
+	return 1;
+}
+
+/*
+ * Starts the page's drag from outside with its types, and keeps forms with
+ * nothing in them of what a drop could put in, which the moves answer by.
+ */
+static int
+view_offer_types(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	struct page *page;
+	const char *type;
+	size_t index;
+	int differs;
+	int html;
+	int text;
+	int taken;
+	int error;
+
+	/* The page's drag, whose listeners may end the one there and change the page. */
+	page = view->page;
+	error = page_drag_offer_types(page, drop->types, drop->type_count, &taken);
+	view_drag_forget(view);
+	if (error != 0)
+		return error;
+	if (!taken || view->page != page)
+		return 0;
+	view->drag_page = page;
+
+	/* What a drop could put in: plain text (URLs too) and HTML. */
+	text = 0;
+	html = 0;
+	for (index = 0; index < drop->type_count; index++) {
+		type = page_drag_type(drop->types[index]);
+		if (type == NULL)
+			continue;
+		differs = strcmp(type, "text/plain");
+		if (!differs)
+			text = 1;
+		differs = strcmp(type, "text/uri-list");
+		if (!differs)
+			text = 1;
+		differs = strcmp(type, "text/html");
+		if (!differs)
+			html = 1;
+	}
+	if (text)
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], "", 0U);
+	if (error == 0 && html)
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_HTML], "", 0U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drag is under way. */
+	return 0;
+}
+
+/* Keeps the forms of what was dropped that a field or an editing host takes: the text (else the URLs), the HTML and the web data. */
+static int
+view_offer_forms(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	const struct browser_clipboard_item *text;
+	const struct browser_clipboard_item *item;
+	int error;
+
+	/* The forms with nothing in them go. */
+	bind_clipboard_data_release(&view->drag_forms);
+
+	/* The text, else the URLs' lines. */
+	error = 0;
+	text = view_offer_find(drop, "text/plain");
+	if (text != NULL) {
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], text->data, text->length);
+	} else {
+		item = view_offer_find(drop, "text/uri-list");
+		if (item != NULL)
+			error = view_offer_urls(view, item);
+	}
+	if (error != 0)
+		return error;
+
+	/* The HTML and the web data. */
+	item = view_offer_find(drop, "text/html");
+	if (item != NULL)
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_HTML], item->data, item->length);
+	item = view_offer_find(drop, "application/x-keiland-web-data");
+	if (error == 0 && item != NULL)
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_WEB], item->data, item->length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the forms are kept. */
+	return 0;
+}
+
+/* Finds the first item of a page's type among what was dropped, or NULL. */
+static const struct browser_clipboard_item *
+view_offer_find(
+	const struct browser_drop *drop,
+	const char *type)
+{
+	const char *given;
+	size_t index;
+	int differs;
+
+	/* The first under one of the type's names. */
+	for (index = 0; index < drop->count; index++) {
+		given = page_drag_type(drop->items[index].type);
+		if (given == NULL)
+			continue;
+		differs = strcmp(given, type);
+		if (!differs)
+			return &drop->items[index];
+	}
+
+	/* None of the type. */
+	return NULL;
+}
+
+/* Keeps a form without its NULs; one over the clipboard's limit is left out. */
+static int
+view_offer_form(
+	struct browser_view *view,
+	const char *type,
+	const void *data,
+	size_t length)
+{
+	const char *bytes;
+	char *copy;
+	size_t index;
+	size_t count;
+	int error;
+
+	/* A copy without the NULs. */
+	bytes = data;
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return ENOMEM;
+	count = 0U;
+	for (index = 0; index < length; index++) {
+		if (bytes[index] != '\0')
+			copy[count++] = bytes[index];
+	}
+
+	/* Kept for the drop. */
+	error = bind_clipboard_data_add(&view->drag_forms, type, copy, count);
+	free(copy);
+	if (error != 0 && error != EFBIG)
+		return error;
+
+	/* Succeeded: the form is kept, or left out. */
+	return 0;
+}
+
+/* Keeps the URLs of a list (without its comments and empty lines) as plain text, one a line. */
+static int
+view_offer_urls(
+	struct browser_view *view,
+	const struct browser_clipboard_item *list)
+{
+	const char *bytes;
+	char *lines;
+	size_t start;
+	size_t end;
+	size_t length;
+	int error;
+
+	/* Room for every line with a newline between. */
+	bytes = list->data;
+	lines = malloc(list->length + 1U);
+	if (lines == NULL)
+		return ENOMEM;
+
+	/* Each line but the comments and the empty ones. */
+	length = 0U;
+	for (start = 0; start < list->length; start = end + 1U) {
+		end = start;
+		while (end < list->length && bytes[end] != '\r' && bytes[end] != '\n')
+			end++;
+		if (end == start || bytes[start] == '#')
+			continue;
+		if (length != 0U)
+			lines[length++] = '\n';
+		memcpy(lines + length, bytes + start, end - start);
+		length += end - start;
+	}
+
+	/* The text, when there was a URL. */
+	error = 0;
+	if (length != 0U)
+		error = view_offer_form(view, bind_clipboard_types[BIND_CLIPBOARD_PLAIN], lines, length);
+	free(lines);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the URLs are kept as text. */
+	return 0;
+}
+
 /*
  * Gets the page ready for the view's own drag at a point of the view: 1 and
  * the pointer's place there when the drag is of the page shown and the point
@@ -12448,6 +12733,54 @@ view_drag_at(
 
 	/* Succeeded: the drag is at the point. */
 	return 1;
+}
+
+/* A drag from outside comes over the view, or what it dropped arrives. */
+int
+browser_view_drag_offer(
+	struct browser_view *view,
+	const struct browser_drop *drop)
+{
+	int windowed;
+	int valid;
+	int error;
+
+	/* The lists the program gives must be there. */
+	valid = view_offer_valid(drop);
+	if (!valid)
+		return EINVAL;
+
+	/* A view of its own threads: the program's thread only queues a copy. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_drag_offer(view, drop);
+		return error;
+	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* A new drag with the types, which starts a drag of the page's. */
+	error = 0;
+	if (view->page != NULL && drop->type_count != 0U)
+		error = view_offer_types(view, drop);
+
+	/* The files dropped, for the drag from outside under way on the page shown, in place of items. */
+	if (error == 0 && drop->file_count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+		error = page_drag_offer_files(view->page, drop->files, drop->file_count);
+	} else if (error == 0 && drop->count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+		error = page_drag_offer_items(view->page, drop->items, drop->count);
+		if (error == 0)
+			error = view_offer_forms(view, drop);
+	}
+
+	/* The page's listeners may have changed it. */
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drag is told of. */
+	return 0;
 }
 
 /* The view's own drag moves over the view: what a drop there would do is told (drag_answer). */
@@ -12502,7 +12835,9 @@ int
 browser_view_drag_leave(
 	struct browser_view *view)
 {
+	struct page *page;
 	int windowed;
+	int outside;
 	int error;
 
 	/* A view of its own threads: the program's thread only queues it. */
@@ -12515,10 +12850,16 @@ browser_view_drag_leave(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* What the drag was over hears it leave. */
+	/* What the drag was over hears it leave; a drag from outside is over with it. */
 	error = 0;
-	if (view->page != NULL)
-		error = page_drag_leave(view->page);
+	page = view->page;
+	outside = page != NULL && page->drag.active && page->drag.outside;
+	if (page != NULL)
+		error = page_drag_leave(page);
+	if (outside && view->page == page && page->drag.outside && !page->drag.waiting) {
+		page_drag_forget(page);
+		view_drag_forget(view);
+	}
 	view_changed(view);
 	if (error != 0)
 		return error;
@@ -12563,6 +12904,12 @@ browser_view_drag_drop(
 	else
 		return 0;
 
+	/* A drop waiting for its files is carried out by a later round (view_drag_round). */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting) {
+		view_changed(view);
+		return error;
+	}
+
 	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
 	ended = 0;
 	if (view->page != NULL)
@@ -12597,7 +12944,9 @@ browser_view_drag_end(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* The drag of the page shown ends; one a drop ended already is gone. */
+	/* The drag of the page shown ends; one a drop ended already is gone, and one waiting for its files goes on. */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting)
+		return 0;
 	error = 0;
 	if (view->page != NULL && view->drag_page == view->page)
 		error = page_drag_end(view->page, action);

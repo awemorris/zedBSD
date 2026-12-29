@@ -269,6 +269,9 @@ kwl_corner_contact_begin(
 	open = kwl_bluetooth_is_open();
 	if (open)
 		return 0;
+	open = kwl_cloud_is_open();
+	if (open)
+		return 0;
 	open = kwl_power_menu_is_open();
 	if (open)
 		return 0;

@@ -84,6 +84,14 @@ struct cs42l43 {
 	 * it needs no read of the register.
 	 */
 	uint32_t spi_gpio;
+
+	/*
+	 * The chip selects, one bit each, that were asserted and not yet
+	 * released (guarded by spi_mutex).  A transfer whose release failed
+	 * leaves its bit set, and the next transfer releases that select
+	 * before it asserts its own.
+	 */
+	unsigned spi_held;
 	/* fields: end */
 };
 

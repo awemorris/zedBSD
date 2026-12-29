@@ -24,9 +24,11 @@
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/sync.h"
 
-static void model_compute_version(struct cl_model *m, const uint8_t *bytes, size_t len, char out[65]);
+static void model_compute_version(struct cl_model *m, const uint8_t *bytes, size_t len, char out[80]);
 static int model_name_eq(const struct cl_model *m, const char *a, const char *b);
 static struct cl_model_item *model_find_id_locked(struct cl_model *m, const char *id);
+static int model_is_trashed_locked(struct cl_model *m, const struct cl_model_item *it);
+static struct cl_model_item *model_alloc_item_locked(struct cl_model *m);
 static struct cl_model_item *model_find_child_locked(struct cl_model *m, const char *parent, const char *name, const char *skip_id);
 static void model_record_event_locked(struct cl_model *m, const char *id, int gone);
 static void model_push_history_locked(struct cl_model_item *it);
@@ -91,7 +93,14 @@ cl_model_init(
 	m->vtable.bin = model_bin;
 	m->vtable.space = model_space;
 
-	root = &m->items[m->item_count++];
+	m->item_cap = 64U;
+	m->items = calloc(m->item_cap, sizeof(*m->items));
+	m->event_cap = 128U;
+	m->events = calloc(m->event_cap, sizeof(*m->events));
+
+	root = model_alloc_item_locked(m);
+	if (root == NULL)
+		return;
 	root->used = 1;
 	(void)snprintf(root->id, sizeof(root->id), "%s", m->root_id);
 	(void)snprintf(root->name, sizeof(root->name), "root");
@@ -114,7 +123,10 @@ cl_model_destroy(
 		free(m->items[i].bytes);
 		for (h = 0U; h < m->items[i].history_count; h++)
 			free(m->items[i].history[h].bytes);
+		free(m->items[i].history);
 	}
+	free(m->items);
+	free(m->events);
 	(void)pthread_mutex_destroy(&m->lock);
 	memset(m, 0, sizeof(*m));
 }
@@ -164,11 +176,11 @@ cl_model_put_file(
 	struct cl_model_item *it;
 
 	(void)pthread_mutex_lock(&m->lock);
-	if (m->item_count >= CL_MODEL_MAX_ITEMS) {
+	it = model_alloc_item_locked(m);
+	if (it == NULL) {
 		(void)pthread_mutex_unlock(&m->lock);
-		return ENOSPC;
+		return ENOMEM;
 	}
-	it = &m->items[m->item_count++];
 	memset(it, 0, sizeof(*it));
 	it->used = 1;
 	(void)snprintf(it->id, sizeof(it->id), "F%llu", (unsigned long long)m->next_id++);
@@ -209,11 +221,11 @@ cl_model_mkdir(
 	struct cl_model_item *it;
 
 	(void)pthread_mutex_lock(&m->lock);
-	if (m->item_count >= CL_MODEL_MAX_ITEMS) {
+	it = model_alloc_item_locked(m);
+	if (it == NULL) {
 		(void)pthread_mutex_unlock(&m->lock);
-		return ENOSPC;
+		return ENOMEM;
 	}
-	it = &m->items[m->item_count++];
 	memset(it, 0, sizeof(*it));
 	it->used = 1;
 	(void)snprintf(it->id, sizeof(it->id), "D%llu", (unsigned long long)m->next_id++);
@@ -244,7 +256,7 @@ cl_model_update_file(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		return ENOENT;
 	}
@@ -286,7 +298,7 @@ cl_model_move(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		return ENOENT;
 	}
@@ -312,12 +324,63 @@ cl_model_trash(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		return ENOENT;
 	}
 	it->trashed = 1;
 	model_record_event_locked(m, it->id, 1);
+	(void)pthread_mutex_unlock(&m->lock);
+	return 0;
+}
+
+/*
+ * Takes an item out of the trash, as a user does on the service, when its
+ * folder is live and no live item has its name. Events name it and all that
+ * comes back with it.
+ */
+int
+cl_model_restore(
+	struct cl_model *m,
+	const char *id)
+{
+	struct cl_model_item *it;
+	struct cl_model_item *parent;
+	size_t i;
+
+	(void)pthread_mutex_lock(&m->lock);
+	it = model_find_id_locked(m, id);
+	if (it == NULL || it->trashed == 0) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return ENOENT;
+	}
+	parent = model_find_id_locked(m, it->parent);
+	if (strcmp(it->parent, m->root_id) != 0 &&
+	    (parent == NULL || model_is_trashed_locked(m, parent) != 0)) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return ENOENT;
+	}
+	if (model_find_child_locked(m, it->parent, it->name, it->id) != NULL) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return EEXIST;
+	}
+
+	it->trashed = 0;
+	model_record_event_locked(m, it->id, 0);
+	for (i = 0U; i < m->item_count; i++) {
+		struct cl_model_item *below;
+		const struct cl_model_item *up;
+
+		below = &m->items[i];
+		if (below->used == 0 || below == it || model_is_trashed_locked(m, below) != 0)
+			continue;
+		for (up = below; up != NULL; up = model_find_id_locked(m, up->parent)) {
+			if (up == it) {
+				model_record_event_locked(m, below->id, 0);
+				break;
+			}
+		}
+	}
 	(void)pthread_mutex_unlock(&m->lock);
 	return 0;
 }
@@ -356,7 +419,9 @@ cl_model_find_live(
 	if (out != NULL) {
 		*out = *it;
 		out->bytes = NULL;
+		out->history = NULL;
 		out->history_count = 0U;
+		out->history_cap = 0U;
 		if (it->len > 0U && it->bytes != NULL) {
 			out->bytes = malloc(it->len);
 			if (out->bytes != NULL)
@@ -384,7 +449,7 @@ cl_model_count_live(
 	cnt = 0U;
 	(void)pthread_mutex_lock(&m->lock);
 	for (i = 0U; i < m->item_count; i++) {
-		if (m->items[i].used != 0 && m->items[i].trashed == 0 &&
+		if (m->items[i].used != 0 && model_is_trashed_locked(m, &m->items[i]) == 0 &&
 		    strcmp(m->items[i].parent, p) == 0 &&
 		    model_name_eq(m, m->items[i].name, name) != 0) {
 			cnt++;
@@ -414,7 +479,9 @@ cl_model_get_item(
 	if (out != NULL) {
 		*out = *it;
 		out->bytes = NULL;
+		out->history = NULL;
 		out->history_count = 0U;
+		out->history_cap = 0U;
 		if (it->len > 0U && it->bytes != NULL) {
 			out->bytes = malloc(it->len);
 			if (out->bytes != NULL)
@@ -425,12 +492,49 @@ cl_model_get_item(
 	return 0;
 }
 
+/*
+ * Reports 1 if the exact byte sequence exists in any live, trashed, or
+ * historical version of any item in the model.
+ */
+int
+cl_model_has_bytes(
+	struct cl_model *m,
+	const void *bytes,
+	size_t len)
+{
+	size_t i;
+	size_t h;
+	int found;
+
+	found = 0;
+	(void)pthread_mutex_lock(&m->lock);
+	for (i = 0U; i < m->item_count && found == 0; i++) {
+		if (m->items[i].used == 0)
+			continue;
+		if (m->items[i].kind == (unsigned)CL_FILE && m->items[i].len == len &&
+		    (len == 0U || (m->items[i].bytes != NULL && memcmp(m->items[i].bytes, bytes, len) == 0))) {
+			found = 1;
+			break;
+		}
+		for (h = 0U; h < m->items[i].history_count; h++) {
+			if (m->items[i].history[h].len == len &&
+			    (len == 0U || (m->items[i].history[h].bytes != NULL &&
+					   memcmp(m->items[i].history[h].bytes, bytes, len) == 0))) {
+				found = 1;
+				break;
+			}
+		}
+	}
+	(void)pthread_mutex_unlock(&m->lock);
+	return found;
+}
+
 static void
 model_compute_version(
 	struct cl_model *m,
 	const uint8_t *bytes,
 	size_t len,
-	char out[65])
+	char out[80])
 {
 	if (m->hash_mode == 's') {
 		unsigned char dig[SHA256_DIGEST_LENGTH];
@@ -453,9 +557,9 @@ model_compute_version(
 		if (len > 0U && bytes != NULL)
 			cl_quickxor_add(&qx, bytes, len);
 		cl_quickxor_end(&qx, qbuf);
-		(void)snprintf(out, 65U, "q:%s", qbuf);
+		(void)snprintf(out, 80U, "q:%s", qbuf);
 	} else {
-		(void)snprintf(out, 65U, "e:%llu", (unsigned long long)m->next_ver);
+		(void)snprintf(out, 80U, "e:%llu", (unsigned long long)m->next_ver);
 	}
 }
 
@@ -486,6 +590,43 @@ model_find_id_locked(
 	return NULL;
 }
 
+static int
+model_is_trashed_locked(
+	struct cl_model *m,
+	const struct cl_model_item *it)
+{
+	const struct cl_model_item *cur;
+	size_t hops;
+
+	cur = it;
+	for (hops = 0U; hops <= m->item_count && cur != NULL; hops++) {
+		if (cur->trashed != 0)
+			return 1;
+		if (strcmp(cur->id, m->root_id) == 0 || cur->parent[0] == '\0')
+			return 0;
+		cur = model_find_id_locked(m, cur->parent);
+	}
+	return 1;
+}
+
+static struct cl_model_item *
+model_alloc_item_locked(
+	struct cl_model *m)
+{
+	if (m->item_count == m->item_cap) {
+		size_t new_cap;
+		struct cl_model_item *grown;
+
+		new_cap = (m->item_cap == 0U) ? 64U : m->item_cap * 2U;
+		grown = realloc(m->items, new_cap * sizeof(*grown));
+		if (grown == NULL)
+			return NULL;
+		m->items = grown;
+		m->item_cap = new_cap;
+	}
+	return &m->items[m->item_count++];
+}
+
 static struct cl_model_item *
 model_find_child_locked(
 	struct cl_model *m,
@@ -498,7 +639,7 @@ model_find_child_locked(
 	if (parent == NULL || name == NULL)
 		return NULL;
 	for (i = 0U; i < m->item_count; i++) {
-		if (m->items[i].used != 0 && m->items[i].trashed == 0 &&
+		if (m->items[i].used != 0 && model_is_trashed_locked(m, &m->items[i]) == 0 &&
 		    (skip_id == NULL || strcmp(m->items[i].id, skip_id) != 0) &&
 		    strcmp(m->items[i].parent, parent) == 0 &&
 		    model_name_eq(m, m->items[i].name, name) != 0) {
@@ -514,9 +655,16 @@ model_record_event_locked(
 	const char *id,
 	int gone)
 {
-	if (m->event_count >= CL_MODEL_MAX_EVENTS) {
-		memmove(&m->events[0], &m->events[1], (CL_MODEL_MAX_EVENTS - 1U) * sizeof(m->events[0]));
-		m->event_count = CL_MODEL_MAX_EVENTS - 1U;
+	if (m->event_count == m->event_cap) {
+		size_t new_cap;
+		struct cl_model_event *grown;
+
+		new_cap = (m->event_cap == 0U) ? 128U : m->event_cap * 2U;
+		grown = realloc(m->events, new_cap * sizeof(*grown));
+		if (grown == NULL)
+			return;
+		m->events = grown;
+		m->event_cap = new_cap;
 	}
 	(void)snprintf(m->events[m->event_count].id, sizeof(m->events[m->event_count].id), "%s", id);
 	m->events[m->event_count].gone = gone;
@@ -529,10 +677,16 @@ model_push_history_locked(
 {
 	struct cl_model_history *h;
 
-	if (it->history_count >= CL_MODEL_MAX_HISTORY) {
-		free(it->history[0].bytes);
-		memmove(&it->history[0], &it->history[1], (CL_MODEL_MAX_HISTORY - 1U) * sizeof(it->history[0]));
-		it->history_count = CL_MODEL_MAX_HISTORY - 1U;
+	if (it->history_count == it->history_cap) {
+		size_t new_cap;
+		struct cl_model_history *grown;
+
+		new_cap = (it->history_cap == 0U) ? 8U : it->history_cap * 2U;
+		grown = realloc(it->history, new_cap * sizeof(*grown));
+		if (grown == NULL)
+			return;
+		it->history = grown;
+		it->history_cap = new_cap;
 	}
 	h = &it->history[it->history_count++];
 	memset(h, 0, sizeof(*h));
@@ -728,8 +882,8 @@ model_page(
 
 				it = &m->items[start_idx + i];
 				page->items[i].id = strdup(it->id);
-				page->items[i].gone = it->trashed != 0 ? 1 : 0;
-				if (it->trashed == 0) {
+				page->items[i].gone = model_is_trashed_locked(m, it) != 0 ? 1 : 0;
+				if (page->items[i].gone == 0) {
 					model_fill_cl_item_locked(it, &ci);
 					json = NULL;
 					jlen = 0U;
@@ -784,7 +938,7 @@ model_page(
 				ev = &m->events[start_idx + i];
 				it = model_find_id_locked(m, ev->id);
 				page->items[i].id = strdup(ev->id);
-				page->items[i].gone = (ev->gone != 0 || it == NULL || it->trashed != 0) ? 1 : 0;
+				page->items[i].gone = (ev->gone != 0 || it == NULL || model_is_trashed_locked(m, it) != 0) ? 1 : 0;
 				if (page->items[i].gone == 0 && it != NULL) {
 					model_fill_cl_item_locked(it, &ci);
 					json = NULL;
@@ -840,7 +994,7 @@ model_item(
 		return;
 	}
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		return;
@@ -908,7 +1062,7 @@ model_empty(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		return;
@@ -946,7 +1100,7 @@ model_read(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		return;
@@ -1047,7 +1201,8 @@ model_make(
 	}
 
 	parent_it = model_find_id_locked(m, edit->parent);
-	if (parent_it == NULL || parent_it->trashed != 0 || parent_it->kind != (unsigned)CL_FOLDER) {
+	if (parent_it == NULL || model_is_trashed_locked(m, parent_it) != 0 ||
+	    parent_it->kind != (unsigned)CL_FOLDER) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_REFUSED;
 		(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
@@ -1092,15 +1247,14 @@ model_make(
 		}
 	}
 
-	if (m->item_count >= CL_MODEL_MAX_ITEMS) {
+	it = model_alloc_item_locked(m);
+	if (it == NULL) {
 		free(bytes);
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_FAILED;
 		model_leave_call(m);
 		return;
 	}
-
-	it = &m->items[m->item_count++];
 	memset(it, 0, sizeof(*it));
 	it->used = 1;
 	(void)snprintf(it->id, sizeof(it->id), "%s%llu",
@@ -1215,7 +1369,7 @@ model_content(
 
 	(void)pthread_mutex_lock(&m->lock);
 	it = model_find_id_locked(m, id);
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		model_leave_call(m);
@@ -1322,7 +1476,7 @@ model_change(
 		return;
 	}
 
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		model_leave_call(m);
@@ -1337,12 +1491,18 @@ model_change(
 
 	dst_parent = (edit->parent != NULL && edit->parent[0] != '\0') ? edit->parent : it->parent;
 	dst_name = (edit->name != NULL && edit->name[0] != '\0') ? edit->name : it->name;
-	if (model_find_id_locked(m, dst_parent) == NULL) {
-		(void)pthread_mutex_unlock(&m->lock);
-		outcome->kind = OL_REFUSED;
-		(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
-		model_leave_call(m);
-		return;
+	{
+		struct cl_model_item *dp_it;
+
+		dp_it = model_find_id_locked(m, dst_parent);
+		if (dp_it == NULL || model_is_trashed_locked(m, dp_it) != 0 ||
+		    dp_it->kind != (unsigned)CL_FOLDER) {
+			(void)pthread_mutex_unlock(&m->lock);
+			outcome->kind = OL_REFUSED;
+			(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
+			model_leave_call(m);
+			return;
+		}
 	}
 	if (m->allow_same_name == 0 &&
 	    model_find_child_locked(m, dst_parent, dst_name, it->id) != NULL) {
@@ -1411,7 +1571,7 @@ model_bin(
 		return;
 	}
 
-	if (it == NULL || it->trashed != 0) {
+	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		model_leave_call(m);

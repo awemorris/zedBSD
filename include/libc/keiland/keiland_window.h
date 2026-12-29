@@ -84,13 +84,21 @@ struct xdg_toplevel;
  * selection (text), the text being composed to show at the caret until it is
  * committed or replaced (text, empty when it goes, cut at
  * KL_WINDOW_TEXT_MAX, kl_window_preedit_text gives the whole; begin and end
- * are its cursor's byte offsets, -1 when hidden), and bytes to delete before and
+ * are its cursor's byte offsets, -1 when hidden; end may be
+ * KL_WINDOW_PREEDIT_BARE), and bytes to delete before and
  * after the caret first (before, after).  They come in the order of the
  * protocol's done: delete, commit, preedit.
  */
 #define KL_WINDOW_TEXT_COMMIT	14U
 #define KL_WINDOW_TEXT_PREEDIT	15U
 #define KL_WINDOW_TEXT_DELETE	16U
+
+/*
+ * KL_VERSION 139: the end of a KL_WINDOW_TEXT_PREEDIT whose text is to show
+ * without a ground, in the field's own ink, with its cursor at begin (SKK's
+ * input).  A program that draws the composed text itself may look for it.
+ */
+#define KL_WINDOW_PREEDIT_BARE	(-2)
 
 /*
  * KL_VERSION 40: what a KL_WINDOW_AXIS came from (axis_source: a wheel, a

@@ -13,7 +13,7 @@
  * the motion and the release in either corner are not the gesture's (they go
  * on to Home), so that nothing is closed, started or toggled by them; that
  * with Home closed the top-left corner's drag along the diagonal still
- * brings Chromium (the target's name is what Home's dismissal is told) and
+ * brings the browser (the target's name is what Home's dismissal is told) and
  * the top-right corner's Notes, and the top-left corner's tap still toggles
  * Home once;
  * and that the touch which follows a touchpad's tap at once (the tap's drag
@@ -97,6 +97,12 @@ int
 kwl_network_is_open(void)
 {
 	return stub_open_menu;
+}
+
+int
+kwl_cloud_is_open(void)
+{
+	return 0;
 }
 
 int
@@ -339,12 +345,12 @@ main(void)
 	assert(stub_spawn == 0U);
 	assert(stub_toggle == 0U);
 
-	/* (d) App Home closed: the top-left corner's drag to the bottom right starts Chromium (Home has nothing to close). */
+	/* (d) App Home closed: the top-left corner's drag to the bottom right starts the browser (Home has nothing to close). */
 	home_state(0.0f, 0.0f);
 	taken = drag(LEFT_X, CORNER_Y, 400, 400, 10U, 200U, KWL_CONTACT_POINTER);
 	assert(taken == 12U);
 	assert(stub_dismiss == 1U);
-	assert(strcmp(stub_dismiss_via, "chromium") == 0);
+	assert(strcmp(stub_dismiss_via, "browser") == 0);
 	assert(stub_spawn == 1U);
 	assert(stub_toggle == 0U);
 

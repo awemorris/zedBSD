@@ -65,6 +65,7 @@
 #define SDW_END		0x38000U
 #define CDNS_BASE	0x30100U
 #define CDNS_BASE_END	0x30180U
+#define CDNS_INTSTAT	0x44U
 #define CDNS_IP		0x34100U
 #define CDNS_IP_END	0x341A8U
 
@@ -130,6 +131,7 @@ static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t main_thread;
 
 static unsigned link_pending;
+static unsigned link_seen;	/* the manager's causes were read while the interrupt was raised; under world_mutex */
 static uint32_t intsts_value;
 static unsigned sdw_accesses_without_power;
 static unsigned lock_violations;
@@ -341,6 +343,8 @@ world_io(
 			result = 0;
 		} else {
 			result = real->read32(real->context, offset);
+			if (offset == CDNS_BASE + CDNS_INTSTAT)
+				link_seen = A_GET(link_pending);
 		}
 		codec_react();
 		pthread_mutex_unlock(&world_mutex);
@@ -387,8 +391,16 @@ world_io(
 		value &= ~LCTL_INTSTS;
 		value &= ~0x3F800000U;
 		value |= (value & 0x007F0000U) << 7;
-		if ((value & LCTL_INTEN) != 0 && (old & LCTL_INTEN) == 0)
+
+		/*
+		 * The interrupt is a level: it falls only when the worker has
+		 * served the manager since it was raised.  One raised after
+		 * the worker read the causes stays up over the enable.
+		 */
+		if ((value & LCTL_INTEN) != 0 && link_seen != 0) {
+			link_seen = 0;
 			A_SET(link_pending, 0);
+		}
 	} else if (offset == LSYNC && width == 4) {
 		value &= ~SYNCPU;
 	} else if (offset == ACE_REG_STATESTS && width == 2) {
@@ -458,6 +470,7 @@ world(void)
 
 	pthread_mutex_lock(&world_mutex);
 	A_SET(link_pending, 0);
+	link_seen = 0;
 	A_SET(intsts_value, 0);
 	A_SET(sdw_accesses_without_power, 0);
 	A_SET(lock_violations, 0);

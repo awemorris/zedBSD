@@ -93,6 +93,8 @@ struct kl_backend_online_status_watch {
 	struct kl_backend_online_account_info pub_accounts[ONLINE_ACCOUNTS_MAX];
 	size_t pub_account_count;
 	struct kl_backend_online_files pub_files;
+	uint32_t pause_request;
+	unsigned pause_waiting;
 	int pub_pause_error;
 	unsigned pub_pause_answered;
 	struct kl_backend_online_action_result pub_actions[ONLINE_ACTION_QUEUE_MAX];
@@ -327,7 +329,15 @@ kl_backend_online_status_pause(
 	op = OL_OP_RESUME;
 	if (paused != 0U)
 		op = OL_OP_PAUSE;
+
+	/* The id is kept under the lock, so the reply is known as this request's and no other's. */
+	(void)pthread_mutex_lock(&watch->lock);
 	error = ol_watch_send(watch->watch, 0U, op, "{}", &request);
+	if (error == 0) {
+		watch->pause_request = request;
+		watch->pause_waiting = 1U;
+	}
+	(void)pthread_mutex_unlock(&watch->lock);
 	if (error != 0)
 		return error;
 
@@ -640,11 +650,15 @@ online_handle_answer(
 	if (found == 0) {
 		pause_err = online_parse_error(json, json_len);
 
+		/* Only the latest PAUSE or RESUME is answered; a list asked again leaves replies nobody waits for. */
 		(void)pthread_mutex_lock(&state->lock);
 
-		state->pub_pause_error = pause_err;
-		state->pub_pause_answered = 1U;
-		state->pub_changed |= KL_BACKEND_ONLINE_CHANGED_PAUSE;
+		if (state->pause_waiting != 0U && state->pause_request == req_id) {
+			state->pause_waiting = 0U;
+			state->pub_pause_error = pause_err;
+			state->pub_pause_answered = 1U;
+			state->pub_changed |= KL_BACKEND_ONLINE_CHANGED_PAUSE;
+		}
 
 		(void)pthread_mutex_unlock(&state->lock);
 		return;

@@ -28,7 +28,7 @@
  * One historical content version recorded for an item.
  */
 struct cl_model_history {
-	char version[65];
+	char version[80];
 	uint8_t *bytes;
 	size_t len;
 	int64_t modified;
@@ -45,15 +45,16 @@ struct cl_model_item {
 	unsigned kind;
 	uint8_t *bytes;
 	size_t len;
-	char version[65];
+	char version[80];
 	char etag[65];
 	int64_t modified;
 	int64_t created;
 	int read_only;
 	int unsafe;
 	int trashed;
-	struct cl_model_history history[CL_MODEL_MAX_HISTORY];
+	struct cl_model_history *history;
 	size_t history_count;
+	size_t history_cap;
 };
 
 /*
@@ -111,13 +112,15 @@ struct cl_model {
 	int64_t (*now_wall)(void);
 	void (*advance_clock)(int64_t delta_ms);
 
-	struct cl_model_item items[CL_MODEL_MAX_ITEMS];
+	struct cl_model_item *items;
 	size_t item_count;
+	size_t item_cap;
 	uint64_t next_id;
 	uint64_t next_ver;
 
-	struct cl_model_event events[CL_MODEL_MAX_EVENTS];
+	struct cl_model_event *events;
 	size_t event_count;
+	size_t event_cap;
 	uint64_t mark_epoch;
 
 	struct cl_model_fault faults[32];
@@ -146,10 +149,12 @@ int cl_model_mkdir(struct cl_model *m, const char *parent, const char *name, cha
 int cl_model_update_file(struct cl_model *m, const char *id, const void *bytes, size_t len, int64_t modified);
 int cl_model_move(struct cl_model *m, const char *id, const char *new_parent, const char *new_name);
 int cl_model_trash(struct cl_model *m, const char *id);
+int cl_model_restore(struct cl_model *m, const char *id);
 void cl_model_invalidate_marks(struct cl_model *m);
 
 int cl_model_find_live(struct cl_model *m, const char *parent, const char *name, struct cl_model_item *out);
 size_t cl_model_count_live(struct cl_model *m, const char *parent, const char *name);
 int cl_model_get_item(struct cl_model *m, const char *id, struct cl_model_item *out);
+int cl_model_has_bytes(struct cl_model *m, const void *bytes, size_t len);
 
 #endif

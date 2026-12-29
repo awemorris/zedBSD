@@ -2,8 +2,8 @@
 # Checks the painting of ::highlight() ranges' backgrounds (CSS Custom
 # Highlight API): the ranges' order and priority, the styles inherited from
 # the elements above, ligatures' parts, fragments of several boxes
-# and lines, justified, right-to-left and vertical text, what paints nothing,
-# and the time of many ranges.
+# and lines, justified, right-to-left and vertical text, iframes' own
+# registries, what paints nothing, and the time of many ranges.
 # Last line: browser-highlight-paint-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-highlight-paint-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -17,7 +17,7 @@ name=browser-highlight-paint-host-test
 mkdir -p "$work" || exit 1
 
 /usr/bin/python3 - "$browser" "$work" "$name" <<'PY'
-import os, subprocess, sys
+import html, os, subprocess, sys
 
 browser, work, test_name = sys.argv[1:4]
 W = 640
@@ -289,6 +289,31 @@ def deep(case, levels):
 
 at("inherit-7 deep", deep("inherit7", 200), [cell(i, GREEN) for i in range(5)])
 at("inherit-7 very deep", deep("inherit7-3000", 3000), [cell(i, YELLOW) for i in range(5)])
+
+# An iframe's document paints the ranges of its own registry, with its own styles.
+def inner(body, script="", style=""):
+    text = '<!DOCTYPE html><meta charset="utf-8"><style>' + STYLE + style + '</style>' + body
+    if script:
+        text += '<script>' + SCRIPT + script + '</script>'
+    return text
+
+def frame(document):
+    return ('<iframe style="display:block;border:0;width:600px;height:60px" srcdoc="%s"></iframe>'
+            % html.escape(document, quote=True))
+
+data = render("frame1", frame(inner(X10, a16)))
+at("frame-1 iframe", data, [cell(0, WHITE), cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE)])
+data = render("frame2", X10 + frame(inner(X10, "H('a',R(t('t'),4,t('t'),9));", "::highlight(a){background-color:#00f}")), a16)
+at("frame-2 own colors", data,
+   [cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE), cell(8, WHITE),
+    cell(1, WHITE, 1), cell(4, BLUE, 1), cell(8, BLUE, 1), cell(9, WHITE, 1)])
+data = render("frame3", frame(inner(X10, "H('b',R(t('t'),7,t('t'),9));")) + '<p id="u">XXXXX</p>',
+              "setTimeout(function(){var n=document.getElementsByTagName('iframe')[0].contentDocument.getElementById('t')"
+              ".firstChild;H('a',R(n,1,n,6),R(t('u'),0,t('u'),1))},100)")
+at("frame-3 parent's registry", data,
+   [cell(1, WHITE), cell(5, WHITE), cell(7, BLUE), cell(8, BLUE), cell(0, YELLOW, 1), cell(1, WHITE, 1)])
+data = render("frame4", frame(inner(frame(inner(X10, a16)))))
+at("frame-4 nested iframe", data, [cell(0, WHITE), cell(1, YELLOW), cell(5, YELLOW), cell(6, WHITE)])
 
 # 19. The painting's time grows about as the highlights do: twice the paragraphs and ranges take at most three times as long.
 def paint_time(case, paragraphs):

@@ -250,7 +250,7 @@ kwl_status_panel_button(
 			return 0;
 
 		/* Whether a popup opened from the pill is currently up. */
-		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open();
+		other = kwl_network_is_open() || kwl_bluetooth_is_open() || kwl_volume_is_open() || kwl_power_menu_is_open() || kwl_cloud_is_open();
 
 		/* Alt+click on the pill dismisses any open popup; otherwise it goes to network details. */
 		alt = kwl_input_alt_held(server);
@@ -440,6 +440,8 @@ kwl_bar_popups_dismiss(
 		kwl_notify_log_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_POWER)
 		kwl_power_menu_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_CLOUD)
+		kwl_cloud_dismiss(server, via);
 }
 
 /*
@@ -465,6 +467,8 @@ kwl_bar_popups_dismiss_output(
 		kwl_arrange_menu_dismiss(server, via);
 	if (kwl_power_menu_open_output() == slot)
 		kwl_power_menu_dismiss(server, via);
+	if (kwl_cloud_open_output() == slot)
+		kwl_cloud_dismiss(server, via);
 }
 
 /*
@@ -485,7 +489,7 @@ kwl_bar_popups_bar_press(
 	if (state == 0U)
 		return 0;
 	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
-	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open())
+	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open() && !kwl_cloud_is_open())
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;
@@ -829,7 +833,7 @@ status_act(
 			kwl_bluetooth_panel_open(server, status_view.output);
 		} else {
 			printf("KWL STATUS act name=cloud-more\n");
-			kwl_online_bar_panel_open(server);
+			kwl_online_bar_panel_open(server, status_view.output);
 		}
 
 		break;

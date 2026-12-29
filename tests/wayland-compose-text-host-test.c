@@ -47,6 +47,7 @@ static struct test_call test_calls[TEST_CALLS];
 static unsigned test_count;
 static unsigned test_checks;
 static unsigned test_failed;
+static int test_kana_on;
 
 static void test_check(int good, const char *name);
 static void test_clear(void);
@@ -58,6 +59,7 @@ static void test_grounds(void);
 static void test_narrow(void);
 static void test_appearance(void);
 static void test_cursor_bar(void);
+static void test_cursor_block(void);
 static void test_field_input(void);
 static void test_field_drawn(void);
 
@@ -71,6 +73,7 @@ main(void)
 	test_narrow();
 	test_appearance();
 	test_cursor_bar();
+	test_cursor_block();
 	test_field_input();
 	test_field_drawn();
 
@@ -178,6 +181,7 @@ test_draw(
 	place.ground_height = 18;
 	place.caret_above = 13;
 	place.caret_height = 16;
+	place.kana = test_kana_on;
 	test_clear();
 	*drawn = kwl_compose_text_draw(&test_server, NULL, &place, text, &range, ink);
 }
@@ -330,6 +334,45 @@ test_cursor_bar(void)
 	test_check(test_of(1) == 2U && bar->x == 130 && bar->y == 37 && bar->height == 16 && bar->color == 0x1f2328U, "cursor: its bar in the ink");
 	test_draw("abcdefgh", 3, 5, 1000, test_ink, &drawn);
 	test_check(test_of(1) == 3U, "cursor: none while a segment is converted");
+}
+
+/* In kana input the cursor is a block over its character, reversed, and after the last one the caller's. */
+static void
+test_cursor_block(void)
+{
+	const struct test_call *block;
+	const struct test_call *again;
+	int32_t drawn;
+
+	memset(&test_server, 0, sizeof(test_server));
+	test_kana_on = 1;
+
+	/* A text on no ground: each character in the field's ink, kept colours not asked for, and nothing solid with room after. */
+	test_draw("abcd", 4, -2, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 0U && test_of(0) == 4U && test_nth(0, 0U)->color == 0x1f293dU && test_nth(0, 3U)->kept == 0U, "bare: in the ink on no ground");
+	test_draw("abcd", 1, -2, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 1U && test_nth(1, 0U)->x == 110 && test_nth(1, 0U)->width == 10 && test_nth(0, 4U)->color == 0xffffffU, "bare: the block inside it");
+
+	/* At "d": a block of its width in the ink, the grounds first, and "d" again over it. */
+	test_draw("abcdefgh", 3, 3, 1000, test_ink, &drawn);
+	block = test_nth(1, 1U);
+	again = test_nth(0, 8U);
+	test_check(test_of(1) == 2U && block->x == 130 && block->width == 10 && block->y == 37 && block->height == 16 && block->color == 0x1f293dU, "block: over the cursor's character in the ink");
+	test_check(test_of(0) == 9U && again->x == 130 && strcmp(again->text, "d") == 0 && again->color == 0xffffffU, "block: the character again in the opposite");
+
+	/* After the last one with room left: none here (the caller's). */
+	test_draw("abcd", 4, 4, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 1U && test_of(0) == 4U, "block: none after the last");
+
+	/* With the room filled by the text, the bar. */
+	test_draw("abcd", 4, 4, 40, test_ink, &drawn);
+	test_check(test_of(1) == 2U && test_nth(1, 1U)->width == 1, "block: the bar where there is no room");
+
+	/* A segment being converted: no cursor. */
+	test_draw("abcdefgh", 3, 5, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 3U && test_of(0) == 8U, "block: none while a segment is converted");
+
+	test_kana_on = 0;
 }
 
 /* What the field keeps from the input method. */

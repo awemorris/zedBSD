@@ -67,6 +67,7 @@
 #define SDW_END		0x38000U
 #define CDNS_BASE	0x30100U
 #define CDNS_BASE_END	0x30180U
+#define CDNS_INTSTAT	0x44U
 #define CDNS_IP		0x34100U
 #define CDNS_IP_END	0x341A8U
 
@@ -151,6 +152,7 @@ static pthread_mutex_t world_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t main_thread;
 
 static unsigned link_pending;
+static unsigned link_seen;	/* the manager's causes were read while the interrupt was raised; under world_mutex */
 static uint32_t intsts_value;
 static unsigned sdw_accesses_without_power;
 static unsigned lock_violations;
@@ -175,6 +177,7 @@ struct sim {
 	unsigned bad_starts;
 	unsigned hs_silent;	/* the headset type detect never reports its end */
 	unsigned nak_after_cap_chen;	/* after the recording port's channel enable the codec stops answering */
+	unsigned vanish_in_frame;	/* the codec leaves the bus for 300 ms once an amplifier read is half sent */
 };
 static struct sim sim;
 
@@ -348,6 +351,20 @@ codec_react(void)
 	}
 }
 
+/* The codec leaves the bus between the two phases of an amplifier read.  The world mutex is held. */
+static void
+vanish_react(void)
+{
+	if (sim.vanish_in_frame == 0U)
+		return;
+	if (amp_spi.selected < 0 || amp_spi.frame_len != 6U || (amp_spi.frame[0] & 0x80U) == 0U || amp_spi.frame_read != 0)
+		return;
+	sim.vanish_in_frame = 0;
+	manager.peripheral[0].reset_pending = 1;
+	manager.peripheral[0].reset_gone_at_us = fake_clock_us();
+	manager.peripheral[0].reset_back_at_us = fake_clock_us() + 300000U;
+}
+
 /* Checks what a start of the playback DMA needs and remembers the list. */
 static void
 start_check(void)
@@ -433,8 +450,11 @@ world_io(
 			result = 0;
 		} else {
 			result = real->read32(real->context, offset);
+			if (offset == CDNS_BASE + CDNS_INTSTAT)
+				link_seen = A_GET(link_pending);
 		}
 		codec_react();
+		vanish_react();
 		pthread_mutex_unlock(&world_mutex);
 		return result;
 	}
@@ -479,8 +499,16 @@ world_io(
 		value &= ~LCTL_INTSTS;
 		value &= ~0x3F800000U;
 		value |= (value & 0x007F0000U) << 7;
-		if ((value & LCTL_INTEN) != 0 && (old & LCTL_INTEN) == 0)
+
+		/*
+		 * The interrupt is a level: it falls only when the worker has
+		 * served the manager since it was raised.  One raised after
+		 * the worker read the causes stays up over the enable.
+		 */
+		if ((value & LCTL_INTEN) != 0 && link_seen != 0) {
+			link_seen = 0;
 			A_SET(link_pending, 0);
+		}
 	} else if (offset == LSYNC && width == 4) {
 		value &= ~SYNCPU;
 	} else if (offset == ACE_REG_STATESTS && width == 2) {
@@ -545,6 +573,7 @@ world(void)
 
 	pthread_mutex_lock(&world_mutex);
 	A_SET(link_pending, 0);
+	link_seen = 0;
 	A_SET(intsts_value, 0);
 	A_SET(sdw_accesses_without_power, 0);
 	A_SET(lock_violations, 0);

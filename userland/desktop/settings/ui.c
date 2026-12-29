@@ -288,6 +288,9 @@ se_ui_tick(
 	/* The popup's busy ring and its idle time (ws199-p001). */
 	se_dialog_tick(app, now);
 
+	/* The Cloud page's words that a request failed, gone after their time. */
+	se_cloud_tick(app, now);
+
 	/* The minute now, and the time for whatever is drawn. */
 	minute = now / 60000U;
 	app->now = now;
@@ -303,7 +306,8 @@ se_ui_tick(
 /*
  * Reports how long the main loop may sleep for the interface's time, in
  * milliseconds: until the next minute while About shows the time since
- * the machine started, else -1 (nothing of the interface is due).
+ * the machine started, until the Cloud page's words that a request failed
+ * go, else -1 (nothing of the interface is due).
  */
 int
 se_ui_wait(
@@ -311,10 +315,13 @@ se_ui_wait(
 	uint64_t now)
 {
 	uint64_t into_minute;
+	int cloud;
 
-	/* Only About shows the time. */
-	if (app->page != SE_PAGE_ABOUT)
-		return -1;
+	/* Only About shows the time; the Cloud page has words that go. */
+	if (app->page != SE_PAGE_ABOUT) {
+		cloud = se_cloud_wait(app, now);
+		return cloud;
+	}
 
 	/* Reports the rest of the minute now, when About is drawn again. */
 	into_minute = now % 60000U;

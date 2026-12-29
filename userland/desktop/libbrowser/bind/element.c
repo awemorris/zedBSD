@@ -3154,7 +3154,12 @@ script_text_set(
 {
 	struct dom_element *element;
 	struct wb_units units;
+	vm_value given;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The script. */
 	*result = VM_VALUE_UNDEFINED;
@@ -3162,9 +3167,17 @@ script_text_set(
 	if (status != 0)
 		return status;
 
+	/* A document that requires trusted values judges the new text first, while the old children stand. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = js_argument(args, count, 0);
+	status = bind_trusted_property(realm, element, DOM_TAG_SCRIPT, "text", &given);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The new text, converted as a DOMString. */
 	wb_units_init(&units);
-	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	status = bind_value_to_units(realm, given, &units);
 
 	/* The children go and the text takes their place. */
 	if (status == 0)
@@ -3172,7 +3185,7 @@ script_text_set(
 	wb_units_release(&units);
 
 	/* The text is set, or the failure. */
-	return status;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Reports the alt attribute, or the empty string (alt). */

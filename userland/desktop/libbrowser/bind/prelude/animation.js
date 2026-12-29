@@ -722,11 +722,13 @@
     }
     function cssAnimApplyState(obj, ct, st, ps, pend, del, dur, isNew, skipArm) {
       var wasPending = !isNew && obj._cssPending, wasFinished = !isNew && obj._cssState === 'finished';
+      obj._cssDelay = del;
+      obj._cssDuration = dur;
+      // An end told by the events' timer comes up to a frame before the frame's clock reaches it: the animation stays finished, and is asked again.
+      if (wasFinished && ps === 0 && ct >= cssAnimTotal(obj) - 35) { obj._cssSyncRev = 0; return; }
       obj._cssCurrentTime = ct;
       obj._cssStartTime = st;
       obj._cssPending = !!pend;
-      obj._cssDelay = del;
-      obj._cssDuration = dur;
       if (ps === 2) {
         if (!wasFinished) cssAnimSettleFinish(obj);
         return;
@@ -1297,6 +1299,13 @@
         }
       }
     }
+    // Whether an animation that does not run (one paused past its end too) stands after its end with nothing filled there: it is not relevant.
+    function cssAnimOver(self) {
+      var t;
+      if (self._cssState === 'running' || !cssAnimEffect(self)) return false;
+      t = self._cssEffect.getTiming();
+      return t.fill !== 'forwards' && t.fill !== 'both' && self._cssCurrentTime >= cssAnimTotalFromTiming(t);
+    }
     function cssAnimationsList(root, subtree) {
       var raw, out = [], seen = new SAFE_SET(), seenEls = new SAFE_SET(), i, el, pseudo, kind, name, serial, ct, st, ps, pend, idx, del, dur, tim, obj, stale = [], bucket, isNew, rootType, stamp;
       if (typeof native.cssAnimations !== 'function') return out;
@@ -1338,7 +1347,7 @@
           obj._cssSyncRev = stamp[0];
           obj._cssSyncTime = stamp[1];
         }
-        out[out.length] = obj;
+        if (!cssAnimOver(obj)) out[out.length] = obj;
       }
       // Drops cached wrappers that are no longer listed in the queried scope so the map cannot grow unbounded.
       rootType = root ? NODE_TYPE(root) : 0;
@@ -1983,8 +1992,13 @@
       blur: 0, brightness: 1, contrast: 1, grayscale: 0, invert: 0, opacity: 1, saturate: 1, sepia: 0, 'hue-rotate': 0
     };
     function parseColor(text) {
-      var m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(text.trim());
-      return m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] } : null;
+      var t = text.trim(), m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(t), packed;
+      if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+      // A color written in a space of its own (lab(), oklch(), color()) blends as the 8-bit color it draws with.
+      if (!/^(?:lab|lch|oklab|oklch|color)\(/.test(t) || typeof native.cssColor !== 'function') return null;
+      packed = native.cssColor(t);
+      if (packed === undefined) return null;
+      return { r: (packed >>> 16) & 255, g: (packed >>> 8) & 255, b: packed & 255, a: (packed >>> 24) / 255 };
     }
     // The text of a color as the engine writes a computed one (the alpha as the shortest fraction of up to three decimals with its byte).
     function colorText(c) {

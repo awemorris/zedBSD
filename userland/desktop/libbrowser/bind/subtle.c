@@ -97,6 +97,7 @@ static int subtle_native_canonical(struct vm_realm *realm, vm_value this_value, 
 static int subtle_native_digest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_hmac(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_hkdf(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int subtle_stopped(void *context);
 static int subtle_native_pbkdf2(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_ec_generate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_ec_public(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -808,6 +809,18 @@ subtle_native_hkdf(
 	return error;
 }
 
+/* Tells PBKDF2 whether the task that asked for it is to end (context is the heap). */
+static int
+subtle_stopped(
+	void *context)
+{
+	int status;
+
+	/* The engine's look at what was asked of the running task. */
+	status = vm_heap_check_termination(context);
+	return status != 0;
+}
+
 /* pbkdf2(hash, password, salt, iterations, bytes): the derived bytes, or null. */
 static int
 subtle_native_pbkdf2(
@@ -835,7 +848,11 @@ subtle_native_pbkdf2(
 	out = malloc((size_t)bytes + 1U);
 	if (out == NULL)
 		return ENOMEM;
-	error = subtle_core_pbkdf2((int)hash, password, password_size, salt, salt_size, iterations, out, bytes);
+	error = subtle_core_pbkdf2((int)hash, password, password_size, salt, salt_size, iterations, out, bytes, subtle_stopped, realm->heap);
+	if (error == ECANCELED) {
+		free(out);
+		return VM_TERMINATED;
+	}
 	if (error != 0) {
 		free(out);
 		return subtle_nothing(result);

@@ -372,12 +372,12 @@
       }
       if (s.watching && (s.watchDoc === null || DEFAULT_VIEW(s.watchDoc) !== null)) return;
       s.watching = true;
-      s.watchDoc = g.document;
+      s.watchDoc = scopeDocument();
       watch(function () {
         if (s.status === 'unloaded') refresh(s);
         else if (s.css !== 0 && s.status === 'loading') s.home.sync();
         if (s.sets.length === 0 || (s.css === 0 ? (s.status !== 'unloaded' || !s.observed) : (s.status !== 'unloaded' && s.status !== 'loading'))) {
-          if (s.watchDoc === g.document) { s.watching = false; s.watchDoc = null; }
+          if (s.watchDoc === scopeDocument()) { s.watching = false; s.watchDoc = null; }
           return true;
         }
         return false;
@@ -390,7 +390,7 @@
           throw contextTypeError("Failed to construct 'FontFace': ", '2 arguments required, but only ' + arguments.length + ' present.');
         if (descriptors !== undefined && descriptors !== null && typeof descriptors !== 'object' && typeof descriptors !== 'function')
           throw contextTypeError("Failed to construct 'FontFace': ", "The provided value is not of type 'FontFaceDescriptors'.");
-        s = { __proto__: null, face: this, doc: g.document, status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
+        s = { __proto__: null, face: this, doc: scopeDocument(), status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
           buffer: false, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: 0, home: null };
         s.shown = familyName(s.family);
         for (i = 0; i < NAMES.length; i++) {
@@ -407,7 +407,7 @@
         bytes = bytesOf(source);
         if (bytes === null) {
           value = '' + source;
-          list = sourceList(value, BASE_URI(g.document));
+          list = sourceList(value, native.scopeBase() !== null ? native.scopeBase() : BASE_URI(g.document));
           if (list !== null) s.src = list;
           else if (error === null) error = "The source provided ('" + value + "') could not be parsed as a value list.";
         } else {

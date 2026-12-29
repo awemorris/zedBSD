@@ -19,7 +19,9 @@
  * size, as arguments of their own; their stops have no transition hints.
  * -webkit-gradient(linear, ...), older still, runs between two points and
  * has its stops as from(), color-stop() and to(); it is made into the
- * linear gradient that paints the same.
+ * linear gradient that paints the same.  -webkit-cross-fade() of two
+ * gradients (or of such cross-fades) is a gradient too, which paints the two
+ * mixed.
  */
 
 #include "css/internal.h"
@@ -75,6 +77,8 @@ static const struct gradient_name gradient_names[] = {
 };
 
 static const struct gradient_name *gradient_name_of(const struct css_token *token);
+static int gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, unsigned fades, const struct css_gradient **gradient);
+static int gradient_cross_fade(struct css_parse *parse, const struct css_token *tokens, size_t count, unsigned fades, const struct css_gradient **gradient);
 static size_t gradient_component(const struct css_token *tokens, size_t count);
 static void gradient_trim(const struct css_token *tokens, size_t *start, size_t *end);
 static int gradient_angle(const struct css_token *token, float *degrees);
@@ -135,6 +139,43 @@ css_gradient_function(
 }
 
 /*
+ * Tells whether the tokens of an image start as a gradient does: a gradient
+ * function, or a cross-fade whose first argument is one (through as many
+ * cross-fades as there are).
+ */
+int
+css_gradient_image(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	int named;
+	int found;
+
+	/* Goes in through the first argument of each cross-fade. */
+	index = 0;
+	while (index < count) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE && index > 0) {
+			index++;
+			continue;
+		}
+		if (tokens[index].type != CSS_TOKEN_FUNCTION)
+			return 0;
+
+		/* Any other function ends the way in: a gradient's or not. */
+		named = css_ident_equal(&tokens[index], "-webkit-cross-fade");
+		if (!named) {
+			found = css_gradient_function(&tokens[index]);
+			return found;
+		}
+		index++;
+	}
+
+	/* A cross-fade with nothing in it is no gradient. */
+	return 0;
+}
+
+/*
  * Parses the tokens of a gradient function: the function token through its
  * closing parenthesis.
  */
@@ -145,115 +186,14 @@ css_gradient_parse(
 	size_t count,
 	const struct css_gradient **gradient)
 {
-	const struct gradient_name *name;
-	struct css_gradient *made;
-	size_t start;
-	size_t index;
-	size_t end;
-	size_t span;
-	int depth;
-	int first;
 	int error;
 
-	/* The function with its closing parenthesis. */
-	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
-		return EINVAL;
-	name = gradient_name_of(&tokens[0]);
-	if (name == NULL)
-		return EINVAL;
-
-	/* The gradient, to the parse's arena. */
-	made = wb_arena_alloc(parse->arena, sizeof(*made));
-	if (made == NULL)
-		return ENOMEM;
-	memset(made, 0, sizeof(*made));
-	made->kind = name->kind;
-	made->repeating = name->repeating;
-	made->legacy = name->legacy;
-
-	/* The form with two points has a grammar of its own. */
-	if (css_ident_equal(&tokens[0], "-webkit-gradient")) {
-		error = gradient_points(tokens + 1U, count - 2U, made);
-		if (error == 0)
-			*gradient = made;
+	/* Read as one that stands in no cross-fade. */
+	error = gradient_parse(parse, tokens, count, 0, gradient);
+	if (error != 0)
 		return error;
-	}
-
-	/* A linear gradient points to the bottom unless told otherwise. */
-	if (made->kind == CSS_GRADIENT_LINEAR)
-		made->angle = 180.0f;
-
-	/* A radial gradient is an ellipse that reaches the farthest corner, and a radial or conic one is centered. */
-	if (made->kind == CSS_GRADIENT_RADIAL) {
-		made->extent[0] = CSS_GRADIENT_FARTHEST_CORNER;
-		made->extent[1] = CSS_GRADIENT_FARTHEST_CORNER;
-	}
-	if (made->kind != CSS_GRADIENT_LINEAR) {
-		made->at[0].percent = 50.0f;
-		made->at[1].percent = 50.0f;
-	}
-
-	/* Each argument, up to a comma outside any nested function. */
-	first = 1;
-	start = 1;
-	depth = 0;
-	end = count - 1U;
-	for (index = 1; index <= end; index++) {
-		if (index < end) {
-			if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
-				depth++;
-			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
-				depth--;
-			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
-				continue;
-		}
-
-		/* An empty argument is not one. */
-		span = index - start;
-		if (span == 0)
-			return EINVAL;
-
-		/* The first argument sets the geometry when it is one that does (a -webkit- radial gradient's first two can). */
-		if (first) {
-			error = EINVAL;
-			if (made->legacy && made->kind == CSS_GRADIENT_RADIAL) {
-				error = gradient_legacy_radial(parse, tokens + start, span, made, &first);
-			} else {
-				first = 0;
-				if (made->legacy && made->kind == CSS_GRADIENT_LINEAR)
-					error = gradient_legacy_direction(tokens + start, span, made);
-				if (!made->legacy)
-					error = gradient_geometry(parse, tokens + start, span, made);
-			}
-			if (error == ENOMEM)
-				return error;
-			if (error == 0) {
-				start = index + 1U;
-				continue;
-			}
-		}
-
-		/* Any other argument is a color stop or a transition hint. */
-		error = gradient_entry(parse, tokens + start, span, made);
-		if (error != 0)
-			return error;
-		start = index + 1U;
-	}
-
-	/* A gradient has a color stop, and its list does not end with a hint. */
-	if (made->count < 1U)
-		return EINVAL;
-	if (made->stops[made->count - 1U].hint != 0)
-		return EINVAL;
-
-	/* A -webkit- gradient has no hints at all. */
-	for (index = 0; made->legacy && index < made->count; index++) {
-		if (made->stops[index].hint != 0)
-			return EINVAL;
-	}
 
 	/* Succeeded: the gradient. */
-	*gradient = made;
 	return 0;
 }
 
@@ -414,6 +354,221 @@ css_gradient_method_text(
 		snprintf(text, size, "in %s", css_color_space_name(gradient->space));
 	else
 		snprintf(text, size, "in %s %s hue", css_color_space_name(gradient->space), css_hue_method_name(gradient->hue));
+}
+
+/* Parses a gradient function, or a cross-fade of two, that stands inside so many cross-fades. */
+static int
+gradient_parse(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	unsigned fades,
+	const struct css_gradient **gradient)
+{
+	const struct gradient_name *name;
+	struct css_gradient *made;
+	size_t start;
+	size_t index;
+	size_t end;
+	size_t span;
+	int depth;
+	int first;
+	int faded;
+	int error;
+
+	/* The function with its closing parenthesis. */
+	if (count < 3U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+
+	/* A cross-fade has a grammar of its own. */
+	faded = css_ident_equal(&tokens[0], "-webkit-cross-fade");
+	if (faded) {
+		error = gradient_cross_fade(parse, tokens + 1U, count - 2U, fades, gradient);
+		return error;
+	}
+	name = gradient_name_of(&tokens[0]);
+	if (name == NULL)
+		return EINVAL;
+
+	/* The gradient, to the parse's arena. */
+	made = wb_arena_alloc(parse->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	memset(made, 0, sizeof(*made));
+	made->kind = name->kind;
+	made->repeating = name->repeating;
+	made->legacy = name->legacy;
+
+	/* The form with two points has a grammar of its own. */
+	if (css_ident_equal(&tokens[0], "-webkit-gradient")) {
+		error = gradient_points(tokens + 1U, count - 2U, made);
+		if (error == 0)
+			*gradient = made;
+		return error;
+	}
+
+	/* A linear gradient points to the bottom unless told otherwise. */
+	if (made->kind == CSS_GRADIENT_LINEAR)
+		made->angle = 180.0f;
+
+	/* A radial gradient is an ellipse that reaches the farthest corner, and a radial or conic one is centered. */
+	if (made->kind == CSS_GRADIENT_RADIAL) {
+		made->extent[0] = CSS_GRADIENT_FARTHEST_CORNER;
+		made->extent[1] = CSS_GRADIENT_FARTHEST_CORNER;
+	}
+	if (made->kind != CSS_GRADIENT_LINEAR) {
+		made->at[0].percent = 50.0f;
+		made->at[1].percent = 50.0f;
+	}
+
+	/* Each argument, up to a comma outside any nested function. */
+	first = 1;
+	start = 1;
+	depth = 0;
+	end = count - 1U;
+	for (index = 1; index <= end; index++) {
+		if (index < end) {
+			if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+				depth--;
+			if (tokens[index].type != CSS_TOKEN_COMMA || depth != 0)
+				continue;
+		}
+
+		/* An empty argument is not one. */
+		span = index - start;
+		if (span == 0)
+			return EINVAL;
+
+		/* The first argument sets the geometry when it is one that does (a -webkit- radial gradient's first two can). */
+		if (first) {
+			error = EINVAL;
+			if (made->legacy && made->kind == CSS_GRADIENT_RADIAL) {
+				error = gradient_legacy_radial(parse, tokens + start, span, made, &first);
+			} else {
+				first = 0;
+				if (made->legacy && made->kind == CSS_GRADIENT_LINEAR)
+					error = gradient_legacy_direction(tokens + start, span, made);
+				if (!made->legacy)
+					error = gradient_geometry(parse, tokens + start, span, made);
+			}
+			if (error == ENOMEM)
+				return error;
+			if (error == 0) {
+				start = index + 1U;
+				continue;
+			}
+		}
+
+		/* Any other argument is a color stop or a transition hint. */
+		error = gradient_entry(parse, tokens + start, span, made);
+		if (error != 0)
+			return error;
+		start = index + 1U;
+	}
+
+	/* A gradient has a color stop, and its list does not end with a hint. */
+	if (made->count < 1U)
+		return EINVAL;
+	if (made->stops[made->count - 1U].hint != 0)
+		return EINVAL;
+
+	/* A -webkit- gradient has no hints at all. */
+	for (index = 0; made->legacy && index < made->count; index++) {
+		if (made->stops[index].hint != 0)
+			return EINVAL;
+	}
+
+	/* Succeeded: the gradient. */
+	*gradient = made;
+	return 0;
+}
+
+/*
+ * Reads the arguments of -webkit-cross-fade() of two gradients (between its parentheses), which stands inside so many
+ * cross-fades: the gradient, a comma, the gradient, a comma and the second's share.
+ */
+static int
+gradient_cross_fade(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	unsigned fades,
+	const struct css_gradient **gradient)
+{
+	const struct css_gradient *parts[2];
+	struct css_gradient *made;
+	double share;
+	size_t start;
+	size_t index;
+	size_t first;
+	size_t last;
+	size_t component;
+	int depth;
+	int found;
+	int error;
+	unsigned part;
+
+	/* A cross-fade too deep is refused, so that no page makes the reading go deeper than that. */
+	if (fades >= CSS_GRADIENT_FADES)
+		return EINVAL;
+
+	/* Two gradients, each before a comma outside any nested function. */
+	start = 0;
+	for (part = 0; part < 2U; part++) {
+		depth = 0;
+		for (index = start; index < count; index++) {
+			if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+				depth++;
+			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+				depth--;
+			if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0)
+				break;
+		}
+		if (index >= count)
+			return EINVAL;
+
+		/* The argument without the whitespace around it, which is one function and nothing else. */
+		last = index - start;
+		gradient_trim(tokens + start, &first, &last);
+		if (first == last)
+			return EINVAL;
+		found = css_gradient_image(tokens + start + first, last - first);
+		if (!found)
+			return EINVAL;
+		component = gradient_component(tokens + start + first, last - first);
+		if (component != last - first)
+			return EINVAL;
+		error = gradient_parse(parse, tokens + start + first, last - first, fades + 1U, &parts[part]);
+		if (error != 0)
+			return error;
+		start = index + 1U;
+	}
+
+	/* The share of the second one. */
+	error = css_cross_fade_share(tokens + start, count - start, &share);
+	if (error != 0)
+		return error;
+
+	/* The cross-fade, to the parse's arena. */
+	made = wb_arena_alloc(parse->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	memset(made, 0, sizeof(*made));
+	made->kind = CSS_GRADIENT_CROSS_FADE;
+	made->fade_from = parts[0];
+	made->fade_to = parts[1];
+	made->fade_share = (float)share;
+
+	/* One deeper than the deeper of its two. */
+	made->fade_depth = parts[0]->fade_depth + 1U;
+	if (parts[1]->fade_depth >= made->fade_depth)
+		made->fade_depth = parts[1]->fade_depth + 1U;
+
+	/* Succeeded: the cross-fade. */
+	*gradient = made;
+	return 0;
 }
 
 /*

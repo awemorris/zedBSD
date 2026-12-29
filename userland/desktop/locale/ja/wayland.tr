@@ -3,9 +3,9 @@
 msg	Lock Screen	画面をロック
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1064
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1062
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1066
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	イーサネット
@@ -85,6 +85,120 @@ msg	This key cannot be used for this request.	このキーは、この要求に�
 msg	This key has no room for another registration.	このキーには、これ以上登録できません。
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	セキュリティキーを使えませんでした。
+# userland/desktop/locale/wayland.keys:50
+msg	The service gave an unexpected reply.	サービスから想定外の応答がありました。
+# userland/desktop/locale/wayland.keys:51
+msg	Check the details and try again.	詳細を確認して、もう一度試してください。
+# userland/desktop/locale/wayland.keys:52
+msg	This name cannot be used at the service.	この名前はサービスで使えません。
+# userland/desktop/locale/wayland.keys:53
+msg	Rename it.	名前を変えてください。
+# userland/desktop/locale/wayland.keys:54
+msg	The folder path and name are too long.	フォルダのパスと名前が長すぎます。
+# userland/desktop/locale/wayland.keys:55
+msg	Shorten the name or move it to a higher folder.	名前を短くするか、上のフォルダに移してください。
+# userland/desktop/locale/wayland.keys:56
+msg	This is larger than the service allows.	サービスで許される大きさを超えています。
+# userland/desktop/locale/wayland.keys:57
+msg	Split it or move it to a local folder.	分割するか、ローカルフォルダに移してください。
+# userland/desktop/locale/wayland.keys:58
+msg	Changes cannot be saved in this location.	この場所には変更を保存できません。
+# userland/desktop/locale/wayland.keys:59
+msg	Move it to another folder.	別のフォルダに移してください。
+# userland/desktop/locale/wayland.keys:60
+msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
+# userland/desktop/locale/wayland.keys:61
+msg	The file on this computer cannot be read.	このコンピューターのファイルを読めません。
+# userland/desktop/locale/wayland.keys:62
+msg	Check the original file.	元のファイルを確認してください。
+# userland/desktop/locale/wayland.keys:63
+msg	This was also changed elsewhere.	ほかの場所でも変更されました。
+# userland/desktop/locale/wayland.keys:64
+msg	Choose which version to keep.	残す版を選んでください。
+# userland/desktop/locale/wayland.keys:65
+msg	An earlier change this depends on was discarded.	前提となる以前の変更が破棄されました。
+# userland/desktop/locale/wayland.keys:66
+msg	Try again or discard this change.	もう一度試すか、この変更を破棄してください。
+# userland/desktop/locale/wayland.keys:67
+msg	This change was made while the account was removed.	この変更はアカウントが削除されている間に行われました。
+# userland/desktop/locale/wayland.keys:68
+msg	Choose whether to send or discard it.	送るか破棄するかを選んでください。
+# userland/desktop/locale/wayland.keys:69
+msg	It is not known whether it was sent.	送れたかどうか分かりません。
+# userland/desktop/locale/wayland.keys:70
+msg	Check the service. Sending again may send it twice.	サービスを確認してください。もう一度送ると二重になることがあります。
+# userland/desktop/locale/wayland.keys:71
+msg	The saved record is damaged.	保存した記録が壊れています。
+# userland/desktop/locale/wayland.keys:72
+msg	Check the contents and save again.	内容を確認して、もう一度保存してください。
+# userland/desktop/locale/wayland.keys:73
+msg	The address was refused.	アドレスが拒否されました。
+# userland/desktop/locale/wayland.keys:74
+msg	Check the address.	アドレスを確認してください。
+# userland/desktop/locale/wayland.keys:75
+msg	This occurrence cannot cross a neighboring one.	この回は前後の回をまたげません。
+# userland/desktop/locale/wayland.keys:76
+msg	Choose another date or time.	別の日付か時刻を選んでください。
+# userland/desktop/locale/wayland.keys:77
+msg	This repeat rule cannot be used at the service.	この繰り返しの決まりはサービスで使えません。
+# userland/desktop/locale/wayland.keys:78
+msg	Change how it repeats.	繰り返し方を変えてください。
+# userland/desktop/locale/wayland.keys:79
+msg	You are not invited to this event.	この予定に招待されていません。
+# userland/desktop/locale/wayland.keys:80
+msg	Check with the organizer.	主催者に確認してください。
+# userland/desktop/locale/wayland.keys:81
+msg	The service will not share this file.	サービスがこのファイルを渡しません。
+# userland/desktop/locale/wayland.keys:82
+msg	Check it at the service.	サービスで確認してください。
+# userland/desktop/locale/wayland.keys:83
+msg	No progress for 5 minutes.	5 分間進んでいません。
+# userland/desktop/locale/wayland.keys:84
+msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
+# userland/desktop/locale/wayland.keys:85
+msg	Failed repeatedly.	何度も失敗しました。
+# userland/desktop/locale/wayland.keys:86, userland/desktop/wayland/cloud-bar.c:2021
+msg	This item is still in use.	この項目はまだ使われています。
+# userland/desktop/locale/wayland.keys:87
+msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
+# userland/desktop/locale/wayland.keys:88
+msg	Another person has this open.	ほかの人が開いています。
+# userland/desktop/locale/wayland.keys:89
+msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
+# userland/desktop/locale/wayland.keys:90, userland/desktop/wayland/cloud-bar.c:2025
+msg	This computer is out of storage.	このコンピューターの空きがありません。
+# userland/desktop/locale/wayland.keys:91
+msg	Free up some space on this computer.	このコンピューターの空きを増やしてください。
+# userland/desktop/locale/wayland.keys:92
+msg	The service is out of storage.	サービスの容量がありません。
+# userland/desktop/locale/wayland.keys:93
+msg	Free up some space.	空きを増やしてください。
+# userland/desktop/locale/wayland.keys:94
+msg	You need to sign in again.	もう一度サインインする必要があります。
+# userland/desktop/locale/wayland.keys:95
+msg	Sign in.	サインインしてください。
+# userland/desktop/locale/wayland.keys:96
+msg	This cannot be used with this account.	このアカウントでは使えません。
+# userland/desktop/locale/wayland.keys:97
+msg	Check with your administrator.	管理者に確認してください。
+# userland/desktop/locale/wayland.keys:98
+msg	Offline.	オフラインです。
+# userland/desktop/locale/wayland.keys:99
+msg	Sync will continue when connected.	接続すると同期が続きます。
+# userland/desktop/locale/wayland.keys:100
+msg	This record was created by a newer version and cannot sync here.	この記録は新しい版で作られたため、ここでは同期できません。
+# userland/desktop/locale/wayland.keys:101
+msg	Update the system to continue. Nothing was erased.	続けるにはシステムを更新してください。何も消えていません。
+# userland/desktop/locale/wayland.keys:102
+msg	A folder cannot be created in this location.	この場所にはフォルダを作れません。
+# userland/desktop/locale/wayland.keys:103
+msg	Check Settings.	設定を確認してください。
+# userland/desktop/locale/wayland.keys:104
+msg	There are too many files, so only some are shown.	ファイルが多いため、一部だけを表示しています。
+# userland/desktop/locale/wayland.keys:105
+msg	The service is having trouble.	サービスで問題が起きています。
+# userland/desktop/locale/wayland.keys:106
+msg	Sync will try again automatically.	同期は自動でもう一度試します。
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	{1} にもう一度サインインしてください
 # userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
@@ -97,7 +211,7 @@ msg	Administrator permission	管理者の許可
 msg	Asked by {1}	{1} が求めています
 # userland/desktop/wayland/admin-ask.c:2032
 msg	Allow	許可
-# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/key-ask-draw.c:1092
+# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
 msg	Cancel	キャンセル
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	この機器とペアリングしますか？
@@ -111,7 +225,7 @@ msg	Closes in {1} s	あと {1} 秒で閉じます
 msg	Pair	ペアリング
 # userland/desktop/wayland/bluetooth-bar.c:329
 msg	On	オン
-# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728
+# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728, userland/desktop/wayland/cloud-bar.c:2019
 msg	The request failed.	できませんでした。
 # userland/desktop/wayland/bluetooth-bar.c:612
 msg	No paired devices	ペアリングした機器はありません
@@ -135,6 +249,82 @@ msg	Bluetooth is not available	Bluetooth は使えません
 msg	Disconnect	切断
 # userland/desktop/wayland/bluetooth-bar.c:947
 msg	Connect	接続
+# userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
+msg	Sync is not running	同期が動いていません
+# userland/desktop/wayland/cloud-bar.c:998
+msg	Start	起動する
+# userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
+msg	Moved to "{1}"	「{1}」へ移しました
+# userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1426
+msg	Open	開く
+# userland/desktop/wayland/cloud-bar.c:1027
+msg	Cloud settings...	クラウドの設定…
+# userland/desktop/wayland/cloud-bar.c:1045
+msg	Cloud Storage Sync	クラウドストレージの同期
+# userland/desktop/wayland/cloud-bar.c:1109
+msg	{1} - syncing {2} items	{1}・{2} 件を同期中
+# userland/desktop/wayland/cloud-bar.c:1148
+msg	Files that could not be synced: {1}	同期できないファイル {1}
+# userland/desktop/wayland/cloud-bar.c:1150, userland/desktop/wayland/cloud-bar.c:1151
+msg	Try all again	すべてもう一度
+# userland/desktop/wayland/cloud-bar.c:1212
+msg	Rename	名前を変える
+# userland/desktop/wayland/cloud-bar.c:1215
+msg	Try Again	もう一度
+# userland/desktop/wayland/cloud-bar.c:1273
+msg	Syncing: {1}	同期中 {1}
+# userland/desktop/wayland/cloud-bar.c:1299
+msg	Waiting for {1} first	先に {1} の反映を待っています
+# userland/desktop/wayland/cloud-bar.c:1342
+msg	Recently synced files	最近同期したファイル
+# userland/desktop/wayland/cloud-bar.c:1363
+msg	Removed	削除
+# userland/desktop/wayland/cloud-bar.c:1365
+msg	Restored file	戻したファイル
+# userland/desktop/wayland/cloud-bar.c:1411
+msg	Back	戻る
+# userland/desktop/wayland/cloud-bar.c:1454
+msg	{1} items	{1} 個の項目
+# userland/desktop/wayland/cloud-bar.c:1459
+msg	Retrying automatically.	自動でまた試しています。
+# userland/desktop/wayland/cloud-bar.c:1493
+msg	Start Over	最初からやり直す
+# userland/desktop/wayland/cloud-bar.c:1500
+msg	Rename...	名前を変える…
+# userland/desktop/wayland/cloud-bar.c:1502
+msg	Move to a local folder	ローカルフォルダへ移す
+# userland/desktop/wayland/cloud-bar.c:1508
+msg	Discard Changes...	変更を破棄…
+# userland/desktop/wayland/cloud-bar.c:1534
+msg	Change	変える
+# userland/desktop/wayland/cloud-bar.c:1552
+msg	Discard the changes to "{1}"?	「{1}」の変更を破棄しますか？
+# userland/desktop/wayland/cloud-bar.c:1558
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピューターでの変更は無くなります。
+# userland/desktop/wayland/cloud-bar.c:1560
+msg	This file is not kept anywhere.	このファイルはどこにも残りません。
+# userland/desktop/wayland/cloud-bar.c:1567
+msg	Discard	破棄
+# userland/desktop/wayland/cloud-bar.c:1617
+msg	Details	詳細
+# userland/desktop/wayland/cloud-bar.c:1618, userland/desktop/wayland/cloud-bar.c:1619
+msg	Copy	コピー
+# userland/desktop/wayland/cloud-bar.c:1958
+msg	{1} more	ほか {1} 件
+# userland/desktop/wayland/cloud-bar.c:1985
+msg	A file with no known name {1}	名前の分からないファイル {1}
+# userland/desktop/wayland/cloud-bar.c:2027
+msg	This name is already used.	この名前はすでに使われています。
+# userland/desktop/wayland/cloud-bar.c:2078
+msg	Google Drive	Google ドライブ
+# userland/desktop/wayland/cloud-bar.c:2102, userland/desktop/wayland/online-bar.c:336
+msg	Sign in again	もう一度サインインしてください
+# userland/desktop/wayland/cloud-bar.c:2103
+msg	Sign in	サインイン
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1107
+msg	Settings	設定
+# userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
+msg	Offline	オフライン
 # userland/desktop/wayland/greeter.c:796, userland/desktop/wayland/greeter.c:1613, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	再起動
 # userland/desktop/wayland/greeter.c:797, userland/desktop/wayland/greeter.c:1616
@@ -259,7 +449,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	セキュリティキーの要求は取り消されました。
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	セキュリティキーの要求は時間切れになりました。
-# userland/desktop/wayland/keyboard.c:2453
+# userland/desktop/wayland/keyboard.c:2456
 msg	Keyboard	キーボード
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{2}{3}日 {1}
@@ -421,27 +611,21 @@ msg	{1}% of the battery is left	バッテリーの残りは {1}%です
 msg	Battery critically low	バッテリーの残量がほとんどありません
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	バッテリーの残量が少なくなっています
-# userland/desktop/wayland/online-bar.c:299
-msg	Sync is not running	同期が動いていません
-# userland/desktop/wayland/online-bar.c:306
+# userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	オフ・{1} 件の変更をためています
-# userland/desktop/wayland/online-bar.c:308
-msg	Off	オフ
 # userland/desktop/wayland/online-bar.c:318
-msg	{1} items could not be synced	{1} 件を同期できません
-# userland/desktop/wayland/online-bar.c:326
-msg	Sign in again	もう一度サインインしてください
+msg	Off	オフ
 # userland/desktop/wayland/online-bar.c:328
+msg	{1} items could not be synced	{1} 件を同期できません
+# userland/desktop/wayland/online-bar.c:338
 msg	The cloud storage is full	クラウドの容量が足りません
-# userland/desktop/wayland/online-bar.c:330
+# userland/desktop/wayland/online-bar.c:340
 msg	Needs your attention	確かめてください
-# userland/desktop/wayland/online-bar.c:337
-msg	Offline	オフライン
-# userland/desktop/wayland/online-bar.c:344
+# userland/desktop/wayland/online-bar.c:354
 msg	Syncing {1} items	{1} 件を同期中
-# userland/desktop/wayland/online-bar.c:346
+# userland/desktop/wayland/online-bar.c:356
 msg	Syncing...	同期しています
-# userland/desktop/wayland/online-bar.c:352
+# userland/desktop/wayland/online-bar.c:362
 msg	Up to date	同期済み
 # userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	電源を切れませんでした
@@ -479,15 +663,15 @@ msg	Could not write the file ({1}).	ファイルに書き込めませんでし�
 msg	The screen could not be read.	画面を読み取れませんでした。
 # userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4771
+# userland/desktop/wayland/shell.c:4789
 msg	Window	ウインドウ
-# userland/desktop/wayland/shell.c:4775
+# userland/desktop/wayland/shell.c:4793
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4781
+# userland/desktop/wayland/shell.c:4799
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9156
+# userland/desktop/wayland/shell.c:9177
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9162
+# userland/desktop/wayland/shell.c:9183
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピューターはスリープできません。
@@ -515,27 +699,25 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1070
+# userland/desktop/wayland/status-panel.c:1074
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1075
+# userland/desktop/wayland/status-panel.c:1079
 msg	Cloud Storage	クラウドストレージ
-# userland/desktop/wayland/status-panel.c:1083, userland/desktop/wayland/volume.c:1669
+# userland/desktop/wayland/status-panel.c:1087, userland/desktop/wayland/volume.c:1669
 msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1084
+# userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c:1093
-msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1095
-msg	Charging	充電中
 # userland/desktop/wayland/status-panel.c:1097
+msg	Battery	バッテリー
+# userland/desktop/wayland/status-panel.c:1099
+msg	Charging	充電中
+# userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	電源接続中
-# userland/desktop/wayland/status-panel.c:1103
-msg	Settings	設定
-# userland/desktop/wayland/status-panel.c:1180, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1183, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
 msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1185
+# userland/desktop/wayland/status-panel.c:1189
 msg	No sound	サウンドなし
 # userland/desktop/wayland/volume.c:744
 msg	Mute	消音

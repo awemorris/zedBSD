@@ -473,6 +473,8 @@
         options = readOptions(options);
         // The native checks the options and the mode, and leaves out the types it does not have.
         super.observe(options);
+        // A worker paints nothing.
+        if (workerDocument !== null) return;
         if (options.type !== undefined) {
           if (options.type !== TYPE) return;
         } else {

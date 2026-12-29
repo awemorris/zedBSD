@@ -662,6 +662,8 @@ struct dom_element {
 	int resetting;
 	/* An output's default value once a script set its value (the form's reset gives it back), or NULL: its text is its default value. */
 	struct vm_string *output_default;
+	/* The text of a script element that needs no judgement as a trusted value (a trusted value's, or the parser's), kept in a document whose window requires them; NULL is none. */
+	struct vm_string *script_text;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
@@ -1287,6 +1289,8 @@ struct dom_document {
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
 	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
 	int style_elem_governed;
+	/* Nonzero once the document's window requires trusted values: its parsers keep the text of the scripts they leave unstarted. */
+	int script_texts_kept;
 	/* Nonzero while document-order XML script and meta execution is walking this document. */
 	int xml_scripts_running;
 	/*

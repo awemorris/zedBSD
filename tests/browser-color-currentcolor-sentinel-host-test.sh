@@ -71,13 +71,13 @@ window.addEventListener('load', function () {
 		['rgb-0-0-1-0.001', 'c3'],
 		['hsla-240-100-0.2-0', 'c4'],
 		['hwb-240-0-99.6-0', 'c5'],
-		['color-srgb-0-0-0.00392-0', 'c6']
+		['color-srgb-0-0-0.00392-0', 'c6', 'color(srgb 0 0 0.00392 / 0)']
 	];
 	for (var i = 0; i < cases.length; i++) {
 		var label = cases[i][0];
 		var el = document.getElementById(cases[i][1]);
 		var bg = getComputedStyle(el).backgroundColor;
-		check('bg-' + label, bg === 'rgba(0, 0, 0, 0)', 'got ' + bg);
+		check('bg-' + label, bg === (cases[i][2] || 'rgba(0, 0, 0, 0)'), 'got ' + bg);
 	}
 
 	var props = getComputedStyle(document.getElementById('props'));

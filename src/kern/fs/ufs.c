@@ -33191,8 +33191,10 @@ j3_gate_close(
  * one that stays in use reports EBUSY, the tables kept for a later try.
  * From the first try on, the volume's metadata reads and data maps are
  * refused (read_poisoned): the cache may hold some of the discarded lines
- * and not others.  No lock of the volume is held, and no operation is in
- * flight.
+ * and not others.  A line that still waits to write a block of the
+ * neighbouring partition stays, and only the transactions' blocks in it are
+ * given up (buf_discard_range).  No lock of the volume is held, and no
+ * operation is in flight.
  */
 static int
 j3_discard(
@@ -33201,6 +33203,7 @@ j3_discard(
 {
 	struct ufs_j3 *j3;
 	const struct ufs_j3_range *range;
+	struct buf_left left;
 	uint64_t block;
 	uint32_t blocks;
 	unsigned attempt;
@@ -33225,7 +33228,12 @@ j3_discard(
 	ms->cg_valid = 0;
 	mutex_unlock(&ms->lock);
 
-	/* Drops the lines of both transactions, trying again a while while some are in use. */
+	/*
+	 * Drops the lines of both transactions, trying again a while while some
+	 * are in use.  One record serves every call, so that a disk that stopped
+	 * answering is read once.
+	 */
+	kern_memset(&left, 0, sizeof(left));
 	busy = 0;
 	for (attempt = 0; attempt < J3_DISCARD_RETRY; attempt++) {
 		busy = 0;
@@ -33234,7 +33242,7 @@ j3_discard(
 		for (n = 0; j3->ranges != NULL && n < j3->range_count; n++) {
 			range = &j3->ranges[n];
 			ufs_sector_blocks(mountp->m_disk, range->lba, range->count, &block, &blocks);
-			error = buf_invalidate(mountp->m_disk, block, blocks, BUF_INVALIDATE_DISCARD);
+			error = buf_discard_range(mountp->m_disk, block, blocks, &left);
 			if (error == EBUSY)
 				busy++;
 		}
@@ -33243,7 +33251,7 @@ j3_discard(
 		for (n = 0; j3->closed_ranges != NULL && n < j3->closed_count; n++) {
 			range = &j3->closed_ranges[n];
 			ufs_sector_blocks(mountp->m_disk, range->lba, range->count, &block, &blocks);
-			error = buf_invalidate(mountp->m_disk, block, blocks, BUF_INVALIDATE_DISCARD);
+			error = buf_discard_range(mountp->m_disk, block, blocks, &left);
 			if (error == EBUSY)
 				busy++;
 		}

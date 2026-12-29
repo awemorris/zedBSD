@@ -1667,6 +1667,7 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { spin_lock(lock); return
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)enabled; spin_unlock(lock); }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)rank; (void)name; mutex->locked = 0; mutex->owner = NULL; if (kern_strcmp(name, "ufs batched journal") == 0) journal_lock_made = mutex; return 0; }
 int mutex_owned(struct mutex *mutex) { return mutex->owner == &harness_thread; }
+void mutex_set_fair(struct mutex *mutex) { (void)mutex; }
 void mutex_lock(struct mutex *mutex) { harness_lock(&mutex->locked); mutex->owner = &harness_thread; }
 void mutex_unlock(struct mutex *mutex) { mutex->owner = NULL; harness_unlock(&mutex->locked); }
 uint64_t waitq_sequence(const struct wait_queue *queue) { return __atomic_load_n(&queue->sequence, __ATOMIC_SEQ_CST); }
@@ -1677,6 +1678,7 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)rank; if (kern_strcmp(name, "ufs batched journal") == 0) journal_lock_made = mutex; return 0; }
 int mutex_owned(struct mutex *mutex) { return mutex->owner != NULL && mutex->owner == thread_current(); }
+void mutex_set_fair(struct mutex *mutex) { (void)mutex; }
 void mutex_lock(struct mutex *mutex) { lock_event(); mutex->owner = thread_current(); if (mutex == journal_lock_made) journal_lock_takes++; if (mutex == tracked_lock) tracked_depth++; }
 void
 mutex_unlock(

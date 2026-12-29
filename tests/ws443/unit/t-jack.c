@@ -688,6 +688,35 @@ test_jack_detect_done(void)
 	down();
 }
 
+/*
+ * A second report that comes right after the first was acknowledged, before
+ * the worker saw the codec quiet, is served too: the plug is taken out.
+ */
+static void
+test_jack_events_at_once(void)
+{
+	unsigned waited;
+
+	up();
+	pthread_mutex_lock(&world_mutex);
+	sdwmodel_peripheral_set_word(&manager, 0, CODEC_TIP, 0x0CU);
+	sdwmodel_peripheral_set_word(&manager, 0, CODEC_HS_STAT, TYPE_HEADPHONE);
+	sdwmodel_peripheral_set_word(&manager, 0, CODEC_MSM_INT, MSM_PLUG);
+	sdwmodel_peripheral_set_byte(&manager, 0, 0x40, 0x04);
+	manager.peripheral[0].alert = 1;
+	pthread_mutex_unlock(&world_mutex);
+	link_kick();
+	for (waited = 0; waited < 5000 && byte_get(0x40) != 0U; waited++)
+		usleep(1000);
+	CHECK_EQ_U32(byte_get(0x40), 0);
+	CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 5000));
+
+	/* The codec never stopped asking as far as the worker knows. */
+	jack_event(0, 0, MSM_UNPLUG);
+	CHECK(wait_jack_is(ACE_JACK_NONE, 5000));
+	down();
+}
+
 /* A jack that cannot be read leaves the route as it was, and is not read again until something changes. */
 static void
 test_jack_read_failure(void)
@@ -1012,6 +1041,7 @@ JACK_MAIN(void)
 	test_jack_route_idle_failure();
 	test_jack_headphone_input();
 	test_jack_detect_done();
+	test_jack_events_at_once();
 	test_jack_read_failure();
 	test_jack_after_resume();
 	test_pch_dmic();

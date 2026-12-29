@@ -685,26 +685,26 @@ test_password(void)
 static void
 test_texts(void)
 {
-	static char body[4096];
+	static char body[SE_DIALOG_BODY_BYTES + 1];
 	size_t index;
 	size_t length;
 
 	context = "long text";
 	fresh("three", "ok");
 	se_dialog_open(&app, NULL, NULL);
-	for (length = 0; length + 3U <= 1023U; length += 3U)
+	for (length = 0; length + 3U <= SE_DIALOG_BODY_BYTES - 1U; length += 3U)
 		memcpy(body + length, "\xe3\x81\x82", 3U);
 	body[length] = '\0';
-	CHECK(length == 1023U);
+	CHECK(length == SE_DIALOG_BODY_BYTES - 1U);
 	se_dialog_step(&app, "t", 0U, 0U, body, NULL, 0);
-	CHECK(strlen(app.dialog.body) == 1023U);
+	CHECK(strlen(app.dialog.body) == SE_DIALOG_BODY_BYTES - 1U);
 	CHECK(utf8_whole(app.dialog.body));
 
 	/* One byte more at the front: the last character no longer fits whole. */
 	memmove(body + 1, body, length + 1U);
 	body[0] = 'x';
 	se_dialog_step(&app, "t", 0U, 0U, body, NULL, 0);
-	CHECK(strlen(app.dialog.body) == 1021U);
+	CHECK(strlen(app.dialog.body) == SE_DIALOG_BODY_BYTES - 3U);
 	CHECK(utf8_whole(app.dialog.body));
 
 	/* The other texts cut the same way. */

@@ -616,6 +616,8 @@ struct page_modules {
 	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
+	/* What the module script of a worker says of the credentials of its imports (a BIND_CREDENTIALS_*); the same-origin ones for any other. */
+	int import_credentials;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
@@ -844,7 +846,9 @@ struct page_selecting {
  * struct page_pointer's units; whether the selection dragged is kept by the
  * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
  * pointer is over (NULL: none); and the operation the last move over the page
- * answered.  source, node, store and target are roots of the heap.
+ * answered.  A drag from outside (outside) has no source node, and moved says
+ * it has moved over the page; its files are read at its drop (file.c).
+ * source, node, store and target are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -861,6 +865,13 @@ struct page_drag {
 	int kept;
 	struct dom_node *target;
 	unsigned action;
+	int outside;
+	int moved;
+	/* Of a drag from outside: "Files" shows, the last dragover was canceled, the files dropped being read (NULL: none), and whether the drop waits for them. */
+	int has_files;
+	int claimed;
+	struct page_file_job *job;
+	int waiting;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -1122,14 +1133,13 @@ struct page_file_calls {
 	void (*cancel)(void *context, uint64_t id);
 };
 
-/* The reading of the files of an answer (file.c). */
+/* The reading of the files of an answer or a drop (file.c). */
 struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether a folder was asked for, whether the answer came,
- * the reading of its paths (NULL: none) and why they are not read at all (0
- * when they are).
+ * none), its number, whether a folder was asked for, whether the answer came
+ * and the reading of its paths (NULL: none).
  */
 struct page_files {
 	const struct page_file_calls *calls;
@@ -1139,7 +1149,6 @@ struct page_files {
 	int folder;
 	int answered;
 	struct page_file_job *job;
-	int error;
 };
 
 struct page {
@@ -2069,7 +2078,7 @@ int page_zero_refresh(void *context, struct css_engine *engine, struct dom_docum
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
-int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
+int page_lend_paint(struct page *page, struct paint_list *list, struct layout_tree *tree, struct css_engine *engine, struct bind_window *window);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
 int page_load_resources(struct page *page);
@@ -2165,7 +2174,7 @@ void page_script_left_move(struct script_left *from, struct script_left *to, str
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
-int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url, const struct wb_units *given);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
 /* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: none (module.c). */
@@ -2191,7 +2200,7 @@ int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
 /* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
-int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script, const struct wb_units *given);
 /* Writes the serialized base URL of a module state's document (module.c). */
 int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
 /* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */
@@ -2689,11 +2698,30 @@ void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struc
  * Dragging over the page and dropping into it (drag.c).  forms are those of
  * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
  * pointer would carry out.  The page hears the events of the drag over it;
- * page_drag_leave fires dragleave at what the drag was over.
+ * page_drag_leave fires dragleave at what the drag was over.  own is that of
+ * the view's own drag, and not that of one from outside.
  */
 int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
 int page_drag_leave(struct page *page);
 int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+
+/*
+ * A drag from outside (drag.c): its types when it comes over the page (a new
+ * drag; *taken says the page can be given one of them), and what was dropped
+ * (the same drag, its data now readable).  page_drag_type gives the page's type
+ * of a program's name of one, or NULL for a type it is not given.
+ */
+int page_drag_offer_types(struct page *page, const char *const *types, size_t count, int *taken);
+int page_drag_offer_items(struct page *page, const struct browser_clipboard_item *items, size_t count);
+/*
+ * The files dropped, in place of items: read from now on off the page's thread,
+ * and the drop that follows waits for them.  page_drag_ready tells that it may
+ * be carried out, and page_drag_process carries it out.
+ */
+int page_drag_offer_files(struct page *page, const char *const *paths, size_t count);
+int page_drag_process(struct page *page);
+int page_drag_ready(const struct page *page);
+const char *page_drag_type(const char *name);
 
 /*
  * Sets where a drag of the page's goes when the pointer begins it (NULL: the
@@ -2728,6 +2756,7 @@ int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 /* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
+void page_highlights_refresh(struct page *page);
 void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
 void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
@@ -2778,6 +2807,14 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
+/*
+ * Loads and runs the module script a worker was given (its text; mime is its
+ * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
+ * *loaded says whether it and all it imports came and linked: when not,
+ * nothing ran, and the console was told why.  An exception of a script is
+ * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
@@ -3071,6 +3108,18 @@ int page_files_ready(const struct page *page);
 int page_files_process(struct page *page);
 void page_files_abandon(struct page *page);
 const char *page_file_type(const char *name);
+/*
+ * The reading of files off the page's thread (file.c), which the request for
+ * files and a drop of files share: page_file_job_files gives what was read, in
+ * the order of the paths, or the errno that stopped it, with the console told,
+ * and the job keeps it until page_file_job_drop.  page_file_put puts files into
+ * a file input and tells it input and change when they differ.
+ */
+int page_file_job_start(struct page *page, const char *const *paths, size_t count, int folder, struct page_file_job **job);
+int page_file_job_done(struct page_file_job *job);
+int page_file_job_files(struct page_file_job *job, const struct bind_file **files, size_t *count);
+void page_file_job_drop(struct page_file_job *job);
+int page_file_put(struct page *page, struct dom_element *element, const struct bind_file *files, size_t count);
 int page_media_type_at(size_t index, const char **extension, const char **type);
 
 /* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */

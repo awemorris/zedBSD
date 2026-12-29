@@ -9,7 +9,17 @@
  * Dragging over a page and dropping into it.  The page's own drags of its
  * selected text go through the program: it drags them out of its window and
  * gives back what comes over the view (browser_view_drag_*), so that a drag
- * may as well leave the page.
+ * may as well leave the page.  A drag from outside the page is told of first
+ * (page_drag_offer_types, then page_drag_offer_items or page_drag_offer_files
+ * at its drop); it has no source node, so no drag or dragend is fired, allows
+ * every operation, and is over with its drop or when it leaves the view.
+ *
+ * A drag that offers URLs may bring files: it shows "Files" while over the
+ * page, though they are read only once dropped.  A drop of files waits for
+ * them to be read (page_drag_process), and until then nothing else reaches the
+ * drag; only a listener that canceled dragover, or a file input, takes them.
+ * The drop then reads the Files, and a file input the drop did not cancel
+ * takes them.
  *
  * A drag is a session of the page: the node it starts at hears dragstart,
  * whose listeners may cancel it or replace its data, the mouse's press is
@@ -49,7 +59,8 @@
 enum drag_into {
 	DRAG_INTO_NOTHING,
 	DRAG_INTO_CONTROL,
-	DRAG_INTO_HOST
+	DRAG_INTO_HOST,
+	DRAG_INTO_FILES
 };
 
 /* The target of a drop at a point: what it goes into, the control or the editing host, and the action. */
@@ -59,6 +70,10 @@ struct drag_target {
 	unsigned action;
 };
 
+static int drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+static int drag_files_drop(struct page *page, const struct bind_file *files, size_t count);
+static int drag_file_input(struct dom_node *node);
+static int drag_offer_add(struct page *page, const struct browser_clipboard_item *item);
 static int drag_step(const struct page *page, uint32_t began);
 static int drag_enter(struct page *page, struct dom_node *found, const struct page_pointer *pointer, const struct bind_clipboard_data *forms);
 static int drag_default(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, unsigned *effect);
@@ -361,6 +376,10 @@ page_drag_forget(
 {
 	uint32_t generation;
 
+	/* The files being read for its drop are wanted no more. */
+	if (page->drag.job != NULL)
+		page_file_job_drop(page->drag.job);
+
 	/* The next session is told from this one by its number. */
 	generation = page->drag.generation;
 	memset(&page->drag, 0, sizeof(page->drag));
@@ -370,8 +389,8 @@ page_drag_forget(
 /*
  * Moves the drag over the page: drag at the source, dragenter and dragleave as
  * the element under the pointer changes, then dragover.  *action is what a
- * drop there would do (a BROWSER_DRAG_*): nothing where nothing takes it, and
- * for a drag that is not the view's own or once it ended (page.h).
+ * drop there would do (a BROWSER_DRAG_*): nothing where nothing takes it, for
+ * a call that is not of the drag under way (own) and once it ended (page.h).
  */
 int
 page_drag_over(
@@ -393,17 +412,19 @@ page_drag_over(
 	int step;
 	int error;
 
-	/* Only the view's own drag under way; another's is off the page. */
+	/* Only the drag under way, the view's own or one from outside; another's is off the page. */
 	*action = BROWSER_DRAG_NONE;
-	if (!page->drag.active)
+	if (!page->drag.active || page->drag.waiting)
 		return 0;
-	if (!own) {
+	if (own != !page->drag.outside) {
 		error = page_drag_leave(page);
 		return error;
 	}
 	began = page->drag.generation;
+	page->drag.moved = 1;
 	drag_place(page, pointer);
 	page->drag.action = BROWSER_DRAG_NONE;
+	page->drag.claimed = 0;
 
 	/* drag at the source, which can cancel this move. */
 	connected = 0;
@@ -462,6 +483,7 @@ page_drag_over(
 	}
 
 	/* A canceled dragover takes the operation it left; otherwise the text goes where it may. */
+	page->drag.claimed = canceled;
 	if (canceled) {
 		*action = left & page->drag.allowed;
 	} else {
@@ -491,8 +513,8 @@ page_drag_leave(
 	int canceled;
 	int error;
 
-	/* Only over something. */
-	if (!page->drag.active || page->drag.target == NULL)
+	/* Only over something; a drop waiting for its files is not left. */
+	if (!page->drag.active || page->drag.target == NULL || page->drag.waiting)
 		return 0;
 
 	/* The node left is kept alive while it hears it; the drag is over nothing. */
@@ -518,10 +540,305 @@ page_drag_leave(
 /*
  * Drops the drag at the pointer, and tells in *action what was done with it
  * (BROWSER_DRAG_NONE: nothing took it).  A drop where the last move was not
- * moves there first, so that the page answers for this place (page.h).
+ * moves there first, so that the page answers for this place.  A drag from
+ * outside is over with it (page.h).
  */
 int
 page_drag_drop(
+	struct page *page,
+	const struct page_pointer *pointer,
+	const struct bind_clipboard_data *forms,
+	int own,
+	unsigned *action)
+{
+	uint32_t began;
+	int outside;
+	int error;
+
+	/* The drop. */
+	outside = page->drag.active && page->drag.outside;
+	began = page->drag.generation;
+	error = drag_drop(page, pointer, forms, own, action);
+
+	/* A drag from outside is over with its drop, whatever it did, but one still waiting for its files. */
+	if (outside && page->drag.generation == began && !page->drag.waiting)
+		page_drag_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drop is carried out. */
+	return 0;
+}
+
+/*
+ * Starts a drag from outside with the types it offers, in place of one there.
+ * *taken says the page can be given one of them; else there is no drag (page.h).
+ */
+int
+page_drag_offer_types(
+	struct page *page,
+	const char *const *types,
+	size_t count,
+	int *taken)
+{
+	struct bind_window *window;
+	const char *type;
+	uint32_t began;
+	size_t index;
+	size_t known;
+	int differs;
+	int files;
+	int error;
+
+	/* A drag there before ends: one from outside leaves, the page's own ends with nothing done. */
+	*taken = 0;
+	if (page->drag.active) {
+		began = page->drag.generation;
+		if (page->drag.outside) {
+			/* One waiting for its files hears of no drop, but that it left. */
+			page->drag.waiting = 0;
+			error = page_drag_leave(page);
+			if (page->drag.generation == began)
+				page_drag_forget(page);
+		} else {
+			error = page_drag_end(page, BROWSER_DRAG_NONE);
+		}
+		if (error != 0)
+			return error;
+
+		/* A listener may have begun another. */
+		if (page->drag.active)
+			return 0;
+	}
+
+	/* Only a drag with a type the page is given, over a document. */
+	known = 0U;
+	for (index = 0; index < count; index++) {
+		type = page_drag_type(types[index]);
+		if (type != NULL)
+			known++;
+	}
+	if (known == 0U || page->document == NULL)
+		return 0;
+
+	/* The session, which allows every operation. */
+	page_drag_forget(page);
+	page->drag.active = 1;
+	page->drag.outside = 1;
+	page->drag.allowed = BROWSER_DRAG_COPY | BROWSER_DRAG_MOVE | BROWSER_DRAG_LINK;
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, NULL, &page->drag.store);
+	if (error != 0) {
+		page_drag_forget(page);
+		return error;
+	}
+
+	/* The types with nothing in them yet; the program's own data tells its types only once read. */
+	files = 0;
+	for (index = 0; index < count; index++) {
+		type = page_drag_type(types[index]);
+		if (type == NULL)
+			continue;
+		differs = strcmp(type, "text/uri-list");
+		if (!differs)
+			files = 1;
+		differs = strcmp(type, bind_clipboard_types[BIND_CLIPBOARD_WEB]);
+		if (!differs)
+			continue;
+		error = bind_drag_add(window, page->drag.store, type, "", 0U);
+		if (error != 0) {
+			page_drag_forget(page);
+			return error;
+		}
+	}
+
+	/* URLs may be files: "Files" shows, with nothing in it until the drop. */
+	if (files) {
+		error = bind_drag_add_file(window, page->drag.store, NULL);
+		if (error != 0) {
+			page_drag_forget(page);
+			return error;
+		}
+		page->drag.has_files = 1;
+	}
+
+	/* Succeeded: the drag is under way. */
+	*taken = 1;
+	return 0;
+}
+
+/* Gives the drag from outside under way what was dropped: a new data of the same drag (page.h). */
+int
+page_drag_offer_items(
+	struct page *page,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	struct bind_window *window;
+	const char *type;
+	size_t index;
+	int differs;
+	int web;
+	int error;
+
+	/* Only a drag from outside under way, not one waiting for its files. */
+	if (!page->drag.active || !page->drag.outside || page->drag.waiting || page->document == NULL)
+		return 0;
+
+	/* What was dropped is no file: what shows "Files" goes with the data before. */
+	if (page->drag.job != NULL)
+		page_file_job_drop(page->drag.job);
+	page->drag.job = NULL;
+	page->drag.has_files = 0;
+
+	/* A data of its own, kept by the page before it is filled. */
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, NULL, &page->drag.store);
+	if (error != 0)
+		return error;
+
+	/* The program's own data last, so that it gives none of the types the drag already has. */
+	for (web = 0; web < 2; web++) {
+		for (index = 0; index < count; index++) {
+			type = page_drag_type(items[index].type);
+			if (type == NULL)
+				continue;
+			differs = strcmp(type, bind_clipboard_types[BIND_CLIPBOARD_WEB]);
+			if ((differs == 0) != web)
+				continue;
+			error = drag_offer_add(page, &items[index]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the data can be read at the drop. */
+	return 0;
+}
+
+/* Starts reading the files dropped by the drag from outside under way; its drop waits for them (page.h). */
+int
+page_drag_offer_files(
+	struct page *page,
+	const char *const *paths,
+	size_t count)
+{
+	int error;
+
+	/* Only a drag from outside under way, not one whose files are waited for. */
+	if (!page->drag.active || !page->drag.outside || page->drag.waiting || page->document == NULL)
+		return 0;
+
+	/* In place of what was told before. */
+	if (page->drag.job != NULL)
+		page_file_job_drop(page->drag.job);
+	page->drag.job = NULL;
+
+	/* The paths are read off the page's thread. */
+	error = page_file_job_start(page, paths, count, 0, &page->drag.job);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the files are read or being read. */
+	return 0;
+}
+
+/* Tells whether a drop of files waits for page_drag_process, its files read (page.h). */
+int
+page_drag_ready(
+	const struct page *page)
+{
+	int done;
+
+	/* Only a drop waiting. */
+	if (!page->drag.waiting)
+		return 0;
+
+	/* Succeeded: whether the reading is done. */
+	done = page_file_job_done(page->drag.job);
+	return done;
+}
+
+/*
+ * Carries out the drop of files whose reading is done: the page hears drop, or
+ * that the drag left when they could not be read, and the drag is over (page.h).
+ */
+int
+page_drag_process(
+	struct page *page)
+{
+	const struct bind_file *files;
+	struct page_file_job *job;
+	uint32_t began;
+	size_t count;
+	int ready;
+	int failure;
+	int error;
+
+	/* Only a drop waiting whose files are read. */
+	ready = page_drag_ready(page);
+	if (!ready)
+		return 0;
+
+	/* The job is the drop's now: the session may go while the listeners run. */
+	page->drag.waiting = 0;
+	job = page->drag.job;
+	page->drag.job = NULL;
+	began = page->drag.generation;
+
+	/* The files, or the drag leaving when one of them could not be read. */
+	failure = page_file_job_files(job, &files, &count);
+	if (failure != 0)
+		error = page_drag_leave(page);
+	else
+		error = drag_files_drop(page, files, count);
+
+	/* The files are copied into the page; the drag is over. */
+	page_file_job_drop(job);
+	if (page->drag.generation == began)
+		page_drag_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drop is carried out. */
+	return 0;
+}
+
+/* The page's type of a type a program offers, or NULL for one it is not given (page.h). */
+const char *
+page_drag_type(
+	const char *name)
+{
+	static const char *const plain[] = {
+		"text/plain", "text/plain;charset=utf-8", "UTF8_STRING", "STRING", "TEXT"
+	};
+	static const char *const same[] = {
+		"text/html", "text/uri-list", "application/x-keiland-web-data"
+	};
+	size_t index;
+	int differs;
+
+	/* The names of plain text are one type. */
+	for (index = 0; index < sizeof(plain) / sizeof(plain[0]); index++) {
+		differs = strcmp(name, plain[index]);
+		if (!differs)
+			return "text/plain";
+	}
+
+	/* The others the page is given under their own names. */
+	for (index = 0; index < sizeof(same) / sizeof(same[0]); index++) {
+		differs = strcmp(name, same[index]);
+		if (!differs)
+			return same[index];
+	}
+
+	/* Not a type the page is given. */
+	return NULL;
+}
+
+/* Carries out the drop of the drag under way. */
+static int
+drag_drop(
 	struct page *page,
 	const struct page_pointer *pointer,
 	const struct bind_clipboard_data *forms,
@@ -536,12 +853,15 @@ page_drag_drop(
 	int connected;
 	int canceled;
 	int moved;
+	int files;
 	int step;
 	int error;
 
-	/* Only the view's own drag under way. */
+	/* Only the drag under way; one from outside that never moved over the page drops nothing. */
 	*action = BROWSER_DRAG_NONE;
-	if (!page->drag.active || !own)
+	if (!page->drag.active || page->drag.waiting || own != !page->drag.outside)
+		return 0;
+	if (page->drag.outside && !page->drag.moved)
 		return 0;
 	began = page->drag.generation;
 
@@ -566,6 +886,17 @@ page_drag_drop(
 		return error;
 	}
 
+	/* A drop of files waits for them: only a listener that took the drag or a file input has a use for them. */
+	if (page->drag.job != NULL) {
+		files = drag_file_input(page->drag.target);
+		if (!page->drag.claimed && !files) {
+			error = page_drag_leave(page);
+			return error;
+		}
+		page->drag.waiting = 1;
+		return 0;
+	}
+
 	/* drop, which reads the data. */
 	done = page->drag.action;
 	error = drag_fire(page, page->drag.target, "drop", BIND_DRAG_READ, done, 0, NULL, pointer, 1U, &left, &canceled);
@@ -586,7 +917,7 @@ page_drag_drop(
 		if (!step)
 			return 0;
 	}
-	if (target.into != DRAG_INTO_NOTHING) {
+	if (target.into == DRAG_INTO_CONTROL || target.into == DRAG_INTO_HOST) {
 		/* The target is kept alive across the listeners. */
 		target.action = done;
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&target.element);
@@ -623,8 +954,8 @@ page_drag_end(
 	int canceled;
 	int error;
 
-	/* The drag is over before the listeners hear of it, so that they cannot end it again. */
-	if (!page->drag.active)
+	/* The drag is over before the listeners hear of it, so that they cannot end it again; a drop waiting for its files ends by itself. */
+	if (!page->drag.active || page->drag.waiting)
 		return 0;
 	page->drag.active = 0;
 	began = page->drag.generation;
@@ -647,6 +978,97 @@ page_drag_end(
 
 	/* Succeeded: nothing is dragged. */
 	return 0;
+}
+
+/*
+ * Drops the files read at the place and on the target of the release: the data
+ * is the files alone, and a file input takes them unless a listener canceled
+ * the drop.
+ */
+static int
+drag_files_drop(
+	struct page *page,
+	const struct bind_file *files,
+	size_t count)
+{
+	struct page_pointer pointer;
+	struct dom_element *element;
+	struct bind_window *window;
+	uint32_t began;
+	unsigned left;
+	size_t index;
+	int connected;
+	int canceled;
+	int input;
+	int step;
+	int error;
+
+	/* A target taken out of its document meanwhile hears no drop. */
+	connected = 0;
+	if (page->drag.target != NULL)
+		connected = dom_is_connected(page->drag.target);
+	if (!connected)
+		return 0;
+
+	/* A data of the files alone. */
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, NULL, &page->drag.store);
+	for (index = 0; error == 0 && index < count; index++)
+		error = bind_drag_add_file(window, page->drag.store, &files[index]);
+	if (error != 0)
+		return error;
+
+	/* drop, which reads them. */
+	began = page->drag.generation;
+	drag_last(page, &pointer);
+	error = drag_fire(page, page->drag.target, "drop", BIND_DRAG_READ, page->drag.action, 0, NULL, &pointer, 1U, &left, &canceled);
+	if (error != 0 || canceled)
+		return error;
+	step = drag_step(page, began);
+	if (!step)
+		return 0;
+
+	/* A file input takes them; it is kept alive across its listeners. */
+	input = drag_file_input(page->drag.target);
+	if (!input)
+		return 0;
+	element = (struct dom_element *)page->drag.target;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	error = page_file_put(page, element, files, count);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the input has them. */
+	return 0;
+}
+
+/* Tells whether a node is a file input the person may use. */
+static int
+drag_file_input(
+	struct dom_node *node)
+{
+	struct dom_element *element;
+	int input;
+	int type;
+	int disabled;
+
+	/* An input of the file type. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	input = dom_element_is(node, DOM_NS_HTML, DOM_TAG_INPUT);
+	if (!input)
+		return 0;
+	element = (struct dom_element *)node;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE)
+		return 0;
+
+	/* Succeeded: unless it is disabled. */
+	disabled = bind_element_disabled(element);
+	return !disabled;
 }
 
 /*
@@ -689,7 +1111,7 @@ drag_fire(
 	event.type = type;
 	event.mode = mode;
 	event.effect = effect;
-	event.over = over;
+	event.over = over || page->drag.outside;
 	event.mouse = &mouse;
 	event.related = related;
 	error = bind_drag_fire(page_input_window(page, target), target, &event, page->drag.store, left, &allowed, canceled);
@@ -699,6 +1121,27 @@ drag_fire(
 		page->drag.allowed = allowed;
 
 	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Gives the drag's data one form of what was dropped. */
+static int
+drag_offer_add(
+	struct page *page,
+	const struct browser_clipboard_item *item)
+{
+	struct bind_window *window;
+	const char *type;
+	int error;
+
+	/* Under the page's type. */
+	type = page_drag_type(item->type);
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_add(window, page->drag.store, type, item->data, item->length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the data has it. */
 	return 0;
 }
 
@@ -912,6 +1355,7 @@ drag_target_at(
 	int kind;
 	int rich;
 	int outside;
+	int files;
 	int error;
 
 	/* Nothing until something takes it. */
@@ -929,6 +1373,15 @@ drag_target_at(
 	if (blank || node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
+
+	/* A file input takes the files a drag may bring. */
+	files = drag_file_input(node);
+	if (files && page->drag.has_files) {
+		target->into = DRAG_INTO_FILES;
+		target->element = element;
+		target->action = BROWSER_DRAG_COPY;
+		return 0;
+	}
 
 	/* The forms a drop would put in. */
 	plain = bind_clipboard_data_find(forms, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);

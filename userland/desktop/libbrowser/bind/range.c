@@ -3392,7 +3392,10 @@ range_commit(
 	struct dom_removal_subscription *subscription;
 	struct dom_removal_subscription *previous;
 	struct dom_document *document;
+	struct range_point old_start;
+	struct range_point old_end;
 	int matches;
+	int moved;
 	int status;
 
 	/* Actual current endpoint ownership determines removal delivery independently of creation. */
@@ -3416,6 +3419,8 @@ range_commit(
 
 	/* No script, collector or DOM notification can run between preparation and this native commit. */
 	previous = state->subscription;
+	old_start = state->start;
+	old_end = state->end;
 	state->start = start;
 	state->end = end;
 	range_barrier(state);
@@ -3425,6 +3430,11 @@ range_commit(
 	/* The old weak token is released only after the new native graph and association are complete. */
 	if (!matches)
 		dom_removal_unsubscribe(previous);
+
+	/* A highlight of the range is painted again where it now stands (this runs no script and no collector). */
+	moved = old_start.node != start.node || old_start.offset != start.offset || old_end.node != end.node || old_end.offset != end.offset;
+	if (moved)
+		bind_highlights_moved(document->view);
 
 	/* Succeeded: both current endpoints and their one weak removal subscription agree. */
 	return 0;

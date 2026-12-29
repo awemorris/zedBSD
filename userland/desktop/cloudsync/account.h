@@ -155,6 +155,7 @@ void cl_account_stop(struct cl_account *account);
 void cl_account_close(struct cl_account *account);
 
 void cl_account_lock(struct cl_account *account);
+int cl_account_sync_locked(struct cl_account *account);
 void cl_account_unlock(struct cl_account *account);
 int cl_account_watch(struct cl_account *account);
 

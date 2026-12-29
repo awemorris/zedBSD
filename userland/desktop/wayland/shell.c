@@ -927,6 +927,7 @@ kwl_glass_draw(
 	/* The network's menu, when open (network.c), Bluetooth's (bluetooth-bar.c), and Power's (power-menu.c). */
 	kwl_network_draw_menu(server, command);
 	kwl_bluetooth_draw_menu(server, command);
+	kwl_cloud_draw_menu(server, command);
 	kwl_power_menu_draw(server, command);
 
 	/*
@@ -1041,6 +1042,7 @@ kwl_glass_draw_head(
 	kwl_menu_draw_popups(server, command);
 	kwl_network_draw_menu(server, command);
 	kwl_bluetooth_draw_menu(server, command);
+	kwl_cloud_draw_menu(server, command);
 	kwl_power_menu_draw(server, command);
 	kwl_arrange_draw(server, command);
 	kwl_volume_draw_popup(server, command);
@@ -1217,7 +1219,8 @@ kwl_glass_button(
 	    !kwl_network_is_open() &&
 	    !kwl_bluetooth_is_open() &&
 	    !kwl_volume_is_open() &&
-	    !kwl_power_menu_is_open()) {
+	    !kwl_power_menu_is_open() &&
+	    !kwl_cloud_is_open()) {
 		pressed = kwl_online_bar_button(server, button, state);
 		if (pressed)
 			return 1;
@@ -1262,6 +1265,14 @@ kwl_glass_button(
 	open = kwl_bluetooth_is_open();
 	if (cover == NULL || remote || open) {
 		pressed = kwl_bluetooth_button(server, button, state);
+		if (pressed)
+			return 1;
+	}
+
+	/* The open popup of Cloud Storage takes every button, on any output's bar (cloud-bar.c). */
+	open = kwl_cloud_is_open();
+	if (open) {
+		pressed = kwl_cloud_button(server, button, state);
 		if (pressed)
 			return 1;
 	}
@@ -2081,6 +2092,9 @@ kwl_glass_title_at(
 	open = kwl_bluetooth_is_open();
 	if (open)
 		return NULL;
+	open = kwl_cloud_is_open();
+	if (open)
+		return NULL;
 	open = kwl_power_menu_is_open();
 	if (open)
 		return NULL;
@@ -2368,6 +2382,9 @@ glass_still(
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_bluetooth_is_open();
+	if (open && !hover)
+		return 0;
+	open = (unsigned)kwl_cloud_is_open();
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_power_menu_is_open();
@@ -3619,6 +3636,7 @@ kwl_glass_tick(
 	/* Bluetooth's menu: the answer to its request, and its end with the lock (bluetooth-bar.c, ws143-p006). */
 	kwl_online_bar_tick(server);
 	kwl_bluetooth_bar_tick(server);
+	kwl_cloud_bar_tick(server);
 	kwl_power_menu_tick(server);
 
 	/* What audiod reported (volume.c). */
@@ -5577,6 +5595,9 @@ home_bar_passes(
 	if (open)
 		return 1;
 	open = kwl_bluetooth_is_open();
+	if (open)
+		return 1;
+	open = kwl_cloud_is_open();
 	if (open)
 		return 1;
 	open = kwl_power_menu_is_open();
@@ -10799,6 +10820,9 @@ glass_motion_take(
 	if (taken)
 		return 1;
 	taken = kwl_bluetooth_motion(server);
+	if (taken)
+		return 1;
+	taken = kwl_cloud_motion(server);
 	if (taken)
 		return 1;
 	taken = kwl_power_menu_motion(server);

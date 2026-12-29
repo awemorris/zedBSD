@@ -993,6 +993,10 @@ sdw_bus_alert_read(
 	if (error == 0)
 		error = bus_read_register(bus, dev_num, SDW_PR_INT1, int1);
 
+	/* An empty status ends the request, so the next one is a new one. */
+	if (error == 0 && *int1 == 0U)
+		bus->dev[dev_num].state = SDW_DEV_INITIALIZED;
+
 	mutex_unlock(&bus->lock);
 
 	/* Reports why the status could not be read. */
@@ -1030,6 +1034,14 @@ sdw_bus_alert_ack(
 		error = bus_write_register(bus, dev_num, SDW_PR_INT1, bits);
 	if (error == 0)
 		error = bus_read_register(bus, dev_num, SDW_PR_INT1, &after);
+
+	/*
+	 * With every source quiet the request is over.  The peripheral may ask
+	 * again before a service pass sees it quiet, and that request would
+	 * be lost if it were still taken for this one.
+	 */
+	if (error == 0 && after == 0U && bus->dev[dev_num].state == SDW_DEV_ALERT)
+		bus->dev[dev_num].state = SDW_DEV_INITIALIZED;
 
 	mutex_unlock(&bus->lock);
 

@@ -427,6 +427,43 @@ se_button_draw(
 }
 
 /*
+ * Draws a button of a width of its own, WIDGETS_BUTTON_HEIGHT tall with its
+ * top left at (x, y): libkeiland's, as flags (KL_BUTTON_*) say.  It is a
+ * page's control (index) when enabled.
+ */
+void
+se_wide_button_draw(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int y,
+	int width,
+	const char *label,
+	unsigned flags,
+	int enabled,
+	int index)
+{
+	struct kl_style style;
+	struct kl_rect rect;
+
+	/* The button's place. */
+	widgets_style(app, canvas, &style);
+	rect.x = x;
+	rect.y = y;
+	rect.width = width;
+	rect.height = WIDGETS_BUTTON_HEIGHT;
+
+	/* libkeiland's button (its click is the page's, through the control's hit). */
+	if (enabled == 0)
+		flags |= KL_BUTTON_DISABLED;
+	(void)kl_button(widgets_ui, &style, widgets_control_id(index), &rect, label, flags);
+
+	/* An enabled button is clickable. */
+	if (enabled != 0)
+		se_ui_hit(app, &rect, SE_HIT_CONTROL, index);
+}
+
+/*
  * Draws a button that is a picture alone, WIDGETS_BUTTON_HEIGHT square with
  * its top left at (x, y): libkeiland's (white within a thin edge, darker
  * under the pointer, the icon in the middle).  It is a page's control

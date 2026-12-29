@@ -216,6 +216,9 @@ void kwl_bluetooth_draw_menu(struct kwl_server *server, struct kwl_list *command
 void kwl_power_menu_draw(struct kwl_server *server, struct kwl_list *command);
 void kwl_bluetooth_ask_draw(struct kwl_server *server, struct kwl_list *command);
 
+/* The second level of Cloud Storage under its icon (cloud-bar.c). */
+void kwl_cloud_draw_menu(struct kwl_server *server, struct kwl_list *command);
+
 /* App Home under the desktop layer (home.c). */
 void kwl_home_draw(struct kwl_server *server, struct kwl_list *command, float progress);
 void kwl_glass_draw_desktop_picture(struct kwl_server *server, struct kwl_list *command, struct kwl_object **windows, unsigned count);

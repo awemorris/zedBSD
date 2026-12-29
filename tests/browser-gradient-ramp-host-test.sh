@@ -245,7 +245,7 @@ if ! heap_flags=$(browser_host_heap_flags "$build"); then
 	echo "no heap stamp under $build"
 	status=1
 elif [ ! -d "$objects" ] || ! archive=$(mktemp -d "$work/objects.XXXXXX")/libobjects.a ||
-    ! find "$objects" -name '*.o' -print0 | xargs -0 ar rcs "$archive"; then
+    ! find "$objects" "$build/obj/userland/desktop/libwebp" -name '*.o' -print0 | xargs -0 ar rcs "$archive"; then
 	echo "no objects under $objects"
 	status=1
 elif ! $CC -std=gnu17 -O1 -Wall -Wextra -Werror -D_GNU_SOURCE $heap_flags -I"$root/apps/keiland/include" -I"$build/include" -I"$root" -I"$root/userland/desktop/libbrowser" \

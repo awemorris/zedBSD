@@ -876,6 +876,7 @@ overlay_ui_blocked(
 		{ kwl_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_network_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_bluetooth_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_cloud_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_power_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_volume_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_status_panel_box, KWL_OVERLAY_WHY_MENU },

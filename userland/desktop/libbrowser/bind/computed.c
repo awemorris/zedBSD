@@ -472,6 +472,7 @@ static int computed_border_image(const struct css_style *style, int property, st
 static int computed_length_same(const struct css_length *one, const struct css_length *other);
 static int computed_intrinsic(const struct css_style *style, int axis, struct wb_units *out);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
+static int computed_cross_fade(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
 static int computed_gradient_middle(const struct css_gradient *gradient);
@@ -517,7 +518,9 @@ static int computed_integer(int value, struct wb_units *out);
 static int computed_line_clamp(int count, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
-static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
+static int computed_paint(const struct css_style *style, int slot, const struct vm_string *url, int fallback, int kind, uint32_t color, struct wb_units *out);
+static int computed_slot_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
+static int computed_slot_keyed_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
@@ -5022,6 +5025,7 @@ computed_write_keyword(
 	unsigned dash_index;
 	uint32_t color;
 	int wraps;
+	int side;
 	int error;
 
 	/* Chooses by the property. */
@@ -5127,31 +5131,34 @@ computed_write_keyword(
 		error = computed_ascii(style->scroll_snap_stop == CSS_SNAP_STOP_ALWAYS ? "always" : "normal", out);
 		break;
 	case COMPUTED_FILL:
-		error = computed_paint(style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, style->color, out);
+		error = computed_paint(style, CSS_COLOR_SLOT_FILL, style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, out);
 		break;
 	case COMPUTED_STROKE:
-		error = computed_paint(style->stroke_url, style->stroke_url_fallback, style->stroke_kind, style->stroke_color, style->color, out);
+		error = computed_paint(style, CSS_COLOR_SLOT_STROKE, style->stroke_url, style->stroke_url_fallback, style->stroke_kind, style->stroke_color, out);
 		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
 		break;
 	case COMPUTED_TEXT_STROKE_COLOR:
-		error = computed_color(style->text_stroke_set ? style->text_stroke_color : style->color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_STROKE, style->text_stroke_set ? style->text_stroke_color : style->color,
+		    !style->text_stroke_set, out);
 		break;
 	case COMPUTED_TEXT_FILL_COLOR:
-		error = computed_color(style->text_fill_set ? style->text_fill_color : style->color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_FILL, style->text_fill_set ? style->text_fill_color : style->color,
+		    !style->text_fill_set, out);
 		break;
 	case COMPUTED_ACCENT_COLOR:
 		/* auto, or the color. */
 		if (!style->accent_set)
 			error = computed_ascii("auto", out);
 		else
-			error = computed_color(style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, out);
+			error = computed_slot_color(style, CSS_COLOR_SLOT_ACCENT,
+			    style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, style->accent_color == CSS_CURRENT_COLOR, out);
 		break;
 	case COMPUTED_CARET_COLOR:
 		/* auto is the color too, as other browsers report it. */
 		color = css_caret_color(style);
-		error = computed_color(color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_CARET, color, !style->caret_set || style->caret_color == CSS_CURRENT_COLOR, out);
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
@@ -5173,7 +5180,7 @@ computed_write_keyword(
 		}
 		break;
 	case COMPUTED_STOP_COLOR:
-		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
+		error = computed_slot_keyed_color(style, CSS_COLOR_SLOT_STOP, style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
 		break;
 	case COMPUTED_STOP_OPACITY:
 		error = computed_number(style->stop_opacity, out);
@@ -5185,13 +5192,13 @@ computed_write_keyword(
 		error = computed_number(style->stroke_opacity, out);
 		break;
 	case COMPUTED_FLOOD_COLOR:
-		error = computed_keyed_color(style->flood_color, (style->current_colors & (1U << 7)) != 0U, out);
+		error = computed_slot_keyed_color(style, CSS_COLOR_SLOT_FLOOD, style->flood_color, (style->current_colors & (1U << 7)) != 0U, out);
 		break;
 	case COMPUTED_FLOOD_OPACITY:
 		error = computed_number(style->flood_opacity, out);
 		break;
 	case COMPUTED_LIGHTING_COLOR:
-		error = computed_keyed_color(style->lighting_color, (style->current_colors & (1U << 8)) != 0U, out);
+		error = computed_slot_keyed_color(style, CSS_COLOR_SLOT_LIGHTING, style->lighting_color, (style->current_colors & (1U << 8)) != 0U, out);
 		break;
 	case COMPUTED_STROKE_MITERLIMIT:
 		error = computed_number(style->stroke_miterlimit, out);
@@ -5318,13 +5325,16 @@ computed_write_keyword(
 	case COMPUTED_BORDER_RIGHT_COLOR:
 	case COMPUTED_BORDER_BOTTOM_COLOR:
 	case COMPUTED_BORDER_LEFT_COLOR:
-		error = computed_color(style->border_color[property - COMPUTED_BORDER_TOP_COLOR], out);
+		side = property - COMPUTED_BORDER_TOP_COLOR;
+		error = computed_slot_color(style, CSS_COLOR_SLOT_BORDER_TOP + side, style->border_color[side],
+		    (style->current_colors & (1U << side)) != 0U, out);
 		break;
 	case COMPUTED_COLOR:
-		error = computed_color(style->color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_COLOR, style->color, 0, out);
 		break;
 	case COMPUTED_BACKGROUND_COLOR:
-		error = computed_color(style->background_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_BACKGROUND, style->background_color,
+		    (style->current_colors & (1U << 4)) != 0U, out);
 		break;
 	case COMPUTED_BACKGROUND_IMAGE:
 		/* The image of each layer, with ", " between them. */
@@ -5361,7 +5371,8 @@ computed_write_keyword(
 		error = computed_name(computed_border_styles, 10, style->column_rule_style, out);
 		break;
 	case COMPUTED_COLUMN_RULE_COLOR:
-		error = computed_color(style->column_rule_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_COLUMN_RULE, style->column_rule_color,
+		    (style->current_colors & (1U << 9)) != 0U, out);
 		break;
 	case COMPUTED_COLUMN_RULE:
 		/* The width and the color, with the style between them unless it is none. */
@@ -5374,7 +5385,8 @@ computed_write_keyword(
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
-			error = computed_color(style->column_rule_color, out);
+			error = computed_slot_color(style, CSS_COLOR_SLOT_COLUMN_RULE, style->column_rule_color,
+			    (style->current_colors & (1U << 9)) != 0U, out);
 		break;
 	case COMPUTED_CONTAIN_INTRINSIC_WIDTH:
 	case COMPUTED_CONTAIN_INTRINSIC_HEIGHT:
@@ -5706,10 +5718,8 @@ computed_write_keyword(
 		error = computed_name(computed_decoration_skip_inks, 3, style->text_decoration_skip_ink, out);
 		break;
 	case COMPUTED_TEXT_DECORATION_COLOR:
-		if (style->text_decoration_current_color)
-			error = computed_color(style->color, out);
-		else
-			error = computed_color(style->text_decoration_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_DECORATION,
+		    style->text_decoration_current_color ? style->color : style->text_decoration_color, style->text_decoration_current_color, out);
 		break;
 	case COMPUTED_TEXT_EMPHASIS:
 		/* The style and the color, both always written. */
@@ -5717,13 +5727,15 @@ computed_write_keyword(
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
-			error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+			error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_EMPHASIS,
+			    style->text_emphasis_current_color ? style->color : style->text_emphasis_color, style->text_emphasis_current_color, out);
 		break;
 	case COMPUTED_TEXT_EMPHASIS_STYLE:
 		error = computed_emphasis_style(style, out);
 		break;
 	case COMPUTED_TEXT_EMPHASIS_COLOR:
-		error = computed_color(style->text_emphasis_current_color ? style->color : style->text_emphasis_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_EMPHASIS,
+		    style->text_emphasis_current_color ? style->color : style->text_emphasis_color, style->text_emphasis_current_color, out);
 		break;
 	case COMPUTED_TEXT_EMPHASIS_POSITION:
 		/* right is the default and left out. */
@@ -6086,7 +6098,7 @@ computed_write_keyword(
 		break;
 	}
 	case COMPUTED_OUTLINE:
-		error = computed_color(style->outline_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_OUTLINE, style->outline_color, (style->current_colors & (1U << 5)) != 0U, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0) {
@@ -6111,7 +6123,7 @@ computed_write_keyword(
 			error = computed_name(computed_border_styles, 10, style->outline_style, out);
 		break;
 	case COMPUTED_OUTLINE_COLOR:
-		error = computed_color(style->outline_color, out);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_OUTLINE, style->outline_color, (style->current_colors & (1U << 5)) != 0U, out);
 		break;
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 		error = computed_write_tracks(style->columns, style->column_count, style->column_names, out);
@@ -7882,6 +7894,12 @@ computed_gradient(
 	int written;
 	int error;
 
+	/* A cross-fade of two gradients is written as its function. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		error = computed_cross_fade(gradient, out);
+		return error;
+	}
+
 	/* The function's name, preserving the -webkit- prefix on legacy gradients. */
 	if (gradient->kind < 0 || gradient->kind > 2)
 		return EINVAL;
@@ -7929,6 +7947,39 @@ computed_gradient(
 	/* Succeeded: the function is closed. */
 	error = computed_ascii(")", out);
 	return error;
+}
+
+/* Writes a cross-fade of two gradients: -webkit-cross-fade(), the two and the second's share. */
+static int
+computed_cross_fade(
+	const struct css_gradient *gradient,
+	struct wb_units *out)
+{
+	char share[32];
+	int error;
+
+	/* The two gradients. */
+	error = computed_ascii("-webkit-cross-fade(", out);
+	if (error != 0)
+		return error;
+	error = computed_gradient(gradient->fade_from, out);
+	if (error != 0)
+		return error;
+	error = computed_ascii(", ", out);
+	if (error != 0)
+		return error;
+	error = computed_gradient(gradient->fade_to, out);
+	if (error != 0)
+		return error;
+
+	/* The share and the end. */
+	snprintf(share, sizeof(share), ", %.6g)", (double)gradient->fade_share);
+	error = computed_ascii(share, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
 }
 
 /* Writes a gradient's first argument, its direction, shape and size, or rotation and center; nothing when all are the defaults. */
@@ -8837,11 +8888,12 @@ computed_name(
  */
 static int
 computed_paint(
+	const struct css_style *style,
+	int slot,
 	const struct vm_string *url,
 	int fallback,
 	int kind,
 	uint32_t color,
-	uint32_t current,
 	struct wb_units *out)
 {
 	int error;
@@ -8857,8 +8909,8 @@ computed_paint(
 	if (kind == CSS_PAINT_NONE)
 		return computed_ascii("none", out);
 	if (kind == CSS_PAINT_CURRENT)
-		return computed_keyed_color(current, 1, out);
-	return computed_color(color, out);
+		return computed_slot_keyed_color(style, slot, style->color, 1, out);
+	return computed_slot_color(style, slot, color, 0, out);
 }
 
 /* Whether a name is one of the keywords (a NULL-ended list), matched without case as the shorthand reads keywords. */
@@ -9541,7 +9593,7 @@ computed_decoration(const struct css_style *style, struct wb_units *out)
 	if (error != 0)
 		goto cleanup;
 	if (!style->text_decoration_current_color) {
-		error = computed_color(style->text_decoration_color, &parts[3]);
+		error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_DECORATION, style->text_decoration_color, 0, &parts[3]);
 		if (error != 0)
 			goto cleanup;
 	}
@@ -9703,6 +9755,41 @@ computed_keyed_color(
 	if (computed_keying && current)
 		return computed_ascii("currentcolor", out);
 	return computed_color(color, out);
+}
+
+/*
+ * Writes a property's color: in the space it was written in when the style has it (the property's slot, or color's for
+ * currentcolor), else as rgb() or rgba().
+ */
+static int
+computed_slot_color(
+	const struct css_style *style,
+	int slot,
+	uint32_t color,
+	int current,
+	struct wb_units *out)
+{
+	int handled;
+	int error;
+
+	error = css_computed_spaced_color(style, slot, color, current, out, &handled);
+	if (error != 0 || handled)
+		return error;
+	return computed_color(color, out);
+}
+
+/* Writes a property's color as computed_slot_color() does, but as the keyword currentcolor for the key of a transition. */
+static int
+computed_slot_keyed_color(
+	const struct css_style *style,
+	int slot,
+	uint32_t color,
+	int current,
+	struct wb_units *out)
+{
+	if (computed_keying && current)
+		return computed_ascii("currentcolor", out);
+	return computed_slot_color(style, slot, color, current, out);
 }
 
 /*

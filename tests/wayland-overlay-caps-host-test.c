@@ -690,6 +690,18 @@ kwl_network_box(
 }
 
 int
+kwl_cloud_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
+int
 kwl_bluetooth_box(
 	struct kwl_server *owner,
 	struct kwl_overlay_box *box)

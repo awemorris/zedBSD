@@ -14,6 +14,9 @@
  * A large tile is not drawn: its colors are sampled into a ramp (struct img_ramp) with
  * the geometry that gives each pixel its place in it, and the renderers color only the
  * pixels they draw (paint_gradient_ramp_render).
+ *
+ * A cross-fade of two gradients is drawn as the two bitmaps of its size mixed pixel by
+ * pixel, each at its share; it is never a ramp.
  */
 
 #include "paint/paint.h"
@@ -48,6 +51,8 @@
 /* The radians in a turn, for a conic ramp's length around its center. */
 #define GRADIENT_RADIANS_PER_TURN 6.283185307179586f
 
+static int gradient_render_fade(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
+static uint32_t gradient_mix(uint32_t from, uint32_t to, float share);
 static uint64_t gradient_serial(const uint32_t *pixels, int width, int height);
 static void gradient_fill_linear(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_fill_radial(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
@@ -78,6 +83,12 @@ paint_gradient_render(
 	const uint32_t *ramp;
 	size_t count;
 	int error;
+
+	/* A cross-fade is its two gradients drawn and mixed. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		error = gradient_render_fade(arena, gradient, width, height, bitmap);
+		return error;
+	}
 
 	/* Only the three kinds are drawn here; the transition hints are not honored: the color stops alone. */
 	if (gradient->kind != CSS_GRADIENT_LINEAR && gradient->kind != CSS_GRADIENT_RADIAL && gradient->kind != CSS_GRADIENT_CONIC)
@@ -257,6 +268,90 @@ paint_gradient_ramp_render(
 }
 
 /*
+ * Fills a bitmap of width by height pixels with a cross-fade: its two gradients, their lengths scaled as the
+ * cross-fade's are, drawn at that size and mixed.
+ */
+static int
+gradient_render_fade(
+	struct wb_arena *arena,
+	const struct css_gradient *gradient,
+	int width,
+	int height,
+	struct img_bitmap *bitmap)
+{
+	struct css_gradient part;
+	struct img_bitmap other;
+	float factor;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The scale the cross-fade was given for a smaller bitmap, which its two gradients take. */
+	factor = 1.0f;
+	if (gradient->scale > 0.0f)
+		factor = gradient->scale;
+
+	/* The first one, into the bitmap. */
+	paint_gradient_scale(gradient->fade_from, factor, &part);
+	error = paint_gradient_render(arena, &part, width, height, bitmap);
+	if (error != 0)
+		return error;
+
+	/* The second one, into one of its own. */
+	memset(&other, 0, sizeof(other));
+	paint_gradient_scale(gradient->fade_to, factor, &part);
+	error = paint_gradient_render(arena, &part, width, height, &other);
+	if (error != 0)
+		return error;
+
+	/* Each pixel of the two, mixed by the second's share. */
+	count = (size_t)width * (size_t)height;
+	for (index = 0; index < count; index++)
+		bitmap->pixels[index] = gradient_mix(bitmap->pixels[index], other.pixels[index], gradient->fade_share);
+
+	/* The serial is the mixed picture's. */
+	bitmap->serial = gradient_serial(bitmap->pixels, width, height);
+
+	/* Succeeded: the bitmap is drawn. */
+	return 0;
+}
+
+/*
+ * Mixes two pixels (0xAARRGGBB, not premultiplied), the second at share and the first at the rest, their colors
+ * weighed by their alphas.
+ */
+static uint32_t
+gradient_mix(
+	uint32_t from,
+	uint32_t to,
+	float share)
+{
+	float from_alpha;
+	float to_alpha;
+	float alpha;
+	float channel;
+	uint32_t mixed;
+	unsigned shift;
+
+	/* The alphas at their shares; nothing is left of two clear ones. */
+	from_alpha = (float)(from >> 24) * (1.0f - share);
+	to_alpha = (float)(to >> 24) * share;
+	alpha = from_alpha + to_alpha;
+	if (!(alpha > 0.0f))
+		return 0;
+
+	/* Each color channel weighed by the alphas, then the alpha itself, all rounded. */
+	mixed = (uint32_t)(alpha + 0.5f) << 24;
+	for (shift = 0; shift <= 16U; shift += 8U) {
+		channel = (float)((from >> shift) & 0xffU) * from_alpha + (float)((to >> shift) & 0xffU) * to_alpha;
+		mixed |= (uint32_t)(channel / alpha + 0.5f) << shift;
+	}
+
+	/* Succeeded: the mixed pixel. */
+	return mixed;
+}
+
+/*
  * Gives a ramp's geometry from a gradient on a tile of width by height pixels: its kind, origin, scale and turn (the
  * rest is cleared), where the stops are (at), how many pixels a unit of t is (unit), and what is added to t before
  * its place along the stops is taken (offset).  Returns 0 for a radial gradient whose ending shape has no size (the
@@ -420,6 +515,17 @@ paint_gradient_axis(
 	const struct css_gradient *gradient)
 {
 	float turn;
+	int from_axis;
+	int to_axis;
+
+	/* A cross-fade keeps its color across a line when both of its gradients do, across the same one. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		from_axis = paint_gradient_axis(gradient->fade_from);
+		to_axis = paint_gradient_axis(gradient->fade_to);
+		if (from_axis != to_axis)
+			return 0;
+		return from_axis;
+	}
 
 	/* Only a linear gradient keeps its color across its line. */
 	if (gradient->kind != CSS_GRADIENT_LINEAR)
@@ -441,6 +547,34 @@ paint_gradient_axis(
 	if (turn == 90.0f || turn == -90.0f)
 		return PAINT_GRADIENT_ALONG_X;
 	return 0;
+}
+
+/*
+ * Copies a gradient with its lengths in pixels scaled by a factor, for a
+ * bitmap smaller than the area it covers by that factor.  A cross-fade's two
+ * gradients are scaled when it is drawn.
+ */
+void
+paint_gradient_scale(
+	const struct css_gradient *gradient,
+	float factor,
+	struct css_gradient *scaled)
+{
+	unsigned index;
+
+	/* The stops (and hints) given in pixels, the radii and the center's pixels; the computed lengths are scaled when read. */
+	*scaled = *gradient;
+	scaled->scale = factor;
+	if (gradient->scale > 0.0f)
+		scaled->scale = gradient->scale * factor;
+	for (index = 0; index < scaled->count && index < CSS_GRADIENT_STOPS; index++) {
+		if (scaled->stops[index].unit == CSS_GRADIENT_AT_PX)
+			scaled->stops[index].position *= factor;
+	}
+	for (index = 0; index < 2U; index++) {
+		scaled->radius[index].pixels *= factor;
+		scaled->at[index].pixels *= factor;
+	}
 }
 
 /* Fills the bitmap with a linear gradient: a pixel's place is its distance along the gradient line. */

@@ -412,6 +412,8 @@ static struct page_prefetched *script_prefetched_find(const struct page *page, c
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
+static int script_import(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+    struct wb_buffer *mime, int *status, int *disclosure);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static int script_blob_range(const char *value, size_t length, size_t *first, size_t *count);
 static int script_request_blob(const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
@@ -480,7 +482,7 @@ static void script_give_up(struct page_script *entry);
 static void script_mark_inert(struct dom_node *node, int inert, int depth);
 static int script_prepare_dynamic(struct page *page, struct bind_window *window, struct dom_element *script);
 static int script_prepare_external(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int kind, struct page_script **made);
-static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src);
+static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, const struct wb_units *given);
 static int script_entry_queue(struct page *page, struct page_script *entry);
 static int script_entry_keep(struct page *page, struct page_script *entry);
 static int script_import_map_refuse(struct page *page, struct dom_element *script);
@@ -2139,6 +2141,7 @@ page_start_scripts(
 	host.request_leave = script_request_leave;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
+	host.import_script = script_import;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
 	host.open_picker = script_open_picker;
@@ -4779,6 +4782,88 @@ script_request(
 	return 0;
 }
 
+/*
+ * Reads a script a worker imports (bind_host.import_script; the context is the
+ * worker's page): no CORS, a web one with cookies through the loader, waited
+ * for.  A web response must be a JavaScript one.  EACCES for a window with a
+ * policy (not judged here) and for what may not be read.
+ */
+static int
+script_import(
+	void *context,
+	struct bind_window *window,
+	const char *href,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status,
+	int *disclosure)
+{
+	struct page *page;
+	struct wb_buffer location;
+	size_t start;
+	size_t end;
+	int origin_changes;
+	int blob;
+	int remote;
+	int allowed;
+	int javascript;
+	int error;
+
+	/* A policy of the worker is not judged here, so nothing is read under one. */
+	page = context;
+	*status = 0;
+	*disclosure = BIND_SCRIPT_BY_URL;
+	if (window->csp_count != 0)
+		return EACCES;
+	if (page->base == NULL)
+		return EINVAL;
+
+	/* An object URL names a Blob the script side holds. */
+	blob = strncmp(href, "blob:", 5U);
+	if (blob == 0) {
+		error = page_script_fetch_blob(page, window, href, bytes, final_url, mime, status);
+		return error;
+	}
+
+	/* A local file is read only by what may open it. */
+	wb_buffer_init(&location);
+	error = page_resolve_href(page, href, &location);
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+	allowed = remote || page_may_open(page->base, href);
+	if (!allowed)
+		return EACCES;
+
+	/* The bytes, the URL they came from, their type and status. */
+	origin_changes = 0;
+	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, NULL, bytes, final_url, mime, status, &origin_changes);
+	if (error != 0)
+		return error;
+
+	/* A local or data: one has no other URL than the one asked for. */
+	if (final_url->length == 0) {
+		error = wb_buffer_append_string(final_url, href);
+		if (error != 0)
+			return error;
+	}
+	*disclosure = page_script_disclosure(PAGE_CORS_NONE, wb_buffer_string(final_url), origin_changes);
+
+	/* A web response of another type than JavaScript's is not run. */
+	if (remote) {
+		javascript = 0;
+		if (mime->length != 0 && page_mime_essence(wb_buffer_string(mime), mime->length, &start, &end) == 0)
+			javascript = page_script_mime_javascript(wb_buffer_string(mime) + start, end - start);
+		if (!javascript)
+			return EACCES;
+	}
+
+	/* Succeeded: the script is read. */
+	return 0;
+}
+
 /* Opens a control's picker for its script's showPicker() (bind_host.open_picker; the context is the page). */
 static int
 script_open_picker(
@@ -5416,7 +5501,7 @@ page_run_script_element(
 
 	/* An import map is in force at once, for the modules after it. */
 	if (importmap) {
-		error = page_import_map_prepare(page, page->window, script);
+		error = page_import_map_prepare(page, page->window, script, NULL);
 		return error;
 	}
 
@@ -6266,9 +6351,9 @@ script_prepare_dynamic(
 	struct bind_window *window,
 	struct dom_element *script)
 {
+	const struct wb_units *given;
 	struct vm_string *src;
-	struct dom_node *child;
-	const struct dom_character_data *data;
+	struct vm_cell *root;
 	struct wb_units text;
 	struct bind_script_scope scope;
 	const char *name;
@@ -6279,6 +6364,8 @@ script_prepare_dynamic(
 	int allowed;
 	int trusted;
 	int connected;
+	int rooted;
+	int judged;
 	int error;
 
 	/* A disconnected script does not run. */
@@ -6290,85 +6377,107 @@ script_prepare_dynamic(
 	if ((script->node.flags & (DOM_NODE_SCRIPT_STARTED | DOM_NODE_PARSER_CREATED)) != 0)
 		return 0;
 
+	/* What the rest of the function owns and lets go. */
+	wb_units_init(&text);
+	owned = NULL;
+	rooted = 0;
+	judged = 0;
+	error = 0;
+
+	/* A window that requires trusted values judges a text that was not judged or parsed; a script may run then and take the element away. */
+	if (window != NULL && window->trusted_required) {
+		root = &script->node.cell;
+		error = vm_heap_add_root(page->heap, &root);
+		if (error != 0)
+			goto cleanup;
+		rooted = 1;
+		error = bind_child_text_content(&script->node, &text);
+		if (error != 0)
+			goto cleanup;
+		allowed = 1;
+		error = bind_trusted_script_text(window, script, &text, &allowed);
+		if (error != 0 || !allowed)
+			goto cleanup;
+
+		/* The element and its window are looked at again. */
+		connected = dom_is_connected(&script->node);
+		if (!connected || window->detached)
+			goto cleanup;
+		judged = 1;
+	}
+
 	/* The file it names (src, or an SVG one's href), and otherwise its child text: an empty inline script waits for text. */
 	src = dom_script_source(script);
-	error = 0;
-	wb_units_init(&text);
-	for (child = script->node.first_child; src == NULL && child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
-			continue;
-		data = (const struct dom_character_data *)child;
-		error = wb_units_append(&text, data->data.data, data->data.length);
-	}
-	if (error != 0 || (src == NULL && text.length == 0)) {
-		wb_units_release(&text);
-		return error;
-	}
+	if (!judged && src == NULL)
+		error = bind_child_text_content(&script->node, &text);
+	if (error != 0 || (src == NULL && text.length == 0))
+		goto cleanup;
 
 	/* A type that is neither a classic script, a module nor an import map leaves it unstarted. */
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
 	importmap = page_script_importmap(script);
-	if (!runs && !module && !importmap) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (!runs && !module && !importmap)
+		goto cleanup;
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 
 	/* A document without a window, or whose sandbox (its own or inherited) lacks allow-scripts, runs none. */
-	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (window == NULL || (window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		goto cleanup;
 
-	/* An import map is in force at once; its text is read again from the children. */
+	/* A judged text is what runs; otherwise an import map and a module read it from the children. */
+	given = NULL;
+	if (judged)
+		given = &text;
+
+	/* An import map is in force at once. */
 	if (importmap) {
-		wb_units_release(&text);
-		error = page_import_map_prepare(page, window, script);
-		return error;
+		error = page_import_map_prepare(page, window, script, given);
+		goto cleanup;
 	}
 
-	/* A module (nomodule does not stop it) runs as a task of its own; its source is read again from the children. */
+	/* A module (nomodule does not stop it) runs as a task of its own. */
 	if (module) {
-		wb_units_release(&text);
-		return script_prepare_module(page, window, script, src);
+		error = script_prepare_module(page, window, script, src, given);
+		goto cleanup;
 	}
 
 	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
-	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
-		wb_units_release(&text);
-		return 0;
-	}
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL)
+		goto cleanup;
 
 	/* External dynamic scripts are fetched now and run in a later task. */
 	if (src != NULL) {
-		wb_units_release(&text);
-		return script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
+		error = script_prepare_external(page, window, script, src, PAGE_SCRIPT_ADDED, NULL);
+		goto cleanup;
 	}
 
 	/* An inline dynamic script runs synchronously during its insertion, under a copy of the page's name. */
 	/* The inline source runs under a copy of the page's name: the script may change the page's URL. */
 	name = "(inline)";
-	owned = NULL;
-	if (error == 0 && page->base != NULL) {
+	if (page->base != NULL) {
 		owned = strdup(page->base);
-		if (owned == NULL)
+		if (owned == NULL) {
 			error = ENOMEM;
-		else
-			name = owned;
+			goto cleanup;
+		}
+		name = owned;
 	}
 	allowed = 1;
 	trusted = 0;
-	if (error == 0)
-		error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
+	error = bind_csp_check_script(window, script, NULL, text.data, text.length, 0, &allowed, &trusted);
 	if (error == 0 && allowed)
 		error = bind_window_enter_script(window, script, &scope);
 	if (error == 0 && allowed) {
 		error = bind_run_script_source(window, text.data, text.length, name, 1, trusted);
 		bind_window_leave_script(window, &scope);
 	}
+
+cleanup:
 	wb_units_release(&text);
 	free(owned);
+	if (rooted)
+		vm_heap_remove_root(page->heap, &root);
 
 	/* Succeeded, or memory ran out. */
 	return error;
@@ -6956,7 +7065,8 @@ script_prepare_module(
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
-	const struct vm_string *src)
+	const struct vm_string *src,
+	const struct wb_units *given)
 {
 	struct page_script *entry;
 	int error;
@@ -6976,7 +7086,7 @@ script_prepare_module(
 	/* The root is saved with the page's modules (an empty src fetches nothing and is an error). */
 	error = 0;
 	if (src == NULL || src->length != 0)
-		error = page_module_prepare(page, window, script, &entry->location);
+		error = page_module_prepare(page, window, script, &entry->location, given);
 
 	/* A src that names no URL is an error event, not a run. */
 	if (error == 0 && entry->location == NULL)
@@ -7123,7 +7233,8 @@ page_script_prepare_inline(
  * Prepares a script element that is an import map, whose text is in force at
  * once for the modules of its window that have not resolved yet; a src is not
  * fetched, and the element hears error in a task.  The caller has marked it
- * started.
+ * started.  The text is given, or else read from the children when given is
+ * NULL.
  *
  * Returns 0, or an errno value.
  */
@@ -7131,7 +7242,8 @@ int
 page_import_map_prepare(
 	struct page *page,
 	struct bind_window *window,
-	struct dom_element *script)
+	struct dom_element *script,
+	const struct wb_units *given)
 {
 	struct page_modules *m;
 	struct dom_node *child;
@@ -7154,11 +7266,15 @@ page_import_map_prepare(
 	wb_units_init(&text);
 	wb_buffer_init(&base);
 	error = 0;
-	for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
-			continue;
-		data = (const struct dom_character_data *)child;
-		error = wb_units_append(&text, data->data.data, data->data.length);
+	if (given != NULL) {
+		error = wb_units_append(&text, given->data, given->length);
+	} else {
+		for (child = script->node.first_child; child != NULL && error == 0; child = child->next) {
+			if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+				continue;
+			data = (const struct dom_character_data *)child;
+			error = wb_units_append(&text, data->data.data, data->data.length);
+		}
 	}
 	allowed = 1;
 	trusted = 0;

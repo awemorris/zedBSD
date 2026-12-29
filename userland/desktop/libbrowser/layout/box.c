@@ -6387,6 +6387,8 @@ box_styles_paint_same(
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color || style->column_rule_color != with->column_rule_color)
 		return 0;
+	if (style->spaced_colors != with->spaced_colors)
+		return 0;
 	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
@@ -6498,9 +6500,10 @@ box_patch_colors(
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
 
-	/* The color, and what an inline svg's picture is drawn of. */
+	/* The color, the written color spaces, and what an inline svg's picture is drawn of. */
 	style->color = from->color;
 	style->paint_color = from->paint_color;
+	style->spaced_colors = from->spaced_colors;
 	css_style_svg_paint_take(style, from);
 
 	/* The gradients of the background, the mask and the border image: the layout reads only whether there is one, and they are drawn of the style each time. */

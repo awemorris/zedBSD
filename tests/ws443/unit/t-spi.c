@@ -736,6 +736,71 @@ test_failures(void)
 	sweep(3);
 }
 
+/*
+ * A codec that leaves the bus in the middle of a transfer, at each command of
+ * it in turn, takes nothing that would release the select.  Once it answers
+ * again the next transfer, to either amplifier, is a frame of its own: the
+ * select left behind is released first.
+ */
+static void
+test_lost_select(void)
+{
+	static const uint8_t tx[6] = { 1, 2, 3, 4, 5, 6 };
+	uint8_t rx[4];
+	unsigned skip;
+	unsigned cs;
+	unsigned next;
+	unsigned left;
+
+	for (cs = 0; cs < 2U; cs++) {
+		for (next = 0; next < 2U; next++) {
+			left = 0;
+			for (skip = 0; skip < 400U; skip++) {
+				world();
+				CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+				model.peripheral[0].fail_skip = skip;
+				model.peripheral[0].nak_count = 1000;
+				if (transfer(cs, tx, 6, rx, 4) == 0) {
+					world_free();
+					break;
+				}
+				if (spi.selected >= 0)
+					left++;
+				model.peripheral[0].fail_skip = 0;
+				model.peripheral[0].nak_count = 0;
+
+				CHECK_EQ_INT(transfer(next, tx, 6, rx, 4), 0);
+				CHECK_EQ_INT(spi.selected, -1);
+				CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].cs, next);
+				CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].complete, 1);
+				CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].tx_len, 6);
+				world_free();
+			}
+			CHECK(left >= 20U);
+		}
+	}
+
+	/* A release that fails again is made by the transfer after it. */
+	world();
+	CHECK_EQ_INT(cs42l43_spi_init(&codec), 0);
+	model.peripheral[0].fail_skip = 20;
+	model.peripheral[0].nak_count = 1000;
+	CHECK_EQ_INT(transfer(0, tx, 6, NULL, 0), EIO);
+	CHECK_EQ_INT(spi.selected, 0);
+	CHECK_EQ_INT(transfer(1, tx, 6, NULL, 0), EIO);
+	CHECK_EQ_INT(spi.selected, 0);
+	model.peripheral[0].nak_count = 0;
+	CHECK_EQ_INT(transfer(1, tx, 6, NULL, 0), 0);
+	CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].cs, 1);
+	CHECK_EQ_INT(spi.frames[spi.frame_count - 1U].complete, 1);
+
+	/* Nothing is released twice: the transfer after that starts with its own select. */
+	next = spi.write_count;
+	CHECK_EQ_INT(transfer(1, tx, 6, NULL, 0), 0);
+	CHECK_EQ_U32(spi.writes[next].address, R_SPI_CONFIG1);
+	world_free();
+}
+
 static void
 test_sleeps(void)
 {
@@ -813,6 +878,7 @@ main(void)
 	test_waits();
 	test_lengths();
 	test_failures();
+	test_lost_select();
 	test_sleeps();
 	test_last_look();
 	return fake_kern_finish() != 0;
