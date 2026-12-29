@@ -736,7 +736,8 @@ build_range_add(
  * cursor's cell rightward, a wide character over two cells, on a tinted
  * ground with the segment being converted on a deeper one
  * (artwork/compose.h; the high-contrast theme keeps the selection's
- * background and reverse), cut at the right edge of the grid.  The cursor's
+ * background and reverse), or on none in the theme's own colours (a text
+ * on no ground), cut at the right edge of the grid.  The cursor's
  * block is drawn over.  An input method's cursor (no segment) is a thin bar
  * before the character it is at, or after the last; in kana input it is a
  * block over that character, or over the grid's cells after the last.
@@ -856,7 +857,7 @@ build_preedit(
 		if (contrast && in_segment) {
 			foreground = theme->background;
 			background = theme->foreground;
-		} else if (contrast) {
+		} else if (contrast && !range.bare) {
 			foreground = theme->foreground;
 			background = theme->selection;
 		} else if (in_segment) {
@@ -865,6 +866,12 @@ build_preedit(
 		} else {
 			foreground = colors->ink & 0xffffffU;
 			background = colors->ground & 0xffffffU;
+		}
+
+		/* A text on no ground is written as the grid's text is. */
+		if (range.bare) {
+			foreground = theme->foreground;
+			background = theme->background;
 		}
 
 		/* The character's quad, and the next cell. */
@@ -911,7 +918,7 @@ build_preedit(
 			x -= caret_width;
 		slot = terminal_font_slot(font, ' ');
 		foreground = colors->ink & 0xffffffU;
-		if (contrast)
+		if (contrast || range.bare)
 			foreground = theme->foreground;
 		vertex = build_quad(vertex, font, x, y, caret_width, (float)font->cell_height, slot, foreground, foreground);
 	}

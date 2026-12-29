@@ -352,8 +352,8 @@ draw_glyphs(
 
 /*
  * Draws the text being composed from a column of a row in the body's cells
- * and size, on a tinted ground, its segment being converted on a deeper one
- * (artwork/compose.h); gives the cells it takes.
+ * and size, on a tinted ground, its segment being converted on a deeper one,
+ * or on none, in the body's ink (artwork/compose.h); gives the cells it takes.
  */
 static unsigned
 draw_preedit(
@@ -401,8 +401,13 @@ draw_preedit(
 			ink = colors->focus_ink;
 		}
 
+		/* A text on no ground is written as the body's text is. */
+		if (range.bare)
+			ink = DRAW_TEXT;
+
 		/* The character over its ground, and the cells used. */
-		te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
+		if (!range.bare)
+			te_canvas_fill(canvas, x, top, (int)cells * app->cell, app->row_height, ground);
 		draw_glyph(app, canvas, x, baseline, codepoint, cells, ink);
 		used += cells;
 	}
@@ -544,7 +549,8 @@ draw_cursor(
 		x += (int)cells * app->cell;
 		column += cells;
 		composed = app->preedit + range.begin;
-		color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
+		if (!range.bare)
+			color = ka_compose_colors_of(ka_compose_light(DRAW_TEXT))->ink;
 	}
 
 	/* The cursor, in the shown half of the blink. */

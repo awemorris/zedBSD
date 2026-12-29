@@ -48,8 +48,9 @@ static void compose_wipe(struct compose_character *character);
 /*
  * Draws composed text within its room: the grounds, the characters over them
  * and the input method's cursor, in the set of colours that suits the ink as
- * it shows (the dark appearance turns a grey ink over).  Nothing is drawn
- * without room for one character.
+ * it shows (the dark appearance turns a grey ink over).  A text on no ground
+ * is drawn in the ink as the field's text is.  Nothing is drawn without room
+ * for one character.
  *
  * Returns the width drawn.
  */
@@ -111,11 +112,15 @@ kwl_compose_text_draw(
 		return 0;
 	}
 
-	/* The set's colours are kept as they are while drawing. */
-	kept = kwl_accent_as_is(server);
+	/* The set's colours are kept as they are while drawing; a text on no ground is drawn as the field's own. */
+	kept = 0U;
+	if (!range->bare)
+		kept = kwl_accent_as_is(server);
 
-	/* The grounds first, the characters of one colour as one rectangle. */
+	/* The grounds first, the characters of one colour as one rectangle; a text on no ground has none. */
 	at = first;
+	if (range->bare)
+		at = stop;
 	x = 0;
 	run_start = 0;
 	run_width = 0;
@@ -142,19 +147,22 @@ kwl_compose_text_draw(
 		glass_draw_solid(server, command, (float)(place->x + run_start), (float)(place->baseline - place->ground_above), (float)run_width, (float)place->ground_height, 0.0f, ground);
 	}
 
-	/* Then the characters, each in its ground's ink. */
+	/* Then the characters, each in its ground's ink, or the field's. */
 	at = first;
 	x = 0;
 	while (at < stop) {
 		compose_read(server, place->size, text + at, &character);
 		focused = range->focused && at >= range->begin && at < range->end;
 		compose_colour(focused ? colors->focus_ink : colors->ink, ink[3], colour);
+		if (range->bare)
+			memcpy(colour, ink, sizeof(colour));
 		glass_draw_text(server, command, place->size, place->x + x, place->baseline, character.bytes, character.width, colour);
 		x += character.width;
 		at += character.length;
 	}
 
-	kwl_accent_done(server, kept);
+	if (!range->bare)
+		kwl_accent_done(server, kept);
 
 	/*
 	 * The input method's cursor, when it is among the characters shown: in
@@ -166,7 +174,9 @@ kwl_compose_text_draw(
 		blocked = 0;
 		if (place->kana)
 			blocked = compose_block(server, command, place, text, range->begin, stop, used, x, ink, &character);
-		if (!blocked && x <= place->room) {
+		if (!blocked && x <= place->room && range->bare) {
+			glass_draw_solid(server, command, (float)(place->x + x), (float)(place->baseline - place->caret_above), COMPOSE_CARET_WIDTH, (float)place->caret_height, 0.0f, ink);
+		} else if (!blocked && x <= place->room) {
 			compose_colour(colors->ink, ink[3], colour);
 			kept = kwl_accent_as_is(server);
 			glass_draw_solid(server, command, (float)(place->x + x), (float)(place->baseline - place->caret_above), COMPOSE_CARET_WIDTH, (float)place->caret_height, 0.0f, colour);

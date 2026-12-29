@@ -40,6 +40,7 @@ static struct terminal_font font;
 static struct terminal_screen screen;
 static struct terminal_window window;
 static uint32_t saved[TEST_WIDTH * TEST_HEIGHT];
+static uint32_t typed[TEST_WIDTH * TEST_HEIGHT];
 static int test_passed;
 static int test_failed;
 static uint32_t blue;
@@ -327,6 +328,21 @@ test_theme(unsigned theme)
 	open_screen("\033[1;40H");
 	composed("x", 1);
 	check(no_blue(), "composed past the right edge: the bar");
+
+	/* A text on no ground: the frame of the same text written, the block after it. */
+	open_screen("abck");
+	window.kana = 1;
+	cpu.whole = 1;
+	draw();
+	memcpy(typed, cpu.pixels, sizeof(typed));
+	open_screen("abc");
+	snprintf(window.preedit, sizeof(window.preedit), "%s", "k");
+	window.preedit_begin = 1;
+	window.preedit_end = -2;
+	window.kana = 1;
+	cpu.whole = 1;
+	draw();
+	check(memcmp(typed, cpu.pixels, sizeof(typed)) == 0, "bare: as the text written");
 
 	/* A segment being converted: no cursor, as in direct input. */
 	open_screen("abc");

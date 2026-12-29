@@ -158,6 +158,7 @@ kl_text_area(
 	size_t caret_line;
 	size_t focus_line;
 	size_t focus_end;
+	uint32_t bar;
 	int width;
 	int top;
 	int y;
@@ -320,8 +321,8 @@ kl_text_area(
 		/* Its text. */
 		(void)kl_text_draw(style->text, style->canvas, rect->x + AREA_SIDE, baseline, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], AREA_TEXT, 0, theme->text);
 
-		/* The part of the text being composed on it. */
-		if (preedit == NULL)
+		/* The part of the text being composed on it (one on no ground is drawn as the text is). */
+		if (preedit == NULL || range.bare)
 			continue;
 		from = area->caret;
 		to = area->caret + preedit_length;
@@ -372,9 +373,12 @@ kl_text_area(
 			    rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 	}
 
-	/* The bar, while it has the keyboard and the input method does not hide it. */
+	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
+	bar = theme->accent;
+	if (preedit != NULL && !range.bare)
+		bar = colors->ink;
 	if (caret_shown && cell == 0)
-		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
+		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, bar);
 	kl_canvas_clip_pop(style->canvas);
 
 	/* With the keyboard it takes an input method's text at its caret (kl_ui_text_wanted). */

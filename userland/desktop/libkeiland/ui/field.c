@@ -173,6 +173,7 @@ kl_field(
 	size_t caret_offset;
 	size_t start;
 	size_t end;
+	uint32_t bar;
 	int caret_x;
 	int caret_shown;
 	int left_x;
@@ -321,9 +322,13 @@ kl_field(
 	else
 		(void)kl_text_draw(style->text, style->canvas, rect->x + FIELD_SIDE - field->scroll, baseline, shown, length, FIELD_TEXT, 0, theme->text);
 
-	/* The text being composed stands on its ground, and the segment being converted on the deeper one, so that it reads as not yet written. */
+	/*
+	 * The text being composed stands on its ground, and the segment being
+	 * converted on the deeper one, so that it reads as not yet written; one
+	 * on no ground (SKK's) reads by its own marks, in the text's colour.
+	 */
 	colors = ka_compose_colors_of(ka_compose_light(theme->text));
-	if (preedit != NULL) {
+	if (preedit != NULL && !range.bare) {
 		keiui_compose_draw(style, shown, length, rect->x + FIELD_SIDE - field->scroll, baseline, rect->y + 7, rect->height - 14,
 		    field->caret, field->caret + preedit_length, colors->ground, colors->ink, FIELD_TEXT);
 		if (range.focused)
@@ -344,8 +349,11 @@ kl_field(
 	}
 
 	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
+	bar = theme->accent;
+	if (preedit != NULL && !range.bare)
+		bar = colors->ink;
 	if (caret_shown && cell == 0)
-		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
+		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, bar);
 	kl_canvas_clip_pop(style->canvas);
 
 	/*

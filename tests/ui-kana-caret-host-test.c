@@ -728,6 +728,32 @@ test_field_composed(void)
 	    "composed: empty, no placeholder");
 	compose("", -1, -1);
 
+	/* A text on no ground: the frame of the same text typed, no ground, in kana and in direct input. */
+	kl_field_set(&field, "abk");
+	draw(1, NULL);
+	draw(1, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_field_set(&field, narrow);
+	draw(1, NULL);
+	compose("k", 1, -2);
+	draw(1, NULL);
+	check(count_colour(0xffb6d2f5U, field_rect.x, field_rect.y, field_rect.x + field_rect.width, field_rect.y + field_rect.height) == 0, "bare: no ground");
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "bare: as the text typed, the block after it");
+	compose("", -1, -1);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	kl_field_set(&field, "abk");
+	draw(1, NULL);
+	draw(1, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_field_set(&field, narrow);
+	draw(1, NULL);
+	compose("k", 1, -2);
+	draw(1, NULL);
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "bare: direct input draws the bar as the text typed");
+	compose("", -1, -1);
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
+
 	/* As the test left the field. */
 	kl_field_set(&field, text);
 	field.caret = strlen("本日は");
@@ -781,6 +807,30 @@ test_area(void)
 	x = area_rect.x + 12 + width_of("あ", strlen("あ")) + width_of("k", 1U);
 	check(block_at(x, top, width, 16), "area: composed, the same block after k");
 	compose("", -1, -1);
+
+	/* A text on no ground: the frame of the same text typed. */
+	kl_text_area_set(&area, "abk");
+	draw(5, NULL);
+	draw(5, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	kl_text_area_set(&area, "ab");
+	draw(5, NULL);
+	compose("k", 1, -2);
+	draw(5, NULL);
+	check(memcmp(direct_pixels, pixels, sizeof(pixels)) == 0, "area: bare as the text typed");
+	compose("", -1, -1);
+	draw(5, NULL);
+	kl_text_area_set(&area, text);
+	area.caret = strlen("本日は\nあ");
+	area.anchor = area.caret;
+	draw(5, NULL);
+
+	/* The frame of direct input before the placeholder's case, kept for the last check. */
+	keiui_text_mode_told(&window, KL_TEXT_MODE_DIRECT);
+	draw(5, NULL);
+	memcpy(direct_pixels, pixels, sizeof(pixels));
+	keiui_text_mode_told(&window, KL_TEXT_MODE_KANA);
+	(void)drain();
 
 	/* Empty, with a placeholder. */
 	kl_text_area_set(&area, "");

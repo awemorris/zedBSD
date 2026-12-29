@@ -33,6 +33,8 @@
 static int test_passed;
 static int test_failed;
 
+static void test_bare_row(void);
+
 static struct te_text font;
 static struct te_app editor;
 static struct te_canvas canvas;
@@ -207,6 +209,41 @@ test_composed(const char *preedit, int cursor, const char *document, size_t at)
 	draw();
 }
 
+/* "ab" with "k" composed on no ground at its end draws its row as "abk" does, with no ground's colour. */
+static void
+test_bare_row(void)
+{
+	static uint32_t typed[WIDTH * HEIGHT];
+	int x;
+	int y;
+	int differ;
+	int grounds;
+
+	open_document("abk", 3U);
+	editor.kana = 1;
+	draw();
+	memcpy(typed, pixels, sizeof(pixels));
+	open_document("ab", 2U);
+	snprintf(editor.preedit, sizeof(editor.preedit), "%s", "k");
+	editor.preedit_begin = 1;
+	editor.preedit_end = -2;
+	editor.kana = 1;
+	draw();
+	differ = 0;
+	grounds = 0;
+	for (y = text_rect.y; y < text_rect.y + editor.row_height; y++) {
+		for (x = text_rect.x; x < text_rect.x + text_rect.width; x++) {
+			if (pixels[y * WIDTH + x] != typed[y * WIDTH + x])
+				differ++;
+			if (pixels[y * WIDTH + x] == 0xffb6d2f5U)
+				grounds++;
+		}
+	}
+
+	check(grounds == 0, "bare: no ground");
+	check(differ == 0, "bare: the row as the text typed, the block after it");
+}
+
 static void
 test_block(void)
 {
@@ -278,6 +315,9 @@ test_block(void)
 	check(block_at(0U, editor.layout.tab + 1U, 1U), "inside the composed text: the next one's cell");
 	test_composed("a\xe3\x81\x82", 1, document, 3U);
 	check(block_at(0U, editor.layout.tab + 1U, 2U), "inside the composed text: two cells of a full-width one");
+
+	/* A text on no ground: its row as that of the same text typed. */
+	test_bare_row();
 
 	/* A segment being converted: no cursor, as in direct input. */
 	open_document(document, 0U);

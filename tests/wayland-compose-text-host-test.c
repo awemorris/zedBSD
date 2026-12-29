@@ -347,6 +347,12 @@ test_cursor_block(void)
 	memset(&test_server, 0, sizeof(test_server));
 	test_kana_on = 1;
 
+	/* A text on no ground: each character in the field's ink, kept colours not asked for, and nothing solid with room after. */
+	test_draw("abcd", 4, -2, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 0U && test_of(0) == 4U && test_nth(0, 0U)->color == 0x1f293dU && test_nth(0, 3U)->kept == 0U, "bare: in the ink on no ground");
+	test_draw("abcd", 1, -2, 1000, test_ink, &drawn);
+	test_check(test_of(1) == 1U && test_nth(1, 0U)->x == 110 && test_nth(1, 0U)->width == 10 && test_nth(0, 4U)->color == 0xffffffU, "bare: the block inside it");
+
 	/* At "d": a block of its width in the ink, the grounds first, and "d" again over it. */
 	test_draw("abcdefgh", 3, 3, 1000, test_ink, &drawn);
 	block = test_nth(1, 1U);
