@@ -5664,8 +5664,13 @@ prelude_window_navigate(
 	saved_navigator = target->navigator;
 	target->navigator = source;
 	target->navigator_sandbox = source->sandbox;
+	/* Records the navigator's transient and sticky activation before judging the navigation. */
 	target->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
-	target->navigator_activated = source->activated || source->navigation_activation;
+	target->navigator_activated = source->navigation_activation;
+
+	/* Falls back to the window's sticky activation (including shared remote activation on top). */
+	if (!target->navigator_activated)
+		target->navigator_activated = bind_window_activated(source);
 	target->navigator_relation = relation;
 	target->navigator_origin = wb_buffer_string(&origin);
 	target->navigator_url = wb_buffer_string(&url);
@@ -5841,8 +5846,13 @@ prelude_navigation_call(
 	saved_origin = window->navigator_origin;
 	saved_url = window->navigator_url;
 	window->navigator_sandbox = source->sandbox;
+	/* Records the navigator's transient and sticky activation before calling the entry. */
 	window->navigator_activation = source->navigation_activation || bind_window_activation_take(source, 0);
-	window->navigator_activated = source->activated || source->navigation_activation;
+	window->navigator_activated = source->navigation_activation;
+
+	/* Falls back to the window's sticky activation (including shared remote activation on top). */
+	if (!window->navigator_activated)
+		window->navigator_activated = bind_window_activated(source);
 	window->navigator_relation = relation;
 	window->navigator_origin = wb_buffer_string(&origin);
 	window->navigator_url = wb_buffer_string(&url);
@@ -6115,7 +6125,11 @@ prelude_navigation_judge(
 		sandbox = window->sandbox;
 		relation = BIND_NAVIGATOR_SELF;
 		activation = window->navigation_activation || bind_window_activation_take(window, 0);
-		activated = window->activated || window->navigation_activation;
+		activated = window->navigation_activation;
+
+		/* Falls back to the window's sticky activation (including shared remote activation on top). */
+		if (!activated)
+			activated = bind_window_activated(window);
 	}
 
 	/* The navigator's top-level window, or a window that is neither it, a descendant of it nor its top-level window. */

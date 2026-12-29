@@ -43,6 +43,7 @@
 
 #include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
+#include "base/os-time.h"
 #include "js/builtin.h"
 #include "net/net.h"
 
@@ -635,11 +636,12 @@ bind_window_set_remote(
 	int framed,
 	int parent_is_top)
 {
-	/* The calls, and what the window's parent and top are. */
+	/* The calls, what the window's parent and top are, and when it started hearing shared activations. */
 	window->host.remote = calls;
 	window->host.remote_context = context;
 	window->remote_framed = framed;
 	window->remote_parent_is_top = parent_is_top;
+	window->activation_since_ns = wb_os_monotonic_ns();
 }
 
 /* Keeps the origins of the documents of other agents that embed the window, nearest first, each ended by LF (the top-level window's is the last). */

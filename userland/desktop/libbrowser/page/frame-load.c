@@ -359,13 +359,12 @@ page_set_frame_calls(
 		if (calls != NULL) {
 			page->window->host.frame_attach = page_frame_attach;
 			page->window->host.frame_detach = page_frame_detach;
-			page->window->host.remote = calls->remote;
+			bind_window_set_remote(page->window, calls->remote, context, 0, 0);
 		} else {
 			page->window->host.frame_attach = NULL;
 			page->window->host.frame_detach = NULL;
-			page->window->host.remote = NULL;
+			bind_window_set_remote(page->window, NULL, NULL, 0, 0);
 		}
-		page->window->host.remote_context = context;
 	}
 }
 
@@ -431,9 +430,18 @@ void
 page_frames_suspend(
 	struct page *page)
 {
+	int activated;
+
 	/* Every iframe of every document of the page. */
 	if (page->frame_calls == NULL || page->window == NULL)
 		return;
+
+	/* Latches sticky activation already earned before another page shares this view's remotes. */
+	activated = bind_window_activated(page->window);
+	if (activated)
+		page->window->activated = 1;
+
+	/* Suspends every iframe thread below the document. */
 	(void)frame_threads_walk(page, page->window, 0);
 }
 
@@ -451,8 +459,17 @@ page_frames_resume(
 	/* Every iframe of every document of the page. */
 	if (page->frame_calls == NULL || page->window == NULL)
 		return 0;
+
+	/* Refreshes the shared activation baseline so activations from other pages do not carry over on resume. */
+	bind_window_set_remote(page->window, page->frame_calls->remote, page->frame_calls_context, 0, 0);
+
+	/* Resumes every iframe thread below the document. */
 	error = frame_threads_walk(page, page->window, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: all child frame threads resumed. */
+	return 0;
 }
 
 /* Ends (resume 0) or gives again (resume 1) the threads of the iframes in a window's document and in theirs; the first refusal is the outcome. */

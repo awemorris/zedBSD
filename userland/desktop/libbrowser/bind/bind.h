@@ -586,6 +586,11 @@ struct bind_remote_source {
 #define BIND_REMOTE_CLOSED	0
 #define BIND_REMOTE_LENGTH	1
 
+/* What a window asks of the view's shared user activation (bind_remote_calls's activation). */
+#define BIND_REMOTE_ACTIVATION_GIVE	0
+#define BIND_REMOTE_ACTIVATION_USE	1
+#define BIND_REMOTE_ACTIVATION_READ	2
+
 /*
  * How a window reaches windows of other agents, the embedder's: a frame
  * of an iframe of its document (BIND_REMOTE_CHILD, by the frame's number,
@@ -648,6 +653,12 @@ struct bind_remote_calls {
 	uint64_t (*self)(void *context, int which);
 	struct bind_window *(*local)(void *context, uint64_t number);
 	int (*history)(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
+	/*
+	 * The user's activation the agents of a view share.  GIVE: the window's user acted at now, which its top-level window
+	 * hears.  USE: a window of the view used an activation up at now.  READ: *given is when a frame of another agent last
+	 * gave one, *used when any window of the view last used one up (0: never).  NULL: none.
+	 */
+	void (*activation)(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
 };
 
 /* What an element asks of a pointer's capture (bind_host.pointer_capture). */
