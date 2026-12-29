@@ -65,6 +65,48 @@ struct strato_vorbis {
 };
 
 /*
+ * Fast 8-bit direct lookup entry for short Huffman codewords (lengths 1..8).
+ */
+struct strato_vorbis_cb_fast {
+	uint32_t entry;
+	uint8_t len;
+};
+
+/*
+ * Sorted entry for Huffman codewords longer than 8 bits (lengths 9..32).
+ *
+ * key holds the MSB-first codeword left-aligned in 32 bits so binary search
+ * matches bit-reversed lookahead prefixes in ascending order.
+ */
+struct strato_vorbis_cb_entry {
+	uint32_t key;
+	uint32_t entry;
+	uint8_t len;
+};
+
+/*
+ * Decoded Vorbis I codebook holding Huffman tables and VQ lookup parameters.
+ *
+ * Lookup type 1 computes vector elements on demand from multiplicands instead
+ * of pre-expanding an entries * dimensions table.
+ */
+struct strato_vorbis_codebook {
+	uint32_t dimensions;
+	uint32_t entries;
+	unsigned lookup_type;
+	unsigned sequence_p;
+	unsigned single_entry;
+	uint32_t single_index;
+	size_t lookup_values;
+	size_t sorted_count;
+	float min_value;
+	float delta_value;
+	struct strato_vorbis_cb_fast *fast;
+	struct strato_vorbis_cb_entry *sorted;
+	uint16_t *multiplicands;
+};
+
+/*
  * Allocates zeroed memory for count elements of size bytes within the 8 MiB limit.
  *
  * Returns NULL on overflow, limit exceeded, or allocator failure.
@@ -74,5 +116,47 @@ strato_vorbis_alloc(
 	struct strato_vorbis *v,
 	size_t count,
 	size_t size);
+
+/*
+ * Reads and validates one Vorbis I codebook from bit reader b.
+ *
+ * Returns 0 on success or -1 on malformed input or allocation failure.
+ */
+int
+strato_codebook_read(
+	struct strato_vorbis *v,
+	struct strato_vorbis_bits *b,
+	struct strato_vorbis_codebook *cb);
+
+/*
+ * Releases all heap tables owned by a codebook and clears its fields.
+ */
+void
+strato_codebook_cleanup(
+	struct strato_vorbis_codebook *cb);
+
+/*
+ * Decodes the next Huffman symbol from bit reader b.
+ *
+ * Returns the non-negative entry index on success or -1 on bitstream overrun
+ * or invalid codebook state.
+ */
+long
+strato_codebook_scalar(
+	const struct strato_vorbis_codebook *cb,
+	struct strato_vorbis_bits *b);
+
+/*
+ * Decodes one VQ entry from bit reader b and stores or adds its vector to out.
+ *
+ * When add is non-zero, each decoded scalar is added to out[i]; otherwise it
+ * overwrites out[i].  Returns 0 on success or -1 on error.
+ */
+int
+strato_codebook_vector(
+	const struct strato_vorbis_codebook *cb,
+	struct strato_vorbis_bits *b,
+	float *out,
+	int add);
 
 #endif
