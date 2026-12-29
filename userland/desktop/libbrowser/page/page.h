@@ -1087,6 +1087,21 @@ struct page_bubble {
 	long line_count;
 };
 
+/* The program's file chooser: ask hands it a request, writing its number into *id before the program hears of it; cancel says that one is over. */
+struct page_file_calls {
+	int (*ask)(void *context, struct browser_file_request *request, uint64_t *id);
+	void (*cancel)(void *context, uint64_t id);
+};
+
+/* The request for files of a page: the input that asked (rooted; NULL: none), its number, and whether the answer came. */
+struct page_files {
+	const struct page_file_calls *calls;
+	void *context;
+	struct dom_element *element;
+	uint64_t id;
+	int answered;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1558,6 +1573,8 @@ struct page {
 	void *console_context;
 	const struct bind_authenticator_calls *authenticator;
 	void *authenticator_context;
+	/* The program's file chooser and the request out (page/file.c). */
+	struct page_files files;
 	/* The program's clipboard (NULL: the page has none), with its context. */
 	const struct page_clipboard_host *clipboard;
 	void *clipboard_context;
@@ -2981,6 +2998,15 @@ int page_set_window_name(struct page *page, const char *name);
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
 extern const struct bind_authenticator_calls page_authenticator_calls;
+/* The files a page asks the program for, for an <input type=file> (file.c); page_media_type_at is link.c's table. */
+void page_set_file_chooser(struct page *page, const struct page_file_calls *calls, void *context);
+int page_file_open(struct page *page, struct dom_element *element);
+int page_file_answer(struct page *page, uint64_t id, const char *const *paths, size_t count);
+int page_files_ready(const struct page *page);
+int page_files_process(struct page *page);
+void page_files_abandon(struct page *page);
+const char *page_file_type(const char *name);
+int page_media_type_at(size_t index, const char **extension, const char **type);
 
 /* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */
 #define PAGE_CLIPBOARD_WANTS_NOTHING	0

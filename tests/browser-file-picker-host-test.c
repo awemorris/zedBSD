@@ -142,8 +142,8 @@ console_line(
 		return;
 	}
 
-	/* A warning is kept with those before it. */
-	if (level != 1)
+	/* A warning (any level above the log's) is kept with those before it. */
+	if (level == 0)
 		return;
 	used = strlen(warnings);
 	if (used + length + 2 > sizeof(warnings))
