@@ -22,6 +22,13 @@
 #include <uapi/gpu-fence.h>
 #include <uapi/gpu-job.h>
 
+/* Ensures WSI monotonic condition variables are initialized once per process. */
+static pthread_once_t instance_wsi_once = PTHREAD_ONCE_INIT;
+
+/* Records the first error returned while initializing WSI condition variables. */
+static int instance_wsi_error;
+
+static void instance_wsi_prepare(void);
 static VkResult instance_extensions(const VkInstanceCreateInfo *info, uint64_t *enabled);
 static VkResult instance_add_context(struct VkInstance_T *instance, const VkInstanceCreateInfo *info, const char *path);
 static VkResult instance_create_remote(struct vulkan_instance_context *link, const VkInstanceCreateInfo *info);
@@ -65,6 +72,7 @@ vkCreateInstance(
 	uint32_t version;
 	VkResult status;
 	VkBool32 selected;
+	int once_status;
 	int mutex_status;
 	int saved_errno;
 	int directory_status;
@@ -91,6 +99,27 @@ vkCreateInstance(
 	status = instance_extensions(pCreateInfo, &enabled);
 	if (status != VK_SUCCESS)
 		return status;
+
+	/* Initializes WSI monotonic condition variables once before any instance can exist. */
+	once_status = pthread_once(&instance_wsi_once, instance_wsi_prepare);
+	if (once_status != 0) {
+		/* Preserves memory-exhaustion classification when pthread_once reports ENOMEM. */
+		if (once_status == ENOMEM)
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+		/* Any other pthread_once error prevents initializing the library. */
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+
+	/* Reports a failure recorded during one-time WSI condition-variable initialization. */
+	if (instance_wsi_error != 0) {
+		/* Preserves memory-exhaustion classification when preparation ran out of memory. */
+		if (instance_wsi_error == ENOMEM)
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+		/* Any other preparation failure prevents initializing the library. */
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
 
 	/* Gives the instance its own callback policy and independently owned children. */
 	status = vulkan_object_alloc(sizeof(*instance), __alignof__(struct VkInstance_T), VULKAN_OBJECT_INSTANCE, NULL, NULL, pAllocator, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE, &object);
@@ -2463,4 +2492,30 @@ gpu_node_name(
 
 	/* Succeeded: the path names one ordinary dynamically registered GPU instance. */
 	return VK_TRUE;
+}
+
+/* Initializes WSI monotonic condition variables once for the process. */
+static void
+instance_wsi_prepare(
+	void)
+{
+	int error;
+
+	/* Binds the direct-display overlay condition variable to the monotonic clock. */
+	error = vulkan_wsi_display_prepare();
+	if (error != 0) {
+		instance_wsi_error = error;
+		return;
+	}
+
+	/* Binds the swapchain condition variable to the monotonic clock. */
+	error = vulkan_wsi_swapchain_prepare();
+	if (error != 0) {
+		instance_wsi_error = error;
+		return;
+	}
+
+	/* Succeeded: both WSI condition variables use the monotonic clock. */
+	instance_wsi_error = 0;
+	return;
 }
