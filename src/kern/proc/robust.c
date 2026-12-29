@@ -19,6 +19,10 @@
 
 #include "kern/robust.h"
 #include "kern/robust-logic.h"
+#include "kern/atomic.h"
+#include "kern/clock.h"
+#include "kern/klog.h"
+#include "kern/sched.h"
 #include "kern/process.h"
 #include "kern/thread.h"
 #include "kern/uaccess.h"
@@ -30,14 +34,24 @@
 #include <uapi/thread.h>
 #include <stdint.h>
 
+/* The least seconds between two lines about walks that ran short of memory. */
+#define ROBUST_SHORT_LOG_SECONDS	60U
+
 /*
  * What the accesses of one walk need to know: the process whose address
- * space the list lives in.  It exists for the length of one walk, on the
- * walking thread's stack.
+ * space the list lives in, and whether an access ran short of memory.  It
+ * exists for the length of one walk, on the walking thread's stack.
  */
 struct robust_context {
 	struct process *process;
+	int short_memory;
 };
+
+/*
+ * The second of the last line about a walk that ran short, plus one, so that
+ * 0 stands for none.
+ */
+static atomic_uint_t robust_short_logged;
 
 /* Forward declarations. */
 static int robust_read_head(void *context, uint64_t address, struct kern_robust_head *head);
@@ -45,6 +59,8 @@ static int robust_read_link(void *context, uint64_t address, uint64_t *next);
 static int robust_read_word(void *context, uint64_t address, uint32_t *word);
 static int robust_write_word(void *context, uint64_t address, uint32_t word);
 static void robust_wake(void *context, uint64_t address, unsigned wake_all);
+static void robust_note_error(void *context, int error);
+static void robust_report_short(const struct process *process);
 
 /*
  * The accesses of a walk in the calling thread's address space.
@@ -97,10 +113,22 @@ robust_release_current(
 	if (process == &process0)
 		return;
 
-	/* Walks the list, which lives in the thread's own address space. */
+	/*
+	 * Walks the list, which lives in the thread's own address space.  The
+	 * thread is marked as ending for the walk: what it marks lets others
+	 * go on, so its copies may wait for memory past a kill, for a bounded
+	 * time, and take frames below the floor of the faults.
+	 */
 	context.process = process;
+	context.short_memory = 0;
+	thread->vm_exit_deadline = UINT64_MAX;
 	(void)robust_logic_walk(&robust_ops, &context,
 	    (uint64_t)thread->robust_head, (uint32_t)thread->tid);
+	thread->vm_exit_deadline = 0;
+
+	/* Says so when the walk could not reach all of the list. */
+	if (context.short_memory)
+		robust_report_short(process);
 
 	/* Forgets the list, so that a second call finds nothing to do. */
 	thread->robust_head = 0;
@@ -115,17 +143,16 @@ robust_read_head(
 {
 	int error;
 
-	/* The walk needs no context here: the access is in the current address space. */
-	(void)context;
-
 	/* A head beyond the address range of this kernel cannot be read. */
 	if (address > (uint64_t)UINTPTR_MAX)
 		return EFAULT;
 
 	/* Copies the head out of the thread's address space. */
 	error = copyin((uintptr_t)address, head, sizeof(*head));
-	if (error != 0)
+	if (error != 0) {
+		robust_note_error(context, error);
 		return error;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -141,9 +168,6 @@ robust_read_link(
 	uintptr_t pointer;
 	int error;
 
-	/* The walk needs no context here: the access is in the current address space. */
-	(void)context;
-
 	/* A link beyond the address range of this kernel cannot be read. */
 	if (address > (uint64_t)UINTPTR_MAX)
 		return EFAULT;
@@ -154,8 +178,10 @@ robust_read_link(
 	 */
 	pointer = 0;
 	error = copyin((uintptr_t)address, &pointer, sizeof(pointer));
-	if (error != 0)
+	if (error != 0) {
+		robust_note_error(context, error);
 		return error;
+	}
 
 	/* Reports the pointer to the next link. */
 	*next = (uint64_t)pointer;
@@ -173,17 +199,16 @@ robust_read_word(
 {
 	int error;
 
-	/* The walk needs no context here: the access is in the current address space. */
-	(void)context;
-
 	/* A word beyond the address range of this kernel cannot be read. */
 	if (address > (uint64_t)UINTPTR_MAX)
 		return EFAULT;
 
 	/* Copies the word out of the thread's address space. */
 	error = copyin((uintptr_t)address, word, sizeof(*word));
-	if (error != 0)
+	if (error != 0) {
+		robust_note_error(context, error);
 		return error;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -198,17 +223,16 @@ robust_write_word(
 {
 	int error;
 
-	/* The walk needs no context here: the access is in the current address space. */
-	(void)context;
-
 	/* A word beyond the address range of this kernel cannot be written. */
 	if (address > (uint64_t)UINTPTR_MAX)
 		return EFAULT;
 
 	/* Copies the word into the thread's address space. */
 	error = copyout(&word, (uintptr_t)address, sizeof(word));
-	if (error != 0)
+	if (error != 0) {
+		robust_note_error(context, error);
 		return error;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -259,4 +283,53 @@ robust_wake(
 	(void)usync_wake((uintptr_t)address, (uintptr_t)shared_object,
 	    key_offset, count);
 	vm_object_put(shared_object);
+}
+
+/* Remembers that an access of the walk ran short of memory. */
+static void
+robust_note_error(
+	void *context,
+	int error)
+{
+	struct robust_context *walk;
+
+	/* Takes the walk from the context it was given. */
+	walk = context;
+
+	/* Only a lack of memory is worth telling: anything else is the list's fault. */
+	if (error == ENOMEM)
+		walk->short_memory = 1;
+}
+
+/*
+ * Says that a walk ran short of memory, at most once every
+ * ROBUST_SHORT_LOG_SECONDS in the whole kernel.
+ */
+static void
+robust_report_short(
+	const struct process *process)
+{
+	uint64_t milliseconds;
+	uint64_t ticks;
+	unsigned now;
+	unsigned last;
+	int taken;
+
+	/* Reads the clock in seconds, plus one so that it is never 0. */
+	ticks = sched_ticks();
+	milliseconds = kern_ticks_to_ms(ticks);
+	now = (unsigned)(milliseconds / 1000U) + 1U;
+
+	/* Keeps quiet within the interval of the last line. */
+	last = atomic_raw_load_relaxed(&robust_short_logged.value);
+	if (last != 0 && now - last < ROBUST_SHORT_LOG_SECONDS)
+		return;
+
+	/* Claims the line; a thread that loses the race leaves it to the winner. */
+	taken = atomic_compare_exchange(&robust_short_logged, &last, now);
+	if (!taken)
+		return;
+
+	kern_logf("kern: pid %ld (%s): memory ran short, robust mutexes may stay locked\n",
+	    (long)process->pid, process->command);
 }

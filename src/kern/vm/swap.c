@@ -1002,6 +1002,45 @@ swap_system_backend(
 }
 
 /*
+ * Reports whether a page can be written to swap now: the system backend is
+ * enabled, is not shutting down and has an active source with a free slot.
+ * The free count of the backend also holds slots of sources being removed,
+ * so the sources are looked at.
+ */
+int
+swap_can_store(
+	void)
+{
+	struct swap_backend *backend;
+	struct swap_backend_source *source;
+	unsigned source_id;
+	unsigned long irq;
+	int found;
+
+	found = 0;
+
+	/* Looks for a source an allocation could take a slot from. */
+	irq = spin_lock_irqsave(&swap_lock);
+
+	backend = system_backend;
+	if (backend != NULL && backend->enabled && !backend->shutting_down) {
+		for (source_id = 0; source_id < SWAP_SOURCE_COUNT; source_id++) {
+			source = &backend->source[source_id];
+			if (source->state == SWAP_SOURCE_STATE_ACTIVE &&
+			    source->free_slots != 0) {
+				found = 1;
+				break;
+			}
+		}
+	}
+
+	spin_unlock_irqrestore(&swap_lock, irq);
+
+	/* Reports what an allocation would find. */
+	return found;
+}
+
+/*
  * Reports the total and free slot counts of a backend.
  */
 int

@@ -67,7 +67,6 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * at the record: the mount's next sync still reports the failure.
  */
 #define VM_OBJECT_SYNC_NO_BARRIER	0x10000000
-#define VM_OBJECT_SYNC_TRY		0x20000000
 #define VM_OBJECT_SYNC_RECORDED		0x40000000
 
 /* How many pages a pass passes over under one hold of the object lock. */
@@ -234,6 +233,27 @@ vm_object_sync_inode(
 }
 
 /*
+ * Writes back an inode's object for a caller nobody waits on, as the reaper
+ * of retired objects: a lack of memory is not recorded.
+ */
+int
+vm_object_sync_inode_background(
+	struct inode *inode)
+{
+	int error;
+
+	/* Writes everything back and makes it durable. */
+	error = sync_inode_flags(inode, NULL, 0, MS_SYNC | VM_OBJECT_SYNC_BACKGROUND);
+
+	/* Reports why the writeback failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Writes back the dirty pages of a range of an inode's object, without the
  * file's durability barrier: for a journal that has the data on the disk
  * before it seals the commit that makes new blocks reachable, and makes
@@ -284,8 +304,8 @@ vm_object_write_inode_range(
 	if (object == NULL)
 		return 0;
 
-	/* Writes the range back, without the barrier. */
-	flags = MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER;
+	/* Writes the range back, without the barrier; the journal that asks reads no failure. */
+	flags = MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_BACKGROUND;
 	if (try_lock)
 		flags |= VM_OBJECT_SYNC_TRY;
 	error = vm_object_sync_range_buffer(object, offset, size, flags, 0, 0, 0, NULL, 0);
@@ -327,9 +347,10 @@ vm_object_sync_inode_buffer(
 
 /*
  * Drains one inode with the sync flags given (MS_SYNC, and
- * VM_OBJECT_SYNC_NO_BARRIER or VM_OBJECT_SYNC_TRY).  With
- * VM_OBJECT_SYNC_TRY an inode whose I/O lock or object is busy is left as
- * it is and EBUSY reported, without recording a write-back error.
+ * VM_OBJECT_SYNC_NO_BARRIER, VM_OBJECT_SYNC_TRY or
+ * VM_OBJECT_SYNC_BACKGROUND).  With VM_OBJECT_SYNC_TRY an inode whose I/O
+ * lock or object is busy is left as it is and EBUSY reported, without
+ * recording a write-back error.
  */
 static int
 sync_inode_flags(
@@ -342,6 +363,7 @@ sync_inode_flags(
 	bool enabled;
 	int error;
 	uint64_t sequence;
+	int unrecorded;
 
 retry_lookup:
 	/* Holds the object as an operation, waiting out teardown and resize. */
@@ -410,8 +432,18 @@ retry_lookup:
 		return EBUSY;
 	}
 
-	/* Settles the idle object, then ends this sync's operation and reference. */
-	vm_object_sync_inode_end(object, error);
+	/*
+	 * Settles the idle object, then ends this sync's operation and
+	 * reference.  A lack of memory in a write-back nobody waits for keeps
+	 * the object for another pass without a record.
+	 */
+	unrecorded = 0;
+	if ((flags & VM_OBJECT_SYNC_BACKGROUND) != 0 && error == ENOMEM)
+		unrecorded = 1;
+	if (unrecorded)
+		vm_object_sync_inode_end_unrecorded(object, error);
+	else
+		vm_object_sync_inode_end(object, error);
 
 	/* Reports why the writeback failed. */
 	if (error != 0)
@@ -894,12 +926,14 @@ vm_object_writeback_mount(
 	/* Writes the files nobody is using now. */
 	busy = 0;
 	error = sync_mount_pass(mount, scratch, capacity,
-	    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY, &busy);
+	    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY |
+	    VM_OBJECT_SYNC_BACKGROUND, &busy);
 
 	/* Comes back for the files that were busy, waiting for them this time. */
 	if (busy != 0) {
 		second = sync_mount_pass(mount, scratch, capacity,
-		    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER, NULL);
+		    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER |
+		    VM_OBJECT_SYNC_BACKGROUND, NULL);
 		if (error == 0)
 			error = second;
 	}
@@ -1661,6 +1695,8 @@ vm_object_sync_range_buffer(
 	int barrier;
 	int try_lock;
 	int recorded;
+	int unrecorded;
+	int background;
 	int given_up;
 	int durable;
 	int lean;
@@ -1703,7 +1739,9 @@ vm_object_sync_range_buffer(
 	barrier = (flags & VM_OBJECT_SYNC_NO_BARRIER) == 0;
 	try_lock = (flags & VM_OBJECT_SYNC_TRY) != 0;
 	recorded = (flags & VM_OBJECT_SYNC_RECORDED) != 0;
-	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY | VM_OBJECT_SYNC_RECORDED);
+	background = (flags & VM_OBJECT_SYNC_BACKGROUND) != 0;
+	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY | VM_OBJECT_SYNC_RECORDED |
+	    VM_OBJECT_SYNC_BACKGROUND);
 
 	/* Rejects a call that names no object to sync. */
 	if (object == NULL)
@@ -2162,7 +2200,15 @@ vm_object_sync_range_buffer(
 	/* Releases the pages, orphaning or retiring the ones a caller asked for. */
 	irq = spin_lock_irqsave(&object->lock);
 
-	if (first_error != 0)
+	/*
+	 * Records the failure, except a lack of memory in a write-back nobody
+	 * waits for.  Such a failure leaves every page it did not write, or
+	 * could not make durable, dirty, to be written and waited for again.
+	 */
+	unrecorded = 0;
+	if (background && first_error == ENOMEM)
+		unrecorded = 1;
+	if (first_error != 0 && !unrecorded)
 		vm_object_record_writeback_error_locked(object, first_error);
 
 	/* A barrier that went well covers what had gone clean before it. */

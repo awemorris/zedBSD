@@ -305,6 +305,31 @@ struct thread {
 	unsigned vm_pin_spare;
 	struct vm_phys_shortage vm_last_shortage;
 
+	/*
+	 * Nonzero while the thread runs one attempt of a page fault: it may
+	 * hold a BUSY mapping and a region then, so a wait for memory inside it
+	 * (a file read of the fault, say) reports ENOMEM instead of sleeping.
+	 * A nested attempt puts back the value it found.  Only the thread
+	 * itself reads and writes it.
+	 */
+	unsigned vm_fault_active;
+
+	/*
+	 * Nonzero while the thread is marked as ending, walking what it holds:
+	 * UINT64_MAX before it has waited for memory, after that the tick its
+	 * waits end at.  Only the thread itself reads and writes it.
+	 */
+	uint64_t vm_exit_deadline;
+
+	/*
+	 * The ticks the waits for memory of the thread's system call have
+	 * slept, all of them together.  A system call starts at 0, and so do
+	 * the copy of a signal frame to or from user memory, each try of it
+	 * again, and a call made again after a handler ran.  Only the thread
+	 * itself reads and writes it.
+	 */
+	uint64_t vm_shortage_slept;
+
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*
 	 * What the desktop thread balancer remembers of the thread between its

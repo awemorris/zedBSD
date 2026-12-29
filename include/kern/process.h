@@ -197,6 +197,12 @@ struct process {
 	uint64_t itimer_interval[3];
 	volatile unsigned itimer_sequence[3];
 	uint64_t itimer_real_armed;	/* clock_ticks() when ITIMER_REAL was last set */
+
+	/*
+	 * The tick the ending threads of the process wait for memory until,
+	 * 0 before any has.  Guarded by lock.
+	 */
+	uint64_t robust_deadline;
 	int exit_status;
 	int wait_status;
 	unsigned wait_stopped;

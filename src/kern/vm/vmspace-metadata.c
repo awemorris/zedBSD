@@ -400,9 +400,9 @@ alloc_vm_metadata_page(
 	 * Never enter reclaim recursively while the caller owns the
 	 * cross-VM metadata lock.  This also covers vmspace_fork(), whose
 	 * metadata allocation intentionally remains a nonblocking ENOMEM
-	 * path while its source VM is locked.  vm_reclaim_one() itself does
-	 * not allocate mapping metadata, so reclaiming cannot recurse through
-	 * this helper.
+	 * path while its source VM is locked.  Reclaiming itself does not
+	 * allocate mapping metadata, so it cannot recurse through this
+	 * helper.
 	 */
 	error = alloc_vm_page(memory);
 	if (error == HAL_OK)
@@ -413,7 +413,7 @@ alloc_vm_metadata_page(
 	if (owned)
 		return error;
 
-	/* Reclaims until a frame is free, as a page fault does. */
+	/* Reclaims for a frame as a page fault does, without sleeping. */
 	error = vm_reclaim_frame(memory, NULL);
 	if (error != 0)
 		return error;

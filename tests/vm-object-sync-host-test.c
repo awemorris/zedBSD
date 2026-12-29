@@ -50,6 +50,11 @@
  *     unwritten;
  *   - an msync() waits for a barrier over the bytes another pass wrote
  *     without one, and no other sync waits for more barriers for it;
+ *   - a write-back nobody waits for (the background writer, the reaper,
+ *     reclaim, a journal's ordered data) that runs short of memory records
+ *     nothing against the file or its mount and keeps the pages to be written
+ *     and waited for again; any other failure is recorded, whichever of the
+ *     two came first;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
  *     it writes the page and leaves it cached and clean, as an exec's text
  *     stays pinned while the program runs, but waits for any other holder.
@@ -410,8 +415,9 @@ vm_object_has_dirty_pages_locked(
 	return owner->dirty_pages != NULL;
 }
 
-/* The syncs of the inode that came to their end. */
+/* The syncs of the inode that came to their end, and those that recorded nothing. */
 static unsigned settles;
+static unsigned unrecorded_settles;
 
 /* Ends a sync of the inode, as far as this file looks at it. */
 void
@@ -421,6 +427,18 @@ vm_object_sync_inode_end(
 {
 	(void)error;
 	settles++;
+	vm_object_operation_end(owner);
+	CHECK(!refcount_put(&owner->refs));
+}
+
+/* Ends a sync of the inode whose failure nobody is told of. */
+void
+vm_object_sync_inode_end_unrecorded(
+	struct vm_object *owner,
+	int error)
+{
+	CHECK(error == ENOMEM);
+	unrecorded_settles++;
 	vm_object_operation_end(owner);
 	CHECK(!refcount_put(&owner->refs));
 }
@@ -556,9 +574,56 @@ int vm_object_get_shared_internal(struct file *file, struct vm_object **result, 
 void vm_object_page_index_insert(struct vm_object *owner, struct vm_object_page *page) { (void)owner; (void)page; unexpected(__func__); }
 void vm_object_release_page_storage(struct vm_object_page *page) { (void)page; unexpected(__func__); }
 int vm_object_wait_registry_transition(struct vm_object *owner, uint64_t sequence) { (void)owner; (void)sequence; unexpected(__func__); return 0; }
-int vm_object_cache_read_missing(struct vm_object *owner, off_t offset, void *buffer, size_t length, ssize_t *result, int *handled, int *stop) { (void)owner; (void)offset; (void)buffer; (void)length; (void)result; (void)handled; (void)stop; unexpected(__func__); return 0; }
-int vm_object_fault(struct vm_object *owner, off_t offset, int store, struct vm_object_page **result) { (void)owner; (void)offset; (void)store; (void)result; unexpected(__func__); return 0; }
-size_t vm_object_prefetch_consume(struct vm_object_page *page, size_t start, size_t length) { (void)page; (void)start; (void)length; unexpected(__func__); return 0; }
+int vm_object_cache_read_missing(struct vm_object *owner, off_t offset, void *buffer, size_t length, ssize_t *result, int *handled, int *stop) { (void)owner; (void)offset; (void)buffer; (void)length; *result = 0; *handled = 0; *stop = 0; return 0; }
+
+/* How often a fault of a page reports a shortage, and what the wait for memory then answers. */
+static unsigned fault_short[TEST_PAGES];
+static int wait_answer;
+
+/* The waits for memory made, and how many started afresh. */
+static unsigned read_waits;
+static unsigned read_waits_fresh;
+
+/* Holds the page for a reader, unless the page is short of memory for now. */
+int
+vm_object_fault(
+	struct vm_object *owner,
+	off_t offset,
+	int store,
+	struct vm_object_page **result)
+{
+	unsigned index;
+
+	CHECK(owner == &object);
+	CHECK(!store);
+	index = (unsigned)(offset / PAGE_SIZE);
+	CHECK(index < TEST_PAGES);
+	if (fault_short[index] != 0) {
+		fault_short[index]--;
+		return ENOMEM;
+	}
+	pages[index].hold_count++;
+	*result = &pages[index];
+	return 0;
+}
+
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	CHECK(site == VM_STALL_OBJECT_FRAME);
+	CHECK(flags == 0);
+	CHECK(locks_held == 0);
+	read_waits++;
+	if (*started == 0) {
+		read_waits_fresh++;
+		*started = now;
+	}
+	return wait_answer;
+}
+size_t vm_object_prefetch_consume(struct vm_object_page *page, size_t start, size_t length) { (void)page; (void)start; (void)length; return 0; }
 
 /* A sync that is about to sleep reads the sequence first. */
 uint64_t
@@ -619,6 +684,7 @@ lay_out(
 	during_sleep = NULL;
 	sleeps = 0;
 	settles = 0;
+	unrecorded_settles = 0;
 
 	/* The object, published and unmapped. */
 	kern_memset(&object, 0, sizeof(object));
@@ -2263,6 +2329,266 @@ test_part_ends(
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 }
 
+/* Reads three pages through the object with shortages on some of them. */
+static int
+read_three(
+	unsigned short_second,
+	unsigned short_third,
+	int answer,
+	ssize_t *count)
+{
+	static char out[3 * PAGE_SIZE];
+	unsigned index;
+	int error;
+
+	setup(0);
+	kern_memset(out, 0, sizeof(out));
+	for (index = 0; index < 3; index++)
+		kern_memset(memory + index * PAGE_SIZE, 'a' + (int)index, PAGE_SIZE);
+	kern_memset(fault_short, 0, sizeof(fault_short));
+	fault_short[1] = short_second;
+	fault_short[2] = short_third;
+	wait_answer = answer;
+	read_waits = 0;
+	read_waits_fresh = 0;
+	*count = -1;
+	error = vm_object_read_coherent(&inode, 0, out, sizeof(out), count);
+	if (*count == (ssize_t)sizeof(out)) {
+		CHECK(out[0] == 'a');
+		CHECK(out[PAGE_SIZE] == 'b');
+		CHECK(out[2 * PAGE_SIZE] == 'c');
+	}
+	CHECK(locks_held == 0);
+	CHECK(object.active_operations == 0);
+	return error;
+}
+
+/*
+ * A read of a file that runs short of memory waits for it, also with bytes
+ * already copied, and times the wait afresh for every page that went on.
+ */
+static void
+test_read_waits(void)
+{
+	ssize_t count;
+
+	/* A page short twice after the first one was copied is waited for. */
+	CHECK(read_three(2, 0, 0, &count) == 0);
+	CHECK(count == 3 * PAGE_SIZE);
+	CHECK(read_waits == 2);
+	CHECK(read_waits_fresh == 1);
+
+	/* A later shortage times its own wait. */
+	CHECK(read_three(1, 1, 0, &count) == 0);
+	CHECK(count == 3 * PAGE_SIZE);
+	CHECK(read_waits == 2);
+	CHECK(read_waits_fresh == 2);
+
+	/* A wait that gives up leaves a short read of what was copied. */
+	CHECK(read_three(1, 0, ENOMEM, &count) == 0);
+	CHECK(count == PAGE_SIZE);
+	CHECK(read_waits == 1);
+}
+
+/* The write-backs that nobody waits for. */
+enum background {
+	BACKGROUND_WRITER,
+	BACKGROUND_REAPER,
+	BACKGROUND_RECLAIM,
+	BACKGROUND_JOURNAL
+};
+
+/* Runs one of them over the object; reclaim takes the first page alone. */
+static int
+run_background(
+	enum background kind)
+{
+	switch (kind) {
+	case BACKGROUND_WRITER:
+		return write_behind();
+	case BACKGROUND_REAPER:
+		return vm_object_sync_inode_background(&inode);
+	case BACKGROUND_RECLAIM:
+		return vm_object_sync_range_internal(&object, 0, PAGE_SIZE,
+		    MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY |
+		    VM_OBJECT_SYNC_BACKGROUND, 0, 0, 0);
+	default:
+		return vm_object_write_inode_range(&inode, 0,
+		    (size_t)TEST_PAGES * PAGE_SIZE, 0);
+	}
+}
+
+/* A lack of memory in the background records nothing, and any other failure stays. */
+static void
+test_background_short(
+	enum background kind)
+{
+	unsigned recorded;
+
+	/* Short of memory, then written: no sync has anything to report. */
+	setup(0);
+	write_error = ENOMEM;
+	CHECK(run_background(kind) == ENOMEM);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
+	CHECK(object.writeback_error == 0);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	write_error = 0;
+	CHECK(run_background(kind) == 0);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	CHECK(vm_object_sync_inode(&inode) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
+
+	/* A failure of the volume is recorded, and a lack of memory after it does not take its place. */
+	setup(0);
+	write_error = EIO;
+	CHECK(run_background(kind) == EIO);
+	CHECK(file_failures != 0);
+	CHECK(mount_failures != 0);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+	recorded = file_failures;
+	write_error = ENOMEM;
+	CHECK(run_background(kind) == ENOMEM);
+	CHECK(file_failures == recorded);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+
+	/* Nor does a lack of memory before it hide one. */
+	setup(0);
+	write_error = ENOMEM;
+	CHECK(run_background(kind) == ENOMEM);
+	write_error = EIO;
+	CHECK(run_background(kind) == EIO);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+}
+
+/* The reaper's sync that ran short keeps the object without a record; another failure is settled as before. */
+static void
+test_background_settle(void)
+{
+	setup(0);
+	write_error = ENOMEM;
+	CHECK(run_background(BACKGROUND_REAPER) == ENOMEM);
+	CHECK(unrecorded_settles == 1);
+	CHECK(settles == 0);
+	write_error = EIO;
+	CHECK(run_background(BACKGROUND_REAPER) == EIO);
+	CHECK(unrecorded_settles == 1);
+	CHECK(settles == 1);
+
+	/* A sync somebody waits for settles with the record, a lack of memory or not. */
+	write_error = ENOMEM;
+	CHECK(vm_object_sync_inode(&inode) == ENOMEM);
+	CHECK(unrecorded_settles == 1);
+	CHECK(settles == 2);
+}
+
+/* A batch that fails for its own bytes and one short of memory in one pass: the failure of the bytes stays. */
+static void
+test_background_both(void)
+{
+	setup(0);
+	page_error[0] = EIO;
+	page_error[BATCH_PAGES] = ENOMEM;
+	CHECK(write_behind() == EIO);
+	CHECK(file_failures != 0);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+}
+
+/*
+ * A barrier that runs short of memory in the background records nothing: the
+ * pages stay dirty, so that the next sync writes them and waits again.
+ */
+static void
+test_background_barrier(
+	enum background kind)
+{
+	setup(0);
+	barrier_error = ENOMEM;
+	CHECK(run_background(kind) == ENOMEM);
+	CHECK(barriers == 1);
+	CHECK(file_failures == 0);
+	CHECK(mount_failures == 0);
+	CHECK(object.writeback_error == 0);
+	CHECK((pages[0].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+	barrier_error = 0;
+	CHECK(vm_object_sync_inode(&inode) == 0);
+	CHECK(barriers == 2);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[0] == 2);
+
+	/* A barrier the volume failed is recorded. */
+	setup(0);
+	barrier_error = EIO;
+	CHECK(run_background(kind) == EIO);
+	CHECK(file_failures != 0);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+}
+
+/* With nothing left to write, an older failure keeps the barrier to be waited for again. */
+static void
+test_background_barrier_again(void)
+{
+	unsigned index;
+
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.writeback_error = EIO;
+	barrier_error = ENOMEM;
+	CHECK(run_background(BACKGROUND_REAPER) == ENOMEM);
+	CHECK(object.writeback_error == EIO);
+	CHECK(file_failures == 0);
+	barrier_error = 0;
+	CHECK(run_background(BACKGROUND_REAPER) == 0);
+	CHECK(barriers == 2);
+	CHECK(object.writeback_error == 0);
+}
+
+/* A sync somebody waits for records a lack of memory as any failure. */
+static void
+test_waited_short(void)
+{
+	setup(0);
+	write_error = ENOMEM;
+	CHECK(sync_mount() == ENOMEM);
+	CHECK(file_failures != 0);
+	CHECK(mount_failures != 0);
+	CHECK(object.writeback_error == ENOMEM);
+
+	setup(0);
+	write_error = ENOMEM;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == ENOMEM);
+	CHECK(file_failures != 0);
+	CHECK(last_failure == ENOMEM);
+}
+
+/* A wait that gives up before the first byte reports the shortage. */
+static void
+test_read_gives_up(void)
+{
+	ssize_t count;
+	static char out[PAGE_SIZE];
+
+	setup(0);
+	kern_memset(fault_short, 0, sizeof(fault_short));
+	fault_short[0] = 1;
+	wait_answer = ENOMEM;
+	read_waits = 0;
+	count = -1;
+	CHECK(vm_object_read_coherent(&inode, 0, out, sizeof(out), &count) == ENOMEM);
+	CHECK(read_waits == 1);
+	CHECK(object.active_operations == 0);
+}
+
 int
 main(void)
 {
@@ -2279,6 +2605,10 @@ main(void)
 	test_stopped_background();
 	test_stopped_clean_page();
 	test_stored_behind();
+
+	/* A read through the object that runs short of memory. */
+	test_read_waits();
+	test_read_gives_up();
 
 	/* What a mapping is told of bytes that another sync gave up. */
 	for (index = 0; index < sizeof(rounds) / sizeof(rounds[0]); index++) {
@@ -2373,6 +2703,18 @@ main(void)
 	test_pinned_dirty();
 	test_held(0);
 	test_held(1);
+
+	/* A lack of memory in a write-back nobody waits for. */
+	test_background_short(BACKGROUND_WRITER);
+	test_background_short(BACKGROUND_REAPER);
+	test_background_short(BACKGROUND_RECLAIM);
+	test_background_short(BACKGROUND_JOURNAL);
+	test_background_settle();
+	test_background_both();
+	test_background_barrier(BACKGROUND_REAPER);
+	test_background_barrier(BACKGROUND_RECLAIM);
+	test_background_barrier_again();
+	test_waited_short();
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;

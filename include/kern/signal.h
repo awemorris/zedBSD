@@ -200,6 +200,21 @@ signal_terminating_pending(
 	const struct thread *thread);
 
 /*
+ * Reports nonzero when a copy to or from user memory failed with ENOMEM and
+ * the current thread may go on, so that the copy is worth making again.  The
+ * copy has waited for memory itself.  *fatal gets what signal_fatal_pending()
+ * answered for a copy that failed with ENOMEM, and SIGNAL_FATAL_NONE for any
+ * other result; the caller acts on it and does not ask again, since another
+ * thread may take a kill of the process in between.  When the copy is worth
+ * making again, the current thread's count of its waits for memory
+ * (vm_shortage_slept) starts over, so that the next try waits its whole time.
+ */
+int
+signal_copy_again(
+	int error,
+	enum signal_fatal *fatal);
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  * Caller holds process->lock.
  */
