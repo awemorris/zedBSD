@@ -1274,6 +1274,8 @@ struct page {
 	int media_document;
 	/* The document's origin, fixed when it is loaded (a script changing its URL does not change it); its headers' sandbox without allow-same-origin gives it an opaque one. */
 	struct bind_origin origin;
+	/* What the window registry is told of the document, fixed when its load starts (view.c). */
+	struct page_opener opener;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
