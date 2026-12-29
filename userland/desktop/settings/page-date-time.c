@@ -8,8 +8,8 @@
 /*
  * The Date & Time page, and the Time zone card the Welcome shares with it:
  *
- *   Now        the zone /etc/timezone holds, read by Settings itself (the
- *              file is readable by everyone), or "Not set (UTC)".
+ *   Now        the zone reported by the desktop (KL_MACHINE_TIME_ZONE,
+ *              asked through machine.c), or "Not set (UTC)".
  *   Regions    one button a region (Asia, Europe, Americas, Oceania, Africa
  *              and UTC); the zones of the region chosen are listed below.
  *   Zones      one row a zone: the city in the language of the desktop, its
@@ -18,7 +18,7 @@
  *   Apply      for an administrator only.  The desktop asks the person at
  *              the screen in its own dialog (the system-timezone admin
  *              action, wheel consent), and account-admin, run as root after
- *              the person allowed it, replaces /etc/timezone.
+ *              the person allowed it, updates the system time zone.
  *
  * Before the system has a zone, the zone the display language suggests is
  * the one chosen, so that a person only has to press Apply.  A person who
@@ -56,6 +56,7 @@ static int timezone_regions_draw(struct se_app *app, struct kl_canvas *canvas, i
 static int timezone_region_count(int region);
 static const char *timezone_region_name(int region);
 static void timezone_load(struct se_app *app);
+static void timezone_choose(struct se_app *app);
 static void timezone_now_text(const struct se_app *app, char *text, size_t size);
 static int timezone_ready(const struct se_app *app);
 static void timezone_apply(struct se_app *app);
@@ -150,9 +151,10 @@ se_timezone_press(
 		return;
 	}
 
-	/* A zone's switch chooses it, and drops the last answer, which was about another choice. */
+	/* A zone's switch chooses it, marks a user pick, and drops the last answer. */
 	if (index >= TIMEZONE_ROW_FIRST && index < TIMEZONE_ROW_FIRST + SE_TIMEZONES) {
 		zone->chosen = index - TIMEZONE_ROW_FIRST;
+		zone->picked = 1;
 		zone->message[0] = '\0';
 		app->dirty = 1;
 		return;
@@ -218,7 +220,7 @@ se_timezone_process_event(
 	if (exit_kind == KL_PROCESS_EXITED && exit_code == 0 && same == 0) {
 		(void)snprintf(zone->message, sizeof(zone->message), "%s", kl_tr("The time zone was changed. Programs started from now on use it."));
 		zone->message_bad = 0;
-		zone->loaded = 0;
+		(void)se_machine_ask_now(app, KL_MACHINE_TIME_ZONE);
 		se_log("TIMEZONE result ok");
 	} else {
 		(void)snprintf(zone->message, sizeof(zone->message), "%s", timezone_saying(zone->answer));
@@ -235,6 +237,39 @@ se_timezone_process_event(
 	app->dirty = 1;
 }
 
+/*
+ * Copies the system's time zone from the desktop's last answer.  Updates
+ * the card's chosen zone and region only while the user has not picked a
+ * row yet.
+ */
+void
+se_timezone_copy(
+	struct se_app *app)
+{
+	struct se_timezone *zone;
+	char name[SE_TIMEZONE_NAME_MAX + 1];
+	int error;
+	int valid;
+
+	/* The zone from the desktop; one never answered stays as it was. */
+	zone = &app->zone;
+	error = kl_system_machine_time_zone(app->system, name, sizeof(name));
+	if (error != 0)
+		return;
+
+	/* Rejects an invalid non-empty name as unset. */
+	if (name[0] != '\0') {
+		valid = se_timezone_valid(name);
+		if (!valid)
+			name[0] = '\0';
+	}
+
+	/* Stores the current zone and initializes the selection before a user pick. */
+	(void)snprintf(zone->now, sizeof(zone->now), "%s", name);
+	zone->loaded = 1;
+	if (!zone->picked)
+		timezone_choose(app);
+}
 /*
  * Lets go of the admin action's process when Settings closes.
  */
@@ -434,28 +469,46 @@ timezone_region_name(
 }
 
 /*
- * Reads /etc/timezone once (and again after a change) and sets the card's
- * starting point: the zone now chosen with its region listed, or, when the
- * system has none, the zone the display language suggests.
+ * Copies the time zone when the desktop already answered, or asks the
+ * desktop for it and offers the language's suggestion until it comes.
  */
 static void
 timezone_load(
 	struct se_app *app)
 {
 	struct se_timezone *zone;
+	int known;
+
+	/* Copies once when the answer is already present. */
+	zone = &app->zone;
+	known = se_machine_known(app, KL_MACHINE_TIME_ZONE);
+	if (known) {
+		if (!zone->loaded)
+			se_timezone_copy(app);
+		return;
+	}
+
+	/* Not known yet: asks the desktop and offers the suggestion until it arrives. */
+	se_machine_want(app, KL_MACHINE_TIME_ZONE);
+	if (!zone->loaded) {
+		zone->loaded = 1;
+		zone->now[0] = '\0';
+		if (!zone->picked)
+			timezone_choose(app);
+	}
+}
+
+/* Sets chosen and region from zone->now, or the display language's suggestion when unset. */
+static void
+timezone_choose(
+	struct se_app *app)
+{
+	struct se_timezone *zone;
 	const char *suggested;
 	int found;
 
-	/* Read already. */
-	zone = &app->zone;
-	if (zone->loaded)
-		return;
-	zone->loaded = 1;
-
-	/* The zone the system holds. */
-	(void)se_timezone_read(zone->now, sizeof(zone->now));
-
 	/* One that is offered is chosen and its region listed. */
+	zone = &app->zone;
 	zone->chosen = -1;
 	zone->region = SE_TIMEZONE_ASIA;
 	found = se_timezone_find(zone->now);

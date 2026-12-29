@@ -2177,6 +2177,10 @@ element_trace(
 	if (element->control != NULL && element->control->labels_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->labels_collection);
 
+	/* A file input keeps the list of its chosen files. */
+	if (element->control != NULL && element->control->files != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->files);
+
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
 		for (index = 0; index < element->past_names->count; index++) {

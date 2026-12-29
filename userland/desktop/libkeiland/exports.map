@@ -520,6 +520,8 @@
 		kl_window_set_glass_blur;
 		kl_window_answer_drop;
 		kl_window_receive_drop;
+		kl_window_drop_offer_types;
+		kl_window_receive_drop_type;
 		kl_window_finish_drop;
 		kl_window_start_drag;
 		kl_window_copy_items;

@@ -73,6 +73,7 @@ const struct bind_group_native bind_svg_values_natives[] = {
 	{ "angleUnit", 1, svg_values_angle_unit },
 	{ "transformText", 1, bind_svg_transforms_text },
 	{ "transformRead", 1, bind_svg_transforms_read },
+	{ "transformWrite", 2, bind_svg_transforms_write },
 	{ NULL, 0, NULL }
 };
 

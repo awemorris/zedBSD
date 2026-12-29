@@ -9,8 +9,9 @@
  * Neighbor discovery (RFC 4861, RFC 4862's detection).
  *
  * The neighbor cache maps an interface and an address to a link address,
- * with the states of in6-neighbor.c; a packet to a neighbor not yet
- * resolved is held (one a neighbor, the newest) until it answers.
+ * with the states of in6-neighbor.c; packets to a neighbor not yet
+ * resolved are held in order (up to a bounded queue per neighbor and a
+ * global cap) until it answers.
  * Solicitations for the host's addresses are answered, advertisements
  * update the cache, a duplicate of an address under detection is told to
  * the layer, a Router Advertisement's link values are applied (its
@@ -36,6 +37,10 @@
 /* The work the timer gathers under the lock, at most. */
 #define ND6_WORK_MAX		16U
 
+/* The most packets held for one neighbor, and for all neighbors together. */
+#define ND6_HELD_PER_NEIGHBOR	64U
+#define ND6_HELD_TOTAL_MAX	256U
+
 /* The options a message may carry that are looked at. */
 struct nd6_options {
 	const uint8_t *source_link;
@@ -56,9 +61,12 @@ struct nd6_work {
 /* Guards the cache and the held packets. */
 static struct spinlock nd6_lock;
 
-/* The cache, its held packets, and the next entry to reuse when it is full. */
+/* The cache, its held packet queues, and the next entry to reuse when it is full. */
 static struct in6_neighbor nd6_neighbors[IN6_NEIGHBORS_MAX];
-static struct packet_buf *nd6_held[IN6_NEIGHBORS_MAX];
+static struct packet_buf *nd6_held_head[IN6_NEIGHBORS_MAX];
+static struct packet_buf *nd6_held_tail[IN6_NEIGHBORS_MAX];
+static unsigned nd6_held_count[IN6_NEIGHBORS_MAX];
+static unsigned nd6_held_total;
 static unsigned nd6_replacement;
 
 /*
@@ -84,6 +92,9 @@ static void nd6_learn(struct net_device *device, const struct in6_addr *address,
 static int nd6_send_advertisement(struct net_device *device, const struct in6_addr *target, const struct in6_addr *destination, unsigned flags);
 static struct in6_neighbor *nd6_find_locked(const struct net_device *device, const struct in6_addr *address);
 static struct in6_neighbor *nd6_make_locked(struct net_device *device, const struct in6_addr *address, struct packet_buf **evicted);
+static struct packet_buf *nd6_held_enqueue_locked(unsigned index, struct packet_buf *packet);
+static struct packet_buf *nd6_held_take_locked(unsigned index);
+static void nd6_drop_list(struct packet_buf *list);
 static void nd6_due_lower_locked(const struct in6_neighbor *neighbor);
 static void nd6_flush(struct net_device *device, const uint8_t link[6], struct packet_buf *held);
 
@@ -95,7 +106,10 @@ nd6_init(
 	/* The lock and the empty cache. */
 	spin_init(&nd6_lock, LOCK_RANK_NETWORK, "IPv6 neighbors");
 	kern_memset(nd6_neighbors, 0, sizeof(nd6_neighbors));
-	kern_memset(nd6_held, 0, sizeof(nd6_held));
+	kern_memset(nd6_held_head, 0, sizeof(nd6_held_head));
+	kern_memset(nd6_held_tail, 0, sizeof(nd6_held_tail));
+	kern_memset(nd6_held_count, 0, sizeof(nd6_held_count));
+	nd6_held_total = 0U;
 	nd6_replacement = 0U;
 	nd6_due_ms = 0U;
 
@@ -181,15 +195,14 @@ nd6_output(
 		kern_memcpy(address, neighbor->link, sizeof(address));
 		known = 1;
 	} else {
-		replaced = nd6_held[neighbor - nd6_neighbors];
-		nd6_held[neighbor - nd6_neighbors] = packet;
+		replaced = nd6_held_enqueue_locked((unsigned)(neighbor - nd6_neighbors), packet);
 	}
 
 	spin_unlock_irqrestore(&nd6_lock, irq);
 
-	/* What the lock left: an evicted entry's packet, and an older held one. */
+	/* What the lock left: an evicted entry's queued packets, and a dropped packet. */
 	if (evicted != NULL)
-		packet_buf_free(evicted);
+		nd6_drop_list(evicted);
 	if (replaced != NULL)
 		packet_buf_free(replaced);
 
@@ -440,10 +453,8 @@ nd6_timer_run(
 		actions = in6_neighbor_timer(neighbor, now_ms, IN6_RETRANS_MS);
 		work[count].actions = actions;
 		work[count].held = NULL;
-		if ((actions & ND6_ACTION_DROP) != 0U || (actions & ND6_ACTION_FREE) != 0U) {
-			work[count].held = nd6_held[index];
-			nd6_held[index] = NULL;
-		}
+		if ((actions & ND6_ACTION_DROP) != 0U || (actions & ND6_ACTION_FREE) != 0U)
+			work[count].held = nd6_held_take_locked(index);
 
 		/* One piece of work. */
 		count++;
@@ -459,7 +470,7 @@ nd6_timer_run(
 	/* The drops, the routers lost, and the sends, each device held while it sends. */
 	for (index = 0U; index < count; index++) {
 		if (work[index].held != NULL)
-			packet_buf_free(work[index].held);
+			nd6_drop_list(work[index].held);
 		if ((work[index].actions & ND6_ACTION_UNREACHABLE) != 0U)
 			route_socket_notify_neighbor(work[index].ifindex, &work[index].address, RTM_NEIGHBOR_UNREACHABLE, 1);
 		referenced = net_device_ref_live(work[index].device);
@@ -512,10 +523,9 @@ nd6_purge_device(
 	for (index = 0U; index < IN6_NEIGHBORS_MAX; index++) {
 		if (nd6_neighbors[index].state == ND6_NONE || nd6_neighbors[index].device != device)
 			continue;
-		if (nd6_held[index] != NULL) {
-			held[count] = nd6_held[index];
+		if (nd6_held_head[index] != NULL) {
+			held[count] = nd6_held_take_locked(index);
 			count++;
-			nd6_held[index] = NULL;
 		}
 
 		/* The entry free. */
@@ -526,7 +536,7 @@ nd6_purge_device(
 
 	/* Their packets. */
 	for (index = 0U; index < count; index++)
-		packet_buf_free(held[index]);
+		nd6_drop_list(held[index]);
 }
 
 /*
@@ -745,10 +755,8 @@ nd6_neighbor_advert(
 		    (flags & ND6_ADVERT_ROUTER) != 0U, ipv6_now_ms(), link.reachable_ms);
 		nd6_due_lower_locked(neighbor);
 		kern_memcpy(address, neighbor->link, sizeof(address));
-		if ((actions & ND6_ACTION_FLUSH) != 0U) {
-			held = nd6_held[neighbor - nd6_neighbors];
-			nd6_held[neighbor - nd6_neighbors] = NULL;
-		}
+		if ((actions & ND6_ACTION_FLUSH) != 0U)
+			held = nd6_held_take_locked((unsigned)(neighbor - nd6_neighbors));
 	}
 
 	spin_unlock_irqrestore(&nd6_lock, irq);
@@ -840,16 +848,14 @@ nd6_learn(
 	nd6_due_lower_locked(neighbor);
 	if (router)
 		neighbor->router = 1;
-	if ((actions & ND6_ACTION_FLUSH) != 0U) {
-		held = nd6_held[neighbor - nd6_neighbors];
-		nd6_held[neighbor - nd6_neighbors] = NULL;
-	}
+	if ((actions & ND6_ACTION_FLUSH) != 0U)
+		held = nd6_held_take_locked((unsigned)(neighbor - nd6_neighbors));
 
 	spin_unlock_irqrestore(&nd6_lock, irq);
 
 	/* What the lock left. */
 	if (evicted != NULL)
-		packet_buf_free(evicted);
+		nd6_drop_list(evicted);
 	if (held != NULL)
 		nd6_flush(device, link, held);
 }
@@ -945,12 +951,11 @@ nd6_make_locked(
 			break;
 	}
 
-	/* Otherwise the next in turn, its held packet given back. */
+	/* Otherwise the next in turn, its held packets given back. */
 	if (index == IN6_NEIGHBORS_MAX) {
 		index = nd6_replacement % IN6_NEIGHBORS_MAX;
 		nd6_replacement++;
-		*evicted = nd6_held[index];
-		nd6_held[index] = NULL;
+		*evicted = nd6_held_take_locked(index);
 	}
 
 	/* The entry, new. */
@@ -961,6 +966,84 @@ nd6_make_locked(
 	neighbor->address = *address;
 	neighbor->state = ND6_NONE;
 	return neighbor;
+}
+
+/*
+ * Appends packet to neighbor slot index's held queue, bounded per neighbor
+ * and globally; returns a dropped packet (the neighbor's oldest, or packet
+ * itself when the global cap is full with an empty neighbor queue) or NULL.
+ */
+static struct packet_buf *
+nd6_held_enqueue_locked(
+	unsigned index,
+	struct packet_buf *packet)
+{
+	struct packet_buf *dropped;
+
+	/* Clears any stale link before chaining. */
+	dropped = NULL;
+	packet->next = NULL;
+
+	/* Enforces per-neighbor and global queue limits before appending. */
+	if (nd6_held_count[index] >= ND6_HELD_PER_NEIGHBOR ||
+	    (nd6_held_total >= ND6_HELD_TOTAL_MAX && nd6_held_count[index] > 0U)) {
+		dropped = nd6_held_head[index];
+		nd6_held_head[index] = dropped->next;
+		if (nd6_held_head[index] == NULL)
+			nd6_held_tail[index] = NULL;
+		dropped->next = NULL;
+		nd6_held_count[index]--;
+		nd6_held_total--;
+	} else if (nd6_held_total >= ND6_HELD_TOTAL_MAX) {
+		/* Global cap reached and this neighbor has no older packet to evict. */
+		return packet;
+	}
+
+	/* Appends the new packet at the tail to preserve send order. */
+	if (nd6_held_tail[index] != NULL)
+		nd6_held_tail[index]->next = packet;
+	else
+		nd6_held_head[index] = packet;
+	nd6_held_tail[index] = packet;
+	nd6_held_count[index]++;
+	nd6_held_total++;
+
+	/* Succeeded: returns any displaced oldest packet for freeing outside the lock. */
+	return dropped;
+}
+
+/* Detaches and returns the held queue for neighbor slot index; caller holds the lock. */
+static struct packet_buf *
+nd6_held_take_locked(
+	unsigned index)
+{
+	struct packet_buf *held;
+
+	/* Unlinks the entire list and clears its counters. */
+	held = nd6_held_head[index];
+	nd6_held_head[index] = NULL;
+	nd6_held_tail[index] = NULL;
+	nd6_held_total -= nd6_held_count[index];
+	nd6_held_count[index] = 0U;
+
+	/* Succeeded: returns the detached list head (or NULL). */
+	return held;
+}
+
+/* Frees every packet in a detached held queue outside nd6_lock. */
+static void
+nd6_drop_list(
+	struct packet_buf *list)
+{
+	struct packet_buf *next;
+
+	/* Walks the list, clearing each packet's link before freeing. */
+	while (list != NULL) {
+		next = list->next;
+		list->next = NULL;
+		packet_buf_free(list);
+		list = next;
+	}
 }
 
 /*
@@ -980,13 +1063,20 @@ nd6_due_lower_locked(
 		nd6_due_ms = neighbor->deadline_ms;
 }
 
-/* Sends a packet that was held for a neighbor to the link address now known. */
+/* Sends every packet held for a neighbor in send order to the link address now known. */
 static void
 nd6_flush(
 	struct net_device *device,
 	const uint8_t link[6],
 	struct packet_buf *held)
 {
-	/* The frame. */
-	(void)ethernet_output(device, link, ETHERNET_TYPE_IPV6, held);
+	struct packet_buf *next;
+
+	/* Sends each queued packet, clearing its link before handing it off. */
+	while (held != NULL) {
+		next = held->next;
+		held->next = NULL;
+		(void)ethernet_output(device, link, ETHERNET_TYPE_IPV6, held);
+		held = next;
+	}
 }

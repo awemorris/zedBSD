@@ -130,6 +130,24 @@ struct vkdraw_stats {
 /* Returns cumulative texture upload and image creation statistics. */
 void vkdraw_get_stats(struct vkdraw_stats *stats);
 
+/*
+ * Replaceable Vulkan entry points used by vkrender.c for host fault-injection
+ * tests.  NULL entries fall through to the real Vulkan functions.
+ */
+struct vkrender_ops {
+	VkResult (*acquire_next_image)(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *image_index);
+	VkResult (*queue_present)(VkQueue queue, const VkPresentInfoKHR *present_info);
+	VkResult (*queue_submit)(VkQueue queue, uint32_t submit_count, const VkSubmitInfo *submits, VkFence fence);
+	VkResult (*wait_for_fences)(VkDevice device, uint32_t fence_count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout);
+	VkResult (*queue_wait_idle)(VkQueue queue);
+	VkResult (*device_wait_idle)(VkDevice device);
+	VkResult (*create_instance)(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *instance);
+	VkResult (*create_device)(VkPhysicalDevice physical, const VkDeviceCreateInfo *info, const VkAllocationCallbacks *alloc, VkDevice *device);
+};
+
+/* Installs test overrides for Vulkan calls; NULL restores defaults. */
+void vkrender_set_ops(const struct vkrender_ops *ops);
+
 /* The 2D sprite rendering layer implemented in vkdraw.c. */
 extern const struct vkrender_layer vkdraw_layer;
 

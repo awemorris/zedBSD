@@ -849,6 +849,8 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);

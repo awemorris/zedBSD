@@ -785,6 +785,45 @@ css_sizes_text_width(
 	return 0;
 }
 
+/*
+ * Converts a CSS resolution dimension token into dppx.
+ *
+ * Accepts x, dppx, dpi, and dpcm; returns EINVAL for any other token or unit.
+ */
+int
+css_resolution_unit(
+	const struct css_token *token,
+	double *dppx)
+{
+	int matched;
+
+	/* Requires a dimension token with a known resolution unit. */
+	if (token == NULL || dppx == NULL || token->type != CSS_TOKEN_DIMENSION)
+		return EINVAL;
+
+	/* Converts dppx/x, dpi, and dpcm into canonical dppx. */
+	matched = css_ident_equal(token, "dppx");
+	if (!matched)
+		matched = css_ident_equal(token, "x");
+	if (matched) {
+		*dppx = token->number;
+		return 0;
+	}
+	matched = css_ident_equal(token, "dpi");
+	if (matched) {
+		*dppx = token->number / 96.0;
+		return 0;
+	}
+	matched = css_ident_equal(token, "dpcm");
+	if (matched) {
+		*dppx = token->number * 2.54 / 96.0;
+		return 0;
+	}
+
+	/* Reports an unrecognized resolution unit. */
+	return EINVAL;
+}
+
 /* Writes one query of a list. */
 static int
 media_write_query(
@@ -2578,25 +2617,17 @@ media_resolution_unit(
 	const struct css_token *token,
 	float *value)
 {
-	float number;
+	double dppx;
+	int error;
 
-	/* dppx and x are dppx; dpi and dpcm are converted. */
-	number = (float)token->number;
-	if (css_ident_equal(token, "dppx") || css_ident_equal(token, "x")) {
-		*value = number;
-		return 0;
-	}
-	if (css_ident_equal(token, "dpi")) {
-		*value = number / 96.0f;
-		return 0;
-	}
-	if (css_ident_equal(token, "dpcm")) {
-		*value = number * 2.54f / 96.0f;
-		return 0;
-	}
+	/* Converts the resolution token using the shared CSS unit helper. */
+	error = css_resolution_unit(token, &dppx);
+	if (error != 0)
+		return error;
 
-	/* No other unit is a resolution. */
-	return EINVAL;
+	/* Stores the resolution in single precision for media evaluation. */
+	*value = (float)dppx;
+	return 0;
 }
 
 /* Reads a term of a math function: a number, a dimension, a parenthesized sum, or calc(), min(), max() or clamp(). */
