@@ -62,7 +62,8 @@
 /*
  * One item of the list: a folder or a file of the folder shown, or a
  * recent file (whose whole path is its path).  The name and path are the
- * item's own allocations.
+ * item's own allocations.  marked is 1 for a file chosen in a chooser of
+ * more than one.
  */
 struct keiui_chooser_entry {
 	char *name;
@@ -70,6 +71,7 @@ struct keiui_chooser_entry {
 	int folder;
 	int64_t size;
 	int64_t modified;
+	int marked;
 };
 
 /* One place of the sidebar: its label, its icon, and its folder (empty for Recent). */
@@ -90,6 +92,11 @@ struct keiui_chooser_filter {
  * The entries array belongs to it and is refilled whenever another folder
  * is shown; the list holds the selection and the scroll.  answered becomes
  * 1 once, with result and answer; nothing changes after that.
+ *
+ * With multiple set, files are marked and marked_count counts them; anchor
+ * is where a range starts (-1: nowhere), modifiers are those of the last
+ * key or button pressed, and answers points at the chosen entries' paths
+ * (answer_count of them, none without a list answered).
  */
 struct keiui_chooser {
 	unsigned mode;
@@ -110,6 +117,12 @@ struct keiui_chooser {
 	size_t capacity;
 	struct kl_list list;
 	int show_hidden;
+
+	/* Choosing more than one file. */
+	int multiple;
+	size_t marked_count;
+	long anchor;
+	unsigned modifiers;
 
 	/* The sidebar and the filters. */
 	struct keiui_chooser_place places[KEIUI_CHOOSER_PLACES_MAX];
@@ -140,6 +153,8 @@ struct keiui_chooser {
 	int answered;
 	unsigned result;
 	char answer[KEIUI_CHOOSER_PATH_MAX];
+	const char **answers;
+	size_t answer_count;
 };
 
 /* The model (chooser-model.c). */
@@ -151,6 +166,8 @@ void keiui_chooser_go_recent(struct keiui_chooser *chooser);
 void keiui_chooser_go_up(struct keiui_chooser *chooser);
 void keiui_chooser_go_place(struct keiui_chooser *chooser, size_t place);
 void keiui_chooser_select(struct keiui_chooser *chooser, long index);
+void keiui_chooser_mark(struct keiui_chooser *chooser, long index, unsigned modifiers);
+void keiui_chooser_mark_all(struct keiui_chooser *chooser);
 void keiui_chooser_activate(struct keiui_chooser *chooser, long index);
 void keiui_chooser_accept(struct keiui_chooser *chooser);
 void keiui_chooser_accept_path(struct keiui_chooser *chooser);

@@ -219,7 +219,7 @@ make_tree(
 	}
 
 	/* Kept for the answers. */
-	snprintf(test_folder, sizeof(test_folder), "%s", path);
+	snprintf(test_folder, sizeof(test_folder), "%.1023s", path);
 }
 
 /* Makes a chooser of a mode at the test's folder and draws its first frame; 0 or the model's error. */
@@ -778,4 +778,15 @@ test_modes(void)
 	check(error == 0, "C16: the media library takes the flag");
 	if (error == 0)
 		finish(&tester);
+}
+
+/* The appearance the theme asks for: the light one (there is no compositor to ask here). */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+
+	/* The light appearance. */
+	return KL_APPEARANCE_LIGHT;
 }
