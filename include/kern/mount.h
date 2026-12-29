@@ -84,10 +84,13 @@ _Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
  * (FILESYSTEM_RESIDENT).
  */
 #define FILESYSTEM_MEMORY_DATA	0x00000004U
+/* The filesystem's callbacks wait for a user program, for long: its mounts are not under the namespace transaction gate. */
+#define FILESYSTEM_EXTERNAL	0x00000008U
 
 struct file;
 struct inode;
 struct mount;
+struct ucred;
 struct componentname;
 struct dirent;
 struct statvfs;
@@ -174,6 +177,8 @@ struct filesystem_type {
 	int (*file_metadata_extents)(struct file *, file_metadata_extent_cb, void *);
 	/* Stable file identity across separate mounts; no mutation or admission. */
 	int (*file_backing_identity)(struct inode *, struct disk **, uint64_t *);
+	/* Optional: judges the access before any other rule, the superuser's too.  0 goes on to the usual rules. */
+	int (*access)(const struct inode *, const struct ucred *, int requested);
 };
 
 struct mount {
@@ -229,6 +234,10 @@ struct mount {
 
 	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
 	struct shutdown_limit m_shutdown;
+
+	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
+	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
+	unsigned m_owner_set;
 };
 
 /*
@@ -444,6 +453,33 @@ mount_vfs_transaction_leave(
 int
 mount_vfs_transaction_join(
 	struct mount *mountp);
+
+/* Mounts a filesystem without a disk on a directory that is already open.  *result is not a new reference. */
+int
+mount_external(
+	const struct path *directory,
+	const char *type_name,
+	int flags,
+	void *data,
+	struct mount **result);
+
+/* Updates m_flags and m_label of the live external mount that has this m_data under namespace_lock; ENOENT when there is none. */
+int
+mount_external_update(
+	const struct filesystem_type *type,
+	const void *data,
+	int flags,
+	const char *label);
+
+/* Unmounts the live mount of the type that has this m_data; ENOENT when there is none, EBUSY while it is used. */
+int
+mount_unmount_external(
+	const struct filesystem_type *type,
+	const void *data);
+
+/* Whether the calling thread holds the namespace transaction gate. */
+int
+mount_namespace_gate_owned(void);
 
 /* Caller holds the namespace transaction through its filesystem commit.
  * Name checks include attachments in every bind view of the backing parent.

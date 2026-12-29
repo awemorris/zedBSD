@@ -215,6 +215,9 @@ struct inode_ops {
 	int (*setattr)(struct inode *, const struct stat *, unsigned);
 	int (*truncate)(struct inode *, off_t);
 	int (*truncate_limited)(struct inode *, const struct inode_truncate_request *, struct inode_truncate_result *);
+	/* The two below replace the common steps for a file system that must not be called under i_io_lock. */
+	int (*setattr_unlocked)(struct inode *, const struct stat *, unsigned mask);
+	int (*truncate_unlocked)(struct inode *, const struct inode_truncate_request *, struct inode_truncate_result *);
 	ssize_t (*getxattr)(struct inode *, const char *, void *, size_t);
 	int (*setxattr)(struct inode *, const char *, const void *, size_t, unsigned);
 	ssize_t (*listxattr)(struct inode *, char *, size_t);
