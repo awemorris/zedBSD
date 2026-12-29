@@ -1190,12 +1190,18 @@ validity_number_field(
 	int has_high;
 	int any;
 	int aligned;
+	int partial;
 	int error;
 
-	/* A number field whose typed text is not a number has the empty value and bad input. */
+	/* A number field whose typed text is not a number has the empty value and bad input, and so has a date input filled in part. */
 	if (value->length == 0) {
 		if (type == DOM_INPUT_NUMBER && element->control != NULL && element->control->dirty && element->control->value.length != 0)
 			*flags |= DOM_VALIDITY_BAD_INPUT;
+		if (type != DOM_INPUT_NUMBER) {
+			partial = dom_datetime_partial(element);
+			if (partial)
+				*flags |= DOM_VALIDITY_BAD_INPUT;
+		}
 		return 0;
 	}
 	error = dom_input_number(type, value->data, value->length, &number);
