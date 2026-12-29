@@ -101,6 +101,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Online service synchronization](online-sync.md):
   The shared `libonline` store (`ol_db`), JSON helpers and synchronization
   building blocks used by external mail, calendar and cloud storage daemons.
+- [Cloud storage synchronization](cloud-storage.md):
+  Pure synchronization building blocks (`hash`, `names`, `ranges`, `item`),
+  metadata serialization, naming rules, and host tests for `cloudsync`.
 
 ---
 
