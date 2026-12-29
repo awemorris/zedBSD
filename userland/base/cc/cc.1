@@ -1124,6 +1124,12 @@ known, and extensions after loads folded into the load instruction),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
 that the block is reached by falling through),
+.B address
+(constant address offsets folded into accesses on all targets, and
+base-plus-scaled-index addressing on x86_64),
+.B fold\-load
+(on x86_64, non-volatile single-use loads folded into their consumers, and
+zero comparisons lowered with test),
 .B place\-order
 (basic blocks are reordered to turn branches into fallthroughs and put loop
 tests at the bottom of loops),

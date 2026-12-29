@@ -1062,19 +1062,19 @@ test_zcc_options(void)
 		const char *line;
 		uint32_t passes;
 	} rows[] = {
-		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
 		/* A pass of the level is taken out, wherever the option is. */
 		{ "-O1 a.c", 0 },
-		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=const-arith -fno-zcc-pass=wide-copy -fno-zcc-pass=drop-extend -fno-zcc-pass=place -fno-zcc-pass=loop-test -fno-zcc-pass=schedule -fno-zcc-pass=place-order a.c", 0 },
-		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=const-arith -fno-zcc-pass=wide-copy -fno-zcc-pass=drop-extend -fno-zcc-pass=place -fno-zcc-pass=address -fno-zcc-pass=fold-load -fno-zcc-pass=loop-test -fno-zcc-pass=schedule -fno-zcc-pass=place-order a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
-		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
-		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_LOOP_TEST | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
+		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
@@ -5252,8 +5252,8 @@ test_branch_forms_end_to_end(void)
 		"-c -o text.o bf.s",
 		"-c -O1 -o jump.o bj.S",
 		"-c -O2 -o two.o bf.c",
-		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=slot-share -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=loop-test -fzcc-pass=place-order -o on.o bf.c",
-		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=wide-copy -fno-zcc-pass=drop-extend -fno-zcc-pass=loop-test -fno-zcc-pass=place-order -o off.o bf.c"
+		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=slot-share -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=address -fzcc-pass=fold-load -fzcc-pass=loop-test -fzcc-pass=place-order -o on.o bf.c",
+		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -fno-zcc-pass=wide-copy -fno-zcc-pass=drop-extend -fno-zcc-pass=address -fno-zcc-pass=fold-load -fno-zcc-pass=loop-test -fno-zcc-pass=place-order -o off.o bf.c"
 	};
 	char command[PATH_MAX_TEST];
 	const char *host_bin;
