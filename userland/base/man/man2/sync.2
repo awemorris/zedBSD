@@ -22,6 +22,8 @@ memory).
 .PP
 If writing a file system fails, the path and type of the mount are logged by
 the kernel and the other file systems are still written.
+When many files on a mount fail to write, one call may stop short and leave
+the remaining files for the next call.
 .PP
 A file system that stopped taking writes, such as a UFS volume (see
 .BR ufs (4)),

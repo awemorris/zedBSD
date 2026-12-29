@@ -66,8 +66,11 @@
 #include "../src/kern/vm/object-sync.c"
 #include "../src/kern/vm/object-content.c"
 #include "io-error-passes.inc"
+#include <stdarg.h>
 
 int printf(const char *, ...);
+int vsnprintf(char *, size_t, const char *, va_list);
+char *strstr(const char *, const char *);
 void abort(void);
 void *malloc(size_t);
 void free(void *);
@@ -175,6 +178,62 @@ static int wired;
 static int locks_held;
 static int io_locks_held;
 
+/* Multi-file mount-pass fixture, used when multi_count != 0. */
+#define MULTI_OBJECTS	128U
+#define MULTI_ORDER_MAX	512U
+
+static unsigned multi_count;
+static struct vm_object multi_objects[MULTI_OBJECTS];
+static struct inode multi_inodes[MULTI_OBJECTS];
+static struct file multi_writers[MULTI_OBJECTS];
+static struct vm_object_page multi_pages[MULTI_OBJECTS];
+static int multi_error[MULTI_OBJECTS];
+static uint64_t multi_delay_ms[MULTI_OBJECTS];
+static unsigned multi_writes[MULTI_OBJECTS];
+static unsigned multi_visits[MULTI_OBJECTS];
+static unsigned multi_order[MULTI_ORDER_MAX];
+static unsigned multi_order_count;
+static int multi_shutdown_active;
+static unsigned multi_shutdown_pass_num;
+static unsigned multi_stop_logs;
+static char multi_last_stop_log[256];
+
+/* Returns the index of an object in multi_objects, or multi_count if absent. */
+static unsigned
+multi_object_index(
+	const struct vm_object *owner)
+{
+	if (multi_count == 0)
+		return 0;
+	if (owner >= multi_objects && owner < multi_objects + multi_count)
+		return (unsigned)(owner - multi_objects);
+	return multi_count;
+}
+
+/* Returns the index of an inode in multi_inodes, or multi_count if absent. */
+static unsigned
+multi_inode_index(
+	const struct inode *target)
+{
+	if (multi_count == 0)
+		return 0;
+	if (target >= multi_inodes && target < multi_inodes + multi_count)
+		return (unsigned)(target - multi_inodes);
+	return multi_count;
+}
+
+/* Returns the index of a writer file in multi_writers, or multi_count if absent. */
+static unsigned
+multi_file_index(
+	const struct file *file)
+{
+	if (multi_count == 0)
+		return 0;
+	if (file >= multi_writers && file < multi_writers + multi_count)
+		return (unsigned)(file - multi_writers);
+	return multi_count;
+}
+
 /* Stops the test in a function it does not expect to be called. */
 static void
 unexpected(
@@ -229,6 +288,11 @@ writer_fsync(
 {
 	void (*meanwhile)(void);
 
+	if (multi_count != 0) {
+		CHECK(multi_file_index(file) < multi_count);
+		barriers++;
+		return 0;
+	}
 	CHECK(file == &writer || (file == &reader && object.write_file == NULL));
 	barriers++;
 	barrier_locked = io_locks_held;
@@ -247,6 +311,15 @@ file_io_begin(
 	unsigned internal_flags,
 	struct file_io *io)
 {
+	if (multi_count != 0) {
+		CHECK(multi_file_index(file) < multi_count);
+		CHECK(kind == FILE_IO_PWRITE);
+		(void)internal_flags;
+		kern_memset(io, 0, sizeof(*io));
+		io->file = file;
+		io->offset = offset;
+		return 0;
+	}
 	CHECK(file == &writer);
 	CHECK(kind == FILE_IO_PWRITE);
 	(void)internal_flags;
@@ -272,7 +345,21 @@ file_io_transfer(
 	unsigned first;
 	unsigned wanted;
 	unsigned taken;
+	unsigned idx;
 	int error;
+
+	/* Handles a write for one of the multi-file mount-pass objects. */
+	if (multi_count != 0) {
+		idx = multi_file_index(io->file);
+		CHECK(idx < multi_count);
+		writes++;
+		now += multi_delay_ms[idx];
+		if (multi_error[idx] != 0)
+			return -(ssize_t)multi_error[idx];
+		multi_writes[idx]++;
+		io->offset += (off_t)length;
+		return (ssize_t)length;
+	}
 
 	/* Gives the write the answer a step chose, and steps past what it took. */
 	if (answer_next < answer_count) {
@@ -345,6 +432,23 @@ io_error_record(
 	struct io_error_state *state,
 	int error)
 {
+	unsigned index;
+
+	if (multi_count != 0) {
+		if (state == &volume.m_write_error) {
+			mount_failures++;
+			last_failure = error;
+			return;
+		}
+		for (index = 0; index < multi_count; index++) {
+			if (state == &multi_inodes[index].i_write_error) {
+				file_failures++;
+				last_failure = error;
+				return;
+			}
+		}
+		unexpected("io_error_record of another record");
+	}
 	if (state == &inode.i_write_error)
 		file_failures++;
 	else if (state == &volume.m_write_error)
@@ -376,7 +480,13 @@ vm_object_page_at_or_after(
 {
 	unsigned index;
 
-	(void)owner;
+	if (multi_count != 0) {
+		index = multi_object_index(owner);
+		CHECK(index < multi_count);
+		if (offset == 0 && multi_pages[index].owner == owner)
+			return &multi_pages[index];
+		return NULL;
+	}
 	if (offset >= (uint64_t)page_total * PAGE_SIZE)
 		return NULL;
 	for (index = (unsigned)(offset / PAGE_SIZE); index < page_total; index++) {
@@ -399,7 +509,15 @@ vm_object_page_index_remove(
 	struct vm_object *owner,
 	struct vm_object_page *page)
 {
-	(void)owner;
+	unsigned index;
+
+	if (multi_count != 0) {
+		index = multi_object_index(owner);
+		CHECK(index < multi_count);
+		CHECK(page == &multi_pages[index]);
+		multi_pages[index].owner = NULL;
+		return;
+	}
 	CHECK(resident[page->offset / PAGE_SIZE] == page);
 	resident[page->offset / PAGE_SIZE] = NULL;
 }
@@ -440,7 +558,16 @@ vm_object_sync_inode_end(
 	struct vm_object *owner,
 	int error)
 {
+	unsigned idx;
+
 	(void)error;
+	if (multi_count != 0) {
+		idx = multi_object_index(owner);
+		CHECK(idx < multi_count);
+		multi_visits[idx]++;
+		if (multi_order_count < MULTI_ORDER_MAX)
+			multi_order[multi_order_count++] = idx;
+	}
 	settles++;
 	vm_object_operation_end(owner);
 	CHECK(!refcount_put(&owner->refs));
@@ -498,7 +625,21 @@ void
 mutex_lock(
 	struct mutex *mutex)
 {
-	CHECK(mutex == &inode.i_io_lock);
+	unsigned index;
+	int found;
+
+	if (multi_count != 0) {
+		found = 0;
+		for (index = 0; index < multi_count; index++) {
+			if (mutex == &multi_inodes[index].i_io_lock) {
+				found = 1;
+				break;
+			}
+		}
+		CHECK(found);
+	} else {
+		CHECK(mutex == &inode.i_io_lock);
+	}
 	CHECK(io_locks_held == 0);
 	io_locks_held++;
 }
@@ -515,7 +656,21 @@ void
 mutex_unlock(
 	struct mutex *mutex)
 {
-	CHECK(mutex == &inode.i_io_lock);
+	unsigned index;
+	int found;
+
+	if (multi_count != 0) {
+		found = 0;
+		for (index = 0; index < multi_count; index++) {
+			if (mutex == &multi_inodes[index].i_io_lock) {
+				found = 1;
+				break;
+			}
+		}
+		CHECK(found);
+	} else {
+		CHECK(mutex == &inode.i_io_lock);
+	}
 	CHECK(io_locks_held == 1);
 	io_locks_held--;
 }
@@ -537,14 +692,72 @@ hal_fatal(
 void *hal_pmem_to_kernel(hal_physaddr_t paddr) { return memory + paddr; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *pointer) { free(pointer); }
-void kern_logf(const char *format, ...) { (void)format; }
+/* Captures mount-stop log lines during multi-file tests. */
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	va_list args;
+	char line[256];
+
+	if (multi_count == 0)
+		return;
+	va_start(args, format);
+	(void)vsnprintf(line, sizeof(line), format, args);
+	va_end(args);
+	if (strstr(line, "stopped after") != NULL) {
+		multi_stop_logs++;
+		kern_strncpy(multi_last_stop_log, line, sizeof(multi_last_stop_log) - 1U);
+		multi_last_stop_log[sizeof(multi_last_stop_log) - 1U] = '\0';
+	}
+}
+
+unsigned
+shutdown_limit_pass(
+	struct mount *mount,
+	int *retry_first)
+{
+	(void)mount;
+	if (!multi_shutdown_active)
+		return 0;
+	*retry_first = 0;
+	return multi_shutdown_pass_num;
+}
+
+int
+shutdown_limit_file(
+	struct mount *mount,
+	int error,
+	unsigned what)
+{
+	(void)mount;
+	(void)error;
+	(void)what;
+	return 0;
+}
+
 uint64_t clock_ticks(void) { return now; }
 uint64_t kern_ms_to_ticks(uint64_t milliseconds) { return milliseconds; }
 uint64_t kern_ticks_to_ms(uint64_t ticks) { return ticks; }
 uint64_t vm_object_next_generation(struct vm_object *owner) { return ++owner->generation; }
 uint64_t vm_object_next_inode_content_generation_locked(struct inode *target) { return ++target->i_vm_content_generation; }
 uint64_t vm_object_next_inode_resize_generation_locked(struct inode *target) { return ++target->i_vm_resize_generation; }
-struct vm_object *vm_object_find_by_inode_locked(struct inode *target) { return target == &inode ? &object : NULL; }
+
+struct vm_object *
+vm_object_find_by_inode_locked(
+	struct inode *target)
+{
+	unsigned index;
+
+	if (multi_count != 0) {
+		index = multi_inode_index(target);
+		if (index < multi_count)
+			return &multi_objects[index];
+		return NULL;
+	}
+	return target == &inode ? &object : NULL;
+}
 unsigned vm_object_operation_end_locked(struct vm_object *owner) { vm_object_operation_end(owner); return 0; }
 void vm_object_operation_end_finish(struct vm_object *owner, unsigned ended) { (void)owner; (void)ended; }
 unsigned vm_object_hash_index(const struct inode *target) { (void)target; return 0; }
@@ -686,6 +899,9 @@ lay_out(
 	unsigned index;
 
 	page_total = total;
+	multi_count = 0;
+	multi_shutdown_active = 0;
+	multi_shutdown_pass_num = 0;
 
 	/* The file system. */
 	kern_memset(&volume, 0, sizeof(volume));
@@ -3062,6 +3278,354 @@ test_single_page_no_room(
 	CHECK(page_written[2] == 1U);
 }
 
+/* Lays out count independent one-page objects on volume, each dirty. */
+static void
+multi_lay_out(
+	unsigned count)
+{
+	unsigned index;
+
+	CHECK(count > 0 && count <= MULTI_OBJECTS);
+	multi_count = count;
+	multi_shutdown_active = 0;
+	multi_shutdown_pass_num = 0;
+	multi_order_count = 0;
+	multi_stop_logs = 0;
+	multi_last_stop_log[0] = '\0';
+
+	/* Resets the shared mount and counters. */
+	kern_memset(&volume, 0, sizeof(volume));
+	kern_strcpy(volume.m_path, "/mnt/test");
+	writer_ops.fsync = writer_fsync;
+	shared_objects = NULL;
+	kern_memset(object_hash, 0, sizeof(object_hash));
+	object_registry_generation = count;
+	now = 1;
+	writes = 0;
+	barriers = 0;
+	file_failures = 0;
+	mount_failures = 0;
+	last_failure = 0;
+	page_io = 0;
+	through_file = 0;
+	takes_part = 0;
+	answer_count = 0;
+	answer_next = 0;
+	during_barrier = NULL;
+	during_sleep = NULL;
+	during_write = NULL;
+	stored_behind = NULL;
+	wired = 0;
+
+	/* Builds objects 0..count-1 with generations 1..count. */
+	for (index = 0; index < count; index++) {
+		kern_memset(&multi_objects[index], 0, sizeof(multi_objects[index]));
+		kern_memset(&multi_inodes[index], 0, sizeof(multi_inodes[index]));
+		kern_memset(&multi_writers[index], 0, sizeof(multi_writers[index]));
+		kern_memset(&multi_pages[index], 0, sizeof(multi_pages[index]));
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 0;
+		multi_writes[index] = 0;
+		multi_visits[index] = 0;
+
+		multi_inodes[index].i_ino = index + 1U;
+		multi_inodes[index].i_mount = &volume;
+		multi_writers[index].f_ops = &writer_ops;
+
+		multi_objects[index].inode = &multi_inodes[index];
+		multi_objects[index].write_file = &multi_writers[index];
+		multi_objects[index].file = &multi_writers[index];
+		multi_objects[index].logical_size = PAGE_SIZE;
+		multi_objects[index].registry_generation = index + 1U;
+		refcount_init(&multi_objects[index].refs, 1);
+
+		multi_pages[index].owner = &multi_objects[index];
+		multi_pages[index].offset = 0;
+		multi_pages[index].pmem.paddr = (hal_physaddr_t)index * PAGE_SIZE;
+		multi_pages[index].pmem.size = PAGE_SIZE;
+		memory[index * PAGE_SIZE] = (char)(0x30U + (index & 0x3fU));
+		vm_object_page_store_mark(&multi_pages[index]);
+
+		multi_objects[index].next = shared_objects;
+		shared_objects = &multi_objects[index];
+		multi_objects[index].hash_next = object_hash[0];
+		object_hash[0] = &multi_objects[index];
+	}
+}
+
+/* Re-dirties every object in the multi-file fixture and clears per-pass visit logs. */
+static void
+multi_reset_pass_trace(
+	int redirty)
+{
+	unsigned index;
+
+	multi_order_count = 0;
+	multi_stop_logs = 0;
+	multi_last_stop_log[0] = '\0';
+	for (index = 0; index < multi_count; index++) {
+		multi_visits[index] = 0;
+		if (redirty) {
+			multi_pages[index].write_failures = 0;
+			multi_pages[index].write_limit = 0;
+			vm_object_page_store_mark(&multi_pages[index]);
+		}
+	}
+}
+
+/*
+ * 100 files each failing in 10 s: one recorded mount sync stops at 30-40 s
+ * with an error and logs one line with the mount path and elapsed ms.
+ */
+static void
+test_mount_failing_limit_100(void)
+{
+	uint64_t started;
+	uint64_t elapsed;
+	unsigned index;
+	int error;
+
+	/* 100 files failing in 10 s each: stops after 3 files at 30 s. */
+	multi_lay_out(100U);
+	for (index = 0; index < 100U; index++) {
+		multi_error[index] = EIO;
+		multi_delay_ms[index] = 10000ULL;
+	}
+	started = now;
+	error = sync_mount();
+	elapsed = now - started;
+	CHECK(error == EIO);
+	CHECK(elapsed >= 30000ULL && elapsed <= 40000ULL);
+	CHECK(multi_order_count == 3U);
+	CHECK(multi_order[0] == 0U && multi_order[1] == 1U && multi_order[2] == 2U);
+	CHECK(multi_stop_logs == 1U);
+	CHECK(strstr(multi_last_stop_log, "/mnt/test") != NULL);
+	CHECK(strstr(multi_last_stop_log, "30000") != NULL);
+
+	/* 100 files failing in 12 s each: stops after 3 files at 36 s (still 30-40 s). */
+	multi_lay_out(100U);
+	for (index = 0; index < 100U; index++) {
+		multi_error[index] = EIO;
+		multi_delay_ms[index] = 12000ULL;
+	}
+	started = now;
+	error = sync_mount();
+	elapsed = now - started;
+	CHECK(error == EIO);
+	CHECK(elapsed == 36000ULL);
+	CHECK(multi_order_count == 3U);
+	CHECK(multi_stop_logs == 1U);
+	CHECK(strstr(multi_last_stop_log, "/mnt/test") != NULL);
+	CHECK(strstr(multi_last_stop_log, "36000") != NULL);
+}
+
+/*
+ * Five failing files ahead of one healthy file: the first sync stops on the
+ * failing prefix, and the next sync resumes past it, writes the healthy file,
+ * wraps without duplicating any file, and resets resume after a full pass.
+ */
+static void
+test_mount_failing_resume_reaches_good(void)
+{
+	unsigned index;
+	int error;
+
+	/* Five failing files (0..4, 10 s each) followed by one healthy file (5). */
+	multi_lay_out(6U);
+	for (index = 0; index < 5U; index++) {
+		multi_error[index] = EIO;
+		multi_delay_ms[index] = 10000ULL;
+	}
+	multi_error[5] = 0;
+	multi_delay_ms[5] = 10ULL;
+
+	/* Pass 1 stops after files 0, 1, 2 (30 s); file 5 has not been reached yet. */
+	error = sync_mount();
+	CHECK(error == EIO);
+	CHECK(multi_order_count == 3U);
+	CHECK(multi_order[0] == 0U && multi_order[1] == 1U && multi_order[2] == 2U);
+	CHECK(multi_writes[5] == 0U);
+	CHECK(multi_stop_logs == 1U);
+
+	/* Pass 2 resumes at 3, 4, writes good file 5, then wraps to 0 and stops at 30 s. */
+	multi_reset_pass_trace(0);
+	error = sync_mount();
+	CHECK(error == EIO);
+	CHECK(multi_writes[5] == 1U);
+	CHECK((multi_pages[5].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	CHECK(multi_order_count == 4U);
+	CHECK(multi_order[0] == 3U && multi_order[1] == 4U &&
+	    multi_order[2] == 5U && multi_order[3] == 0U);
+	for (index = 0; index < 6U; index++)
+		CHECK(multi_visits[index] <= 1U);
+	CHECK(multi_stop_logs == 1U);
+
+	/*
+	 * Recovery: Pass 3 resumes after file 0, visits 1..5 then wraps to 0
+	 * (the boundary file visited once, last), finishes cleanly, and resets resume.
+	 */
+	for (index = 0; index < 6U; index++) {
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 10ULL;
+	}
+	multi_reset_pass_trace(1);
+	error = sync_mount();
+	CHECK(error == 0);
+	CHECK(multi_order_count == 6U);
+	CHECK(multi_order[0] == 1U && multi_order[1] == 2U &&
+	    multi_order[2] == 3U && multi_order[3] == 4U &&
+	    multi_order[4] == 5U && multi_order[5] == 0U);
+	for (index = 0; index < 6U; index++)
+		CHECK(multi_visits[index] == 1U);
+	CHECK(multi_stop_logs == 0U);
+
+	/* Pass 4 starts from file 0 again because Pass 3 completed and cleared resume. */
+	multi_reset_pass_trace(1);
+	error = sync_mount();
+	CHECK(error == 0);
+	CHECK(multi_order_count == 6U);
+	for (index = 0; index < 6U; index++)
+		CHECK(multi_order[index] == index);
+	CHECK(multi_stop_logs == 0U);
+
+	/* Stopping on the very last file (resume == cutoff) wraps cleanly on the next pass. */
+	multi_lay_out(3U);
+	for (index = 0; index < 3U; index++) {
+		multi_error[index] = EIO;
+		multi_delay_ms[index] = 10000ULL;
+	}
+	CHECK(sync_mount() == EIO);
+	CHECK(multi_order_count == 3U);
+	CHECK(multi_stop_logs == 1U);
+
+	for (index = 0; index < 3U; index++) {
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 10ULL;
+	}
+	multi_reset_pass_trace(1);
+	CHECK(sync_mount() == 0);
+	CHECK(multi_order_count == 3U);
+	CHECK(multi_order[0] == 0U && multi_order[1] == 1U && multi_order[2] == 2U);
+	for (index = 0; index < 3U; index++)
+		CHECK(multi_visits[index] == 1U);
+}
+
+/*
+ * Ten files each succeeding in 20 s (200 s total): one sync finishes every
+ * file and returns 0 because successful file time is not charged to the limit.
+ */
+static void
+test_mount_slow_success_not_counted(void)
+{
+	uint64_t started;
+	uint64_t elapsed;
+	unsigned index;
+	int error;
+
+	/* All 10 files succeed at 20 s each: completes in one pass. */
+	multi_lay_out(10U);
+	for (index = 0; index < 10U; index++) {
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 20000ULL;
+	}
+	started = now;
+	error = sync_mount();
+	elapsed = now - started;
+	CHECK(error == 0);
+	CHECK(elapsed == 200000ULL);
+	CHECK(multi_order_count == 10U);
+	for (index = 0; index < 10U; index++) {
+		CHECK(multi_order[index] == index);
+		CHECK(multi_writes[index] == 1U);
+		CHECK((multi_pages[index].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	}
+	CHECK(multi_stop_logs == 0U);
+
+	/* Two 10 s failing files plus five 20 s succeeding files: failing time is 20 s < 30 s. */
+	multi_lay_out(7U);
+	multi_error[0] = EIO;
+	multi_delay_ms[0] = 10000ULL;
+	multi_error[1] = EIO;
+	multi_delay_ms[1] = 10000ULL;
+	for (index = 2U; index < 7U; index++) {
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 20000ULL;
+	}
+	started = now;
+	error = sync_mount();
+	elapsed = now - started;
+	CHECK(error == EIO);
+	CHECK(elapsed == 120000ULL);
+	CHECK(multi_order_count == 7U);
+	for (index = 2U; index < 7U; index++)
+		CHECK(multi_writes[index] == 1U);
+	CHECK(multi_stop_logs == 0U);
+}
+
+/*
+ * Background write-back and shutdown walks keep their exact order and counts
+ * without being cut short by the recorded mount limit or disturbing resume.
+ */
+static void
+test_mount_shutdown_and_background_unchanged(void)
+{
+	unsigned index;
+	int error;
+
+	/* Sets up 5 failing files (10 s each) plus 1 good file and saves resume at file 2. */
+	multi_lay_out(6U);
+	for (index = 0; index < 5U; index++) {
+		multi_error[index] = EIO;
+		multi_delay_ms[index] = 10000ULL;
+	}
+	multi_error[5] = 0;
+	multi_delay_ms[5] = 10ULL;
+
+	/* Seed resume at gen 3 (file 2) via a recorded mount sync. */
+	CHECK(sync_mount() == EIO);
+	CHECK(multi_order_count == 3U);
+
+	/* Background write-back ignores the 30 s limit and visits all 6 in order 0..5. */
+	multi_reset_pass_trace(1);
+	error = vm_object_writeback_mount(&volume, staging, sizeof(staging));
+	CHECK(error == EIO);
+	CHECK(multi_order_count == 6U);
+	for (index = 0; index < 6U; index++)
+		CHECK(multi_order[index] == index);
+	CHECK(multi_writes[5] == 1U);
+	CHECK(multi_stop_logs == 0U);
+
+	/* Shutdown walk ignores the 30 s limit and takes untried files in alternating order. */
+	multi_reset_pass_trace(1);
+	for (index = 0; index < 6U; index++) {
+		multi_objects[index].shutdown_pass = 0;
+		multi_objects[index].shutdown_tries = 0;
+	}
+	multi_shutdown_active = 1;
+	multi_shutdown_pass_num = 1;
+	error = sync_mount();
+	multi_shutdown_active = 0;
+	CHECK(error == EIO);
+	CHECK(multi_order_count == 6U);
+	CHECK(multi_order[0] == 0U && multi_order[1] == 5U &&
+	    multi_order[2] == 4U && multi_order[3] == 1U &&
+	    multi_order[4] == 3U && multi_order[5] == 2U);
+	CHECK(multi_stop_logs == 0U);
+
+	/* A subsequent recorded sync still resumes after file 2 (starting at file 3). */
+	for (index = 0; index < 6U; index++) {
+		multi_error[index] = 0;
+		multi_delay_ms[index] = 10ULL;
+	}
+	multi_reset_pass_trace(1);
+	error = sync_mount();
+	CHECK(error == 0);
+	CHECK(multi_order_count == 6U);
+	CHECK(multi_order[0] == 3U && multi_order[1] == 4U &&
+	    multi_order[2] == 5U && multi_order[3] == 0U &&
+	    multi_order[4] == 1U && multi_order[5] == 2U);
+}
+
 int
 main(void)
 {
@@ -3216,6 +3780,12 @@ main(void)
 	test_split_keeps_other_limits(EDQUOT);
 	test_single_page_no_room(ENOSPC);
 	test_single_page_no_room(EDQUOT);
+
+	/* Recorded mount sync failing-time bound and resume across passes. */
+	test_mount_failing_limit_100();
+	test_mount_failing_resume_reaches_good();
+	test_mount_slow_success_not_counted();
+	test_mount_shutdown_and_background_unchanged();
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;

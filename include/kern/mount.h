@@ -229,6 +229,14 @@ struct mount {
 
 	/* What a shutdown charged the volume for failing writes; the preparing thread's alone. */
 	struct shutdown_limit m_shutdown;
+
+	/*
+	 * The registry generation of the last object a recorded mount sync
+	 * stopped on after spending its failing-file budget; 0 when the next
+	 * pass starts from the beginning.  Protected by the VM object
+	 * registry lock.
+	 */
+	uint64_t m_sync_resume;
 };
 
 /*

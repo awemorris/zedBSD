@@ -100,6 +100,13 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
 #define VM_OBJECT_SYNC_FAILING_BRIEF_MS	1000ULL
 
 /*
+ * How long the failed files of one recorded mount sync pass outside a
+ * shutdown may take together, in milliseconds, before the pass stops and
+ * leaves the remaining files for the next sync.
+ */
+#define VM_OBJECT_SYNC_MOUNT_FAILING_MS	30000ULL
+
+/*
  * One walk of a shutdown over the files of a mount.
  *
  * It takes each file once, marking it with the walk's number: those never
@@ -996,8 +1003,10 @@ vm_object_mount_dirty_pages(
  * ones, when mount is NULL) published before it starts, with the sync
  * flags given.  A pass that may skip busy files (VM_OBJECT_SYNC_TRY) also
  * skips the objects with nothing to write and counts the busy files in
- * *busy.  A recorded pass that a shutdown's preparation makes takes the files
- * in its walk's order and tells the limit what it took.
+ * *busy.  A recorded pass outside a shutdown bounds the time spent on
+ * failing files and remembers where to resume on the next pass so every file
+ * is visited across calls.  A recorded pass that a shutdown's preparation
+ * makes takes the files in its walk's order and tells the limit what it took.
  */
 static int
 sync_mount_pass(
@@ -1011,8 +1020,11 @@ sync_mount_pass(
 	struct vm_object *object;
 	struct inode *inode;
 	uint64_t cutoff;
+	uint64_t resume;
 	uint64_t cursor;
+	uint64_t upper;
 	uint64_t next;
+	uint64_t failing_ms;
 	unsigned long irq;
 	uint64_t started;
 	uint64_t took_ms;
@@ -1020,25 +1032,57 @@ sync_mount_pass(
 	bool enabled;
 	unsigned what;
 	int lean;
+	int limited;
+	int wrapped;
 	int idle;
 	int ends;
 	int over;
 	int error;
 	int first_error;
 
-	/* Captures a finite publication frontier before any sleeping I/O. */
-	lean = (flags & VM_OBJECT_SYNC_TRY) != 0;
-	enabled = vm_object_registry_lock();
-	cutoff = object_registry_generation;
-	vm_object_registry_unlock(enabled);
-	cursor = 0;
-	first_error = 0;
-
 	/* A shutdown's preparation numbers its walk, which takes the files in its own order. */
+	lean = (flags & VM_OBJECT_SYNC_TRY) != 0;
 	kern_memset(&walk, 0, sizeof(walk));
 	walk.retries = 2;
 	if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && shutdown_limit_pass != NULL)
 		walk.number = shutdown_limit_pass(mount, &walk.retry_first);
+
+	/* A recorded pass outside a shutdown bounds the time spent on failing files. */
+	limited = 0;
+	if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && walk.number == 0)
+		limited = 1;
+
+	/* Captures a finite publication frontier and any resume point before sleeping I/O. */
+	enabled = vm_object_registry_lock();
+
+	cutoff = object_registry_generation;
+	resume = 0;
+	if (limited && mount != NULL)
+		resume = mount->m_sync_resume;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Discards a stale resume point at or past the captured frontier. */
+	if (resume >= cutoff)
+		resume = 0;
+
+	/*
+	 * A pass with a saved resume point below cutoff visits (resume, cutoff]
+	 * first and then (0, resume], visiting each published object at most once.
+	 */
+	if (resume != 0) {
+		cursor = resume;
+		upper = cutoff;
+		wrapped = 0;
+	} else {
+		cursor = 0;
+		upper = cutoff;
+		wrapped = 1;
+	}
+
+	/* Initializes the pass counters before inspecting any file. */
+	failing_ms = 0;
+	first_error = 0;
 
 	/*
 	 * Pins only the next inode, allowing each completed object to retire
@@ -1067,9 +1111,9 @@ sync_mount_pass(
 			}
 		} else {
 			for (object = shared_objects; object != NULL; object = object->next) {
-				/* Skips what this pass has done, or published too late. */
+				/* Skips what this pass has done, or outside this interval. */
 				if (object->registry_generation <= cursor ||
-				    object->registry_generation > cutoff ||
+				    object->registry_generation > upper ||
 				    object->registry_generation > next || object->inode == NULL)
 					continue;
 
@@ -1097,12 +1141,22 @@ sync_mount_pass(
 			}
 		}
 
-		/* Pins the chosen inode, and stops when none is left. */
+		/* Pins the chosen inode, wraps to the first interval, or stops when none is left. */
 		if (inode != NULL)
 			inode_ref(inode);
 		vm_object_registry_unlock(enabled);
-		if (inode == NULL)
+		if (inode == NULL) {
+			/* Wraps to the first interval once the tail past resume finishes. */
+			if (!wrapped) {
+				wrapped = 1;
+				cursor = 0;
+				upper = resume;
+				continue;
+			}
+
+			/* Ends the pass once every interval is exhausted. */
 			break;
+		}
 
 		/*
 		 * Retains the first failure while independent owners still get
@@ -1152,6 +1206,42 @@ sync_mount_pass(
 		if (error != 0 && first_error == 0)
 			first_error = error;
 
+		/*
+		 * A recorded pass outside a shutdown stops once failing files
+		 * have spent its budget, saving where to resume on the next pass.
+		 */
+		if (limited && error != 0) {
+			/* Adds the time spent on this failed file without overflowing. */
+			if (took_ms >= UINT64_MAX - failing_ms)
+				failing_ms = UINT64_MAX;
+			else
+				failing_ms += took_ms;
+
+			/* Ends the pass once failing files have used up the budget. */
+			if (failing_ms >= VM_OBJECT_SYNC_MOUNT_FAILING_MS) {
+				/* Records the last file examined so the next sync resumes past it. */
+				if (mount != NULL) {
+					enabled = vm_object_registry_lock();
+
+					mount->m_sync_resume = cursor;
+
+					vm_object_registry_unlock(enabled);
+				}
+
+				/* Logs once that this mount sync stopped short. */
+				mount_path = "none";
+				if (mount != NULL)
+					mount_path = mount->m_path;
+				kern_logf("vm: the sync of %s stopped after %llu ms of failing files (error %d)\n",
+					  mount_path,
+					  (unsigned long long)failing_ms,
+					  first_error);
+
+				/* Reports the first failure seen before the budget ran out. */
+				return first_error;
+			}
+		}
+
 		/* Says what the walk knows of the file it synced. */
 		if (walk.number != 0)
 			what = walk_marks(mount, cutoff, &walk, what, error);
@@ -1162,6 +1252,15 @@ sync_mount_pass(
 			over = shutdown_limit_file(mount, error, what);
 		if (over)
 			return first_error;
+	}
+
+	/* A full recorded pass resets the resume point so the next sync starts at the beginning. */
+	if (limited && mount != NULL) {
+		enabled = vm_object_registry_lock();
+
+		mount->m_sync_resume = 0;
+
+		vm_object_registry_unlock(enabled);
 	}
 
 	/* Reports the first failure. */
