@@ -24,6 +24,7 @@
 #include "kern/disk.h"
 #include "kern/file.h"
 #include "kern/inode.h"
+#include "kern/io-error.h"
 #include "kern/io-stats.h"
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -21663,10 +21664,13 @@ ufs_write_clean(
 {
 	struct ufs_mount_state *ms;
 	uint8_t *buffer;
+	int marked;
+	int passes;
 	int error;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
+	marked = 0;
 
 	mutex_lock(&ms->lock);
 	mutex_lock(&ms->journal_lock);
@@ -21686,6 +21690,8 @@ ufs_write_clean(
 	}
 	if (error == 0) {
 		buffer[UFS_FS_CLEAN] = clean;
+		if (clean != 0)
+			marked = 1;
 		error = write_sectors(
 			mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
 			UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
@@ -21694,6 +21700,19 @@ ufs_write_clean(
 		error = disk_sync(mountp->m_disk);
 	if (error == 0)
 		ms->super.clean = clean;
+
+	/*
+	 * An unmount refused by an error that passes leaves the volume in use:
+	 * the mark goes back, or a later stop or crash would be taken for a
+	 * clean end.  The buffer holds the superblock only once it was marked.
+	 */
+	passes = io_error_passes(error);
+	if (passes && marked) {
+		buffer[UFS_FS_CLEAN] = 0;
+		(void)write_sectors(
+			mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
+			UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
+	}
 
 	scratch_give(ms, UFS_STAGE_SUPER);
 	mutex_unlock(&ms->lock);
@@ -24804,6 +24823,7 @@ ufs_prepare_unmount(
 	int error;
 	struct ufs_mount_state *ms;
 	uint8_t clean;
+	int passes;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
@@ -24878,9 +24898,13 @@ ufs_prepare_unmount(
 		ms->write_cached = 0;
 	buf_reserve_leave(&use);
 
-	/* A disk that refuses writes stops the volume, so that the next unmount ends. */
-	if (error == EROFS) {
-		stop_writing(mountp, "the disk refuses writes", error);
+	/*
+	 * A disk that does not take the mark stops the volume, so that the next
+	 * unmount ends.  An error that passes by itself is worth another try.
+	 */
+	passes = io_error_passes(error);
+	if (error != 0 && !passes) {
+		stop_writing(mountp, "the volume could not be marked clean", error);
 		error = EIO;
 	}
 

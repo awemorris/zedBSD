@@ -96,6 +96,8 @@
  *   short-backpressure
  *                    an unlink waiting on a short worker gives up in ten seconds
  *   short-unmount    an unmount waiting on a short worker gives up cleanly
+ *   clean-mark-fails an unmount whose clean mark cannot be written ends
+ *   clean-mark-back  an unmount refused at the clean mark takes the mark back
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -274,6 +276,10 @@ static void scenario_record_applied_eio(void);
 static void scenario_open_hook_fail(void);
 static void scenario_rename_undo(void);
 static void scenario_home_race(void);
+static void scenario_clean_mark_fails(void);
+static void scenario_clean_mark_back(void);
+static void clean_mark_fails(uint64_t flags, const char *name);
+static void clean_mark_back(uint64_t flags, int busy, const char *name);
 static void keep_medium(void);
 static void change_second(void);
 static void change_third(void);
@@ -489,7 +495,9 @@ static const struct scenario scenarios[] = {
 	{ "home-race", scenario_home_race },
 	{ "home-race-aligned", scenario_home_race },
 	{ "home-next", scenario_home_race },
-	{ "home-next-aligned", scenario_home_race }
+	{ "home-next-aligned", scenario_home_race },
+	{ "clean-mark-fails", scenario_clean_mark_fails },
+	{ "clean-mark-back", scenario_clean_mark_back }
 };
 
 /*
@@ -4283,4 +4291,99 @@ scenario_home_race(void)
 		ANSWER(unmount("/vol", 0), 0);
 	}
 	CHECK(wrong == 0);
+}
+
+/*
+ * The block that marks the volume clean cannot be written: the unmount says
+ * so once, the unmounts after it end, and what was synced is there.
+ */
+static void
+scenario_clean_mark_fails(void)
+{
+	clean_mark_fails(0, "kept");
+	clean_mark_fails(MOUNT_NO_JOURNAL, "kept too");
+}
+
+/* Unmounts a volume mounted with flags whose superblock cannot be written. */
+static void
+clean_mark_fails(
+	uint64_t flags,
+	const char *name)
+{
+	unsigned said;
+	int found;
+
+	volume_mount(flags);
+	make_directory(name);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The first unmount fails and stops the volume; the next say so once at most, and end. */
+	said = stops_said;
+	bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 1;
+	ANSWER(unmount("/vol", 0), EIO);
+	CHECK(stops_said == said + 1U);
+	unmount_ends();
+	volume = NULL;
+
+	/* The disk works again. */
+	bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 0;
+	volume_mount(0);
+	found = have_directory(name);
+	CHECK(found);
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
+}
+
+/*
+ * An unmount refused by an error that passes, as it marks the volume clean,
+ * leaves the volume in use and without the mark; the unmount tried again
+ * marks it.
+ */
+static void
+scenario_clean_mark_back(void)
+{
+	clean_mark_back(0, 0, "a");
+	clean_mark_back(0, 1, "b");
+	clean_mark_back(MOUNT_NO_JOURNAL, 0, "c");
+	clean_mark_back(MOUNT_NO_JOURNAL, 1, "d");
+}
+
+/* Has the unmount of a volume mounted with flags refused at the mark, for want of memory or as busy. */
+static void
+clean_mark_back(
+	uint64_t flags,
+	int busy,
+	const char *name)
+{
+	unsigned said;
+
+	volume_mount(flags);
+	ANSWER(mount_sync_all(), 0);
+	said = stops_said;
+
+	/* The mark stays in the cache, for a later sync to write. */
+	if (busy) {
+		bad_errno = EBUSY;
+		bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 1;
+		ANSWER(unmount("/vol", 0), EBUSY);
+		bad_sectors[SUPERBLOCK_PLACE / TEST_SECTOR] = 0;
+		bad_errno = EIO;
+	} else {
+		nomem_from = SUPERBLOCK_PLACE / TEST_SECTOR;
+		nomem_end = nomem_from + 16U;
+		nomem_left = 1;
+		ANSWER(unmount("/vol", 0), ENOMEM);
+		CHECK(nomem_left == 0);
+	}
+	CHECK(stops_said == said);
+
+	/* The volume goes on, not marked clean. */
+	make_directory(name);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image[SUPERBLOCK_CLEAN] != 1U);
+
+	/* The next unmount marks it. */
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
+	CHECK(image[SUPERBLOCK_CLEAN] == 1U);
 }
