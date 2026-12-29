@@ -93,6 +93,7 @@ static void worker_test_delay(long microseconds);
 /* The script a worker was given, copied. */
 struct worker_script {
 	char *url;
+	char *name;
 	unsigned char *bytes;
 	size_t length;
 	struct bind_origin origin;
@@ -918,11 +919,14 @@ worker_script_copy(
 	const struct bind_worker_script *script,
 	struct worker_script *copy)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name and the bytes. */
 	memset(copy, 0, sizeof(*copy));
 	copy->url = strdup(script->url);
-	if (copy->url == NULL)
+	copy->name = strdup(script->name != NULL ? script->name : "");
+	if (copy->url == NULL || copy->name == NULL) {
+		worker_script_release(copy);
 		return ENOMEM;
+	}
 	if (script->length != 0) {
 		copy->bytes = malloc(script->length);
 		if (copy->bytes == NULL) {
@@ -944,8 +948,9 @@ static void
 worker_script_release(
 	struct worker_script *script)
 {
-	/* The URL and the bytes. */
+	/* The URL, the name and the bytes. */
 	free(script->url);
+	free(script->name);
 	free(script->bytes);
 	memset(script, 0, sizeof(*script));
 }
@@ -1204,7 +1209,7 @@ worker_make_page(
 		return ECANCELED;
 	error = page_load_worker(page, worker->script.url, &worker->script.origin, worker->script.insecure);
 	if (error == 0)
-		error = bind_worker_scope(page->window, worker->move);
+		error = bind_worker_scope(page->window, worker->move, worker->script.name, worker->script.url);
 	vm_agent_task_end(worker->agent);
 	if (error == VM_TERMINATED)
 		return ECANCELED;
@@ -1229,20 +1234,12 @@ worker_task_script(
 	struct view_worker *worker)
 {
 	struct wb_units units;
-	const unsigned char *bytes;
-	size_t length;
 	int begun;
 	int error;
 
 	/* The script's text, without a byte order mark (a bad sequence is U+FFFD). */
-	bytes = worker->script.bytes;
-	length = worker->script.length;
-	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-		bytes += 3;
-		length -= 3U;
-	}
 	wb_units_init(&units);
-	error = wb_utf8_to_units(bytes, length, &units);
+	error = bind_worker_script_units(worker->script.bytes, worker->script.length, &units);
 	if (error != 0) {
 		wb_units_release(&units);
 		worker_task_result(worker, error);

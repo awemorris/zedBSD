@@ -1158,6 +1158,12 @@ struct bind_host {
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 	/*
+	 * Reads a script a worker imports, waited for: its bytes, the URL it came from, its Content-Type and status, and in
+	 * *disclosure (a BIND_SCRIPT_*) what may be told of its errors (may be NULL: none can be read).  0 or an errno value.
+	 */
+	int (*import_script)(void *context, struct bind_window *window, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url,
+	    struct wb_buffer *mime, int *status, int *disclosure);
+	/*
 	 * The elements at a point of the viewport, from the top (struct dom_node *, as layout_hit_elements lists them, not
 	 * retargeted), and in *target the element a click there targets (NULL when none).  ENOENT when the point is outside the viewport or the page has no layout (nothing is there, not even the
 	 * root element); another error when the list cannot be made.  Unless all is set, only the first element and the target
@@ -1491,11 +1497,14 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
  * make workers (NULL calls: the window makes none, and has no Worker);
  * bind_worker_forget ends the workers of a window that goes.
  * bind_worker_scope makes a window a worker's global, with the end of its
- * pair its messages come to, and bind_worker_open lets them be delivered.
+ * pair its messages come to, its name (UTF-8) and its script's URL, and
+ * bind_worker_open lets the messages be delivered.
  */
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
-int bind_worker_scope(struct bind_window *window, uint64_t move);
+int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url);
+/* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
+int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
@@ -1990,6 +1999,11 @@ int bind_run_script_external_covered(struct vm_cover cover, struct bind_window *
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
+/*
+ * Runs a classic script a worker imports from url, as part of the task of the script that imports it: an error is the
+ * caller's (VM_THROWN), not reported.  *muted says whether its errors are hidden from the worker.
+ */
+int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 
