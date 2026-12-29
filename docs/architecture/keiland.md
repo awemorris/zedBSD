@@ -1504,6 +1504,11 @@ cursor's line, the browser the page's field and the compositor its own fields.
 The terminal tells the commits made in a row, and only while nothing was typed
 or pasted after them, because it does not know the shell's line.
 
+When part of a spelling is deleted (the small ya of *kya*), F9 and F10 write
+the characters left of it as their kana, not with letters that stood for the
+deleted part too. A note a learned SKK candidate carries (`word;note`) stays
+in the file; the candidate shows and commits the word alone.
+
 A commit or a deletion from the input method is answered: after its field has
 taken it, the application tells the text once more, even when it did not change
 (a full field, for one, takes nothing), so that the input method does not go on
