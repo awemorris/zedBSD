@@ -559,7 +559,8 @@ ce_group_each(
 	/* Gives the hits in the order they start. */
 	result = 0;
 	if (error == 0) {
-		qsort(hits.items, hits.count, sizeof(*hits.items), ce_hit_compare);
+		if (hits.count != 0)
+			qsort(hits.items, hits.count, sizeof(*hits.items), ce_hit_compare);
 		for (i = 0; i < hits.count; i++) {
 			result = each(context, hits.items[i].event, &hits.items[i].turn, hits.items[i].end);
 			if (result != 0)

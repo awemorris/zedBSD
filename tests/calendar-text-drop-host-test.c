@@ -39,8 +39,8 @@
 /* The editor's buttons in the panel. */
 #define TEST_SAVE_X		1226
 #define TEST_CANCEL_X		(TEST_SAVE_X - 78)
-#define TEST_DELETE_X		(TEST_CANCEL_X - 78)
-#define TEST_BUTTON_Y		360
+#define TEST_DELETE_X		(TEST_SAVE_X - 192)
+#define TEST_BUTTON_Y		770
 
 /* The widget ids of view.c's title, date and details. */
 #define TEST_ID_TITLE		17U
@@ -1063,7 +1063,7 @@ test_other_program(void)
 	test_view.edit_text_changed = 1;
 	test_log_clear();
 	test_click(TEST_SAVE_X, TEST_BUTTON_Y);
-	test_expect("full-refused", test_view.editing && strcmp(test_view.notice, "The event could not be kept.") == 0);
+	test_expect("full-refused", test_view.editing && strcmp(test_view.notice, "The details are too long to keep.") == 0);
 	(void)test_read(path, after, sizeof(after));
 	test_expect("full-file", strcmp(after, file) == 0);
 	item = test_item(0);
