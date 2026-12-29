@@ -414,6 +414,8 @@ struct x64_isel {
 	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr that defines it when its one use is the address of a load or store and is folded into it, else NULL */
 	struct x64_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + disp */
 	unsigned char *folded_inst;	/* flat IR instruction index -> 1 when folded and not emitted */
+	const struct ir_inst **folded_load;	/* flat IR instruction index -> IR_LOAD folded into it, else NULL */
+	uint32_t *folded_load_id;	/* flat IR instruction index -> flat index of that IR_LOAD */
 };
 
 /*

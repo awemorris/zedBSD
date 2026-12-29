@@ -298,6 +298,10 @@ static int x64_foldable_address(const struct x64_isel *isel, const struct ir_ins
 static int x64_has_redef(const struct ir_block *block, uint32_t start_pos, uint32_t end_pos, ir_vreg vreg);
 static int x64_match_scaled_index(const struct x64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos, uint32_t def_block, uint32_t add_pos, ir_vreg x_vreg, ir_vreg *index_out, unsigned *scale_out, uint32_t *shift_pos_out);
 static void x64_find_mem_forms(struct x64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos);
+static int x64_inst_uses_vreg(const struct ir_inst *inst, ir_vreg vreg);
+static int x64_is_fold_barrier(const struct ir_inst *inst);
+static int x64_can_fold_load_into(const struct ir_inst *load_inst, const struct ir_inst *use_inst);
+static void x64_find_folded_loads(struct x64_isel *isel, const unsigned *definition_count);
 static int x64_slot_overaligned(const struct x64_isel *isel, uint32_t ir_slot);
 static struct cg_operand x64_slot_object(struct x64_isel *isel, uint32_t ir_slot);
 static struct cg_operand x64_force_register(struct x64_isel *isel, struct cg_operand operand);
@@ -854,6 +858,8 @@ x64_count_uses(
 	if (total_insts != 0) {
 		isel->mem_form = zc_arena_alloc(isel->arena, total_insts * sizeof(struct x64_mem_form), sizeof(int64_t));
 		isel->folded_inst = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
+		isel->folded_load = zc_arena_alloc(isel->arena, total_insts * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
+		isel->folded_load_id = zc_arena_alloc(isel->arena, total_insts * sizeof(uint32_t), sizeof(uint32_t));
 	}
 
 	/* A scalar parameter is defined at the entry. */
@@ -945,6 +951,10 @@ x64_count_uses(
 	/* Recognizes base + index * scale + disp addressing forms when the address pass is active. */
 	if ((func->passes & IR_PASS_ADDRESS) != 0)
 		x64_find_mem_forms(isel, definition_count, definition, definition_block, definition_pos);
+
+	/* Folds single-use loads into subsequent arithmetic and comparisons when fold-load is active. */
+	if ((func->passes & IR_PASS_FOLD_LOAD) != 0)
+		x64_find_folded_loads(isel, definition_count);
 }
 
 /* Tells whether any instruction in block from start_pos up to (not including) end_pos defines vreg. */
@@ -1214,6 +1224,247 @@ x64_find_mem_forms(
 			isel->use_count[addr_vreg]--;
 			isel->use_count[base]++;
 			isel->use_count[idx]++;
+		}
+	}
+}
+
+/* Tells whether inst reads vreg in any operand, call argument, or asm input. */
+static int
+x64_inst_uses_vreg(
+	const struct ir_inst *inst,
+	ir_vreg vreg)
+{
+	unsigned index;
+
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		if (inst->a[index].kind == IR_OPD_VREG && inst->a[index].u.vreg == vreg)
+			return 1;
+	}
+
+	if (inst->op == IR_CALL && inst->call != NULL) {
+		if (inst->call->callee.kind == IR_OPD_VREG && inst->call->callee.u.vreg == vreg)
+			return 1;
+
+		if (inst->call->ret_address.kind == IR_OPD_VREG && inst->call->ret_address.u.vreg == vreg)
+			return 1;
+
+		for (index = 0;
+		     index < inst->call->arg_count;
+		     index++) {
+			if (inst->call->args[index].value.kind == IR_OPD_VREG &&
+			    inst->call->args[index].value.u.vreg == vreg)
+				return 1;
+		}
+	}
+
+	if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+		for (index = 0;
+		     index < inst->inline_asm->operand_count;
+		     index++) {
+			if (inst->inline_asm->operands[index].value.kind == IR_OPD_VREG &&
+			    inst->inline_asm->operands[index].value.u.vreg == vreg)
+				return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Tells whether inst may write memory or act as an ordering barrier across which a load cannot move. */
+static int
+x64_is_fold_barrier(
+	const struct ir_inst *inst)
+{
+	switch (inst->op) {
+	case IR_STORE:
+	case IR_CALL:
+	case IR_ASM:
+	case IR_ATOMIC_LOAD:
+	case IR_ATOMIC_STORE:
+	case IR_ATOMIC_RMW:
+	case IR_CMPXCHG:
+	case IR_FENCE:
+	case IR_MEMCPY:
+	case IR_MEMSET:
+	case IR_VASTART:
+	case IR_VAARG:
+	case IR_VACOPY:
+	case IR_STACKRESTORE:
+	case IR_ALLOCA:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Tells whether load_inst's result can be folded as a memory operand into use_inst. */
+static int
+x64_can_fold_load_into(
+	const struct ir_inst *load_inst,
+	const struct ir_inst *use_inst)
+{
+	ir_vreg value;
+	int in_a0;
+	int in_a1;
+
+	if (use_inst->type != load_inst->type)
+		return 0;
+
+	value = load_inst->result;
+	in_a0 = (use_inst->a[0].kind == IR_OPD_VREG && use_inst->a[0].u.vreg == value);
+	in_a1 = (use_inst->a[1].kind == IR_OPD_VREG && use_inst->a[1].u.vreg == value);
+	if (!in_a0 && !in_a1)
+		return 0;
+
+	/* Narrow integer loads fold only into comparisons of the same width. */
+	if (load_inst->type == IR_I8 || load_inst->type == IR_I16)
+		return use_inst->op == IR_ICMP;
+
+	/* 32-bit and 64-bit integer loads fold into two-address ALU ops, IMUL2, and comparisons. */
+	if (load_inst->type == IR_I32 || load_inst->type == IR_I64) {
+		switch (use_inst->op) {
+		case IR_ADD:
+		case IR_AND:
+		case IR_OR:
+		case IR_XOR:
+		case IR_MUL:
+		case IR_ICMP:
+			return 1;
+		case IR_SUB:
+			return in_a1 && !in_a0;
+		default:
+			return 0;
+		}
+	}
+
+	/* Scalar floating loads fold into SSE binary arithmetic. */
+	if (load_inst->type == IR_F32 || load_inst->type == IR_F64) {
+		switch (use_inst->op) {
+		case IR_FADD:
+		case IR_FMUL:
+			return 1;
+		case IR_FSUB:
+		case IR_FDIV:
+			return in_a1 && !in_a0;
+		default:
+			return 0;
+		}
+	}
+
+	return 0;
+}
+
+/* Folds eligible non-volatile single-use loads into their consumer instruction within the same block. */
+static void
+x64_find_folded_loads(
+	struct x64_isel *isel,
+	const unsigned *definition_count)
+{
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const struct ir_inst *load_inst;
+	const struct ir_inst *mid_inst;
+	const struct ir_inst *use_inst;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t load_pos;
+	uint32_t pos;
+	uint32_t load_id;
+	uint32_t use_id;
+	ir_vreg val_vreg;
+	ir_vreg addr_base;
+	ir_vreg addr_index;
+	int blocked;
+
+	func = isel->func;
+	block_count = ir_block_count(func);
+
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+
+		for (load_pos = 0;
+		     load_pos < inst_count;
+		     load_pos++) {
+			load_inst = ir_inst_at(block, load_pos);
+			if (load_inst->op != IR_LOAD)
+				continue;
+
+			if ((load_inst->flags & IR_FLAG_VOLATILE) != 0)
+				continue;
+
+			if (load_inst->result == 0)
+				continue;
+
+			if (load_inst->type == IR_F80 || load_inst->type == IR_F128)
+				continue;
+
+			val_vreg = load_inst->result;
+			if (definition_count[val_vreg] != 1 || isel->use_count[val_vreg] != 1)
+				continue;
+
+			load_id = isel->block_inst_base[block_number] + load_pos;
+
+			/* Identifies any IR registers read by the load's address calculation. */
+			addr_base = 0;
+			addr_index = 0;
+			if (isel->mem_form != NULL && isel->mem_form[load_id].scale != 0) {
+				addr_base = isel->mem_form[load_id].base;
+				addr_index = isel->mem_form[load_id].index;
+			} else if (load_inst->a[0].kind == IR_OPD_VREG &&
+				   isel->folded_address[load_inst->a[0].u.vreg] == NULL) {
+				addr_base = load_inst->a[0].u.vreg;
+			}
+
+			/* Walks forward in the block until the single use or a barrier / address redefinition. */
+			use_inst = NULL;
+			pos = load_pos + 1;
+			blocked = 0;
+			for (;
+			     pos < inst_count;
+			     pos++) {
+				mid_inst = ir_inst_at(block, pos);
+				if (x64_inst_uses_vreg(mid_inst, val_vreg)) {
+					use_inst = mid_inst;
+					break;
+				}
+
+				if (x64_is_fold_barrier(mid_inst)) {
+					blocked = 1;
+					break;
+				}
+
+				if (mid_inst->result != 0 &&
+				    (mid_inst->result == addr_base || mid_inst->result == addr_index)) {
+					blocked = 1;
+					break;
+				}
+			}
+
+			if (blocked || use_inst == NULL)
+				continue;
+
+			use_id = isel->block_inst_base[block_number] + pos;
+			if (isel->folded_load[use_id] != NULL)
+				continue;
+
+			if (!x64_can_fold_load_into(load_inst, use_inst))
+				continue;
+
+			/* Two-address lowering writes result before reading the folded memory operand, so result must not alias address regs. */
+			if (use_inst->result != 0 &&
+			    (use_inst->result == addr_base || use_inst->result == addr_index))
+				continue;
+
+			isel->folded_inst[load_id] = 1;
+			isel->folded_load[use_id] = load_inst;
+			isel->folded_load_id[use_id] = load_id;
+			isel->use_count[val_vreg] = 0;
 		}
 	}
 }
@@ -2574,14 +2825,27 @@ x64_lower_binary(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
+	const struct ir_inst *load_inst;
 	struct cg_operand first;
 	struct cg_operand second;
 	uint32_t opcode;
 	unsigned size;
 
 	size = ir_type_size(inst->type);
-	first = x64_value(isel, &inst->a[0], inst->type);
-	second = x64_encodable_value(isel, &inst->a[1], inst->type);
+	load_inst = NULL;
+	if (isel->folded_load != NULL)
+		load_inst = isel->folded_load[isel->current_inst_id];
+
+	if (load_inst != NULL) {
+		second = x64_load_store_address(isel, load_inst, isel->folded_load_id[isel->current_inst_id], size);
+		if (inst->a[1].kind == IR_OPD_VREG && inst->a[1].u.vreg == load_inst->result)
+			first = x64_value(isel, &inst->a[0], inst->type);
+		else
+			first = x64_value(isel, &inst->a[1], inst->type);
+	} else {
+		first = x64_value(isel, &inst->a[0], inst->type);
+		second = x64_encodable_value(isel, &inst->a[1], inst->type);
+	}
 
 	/* Picks the instruction. */
 	switch (inst->op) {
@@ -2684,6 +2948,7 @@ x64_lower_multiply(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
+	const struct ir_inst *load_inst;
 	struct cg_operand first;
 	struct cg_operand second;
 	struct cg_operand swap;
@@ -2695,6 +2960,26 @@ x64_lower_multiply(
 
 	result = isel->vreg_map[inst->result];
 	size = ir_type_size(inst->type);
+	load_inst = NULL;
+	if (isel->folded_load != NULL)
+		load_inst = isel->folded_load[isel->current_inst_id];
+
+	if (load_inst != NULL) {
+		second = x64_load_store_address(isel, load_inst, isel->folded_load_id[isel->current_inst_id], size);
+		if (inst->a[1].kind == IR_OPD_VREG && inst->a[1].u.vreg == load_inst->result)
+			first = x64_value(isel, &inst->a[0], inst->type);
+		else
+			first = x64_value(isel, &inst->a[1], inst->type);
+
+		if (first.kind == CG_OPD_IMM && x64_immediate_fits(first.u.imm, size)) {
+			x64_emit3(isel, X64_IMUL3, cg_opd_reg(result, size), second, first);
+			return;
+		}
+
+		first = x64_force_register(isel, first);
+		x64_two_address(isel, X64_IMUL2, result, size, first, second);
+		return;
+	}
 
 	/* An 8-bit product is made in 32 bits, since the multiply has no 8-bit two-operand form, and its low byte is kept. */
 	if (size == 1) {
@@ -2882,20 +3167,44 @@ x64_lower_icmp(
 	const struct ir_inst *inst,
 	const struct ir_inst *branch)
 {
+	const struct ir_inst *load_inst;
 	struct cg_operand first;
 	struct cg_operand second;
 	cg_reg flag;
 	unsigned condition;
+	unsigned size;
 
 	if ((unsigned)inst->cond >= 10U)
 		zc_internal_error(__FILE__, __LINE__, "integer comparison with a floating condition");
 
 	condition = x64_icmp_condition[inst->cond];
+	load_inst = NULL;
+	if (isel->folded_load != NULL)
+		load_inst = isel->folded_load[isel->current_inst_id];
 
-	/* The first operand of a compare is a register or memory, so a constant goes to a register. */
-	first = x64_register_value(isel, &inst->a[0], inst->type);
-	second = x64_encodable_value(isel, &inst->a[1], inst->type);
-	x64_emit2(isel, X64_CMP, first, second);
+	if (load_inst != NULL) {
+		size = ir_type_size(inst->type);
+		if (inst->a[0].kind == IR_OPD_VREG && inst->a[0].u.vreg == load_inst->result) {
+			first = x64_load_store_address(isel, load_inst, isel->folded_load_id[isel->current_inst_id], size);
+			second = x64_encodable_value(isel, &inst->a[1], inst->type);
+		} else {
+			first = x64_register_value(isel, &inst->a[0], inst->type);
+			second = x64_load_store_address(isel, load_inst, isel->folded_load_id[isel->current_inst_id], size);
+		}
+
+		x64_emit2(isel, X64_CMP, first, second);
+	} else {
+		/* The first operand of a compare is a register or memory, so a constant goes to a register. */
+		first = x64_register_value(isel, &inst->a[0], inst->type);
+		second = x64_encodable_value(isel, &inst->a[1], inst->type);
+		if ((isel->func->passes & IR_PASS_FOLD_LOAD) != 0 &&
+		    first.kind == CG_OPD_REG &&
+		    second.kind == CG_OPD_IMM &&
+		    second.u.imm == 0)
+			x64_emit2(isel, X64_TEST, first, first);
+		else
+			x64_emit2(isel, X64_CMP, first, second);
+	}
 
 	/* A fused branch jumps on the flags. */
 	if (branch != NULL) {
