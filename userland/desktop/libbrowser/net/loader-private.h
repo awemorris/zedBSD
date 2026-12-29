@@ -493,6 +493,7 @@ struct net_request {
 	int mode;
 	int frame;
 	int scripted;
+	int worker;
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
 	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */

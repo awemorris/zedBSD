@@ -13721,7 +13721,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive, blob): starts a
+ * keepalive, blob, eventSource, worker): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -13731,6 +13731,8 @@ prelude_request_headers(
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
+ * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
+ * no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -13872,6 +13874,7 @@ prelude_send(
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		request.event_source = vm_to_boolean(js_argument(args, count, 16));
+		request.worker = vm_to_boolean(js_argument(args, count, 17));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;

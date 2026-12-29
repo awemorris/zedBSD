@@ -163,6 +163,8 @@ struct net_send {
 	const char *hop_rules;
 	/* Set for a blocking fetch that stays of the kind set for this thread (net_http_set_kind), with that kind's header lines, not a script request's. */
 	int keep_kind;
+	/* Whether it fetches a dedicated worker's script (Sec-Fetch-Dest: worker). */
+	int worker;
 };
 
 /* The modes of a request (net_send). */

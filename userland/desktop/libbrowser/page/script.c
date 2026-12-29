@@ -213,6 +213,8 @@ struct script_hop {
 	int tainted;
 	int origin_null;
 	int opaque_redirect;
+	/* It fetches a dedicated worker's script: no connect-src is asked about it. */
+	int worker;
 
 	/*
 	 * The connect-src of the window that asked, as it was at the start: the rules each next location is asked
@@ -3695,6 +3697,7 @@ script_hop_init(
 	memset(hop, 0, sizeof(*hop));
 	hop->first = strdup(location);
 	hop->location = strdup(location);
+	hop->worker = request->worker;
 	if (request->method != NULL)
 		hop->method = strdup(request->method);
 	if (request->headers != NULL && request->headers[0] != '\0')
@@ -3792,8 +3795,8 @@ script_hop_govern(
 	struct wb_buffer rules;
 	int error;
 
-	/* A window with no policy asks nothing. */
-	if (window == NULL || window->csp_count == 0)
+	/* A window with no policy asks nothing, and a worker's script is not asked about by connect-src. */
+	if (window == NULL || window->csp_count == 0 || hop->worker)
 		return 0;
 
 	/* The rules of the enforced policies, when they have any. */
@@ -3818,6 +3821,10 @@ script_hop_tell(
 	struct bind_window *window,
 	const struct script_hop *hop)
 {
+	/* A worker's script is not asked about by connect-src. */
+	if (hop->worker)
+		return 0;
+
 	/* A redirect stopped before it was followed. */
 	if (hop->stopped != NULL) {
 		(void)script_connect_refused(window, hop->first, hop->stopped);
@@ -3909,6 +3916,7 @@ script_hop_build(
 		send->credentials = access->credentials;
 	send->redirect = NET_REDIRECT_MANUAL;
 	send->cache = access->cache;
+	send->worker = hop->worker;
 	script_access_cookie_send(page, access, send);
 	send->mode = access->mode == BIND_MODE_NO_CORS ? NET_MODE_NO_CORS : access->mode == BIND_MODE_SAME_ORIGIN ? NET_MODE_SAME_ORIGIN : NET_MODE_CORS;
 	return error;
@@ -4514,7 +4522,7 @@ script_request_sync(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4625,7 +4633,7 @@ script_request(
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
