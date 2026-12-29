@@ -395,6 +395,53 @@ a64_spill_code(
 	}
 }
 
+/*
+ * Appends an add instruction that computes memory's effective address into reg.
+ *
+ * Values referenced: [ARMARM] "ADD (shifted register)" and "ADD (extended register)".
+ */
+void
+a64_address_code(
+	struct cg_func *func,
+	struct zc_vec *insts,
+	cg_reg reg,
+	const struct cg_operand *memory)
+{
+	struct cg_inst *inst;
+	unsigned scale;
+	unsigned shift;
+
+	ZC_UNUSED_PARAMETER(func);
+
+	/* Computes base + index{, lsl|sxtw|uxtw #n} into reg. */
+	inst = zc_vec_push(insts);
+	memset(inst, 0, sizeof(*inst));
+	inst->opcode = A64_ADD;
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = cg_opd_reg(memory->u.mem.base, 8);
+
+	shift = 0;
+	scale = memory->u.mem.scale;
+	while (scale > 1) {
+		scale >>= 1;
+		shift++;
+	}
+
+	if (memory->u.mem.extend == CG_MEM_EXT_SXTW ||
+	    memory->u.mem.extend == CG_MEM_EXT_UXTW) {
+		inst->operand_count = 4;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 4);
+		inst->op[3] = cg_opd_imm((int64_t)shift, memory->u.mem.extend);
+	} else if (shift != 0) {
+		inst->operand_count = 4;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 8);
+		inst->op[3] = cg_opd_imm((int64_t)shift, CG_MEM_EXT_NONE);
+	} else {
+		inst->operand_count = 3;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 8);
+	}
+}
+
 /* Returns the natural alignment of a scalar type. */
 static unsigned
 a64_natural_align(

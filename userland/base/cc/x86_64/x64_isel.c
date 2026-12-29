@@ -295,9 +295,7 @@ static void x64_add_offset(struct x64_isel *isel, cg_reg address, int64_t offset
 /* The helpers of this file that the design does not name. */
 static void x64_note_use(unsigned *use_count, const struct ir_operand *operand);
 static int x64_foldable_address(const struct x64_isel *isel, const struct ir_inst *inst);
-static int x64_has_redef(const struct ir_block *block, uint32_t start_pos, uint32_t end_pos, ir_vreg vreg);
-static int x64_match_scaled_index(const struct x64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos, uint32_t def_block, uint32_t add_pos, ir_vreg x_vreg, ir_vreg *index_out, unsigned *scale_out, uint32_t *shift_pos_out);
-static void x64_find_mem_forms(struct x64_isel *isel, const unsigned *definition_count, const struct ir_inst *const *definition, const uint32_t *definition_block, const uint32_t *definition_pos);
+static int x64_address_allows(enum ir_type access_type, unsigned scale, unsigned extend, int64_t disp, void *ctx);
 static int x64_inst_uses_vreg(const struct ir_inst *inst, ir_vreg vreg);
 static int x64_is_fold_barrier(const struct ir_inst *inst);
 static int x64_can_fold_load_into(const struct ir_inst *load_inst, const struct ir_inst *use_inst);
@@ -856,7 +854,7 @@ x64_count_uses(
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	definition_pos = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	if (total_insts != 0) {
-		isel->mem_form = zc_arena_alloc(isel->arena, total_insts * sizeof(struct x64_mem_form), sizeof(int64_t));
+		isel->mem_form = zc_arena_alloc(isel->arena, total_insts * sizeof(struct cg_mem_form), sizeof(int64_t));
 		isel->folded_inst = zc_arena_alloc(isel->arena, total_insts * sizeof(unsigned char), sizeof(unsigned char));
 		isel->folded_load = zc_arena_alloc(isel->arena, total_insts * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 		isel->folded_load_id = zc_arena_alloc(isel->arena, total_insts * sizeof(uint32_t), sizeof(uint32_t));
@@ -949,283 +947,31 @@ x64_count_uses(
 	}
 
 	/* Recognizes base + index * scale + disp addressing forms when the address pass is active. */
-	if ((func->passes & IR_PASS_ADDRESS) != 0)
-		x64_find_mem_forms(isel, definition_count, definition, definition_block, definition_pos);
+	if ((func->passes & IR_PASS_ADDRESS) != 0 && total_insts != 0)
+		cg_address_find(func, isel->block_inst_base, definition_count, definition, definition_block, definition_pos, isel->use_count, isel->mem_form, isel->folded_inst, x64_address_allows, NULL);
 
 	/* Folds single-use loads into subsequent arithmetic and comparisons when fold-load is active. */
 	if ((func->passes & IR_PASS_FOLD_LOAD) != 0)
 		x64_find_folded_loads(isel, definition_count);
 }
 
-/* Tells whether any instruction in block from start_pos up to (not including) end_pos defines vreg. */
+/* Reports whether x86_64 accepts (scale, extend, disp) in one memory operand. */
 static int
-x64_has_redef(
-	const struct ir_block *block,
-	uint32_t start_pos,
-	uint32_t end_pos,
-	ir_vreg vreg)
+x64_address_allows(
+	enum ir_type access_type,
+	unsigned scale,
+	unsigned extend,
+	int64_t disp,
+	void *ctx)
 {
-	uint32_t pos;
+	ZC_UNUSED_PARAMETER(access_type);
+	ZC_UNUSED_PARAMETER(scale);
+	ZC_UNUSED_PARAMETER(ctx);
 
-	for (pos = start_pos;
-	     pos < end_pos;
-	     pos++) {
-		if (ir_inst_at(block, pos)->result == vreg)
-			return 1;
-	}
-
-	return 0;
-}
-
-/* Matches x_vreg as a single-use I64 shift by 1..3 or multiply by 2, 4, 8 before add_pos with no intervening redefinition of index. */
-static int
-x64_match_scaled_index(
-	const struct x64_isel *isel,
-	const unsigned *definition_count,
-	const struct ir_inst *const *definition,
-	const uint32_t *definition_block,
-	const uint32_t *definition_pos,
-	uint32_t def_block,
-	uint32_t add_pos,
-	ir_vreg x_vreg,
-	ir_vreg *index_out,
-	unsigned *scale_out,
-	uint32_t *shift_pos_out)
-{
-	const struct ir_block *block;
-	const struct ir_inst *shift_inst;
-	ir_vreg idx;
-	unsigned scale;
-	uint32_t shift_pos;
-	uint64_t imm;
-	int redef;
-
-	if (definition_count[x_vreg] != 1 || isel->use_count[x_vreg] != 1)
+	if (extend != CG_MEM_EXT_NONE)
 		return 0;
 
-	if (definition_block[x_vreg] != def_block)
-		return 0;
-
-	shift_pos = definition_pos[x_vreg];
-	if (shift_pos >= add_pos)
-		return 0;
-
-	shift_inst = definition[x_vreg];
-	if (shift_inst == NULL || shift_inst->type != IR_I64)
-		return 0;
-
-	idx = 0;
-	scale = 0;
-	if (shift_inst->op == IR_SHL &&
-	    shift_inst->a[0].kind == IR_OPD_VREG &&
-	    shift_inst->a[1].kind == IR_OPD_IMM) {
-		imm = shift_inst->a[1].u.imm;
-		if (imm == 1 || imm == 2 || imm == 3) {
-			idx = shift_inst->a[0].u.vreg;
-			scale = (unsigned)(1U << imm);
-		}
-	} else if (shift_inst->op == IR_MUL) {
-		if (shift_inst->a[0].kind == IR_OPD_VREG && shift_inst->a[1].kind == IR_OPD_IMM) {
-			imm = shift_inst->a[1].u.imm;
-			if (imm == 2 || imm == 4 || imm == 8) {
-				idx = shift_inst->a[0].u.vreg;
-				scale = (unsigned)imm;
-			}
-		} else if (shift_inst->a[1].kind == IR_OPD_VREG && shift_inst->a[0].kind == IR_OPD_IMM) {
-			imm = shift_inst->a[0].u.imm;
-			if (imm == 2 || imm == 4 || imm == 8) {
-				idx = shift_inst->a[1].u.vreg;
-				scale = (unsigned)imm;
-			}
-		}
-	}
-
-	if (scale == 0 || idx == 0 || idx == x_vreg)
-		return 0;
-
-	/* Rejects when the index register is overwritten between the shift and the add. */
-	block = ir_block_at(isel->func, def_block);
-	redef = x64_has_redef(block, shift_pos + 1, add_pos, idx);
-	if (redef)
-		return 0;
-
-	*index_out = idx;
-	*scale_out = scale;
-	*shift_pos_out = shift_pos;
-
-	/* Succeeded: x_vreg scales index_out by scale_out. */
-	return 1;
-}
-
-/* Finds foldable base + index * scale + disp addressing forms within each block and updates use counts. */
-static void
-x64_find_mem_forms(
-	struct x64_isel *isel,
-	const unsigned *definition_count,
-	const struct ir_inst *const *definition,
-	const uint32_t *definition_block,
-	const uint32_t *definition_pos)
-{
-	const struct ir_func *func;
-	const struct ir_block *block;
-	const struct ir_inst *def_inst;
-	const struct ir_inst *use_inst;
-	ir_vreg addr_vreg;
-	ir_vreg cand_b;
-	ir_vreg cand_x;
-	ir_vreg base;
-	ir_vreg idx;
-	unsigned scale;
-	unsigned valid_uses;
-	uint32_t def_block;
-	uint32_t def_pos;
-	uint32_t def_id;
-	uint32_t shift_pos;
-	uint32_t shift_id;
-	uint32_t last_use_pos;
-	uint32_t pos;
-	uint32_t inst_count;
-	uint32_t use_id;
-	int has_shift;
-	int matched;
-	int redef_base;
-	int redef_idx;
-
-	func = isel->func;
-
-	/* Checks each single-definition 64-bit add whose uses are all scalar load/store addresses in the same block. */
-	for (addr_vreg = 1;
-	     addr_vreg <= func->vreg_count;
-	     addr_vreg++) {
-		if (definition_count[addr_vreg] != 1 || isel->use_count[addr_vreg] == 0)
-			continue;
-
-		def_inst = definition[addr_vreg];
-		if (def_inst == NULL || def_inst->op != IR_ADD || def_inst->type != IR_I64)
-			continue;
-
-		if (def_inst->a[0].kind != IR_OPD_VREG || def_inst->a[1].kind != IR_OPD_VREG)
-			continue;
-
-		def_block = definition_block[addr_vreg];
-		def_pos = definition_pos[addr_vreg];
-		block = ir_block_at(func, def_block);
-		inst_count = ir_inst_count(block);
-
-		/* Verifies every use of addr_vreg in the function is an eligible load/store address after def_pos in this block. */
-		valid_uses = 0;
-		last_use_pos = def_pos;
-		for (pos = def_pos + 1;
-		     pos < inst_count;
-		     pos++) {
-			use_inst = ir_inst_at(block, pos);
-			if (use_inst->op != IR_LOAD && use_inst->op != IR_STORE)
-				continue;
-
-			if (use_inst->type == IR_F80 || use_inst->type == IR_F128)
-				continue;
-
-			if (use_inst->a[0].kind != IR_OPD_VREG || use_inst->a[0].u.vreg != addr_vreg)
-				continue;
-
-			if (use_inst->op == IR_STORE &&
-			    use_inst->a[1].kind == IR_OPD_VREG &&
-			    use_inst->a[1].u.vreg == addr_vreg)
-				continue;
-
-			if (!x64_immediate_fits(use_inst->offset, 8))
-				continue;
-
-			valid_uses++;
-			last_use_pos = pos;
-		}
-
-		if (valid_uses == 0 || valid_uses != isel->use_count[addr_vreg])
-			continue;
-
-		cand_b = def_inst->a[0].u.vreg;
-		cand_x = def_inst->a[1].u.vreg;
-		base = 0;
-		idx = 0;
-		scale = 0;
-		shift_pos = 0;
-		has_shift = 0;
-
-		/* Tries folding a shift or multiply on the right operand, then on the left operand. */
-		matched = x64_match_scaled_index(isel, definition_count, definition, definition_block, definition_pos, def_block, def_pos, cand_x, &idx, &scale, &shift_pos);
-		if (matched && cand_b != addr_vreg && idx != addr_vreg) {
-			redef_base = x64_has_redef(block, def_pos + 1, last_use_pos, cand_b);
-			redef_idx = x64_has_redef(block, def_pos + 1, last_use_pos, idx);
-			if (!redef_base && !redef_idx) {
-				base = cand_b;
-				has_shift = 1;
-			}
-		}
-
-		if (scale == 0) {
-			matched = x64_match_scaled_index(isel, definition_count, definition, definition_block, definition_pos, def_block, def_pos, cand_b, &idx, &scale, &shift_pos);
-			if (matched && cand_x != addr_vreg && idx != addr_vreg) {
-				redef_base = x64_has_redef(block, def_pos + 1, last_use_pos, cand_x);
-				redef_idx = x64_has_redef(block, def_pos + 1, last_use_pos, idx);
-				if (!redef_base && !redef_idx) {
-					base = cand_x;
-					has_shift = 1;
-				} else {
-					scale = 0;
-				}
-			} else {
-				scale = 0;
-			}
-		}
-
-		/* Falls back to unscaled (base, index, 1) when no shift/multiply can be folded. */
-		if (scale == 0) {
-			if (cand_b == addr_vreg || cand_x == addr_vreg)
-				continue;
-
-			redef_base = x64_has_redef(block, def_pos + 1, last_use_pos, cand_b);
-			redef_idx = x64_has_redef(block, def_pos + 1, last_use_pos, cand_x);
-			if (redef_base || redef_idx)
-				continue;
-
-			base = cand_b;
-			idx = cand_x;
-			scale = 1;
-		}
-
-		/* Marks the folded add (and optional shift) and updates register use counts. */
-		def_id = isel->block_inst_base[def_block] + def_pos;
-		isel->folded_inst[def_id] = 1;
-		isel->use_count[cand_b]--;
-		isel->use_count[cand_x]--;
-
-		if (has_shift) {
-			shift_id = isel->block_inst_base[def_block] + shift_pos;
-			isel->folded_inst[shift_id] = 1;
-			isel->use_count[idx]--;
-		}
-
-		/* Attaches the memory form to each load/store use and accounts for its base and index reads. */
-		for (pos = def_pos + 1;
-		     pos <= last_use_pos;
-		     pos++) {
-			use_inst = ir_inst_at(block, pos);
-			if (use_inst->op != IR_LOAD && use_inst->op != IR_STORE)
-				continue;
-
-			if (use_inst->a[0].kind != IR_OPD_VREG || use_inst->a[0].u.vreg != addr_vreg)
-				continue;
-
-			use_id = isel->block_inst_base[def_block] + pos;
-			isel->mem_form[use_id].base = base;
-			isel->mem_form[use_id].index = idx;
-			isel->mem_form[use_id].scale = scale;
-			isel->mem_form[use_id].disp = use_inst->offset;
-			isel->use_count[addr_vreg]--;
-			isel->use_count[base]++;
-			isel->use_count[idx]++;
-		}
-	}
+	return x64_immediate_fits(disp, 8);
 }
 
 /* Tells whether inst reads vreg in any operand, call argument, or asm input. */
@@ -3310,7 +3056,7 @@ x64_load_store_address(
 	uint32_t inst_id,
 	unsigned size)
 {
-	const struct x64_mem_form *form;
+	const struct cg_mem_form *form;
 
 	if (isel->mem_form != NULL && isel->mem_form[inst_id].scale != 0) {
 		form = &isel->mem_form[inst_id];

@@ -165,6 +165,7 @@ static void a64_emit_extend(const struct cg_inst *inst, const char *mnemonic, st
 static void a64_emit_compare(const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_address_pair(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_generic(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, const char *mnemonic, struct zc_buf *out);
+static void a64_emit_shifted_alu(const struct cg_inst *inst, const char *mnemonic, struct zc_buf *out);
 static void a64_emit_barrier(const struct cg_inst *inst, struct zc_buf *out);
 static void a64_emit_thread_pointer_forms(const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 
@@ -431,11 +432,8 @@ a64_emit_memory(
 	zc_buf_putc(out, '[');
 	a64_emit_register(mem->base, 8, out);
 
-	/* A register offset, shifted by the log of the scale. */
+	/* A register offset, shifted by the log of the scale and optionally sign/zero extended from 32 bits. */
 	if (mem->index != CG_REG_NONE) {
-		zc_buf_puts(out, ", ");
-		a64_emit_register(mem->index, 8, out);
-
 		shift = 0;
 		scale = mem->scale;
 		while (scale > 1) {
@@ -443,8 +441,17 @@ a64_emit_memory(
 			shift++;
 		}
 
-		if (shift != 0)
-			zc_buf_printf(out, ", lsl #%u", shift);
+		zc_buf_puts(out, ", ");
+		if (mem->extend == CG_MEM_EXT_SXTW || mem->extend == CG_MEM_EXT_UXTW) {
+			a64_emit_register(mem->index, 4, out);
+			zc_buf_puts(out, mem->extend == CG_MEM_EXT_SXTW ? ", sxtw" : ", uxtw");
+			if (shift != 0)
+				zc_buf_printf(out, " #%u", shift);
+		} else {
+			a64_emit_register(mem->index, 8, out);
+			if (shift != 0)
+				zc_buf_printf(out, ", lsl #%u", shift);
+		}
 	} else if (mem->disp != 0) {
 		zc_buf_puts(out, ", ");
 		a64_emit_immediate(mem->disp, out);
@@ -783,6 +790,35 @@ a64_mnemonic(
 		return scaled ? "strh" : "sturh";
 
 	return scaled ? "str" : "stur";
+}
+
+/* Writes ADD/SUB/AND/ORR/EOR with a shifted or extended second register operand. */
+static void
+a64_emit_shifted_alu(
+	const struct cg_inst *inst,
+	const char *mnemonic,
+	struct zc_buf *out)
+{
+	a64_emit_start(mnemonic, out);
+	a64_emit_register(inst->op[0].u.reg, inst->op[0].size, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(inst->op[1].u.reg, inst->op[1].size, out);
+	zc_buf_puts(out, ", ");
+	a64_emit_register(inst->op[2].u.reg, inst->op[2].size, out);
+
+	if (inst->op[3].size == CG_MEM_EXT_SXTW) {
+		zc_buf_puts(out, ", sxtw");
+		if (inst->op[3].u.imm != 0)
+			zc_buf_printf(out, " #%ld", (long)inst->op[3].u.imm);
+	} else if (inst->op[3].size == CG_MEM_EXT_UXTW) {
+		zc_buf_puts(out, ", uxtw");
+		if (inst->op[3].u.imm != 0)
+			zc_buf_printf(out, " #%ld", (long)inst->op[3].u.imm);
+	} else if (inst->op[3].u.imm != 0) {
+		zc_buf_printf(out, ", lsl #%ld", (long)inst->op[3].u.imm);
+	}
+
+	zc_buf_putc(out, '\n');
 }
 
 /* Writes the operands of an instruction as they are, separated by commas. */
@@ -1173,6 +1209,18 @@ a64_emit_inst(
 
 	case A64_ASM:
 		a64_emit_asm(inst->inline_asm, out);
+		break;
+
+	case A64_ADD:
+	case A64_SUB:
+	case A64_AND:
+	case A64_ORR:
+	case A64_EOR:
+		mnemonic = a64_mnemonic(inst);
+		if (inst->operand_count == 4)
+			a64_emit_shifted_alu(inst, mnemonic, out);
+		else
+			a64_emit_generic(func, module, inst, mnemonic, out);
 		break;
 
 	default:

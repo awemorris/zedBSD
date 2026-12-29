@@ -2232,6 +2232,7 @@ fold_three_use_addresses(
 		mem_op->u.mem.base = scratch0;
 		mem_op->u.mem.index = CG_REG_NONE;
 		mem_op->u.mem.scale = 1;
+		mem_op->u.mem.extend = CG_MEM_EXT_NONE;
 		mem_op->u.mem.disp = 0;
 		mem_op->u.mem.slot = -1;
 		mem_op->u.mem.symbol = 0;

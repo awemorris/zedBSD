@@ -189,6 +189,11 @@ void a64_finish_frame(struct cg_func *func);
 void a64_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
 
 /*
+ * Appends instructions that compute the effective address of memory into reg.
+ */
+void a64_address_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
+
+/*
  * Instruction selection (a64_isel.c)
  */
 
@@ -442,6 +447,8 @@ struct a64_isel {
 	unsigned char *vreg_widths;	/* IR vreg -> upper bound on nonzero low bits (1..64), or NULL */
 	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
 	uint32_t current;		/* MIR block being appended to */
+	uint32_t *block_inst_base;	/* IR block index -> starting flat instruction index */
+	uint32_t current_inst_id;	/* flat index of the IR instruction currently being lowered */
 	struct a64_call_layout params;	/* layout of the function's own parameters */
 	cg_reg indirect_result;		/* vreg holding x8 (the caller's result address), or CG_REG_NONE */
 	int32_t gr_save_slot;		/* variadic GR save area, or -1 */
@@ -450,7 +457,19 @@ struct a64_isel {
 	unsigned jump_table_count;
 	int32_t entry_args_slot;	/* zero-size slot standing for the first stack argument of this function (finish_frame places it), or -1 when none was needed */
 	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr that defines it when its one use is the address of a load or store in the same block and is folded into it, else NULL */
+	struct cg_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + extend */
+	unsigned char *folded_inst;	/* flat IR instruction index -> 1 when folded and not emitted */
+	unsigned char *alu_mod_kind;	/* flat IR instruction index -> 0 none, 1 lsl, 2 sxtw, 3 uxtw */
+	unsigned char *alu_mod_shift;	/* flat IR instruction index -> shift amount for lsl */
+	ir_vreg *alu_mod_rhs;		/* flat IR instruction index -> folded second-operand source vreg */
+	unsigned char *alu_swap;	/* flat IR instruction index -> 1 when commutative operands swap */
 };
+
+/*
+ * Returns the MIR memory operand for a LOAD or STORE at inst_id, using its
+ * folded base + index * scale + extend form when present.
+ */
+struct cg_operand a64_load_store_address(struct a64_isel *isel, const struct ir_inst *inst, uint32_t inst_id, unsigned size);
 
 /*
  * Floating point (a64_fp.c)

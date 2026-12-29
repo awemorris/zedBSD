@@ -85,6 +85,7 @@ cc_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -230,6 +231,7 @@ c89_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -375,6 +377,7 @@ c99_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -520,6 +523,7 @@ c17_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -665,6 +669,7 @@ c11_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
@@ -810,6 +815,7 @@ c23_SRCS := \
 	cg/cg_mir.c \
 	cg/cg_pair.c \
 	cg/cg_ra.c \
+	cg/cg_address.c \
 	cg/cg_width.c \
 	x86_64/x64_abi.c \
 	x86_64/x64_emit.c \
