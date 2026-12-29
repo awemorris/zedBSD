@@ -29,6 +29,7 @@
 
 static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct vm_cover cover, struct html_parser *p);
+static int parser_script_waits(const struct html_parser *p, const struct dom_element *script);
 static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
 static int parser_keep_script_text(struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
@@ -2633,6 +2634,8 @@ parser_trace(
 		vm_heap_mark(heap, &p->fragment_root->node.cell);
 	if (p->ended_script != NULL)
 		vm_heap_mark(heap, &p->ended_script->node.cell);
+	if (p->pending_script != NULL)
+		vm_heap_mark(heap, &p->pending_script->node.cell);
 
 	/* Marks the open elements and the formatting elements. */
 	for (index = 0; index < p->open.count; index++)
@@ -2655,12 +2658,13 @@ parser_run(
 	struct dom_element *adjusted;
 	struct dom_element *script;
 	enum html_token_type type;
+	int waits;
 
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
 	p->run_depth++;
 
 	/* Takes one token after another, until a script the parser waits for stops it. */
-	while (!p->stopped && !p->failed && !p->blocked) {
+	while (!p->stopped && !p->failed && !p->blocked && p->pending_script == NULL) {
 		/* A CDATA section may only open in foreign content. */
 		adjusted = tb_adjusted_current(p);
 		p->tokenizer.allow_cdata = 0;
@@ -2692,6 +2696,17 @@ parser_run(
 		script = p->ended_script;
 		if (script != NULL) {
 			p->ended_script = NULL;
+			waits = parser_script_waits(p, script);
+			if (waits)
+				p->pending_script = script;
+			else
+				parser_run_script(cover, p, script);
+		}
+
+		/* The one a finished script wrote runs where the parser stopped, and so does one that one writes. */
+		while (p->pending_script != NULL && p->write_depth == 0 && !p->stopped && !p->failed && !p->blocked) {
+			script = p->pending_script;
+			p->pending_script = NULL;
 			parser_run_script(cover, p, script);
 		}
 
@@ -2711,6 +2726,48 @@ parser_run(
 
 	/* Succeeded: the input is used up. */
 	return 0;
+}
+
+/*
+ * Tells whether a script that ended must wait for the script that wrote it to
+ * be over: a classic one with a file, which the parser alone would wait for.
+ */
+static int
+parser_script_waits(
+	const struct html_parser *p,
+	const struct dom_element *script)
+{
+	const struct vm_string *type;
+	const struct vm_string *source;
+	const struct vm_string *async;
+	const struct vm_string *defer;
+	const struct vm_string *nomodule;
+	int classic;
+
+	/* Only within a write, and only one with a file. */
+	if (p->write_depth == 0)
+		return 0;
+	source = dom_script_source(script);
+	if (source == NULL)
+		return 0;
+
+	/* One that is async, deferred or not for this browser makes no one wait. */
+	async = dom_attribute_ascii(script, "async");
+	defer = dom_attribute_ascii(script, "defer");
+	nomodule = dom_attribute_ascii(script, "nomodule");
+	if (async != NULL || defer != NULL || nomodule != NULL)
+		return 0;
+
+	/* A module, or a type that is no script, does not either. */
+	type = dom_attribute_ascii(script, "type");
+	if (type == NULL || type->length == 0)
+		return 1;
+	classic = vm_string_equal_ascii(type, "text/javascript");
+	if (!classic)
+		classic = vm_string_equal_ascii(type, "application/javascript");
+
+	/* Succeeded: whether it is one that runs. */
+	return classic;
 }
 
 /* Runs a script with its insertion point and restores the enclosing writer's. */
