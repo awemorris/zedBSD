@@ -1668,7 +1668,7 @@ that evaluates the root returns, so a top-level `await` does not hold the
 messages back. A graph that does not load (a type that is not JavaScript, a
 syntax error, an import that fails) runs nothing and ends the worker with the
 failed note, which its owner hears as an `error` event; the reason is written
-to the console only. A page kept for Back keeps its workers running.
+to the console only.
 
 ## Terminal: the grid of characters
 
