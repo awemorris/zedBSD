@@ -33,6 +33,7 @@
 struct record_lock {
 	void *owner;
 	unsigned owner_is_file;
+	unsigned kind;
 	int64_t start;
 	int64_t end;
 	short type;
@@ -55,9 +56,10 @@ static int ranges_overlap(int64_t a, int64_t b, int64_t c, int64_t d);
 static struct record_lock *find_conflict(struct record_lock_state *state, void *owner, unsigned owner_is_file, int64_t start, int64_t end, short type);
 static void insert_sorted(struct record_lock_state *state, struct record_lock *node);
 static struct record_lock *coalesce_locked(struct record_lock_state *state);
-static struct record_lock *new_node(void *owner, unsigned owner_is_file, int64_t start, int64_t end, short type);
-static int replace_owner_range(struct record_lock_state *state, void *owner, unsigned owner_is_file, int64_t start, int64_t end, short type, uint64_t expected, unsigned needed);
+static struct record_lock *new_node(void *owner, unsigned owner_is_file, unsigned kind, int64_t start, int64_t end, short type);
+static int replace_owner_range(struct record_lock_state *state, void *owner, unsigned owner_is_file, unsigned kind, int64_t start, int64_t end, short type, uint64_t expected, unsigned needed);
 static int record_lock_apply(struct process *owner, struct file *file, int command, struct flock_record *request, unsigned whole_file);
+static int record_lock_matches(const struct record_lock *lock, const struct process *process, const struct file *file);
 
 /*
  * Drops the record lock state of an inode that is going away.
@@ -120,6 +122,7 @@ record_lock_apply(
 	struct record_lock *owned;
 	void *lock_owner;
 	unsigned owner_is_file;
+	unsigned kind;
 	unsigned needed;
 	int get_command;
 	int wait_command;
@@ -158,6 +161,12 @@ record_lock_apply(
 		lock_owner = (void *)file;
 	else
 		lock_owner = (void *)owner;
+	if (whole_file)
+		kind = RECORD_LOCK_KIND_FLOCK;
+	else if (owner_is_file)
+		kind = RECORD_LOCK_KIND_OFD;
+	else
+		kind = RECORD_LOCK_KIND_POSIX;
 
 	/*
 	 * A set command needs the lock type to agree with the open mode.  A get
@@ -263,8 +272,8 @@ record_lock_apply(
 		spin_unlock_irqrestore(&state->lock, irq);
 
 		/* Replaces the range, retrying if the state moved meanwhile. */
-		error = replace_owner_range(state, lock_owner, owner_is_file, start,
-		    end, request->type, generation, needed);
+		error = replace_owner_range(state, lock_owner, owner_is_file,
+		    kind, start, end, request->type, generation, needed);
 		if (error != EAGAIN)
 			return error;
 	}
@@ -338,6 +347,129 @@ record_lock_flock(
 
 	/* Returns the computed result. */
 	return record_lock_apply(owner, file, command, &request, 1U);
+}
+
+/*
+ * Copies one matching lock held by a process or open file description.
+ *
+ * Walks the inode's lock list under its state lock and fills view with the
+ * ordinal-th lock owned by process (for process-owned POSIX locks) or file
+ * (for description-owned OFD and flock locks).  Either process or file may
+ * be NULL to omit that ownership class.
+ */
+int
+record_lock_report(
+	struct inode *inode,
+	struct process *process,
+	struct file *file,
+	unsigned ordinal,
+	struct record_lock_view *view)
+{
+	struct record_lock_state *state;
+	struct record_lock *lock;
+	unsigned long irq;
+	unsigned seen;
+	unsigned waiters;
+	int found;
+	int match;
+
+	/* Rejects a missing target inode or output record. */
+	if (inode == NULL || view == NULL)
+		return EINVAL;
+
+	/* No lock can match when both owner selectors are absent. */
+	if (process == NULL && file == NULL)
+		return ENOENT;
+
+	/* Reads the lock state without allocating one. */
+	state = record_lock_state_get(inode, 0);
+	if (state == NULL)
+		return ENOENT;
+
+	found = 0;
+
+	/* Finds the ordinal-th matching lock under the state lock. */
+	irq = spin_lock_irqsave(&state->lock);
+
+	waiters = state->waiters.head != NULL ? RECORD_LOCK_FLAG_WAITERS : 0U;
+	seen = 0;
+	for (lock = state->head; lock != NULL; lock = lock->next) {
+		match = record_lock_matches(lock, process, file);
+		if (!match)
+			continue;
+		if (seen == ordinal) {
+			view->kind = lock->kind;
+			if (lock->type == F_WRLCK)
+				view->type = RECORD_LOCK_TYPE_WRITE;
+			else
+				view->type = RECORD_LOCK_TYPE_READ;
+			view->flags = waiters;
+			view->start = lock->start;
+			view->end = lock->end;
+			found = 1;
+			break;
+		}
+		seen++;
+	}
+
+	spin_unlock_irqrestore(&state->lock, irq);
+
+	/* Reports a missing ordinal when the walk reached the end. */
+	if (!found)
+		return ENOENT;
+
+	/* Succeeded: view holds a snapshot of the lock. */
+	return 0;
+}
+
+/*
+ * Summarizes all locks held by a process or open file description on an inode.
+ *
+ * Returns a bitmask of RECORD_LOCK_SUMMARY_* flags describing whether any
+ * matching read, write, or whole-file lock is present.
+ */
+unsigned
+record_lock_summary(
+	struct inode *inode,
+	struct process *process,
+	struct file *file)
+{
+	struct record_lock_state *state;
+	struct record_lock *lock;
+	unsigned long irq;
+	unsigned summary;
+	int match;
+
+	/* Ignores a missing inode or absent owner selectors. */
+	if (inode == NULL || (process == NULL && file == NULL))
+		return 0U;
+
+	/* Reads the lock state without allocating one. */
+	state = record_lock_state_get(inode, 0);
+	if (state == NULL)
+		return 0U;
+
+	summary = 0U;
+
+	/* Walks the lock list once under the state lock. */
+	irq = spin_lock_irqsave(&state->lock);
+
+	for (lock = state->head; lock != NULL; lock = lock->next) {
+		match = record_lock_matches(lock, process, file);
+		if (!match)
+			continue;
+		if (lock->type == F_RDLCK)
+			summary |= RECORD_LOCK_SUMMARY_READ;
+		if (lock->type == F_WRLCK)
+			summary |= RECORD_LOCK_SUMMARY_WRITE;
+		if (lock->start == 0 && lock->end == RECORD_LOCK_INFINITY)
+			summary |= RECORD_LOCK_SUMMARY_WHOLE;
+	}
+
+	spin_unlock_irqrestore(&state->lock, irq);
+
+	/* Reports the combined summary bits. */
+	return summary;
 }
 
 /*
@@ -676,6 +808,7 @@ coalesce_locked(
 		next = lock->next;
 		if (lock->owner == next->owner &&
 		    lock->owner_is_file == next->owner_is_file &&
+		    lock->kind == next->kind &&
 		    lock->type == next->type &&
 		    next->start <= lock->end) {
 			if (next->end > lock->end)
@@ -697,6 +830,7 @@ static struct record_lock *
 new_node(
 	void *owner,
 	unsigned owner_is_file,
+	unsigned kind,
 	int64_t start,
 	int64_t end,
 	short type)
@@ -710,6 +844,7 @@ new_node(
 			process_ref(owner);
 		node->owner = owner;
 		node->owner_is_file = owner_is_file;
+		node->kind = kind;
 		node->start = start;
 		node->end = end;
 		node->type = type;
@@ -725,6 +860,7 @@ replace_owner_range(
 	struct record_lock_state *state,
 	void *owner,
 	unsigned owner_is_file,
+	unsigned kind,
 	int64_t start,
 	int64_t end,
 	short type,
@@ -748,7 +884,7 @@ replace_owner_range(
 
 	/* Allocates every node outside the lock. */
 	for (index = 0; index < needed; index++) {
-		node = new_node(owner, owner_is_file, 0, 0,
+		node = new_node(owner, owner_is_file, kind, 0, 0,
 		    type);
 		if (node == NULL) {
 			lock_list_free(nodes);
@@ -789,6 +925,7 @@ replace_owner_range(
 			before->start = lock->start;
 			before->end = start;
 			before->type = lock->type;
+			before->kind = lock->kind;
 			insert_sorted(state, before);
 		}
 
@@ -798,6 +935,7 @@ replace_owner_range(
 			after->start = end;
 			after->end = lock->end;
 			after->type = lock->type;
+			after->kind = lock->kind;
 			insert_sorted(state, after);
 		}
 
@@ -812,6 +950,7 @@ replace_owner_range(
 		inserted->start = start;
 		inserted->end = end;
 		inserted->type = type;
+		inserted->kind = kind;
 		insert_sorted(state, inserted);
 	}
 
@@ -828,5 +967,27 @@ replace_owner_range(
 	lock_list_free(merged);
 
 	/* Reports the replaced range. */
+	return 0;
+}
+
+/* Tests whether a lock belongs to the selected process or file description. */
+static int
+record_lock_matches(
+	const struct record_lock *lock,
+	const struct process *process,
+	const struct file *file)
+{
+	/* File-owned locks match only when that open file description is requested. */
+	if (lock->owner_is_file) {
+		if (file != NULL && lock->owner == file)
+			return 1;
+		return 0;
+	}
+
+	/* Process-owned locks match only when that process is requested. */
+	if (process != NULL && lock->owner == process)
+		return 1;
+
+	/* Reports no match. */
 	return 0;
 }
