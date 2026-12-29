@@ -43,9 +43,10 @@
 #define VP_HEIGHT		600U
 #define VP_IDLE_MS		1000
 
-/* The bar of controls: its height, how long it stays after the pointer moves (us), and its widgets' ids. */
+/* The bar of controls: its height, how long it stays after the pointer moves (us), how often it updates while playing (us), and its widgets' ids. */
 #define VP_BAR_HEIGHT		56
 #define VP_BAR_US		3000000U
+#define VP_BAR_STEP_US		250000U
 
 /* In full screen the bar shows for less after the pointer moved (ws122-p005a, us). */
 #define VP_BAR_FULL_US		2000000U
@@ -127,11 +128,13 @@ struct vp_player {
 	struct app_scaler *scaler;
 
 	/*
-	 * What the frames drawn since the last DRAW line cost (ws236 p008):
-	 * how many, the time fitting the picture into the frame took, and the
-	 * time the rest (the bar and the present) took, in microseconds.
+	 * What the frames drawn since the last DRAW line cost: how many, how
+	 * many had no new picture, the time fitting the picture into the frame
+	 * took, and the time the rest (the bar and the present) took, in
+	 * microseconds.
 	 */
 	unsigned draws;
+	unsigned draw_repeats;
 	uint64_t draw_picture_us;
 	uint64_t draw_rest_us;
 
@@ -165,19 +168,22 @@ struct vp_player {
 
 	/*
 	 * The presenter (VP_GPU_PRESENT): whether it is open, when the overlay
-	 * (the bar, a notice, a picture the CPU scaled) was last drawn, and
-	 * whether the last frame showed it.  picture_serial is the newest frame
-	 * that drew the picture shown (0 for none); a picture replaced while a
-	 * frame that drew it may be on the GPU waits in retired with that
-	 * frame's serial until the presenter reports it done.  draw_gpu counts
-	 * the frames drawn since the last DRAW line that showed a picture the
-	 * GPU holds.  next_due is the time of the next picture (-1 for none),
-	 * which the loop waits for.
+	 * (the bar, a notice, a picture the CPU scaled) was last drawn,
+	 * whether the last frame showed the overlay, and whether the last
+	 * frame showed the bar (kept on both the GPU and CPU paths).
+	 * picture_serial is the newest frame that drew the picture shown
+	 * (0 for none); a picture replaced while a frame that drew it may be
+	 * on the GPU waits in retired with that frame's serial until the
+	 * presenter reports it done.  draw_gpu counts the frames drawn since
+	 * the last DRAW line that showed a picture the GPU holds.  next_due
+	 * is the time of the next picture (-1 for none), which the loop waits
+	 * for.
 	 */
 	struct vp_present present;
 	int present_open;
 	uint64_t overlay_us;
 	int overlay_shown;
+	int bar_shown;
 	uint64_t picture_serial;
 	struct app_frame *retired[VP_RETIRED];
 	uint64_t retired_serial[VP_RETIRED];
@@ -236,6 +242,7 @@ static void vp_draw_picture(struct vp_player *player);
 static int vp_fit(struct vp_player *player, struct app_frame *picture, int *x, int *y, int *width, int *height);
 static void vp_draw_gpu(struct vp_player *player, uint64_t now_us, int overlay_dirty);
 static int vp_bar_visible(struct vp_player *player, uint64_t now_us);
+static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint64_t overlay_us, uint64_t now_us);
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
@@ -748,6 +755,7 @@ vp_open(
 	/* The first picture as soon as it is decoded, and playing. */
 	player->need_picture = 1;
 	player->shown = 0;
+	player->dirty = 1;
 	vp_media_play(&player->media);
 	vp_log("PLAY shown=0 time_ms=0");
 	vp_states(player);
@@ -770,10 +778,12 @@ vp_toggle(
 	/* The other. */
 	if (state == VP_PLAYING) {
 		vp_media_pause(&player->media);
+		player->dirty = 1;
 		vp_log("PAUSE shown=%u time_ms=%lld late=%u", player->shown, (long long)(vp_media_clock(&player->media) * 1000.0), player->media.late);
 	} else if (state != VP_EMPTY) {
 		vp_log("PLAY shown=%u time_ms=%lld", player->shown, (long long)(vp_media_clock(&player->media) * 1000.0));
 		vp_media_play(&player->media);
+		player->dirty = 1;
 	}
 }
 
@@ -916,10 +926,14 @@ vp_draw(
 	double due;
 	double time;
 	double next;
+	unsigned state;
 	int status;
 	int failure;
 	int played_out;
 	int overlay_dirty;
+	int playing;
+	int bar;
+	int frame_due;
 
 	/* A decoder failure is a user-visible playback state, rather than an apparent end of the file. */
 	kl_mutex_lock(&player->media.lock);
@@ -983,14 +997,31 @@ vp_draw(
 		vp_log("FRAMES shown=%u time_ms=%lld late=%u", player->shown, (long long)(clock * 1000.0), player->media.late);
 		vp_log("ENDED shown=%u", player->shown);
 		player->dirty = 1;
+		overlay_dirty = 1;
 	}
+
+	/* Sample the current playback state while holding the lock. */
+	state = player->media.state;
 
 	kl_mutex_unlock(&player->media.lock);
 
-	/* Nothing changed: no frame. */
-	if (!player->dirty && now_us > player->bar_until + VP_BAR_US)
+	/* Playing is the only state where the bar's time and slider advance on their own. */
+	playing = 0;
+	if (state == VP_PLAYING)
+		playing = 1;
+
+	/* Draw only when something changed, the playing bar's time moved, or the bar just hid. */
+	bar = vp_bar_visible(player, now_us);
+	frame_due = vp_frame_due(player->dirty, playing, bar, player->bar_shown, player->overlay_us, now_us);
+	if (!frame_due)
 		return;
+
+	/* Clear the pending-frame flag before drawing so actions inside the bar can request another frame. */
 	player->dirty = 0;
+
+	/* Count frames emitted without a new picture for the DRAW line. */
+	if (picture == NULL)
+		player->draw_repeats++;
 
 	/* The player's own presenter draws the frame. */
 	if (player->present_open) {
@@ -999,13 +1030,23 @@ vp_draw(
 		return;
 	}
 
-	/* The picture, the bar, and the frame shown, each timed for the DRAW line. */
+	/* The picture and the bar, timed for the DRAW line. */
 	started_us = kl_clock_us();
 	kl_ui_begin(player->ui, now_us);
 	vp_draw_picture(player);
 	drawn_us = kl_clock_us();
 	vp_draw_bar(player, now_us);
 	(void)kl_ui_end(player->ui, now_us);
+
+	/* Record when the bar was last drawn so the next step waits VP_BAR_STEP_US. */
+	if (bar)
+		player->overlay_us = now_us;
+
+	/* Record whether this frame showed the bar for the next frame decision. */
+	player->overlay_shown = bar;
+	player->bar_shown = bar;
+
+	/* Present the CPU-drawn frame and account for its cost. */
 	status = kl_window_present(player->window, player->pixels, (size_t)player->width);
 	player->draws++;
 	player->draw_picture_us += drawn_us - started_us;
@@ -1163,18 +1204,20 @@ vp_log_clock(
 
 	/* What the frames drawn since the last line cost, on average. */
 	if (player->draws != 0U) {
-		vp_log("DRAW frames=%u picture_us=%llu rest_us=%llu gpu=%u acquire_us=%llu submit_us=%llu wait_us=%llu",
+		vp_log("DRAW frames=%u picture_us=%llu rest_us=%llu gpu=%u acquire_us=%llu submit_us=%llu wait_us=%llu repeats=%u",
 		    player->draws,
 		    (unsigned long long)(player->draw_picture_us / player->draws),
 		    (unsigned long long)(player->draw_rest_us / player->draws),
 		    player->draw_gpu,
 		    (unsigned long long)(player->present.acquire_us / player->draws),
 		    (unsigned long long)(player->present.submit_us / player->draws),
-		    (unsigned long long)(player->present.wait_us / player->draws));
+		    (unsigned long long)(player->present.wait_us / player->draws),
+		    player->draw_repeats);
 	}
 
 	/* The next line counts from here. */
 	player->draws = 0U;
+	player->draw_repeats = 0U;
 	player->draw_picture_us = 0U;
 	player->draw_rest_us = 0U;
 	player->draw_gpu = 0U;
@@ -1340,7 +1383,7 @@ vp_draw_gpu(
 	if (overlay) {
 		if (overlay_dirty || !gpu || !player->overlay_shown)
 			changed = 1;
-		if (bar && now_us - player->overlay_us >= 250000U)
+		if (bar && now_us >= player->overlay_us && now_us - player->overlay_us >= VP_BAR_STEP_US)
 			changed = 1;
 	}
 
@@ -1359,8 +1402,9 @@ vp_draw_gpu(
 		player->overlay_us = now_us;
 	}
 
-	/* Whether this frame shows the overlay, for the next one's choice. */
+	/* Whether this frame shows the overlay and the bar, for the next one's choice. */
 	player->overlay_shown = overlay;
+	player->bar_shown = bar;
 
 	/* The frame, waited for: the picture shown before may be freed after it. */
 	drawn_us = kl_clock_us();
@@ -1492,6 +1536,42 @@ vp_bar_visible(
 	return 1;
 }
 
+/* Tells whether a frame is due: something changed, the playing bar's time moved, or the bar just hid. */
+static int
+vp_frame_due(
+	int dirty,
+	int playing,
+	int bar,
+	int overlay_shown,
+	uint64_t overlay_us,
+	uint64_t now_us)
+{
+	/* Something changed: input, a new picture, or the playback state. */
+	if (dirty)
+		return 1;
+
+	/* The bar is visible: advance its time and slider only while playing. */
+	if (bar) {
+		/* Paused or ended: the bar stands still until input arrives. */
+		if (!playing)
+			return 0;
+
+		/* Enough time has passed since the bar was last drawn for its time to move. */
+		if (now_us >= overlay_us && now_us - overlay_us >= VP_BAR_STEP_US)
+			return 1;
+
+		/* Wait for the next step of the bar. */
+		return 0;
+	}
+
+	/* The bar just hid while the last frame still showed it: draw once to clear it. */
+	if (overlay_shown)
+		return 1;
+
+	/* Nothing changed and the bar needs no update. */
+	return 0;
+}
+
 /* Says in the window why a file could not be played. */
 static void
 vp_notice(
@@ -1604,6 +1684,7 @@ vp_draw_bar(
 		player->seek_at = now_us;
 		vp_media_seek(&player->media, player->position);
 		player->need_picture = 1;
+		player->dirty = 1;
 		vp_log("SEEK to_ms=%lld via=slider", (long long)(player->position * 1000.0));
 	}
 }
