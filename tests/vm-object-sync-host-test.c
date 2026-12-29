@@ -4138,6 +4138,21 @@ test_mount_failing_limit_with_advancing_holes(void)
 	CHECK(multi_pages[0].write_failures == 1U && multi_pages[64].write_failures == 1U);
 	for (slot = 0; slot < 8U * 64U; slot++)
 		CHECK((multi_pages[slot].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+
+	/*
+	 * A refusal longer than a pass may take: each file makes two writes,
+	 * the split one and the leading page, and the last file taken runs past
+	 * the mount sync's time by its own.
+	 */
+	multi_lay_out_pages(8U, 64U);
+	for (slot = 0; slot < 8U * 64U; slot += 8U)
+		multi_refused[slot] = 1;
+	multi_refused_ms = 11000U;
+	started = now;
+	CHECK(multi_sync_marks(ENOSPC) == 2U);
+	CHECK(now - started == 44000U);
+	CHECK(writes == 4U);
+	CHECK(multi_order_count == 2U);
 }
 
 int
