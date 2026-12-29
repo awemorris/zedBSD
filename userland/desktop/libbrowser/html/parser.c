@@ -1591,6 +1591,7 @@ tb_create_element(
 
 	/* A custom element of the page's own parser is built by its definition at once, before its attributes are put on. */
 	element = NULL;
+	element_root = NULL;
 	custom = parser_custom_asked(p, token, ns);
 	if (custom) {
 		error = p->document->custom_parsed(p->cover, p->document, DOM_CUSTOM_PARSE_MAKE, local_name, &element);
@@ -1600,10 +1601,22 @@ tb_create_element(
 		}
 		custom = element != NULL;
 
+		/* The element the constructor made may be held by nothing else, so it is a root before anything more is allocated. */
+		if (element != NULL) {
+			element_root = &element->node.cell;
+			error = vm_heap_add_root(p->heap, &element_root);
+			if (error != 0) {
+				parser_nomem(p);
+				return NULL;
+			}
+		}
+
 		/* The constructor ran, so the name is taken anew. */
 		local_name = vm_atom_from_units(p->heap, token->raw->name.data, token->raw->name.length);
 		if (local_name == NULL) {
 			parser_nomem(p);
+			if (element_root != NULL)
+				vm_heap_remove_root(p->heap, &element_root);
 			return NULL;
 		}
 	}
@@ -1619,11 +1632,13 @@ tb_create_element(
 		element->node.flags |= DOM_NODE_PARSER_CREATED;
 
 	/* The element is detached while its attributes and contents are allocated. */
-	element_root = &element->node.cell;
-	error = vm_heap_add_root(p->heap, &element_root);
-	if (error != 0) {
-		parser_nomem(p);
-		return NULL;
+	if (element_root == NULL) {
+		element_root = &element->node.cell;
+		error = vm_heap_add_root(p->heap, &element_root);
+		if (error != 0) {
+			parser_nomem(p);
+			return NULL;
+		}
 	}
 
 	/* Keeps the detached element alive while allocating its attribute values. */
