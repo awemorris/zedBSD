@@ -25771,6 +25771,8 @@ cascade_apply(
 			span = value->keyword;
 			if (span > 10000000)
 				span = 10000000;
+			if (span != 0)
+				line = 0;
 			name = value->ident;
 		}
 

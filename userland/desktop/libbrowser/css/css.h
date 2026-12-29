@@ -1560,6 +1560,16 @@ struct css_grid_areas {
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
 };
 
+/*
+ * An explicit grid area's edges inherited by a subgrid along one axis,
+ * clamped to the subgrid's lines (1 to track count + 1).
+ */
+struct css_grid_area_edge {
+	struct vm_string *name;
+	int start;
+	int end;
+};
+
 /* The kinds of a generated content item. */
 enum css_content_item_kind {
 	CSS_CONTENT_ITEM_STRING,
@@ -2549,10 +2559,11 @@ struct css_style {
 	const char *column_declared;
 	const char *row_declared;
 	const struct css_grid_areas *areas;
-	/* A subgrid: the areas of the grid it sits in (named lines it inherits), and how many lines each axis's first is below theirs. */
-	const struct css_grid_areas *outer_areas;
-	int outer_area_columns;
-	int outer_area_rows;
+	/* A subgrid: area edges inherited from ancestor grids on each axis (in the layout tree's arena). */
+	const struct css_grid_area_edge *column_outer_areas;
+	int column_outer_area_count;
+	const struct css_grid_area_edge *row_outer_areas;
+	int row_outer_area_count;
 	const struct css_track *auto_columns;
 	int auto_column_count;
 	const struct css_track *auto_rows;
