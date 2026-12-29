@@ -193,14 +193,15 @@ use opens the page again, with the scopes of every use that is to be on.
 | `KL_ONLINE_NOT_SET_UP` | no client identifier, Microsoft code 700016, or `invalid_client`, `unauthorized_client` or `redirect_uri_mismatch` |
 | `KL_ONLINE_EXPIRED` | the page did not come back within 15 minutes |
 | `KL_ONLINE_CANCELLED` | the program cancelled it |
-| `KL_ONLINE_OTHER_ACCOUNT` | signing an account in again, another user signed in |
+| `KL_ONLINE_OTHER_ACCOUNT` | an account was signed in again as another user |
 | `KL_ONLINE_GONE` | the account to sign in again is no longer there |
 | `KL_ONLINE_FULL` | no room for another account |
 | `KL_ONLINE_FAILED` | anything else |
 
-A code is looked at before the word it comes with, except that the two policy
-words decide whatever code they carry. Codes and words only choose the sentence
-that is shown; no refusal changes an account.
+A code is looked at before the word it comes with, except that `server_error`,
+`temporarily_unavailable` and the two policy words decide whatever code they
+carry. Codes and words only choose the sentence that is shown; no refusal
+changes an account.
 
 ### Administrator approval
 
