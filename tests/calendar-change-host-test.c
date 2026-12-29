@@ -43,6 +43,10 @@
 #define SERIES_HEAD(can) "{\"v\":1,\"kind\":\"series\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Standup\",\"can\":" can "," \
 	"\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000")
 
+/* The record of an event that happens once. */
+#define ONE(can) "{\"v\":1,\"kind\":\"one\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Standup\",\"can\":" can "," \
+	"\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") "}"
+
 /* The rule of the weekly series, as the record writes it and as it is. */
 #define WEEKLY_RULE "RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270223T010000Z"
 
@@ -374,7 +378,7 @@ test_remove(void)
 	test_refused(error, ENOENT, &changes, __LINE__);
 
 	/* A single event goes at any reach. */
-	single = test_series(SERIES_HEAD(CAN_ALL) "}");
+	single = test_series(ONE(CAN_ALL));
 	target = test_target(single);
 	error = ce_change_remove(&target, CE_REACH_ONE, NULL, 0, &changes);
 	CHECK(error == 0);
@@ -429,7 +433,7 @@ test_answer(void)
 	error = ce_change_answer(&target, "20270120T100000", CE_ANSWER_NO, 1, &changes);
 	test_refused(error, ENOENT, &changes, __LINE__);
 
-	no_answer = test_series(SERIES_HEAD("[\"change\"]") "}");
+	no_answer = test_series(ONE("[\"change\"]"));
 	target = test_target(no_answer);
 	error = ce_change_answer(&target, NULL, CE_ANSWER_YES, 1, &changes);
 	test_refused(error, EACCES, &changes, __LINE__);

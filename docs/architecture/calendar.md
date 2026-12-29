@@ -457,6 +457,44 @@ records are not changed, and the group keeps nothing of them.
 
 Host test: `tests/calendar-item-group-host-test.sh`.
 
+### Waiting changes
+
+The application does not talk to a service: each operation of the user becomes
+changes that wait in the account's queue (`libonline/queue.h`), made by
+`core/change.h`.  The object of a change is the key of the item; a change of one
+turn is of the key of its series, so that the queue keeps the order of the
+changes of one series.  `base` is the etag of the item, except for a creation.
+
+| `op` | Change | `patch` |
+| --- | --- | --- |
+| 1, create | A new event | `{"v":1,"stream","event":{"title","place","notes","when","rules","alarms"},"from","of"}`. `from` is `"copy"` for a copied event and `"split"` for a parted series, with `of` `{"key","original"}` |
+| 2, change | The event or the whole series | `{"v":1,"set","was","tell"}`, with only the fields that came out different; `{"v":1,"part":1,"cut","set":{"rules"},"was":{"rules"},"tell"}` cuts a series short |
+| 3, change one | One turn | `{"v":1,"original","set","was","tell"}` |
+| 4, delete | The event or the series | `{"v":1,"was":{"title","start"},"tell"}` |
+| 5, delete one | One turn | `{"v":1,"original","tell"}` |
+| 6, answer | The invitation | `{"v":1,"original","answer","tell"}`; `original` only for one turn, `answer` `yes`, `maybe` or `no` |
+
+`rules` holds only the `RRULE` lines.  `cut` names the first turn that is no
+longer in the series.  `tell` is 1 only when the user agreed that the others
+are told.  New objects are `i/<stream>/new-<uuid>` with the uuid of the change.
+
+"This and later" from a later turn parts the series into two changes, to be
+stored in this order: the creation of the new series, waiting (`after`) for the
+last change of the old key, and then the cut of the old series, waiting for the
+creation and marked with `part`.  Stopping between them leaves turns twice and
+never loses them.  From the first turn on it is a change or removal of the
+whole series.
+
+An edit in which nothing differs makes no change.  It is refused when the event
+does not allow a word it needs (`EACCES`: `change` for title and place,
+`notes`, `when` for times and rule, `alarm`, `delete`, `answer`; `when` also to
+cut a series, `delete` too when the cut removes it all), when a series that
+would be parted holds other people or cut notes, when the rules would change in
+a series with more than one rule, when added days alone would have to stop
+repeating (`ENOTSUP`), and when a patch would pass 64 KiB (`EMSGSIZE`).
+
+Host test: `tests/calendar-change-host-test.sh`.
+
 ### Waiting changes against the service
 
 A change that waits to be sent holds the new values of the fields it changes,
@@ -469,7 +507,7 @@ now.  The fields, their values and when two values mean the same:
 | `title`, `place` | A string; `""` for none. | The bytes are, without the spaces and tabs at both ends. |
 | `notes` | A string; `""` for none. | The bytes are, with CR LF read as LF and without the spaces and tabs at the ends of lines and the empty lines at the end. |
 | `when` | `{"start": time, "end": time}`, times as in an item. | Both ends are, as below. |
-| `rules` | An array of lines; `[]` for none. | The rules say the same, in any order, as below. |
+| `rules` | An array of the `RRULE` lines; `[]` for none. Added and removed days stay with the series. | The rules say the same, in any order, as below. |
 | `alarms` | An array of minutes, or `"default"` for the calendar's own; `[]` for none. | The minutes are, in any order and without repeats. |
 
 Text is not normalized otherwise: a service gives back the bytes it was sent.
