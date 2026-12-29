@@ -1383,6 +1383,9 @@ struct layout_tree {
 	/* The content height of the current containing block, when it is definite. */
 	layout_unit containing_height;
 	int containing_height_definite;
+	/* The scroll containers that snap, in tree order (snap.c), in the arena; none in a document no style of which snaps. */
+	const struct layout_box **snappers;
+	size_t snapper_count;
 	/* The sticky boxes in tree order and the page scroll they are placed for (sticky.c). */
 	struct layout_box **sticky;
 	size_t sticky_count;
@@ -2059,6 +2062,21 @@ struct layout_snap_answer {
 	const struct layout_box *area_y;
 };
 int layout_snap_find(const struct layout_box *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
+/*
+ * An area a snapped scroll container is aligned with, by the element (or its
+ * pseudo-element) of its box, so it can be found again in a later tree; at
+ * most LAYOUT_SNAP_TARGETS of them are kept for one axis.
+ */
+#define LAYOUT_SNAP_TARGETS	16
+struct layout_snap_target {
+	struct dom_node *node;
+	int pseudo;
+};
+size_t layout_snap_aligned(const struct layout_box *container, double x, double y, int axis, const struct dom_node *focus,
+    const struct dom_node *target, struct layout_snap_target *out, size_t room);
+int layout_snap_follow(const struct layout_box *container, double x, double y, const struct layout_snap_target *const targets[2],
+    const size_t counts[2], const struct dom_node *focus, const struct dom_node *target, struct layout_snap_answer *answer);
+int layout_snap_collect(struct layout_tree *tree);
 void layout_snap_stops(const struct layout_box *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
 void layout_scroll_padding(const struct css_style *style, double width, double height, double out[4]);
 void layout_try_remember(int remember);

@@ -702,6 +702,23 @@ struct page_snap {
 };
 
 /*
+ * What a snapping scroller rests on (page/snap.c), so that it stays there when
+ * the layout changes: the scroller, the scroll position chosen (the layout's
+ * pixels) and, for each axis (across, down), the areas aligned there.  The
+ * nodes are roots of the heap; the records form a list, the newest first, of
+ * at most PAGE_SNAP_RECORDS.
+ */
+#define PAGE_SNAP_RECORDS	64
+struct page_snap_record {
+	struct page_snap_record *next;
+	struct dom_node *scroller;
+	double x;
+	double y;
+	struct layout_snap_target targets[2][LAYOUT_SNAP_TARGETS];
+	size_t counts[2];
+};
+
+/*
  * The one scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
  * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
  * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
@@ -1558,6 +1575,8 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* What the snapping scrollers rest on, the newest first (snap.c). */
+	struct page_snap_record *snap_records;
 	/* The person's run on a scroller that snaps (snap.c). */
 	struct page_snap snap;
 	/* The scroll that moves by itself (scroll-motion.c). */
@@ -2807,7 +2826,9 @@ struct page_scroll_state {
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
-/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
+/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
+int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree);
+void page_snap_forget(struct page *page);
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
 int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
 int page_snap_release(struct page *page, struct dom_node *scroller, double vx, double vy);

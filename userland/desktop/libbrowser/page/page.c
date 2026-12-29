@@ -829,9 +829,11 @@ page_trace(
 {
 	struct page_pointer_state *pointer;
 	struct page_link_event *events;
+	struct page_snap_record *record;
 	struct page *page;
 	size_t index;
 	size_t chain;
+	int axis;
 
 	/* The document, its realm in a shared heap, and the focus. */
 	page = context;
@@ -850,6 +852,13 @@ page_trace(
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
+	for (record = page->snap_records; record != NULL; record = record->next) {
+		page_trace_slot(heap, (struct vm_cell **)&record->scroller);
+		for (axis = 0; axis < 2; axis++) {
+			for (index = 0; index < record->counts[axis]; index++)
+				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
+		}
+	}
 	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
@@ -950,8 +959,9 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
-	/* The document a paste was for is no root of a heap that lasts. */
+	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
+	page_snap_forget(page);
 
 	/* An open select picker's table and text, and a validation bubble's. */
 	page_picker_release(page);
@@ -3612,6 +3622,8 @@ page_layout(
 {
 	int64_t started;
 	int error;
+	int seen;
+	int moved;
 
 	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
 	if (page->laying_out)
@@ -3625,13 +3637,27 @@ page_layout(
 	error = page_layout_run(page, width, height);
 	page->turn_cost_us += wb_stats_now_us() - started;
 
-	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
-	if (error == 0 && !page->layout_gated)
-		page_images_sweep(page);
-
 	/* The scrolls the new layout held at an end are the elements' now. */
 	if (error == 0 && !page->layout_gated && page->laid_out)
 		page_scroll_settle(page, &page->layout);
+
+	/*
+	 * A scroller that rests on a snap position stays with it through a new
+	 * layout; one that moved for it is laid out once more (and not moved again).
+	 */
+	seen = css_snap_seen();
+	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
+		moved = page_snap_settle(page, page->document, &page->layout);
+		if (moved) {
+			error = page_layout_run(page, width, height);
+			if (error == 0 && !page->layout_gated && page->laid_out)
+				page_scroll_settle(page, &page->layout);
+		}
+	}
+
+	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
+	if (error == 0 && !page->layout_gated)
+		page_images_sweep(page);
 	page->laying_out = 0;
 	return error;
 }

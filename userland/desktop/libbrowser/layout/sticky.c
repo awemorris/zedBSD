@@ -75,6 +75,9 @@ layout_sticky_build(
 	tree->pin_up = NULL;
 	tree->pin_flags = 0;
 	tree->scroll_apart = 0;
+	error = layout_snap_collect(tree);
+	if (error != 0)
+		return error;
 	if (tree->root == NULL)
 		return 0;
 	wb_vector_init(&found, sizeof(struct layout_box *));

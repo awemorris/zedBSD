@@ -1167,6 +1167,9 @@ int css_length_mix_kept(const struct css_length *a, const struct css_length *b, 
 /* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept (a mix among them cannot unless freeze is set). */
 int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze, struct css_calc_holder *holder);
 
+/* Whether any style read so far set a scroll-snap-type, so a page that uses none does no snapping work (values.c). */
+int css_snap_seen(void);
+
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
 
