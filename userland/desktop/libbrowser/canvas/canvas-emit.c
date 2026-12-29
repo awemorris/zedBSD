@@ -288,6 +288,7 @@ canvas_record_small(
 	size_t index;
 	int width;
 	int row;
+	int covered;
 	int error;
 
 	/* A mask of the box, clear where the shape is not. */
@@ -324,6 +325,13 @@ canvas_record_small(
 			    (size_t)(part.right - part.left));
 	}
 
+	/* A gradient's box the shape covers wholly needs no mask. */
+	covered = fill != NULL;
+	for (index = 0; covered && index < (size_t)width * (size_t)(box[3] - box[1]); index++) {
+		if (mask->alpha[index] != 255U)
+			covered = 0;
+	}
+
 	/* One quad over the box, cut by the mask. */
 	memset(&quad, 0, sizeof(quad));
 	quad.left = box[0];
@@ -332,8 +340,8 @@ canvas_record_small(
 	quad.bottom = box[3];
 	quad.color = color;
 	quad.coverage = 255U;
-	quad.mask = 1U;
-	error = canvas_record_quads(surface, kind, fill, &quad, 1U, &mask, 1U);
+	quad.mask = covered ? 0U : 1U;
+	error = canvas_record_quads(surface, kind, fill, &quad, 1U, &mask, covered ? 0U : 1U);
 	canvas_mask_release(mask);
 	if (error != 0)
 		return error;

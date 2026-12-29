@@ -8,7 +8,10 @@
 // matrix_y.xyz), matrix_x.w is the global alpha and matrix_y.w the ramp's row
 // in the place of the pictures.  shape.w is the kind: 0 linear (t = shape.x x
 // + shape.y y + shape.z of the pixel's centre), 1 conic (shape.xy the centre,
-// shape.z the start in turns), 3 painting nothing.
+// shape.z the start in turns), 2 radial (shape.xy the start circle's centre,
+// shape.z its radius, cone.xy the end's centre less the start's, cone.z the
+// end's radius less the start's, cone.w the quadratic's leading factor, 0 when
+// it is taken as linear), 3 painting nothing.
 //
 // No loop, no texelFetch and no early return (the Raspberry Pi's V3D
 // compiler), and the turn of a conic gradient by a polynomial rather than atan.
@@ -23,6 +26,7 @@ layout(push_constant) uniform Fill {
 	layout(offset = 16) vec4 matrix_x;
 	vec4 matrix_y;
 	vec4 shape;
+	vec4 cone;
 } fill;
 
 layout(location = 0) in vec2 texel_position;
@@ -57,6 +61,36 @@ void main()
 
 	if (kind > 2.5) {
 		painted = 0.0;
+	} else if (kind > 1.5) {
+		// The largest w whose circle of the cone the point lies on with a radius above 0 (the roots of
+		// a w^2 - 2 b w + c = 0, the stable pair as the CPU finds them); a point on none is not painted.
+		vec2 p = point - fill.shape.xy;
+		float start = fill.shape.z;
+		float b = dot(p, fill.cone.xy) + start * fill.cone.z;
+		float c = dot(p, p) - start * start;
+		float a = fill.cone.w;
+		float first = 0.0;
+		float second = 0.0;
+		bool found = false;
+		if (a == 0.0) {
+			if (abs(b) >= 1.0e-20) {
+				first = c / (2.0 * b);
+				second = first;
+				found = true;
+			}
+		} else {
+			float d = b * b - a * c;
+			if (d >= 0.0) {
+				float q = b + (b < 0.0 ? -sqrt(d) : sqrt(d));
+				first = q / a;
+				second = q != 0.0 ? c / q : first;
+				found = true;
+			}
+		}
+		bool first_drawn = found && start + first * fill.cone.z > 0.0;
+		bool second_drawn = found && start + second * fill.cone.z > 0.0;
+		t = first_drawn ? (second_drawn ? max(first, second) : first) : second;
+		painted = first_drawn || second_drawn ? 1.0 : 0.0;
 	} else if (kind > 0.5) {
 		// The angle from up, clockwise, less the start; the centre itself has t = 0.
 		vec2 d = point - fill.shape.xy;

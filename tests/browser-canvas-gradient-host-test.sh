@@ -53,7 +53,6 @@ var list = [];
 for (var c = 0; c < 3; c++) {
   var canvas = document.createElement('canvas');
   canvas.width = 600; canvas.height = 400;
-  canvas.style.cssText = 'width:200px;height:150px';
   document.body.appendChild(canvas);
   list.push(canvas.getContext('2d'));
 }
@@ -76,10 +75,9 @@ f();
 HTML
 
 # Every kind of gradient on every kind of shape, with clips, transforms,
-# the global alpha and an opaque canvas taken in turn.
-cat > "$work/scenes.html" <<'HTML'
-<!DOCTYPE html><meta charset="utf-8"><body style="margin:0;background:#fff;width:1200px;font-size:0;line-height:0">
-<script>
+# the global alpha and an opaque canvas taken in turn, in two pages of twenty
+# canvases (a frame holds no more than 32 canvases' pictures).
+cat > "$work/scenes.js" <<'JS'
 function stops(g, list) { list.forEach(function(s) { g.addColorStop(s[0], s[1]); }); return g; }
 var plain = [[0, '#f00'], [0.5, '#0c0'], [1, '#00f']];
 var GRADIENTS = [
@@ -118,12 +116,20 @@ function draw(gi, si, k) {
     x.fillRect(60, 50, 40, 30);
   }
 }
-var k = 0;
-for (var gi = 0; gi < GRADIENTS.length; gi++)
+var k = FIRST * SHAPES.length;
+for (var gi = FIRST; gi < FIRST + 5; gi++)
   for (var si = 0; si < SHAPES.length; si++)
     draw(gi, si, k++);
-</script>
-HTML
+JS
+for one in "scenes-a 0" "scenes-b 5"; do
+	set -- $one
+	{
+		printf '<!DOCTYPE html><meta charset="utf-8"><body style="margin:0;background:#fff;width:800px;font-size:0;line-height:0">\n'
+		printf '<script>\nvar FIRST = %s;\n' "$2"
+		cat "$work/scenes.js"
+		printf '</script>\n'
+	} > "$work/$1.html"
+done
 
 render() {
 	# render MODE FILLS RENDERER PAGE WIDTH HEIGHT OUTPUT
@@ -137,8 +143,11 @@ stat_of() {
 }
 
 # The picture of a drawing against the reference: every channel within a
-# limit, but where the reference itself changes by more than it in the
-# pixels around (a hard edge of a gradient).
+# limit.  The pixels beside a hard edge (two stops at one offset, a conic's
+# start, the boundary of a radial's cone, a shape's edge), where the
+# reference jumps within a pixel, may differ; where it changes by more than
+# the limit but less than a jump, the picture must match one of the pixels
+# around.
 near() {
 	# near REFERENCE PICTURE LABEL
 	/usr/bin/python3 -I - "$1" "$2" "$3" <<'PY' || failed=1
@@ -171,8 +180,10 @@ for y in range(height):
             continue
         around = [((y + dy) * width + x + dx) * 3 for dy in (-1, 0, 1) for dx in (-1, 0, 1)
                   if 0 <= x + dx < width and 0 <= y + dy < height]
-        edge = any(max(a[p + c] for p in around) - min(a[p + c] for p in around) > limit for c in range(3))
-        if edge and any(max(abs(a[p + c] - b[at + c]) for c in range(3)) <= limit for p in around):
+        change = max(max(a[p + c] for p in around) - min(a[p + c] for p in around) for c in range(3))
+        if change > 64:
+            continue
+        if change > limit and any(max(abs(a[p + c] - b[at + c]) for c in range(3)) <= limit for p in around):
             continue
         bad += 1
         worst = max(worst, off)
@@ -200,7 +211,7 @@ settles=$(stat_of "$work/same.ppm.log" 'canvas\.settles\.count')
 [ "$settles" = 0 ] || { echo "FAIL same settles=$settles"; failed=1; }
 
 # The record's pixels on the CPU against the drawing into pixels, and the GPU against both.
-for one in "scenes 1200 1050" "full 600 400" "half 600 400" "read 600 400" "many 600 400" "same 600 400" "three 600 150"; do
+for one in "scenes-a 800 750" "scenes-b 800 750" "full 600 400" "half 600 400" "read 600 400" "many 600 400" "same 600 400" "three 1800 400"; do
 	set -- $one
 	render cpu on --render "$1" "$2" "$3" "$work/$1.cpu.ppm"
 	render record on --render "$1" "$2" "$3" "$work/$1.record.ppm"
@@ -208,9 +219,12 @@ for one in "scenes 1200 1050" "full 600 400" "half 600 400" "read 600 400" "many
 	render record on --render-gpu "$1" "$2" "$3" "$work/$1.gpu.ppm"
 	near "$work/$1.cpu.ppm" "$work/$1.gpu.ppm" "$1 on the GPU"
 done
-records=$(stat_of "$work/scenes.record.ppm.log" 'canvas\.records\.count')
-settles=$(stat_of "$work/scenes.record.ppm.log" 'canvas\.settles\.count')
-[ "$records" -ge 40 ] && [ "$settles" = 0 ] || { echo "FAIL scenes records=$records settles=$settles"; failed=1; }
+for one in scenes-a scenes-b; do
+	records=$(stat_of "$work/$one.record.ppm.log" 'canvas\.records\.count')
+	settles=$(stat_of "$work/$one.record.ppm.log" 'canvas\.settles\.count')
+	passes=$(stat_of "$work/$one.gpu.ppm.log" 'gpu\.canvas\.passes\.count')
+	[ "$records" = 20 ] && [ "$settles" = 0 ] && [ "$passes" = 20 ] || { echo "FAIL $one records=$records settles=$settles passes=$passes"; failed=1; }
+done
 
 if [ "$failed" = 0 ]; then
 	echo "$name: PASS"

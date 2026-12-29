@@ -53,6 +53,14 @@
 #define CANVAS_SEGMENTS_MAX	4096U
 #define CANVAS_SEGMENT_PAIRS	65536U
 
+/*
+ * The largest number of a gradient a GPU computes well enough in single
+ * precision, and how near a pixel's centre (on each axis, in pixels) a radial
+ * gradient's point of radius 0 may not be.
+ */
+#define CANVAS_GRADIENT_LIMIT	1.0e6f
+#define CANVAS_APEX_NEAR	0.01
+
 /* A rectangle by its edges, in canvas pixels (left <= right, top <= bottom). */
 struct canvas_edges {
 	double left;
@@ -92,6 +100,7 @@ static double canvas_clamp(double value, double low, double high);
 static int canvas_rect_normalize(double *x, double *y, double *width, double *height);
 static void canvas_clamp_box(struct canvas_edges *edges, const int box[4]);
 static void canvas_map_edges(const struct vec_matrix *matrix, const double rect[4], struct canvas_edges *edges);
+static int canvas_gradient_single(const struct vec_gradient *gradient);
 static int canvas_record_gradient(struct canvas_surface *surface, const struct canvas_shading *shading, const struct vec_coverage *shape);
 static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
 
@@ -1365,10 +1374,83 @@ canvas_composite_tiles(
 }
 
 /*
+ * Tells whether a gradient's colors come out the same in the single precision
+ * a GPU computes them in: its numbers are not too large, and a radial one's
+ * cone has no point of radius 0 at a pixel's centre (there the radius rounds
+ * to 0 and the pixel would not be painted).
+ */
+static int
+canvas_gradient_single(
+	const struct vec_gradient *gradient)
+{
+	const struct vec_matrix *matrix;
+	float numbers[12];
+	double change;
+	double turn;
+	double apex_x;
+	double apex_y;
+	double determinant;
+	double x;
+	double y;
+	size_t count;
+	size_t index;
+
+	/* Its numbers, of the matrix and of the kind. */
+	matrix = &gradient->to_gradient;
+	numbers[0] = matrix->a;
+	numbers[1] = matrix->b;
+	numbers[2] = matrix->c;
+	numbers[3] = matrix->d;
+	numbers[4] = matrix->e;
+	numbers[5] = matrix->f;
+	count = 6U;
+	if (gradient->kind == VEC_GRADIENT_LINEAR) {
+		numbers[count++] = gradient->start.x;
+		numbers[count++] = gradient->start.y;
+		numbers[count++] = gradient->end.x;
+		numbers[count++] = gradient->end.y;
+	} else if (gradient->kind == VEC_GRADIENT_RADIAL) {
+		numbers[count++] = gradient->focal.x;
+		numbers[count++] = gradient->focal.y;
+		numbers[count++] = gradient->focal_radius;
+		numbers[count++] = gradient->center.x;
+		numbers[count++] = gradient->center.y;
+		numbers[count++] = gradient->radius;
+	} else {
+		numbers[count++] = gradient->center.x;
+		numbers[count++] = gradient->center.y;
+		numbers[count++] = gradient->start_angle;
+	}
+	for (index = 0; index < count; index++) {
+		if (!(fabsf(numbers[index]) <= CANVAS_GRADIENT_LIMIT))
+			return 0;
+	}
+
+	/* The cone's point of radius 0, when it has one, taken back to the canvas's pixels. */
+	if (gradient->kind != VEC_GRADIENT_RADIAL)
+		return 1;
+	change = (double)gradient->radius - (double)gradient->focal_radius;
+	determinant = (double)matrix->a * (double)matrix->d - (double)matrix->b * (double)matrix->c;
+	if (change == 0.0 || determinant == 0.0)
+		return 1;
+	turn = -(double)gradient->focal_radius / change;
+	apex_x = (double)gradient->focal.x + turn * ((double)gradient->center.x - (double)gradient->focal.x) - (double)matrix->e;
+	apex_y = (double)gradient->focal.y + turn * ((double)gradient->center.y - (double)gradient->focal.y) - (double)matrix->f;
+	x = ((double)matrix->d * apex_x - (double)matrix->c * apex_y) / determinant;
+	y = ((double)matrix->a * apex_y - (double)matrix->b * apex_x) / determinant;
+	if (fabs(x - floor(x) - 0.5) < CANVAS_APEX_NEAR && fabs(y - floor(y) - 0.5) < CANVAS_APEX_NEAR)
+		return 0;
+
+	/* Succeeded: single precision paints it. */
+	return 1;
+}
+
+/*
  * Records a shape painted by a gradient as what it paints from, when the
  * canvases of the page keep gradients so: 1 when the record holds it (or it
  * paints nowhere), 0 when the caller is to draw it (a pattern, gradients not
- * kept, or a record that could not take it and was drawn into pixels).
+ * kept or one a GPU would paint otherwise, or a record that could not take it
+ * and was drawn into pixels).
  */
 static int
 canvas_record_gradient(
@@ -1377,6 +1459,7 @@ canvas_record_gradient(
 	const struct vec_coverage *shape)
 {
 	struct canvas_fill *fill;
+	int single;
 	int error;
 
 	/* Only a gradient, where the page keeps them. */
@@ -1388,6 +1471,11 @@ canvas_record_gradient(
 	/* A gradient that paints nowhere adds nothing. */
 	if (shading->empty)
 		return 1;
+
+	/* One a GPU would paint otherwise is drawn apart, as a pattern is. */
+	single = canvas_gradient_single(&shading->gradient);
+	if (!single)
+		return 0;
 
 	/* The fill into the record. */
 	fill = canvas_fill_create(&shading->gradient, surface->state.global_alpha, shading->ramp);

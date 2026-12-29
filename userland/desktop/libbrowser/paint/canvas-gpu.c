@@ -34,15 +34,13 @@
 #include <string.h>
 
 /* The floats of the gradient's fragment shader's words, which follow the vertex shader's 16 bytes. */
-#define CANVAS_FILL_WORDS	12U
+#define CANVAS_FILL_WORDS	16U
 
 /* The shader's kinds of gradient (canvas-gradient.frag). */
 #define CANVAS_FILL_LINEAR	0.0f
 #define CANVAS_FILL_CONIC	1.0f
+#define CANVAS_FILL_RADIAL	2.0f
 #define CANVAS_FILL_NONE	3.0f
-
-/* The largest number of a gradient the shader takes in single precision; a larger one is drawn by the CPU. */
-#define CANVAS_FILL_LIMIT	1.0e6f
 
 /* The corners of the unit square, before the instances in the buffer. */
 #define CANVAS_CORNERS		6U
@@ -108,7 +106,6 @@ static int canvas_picture_place(struct paint_gpu *gpu, struct paint_canvases *ca
 static int canvas_instance_add(struct paint_canvases *canvases, struct paint_canvas_job *job, int pipeline, const struct canvas_fill *fill, uint32_t row, const struct paint_canvas_instance *instance);
 static int canvas_pictures_ready(struct paint_gpu *gpu, struct paint_canvases *canvases);
 static int canvas_ramp_place(struct paint_gpu *gpu, struct paint_canvases *canvases, const struct canvas_ramp *ramp, uint32_t *row);
-static int canvas_fill_taken(const struct canvas_fill *fill);
 static void canvas_fill_words(const struct canvas_fill *fill, uint32_t row, float *words);
 static void canvas_shelf_reset(struct paint_canvas_shelf *shelf);
 static int canvas_shelf_take(struct paint_canvas_shelf *shelf, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
@@ -1586,7 +1583,6 @@ canvas_run_stage(
 	uint32_t sheet_y;
 	uint32_t ramp_row;
 	size_t index;
-	int taken;
 	int pipeline;
 	int state;
 	int added;
@@ -1604,9 +1600,6 @@ canvas_run_stage(
 	/* A gradient's ramp goes into its row once. */
 	ramp_row = 0U;
 	if (run->fill != NULL) {
-		taken = canvas_fill_taken(run->fill);
-		if (!taken)
-			return CANVAS_REFUSED;
 		placed = canvas_ramp_place(gpu, canvases, run->fill->ramp, &ramp_row);
 		if (!placed)
 			return CANVAS_REFUSED;
@@ -1859,55 +1852,11 @@ canvas_ramp_place(
 }
 
 /*
- * Tells whether the gradient shader takes a fill: a linear or conic one whose
- * numbers single precision holds well enough; another is drawn by the CPU.
- */
-static int
-canvas_fill_taken(
-	const struct canvas_fill *fill)
-{
-	const struct vec_gradient *gradient;
-	float numbers[10];
-	size_t count;
-	size_t index;
-
-	/* The kinds the shader paints. */
-	gradient = &fill->gradient;
-	if (gradient->kind != VEC_GRADIENT_LINEAR && gradient->kind != VEC_GRADIENT_CONIC)
-		return 0;
-
-	/* Its numbers, of the matrix and of the kind. */
-	numbers[0] = gradient->to_gradient.a;
-	numbers[1] = gradient->to_gradient.b;
-	numbers[2] = gradient->to_gradient.c;
-	numbers[3] = gradient->to_gradient.d;
-	numbers[4] = gradient->to_gradient.e;
-	numbers[5] = gradient->to_gradient.f;
-	count = 6U;
-	if (gradient->kind == VEC_GRADIENT_LINEAR) {
-		numbers[count++] = gradient->start.x;
-		numbers[count++] = gradient->start.y;
-		numbers[count++] = gradient->end.x;
-		numbers[count++] = gradient->end.y;
-	} else {
-		numbers[count++] = gradient->center.x;
-		numbers[count++] = gradient->center.y;
-		numbers[count++] = gradient->start_angle;
-	}
-	for (index = 0; index < count; index++) {
-		if (!(fabsf(numbers[index]) <= CANVAS_FILL_LIMIT))
-			return 0;
-	}
-
-	/* Succeeded: the shader paints it. */
-	return 1;
-}
-
-/*
  * The gradient fragment shader's words for a fill whose ramp is in a row
  * (canvas-gradient.frag): the matrix into gradient space with the global
  * alpha and the row, then the kind's numbers.  A linear gradient's t is one
- * sum over the pixel's centre, made here in double precision.
+ * sum over the pixel's centre, and a radial one's cone is judged, here in
+ * double precision, as paint/vector/vec-gradient.c judges it.
  */
 static void
 canvas_fill_words(
@@ -1921,6 +1870,9 @@ canvas_fill_words(
 	double dy;
 	double length_squared;
 	double turns;
+	double change;
+	double scale;
+	double a;
 
 	/* The matrix, the alpha and the row's centre. */
 	gradient = &fill->gradient;
@@ -1937,6 +1889,38 @@ canvas_fill_words(
 	words[9] = 0.0f;
 	words[10] = 0.0f;
 	words[11] = CANVAS_FILL_NONE;
+	words[12] = 0.0f;
+	words[13] = 0.0f;
+	words[14] = 0.0f;
+	words[15] = 0.0f;
+
+	/*
+	 * Radial: circles of a negative radius, or the same two circles, paint
+	 * nothing; a leading factor small against the circles' size makes the
+	 * quadratic linear.
+	 */
+	if (gradient->kind == VEC_GRADIENT_RADIAL) {
+		if (gradient->focal_radius < 0.0f || gradient->radius < 0.0f)
+			return;
+		dx = (double)gradient->center.x - (double)gradient->focal.x;
+		dy = (double)gradient->center.y - (double)gradient->focal.y;
+		change = (double)gradient->radius - (double)gradient->focal_radius;
+		scale = dx * dx + dy * dy + change * change;
+		if (scale < 1.0e-12 * ((double)gradient->radius * (double)gradient->radius + 1.0))
+			return;
+		a = dx * dx + dy * dy - change * change;
+		if (fabs(a) <= 1.0e-6 * scale)
+			a = 0.0;
+		words[8] = gradient->focal.x;
+		words[9] = gradient->focal.y;
+		words[10] = gradient->focal_radius;
+		words[11] = CANVAS_FILL_RADIAL;
+		words[12] = (float)dx;
+		words[13] = (float)dy;
+		words[14] = (float)change;
+		words[15] = (float)a;
+		return;
+	}
 
 	/* Conic: the centre and the start in turns. */
 	if (gradient->kind == VEC_GRADIENT_CONIC) {
