@@ -51,13 +51,13 @@ mutate() {
 mutate M1 's/\tfor \(tries = 0; error == ENOSPC && tries < OVERLAY_EVICT_TRIES; tries\+\+\) \{\n.*?\n\t\}\n/\t(void)tries;\n\t(void)overlay_evict_unused;\n/s'
 
 # M2: an inode is given back without looking at its references, with no inode_free.
-mutate M2 's/\t\tif \(refcount_load\(&inode->i_refs\) != 1\)\n\t\t\tcontinue;\n(\t\tif \(\(inode->i_flags & \(INODE_DIRTY \| INODE_ROOT)/$1/; s/\t\tinode_free\(inode\);\n(\t\tif \(!overlay_inodes\[i\]\.used\))/\t\toverlay_reclaim(inode);\n\t\toverlay_free_inode(inode);\n$1/'
+mutate M2 's/(\t\t    inode->i_data == NULL \|\|\n)\t\t    refcount_load\(&inode->i_refs\) != 1 \|\|\n/$1/; s/\t\tinode_free\(inode\);\n(\t\tmutex_lock\(&overlay_table_lock\);\n\t\tfreed = !overlay_inodes\[i\]\.used;)/\t\toverlay_reclaim(inode);\n\t\toverlay_free_inode(inode);\n$1/'
 
 # M3: a table full of identities in use is still reported as ENOSPC.
-mutate M3 's/\tif \(error == ENOSPC && state->next_ino != 0\)\n\t\terror = ENFILE;\n//'
+mutate M3 's/\tif \(error == ENOSPC && overlay_numbers_left\(state\)\)\n\t\terror = ENFILE;\n/\t(void)overlay_numbers_left;\n/'
 
 # M4: the eviction takes the inodes of the other mounts instead of this one.
-mutate M4 's/inode->i_mount != state->owner\)/inode->i_mount == state->owner)/'
+mutate M4 's/inode->i_mount != state->owner \|\|/inode->i_mount == state->owner ||/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "overlayfs-identity-evict-host-test-mutations: FAIL"
