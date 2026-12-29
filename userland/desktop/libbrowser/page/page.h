@@ -2707,6 +2707,9 @@ int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 /* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
+/* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
+void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
+void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);

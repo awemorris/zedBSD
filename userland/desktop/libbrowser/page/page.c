@@ -8438,6 +8438,10 @@ page_paint(
 	page_picker_place(page);
 	page_bubble_place(page);
 
+	/* The copy of the custom highlights is made by script, so it is brought up to date before the style thread is lent the page. */
+	if (page->window != NULL)
+		(void)bind_highlights_refresh(page->window);
+
 	/* Throws the old display list away. */
 	if (page->painted)
 		page_paint_drop(page);
@@ -10071,6 +10075,7 @@ page_reframe_regions(
 
 	/* The runs. */
 	error = paint_regions_make(listed, &page->layout, boxes, count, regions);
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 
@@ -10154,6 +10159,7 @@ page_reframe_verify(
 	page->gate_verifying = 1;
 	page->images_svg_list = 1;
 	error = paint_build(&whole, &page->layout);
+	page_highlights_release(&page->layout);
 	page->images_svg_list = 0;
 	page->gate_verifying = was_verifying;
 	if (error != 0)
@@ -10335,6 +10341,7 @@ page_paint_work(
 	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 	page->painted = 1;
@@ -10399,6 +10406,9 @@ page_paint_states(
 	/* What an input method composes in an editing host, and the caret of a kana input. */
 	page_compose_marks(page, &page->layout, page->document);
 	page_caret_block(page, &page->layout, page->document);
+
+	/* The custom highlights over the texts, until the painting that asked releases them. */
+	page_highlights_make(page, page->css, &page->layout, page->window);
 }
 
 /*
