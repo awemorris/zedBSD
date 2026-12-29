@@ -160,7 +160,7 @@ static int geometry_rect_set(struct vm_realm *realm, vm_value this_value, const 
 static double geometry_rect_value(const struct geometry_rect *rect, int part);
 
 /* The state of a DOMRect, which refers to nothing. */
-static const struct vm_cell_type geometry_rect_type = { "dom-rect", NULL, NULL, VM_CELL_FIXED };
+static const struct vm_cell_type geometry_rect_type = { "dom-rect", NULL, NULL, VM_CELL_FIXED | VM_CELL_LEAF };
 
 /*
  * The members of a rectangle, in the order toJSON writes them: DOMRect has
@@ -301,7 +301,7 @@ bind_geometry_install(
 int
 bind_geometry_inherit(
 	struct bind_window *window,
-	struct vm_function *const *constructors)
+	const vm_value *constructors)
 {
 	const struct surface_interface *entry;
 	const struct surface_member *named;
@@ -348,14 +348,14 @@ bind_geometry_inherit(
 		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
-	status = vm_set_prototype(realm, &constructors[BIND_DOM_RECT]->object, vm_object_of(constructor), &done);
+	status = vm_set_prototype(realm, vm_object_of(vm_object_elements(vm_object_of(*constructors))[BIND_DOM_RECT]), vm_object_of(constructor), &done);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	if (!done)
 		return vm_pin_return(window->realm->heap, mark, EINVAL);
 
 	/* The static of DOMRect's own. */
-	status = bind_define_operation(realm, &constructors[BIND_DOM_RECT]->object, "fromRect", 0, geometry_rect_from_rect);
+	status = bind_define_operation(realm, vm_object_of(vm_object_elements(vm_object_of(*constructors))[BIND_DOM_RECT]), "fromRect", 0, geometry_rect_from_rect);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 

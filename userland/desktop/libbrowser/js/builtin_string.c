@@ -47,8 +47,8 @@ struct string_entry {
 #define STRING_TRIM_START	1
 #define STRING_TRIM_END		2
 
-static int string_delegate(struct vm_realm *realm, vm_value this_value, vm_value argument, int which, const vm_value *extra, unsigned extra_count, int *done, vm_value *result);
-static int string_invoke(struct vm_realm *realm, vm_value regexp, int which, struct vm_string *string, vm_value *result);
+static int string_delegate(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, vm_value argument, int which, const vm_value *extra, unsigned extra_count, int *done, vm_value *result);
+static int string_invoke(struct vm_realm *realm, vm_value regexp, int which, vm_value string, vm_value *result);
 static int string_require_global(struct vm_realm *realm, vm_value regexp, const char *method);
 static int string_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -81,17 +81,17 @@ static int string_to_well_formed(struct vm_realm *realm, vm_value this_value, co
 static int string_trim(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_trim_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_trim_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int string_this(struct vm_realm *realm, vm_value this_value, const char *method, struct vm_string **string);
+static int string_this(struct vm_realm *realm, vm_value this_value, const char *method, vm_value *string);
 static int string_this_value(struct vm_realm *realm, vm_value this_value, vm_value *value);
-static int string_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct vm_string **string);
-static int string_find(const struct vm_string *haystack, const struct vm_string *needle, uint32_t from, int backwards, uint32_t *found);
-static int string_matches_at(const struct vm_string *haystack, const struct vm_string *needle, uint32_t position);
-static int string_substring_value(struct vm_realm *realm, const struct vm_string *string, uint32_t start, uint32_t end, vm_value *result);
+static int string_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, vm_value *string);
+static int string_find(const struct vm_text *haystack, const struct vm_text *needle, uint32_t from, int backwards, uint32_t *found);
+static int string_matches_at(const struct vm_text *haystack, const struct vm_text *needle, uint32_t position);
+static int string_substring_value(struct vm_realm *realm, vm_value string, uint32_t start, uint32_t end, vm_value *result);
 static int string_units_value(struct vm_realm *realm, struct wb_units *units, vm_value *result);
 static int string_case(struct vm_realm *realm, vm_value this_value, int upper, vm_value *result);
-static int string_final_sigma(const struct vm_string *string, uint32_t index);
-static uint32_t string_code_point(const struct vm_string *string, uint32_t index, uint32_t *size);
-static uint32_t string_code_point_before(const struct vm_string *string, uint32_t index, uint32_t *size);
+static int string_final_sigma(const struct vm_text *string, uint32_t index);
+static uint32_t string_code_point(const struct vm_text *string, uint32_t index, uint32_t *size);
+static uint32_t string_code_point_before(const struct vm_text *string, uint32_t index, uint32_t *size);
 static int string_pad(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int at_start, vm_value *result);
 static int string_trim_with(struct vm_realm *realm, vm_value this_value, int ends, vm_value *result);
 static int string_match(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -100,8 +100,8 @@ static int string_replace(struct vm_realm *realm, vm_value this_value, const vm_
 static int string_replace_all(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_split(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int string_replace_text(struct vm_realm *realm, struct vm_string *string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
-static int string_append_range(struct wb_units *units, const struct vm_string *string, uint32_t start, uint32_t end);
+static int string_replace_text(struct vm_cover cover, struct vm_realm *realm, vm_value string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
+static int string_append_range(struct wb_units *units, const struct vm_text *string, uint32_t start, uint32_t end);
 static int string_push(struct vm_realm *realm, vm_value array, vm_value value);
 static int string_position(struct vm_realm *realm, vm_value value, uint32_t length, uint32_t fallback, uint32_t *position);
 
@@ -155,7 +155,6 @@ js_builtin_install_string(
 	const struct string_entry *entry;
 	vm_value constructor;
 	vm_value method;
-	struct vm_function *trim;
 	vm_value prototype;
 	vm_value empty;
 	struct vm_function *made;
@@ -212,17 +211,21 @@ js_builtin_install_string(
 	}
 
 	/* trimStart and trimLeft, trimEnd and trimRight. */
-	error = js_builtin_function(realm, "trimStart", 0, string_trim_start, NULL, &trim);
+	error = js_builtin_function(realm, "trimStart", 0, string_trim_start, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimStart", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		method = vm_value_cell(made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimLeft", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimStart", method, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_function(realm, "trimEnd", 0, string_trim_end, NULL, &trim);
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimLeft", method, JS_BUILTIN_METHOD);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimEnd", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		error = js_builtin_function(realm, "trimEnd", 0, string_trim_end, NULL, &made);
 	if (error == 0)
-		error = js_builtin_value(realm, vm_object_of(prototype), "trimRight", vm_value_cell(trim), JS_BUILTIN_METHOD);
+		method = vm_value_cell(made);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimEnd", method, JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_value(realm, vm_object_of(prototype), "trimRight", method, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -239,7 +242,6 @@ string_call(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
 	struct vm_cell *cell;
 	int is_cell;
 	int status;
@@ -252,7 +254,7 @@ string_call(
 		return status;
 	}
 
-	/* A symbol says what it is (String(symbol) is its descriptive string, ws074-p087). */
+	/* A symbol says what it is (String(symbol) is its descriptive string). */
 	is_cell = vm_value_is_cell(args[0]);
 	if (is_cell) {
 		cell = vm_value_as_cell(args[0]);
@@ -263,10 +265,11 @@ string_call(
 	}
 
 	/* The string. */
-	status = vm_to_string(realm, args[0], &string);
+	status = vm_value_to_string(realm, args[0], result);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(string);
+
+	/* Succeeded: the converted string. */
 	return 0;
 }
 
@@ -393,11 +396,12 @@ string_raw(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *part;
 	vm_value cooked;
 	vm_value raw;
 	vm_value key;
 	vm_value value;
+	vm_value part;
+	size_t part_length;
 	uint32_t length;
 	uint32_t index;
 	int status;
@@ -406,6 +410,7 @@ string_raw(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &cooked);
+	vm_pin_local(realm->heap, &part);
 	vm_pin_local(realm->heap, &raw);
 	vm_pin_local(realm->heap, &value);
 
@@ -429,17 +434,21 @@ string_raw(
 	for (index = 0; status == 0 && index < length; index++) {
 		status = vm_get(realm, raw, vm_value_int32((int32_t)index), &value);
 		if (status == 0)
-			status = vm_to_string(realm, value, &part);
+			status = vm_value_to_string(realm, value, &part);
+		if (status == 0) {
+			part_length = vm_text_length(vm_text_of(part));
+			status = vm_string_room(realm, units.length, part_length);
+		}
 		if (status == 0)
-			status = vm_string_room(realm, units.length, part->length);
-		if (status == 0)
-			status = vm_string_append_units(part, &units);
+			status = vm_text_append_units(vm_text_of(part), &units);
 		if (status == 0 && index + 1U < length && index + 1U < count) {
-			status = vm_to_string(realm, args[index + 1U], &part);
+			status = vm_value_to_string(realm, args[index + 1U], &part);
+			if (status == 0) {
+				part_length = vm_text_length(vm_text_of(part));
+				status = vm_string_room(realm, units.length, part_length);
+			}
 			if (status == 0)
-				status = vm_string_room(realm, units.length, part->length);
-			if (status == 0)
-				status = vm_string_append_units(part, &units);
+				status = vm_text_append_units(vm_text_of(part), &units);
 		}
 	}
 
@@ -447,7 +456,11 @@ string_raw(
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the assembled raw string. */
+	return 0;
 }
 
 /* String.prototype.at(index). */
@@ -459,10 +472,14 @@ string_at(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
+	size_t length;
 	double relative;
 	double index;
 	int status;
+
+	/* Keeps the string in a slot across the index conversion. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the index (from the end when negative). */
 	status = string_this(realm, this_value, "at", &string);
@@ -470,16 +487,21 @@ string_at(
 		status = js_builtin_integer(realm, js_argument(args, count, 0), &relative);
 	if (status != 0)
 		return status;
+	length = vm_text_length(vm_text_of(string));
 	index = relative;
 	if (relative < 0.0)
-		index = (double)string->length + relative;
+		index = (double)length + relative;
 
 	/* Outside is undefined; inside the one unit. */
 	*result = VM_VALUE_UNDEFINED;
-	if (index < 0.0 || index >= (double)string->length)
+	if (index < 0.0 || index >= (double)length)
 		return 0;
 	status = string_substring_value(realm, string, (uint32_t)index, (uint32_t)index + 1U, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the single-unit string at the index. */
+	return 0;
 }
 
 /*
@@ -495,9 +517,13 @@ string_char_at(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
+	size_t length;
 	double position;
 	int status;
+
+	/* Keeps the string in a slot across the position conversion. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the position. */
 	status = string_this(realm, this_value, "charAt", &string);
@@ -507,14 +533,23 @@ string_char_at(
 		return status;
 
 	/* Outside is the empty string. */
-	if (position < 0.0 || position >= (double)string->length) {
+	length = vm_text_length(vm_text_of(string));
+	if (position < 0.0 || position >= (double)length) {
 		status = js_builtin_string(realm, "", result);
-		return status;
+		if (status != 0)
+			return status;
+
+		/* Succeeded: empty string for an out-of-range position. */
+		return 0;
 	}
 
 	/* The one unit. */
 	status = string_substring_value(realm, string, (uint32_t)position, (uint32_t)position + 1U, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the single-unit string at the position. */
+	return 0;
 }
 
 /* String.prototype.charCodeAt(position). */
@@ -526,9 +561,13 @@ string_char_code_at(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	double position;
 	int status;
+
+	/* Keeps the string in a slot across the position conversion. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the position. */
 	status = string_this(realm, this_value, "charCodeAt", &string);
@@ -538,10 +577,11 @@ string_char_code_at(
 		return status;
 
 	/* Outside is NaN. */
+	text = vm_text_of(string);
 	*result = vm_value_double(NAN);
-	if (position < 0.0 || position >= (double)string->length)
+	if (position < 0.0 || position >= (double)vm_text_length(text))
 		return 0;
-	*result = vm_value_int32((int32_t)vm_string_at(string, (uint32_t)position));
+	*result = vm_value_int32((int32_t)vm_text_at(text, (uint32_t)position));
 	return 0;
 }
 
@@ -554,10 +594,14 @@ string_code_point_at(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	double position;
 	uint32_t size;
 	int status;
+
+	/* Keeps the string in a slot across the position conversion. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the position. */
 	status = string_this(realm, this_value, "codePointAt", &string);
@@ -567,10 +611,11 @@ string_code_point_at(
 		return status;
 
 	/* Outside is undefined; inside the code point starting there. */
+	text = vm_text_of(string);
 	*result = VM_VALUE_UNDEFINED;
-	if (position < 0.0 || position >= (double)string->length)
+	if (position < 0.0 || position >= (double)vm_text_length(text))
 		return 0;
-	*result = vm_value_int32((int32_t)string_code_point(string, (uint32_t)position, &size));
+	*result = vm_value_int32((int32_t)string_code_point(text, (uint32_t)position, &size));
 	return 0;
 }
 
@@ -584,30 +629,41 @@ string_concat(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *string;
-	struct vm_string *part;
+	vm_value string;
+	vm_value part;
+	size_t part_length;
 	unsigned index;
 	int status;
+
+	/* Keeps each converted string in a slot while checking length room. */
+	vm_pin_local(realm->heap, &part);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, then each argument's. */
 	status = string_this(realm, this_value, "concat", &string);
 	if (status != 0)
 		return status;
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = vm_text_append_units(vm_text_of(string), &units);
 	for (index = 0; status == 0 && index < count; index++) {
-		status = vm_to_string(realm, args[index], &part);
+		status = vm_value_to_string(realm, args[index], &part);
+		if (status == 0) {
+			part_length = vm_text_length(vm_text_of(part));
+			status = vm_string_room(realm, units.length, part_length);
+		}
 		if (status == 0)
-			status = vm_string_room(realm, units.length, part->length);
-		if (status == 0)
-			status = vm_string_append_units(part, &units);
+			status = vm_text_append_units(vm_text_of(part), &units);
 	}
 
 	/* The string. */
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the concatenated string. */
+	return 0;
 }
 
 /* String.prototype.endsWith(search, endPosition). */
@@ -619,12 +675,20 @@ string_ends_with(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *search;
+	const struct vm_text *string_text;
+	const struct vm_text *search_text;
+	vm_value string;
+	vm_value search;
+	uint32_t string_length;
+	uint32_t search_length;
 	uint32_t end;
 	int matches;
 	int regexp;
 	int status;
+
+	/* Keeps both strings in slots across the RegExp check and position conversion. */
+	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the search (never a RegExp) and the end. */
 	status = string_this(realm, this_value, "endsWith", &string);
@@ -640,16 +704,21 @@ string_ends_with(
 
 	/* The search as a string, and the end. */
 	status = string_argument(realm, args, count, 0, &search);
-	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 1), string->length, string->length, &end);
+	if (status == 0) {
+		string_length = (uint32_t)vm_text_length(vm_text_of(string));
+		status = string_position(realm, js_argument(args, count, 1), string_length, string_length, &end);
+	}
 	if (status != 0)
 		return status;
 
 	/* The search must fit before the end and match there. */
+	string_text = vm_text_of(string);
+	search_text = vm_text_of(search);
+	search_length = (uint32_t)vm_text_length(search_text);
 	*result = VM_VALUE_FALSE;
-	if (search->length > end)
+	if (search_length > end)
 		return 0;
-	matches = string_matches_at(string, search, end - search->length);
+	matches = string_matches_at(string_text, search_text, end - search_length);
 	*result = vm_value_boolean(matches);
 	return 0;
 }
@@ -663,13 +732,18 @@ string_includes(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *search;
+	vm_value string;
+	vm_value search;
+	uint32_t string_length;
 	uint32_t position;
 	uint32_t found;
 	int present;
 	int regexp;
 	int status;
+
+	/* Keeps both strings in slots across the RegExp check and position conversion. */
+	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the search (never a RegExp) and the start. */
 	status = string_this(realm, this_value, "includes", &string);
@@ -685,13 +759,15 @@ string_includes(
 
 	/* The search as a string, and the start. */
 	status = string_argument(realm, args, count, 0, &search);
-	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 1), string->length, 0, &position);
+	if (status == 0) {
+		string_length = (uint32_t)vm_text_length(vm_text_of(string));
+		status = string_position(realm, js_argument(args, count, 1), string_length, 0, &position);
+	}
 	if (status != 0)
 		return status;
 
 	/* Whether it is found from there. */
-	present = string_find(string, search, position, 0, &found);
+	present = string_find(vm_text_of(string), vm_text_of(search), position, 0, &found);
 	*result = vm_value_boolean(present);
 	return 0;
 }
@@ -705,24 +781,31 @@ string_index_of(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *search;
+	vm_value string;
+	vm_value search;
+	uint32_t string_length;
 	uint32_t position;
 	uint32_t found;
 	int present;
 	int status;
 
+	/* Keeps both strings in slots across the search and position conversions. */
+	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
+
 	/* The string, the search and the start. */
 	status = string_this(realm, this_value, "indexOf", &string);
 	if (status == 0)
 		status = string_argument(realm, args, count, 0, &search);
-	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 1), string->length, 0, &position);
+	if (status == 0) {
+		string_length = (uint32_t)vm_text_length(vm_text_of(string));
+		status = string_position(realm, js_argument(args, count, 1), string_length, 0, &position);
+	}
 	if (status != 0)
 		return status;
 
 	/* The first place from there, or -1. */
-	present = string_find(string, search, position, 0, &found);
+	present = string_find(vm_text_of(string), vm_text_of(search), position, 0, &found);
 	*result = vm_value_int32(-1);
 	if (present)
 		*result = vm_value_int32((int32_t)found);
@@ -738,7 +821,9 @@ string_is_well_formed(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
+	uint32_t length;
 	uint32_t index;
 	uint32_t size;
 	uint32_t point;
@@ -747,15 +832,20 @@ string_is_well_formed(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps the string in a slot for string_this. */
+	vm_pin_local(realm->heap, &string);
+
 	/* The string. */
 	status = string_this(realm, this_value, "isWellFormed", &string);
 	if (status != 0)
 		return status;
 
 	/* Each code point; a lone surrogate is a code point of its own in the surrogate range. */
+	text = vm_text_of(string);
+	length = (uint32_t)vm_text_length(text);
 	*result = VM_VALUE_TRUE;
-	for (index = 0; index < string->length; index += size) {
-		point = string_code_point(string, index, &size);
+	for (index = 0; index < length; index += size) {
+		point = string_code_point(text, index, &size);
 		if (point >= 0xD800U && point <= 0xDFFFU) {
 			*result = VM_VALUE_FALSE;
 			return 0;
@@ -775,13 +865,19 @@ string_last_index_of(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *search;
+	const struct vm_text *string_text;
+	vm_value string;
+	vm_value search;
 	double number;
+	uint32_t string_length;
 	uint32_t position;
 	uint32_t found;
 	int present;
 	int status;
+
+	/* Keeps both strings in slots across the search and position conversions. */
+	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the search and the start (the end for NaN or undefined). */
 	status = string_this(realm, this_value, "lastIndexOf", &string);
@@ -791,17 +887,19 @@ string_last_index_of(
 		status = vm_to_number(realm, js_argument(args, count, 1), &number);
 	if (status != 0)
 		return status;
-	position = string->length;
+	string_text = vm_text_of(string);
+	string_length = (uint32_t)vm_text_length(string_text);
+	position = string_length;
 	if (number == number) {
 		number = trunc(number);
 		if (number < 0.0)
 			number = 0.0;
-		if (number < (double)string->length)
+		if (number < (double)string_length)
 			position = (uint32_t)number;
 	}
 
 	/* The last place at or before it, or -1. */
-	present = string_find(string, search, position, 1, &found);
+	present = string_find(string_text, vm_text_of(search), position, 1, &found);
 	*result = vm_value_int32(-1);
 	if (present)
 		*result = vm_value_int32((int32_t)found);
@@ -817,10 +915,14 @@ string_locale_compare(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *that;
+	vm_value string;
+	vm_value that;
 	int order;
 	int status;
+
+	/* Keeps both strings in slots across the argument conversion. */
+	vm_pin_local(realm->heap, &string);
+	vm_pin_local(realm->heap, &that);
 
 	/* Both strings. */
 	status = string_this(realm, this_value, "localeCompare", &string);
@@ -830,7 +932,7 @@ string_locale_compare(
 		return status;
 
 	/* The order as -1, 0 or 1. */
-	order = vm_string_compare(string, that);
+	order = vm_text_compare(vm_text_of(string), vm_text_of(that));
 	if (order < 0)
 		order = -1;
 	if (order > 0)
@@ -848,30 +950,33 @@ string_normalize(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *form;
+	const struct vm_text *form_text;
+	vm_value form;
 	vm_value form_value;
 	int known;
 	int status;
 
+	/* Keeps the form string in a slot for vm_value_to_string. */
+	vm_pin_local(realm->heap, &form);
+
 	/* The string and the form. */
-	status = string_this(realm, this_value, "normalize", &string);
+	status = string_this(realm, this_value, "normalize", result);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(string);
 	form_value = js_argument(args, count, 0);
 	if (form_value == VM_VALUE_UNDEFINED)
 		return 0;
-	status = vm_to_string(realm, form_value, &form);
+	status = vm_value_to_string(realm, form_value, &form);
 	if (status != 0)
 		return status;
-	known = vm_string_equal_ascii(form, "NFC");
+	form_text = vm_text_of(form);
+	known = vm_text_equal_ascii(form_text, "NFC");
 	if (!known)
-		known = vm_string_equal_ascii(form, "NFD");
+		known = vm_text_equal_ascii(form_text, "NFD");
 	if (!known)
-		known = vm_string_equal_ascii(form, "NFKC");
+		known = vm_text_equal_ascii(form_text, "NFKC");
 	if (!known)
-		known = vm_string_equal_ascii(form, "NFKD");
+		known = vm_text_equal_ascii(form_text, "NFKD");
 
 	/* Any other form is refused. */
 	if (!known) {
@@ -925,10 +1030,14 @@ string_repeat(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *string;
+	vm_value string;
+	size_t length;
 	double times;
 	double index;
 	int status;
+
+	/* Keeps the string in a slot across the count conversion. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the count (0 and up, finite). */
 	status = string_this(realm, this_value, "repeat", &string);
@@ -942,13 +1051,18 @@ string_repeat(
 	}
 
 	/* Nothing to repeat. */
-	if (string->length == 0 || times == 0.0) {
+	length = vm_text_length(vm_text_of(string));
+	if (length == 0 || times == 0.0) {
 		status = js_builtin_string(realm, "", result);
-		return status;
+		if (status != 0)
+			return status;
+
+		/* Succeeded: empty string. */
+		return 0;
 	}
 
 	/* Too long a result. */
-	if (times * (double)string->length > (double)VM_STRING_LENGTH_MAX) {
+	if (times * (double)length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
 		return status;
 	}
@@ -957,7 +1071,7 @@ string_repeat(
 	wb_units_init(&units);
 	status = 0;
 	for (index = 0.0; status == 0 && index < times; index += 1.0) {
-		status = vm_string_append_units(string, &units);
+		status = vm_text_append_units(vm_text_of(string), &units);
 		if (status == 0)
 			status = vm_heap_count_step(realm->heap);
 	}
@@ -966,7 +1080,11 @@ string_repeat(
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the repeated string. */
+	return 0;
 }
 
 /* String.prototype.slice(start, end). */
@@ -978,11 +1096,15 @@ string_slice(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value end_value;
+	size_t length;
 	double start;
 	double end;
 	int status;
+
+	/* Keeps the string in a slot across the bound conversions. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string and the range (negative from the end). */
 	status = string_this(realm, this_value, "slice", &string);
@@ -990,7 +1112,8 @@ string_slice(
 		status = js_builtin_integer(realm, js_argument(args, count, 0), &start);
 	if (status != 0)
 		return status;
-	end = (double)string->length;
+	length = vm_text_length(vm_text_of(string));
+	end = (double)length;
 	end_value = js_argument(args, count, 1);
 	if (end_value != VM_VALUE_UNDEFINED) {
 		status = js_builtin_integer(realm, end_value, &end);
@@ -1000,17 +1123,21 @@ string_slice(
 
 	/* The range, clamped and ordered. */
 	if (start < 0.0)
-		start = fmax(0.0, (double)string->length + start);
+		start = fmax(0.0, (double)length + start);
 	if (end < 0.0)
-		end = fmax(0.0, (double)string->length + end);
-	start = fmin(start, (double)string->length);
-	end = fmin(end, (double)string->length);
+		end = fmax(0.0, (double)length + end);
+	start = fmin(start, (double)length);
+	end = fmin(end, (double)length);
 	if (end < start)
 		end = start;
 
 	/* The part. */
 	status = string_substring_value(realm, string, (uint32_t)start, (uint32_t)end, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the sliced substring. */
+	return 0;
 }
 
 /* String.prototype.startsWith(search, position). */
@@ -1022,12 +1149,20 @@ string_starts_with(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *search;
+	const struct vm_text *string_text;
+	const struct vm_text *search_text;
+	vm_value string;
+	vm_value search;
+	uint32_t string_length;
+	uint32_t search_length;
 	uint32_t position;
 	int matches;
 	int regexp;
 	int status;
+
+	/* Keeps both strings in slots across the RegExp check and position conversion. */
+	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the search (never a RegExp) and the start. */
 	status = string_this(realm, this_value, "startsWith", &string);
@@ -1043,16 +1178,21 @@ string_starts_with(
 
 	/* The search as a string, and the start. */
 	status = string_argument(realm, args, count, 0, &search);
-	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 1), string->length, 0, &position);
+	if (status == 0) {
+		string_length = (uint32_t)vm_text_length(vm_text_of(string));
+		status = string_position(realm, js_argument(args, count, 1), string_length, 0, &position);
+	}
 	if (status != 0)
 		return status;
 
 	/* The search must fit after the start and match there. */
+	string_text = vm_text_of(string);
+	search_text = vm_text_of(search);
+	search_length = (uint32_t)vm_text_length(search_text);
 	*result = VM_VALUE_FALSE;
-	if ((uint64_t)position + search->length > string->length)
+	if ((uint64_t)position + search_length > string_length)
 		return 0;
-	matches = string_matches_at(string, search, position);
+	matches = string_matches_at(string_text, search_text, position);
 	*result = vm_value_boolean(matches);
 	return 0;
 }
@@ -1066,18 +1206,24 @@ string_substring(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
+	uint32_t length;
 	uint32_t start;
 	uint32_t end;
 	uint32_t swap;
 	int status;
 
+	/* Keeps the string in a slot across the bound conversions. */
+	vm_pin_local(realm->heap, &string);
+
 	/* The string and the two positions. */
 	status = string_this(realm, this_value, "substring", &string);
+	if (status != 0)
+		return status;
+	length = (uint32_t)vm_text_length(vm_text_of(string));
+	status = string_position(realm, js_argument(args, count, 0), length, 0, &start);
 	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 0), string->length, 0, &start);
-	if (status == 0)
-		status = string_position(realm, js_argument(args, count, 1), string->length, string->length, &end);
+		status = string_position(realm, js_argument(args, count, 1), length, length, &end);
 	if (status != 0)
 		return status;
 	if (start > end) {
@@ -1088,7 +1234,11 @@ string_substring(
 
 	/* The part. */
 	status = string_substring_value(realm, string, start, end, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the substring. */
+	return 0;
 }
 
 /* String.prototype.substr(start, length) (Annex B). */
@@ -1100,12 +1250,16 @@ string_substr(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value length_value;
+	size_t string_length;
 	double start;
 	double length;
 	double end;
 	int status;
+
+	/* Keeps the string in a slot across the start and length conversions. */
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the start (negative from the end) and the length. */
 	status = string_this(realm, this_value, "substr", &string);
@@ -1113,10 +1267,11 @@ string_substr(
 		status = js_builtin_integer(realm, js_argument(args, count, 0), &start);
 	if (status != 0)
 		return status;
+	string_length = vm_text_length(vm_text_of(string));
 	if (start < 0.0)
-		start = fmax(0.0, (double)string->length + start);
-	start = fmin(start, (double)string->length);
-	length = (double)string->length;
+		start = fmax(0.0, (double)string_length + start);
+	start = fmin(start, (double)string_length);
+	length = (double)string_length;
 	length_value = js_argument(args, count, 1);
 	if (length_value != VM_VALUE_UNDEFINED) {
 		status = js_builtin_integer(realm, length_value, &length);
@@ -1125,11 +1280,15 @@ string_substr(
 	}
 
 	/* The end. */
-	end = fmin(start + fmax(length, 0.0), (double)string->length);
+	end = fmin(start + fmax(length, 0.0), (double)string_length);
 
 	/* The part. */
 	status = string_substring_value(realm, string, (uint32_t)start, (uint32_t)end, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the substring. */
+	return 0;
 }
 
 /* String.prototype.toLowerCase(). */
@@ -1199,7 +1358,9 @@ string_to_well_formed(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
+	uint32_t length;
 	uint32_t index;
 	uint32_t size;
 	uint32_t point;
@@ -1208,15 +1369,20 @@ string_to_well_formed(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
+	/* Keeps the string in a slot for string_this. */
+	vm_pin_local(realm->heap, &string);
+
 	/* The string. */
 	status = string_this(realm, this_value, "toWellFormed", &string);
 	if (status != 0)
 		return status;
 
 	/* Each code point, a lone surrogate replaced. */
+	text = vm_text_of(string);
+	length = (uint32_t)vm_text_length(text);
 	wb_units_init(&units);
-	for (index = 0; status == 0 && index < string->length; index += size) {
-		point = string_code_point(string, index, &size);
+	for (index = 0; status == 0 && index < length; index += size) {
+		point = string_code_point(text, index, &size);
 		if (point >= 0xD800U && point <= 0xDFFFU)
 			point = 0xFFFDU;
 		status = wb_units_append_code_point(&units, point);
@@ -1226,7 +1392,11 @@ string_to_well_formed(
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the well-formed string. */
+	return 0;
 }
 
 /* String.prototype.trim(). */
@@ -1292,7 +1462,7 @@ string_this(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const char *method,
-	struct vm_string **string)
+	vm_value *string)
 {
 	char message[120];
 	int status;
@@ -1305,8 +1475,12 @@ string_this(
 	}
 
 	/* ToString. */
-	status = vm_to_string(realm, this_value, string);
-	return status;
+	status = vm_value_to_string(realm, this_value, string);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the receiver string. */
+	return 0;
 }
 
 /* Finds the string value of this for toString and valueOf: a string or a String object's. */
@@ -1350,34 +1524,42 @@ string_argument(
 	const vm_value *args,
 	unsigned count,
 	unsigned index,
-	struct vm_string **string)
+	vm_value *string)
 {
 	int status;
 
 	/* ToString of the argument. */
-	status = vm_to_string(realm, js_argument(args, count, index), string);
-	return status;
+	status = vm_value_to_string(realm, js_argument(args, count, index), string);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the converted argument string. */
+	return 0;
 }
 
 /* Finds a string in another from a position (forwards, or backwards from it); reports whether and where. */
 static int
 string_find(
-	const struct vm_string *haystack,
-	const struct vm_string *needle,
+	const struct vm_text *haystack,
+	const struct vm_text *needle,
 	uint32_t from,
 	int backwards,
 	uint32_t *found)
 {
+	uint32_t haystack_length;
+	uint32_t needle_length;
 	uint32_t position;
 	int matches;
 
 	/* A needle longer than the haystack is nowhere. */
-	if (needle->length > haystack->length)
+	haystack_length = (uint32_t)vm_text_length(haystack);
+	needle_length = (uint32_t)vm_text_length(needle);
+	if (needle_length > haystack_length)
 		return 0;
 
 	/* Backwards from the start position (or the last place it fits). */
 	if (backwards) {
-		position = haystack->length - needle->length;
+		position = haystack_length - needle_length;
 		if (from < position)
 			position = from;
 		for (;;) {
@@ -1395,7 +1577,7 @@ string_find(
 	}
 
 	/* Forwards. */
-	for (position = from; position + needle->length <= haystack->length; position++) {
+	for (position = from; position + needle_length <= haystack_length; position++) {
 		matches = string_matches_at(haystack, needle, position);
 		if (matches) {
 			*found = position;
@@ -1410,18 +1592,20 @@ string_find(
 /* Tells whether a string's units at a position are another string's. */
 static int
 string_matches_at(
-	const struct vm_string *haystack,
-	const struct vm_string *needle,
+	const struct vm_text *haystack,
+	const struct vm_text *needle,
 	uint32_t position)
 {
+	uint32_t needle_length;
 	uint32_t index;
 	uint16_t unit;
 	uint16_t other;
 
 	/* Each unit. */
-	for (index = 0; index < needle->length; index++) {
-		unit = vm_string_at(haystack, position + index);
-		other = vm_string_at(needle, index);
+	needle_length = (uint32_t)vm_text_length(needle);
+	for (index = 0; index < needle_length; index++) {
+		unit = vm_text_at(haystack, position + index);
+		other = vm_text_at(needle, index);
 		if (unit != other)
 			return 0;
 	}
@@ -1434,23 +1618,26 @@ string_matches_at(
 static int
 string_substring_value(
 	struct vm_realm *realm,
-	const struct vm_string *string,
+	vm_value string,
 	uint32_t start,
 	uint32_t end,
 	vm_value *result)
 {
-	struct vm_string *character;
+	const struct vm_text *text;
 	struct wb_units units;
 	uint32_t index;
 	uint16_t unit;
 	int status;
 
 	/* One unit is the heap's cached string (nothing to allocate for a unit below 256). */
+	text = vm_text_of(string);
 	if (end == start + 1U) {
-		character = vm_string_from_unit(realm->heap, vm_string_at(string, start));
-		if (character == NULL)
-			return ENOMEM;
-		*result = vm_value_cell(character);
+		unit = vm_text_at(text, start);
+		status = vm_string_new_unit(realm->heap, unit, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: the single-unit string. */
 		return 0;
 	}
 
@@ -1458,7 +1645,7 @@ string_substring_value(
 	wb_units_init(&units);
 	status = 0;
 	for (index = start; status == 0 && index < end; index++) {
-		unit = vm_string_at(string, index);
+		unit = vm_text_at(text, index);
 		status = wb_units_append(&units, &unit, 1);
 	}
 
@@ -1466,7 +1653,11 @@ string_substring_value(
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the substring. */
+	return 0;
 }
 
 /* Makes a string value of a list of units. */
@@ -1476,14 +1667,14 @@ string_units_value(
 	struct wb_units *units,
 	vm_value *result)
 {
-	struct vm_string *string;
 	int status;
 
 	/* The string (an empty list is the empty string). */
-	status = vm_units_string(realm, units->data, units->length, &string);
+	status = vm_value_from_units(realm, units->data, units->length, result);
 	if (status != 0)
 		return status;
-	*result = vm_value_cell(string);
+
+	/* Succeeded: the string value. */
 	return 0;
 }
 
@@ -1496,16 +1687,23 @@ string_case(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	uint32_t mapped[WB_CASE_MAX];
 	const char *method;
+	uint32_t length;
 	uint32_t index;
 	uint32_t size;
 	uint32_t point;
 	unsigned mapped_count;
 	unsigned item;
 	int final;
+	size_t mark;
 	int status;
+
+	/* Keeps the string in a slot for string_this. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string. */
 	method = "toLowerCase";
@@ -1513,14 +1711,16 @@ string_case(
 		method = "toUpperCase";
 	status = string_this(realm, this_value, method, &string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Each code point mapped. */
+	text = vm_text_of(string);
+	length = (uint32_t)vm_text_length(text);
 	wb_units_init(&units);
-	for (index = 0; status == 0 && index < string->length; index += size) {
-		point = string_code_point(string, index, &size);
+	for (index = 0; status == 0 && index < length; index += size) {
+		point = string_code_point(text, index, &size);
 		if (!upper && point == STRING_SIGMA) {
-			final = string_final_sigma(string, index);
+			final = string_final_sigma(text, index);
 			point = STRING_SMALL_SIGMA;
 			if (final)
 				point = STRING_FINAL_SIGMA;
@@ -1538,15 +1738,20 @@ string_case(
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the case-mapped string. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Tells whether a capital sigma is final: a cased letter before it and none after (case-ignorable ones skipped). */
 static int
 string_final_sigma(
-	const struct vm_string *string,
+	const struct vm_text *string,
 	uint32_t index)
 {
+	uint32_t length;
 	uint32_t position;
 	uint32_t size;
 	uint32_t point;
@@ -1572,8 +1777,9 @@ string_final_sigma(
 		return 0;
 
 	/* After: skipping the case-ignorable, no cased letter. */
+	length = (uint32_t)vm_text_length(string);
 	after = 0;
-	for (position = index + 1U; position < string->length; position += size) {
+	for (position = index + 1U; position < length; position += size) {
 		point = string_code_point(string, position, &size);
 		ignorable = wb_case_is_ignorable(point);
 		if (ignorable)
@@ -1589,7 +1795,7 @@ string_final_sigma(
 /* Reads the code point at an index (a lone surrogate is itself); reports its size in units. */
 static uint32_t
 string_code_point(
-	const struct vm_string *string,
+	const struct vm_text *string,
 	uint32_t index,
 	uint32_t *size)
 {
@@ -1598,10 +1804,10 @@ string_code_point(
 
 	/* One unit, unless a high surrogate is followed by a low one. */
 	*size = 1;
-	first = vm_string_at(string, index);
-	if (first < 0xD800U || first > 0xDBFFU || index + 1U >= string->length)
+	first = vm_text_at(string, index);
+	if (first < 0xD800U || first > 0xDBFFU || index + 1U >= vm_text_length(string))
 		return first;
-	second = vm_string_at(string, index + 1U);
+	second = vm_text_at(string, index + 1U);
 	if (second < 0xDC00U || second > 0xDFFFU)
 		return first;
 
@@ -1613,7 +1819,7 @@ string_code_point(
 /* Reads the code point that ends before an index; reports its size in units. */
 static uint32_t
 string_code_point_before(
-	const struct vm_string *string,
+	const struct vm_text *string,
 	uint32_t index,
 	uint32_t *size)
 {
@@ -1622,10 +1828,10 @@ string_code_point_before(
 
 	/* One unit, unless a low surrogate follows a high one. */
 	*size = 1;
-	low = vm_string_at(string, index - 1U);
+	low = vm_text_at(string, index - 1U);
 	if (low < 0xDC00U || low > 0xDFFFU || index < 2U)
 		return low;
-	high = vm_string_at(string, index - 2U);
+	high = vm_text_at(string, index - 2U);
 	if (high < 0xD800U || high > 0xDBFFU)
 		return low;
 
@@ -1645,15 +1851,25 @@ string_pad(
 	vm_value *result)
 {
 	struct wb_units units;
-	struct vm_string *string;
-	struct vm_string *filler;
-	const char *method;
+	const struct vm_text *string_text;
+	const struct vm_text *filler_text;
+	vm_value string;
+	vm_value filler;
 	vm_value filler_value;
+	const char *method;
 	double length;
+	uint32_t string_length;
+	uint32_t filler_length;
 	uint32_t fill_length;
 	uint32_t index;
 	uint16_t unit;
+	size_t mark;
 	int status;
+
+	/* Keeps both strings in slots across the length and filler conversions. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &filler);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string, the length and the filler. */
 	method = "padEnd";
@@ -1663,46 +1879,58 @@ string_pad(
 	if (status == 0)
 		status = js_builtin_integer(realm, js_argument(args, count, 0), &length);
 	if (status != 0)
-		return status;
-	*result = vm_value_cell(string);
-	if (length <= (double)string->length)
-		return 0;
+		return vm_pin_return(realm->heap, mark, status);
+	string_length = (uint32_t)vm_text_length(vm_text_of(string));
+	if (length <= (double)string_length) {
+		*result = string;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
 	filler_value = js_argument(args, count, 1);
 	if (filler_value == VM_VALUE_UNDEFINED) {
-		filler = vm_string_from_utf8(realm->heap, " ", 1);
-		if (filler == NULL)
-			return ENOMEM;
-	} else {
-		status = vm_to_string(realm, args[1], &filler);
+		status = vm_string_new_utf8(realm->heap, " ", 1, &filler);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
+	} else {
+		status = vm_value_to_string(realm, filler_value, &filler);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* An empty filler adds nothing. */
-	if (filler->length == 0)
-		return 0;
+	filler_length = (uint32_t)vm_text_length(vm_text_of(filler));
+	if (filler_length == 0) {
+		*result = string;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
 	if (length > (double)VM_STRING_LENGTH_MAX) {
 		status = vm_throw_range_error(realm, "Invalid string length");
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The fill, repeated and cut, on the side asked. */
-	fill_length = (uint32_t)length - string->length;
+	string_text = vm_text_of(string);
+	filler_text = vm_text_of(filler);
+	fill_length = (uint32_t)length - string_length;
 	wb_units_init(&units);
+	status = 0;
 	if (!at_start)
-		status = vm_string_append_units(string, &units);
+		status = vm_text_append_units(string_text, &units);
 	for (index = 0; status == 0 && index < fill_length; index++) {
-		unit = vm_string_at(filler, index % filler->length);
+		unit = vm_text_at(filler_text, index % filler_length);
 		status = wb_units_append(&units, &unit, 1);
 	}
 
 	/* The string after the fill at the start. */
 	if (status == 0 && at_start)
-		status = vm_string_append_units(string, &units);
+		status = vm_text_append_units(string_text, &units);
 	if (status == 0)
 		status = string_units_value(realm, &units, result);
 	wb_units_release(&units);
-	return status;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the padded string. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Trims white space and line terminators from this's string at the ends asked. */
@@ -1713,28 +1941,35 @@ string_trim_with(
 	int ends,
 	vm_value *result)
 {
-	struct vm_string *string;
+	const struct vm_text *text;
+	vm_value string;
 	uint32_t start;
 	uint32_t end;
 	int blank;
+	size_t mark;
 	int status;
+
+	/* Keeps the string in a slot for string_this. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
 
 	/* The string. */
 	status = string_this(realm, this_value, "trim", &string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The blanks at each end asked. */
+	text = vm_text_of(string);
 	start = 0;
-	end = string->length;
+	end = (uint32_t)vm_text_length(text);
 	while ((ends & STRING_TRIM_START) != 0 && start < end) {
-		blank = vm_is_space(vm_string_at(string, start));
+		blank = vm_is_space(vm_text_at(text, start));
 		if (!blank)
 			break;
 		start++;
 	}
 	while ((ends & STRING_TRIM_END) != 0 && end > start) {
-		blank = vm_is_space(vm_string_at(string, end - 1U));
+		blank = vm_is_space(vm_text_at(text, end - 1U));
 		if (!blank)
 			break;
 		end--;
@@ -1742,7 +1977,11 @@ string_trim_with(
 
 	/* The part. */
 	status = string_substring_value(realm, string, start, end, result);
-	return status;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the trimmed string. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* String.prototype.match(regexp): a regular expression's (or one made from the argument's) matches. */
@@ -1754,17 +1993,18 @@ string_match(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value regexp;
 	int done;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &regexp);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.match does the work. */
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -1794,8 +2034,8 @@ string_match_all(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *global_flag;
+	vm_value string;
+	vm_value global_flag;
 	vm_value regexp;
 	vm_value method;
 	vm_value argument;
@@ -1812,8 +2052,10 @@ string_match_all(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &global_flag);
 	vm_pin_local(realm->heap, &method);
 	vm_pin_local(realm->heap, &regexp);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object argument: a regular expression must have g, and its @@matchAll makes the iterator. */
@@ -1844,10 +2086,10 @@ string_match_all(
 	status = string_this(realm, this_value, "matchAll", &string);
 	if (status != 0)
 		return status;
-	global_flag = vm_string_from_latin1(realm->heap, (const unsigned char *)"g", 1);
-	if (global_flag == NULL)
-		return ENOMEM;
-	status = js_regexp_create(realm, regexp, vm_value_cell(global_flag), &regexp);
+	status = vm_string_new_latin1(realm->heap, (const unsigned char *)"g", 1, &global_flag);
+	if (status != 0)
+		return status;
+	status = js_regexp_create(realm, regexp, global_flag, &regexp);
 	if (status != 0)
 		return status;
 
@@ -1869,18 +2111,19 @@ string_replace(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value replacement;
 	int done;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &replacement);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
+	status = string_delegate(vm_cover_native(realm, string_replace), realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -1888,7 +2131,7 @@ string_replace(
 	status = string_this(realm, this_value, "replace", &string);
 	if (status != 0)
 		return status;
-	status = string_replace_text(realm, string, js_argument(args, count, 0), js_argument(args, count, 1), 0, result);
+	status = string_replace_text(vm_cover_native(realm, string_replace), realm, string, js_argument(args, count, 0), js_argument(args, count, 1), 0, result);
 	if (status != 0)
 		return status;
 
@@ -1905,7 +2148,7 @@ string_replace_all(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value search;
 	vm_value replacement;
 	int is_regexp;
@@ -1922,6 +2165,7 @@ string_replace_all(
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &replacement);
 	vm_pin_local(realm->heap, &search);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* A regular expression must have g. */
@@ -1939,7 +2183,7 @@ string_replace_all(
 
 	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, search, VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
+	status = string_delegate(vm_cover_native(realm, string_replace_all), realm, this_value, search, VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -1947,7 +2191,7 @@ string_replace_all(
 	status = string_this(realm, this_value, "replaceAll", &string);
 	if (status != 0)
 		return status;
-	status = string_replace_text(realm, string, search, replacement, 1, result);
+	status = string_replace_text(vm_cover_native(realm, string_replace_all), realm, string, search, replacement, 1, result);
 	if (status != 0)
 		return status;
 
@@ -1964,17 +2208,18 @@ string_search(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
+	vm_value string;
 	vm_value regexp;
 	int done;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &regexp);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.search does the work. */
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2008,12 +2253,14 @@ string_split(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *string;
-	struct vm_string *separator;
+	vm_value string;
+	vm_value separator;
 	vm_value separator_value;
 	vm_value limit_value;
 	vm_value list;
 	vm_value part;
+	uint32_t string_length;
+	uint32_t separator_length;
 	uint32_t limit;
 	uint32_t parts;
 	uint32_t start;
@@ -2026,13 +2273,15 @@ string_split(
 	vm_pin_local(realm->heap, &limit_value);
 	vm_pin_local(realm->heap, &list);
 	vm_pin_local(realm->heap, &part);
+	vm_pin_local(realm->heap, &separator);
 	vm_pin_local(realm->heap, &separator_value);
+	vm_pin_local(realm->heap, &string);
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.split does the work. */
 	separator_value = js_argument(args, count, 0);
 	limit_value = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, separator_value, VM_SYMBOL_SPLIT, &limit_value, 1, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, separator_value, VM_SYMBOL_SPLIT, &limit_value, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2050,7 +2299,7 @@ string_split(
 	}
 
 	/* The separator as a string, and the list of parts. */
-	status = vm_to_string(realm, separator_value, &separator);
+	status = vm_value_to_string(realm, separator_value, &separator);
 	if (status == 0)
 		status = js_builtin_array(realm, NULL, 0, &list);
 	if (status != 0)
@@ -2061,13 +2310,19 @@ string_split(
 	if (limit == 0)
 		return 0;
 	if (separator_value == VM_VALUE_UNDEFINED) {
-		status = string_push(realm, list, vm_value_cell(string));
-		return status;
+		status = string_push(realm, list, string);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: single-element array holding the original string. */
+		return 0;
 	}
 
 	/* The empty separator splits between the units. */
-	if (separator->length == 0) {
-		for (start = 0; start < string->length && start < limit; start++) {
+	string_length = (uint32_t)vm_text_length(vm_text_of(string));
+	separator_length = (uint32_t)vm_text_length(vm_text_of(separator));
+	if (separator_length == 0) {
+		for (start = 0; start < string_length && start < limit; start++) {
 			status = string_substring_value(realm, string, start, start + 1U, &part);
 			if (status == 0)
 				status = string_push(realm, list, part);
@@ -2080,16 +2335,20 @@ string_split(
 	}
 
 	/* An empty string is one part. */
-	if (string->length == 0) {
-		status = string_push(realm, list, vm_value_cell(string));
-		return status;
+	if (string_length == 0) {
+		status = string_push(realm, list, string);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: single empty-string part. */
+		return 0;
 	}
 
 	/* The parts before each occurrence, then the rest. */
 	parts = 0;
 	start = 0;
 	for (;;) {
-		present = string_find(string, separator, start, 0, &found);
+		present = string_find(vm_text_of(string), vm_text_of(separator), start, 0, &found);
 		if (!present)
 			break;
 		status = string_substring_value(realm, string, start, found, &part);
@@ -2100,11 +2359,11 @@ string_split(
 		parts++;
 		if (parts == limit)
 			return 0;
-		start = found + separator->length;
+		start = found + separator_length;
 	}
 
 	/* The rest is the last part. */
-	status = string_substring_value(realm, string, start, string->length, &part);
+	status = string_substring_value(realm, string, start, string_length, &part);
 	if (status == 0)
 		status = string_push(realm, list, part);
 	if (status != 0)
@@ -2120,8 +2379,9 @@ string_split(
  */
 static int
 string_replace_text(
+	struct vm_cover cover,
 	struct vm_realm *realm,
-	struct vm_string *string,
+	vm_value string,
 	vm_value search_value,
 	vm_value replace_value,
 	int all,
@@ -2129,12 +2389,17 @@ string_replace_text(
 {
 	struct wb_vector positions;
 	struct wb_units out;
-	struct vm_string *search;
-	struct vm_string *replacement;
-	struct vm_string *text;
+	struct vm_string *fixed_search;
+	struct vm_string *fixed_string;
+	struct vm_string *fixed_replacement;
 	vm_value arguments[3];
+	vm_value search;
+	vm_value replacement;
 	vm_value replaced;
 	uint32_t *position;
+	uint32_t string_length;
+	uint32_t search_length;
+	size_t replaced_length;
 	uint32_t from;
 	uint32_t found;
 	uint32_t advance;
@@ -2153,36 +2418,64 @@ string_replace_text(
 	vm_pin_local_values(realm->heap, arguments, 3U);
 	vm_pin_argument(realm->heap, &replace_value);
 	vm_pin_local(realm->heap, &replaced);
+	vm_pin_local(realm->heap, &replacement);
+	vm_pin_local(realm->heap, &search);
+	vm_pin_argument(realm->heap, &string);
 
 	/* The search string, and the replacement: a function or a string. */
-	status = vm_to_string(realm, search_value, &search);
+	status = vm_value_to_string(realm, search_value, &search);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	functional = vm_value_is_callable(replace_value);
-	replacement = NULL;
 	if (!functional) {
-		status = vm_to_string(realm, replace_value, &replacement);
+		status = vm_value_to_string(realm, replace_value, &replacement);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* Where the search occurs: the first time, or every time (an empty search at each unit and the end). */
 	wb_vector_init(&positions, sizeof(uint32_t));
-	advance = search->length;
+	search_length = (uint32_t)vm_text_length(vm_text_of(search));
+	string_length = (uint32_t)vm_text_length(vm_text_of(string));
+	advance = search_length;
 	if (advance == 0)
 		advance = 1;
 	from = 0;
 	status = 0;
 	for (;;) {
-		present = string_find(string, search, from, 0, &found);
+		present = string_find(vm_text_of(string), vm_text_of(search), from, 0, &found);
 		if (!present)
 			break;
 		status = wb_vector_push(&positions, &found);
 		if (status != 0 || !all)
 			break;
 		from = found + advance;
-		if (from > string->length)
+		if (from > string_length)
 			break;
+	}
+
+	/* Substitution expects fixed strings; keep them rooted in our pinned slots. */
+	fixed_search = NULL;
+	fixed_string = NULL;
+	fixed_replacement = NULL;
+	if (status == 0 && !functional && positions.count > 0) {
+		fixed_search = vm_string_fix(realm->heap, search);
+		if (fixed_search == NULL)
+			status = ENOMEM;
+		if (status == 0) {
+			search = vm_value_cell(fixed_search);
+			fixed_string = vm_string_fix(realm->heap, string);
+			if (fixed_string == NULL)
+				status = ENOMEM;
+		}
+		if (status == 0) {
+			string = vm_value_cell(fixed_string);
+			fixed_replacement = vm_string_fix(realm->heap, replacement);
+			if (fixed_replacement == NULL)
+				status = ENOMEM;
+		}
+		if (status == 0)
+			replacement = vm_value_cell(fixed_replacement);
 	}
 
 	/* The text between the occurrences and each one's replacement. */
@@ -2191,33 +2484,33 @@ string_replace_text(
 	for (index = 0; status == 0 && index < positions.count; index++) {
 		position = wb_vector_at(&positions, index);
 		if (functional) {
-			arguments[0] = vm_value_cell(search);
+			arguments[0] = search;
 			arguments[1] = vm_value_number((double)*position);
-			arguments[2] = vm_value_cell(string);
-			status = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, arguments, 3, &replaced);
+			arguments[2] = string;
+			status = vm_function_call_covered(cover, realm, &replace_value, &vm_undefined_slot, arguments, 3, &replaced);
 			if (status == 0)
-				status = vm_to_string(realm, replaced, &text);
+				status = vm_value_to_string(realm, replaced, &replaced);
 		} else {
-			status = js_regexp_substitution(realm, search, string, *position, NULL, 0, VM_VALUE_UNDEFINED, replacement, &replaced);
-			if (status == 0)
-				text = (struct vm_string *)vm_value_as_cell(replaced);
+			status = js_regexp_substitution(realm, fixed_search, fixed_string, *position, NULL, 0, VM_VALUE_UNDEFINED, fixed_replacement, &replaced);
 		}
 
 		/* The text before the occurrence, then its replacement. */
 		if (status == 0)
-			status = string_append_range(&out, string, end, *position);
+			status = string_append_range(&out, vm_text_of(string), end, *position);
+		if (status == 0) {
+			replaced_length = vm_text_length(vm_text_of(replaced));
+			status = vm_string_room(realm, out.length, replaced_length);
+		}
 		if (status == 0)
-			status = vm_string_room(realm, out.length, text->length);
-		if (status == 0)
-			status = vm_string_append_units(text, &out);
-		end = *position + search->length;
+			status = vm_text_append_units(vm_text_of(replaced), &out);
+		end = *position + search_length;
 	}
 
 	/* The rest, then the string (the original itself when nothing occurred). */
 	if (status == 0 && positions.count == 0) {
-		*result = vm_value_cell(string);
+		*result = string;
 	} else if (status == 0) {
-		status = string_append_range(&out, string, end, string->length);
+		status = string_append_range(&out, vm_text_of(string), end, string_length);
 		if (status == 0)
 			status = string_units_value(realm, &out, result);
 	}
@@ -2236,18 +2529,20 @@ string_replace_text(
 static int
 string_append_range(
 	struct wb_units *units,
-	const struct vm_string *string,
+	const struct vm_text *string,
 	uint32_t start,
 	uint32_t end)
 {
+	uint32_t length;
 	uint32_t index;
 	uint16_t unit;
 	int status;
 
 	/* Each unit of the range. */
+	length = (uint32_t)vm_text_length(string);
 	status = 0;
-	for (index = start; status == 0 && index < end && index < string->length; index++) {
-		unit = vm_string_at(string, index);
+	for (index = start; status == 0 && index < end && index < length; index++) {
+		unit = vm_text_at(string, index);
 		status = wb_units_append(units, &unit, 1);
 	}
 
@@ -2316,6 +2611,7 @@ string_position(
  */
 static int
 string_delegate(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value this_value,
 	vm_value argument,
@@ -2363,7 +2659,7 @@ string_delegate(
 	if (extra_count > 0)
 		arguments[1] = extra[0];
 	*done = 1;
-	status = vm_call(realm, method, argument, arguments, extra_count + 1U, result);
+	status = vm_function_call_covered(cover, realm, &method, &argument, arguments, extra_count + 1U, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -2380,11 +2676,10 @@ string_invoke(
 	struct vm_realm *realm,
 	vm_value regexp,
 	int which,
-	struct vm_string *string,
+	vm_value string,
 	vm_value *result)
 {
 	vm_value method;
-	vm_value argument;
 	int callable;
 	size_t mark;
 	int status;
@@ -2393,6 +2688,7 @@ string_invoke(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &method);
 	vm_pin_argument(realm->heap, &regexp);
+	vm_pin_argument(realm->heap, &string);
 
 	/* The method. */
 	status = vm_get(realm, regexp, vm_symbol_key(realm, which), &method);
@@ -2405,8 +2701,7 @@ string_invoke(
 	}
 
 	/* The call with the string. */
-	argument = vm_value_cell(string);
-	status = vm_call(realm, method, regexp, &argument, 1, result);
+	status = vm_call(realm, method, regexp, &string, 1, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -2421,10 +2716,11 @@ string_require_global(
 	vm_value regexp,
 	const char *method)
 {
-	struct vm_string *flags_text;
+	const struct vm_text *text;
 	vm_value flags;
 	vm_value key;
 	char message[96];
+	uint32_t length;
 	uint32_t index;
 	int global;
 	size_t mark;
@@ -2448,12 +2744,14 @@ string_require_global(
 	}
 
 	/* They must have g. */
-	status = vm_to_string(realm, flags, &flags_text);
+	status = vm_value_to_string(realm, flags, &flags);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
+	text = vm_text_of(flags);
+	length = (uint32_t)vm_text_length(text);
 	global = 0;
-	for (index = 0; index < flags_text->length; index++) {
-		if (vm_string_at(flags_text, index) == 'g')
+	for (index = 0; index < length; index++) {
+		if (vm_text_at(text, index) == 'g')
 			global = 1;
 	}
 	if (!global) {

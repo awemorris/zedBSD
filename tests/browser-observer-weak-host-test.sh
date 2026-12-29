@@ -34,8 +34,10 @@ objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/l
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
     grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
 [ -n "$objects" ] || { echo "FAIL (the engine's objects were not found)"; exit 1; }
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; }
 # The object list is split into words on purpose.
-${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra \
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
     tests/browser-observer-weak-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
     -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \

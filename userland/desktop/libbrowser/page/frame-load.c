@@ -3943,7 +3943,7 @@ frame_load_activate(
 	struct bind_window *leaving;
 	struct bind_window *window;
 	struct vm_realm *realm;
-	struct vm_cell *roots[2];
+	struct vm_cell *roots[3];
 	unsigned index;
 	unsigned registered;
 	int canceled;
@@ -4196,12 +4196,13 @@ frame_load_activate(
 		}
 	}
 
-	/* Protect a not-yet-published Document and the executing realm across every VM allocation. */
+	/* Protect a not-yet-published Document, the executing realm, and its parent realm across every VM allocation. */
 	roots[0] = NULL;
 	roots[1] = NULL;
+	roots[2] = NULL;
 	registered = 0;
 	error = 0;
-	for (index = 0; index < 2U; index++) {
+	for (index = 0; index < 3U; index++) {
 		error = vm_heap_add_root(load->page->heap, &roots[index]);
 		if (error != 0)
 			goto release_roots;
@@ -4214,6 +4215,8 @@ frame_load_activate(
 	document = NULL;
 	window = NULL;
 	parent = load->element->node.document->view;
+	if (parent != NULL)
+		roots[2] = &parent->realm->cell;
 	realm = (struct vm_realm *)load->element->child_context;
 	if (realm != NULL) {
 		window = realm->host;
@@ -4336,6 +4339,7 @@ frame_load_activate(
 					error = ENOMEM;
 					goto release_roots;
 				}
+				dom_node_barrier(&document->node, document->referrer);
 			}
 
 			/* What document.referrer reads: the Referer its request carried. */
@@ -4919,12 +4923,14 @@ frame_load_metadata(
 	document->resource_url = vm_string_from_utf8(document->heap, wb_buffer_string(&load->response.url), load->response.url.length);
 	if (document->resource_url == NULL)
 		return ENOMEM;
+	dom_node_barrier(&document->node, document->resource_url);
 
 	/* When page_document_choose decided the type, document.contentType reflects it directly. */
 	if (choice != NULL && choice->shown && choice->type[0] != '\0') {
 		document->resource_mime = vm_string_from_utf8(document->heap, choice->type, strlen(choice->type));
 		if (document->resource_mime == NULL)
 			return ENOMEM;
+		dom_node_barrier(&document->node, document->resource_mime);
 		return 0;
 	}
 
@@ -4975,6 +4981,7 @@ frame_load_metadata(
 		wb_buffer_release(&essence);
 		return ENOMEM;
 	}
+	dom_node_barrier(&document->node, document->resource_mime);
 
 	/* Release normalization storage before returning either outcome. */
 	wb_buffer_release(&essence);
@@ -5249,6 +5256,10 @@ page_frame_script_run(
 	struct wb_buffer content_type;
 	struct wb_buffer rules;
 	struct wb_units units;
+	struct vm_heap *heap;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int status;
 	int allowed;
 	int trusted;
@@ -5326,7 +5337,15 @@ page_frame_script_run(
 	/* It runs as the script of the URL it came from, its errors told as the way there allows. */
 	if (error == 0 && !*failed) {
 		disclosure = page_script_disclosure(page_cors_mode(script), wb_buffer_string(&location), origin_changes);
-		error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted, disclosure);
+		heap = window->realm->heap;
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &kept_realm);
+		if (window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+		cover = vm_cover_task_begin(heap);
+		error = bind_run_script_external_covered(cover, window, units.data, units.length, wb_buffer_string(&final), trusted, disclosure);
+		vm_cover_task_end(heap, cover);
+		vm_pin_leave(heap, mark);
 	}
 	net_url_release(&base);
 	net_url_release(&parsed);
@@ -5349,10 +5368,14 @@ frame_load_inline(
 	uint32_t column)
 {
 	struct bind_window *window;
+	struct vm_heap *heap;
 	struct vm_string *source;
 	struct vm_string *defer;
 	struct vm_string *async;
 	struct bind_script_scope scope;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	char *integrity;
 	int empty;
 	int failed;
@@ -5489,8 +5512,17 @@ frame_load_inline(
 				error = page_frame_script_run(page, window, script, source, integrity, &failed);
 				bind_window_leave_script(window, &scope);
 			}
-			if (error == 0 && !window->detached)
-				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
+			if (error == 0 && !window->detached) {
+				heap = window->realm->heap;
+				mark = vm_pin_enter(heap);
+				vm_pin_local(heap, &kept_realm);
+				if (window->realm->managed)
+					vm_keep(&kept_realm, window->realm);
+				cover = vm_cover_task_begin(heap);
+				error = bind_fire_event_covered(cover, window, &script->node, failed ? "error" : "load", 0, &canceled);
+				vm_cover_task_end(heap, cover);
+				vm_pin_leave(heap, mark);
+			}
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		}
 		free(integrity);
@@ -5517,7 +5549,15 @@ frame_load_inline(
 	}
 
 	/* The shared hook preserves document.write insertion and ordinary child globals. */
-	error = bind_run_inline_script_at(context, script, line, column);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(heap);
+	error = bind_run_inline_script_at_covered(cover, window, script, line, column);
+	vm_cover_task_end(heap, cover);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 

@@ -588,7 +588,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 

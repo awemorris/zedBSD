@@ -4584,7 +4584,11 @@ remote_deliver_port(
 	struct remote_up *up)
 {
 	struct bind_window *window;
+	struct vm_heap *heap;
 	struct vm_agent *agent;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 
 	/* The end's home, under the lock. */
 	wb_mutex_lock(&remotes->lock);
@@ -4598,9 +4602,17 @@ remote_deliver_port(
 		return;
 
 	/* The message is a task of the window's agent. */
-	agent = vm_heap_agent(window->realm->heap);
+	heap = window->realm->heap;
+	agent = vm_heap_agent(heap);
 	vm_agent_task_begin(agent);
-	(void)bind_port_deliver(window, up->port, up->seq, &up->tape);
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(heap);
+	(void)bind_port_deliver_covered(cover, window, up->port, up->seq, &up->tape);
+	vm_cover_task_end(heap, cover);
+	vm_pin_leave(heap, mark);
 	vm_agent_task_end(agent);
 }
 
@@ -4612,6 +4624,10 @@ remote_round_port(
 {
 	struct view_remotes *remotes;
 	struct bind_window *window;
+	struct vm_heap *heap;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 
 	/* The end's home, under the lock. */
 	remotes = remote->remotes;
@@ -4626,7 +4642,15 @@ remote_round_port(
 		return;
 
 	/* The window is the frame's own (its page's or one of its iframes'). */
-	(void)bind_port_deliver(window, entry->port, entry->seq, &entry->tape);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(heap);
+	(void)bind_port_deliver_covered(cover, window, entry->port, entry->seq, &entry->tape);
+	vm_cover_task_end(heap, cover);
+	vm_pin_leave(heap, mark);
 }
 
 /* Gives an iframe element of the view's agent the number windows of other agents name its window by, if it has none yet. */
@@ -6142,6 +6166,7 @@ static void
 cluster_collect(
 	struct view_cluster *cluster)
 {
+	struct vm_cover cover;
 	uint64_t started;
 	uint64_t ended;
 
@@ -6153,8 +6178,10 @@ cluster_collect(
 	if (cluster->heap == NULL)
 		return;
 
-	/* The collection, and the time until another, by how long it took. */
-	vm_heap_collect(cluster->heap->heap);
+	/* The collection runs between tasks with a cover so dead fixed cells are freed. */
+	cover = vm_cover_task_begin(cluster->heap->heap);
+	vm_heap_collect_covered(cluster->heap->heap, cover);
+	vm_cover_task_end(cluster->heap->heap, cover);
 	ended = wb_os_monotonic_ns();
 	cluster->collected_ns = ended + (ended - started) * CLUSTER_COLLECT_SHARE;
 }
@@ -6489,6 +6516,7 @@ remote_round_page(
 {
 	struct view_cluster *cluster;
 	struct vm_agent *agent;
+	struct vm_cover cover;
 	uint64_t presents;
 	uint64_t now;
 	int error;
@@ -6535,8 +6563,11 @@ remote_round_page(
 	 * and images first, so that presents coming as fast as the commits do not keep them from running.
 	 */
 	ran = 0;
-	if (!remote->frame_ran)
-		(void)bind_run_presented_frame(remote->own->window, &ran);
+	if (!remote->frame_ran) {
+		cover = vm_cover_task_begin(remote->own->heap);
+		(void)bind_run_presented_frame_covered(cover, remote->own->window, &ran);
+		vm_cover_task_end(remote->own->heap, cover);
+	}
 	remote->frame_ran = ran;
 	if (ran) {
 		cluster_ring(cluster);

@@ -2695,9 +2695,9 @@ bind_window_request_origin(
  * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
  * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
  * element that was admitted and each holder of the tally keeps it alive until the last one lets go.
- * full_at is one more than the heap's count of collections when a frame was last refused for want of
+ * full_at is one more than the heap's count of old collections when a frame was last refused for want of
  * room (0: never), read and written atomically (the page's agents share the tally): the heap collects for a
- * frame again only after it collected on its own since.
+ * frame again only after it completed an old collection on its own since.
  */
 struct bind_frame_tally {
 	size_t count;
@@ -2797,9 +2797,9 @@ bind_frame_admit(
 	if (sizeof(void *) < 8U)
 		room = FRAME_HEAP_ROOM_32;
 	vm_heap_stats(parent->realm->heap, &stats);
-	if (!vm_heap_has_room(parent->realm->heap, room, portable_atomic_load(&tally->full_at, PORTABLE_RELAXED) != stats.collections + 1U)) {
+	if (!vm_heap_has_room(parent->realm->heap, room, portable_atomic_load(&tally->full_at, PORTABLE_RELAXED) != stats.old_collections + 1U)) {
 		vm_heap_stats(parent->realm->heap, &stats);
-		portable_atomic_store(&tally->full_at, stats.collections + 1U, PORTABLE_RELAXED);
+		portable_atomic_store(&tally->full_at, stats.old_collections + 1U, PORTABLE_RELAXED);
 		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
 		element->frame_refused = 1;
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has no memory left for one");

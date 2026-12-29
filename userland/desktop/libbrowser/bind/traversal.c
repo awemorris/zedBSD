@@ -398,7 +398,7 @@ walker_trace(
 	state = (struct walker_state *)cell;
 	vm_visit_fixed(visitor, &state->root->cell);
 	vm_visit_fixed(visitor, &state->current->cell);
-	VM_HEAP_TRACE_WORD(visitor->heap, state->filter);
+	vm_visit_value(visitor, &state->filter);
 
 	/* A callback can unlink its candidate before triggering collection. */
 	if (state->pending != NULL)

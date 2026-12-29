@@ -1108,8 +1108,12 @@ module_run_root(
 	struct js_syntax_error syntax;
 	struct dom_element *target;
 	struct bind_window *window;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	vm_value kept_target;
 	const char *event_type;
 	size_t index;
+	size_t mark;
 	int saved;
 	int canceled;
 	int blank;
@@ -1164,14 +1168,28 @@ module_run_root(
 	if (own)
 		m->page->ignore_writes++;
 	window->ignore_writes++;
-	if (status == 0)
-		status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
+	mark = vm_pin_enter(m->page->heap);
+	vm_pin_local(m->page->heap, &kept_realm);
+	vm_pin_local(m->page->heap, &kept_target);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	target = element != NULL ? element : (found != NULL ? found->element : NULL);
+	if (target != NULL)
+		vm_keep(&kept_target, target);
+	if (status == 0) {
+		if (blank) {
+			status = ENOENT;
+		} else {
+			cover = vm_cover_task_begin(m->page->heap);
+			status = js_module_graph_run_covered(cover, m->graph, url, &syntax);
+			vm_cover_task_end(m->page->heap, cover);
+		}
+	}
 	module_ahead_leave(m);
 	m->loading_trusted = saved;
 	if (status != 0 && status != ENOMEM && !blank)
 		module_report(m, url, status, &syntax);
 	is_external = found != NULL ? found->external : (element != NULL);
-	target = element != NULL ? element : (found != NULL ? found->element : NULL);
 	parsed_or_ran = status == 0 || status == VM_THROWN ||
 	    (status == EINVAL && syntax.message[0] != '\0');
 	if (is_external)
@@ -1180,18 +1198,27 @@ module_run_root(
 		event_type = parsed_or_ran ? NULL : "error";
 
 	/* The microtasks run before the script's element hears of it. */
-	if (status != ENOMEM)
-		status = bind_checkpoint(window);
+	if (status != ENOMEM) {
+		cover = vm_cover_task_begin(m->page->heap);
+		status = bind_checkpoint_covered(cover, window);
+		vm_cover_task_end(m->page->heap, cover);
+	}
 	window->ignore_writes--;
 	if (own)
 		m->page->ignore_writes--;
 
 	/* An external module hears load when its graph fetched (even on syntax or runtime error), else error; an inline one hears only error when a dependency fetch failed. */
 	if (status == 0 && event_type != NULL && target != NULL && !window->detached) {
-		status = bind_fire_event(window, &target->node, event_type, 0, &canceled);
-		if (status != ENOMEM)
-			status = bind_checkpoint(window);
+		cover = vm_cover_task_begin(m->page->heap);
+		status = bind_fire_event_covered(cover, window, &target->node, event_type, 0, &canceled);
+		vm_cover_task_end(m->page->heap, cover);
+		if (status != ENOMEM) {
+			cover = vm_cover_task_begin(m->page->heap);
+			status = bind_checkpoint_covered(cover, window);
+			vm_cover_task_end(m->page->heap, cover);
+		}
 	}
+	vm_pin_leave(m->page->heap, mark);
 	if (found != NULL && found->dynamic && found->element != NULL) {
 		vm_heap_remove_root(m->page->heap, (struct vm_cell **)&found->element);
 		found->element = NULL;
@@ -1669,11 +1696,11 @@ module_url_string(
 	struct wb_buffer from_path;
 
 	if (!wb_os_path_is_absolute(url))
-		return vm_string_from_utf8(heap, url, strlen(url));
+		return vm_string_fixed_utf8(heap, url, strlen(url));
 	wb_buffer_init(&from_path);
 	text = NULL;
 	if (net_url_from_file_path(url, &from_path) == 0)
-		text = vm_string_from_utf8(heap, wb_buffer_string(&from_path), from_path.length);
+		text = vm_string_fixed_utf8(heap, wb_buffer_string(&from_path), from_path.length);
 	wb_buffer_release(&from_path);
 	return text;
 }

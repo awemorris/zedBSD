@@ -624,6 +624,17 @@ bind_run_inline_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	return bind_run_inline_script_at_covered(VM_COVER_NONE, window, script, line, column);
+}
+
+int
+bind_run_inline_script_at_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
+{
 	struct dom_attribute *attribute;
 	struct dom_attribute *type_attr;
 	struct dom_attribute *lang_attr;
@@ -736,7 +747,7 @@ bind_run_inline_script_at(
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
-		status = bind_run_script_at(window, text.data, text.length, "(document stream)", 1, trusted, line, column);
+		status = bind_run_script_at_covered(cover, window, text.data, text.length, "(document stream)", 1, trusted, line, column);
 		bind_window_leave_script(window, &scope);
 	}
 	wb_units_release(&text);
@@ -2251,12 +2262,10 @@ document_fonts(
 	vm_value *result)
 {
 	struct dom_document *document;
-	vm_value set;
+	struct vm_object *made;
 	struct vm_string *key;
-	struct vm_cell *roots[3];
+	vm_value set;
 	vm_value promise;
-	unsigned registered;
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -2273,60 +2282,46 @@ document_fonts(
 	vm_pin_local(realm->heap, &promise);
 	vm_pin_local(realm->heap, &set);
 
-	set = vm_value_cell(vm_object_create(realm->heap, realm->object_prototype));
-	if (set == VM_VALUE_EMPTY)
+	/* Creates the FontFaceSet object and stores it in the pinned slot. */
+	made = vm_object_create(realm->heap, realm->object_prototype);
+	if (made == NULL)
 		return ENOMEM;
-	roots[0] = vm_value_as_cell(set);
-	roots[1] = NULL;
-	roots[2] = NULL;
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	set = vm_value_cell(made);
 
 	/* The set takes listeners: the prelude gives it the interface of a set of faces, an event target's. */
 	status = bind_event_target_init(realm, vm_object_of(set));
 	if (status != 0)
-		goto cleanup;
+		return status;
 
+	/* Allocates the initial ready promise and installs it as a configurable property. */
 	status = vm_promise_create(realm, NULL, &promise);
 	if (status != 0)
-		goto cleanup;
-	roots[1] = vm_value_as_cell(promise);
+		return status;
 	key = vm_atom_from_ascii(realm->heap, "ready");
-	if (key == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-	roots[2] = &key->cell;
+	if (key == NULL)
+		return ENOMEM;
+
 	/* Configurable: the prelude puts its own ready in its place, released after the load() calls it settles. */
 	status = vm_object_define(realm->heap, vm_object_of(set), vm_value_cell(key), promise,
 	                          VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
-		goto cleanup;
+		return status;
 
 	/* Publish only a complete, GC-traced SameObject graph. */
 	document->font_set = vm_object_of(set);
-	document->font_ready = roots[1];
+	document->font_ready = &vm_object_of(promise)->cell;
 	if (document->view == NULL || document->fonts_settled) {
 		status = vm_promise_resolve(realm, promise, set);
 		if (status != 0) {
 			document->font_set = NULL;
 			document->font_ready = NULL;
-			goto cleanup;
+			return status;
 		}
 	}
-	*result = set;
 
-cleanup:
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-	return status;
+	/* Succeeded: returns the document's FontFaceSet object. */
+	*result = set;
+	return 0;
 }
 
 /* A completed page layout releases the pending initial ready promise. */
@@ -3204,6 +3199,9 @@ document_create_element(
 	status = bind_to_atom(realm, js_argument(args, count, 0), lower, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
 
 	/* Rejects malformed local names before allocating or publishing any node. */
 	valid = document_element_name_valid(name);
@@ -3432,9 +3430,14 @@ document_create_element_ns(
 	if (status != 0)
 		return status;
 	status = bind_to_atom(realm, args[1], 0, &qualified);
-	vm_heap_remove_root(realm->heap, &uri_root);
-	if (status != 0)
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &uri_root);
 		return status;
+	}
+	qualified = vm_string_fix(realm->heap, vm_value_cell(qualified));
+	vm_heap_remove_root(realm->heap, &uri_root);
+	if (qualified == NULL)
+		return ENOMEM;
 
 	/* The factory and this API share all validation and reserved namespace rules. */
 	status = bind_create_element_ns(realm, document, uri, qualified, &element);
@@ -3469,8 +3472,8 @@ document_create_attribute(
 	struct vm_string *name;
 	struct vm_string *value;
 	struct vm_cell *name_root;
+	struct vm_cell *value_root;
 	struct vm_cell *attr_root;
-	vm_value empty;
 	int lower;
 	int valid;
 	int status;
@@ -3491,6 +3494,9 @@ document_create_attribute(
 	status = bind_to_atom(realm, args[0], lower, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
 
 	/* A name the syntax cannot carry makes no attribute. */
 	valid = bind_attribute_local_name_valid(name);
@@ -3498,21 +3504,24 @@ document_create_attribute(
 		return document_refuse_data(realm, "createAttribute",
 		    "The localName provided ('", name, "') contains an invalid character.");
 
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_local(realm->heap, &empty);
-
 	/* The new Attr starts with the empty value. */
 	name_root = &name->cell;
 	status = vm_heap_add_root(document->heap, &name_root);
 	if (status != 0)
 		return status;
-	status = bind_string(realm, "", &empty);
+	value = vm_string_fixed_latin1(document->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
+		vm_heap_remove_root(document->heap, &name_root);
+		return ENOMEM;
+	}
+	value_root = &value->cell;
+	status = vm_heap_add_root(document->heap, &value_root);
 	if (status != 0) {
 		vm_heap_remove_root(document->heap, &name_root);
 		return status;
 	}
-	value = (struct vm_string *)vm_value_as_cell(empty);
 	attr = dom_attr_create(document, DOM_NS_NONE, NULL, NULL, name, value);
+	vm_heap_remove_root(document->heap, &value_root);
 	vm_heap_remove_root(document->heap, &name_root);
 	if (attr == NULL)
 		return ENOMEM;
@@ -3549,7 +3558,6 @@ document_create_attribute_ns(
 	struct vm_string *value;
 	struct vm_cell *roots[5];
 	vm_value given;
-	vm_value empty;
 	unsigned registered;
 	int ns;
 	int status;
@@ -3573,9 +3581,6 @@ document_create_attribute_ns(
 		if (uri->length == 0)
 			uri = NULL;
 	}
-
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_local(realm->heap, &empty);
 
 	/* Every value the creation needs is retained until the Attr holds it. */
 	roots[0] = NULL;
@@ -3604,15 +3609,31 @@ document_create_attribute_ns(
 	if (status != 0)
 		goto cleanup;
 	roots[2] = NULL;
-	if (prefix != NULL)
+	if (prefix != NULL) {
 		roots[2] = &prefix->cell;
+		prefix = vm_string_fix(realm->heap, vm_value_cell(prefix));
+		if (prefix == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
+		roots[2] = &prefix->cell;
+	} else {
+		prefix = NULL;
+	}
+	roots[3] = &local->cell;
+	local = vm_string_fix(realm->heap, vm_value_cell(local));
+	if (local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[3] = &local->cell;
 
 	/* The new Attr starts with the empty value. */
-	status = bind_string(realm, "", &empty);
-	if (status != 0)
+	value = vm_string_fixed_latin1(document->heap, (const unsigned char *)"", 0U);
+	if (value == NULL) {
+		status = ENOMEM;
 		goto cleanup;
-	value = (struct vm_string *)vm_value_as_cell(empty);
+	}
 	roots[4] = &value->cell;
 	ns = document_namespace_id(uri);
 	attr = dom_attr_create(document, ns, uri, prefix, local, value);

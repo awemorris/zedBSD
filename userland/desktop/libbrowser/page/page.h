@@ -1751,6 +1751,14 @@ struct page {
 	uint32_t media_lost_layout;
 	uint64_t media_lost_paint;
 	int media_lost_new;
+	/*
+	 * How many media outside the document, with nothing to do, are worth a collection of the heap that finds the ones
+	 * nothing refers to (media_idle_settle; 0 before the first look), whether one was asked for, and how many old
+	 * collections the heap had done then.
+	 */
+	size_t media_idle_most;
+	int media_idle_asked;
+	size_t media_idle_olds;
 	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
 	uint32_t media_next_source;
 	uint32_t media_generation;

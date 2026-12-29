@@ -25,7 +25,9 @@ fi
 link=$(make -s -f apps/browser/linux/Makefile MIKUSCAPE_LINUX_BUILD="$build" -n -W "$build/obj/userland/desktop/libbrowser/vm/object.o" "$library" 2>/dev/null |
 	grep -- ' -shared ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command)"; exit 1; }
-flags="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser"
+. "$root/tests/browser-host-heap.sh"
+heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
+flags="-std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra $heap_flags -I. -Iapps/keiland/include -I$build/include -Iuserland/desktop/libbrowser"
 sanitize=
 if [ "${SANITIZE:-0}" = 1 ]; then
 	sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"
