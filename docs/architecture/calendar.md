@@ -35,6 +35,8 @@ as a public system library.
   `gen-windows-zones.py`: generated bidirectional lookup tables between
   Windows time-zone names and IANA names from Unicode CLDR 48
   `common/supplemental/windowsZones.xml`.
+- `userland/desktop/calendar/core/alarm.h`, `alarm.c`: which alarms of the
+  events are due, what was told, and the words of the notifications.
 
 ## Time zones
 
@@ -223,3 +225,42 @@ its group; a file that no longer holds what was read gives `ESTALE`.
   other event taken out, so what the group does not hold stays in both.  The
   caller writes it (`ce_ics_split`) before changing the old file
   (`ce_ics_apply`).
+
+## Alarms
+
+The alarms of an event are minutes before its start (negative after it).  An
+event that takes the calendar's alarms (`CE_ALARM_DEFAULT`) takes the list
+given by the caller; one written as none (`X-KEILAND-ALARM:NONE`) rings
+nothing; a timed event with no alarm written rings at its start, and one that
+is a whole day with none written rings nothing.  A whole day starts at the
+midnight of the system's zone, and its alarms are read on the clock, so that
+9 o'clock stays 9 o'clock on a day the clock changes.  Declined meetings,
+removed turns and hidden calendars ring nothing.
+
+What was told is kept in `~/.local/share/keiland/calendar/` (0700): the file
+`told` (0600) with `2 <until> <floor>` and one line `<moment> <hash>` for each
+alarm told, the hash of the event (the one a copy was made from), the turn and
+the moment; no title, UID or address is written.  `told.lock` is held while a
+program looks, so that programs watching together tell each alarm once.  The
+rules of one look:
+
+- An alarm is due when its moment is within the last 24 hours, it has no mark,
+  it is after the floor, and either it is after the moment already looked up
+  to, or the event has not started (an event added or received after its
+  alarm's moment).
+- One more than 15 minutes late whose event is over is only marked.
+- The first time there is no file, nothing before now is told.  A moment in
+  the file that lies ahead of the clock is taken as now.
+- Marks older than 25 hours are dropped when written; past 512 marks the
+  oldest go and the floor rises to them.
+- The notifications are given before the file is written (temporary file,
+  `fsync`, rename), so that a stop in between tells twice rather than never.
+  A file that cannot be written is remembered in the program.
+
+A look gives at most 5 notifications, copies with the same title, start and
+moment being one; more are summed into one.  The window of Calendar looks at
+its start, at the next alarm's moment (at the latest after a minute) and after
+a change, without waiting for the lock.  A click on a notification opens its
+day; `calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
+
+Host test: `tests/calendar-alarm-host-test.sh`.

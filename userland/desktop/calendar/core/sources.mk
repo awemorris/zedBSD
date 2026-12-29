@@ -12,4 +12,5 @@ CALENDAR_CORE_SOURCES := \
 	userland/desktop/calendar/core/recur.c \
 	userland/desktop/calendar/core/event.c \
 	userland/desktop/calendar/core/event-ics.c \
+	userland/desktop/calendar/core/alarm.c \
 	userland/desktop/calendar/core/folder.c

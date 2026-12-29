@@ -413,6 +413,20 @@ cal_view_action(
 }
 
 /*
+ * Chooses a day and brings its month into view (a day asked from outside:
+ * a notification or the command line).
+ */
+void
+cal_view_show(
+	struct cal_view *view,
+	const struct cal_date *date,
+	uint64_t now_us)
+{
+	cal_view_select(view, date, now_us);
+	cal_view_reveal(view, date);
+}
+
+/*
  * Takes a key no widget took: the arrows move the day chosen by a day or a
  * week, Page Up and Page Down by a month, T goes to today.
  */

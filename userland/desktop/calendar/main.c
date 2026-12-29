@@ -13,16 +13,19 @@
  * makes an event); today is the system's day.  The events and memos
  * are read from ~/Documents/Calendar by the model's thread (model.c, on
  * the store, store.c) at the start, when the window comes to the front and
- * once a minute, and while the program runs an event with a time is told
- * as a notification when it starts.  Ctrl+Q quits.  What happens is logged on standard error as
- * "CALENDAR" lines for the tests.
+ * once a minute.  While the program runs, the alarms of the events
+ * (core/alarm.c) are told as notifications, each once across programs; a
+ * click on one opens its day.  One copy runs: a later start hands over the
+ * day it was asked to show.  Ctrl+Q quits.  What happens is logged on
+ * standard error as "CALENDAR" lines for the tests.
  *
- *   calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion]
+ *   calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD]
  */
 
 #include "calendar.h"
 #include "event-text.h"
 #include "model.h"
+#include "words.h"
 
 #include "userland/desktop/paths.h"
 
@@ -60,8 +63,30 @@
 #define CAL_POST_MODEL		1U
 #define CAL_RESCAN_US		60000000U
 
-/* The most turns of today looked at for the reminders. */
+/* The folder of what was told of the alarms, under the home; the most alarms one look says; the longest wait between looks (seconds); the notifications remembered for their click. */
+#define CAL_TOLD_FOLDER		".local/share/keiland/calendar"
 #define CAL_REMIND_MAX		256U
+#define CAL_REMIND_S		60
+#define CAL_POSTED_MAX		8U
+
+/*
+ * A notification posted that can be clicked: the request's number until the
+ * desktop tells the notification's, and the day it opens.
+ */
+struct cal_posted {
+	uint32_t request;
+	uint32_t id;
+	struct cal_date date;
+};
+
+/* The alarms one look found to be said, with the item of the store of each. */
+struct cal_ringing {
+	struct ce_told told;
+	int64_t now;
+	struct ce_ring rings[CAL_REMIND_MAX];
+	long items[CAL_REMIND_MAX];
+	size_t count;
+};
 
 /*
  * The window's state: the application, the window and its input, the
@@ -121,8 +146,23 @@ struct cal_window {
 	int animating;
 	int glass_decided;
 
-	/* The minute of today whose starts were told last (-1 before the first look: nothing before the start is told). */
-	int reminded_minute;
+	/*
+	 * The alarms: the store's revision and the time of the last look, the
+	 * moment of the next one, and the notifications posted that can be
+	 * clicked (the oldest is given up for a new one).
+	 */
+	uint64_t reminded_revision;
+	int64_t reminded_at;
+	int64_t ring_at;
+	struct cal_posted posted[CAL_POSTED_MAX];
+	size_t posted_next;
+
+	/* Whether the store holds what the files say (the alarms are not looked at before). */
+	int loaded;
+
+	/* The one copy of the program (NULL when there is none), and the system of the desktop the notifications go through. */
+	struct kl_instance *instance;
+	struct kl_system *system;
 
 	/* The store's root, and when its files were last looked at. */
 	char root[1024];
@@ -145,7 +185,10 @@ static const struct kl_menu_entry cal_menu[] = {
 };
 
 int main(int argc, char **argv);
-static int cal_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, int *reduce_motion);
+static int cal_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, int *reduce_motion, const char **show);
+static int cal_date_read(const char *text, struct cal_date *date);
+static void cal_handed_over(struct cal_window *calendar);
+static void cal_clicks(struct cal_window *calendar);
 static void cal_today(struct cal_date *today);
 static int cal_day_first(void);
 static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
@@ -167,6 +210,8 @@ static void cal_store_start(struct cal_window *calendar);
 static void cal_model_start(struct cal_window *calendar);
 static void cal_model_notify(void *context);
 static void cal_remind(struct cal_window *calendar);
+static int cal_ring_take(void *context, long item, const struct ce_ring *ring);
+static void cal_ring_notify(struct cal_window *calendar, const struct ce_say *say, const char *locked);
 static double cal_units(unsigned scale, double pixels);
 static int cal_pixel(int units, unsigned scale);
 static void cal_logical_size(struct cal_window *calendar);
@@ -184,6 +229,9 @@ main(
 	struct kl_app_options app_options;
 	static struct cal_window calendar;
 	struct cal_date today;
+	struct cal_date shown;
+	char request[32];
+	const char *show;
 	unsigned timeout;
 	unsigned width;
 	unsigned height;
@@ -192,10 +240,22 @@ main(
 	int error;
 
 	/* The command line. */
-	status = cal_parse(argc, argv, &width, &height, &timeout, &reduce_motion);
+	status = cal_parse(argc, argv, &width, &height, &timeout, &reduce_motion, &show);
 	if (status != 0) {
-		fprintf(stderr, "usage: calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion]\n");
+		fprintf(stderr, "usage: calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD]\n");
 		return 2;
+	}
+
+	/* One Calendar: a later start hands its day to the one that runs and ends; without the socket this one runs on its own. */
+	request[0] = '\0';
+	if (show != NULL)
+		(void)snprintf(request, sizeof(request), "show=%s", show);
+	error = kl_instance_open("calendar", request, &calendar.instance);
+	if (error != 0) {
+		cal_log("INSTANCE alone errno=%d", error);
+	} else if (calendar.instance == NULL) {
+		cal_log("DONE reason=handed-over");
+		return 0;
 	}
 
 	/* The fonts; without them the view shows no words. */
@@ -205,7 +265,6 @@ main(
 
 	/* The store opened (the model reads it once the window is there), then the view's state for today, its motion as asked. */
 	cal_store_start(&calendar);
-	calendar.reminded_minute = -1;
 	calendar.drop_taken = -1;
 	calendar.day_first = cal_day_first();
 	cal_today(&today);
@@ -213,6 +272,12 @@ main(
 	if (error != 0) {
 		cal_log("FAILED operation=view error=%d", error);
 		return 1;
+	}
+
+	/* The day asked for on the command line. */
+	if (show != NULL) {
+		(void)cal_date_read(show, &shown);
+		cal_view_show(&calendar.view, &shown, kl_clock_us());
 	}
 
 	/* The motion, reduced when asked, and any saved pane widths. */
@@ -288,6 +353,13 @@ main(
 	calendar.style.glass = 0;
 	calendar.view.glass = 0;
 
+	/* A later start of Calendar arrives as the application's event. */
+	if (calendar.instance != NULL) {
+		error = kl_instance_bind(calendar.instance, calendar.app);
+		if (error != 0)
+			cal_log("INSTANCE bind error=%d", error);
+	}
+
 	/* The events and memos kept, read by the model's thread. */
 	cal_model_start(&calendar);
 
@@ -301,6 +373,7 @@ main(
 		kl_canvas_release(&calendar.canvas);
 	free(calendar.pixels);
 	cal_model_close();
+	kl_instance_close(calendar.instance);
 	kl_app_close(calendar.app);
 	cal_view_release(&calendar.view);
 	kl_text_close(&calendar.text);
@@ -342,8 +415,11 @@ cal_parse(
 	unsigned *width,
 	unsigned *height,
 	unsigned *timeout,
-	int *reduce_motion)
+	int *reduce_motion,
+	const char **show)
 {
+	struct cal_date date;
+	int status;
 	int index;
 	int same;
 
@@ -352,6 +428,7 @@ cal_parse(
 	*height = CAL_HEIGHT;
 	*timeout = 0U;
 	*reduce_motion = 0;
+	*show = NULL;
 
 	/* Each argument. */
 	for (index = 1; index < argc; index++) {
@@ -383,6 +460,16 @@ cal_parse(
 			continue;
 		}
 
+		/* The day to show. */
+		same = strncmp(argv[index], "--show=", 7U);
+		if (same == 0) {
+			status = cal_date_read(argv[index] + 7, &date);
+			if (status != 0)
+				return -1;
+			*show = argv[index] + 7;
+			continue;
+		}
+
 		/* An argument not known. */
 		return -1;
 	}
@@ -392,6 +479,43 @@ cal_parse(
 		return -1;
 
 	/* Succeeded: the command line is read. */
+	return 0;
+}
+
+/* Reads a day written YYYY-MM-DD; nonzero when it is none. */
+static int
+cal_date_read(
+	const char *text,
+	struct cal_date *date)
+{
+	size_t index;
+	size_t length;
+	int days;
+
+	/* Ten characters: digits and the two marks. */
+	length = strlen(text);
+	if (length != 10U)
+		return -1;
+	for (index = 0; index < length; index++) {
+		if (index == 4U || index == 7U) {
+			if (text[index] != '-')
+				return -1;
+		} else if (text[index] < '0' || text[index] > '9') {
+			return -1;
+		}
+	}
+	date->year = atoi(text);
+	date->month = atoi(text + 5);
+	date->day = atoi(text + 8);
+
+	/* A day of a month there is. */
+	if (date->year < 1 || date->month < 1 || date->month > 12)
+		return -1;
+	days = cal_days_in_month(date->year, date->month);
+	if (date->day < 1 || date->day > days)
+		return -1;
+
+	/* Succeeded: a day. */
 	return 0;
 }
 
@@ -440,7 +564,14 @@ cal_loop(
 			/* The model read something new. */
 			if (event.kind == KL_APP_POST && event.code == CAL_POST_MODEL) {
 				(void)cal_model_take();
+				calendar->loaded = cal_model_loaded();
 				cal_dirty(calendar, "model");
+				continue;
+			}
+
+			/* A later start of Calendar handed over its day. */
+			if (event.kind == KL_APP_INSTANCE) {
+				cal_handed_over(calendar);
 				continue;
 			}
 
@@ -497,7 +628,8 @@ cal_loop(
 			cal_model_rescan();
 		}
 
-		/* The events that start now. */
+		/* A click on a notification, and the alarms due. */
+		cal_clicks(calendar);
 		cal_remind(calendar);
 
 		/* Advances pane timers (delayed keyboard saves and reset redraws). */
@@ -1460,6 +1592,7 @@ cal_model_start(
 	data = cal_store_read(calendar->root);
 	if (data != NULL)
 		(void)cal_store_adopt(data);
+	calendar->loaded = 1;
 }
 
 /* Tells the window's thread that the model read something (on the model's thread). */
@@ -1471,62 +1604,204 @@ cal_model_notify(
 }
 
 /*
- * Tells each event of today with a time that has started since the last
- * look, as a notification (its title, and when it starts).
+ * Tells the alarms due, at the start, at the next alarm's moment (looked
+ * again every minute at the latest) and after a change of the events.
  */
 static void
 cal_remind(
 	struct cal_window *calendar)
 {
-	static struct cal_turn turns[CAL_REMIND_MAX];
-	const struct cal_picture *picture;
-	const struct cal_turn *turn;
-	struct cal_date today;
-	struct tm local;
-	char line[192];
-	size_t count;
+	static struct cal_ringing ringing;
+	struct ce_say say[CE_SAY_MAX];
+	struct ce_words words;
+	struct ce_time clock;
+	const char *home;
+	char directory[1024];
+	uint64_t revision;
+	int64_t now;
+	int64_t next;
+	size_t says;
 	size_t index;
-	time_t now;
+	int east;
+	int error;
+
+	/* Nothing is looked at before the files were read. */
+	if (!calendar->loaded)
+		return;
+	now = (int64_t)time(NULL);
+	revision = cal_store_revision();
+	if (revision == calendar->reminded_revision && now < calendar->ring_at && now >= calendar->reminded_at)
+		return;
+
+	/* What was told is kept under the home; without one nothing is told. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0')
+		return;
+	(void)snprintf(directory, sizeof(directory), "%s/%s", home, CAL_TOLD_FOLDER);
+
+	/* Another program looking now is left to it (the window's thread does not wait). */
+	error = ce_told_begin(directory, now, 0U, &ringing.told);
+	if (error != 0) {
+		calendar->ring_at = now + 1;
+		calendar->reminded_at = now;
+		return;
+	}
+	ringing.now = now;
+	ringing.count = 0;
+	(void)cal_model_rings(now - 86400, now, calendar->view.hidden, cal_ring_take, &ringing);
+
+	/* The notifications, then the record, so that a stop in between tells twice rather than never. */
+	cal_words(&words);
+	says = 0;
+	(void)ce_rings_say(ringing.rings, ringing.count, now, ce_zone_system(), &words, say, &says);
+	for (index = 0; index < says; index++)
+		cal_ring_notify(calendar, &say[index], words.locked);
+	for (index = 0; index < ringing.count; index++) {
+		ce_zone_clock(ce_zone_system(), ringing.rings[index].start, &clock, &east);
+		cal_log("REMIND index=%lu start=%d", (unsigned long)ringing.items[index], clock.hour * 60 + clock.minute);
+	}
+	error = ce_told_end(&ringing.told, now);
+	if (error != 0)
+		cal_log("TOLD unwritten errno=%d", error);
+
+	/* The next look: the next alarm, at the latest a minute on. */
+	next = cal_model_ring_next(now, calendar->view.hidden);
+	if (next > now + CAL_REMIND_S)
+		next = now + CAL_REMIND_S;
+	calendar->ring_at = next;
+	calendar->reminded_at = now;
+	calendar->reminded_revision = revision;
+}
+
+/* Takes one alarm of a look: one to be said is kept. */
+static int
+cal_ring_take(
+	void *context,
+	long item,
+	const struct ce_ring *ring)
+{
+	struct cal_ringing *ringing;
+	int say;
+
+	ringing = context;
+	if (ringing->count >= CAL_REMIND_MAX)
+		return 0;
+	say = ce_told_take(&ringing->told, ring, ringing->now);
+	if (!say)
+		return 0;
+	ringing->rings[ringing->count] = *ring;
+	ringing->items[ringing->count] = item;
+	ringing->count++;
+
+	return 0;
+}
+
+/*
+ * Posts one notification whose click opens its day, showing only that there
+ * is one on the lock screen.
+ */
+static void
+cal_ring_notify(
+	struct cal_window *calendar,
+	const struct ce_say *say,
+	const char *locked)
+{
+	struct kl_notification notification;
+	struct cal_posted *posted;
+	uint32_t request;
+	int error;
+
+	if (calendar->system == NULL)
+		calendar->system = kl_app_system(calendar->app);
+	if (calendar->system == NULL)
+		return;
+
+	memset(&notification, 0, sizeof(notification));
+	notification.app = "calendar";
+	notification.title = say->title;
+	notification.body = say->body;
+	notification.flags = KL_NOTIFY_ACTION;
+	request = 0;
+	error = kl_system_notify_lock(calendar->system, &notification, locked, &request);
+	if (error != 0) {
+		cal_log("NOTIFY refused errno=%d", error);
+		return;
+	}
+
+	/* Remembered for its click. */
+	posted = &calendar->posted[calendar->posted_next];
+	calendar->posted_next = (calendar->posted_next + 1U) % CAL_POSTED_MAX;
+	memset(posted, 0, sizeof(*posted));
+	posted->request = request;
+	(void)cal_date_read(say->show, &posted->date);
+}
+
+/* Opens the day of a notification clicked. */
+static void
+cal_clicks(
+	struct cal_window *calendar)
+{
+	struct kl_notify_event event;
+	unsigned changed;
+	size_t index;
+	int status;
+	int taken;
+
+	if (calendar->system == NULL)
+		return;
+	status = kl_system_dispatch(calendar->system, &changed);
+	if (status != 0)
+		return;
+
+	/* The posted numbers, then the clicks. */
+	for (;;) {
+		taken = kl_system_take_notify_event(calendar->system, &event);
+		if (!taken)
+			break;
+		for (index = 0; index < CAL_POSTED_MAX; index++) {
+			if (event.kind == KL_NOTIFY_POSTED && calendar->posted[index].request != 0U && calendar->posted[index].request == event.request) {
+				calendar->posted[index].id = event.id;
+				continue;
+			}
+			if (event.kind == KL_NOTIFY_ACTIVATED && calendar->posted[index].id != 0U && calendar->posted[index].id == event.id) {
+				cal_view_show(&calendar->view, &calendar->posted[index].date, kl_clock_us());
+				cal_dirty(calendar, "notification");
+			}
+		}
+	}
+}
+
+/* Shows the days later starts of Calendar handed over, and brings the window to the front with their tokens. */
+static void
+cal_handed_over(
+	struct cal_window *calendar)
+{
+	char request[KL_INSTANCE_REQUEST_MAX];
+	char token[KL_ACTIVATION_TOKEN_MAX];
+	struct cal_date date;
+	int status;
 	int same;
-	int minute;
+	int taken;
 
-	/* The minute of today now. */
-	now = time(NULL);
-	(void)localtime_r(&now, &local);
-	minute = local.tm_hour * 60 + local.tm_min;
+	/* Each start that handed over. */
+	for (;;) {
+		taken = kl_instance_take(calendar->instance, request, sizeof(request), token, sizeof(token));
+		if (taken == 0)
+			break;
 
-	/* The first look, or a new day: only what starts from now on is told. */
-	if (calendar->reminded_minute < 0 || minute < calendar->reminded_minute) {
-		calendar->reminded_minute = minute;
-		return;
+		/* Its day, when it named one (a start without a day only brings the window). */
+		same = strncmp(request, "show=", 5U);
+		if (same == 0) {
+			status = cal_date_read(request + 5, &date);
+			if (status == 0)
+				cal_view_show(&calendar->view, &date, kl_clock_us());
+		}
+
+		/* The window to the front, when the start had a token (the compositor decides). */
+		if (token[0] != '\0')
+			(void)kl_activate(kl_window_display(calendar->window), kl_window_surface(calendar->window), token);
+		cal_dirty(calendar, "handed-over");
 	}
-
-	/* The same minute: told already. */
-	if (minute == calendar->reminded_minute)
-		return;
-
-	/* Each event of today starting after the last look and by now, of the hidden calendars too. */
-	picture = cal_model_take();
-	today.year = local.tm_year + 1900;
-	today.month = local.tm_mon + 1;
-	today.day = local.tm_mday;
-	count = cal_picture_day_every(picture, &today, turns, CAL_REMIND_MAX, NULL);
-	for (index = 0; index < count; index++) {
-		turn = &turns[index];
-		same = cal_same_day(&turn->first, &today);
-		if (turn->memo != NULL || turn->all_day || !same)
-			continue;
-		if (turn->start <= calendar->reminded_minute || turn->start > minute)
-			continue;
-
-		/* Told. */
-		(void)snprintf(line, sizeof(line), "Starts at %02d:%02d (%s)", turn->start / 60, turn->start % 60, cal_list_name((enum cal_list)turn->calendar));
-		(void)kl_app_notify(calendar->app, turn->title, line);
-		cal_log("REMIND index=%lu start=%d", (unsigned long)turn->item, turn->start);
-	}
-
-	/* Looked up to now. */
-	calendar->reminded_minute = minute;
 }
 
 /* Turns pixels from the window into logical units at the window's scale. */
