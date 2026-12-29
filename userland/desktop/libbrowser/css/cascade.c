@@ -1325,6 +1325,20 @@ static const struct cascade_hint_keyword cascade_vertical_align[] = {
 	{ NULL, NULL }
 };
 
+/* The align words of an img, image input, iframe, object, or embed element. */
+static const struct cascade_hint_keyword cascade_image_align[] = {
+	{ "left", "float:left;vertical-align:top;" },
+	{ "right", "float:right;vertical-align:top;" },
+	{ "top", "vertical-align:top;" },
+	{ "texttop", "vertical-align:text-top;" },
+	{ "absbottom", "vertical-align:bottom;" },
+	{ "absmiddle", "vertical-align:middle;" },
+	{ "abscenter", "vertical-align:middle;" },
+	{ "middle", "vertical-align:-webkit-baseline-middle;" },
+	{ "center", "vertical-align:-webkit-baseline-middle;" },
+	{ NULL, NULL }
+};
+
 /* A MathML element's dir attribute (the user agent's [dir] rules style only HTML elements). */
 static const struct cascade_hint_keyword cascade_direction[] = {
 	{ "ltr", "direction:ltr;" },
@@ -10433,8 +10447,12 @@ cascade_presentational(
 	int col_group;
 	int font;
 	int img;
+	int input;
 	int video;
 	int input_image;
+	int iframe;
+	int object;
+	int embed;
 	int canvas;
 	int border_w;
 	int has_color;
@@ -10462,17 +10480,21 @@ cascade_presentational(
 	col_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 	img = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	input = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT);
 	video = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO);
 	input_image = cascade_input_is_image(element);
+	iframe = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME);
+	object = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
+	embed = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED);
 	canvas = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CANVAS);
 
 	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
 	dimension = img ||
 	    video ||
 	    input_image ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED) ||
-	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT);
+	    iframe ||
+	    embed ||
+	    object;
 
 	/* Resolves any matching <source> element for an <img> inside a <picture>. */
 	picture_source = NULL;
@@ -10609,8 +10631,29 @@ cascade_presentational(
 		}
 	}
 
-	/* border on an img sets solid borders with the parsed pixel width (0px when empty or invalid). */
-	if (error == 0 && img) {
+	/* hspace and vspace map to horizontal and vertical margins on img, input, object and embed. */
+	if (error == 0 && (img || input || object || embed)) {
+		/* Maps hspace onto the left and right margins. */
+		value = dom_attribute_ascii(element, "hspace");
+		if (value != NULL) {
+			error = cascade_hint_length(&units, "margin-left", value);
+			if (error == 0)
+				error = cascade_hint_length(&units, "margin-right", value);
+		}
+
+		/* Maps vspace onto the top and bottom margins. */
+		if (error == 0) {
+			value = dom_attribute_ascii(element, "vspace");
+			if (value != NULL) {
+				error = cascade_hint_length(&units, "margin-top", value);
+				if (error == 0)
+					error = cascade_hint_length(&units, "margin-bottom", value);
+			}
+		}
+	}
+
+	/* border on img, image input and object sets solid borders with the parsed pixel width (0px when empty or invalid). */
+	if (error == 0 && (img || input_image || object)) {
 		value = dom_attribute_ascii(element, "border");
 		if (value != NULL) {
 			error = cascade_hint_ascii(&units, "border-width:0px;border-style:solid;");
@@ -10619,12 +10662,14 @@ cascade_presentational(
 		}
 	}
 
-	/* A table's align moves the table, an hr's aligns its margins, and other align attributes align text. */
+	/* A table's align moves the table, an hr's aligns its margins, an embedded element's floats or aligns vertically, and other align attributes align text. */
 	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_table_align);
 	else if (error == 0 && hr && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_hr_align);
+	else if (error == 0 && (img || input_image || iframe || object || embed) && value != NULL)
+		error = cascade_hint_keywords(&units, value, cascade_image_align);
 	else if (error == 0 && value != NULL)
 		error = cascade_hint_align(&units, element, value, cell || row || row_group);
 
@@ -22706,7 +22751,7 @@ cascade_share_hint_named(
 	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = {
-		"width", "height", "border", "bordercolor", "rules", "frame", "cellspacing", "cellpadding", "align", "valign",
+		"width", "height", "hspace", "vspace", "border", "bordercolor", "rules", "frame", "cellspacing", "cellpadding", "align", "valign",
 		"bgcolor", "color", "clear", "nowrap", "size", "face", "type", "noshade",
 		"text", "background", "link", "vlink", "alink",
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
