@@ -109,7 +109,7 @@ PAGES = {
     "listed": (LISTED, "", later("L(A()); await wait(200); L(A());"),
                ["[G:loaded,L1:unloaded,L2:unloaded,E1:unloaded,E2:unloaded,Two:unloaded,Two:unloaded]"] * 2 + ["END"], {}),
     "used": ("<style>" + face("Six", 'local("x"), url(now.ttf?c6)') +
-             "@font-face{font-family:Seven;src:url(now.ttf?c7);src:local(\'x\')}</style>",
+             "@font-face{font-family:Seven;src:url(now.ttf?c7);src:local(x)}</style>",
              '<br><span id="six" style="font-family:Six,G">aaaaaaaaaa</span><br><span id="seven" style="font-family:Seven,G">aaaaaaaaaa</span>',
              later("W('six'); await document.fonts.ready; await wait(200); L(W('six') + ' ' + W('seven') + A());"),
              ["950 400[G:loaded,Six:loaded,Seven:unloaded]", "END"], {"/now.ttf?c6": 1, "/now.ttf?c7": 0}),
