@@ -835,6 +835,8 @@ test_stall_retry_and_persist(void)
 	const char *state;
 	int64_t saved_most;
 	int64_t saved_failures;
+	int64_t now;
+	int step;
 	int error;
 	int cmp;
 
@@ -914,6 +916,28 @@ test_stall_retry_and_persist(void)
 	state = ol_stall_state(&restored, 25000LL);
 	if (state != NULL)
 		fail_case("stall", "retry_state", "state not NULL right after ol_stall_retry");
+
+	/* Behavioral check: after retry, two cutoffs below preserved most stall at 5 minutes. */
+	now = 30000LL;
+	ol_stall_begin(&restored, now, 0U);
+	now += 30000LL;
+	ol_stall_at(&restored, now, 20000000ULL);
+	ol_stall_failed(&restored, now);
+
+	now += 5000LL;
+	ol_stall_begin(&restored, now, 0U);
+	for (step = 0; step < 10; step++) {
+		now += 30000LL;
+		ol_stall_at(&restored, now, (uint64_t)(step + 1) * 2000000ULL);
+	}
+	state = ol_stall_state(&restored, now);
+	if (state == NULL) {
+		fail_case("stall", "retry_keeps_most_behavior", "second restart after retry did not stall");
+	} else {
+		cmp = strcmp(state, "stalled");
+		if (cmp != 0)
+			fail_case("stall", "retry_keeps_most_behavior", "expected stalled on second restart");
+	}
 }
 
 /*
@@ -1069,28 +1093,28 @@ test_detail_clean_table(void)
 		  "first second third" },
 
 		/* Bidirectional control characters (all 12 UAX #9 code points) */
-		{ "bidi_rlo_pdf", "file\xe2\x80\xaetxt.exe\xe2\x80\xacdone", NULL, NULL,
+		{ "bidi_rlo_pdf", "file\xe2\x80\xae" "txt.exe\xe2\x80\xac" "done", NULL, NULL,
 		  "file txt.exe done" },
-		{ "bidi_lre_rle_lro", "a\xe2\x80\xaab\xe2\x80\xabc\xe2\x80\xadd", NULL, NULL,
+		{ "bidi_lre_rle_lro", "a\xe2\x80\xaa" "b\xe2\x80\xab" "c\xe2\x80\xad" "d", NULL, NULL,
 		  "a b c d" },
-		{ "bidi_isolates", "a\xe2\x81\xa6b\xe2\x81\xa7c\xe2\x81\xa8d\xe2\x81\xa9e", NULL, NULL,
+		{ "bidi_isolates", "a\xe2\x81\xa6" "b\xe2\x81\xa7" "c\xe2\x81\xa8" "d\xe2\x81\xa9" "e", NULL, NULL,
 		  "a b c d e" },
-		{ "bidi_marks", "a\xd8\x9cb\xe2\x80\x8ec\xe2\x80\x8fd", NULL, NULL,
+		{ "bidi_marks", "a\xd8\x9c" "b\xe2\x80\x8e" "c\xe2\x80\x8f" "d", NULL, NULL,
 		  "a b c d" },
 
 		/* Invalid UTF-8 sequences replaced with U+FFFD */
-		{ "utf8_lone_cont", "bad\x80ok", NULL, NULL,
-		  "bad\xef\xbf\xbdok" },
-		{ "utf8_ff", "bad\xffok", NULL, NULL,
-		  "bad\xef\xbf\xbdok" },
+		{ "utf8_lone_cont", "bad\x80" "ok", NULL, NULL,
+		  "bad\xef\xbf\xbd" "ok" },
+		{ "utf8_ff", "bad\xff" "ok", NULL, NULL,
+		  "bad\xef\xbf\xbd" "ok" },
 		{ "utf8_overlong_2", "a\xc0\xaf" "b", NULL, NULL,
-		  "a\xef\xbf\xbd\xef\xbf\xbdb" },
+		  "a\xef\xbf\xbd\xef\xbf\xbd" "b" },
 		{ "utf8_overlong_3", "a\xe0\x80\xaf" "b", NULL, NULL,
-		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbdb" },
+		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd" "b" },
 		{ "utf8_surrogate", "a\xed\xa0\x80" "b", NULL, NULL,
-		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbdb" },
+		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd" "b" },
 		{ "utf8_past_max", "a\xf4\x90\x80\x80" "b", NULL, NULL,
-		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbdb" },
+		  "a\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd" "b" },
 		{ "utf8_truncated_tail", "ok\xe3\x81", NULL, NULL,
 		  "ok\xef\xbf\xbd\xef\xbf\xbd" },
 
@@ -1304,15 +1328,15 @@ static void
 test_detail_clean_random_secrets(void)
 {
 	static const char sec_alpha[] =
-		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_/.:@+?=!";
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_/.:@+?=!" "%";
 	static const char noise_alpha[] =
-		"abcdefgABCDEFG0123456789 .:,-/()[]\"'\n\r\t";
+		"abcdefgABCDEFG0123456789 .:,-/()[]\"'\n\r\t\x01\x1b\x80\xff";
 	const char *secrets[1];
 	char secret[64];
-	char encoded[256];
-	char combined[320];
+	char encoded[512];
+	char combined[640];
 	char basic_plain[96];
-	char msg[1200];
+	char msg[1600];
 	char out[501];
 	uint64_t rng;
 	size_t alpha_len;
