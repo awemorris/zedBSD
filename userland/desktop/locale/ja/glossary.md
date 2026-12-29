@@ -98,3 +98,14 @@ Esc).
 | Certificate, fingerprint | 証明書, 指紋 | a server's, in Remote Desktop |
 | Try Again (a button) | やり直す | Remote Desktop's cards |
 | Remember (a certificate) | 覚える | Remote Desktop; not 記憶する |
+| Calendar (the application) | カレンダー | |
+| Event (of the calendar) | 予定 | not イベント |
+| Repeat | 繰り返し | |
+| Alert (of an event) | 知らせ | 「1 件の知らせ」 |
+| All day, all-day event | 終日 | |
+| Invitation, to invite | 招待 | |
+| Attendance, attendee | 出席, 出席者 | |
+| Tentative | 仮 | |
+| Declined, absent | 欠席 | |
+| Delete (a button) | 削除 | |
+| Save (a button) | 保存 | |

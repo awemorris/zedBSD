@@ -300,6 +300,55 @@ kl_app_notify(
 }
 
 /*
+ * Stub for kl_app_system: the host has no compositor.
+ */
+struct kl_system *
+kl_app_system(
+	struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	/* No system connection on the host. */
+	return NULL;
+}
+
+/*
+ * Stub for kl_system_notify_lock: the host takes no notifications.
+ */
+int
+kl_system_notify_lock(
+	struct kl_system *system,
+	const struct kl_notification *notification,
+	const char *lock_text,
+	uint32_t *request)
+{
+	UNUSED_PARAMETER(system);
+	UNUSED_PARAMETER(notification);
+	UNUSED_PARAMETER(lock_text);
+	UNUSED_PARAMETER(request);
+
+	/* Reports that the compositor offers none. */
+	return ENOTSUP;
+}
+
+/*
+ * Stub for kl_instance_open: the host test does not start a copy.
+ */
+int
+kl_instance_open(
+	const char *name,
+	const char *request,
+	struct kl_instance **instance)
+{
+	UNUSED_PARAMETER(name);
+	UNUSED_PARAMETER(request);
+	UNUSED_PARAMETER(instance);
+
+	/* Host tests initialize struct cal_window directly. */
+	return ENOTSUP;
+}
+
+/*
  * Stub for kl_app_post: the host test takes no posts.
  */
 int
@@ -1042,7 +1091,6 @@ test_window_init(
 	today.month = 12;
 	today.day = 29;
 	cal->scale = KL_SCALE_BASE;
-	cal->reminded_minute = -1;
 	cal->drop_taken = -1;
 	error = cal_view_init(&cal->view, &today, stub_now_us);
 	if (error != 0)

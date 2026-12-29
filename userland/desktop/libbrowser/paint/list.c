@@ -697,6 +697,7 @@ static void list_units_line(struct list_walk *walk, const struct layout_units_li
 static int list_picker_aside(struct list_walk *walk, const struct paint_picker *picker, const struct paint_picker_row *entry,
     const struct list_area *inner, layout_unit top, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
+static void list_marker_picture(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int vertical);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_broken_icon(struct list_walk *walk, layout_unit x, layout_unit y, float zoom);
 static void list_broken_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -5687,8 +5688,11 @@ list_line_fragment(
 	layout_unit left,
 	layout_unit top)
 {
+	layout_unit x;
+	layout_unit y;
 	size_t first;
 	float opacity;
+	int vertical;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -5705,17 +5709,25 @@ list_line_fragment(
 	/* Text and replaced boxes. */
 	if (box->vertical_inline == 2) {
 		/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
-		list_fragment(walk, fragment,
-		    list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift)),
-		    list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x), 2);
+		x = list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift));
+		y = list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x);
+		vertical = 2;
 	} else if (box->vertical_inline) {
-		list_fragment(walk, fragment,
-		    list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift),
-		    list_pen_add(list_pen_add(top, line->left), fragment->x), 1);
+		x = list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift);
+		y = list_pen_add(list_pen_add(top, line->left), fragment->x);
+		vertical = 1;
 	} else {
-		list_fragment(walk, fragment, list_pen_add(list_pen_add(left, line->left), fragment->x),
-		    list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift)), 0);
+		x = list_pen_add(list_pen_add(left, line->left), fragment->x);
+		y = list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift));
+		vertical = 0;
 	}
+
+	/* A marker's picture stands for its characters. */
+	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
+		list_marker_picture(walk, box, x, y, vertical);
+		return;
+	}
+	list_fragment(walk, fragment, x, y, vertical);
 }
 
 /*
@@ -6223,8 +6235,8 @@ list_block_marker(
 
 	/* Selects the marker's font and measures its glyph advances. */
 	list_style_font(walk, marker_style, &font);
-	width = 0;
-	for (index = 0; index < box->marker_length; index++) {
+	width = box->marker_picture_width;
+	for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
 		error = text_glyph(walk->text, &font, box->marker[index], 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
@@ -6277,20 +6289,26 @@ list_block_marker(
 
 	/* Places the marker outside the start edge in the active writing mode. */
 	if (vertical == 2) {
+		marker_x = baseline;
 		marker_y = content_top + box->height + width + gap;
-		list_fragment(walk, &fragment, baseline, marker_y, 2);
 	} else if (vertical != 0) {
+		marker_x = baseline;
 		marker_y = content_top - (width + gap);
-		list_fragment(walk, &fragment, baseline, marker_y, 1);
 	} else if (owner->physical_style == NULL &&
 		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		   owner->style->direction == CSS_DIRECTION_RTL) {
 		marker_x = content_left + box->width + gap;
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	} else {
 		marker_x = content_left - (width + gap);
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	}
+
+	/* Its picture, or its characters. */
+	if (box->marker_picture_width != 0)
+		list_marker_picture(walk, box, marker_x, marker_y, vertical);
+	else
+		list_fragment(walk, &fragment, marker_x, marker_y, vertical);
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
@@ -11957,6 +11975,41 @@ list_magnify(
 
 	/* The step. */
 	return steps[index];
+}
+
+/*
+ * Adds a list marker's picture where its characters would start: (x, y) on
+ * the baseline, in the direction the line runs (vertical as in
+ * list_fragment).  It keeps the page's up and stands on a horizontal line's
+ * baseline, or centred on a vertical line's.
+ */
+static void
+list_marker_picture(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int vertical)
+{
+	const struct img_bitmap *image;
+	layout_unit width;
+	layout_unit height;
+
+	/* The image, or the gradient drawn at the picture's size. */
+	width = box->marker_picture_width;
+	height = box->marker_picture_height;
+	image = box->marker_image;
+	if (box->marker_gradient != NULL)
+		image = list_gradient(walk, box->marker_gradient, width, height, 0);
+
+	/* Where it stands. */
+	if (vertical == 0) {
+		list_image_item(walk, box, image, x, list_pen_sub(y, height), width, height);
+		return;
+	}
+	if (vertical == 2)
+		y = list_pen_sub(y, height);
+	list_image_item(walk, box, image, list_pen_sub(x, width / 2), y, width, height);
 }
 
 /* Adds an image item: an image stretched over a rectangle. */
