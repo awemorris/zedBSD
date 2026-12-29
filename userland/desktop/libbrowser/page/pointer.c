@@ -1588,8 +1588,16 @@ pointer_press(
 
 	/* No press is kept until this one finds its element (an earlier press's node is not used for this one's focus). */
 	state->pressed = NULL;
-	if (input->button == 0)
+	if (input->button == 0) {
 		state->down_drags = 0;
+		state->down_x = input->x;
+		state->down_y = input->y;
+		state->down_client_x = input->client_x;
+		state->down_client_y = input->client_y;
+		state->down_modifiers = input->modifiers;
+		state->down_tried = 0;
+		state->given_up = 0;
+	}
 
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
@@ -2376,6 +2384,8 @@ page_pointer_put_away(
 	page->pointers[0].down = NULL;
 	page->pointers[0].down_root = NULL;
 	page->pointers[0].down_drags = 0;
+	page->pointers[0].down_tried = 0;
+	page->pointers[0].given_up = 0;
 	page->pointers[0].click = NULL;
 	page->pointers[0].click_captured = 0;
 	page->pointers[0].link = NULL;
@@ -2403,6 +2413,7 @@ page_pointer_give_up(
 
 	/* Where the pointer is: the element that captured it, or the one under it. */
 	state = &page->pointers[0];
+	state->given_up = 1;
 	error = pointer_target(page, state, pointer, 0, &target, &blank);
 	if (error != 0)
 		return error;
@@ -2467,6 +2478,7 @@ pointer_cancel(
 	state->down = NULL;
 	state->down_root = NULL;
 	state->down_drags = 0;
+	state->down_tried = 0;
 	state->click = NULL;
 	state->click_captured = 0;
 	state->link = NULL;

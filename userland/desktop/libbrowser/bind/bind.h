@@ -1809,6 +1809,8 @@ int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 /* Tells whether an element is draggable, as its draggable property says (1), else 0. */
 int bind_element_draggable(const struct dom_element *element);
+/* Tells what an element's draggable attribute says: 1 for true, 0 for false, -1 for neither (images and links are then dragged by their own nature). */
+int bind_element_draggable_set(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
@@ -2143,6 +2145,8 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_POINT	0x80
 #define BIND_SELECT_DRAG_PUT	0x100
 #define BIND_SELECT_DRAG_SPAN	0x200
+/* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
+#define BIND_SELECT_HOLDS	0x400
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1
