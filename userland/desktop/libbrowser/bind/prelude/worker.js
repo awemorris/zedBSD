@@ -102,22 +102,24 @@
     workerEnd(state, true);
     EVENT_TARGET_DISPATCH(self, workerErrorEvent());
   }
-  // Reads the script of a data:, http(s) or file: URL, then gives it to the worker.
-  function workerFetch(self, state, address) {
+  // Reads the script of a data:, http(s) or file: URL, then gives it to the worker (read: the constructor's options).
+  function workerFetch(self, state, address, read) {
     // The script comes through the page's own requests; an answer inside the call is looked at after the constructor.
-    var sync = true, early = null, id;
+    // A module's credentials are the options'; a classic script's fetch is same-origin whatever they say.
+    var sync = true, early = null, module = read.type === 'module', id;
     function done(error, status, finalUrl, lines, buffer) {
-      if (sync) { early = [error, status, finalUrl, buffer]; return; }
+      if (sync) { early = [error, status, finalUrl, lines, buffer]; return; }
       state.request = 0;
       if (state.ended) return;
       var url = address.protocol === 'data:' || !finalUrl ? address.href : finalUrl;
-      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer, state.name))
+      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) ||
+          !native.workerStart(state.number, url, buffer, state.name, lines, module, read.credentials))
         workerRefused(self, state);
     }
-    id = native.send('GET', address.href, '', null, done, 'same-origin', 'same-origin', undefined, '', 'follow', 'default', undefined, undefined, false, false, undefined, false, true);
+    id = native.send('GET', address.href, '', null, done, module ? read.credentials : 'same-origin', 'same-origin', undefined, '', 'follow', 'default', undefined, undefined, false, false, undefined, false, true);
     sync = false;
     if (early === null) state.request = id;
-    else SET_TIMEOUT(function () { done(early[0], early[1], early[2], '', early[3]); }, 0);
+    else SET_TIMEOUT(function () { done(early[0], early[1], early[2], early[3], early[4]); }, 0);
   }
   class Worker extends EventTarget {
     #state;
@@ -147,14 +149,15 @@
       };
       portStart(state.port);
       MAP_SET(workers, state.number, this);
-      // A module worker is not run yet, and a blob: URL of the window's own origin that names nothing fails.
+      // A blob: URL of the window's own origin that names nothing fails.
       state.name = read.name;
-      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0], read.name)))) {
+      if (address.protocol === 'blob:' && (address.record === null ||
+          !native.workerStart(state.number, address.href, address.record[0], read.name, 'Content-Type: ' + address.record[1] + '\n', read.type === 'module', read.credentials))) {
         workerEnd(state, true);
         workerFailed(this);
         return;
       }
-      if (address.protocol !== 'blob:') workerFetch(this, state, address);
+      if (address.protocol !== 'blob:') workerFetch(this, state, address, read);
     }
     postMessage(value, transfer = undefined) {
       var state = this.#state;
@@ -173,11 +176,11 @@
   ownHandler(Worker.prototype, 'error');
   tag(Worker, 'Worker');
   if (native.workerShown()) def(g, 'Worker', Worker);
-  // When the embedder makes this window a worker's global, scope(end, name) takes its end of the pair, gives the global its
+  // When the embedder makes this window a worker's global, scope(end, name, module) takes its end of the pair, gives the global its
   // postMessage and close and makes it a worker's (worker-scope.js); open() lets the messages be delivered, after the worker's script; error() sends the owner an
   // exception the global did not cancel.
   native.workerHooks({
-    scope: function (id, name) {
+    scope: function (id, name, module) {
       workerScopeId = id;
       workerScopePort = portAdopt(id);
       // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.
@@ -194,7 +197,7 @@
       });
       // What waits, and what comes later, is not delivered; the messages posted before the call still go.
       def(g, 'close', function close() { halted = true; native.workerClosing(); });
-      makeWorkerScope(name);
+      makeWorkerScope(name, module);
     },
     open: function () { if (workerScopePort !== null) portStart(workerScopePort); },
     error: workerTellOwner

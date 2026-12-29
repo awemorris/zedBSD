@@ -1502,7 +1502,7 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
  */
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
-int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url);
+int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url, int module);
 /* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
 int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
