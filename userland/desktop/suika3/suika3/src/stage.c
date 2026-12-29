@@ -188,9 +188,6 @@ static int ch_talking = -1;
  * Fading Mode
  */
 
-/* Fading method. */
-static int fade_method;
-
 /* Offsets for the shake command. */
 static int shake_offset_x;
 static int shake_offset_y;
@@ -2580,7 +2577,6 @@ s3_start_fade(
 
 	/* Enable the fading mode. */
 	stage_mode = STAGE_MODE_FADE;
-	fade_method = method;
 	fade_rule_img = rule_img;
 
 	/* Get the blend. */
@@ -3426,6 +3422,8 @@ s3_render_image(
 	case S3_BLEND_SUB:
 		pf_blend = PF_BLEND_SUB;
 		break;
+	default:
+		return;
 	}
 
 	pf_render_texture(
@@ -3475,6 +3473,8 @@ s3_render_image_3d(
 	case S3_BLEND_SUB:
 		pf_blend = PF_BLEND_SUB;
 		break;
+	default:
+		return;
 	}
 
 	pf_render_texture_3d(

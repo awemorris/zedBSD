@@ -36,9 +36,6 @@
 #include <assert.h>
 
 static bool is_async;
-static bool is_showsysbtn;
-static bool is_showmsgbox;
-static bool is_shownamebox;
 static bool is_layer_used[S3_STAGE_LAYERS];
 static uint64_t sw;
 
@@ -116,9 +113,9 @@ init(void)
 	if (file == NULL)
 		return false;
 	is_async = s3_get_tag_arg_bool("async", true, false);
-	is_showsysbtn = s3_get_tag_arg_bool("showsysbtn", true, false);
-	is_showmsgbox = s3_get_tag_arg_bool("showmsgbox", true, false);
-	is_shownamebox = s3_get_tag_arg_bool("shownamebox", true, false);
+	(void)s3_get_tag_arg_bool("showsysbtn", true, false);
+	(void)s3_get_tag_arg_bool("showmsgbox", true, false);
+	(void)s3_get_tag_arg_bool("shownamebox", true, false);
 	reg_name = s3_get_tag_arg_string("register", true, NULL);
 
 	/* Start the animes. */

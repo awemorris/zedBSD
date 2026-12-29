@@ -1,0 +1,4 @@
+# Suika3, the visual novel engine and sample game.
+name=Suika3
+license=Zlib
+files=LICENSE

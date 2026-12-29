@@ -242,6 +242,9 @@ extern "C" {
 #ifndef HAL_TARGET_POSIX
 #define HAL_TARGET_POSIX
 #endif
+#ifndef HAL_HAS_EXIT_STATUS
+#define HAL_HAS_EXIT_STATUS
+#endif
 #endif
 
 /* Linux, but not a host build of the zedBSD target. */
