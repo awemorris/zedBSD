@@ -260,6 +260,24 @@ bind_highlights_range_given(
 	return 0;
 }
 
+/* Whether a change marked the window's copy old, so that bind_highlights_refresh makes it again. */
+int
+bind_highlights_stale(
+	const struct bind_window *window)
+{
+	const struct bind_highlights *copy;
+
+	/* A window without a copy, or whose document is gone, has nothing to bring up to date. */
+	copy = window->highlights;
+	if (copy == NULL || !copy->dirty)
+		return 0;
+	if (window->highlight_hook == NULL || window->detached)
+		return 0;
+
+	/* Succeeded: the copy is old. */
+	return 1;
+}
+
 /*
  * Makes the window's copy again when a change marked it old.  A window that
  * cannot make it keeps no highlights until the next change.  0, ENOMEM or
@@ -271,11 +289,13 @@ bind_highlights_refresh(
 {
 	struct bind_highlights *copy;
 	vm_value returned;
+	int stale;
 	int error;
 
-	copy = window->highlights;
-	if (copy == NULL || !copy->dirty || window->highlight_hook == NULL || window->detached)
+	stale = bind_highlights_stale(window);
+	if (!stale)
 		return 0;
+	copy = window->highlights;
 
 	/* Marked fresh first, so that a read from within the hand-over takes what is there. */
 	copy->dirty = 0;

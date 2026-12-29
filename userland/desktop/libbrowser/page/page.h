@@ -2061,7 +2061,7 @@ int page_zero_refresh(void *context, struct css_engine *engine, struct dom_docum
 void page_svg_references_mark(struct page *page, struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 /* Adds the inline svg elements of a document whose pictures what ids name may draw otherwise now (images.c). */
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
-int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
+int page_lend_paint(struct page *page, struct paint_list *list, struct layout_tree *tree, struct css_engine *engine, struct bind_window *window);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
 int page_load_resources(struct page *page);
@@ -2717,6 +2717,7 @@ int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 /* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
+void page_highlights_refresh(struct page *page);
 void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
 void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);

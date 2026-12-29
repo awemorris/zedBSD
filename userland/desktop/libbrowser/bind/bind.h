@@ -2244,6 +2244,7 @@ int bind_selection_points(struct bind_window *window, struct dom_node **start, u
  * 1 spelling-error, 2 grammar-error) and the count of its ranges, in the order the names were registered.  The name is NULL for
  * one too long to be matched.  bind_highlights_count brings the copy up to date (0 when there is none); what bind_highlights_at
  * and bind_highlights_range give is good until a script or the document changes.  The last two return 0 past the end.
+ * bind_highlights_stale says whether bind_highlights_refresh would make the copy again.
  */
 struct bind_highlight {
 	const struct vm_string *name;
@@ -2259,6 +2260,7 @@ struct bind_highlight_range {
 	uint32_t end_offset;
 };
 
+int bind_highlights_stale(const struct bind_window *window);
 int bind_highlights_refresh(struct bind_window *window);
 int bind_highlights_count(struct bind_window *window);
 int bind_highlights_at(struct bind_window *window, int index, struct bind_highlight *out);

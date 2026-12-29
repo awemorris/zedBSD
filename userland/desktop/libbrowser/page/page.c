@@ -225,8 +225,11 @@ struct page_tree_lookups {
 };
 
 struct page_paint_args {
+	struct page *page;
 	struct paint_list *list;
-	const struct layout_tree *tree;
+	struct layout_tree *tree;
+	struct css_engine *engine;
+	struct bind_window *window;
 };
 
 struct page_sticky_args {
@@ -4570,19 +4573,28 @@ page_lend_layout_unskipped(
 	return 0;
 }
 
-/* Paints a laid out tree into a list of the caller's, on the style thread; reports 0 or paint_build's error. */
+/*
+ * Paints a laid out tree into a list of the caller's, on the style thread;
+ * reports 0 or paint_build's error.  With an engine, the custom highlights of
+ * the window's document are painted over it, styled by that engine.
+ */
 int
 page_lend_paint(
 	struct page *page,
 	struct paint_list *list,
-	const struct layout_tree *tree)
+	struct layout_tree *tree,
+	struct css_engine *engine,
+	struct bind_window *window)
 {
 	struct page_paint_args args;
 	int error;
 
 	/* The list's arguments, lent. */
+	args.page = page;
 	args.list = list;
 	args.tree = tree;
+	args.engine = engine;
+	args.window = window;
 	page->painting++;
 	error = page_lend(page, page_list_work, &args);
 	page->painting--;
@@ -6095,9 +6107,14 @@ page_list_work(
 	struct page_paint_args *args;
 	int error;
 
-	/* The list. */
+	/* The highlights of the tree's document, made for this painting only; without an engine there are none. */
 	args = argument;
+	if (args->engine != NULL)
+		page_highlights_make(args->page, args->engine, args->tree, args->window);
+
+	/* The list. */
 	error = paint_build(args->list, args->tree);
+	page_highlights_release(args->tree);
 	if (error != 0)
 		return error;
 
@@ -8438,9 +8455,8 @@ page_paint(
 	page_picker_place(page);
 	page_bubble_place(page);
 
-	/* The copy of the custom highlights is made by script, so it is brought up to date before the style thread is lent the page. */
-	if (page->window != NULL)
-		(void)bind_highlights_refresh(page->window);
+	/* The copies of the custom highlights are made by script, so they are brought up to date before the style thread is lent the page. */
+	page_highlights_refresh(page);
 
 	/* Throws the old display list away. */
 	if (page->painted)
