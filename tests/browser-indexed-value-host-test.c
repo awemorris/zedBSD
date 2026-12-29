@@ -979,49 +979,6 @@ test_kinds_sample(
 	wb_buffer_release(&file_bytes);
 }
 
-#ifndef INDEXED_TEST_ALLOC_HOOK
-
-/*
- * Naive IndexedDB key AST used as an independent reference oracle for
- * IndexedDB 3.0 section 2.4 key comparison and round-trip testing.
- */
-enum ref_key_type {
-	REF_NUMBER = 0,
-	REF_DATE = 1,
-	REF_STRING = 2,
-	REF_BINARY = 3,
-	REF_ARRAY = 4
-};
-
-struct ref_key {
-	int type;
-	double number;
-	uint16_t *units;
-	unsigned char *bytes;
-	struct ref_key *elems;
-	size_t length;
-};
-
-/* Frees a reference key AST recursively (bounded depth <= 8 in tests). */
-static void
-ref_key_free(
-	struct ref_key *key)
-{
-	size_t i;
-
-	/* Releases owned payloads and child elements. */
-	if (key->type == REF_STRING)
-		free(key->units);
-	else if (key->type == REF_BINARY)
-		free(key->bytes);
-	else if (key->type == REF_ARRAY) {
-		for (i = 0; i < key->length; i++)
-			ref_key_free(&key->elems[i]);
-		free(key->elems);
-	}
-	memset(key, 0, sizeof(*key));
-}
-
 /* Generates a random double covering edge values (+/-0, +/-Inf, subnormals, etc.). */
 static double
 gen_random_double(void)
@@ -1092,6 +1049,49 @@ gen_random_byte(void)
 	if ((r & 3U) != 0U)
 		return edges[(r >> 2) % (sizeof(edges) / sizeof(edges[0]))];
 	return (unsigned char)(r >> 8);
+}
+
+#ifndef INDEXED_TEST_ALLOC_HOOK
+
+/*
+ * Naive IndexedDB key AST used as an independent reference oracle for
+ * IndexedDB 3.0 section 2.4 key comparison and round-trip testing.
+ */
+enum ref_key_type {
+	REF_NUMBER = 0,
+	REF_DATE = 1,
+	REF_STRING = 2,
+	REF_BINARY = 3,
+	REF_ARRAY = 4
+};
+
+struct ref_key {
+	int type;
+	double number;
+	uint16_t *units;
+	unsigned char *bytes;
+	struct ref_key *elems;
+	size_t length;
+};
+
+/* Frees a reference key AST recursively (bounded depth <= 8 in tests). */
+static void
+ref_key_free(
+	struct ref_key *key)
+{
+	size_t i;
+
+	/* Releases owned payloads and child elements. */
+	if (key->type == REF_STRING)
+		free(key->units);
+	else if (key->type == REF_BINARY)
+		free(key->bytes);
+	else if (key->type == REF_ARRAY) {
+		for (i = 0; i < key->length; i++)
+			ref_key_free(&key->elems[i]);
+		free(key->elems);
+	}
+	memset(key, 0, sizeof(*key));
 }
 
 /* Generates a random reference key AST up to max_depth. */
@@ -1829,27 +1829,799 @@ test_value_sample(
 	check(wb_idb_value_open(bad_version, sizeof(bad_version), &val) == EINVAL, "reject unknown version 2");
 }
 
-/* Suite 6: 1-bit flips, prefix truncations, and 1,000,000 random byte inputs. */
+/* The most objects a generated value numbers. */
+#define FUZZ_OBJECTS		512U
+
+/* The values the grammar fuzz makes, and the mutated copies it tries of each. */
+#define FUZZ_VALUES		5000U
+#define FUZZ_MUTATIONS		6U
+#define FUZZ_PATHS		4U
+
+/*
+ * One value the grammar generator is writing: its bytes, the letter and the
+ * buffer size of each object it has numbered, and how often it used 'r'.
+ */
+struct fuzz_value {
+	struct wb_buffer bytes;
+	unsigned char letters[FUZZ_OBJECTS];
+	unsigned char sizes[FUZZ_OBJECTS];
+	unsigned objects;
+	unsigned references;
+};
+
+/*
+ * How far the fuzz reached: what opened and what each kind of evaluation gave.
+ */
+struct fuzz_counts {
+	unsigned values;
+	unsigned mutants_opened;
+	unsigned single_found;
+	unsigned sequence_found;
+	unsigned multi_found;
+	unsigned multi_several;
+	unsigned invalid;
+	unsigned absent;
+	unsigned injected_calls;
+	unsigned injected_found;
+	unsigned keys_checked;
+	unsigned violations;
+	unsigned cap_violations;
+};
+
+/* The property names of generated objects and paths; read-only, program lifetime. */
+static const char *const fuzz_names[] = {
+	"a", "b", "id", "length", "size", "name", "type", "message", "lastModified", "lastIndex"
+};
+
+/* Gives a random number below limit. */
+static unsigned
+fuzz_below(
+	unsigned limit)
+{
+	return (unsigned)((rng_next() >> 16) % limit);
+}
+
+/* Picks a name's place in the table, mostly among the first four so that paths often meet them. */
+static unsigned
+fuzz_name(void)
+{
+	if (fuzz_below(4U) != 0U)
+		return fuzz_below(4U);
+	return fuzz_below(10U);
+}
+
+/* Appends the letter that begins a value. */
+static void
+fuzz_letter(
+	struct fuzz_value *made,
+	char letter)
+{
+	char text[2];
+
+	text[0] = letter;
+	text[1] = '\0';
+	(void)put_ascii(&made->bytes, text);
+}
+
+/* Appends a string of up to seven units of any of the three widths, now and then a long one. */
+static void
+fuzz_string(
+	struct fuzz_value *made)
+{
+	uint16_t units[160];
+	size_t length;
+	size_t i;
+	unsigned kind;
+
+	length = fuzz_below(8U);
+	if (fuzz_below(64U) == 0U)
+		length = 126U + fuzz_below(8U);
+	kind = fuzz_below(3U);
+	for (i = 0; i < length; i++) {
+		if (kind == 0U)
+			units[i] = (uint16_t)(0x20U + fuzz_below(0x5fU));
+		else if (kind == 1U)
+			units[i] = (uint16_t)fuzz_below(256U);
+		else
+			units[i] = gen_random_unit();
+	}
+
+	(void)put_units(&made->bytes, units, length);
+}
+
+/* Appends a byte string of length bytes. */
+static void
+fuzz_bytes(
+	struct fuzz_value *made,
+	size_t length)
+{
+	unsigned char bytes[64];
+	size_t i;
+
+	for (i = 0; i < length; i++)
+		bytes[i] = gen_random_byte();
+	(void)put_latin1(&made->bytes, bytes, length);
+}
+
+/* Appends a number item of any kind a key or a count is made of. */
+static void
+fuzz_number(
+	struct fuzz_value *made)
+{
+	double value;
+
+	value = gen_random_double();
+	if (fuzz_below(2U) == 0U)
+		value = (double)fuzz_below(200U);
+	if (fuzz_below(32U) == 0U)
+		value = double_from_bits(UINT64_C(0x7ff8000000000000));
+	(void)put_number(&made->bytes, value);
+}
+
+/* Numbers the object whose letter is about to be written. */
+static unsigned
+fuzz_object(
+	struct fuzz_value *made,
+	char letter)
+{
+	unsigned id;
+
+	id = made->objects;
+	made->letters[id] = (unsigned char)letter;
+	made->sizes[id] = 0;
+	made->objects++;
+	return id;
+}
+
+/* Appends the buffer of a view: an earlier one by reference, or a new one. */
+static size_t
+fuzz_buffer(
+	struct fuzz_value *made)
+{
+	unsigned tries;
+	unsigned id;
+	size_t length;
+
+	for (tries = 0; made->objects > 0U && tries < 8U; tries++) {
+		id = fuzz_below(made->objects);
+		if (made->letters[id] != 'X')
+			continue;
+		fuzz_letter(made, 'r');
+		(void)put_number(&made->bytes, (double)id);
+		made->references++;
+		return made->sizes[id];
+	}
+
+	id = fuzz_object(made, 'X');
+	length = 8U * fuzz_below(4U);
+	made->sizes[id] = (unsigned char)length;
+	fuzz_letter(made, 'X');
+	fuzz_bytes(made, length);
+	return length;
+}
+
+/* Appends one value of the grammar. */
+static void
+fuzz_generate(
+	struct fuzz_value *made,
+	unsigned depth,
+	int in_array)
+{
+	static const char letters[] = "untfddddssssirrrhaaaaaooooDNBSJRQEXVWMTGLFI";
+	char letter;
+	char digits[32];
+	size_t length;
+	size_t offset;
+	unsigned count;
+	unsigned first;
+	unsigned i;
+	unsigned n;
+
+	/* Picks a letter the place allows. */
+	letter = letters[fuzz_below((unsigned)(sizeof(letters) - 1U))];
+	if (depth == 0U && fuzz_below(4U) != 0U)
+		letter = "oa"[fuzz_below(2U)];
+	if (depth > 4U && strchr("aoMT", letter) != NULL)
+		letter = 'd';
+	if (letter == 'h' && !in_array)
+		letter = 'u';
+	if (letter == 'r' && made->objects == 0U)
+		letter = 'n';
+	if (made->objects + 8U > FUZZ_OBJECTS)
+		letter = 'n';
+
+	/* Writes the letter and what follows it. */
+	switch (letter) {
+	case 'u':
+	case 'n':
+	case 't':
+	case 'f':
+	case 'h':
+		fuzz_letter(made, letter);
+		break;
+
+	case 'd':
+		fuzz_letter(made, letter);
+		fuzz_number(made);
+		break;
+
+	case 's':
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		break;
+
+	case 'i':
+	case 'J':
+		if (letter == 'J')
+			(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		snprintf(digits, sizeof(digits), "%s%u", fuzz_below(2U) == 0U ? "-" : "", fuzz_below(1000000U));
+		(void)put_ascii(&made->bytes, digits);
+		break;
+
+	case 'r':
+		fuzz_letter(made, letter);
+		(void)put_number(&made->bytes, (double)fuzz_below(made->objects));
+		made->references++;
+		break;
+
+	case 'a':
+	case 'o':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		count = fuzz_below(5U);
+		(void)put_number(&made->bytes, (double)count);
+		first = fuzz_name();
+		for (i = 0; i < count; i++) {
+			if (letter == 'o')
+				(void)put_ascii(&made->bytes, fuzz_names[(first + i) % 10U]);
+			fuzz_generate(made, depth + 1U, letter == 'a');
+		}
+
+		break;
+
+	case 'D':
+	case 'N':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_number(made);
+		break;
+
+	case 'B':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		(void)put_bool(&made->bytes, (int)fuzz_below(2U));
+		break;
+
+	case 'S':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		break;
+
+	case 'R':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		(void)put_ascii(&made->bytes, "a+b");
+		(void)put_ascii(&made->bytes, fuzz_below(2U) == 0U ? "gi" : "dgimsuy");
+		break;
+
+	case 'Q':
+	case 'E':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		fuzz_string(made);
+		break;
+
+	case 'X':
+		i = fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		length = 8U * fuzz_below(4U);
+		made->sizes[i] = (unsigned char)length;
+		fuzz_bytes(made, length);
+		break;
+
+	case 'V':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		n = fuzz_below(12U);
+		(void)put_ascii(&made->bytes, sample_views[n].name);
+		length = fuzz_buffer(made);
+		offset = sample_views[n].size * fuzz_below((unsigned)(length / sample_views[n].size) + 1U);
+		(void)put_number(&made->bytes, (double)offset);
+		(void)put_number(&made->bytes, (double)fuzz_below((unsigned)((length - offset) / sample_views[n].size) + 1U));
+		break;
+
+	case 'W':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		length = fuzz_buffer(made);
+		offset = fuzz_below((unsigned)length + 1U);
+		(void)put_number(&made->bytes, (double)offset);
+		(void)put_number(&made->bytes, (double)fuzz_below((unsigned)(length - offset) + 1U));
+		break;
+
+	case 'M':
+	case 'T':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		count = fuzz_below(4U);
+		(void)put_number(&made->bytes, (double)count);
+		for (i = 0; i < count; i++) {
+			fuzz_generate(made, depth + 1U, 0);
+			if (letter == 'M')
+				fuzz_generate(made, depth + 1U, 0);
+		}
+
+		break;
+
+	case 'G':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		n = fuzz_below(7U);
+		(void)put_ascii(&made->bytes, sample_geometries[n].name);
+		(void)put_number(&made->bytes, (double)sample_geometries[n].count);
+		for (i = 0; i < sample_geometries[n].count; i++)
+			fuzz_number(made);
+		break;
+
+	case 'L':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		fuzz_bytes(made, fuzz_below(20U));
+		break;
+
+	case 'F':
+		(void)fuzz_object(made, letter);
+		fuzz_letter(made, letter);
+		fuzz_string(made);
+		(void)put_number(&made->bytes, (double)fuzz_below(1000000U));
+		fuzz_string(made);
+		fuzz_bytes(made, fuzz_below(20U));
+		break;
+
+	default:
+		(void)fuzz_object(made, 'I');
+		fuzz_letter(made, 'I');
+		count = 1U + fuzz_below(3U);
+		n = 1U + fuzz_below(3U);
+		(void)put_number(&made->bytes, (double)count);
+		(void)put_number(&made->bytes, (double)n);
+		(void)put_ascii(&made->bytes, "srgb");
+		fuzz_bytes(made, count * n * 4U);
+		break;
+	}
+}
+
+/* Makes a path of no to three names; gives its length in units. */
+static size_t
+fuzz_path(
+	uint16_t *units)
+{
+	const char *name;
+	size_t length;
+	unsigned segments;
+	unsigned i;
+
+	/* No name at all (the value itself) one time in eight, mostly one name. */
+	length = 0;
+	segments = "01111223"[fuzz_below(8U)] - '0';
+	for (i = 0; i < segments; i++) {
+		if (i != 0U)
+			units[length++] = '.';
+		for (name = fuzz_names[fuzz_name()]; *name != '\0'; name++)
+			units[length++] = (uint16_t)(unsigned char)*name;
+	}
+
+	return length;
+}
+
+/* Checks that a key the value gave is whole and canonical, in both its forms. */
+static int
+fuzz_key_is_sound(
+	const struct wb_idb_key_writer *key)
+{
+	size_t used;
+
+	if (!key->ended || key->failed)
+		return 0;
+	if (wb_idb_key_measure(key->key.data, key->key.length, 0, &used) != 0 || used != key->key.length)
+		return 0;
+	if (!key->minus_zero)
+		return 1;
+
+	/* The original form has the same length and holds a -0. */
+	if (key->original.length != key->key.length)
+		return 0;
+	if (wb_idb_key_measure(key->original.data, key->original.length, 1, &used) != 0 || used != key->original.length)
+		return 0;
+	return wb_idb_key_measure(key->original.data, key->original.length, 0, &used) != 0;
+}
+
+/* Writes one of the keys the fuzz injects. */
+static int
+fuzz_injected_key(
+	struct wb_idb_key_writer *key)
+{
+	static const uint16_t ab[2] = { 'a', 'b' };
+	double minus_zero;
+	unsigned kind;
+	int err;
+
+	minus_zero = double_from_bits(UINT64_C(0x8000000000000000));
+	kind = fuzz_below(4U);
+	if (kind == 0U) {
+		err = wb_idb_key_writer_number(key, minus_zero);
+	} else if (kind == 1U) {
+		err = wb_idb_key_writer_number(key, 7.0);
+	} else if (kind == 2U) {
+		err = wb_idb_key_writer_string(key, ab, 2U);
+	} else {
+		err = wb_idb_key_writer_array_open(key);
+		if (err == 0)
+			err = wb_idb_key_writer_number(key, 3.0);
+		if (err == 0)
+			err = wb_idb_key_writer_number(key, minus_zero);
+		if (err == 0)
+			err = wb_idb_key_writer_number(key, 3.0);
+		if (err == 0)
+			err = wb_idb_key_writer_array_close(key);
+	}
+
+	if (err != 0)
+		return err;
+	return wb_idb_key_writer_end(key);
+}
+
+/* Evaluates one random key path, plain, in a sequence, multiEntry or with a key injected. */
+static void
+fuzz_evaluate(
+	const struct wb_idb_value *val,
+	unsigned references,
+	struct fuzz_counts *counts)
+{
+	static uint16_t units[3][64];
+	static uint16_t inject_units[64];
+	struct wb_idb_path_string paths[3];
+	struct wb_idb_key_path path;
+	struct wb_idb_injected injected;
+	struct wb_idb_key_writer key;
+	struct wb_idb_key_list keys;
+	size_t i;
+	int injecting;
+	int result;
+	int err;
+
+	for (i = 0; i < 3U; i++) {
+		paths[i].units = units[i];
+		paths[i].length = fuzz_path(units[i]);
+	}
+
+	path.items = paths;
+	path.count = 1U;
+	path.is_sequence = 0;
+	path.multi_entry = 0;
+	if (fuzz_below(4U) == 0U) {
+		path.is_sequence = 1;
+		path.count = 1U + fuzz_below(3U);
+	} else {
+		path.multi_entry = (int)fuzz_below(2U);
+	}
+
+	/* Half the time a key is injected at a path the value takes it at. */
+	memset(&injected, 0, sizeof(injected));
+	wb_idb_key_writer_begin(&key);
+	injecting = (int)fuzz_below(2U);
+	if (injecting) {
+		injected.path = inject_units;
+		injected.path_length = fuzz_path(inject_units);
+		if (!wb_idb_value_injectable(val, inject_units, injected.path_length))
+			injecting = 0;
+	}
+
+	if (injecting && fuzz_injected_key(&key) != 0) {
+		counts->violations++;
+		injecting = 0;
+	}
+
+	if (injecting) {
+		injected.key = key.key.data;
+		injected.key_length = key.key.length;
+		if (key.minus_zero) {
+			injected.original = key.original.data;
+			injected.original_length = key.original.length;
+		}
+
+		counts->injected_calls++;
+	}
+
+	/* Every key that comes out is sound, and multiEntry keys ascend strictly. */
+	wb_idb_key_list_init(&keys);
+	result = -1;
+	err = wb_idb_value_keys(val, &path, injecting ? &injected : NULL, &keys, &result);
+	if (err != 0) {
+		counts->violations++;
+	} else if (result == WB_IDB_KEY_FOUND) {
+		if (path.is_sequence)
+			counts->sequence_found++;
+		else if (path.multi_entry)
+			counts->multi_found++;
+		else
+			counts->single_found++;
+		if (keys.count > 1U)
+			counts->multi_several++;
+		if (!path.multi_entry && keys.count != 1U)
+			counts->violations++;
+		for (i = 0; i < keys.count; i++) {
+			counts->keys_checked++;
+			if (!fuzz_key_is_sound(&keys.items[i]))
+				counts->violations++;
+			if (i != 0U && wb_idb_key_compare(keys.items[i - 1U].key.data, keys.items[i - 1U].key.length,
+							  keys.items[i].key.data, keys.items[i].key.length) >= 0)
+				counts->violations++;
+		}
+	} else {
+		if (result == WB_IDB_KEY_INVALID)
+			counts->invalid++;
+		else
+			counts->absent++;
+		if (keys.count != 0U)
+			counts->violations++;
+	}
+
+	/* Without references, the injected path finds exactly the injected key. */
+	if (injecting && references == 0U) {
+		paths[0].units = inject_units;
+		paths[0].length = injected.path_length;
+		path.count = 1U;
+		path.is_sequence = 0;
+		path.multi_entry = 0;
+		err = wb_idb_value_keys(val, &path, &injected, &keys, &result);
+		if (err != 0 || result != WB_IDB_KEY_FOUND || keys.count != 1U ||
+		    keys.items[0].key.length != key.key.length ||
+		    memcmp(keys.items[0].key.data, key.key.data, key.key.length) != 0 ||
+		    keys.items[0].minus_zero != key.minus_zero)
+			counts->violations++;
+		else
+			counts->injected_found++;
+	}
+
+	wb_idb_key_list_release(&keys);
+	wb_idb_key_writer_release(&key);
+}
+
+/* Checks that the items of an opened value, written again, are the same bytes. */
+static int
+fuzz_is_canonical(
+	const unsigned char *bytes,
+	size_t length)
+{
+	static uint16_t units[65536];
+	struct wb_idb_value_reader reader;
+	struct wb_idb_value_item item;
+	struct wb_idb_value_writer writer;
+	struct wb_idb_item again;
+	struct wb_buffer out;
+	size_t i;
+	int same;
+
+	if (wb_idb_value_reader_init(&reader, bytes, length) != 0)
+		return 0;
+	wb_buffer_init(&out);
+	same = 0;
+	if (wb_idb_value_begin(&writer, &out) != 0)
+		return 0;
+	for (;;) {
+		if (wb_idb_value_reader_next(&reader, &item) != 0)
+			break;
+		if (item.type == WB_IDB_ITEM_DONE) {
+			if (out.length == length && memcmp(out.data, bytes, length) == 0)
+				same = 1;
+			break;
+		}
+
+		memset(&again, 0, sizeof(again));
+		again.type = item.type;
+		again.number = item.number;
+		if (item.type == WB_IDB_ITEM_STRING) {
+			if (item.length > sizeof(units) / sizeof(units[0]))
+				break;
+			for (i = 0; i < item.length; i++)
+				units[i] = wb_idb_value_item_unit(&item, i);
+			again.units = units;
+			again.length = item.length;
+		}
+
+		if (wb_idb_value_put(&writer, &again) != 0)
+			break;
+	}
+
+	wb_buffer_release(&out);
+	return same;
+}
+
+/* Changes one to three places of the bytes past the version; gives the new length. */
+static size_t
+fuzz_mutate(
+	unsigned char *bytes,
+	size_t length)
+{
+	unsigned changes;
+	size_t at;
+
+	changes = 1U + fuzz_below(3U);
+	while (changes > 0U && length > 2U) {
+		changes--;
+		at = 1U + (size_t)fuzz_below((unsigned)(length - 1U));
+		switch (fuzz_below(5U)) {
+		case 0:
+			bytes[at] ^= (unsigned char)(1U << fuzz_below(8U));
+			break;
+		case 1:
+			bytes[at] = gen_random_byte();
+			break;
+		case 2:
+			bytes[at] = (unsigned char)(0x80U + fuzz_below(20U));
+			break;
+		case 3:
+			length = at + 1U;
+			break;
+		default:
+			memmove(bytes + at, bytes + at + 1U, length - at - 1U);
+			length--;
+			break;
+		}
+	}
+
+	return length;
+}
+
+/* Opens bytes, watching what the validator allocates when the allocator is wrapped. */
+static int
+fuzz_open(
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_idb_value *val,
+	struct fuzz_counts *counts)
+{
+	int err;
+#ifdef INDEXED_TEST_ALLOC_HOOK
+	size_t base_live;
+
+	base_live = alloc_live_bytes;
+	alloc_reset(0U);
+	err = wb_idb_value_open(bytes, length, val);
+	alloc_pause();
+	if (alloc_peak_bytes - base_live > length * 64U + 65536U)
+		counts->cap_violations++;
+#else
+	(void)counts;
+	err = wb_idb_value_open(bytes, length, val);
+#endif
+	return err;
+}
+
+/*
+ * Makes values from the grammar, checks each is taken as made, and breaks
+ * copies of each: what still opens must be canonical and give sound keys.
+ */
+static void
+test_grammar_fuzz(void)
+{
+	static struct fuzz_value made;
+	struct fuzz_counts counts;
+	struct wb_idb_value val;
+	struct wb_idb_key_reader kreader;
+	struct wb_idb_key_token ktoken;
+	unsigned char *copy;
+	size_t length;
+	size_t used;
+	unsigned iteration;
+	unsigned mutation;
+	unsigned i;
+	int err;
+#ifdef INDEXED_TEST_ALLOC_HOOK
+	size_t base_count;
+	size_t base_bytes;
+	unsigned leaks;
+
+	leaks = 0;
+#endif
+
+	memset(&counts, 0, sizeof(counts));
+	for (iteration = 0; iteration < FUZZ_VALUES; iteration++) {
+#ifdef INDEXED_TEST_ALLOC_HOOK
+		base_count = alloc_live_count;
+		base_bytes = alloc_live_bytes;
+#endif
+		/* A value of the grammar opens, with the objects numbered as they were made. */
+		wb_buffer_init(&made.bytes);
+		made.objects = 0;
+		made.references = 0;
+		(void)put_begin(&made.bytes);
+		fuzz_generate(&made, 0U, 0);
+		err = fuzz_open(made.bytes.data, made.bytes.length, &val, &counts);
+		if (err != 0 || val.object_count != made.objects) {
+			counts.violations++;
+		} else {
+			counts.values++;
+			for (i = 0; i < made.objects; i++) {
+				if (val.bytes[val.objects[i].start] != made.letters[i])
+					counts.violations++;
+			}
+
+			for (i = 0; i < FUZZ_PATHS; i++)
+				fuzz_evaluate(&val, made.references, &counts);
+			wb_idb_value_close(&val);
+		}
+
+		/* Broken copies, each in a block of its own length so that a read past it is seen. */
+		for (mutation = 0; mutation < FUZZ_MUTATIONS; mutation++) {
+			copy = (unsigned char *)malloc(made.bytes.length);
+			if (copy == NULL)
+				break;
+			memcpy(copy, made.bytes.data, made.bytes.length);
+			length = fuzz_mutate(copy, made.bytes.length);
+			err = fuzz_open(copy, length, &val, &counts);
+			if (err == 0) {
+				counts.mutants_opened++;
+				if (!fuzz_is_canonical(copy, length))
+					counts.violations++;
+				for (i = 0; i < FUZZ_PATHS; i++)
+					fuzz_evaluate(&val, 1U, &counts);
+				wb_idb_value_close(&val);
+			}
+
+			/* The same bytes read as a key, from a place inside them. */
+			used = fuzz_below((unsigned)length);
+			wb_idb_key_reader_init(&kreader, copy + used, length - used, (int)(mutation & 1U));
+			while (wb_idb_key_reader_next(&kreader, &ktoken) == 0 && ktoken.kind != WB_IDB_KEY_DONE)
+				;
+			wb_idb_key_reader_release(&kreader);
+			(void)wb_idb_key_measure(copy + used, length - used, (int)(mutation & 1U), &used);
+			free(copy);
+		}
+
+		wb_buffer_release(&made.bytes);
+#ifdef INDEXED_TEST_ALLOC_HOOK
+		if (alloc_live_count != base_count || alloc_live_bytes != base_bytes)
+			leaks++;
+#endif
+	}
+
+	printf("info: grammar fuzz: values=%u mutants_opened=%u found single=%u sequence=%u multi=%u several=%u "
+	       "invalid=%u absent=%u injected=%u at_own_path=%u keys=%u\n",
+	       counts.values, counts.mutants_opened, counts.single_found, counts.sequence_found, counts.multi_found,
+	       counts.multi_several, counts.invalid, counts.absent, counts.injected_calls, counts.injected_found,
+	       counts.keys_checked);
+	check(counts.violations == 0, "grammar fuzz: every value and every key is as made");
+	check(counts.values == FUZZ_VALUES && counts.mutants_opened > 1000U, "grammar fuzz opens made and broken values");
+	check(counts.single_found > 1000U && counts.sequence_found > 100U && counts.multi_found > 500U &&
+	      counts.multi_several > 50U, "grammar fuzz reaches plain, sequence and multiEntry keys");
+	check(counts.injected_calls > 1000U && counts.injected_found > 200U, "grammar fuzz reaches injected keys");
+	check(counts.cap_violations == 0, "grammar fuzz stays within 64*len+64KiB memory cap");
+#ifdef INDEXED_TEST_ALLOC_HOOK
+	check(leaks == 0, "grammar fuzz leaks 0 bytes");
+#endif
+}
+
+/* Suite 6: 1-bit flips and prefix truncations of the frozen sample. */
 static void
 test_corrupted_and_fuzz(
 	const struct wb_buffer *golden,
 	const char *flip_dump_path)
 {
 	struct wb_idb_value val;
-	struct wb_idb_key_reader kreader;
-	struct wb_idb_key_token ktoken;
 	struct wb_idb_key_list keys;
 	struct wb_idb_path_string pstr;
 	struct wb_idb_key_path kpath;
 	unsigned char *copy;
-	unsigned char fuzz_buf[256];
 	FILE *dump_file;
 	size_t byte_i;
 	size_t bit_i;
 	size_t len;
-	size_t used;
-	size_t j;
-	unsigned iter;
 	unsigned passing_flips;
 	unsigned cap_violations;
 	unsigned leak_violations;
@@ -1958,55 +2730,6 @@ test_corrupted_and_fuzz(
 	check(trunc_accepted == 0, "all prefix truncations of golden sample are rejected");
 	check(cap_violations == 0, "truncations stay within 64*len+64KiB memory cap");
 	check(leak_violations == 0, "truncations leak 0 bytes");
-
-	/* Fuzzes 1,000,000 random byte inputs against value_open and key measure/reader. */
-	for (iter = 0; iter < 1000000U; iter++) {
-		len = (size_t)(rng_next() % 129U);
-		for (j = 0; j < len; j += 8U) {
-			uint64_t word = rng_next();
-			size_t chunk = len - j < 8U ? len - j : 8U;
-
-			memcpy(fuzz_buf + j, &word, chunk);
-		}
-		/* Biases half of random inputs to start with version byte 1 to exercise deeper grammar paths. */
-		if ((iter & 1U) != 0U && len > 0)
-			fuzz_buf[0] = 0x01U;
-#ifdef INDEXED_TEST_ALLOC_HOOK
-		{
-			size_t base_live = alloc_live_bytes;
-			size_t base_cnt = alloc_live_count;
-			size_t cap = len * 64U + 65536U;
-
-			alloc_reset(0U);
-			err = wb_idb_value_open(fuzz_buf, len, &val);
-			if (alloc_peak_bytes - base_live > cap)
-				cap_violations++;
-			if (err == 0)
-				wb_idb_value_close(&val);
-			(void)wb_idb_key_measure(fuzz_buf, len, (int)(iter & 1U), &used);
-			wb_idb_key_reader_init(&kreader, fuzz_buf, len, (int)(iter & 1U));
-			while (wb_idb_key_reader_next(&kreader, &ktoken) == 0 && ktoken.kind != WB_IDB_KEY_DONE)
-				;
-			wb_idb_key_reader_release(&kreader);
-			if (alloc_peak_bytes - base_live > cap)
-				cap_violations++;
-			alloc_pause();
-			if (alloc_live_count != base_cnt || alloc_live_bytes != base_live)
-				leak_violations++;
-		}
-#else
-		err = wb_idb_value_open(fuzz_buf, len, &val);
-		if (err == 0)
-			wb_idb_value_close(&val);
-		(void)wb_idb_key_measure(fuzz_buf, len, (int)(iter & 1U), &used);
-		wb_idb_key_reader_init(&kreader, fuzz_buf, len, (int)(iter & 1U));
-		while (wb_idb_key_reader_next(&kreader, &ktoken) == 0 && ktoken.kind != WB_IDB_KEY_DONE)
-			;
-		wb_idb_key_reader_release(&kreader);
-#endif
-	}
-	check(cap_violations == 0, "1,000,000 random inputs stay within 64*len+64KiB memory cap");
-	check(leak_violations == 0, "1,000,000 random inputs leak 0 bytes");
 }
 
 /* Helper checking whether a single key in keys matches a numeric value. */
@@ -3458,6 +4181,7 @@ main(
 	test_kinds_sample(hex_path);
 	test_item_sample(hex_path);
 	test_corrupted_and_fuzz(&golden, NULL);
+	test_grammar_fuzz();
 	test_depth_and_oom(&golden);
 	test_multi_entry_cost();
 #else
@@ -3469,6 +4193,7 @@ main(
 	test_item_sample(hex_path);
 	test_frozen_keys(keys_path, &golden);
 	test_corrupted_and_fuzz(&golden, flip_dump_path);
+	test_grammar_fuzz();
 	test_key_paths();
 	test_depth_and_oom(&golden);
 #endif
