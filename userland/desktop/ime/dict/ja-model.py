@@ -23,12 +23,21 @@ The text form has tab-parted lines, one record each; a line that starts with # i
   connect default COST        the cost of every two classes that are not listed (before the other connect lines)
   connect LEFT RIGHT COST     the cost of one class after another
   bigram LEFT RIGHT COST      two words with a cost of their own; COST is a multiple of 16
+  particle NUMBER             a particle word across which costs may be kept; before any across line, in increasing
+                              order, at most 16, each once, an existing word
+  across BEFORE PARTICLE AFTER COST
+                              a word after a particle with a cost of its own after BEFORE; COST is a multiple of 16
+                              (0 to 4080), PARTICLE is listed by particle, all three are existing words, BEFORE is
+                              16 or more, and each triple appears once
 
-The binary form is a header of 128 bytes and ten parts that follow it, each padded with zeros to a multiple of four
-bytes; every number is little endian.  ja-model.c reads it and describes it.  The names of the classes are not kept
-in it, so a dump names them c0, c1 and so on.  A control character (U+0000 to U+001F, U+007F to U+009F) in a field
-of the text form or in a writing of a table is an error, as the input method takes no such writing.  An output file
-is written under the name with ".new" added and then renamed over the old one.
+The binary form is a header of 128 bytes and ten parts (version 1) or fourteen parts (version 2) that follow it, each
+padded with zeros to a multiple of four bytes; every number is little endian.  Version 1 is written when there are no
+particle or across lines; version 2 adds the particle numbers, the sorted (before, particle index) keys, their row
+starts and the (after, cost) pairs, recording their counts and positions in header bytes 96 to 123 (bytes 124 to 127
+are zero).  ja-model.c reads it and describes it.  The names of the classes are not kept in it, so a dump names them
+c0, c1 and so on.  A control character (U+0000 to U+001F, U+007F to U+009F) in a field of the text form or in a
+writing of a table is an error, as the input method takes no such writing.  An output file is written under the name
+with ".new" added and then renamed over the old one.
 """
 import collections
 import os
@@ -39,10 +48,15 @@ import zlib
 
 MAGIC = b'ZJAMODEL'
 VERSION = 1
+VERSION_2 = 2
 HEADER_SIZE = 128
 CRC_AT = 88
 NOUN_END_AT = 92
+ACROSS_COUNTS_AT = 96
+ACROSS_PARTS_AT = 108
 PARTS = 10
+ACROSS_PARTS = 4
+PARTICLES_MAX = 16
 STEP = 16
 COST_MAX = 255 * STEP
 FIXED = 16
@@ -82,6 +96,8 @@ class Table:
         self.connect_default = 0
         self.connect = {}            # (left class, right class) -> cost, where it differs from the default
         self.bigrams = []            # (left, right, cost)
+        self.particles = []          # particle lexeme numbers, in increasing order
+        self.across = []             # (before, particle, after, cost)
 
 
 def label_of(character):
@@ -97,8 +113,15 @@ def character_of(label):
     return LONG_MARK if label == LONG_MARK_LABEL else chr(KANA_BASE + label)
 
 
+def parse_int(text, what):
+    try:
+        return int(text)
+    except ValueError as error:
+        raise TableError(f'{what} {text!r} is not an integer') from error
+
+
 def number(text, limit, what):
-    value = int(text)
+    value = parse_int(text, what)
     if not 0 <= value <= limit:
         raise TableError(f'{what} {value} is out of range')
     return value
@@ -154,6 +177,22 @@ def read_text(path):
                 table.connect[(int(field[1]), int(field[2]))] = number(field[3], 0xffff, 'cost')
             elif kind == 'bigram' and len(field) == 4:
                 table.bigrams.append((int(field[1]), int(field[2]), step_cost(field[3], 'a pair of words cost')))
+            elif kind == 'particle' and len(field) == 2:
+                if table.across:
+                    raise TableError('a particle line after across')
+                lexeme = parse_int(field[1], 'particle')
+                if lexeme < 0:
+                    raise TableError(f'particle {lexeme} is out of range')
+                if table.particles and lexeme <= table.particles[-1]:
+                    raise TableError('the particles are not in increasing order')
+                if len(table.particles) >= PARTICLES_MAX:
+                    raise TableError(f'more than {PARTICLES_MAX} particles')
+                table.particles.append(lexeme)
+            elif kind == 'across' and len(field) == 5:
+                table.across.append((parse_int(field[1], 'across before'),
+                                     parse_int(field[2], 'across particle'),
+                                     parse_int(field[3], 'across after'),
+                                     step_cost(field[4], 'an across-particle cost')))
             else:
                 raise TableError(f'a line the text form does not have: {kind}')
     if default is None:
@@ -285,6 +324,47 @@ def build(table):
         bigrams.extend(sorted(followers.get(lexeme, [])))
     rows.append(len(bigrams))
 
+    if len(table.particles) > PARTICLES_MAX:
+        raise TableError(f'more than {PARTICLES_MAX} particles')
+    particle_index = {}
+    previous_particle = -1
+    for lexeme in table.particles:
+        if not previous_particle < lexeme < lexeme_count:
+            raise TableError('the particles are out of order or out of range')
+        previous_particle = lexeme
+        particle_index[lexeme] = len(particle_index)
+
+    across_by_key = collections.defaultdict(list)
+    seen_across = set()
+    for before, particle, after, cost in table.across:
+        if not FIXED <= before < lexeme_count:
+            raise TableError(f'an across-particle before word {before} is out of range')
+        if particle not in particle_index:
+            raise TableError(f'an across-particle word {particle} is not listed as a particle')
+        if not 0 <= after < lexeme_count:
+            raise TableError(f'an across-particle after word {after} is out of range')
+        if not 0 <= cost <= COST_MAX or cost % STEP:
+            raise TableError(f'an across-particle cost {cost} is out of range')
+        triple = (before, particle, after)
+        if triple in seen_across:
+            raise TableError('an across-particle triple is listed twice')
+        seen_across.add(triple)
+        key = before << 4 | particle_index[particle]
+        across_by_key[key].append(after << 8 | cost // STEP)
+
+    version = VERSION_2 if (table.particles or table.across) else VERSION
+    across_keys = []
+    across_rows = []
+    across_entries = []
+    if version == VERSION_2:
+        across_keys = sorted(across_by_key)
+        for key in across_keys:
+            across_rows.append(len(across_entries))
+            across_entries.extend(sorted(across_by_key[key]))
+        across_rows.append(len(across_entries))
+        if len(across_keys) >= COUNT_LIMIT or len(across_entries) >= COUNT_LIMIT:
+            raise TableError('the across-particle table is over the limit of the format')
+
     counts = (node_count, len(pairs), lexeme_count, classes, len(bigrams), len(strings))
     for value in counts[:3] + counts[4:5]:
         if value >= COUNT_LIMIT:
@@ -304,6 +384,13 @@ def build(table):
         pack_words(rows),
         pack_words(bigrams),
     ]
+    if version == VERSION_2:
+        parts.extend([
+            pack_words(table.particles),
+            pack_words(across_keys),
+            pack_words(across_rows),
+            pack_words(across_entries),
+        ])
     offsets = []
     body = bytearray()
     for part in parts:
@@ -314,32 +401,48 @@ def build(table):
         raise TableError(f'{size} bytes, over the limit of the format')
     header = bytearray(HEADER_SIZE)
     header[:len(MAGIC)] = MAGIC
-    struct.pack_into('<4I', header, 8, VERSION, size, HEADER_SIZE, 0)
+    struct.pack_into('<4I', header, 8, version, size, HEADER_SIZE, 0)
     struct.pack_into('<6I', header, 24, *counts)
-    struct.pack_into(f'<{PARTS}I', header, 48, *offsets)
+    struct.pack_into(f'<{PARTS}I', header, 48, *offsets[:PARTS])
     struct.pack_into('<I', header, CRC_AT, zlib.crc32(bytes(body)))
     struct.pack_into('<I', header, NOUN_END_AT, table.noun_end)
+    if version == VERSION_2:
+        struct.pack_into('<3I', header, ACROSS_COUNTS_AT, len(table.particles), len(across_keys), len(across_entries))
+        struct.pack_into(f'<{ACROSS_PARTS}I', header, ACROSS_PARTS_AT, *offsets[PARTS:])
     return bytes(header) + bytes(body)
 
 
 def read_binary(data):
     """The table that the bytes of a file describe."""
-    if len(data) < HEADER_SIZE or data[:len(MAGIC)] != MAGIC:
+    if len(data) < HEADER_SIZE or len(data) > FILE_MAX or data[:len(MAGIC)] != MAGIC:
         raise TableError('not a table')
     version, size, header_size, _ = struct.unpack_from('<4I', data, 8)
-    if version != VERSION or header_size != HEADER_SIZE or size != len(data):
+    if version not in (VERSION, VERSION_2) or header_size != HEADER_SIZE or size != len(data):
         raise TableError('another version, or a file cut short')
     nodes, pairs, lexemes, classes, bigrams, strings = struct.unpack_from('<6I', data, 24)
     offsets = struct.unpack_from(f'<{PARTS}I', data, 48)
     sizes = (nodes, (nodes + 1) * 4, (nodes + 1) * 4, pairs * 4, lexemes * 8, strings, classes, classes * classes * 2,
              (lexemes + 1) * 4, bigrams * 4)
-    if lexemes < FIXED or not CLASS_MIN <= classes <= CLASS_MAX:
+    if (nodes >= COUNT_LIMIT or pairs >= COUNT_LIMIT or lexemes >= COUNT_LIMIT or bigrams >= COUNT_LIMIT
+            or strings > COUNT_LIMIT or lexemes < FIXED or not CLASS_MIN <= classes <= CLASS_MAX):
         raise TableError('counts that no table has')
     position = HEADER_SIZE
     for offset, part in zip(offsets, sizes):
         if offset != position:
             raise TableError('parts that are not where they belong')
         position = (position + part + 3) & ~3
+    particle_count = key_count = across_count = 0
+    across_offsets = ()
+    if version == VERSION_2:
+        particle_count, key_count, across_count = struct.unpack_from('<3I', data, ACROSS_COUNTS_AT)
+        across_offsets = struct.unpack_from(f'<{ACROSS_PARTS}I', data, ACROSS_PARTS_AT)
+        if particle_count > PARTICLES_MAX or key_count >= COUNT_LIMIT or across_count >= COUNT_LIMIT:
+            raise TableError('counts that no table has')
+        across_sizes = (particle_count * 4, key_count * 4, (key_count + 1) * 4, across_count * 4)
+        for offset, part in zip(across_offsets, across_sizes):
+            if offset != position:
+                raise TableError('parts that are not where they belong')
+            position = (position + part + 3) & ~3
     if position != len(data):
         raise TableError('parts that do not end with the file')
 
@@ -390,6 +493,40 @@ def read_binary(data):
     for left in range(lexemes):
         for entry in followers[rows[left]:rows[left + 1]]:
             table.bigrams.append((left, entry >> 8, (entry & 0xff) * STEP))
+
+    if version == VERSION_2:
+        particles = struct.unpack_from(f'<{particle_count}I', data, across_offsets[0])
+        previous = -1
+        for lexeme in particles:
+            if not previous < lexeme < lexemes:
+                raise TableError('the particles are out of order or out of range')
+            previous = lexeme
+        table.particles = list(particles)
+        keys = struct.unpack_from(f'<{key_count}I', data, across_offsets[1])
+        across_rows = struct.unpack_from(f'<{key_count + 1}I', data, across_offsets[2])
+        across_entries = struct.unpack_from(f'<{across_count}I', data, across_offsets[3])
+        if across_rows[0] != 0 or across_rows[key_count] != across_count:
+            raise TableError('across row bounds do not match the table')
+        previous_key = -1
+        for index, key in enumerate(keys):
+            if key <= previous_key:
+                raise TableError('across keys are not in order')
+            previous_key = key
+            before = key >> 4
+            particle_idx = key & 0xf
+            if not FIXED <= before < lexemes or particle_idx >= particle_count:
+                raise TableError('an across key is out of range')
+            first = across_rows[index]
+            end = across_rows[index + 1]
+            if first > end or end > across_count:
+                raise TableError('an across row is out of range')
+            previous_after = -1
+            for entry in across_entries[first:end]:
+                after = entry >> 8
+                if not previous_after < after < lexemes:
+                    raise TableError('an across entry is out of order or out of range')
+                previous_after = after
+                table.across.append((before, particles[particle_idx], after, (entry & 0xff) * STEP))
     return table
 
 
@@ -418,6 +555,10 @@ def write_lines(out, table):
         out.write(f'connect\t{left}\t{right}\t{cost}\n')
     for left, right, cost in table.bigrams:
         out.write(f'bigram\t{left}\t{right}\t{cost}\n')
+    for lexeme in table.particles:
+        out.write(f'particle\t{lexeme}\n')
+    for before, particle, after, cost in table.across:
+        out.write(f'across\t{before}\t{particle}\t{after}\t{cost}\n')
 
 
 def read_file(path):
