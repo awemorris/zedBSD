@@ -1007,6 +1007,7 @@ storage_retry_load(
 	const unsigned char *origin;
 	size_t origin_length;
 	size_t length;
+	size_t key_length;
 	size_t index;
 	uint64_t now;
 	unsigned collision;
@@ -1083,7 +1084,8 @@ storage_retry_load(
 		differs = 1;
 		if (origin != NULL && origin_length == length)
 			differs = memcmp(origin, area->origin, length);
-		if (differs != 0 && !(origin == NULL && collision == 0 && strlen(area->key) == length * 2U)) {
+		key_length = strlen(area->key);
+		if (differs != 0 && !(origin == NULL && collision == 0 && key_length == length * 2U)) {
 			storage_empty(&loaded);
 			wb_vector_release(&loaded.items);
 			continue;

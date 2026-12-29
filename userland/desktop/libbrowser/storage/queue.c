@@ -961,7 +961,8 @@ queue_add(
 	queue->pending_bytes = bytes_after + request->length;
 	queue->pending_items = items_after + item_delta;
 	if (is_cache != 0) {
-		queue->cache_bytes -= old != NULL ? old->length : 0U;
+		if (old != NULL)
+			queue->cache_bytes -= old->length;
 		queue->cache_bytes += request->length;
 		queue->cache_items += item_delta;
 	}
@@ -1417,7 +1418,7 @@ queue_finish_mutation(
 	if (retry != 0) {
 		if (is_retry == 0) {
 			next_delay = queue->retry_initial_ms;
-		} else if (request->retry_delay_ms >= queue->retry_max_ms / 2U) {
+		} else if (request->retry_delay_ms > queue->retry_max_ms / 2U) {
 			next_delay = queue->retry_max_ms;
 		} else {
 			next_delay = request->retry_delay_ms * 2U;
