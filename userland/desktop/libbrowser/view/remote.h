@@ -228,6 +228,12 @@ uint32_t view_remotes_moves(struct view_remotes *remotes, uint64_t frame);
 int view_remotes_authenticator_answer(struct view_remotes *remotes, uint64_t id, const struct browser_authenticator_result *result);
 
 /*
+ * Hands a clipboard read's answer to a frame of another agent, on the page's
+ * own thread.  Reports 0, ENOENT when the frame has ended, or ENOMEM.
+ */
+int view_remotes_clipboard_answer(struct view_remotes *remotes, uint64_t frame, uint64_t serial, int answer_error, const struct bind_clipboard_data *data);
+
+/*
  * The view's side of the frames' requests for an authenticator (view.c), for any thread of the view: whether the
  * program has them, a number no other request of the view has, and the program told of a request (or its end).
  */
@@ -299,5 +305,8 @@ int view_make_remote_page(struct browser_view *view, const void *stack_base, int
 
 /* Hands forms copied or cut in a frame of another agent to the view's clipboard (view.c), on the page's own thread. */
 int view_remote_clipboard_write(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+
+/* Starts a clipboard read on behalf of a frame of another agent (view.c), on the page's own thread. */
+int view_remote_clipboard_read(struct browser_view *view, struct page *page, uint64_t frame, uint64_t serial, int wanted);
 
 #endif

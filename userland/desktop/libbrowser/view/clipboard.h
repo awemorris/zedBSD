@@ -101,6 +101,18 @@ struct view_clipboard_promise {
 };
 
 /*
+ * A read of the clipboard a frame of another agent waits for: the request's
+ * number, the frame's number, the frame's own paste serial, and when the read
+ * is given up on the monotonic microsecond clock.
+ */
+struct view_clipboard_frame {
+	uint64_t id;
+	uint64_t frame;
+	uint64_t serial;
+	int64_t due_us;
+};
+
+/*
  * A view's clipboard, on the thread that runs the page.
  *
  * waiting is the number of the person's request the inputs are held for (0:
@@ -119,9 +131,10 @@ struct view_clipboard_promise {
  * that text goes nowhere until the next press, as the last one was dropped.
  *
  * promises are the writes and reads scripts wait for (struct
- * view_clipboard_promise).  read_state is a BIND_CLIPBOARD_STATE_*: whether
- * the person has let the page of origin read_origin read; read_dismissed
- * counts the questions of this page closed with no answer.
+ * view_clipboard_promise).  frames are the reads frames of other agents wait
+ * for (struct view_clipboard_frame).  read_state is a BIND_CLIPBOARD_STATE_*:
+ * whether the person has let the page of origin read_origin read;
+ * read_dismissed counts the questions of this page closed with no answer.
  */
 struct view_clipboard {
 	uint64_t waiting;
@@ -141,6 +154,7 @@ struct view_clipboard {
 	uint32_t dropped;
 	int astray;
 	struct wb_vector promises;
+	struct wb_vector frames;
 	struct bind_origin read_origin;
 	int read_state;
 	int read_dismissed;
@@ -157,6 +171,7 @@ int view_clipboard_put(struct view_clipboard *clipboard, struct browser_view *vi
 void view_clipboard_forget(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t id);
 int view_clipboard_read(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, struct bind_window *window, int all, uint64_t *id);
 int view_clipboard_read_state(struct view_clipboard *clipboard, struct page *page);
+int view_clipboard_frame_read(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks, uint64_t frame, uint64_t serial, int wanted);
 int view_clipboard_hold(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct view_held *input, int *held);
 int view_clipboard_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, uint64_t id, int error, const struct bind_clipboard_data *data);
 int view_clipboard_timeout(const struct view_clipboard *clipboard);
@@ -177,5 +192,6 @@ const struct browser_callbacks *view_clipboard_callbacks(struct browser_view *vi
 struct page *view_clipboard_page(struct browser_view *view);
 int64_t view_input_time(const struct browser_view *view);
 void view_clipboard_spot(struct browser_view *view, float x, float y, int *page_x, int *page_y);
+int view_clipboard_frame_reply(struct browser_view *view, uint64_t frame, uint64_t serial, int error, const struct bind_clipboard_data *data);
 
 #endif

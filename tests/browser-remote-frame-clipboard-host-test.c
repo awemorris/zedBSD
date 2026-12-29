@@ -801,6 +801,16 @@ test_cut(void)
 	probe_frame(&mark);
 	check("s3-ta-cut-undo", strstr(console_log + mark, "ta=\"line1\\nline2\"") != NULL);
 
+	/* Named Cut key cuts the textarea selection. */
+	mock_reset_written();
+	writes_before = mock.writes;
+	send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+	send_key("Cut", "Cut", NULL, 0U);
+	got_write = wait_writes(writes_before + 1U, CLIP_WAIT_MS);
+	check("s3-cut-key-write", got_write);
+	probe_frame(&mark);
+	check("s3-cut-key-cleared", strstr(console_log + mark, "ta=\"\"") != NULL);
+
 	/* Read-only input: Ctrl+A then Ctrl+X leaves the value intact and writes nothing. */
 	mock_reset_written();
 	writes_before = mock.writes;
@@ -846,6 +856,16 @@ test_paste_immediate(void)
 	check("s4-textarea-shift-insert-read", got_read);
 	probe_frame(&mark);
 	check("s4-textarea-shift-insert-value", strstr(console_log + mark, "ta=\"plain\"") != NULL);
+
+	/* Named Paste key pastes plain text into the input. */
+	clear_frame();
+	reads_before = mock.reads;
+	click(40.0f, 90.0f);
+	send_key("Paste", "Paste", NULL, 0U);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s4-paste-key-read", got_read);
+	probe_frame(&mark);
+	check("s4-paste-key-value", strstr(console_log + mark, "inp=\"plain\"") != NULL);
 
 	/* Contenteditable: Ctrl+V pastes rich HTML. */
 	reads_before = mock.reads;
@@ -938,6 +958,23 @@ test_paste_deferred(void)
 	      strstr(console_log + mark, "inp=\"FIRST\"") != NULL &&
 	      strstr(console_log + mark, "inp2=\"m\"") != NULL);
 
+	/* IME text commit queued behind a deferred paste preserves order and updates text_done on drain. */
+	clear_frame();
+	mock_offer_clear();
+	mock_offer_add("text/plain", "CLIP");
+	click(40.0f, 90.0f);
+	pump(REST_MS);
+	reads_before = mock.reads;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	(void)browser_view_commit_text_in(view, browser_view_text_session(view), "IME", 0U, 0U);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-deferred-ime-read", got_read);
+	pump(150.0);
+	mock_answer_pending(0);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-deferred-ime-order", strstr(console_log + mark, "inp=\"CLIPIME\"") != NULL);
+
 	/* Restores immediate mode for subsequent suites. */
 	mock.mode = MOCK_READ_IMMEDIATE;
 }
@@ -947,6 +984,7 @@ static void
 test_paste_timeout(void)
 {
 	size_t mark;
+	double started;
 	unsigned reads_before;
 	unsigned cancels_before;
 	int got_read;
@@ -958,6 +996,7 @@ test_paste_timeout(void)
 	click(40.0f, 90.0f);
 	reads_before = mock.reads;
 	cancels_before = mock.cancels;
+	started = now_ms();
 	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
 	send_key_no_pump("a", "KeyA", "a", 0U);
 	send_key_no_pump("b", "KeyB", "b", 0U);
@@ -967,6 +1006,7 @@ test_paste_timeout(void)
 	/* Waits past the clipboard timeout for cancellation and held-key drain. */
 	got_cancel = wait_cancels(cancels_before + 1U, 4500.0);
 	check("s6-silent-read-canceled", got_cancel);
+	check("s6-silent-waited-timeout", now_ms() - started >= 1500.0);
 	pump(REST_MS);
 	probe_frame(&mark);
 	check("s6-silent-keys-flushed", strstr(console_log + mark, "inp=\"ab\"") != NULL);
@@ -1013,13 +1053,7 @@ test_paste_lifecycle(void)
 	arrived = wait_log(mark, "O STATE alt=\"altx\"", WAIT_MS);
 	check("s7a-nav-usable", arrived);
 
-	/* 7b: Reloads primary frame, starts a pending paste, then moves frame to a third origin. */
-	mark = console_used;
-	click(270.0f, 45.0f);
-	arrived = wait_log(mark, "F READY", WAIT_MS);
-	check("s7b-recreate-ready", arrived);
-	pump(REST_MS);
-	click(40.0f, 90.0f);
+	/* 7b: Starts a pending paste in other.html, then moves the frame to a third origin. */
 	reads_before = mock.reads;
 	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
 	send_key_no_pump("k", "KeyK", "k", 0U);

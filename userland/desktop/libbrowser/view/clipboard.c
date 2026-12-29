@@ -43,6 +43,9 @@
 /* The presses that are held at most while a paste or a cut waits. */
 #define CLIPBOARD_HELD_MAX	1024U
 
+/* The most concurrent clipboard reads kept for frames of other agents. */
+#define CLIPBOARD_FRAMES_MAX	16U
+
 /* How many questions the person closes without an answer before a page is taken to be blocked. */
 #define CLIPBOARD_DISMISS_MAX	3
 
@@ -56,6 +59,7 @@ static int clipboard_finish(struct view_clipboard *clipboard, struct browser_vie
 static int clipboard_settle(struct view_clipboard *clipboard, const struct page *page, size_t index, int error, const struct bind_clipboard_data *data);
 static void clipboard_settle_answered(struct view_clipboard *clipboard, const struct page *page);
 static void clipboard_remove(struct view_clipboard *clipboard, uint64_t id);
+static void clipboard_frame_remove(struct view_clipboard *clipboard, size_t index);
 static size_t clipboard_read_items(struct browser_clipboard_item *items, int all);
 static void clipboard_read_next(struct view_clipboard *clipboard, struct browser_view *view, const struct browser_callbacks *callbacks);
 static int clipboard_read_answer(struct view_clipboard *clipboard, struct browser_view *view, struct page *page, const struct browser_callbacks *callbacks, size_t index, int error, const struct bind_clipboard_data *data);
@@ -82,6 +86,7 @@ view_clipboard_init(
 	wb_buffer_init(&clipboard->cut_text);
 	wb_vector_init(&clipboard->held, sizeof(struct view_held));
 	wb_vector_init(&clipboard->promises, sizeof(struct view_clipboard_promise));
+	wb_vector_init(&clipboard->frames, sizeof(struct view_clipboard_frame));
 }
 
 /* Ends a view's clipboard, before the page shown goes: what was held is let go. */
@@ -103,6 +108,7 @@ view_clipboard_release(
 	clipboard->page = NULL;
 	wb_buffer_release(&clipboard->cut_text);
 	wb_vector_release(&clipboard->promises);
+	wb_vector_release(&clipboard->frames);
 }
 
 /* Does what a key asks of the clipboard; *handled is 0 for a key that asks nothing of it. */
@@ -366,6 +372,85 @@ view_clipboard_read_state(
 }
 
 /*
+ * Asks the program for the clipboard on behalf of a frame of another agent.
+ *
+ * Tracks the pending request independently of the main page's waiting slot so
+ * the main page's input is not held; the frame's own thread orders its inputs.
+ */
+int
+view_clipboard_frame_read(
+	struct view_clipboard *clipboard,
+	struct browser_view *view,
+	const struct browser_callbacks *callbacks,
+	uint64_t frame,
+	uint64_t serial,
+	int wanted)
+{
+	struct view_clipboard_frame entry;
+	struct browser_clipboard_request request;
+	struct browser_clipboard_item items[BIND_CLIPBOARD_TYPES];
+	size_t count;
+	int all;
+	int error;
+
+	/* Refuses a read while the page shown is being left. */
+	if (clipboard->leaving) {
+		(void)view_clipboard_frame_reply(view, frame, serial, ECANCELED, NULL);
+		return 0;
+	}
+
+	/* Answers immediately when the program provides no clipboard callback. */
+	if (callbacks->clipboard == NULL) {
+		(void)view_clipboard_frame_reply(view, frame, serial, ENOTSUP, NULL);
+		return 0;
+	}
+
+	/* Enforces the upper bound on concurrent frame clipboard reads. */
+	if (clipboard->frames.count >= CLIPBOARD_FRAMES_MAX) {
+		(void)view_clipboard_frame_reply(view, frame, serial, EAGAIN, NULL);
+		return 0;
+	}
+
+	/* Allocates a request id and records the frame read before invoking the callback. */
+	clipboard->last++;
+	memset(&entry, 0, sizeof(entry));
+	entry.id = clipboard->last;
+	entry.frame = frame;
+	entry.serial = serial;
+	entry.due_us = wb_stats_now_us() + CLIPBOARD_WAIT_US;
+	error = wb_vector_push(&clipboard->frames, &entry);
+	if (error != 0) {
+		(void)view_clipboard_frame_reply(view, frame, serial, error, NULL);
+		return error;
+	}
+
+	/* Builds the requested MIME types matching the main page's paste request. */
+	all = 0;
+	if (wanted == PAGE_CLIPBOARD_WANTS_ALL)
+		all = 1;
+	count = clipboard_read_items(items, all);
+	memset(&request, 0, sizeof(request));
+	request.id = entry.id;
+	request.operation = BROWSER_CLIPBOARD_READ;
+	request.items = items;
+	request.item_count = count;
+	request.limit = VIEW_CLIPBOARD_LIMIT;
+
+	/* Submits the read to the program; a synchronous error becomes the answer unless already answered. */
+	error = callbacks->clipboard(callbacks->context, view, &request);
+	if (error == 0)
+		return 0;
+
+	/* Delivers the immediate failure through the normal answer path. */
+	error = view_clipboard_answer(clipboard, view, view_clipboard_page(view), request.id, error, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame read has been answered. */
+	return 0;
+}
+
+/*
  * Holds an input while a paste or a cut waits for the program, with its own
  * copies of the strings; *held is 0 when none does.  ENOBUFS refuses one
  * that comes after too many, and the release that belongs to it is then
@@ -469,8 +554,32 @@ view_clipboard_answer(
 	const struct bind_clipboard_data *data)
 {
 	const struct view_clipboard_promise *promise;
+	const struct view_clipboard_frame *frame_entry;
+	struct view_clipboard_frame answered_frame;
 	const struct browser_callbacks *callbacks;
 	size_t index;
+	int reply_error;
+
+	/* A frame of another agent's read, removed before forwarding the answer. */
+	if (id != 0) {
+		for (index = 0; index < clipboard->frames.count; index++) {
+			frame_entry = wb_vector_at(&clipboard->frames, index);
+			if (frame_entry->id != id)
+				continue;
+			answered_frame = *frame_entry;
+			clipboard_frame_remove(clipboard, index);
+			reply_error = view_clipboard_frame_reply(view,
+								 answered_frame.frame,
+								 answered_frame.serial,
+								 error,
+								 data);
+			if (reply_error == ENOMEM)
+				return ENOMEM;
+
+			/* Succeeded: the answer was forwarded to the frame, or the frame is gone. */
+			return 0;
+		}
+	}
 
 	/* The person's paste or cut. */
 	if (id != 0 && clipboard->waiting == id) {
@@ -506,12 +615,13 @@ view_clipboard_timeout(
 	const struct view_clipboard *clipboard)
 {
 	const struct view_clipboard_promise *promise;
+	const struct view_clipboard_frame *frame_entry;
 	int64_t due_us;
 	int64_t left;
 	size_t index;
 	int waits;
 
-	/* The person's, and the scripts'. */
+	/* The person's, the scripts', and the remote frames'. */
 	waits = 0;
 	due_us = 0;
 	if (clipboard->waiting != 0) {
@@ -524,6 +634,12 @@ view_clipboard_timeout(
 			continue;
 		if (!waits || promise->due_us < due_us)
 			due_us = promise->due_us;
+		waits = 1;
+	}
+	for (index = 0; index < clipboard->frames.count; index++) {
+		frame_entry = wb_vector_at(&clipboard->frames, index);
+		if (!waits || frame_entry->due_us < due_us)
+			due_us = frame_entry->due_us;
 		waits = 1;
 	}
 	if (!waits)
@@ -545,14 +661,30 @@ view_clipboard_expire(
 	const struct browser_callbacks *callbacks)
 {
 	const struct view_clipboard_promise *promise;
+	const struct view_clipboard_frame *frame_entry;
+	struct view_clipboard_frame expired_frame;
 	uint64_t id;
 	int64_t now;
 	size_t index;
 	int cutting;
 	int read;
 
-	/* The scripts' (one that is settled may ask for another, which has its own time). */
+	/* The remote frames' reads whose wait has expired. */
 	now = wb_stats_now_us();
+	index = 0;
+	while (index < clipboard->frames.count) {
+		frame_entry = wb_vector_at(&clipboard->frames, index);
+		if (now >= frame_entry->due_us) {
+			expired_frame = *frame_entry;
+			clipboard_frame_remove(clipboard, index);
+			clipboard_cancel(view, callbacks, expired_frame.id);
+			(void)view_clipboard_frame_reply(view, expired_frame.frame, expired_frame.serial, ETIMEDOUT, NULL);
+		} else {
+			index++;
+		}
+	}
+
+	/* The scripts' (one that is settled may ask for another, which has its own time). */
 	index = 0;
 	while (index < clipboard->promises.count) {
 		promise = wb_vector_at(&clipboard->promises, index);
@@ -613,9 +745,18 @@ view_clipboard_abandon(
 	struct page *page,
 	const struct browser_callbacks *callbacks)
 {
+	const struct view_clipboard_frame *frame_entry;
 	uint64_t id;
 	size_t index;
 	int cutting;
+
+	/* Cancels and drops any remote frames' reads belonging to the page being left. */
+	while (clipboard->frames.count > 0) {
+		frame_entry = wb_vector_at(&clipboard->frames, 0);
+		id = frame_entry->id;
+		clipboard_frame_remove(clipboard, 0);
+		clipboard_cancel(view, callbacks, id);
+	}
 
 	/* The inputs for the page. */
 	for (index = clipboard->held_next; index < clipboard->held.count; index++)
@@ -1072,6 +1213,26 @@ clipboard_remove(
 		wb_vector_pop(&clipboard->promises);
 		return;
 	}
+}
+
+/* Removes a frame read at index from the pending frames list, preserving order. */
+static void
+clipboard_frame_remove(
+	struct view_clipboard *clipboard,
+	size_t index)
+{
+	struct view_clipboard_frame *slot;
+	struct view_clipboard_frame *next;
+	size_t moved;
+
+	/* Shifts later entries down by one slot. */
+	slot = wb_vector_at(&clipboard->frames, index);
+	for (moved = index + 1U; moved < clipboard->frames.count; moved++) {
+		next = wb_vector_at(&clipboard->frames, moved);
+		*slot = *next;
+		slot = next;
+	}
+	wb_vector_pop(&clipboard->frames);
 }
 
 /* Writes the types a read asks for, the one liked most first, or with all 0 the plain text alone, and returns how many. */
