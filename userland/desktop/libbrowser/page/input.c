@@ -784,6 +784,7 @@ page_focus_move(
 	int mark_end;
 	int mark_tree;
 	int mark_wrap;
+	int moved;
 	int remote;
 	int set;
 	int stops_here;
@@ -791,8 +792,13 @@ page_focus_move(
 	int wrap;
 	int error;
 
-	/* The room for the order's elements. */
+	/* Tab goes through the fields of a date input before it leaves it. */
 	*left = 0;
+	error = page_datetime_tab(page, backward, &moved);
+	if (error != 0 || moved)
+		return error;
+
+	/* The room for the order's elements. */
 	stops = calloc(INPUT_FOCUS_MAX, sizeof(*stops));
 	if (stops == NULL)
 		return ENOMEM;
@@ -1015,6 +1021,10 @@ page_focus_move(
 	free(stops);
 	if (error != 0)
 		return error;
+
+	/* Shift+Tab comes into a date input at its last field. */
+	if (backward)
+		page_datetime_enter(page, input_focused(page), 1);
 
 	/* The element reached in view. */
 	input_reveal(page);
@@ -1488,6 +1498,12 @@ page_window_focus(
 		error = page_compose_commit(page, element);
 		if (error != 0)
 			return error;
+
+		/* So does a number being typed into a date input. */
+		element = input_focused(page);
+		error = page_datetime_finish(page, element);
+		if (error != 0)
+			return error;
 	}
 
 	/* The view has the focus, or not, from now on. */
@@ -1663,6 +1679,9 @@ input_focus_dropped(
 
 	/* As when the focus leaves it for nothing. */
 	error = page_compose_commit(page, element);
+	if (error != 0)
+		return error;
+	error = page_datetime_leave(page, element);
 	if (error != 0)
 		return error;
 	error = page_edit_commit(page, element);
@@ -4624,6 +4643,15 @@ input_move_focus(
 	if (old == element && old_document == document)
 		return 0;
 
+	/* So does what was typed into the fields of a date input. */
+	error = page_datetime_leave(page, old);
+	if (error != 0)
+		return error;
+	old = input_focused(page);
+	old_document = input_focus_document(page);
+	if (old == element && old_document == document)
+		return 0;
+
 	/*
 	 * Nothing has the focus while the old element hears that it lost it (a
 	 * listener that asks finds the body, as in Chromium); the generation
@@ -4754,6 +4782,9 @@ input_move_focus(
 	page->focus_generation++;
 	page->focus_coming = NULL;
 	input_focus_states(page);
+
+	/* A date input starts at its first field. */
+	page_datetime_enter(page, element, 0);
 
 	/* A text field reached with Tab has its text selected; a textarea keeps its own selection.  No listener runs here. */
 	if (tabbed) {

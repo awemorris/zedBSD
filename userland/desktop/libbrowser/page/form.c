@@ -1043,6 +1043,13 @@ page_edit_key(
 			return 0;
 	}
 
+	/* A date or time input's fields take their keys. */
+	error = page_datetime_key(page, key, text, modifiers, handled);
+	if (error != 0)
+		return error;
+	if (*handled)
+		return 0;
+
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
@@ -1230,7 +1237,13 @@ page_text_press(
 	int disabled;
 	int found;
 	int changed;
+	int taken;
 	int error;
+
+	/* A date or time input's press chooses a field. */
+	error = page_datetime_press(page, element, pointer, &taken);
+	if (error != 0 || taken)
+		return error;
 
 	/* Only a text control takes it. */
 	holds = form_holds_text(element);

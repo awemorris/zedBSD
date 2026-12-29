@@ -21,6 +21,9 @@
 #include <math.h>
 #include <string.h>
 
+/* The longest value a date or time input keeps. */
+#define SANITIZE_DATETIME_MAX 64U
+
 static void sanitize_lines(struct wb_units *units);
 static int sanitize_round(double number, double *out);
 static int sanitize_range(const struct dom_element *element, struct wb_units *units);
@@ -57,6 +60,12 @@ dom_input_sanitize(
 	case DOM_INPUT_WEEK:
 	case DOM_INPUT_TIME:
 	case DOM_INPUT_DATETIME_LOCAL:
+		/* No date or time is written in more units than this: a longer value is not parsed at all. */
+		if (type != DOM_INPUT_NUMBER && units->length > SANITIZE_DATETIME_MAX) {
+			wb_units_clear(units);
+			return 0;
+		}
+
 		/* A value that is not valid for the type is empty. */
 		error = dom_input_number(type, units->data, units->length, &number);
 		if (error == EINVAL)
