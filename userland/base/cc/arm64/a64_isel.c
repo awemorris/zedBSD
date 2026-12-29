@@ -213,6 +213,7 @@ const struct cg_target_ops a64_cg_target_ops = {
 	a64_finish_frame,
 	a64_emit_body,
 	a64_register_name,
+	NULL,
 	NULL
 };
 

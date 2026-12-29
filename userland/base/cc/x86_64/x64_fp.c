@@ -585,6 +585,8 @@ x64_fp_arith_sse(
 	struct x64_isel *isel,
 	const struct ir_inst *inst)
 {
+	const struct ir_inst *load_inst;
+	struct cg_operand second_op;
 	cg_reg result;
 	cg_reg first;
 	cg_reg second;
@@ -593,8 +595,6 @@ x64_fp_arith_sse(
 	unsigned size;
 
 	result = isel->vreg_map[inst->result];
-	first = x64_fp_xmm_register(isel, &inst->a[0]);
-	second = x64_fp_xmm_register(isel, &inst->a[1]);
 	size = ir_type_size(inst->type);
 
 	/* Picks the instruction of the operation and the width. */
@@ -624,6 +624,27 @@ x64_fp_arith_sse(
 			opcode = X64_DIVSS;
 		break;
 	}
+
+	load_inst = NULL;
+	if (isel->folded_load != NULL)
+		load_inst = isel->folded_load[isel->current_inst_id];
+
+	if (load_inst != NULL) {
+		second_op = x64_load_store_address(isel, load_inst, isel->folded_load_id[isel->current_inst_id], size);
+		if (inst->a[1].kind == IR_OPD_VREG && inst->a[1].u.vreg == load_inst->result)
+			first = x64_fp_xmm_register(isel, &inst->a[0]);
+		else
+			first = x64_fp_xmm_register(isel, &inst->a[1]);
+
+		if (first != result)
+			x64_fp_emit2(isel, X64_MOVAPS, cg_opd_reg(result, 16), cg_opd_reg(first, 16));
+
+		x64_fp_emit2(isel, opcode, cg_opd_reg(result, size), second_op);
+		return;
+	}
+
+	first = x64_fp_xmm_register(isel, &inst->a[0]);
+	second = x64_fp_xmm_register(isel, &inst->a[1]);
 
 	/* The copy of the first operand into the result would destroy a second operand that lives there, so the work is then done in a new register. */
 	target = result;

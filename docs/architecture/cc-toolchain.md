@@ -169,7 +169,11 @@ and fold extending loads into single instructions), `place` (on riscv64, after t
 frame is laid out, a conditional branch to the following block is inverted so
 that the block is reached by falling through), `schedule` (on riscv64, when
 `-mtune=` or `-mcpu=` names a CPU whose issue rules `cc` knows, instructions
-inside a basic block are reordered), `place-order` (after the other
+inside a basic block are reordered), `address` (constant address
+offsets folded into accesses on all targets, and base-plus-scaled-index
+addressing on x86_64), `fold-load` (on x86_64, non-volatile single-use loads
+folded into their consumer instructions, and comparisons against zero lowered
+with `test`), `place-order` (after the other
 passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
 keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the

@@ -1108,6 +1108,12 @@ struct vm_lazy_frame {
  */
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
 
+/*
+ * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
+ * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
+ */
+typedef int (*vm_code_like)(struct vm_realm *realm, vm_value value, vm_value *string);
+
 /* Reads the host's current time for Date, in milliseconds since 1970. */
 typedef double (*vm_host_clock)(struct vm_realm *realm);
 
@@ -1188,6 +1194,8 @@ struct vm_realm {
 	vm_lazy_make lazy_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
+	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */
 	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */

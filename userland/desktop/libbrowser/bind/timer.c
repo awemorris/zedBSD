@@ -1354,9 +1354,11 @@ timer_add(
 	vm_value callback;
 	vm_value arguments;
 	vm_value delay_argument;
+	vm_value code_value;
 	double delay;
 	uint32_t id;
 	int callable;
+	int is_code;
 	int allowed;
 	size_t mark;
 	int status;
@@ -1371,9 +1373,16 @@ timer_add(
 	callback = js_argument(args, count, 0);
 	callable = vm_value_is_callable(callback);
 	if (!callable) {
-		status = vm_to_string(realm, callback, &code);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
+		/* A TrustedScript gives its code as it is; anything else is converted. */
+		code_value = VM_VALUE_UNDEFINED;
+		is_code = bind_trusted_code(realm, callback, &code_value);
+		if (is_code) {
+			code = (struct vm_string *)vm_value_as_cell(code_value);
+		} else {
+			status = vm_to_string(realm, callback, &code);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
+		}
 		callback = vm_value_cell(code);
 
 		/* A policy that does not allow 'unsafe-eval' keeps a string from becoming a timer: its number is given, and nothing is queued. */

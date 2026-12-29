@@ -1,0 +1,1078 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Trusted Types: the values (TrustedHTML, TrustedScript and
+ * TrustedScriptURL), the window's trustedTypes, the table of which element's
+ * attributes and properties take which of them, and the natives of the script
+ * group "trusted-types" (bind/surface-js/trusted-types.js), which holds the
+ * policy factory and the policies.
+ *
+ * A value is a platform object with a cell of its own that keeps its kind and
+ * its string, so the engine can tell a value it made from an object that only
+ * has the interface's prototype, and read its string without running anything
+ * of the page's.
+ */
+
+#include "bind/internal.h"
+#include "bind/surface.h"
+#include "js/builtin.h"
+#include "vm/core.h"
+
+#include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* The longest element, attribute or namespace name the table is asked about, with its end; a longer one matches nothing. */
+#define TRUSTED_NAME_SIZE 64U
+
+/* The namespaces the table tells apart: HTML (and none given), SVG, XLink, none, and any other. */
+enum trusted_namespace {
+	TRUSTED_NAMESPACE_HTML,
+	TRUSTED_NAMESPACE_SVG,
+	TRUSTED_NAMESPACE_XLINK,
+	TRUSTED_NAMESPACE_NONE,
+	TRUSTED_NAMESPACE_OTHER
+};
+
+/*
+ * One attribute or property that takes a trusted value: the element's local
+ * name and namespace, the member's name, whether it is a property, and the
+ * kind of value.  The event handler attributes and the properties of every
+ * element are kept apart, below.
+ */
+struct trusted_sink {
+	const char *element;
+	const char *name;
+	int element_namespace;
+	int property;
+	int kind;
+};
+
+/*
+ * The state of one trusted value: its kind and its string.  It lives as long
+ * as the object that keeps it.
+ */
+struct trusted_value {
+	struct vm_cell cell;
+	int kind;
+	vm_value string;
+};
+
+static int trusted_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_attribute_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_property_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_type_mapping(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_allow_policy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_set_default(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int trusted_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static const char *trusted_kind_name(int kind);
+static int trusted_ascii(vm_value value, char *buffer, size_t size);
+static int trusted_namespace_of(vm_value value, int unset);
+static int trusted_is_handler(const char *name);
+static int trusted_element_mapping(struct vm_realm *realm, const char *element, const vm_value *mapping);
+static int trusted_side_mapping(struct vm_realm *realm, const char *element, int property, const vm_value *side);
+static int trusted_every_mapping(struct vm_realm *realm, const vm_value *mapping);
+static int trusted_put(struct vm_realm *realm, const vm_value *object, const char *name, vm_value value);
+static int trusted_put_name(struct vm_realm *realm, const vm_value *object, const char *name, int kind);
+static int trusted_new_object(struct vm_realm *realm, vm_value *object);
+static void trusted_value_visit(struct vm_visitor *visitor, struct vm_cell *cell);
+
+/* The cell of a trusted value; C code keeps it by its address. */
+static const struct vm_cell_type trusted_value_type = { "trusted-value", trusted_value_visit, NULL, VM_CELL_FIXED };
+
+/* The natives the script's host has besides the common ones.  Constant for the life of the program. */
+const struct bind_group_native bind_trusted_natives[] = {
+	{ "make", 2, trusted_make },
+	{ "text", 2, trusted_text },
+	{ "attributeType", 4, trusted_attribute_type },
+	{ "propertyType", 3, trusted_property_type },
+	{ "typeMapping", 0, trusted_type_mapping },
+	{ "allowPolicy", 2, trusted_allow_policy },
+	{ "setDefault", 1, trusted_set_default },
+	{ NULL, 0, NULL }
+};
+
+/*
+ * The attributes and properties of single elements that take a trusted value,
+ * in the order getTypeMapping lists them: one element after another, its
+ * attributes before its properties.  Constant for the life of the program.
+ */
+static const struct trusted_sink trusted_sinks[] = {
+	{ "embed", "src", TRUSTED_NAMESPACE_HTML, 0, BIND_TRUSTED_SCRIPT_URL },
+	{ "embed", "src", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT_URL },
+	{ "iframe", "srcdoc", TRUSTED_NAMESPACE_HTML, 0, BIND_TRUSTED_HTML },
+	{ "iframe", "srcdoc", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_HTML },
+	{ "object", "codebase", TRUSTED_NAMESPACE_HTML, 0, BIND_TRUSTED_SCRIPT_URL },
+	{ "object", "data", TRUSTED_NAMESPACE_HTML, 0, BIND_TRUSTED_SCRIPT_URL },
+	{ "object", "codeBase", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT_URL },
+	{ "object", "data", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT_URL },
+	{ "script", "src", TRUSTED_NAMESPACE_HTML, 0, BIND_TRUSTED_SCRIPT_URL },
+	{ "script", "href", TRUSTED_NAMESPACE_SVG, 0, BIND_TRUSTED_SCRIPT_URL },
+	{ "script", "innerText", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT },
+	{ "script", "src", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT_URL },
+	{ "script", "text", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT },
+	{ "script", "textContent", TRUSTED_NAMESPACE_HTML, 1, BIND_TRUSTED_SCRIPT },
+	{ "script", "href", TRUSTED_NAMESPACE_SVG, 1, BIND_TRUSTED_SCRIPT_URL }
+};
+
+/* The elements of trusted_sinks, in the order getTypeMapping lists them.  Constant for the life of the program. */
+static const char *const trusted_elements[] = { "embed", "iframe", "object", "script" };
+
+/*
+ * The event handler attributes, which take a TrustedScript on every element,
+ * in the order getTypeMapping lists them.  Constant for the life of the
+ * program.
+ */
+static const char *const trusted_handlers[] = {
+	"onabort", "onabortpayment", "onactivate", "onactive", "onaddsourcebuffer", "onaddstream", "onaddtrack",
+	"onadvertisementreceived", "onafterprint", "onanimationcancel", "onanimationend", "onanimationiteration",
+	"onanimationstart", "onappinstalled", "onaudioend", "onaudioprocess", "onaudiostart", "onautofill", "onauxclick",
+	"onbackgroundfetchabort", "onbackgroundfetchclick", "onbackgroundfetchfail", "onbackgroundfetchsuccess",
+	"onbeforecopy", "onbeforecreatepolicy", "onbeforecut", "onbeforefilter", "onbeforeinput", "onbeforeinstallprompt",
+	"onbeforematch", "onbeforepaste", "onbeforeprint", "onbeforetoggle", "onbeforeunload", "onbeforexrselect",
+	"onbegin", "onbeginevent", "onbitrateinfochange", "onblocked", "onblur", "onboundary", "onbufferedamountlow",
+	"oncancel", "oncanmakepayment", "oncanplay", "oncanplaythrough", "oncapturedmousechange", "oncapturehandlechange",
+	"onchange", "oncharacterboundsupdate", "oncharacteristicvaluechanged", "onchargingchange", "onchargingtimechange",
+	"onchecked", "onclick", "onclipboardchange", "onclose", "onclosing", "oncommand", "oncomplete", "oncompositionend",
+	"oncompositionstart", "oncompositionupdate", "onconfigurationchange", "onconnect", "onconnecting",
+	"onconnectionavailable", "onconnectionstatechange", "oncontentdelete", "oncontentvisibilityautostatechange",
+	"oncontextlost", "oncontextmenu", "oncontextoverflow", "oncontextrestored", "oncontrollerchange", "oncookiechange",
+	"oncopy", "oncuechange", "oncurrententrychange", "oncurrentscreenchange", "oncut", "ondataavailable",
+	"ondatachannel", "ondblclick", "ondequeue", "ondevicechange", "ondevicemotion", "ondeviceorientation",
+	"ondeviceorientationabsolute", "ondischargingtimechange", "ondisconnect", "ondispose", "ondomactivate",
+	"ondomcontentloaded", "ondomfocusin", "ondomfocusout", "ondownloadprogress", "ondrag", "ondragend", "ondragenter",
+	"ondragleave", "ondragover", "ondragstart", "ondrop", "ondurationchange", "onelementgeometryupdate", "onemptied",
+	"onencrypted", "onend", "onended", "onendevent", "onenter", "onenterpictureinpicture", "onerror", "onexit",
+	"onfetch", "onfinish", "onfocus", "onfocusin", "onfocusout", "onformdata", "onframeratechange", "onfreeze",
+	"onfullscreenchange", "onfullscreenerror", "ongamepadconnected", "ongamepaddisconnected",
+	"ongamepadrawinputchanged", "ongatheringstatechange", "ongattserverdisconnected", "ongeometrychange",
+	"ongestureflingstart", "ongesturelongpress", "ongestureshowpress", "ongesturetap", "ongesturetapdown",
+	"ongesturetapunconfirmed", "ongotpointercapture", "onhashchange", "onhdrheadroomchange", "onicecandidate",
+	"onicecandidateerror", "oniceconnectionstatechange", "onicegatheringstatechange", "oninactive", "oninput",
+	"oninputreport", "oninputsourceschange", "oninstall", "oninstallresult", "oninterest", "oninterfacerequest",
+	"oninvalid", "onjobstatechange", "onkeydown", "onkeyframerequest", "onkeypress", "onkeystatuseschange", "onkeyup",
+	"onlanguagechange", "onleavepictureinpicture", "onlevelchange", "onload", "onloadeddata", "onloadedmetadata",
+	"onloadend", "onloading", "onloadingdone", "onloadingerror", "onloadstart", "onlocation", "onloseinterest",
+	"onlostpointercapture", "onmanagedconfigurationchange", "onmark", "onmessage", "onmessageerror", "onmidimessage",
+	"onmousedown", "onmouseenter", "onmouseleave", "onmousemove", "onmouseout", "onmouseover", "onmouseup",
+	"onmousewheel", "onmove", "onmute", "onnavigate", "onnavigateerror", "onnavigatesuccess", "onnegotiationneeded",
+	"onnomatch", "onnotificationclick", "onnotificationclose", "onoffline", "ononline", "onopen", "onopenerchange",
+	"onorientationchange", "onoverscrollcancel", "onoverscrollchanging", "onoverscrollend", "onoverscrollstart",
+	"onpagehide", "onpagereveal", "onpageshow", "onpageswap", "onpaint", "onpaste", "onpause", "onpayerdetailchange",
+	"onpaymentmethodchange", "onpaymentrequest", "onperiodicsync", "onplay", "onplaying", "onpointercancel",
+	"onpointerdown", "onpointerenter", "onpointerleave", "onpointerlockchange", "onpointerlockerror", "onpointermove",
+	"onpointerout", "onpointerover", "onpointerrawupdate", "onpointerup", "onpopoverhide", "onpopovershow",
+	"onpopstate", "onprerenderingchange", "onprioritychange", "onprocessorerror", "onprogress", "onpromptaction",
+	"onpromptdismiss", "onpush", "onpushsubscriptionchange", "onquotaoverflow", "onratechange", "onreading",
+	"onreadingerror", "onreadystatechange", "onredraw", "onreflectionchange", "onrejectionhandled", "onrelease",
+	"onremove", "onremovesourcebuffer", "onremovestream", "onremovetrack", "onrepeat", "onrepeatevent", "onreset",
+	"onresize", "onresourcetimingbufferfull", "onresult", "onresume", "onrtcsenderencodedsource", "onrtctransform",
+	"onsamplebufferfull", "onscreenschange", "onscroll", "onscrollend", "onscrollsnapchange", "onscrollsnapchanging",
+	"onsearch", "onsecuritypolicyviolation", "onseeked", "onseeking", "onselect", "onselectedcandidatepairchange",
+	"onselectend", "onselectionchange", "onselectstart", "onshippingaddresschange", "onshippingoptionchange", "onshow",
+	"onsignalingstatechange", "onsinkchange", "onslotchange", "onsoundend", "onsoundstart", "onsourceclose",
+	"onsourceended", "onsourceopen", "onspeechend", "onspeechstart", "onsqueeze", "onsqueezeend", "onsqueezestart",
+	"onstalled", "onstart", "onstatechange", "onstop", "onstorage", "onstream", "onsubmit", "onsuccess", "onsuspend",
+	"onsync", "onterminate", "ontextformatupdate", "ontextinput", "ontextupdate", "ontimeout", "ontimeupdate",
+	"ontimezonechange", "ontoggle", "ontonechange", "ontoolactivated", "ontoolcancel", "ontoolchange", "ontouchcancel",
+	"ontouchend", "ontouchmove", "ontouchstart", "ontrack", "ontransitioncancel", "ontransitionend", "ontransitionrun",
+	"ontransitionstart", "ontypechange", "onuareplaceend", "onuareplacestart", "onunbounded", "onuncapturederror",
+	"onunhandledrejection", "onunload", "onunmute", "onupdate", "onupdateend", "onupdatefound", "onupdatestart",
+	"onupgradeneeded", "onvalidationstatuschange", "onversionchange", "onvisibilitychange", "onvisibilitymaskchange",
+	"onvoiceschanged", "onvolumechange", "onwaiting", "onwaitingforkey", "onwebglcontextcreationerror",
+	"onwebglcontextlost", "onwebglcontextrestored", "onwebkitanimationend", "onwebkitanimationiteration",
+	"onwebkitanimationstart", "onwebkitbeforetextinserted", "onwebkiteditablecontentchanged",
+	"onwebkitfullscreenchange", "onwebkitfullscreenerror", "onwebkitspeechchange", "onwebkittransitionend",
+	"onwebkitvisibilitychange", "onwheel", "onwritablechange", "onwrite", "onwriteend", "onwritestart",
+	"onzoomlevelchange"
+};
+
+/*
+ * Tells whether a value is a trusted value the binding made, and gives its
+ * kind and its string.  An object that only has the interface's prototype is
+ * not one.  It runs nothing and allocates nothing.
+ */
+int
+bind_trusted_value(
+	vm_value value,
+	int *kind,
+	vm_value *string)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	const struct trusted_value *trusted;
+	int is_object;
+	int is_cell;
+
+	/* A platform object the binding made, with a cell of a trusted value. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	object = vm_object_of(value);
+	if (object->kind != VM_KIND_PLATFORM)
+		return 0;
+	is_cell = vm_value_is_cell(object->internal);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &trusted_value_type)
+		return 0;
+
+	/* Succeeded: the value's kind and string. */
+	trusted = (const struct trusted_value *)cell;
+	*kind = trusted->kind;
+	*string = trusted->string;
+	return 1;
+}
+
+/* The engine's code_like hook: a TrustedScript gives its string, which eval and Function compile in its place. */
+int
+bind_trusted_code(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *string)
+{
+	vm_value held;
+	int kind;
+	int trusted;
+
+	UNUSED_PARAMETER(realm);
+
+	/* Only a TrustedScript stands for code. */
+	held = VM_VALUE_UNDEFINED;
+	trusted = bind_trusted_value(value, &kind, &held);
+	if (!trusted || kind != BIND_TRUSTED_SCRIPT)
+		return 0;
+
+	/* Succeeded: the code. */
+	*string = held;
+	return 1;
+}
+
+/*
+ * The kind of trusted value an attribute (property 0) or a property (property
+ * 1) of an element takes, or 0.  The names are as given: the element's local
+ * name and an attribute's name in lower case, the namespaces as their URLs'
+ * enum (trusted_namespace_of).
+ */
+static int
+trusted_type_of(
+	const char *element,
+	const char *name,
+	int element_namespace,
+	int attribute_namespace,
+	int property)
+{
+	const struct trusted_sink *sink;
+	size_t index;
+	int handler;
+	int differs;
+
+	/* innerHTML and outerHTML take a TrustedHTML on any element. */
+	if (property) {
+		differs = strcmp(name, "innerHTML");
+		if (differs == 0)
+			return BIND_TRUSTED_HTML;
+		differs = strcmp(name, "outerHTML");
+		if (differs == 0)
+			return BIND_TRUSTED_HTML;
+	}
+
+	/* An event handler attribute takes a TrustedScript on any element of HTML or SVG. */
+	if (!property && attribute_namespace == TRUSTED_NAMESPACE_NONE && element_namespace != TRUSTED_NAMESPACE_OTHER) {
+		handler = trusted_is_handler(name);
+		if (handler)
+			return BIND_TRUSTED_SCRIPT;
+	}
+
+	/* The members of single elements. */
+	for (index = 0; index < sizeof(trusted_sinks) / sizeof(trusted_sinks[0]); index++) {
+		sink = &trusted_sinks[index];
+		if (sink->property != property || sink->element_namespace != element_namespace)
+			continue;
+		differs = strcmp(sink->element, element);
+		if (differs != 0)
+			continue;
+		differs = strcmp(sink->name, name);
+		if (differs != 0)
+			continue;
+
+		/* An SVG script's href may be in the XLink namespace; the other attributes are in none. */
+		if (!property && attribute_namespace != TRUSTED_NAMESPACE_NONE) {
+			if (element_namespace != TRUSTED_NAMESPACE_SVG || attribute_namespace != TRUSTED_NAMESPACE_XLINK)
+				continue;
+		}
+		return sink->kind;
+	}
+
+	/* Succeeded: the member takes a plain string. */
+	return 0;
+}
+
+/*
+ * Puts the window's trustedTypes on its global object: an accessor with no
+ * setter, whose getter makes the policy factory the first time.
+ */
+int
+bind_trusted_install(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+	vm_value held;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &held);
+
+	/* The getter. */
+	error = js_builtin_function(realm, "get trustedTypes", 0, trusted_get, NULL, &getter);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	held = vm_value_cell(getter);
+
+	/* The accessor as the window's property. */
+	accessor = vm_accessor_create(realm->heap, held, VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	error = js_builtin_value(realm, realm->global, "trustedTypes", vm_value_cell(accessor),
+	    VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the property is there. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* make(kind, string): a new trusted value of the kind, whose prototype is its interface's of this window. */
+static int
+trusted_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct trusted_value *trusted;
+	struct vm_object *prototype;
+	struct vm_object *object;
+	const char *name;
+	vm_value kind_value;
+	vm_value string;
+	vm_value cell;
+	vm_value made;
+	uint32_t number;
+	int is_string;
+	int kind;
+	int status;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The kind and the string, which the script has made. */
+	kind_value = js_argument(args, count, 0);
+	string = js_argument(args, count, 1);
+	is_string = vm_value_is_string(string);
+	if (!vm_value_is_int32(kind_value) || !is_string)
+		return EINVAL;
+	kind = vm_value_as_int32(kind_value);
+	name = trusted_kind_name(kind);
+	if (name == NULL)
+		return EINVAL;
+
+	/* The interface's prototype; a window that has let its table go has none. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_objects == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+	error = bind_surface_number(name, &number);
+	if (error != 0)
+		return EINVAL;
+	prototype = NULL;
+	error = bind_surface_prototype(window, number, &prototype);
+	if (error != 0)
+		return error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &string);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &cell);
+
+	/* The object. */
+	object = vm_object_create(realm->heap, prototype);
+	if (object == NULL)
+		return ENOMEM;
+	made = vm_value_cell(object);
+
+	/* The cell with the kind and the string, which the object keeps. */
+	trusted = vm_heap_alloc(realm->heap, &trusted_value_type, sizeof(*trusted));
+	if (trusted == NULL)
+		return ENOMEM;
+	trusted->kind = kind;
+	trusted->string = string;
+	cell = vm_value_cell(trusted);
+	vm_heap_barrier_value(realm->heap, &trusted->cell, string);
+	object = vm_object_of(made);
+	object->kind = VM_KIND_PLATFORM;
+	vm_write(realm->heap, object, &object->internal, cell);
+
+	/* Succeeded: the value. */
+	*result = made;
+	return 0;
+}
+
+/* text(value, kind): the string of a trusted value of the kind, or undefined. */
+static int
+trusted_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	vm_value kind_value;
+	vm_value string;
+	int kind;
+	int trusted;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The value and the kind asked for. */
+	value = js_argument(args, count, 0);
+	kind_value = js_argument(args, count, 1);
+	if (!vm_value_is_int32(kind_value))
+		return EINVAL;
+	string = VM_VALUE_UNDEFINED;
+	trusted = bind_trusted_value(value, &kind, &string);
+
+	/* Succeeded: the string, or undefined for anything else. */
+	*result = VM_VALUE_UNDEFINED;
+	if (trusted && kind == vm_value_as_int32(kind_value))
+		*result = string;
+	return 0;
+}
+
+/* attributeType(element, attribute, elementNs, attrNs): the name of the kind the attribute takes, or null. */
+static int
+trusted_attribute_type(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char element[TRUSTED_NAME_SIZE];
+	char attribute[TRUSTED_NAME_SIZE];
+	const char *name;
+	int element_namespace;
+	int attribute_namespace;
+	int element_read;
+	int attribute_read;
+	int kind;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The names, in lower case as the script gives them. */
+	element_read = trusted_ascii(js_argument(args, count, 0), element, sizeof(element));
+	attribute_read = trusted_ascii(js_argument(args, count, 1), attribute, sizeof(attribute));
+	element_namespace = trusted_namespace_of(js_argument(args, count, 2), TRUSTED_NAMESPACE_HTML);
+	attribute_namespace = trusted_namespace_of(js_argument(args, count, 3), TRUSTED_NAMESPACE_NONE);
+
+	/* The table's answer. */
+	*result = VM_VALUE_NULL;
+	if (!element_read || !attribute_read)
+		return 0;
+	kind = trusted_type_of(element, attribute, element_namespace, attribute_namespace, 0);
+	name = trusted_kind_name(kind);
+	if (name == NULL)
+		return 0;
+	error = js_builtin_string(realm, name, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name of the kind. */
+	return 0;
+}
+
+/* propertyType(element, property, elementNs): the name of the kind the property takes, or null. */
+static int
+trusted_property_type(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	char element[TRUSTED_NAME_SIZE];
+	char property[TRUSTED_NAME_SIZE];
+	const char *name;
+	int element_namespace;
+	int element_read;
+	int property_read;
+	int kind;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The names: the element's in lower case, the property's as it is. */
+	element_read = trusted_ascii(js_argument(args, count, 0), element, sizeof(element));
+	property_read = trusted_ascii(js_argument(args, count, 1), property, sizeof(property));
+	element_namespace = trusted_namespace_of(js_argument(args, count, 2), TRUSTED_NAMESPACE_HTML);
+
+	/* The table's answer. */
+	*result = VM_VALUE_NULL;
+	if (!element_read || !property_read)
+		return 0;
+	kind = trusted_type_of(element, property, element_namespace, TRUSTED_NAMESPACE_NONE, 1);
+	name = trusted_kind_name(kind);
+	if (name == NULL)
+		return 0;
+	error = js_builtin_string(realm, name, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name of the kind. */
+	return 0;
+}
+
+/* typeMapping(): a new object of the elements' attributes and properties that take a trusted value. */
+static int
+trusted_type_mapping(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value mapping;
+	size_t index;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The object, one property per element. */
+	vm_pin_local(realm->heap, &mapping);
+	error = trusted_new_object(realm, &mapping);
+	if (error != 0)
+		return error;
+	for (index = 0; index < sizeof(trusted_elements) / sizeof(trusted_elements[0]); index++) {
+		error = trusted_element_mapping(realm, trusted_elements[index], &mapping);
+		if (error != 0)
+			return error;
+	}
+
+	/* The members every element has. */
+	error = trusted_every_mapping(realm, &mapping);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the mapping. */
+	*result = mapping;
+	return 0;
+}
+
+/*
+ * allowPolicy(name, duplicate): asks the document's Content-Security-Policies
+ * whether a policy of the name may be made (duplicate: one of the name was
+ * made before); a violation is reported.
+ */
+static int
+trusted_allow_policy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_units units;
+	vm_value name;
+	vm_value duplicate;
+	int allowed;
+	int is_string;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The name and whether it was made before. */
+	name = js_argument(args, count, 0);
+	duplicate = js_argument(args, count, 1);
+	is_string = vm_value_is_string(name);
+	if (!is_string)
+		return EINVAL;
+
+	/* A window that is gone allows nothing to be told and refuses nothing. */
+	*result = vm_value_boolean(1);
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+
+	/* The name's characters, which the report quotes. */
+	wb_units_init(&units);
+	error = vm_string_append_units((const struct vm_string *)vm_value_as_cell(name), &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* The policies' verdict. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_TRUSTED_POLICY;
+	request.text = units.data;
+	request.text_length = units.length;
+	request.duplicate = vm_to_boolean(duplicate);
+	allowed = 1;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: whether the policy may be made. */
+	*result = vm_value_boolean(allowed);
+	return 0;
+}
+
+/*
+ * setDefault(function): keeps the window's default policy, as a function of
+ * (kind, input, sink) that gives undefined when the policy has no callback of
+ * the kind, null when the callback gave nothing, and else the string.
+ */
+static int
+trusted_set_default(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value function;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The function the script made. */
+	function = js_argument(args, count, 0);
+	callable = vm_value_is_callable(function);
+	if (!callable)
+		return EINVAL;
+
+	/* The window keeps it (its trace marks it). */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	window->trusted_default = vm_value_as_cell(function);
+
+	/* Succeeded: kept. */
+	return 0;
+}
+
+/* window.trustedTypes: the factory the script group makes once for the window. */
+static int
+trusted_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value held;
+	vm_value function;
+	vm_key key;
+	uint32_t number;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window that has let its table go has none. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return 0;
+	error = bind_surface_number("TrustedTypePolicyFactory", &number);
+	if (error != 0)
+		return EINVAL;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &held);
+	vm_pin_local(realm->heap, &function);
+
+	/* The group, and the function of it that gives the factory. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return error;
+	held = vm_value_cell(group);
+	key = vm_key_from_ascii(realm->heap, "__factory");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_property_get(realm, &held, key, &function);
+	if (error != 0)
+		return error;
+	error = vm_call(realm, function, VM_VALUE_UNDEFINED, NULL, 0, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the factory. */
+	return 0;
+}
+
+/* The interface name of a kind of trusted value, or NULL for no kind. */
+static const char *
+trusted_kind_name(
+	int kind)
+{
+	/* The three interfaces. */
+	switch (kind) {
+	case BIND_TRUSTED_HTML:
+		return "TrustedHTML";
+	case BIND_TRUSTED_SCRIPT:
+		return "TrustedScript";
+	case BIND_TRUSTED_SCRIPT_URL:
+		return "TrustedScriptURL";
+	default:
+		return NULL;
+	}
+}
+
+/* Reads a string of ASCII characters that fits the buffer; 0 for anything else. */
+static int
+trusted_ascii(
+	vm_value value,
+	char *buffer,
+	size_t size)
+{
+	const struct vm_string *string;
+	size_t index;
+	uint16_t unit;
+	int is_string;
+
+	/* A string that fits with its end. */
+	is_string = vm_value_is_string(value);
+	if (!is_string)
+		return 0;
+	string = (const struct vm_string *)vm_value_as_cell(value);
+	if (string->length >= size)
+		return 0;
+
+	/* Each character, which must be ASCII and not the end. */
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit == 0U || unit > 0x7fU)
+			return 0;
+		buffer[index] = (char)unit;
+	}
+	buffer[string->length] = '\0';
+
+	/* Succeeded: the text. */
+	return 1;
+}
+
+/* The namespace a URL names; unset is what an empty string, null or undefined stands for. */
+static int
+trusted_namespace_of(
+	vm_value value,
+	int unset)
+{
+	char url[TRUSTED_NAME_SIZE];
+	int read;
+	int differs;
+
+	/* Nothing given. */
+	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
+		return unset;
+	read = trusted_ascii(value, url, sizeof(url));
+	if (!read)
+		return TRUSTED_NAMESPACE_OTHER;
+	if (url[0] == '\0')
+		return unset;
+
+	/* The namespaces the table tells apart. */
+	differs = strcmp(url, "http://www.w3.org/1999/xhtml");
+	if (differs == 0)
+		return TRUSTED_NAMESPACE_HTML;
+	differs = strcmp(url, "http://www.w3.org/2000/svg");
+	if (differs == 0)
+		return TRUSTED_NAMESPACE_SVG;
+	differs = strcmp(url, "http://www.w3.org/1999/xlink");
+	if (differs == 0)
+		return TRUSTED_NAMESPACE_XLINK;
+
+	/* Succeeded: another one. */
+	return TRUSTED_NAMESPACE_OTHER;
+}
+
+/* Whether a name is an event handler attribute's. */
+static int
+trusted_is_handler(
+	const char *name)
+{
+	size_t index;
+	int differs;
+
+	/* Every handler begins with "on", which the others do not need the search for. */
+	if (name[0] != 'o' || name[1] != 'n')
+		return 0;
+	for (index = 0; index < sizeof(trusted_handlers) / sizeof(trusted_handlers[0]); index++) {
+		differs = strcmp(trusted_handlers[index], name);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Succeeded: not a handler. */
+	return 0;
+}
+
+/* Puts an element's entry of the type mapping: its attributes and its properties. */
+static int
+trusted_element_mapping(
+	struct vm_realm *realm,
+	const char *element,
+	const vm_value *mapping)
+{
+	vm_value entry;
+	vm_value side;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &entry);
+	vm_pin_local(realm->heap, &side);
+
+	/* The element's object. */
+	error = trusted_new_object(realm, &entry);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, mapping, element, entry);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Its attributes. */
+	error = trusted_new_object(realm, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, &entry, "attributes", side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_side_mapping(realm, element, 0, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Its properties. */
+	error = trusted_new_object(realm, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, &entry, "properties", side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_side_mapping(realm, element, 1, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the element is in the mapping. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Puts the names of one element's attributes (property 0) or properties (1) with their kinds. */
+static int
+trusted_side_mapping(
+	struct vm_realm *realm,
+	const char *element,
+	int property,
+	const vm_value *side)
+{
+	const struct trusted_sink *sink;
+	size_t index;
+	int differs;
+	int error;
+
+	/* The table's rows of the element and the side. */
+	for (index = 0; index < sizeof(trusted_sinks) / sizeof(trusted_sinks[0]); index++) {
+		sink = &trusted_sinks[index];
+		if (sink->property != property)
+			continue;
+		differs = strcmp(sink->element, element);
+		if (differs != 0)
+			continue;
+		error = trusted_put_name(realm, side, sink->name, sink->kind);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the side is filled. */
+	return 0;
+}
+
+/* Puts the entry "*" of the type mapping: the event handler attributes and innerHTML and outerHTML. */
+static int
+trusted_every_mapping(
+	struct vm_realm *realm,
+	const vm_value *mapping)
+{
+	vm_value entry;
+	vm_value side;
+	size_t index;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &entry);
+	vm_pin_local(realm->heap, &side);
+
+	/* The entry's object. */
+	error = trusted_new_object(realm, &entry);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, mapping, "*", entry);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* The event handler attributes. */
+	error = trusted_new_object(realm, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, &entry, "attributes", side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	for (index = 0; index < sizeof(trusted_handlers) / sizeof(trusted_handlers[0]); index++) {
+		error = trusted_put_name(realm, &side, trusted_handlers[index], BIND_TRUSTED_SCRIPT);
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+	}
+
+	/* The two properties. */
+	error = trusted_new_object(realm, &side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, &entry, "properties", side);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put_name(realm, &side, "innerHTML", BIND_TRUSTED_HTML);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put_name(realm, &side, "outerHTML", BIND_TRUSTED_HTML);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the entry is in the mapping. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Puts an ordinary property on an object held in a slot. */
+static int
+trusted_put(
+	struct vm_realm *realm,
+	const vm_value *object,
+	const char *name,
+	vm_value value)
+{
+	vm_value held;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	held = value;
+	vm_pin_argument(realm->heap, &held);
+
+	/* The property, as a literal makes it. */
+	error = js_builtin_value(realm, vm_object_of(*object), name, held, VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the object has the property. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Puts a member's name with its kind's interface name. */
+static int
+trusted_put_name(
+	struct vm_realm *realm,
+	const vm_value *object,
+	const char *name,
+	int kind)
+{
+	vm_value text;
+	const char *kind_name;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+
+	/* The kind's name as a string. */
+	kind_name = trusted_kind_name(kind);
+	if (kind_name == NULL)
+		return vm_pin_return(realm->heap, mark, EINVAL);
+	error = js_builtin_string(realm, kind_name, &text);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = trusted_put(realm, object, name, text);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the name is there. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Makes an empty ordinary object into a slot. */
+static int
+trusted_new_object(
+	struct vm_realm *realm,
+	vm_value *object)
+{
+	struct vm_object *made;
+
+	/* An object of this realm. */
+	made = vm_object_create(realm->heap, realm->object_prototype);
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the object. */
+	*object = vm_value_cell(made);
+	return 0;
+}
+
+/* Marks the string a trusted value keeps. */
+static void
+trusted_value_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct trusted_value *trusted;
+
+	/* The one value of the cell. */
+	trusted = (struct trusted_value *)cell;
+	vm_visit_value(visitor, &trusted->string);
+}

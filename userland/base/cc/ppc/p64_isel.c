@@ -284,6 +284,7 @@ const struct cg_target_ops p64_cg_target_ops = {
 	p64_finish_frame,
 	ppc_emit_body,
 	ppc_register_name,
+	NULL,
 	NULL
 };
 

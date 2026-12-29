@@ -1551,7 +1551,9 @@ enum bind_csp_kind {
 	BIND_CSP_FRAME,
 	BIND_CSP_BASE,
 	BIND_CSP_FORM,
-	BIND_CSP_JAVASCRIPT_URL
+	BIND_CSP_JAVASCRIPT_URL,
+	/* The making of a Trusted Types policy: the text is its name. */
+	BIND_CSP_TRUSTED_POLICY
 };
 
 /*
@@ -1581,6 +1583,8 @@ struct bind_csp_request {
 	/* When has_nonce is nonzero, use nonce (NULL for empty) instead of reading element's live nonce. */
 	int has_nonce;
 	const char *nonce;
+	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
+	int duplicate;
 };
 
 struct net_url;
