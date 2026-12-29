@@ -420,7 +420,7 @@ test_search_round_trip(void)
 	CHECK(descriptor >= 0);
 	(void)write(descriptor,
 		    "address 192.0.2.176\nnetmask 255.255.255.0\nserver 192.0.2.3\nlease 3600\ndns 192.0.2.2\n",
-		    82U);
+		    84U);
 	(void)close(descriptor);
 	memset(&back, 0, sizeof(back));
 	obtained = 0;
