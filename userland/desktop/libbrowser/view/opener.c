@@ -15,7 +15,9 @@
  * parcels are queued in FIFO order as a linked list so that dropping a queue
  * detaches the chain under the lock in constant time and releases payloads
  * after unlocking.  At most one navigation parcel is remembered per row, with
- * each newer navigation replacing the earlier one.
+ * each newer navigation replacing the earlier one.  A published document whose
+ * policy parts its window from the others gives the row a new number and a
+ * new group.
  *
  * Every wake callback ring(context) runs while the registry lock is held so
  * that once opener_leave removes a row and unlocks, no later ring can ever
@@ -54,16 +56,33 @@ struct opener_post_node {
 };
 
 /*
+ * What the registry keeps of one document to judge the next one by: its
+ * policy and its origin.  An empty origin is one of the document's own, equal
+ * to no other; a zeroed record is a document with no policy and such an origin.
+ */
+struct opener_document {
+	enum opener_policy policy;
+	char origin[OPENER_ORIGIN_MAX];
+};
+
+/*
  * One top-level window tracked by the registry.
  *
- * number and group are monotonic non-zero identifiers.  creator is fixed to
- * the opening window's number (0 for an independent window), opener is the
- * currently visible opener number (clearable), and made marks a script-opened
- * window permanently.  ring and context are NULL while state is RESERVED.
+ * number and group are monotonic non-zero identifiers, replaced together when
+ * a document parts the window from the others.  creator is the opening
+ * window's number (0 for an independent window, and after parting), opener is
+ * the currently visible opener number (clearable), and made marks a
+ * script-opened window permanently.  ring and context are NULL while state is RESERVED.
  * held suppresses delivery until the published document is shown.  post_head,
  * post_tail, post_count, and post_bytes hold the FIFO queue of post parcels;
  * has_nav and nav hold at most one pending navigation parcel, whose bytes are
  * not counted in post_bytes.
+ *
+ * shown is the document the window shows (for a reservation, the one the
+ * asking window showed), and coming the published one that is not shown yet,
+ * present while has_coming is set.  settled becomes 1 once a document other
+ * than about:blank has been shown; while it is 0 the arriving document is the
+ * window's first.
  */
 struct opener_window {
 	uint64_t number;
@@ -81,14 +100,18 @@ struct opener_window {
 	size_t post_bytes;
 	int has_nav;
 	struct opener_parcel nav;
+	struct opener_document shown;
+	struct opener_document coming;
+	int has_coming;
+	int settled;
 };
 
 /*
  * The window registry owned by one browser instance.
  *
  * lock protects windows, next_number, next_group, and total_bytes.
- * next_number and next_group start at 1 and only increase on successful
- * row insertion.  total_bytes is the sum, across all rows, of post_bytes and
+ * next_number and next_group start at 1 and only increase, on successful
+ * row insertion and when a window is parted.  total_bytes is the sum, across all rows, of post_bytes and
  * of the bytes of the remembered navigation.
  */
 struct view_openers {
@@ -111,6 +134,10 @@ static int opener_post_fits(const struct view_openers *openers, const struct ope
 static void opener_parcel_free(const struct opener_parcel *parcel);
 static void opener_posts_free(struct opener_post_node *head);
 static void opener_ring_if_ready(const struct opener_window *window);
+static void opener_document_set(struct opener_document *document, const struct opener_arrival *arrival);
+static int opener_origin_same(const struct opener_document *a, const struct opener_document *b);
+static int opener_severs(const struct opener_window *window, const struct opener_document *coming, int redirected, int hop_policy);
+static int opener_sever(struct view_openers *openers, struct opener_window *window, struct opener_parcel *trash);
 
 /*
  * Creates an empty window registry for an instance.
@@ -358,6 +385,9 @@ opener_reserve(
 		made.made = 1;
 		made.state = OPENER_RESERVED;
 		made.held = 1;
+
+		/* The new window's first document is judged by what the asking one shows. */
+		made.shown = asking->shown;
 		error = wb_vector_push(&openers->windows, &made);
 		if (error == 0) {
 			/* Advances the monotonic window number only after insertion succeeds. */
@@ -424,7 +454,11 @@ opener_drop(
  *
  * Moves OPENING to LIVE (preserving CLOSING), sets held so delivery waits
  * until the document is shown, discards queued post parcels meant for the
- * earlier document, and keeps any pending navigation parcel.
+ * earlier document, and keeps any pending navigation parcel.  When the
+ * policies of the earlier and the arriving document part the window from the
+ * others, the row also gets a new number and group and the pending navigation
+ * is discarded.  An about:blank arriving before any other document was shown
+ * is not judged.
  */
 void
 opener_publish(
@@ -432,17 +466,26 @@ opener_publish(
 	void *context,
 	const struct opener_arrival *arrival)
 {
+	/* The arrival of a document that nothing is told about: no policy, an origin of its own. */
+	static const struct opener_arrival plain;
 	struct opener_window *window;
 	struct opener_post_node *trash_posts;
-
-	UNUSED_PARAMETER(arrival);
+	struct opener_parcel trash_nav;
+	int has_trash_nav;
+	int parts;
 
 	/* Ignores a missing registry or context. */
 	if (openers == NULL || context == NULL)
 		return;
 
-	/* Transitions state, enables hold, and detaches queued posts under lock. */
+	/* A document that is not told about counts as the plain one. */
+	if (arrival == NULL)
+		arrival = &plain;
+
+	/* Transitions state, enables hold, detaches queued posts, and judges the document under lock. */
 	trash_posts = NULL;
+	has_trash_nav = 0;
+	memset(&trash_nav, 0, sizeof(trash_nav));
 	wb_mutex_lock(&openers->lock);
 
 	window = opener_row_of(openers, context);
@@ -453,9 +496,23 @@ opener_publish(
 		/* Holds queued items until the published document becomes shown. */
 		window->held = 1;
 		trash_posts = opener_detach_posts(openers, window);
+
+		/* The about:blank a window starts with is not judged; any other document may part the window. */
+		window->has_coming = 0;
+		if (!arrival->blank || window->settled) {
+			opener_document_set(&window->coming, arrival);
+			window->has_coming = 1;
+			parts = opener_severs(window, &window->coming, arrival->redirected, arrival->hop_policy);
+			if (parts)
+				has_trash_nav = opener_sever(openers, window, &trash_nav);
+		}
 	}
 
 	wb_mutex_unlock(&openers->lock);
+
+	/* Releases a navigation discarded by parting outside the registry lock. */
+	if (has_trash_nav)
+		opener_parcel_free(&trash_nav);
 
 	/* Releases discarded post payloads outside the registry lock. */
 	opener_posts_free(trash_posts);
@@ -484,6 +541,14 @@ opener_shown(
 	if (window != NULL) {
 		/* Delivery may proceed for the shown document now. */
 		window->held = 0;
+
+		/* The shown document is the one the next is judged by. */
+		if (window->has_coming) {
+			window->shown = window->coming;
+			window->settled = 1;
+			window->has_coming = 0;
+		}
+
 		opener_ring_if_ready(window);
 	}
 
@@ -518,6 +583,9 @@ opener_lost(
 	window = opener_row_of(openers, context);
 	if (window != NULL) {
 		trash_posts = opener_detach_posts(openers, window);
+
+		/* The lost document is never judged by; the earlier one still is. */
+		window->has_coming = 0;
 		if (page_left) {
 			/* The previous page remains visible, so delivery resumes for it. */
 			window->held = 0;
@@ -1084,4 +1152,136 @@ opener_ring_if_ready(
 	/* Wakes the view if either a navigation or a post is waiting. */
 	if (window->has_nav || window->post_head != NULL)
 		window->ring(window->context);
+}
+
+/* Keeps a document's policy and origin; an origin that is not kept whole is left empty (registry lock held). */
+static void
+opener_document_set(
+	struct opener_document *document,
+	const struct opener_arrival *arrival)
+{
+	size_t length;
+
+	/* Takes the policy, and starts from an origin of the document's own. */
+	document->policy = arrival->policy;
+	document->origin[0] = '\0';
+	if (arrival->origin == NULL)
+		return;
+
+	/* An origin too long to keep is not cut short: a cut one could equal another. */
+	length = strlen(arrival->origin);
+	if (length >= OPENER_ORIGIN_MAX)
+		return;
+
+	/* Copies the whole origin with its end. */
+	memcpy(document->origin, arrival->origin, length + 1U);
+}
+
+/* Reports whether two documents are of one origin; an empty origin equals none (registry lock held). */
+static int
+opener_origin_same(
+	const struct opener_document *a,
+	const struct opener_document *b)
+{
+	int differ;
+
+	/* A document whose origin is its own matches nothing, not even another such one. */
+	if (a->origin[0] == '\0')
+		return 0;
+	if (b->origin[0] == '\0')
+		return 0;
+
+	/* Compares the two texts. */
+	differ = strcmp(a->origin, b->origin);
+	if (differ != 0)
+		return 0;
+
+	/* Succeeded: the origins are equal. */
+	return 1;
+}
+
+/*
+ * Reports whether the arriving document parts the window from the others
+ * (registry lock held).  The cases are tried in order and the first that
+ * applies answers; a window that has not settled is receiving its first
+ * document.
+ */
+static int
+opener_severs(
+	const struct opener_window *window,
+	const struct opener_document *coming,
+	int redirected,
+	int hop_policy)
+{
+	enum opener_policy earlier;
+	int same_origin;
+
+	earlier = window->shown.policy;
+
+	/* A response on the way that had a policy parts. */
+	if (hop_policy)
+		return 1;
+
+	/* A first document that allows popups without an opener parts. */
+	if (!window->settled && coming->policy == OPENER_POLICY_NOOPENER_ALLOW_POPUPS)
+		return 1;
+
+	/* A redirected first document parts when the earlier policy is same-origin or it brings a policy. */
+	if (!window->settled && redirected &&
+	    (earlier == OPENER_POLICY_SAME_ORIGIN || coming->policy != OPENER_POLICY_NONE))
+		return 1;
+
+	/* A first document without a policy stays with an opener that allows popups. */
+	if (!window->settled && coming->policy == OPENER_POLICY_NONE &&
+	    (earlier == OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS || earlier == OPENER_POLICY_NOOPENER_ALLOW_POPUPS))
+		return 0;
+
+	/* A later redirected document parts when there was a policy before it. */
+	if (window->settled && redirected && earlier != OPENER_POLICY_NONE)
+		return 1;
+
+	/* Documents without a policy stay together. */
+	if (earlier == OPENER_POLICY_NONE && coming->policy == OPENER_POLICY_NONE)
+		return 0;
+
+	/* The same policy from the same origin stays together. */
+	same_origin = opener_origin_same(&window->shown, coming);
+	if (earlier == coming->policy && same_origin)
+		return 0;
+
+	/* Succeeded: every other pair parts. */
+	return 1;
+}
+
+/*
+ * Parts a window from the others (registry lock held): gives it a number and a
+ * group never used, with no creator and no opener, and takes its remembered
+ * navigation out.  Returns 1 with that navigation in trash, 0 when there was
+ * none.
+ */
+static int
+opener_sever(
+	struct view_openers *openers,
+	struct opener_window *window,
+	struct opener_parcel *trash)
+{
+	int has_trash;
+
+	/* The old number now names no window, so nothing sent to it arrives. */
+	window->number = openers->next_number;
+	openers->next_number++;
+
+	/* The new group is this window's alone. */
+	window->group = openers->next_group;
+	openers->next_group++;
+
+	/* No window opened it from here on, and it is no longer one of another's pending windows. */
+	window->creator = 0U;
+	window->opener = 0U;
+
+	/* The navigation remembered from the former group goes with it. */
+	has_trash = opener_detach_nav(openers, window, trash);
+
+	/* Succeeded: says whether the caller has a parcel to release. */
+	return has_trash;
 }
