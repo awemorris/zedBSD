@@ -90,7 +90,7 @@ call(
 static unsigned secure_execution;
 static const char *zed_ref_tz_value;
 
-static char *
+char *
 zed_ref_getenv(const char *name)
 {
 	if (strcmp(name, "TZ") == 0)

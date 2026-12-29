@@ -1453,7 +1453,7 @@ ce_parse_uint(
 	value = 0;
 	while (*text >= '0' && *text <= '9') {
 		digit = *text - '0';
-		if (value > (max_value - digit) / 10)
+		if (digit > max_value || value > (max_value - digit) / 10)
 			return NULL;
 		value = value * 10 + digit;
 		text++;
@@ -2391,7 +2391,7 @@ ce_parse_signed_int(
 		if (text[pos] < '0' || text[pos] > '9')
 			return 0;
 		digit = text[pos] - '0';
-		if (mag > (max_abs - digit) / 10)
+		if (digit > max_abs || mag > (max_abs - digit) / 10)
 			return 0;
 		mag = mag * 10 + digit;
 		pos++;

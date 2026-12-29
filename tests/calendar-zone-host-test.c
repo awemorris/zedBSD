@@ -982,6 +982,29 @@ test_component_roundtrip(
 		      "ce_zone_component returns ENOENT for unnamed zone");
 		ce_zone_free(anon);
 	}
+
+	/* Verifies long TZID folding (> 75 octets) and custom-zone component export. */
+	anon_obs.from = 3600;
+	anon_obs.to = 7200;
+	anon_obs.start.year = 2026;
+	anon_obs.start.month = 6;
+	anon_obs.start.day = 1;
+	err = ce_zone_new("/example.org/very-long-calendar-provider-identifier/2026-edition/Europe/CustomZoneName",
+			  &anon_obs, 1U, &anon);
+	check(err == 0 && anon != NULL, "long-TZID custom zone created");
+	if (anon != NULL) {
+		err = ce_zone_component(anon, make_utc(2025, 1, 1, 0, 0, 0), &text, &length);
+		check(err == 0 && text != NULL, "long-TZID component generated");
+		if (err == 0 && text != NULL) {
+			err = parse_vtimezone_text(text, length, &vtz);
+			check(err == 1 &&
+			      strcmp(vtz.tzid, "/example.org/very-long-calendar-provider-identifier/2026-edition/Europe/CustomZoneName") == 0,
+			      "long-TZID folded at <= 75 bytes and unfolded cleanly");
+			parsed_vtz_free(&vtz);
+			free(text);
+		}
+		ce_zone_free(anon);
+	}
 }
 
 /* Test 4: checks ce_zone_new pre-1970 state, Outlook 1601 shape, and rule forms. */
@@ -996,6 +1019,8 @@ test_zone_new_cases(
 	struct ce_observance post_std;
 	struct ce_observance post_dst;
 	struct ce_observance special[2];
+	struct ce_observance rdate_obs[2];
+	struct ce_time rdate_pre;
 	struct ce_zone *z;
 	int east;
 	int err;
@@ -1171,6 +1196,37 @@ test_zone_new_cases(
 		check(east == 0, "UNTIL stops DST in 2023");
 		ce_zone_free(z);
 	}
+
+	/* Case 4e: pre-1970 RDATE overrides earlier DTSTART for 1970 initial offset. */
+	memset(&rdate_pre, 0, sizeof(rdate_pre));
+	rdate_pre.year = 1965;
+	rdate_pre.month = 5;
+	rdate_pre.day = 1;
+
+	memset(rdate_obs, 0, sizeof(rdate_obs));
+	rdate_obs[0].daylight = 0;
+	rdate_obs[0].from = 0;
+	rdate_obs[0].to = 3600;
+	rdate_obs[0].start.year = 1960;
+	rdate_obs[0].start.month = 1;
+	rdate_obs[0].start.day = 1;
+
+	rdate_obs[1].daylight = 1;
+	rdate_obs[1].from = 3600;
+	rdate_obs[1].to = 7200;
+	rdate_obs[1].start.year = 1955;
+	rdate_obs[1].start.month = 1;
+	rdate_obs[1].start.day = 1;
+	rdate_obs[1].dates = &rdate_pre;
+	rdate_obs[1].date_count = 1U;
+
+	err = ce_zone_new("Test/PreRdate", rdate_obs, 2U, &z);
+	check(err == 0 && z != NULL, "pre-1970 RDATE zone created");
+	if (z != NULL) {
+		ce_zone_clock(z, make_utc(1970, 1, 1, 0, 0, 0), NULL, &east);
+		check(east == 7200, "1965 RDATE overrides 1960 DTSTART for 1970 initial offset");
+		ce_zone_free(z);
+	}
 }
 
 /* Test 5: checks Windows time zone mappings across all 63 built-in names and CLDR rows. */
@@ -1326,6 +1382,8 @@ test_invalid_and_fuzz(
 		z = NULL;
 		err = ce_zone_new("Test/Bad", &obs, 1U, &z);
 		check(err == EINVAL && z == NULL, bad_rules[i][0] ? bad_rules[i] : "empty rule");
+		if (z != NULL)
+			ce_zone_free(z);
 	}
 	obs.rule = NULL;
 
@@ -1521,9 +1579,11 @@ main(
 	       test_checks, test_failures, test_host_diffs);
 	if (test_failures != 0) {
 		printf("calendar-zone: FAIL (%d)\n", test_failures);
+		(void)fflush(stdout);
 		return 1;
 	}
 
 	printf("calendar-zone: PASS\n");
+	(void)fflush(stdout);
 	return 0;
 }
