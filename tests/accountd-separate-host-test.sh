@@ -39,7 +39,7 @@ else
 	OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 	# The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 	# shellcheck disable=SC2086
-	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o" ||
+	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o" ||
 		{ echo "accountd-separate: FAIL (build)"; exit 1; }
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH \
