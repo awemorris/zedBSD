@@ -2434,9 +2434,9 @@ again:
 }
 
 /*
- * Finds the object whose own index operations may serve an access: an object
- * with native operations and a non-negative int32 key, with the index, or
- * NULL for anything else.  The base's register gets the object in use before
+ * Finds the object whose own index operations may serve an access with an
+ * int32 key: an object with native operations and a non-negative key, with the
+ * index, or NULL for anything else.  The base's register gets the object in use before
  * its operations are looked at.
  */
 static struct vm_object *
@@ -2449,14 +2449,10 @@ interpreter_hooked(
 	struct vm_object *object;
 	struct vm_cell *cell;
 	int32_t number;
-	int integer;
 	int is_cell;
 	int stale;
 
-	/* A non-negative int32 key on an ordinary object's cell. */
-	integer = vm_value_is_int32(key);
-	if (!integer)
-		return NULL;
+	/* A non-negative key on an ordinary object's cell. */
 	number = vm_value_as_int32(key);
 	if (number < 0)
 		return NULL;
@@ -3018,6 +3014,7 @@ interpreter_property_body(
 	vm_key key;
 	int strict;
 	int is_object;
+	int is_index;
 	int status;
 
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
@@ -3046,9 +3043,12 @@ interpreter_property_body(
 		}
 
 		/* An element an object reads by its own index operation (a typed array) needs no key. */
-		status = interpreter_get_index(realm->heap, &registers[words[2]], registers[words[3]], &registers[words[1]]);
-		if (status != INTERPRETER_SLOW)
-			return status;
+		is_index = vm_value_is_int32(registers[words[3]]);
+		if (is_index) {
+			status = interpreter_get_index(realm->heap, &registers[words[2]], registers[words[3]], &registers[words[1]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
+		}
 
 		/* The key, converted, then the read. */
 		status = interpreter_key(run, registers[words[3]], &key);
@@ -3064,9 +3064,12 @@ interpreter_property_body(
 		}
 
 		/* An element an object writes by its own index operation needs no key. */
-		status = interpreter_put_index(realm->heap, &registers[words[1]], registers[words[2]], registers[words[3]]);
-		if (status != INTERPRETER_SLOW)
-			return status;
+		is_index = vm_value_is_int32(registers[words[2]]);
+		if (is_index) {
+			status = interpreter_put_index(realm->heap, &registers[words[1]], registers[words[2]], registers[words[3]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
+		}
 
 		/* The key, converted, then the write. */
 		status = interpreter_key(run, registers[words[2]], &key);
