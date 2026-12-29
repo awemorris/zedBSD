@@ -3057,6 +3057,8 @@ static const char prelude_source_10[] =
 	"  native.workerHooks({\n"
 	"    scope: function (id) {\n"
 	"      workerScopePort = portAdopt(id);\n"
+	"      // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.\n"
+	"      windowValue('fonts', g.document.fonts);\n"
 	"      stateOf(workerScopePort).sink = {\n"
 	"        message: function (data, ports) { workerMessage(g, data, ports); },\n"
 	"        failed: function () { workerMessageError(g); },\n"
@@ -3284,12 +3286,12 @@ static const char prelude_source_10[] =
 	"\n"
 	"    // Whether this window is a frame's (an iframe element of its own agent's, or one a frame of another agent shows it in: its\n"
 	"    // history comes with the frame once it is attached, adoptRemote), and whether it is one of another agent.\n"
-	"    var framed = native.frameElement() !== null, remoteFrame = false;\n"
+	"    var framed = native.frameElement() !== null, remoteFrame = false;\n";
+static const char prelude_source_11[] =
 	"    // The session history entries of this document, oldest first, and the current one.\n"
 	"    var entries = [];\n"
 	"    var current = 0;\n"
-	"    var classicState = null;\n";
-static const char prelude_source_11[] =
+	"    var classicState = null;\n"
 	"    // The document an entry belongs to: the entries of the documents that came before this one in its frame are carried over to it.\n"
 	"    var docId = uuid();\n"
 	"    var session = null;\n"
@@ -3569,12 +3571,12 @@ static const char prelude_source_11[] =
 	"\n"
 	"    // Scrolling: an entry keeps where the page was scrolled when it was left, and a fragment navigation scrolls to its target.\n"
 	"    // One left where its fragment had put it goes back to the fragment, wherever that is by then.\n"
-	"    function saveScroll(entry) {\n"
+	"    function saveScroll(entry) {\n";
+static const char prelude_source_12[] =
 	"      var f = frag(entry.url), target = f ? document.querySelector(':target') : null, box, name;\n"
 	"      entry.scroll = [SCROLL_X(g), SCROLL_Y(g)];\n"
 	"      entry.atTarget = false;\n"
-	"      if (!target) return;\n";
-static const char prelude_source_12[] =
+	"      if (!target) return;\n"
 	"      // The target may still be an earlier entry's: pushState changes the fragment alone.\n"
 	"      try { name = decodeURIComponent(f); } catch (e) { name = f; }\n"
 	"      if (target.id !== name && target.getAttribute('name') !== name) return;\n"
@@ -3839,11 +3841,11 @@ static const char prelude_source_12[] =
 	"    // navigation API state, classic history state (pushState), sameDocument, hashChange, the source element and\n"
 	"    // commit(), which carries out a navigation of this document that no listener intercepted.\n"
 	"    function fireNavigate(o) {\n"
-	"      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;\n"
+	"      var t, controller, event, n, dispatched, intercepted, from, promises, i, listed;\n";
+static const char prelude_source_13[] =
 	"      // A document with an opaque origin has no navigate events: a navigation is only carried out.\n"
 	"      if (native.isOpaque()) {\n"
-	"        upcomingTracker = null;\n";
-static const char prelude_source_13[] =
+	"        upcomingTracker = null;\n"
 	"        if (o.sameDocument) { if (o.commit) o.commit(); } else leaveForDocument(o);\n"
 	"        return;\n"
 	"      }\n"
@@ -4137,10 +4139,10 @@ static const char prelude_source_13[] =
 	"\n"
 	"    // A frame's initial about:blank document is replaced by the document that loads in it, which keeps the window (the\n"
 	"    // Navigation's listeners and handlers stay): the ones set on the initial document wait on the frame element.\n"
-	"    function keepForReuse() {\n"
-	"      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;\n"
-	"      if (!frame || !initialBlank()) return;\n";
+	"    function keepForReuse() {\n";
 static const char prelude_source_14[] =
+	"      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;\n"
+	"      if (!frame || !initialBlank()) return;\n"
 	"      if (all) for (type in all) handlers[type] = { f: all[type].f };\n"
 	"      native.keepListeners({ added: navigation._added || [], handlers: handlers });\n"
 	"    }\n"
@@ -4390,13 +4392,13 @@ static const char prelude_source_14[] =
 	"    // At most LENGTH_MAX entries are handed, the current one (or the one nearest it) among them; states false leaves\n"
 	"    // their states out.\n"
 	"    // An entry is [url, key, id, classic state, navigation state, manual, noRef, rewritten, scroll, atTarget].\n"
-	"    function giveHistory(states, side) {\n"
+	"    function giveHistory(states, side) {\n";
+static const char prelude_source_15[] =
 	"      var from = 0, to = entries.length, list = [], i, e;\n"
 	"      if (framed) return null;\n"
 	"      if (side < 0) to = current;\n"
 	"      else if (side > 0) from = current + 1;\n"
-	"      e = entries[current];\n";
-static const char prelude_source_15[] =
+	"      e = entries[current];\n"
 	"      if (!side && entries.length === 1 && e.classic === null && e.navState === null && e.scrollMode === 'auto') return null;\n"
 	"      if (from >= to) return null;\n"
 	"      if (side < 0 && to - from > LENGTH_MAX) from = to - LENGTH_MAX;\n"
@@ -4690,9 +4692,9 @@ static const char prelude_source_15[] =
 	"      return false;\n"
 	"    }\n"
 	"    // A new top-level window for a name no window this one may navigate has (and for _blank): the user's activation is what lets a page open\n"
-	"    // one, and the program is asked with what the request carries (the link's or form's rel and referrer policy, a POST's body); what the\n"
-	"    // window's own state gives (its document, origin, sandbox) is told by the engine.  Where the program opens no windows, it is the\n";
+	"    // one, and the program is asked with what the request carries (the link's or form's rel and referrer policy, a POST's body); what the\n";
 static const char prelude_source_16[] =
+	"    // window's own state gives (its document, origin, sandbox) is told by the engine.  Where the program opens no windows, it is the\n"
 	"    // top-level window that is navigated in its place, as that window's own navigation would be; that window is returned for the caller to\n"
 	"    // navigate.  Returns true when the program was asked, false when nothing is opened.\n"
 	"    var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;\n"
@@ -4932,10 +4934,10 @@ static const char prelude_source_16[] =
 	"      state.iteration = 0;\n"
 	"      if (stands(state) || state.ask || state.off || !state.started || state.ended || !(state.duration > 0))\n"
 	"        return;\n"
-	"      at = elapsed(state);\n"
-	"      next = iteration(state, at);\n"
-	"      if (next <= state.iter) next = state.iter + 1;\n";
+	"      at = elapsed(state);\n";
 static const char prelude_source_17[] =
+	"      next = iteration(state, at);\n"
+	"      if (next <= state.iter) next = state.iter + 1;\n"
 	"      if (state.iterations >= 0 && next >= state.iterations)\n"
 	"        return;\n"
 	"      at = state.delay + state.duration * next - at;\n"
@@ -5238,9 +5240,9 @@ static const char prelude_source_17[] =
 	"    }\n"
 	"    // Drops the timers of one a script controls, until its step; the run, and a start with no delay, still come.\n"
 	"    function halt(state) {\n"
-	"      CLEAR_TIMEOUT(state.end);\n"
-	"      state.end = 0;\n";
+	"      CLEAR_TIMEOUT(state.end);\n";
 static const char prelude_source_18[] =
+	"      state.end = 0;\n"
 	"      if (state.delay > 0 && state.start !== -1) { CLEAR_TIMEOUT(state.start); state.start = 0; }\n"
 	"      state.due = state.held >= 0 ? Infinity : state.origin + state.delay + state.duration;\n"
 	"    }\n"
@@ -5503,9 +5505,9 @@ static const char prelude_source_18[] =
 	"          throw viewBlocked();\n"
 	"        }\n"
 	"        // Each trap asks for the window first; a proxy of another agent's window is copied at once, as later reads may run script.\n"
-	"        proxy = new SAFE_PROXY(OBJECT_CREATE(null), {\n"
-	"          __proto__: null,\n";
+	"        proxy = new SAFE_PROXY(OBJECT_CREATE(null), {\n";
 static const char prelude_source_19[] =
+	"          __proto__: null,\n"
 	"          get: function (t, k) {\n"
 	"            var w = current(), r = far;\n"
 	"            if (r !== null) return (k === 'window' || k === 'self' || k === 'frames') ? me : REFLECT_GET(r, k);\n"

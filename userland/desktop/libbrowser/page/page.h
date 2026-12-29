@@ -2167,6 +2167,7 @@ size_t page_fonts_mark_changed(struct page *page, const struct layout_tree *tree
 void page_fonts_changed_consume(struct page *page, size_t count);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
+void page_fonts_check(struct page *page);
 void page_fonts_release_held(struct page *page);
 void page_fonts_periods(struct page *page);
 int page_fonts_next_period(const struct page *page, double *due);

@@ -22,6 +22,7 @@
  */
 
 #include "bind/internal.h"
+#include "image/image.h"
 #include "js/builtin.h"
 #include "net/net.h"
 #include "base/os-system.h"
@@ -622,6 +623,8 @@ session_tape_bytes(
 	for (index = 0; index < tape->items.count; index++) {
 		item = wb_vector_at(&tape->items, index);
 		bytes += sizeof(*item) + item->length * sizeof(uint16_t);
+		if (item->bitmap != NULL)
+			bytes += (size_t)item->bitmap->width * (size_t)item->bitmap->height * sizeof(uint32_t);
 	}
 
 	/* The size of the copy. */

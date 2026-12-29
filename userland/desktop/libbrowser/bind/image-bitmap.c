@@ -211,6 +211,29 @@ bind_image_bitmap_clone(
 }
 
 /*
+ * Holds an ImageBitmap's picture once more, for a message that another heap
+ * reads.  Returns 0, or ENOMEM.
+ */
+int
+bind_image_bitmap_picture(
+	struct vm_realm *realm,
+	const struct bind_image_bitmap *image,
+	struct img_bitmap *copy)
+{
+	struct bind_window *window;
+	int status;
+
+	/* The same pixels, held once more where they can be. */
+	window = bind_window_of(realm);
+	status = image_bitmap_share(window->host.canvas_reclaim, &image->bitmap, copy);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the picture. */
+	return 0;
+}
+
+/*
  * Lets go of an ImageBitmap's picture (close, or a transfer); it has no size
  * afterwards.  A second time does nothing.
  */
