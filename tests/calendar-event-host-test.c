@@ -716,12 +716,308 @@ test_until(void)
 	CHECK(list.count == 9 && strcmp(list.turns[8].name, "20260914T090000") == 0);
 }
 
+/* How many turns the spread series has: the Tuesdays of January 2027. */
+#define TEST_SPREAD_MAX 4
+
+/*
+ * Makes a series of four Tuesdays that a service spread into turns, or only
+ * the turns whose bit is set in wanted.
+ */
+static struct ce_group *
+test_spread(
+	unsigned wanted)
+{
+	static const char *const names[TEST_SPREAD_MAX] = {
+		"20270105T100000", "20270112T100000", "20270119T100000", "20270126T100000"
+	};
+	static const char text[] =
+		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:spread\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20270105T100000\r\nDTEND;TZID=Asia/Tokyo:20270105T110000\r\n"
+		"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\r\nSUMMARY:Standup\r\nDESCRIPTION:Agenda\r\n"
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	struct ce_ics *ics;
+	struct ce_group **groups;
+	struct ce_group *group;
+	struct ce_event *turn;
+	size_t i;
+	int all_day;
+
+	ics = test_ics(text);
+	groups = test_groups(ics, 1);
+	group = NULL;
+	CHECK(ce_group_copy(groups[0], &group) == 0);
+	ce_groups_free(groups, 1);
+	ce_ics_free(ics);
+	if (group == NULL)
+		exit(1);
+	group->turns = calloc(TEST_SPREAD_MAX, sizeof(*group->turns));
+	if (group->turns == NULL)
+		exit(1);
+	for (i = 0; i < TEST_SPREAD_MAX; i++) {
+		if ((wanted & (1U << i)) == 0)
+			continue;
+		turn = ce_event_new();
+		if (turn == NULL)
+			exit(1);
+		memcpy(turn->original, names[i], strlen(names[i]) + 1);
+		turn->start = group->master->start;
+		turn->end = group->master->end;
+		CHECK(ce_name_read(names[i], &turn->start.clock, &all_day) == 0);
+		turn->end.clock = turn->start.clock;
+		ce_clock_add(&turn->end.clock, 0, 3600);
+		turn->start.instant = CE_NO_INSTANT;
+		turn->end.instant = CE_NO_INSTANT;
+		CHECK(ce_event_text(&turn->title, "Standup") == 0);
+		group->turns[group->turn_count++] = turn;
+	}
+	return group;
+}
+
+/* Makes an edit of some fields, starting from the values of the master. */
+static void
+test_spread_edit(
+	const struct ce_group *group,
+	unsigned fields,
+	const char *title,
+	struct ce_edit *edit,
+	struct ce_event **values)
+{
+	struct ce_event *event;
+
+	event = NULL;
+	CHECK(ce_event_copy(group->master, &event) == 0);
+	if (event == NULL)
+		exit(1);
+	if (title != NULL)
+		CHECK(ce_event_text(&event->title, title) == 0);
+	memset(edit, 0, sizeof(*edit));
+	edit->event = event;
+	edit->fields = fields;
+	*values = event;
+}
+
+/* Changes a title in a spread series; the new groups are the caller's. */
+static int
+test_spread_change(
+	const struct ce_group *group,
+	unsigned reach,
+	const char *name,
+	const char *title,
+	struct ce_group **kept,
+	struct ce_group **made)
+{
+	struct ce_event *values;
+	struct ce_edit edit;
+	int error;
+
+	*kept = NULL;
+	*made = NULL;
+	test_spread_edit(group, CE_F_TITLE, title, &edit, &values);
+	error = ce_group_change(group, reach, name, &edit, "new", kept, made);
+	ce_event_free(values);
+	return error;
+}
+
+/* Moves the times of all turns, by seconds at the start and at the end. */
+static int
+test_spread_move(
+	const struct ce_group *group,
+	int64_t start,
+	int64_t end,
+	struct ce_group **kept)
+{
+	struct ce_group *made;
+	struct ce_event *values;
+	struct ce_edit edit;
+	int error;
+
+	*kept = NULL;
+	made = NULL;
+	test_spread_edit(group, CE_F_WHEN, NULL, &edit, &values);
+	ce_clock_add(&values->start.clock, 0, start);
+	ce_clock_add(&values->end.clock, 0, end);
+	error = ce_group_change(group, CE_REACH_ALL, NULL, &edit, NULL, kept, &made);
+	ce_event_free(values);
+	ce_group_free(made);
+	return error;
+}
+
+/*
+ * Checks the days of January a listing gives, written as "05 12", and the
+ * title of each; other_day alone has other_title.
+ */
+static void
+test_spread_list(
+	const struct ce_group *group,
+	const char *days,
+	const char *title,
+	const char *other_day,
+	const char *other_title)
+{
+	static struct test_list list;
+	char name[CE_NAME_ROOM];
+	const char *wanted;
+	size_t count;
+	size_t i;
+
+	CHECK(group != NULL);
+	if (group == NULL)
+		return;
+	list.count = 0;
+	test_list_of(group, &list);
+	count = (strlen(days) + 1) / 3;
+	CHECK(list.count == count);
+	if (list.count != count)
+		return;
+	for (i = 0; i < count; i++) {
+		snprintf(name, sizeof(name), "202701%.2sT100000", days + i * 3);
+		CHECK(strcmp(list.turns[i].name, name) == 0);
+		wanted = title;
+		if (other_day != NULL && strncmp(days + i * 3, other_day, 2) == 0)
+			wanted = other_title;
+		CHECK(strcmp(list.turns[i].title, wanted) == 0);
+	}
+}
+
+/* A series a service spread: changes and removals at the three reaches. */
+static void
+test_turns(void)
+{
+	static struct test_list list;
+	struct ce_group *group;
+	struct ce_group *kept;
+	struct ce_group *made;
+	struct ce_group *again;
+	struct ce_event *values;
+	struct ce_edit edit;
+	size_t i;
+
+	current_case = "turns one";
+	group = test_spread(15);
+	CHECK(test_spread_change(group, CE_REACH_ONE, "20270112T100000", "Once", &kept, &made) == 0);
+	CHECK(kept != NULL && made == NULL);
+	if (kept != NULL) {
+		CHECK(kept->turn_count == 3 && kept->change_count == 1);
+		CHECK(kept->change_count == 1 && kept->changes[0]->notes != NULL && strcmp(kept->changes[0]->notes, "Agenda") == 0);
+		test_spread_list(kept, "05 12 19 26", "Standup", "12", "Once");
+	}
+	ce_group_free(kept);
+	ce_group_free(made);
+
+	current_case = "turns unknown name";
+	CHECK(test_spread_change(group, CE_REACH_ONE, "20270113T100000", "Once", &kept, &made) == ENOENT);
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270113T100000", &kept) == ENOENT);
+	ce_group_free(group);
+	group = test_spread(13);
+	CHECK(test_spread_change(group, CE_REACH_ONE, "20270112T100000", "Once", &kept, &made) == ENOENT);
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270112T100000", &kept) == ENOENT);
+	ce_group_free(group);
+
+	current_case = "turns remove one";
+	group = test_spread(15);
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270112T100000", &kept) == 0);
+	CHECK(kept != NULL);
+	if (kept != NULL) {
+		CHECK(kept->turn_count == 3 && kept->gone_count == 1);
+		test_spread_list(kept, "05 19 26", "Standup", NULL, NULL);
+		CHECK(ce_group_remove(kept, CE_REACH_ONE, "20270112T100000", &again) == ENOENT);
+	}
+	ce_group_free(kept);
+	ce_group_free(group);
+
+	/* The last turn goes: the turns the rule gives but nobody saw stay away. */
+	group = test_spread(1);
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270105T100000", &kept) == 0);
+	CHECK(kept != NULL && kept->turn_count == 0);
+	test_spread_list(kept, "", "Standup", NULL, NULL);
+	ce_group_free(kept);
+	ce_group_free(group);
+
+	current_case = "turns all";
+	group = test_spread(15);
+	CHECK(test_spread_change(group, CE_REACH_ALL, "20270112T100000", "Sync", &kept, &made) == 0);
+	CHECK(kept != NULL && kept->turn_count == 4);
+	test_spread_list(kept, "05 12 19 26", "Sync", NULL, NULL);
+	ce_group_free(kept);
+	test_spread_edit(group, CE_F_ALARMS, NULL, &edit, &values);
+	values->alarms[0] = 5;
+	values->alarm_count = 1;
+	values->marks &= ~(CE_ALARM_UNWRITTEN | CE_ALARM_NONE);
+	CHECK(ce_group_change(group, CE_REACH_ALL, NULL, &edit, NULL, &kept, &made) == 0);
+	ce_event_free(values);
+	CHECK(kept != NULL && kept->turn_count == 4);
+	if (kept != NULL) {
+		list.count = 0;
+		test_list_of(kept, &list);
+		CHECK(list.count == 4);
+		for (i = 0; i < list.count; i++)
+			CHECK(list.turns[i].alarms == 1);
+	}
+	ce_group_free(kept);
+
+	current_case = "turns all time";
+	CHECK(test_spread_move(group, 3600, 3600, &kept) == 0);
+	CHECK(kept != NULL && kept->turn_count == 0);
+	if (kept != NULL) {
+		list.count = 0;
+		test_list_of(kept, &list);
+		CHECK(list.count == 4);
+		CHECK(list.count == 4 && strcmp(list.turns[0].name, "20270105T110000") == 0);
+		CHECK(list.count == 4 && strcmp(list.turns[3].name, "20270126T110000") == 0);
+	}
+	ce_group_free(kept);
+	CHECK(test_spread_move(group, 0, 1800, &kept) == 0);
+	CHECK(kept != NULL && kept->turn_count == 0);
+	test_spread_list(kept, "05 12 19 26", "Standup", NULL, NULL);
+	ce_group_free(kept);
+
+	current_case = "turns later";
+	CHECK(test_spread_change(group, CE_REACH_LATER, "20270119T100000", "Part", &kept, &made) == 0);
+	CHECK(kept != NULL && made != NULL);
+	if (kept != NULL && made != NULL) {
+		CHECK(kept->turn_count == 2);
+		test_spread_list(kept, "05 12", "Standup", NULL, NULL);
+		CHECK(made->turn_count == 0 && made->rule_count == 1 && made->rules[0].count == 2);
+		test_spread_list(made, "19 26", "Part", NULL, NULL);
+	}
+	ce_group_free(kept);
+	ce_group_free(made);
+	CHECK(ce_group_remove(group, CE_REACH_LATER, "20270119T100000", &kept) == 0);
+	CHECK(kept != NULL && kept->turn_count == 2);
+	test_spread_list(kept, "05 12", "Standup", NULL, NULL);
+	ce_group_free(kept);
+
+	/* A spread series whose rule could not be read. */
+	current_case = "turns without a rule";
+	free(group->rule_text[0]);
+	group->rule_text[0] = NULL;
+	group->rule_count = 0;
+	CHECK(ce_group_remove(group, CE_REACH_ONE, "20270112T100000", &kept) == 0);
+	CHECK(kept != NULL);
+	test_spread_list(kept, "05 19 26", "Standup", NULL, NULL);
+	ce_group_free(kept);
+	CHECK(test_spread_change(group, CE_REACH_ONE, "20270112T100000", "Once", &kept, &made) == 0);
+	test_spread_list(kept, "05 12 19 26", "Standup", "12", "Once");
+	ce_group_free(kept);
+	CHECK(test_spread_change(group, CE_REACH_ALL, NULL, "Sync", &kept, &made) == 0);
+	test_spread_list(kept, "05 12 19 26", "Sync", NULL, NULL);
+	ce_group_free(kept);
+	CHECK(test_spread_move(group, 3600, 3600, &kept) == ENOTSUP);
+	CHECK(test_spread_change(group, CE_REACH_LATER, "20270119T100000", "Part", &kept, &made) == ENOTSUP);
+	CHECK(test_spread_change(group, CE_REACH_LATER, "20270105T100000", "Part", &kept, &made) == ENOTSUP);
+	CHECK(ce_group_remove(group, CE_REACH_LATER, "20270119T100000", &kept) == ENOTSUP);
+	CHECK(ce_group_remove(group, CE_REACH_ALL, NULL, &kept) == 0);
+	CHECK(kept == NULL);
+	ce_group_free(group);
+}
+
 int
 main(void)
 {
 	test_reading();
 	test_new();
 	test_until();
+	test_turns();
 	test_table();
 	printf("table: %u rows\n", rows);
 
