@@ -486,6 +486,9 @@ ir_opt_run(
 			ir_opt_simplify_cfg(symbol->func);
 		}
 
+		/* Folds constant address additions into loads, stores, and chained adds before block placement. */
+		(void)ir_fold_offsets(module, symbol->func);
+
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 			avoid_float_registers(module, symbol->func);
 
