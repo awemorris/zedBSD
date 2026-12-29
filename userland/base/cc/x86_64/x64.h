@@ -230,6 +230,11 @@ void x64_finish_frame(struct cg_func *func);
 void x64_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
 
 /*
+ * Appends a lea instruction that computes memory's effective address into reg.
+ */
+void x64_address_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
+
+/*
  * Instruction selection (x64_isel.c)
  */
 

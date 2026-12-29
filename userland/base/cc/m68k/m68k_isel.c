@@ -221,6 +221,7 @@ const struct cg_target_ops m68k_cg_target_ops = {
 	m68k_finish_frame,
 	m68k_emit_body,
 	m68k_register_name,
+	NULL,
 	NULL
 };
 
