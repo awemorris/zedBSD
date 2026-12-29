@@ -2059,6 +2059,9 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
+
+/* Moves down the floats and the inline blocks inside an inline box, with the lines of the block they are placed from (block.c). */
+void layout_shift_inline_content(struct layout_box *box, layout_unit shift);
 struct layout_box *layout_rendered_legend(const struct layout_box *box);
 layout_unit layout_legend_shift(const struct layout_box *box);
 

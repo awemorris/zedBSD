@@ -2478,9 +2478,11 @@ table_shift(
 			continue;
 		}
 
-		/* A box in the flow, a float or an inline block. */
-		if (!cell->children_inline || child->floating != CSS_FLOAT_NONE || child->atomic)
+		/* A box in the flow, a float or an inline block; an inline box is moved with the lines, but not the ones inside it. */
+		if (!cell->children_inline || child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign)
 			child->y += offset;
+		else if (child->kind == LAYOUT_INLINE)
+			layout_shift_inline_content(child, offset);
 	}
 }
 
