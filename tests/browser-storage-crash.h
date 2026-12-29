@@ -9,7 +9,8 @@
  * A reusable in-memory storage backend for host tests of storage/queue.c and
  * higher storage layers.  It simulates slow writes, gated execution, single
  * and burst failures, probabilistic failure rates, and abrupt power loss
- * after N mutations, while keeping the resulting store inspectable after the
+ * after N mutations, also with only a part of the changes that no directory
+ * flush covered, while keeping the resulting store inspectable after the
  * queue closes.
  */
 
@@ -77,9 +78,31 @@ void wb_crash_store_fail_reads(struct wb_crash_store *store, int error_code);
 
 /*
  * Simulates power loss at the stop_call-th mutation attempt (0-based):
- * that mutation and every later mutation leave the stored records unchanged.
+ * that mutation and every later mutation leave the stored records unchanged,
+ * unless wb_crash_store_cut_any keeps a part of the unflushed ones.
  */
 void wb_crash_store_stop_at(struct wb_crash_store *store, size_t stop_call);
+
+/*
+ * From now on the store behaves as a disk whose directories are not all
+ * flushed.  A successful write to a space whose bit (1 << space) is in
+ * flushed_spaces makes that write and every earlier change of the space
+ * durable, as the files backend does for space 4; every other write, remove
+ * and clear stays unflushed.  At the power cut, at the stop_at point (where
+ * the change in flight counts as unflushed) or at wb_crash_store_cut_now, the
+ * store keeps only a part of the unflushed changes, chosen by seed, each
+ * write or removal whole or not at all, and ignores every later one.
+ */
+void wb_crash_store_cut_any(struct wb_crash_store *store, unsigned flushed_spaces, uint64_t seed);
+
+/* Cuts the power now, unless it was already cut at the stop point. */
+void wb_crash_store_cut_now(struct wb_crash_store *store);
+
+/*
+ * Reports the number of changes unflushed at the cut in *unflushed, and in
+ * *kept which of the first 64 of them were kept (bit i for the i-th).
+ */
+void wb_crash_store_cut_result(struct wb_crash_store *store, size_t *unflushed, uint64_t *kept);
 
 /* Reports whether the store has reached its configured stop point (1) or not (0). */
 int wb_crash_store_stopped(struct wb_crash_store *store);
