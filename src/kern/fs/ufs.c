@@ -1856,7 +1856,7 @@ static int j3_reclaim_reserve(struct ufs_mount_state *ms, struct inode *inode);
 static void j3_reclaim_unreserve(struct inode *inode);
 static int j3_reclaim_shortage(struct ufs_j3 *j3, uint64_t start);
 static int j3_reclaim_backpressure(struct ufs_mount_state *ms);
-static void j3_reclaim_wait_empty(struct ufs_mount_state *ms);
+static int j3_reclaim_wait_empty(struct ufs_mount_state *ms);
 static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
 static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms);
@@ -1945,6 +1945,7 @@ static int j3_file_fill(struct ufs_mount_state *ms, struct inode *inode, uint64_
 static int j3_allocate(struct ufs_mount_state *ms, struct inode *root, uint64_t sectors);
 static int j3_make(struct mount *mountp, struct ufs_mount_state *ms, struct inode *root, uint64_t sectors);
 static int j3_open(struct mount *mountp, struct ufs_mount_state *ms, struct inode *root, int *permanent);
+static int j3_record_applied(struct mount *mountp, struct ufs_mount_state *ms, uint64_t *sequence);
 static int j3_close(struct mount *mountp, struct ufs_mount_state *ms, int commit);
 static int j3_hidden(const struct inode *directory, const struct componentname *component);
 static int ufs_probe(struct disk *disk);
@@ -32303,7 +32304,7 @@ j3_open(
 	j3->gate = 1;
 	error = buf_flusher_hook(j3_hook, ms, 1);
 	if (error != 0) {
-		(void)j3_close(mountp, ms, 1);
+		(void)j3_close(mountp, ms, 0);
 		return error;
 	}
 	j3->hooked = 1;
@@ -33045,24 +33046,43 @@ j3_reclaim_backpressure(
 	return 0;
 }
 
-/* Waits, with no lock of the volume held, until the worker has reclaimed every queued inode. */
-static void
+/*
+ * Waits, with no lock of the volume held, until the worker has reclaimed
+ * every queued inode.  ENOMEM when the worker has been short of memory for
+ * J3_RECLAIM_SHORT_MS of the wait, or for a thread on its way out.
+ */
+static int
 j3_reclaim_wait_empty(
 	struct ufs_mount_state *ms)
 {
 	struct ufs_j3 *j3;
+	uint64_t start;
+	int error;
 
 	j3 = &ms->j3;
 	mutex_lock(&j3->lock);
+	start = clock_ticks();
+	error = 0;
 
 	/* Waits for the queue to empty and the worker to rest, or for the volume to stop. */
 	while (j3->worker != NULL &&
 	       !j3->reclaim_stop &&
 	       (j3->reclaim_count != 0 || j3->reclaim_running) &&
-	       j3_writable(ms))
+	       j3_writable(ms)) {
+		error = j3_reclaim_shortage(j3, start);
+		if (error != 0)
+			break;
 		j3_gate_sleep(j3, &j3->reclaim_idle, 0);
+	}
 
 	mutex_unlock(&j3->lock);
+
+	/* Reports why the queue did not empty. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -33264,15 +33284,67 @@ j3_discard(
 }
 
 /*
+ * Writes every committed home and records every commit as applied, with the
+ * journal still in service, for an unmount; *sequence is the running
+ * transaction's, which holds nothing yet.  EBUSY when something is pending.
+ * A header that could not be written or made durable, but for want of
+ * memory, stops the volume: the one on disk may be behind the commits.
+ */
+static int
+j3_record_applied(
+	struct mount *mountp,
+	struct ufs_mount_state *ms,
+	uint64_t *sequence)
+{
+	struct ufs_j3 *j3;
+	int pending;
+	int error;
+
+	/* Waits out a commit under way, and notes where the journal stands. */
+	j3 = &ms->j3;
+	mutex_lock(&j3->lock);
+	j3_commit_wait(j3);
+	pending = j3_commit_pending(j3);
+	*sequence = j3->sequence;
+	mutex_unlock(&j3->lock);
+	if (pending)
+		return EBUSY;
+
+	/* Writes the committed homes. */
+	error = j3_durable(mountp);
+	if (error != 0)
+		return error;
+	if (j3->extents == NULL)
+		return 0;
+
+	/* Records every commit as applied, durably. */
+	j3->applied = *sequence - 1U;
+	error = j3_write_header(mountp, j3);
+	if (error == 0)
+		error = j3_durable(mountp);
+	if (error != 0) {
+		if (error != ENOMEM)
+			stop_writing(mountp, "the journal could not be recorded as applied", error);
+		return error;
+	}
+
+	/* Succeeded: nothing of the journal is left to replay. */
+	return 0;
+}
+
+/*
  * Takes the journal out of service.
  *
- * With commit (an unmount): the reclaim worker first ends its queue, and
- * what runs is committed, while everything still works, so that a commit
- * that fails leaves the mount as it was.  Then the hook and the worker are
- * taken off (j3_teardown), the gate closes, the last commit is made and
- * everything is written home and recorded as applied.  Without commit (a
- * mount that failed, a final unmount): the running transaction's pinned
- * sectors are let go unlogged.  A stopped volume commits and unpins
+ * With commit (an unmount): the reclaim worker first ends its queue, what
+ * runs is committed, and everything is written home and recorded as applied
+ * (j3_record_applied), all while everything still works, so that a failure
+ * of any of it leaves the mount as it was.  Then the hook and the worker are
+ * taken off (j3_teardown) and the gate closes.  What came meanwhile is
+ * committed, written home and recorded once more; a failure there stops the
+ * volume, so that no write goes past a header left behind.  A last commit
+ * that fails makes it a stopped volume, reported to the unmount.  Without
+ * commit (a mount that failed, a final unmount): the running transaction's
+ * pinned sectors are let go unlogged.  A stopped volume commits and unpins
  * nothing: both transactions are discarded (j3_discard), and an unmount
  * whose discard left lines in use fails with EBUSY, the journal kept in
  * service for the next try.
@@ -33285,7 +33357,10 @@ j3_close(
 {
 	struct buf_reserve_use use;
 	struct ufs_j3 *j3;
+	uint64_t sequence;
 	unsigned round;
+	int recorded;
+	int record;
 	int stopped;
 	int pending;
 	int error;
@@ -33293,6 +33368,8 @@ j3_close(
 	/* Ends the worker's queue and commits while everything still runs. */
 	j3 = &ms->j3;
 	error = 0;
+	recorded = 0;
+	sequence = 0;
 	stopped = !j3_writable(ms);
 	if (commit && j3->active && j3->gate && !stopped) {
 		/* No further step past a file's end starts; the one under way ends. */
@@ -33303,26 +33380,40 @@ j3_close(
 		mutex_unlock(&j3->lock);
 
 		/* The worker reclaims what is queued first. */
-		j3_reclaim_wait_empty(ms);
+		error = j3_reclaim_wait_empty(ms);
 
 		/* Commits until nothing is pending; a failure leaves the mount running. */
-		for (round = 0; round < 4U; round++) {
+		pending = 0;
+		for (round = 0; error == 0 && round < 4U; round++) {
 			error = j3_commit(ms, mountp, J3_COMMIT_SEALED);
-			if (error != 0) {
-				/* The mount stays, and so do the worker's steps. */
-				mutex_lock(&j3->lock);
-				j3->tail_hold = 0;
-				waitq_wake_all(&j3->reclaim_wake);
-				mutex_unlock(&j3->lock);
-				return error;
-			}
+			if (error != 0)
+				break;
 			mutex_lock(&j3->lock);
 			pending = j3_commit_pending(j3);
 			mutex_unlock(&j3->lock);
 			if (!pending)
 				break;
 		}
-		stopped = !j3_writable(ms);
+		if (error == 0 && pending)
+			error = EBUSY;
+		if (error == 0) {
+			stopped = !j3_writable(ms);
+
+			/* Writes the homes and the header before anything is taken down. */
+			if (!stopped) {
+				error = j3_record_applied(mountp, ms, &sequence);
+				if (error == 0)
+					recorded = 1;
+			}
+		}
+		if (error != 0) {
+			/* The mount stays, and so do the worker's steps. */
+			mutex_lock(&j3->lock);
+			j3->tail_hold = 0;
+			waitq_wake_all(&j3->reclaim_wake);
+			mutex_unlock(&j3->lock);
+			return error;
+		}
 	}
 
 	/*
@@ -33356,28 +33447,37 @@ j3_close(
 		j3_commit_wait(j3);
 		mutex_unlock(&j3->lock);
 		error = j3_discard(mountp, ms);
+
+		/* Without a commit nothing tries again: a line still in use stays as it is. */
 		if (error != 0 && commit) {
 			buf_reserve_leave(&use);
 			return error;
 		}
 		error = 0;
 	}
-	j3->mountp = NULL;
 
 	/*
 	 * Ends the running transaction -- committed when asked, else its
 	 * pinned sectors let go unlogged -- and carries no more writes.  A
-	 * commit a sync is still writing is waited out first (ws073-p051).
+	 * commit a sync is still writing is waited out first.
 	 */
 	mutex_lock(&j3->lock);
 
 	/* Waits out a commit a sync is still writing. */
 	j3_commit_wait(j3);
 
+	/* Nothing that came since the header was written leaves nothing to record. */
+	record = commit && !stopped;
+	if (record &&
+	    recorded &&
+	    j3->sequence == sequence &&
+	    !j3_commit_pending(j3))
+		record = 0;
+
 	/* Commits what is pending when asked, else lets the pinned sectors go unlogged. */
 	if (stopped) {
 		/* The discard left nothing to commit or let go. */
-	} else if (commit &&
+	} else if (record &&
 	    j3->active &&
 	    j3->ranges != NULL) {
 		/* Seals a commit whose sealing failed, then commits what runs. */
@@ -33389,13 +33489,23 @@ j3_close(
 
 		/*
 		 * A last commit that fails leaves new blocks that neither data nor
-		 * zeroes reached, and the tables that say which go with the journal:
-		 * the volume reads nothing more, as after j3_discard().
+		 * zeroes reached, and the tables that say which go with the journal.
+		 * The volume takes no more writes, which would go past what the
+		 * journal holds, and is then as any stopped one: what no commit
+		 * sealed is discarded (j3_discard), and the volume reads nothing
+		 * more.  Where lines stay in use the journal is kept in service, for
+		 * the next unmount to try again.
 		 */
 		if (error != 0) {
-			j3->read_poisoned = 1;
 			kern_logf("ufs: %s: the last commit failed; the volume is not read any more\n",
 				  mountp->m_disk->d_name);
+			stop_writing(mountp, "the journal's last commit failed", error);
+			mutex_unlock(&j3->lock);
+			if (j3_discard(mountp, ms) != 0) {
+				buf_reserve_leave(&use);
+				return error;
+			}
+			mutex_lock(&j3->lock);
 		}
 	} else if (!commit && j3->ranges != NULL) {
 		j3_unpin_ranges(mountp, j3->ranges, j3->range_count, j3->sequence);
@@ -33407,13 +33517,12 @@ j3_close(
 
 	mutex_unlock(&j3->lock);
 
-	/* Writes the committed homes, when the journal was asked to commit. */
-	if (commit && !stopped && error == 0)
+	/* Writes the homes of what came meanwhile. */
+	if (record && error == 0)
 		error = j3_durable(mountp);
 
 	/* Records every commit as applied, so that the next mount replays none. */
-	if (commit &&
-	    !stopped &&
+	if (record &&
 	    error == 0 &&
 	    j3->extents != NULL) {
 		j3->applied = j3->sequence - 1U;
@@ -33422,10 +33531,15 @@ j3_close(
 			error = j3_durable(mountp);
 	}
 
+	/* With the header behind the commits, the volume takes no later write. */
+	if (record && error != 0)
+		stop_writing(mountp, "the journal could not be recorded as applied", error);
+
 	/* Gives back the ordered runs once no write over them is in flight. */
 	mutex_lock(&j3->lock);
 	j3_ordered_release(j3);
 	mutex_unlock(&j3->lock);
+	j3->mountp = NULL;
 
 	/* Gives back the memory of the running and the closed transaction. */
 	j3_tables_free(j3);
