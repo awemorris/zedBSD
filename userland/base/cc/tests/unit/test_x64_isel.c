@@ -5329,6 +5329,14 @@ test_lower_address_mem_form(void)
 	    "  store.i64 [v3+0], v4 align 8\n"
 	    "  ret 0\n"
 	    "}\n";
+	static const char mixed_addr_and_store_ir[] =
+	    "func $mixed_use global (i64 v1, i64 v2, i64 v3) -> i32 {\n"
+	    "b0:\n"
+	    "  v4 = add.i64 v1, v2\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  store.i64 [v3+0], v4 align 8\n"
+	    "  ret v5\n"
+	    "}\n";
 	static const char redef_b_ir[] =
 	    "func $redef_b global (i64 v1, i64 v2, i64 v9) -> i32 {\n"
 	    "b0:\n"
@@ -5358,8 +5366,8 @@ test_lower_address_mem_form(void)
 	unsigned add_count;
 	unsigned mem_indexed_count;
 	unsigned lea_slot_count;
-	const char *cases[6];
-	const char *names[6];
+	const char *cases[7];
+	const char *names[7];
 	size_t idx;
 	int status;
 
@@ -5469,7 +5477,7 @@ test_lower_address_mem_form(void)
 	zc_arena_free(&fx.arena);
 	ir_module_free(&fx.module);
 
-	/* 4. Negative cases: F80, multi-def, cross-block, stored value, redef of b, and redef of i between shift and add (falls back to scale 1). */
+	/* 4. Negative cases: F80, multi-def, cross-block, stored value, mixed address+store use, redef of b, and redef of i between shift and add (falls back to scale 1). */
 	cases[0] = f80_ir;
 	names[0] = "f80_no_fold";
 	cases[1] = multi_def_a_ir;
@@ -5478,12 +5486,14 @@ test_lower_address_mem_form(void)
 	names[2] = "cross_block";
 	cases[3] = stored_val_a_ir;
 	names[3] = "stored_val";
-	cases[4] = redef_b_ir;
-	names[4] = "redef_b";
-	cases[5] = redef_i_between_shift_and_add_ir;
-	names[5] = "redef_i_shift";
+	cases[4] = mixed_addr_and_store_ir;
+	names[4] = "mixed_use";
+	cases[5] = redef_b_ir;
+	names[5] = "redef_b";
+	cases[6] = redef_i_between_shift_and_add_ir;
+	names[6] = "redef_i_shift";
 
-	for (idx = 0; idx < 6; idx++) {
+	for (idx = 0; idx < 7; idx++) {
 		zc_diag_init(&fx.diag, "test_x64_isel", stderr);
 		zc_arena_init(&fx.arena, 0);
 		ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
@@ -5507,7 +5517,7 @@ test_lower_address_mem_form(void)
 					mem_indexed_count++;
 			}
 		}
-		if (idx < 5) {
+		if (idx < 6) {
 			CHECK_U64(mem_indexed_count, 0);
 		} else {
 			/* redef_i_shift keeps the SHL and folds the ADD with scale 1. */
@@ -5642,6 +5652,17 @@ test_lower_fold_load(void)
 	    "  v11 = add.i64 v8, v10\n"
 	    "  ret v11\n"
 	    "}\n";
+	static const char neg_mem_form_extra_use_before_ir[] =
+	    "func $neg_extra_before global (i64 v1, i64 v2, i64 v3) -> i64 {\n"
+	    "b0:\n"
+	    "  v4 = load.i64 [v1+8] align 8\n"
+	    "  v8 = add.i64 v3, v4\n"
+	    "  v5 = add.i64 v2, v4\n"
+	    "  v6 = load.i32 [v5+0] align 4\n"
+	    "  v9 = sext.i64.i32 v6\n"
+	    "  v10 = add.i64 v8, v9\n"
+	    "  ret v10\n"
+	    "}\n";
 	struct fixture fx;
 	const struct cg_block *block;
 	const struct cg_inst *inst;
@@ -5655,8 +5676,8 @@ test_lower_fold_load(void)
 	unsigned divsd_mem_count;
 	unsigned test_count;
 	unsigned cmp_count;
-	const char *neg_cases[8];
-	const char *neg_names[8];
+	const char *neg_cases[9];
+	const char *neg_names[9];
 	size_t idx;
 
 	/* 1. x += p[i] folds both address and load into ADD reg, [base+index*4]. */
@@ -5810,8 +5831,10 @@ test_lower_fold_load(void)
 	neg_names[6] = "neg_load_base";
 	neg_cases[7] = neg_mem_form_extra_use_ir;
 	neg_names[7] = "neg_extra_use";
+	neg_cases[8] = neg_mem_form_extra_use_before_ir;
+	neg_names[8] = "neg_extra_before";
 
-	for (idx = 0; idx < 8; idx++) {
+	for (idx = 0; idx < 9; idx++) {
 		zc_diag_init(&fx.diag, "test_x64_isel", stderr);
 		zc_arena_init(&fx.arena, 0);
 		ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
@@ -5836,7 +5859,7 @@ test_lower_fold_load(void)
 					add_mem_count += 100;
 			}
 		}
-		if (idx < 5 || idx == 6) {
+		if (idx < 5 || idx == 6 || idx == 8) {
 			CHECK_U64(add_mem_count, 0);
 			CHECK_U64(sub_mem_count, 0);
 		} else {
