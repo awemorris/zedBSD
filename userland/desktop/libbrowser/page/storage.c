@@ -143,12 +143,13 @@ page_storage_calls(void)
 }
 
 /*
- * Flushes unread localStorage areas that have unsaved in-memory changes
- * before the instance's storage queue closes.
+ * Flushes localStorage areas that have unsaved in-memory changes before the
+ * instance's storage queue closes.
  *
- * Each unread dirty local area tries once without the five-second throttle
- * to read its disk record, merge disk keys missing from memory, and queue
- * the combined record; if reading still fails the area is left unwritten.
+ * Each dirty local area (one the queue refused, or whose disk record was
+ * still unread) is tried once.  An unread area reads its record without the
+ * five-second throttle, merges disk keys missing from memory, and queues the
+ * combined record; if reading still fails the area is left unwritten.
  */
 void
 page_storage_flush(
@@ -161,14 +162,12 @@ page_storage_flush(
 	if (instance == NULL)
 		return;
 
-	/* Retries each unread dirty local area once under the storage lock. */
+	/* Retries each dirty local area once under the storage lock. */
 	wb_mutex_lock(&instance->storage_lock);
 
 	list = instance->storage_areas.items;
 	for (index = 0; index < instance->storage_areas.count; index++) {
 		if (list[index]->saved == 0)
-			continue;
-		if (list[index]->unread == 0)
 			continue;
 		if (list[index]->dirty == 0)
 			continue;
