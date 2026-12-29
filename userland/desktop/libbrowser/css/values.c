@@ -2061,6 +2061,8 @@ static int values_hsl_function(const struct css_token *tokens, size_t count, uin
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_color_mix_function(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_contrast_color(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_color_computes(const struct css_token *tokens, size_t count);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -3845,6 +3847,7 @@ static const struct values_color_function values_color_functions[] = {
 	{ "color", VALUES_COLOR_SPACED, CSS_COLOR_SPACE_SRGB },
 	{ "light-dark", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ "color-mix", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
+	{ "contrast-color", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ NULL, 0, 0 }
 };
 
@@ -4115,6 +4118,30 @@ values_color_relative(
 }
 
 /*
+ * Whether a function, at the start of the tokens, computes a color from the
+ * colors in it: color-mix(), contrast-color() and the relative colors.
+ */
+static int
+values_color_computes(
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct values_color_function *function;
+	int relative;
+
+	/* The two that are computed whatever their arguments are. */
+	if (css_ident_equal(&tokens[0], "color-mix") || css_ident_equal(&tokens[0], "contrast-color"))
+		return 1;
+
+	/* A color function of a space, from another color. */
+	function = values_color_function_find(&tokens[0]);
+	if (function == NULL || function->kind == VALUES_COLOR_OTHER)
+		return 0;
+	relative = values_color_relative(tokens, count);
+	return relative;
+}
+
+/*
  * Reads a relative color's arguments after its origin (and color()'s space)
  * up to its closing parenthesis: each name of the space's channels, and
  * alpha, stands for the origin's value of it, and the arguments are then read
@@ -4241,6 +4268,64 @@ values_relative_color(
 }
 
 /*
+ * Parses contrast-color(<color>): black or white, whichever is read better on
+ * the color (the one of the greater WCAG contrast ratio, white when they tie),
+ * opaque.  The color's alpha does not count, and currentcolor stands for no
+ * color here (the cascade puts the element's in its place before).
+ */
+static int
+values_contrast_color(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	struct css_color of;
+	double linear[3];
+	double component;
+	double luminance;
+	double on_white;
+	double on_black;
+	size_t first;
+	int channel;
+	int error;
+
+	/* The one color between the name and the closing parenthesis. */
+	first = values_skip_space(tokens, count, 1);
+	if (first + 1U >= count)
+		return EINVAL;
+	error = css_parse_color_value(tokens + first, count - 1U - first, &of);
+	if (error != 0)
+		return error;
+	if (of.current)
+		return EINVAL;
+
+	/* Its relative luminance, from linear sRGB. */
+	for (channel = 0; channel < 3; channel++) {
+		component = fmin(fmax(of.c[channel], 0.0), 1.0);
+		if (component <= 0.04045)
+			linear[channel] = component / 12.92;
+		else
+			linear[channel] = pow((component + 0.055) / 1.055, 2.4);
+	}
+	luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+
+	/* The one of white and black that stands out more on it. */
+	on_white = 1.05 / (luminance + 0.05);
+	on_black = (luminance + 0.05) / 0.05;
+	component = 0.0;
+	if (on_white >= on_black)
+		component = 1.0;
+	memset(color, 0, sizeof(*color));
+	color->c[0] = component;
+	color->c[1] = component;
+	color->c[2] = component;
+	color->alpha = 1.0;
+
+	/* Succeeded: the color to read on it. */
+	return 0;
+}
+
+/*
  * Parses a color into its channels: every form css_parse_color() reads, and
  * lab(), lch(), oklab(), oklch(), hwb(), color() and the relative colors of
  * them (rgb(from red r g b)), whose origin must not be currentcolor.
@@ -4283,6 +4368,8 @@ css_parse_color_value(
 		}
 		if (css_ident_equal(&tokens[0], "color-mix"))
 			return values_color_mix_function(tokens, count, color);
+		if (css_ident_equal(&tokens[0], "contrast-color"))
+			return values_contrast_color(tokens, count, color);
 	}
 
 	/* The forms packed as they are read. */
@@ -4319,6 +4406,118 @@ css_parse_color(
 	if (error != 0)
 		return error;
 	*color = css_color_pack(&value);
+	return 0;
+}
+
+/*
+ * Makes *out the #rrggbbaa token of a color (0xAARRGGBB) that stands where the
+ * token was; its text is taken from the arena.  *out may be *was.  Returns 0
+ * or ENOMEM.
+ */
+int
+css_color_hash_token(
+	struct wb_arena *arena,
+	uint32_t argb,
+	const struct css_token *was,
+	struct css_token *out)
+{
+	static const char digits[] = "0123456789abcdef";
+	struct css_token hash;
+	uint16_t *text;
+	uint32_t channels[4];
+	int pair;
+
+	/* The eight digits, red first and alpha last. */
+	text = wb_arena_alloc(arena, 8U * sizeof(*text));
+	if (text == NULL)
+		return ENOMEM;
+	channels[0] = (argb >> 16) & 0xffU;
+	channels[1] = (argb >> 8) & 0xffU;
+	channels[2] = argb & 0xffU;
+	channels[3] = argb >> 24;
+	for (pair = 0; pair < 4; pair++) {
+		text[pair * 2] = (uint16_t)digits[channels[pair] >> 4];
+		text[pair * 2 + 1] = (uint16_t)digits[channels[pair] & 0xfU];
+	}
+
+	/* A token of the same place in the source. */
+	memset(&hash, 0, sizeof(hash));
+	hash.type = CSS_TOKEN_HASH;
+	hash.text = text;
+	hash.length = 8U;
+	hash.source_start = was->source_start;
+	hash.source_end = was->source_end;
+	*out = hash;
+
+	/* Succeeded: the token is made. */
+	return 0;
+}
+
+/*
+ * Puts a color (0xAARRGGBB) in the place of each currentcolor inside the color
+ * functions of a value that compute with it (color-mix(), contrast-color() and
+ * the relative colors, and everything nested in them); currentcolor outside them
+ * stays.  *found (which may be NULL) tells whether there was any.  Returns 0 or
+ * ENOMEM.
+ */
+int
+css_current_color_tokens(
+	struct wb_arena *arena,
+	struct css_token *tokens,
+	size_t count,
+	uint32_t color,
+	int *found)
+{
+	size_t index;
+	size_t depth;
+	size_t computing;
+	int computes;
+	int current;
+	int type;
+	int error;
+
+	/* The color of an element that is itself the marker reads as black. */
+	if (color == CSS_CURRENT_COLOR)
+		color = 0xff000000U;
+	if (found != NULL)
+		*found = 0;
+
+	/* computing is the depth of the outermost function that computes with its colors (0: in none). */
+	depth = 0;
+	computing = 0;
+	for (index = 0; index < count; index++) {
+		type = tokens[index].type;
+		if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+			if (computing == 0 && type == CSS_TOKEN_FUNCTION) {
+				computes = values_color_computes(tokens + index, count - index);
+				if (computes)
+					computing = depth;
+			}
+			continue;
+		}
+		if (type == CSS_TOKEN_CLOSE_PAREN) {
+			if (depth == computing)
+				computing = 0;
+			if (depth > 0)
+				depth--;
+			continue;
+		}
+		if (computing == 0 || type != CSS_TOKEN_IDENT)
+			continue;
+
+		/* currentcolor becomes the color. */
+		current = css_ident_equal(&tokens[index], "currentcolor");
+		if (!current)
+			continue;
+		error = css_color_hash_token(arena, color, &tokens[index], &tokens[index]);
+		if (error != 0)
+			return error;
+		if (found != NULL)
+			*found = 1;
+	}
+
+	/* Succeeded: each one inside is replaced. */
 	return 0;
 }
 

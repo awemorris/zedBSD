@@ -3266,6 +3266,9 @@ inode_initialize(
 	/* One cache reference and one reference returned to the caller. */
 	refcount_init(&inode->i_refs, 2);
 	(void)mutex_init(&inode->i_io_lock, LOCK_RANK_INODE_IO, "inode I/O");
+
+	/* Many threads fault on one file through this lock; one that keeps losing must get its turn. */
+	mutex_set_fair(&inode->i_io_lock);
 	spin_init(&inode->i_vm_lock, LOCK_RANK_VM_RESIZE, "inode VM resize");
 	waitq_init(&inode->i_vm_waitq, "inode VM resize");
 	(void)mutex_init(&inode->i_lock, LOCK_RANK_INODE, "inode");

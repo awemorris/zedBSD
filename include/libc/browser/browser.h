@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		18
+#define BROWSER_API_VERSION		19
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -738,6 +738,23 @@ struct browser_file_request {
 };
 
 /*
+ * A drag the page begins (drag_start): the data as other programs are given
+ * it (count may be 0: a drag that only this page understands still goes on,
+ * so the program gives it some type of its own), the operations the source
+ * allows (BROWSER_DRAG_* together; 0: it is dropped nowhere), and what to
+ * show under the pointer, with the point of it the pointer is at (NULL: the
+ * page has none).  Every pointer is valid during the call only.
+ */
+struct browser_drag {
+	const struct browser_clipboard_item *items;
+	size_t count;
+	unsigned actions;
+	const struct browser_image *picture;
+	int hot_x;
+	int hot_y;
+};
+
+/*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
  * A callback must not destroy the view (browser_view_destroy): the view is
@@ -829,6 +846,14 @@ struct browser_file_request {
  *   (browser_view_key).  A menu that takes the pointer, so that the button's
  *   release never comes, calls browser_view_cancel_press.  NULL: nothing is
  *   shown.  (BROWSER_API_VERSION 16: the callbacks gained context_menu.)
+ * - drag_start: the pointer drags a draggable element or the selected text
+ *   of the page out, with the main button held.  The program starts its
+ *   drag and reports 0, or an errno value when it starts none (the page is
+ *   then told that the drag is over).  From then on the drag has the
+ *   pointer: the program gives back what comes over the view, and its end,
+ *   with browser_view_drag_*.  In place of drag_text when both are given;
+ *   NULL: elements are not dragged.  (BROWSER_API_VERSION 19: the callbacks
+ *   gained drag_start.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -856,6 +881,7 @@ struct browser_callbacks {
 	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
 	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
 	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits);
+	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
 };
 
 /*

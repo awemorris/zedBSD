@@ -506,7 +506,8 @@ enum ir_pass {
 	IR_PASS_PLACE_ORDER = 1 << 14,		/* "place-order": the order of the blocks of a function, placing loop tests at the bottom */
 	IR_PASS_TEST_BRANCH = 1 << 15,		/* "test-branch": compare-and-branch and bit-test-and-branch */
 	IR_PASS_ROTATE = 1 << 16,		/* "rotate": bit rotation patterns turned into IR_ROTL (ir_rotl.c) */
-	IR_PASS_WIDE_MUL = 1 << 17		/* "wide-mul": 128-bit multiplies using 64x64->128 high-half ops (ir_wide.c) */
+	IR_PASS_WIDE_MUL = 1 << 17,		/* "wide-mul": 128-bit multiplies using 64x64->128 high-half ops (ir_wide.c) */
+	IR_PASS_COMPRESS = 1 << 18		/* "compress": 16-bit compressed instructions on riscv64 */
 };
 
 /*

@@ -1297,7 +1297,7 @@ struct bind_host {
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
-	/* Lists the active non-shadow sheet faces of a document in cascade order (struct bind_font_place). */
+	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
 	int (*fonts_list)(void *context, struct dom_document *document, struct wb_vector *faces);
 	/* Writes the family, non-src descriptors, and resolved CSS src list of one sheet face id; ENOENT when absent. */
 	int (*fonts_describe)(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
@@ -1604,7 +1604,9 @@ enum bind_csp_kind {
 	BIND_CSP_FORM,
 	BIND_CSP_JAVASCRIPT_URL,
 	/* The making of a Trusted Types policy: the text is its name. */
-	BIND_CSP_TRUSTED_POLICY
+	BIND_CSP_TRUSTED_POLICY,
+	/* A string given to a sink that takes a trusted value: the text is the string. */
+	BIND_CSP_TRUSTED_SINK
 };
 
 /*
@@ -1636,6 +1638,9 @@ struct bind_csp_request {
 	const char *nonce;
 	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
 	int duplicate;
+	/* For BIND_CSP_TRUSTED_SINK: the sink's name, and what the document requires as a sentence. */
+	const char *sink;
+	const char *requirement;
 };
 
 struct net_url;
@@ -1855,6 +1860,8 @@ int bind_document_referrer_policy(struct dom_document *document);
 int bind_element_referrer_policy(const struct dom_element *element);
 /* Tells whether an element is draggable, as its draggable property says (1), else 0. */
 int bind_element_draggable(const struct dom_element *element);
+/* Tells what an element's draggable attribute says: 1 for true, 0 for false, -1 for neither (images and links are then dragged by their own nature). */
+int bind_element_draggable_set(const struct dom_element *element);
 void bind_window_set_referrer_policy(struct bind_window *window, int policy);
 /* Keeps what a response's Permissions-Policy header (its values joined with ", ") declares of the window's document (webauthn.c). */
 int bind_window_declare_policy(struct bind_window *window, const char *value, size_t length);
@@ -2212,6 +2219,8 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_POINT	0x80
 #define BIND_SELECT_DRAG_PUT	0x100
 #define BIND_SELECT_DRAG_SPAN	0x200
+/* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
+#define BIND_SELECT_HOLDS	0x400
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

@@ -168,13 +168,15 @@ int as_assemble_with_paths(const char *source_name, const char *text, size_t len
  */
 #define AS_TEXT_NEAR_BRANCHES	1U	/* one pass, every branch near, as for a CPU without may_relax */
 #define AS_TEXT_NO_COMPRESSED	2U	/* riscv64: the architecture has no compressed instruction: the text may not turn them on, and code is aligned to 4 */
+#define AS_TEXT_COMPRESS	4U	/* riscv64: compress eligible instructions into 16-bit RV64C encodings */
 
 /*
  * Assembles like as_assemble_with_paths the text the compiler wrote.  With
  * AS_TEXT_NEAR_BRANCHES the text is assembled in one pass, so that every
  * branch takes its near form; the compiler asks for it on x86_64 when the
  * pass that shortens the branches is off.  With AS_TEXT_NO_COMPRESSED the
- * riscv64 text may not use compressed instructions.
+ * riscv64 text may not use compressed instructions.  With AS_TEXT_COMPRESS
+ * the riscv64 assembler compresses eligible instructions.
  */
 int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, unsigned text_flags, struct zc_obj *obj, struct zc_diag *diag);
 

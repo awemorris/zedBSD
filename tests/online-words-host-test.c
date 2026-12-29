@@ -374,16 +374,20 @@ test_words_table(void)
 		{ "crossing", OL_WORD_USER },
 		{ "rule", OL_WORD_USER },
 		{ "not_invited", OL_WORD_USER },
+		{ "unsafe", OL_WORD_USER },
 		{ "refused", OL_WORD_USER },
 		{ "stalled", OL_WORD_AUTO },
 		{ "failing", OL_WORD_AUTO },
 		{ "busy", OL_WORD_AUTO },
 		{ "locked", OL_WORD_AUTO },
+		{ "disk", OL_WORD_AUTO },
 		{ "full", OL_WORD_ACCOUNT },
 		{ "sign_in", OL_WORD_ACCOUNT },
 		{ "denied", OL_WORD_ACCOUNT },
 		{ "offline", OL_WORD_ACCOUNT },
 		{ "newer", OL_WORD_ACCOUNT },
+		{ "mount", OL_WORD_ACCOUNT },
+		{ "crowded", OL_WORD_ACCOUNT },
 		{ "service", OL_WORD_ACCOUNT }
 	};
 	static const char *const unknowns[] = {
@@ -395,7 +399,7 @@ test_words_table(void)
 		"clash",
 		"stalled_extra"
 	};
-	const struct ol_word *seen[32];
+	const struct ol_word *seen[64];
 	const struct ol_word *entry;
 	const struct ol_word *refused;
 	const struct ol_word *unreadable;
@@ -425,8 +429,14 @@ test_words_table(void)
 			fail_case("words", expected[i].word, "unexpected classification flags");
 		if (entry->reason == NULL || entry->reason[0] == '\0')
 			fail_case("words", expected[i].word, "missing reason key");
-		if (entry->next == NULL || entry->next[0] == '\0')
+		if (entry->next == NULL) {
 			fail_case("words", expected[i].word, "missing next key");
+		} else if (strcmp(expected[i].word, "crowded") == 0) {
+			if (entry->next[0] != '\0')
+				fail_case("words", expected[i].word, "crowded next key must be empty");
+		} else if (entry->next[0] == '\0') {
+			fail_case("words", expected[i].word, "missing next key");
+		}
 		if (entry->reason != NULL) {
 			valid_utf8 = is_valid_utf8(entry->reason);
 			if (valid_utf8 == 0)

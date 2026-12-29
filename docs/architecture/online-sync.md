@@ -475,6 +475,54 @@ caller text:
   attempt count, and request ID), omitting empty lines so on-screen display and
   clipboard copy produce the exact same text.
 
+## The daemons
+
+Each service kind (`mail`, `calendar`, `cloud`) runs as its own synchronization
+daemon driven by a single `struct ol_daemon_kind` descriptor passed to
+`ol_daemon_main` (`userland/desktop/libonline/daemon.[ch]`), paired with the
+UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
+
+- **Control socket (`control.[ch]`, CORE)**: binds `$HOME/.local/share/keiland/<kind>/control.sock`
+  (`0600`, peer UID verified via `getpeereid`, rejecting paths past
+  `sockaddr_un.sun_path` with `ENAMETOOLONG`), caps concurrent clients at 16
+  and per-client output buffers at 256 KiB (closing stalled readers), frames
+  every message with a 16-byte little-endian header (`0x31434c4f`, version 1,
+  op, JSON length up to 64 KiB, request ID), and coalesces `WATCH` status
+  and store-changed notifications to at most once every 200 ms.  `ol_watch`
+  follows multiple kinds on a single background thread with 1..30 s
+  reconnect backoff, retaining prior `accounts` with `running == 0` while
+  disconnected and expiring unattached requests after 5 s with `ENOTCONN`.
+- **Single-instance startup and shutdown**: sets `umask(077)`, disables core
+  dumps (`RLIMIT_CORE = 0`), ignores `SIGPIPE`, acquires an exclusive
+  `flock(LOCK_EX | LOCK_NB)` on `<kind>/lock` (exiting `75` if already held),
+  and routes `SIGTERM`/`SIGINT` through a self-pipe on the main thread (exiting
+  `76` within 3 seconds).  Clean exit `0` occurs only when `known == 1`, no
+  accountd target, `extra` account, or account directory exists, and
+  `kind->background` is not `1` for 60 seconds.
+- **Account lifecycle and adoption**: keeps `<kind>/held` on disk whenever at
+  least one account directory exists.  While `known == 0`, `extra` accounts
+  sync normally and existing accountd directories remain readable on the
+  control socket in `waiting` without adding, adopting or removing entries.
+  When an account appears, existing inactive/`missing` directories matching the
+  same ID or `(service, address)` are adopted before creating a new directory
+  (`ol_db_open` -> `ol_queue_open` -> `ol_queue_hold("returned")` ->
+  `ol_sync_reset` on all streams -> `account.json` -> close -> `rename`), and
+  disappearances enter `missing` after 60 seconds without deleting data.
+- **Extra reloads, damage, `ENOTSUP` and `EIO`**: reloads `kind->extra` on
+  `SYNC`, `ol_daemon_accounts_changed` and every 60 seconds (preserving prior
+  accounts if `extra` fails with `errno != 0`), restarting only workers whose
+  account fields or `settings` text changed (`end` completes before the new
+  `begin`, deferring incoming control requests during restart).  Damaged
+  tables reset all streams and clear `ol_db_damage_done` only after `begin`
+  returns `0`, `n/begin` preserves `ol_worker_damaged` across missing-`n/last`
+  restarts, `OLDB0002` (`ENOTSUP`) leaves files untouched with `broken`/`newer`,
+  and runtime `EIO` triggers `end` -> reopen -> `begin`.
+- **Pause persistence and isolation**: `PAUSE`/`RESUME` persist atomically
+  via `control.json` (`temp -> fsync -> rename`), stopping automatic `round`
+  and `ol_queue_run` while still collecting `incoming/` via `TAKE` and
+  running user `urgent`/`command` calls.  `outcome->apart != 0` surfaces
+  the op's error word without altering `phase`, polling intervals or `round`.
+
 ## Tests
 
 Host test suites validate `libonline` under AddressSanitizer,
@@ -503,5 +551,12 @@ loopback servers and `tests/accountd-fake.c`:
   `A`, `W`, `J`, `C`), `OL_HOW_JOINS`, `apart` isolation, 2,000 randomized
   scenarios, and concurrent `ol_db_watch` operation under ASan+UBSan and
   TSan.
+- `tests/online-daemon-host-test.sh` exercises `online-sample-daemon.c`,
+  `control.[ch]` and `daemon.[ch]` end-to-end under ASan+UBSan: lock exit 75,
+  `SIGTERM` exit 76 within 3 s, `known == 0` persistence vs idle exit 0,
+  `background` key, `WATCH` coalescing/backoff/`ENOTCONN`, `FRONT`, `urgent`
+  during slow rounds, `PAUSE`/`RESUME` persistence, `extra` reload/restart
+  ordering, `apart` isolation, adoption and `returned` gating, damaged-DB
+  and `EIO` recovery, and `OLDB0002` (`ENOTSUP`) non-destructive handling.
 - `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
   `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.

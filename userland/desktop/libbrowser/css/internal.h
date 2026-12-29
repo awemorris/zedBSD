@@ -1727,6 +1727,14 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/*
+ * Puts a color (0xAARRGGBB) in the place of each currentcolor inside the color functions of a value that compute with
+ * it (color-mix(), contrast-color() and the relative colors): the token becomes #rrggbbaa, its text taken from the
+ * arena.  *found (which may be NULL) tells whether there was any.  Returns 0 or ENOMEM.
+ */
+int css_current_color_tokens(struct wb_arena *arena, struct css_token *tokens, size_t count, uint32_t color, int *found);
+/* Makes *out the #rrggbbaa token of a color (0xAARRGGBB) that stands where the token was; its text is taken from the arena.  Returns 0 or ENOMEM. */
+int css_color_hash_token(struct wb_arena *arena, uint32_t argb, const struct css_token *was, struct css_token *out);
 /* Looks up a CSS named color (ASCII case-insensitive); returns 0 and its 24-bit RGB, or ENOENT. */
 int css_named_color_rgb(const uint16_t *text, size_t length, uint32_t *rgb);
 /*

@@ -17,6 +17,12 @@
  * the node the operation done.  The data is kept apart from the page
  * (bind_drag_begin) and each event has its own view of it.
  *
+ * It starts at the selected text (selecting.c) or, for a program that takes
+ * elements, at the element with draggable="true" the press is on: the first
+ * one outward from the node pressed.  An image or a link with no attribute on
+ * the way drags nothing of the page's, a field's press is the field's, and a
+ * selection under the pointer wins over an element or a link.
+ *
  * A drop goes into a text control that takes typing or into an editing host,
  * where the pointer is; not inside the selection dragged.  What is dragged
  * out of an editing host is moved (Ctrl copies it), and anything else is
@@ -28,6 +34,7 @@
 #include "page/page.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* What a drop at a point would go into. */
@@ -144,10 +151,10 @@ page_drag_start(
 		return error;
 	}
 
-	/* The program's drag; one with no data is none. */
+	/* The program's drag; one with no data is none, but for a program that takes any (drag_start). */
 	page->drag.active = 1;
 	drag_place(page, pointer);
-	if (given.count == 0U)
+	if (given.count == 0U && !page->drag_elements)
 		error = ENOENT;
 	else
 		error = page->drag_start(page->drag_start_context, page, &given, page->drag.allowed);
@@ -160,6 +167,138 @@ page_drag_start(
 	}
 
 	/* Succeeded: the drag is under way. */
+	return 0;
+}
+
+/* The move of a press on a draggable element drags it (page.h). */
+int
+page_drag_press(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	struct bind_clipboard_data data;
+	struct page_pointer_state *state;
+	const struct bind_clipboard_data *forms;
+	struct dom_element *element;
+	struct dom_element *found;
+	struct dom_node *walk;
+	struct dom_node *node;
+	struct page_pointer press;
+	int offset_x;
+	int offset_y;
+	int started;
+	int current;
+	int connected;
+	int draggable;
+	int image;
+	int link;
+	int holds;
+	int some;
+	int moved_x;
+	int moved_y;
+	int held;
+	int error;
+
+	/* Only the mouse's main button alone, after a press on something that may be dragged, once. */
+	*taken = 0;
+	if (page->drag_start == NULL || !page->drag_elements)
+		return 0;
+	state = &page->pointers[0];
+	if (!state->down_drags || state->down_tried || state->down == NULL)
+		return 0;
+	if (state->prevent_mouse || pointer->contact != 0U || pointer->buttons != 1U)
+		return 0;
+
+	/* A press a selection, a field, a list box or a slider has is theirs. */
+	held = page_range_held(page);
+	if (page->selecting.node != NULL || page->text_drag.element != NULL || page->list_pressed != NULL || held)
+		return 0;
+
+	/* The pointer has moved from the press. */
+	moved_x = abs(pointer->client_x - state->down_client_x);
+	moved_y = abs(pointer->client_y - state->down_client_y);
+	if (moved_x <= PAGE_DRAG_SLOP && moved_y <= PAGE_DRAG_SLOP)
+		return 0;
+	state->down_tried = 1;
+	current = page_layout_current(page);
+	connected = dom_is_connected(state->down);
+	if (!current || !connected)
+		return 0;
+
+	/* The source: the first element outward that says it is dragged. */
+	found = NULL;
+	link = 0;
+	for (walk = state->down; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		draggable = bind_element_draggable_set(element);
+		if (draggable == 1) {
+			found = element;
+			break;
+		}
+		if (draggable == 0)
+			continue;
+
+		/* An image and a link with no attribute are dragged by their own nature, which the page does not do yet. */
+		image = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG);
+		if (image)
+			return 0;
+		draggable = bind_element_draggable(element);
+		if (draggable) {
+			link = 1;
+			break;
+		}
+	}
+	if (found == NULL && !link)
+		return 0;
+
+	/* A selection under the press wins: its text is what is dragged. */
+	error = page_selection_holds(page, state->down, state->down_x, state->down_y, &holds);
+	if (error != 0)
+		return error;
+	some = 0;
+	if (holds) {
+		error = page_selection_forms(page, state->down, &data, &some);
+		if (error != 0)
+			return error;
+	}
+
+	/* The node the drag starts at and its forms (NULL: an element's). */
+	forms = NULL;
+	if (some) {
+		node = page_hit_node(page, state->down_x, state->down_y, &offset_x, &offset_y);
+		if (node == NULL)
+			node = state->down;
+		forms = &data;
+	} else if (found != NULL) {
+		node = &found->node;
+	} else {
+		return 0;
+	}
+
+	/* The drag, from the press. */
+	memset(&press, 0, sizeof(press));
+	press.x = state->down_x;
+	press.y = state->down_y;
+	press.client_x = state->down_client_x;
+	press.client_y = state->down_client_y;
+	press.modifiers = state->down_modifiers;
+	error = page_drag_start(page, node, forms, &press, pointer, &started);
+	if (some)
+		bind_clipboard_data_release(&data);
+	if (error != 0)
+		return error;
+
+	/* A drag that did not begin leaves an ordinary press: a release far from it is a click. */
+	if (!started) {
+		state->down_drags = 0;
+		return 0;
+	}
+
+	/* Succeeded: the press became a drag. */
+	*taken = 1;
 	return 0;
 }
 
