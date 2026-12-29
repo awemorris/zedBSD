@@ -25,6 +25,7 @@
     var MAP_FOR_EACH = UNCURRY(Map.prototype.forEach);
     var MAP_SIZE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(Map.prototype, 'size').get);
     var ROOT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get);
+    var DEFAULT_VIEW = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'defaultView').get);
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     var count = 0;
     // Maps lowercase CSS @font-face descriptor names to FontFace descriptor attribute names.
@@ -266,25 +267,57 @@
       delay = over ? 16 : delay >= 50 ? 100 : delay * 2;
       timer = SET_TIMEOUT(tick, delay);
     }
+    // Counts an in-flight face once in each set that holds it, tracked per membership record.
+    function beginSets(s) {
+      var i;
+      for (i = 0; i < s.sets.length; i++) {
+        if (!s.sets[i].counted) {
+          s.sets[i].counted = true;
+          s.sets[i].begin();
+        }
+      }
+    }
+    function endSets(s) {
+      var i;
+      for (i = 0; i < s.sets.length; i++) {
+        if (s.sets[i].counted) {
+          s.sets[i].counted = false;
+          s.sets[i].end();
+        }
+      }
+    }
     // A face on its way counts in every set that has it.
     function countFace(s, on) {
-      var i;
       s.pending = on;
-      for (i = 0; i < s.sets.length; i++) {
-        if (on) s.sets[i].begin();
-        else s.sets[i].end();
-      }
+      if (on) beginSets(s);
+      else endSets(s);
     }
     function fail(s, error) {
       s.status = 'error';
       s.reject(error);
-      if (s.pending) countFace(s, false);
+      s.pending = false;
+      endSets(s);
     }
     // Loads a face under a family of its own, so that it can be loaded before it is added and changes no page text.
     function start(s) {
-      var family = '-zb-face-' + (++count), font = '16px ' + cssString(family), text, state, id;
+      var family = '-zb-face-' + (++count), font = '16px ' + cssString(family), text, state, id, targetDoc = s.doc, targetWatch = watch, i;
       s.status = 'loading';
       text = FROM_CODE_POINT(PARSE_INT(STRING_SLICE(REGEXP_EXEC(/^U\+[0-9A-F]+/, s.values.unicodeRange)[0], 2), 16));
+      // If the face's home document is detached, continue on a live set document whose timers still run.
+      if (DEFAULT_VIEW(targetDoc) === null) {
+        targetDoc = null;
+        for (i = 0; i < s.sets.length; i++) {
+          if (DEFAULT_VIEW(s.sets[i].doc) !== null) {
+            targetDoc = s.sets[i].doc;
+            targetWatch = s.sets[i].watch;
+            break;
+          }
+        }
+        if (targetDoc === null) {
+          fail(s, netError());
+          return;
+        }
+      }
       // Settles the face by where its declared face is; false while it is still on its way.
       function settled(state) {
         if (state === 1) return false;
@@ -294,37 +327,60 @@
         }
         s.status = 'loaded';
         s.resolve(s.face);
-        if (s.pending) countFace(s, false);
+        s.pending = false;
+        endSets(s);
         return true;
       }
       try {
         // A text with no face to fetch (only local() sources, or formats this browser does not read) declares none.
-        id = fontsDeclare(s.doc, cssText(s, family, 'swap'), true);
-        state = id === 0 ? 3 : fontsLoad(s.doc, font, text, 1);
+        id = fontsDeclare(targetDoc, cssText(s, family, 'swap'), true);
+        state = id === 0 ? 3 : fontsLoad(targetDoc, font, text, 1);
       } catch (e) { fail(s, e); return; }
       if (settled(state)) return;
       countFace(s, true);
-      watch(function () { return settled(fontsState(s.doc, id, 0)); });
+      targetWatch(function () { return settled(fontsState(targetDoc, id, 0)); });
     }
     // A face only added is loaded once the page's use of it makes its declared face fetch it: it is loaded too then, so its
     // status and promise move.
     function refresh(s) {
-      var i, state;
+      var i, state, cssState;
       for (i = 0; i < s.sets.length && s.status === 'unloaded'; i++) {
         if (s.sets[i].id === 0) continue;
         state = fontsState(s.sets[i].doc, s.sets[i].id, 0);
+        if (state === 2) continue;
+        if (s.css !== 0) {
+          s.home.sync();
+          if (s.status !== 'unloaded') break;
+          if (s.css !== 0) {
+            cssState = fontsState(s.doc, s.css, 1);
+            s.home.applyCssState(s, cssState);
+            if (s.status === 'loading') s.home.watchCss();
+            continue;
+          }
+        }
         if (state === 3) fail(s, netError());
-        else if (state !== 2) start(s);
+        else start(s);
       }
     }
-    // Once a script face's promise was read, the face is watched until the page uses it or it leaves the sets.
+    // Watches a script face whose promise was read, or a CSS face added to another set, until it settles or leaves all sets.
     function follow(s) {
-      if (s.css !== 0 || s.watching || !s.observed || s.status !== 'unloaded' || s.sets.length === 0) return;
+      if (s.sets.length === 0) return;
+      if (s.css === 0) {
+        if (!s.observed || s.status !== 'unloaded') return;
+      } else if (s.status !== 'unloaded' && s.status !== 'loading') {
+        return;
+      }
+      if (s.watching && (s.watchDoc === null || DEFAULT_VIEW(s.watchDoc) !== null)) return;
       s.watching = true;
+      s.watchDoc = g.document;
       watch(function () {
-        refresh(s);
-        s.watching = s.css === 0 && s.status === 'unloaded' && s.sets.length !== 0;
-        return !s.watching;
+        if (s.status === 'unloaded') refresh(s);
+        else if (s.css !== 0 && s.status === 'loading') s.home.sync();
+        if (s.sets.length === 0 || (s.css === 0 ? (s.status !== 'unloaded' || !s.observed) : (s.status !== 'unloaded' && s.status !== 'loading'))) {
+          if (s.watchDoc === g.document) { s.watching = false; s.watchDoc = null; }
+          return true;
+        }
+        return false;
       });
     }
     class FontFace {
@@ -335,7 +391,7 @@
         if (descriptors !== undefined && descriptors !== null && typeof descriptors !== 'object' && typeof descriptors !== 'function')
           throw contextTypeError("Failed to construct 'FontFace': ", "The provided value is not of type 'FontFaceDescriptors'.");
         s = { __proto__: null, face: this, doc: g.document, status: 'unloaded', family: '' + family, shown: '', values: { __proto__: null }, src: '',
-          buffer: false, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false, css: 0, home: null };
+          buffer: false, loaded: null, resolve: null, reject: null, sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: 0, home: null };
         s.shown = familyName(s.family);
         for (i = 0; i < NAMES.length; i++) {
           name = NAMES[i];
@@ -375,15 +431,8 @@
           if (s.css !== 0) {
             if (s.status === 'unloaded') {
               state = fontsState(s.doc, s.css, 1);
-              if (state === 0) {
-                s.status = 'loaded';
-                s.resolve(s.face);
-              } else if (state === 3) {
-                fail(s, netError());
-              } else if (state === 1) {
-                s.status = 'loading';
-                s.home.watchCss();
-              }
+              s.home.applyCssState(s, state);
+              if (s.status === 'loading') s.home.watchCss();
             } else if (s.status === 'loading') {
               s.home.watchCss();
             }
@@ -484,7 +533,10 @@
       s.sets = left;
       WEAK_MAP_DELETE(st.records, face);
       SET_DELETE(st.members, face);
-      if (s.pending) st.end();
+      if (record.counted) {
+        record.counted = false;
+        st.end();
+      }
     }
     function fontSetHandler(type) {
       OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, 'on' + type, {
@@ -553,7 +605,7 @@
       enumerable: true, configurable: true
     });
     def(FontFaceSet.prototype, 'add', function add(face) {
-      var st = fontSetState(this), s, record;
+      var st = fontSetState(this), s, record, loading;
       if (st === null) throw illegal();
       fontSetNeed(arguments.length, 'add');
       s = fontSetFace(face, 'add');
@@ -562,13 +614,18 @@
         if (s.css !== 0 && s.home === st) return this;
       }
       if (SET_HAS(st.members, face)) return this;
+      loading = s.pending || (s.css !== 0 && s.status === 'loading');
       // A face that failed has no source to declare; it is still a member.  One loaded or failed already is no news of the set's.
-      record = { __proto__: null, doc: st.doc, id: 0, begin: st.begin, end: st.end, told: s.status !== 'unloaded' && !s.pending };
+      record = { __proto__: null, doc: st.doc, id: 0, begin: st.begin, end: st.end, watch: watch, told: s.status !== 'unloaded' && !loading, counted: false };
       if (s.status !== 'error') record.id = fontsDeclare(st.doc, cssText(s, s.family, s.values.display), false);
       WEAK_MAP_SET(st.records, face, record);
       s.sets[s.sets.length] = record;
       SET_ADD(st.members, face);
-      if (s.pending) st.begin();
+      if (loading) {
+        record.counted = true;
+        st.begin();
+        if (s.css !== 0) s.home.watchCss();
+      }
       follow(s);
       return this;
     });
@@ -668,9 +725,13 @@
               if (s.status !== 'loaded' && s.status !== 'error') {
                 s.status = 'loaded';
                 s.resolve(s.face);
+                if (s.sets.length !== 0) endSets(s);
               }
             } else if (state === 1) {
-              if (s.status === 'unloaded') s.status = 'loading';
+              if (s.status === 'unloaded') {
+                s.status = 'loading';
+                if (s.sets.length !== 0) beginSets(s);
+              }
             } else if (state === 3) {
               if (s.status !== 'loaded' && s.status !== 'error') fail(s, netError());
             }
@@ -686,6 +747,7 @@
               if (finalState === 0) {
                 s.status = 'loaded';
                 s.resolve(s.face);
+                if (s.sets.length !== 0) endSets(s);
               } else if (finalState === 3) {
                 fail(s, netError());
               } else if (finalState === 1 || s.status === 'loading') {
@@ -706,7 +768,7 @@
             face = OBJECT_CREATE(FontFace.prototype);
             s = { __proto__: null, face: face, doc: doc, status: 'unloaded', family: info ? info[2] : '', shown: info ? info[2] : '',
               values: { __proto__: null }, src: info ? info[1] : '', buffer: false, loaded: null, resolve: null, reject: null,
-              sets: [], pending: false, observed: false, watching: false, css: id, home: stRef };
+              sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: id, home: stRef };
             for (i = 0; i < NAMES.length; i++) s.values[NAMES[i]] = DEFAULTS[NAMES[i]];
             if (info && info[0] && fontDescriptors !== null) {
               decls = fontDescriptors(info[0]);
@@ -740,7 +802,7 @@
             for (i = 0; i < gone.length; i++) disconnect(gone[i]);
             return list;
           };
-          // Polls loading observed CSS faces of this set with a single shared watch step (never for unloaded faces).
+          // Polls loading observed or cross-set CSS faces of this set with a single shared watch step (never for unloaded faces).
           var watchCss = function () {
             if (watchingCss) return;
             watchingCss = true;
@@ -748,7 +810,7 @@
               var more = false;
               sync();
               MAP_FOR_EACH(sheetFaces, function (s) {
-                if (s.status === 'loading' && s.observed) more = true;
+                if (s.status === 'loading' && (s.observed || s.sets.length !== 0)) more = true;
               });
               watchingCss = more;
               return !more;
@@ -805,9 +867,10 @@
             PROMISE_THEN(PROMISE_RESOLVE(), function () {
               var r = release;
               if (pending !== 0 || r === null) return;
-              // No font came: ready is released at once, with no event.
-              if (!announced) {
+              // No font came (or the document is detached so its timers no longer run): release ready without waiting on a timer.
+              if (!announced || DEFAULT_VIEW(doc) === null) {
                 release = null;
+                announced = false;
                 r(set);
                 return;
               }
@@ -873,7 +936,7 @@
           var end = function () {
             pending--;
             // The set is loaded once the last one settles (its own reactions run first).
-            if (pending === 0 && waiting === null) loaded();
+            if (pending === 0 && (waiting === null || DEFAULT_VIEW(doc) === null)) loaded();
           };
           // Whether a face a layout of the document asked for (the set's loading, announced), or a sheet that may name one, is
           // on its way.
@@ -919,7 +982,7 @@
             if (!waiting) keep();
             sync();
             MAP_FOR_EACH(sheetFaces, function (s) {
-              if (s.status === 'loading' && s.observed) need = true;
+              if (s.status === 'loading' && (s.observed || s.sets.length !== 0)) need = true;
             });
             if (need) watchCss();
           };
@@ -942,6 +1005,7 @@
             begin: begin,
             end: end,
             sync: sync,
+            applyCssState: applyCssState,
             watchCss: watchCss,
             allFaces: allFaces,
             getReady: function () { renew(); return ready; },

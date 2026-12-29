@@ -514,6 +514,95 @@ PAGES = {
         ],
         {"/now.ttf?dt1": 0, "/now.ttf?dt4": 0},
     ),
+    "cross-doc-add": (
+        "",
+        later(
+            "var m = document.createElement('iframe');"
+            "m.srcdoc = '<p id=p style=\"font-size:100px\">aaaa</p>';"
+            "document.body.appendChild(m); await wait(200);"
+            "var g = m.contentDocument, dEv = [], gEv = [];"
+            "['loading', 'loadingdone', 'loadingerror'].forEach(function (n) {"
+            "  F.addEventListener(n, function (e) { dEv.push(e.type + ':' + Array.prototype.map.call(e.fontfaces, S).join(',')); });"
+            "  g.fonts.addEventListener(n, function (e) { gEv.push(e.type + ':' + Array.prototype.map.call(e.fontfaces, S).join(',')); });"
+            "});"
+            "CSS('@font-face{font-family:A;src:url(held.ttf?cd1)}@font-face{font-family:C;src:url(now.ttf?cd2)}');"
+            "var a = G('A'), c = G('C');"
+            "g.fonts.add(c); L('added ' + g.fonts.size);"
+            "a.load(); L('a ' + a.status);"
+            "g.fonts.add(a); L('g ' + g.fonts.status + ' ' + g.fonts.size);"
+            "g.fonts.ready.then(function () { gEv.push('ready:' + a.status + ':' + g.fonts.status); });"
+            "await wait(1100);"
+            "L('dEv ' + dEv.join('|'));"
+            "L('gEv ' + gEv.join('|'));"
+            "L('afterA ' + g.fonts.status + ' ' + a.status);"
+            "g.getElementById('p').style.fontFamily = 'C';"
+            "g.getElementById('p').getBoundingClientRect();"
+            "await wait(400);"
+            "L('afterC ' + c.status + ' ' + F.check('16px C') + ' ' + g.fonts.check('16px C'));"
+            "L('del ' + g.fonts.delete(a) + ' ' + g.fonts.delete(c) + ' ' + g.fonts.size);"
+        ),
+        [
+            "added 1",
+            "a loading",
+            "g loading 2",
+            "dEv loading:|loadingdone:A:loaded",
+            "gEv loading:|loadingdone:A:loaded|ready:loaded:loaded",
+            "afterA loaded loaded",
+            "afterC loaded true true",
+            "del true true 0",
+            "END",
+        ],
+        {"/held.ttf?cd1": 1, "/now.ttf?cd2": 1},
+    ),
+    "cross-doc-counted": (
+        "",
+        later(
+            "var m1 = document.createElement('iframe'); m1.srcdoc = '<p>1</p>'; document.body.appendChild(m1);"
+            "var m2 = document.createElement('iframe');"
+            "m2.srcdoc = '<style>@font-face{font-family:D2;src:url(held.ttf?cc2)}</style><p>2</p>';"
+            "document.body.appendChild(m2);"
+            "var m3 = document.createElement('iframe'); m3.srcdoc = '<p>3</p>'; document.body.appendChild(m3);"
+            "var m4 = document.createElement('iframe'); m4.srcdoc = '<p>4</p>'; document.body.appendChild(m4);"
+            "var m5 = document.createElement('iframe'); m5.srcdoc = '<p>5</p>'; document.body.appendChild(m5);"
+            "await wait(250);"
+            "CSS('@font-face{font-family:D1;src:url(held.ttf?cc1)}');"
+            "var f1 = G('D1'); f1.load(); m1.contentDocument.fonts.add(f1);"
+            "var st1 = m1.contentDocument.fonts.status;"
+            "m1.contentDocument.fonts.delete(f1);"
+            "await m1.contentDocument.fonts.ready;"
+            "L('del ' + st1 + ' ' + m1.contentDocument.fonts.status);"
+            "await F.ready;"
+            "var f2 = Array.from(m2.contentDocument.fonts)[0];"
+            "f2.load(); F.add(f2); var st2 = F.status;"
+            "m2.remove(); await F.ready;"
+            "L('det-src ' + st2 + ' ' + F.status + ' ' + f2.status);"
+            "CSS('@font-face{font-family:D3;src:url(held.ttf?cc3)}');"
+            "var f3 = G('D3'); f3.load(); var g3 = m3.contentDocument; g3.fonts.add(f3);"
+            "var st3 = g3.fonts.status; m3.remove();"
+            "await F.ready; await g3.fonts.ready;"
+            "L('det-dst ' + st3 + ' ' + g3.fonts.status + ' ' + f3.status);"
+            "CSS('@font-face{font-family:D4;src:url(held-none.ttf?cc4)}');"
+            "var f4 = G('D4'); f4.load(); var g4 = m4.contentDocument; g4.fonts.add(f4);"
+            "var st4 = g4.fonts.status; var err4 = 0;"
+            "g4.fonts.addEventListener('loadingerror', function (e) { err4 = e.fontfaces.length; });"
+            "await g4.fonts.ready; await F.ready;"
+            "L('fail ' + st4 + ' ' + g4.fonts.status + ' ' + f4.status + ' ' + err4);"
+            "var s5 = CSS('@font-face{font-family:D5;src:url(held.ttf?cc5)}');"
+            "var f5 = G('D5'); f5.load(); var g5 = m5.contentDocument; g5.fonts.add(f5);"
+            "var st5 = g5.fonts.status; s5.remove();"
+            "await g5.fonts.ready; await F.ready;"
+            "L('disc ' + st5 + ' ' + g5.fonts.status + ' ' + f5.status);"
+        ),
+        [
+            "del loading loaded",
+            "det-src loading loaded loaded",
+            "det-dst loading loaded loaded",
+            "fail loading loaded error 1",
+            "disc loading loaded loaded",
+            "END",
+        ],
+        {"/held.ttf?cc1": 1, "/held.ttf?cc3": 1, "/held-none.ttf?cc4": 1},
+    ),
 }
 
 for name, (extra, js, _want, _reqs) in PAGES.items():
@@ -537,7 +626,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         with req_lock:
             req_log.append(self.path)
-        if self.path.startswith("/held.ttf"):
+        if self.path.startswith("/held.ttf") or self.path.startswith("/held-none.ttf"):
             time.sleep(0.6)
         try:
             super().do_GET()
