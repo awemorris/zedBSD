@@ -6,8 +6,7 @@
  */
 
 /*
- * The input method program's Wayland side (ws095-p004, plan/ws095/design.md
- * section 5): the connection the compositor gave it, the input method, its
+ * The input method program's Wayland side: the connection the compositor gave it, the input method, its
  * keyboard grab and virtual keyboard, the compositor's status, and the language
  * engines (engine.h) it drives.
  */
