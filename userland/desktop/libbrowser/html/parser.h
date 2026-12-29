@@ -117,6 +117,8 @@ struct html_parser {
 
 	/* The stack of open elements (the current node last) and the active formatting elements. */
 	struct wb_vector open;
+	/* How many open elements carry each tag number (of any namespace), shadowing open for fast scope misses. */
+	uint32_t open_tags[DOM_TAG_COUNT];
 	struct wb_vector formatting;
 
 	/* The head and form element pointers. */

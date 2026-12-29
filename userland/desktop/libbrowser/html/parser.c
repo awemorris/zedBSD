@@ -34,6 +34,7 @@ static struct dom_node *parser_insertion_parent(struct html_parser *p, struct do
 static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
+static void parser_clear_open(struct html_parser *p);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_set_formatting(struct html_parser *p, size_t index, struct dom_element *element);
@@ -702,7 +703,7 @@ html_parser_abort(
 
 	/* A parse still on the C stack empties the stack when it returns. */
 	if (p->run_depth == 0)
-		wb_vector_clear(&p->open);
+		parser_clear_open(p);
 }
 
 /*
@@ -1004,10 +1005,18 @@ tb_push(
 {
 	int error;
 
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
 	/* Pushes it; running out of memory stops the parse. */
 	error = wb_vector_push(&p->open, &element);
-	if (error != 0)
+	if (error != 0) {
 		parser_nomem(p);
+		return;
+	}
+
+	/* Records the open tag so scope checks skip walking the stack when none is open. */
+	p->open_tags[element->tag]++;
 }
 
 /*
@@ -1017,11 +1026,17 @@ void
 tb_pop(
 	struct html_parser *p)
 {
+	struct dom_element *current;
+
 	/* An empty stack has nothing to pop. */
 	if (p->open.count == 0)
 		return;
 
-	/* Forgets the current node. */
+	/* Removes the current node from the stack and its per-tag open count. */
+	current = tb_current(p);
+	assert(current->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[current->tag] > 0U);
+	p->open_tags[current->tag]--;
 	wb_vector_pop(&p->open);
 }
 
@@ -1079,9 +1094,14 @@ tb_remove_open(
 	found = tb_open_index(p, element, &index);
 	if (!found)
 		return;
+
+	/* Drops the element from the stack and its per-tag open count. */
+	assert(element->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[element->tag] > 0U);
 	items = p->open.items;
 	memmove(&items[index], &items[index + 1U], (p->open.count - index - 1U) * sizeof(*items));
 	p->open.count--;
+	p->open_tags[element->tag]--;
 }
 
 /*
@@ -1145,6 +1165,14 @@ tb_in_scope(
 	struct dom_element *element;
 	size_t index;
 	int boundary;
+
+	/* A tag number outside the known range cannot be on the stack. */
+	if (tag < 0 || tag >= DOM_TAG_COUNT)
+		return 0;
+
+	/* Skips the walk when no open element carries the tag in any namespace. */
+	if (p->open_tags[tag] == 0U)
+		return 0;
 
 	/* Walks from the current node up until the element or a boundary of the scope. */
 	index = p->open.count;
@@ -2442,7 +2470,7 @@ tb_stop(
 	struct html_parser *p)
 {
 	/* Pops everything and stops. */
-	wb_vector_clear(&p->open);
+	parser_clear_open(p);
 	p->stopped = 1;
 }
 
@@ -2561,7 +2589,7 @@ parser_run(
 	/* The outermost run empties the stack of an aborted parse. */
 	p->run_depth--;
 	if (p->aborted && p->run_depth == 0)
-		wb_vector_clear(&p->open);
+		parser_clear_open(p);
 
 	/* Running out of memory is the one failure. */
 	if (p->failed)
@@ -2890,6 +2918,16 @@ parser_template_contents(
 	return parent;
 }
 
+/* Empties the stack of open elements and zeroes its per-tag counts. */
+static void
+parser_clear_open(
+	struct html_parser *p)
+{
+	/* Clears both the stack and the per-tag counts that shadow it. */
+	wb_vector_clear(&p->open);
+	memset(p->open_tags, 0, sizeof(p->open_tags));
+}
+
 /* Replaces the element at a place of the stack. */
 static void
 parser_set_open(
@@ -2897,6 +2935,18 @@ parser_set_open(
 	size_t index,
 	struct dom_element *element)
 {
+	struct dom_element *previous;
+
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
+	/* Moves the per-tag open count from the replaced element to the new one. */
+	previous = tb_open_at(p, index);
+	assert(previous->tag < DOM_TAG_COUNT);
+	assert(p->open_tags[previous->tag] > 0U);
+	p->open_tags[previous->tag]--;
+	p->open_tags[element->tag]++;
+
 	/* Stores the element there. */
 	*(struct dom_element **)wb_vector_at(&p->open, index) = element;
 }
@@ -2911,6 +2961,9 @@ parser_insert_open(
 	struct dom_element **items;
 	int error;
 
+	assert(element != NULL);
+	assert(element->tag < DOM_TAG_COUNT);
+
 	/* Grows the stack by one, then shifts and stores. */
 	error = wb_vector_push(&p->open, &element);
 	if (error != 0) {
@@ -2918,10 +2971,11 @@ parser_insert_open(
 		return;
 	}
 
-	/* Shifts the elements below the place down and stores the element. */
+	/* Shifts the elements below the place down, stores the element and records its open tag. */
 	items = p->open.items;
 	memmove(&items[index + 1U], &items[index], (p->open.count - index - 1U) * sizeof(*items));
 	items[index] = element;
+	p->open_tags[element->tag]++;
 }
 
 /* Replaces the element at a place of the list of active formatting elements. */
