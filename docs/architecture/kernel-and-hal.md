@@ -91,6 +91,9 @@ The heap keeps its mappings in a table ordered by address, so a pointer it did n
 
 `RLIMIT_DATA` bounds the private memory a process has committed (the break, anonymous private mappings, writable private file mappings, thread stacks), not the break alone, so it limits the heap whichever source supplies it. The initial thread's stack and shared mappings are not counted; a mapping with no access is counted when `mprotect` gives it access.
 
+### Sleeping Mutexes
+A sleeping mutex ([src/kern/lock.c](../../src/kern/lock.c), [include/kern/lock.h](../../include/kern/lock.h)) keeps no order among its waiters in normal use: a release frees it and wakes the longest waiter, and whoever gets there first takes it. That is the default, because most mutexes cover short sections, and giving each release to a sleeper would leave the mutex idle for the time it takes the sleeper to run. A mutex that holders keep for milliseconds and take again at once can then make one thread lose without limit, so such a mutex is marked with `mutex_set_fair()`. Once a woken waiter finds a marked mutex taken again after waiting 10 ms or more, every release hands it to the waiter at the head, which no other thread can take (not a trylock, a spinning thread or a new sleeper), until a waiter given it had waited less than 10 ms or nobody else waits. A thread handed the mutex takes it even if an interruption reaches it at the same time. The I/O lock of each inode is marked: page faults and reads of one file queue on it.
+
 ---
 
 ## 2. The Two-Tier OS Architecture: POSIX and libkeiland (The OPENSTEP Analogy)
