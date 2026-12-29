@@ -520,6 +520,8 @@ struct browser_view {
 	struct view_prefetch_script *preloads;
 	size_t prefetch_waiting;
 	struct wb_buffer title;
+	/* The document's generation when the title was taken last; a change of it may have changed the title. */
+	uint32_t title_generation;
 	struct browser_callbacks callbacks;
 	struct browser_gpu device;
 	int has_device;
@@ -2214,6 +2216,16 @@ view_process_round(
 	if (view->page == shown && shown != NULL)
 		bind_object_url_kept_release(shown->window);
 	view_front_unit_end(phase);
+	if (view->page == NULL)
+		return;
+
+	/*
+	 * A title changed without a redraw following: an iframe's thread may change the document before an entry of this
+	 * round lays it out (a pointer's move looks for what is under it), and a title draws nothing, so the page then
+	 * seems to need nothing below.  A callback of the title may stop or load the view's page.
+	 */
+	if (view->page->document->generation != view->title_generation)
+		view_update_title(view);
 	if (view->page == NULL)
 		return;
 
@@ -8742,6 +8754,7 @@ view_show_page(
 	/* Its title (it is laid out at the view's size when it is drawn). */
 	wb_buffer_clear(&view->title);
 	(void)page_title(view->page, &view->title);
+	view->title_generation = view->page->document->generation;
 
 	/* The caller hears of it and draws it. */
 	if (view->callbacks.committed != NULL)
@@ -9798,6 +9811,7 @@ view_restore(
 	/* Its title, then the caller hears of it and draws it. */
 	wb_buffer_clear(&view->title);
 	(void)page_title(view->page, &view->title);
+	view->title_generation = view->page->document->generation;
 	if (view->callbacks.committed != NULL)
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
@@ -11319,31 +11333,40 @@ view_update_title(
 	struct browser_view *view)
 {
 	struct wb_buffer title;
+	const char *told;
 	int differs;
 	int error;
 
-	/* The title now. */
+	/* The title now, and the generation of the document it was taken of. */
+	view->title_generation = view->page->document->generation;
 	wb_buffer_init(&title);
 	error = page_title(view->page, &title);
-	if (error != 0 || title.length == 0) {
+	if (error != 0) {
 		wb_buffer_release(&title);
 		return;
 	}
 
-	/* The same title is no change. */
+	/* The same title is no change (an empty one has no bytes to compare). */
 	differs = 1;
-	if (title.length == view->title.length)
-		differs = memcmp(title.data, view->title.data, title.length);
+	if (title.length == view->title.length) {
+		differs = 0;
+		if (title.length != 0)
+			differs = memcmp(title.data, view->title.data, title.length);
+	}
 	if (differs == 0) {
 		wb_buffer_release(&title);
 		return;
 	}
 
-	/* The new title is kept and told. */
+	/* The new title is kept and told; a page whose title was emptied is told by its location. */
 	wb_buffer_release(&view->title);
 	view->title = title;
-	if (view->callbacks.title != NULL)
-		view->callbacks.title(view->callbacks.context, view, wb_buffer_string(&view->title));
+	if (view->callbacks.title == NULL)
+		return;
+	told = browser_view_title(view);
+	if (told == NULL)
+		told = "";
+	view->callbacks.title(view->callbacks.context, view, told);
 }
 
 /*
