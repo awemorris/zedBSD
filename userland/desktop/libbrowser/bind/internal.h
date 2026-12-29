@@ -527,6 +527,10 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
+	/* The rendering update asked for when a delayed IntersectionObserver is next due: whether one waits, when, and its function. */
+	int intersection_wake_queued;
+	double intersection_wake_due;
+	struct vm_cell *intersection_wake;
 	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
 	size_t resize_count;

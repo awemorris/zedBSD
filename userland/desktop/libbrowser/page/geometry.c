@@ -194,6 +194,9 @@ static void geometry_auto_set(struct page *page, struct dom_element *element, un
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_auto_top(struct dom_node *node, int depth);
 static int geometry_own_place(const struct layout_box *box);
+static int geometry_box_plain(const struct layout_box *box);
+static int geometry_uncovered(const struct layout_tree *tree, const struct layout_box *box, const double edges[4]);
+static int geometry_frames_seen(struct page *page, const struct dom_document *document);
 static const struct layout_box *geometry_turn_nearest(struct page *page, const struct dom_element *element, const struct layout_box *first);
 static const struct layout_box *geometry_turn_around(const struct layout_box *nearest);
 static int geometry_turn_in_view(struct page *page, const struct layout_box *first);
@@ -1129,10 +1132,132 @@ page_frame_rect(
 	return 1;
 }
 
+/* Tells whether a box is shown and nothing around it fades, filters, blends, clips, masks, turns or shrinks it. */
+static int
+geometry_box_plain(
+	const struct layout_box *box)
+{
+	const struct layout_box *around;
+	const struct css_style *style;
+	struct layout_paint_map map;
+	int masked;
+
+	if (box->style->visibility != 0)
+		return 0;
+	for (around = box; around != NULL; around = around->parent) {
+		style = around->style;
+		masked = css_style_masked(style);
+		if (style->opacity < 1.0f || style->filter_count != 0 || style->mix_blend_mode != 0 || masked ||
+		    style->clip_url != NULL || style->clip_shape != NULL || around->anchor_hidden)
+			return 0;
+
+		/* A translation or an even scale that does not shrink leaves it as it is seen. */
+		if (layout_paint_map(around, &map) &&
+		    (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether nothing is drawn over the part of a box's document given by edges in its layout's pixels. */
+static int
+geometry_uncovered(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const double edges[4])
+{
+	struct layout_rect rect;
+	int covered;
+
+	rect.x = layout_from_px((float)edges[0]);
+	rect.y = layout_from_px((float)edges[1]);
+	rect.width = layout_from_px((float)edges[2]) - rect.x;
+	rect.height = layout_from_px((float)edges[3]) - rect.y;
+	covered = layout_rect_covered(tree, box, &rect);
+	return !covered;
+}
+
+/* Tells whether every iframe element around a frame's document is seen in the document it is in. */
+static int
+geometry_frames_seen(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct geometry_child_lease local;
+	const struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_element *owner;
+	const struct dom_document *walk;
+	struct dom_document *parent;
+	struct layout_rect bounds;
+	double edges[4];
+	double zoom;
+	int width;
+	int height;
+	int shown;
+	int depth;
+	int child;
+	int seen;
+	int found;
+
+	/* A frame of another agent cannot see what is over it in the page. */
+	if (page->frame_seen_given)
+		return 0;
+	depth = 0;
+	for (walk = document; walk != page->document; walk = parent) {
+		owner = page_frame_owner(page, walk, &shown);
+		if (owner == NULL || !shown || depth++ > PAGE_FRAME_DEPTH)
+			return 0;
+		parent = owner->node.document;
+		child = parent != page->document;
+		box = NULL;
+		if (!child) {
+			if (!geometry_layout(page))
+				return 0;
+			tree = &page->layout;
+			box = geometry_first_box(page, &owner->node);
+		} else {
+			if (parent->view == NULL || !geometry_child_tree(page, parent->view, &local, &width, &height, &zoom))
+				return 0;
+			tree = local.tree;
+			box = geometry_lease_box(page, &local, &owner->node);
+		}
+
+		/* The iframe element's border box, where it is painted. */
+		seen = box != NULL && geometry_box_plain(box);
+		if (seen) {
+			found = 1;
+			if (geometry_own_place(box)) {
+				geometry_edges_of(box, 0, edges);
+			} else {
+				found = layout_node_bounds_from(tree, box, &owner->node, &bounds);
+				if (found) {
+					edges[0] = layout_to_px(bounds.x);
+					edges[1] = layout_to_px(bounds.y);
+					edges[2] = edges[0] + layout_to_px(bounds.width);
+					edges[3] = edges[1] + layout_to_px(bounds.height);
+				}
+			}
+			if (found) {
+				geometry_edges_map(box, NULL, edges);
+				seen = geometry_uncovered(tree, box, edges);
+			} else {
+				seen = 0;
+			}
+		}
+		if (child)
+			geometry_child_return(page, &local);
+		if (!seen)
+			return 0;
+	}
+	return 1;
+}
+
 /*
  * Finds how an IntersectionObserver's targets meet its root for bind_host.intersections: each target's border
  * box cut by the clipping boxes between it and the root (as the painting clips it), then by the root's rectangle
- * grown by the margins.  Coordinates are those of the document's viewport.
+ * grown by the margins.  Coordinates are those of the document's viewport.  A target asked about whether it is
+ * seen (want_visible) is when it and the frames around it are shown plain and nothing is drawn over it.
  */
 int
 page_intersections(
@@ -1179,6 +1304,7 @@ page_intersections(
 	int framed;
 	int hidden;
 	int dead;
+	int frames;
 	int ok;
 
 	/* Nothing is found until the layout says. */
@@ -1187,6 +1313,7 @@ page_intersections(
 	for (index = 0; index < count; index++) {
 		items[index].found = 0;
 		items[index].intersects = 0;
+		items[index].visible = 0;
 		memset(items[index].target_rect, 0, sizeof(items[index].target_rect));
 		memset(items[index].rect, 0, sizeof(items[index].rect));
 	}
@@ -1227,6 +1354,15 @@ page_intersections(
 		}
 		if (!seen.any)
 			hidden = 1;
+	}
+
+	/* Whether the frames around the document are seen, asked once (it lays out other documents). */
+	frames = 0;
+	for (index = 0; index < count; index++) {
+		if (items[index].want_visible) {
+			frames = geometry_frames_seen(page, document);
+			break;
+		}
 	}
 
 	/* The page's own document uses its layout; a frame's document is laid out once for all the targets. */
@@ -1387,6 +1523,8 @@ page_intersections(
 		items[index].rect[1] = (clip[1] - scroll_y) / zoom;
 		items[index].rect[2] = (clip[2] - clip[0]) / zoom;
 		items[index].rect[3] = (clip[3] - clip[1]) / zoom;
+		if (items[index].want_visible && frames)
+			items[index].visible = geometry_box_plain(first) && geometry_uncovered(tree, first, clip);
 	}
 
 	/* Succeeded: the targets are measured. */
