@@ -1839,6 +1839,24 @@ new_event_delivered(
 	free(value);
 }
 
+/* Which names are temporary ones of objects the service has not made yet. */
+static void
+test_new_names(
+	int *rows_passed)
+{
+	CHECK(ol_object_is_new("new-s2") == 1);
+	CHECK(ol_object_is_new("new-" NEW_EVENT_UUID) == 1);
+	CHECK(ol_object_is_new(NEW_EVENT) == 1);
+	CHECK(ol_object_is_new("i/0123456789abcdef/new-party.ics") == 0);
+	CHECK(ol_object_is_new(NEW_EVENT ".ics") == 0);
+	CHECK(ol_object_is_new("i/0123456789abcdef/abc") == 0);
+	CHECK(ol_object_is_new("i/0123456789abcde/new-" NEW_EVENT_UUID) == 0);
+	CHECK(ol_object_is_new("i/0123456789abcdef/new-9A0B1C2D-3E4F-4A5B-8C6D-7E8F9A0B1C2D") == 0);
+	CHECK(ol_object_is_new("") == 0);
+	CHECK(ol_object_is_new(NULL) == 0);
+	(*rows_passed)++;
+}
+
 /* A temporary name under a stream: the change follows the new object. */
 static void
 test_new_object_rows(
@@ -2480,6 +2498,7 @@ main(
 		test_t_rows(dir, &rows_passed);
 		test_s_and_r_rows(dir, &rows_passed);
 		test_o_u_a_w_j_c_rows(dir, &rows_passed);
+		test_new_names(&rows_passed);
 		test_new_object_rows(dir, &rows_passed);
 		test_waits_and_apart(dir, &rows_passed);
 		test_session_wait(dir, &rows_passed);
