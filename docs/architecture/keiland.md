@@ -1361,6 +1361,15 @@ document afterwards.
 A document whose base is inherited (an `about:blank` document) is loaded again,
 as is every source that differs in more than the fragment.
 
+A source attribute given the value it has loads it again: the attribute's
+change is noted on the element (`child_set`) and lasts until a load, a move to
+a fragment, a navigation or the removal of the element takes the source
+(`dom_embedder_source_take`); `document.open()` takes it too, so that the
+reload does not replace what is written. The load's history entry takes the
+place of the current one when the address is the one the document shown has
+(a document of another origin or of another thread does not tell it, and gets
+a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
+
 ## libbrowser: documents inside an object or an embed
 
 - An `<object>` or `<embed>` shows a document by the same load as an
