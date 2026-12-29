@@ -2067,6 +2067,9 @@ static int values_ascii_append(const char *text, struct wb_units *out);
 static int values_color_mix_function(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_contrast_color(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_color_computes(const struct css_token *tokens, size_t count);
+static int values_lower_append(const uint16_t *text, size_t length, struct wb_units *out);
+static int values_color_write(const uint16_t *units, const struct css_token *tokens, size_t count, struct wb_units *out);
+static int values_color_piece(struct wb_arena *arena, const uint16_t *units, const struct css_token *tokens, size_t count, struct wb_units *out);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -8646,10 +8649,472 @@ values_color_written_as_rgb(
 	return !values_color_relative(tokens, count);
 }
 
+/* Appends a name in ASCII lower case. */
+static int
+values_lower_append(
+	const uint16_t *text,
+	size_t length,
+	struct wb_units *out)
+{
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	for (index = 0; index < length; index++) {
+		unit = text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		error = wb_units_append(out, &unit, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the name is appended. */
+	return 0;
+}
+
+/*
+ * Writes a relative color: the function's name, from, the origin color as a color is written, and the rest as written (color()'s
+ * xyz by its own name).
+ */
+static int
+values_relative_write(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_color_function *function,
+	struct wb_units *out)
+{
+	size_t index;
+	size_t space;
+	size_t used;
+	size_t copied;
+	int same;
+	int error;
+
+	/* The origin, after from. */
+	index = values_skip_space(tokens, count, 1);
+	index = values_skip_space(tokens, count, index + 1U);
+	if (index + 1U >= count)
+		return ENOTSUP;
+	used = 1;
+	if (tokens[index].type == CSS_TOKEN_FUNCTION)
+		used = values_function_length(tokens + index, count - 1U - index);
+
+	/* The name and the origin. */
+	error = values_lower_append(tokens[0].text, tokens[0].length, out);
+	if (error == 0)
+		error = values_ascii_append("(from ", out);
+	if (error == 0)
+		error = values_color_write(units, tokens + index, used, out);
+	if (error != 0)
+		return error;
+	index += used;
+	copied = tokens[index - 1U].source_end;
+
+	/* color() names xyz's space xyz-d65. */
+	if (function->kind == VALUES_COLOR_SPACED) {
+		space = values_skip_space(tokens, count, index);
+		same = 0;
+		if (space < count && tokens[space].type == CSS_TOKEN_IDENT)
+			same = css_ident_equal(&tokens[space], "xyz");
+		if (same) {
+			error = wb_units_append(out, units + copied, tokens[space].source_start - copied);
+			if (error == 0)
+				error = values_ascii_append("xyz-d65", out);
+			if (error != 0)
+				return error;
+			copied = tokens[space].source_end;
+		}
+	}
+
+	/* Succeeded or out of memory: the rest, to the closing parenthesis. */
+	error = wb_units_append(out, units + copied, tokens[count - 1U].source_end - copied);
+	return error;
+}
+
+/*
+ * Writes lab(), lch(), oklab(), oklch() or color(): each component read and held as the color's, none kept, a calculation of the
+ * four lab forms as calc(), and the alpha only when it is not one.
+ */
+static int
+values_spaced_write(
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_color_function *function,
+	struct wb_units *out)
+{
+	struct values_color_layout layout;
+	size_t index;
+	size_t made;
+	double value;
+	double percent;
+	int space;
+	int hue;
+	int missing;
+	int calculated;
+	int error;
+
+	/* The name, and color()'s space by its own name. */
+	error = values_lower_append(tokens[0].text, tokens[0].length, out);
+	if (error == 0)
+		error = values_ascii_append("(", out);
+	index = values_skip_space(tokens, count, 1);
+	space = function->space;
+	if (function->kind == VALUES_COLOR_SPACED) {
+		if (index >= count || values_color_space(&tokens[index], &space) != 0)
+			return ENOTSUP;
+		if (error == 0)
+			error = values_ascii_append(css_color_space_name(space), out);
+		if (error == 0)
+			error = values_ascii_append(" ", out);
+		index = values_skip_space(tokens, count, index + 1U);
+	}
+
+	/* The three components and the alpha, which follows a slash. */
+	values_color_layout_of(space, &layout);
+	made = 0;
+	while (error == 0 && index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN) {
+		if (made == 3) {
+			if (tokens[index].type != CSS_TOKEN_DELIM || tokens[index].delim != '/')
+				return ENOTSUP;
+			index = values_skip_space(tokens, count, index + 1U);
+		}
+		if (made > 3 || index >= count)
+			return ENOTSUP;
+		percent = 1.0;
+		hue = 0;
+		if (made < 3) {
+			percent = layout.percent[made];
+			hue = layout.hue == (int)made;
+		}
+		calculated = css_is_math_function(&tokens[index]);
+		error = values_color_component(tokens, count, &index, percent, hue, &value, &missing);
+		if (error != 0)
+			return ENOTSUP;
+		if (made < 3)
+			value = values_color_hold(&layout, made, value);
+		else
+			value = fmin(fmax(value, 0.0), 1.0);
+		index = values_skip_space(tokens, count, index);
+
+		/* The alpha of one is not written. */
+		if (made == 3 && !missing && !calculated && value == 1.0) {
+			made++;
+			continue;
+		}
+		if (made == 3)
+			error = values_ascii_append(" / ", out);
+		else if (made != 0)
+			error = values_ascii_append(" ", out);
+		made++;
+		if (error != 0)
+			break;
+		if (missing) {
+			error = values_ascii_append("none", out);
+		} else if (calculated && function->kind == VALUES_COLOR_MODERN) {
+			error = values_ascii_append("calc(", out);
+			if (error == 0)
+				error = css_color_number_append(value, out);
+			if (error == 0)
+				error = values_ascii_append(")", out);
+		} else {
+			error = css_color_number_append(value, out);
+		}
+	}
+	if (error == 0)
+		error = values_ascii_append(")", out);
+
+	/* Succeeded or out of memory. */
+	return error;
+}
+
+/*
+ * Finds the color and the percentage (-1 when absent) of one argument of color-mix(); ENOTSUP for a calculated percentage,
+ * which stays as written.
+ */
+static int
+values_mix_side(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *start,
+	size_t *length,
+	double *percent)
+{
+	size_t first;
+	size_t used;
+	size_t rest;
+	int calculated;
+
+	*percent = -1.0;
+	first = values_skip_space(tokens, count, 0);
+	if (first >= count)
+		return ENOTSUP;
+	calculated = css_is_math_function(&tokens[first]);
+	if (calculated)
+		return ENOTSUP;
+
+	/* The percentage before the color, or after it. */
+	if (tokens[first].type == CSS_TOKEN_PERCENTAGE) {
+		*percent = tokens[first].number;
+		first = values_skip_space(tokens, count, first + 1U);
+		if (first >= count)
+			return ENOTSUP;
+		used = values_function_length(tokens + first, count - first);
+	} else {
+		used = values_function_length(tokens + first, count - first);
+		rest = values_skip_space(tokens, count, first + used);
+		if (rest < count) {
+			if (tokens[rest].type != CSS_TOKEN_PERCENTAGE)
+				return ENOTSUP;
+			*percent = tokens[rest].number;
+		}
+	}
+	*start = first;
+	*length = used;
+
+	/* Succeeded: the color and its percentage. */
+	return 0;
+}
+
+/*
+ * Writes color-mix(): the method unless it is oklab (and the hue method unless shorter), then each color with its percentage
+ * after it; neither percentage when both are absent or halves, and both when one is given.
+ */
+static int
+values_mix_write(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out)
+{
+	size_t starts[3];
+	size_t ends[3];
+	size_t colors[2];
+	size_t lengths[2];
+	double percents[2];
+	size_t parts;
+	size_t part;
+	size_t side;
+	size_t at;
+	int space;
+	int hue;
+	int error;
+
+	/* The arguments, and the method when there is one. */
+	error = values_mix_split(tokens, count, starts, ends, &parts);
+	if (error != 0 || parts < 2U)
+		return ENOTSUP;
+	error = values_ascii_append("color-mix(", out);
+	if (error != 0)
+		return error;
+	if (parts == 3U) {
+		at = values_skip_space(tokens, ends[0], starts[0]);
+		error = css_color_method(tokens, ends[0], &at, &space, &hue);
+		if (error != 0)
+			return ENOTSUP;
+		if (space != CSS_COLOR_SPACE_OKLAB) {
+			error = values_ascii_append("in ", out);
+			if (error == 0)
+				error = values_ascii_append(css_color_space_name(space), out);
+			if (error == 0 && hue != CSS_HUE_SHORTER) {
+				error = values_ascii_append(" ", out);
+				if (error == 0)
+					error = values_ascii_append(css_hue_method_name(hue), out);
+				if (error == 0)
+					error = values_ascii_append(" hue", out);
+			}
+			if (error == 0)
+				error = values_ascii_append(", ", out);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The colors and their percentages. */
+	for (side = 0; side < 2U; side++) {
+		part = parts - 2U + side;
+		error = values_mix_side(tokens + starts[part], ends[part] - starts[part], &colors[side], &lengths[side], &percents[side]);
+		if (error != 0)
+			return error;
+		colors[side] += starts[part];
+	}
+
+	/* One percentage gives the other; halves are written as none. */
+	if (percents[0] >= 0.0 && percents[1] < 0.0)
+		percents[1] = 100.0 - percents[0];
+	else if (percents[1] >= 0.0 && percents[0] < 0.0)
+		percents[0] = 100.0 - percents[1];
+	if (percents[0] == 50.0 && percents[1] == 50.0) {
+		percents[0] = -1.0;
+		percents[1] = -1.0;
+	}
+
+	/* Each color as a color is written, then its percentage. */
+	for (side = 0; side < 2U; side++) {
+		if (side != 0U) {
+			error = values_ascii_append(", ", out);
+			if (error != 0)
+				return error;
+		}
+		error = values_color_write(units, tokens + colors[side], lengths[side], out);
+		if (error == 0 && percents[side] >= 0.0) {
+			error = values_ascii_append(" ", out);
+			if (error == 0)
+				error = css_color_number_append(percents[side], out);
+			if (error == 0)
+				error = values_ascii_append("%", out);
+		}
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded or out of memory: the closing parenthesis. */
+	error = values_ascii_append(")", out);
+	return error;
+}
+
+/*
+ * Writes a color's declared value as other browsers serialize it (CSS Color 4 and 5): hex, rgb(), hsl() and hwb() as rgb(), a
+ * name in lower case, the other color functions in their own forms.  ENOTSUP for what stays as written.
+ */
+static int
+values_color_write(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out)
+{
+	const struct values_color_function *function;
+	char text[48];
+	uint32_t color;
+	int as_rgb;
+	int relative;
+	int same;
+	int error;
+
+	/* The color without the whitespace around it. */
+	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (count == 0)
+		return ENOTSUP;
+
+	/* A hex color as rgb(), a name (currentcolor too) in lower case. */
+	if (count == 1U && tokens[0].type == CSS_TOKEN_HASH) {
+		error = values_hex_color(tokens[0].text, tokens[0].length, &color);
+		if (error != 0)
+			return ENOTSUP;
+		values_color_text(color, text, sizeof(text));
+		error = values_ascii_append(text, out);
+		return error;
+	}
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+		error = values_lower_append(tokens[0].text, tokens[0].length, out);
+		return error;
+	}
+
+	/* A color function, closed. */
+	if (tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return ENOTSUP;
+	function = values_color_function_find(&tokens[0]);
+	if (function == NULL)
+		return ENOTSUP;
+
+	/* rgb(), hsl() and hwb() as rgb(). */
+	as_rgb = values_color_written_as_rgb(tokens, count);
+	if (as_rgb) {
+		error = css_parse_color(tokens, count, &color);
+		if (error != 0)
+			return ENOTSUP;
+		values_color_text(color, text, sizeof(text));
+		error = values_ascii_append(text, out);
+		return error;
+	}
+
+	/* A relative color, a space's function, color-mix() or contrast-color(). */
+	relative = values_color_relative(tokens, count);
+	if (relative && function->kind != VALUES_COLOR_OTHER) {
+		error = values_relative_write(units, tokens, count, function, out);
+		return error;
+	}
+	if (function->kind == VALUES_COLOR_MODERN || function->kind == VALUES_COLOR_SPACED) {
+		error = values_spaced_write(tokens, count, function, out);
+		return error;
+	}
+	same = css_ident_equal(&tokens[0], "color-mix");
+	if (same) {
+		error = values_mix_write(units, tokens, count, out);
+		return error;
+	}
+	same = css_ident_equal(&tokens[0], "contrast-color");
+	if (!same)
+		return ENOTSUP;
+	error = values_ascii_append("contrast-color(", out);
+	if (error == 0)
+		error = values_color_write(units, tokens + 1, count - 2U, out);
+	if (error == 0)
+		error = values_ascii_append(")", out);
+
+	/* Succeeded or out of memory. */
+	return error;
+}
+
+/*
+ * Writes the color function at the start of the tokens (count its length) into out, when it is a color: light-dark() stays,
+ * its colors written one by one.  ENOTSUP, with out empty, for anything else.
+ */
+static int
+values_color_piece(
+	struct wb_arena *arena,
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *out)
+{
+	const struct values_color_function *function;
+	struct css_token *copy;
+	uint32_t color;
+	int same;
+	int error;
+
+	/* A color function other than light-dark(), closed. */
+	function = values_color_function_find(&tokens[0]);
+	if (function == NULL || count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return ENOTSUP;
+	same = css_ident_equal(&tokens[0], "light-dark");
+	if (same)
+		return ENOTSUP;
+
+	/* It must be a color, with a color in the place of each currentcolor it computes with. */
+	copy = wb_arena_alloc(arena, count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, tokens, count * sizeof(*copy));
+	error = css_current_color_tokens(arena, copy, count, 0xff000000U, NULL);
+	if (error != 0)
+		return error;
+	error = css_parse_color(copy, count, &color);
+	if (error != 0)
+		return ENOTSUP;
+
+	/* Written anew; what stays as written leaves nothing. */
+	error = values_color_write(units, tokens, count, out);
+	if (error == ENOTSUP)
+		out->length = 0;
+
+	/* Succeeded, or why it stays. */
+	return error;
+}
+
 /*
  * Writes a declared value with its colors and addresses as other browsers
- * serialize them: a hex color, rgb(), rgba(), hsl() and hsla() as rgb(r, g, b)
- * or rgba(r, g, b, a) (inside light-dark() too), and an address (url(a.png), url('a.png'), and a bare
+ * serialize them: a hex color, rgb(), rgba(), hsl(), hsla() and hwb() as rgb(r, g, b)
+ * or rgba(r, g, b, a), the other color functions in their own forms (values_color_write;
+ * inside light-dark() too), and an address (url(a.png), url('a.png'), and a bare
  * string an image-set() offers) as url("a.png").  A named color is kept, and so
  * is a value that substitutes var(), env() or attr(), which is not parsed until
  * it is used.  *handled is 1 only when the text changed.
@@ -8665,6 +9130,7 @@ css_color_url_serialize(
 	const struct css_token *token;
 	struct css_token *tokens;
 	struct wb_arena arena;
+	struct wb_units piece;
 	char color_text[48];
 	uint32_t color;
 	size_t count;
@@ -8682,6 +9148,7 @@ css_color_url_serialize(
 
 	*handled = 0;
 	wb_arena_init(&arena, 0);
+	wb_units_init(&piece);
 	status = css_tokenize(&arena, units, length, &tokens, &count);
 	if (status != 0)
 		goto cleanup;
@@ -8705,13 +9172,15 @@ css_color_url_serialize(
 			continue;
 		start = token->source_start;
 		end = 0;
-		color_text[0] = '\0';
+		piece.length = 0;
 		used = 1;
 		switch (token->type) {
 		case CSS_TOKEN_HASH:
 			if (values_hex_color(token->text, token->length, &color) == 0) {
 				values_color_text(color, color_text, sizeof(color_text));
-				end = token->source_end;
+				status = values_ascii_append(color_text, &piece);
+				if (status == 0)
+					end = token->source_end;
 			}
 			break;
 		case CSS_TOKEN_URL:
@@ -8724,14 +9193,16 @@ css_color_url_serialize(
 			break;
 		case CSS_TOKEN_FUNCTION:
 			used = values_function_length(tokens + index, count - index);
-			/* light-dark() stays a function; the colors inside it are written. */
-			if (used >= 2U && values_color_written_as_rgb(tokens + index, used) &&
-			    tokens[index + used - 1U].type == CSS_TOKEN_CLOSE_PAREN &&
-			    css_parse_color(tokens + index, used, &color) == 0) {
-				values_color_text(color, color_text, sizeof(color_text));
+
+			/* A color function is written whole; light-dark() stays a function, and the colors inside it are written. */
+			status = values_color_piece(&arena, units, tokens + index, used, &piece);
+			if (status == 0) {
 				end = tokens[index + used - 1U].source_end;
 				break;
 			}
+			if (status != ENOTSUP)
+				break;
+			status = 0;
 			if (css_ident_equal(token, "url")) {
 				/* url("a.png"): the string alone, between optional whitespace. */
 				inner = index + 1U;
@@ -8782,8 +9253,8 @@ css_color_url_serialize(
 		status = wb_units_append(out, units + copied, start - copied);
 		if (status != 0)
 			break;
-		if (color_text[0] != '\0') {
-			status = filter_append(out, color_text, strlen(color_text));
+		if (piece.length != 0U) {
+			status = wb_units_append(out, piece.data, piece.length);
 		} else {
 			status = filter_append(out, "url(", 4);
 			if (status == 0)
@@ -8806,6 +9277,7 @@ css_color_url_serialize(
 
 cleanup:
 	/* No tokenizer source slice survives its arena. */
+	wb_units_release(&piece);
 	wb_arena_release(&arena);
 	return status;
 }
