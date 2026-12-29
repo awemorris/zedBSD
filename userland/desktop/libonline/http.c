@@ -9,10 +9,11 @@
  * Bounded HTTPS/1.1 client (http.h), layered over ol_tls (tls.h).
  *
  * Enforces strict https:// URL parsing, RFC 9110 header validation, explicit
- * credential host allowlists, bounded header and body sizes, 1xx interim
- * response skipping, fixed-length/chunked/close-delimited framing, and
- * OPENSSL_cleanse wiping of all request, credential, header and working
- * buffers before release.
+ * credential host allowlists, streaming file uploads (pread) and 2xx file
+ * downloads (pwrite) without buffering large bodies in memory, Range and
+ * Content-Range verification, GET-only redirects with sticky credential
+ * stripping off-allowlist, per-host idle connection pooling for idempotent
+ * methods, and OPENSSL_cleanse wiping of all sensitive buffers before release.
  */
 
 #include "userland/desktop/libonline/http.h"
@@ -73,11 +74,18 @@ struct http_reader {
 };
 
 /*
- * Growable memory sink collecting a bounded response body.
+ * Response body sink directing 2xx file downloads to pwrite and memory or
+ * non-2xx error bodies to a bounded memory buffer (discarding excess bytes
+ * when discard_excess is set).
  */
 struct http_sink {
+	int to_file;
+	int discard_excess;
+	int fd;
+	int64_t offset;
 	uint64_t max_bytes;
 	uint64_t total_known;
+	uint64_t received;
 	char *body;
 	size_t body_len;
 	size_t body_cap;
@@ -111,10 +119,28 @@ struct http_meta {
 };
 
 /*
- * Per-thread HTTPS client context holding the CA path configuration.
+ * One pooled idle keep-alive TLS connection keyed by host and port.
+ *
+ * seq increases monotonically so the oldest idle connection is evicted when
+ * all OL_HTTP_POOL_MAX slots are occupied.
+ */
+struct http_pool_slot {
+	int in_use;
+	char host[256];
+	unsigned port;
+	struct ol_tls *tls;
+	int64_t stored_at;
+	uint64_t seq;
+};
+
+/*
+ * Per-thread HTTPS client context holding CA configuration and up to
+ * OL_HTTP_POOL_MAX idle keep-alive connections (at most one per host:port).
  */
 struct ol_http {
 	char *ca_file;
+	struct http_pool_slot pool[OL_HTTP_POOL_MAX];
+	uint64_t pool_seq;
 };
 
 static int http_ascii_lower(int ch);
@@ -127,6 +153,7 @@ static int http_parse_port(const char *text, size_t length, unsigned *out_port);
 static int http_parse_url(const char *url, struct http_url *out, int limit_error, int syntax_error);
 static int http_parse_host_pattern(const char *pattern, char host_out[256], unsigned *port_out);
 static int http_method_allowed(const char *method);
+static int http_method_reusable(const char *method);
 static int http_header_forbidden(const char *name, size_t length);
 static int http_validate_request(const struct ol_request *request, struct http_url *url_out);
 static int http_append_bytes(unsigned char *buf, size_t cap, size_t *pos, const void *src, size_t len);
@@ -134,6 +161,12 @@ static int http_append_text(unsigned char *buf, size_t cap, size_t *pos, const c
 static int http_encode_basic_auth(const char *user, const char *secret, char **out_header, size_t *out_len);
 static int http_build_request_head(const struct ol_request *request, const struct http_url *url, int send_auth, uint64_t body_len, int emit_length, unsigned char **out_buf, size_t *out_len);
 static int64_t http_effective_deadline(int64_t idle_deadline, int64_t total_deadline);
+static void http_pool_prune(struct ol_http *http, int64_t now);
+static struct ol_tls *http_pool_take(struct ol_http *http, const char *host, unsigned port, int64_t now);
+static void http_pool_put(struct ol_http *http, const char *host, unsigned port, struct ol_tls *tls, int64_t now);
+static int http_pread_exact(int fd, int64_t offset, unsigned char *buf, size_t length);
+static int http_pwrite_all(int fd, int64_t offset, const unsigned char *buf, size_t length);
+static int http_send_request(struct ol_tls *tls, const struct ol_request *request, const unsigned char *head_buf, size_t head_len, int64_t total_deadline, int64_t *idle_deadline, int *sent_flag);
 static int http_reader_init(struct http_reader *reader, struct ol_tls *tls, int64_t idle_deadline, int64_t total_deadline);
 static void http_reader_destroy(struct http_reader *reader);
 static int http_reader_refill(struct http_reader *reader);
@@ -159,6 +192,9 @@ static int http_parse_chunk_size(const char *line, size_t length, uint64_t *out_
 static int http_read_body_length(struct http_reader *reader, uint64_t content_length, struct http_sink *sink);
 static int http_read_body_chunked(struct http_reader *reader, struct http_sink *sink);
 static int http_read_body_eof(struct http_reader *reader, struct http_sink *sink);
+static int http_is_redirect_status(int status);
+static int http_resolve_redirect(const struct http_url *current, const char *location, char **out_url);
+static int http_exchange_hop(struct ol_http *http, const struct ol_request *request, const struct http_url *url, int send_auth, int64_t total_deadline, int follow_redirects, struct http_meta *meta, struct http_sink *sink, int *sent_flag, int *status_out);
 
 /*
  * Initializes every optional field of request to its documented "none" value.
@@ -197,7 +233,7 @@ ol_http_open(
 		return EINVAL;
 	*http = NULL;
 
-	/* Allocates the client handle. */
+	/* Allocates the client handle and its empty connection pool. */
 	client = calloc(1U, sizeof(*client));
 	if (client == NULL)
 		return ENOMEM;
@@ -219,12 +255,13 @@ ol_http_open(
 }
 
 /*
- * Performs one HTTPS/1.1 exchange and populates reply.
+ * Performs one HTTPS/1.1 exchange (following GET redirects up to 5 hops) and
+ * populates reply.
  *
  * Returns 0 on a complete well-framed response (of any status code), or an
- * errno value on validation, transport, TLS, framing, limit or timeout error.
- * Even on failure, reply->sent reflects whether any request byte left and
- * reply->status holds the parsed final status code when available.
+ * errno value on validation, transport, TLS, framing, limit, range, file I/O
+ * or timeout error.  Even on failure, reply->sent reflects whether any request
+ * byte left and reply->status holds the parsed final status code when read.
  */
 int
 ol_http_exchange(
@@ -233,33 +270,20 @@ ol_http_exchange(
 	struct ol_reply *reply)
 {
 	struct http_url url;
-	struct http_reader reader;
 	struct http_meta meta;
 	struct http_sink sink;
-	struct ol_tls *tls;
-	unsigned char *head_buf;
-	unsigned char *send_buf;
-	unsigned char *resp_head_buf;
-	size_t head_len;
-	size_t send_len;
-	size_t first_body;
-	size_t resp_head_len;
-	size_t body_sent;
-	size_t chunk_len;
-	uint64_t body_total;
-	uint64_t body_limit;
-	int64_t now;
+	char *current_url;
+	char *next_url;
+	size_t url_len;
 	int64_t total_deadline;
-	int64_t idle_deadline;
-	int64_t deadline;
-	int emit_length;
+	unsigned hop;
+	int is_get;
+	int is_redir;
+	int cmp;
 	int send_auth;
-	int status_code;
-	int http_10;
-	int reader_ready;
+	int allowed;
 	int saved_sent;
 	int saved_status;
-	unsigned interim_count;
 	int error;
 
 	/* Clears the reply early whenever the caller supplied one. */
@@ -278,201 +302,124 @@ ol_http_exchange(
 	if (error != 0)
 		return error;
 
-	/* Determines the memory body cap for this exchange. */
-	body_limit = OL_HTTP_BODY_DEFAULT;
-	if (request->output_max > 0U)
-		body_limit = request->output_max;
+	/* Duplicates the starting URL so redirect hops share uniform lifetime handling. */
+	url_len = strlen(request->url);
+	current_url = malloc(url_len + 1U);
+	if (current_url == NULL)
+		return ENOMEM;
+	memcpy(current_url, request->url, url_len + 1U);
 
-	/* Determines request body length and whether Content-Length must be emitted. */
-	body_total = (uint64_t)request->body_length;
-	emit_length = 0;
-	if (request->body != NULL ||
-	    strcmp(request->method, "POST") == 0 ||
-	    strcmp(request->method, "PUT") == 0 ||
-	    strcmp(request->method, "PATCH") == 0)
-		emit_length = 1;
-
-	/* Formats the bounded HTTP/1.1 request head before connecting. */
+	/* Establishes the overall exchange deadline and initial credential permission. */
+	total_deadline = 0;
+	if (request->total_ms > 0)
+		total_deadline = ol_clock_ms() + (int64_t)request->total_ms;
+	is_get = 0;
+	cmp = strcmp(request->method, "GET");
+	if (cmp == 0)
+		is_get = 1;
 	send_auth = 0;
 	if (request->auth != OL_AUTH_NONE)
 		send_auth = 1;
-	head_buf = NULL;
-	head_len = 0U;
-	send_buf = NULL;
-	send_len = 0U;
-	resp_head_buf = NULL;
-	tls = NULL;
-	reader_ready = 0;
+
+	/* Executes the initial hop and follows up to 5 GET redirects. */
 	memset(&meta, 0, sizeof(meta));
 	meta.content_start = -1;
 	meta.content_end = -1;
 	meta.content_total = -1;
 	memset(&sink, 0, sizeof(sink));
-	error = http_build_request_head(request,
-					&url,
-					send_auth,
-					body_total,
-					emit_length,
-					&head_buf,
-					&head_len);
-	if (error != 0)
-		return error;
-
-	/* Computes the overall and initial idle deadlines for the exchange. */
-	now = ol_clock_ms();
-	total_deadline = 0;
-	if (request->total_ms > 0)
-		total_deadline = now + (int64_t)request->total_ms;
-	idle_deadline = now + OL_HTTP_IDLE_MS;
-	deadline = http_effective_deadline(idle_deadline, total_deadline);
-
-	/* Establishes a strictly verified TLS 1.2+ connection. */
-	error = ol_tls_connect(url.host,
-			       url.port,
-			       http->ca_file,
-			       deadline,
-			       request->cancel,
-			       &tls);
-	if (error != 0)
-		goto cleanup;
-
-	/* Combines the request headers with the first chunk of body so headers are never split. */
-	first_body = request->body_length;
-	if (first_body > HTTP_IO_CHUNK)
-		first_body = HTTP_IO_CHUNK;
-	send_len = head_len + first_body;
-	send_buf = malloc(send_len);
-	if (send_buf == NULL) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-	memcpy(send_buf, head_buf, head_len);
-	if (first_body > 0U)
-		memcpy(send_buf + head_len, request->body, first_body);
-	OPENSSL_cleanse(head_buf, head_len);
-	free(head_buf);
-	head_buf = NULL;
-	head_len = 0U;
-
-	/*
-	 * Records sent immediately before the first SSL_write call so any later
-	 * failure honestly tells the caller that request bytes may have left.
-	 */
-	reply->sent = 1;
-	idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
-	deadline = http_effective_deadline(idle_deadline, total_deadline);
-	error = ol_tls_write(tls, send_buf, send_len, deadline);
-	OPENSSL_cleanse(send_buf, send_len);
-	free(send_buf);
-	send_buf = NULL;
-	send_len = 0U;
-	if (error != 0)
-		goto cleanup;
-
-	/* Streams any remaining memory body bytes in 64 KiB pieces, refreshing the idle limit. */
-	body_sent = first_body;
-	while (body_sent < request->body_length) {
-		chunk_len = request->body_length - body_sent;
-		if (chunk_len > HTTP_IO_CHUNK)
-			chunk_len = HTTP_IO_CHUNK;
-		idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
-		deadline = http_effective_deadline(idle_deadline, total_deadline);
-		error = ol_tls_write(tls,
-				     (const unsigned char *)request->body + body_sent,
-				     chunk_len,
-				     deadline);
+	next_url = NULL;
+	error = 0;
+	for (hop = 0U; ; hop++) {
+		error = http_parse_url(current_url, &url, EMSGSIZE, EPROTO);
 		if (error != 0)
-			goto cleanup;
-		body_sent += chunk_len;
-	}
-
-	/* Initializes the buffered response reader and the bounded header buffer. */
-	idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
-	error = http_reader_init(&reader, tls, idle_deadline, total_deadline);
-	if (error != 0)
-		goto cleanup;
-	reader_ready = 1;
-	resp_head_buf = malloc(OL_HTTP_RESP_HEAD_MAX);
-	if (resp_head_buf == NULL) {
-		error = ENOMEM;
-		goto cleanup;
-	}
-
-	/* Reads header blocks, skipping up to 8 non-101 interim 1xx responses. */
-	interim_count = 0U;
-	for (;;) {
-		resp_head_len = 0U;
-		error = http_read_header_block(&reader, resp_head_buf, &resp_head_len);
+			break;
+		reply->status = 0;
+		error = http_exchange_hop(http,
+					  request,
+					  &url,
+					  send_auth,
+					  total_deadline,
+					  is_get,
+					  &meta,
+					  &sink,
+					  &reply->sent,
+					  &reply->status);
 		if (error != 0)
-			goto cleanup;
+			break;
 
-		/* Inspects the status line first to handle 1xx interim blocks cleanly. */
-		status_code = 0;
-		http_10 = 0;
-		error = http_parse_status_line((const char *)resp_head_buf,
-					       resp_head_len,
-					       &status_code,
-					       &http_10);
-		if (error != 0)
-			goto cleanup;
-		if (status_code == 101) {
+		/* Stops immediately unless this is a GET redirect carrying a Location header. */
+		is_redir = http_is_redirect_status(meta.status);
+		if (is_get == 0 || is_redir == 0 || meta.location == NULL || meta.location[0] == '\0')
+			break;
+
+		/* Enforces the 5-redirect ceiling to stop loops and long chains. */
+		if (hop >= OL_HTTP_REDIRECT_MAX) {
 			error = EPROTO;
-			goto cleanup;
-		}
-		if (status_code >= 100 && status_code <= 199) {
-			interim_count++;
-			if (interim_count > HTTP_INTERIM_MAX) {
-				error = EPROTO;
-				goto cleanup;
-			}
-			error = http_parse_interim_block(resp_head_buf, resp_head_len);
-			OPENSSL_cleanse(resp_head_buf, resp_head_len);
-			if (error != 0)
-				goto cleanup;
-			continue;
+			break;
 		}
 
-		/* Records the final status code immediately so errors later still expose it. */
-		reply->status = status_code;
-		error = http_parse_headers(resp_head_buf, resp_head_len, &meta);
-		OPENSSL_cleanse(resp_head_buf, resp_head_len);
+		/* Resolves and strictly validates the next https:// redirect target. */
+		next_url = NULL;
+		error = http_resolve_redirect(&url, meta.location, &next_url);
 		if (error != 0)
-			goto cleanup;
-		break;
-	}
+			break;
 
-	/* Prepares the bounded memory body sink. */
-	sink.max_bytes = body_limit;
-	sink.total_known = 0U;
-	if (meta.has_length != 0)
-		sink.total_known = meta.content_length;
-	sink.progress = request->progress;
-	sink.context = request->context;
-
-	/* Reads the response body according to the status code and framing headers. */
-	if (meta.status == 204 || meta.status == 304) {
-		sink.body = calloc(1U, 1U);
-		if (sink.body == NULL) {
-			error = ENOMEM;
-			goto cleanup;
+		/*
+		 * Strips Authorization permanently as soon as any redirect leaves
+		 * the host allowlist; later redirects back into it never re-attach it.
+		 */
+		if (send_auth != 0) {
+			allowed = ol_http_host_allowed(next_url, request->hosts, request->host_count);
+			if (allowed == 0)
+				send_auth = 0;
 		}
-		sink.body_len = 0U;
-	} else if (meta.chunked != 0) {
-		error = http_read_body_chunked(&reader, &sink);
-	} else if (meta.has_length != 0) {
-		error = http_read_body_length(&reader, meta.content_length, &sink);
-	} else {
-		error = http_read_body_eof(&reader, &sink);
-	}
-	if (error != 0)
-		goto cleanup;
 
-	/* Publishes the completed response metadata and body into reply. */
+		/* Releases the previous hop's URL, headers and body before following next_url. */
+		OPENSSL_cleanse(current_url, strlen(current_url) + 1U);
+		free(current_url);
+		current_url = next_url;
+		next_url = NULL;
+		if (sink.body != NULL) {
+			OPENSSL_cleanse(sink.body, sink.body_cap);
+			free(sink.body);
+		}
+		memset(&sink, 0, sizeof(sink));
+		http_meta_clear(&meta);
+		meta.content_start = -1;
+		meta.content_end = -1;
+		meta.content_total = -1;
+	}
+
+	/* Releases the active URL copy. */
+	if (current_url != NULL) {
+		OPENSSL_cleanse(current_url, strlen(current_url) + 1U);
+		free(current_url);
+	}
+	if (next_url != NULL) {
+		OPENSSL_cleanse(next_url, strlen(next_url) + 1U);
+		free(next_url);
+	}
+
+	/* On error, wipes temporary buffers while preserving reply->sent and reply->status. */
+	if (error != 0) {
+		if (sink.body != NULL) {
+			OPENSSL_cleanse(sink.body, sink.body_cap);
+			free(sink.body);
+		}
+		http_meta_clear(&meta);
+		saved_sent = reply->sent;
+		saved_status = reply->status;
+		ol_reply_clear(reply);
+		reply->sent = saved_sent;
+		reply->status = saved_status;
+		return error;
+	}
+
+	/* Publishes the final response metadata and body into reply. */
 	reply->status = meta.status;
 	reply->body = sink.body;
 	reply->length = sink.body_len;
-	sink.body = NULL;
-	sink.body_len = 0U;
+	reply->received = sink.received;
 	reply->has_retry_after = meta.has_retry_after;
 	reply->retry_after = meta.retry_after;
 	memcpy(reply->type, meta.type, sizeof(reply->type));
@@ -484,37 +431,7 @@ ol_http_exchange(
 	reply->content_total = meta.content_total;
 	reply->location = meta.location;
 	meta.location = NULL;
-
-cleanup:
-	/* Wipes and releases all working buffers and the TLS connection. */
-	if (head_buf != NULL) {
-		OPENSSL_cleanse(head_buf, head_len);
-		free(head_buf);
-	}
-	if (send_buf != NULL) {
-		OPENSSL_cleanse(send_buf, send_len);
-		free(send_buf);
-	}
-	if (resp_head_buf != NULL) {
-		OPENSSL_cleanse(resp_head_buf, OL_HTTP_RESP_HEAD_MAX);
-		free(resp_head_buf);
-	}
-	if (reader_ready != 0)
-		http_reader_destroy(&reader);
-	if (sink.body != NULL) {
-		OPENSSL_cleanse(sink.body, sink.body_cap);
-		free(sink.body);
-	}
 	http_meta_clear(&meta);
-	ol_tls_close(tls);
-	if (error != 0) {
-		saved_sent = reply->sent;
-		saved_status = reply->status;
-		ol_reply_clear(reply);
-		reply->sent = saved_sent;
-		reply->status = saved_status;
-		return error;
-	}
 
 	/* Succeeded: reply holds the complete framed HTTP response. */
 	return 0;
@@ -548,15 +465,26 @@ ol_reply_clear(
 }
 
 /*
- * Releases an HTTPS client context and any resources it holds; safe with NULL.
+ * Closes all pooled keep-alive connections and frees http; safe with NULL.
  */
 void
 ol_http_close(
 	struct ol_http *http)
 {
+	size_t index;
+
 	/* Ignores a missing handle. */
 	if (http == NULL)
 		return;
+
+	/* Closes every remaining pooled TLS connection. */
+	for (index = 0U; index < OL_HTTP_POOL_MAX; index++) {
+		if (http->pool[index].in_use != 0) {
+			ol_tls_close(http->pool[index].tls);
+			http->pool[index].tls = NULL;
+			http->pool[index].in_use = 0;
+		}
+	}
 
 	/* Releases the saved CA file path and handle. */
 	free(http->ca_file);
@@ -1012,25 +940,56 @@ static int
 http_method_allowed(
 	const char *method)
 {
+	int cmp;
+
 	/* Accepts only GET, POST, PUT, PATCH, DELETE, PROPFIND and REPORT. */
 	if (method == NULL)
 		return 0;
-	if (strcmp(method, "GET") == 0)
+	cmp = strcmp(method, "GET");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "POST") == 0)
+	cmp = strcmp(method, "POST");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "PUT") == 0)
+	cmp = strcmp(method, "PUT");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "PATCH") == 0)
+	cmp = strcmp(method, "PATCH");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "DELETE") == 0)
+	cmp = strcmp(method, "DELETE");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "PROPFIND") == 0)
+	cmp = strcmp(method, "PROPFIND");
+	if (cmp == 0)
 		return 1;
-	if (strcmp(method, "REPORT") == 0)
+	cmp = strcmp(method, "REPORT");
+	if (cmp == 0)
 		return 1;
 
 	/* Rejects every other method including HEAD. */
+	return 0;
+}
+
+/* Reports whether method may reuse a pooled idle connection and retry once on silent disconnect. */
+static int
+http_method_reusable(
+	const char *method)
+{
+	int cmp;
+
+	/* Only read-only idempotent methods reuse pooled connections. */
+	cmp = strcmp(method, "GET");
+	if (cmp == 0)
+		return 1;
+	cmp = strcmp(method, "PROPFIND");
+	if (cmp == 0)
+		return 1;
+	cmp = strcmp(method, "REPORT");
+	if (cmp == 0)
+		return 1;
+
+	/* Non-idempotent or mutating methods always use a fresh connection. */
 	return 0;
 }
 
@@ -1077,6 +1036,7 @@ http_validate_request(
 {
 	size_t index;
 	size_t name_len;
+	const char *colon;
 	int ok;
 	int bad;
 	int forbidden;
@@ -1107,7 +1067,8 @@ http_validate_request(
 		if (request->user == NULL || request->secret == NULL)
 			return EINVAL;
 		bad = http_has_controls(request->user, 1);
-		if (bad != 0 || strchr(request->user, ':') != NULL)
+		colon = strchr(request->user, ':');
+		if (bad != 0 || colon != NULL)
 			return EINVAL;
 		bad = http_has_controls(request->secret, 1);
 		if (bad != 0)
@@ -1139,15 +1100,30 @@ http_validate_request(
 			return EINVAL;
 	}
 
-	/* Validates body source consistency (memory only in this stage). */
+	/* Validates body source consistency: memory body and body_file are mutually exclusive. */
 	if (request->body == NULL && request->body_length > 0U)
 		return EINVAL;
-	if (request->body_file != -1)
+	if (request->body_file < -1)
 		return EINVAL;
-	if (request->output != -1)
+	if (request->body_file >= 0 && (request->body != NULL || request->body_length > 0U))
 		return EINVAL;
-	if (request->output_max > OL_HTTP_BODY_MAX)
+	if (request->body_file >= 0) {
+		if (request->body_offset < 0 || request->body_file_length < 0)
+			return EINVAL;
+		if (request->body_offset > INT64_MAX - request->body_file_length)
+			return EINVAL;
+	}
+
+	/* Validates output sink parameters and memory body ceiling. */
+	if (request->output < -1)
 		return EINVAL;
+	if (request->output >= 0) {
+		if (request->output_offset < 0)
+			return EINVAL;
+	} else {
+		if (request->output_max > OL_HTTP_BODY_MAX)
+			return EINVAL;
+	}
 
 	/* Validates Range, If-Range and total timeout bounds. */
 	if (request->range_start < -1 || request->range_end < -1)
@@ -1494,6 +1470,359 @@ http_effective_deadline(
 
 	/* Succeeded: idle deadline governs this step. */
 	return idle_deadline;
+}
+
+/* Closes every pooled connection that has stayed idle for 60 seconds or longer. */
+static void
+http_pool_prune(
+	struct ol_http *http,
+	int64_t now)
+{
+	size_t index;
+
+	/* Scans all slots and drops entries past OL_HTTP_POOL_IDLE_MS. */
+	for (index = 0U; index < OL_HTTP_POOL_MAX; index++) {
+		if (http->pool[index].in_use == 0)
+			continue;
+		if (now - http->pool[index].stored_at >= OL_HTTP_POOL_IDLE_MS) {
+			ol_tls_close(http->pool[index].tls);
+			http->pool[index].tls = NULL;
+			http->pool[index].in_use = 0;
+		}
+	}
+}
+
+/* Removes and returns an idle pooled connection for host:port, or NULL if none is healthy. */
+static struct ol_tls *
+http_pool_take(
+	struct ol_http *http,
+	const char *host,
+	unsigned port,
+	int64_t now)
+{
+	struct ol_tls *tls;
+	size_t host_len;
+	size_t index;
+	int matched;
+	int idle;
+
+	/* Drops expired connections before searching. */
+	http_pool_prune(http, now);
+	host_len = strlen(host);
+
+	/* Finds the single slot for host:port and verifies it is still open and idle. */
+	for (index = 0U; index < OL_HTTP_POOL_MAX; index++) {
+		if (http->pool[index].in_use == 0)
+			continue;
+		if (http->pool[index].port != port)
+			continue;
+		matched = http_ascii_equal_ci(host, host_len, http->pool[index].host);
+		if (matched == 0)
+			continue;
+		tls = http->pool[index].tls;
+		http->pool[index].tls = NULL;
+		http->pool[index].in_use = 0;
+		idle = ol_tls_idle(tls);
+		if (idle != 0)
+			return tls;
+		ol_tls_close(tls);
+		return NULL;
+	}
+
+	/* Reports that no idle connection for host:port is cached. */
+	return NULL;
+}
+
+/* Places a clean idle connection into http's pool (1 per host:port, 8 total, oldest evicted). */
+static void
+http_pool_put(
+	struct ol_http *http,
+	const char *host,
+	unsigned port,
+	struct ol_tls *tls,
+	int64_t now)
+{
+	size_t host_len;
+	size_t index;
+	size_t target;
+	uint64_t oldest_seq;
+	int idle;
+	int matched;
+
+	/* Detaches any per-request cancellation token before pooling or closing. */
+	ol_tls_set_cancel(tls, NULL);
+	idle = ol_tls_idle(tls);
+	if (idle == 0) {
+		ol_tls_close(tls);
+		return;
+	}
+
+	/* Prunes expired entries before choosing a slot. */
+	http_pool_prune(http, now);
+	host_len = strlen(host);
+	if (host_len >= sizeof(http->pool[0].host)) {
+		ol_tls_close(tls);
+		return;
+	}
+
+	/* Replaces an existing slot for the same host:port, or claims a free slot. */
+	target = OL_HTTP_POOL_MAX;
+	for (index = 0U; index < OL_HTTP_POOL_MAX; index++) {
+		if (http->pool[index].in_use == 0) {
+			if (target == OL_HTTP_POOL_MAX)
+				target = index;
+			continue;
+		}
+		if (http->pool[index].port == port) {
+			matched = http_ascii_equal_ci(host, host_len, http->pool[index].host);
+			if (matched != 0) {
+				ol_tls_close(http->pool[index].tls);
+				http->pool[index].tls = NULL;
+				http->pool[index].in_use = 0;
+				target = index;
+				break;
+			}
+		}
+	}
+
+	/* Evicts the oldest pooled connection when all 8 slots are occupied. */
+	if (target == OL_HTTP_POOL_MAX) {
+		oldest_seq = UINT64_MAX;
+		for (index = 0U; index < OL_HTTP_POOL_MAX; index++) {
+			if (http->pool[index].seq <= oldest_seq) {
+				oldest_seq = http->pool[index].seq;
+				target = index;
+			}
+		}
+		ol_tls_close(http->pool[target].tls);
+		http->pool[target].tls = NULL;
+		http->pool[target].in_use = 0;
+	}
+
+	/* Records the pooled connection metadata. */
+	http->pool_seq++;
+	http->pool[target].in_use = 1;
+	memcpy(http->pool[target].host, host, host_len + 1U);
+	http->pool[target].port = port;
+	http->pool[target].tls = tls;
+	http->pool[target].stored_at = now;
+	http->pool[target].seq = http->pool_seq;
+}
+
+/* Reads exactly length bytes from fd at offset using pread; EIO if the file ends early. */
+static int
+http_pread_exact(
+	int fd,
+	int64_t offset,
+	unsigned char *buf,
+	size_t length)
+{
+	size_t done;
+	ssize_t got;
+
+	/* Loops across EINTR and short reads until all length bytes are read. */
+	done = 0U;
+	while (done < length) {
+		got = pread(fd, buf + done, length - done, (off_t)(offset + (int64_t)done));
+		if (got > 0) {
+			done += (size_t)got;
+			continue;
+		}
+		if (got == 0)
+			return EIO;
+		if (errno == EINTR)
+			continue;
+		return errno;
+	}
+
+	/* Succeeded: exact byte range read from file. */
+	return 0;
+}
+
+/* Writes all length bytes to fd at offset using pwrite; returns errno on failure. */
+static int
+http_pwrite_all(
+	int fd,
+	int64_t offset,
+	const unsigned char *buf,
+	size_t length)
+{
+	size_t done;
+	ssize_t put;
+
+	/* Loops across EINTR and partial writes until every byte is written. */
+	done = 0U;
+	while (done < length) {
+		put = pwrite(fd, buf + done, length - done, (off_t)(offset + (int64_t)done));
+		if (put > 0) {
+			done += (size_t)put;
+			continue;
+		}
+		if (put == 0)
+			return EIO;
+		if (errno == EINTR)
+			continue;
+		return errno;
+	}
+
+	/* Succeeded: all bytes written to output descriptor. */
+	return 0;
+}
+
+/* Sends the request head together with the first body chunk and streams any remaining body. */
+static int
+http_send_request(
+	struct ol_tls *tls,
+	const struct ol_request *request,
+	const unsigned char *head_buf,
+	size_t head_len,
+	int64_t total_deadline,
+	int64_t *idle_deadline,
+	int *sent_flag)
+{
+	unsigned char *send_buf;
+	unsigned char *file_buf;
+	size_t first_body;
+	size_t send_len;
+	size_t chunk_len;
+	uint64_t total_body;
+	uint64_t uploaded;
+	int64_t deadline;
+	int report_upload;
+	int error;
+
+	/* Determines whether upload progress callbacks should fire for this request. */
+	send_buf = NULL;
+	send_len = 0U;
+	file_buf = NULL;
+	report_upload = 0;
+	if (request->progress != NULL && request->body_file >= 0)
+		report_upload = 1;
+
+	/* Handles file-backed upload streaming in 64 KiB pread chunks. */
+	if (request->body_file >= 0) {
+		total_body = (uint64_t)request->body_file_length;
+		first_body = HTTP_IO_CHUNK;
+		if (total_body < (uint64_t)first_body)
+			first_body = (size_t)total_body;
+		send_len = head_len + first_body;
+		send_buf = malloc(send_len);
+		if (send_buf == NULL)
+			return ENOMEM;
+		memcpy(send_buf, head_buf, head_len);
+		if (first_body > 0U) {
+			error = http_pread_exact(request->body_file,
+						 request->body_offset,
+						 send_buf + head_len,
+						 first_body);
+			if (error != 0)
+				goto done;
+		}
+
+		/* Marks sent immediately before the first SSL_write leaves the client. */
+		*sent_flag = 1;
+		*idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
+		deadline = http_effective_deadline(*idle_deadline, total_deadline);
+		error = ol_tls_write(tls, send_buf, send_len, deadline);
+		OPENSSL_cleanse(send_buf, send_len);
+		free(send_buf);
+		send_buf = NULL;
+		send_len = 0U;
+		if (error != 0)
+			goto done;
+
+		uploaded = (uint64_t)first_body;
+		if (report_upload != 0 && uploaded > 0U)
+			request->progress(request->context, uploaded, total_body);
+		if (uploaded < total_body) {
+			file_buf = malloc(HTTP_IO_CHUNK);
+			if (file_buf == NULL) {
+				error = ENOMEM;
+				goto done;
+			}
+		}
+
+		/* Streams remaining file bytes via pread in 64 KiB pieces. */
+		while (uploaded < total_body) {
+			chunk_len = HTTP_IO_CHUNK;
+			if (total_body - uploaded < (uint64_t)chunk_len)
+				chunk_len = (size_t)(total_body - uploaded);
+			error = http_pread_exact(request->body_file,
+						 request->body_offset + (int64_t)uploaded,
+						 file_buf,
+						 chunk_len);
+			if (error != 0)
+				goto done;
+			*idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
+			deadline = http_effective_deadline(*idle_deadline, total_deadline);
+			error = ol_tls_write(tls, file_buf, chunk_len, deadline);
+			if (error != 0)
+				goto done;
+			uploaded += (uint64_t)chunk_len;
+			if (report_upload != 0)
+				request->progress(request->context, uploaded, total_body);
+		}
+		error = 0;
+		goto done;
+	}
+
+	/* Handles header-only or memory-backed request bodies without splitting headers and body. */
+	first_body = request->body_length;
+	if (first_body > HTTP_IO_CHUNK)
+		first_body = HTTP_IO_CHUNK;
+	send_len = head_len + first_body;
+	send_buf = malloc(send_len);
+	if (send_buf == NULL)
+		return ENOMEM;
+	memcpy(send_buf, head_buf, head_len);
+	if (first_body > 0U)
+		memcpy(send_buf + head_len, request->body, first_body);
+
+	/* Marks sent immediately before the first SSL_write leaves the client. */
+	*sent_flag = 1;
+	*idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
+	deadline = http_effective_deadline(*idle_deadline, total_deadline);
+	error = ol_tls_write(tls, send_buf, send_len, deadline);
+	OPENSSL_cleanse(send_buf, send_len);
+	free(send_buf);
+	send_buf = NULL;
+	send_len = 0U;
+	if (error != 0)
+		goto done;
+
+	/* Streams any remaining memory body bytes in 64 KiB pieces. */
+	uploaded = (uint64_t)first_body;
+	while (uploaded < (uint64_t)request->body_length) {
+		chunk_len = (size_t)((uint64_t)request->body_length - uploaded);
+		if (chunk_len > HTTP_IO_CHUNK)
+			chunk_len = HTTP_IO_CHUNK;
+		*idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
+		deadline = http_effective_deadline(*idle_deadline, total_deadline);
+		error = ol_tls_write(tls,
+				     (const unsigned char *)request->body + (size_t)uploaded,
+				     chunk_len,
+				     deadline);
+		if (error != 0)
+			goto done;
+		uploaded += (uint64_t)chunk_len;
+	}
+	error = 0;
+
+done:
+	/* Wipes and frees temporary staging buffers before returning. */
+	if (send_buf != NULL) {
+		OPENSSL_cleanse(send_buf, send_len);
+		free(send_buf);
+	}
+	if (file_buf != NULL) {
+		OPENSSL_cleanse(file_buf, HTTP_IO_CHUNK);
+		free(file_buf);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: full request transmitted. */
+	return 0;
 }
 
 /* Initializes the buffered TLS reader with a heap-allocated 64 KiB buffer. */
@@ -2084,7 +2413,7 @@ http_parse_content_range(
 	if (matched == 0)
 		return EPROTO;
 
-	/* Handles unsatisfied range form "bytes *\/total". */
+	/* Handles unsatisfied range form ("bytes *" followed by "/total"). */
 	if (text[6] == '*') {
 		if (length < 9U || text[7] != '/')
 			return EPROTO;
@@ -2217,6 +2546,7 @@ http_parse_headers(
 	size_t val_start;
 	size_t val_end;
 	size_t val_len;
+	size_t loc_len;
 	size_t index;
 	uint64_t parsed_len;
 	int64_t cr_start;
@@ -2227,6 +2557,7 @@ http_parse_headers(
 	int first_line;
 	int ok;
 	int matched;
+	int differs;
 	int has_close;
 	int error;
 
@@ -2421,8 +2752,11 @@ http_parse_headers(
 		matched = http_ascii_equal_ci(text + pos, colon - pos, "Location");
 		if (matched != 0) {
 			if (meta->location != NULL) {
-				if (strlen(meta->location) != val_len ||
-				    memcmp(meta->location, text + val_start, val_len) != 0)
+				loc_len = strlen(meta->location);
+				if (loc_len != val_len)
+					return EPROTO;
+				differs = memcmp(meta->location, text + val_start, val_len);
+				if (differs != 0)
 					return EPROTO;
 			} else if (val_len > 0U) {
 				loc_copy = malloc(val_len + 1U);
@@ -2467,7 +2801,7 @@ http_meta_clear(
 	OPENSSL_cleanse(meta, sizeof(*meta));
 }
 
-/* Appends len bytes into the bounded memory sink, wiping old buffers when growing. */
+/* Writes len response body bytes to output via pwrite or appends to memory sink. */
 static int
 http_sink_write(
 	struct http_sink *sink,
@@ -2475,19 +2809,46 @@ http_sink_write(
 	size_t len)
 {
 	char *grown;
+	size_t keep;
 	size_t next_cap;
 	size_t need;
+	uint64_t avail_offset;
+	int error;
 
 	/* Ignores zero-length chunks. */
 	if (len == 0U)
 		return 0;
 
-	/* Enforces the body size limit before allocating. */
-	if ((uint64_t)len > sink->max_bytes - (uint64_t)sink->body_len)
-		return EMSGSIZE;
+	/* Streams 2xx file bodies straight to fd with pwrite without retaining them in memory. */
+	if (sink->to_file != 0) {
+		if ((uint64_t)len > sink->max_bytes - sink->received)
+			return EMSGSIZE;
+		avail_offset = (uint64_t)(INT64_MAX - sink->offset);
+		if (sink->received > avail_offset || (uint64_t)len > avail_offset - sink->received)
+			return EFBIG;
+		error = http_pwrite_all(sink->fd, sink->offset + (int64_t)sink->received, data, len);
+		if (error != 0)
+			return error;
+		sink->received += (uint64_t)len;
+		if (sink->progress != NULL)
+			sink->progress(sink->context, sink->received, sink->total_known);
+		return 0;
+	}
 
-	/* Grows the backing buffer while wiping any replaced allocation. */
-	need = sink->body_len + len + 1U;
+	/* In error-discard mode (non-2xx with file output), keeps at most max_bytes and drops the rest. */
+	keep = len;
+	if (sink->discard_excess != 0) {
+		if ((uint64_t)sink->body_len >= sink->max_bytes)
+			return 0;
+		if ((uint64_t)keep > sink->max_bytes - (uint64_t)sink->body_len)
+			keep = (size_t)(sink->max_bytes - (uint64_t)sink->body_len);
+	} else {
+		if ((uint64_t)len > sink->max_bytes - (uint64_t)sink->body_len)
+			return EMSGSIZE;
+	}
+
+	/* Grows the backing memory buffer while wiping any replaced allocation. */
+	need = sink->body_len + keep + 1U;
 	if (need > sink->body_cap) {
 		next_cap = sink->body_cap;
 		if (next_cap < 4096U)
@@ -2513,13 +2874,13 @@ http_sink_write(
 		sink->body_cap = next_cap;
 	}
 
-	/* Appends the incoming bytes and notifies the progress callback when registered. */
-	memcpy(sink->body + sink->body_len, data, len);
-	sink->body_len += len;
-	if (sink->progress != NULL)
+	/* Appends the retained bytes and notifies the progress callback when registered. */
+	memcpy(sink->body + sink->body_len, data, keep);
+	sink->body_len += keep;
+	if (sink->progress != NULL && sink->discard_excess == 0)
 		sink->progress(sink->context, (uint64_t)sink->body_len, sink->total_known);
 
-	/* Succeeded: chunk stored in memory sink. */
+	/* Succeeded: chunk accepted by sink. */
 	return 0;
 }
 
@@ -2628,8 +2989,8 @@ http_read_body_length(
 	size_t take;
 	int error;
 
-	/* Checks the body size limit before reading or allocating anything. */
-	if (content_length > sink->max_bytes)
+	/* Compares Content-Length against output_max before writing or allocating any byte. */
+	if (sink->discard_excess == 0 && content_length > sink->max_bytes)
 		return EMSGSIZE;
 
 	/* Streams buffered chunks into sink until all declared bytes arrive. */
@@ -2653,13 +3014,15 @@ http_read_body_length(
 	}
 
 	/* Ensures memory responses always carry a valid NUL-terminated buffer. */
-	if (sink->body == NULL) {
-		sink->body = calloc(1U, 1U);
-		if (sink->body == NULL)
-			return ENOMEM;
-		sink->body_cap = 1U;
-	} else {
-		sink->body[sink->body_len] = '\0';
+	if (sink->to_file == 0) {
+		if (sink->body == NULL) {
+			sink->body = calloc(1U, 1U);
+			if (sink->body == NULL)
+				return ENOMEM;
+			sink->body_cap = 1U;
+		} else {
+			sink->body[sink->body_len] = '\0';
+		}
 	}
 
 	/* Succeeded: fixed-length body received completely. */
@@ -2676,6 +3039,7 @@ http_read_body_chunked(
 	unsigned char crlf[2];
 	uint64_t chunk_size;
 	uint64_t remaining;
+	uint64_t current_total;
 	size_t line_len;
 	size_t take;
 	size_t crlf_got;
@@ -2693,9 +3057,15 @@ http_read_body_chunked(
 			goto done;
 		if (chunk_size == 0U)
 			break;
-		if (chunk_size > sink->max_bytes - (uint64_t)sink->body_len) {
-			error = EMSGSIZE;
-			goto done;
+		if (sink->discard_excess == 0) {
+			if (sink->to_file != 0)
+				current_total = sink->received;
+			else
+				current_total = (uint64_t)sink->body_len;
+			if (chunk_size > sink->max_bytes - current_total) {
+				error = EMSGSIZE;
+				goto done;
+			}
 		}
 
 		/* Streams chunk_size payload bytes into sink. */
@@ -2768,15 +3138,17 @@ http_read_body_chunked(
 	}
 
 	/* Ensures memory responses always carry a valid NUL-terminated buffer. */
-	if (sink->body == NULL) {
-		sink->body = calloc(1U, 1U);
+	if (sink->to_file == 0) {
 		if (sink->body == NULL) {
-			error = ENOMEM;
-			goto done;
+			sink->body = calloc(1U, 1U);
+			if (sink->body == NULL) {
+				error = ENOMEM;
+				goto done;
+			}
+			sink->body_cap = 1U;
+		} else {
+			sink->body[sink->body_len] = '\0';
 		}
-		sink->body_cap = 1U;
-	} else {
-		sink->body[sink->body_len] = '\0';
 	}
 	error = 0;
 
@@ -2816,15 +3188,420 @@ http_read_body_eof(
 	}
 
 	/* Ensures memory responses always carry a valid NUL-terminated buffer. */
-	if (sink->body == NULL) {
-		sink->body = calloc(1U, 1U);
-		if (sink->body == NULL)
-			return ENOMEM;
-		sink->body_cap = 1U;
-	} else {
-		sink->body[sink->body_len] = '\0';
+	if (sink->to_file == 0) {
+		if (sink->body == NULL) {
+			sink->body = calloc(1U, 1U);
+			if (sink->body == NULL)
+				return ENOMEM;
+			sink->body_cap = 1U;
+		} else {
+			sink->body[sink->body_len] = '\0';
+		}
 	}
 
 	/* Succeeded: close-delimited body read to clean TLS close_notify. */
+	return 0;
+}
+
+/* Reports whether status is one of the five redirect status codes followed for GET. */
+static int
+http_is_redirect_status(
+	int status)
+{
+	/* Accepts 301, 302, 303, 307 and 308 only. */
+	if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+		return 1;
+
+	/* Reports a non-redirect status. */
+	return 0;
+}
+
+/* Resolves a redirect Location against current into a strictly validated https:// URL. */
+static int
+http_resolve_redirect(
+	const struct http_url *current,
+	const char *location,
+	char **out_url)
+{
+	struct http_url parsed;
+	char origin[320];
+	char *resolved;
+	size_t loc_len;
+	size_t origin_len;
+	size_t total_len;
+	int written;
+	int matched;
+	int error;
+
+	/* Refuses empty or non-https absolute redirects and enforces the 16 KiB URL limit. */
+	*out_url = NULL;
+	if (location == NULL || location[0] == '\0')
+		return EPROTO;
+	loc_len = strlen(location);
+	if (loc_len > OL_HTTP_URL_MAX)
+		return EMSGSIZE;
+
+	/* Expands origin-relative paths ("/...") against the current https:// origin; rejects "//...". */
+	if (location[0] == '/') {
+		if (loc_len >= 2U && location[1] == '/')
+			return EPROTO;
+		if (current->port == 443U) {
+			if (current->is_ipv6 != 0)
+				written = snprintf(origin, sizeof(origin), "https://[%s]", current->host);
+			else
+				written = snprintf(origin, sizeof(origin), "https://%s", current->host);
+		} else {
+			if (current->is_ipv6 != 0)
+				written = snprintf(origin, sizeof(origin), "https://[%s]:%u", current->host, current->port);
+			else
+				written = snprintf(origin, sizeof(origin), "https://%s:%u", current->host, current->port);
+		}
+		if (written < 0 || (size_t)written >= sizeof(origin))
+			return EPROTO;
+		origin_len = (size_t)written;
+		if (origin_len > OL_HTTP_URL_MAX - loc_len)
+			return EMSGSIZE;
+		total_len = origin_len + loc_len;
+		resolved = malloc(total_len + 1U);
+		if (resolved == NULL)
+			return ENOMEM;
+		memcpy(resolved, origin, origin_len);
+		memcpy(resolved + origin_len, location, loc_len + 1U);
+	} else {
+		/* Requires absolute redirects to start with https:// (http:// and others fail with EPROTO). */
+		if (loc_len < 8U)
+			return EPROTO;
+		matched = http_ascii_equal_ci(location, 8U, "https://");
+		if (matched == 0)
+			return EPROTO;
+		resolved = malloc(loc_len + 1U);
+		if (resolved == NULL)
+			return ENOMEM;
+		memcpy(resolved, location, loc_len + 1U);
+	}
+
+	/* Validates the resolved URL with the same strict rules as an initial request URL. */
+	error = http_parse_url(resolved, &parsed, EMSGSIZE, EPROTO);
+	if (error != 0) {
+		OPENSSL_cleanse(resolved, strlen(resolved) + 1U);
+		free(resolved);
+		return error;
+	}
+
+	/* Succeeded: caller owns *out_url. */
+	*out_url = resolved;
+	return 0;
+}
+
+/* Executes one HTTP/1.1 hop with connection pooling and single retry for idempotent methods. */
+static int
+http_exchange_hop(
+	struct ol_http *http,
+	const struct ol_request *request,
+	const struct http_url *url,
+	int send_auth,
+	int64_t total_deadline,
+	int follow_redirects,
+	struct http_meta *meta,
+	struct http_sink *sink,
+	int *sent_flag,
+	int *status_out)
+{
+	struct http_reader reader;
+	struct ol_tls *tls;
+	unsigned char *head_buf;
+	unsigned char *resp_head_buf;
+	size_t head_len;
+	size_t resp_head_len;
+	uint64_t body_total;
+	uint64_t expected_range_len;
+	int64_t idle_deadline;
+	int64_t deadline;
+	unsigned interim_count;
+	int emit_length;
+	int can_reuse;
+	int attempt;
+	int reused;
+	int reader_ready;
+	int status_code;
+	int http_10;
+	int is_2xx;
+	int is_redir;
+	int cmp_post;
+	int cmp_put;
+	int cmp_patch;
+	int will_redirect;
+	int drain_redirect;
+	int error;
+
+	/* Computes outgoing body length and whether Content-Length must be emitted. */
+	if (request->body_file >= 0) {
+		body_total = (uint64_t)request->body_file_length;
+		emit_length = 1;
+	} else {
+		body_total = (uint64_t)request->body_length;
+		emit_length = 0;
+		cmp_post = strcmp(request->method, "POST");
+		cmp_put = strcmp(request->method, "PUT");
+		cmp_patch = strcmp(request->method, "PATCH");
+		if (request->body != NULL || cmp_post == 0 || cmp_put == 0 || cmp_patch == 0)
+			emit_length = 1;
+	}
+
+	/* Formats the request headers once for both initial and retry attempts. */
+	head_buf = NULL;
+	head_len = 0U;
+	error = http_build_request_head(request,
+					url,
+					send_auth,
+					body_total,
+					emit_length,
+					&head_buf,
+					&head_len);
+	if (error != 0)
+		return error;
+
+	/* Allocates the 64 KiB buffer used while reading response headers. */
+	resp_head_buf = malloc(OL_HTTP_RESP_HEAD_MAX);
+	if (resp_head_buf == NULL) {
+		OPENSSL_cleanse(head_buf, head_len);
+		free(head_buf);
+		return ENOMEM;
+	}
+
+	/* Attempts up to 2 tries ONLY when a pooled idempotent connection disconnects before 1 byte of reply. */
+	can_reuse = http_method_reusable(request->method);
+	tls = NULL;
+	reader_ready = 0;
+	error = 0;
+	for (attempt = 0; attempt < 2; attempt++) {
+		reused = 0;
+		tls = NULL;
+		reader_ready = 0;
+		*status_out = 0;
+		idle_deadline = ol_clock_ms() + OL_HTTP_IDLE_MS;
+		deadline = http_effective_deadline(idle_deadline, total_deadline);
+
+		/* Reuses an idle pooled connection only on attempt 0 for GET, PROPFIND or REPORT. */
+		if (attempt == 0 && can_reuse != 0) {
+			tls = http_pool_take(http, url->host, url->port, ol_clock_ms());
+			if (tls != NULL) {
+				reused = 1;
+				ol_tls_set_cancel(tls, request->cancel);
+			}
+		}
+
+		/* Opens a fresh verified TLS connection when none was taken from the pool. */
+		if (tls == NULL) {
+			error = ol_tls_connect(url->host,
+					       url->port,
+					       http->ca_file,
+					       deadline,
+					       request->cancel,
+					       &tls);
+			if (error != 0)
+				break;
+		}
+
+		/* Transmits the request headers and body, setting *sent_flag before the first SSL_write. */
+		error = http_send_request(tls,
+					  request,
+					  head_buf,
+					  head_len,
+					  total_deadline,
+					  &idle_deadline,
+					  sent_flag);
+		if (error != 0) {
+			ol_tls_close(tls);
+			tls = NULL;
+			if (reused != 0 && attempt == 0 &&
+			    (error == ECONNRESET || error == EPIPE || error == ECONNABORTED))
+				continue;
+			break;
+		}
+
+		/* Initializes the buffered response reader. */
+		error = http_reader_init(&reader, tls, idle_deadline, total_deadline);
+		if (error != 0) {
+			ol_tls_close(tls);
+			tls = NULL;
+			break;
+		}
+		reader_ready = 1;
+
+		/* Reads header blocks, skipping up to 8 non-101 interim 1xx responses. */
+		interim_count = 0U;
+		for (;;) {
+			resp_head_len = 0U;
+			error = http_read_header_block(&reader, resp_head_buf, &resp_head_len);
+			if (error != 0)
+				break;
+			status_code = 0;
+			http_10 = 0;
+			error = http_parse_status_line((const char *)resp_head_buf,
+						       resp_head_len,
+						       &status_code,
+						       &http_10);
+			if (error != 0)
+				break;
+			if (status_code == 101) {
+				error = EPROTO;
+				break;
+			}
+			if (status_code >= 100 && status_code <= 199) {
+				interim_count++;
+				if (interim_count > HTTP_INTERIM_MAX) {
+					error = EPROTO;
+					break;
+				}
+				error = http_parse_interim_block(resp_head_buf, resp_head_len);
+				OPENSSL_cleanse(resp_head_buf, resp_head_len);
+				if (error != 0)
+					break;
+				continue;
+			}
+			*status_out = status_code;
+			error = http_parse_headers(resp_head_buf, resp_head_len, meta);
+			OPENSSL_cleanse(resp_head_buf, resp_head_len);
+			break;
+		}
+
+		/* Retries once on a fresh connection when a reused connection closed before any reply byte arrived. */
+		if (error != 0) {
+			if (reused != 0 && attempt == 0 && reader.any_read == 0 &&
+			    (error == ECONNRESET || error == EPIPE || error == ECONNABORTED)) {
+				http_reader_destroy(&reader);
+				reader_ready = 0;
+				ol_tls_close(tls);
+				tls = NULL;
+				http_meta_clear(meta);
+				meta->content_start = -1;
+				meta->content_end = -1;
+				meta->content_total = -1;
+				continue;
+			}
+			break;
+		}
+
+		/* Enforces Range response rules before reading or writing any body byte. */
+		if (request->range_start >= 0) {
+			if (meta->status == 200) {
+				error = ESPIPE;
+				break;
+			}
+			if (meta->status == 206) {
+				if (meta->bad_content_range != 0 ||
+				    meta->has_content_range == 0 ||
+				    meta->content_start < 0 ||
+				    meta->content_start != request->range_start) {
+					error = EPROTO;
+					break;
+				}
+				if (meta->has_length != 0 && meta->content_end >= meta->content_start) {
+					expected_range_len = (uint64_t)(meta->content_end - meta->content_start) + 1ULL;
+					if (meta->content_length != expected_range_len) {
+						error = EPROTO;
+						break;
+					}
+				}
+			}
+		}
+
+		/* Determines whether the caller loop will follow this response as a GET redirect. */
+		will_redirect = 0;
+		is_redir = http_is_redirect_status(meta->status);
+		if (follow_redirects != 0 && is_redir != 0 &&
+		    meta->location != NULL && meta->location[0] != '\0')
+			will_redirect = 1;
+
+		/* Configures the body sink: 2xx goes to output when set; non-2xx with output goes to 64 KiB memory. */
+		memset(sink, 0, sizeof(*sink));
+		is_2xx = 0;
+		if (meta->status >= 200 && meta->status <= 299)
+			is_2xx = 1;
+		if (meta->has_length != 0)
+			sink->total_known = meta->content_length;
+		if (request->output >= 0 && is_2xx != 0) {
+			sink->to_file = 1;
+			sink->discard_excess = 0;
+			sink->fd = request->output;
+			sink->offset = request->output_offset;
+			sink->max_bytes = OL_HTTP_BODY_DEFAULT;
+			if (request->output_max > 0U)
+				sink->max_bytes = request->output_max;
+			sink->progress = request->progress;
+			sink->context = request->context;
+		} else if (request->output >= 0 || will_redirect != 0) {
+			sink->to_file = 0;
+			sink->discard_excess = 1;
+			sink->max_bytes = OL_HTTP_ERROR_BODY_MAX;
+		} else {
+			sink->to_file = 0;
+			sink->discard_excess = 0;
+			sink->max_bytes = OL_HTTP_BODY_DEFAULT;
+			if (request->output_max > 0U)
+				sink->max_bytes = request->output_max;
+			if (request->body_file < 0) {
+				sink->progress = request->progress;
+				sink->context = request->context;
+			}
+		}
+
+		/* For redirects we will follow, skips draining huge or non-reusable 3xx bodies. */
+		if (will_redirect != 0) {
+			drain_redirect = 0;
+			if (meta->conn_close == 0 && meta->has_length != 0 &&
+			    meta->content_length <= OL_HTTP_ERROR_BODY_MAX)
+				drain_redirect = 1;
+			if (drain_redirect == 0) {
+				meta->conn_close = 1;
+				error = 0;
+				break;
+			}
+		}
+
+		/* Reads the response body according to status code and framing headers. */
+		if (meta->status == 204 || meta->status == 304) {
+			if (sink->to_file == 0) {
+				sink->body = calloc(1U, 1U);
+				if (sink->body == NULL) {
+					error = ENOMEM;
+					break;
+				}
+				sink->body_cap = 1U;
+			}
+			error = 0;
+		} else if (meta->chunked != 0) {
+			error = http_read_body_chunked(&reader, sink);
+		} else if (meta->has_length != 0) {
+			error = http_read_body_length(&reader, meta->content_length, sink);
+		} else {
+			error = http_read_body_eof(&reader, sink);
+		}
+		break;
+	}
+
+	/* Returns healthy keep-alive connections to the pool when the whole body was cleanly consumed. */
+	if (error == 0 && tls != NULL && reader_ready != 0 &&
+	    meta->conn_close == 0 && reader.clean_eof == 0 && reader.off == reader.avail) {
+		http_reader_destroy(&reader);
+		reader_ready = 0;
+		http_pool_put(http, url->host, url->port, tls, ol_clock_ms());
+		tls = NULL;
+	}
+
+	/* Wipes and releases all hop-local buffers and closes any non-pooled connection. */
+	if (reader_ready != 0)
+		http_reader_destroy(&reader);
+	if (tls != NULL)
+		ol_tls_close(tls);
+	OPENSSL_cleanse(resp_head_buf, OL_HTTP_RESP_HEAD_MAX);
+	free(resp_head_buf);
+	OPENSSL_cleanse(head_buf, head_len);
+	free(head_buf);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: hop response headers and body decoded. */
 	return 0;
 }
