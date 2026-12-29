@@ -107,6 +107,12 @@
  *   journal-once-on-tail      one failed request leaves what each operation answered
  *   journal-deferred-on-tail  the same when groups are written home later
  *   flush-lost-on-tail        a failed flush that loses its writes leaves what was answered
+ *   flush-lost-fsync          after a flush of an fsync lost writes, no fsync of the disk succeeds
+ *   flush-lost-silent         the same when the flush was one that nobody waited for
+ *   flush-lost-errno          which errors of a failed flush count as a loss
+ *   flush-lost-driver-close   a flush the driver made by itself fails, with and
+ *                             without another flush that waits for it
+ *   flush-lost-at-boot        a flush fails in the first mount a boot tries
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -294,6 +300,13 @@ static void scenario_grown_zeroed(void);
 static void scenario_journal_once(void);
 static void scenario_journal_once_deferred(void);
 static void scenario_flush_lost(void);
+static void scenario_flush_lost_driver_close(void);
+static void scenario_flush_lost_fsync(void);
+static void scenario_flush_lost_silent(void);
+static void scenario_flush_lost_errno(void);
+static void flush_lost_start(void);
+static void driver_loses_cache(void);
+static void scenario_flush_lost_at_boot(void);
 static void record_ahead_of_homes(const struct bio *bio, int error);
 static void release_held_later(void);
 static int pinned_write_refused(int reads, int allowed);
@@ -318,6 +331,9 @@ static void lose_directory(void);
 static void fail_directory(int landing);
 static void stop_volume(void);
 static void disk_works(void);
+static void disk_restarts(void);
+static int disk_lost(void);
+static int volume_mount_error(const char *type, const char *name, int flags);
 static void memory_back(void);
 static void number_name(char *name, char letter, unsigned number);
 static int try_mkdir(const char *name);
@@ -534,7 +550,13 @@ static const struct scenario scenarios[] = {
 	{ "grown-zeroed", scenario_grown_zeroed },
 	{ "journal-once-on-tail", scenario_journal_once },
 	{ "journal-deferred-on-tail", scenario_journal_once_deferred },
-	{ "flush-lost-on-tail", scenario_flush_lost }
+	{ "flush-lost-on-tail", scenario_flush_lost },
+	{ "flush-lost-fsync", scenario_flush_lost_fsync },
+	{ "flush-lost-silent", scenario_flush_lost_silent },
+	{ "flush-lost-errno", scenario_flush_lost_errno },
+	{ "flush-lost-driver-close", scenario_flush_lost_driver_close },
+	{ "flush-lost-at-boot", scenario_flush_lost_at_boot },
+	{ "flush-lost-at-boot-on-tail", scenario_flush_lost_at_boot }
 };
 
 /*
@@ -594,8 +616,12 @@ scenario_commit_sync(void)
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(unmount("/vol", 0), 0);
 
-	/* The disk works again, and the directory is not on it. */
+	/* The disk works again, and takes no writes until it is found anew. */
 	disk_works();
+	ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+
+	/* The directory is not on it. */
+	disk_restarts();
 	volume_mount(0);
 	CHECK(!have_directory("lost"));
 }
@@ -875,10 +901,15 @@ scenario_truncate_umount(void)
 static void
 scenario_truncate_flusher(void)
 {
+	static uint8_t data[4096];
+	struct file open_file;
 	struct inode *file;
+	off_t before;
+	size_t n;
 
 	volume_mount(0);
 	make_patterned(&file);
+	before = file->i_size;
 	ANSWER(vm_resize_truncate(file, CUT_SIZE), 0);
 	flush_error = EIO;
 
@@ -894,9 +925,25 @@ scenario_truncate_flusher(void)
 	inode_release(file);
 	unmount_ends();
 
+	/* Restarts the machine: a disk whose flush failed refuses writable mounts until then. */
+	disk_restarts();
 	volume_mount(0);
 	file = find_file("file");
-	check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+	/* The loss was told, so the file is the old one or the new one, whole. */
+	printf("the next mount finds the size %lld\n", (long long)file->i_size);
+	CHECK(file->i_size == CUT_SIZE || file->i_size == before);
+	if (file->i_size == CUT_SIZE)
+		check_cut("after the next mount", file, CUT_SIZE, CUT_SIZE);
+
+	/* An old file may read zeroes past the size asked: its blocks get them before the commit. */
+	if (file->i_size == before) {
+		kern_memset(&open_file, 0, sizeof(open_file));
+		open_file.f_inode = file;
+		open_file.f_ops = file->i_fop;
+		CHECK(open_file.f_ops->pread(&open_file, data, sizeof(data), 0) == (ssize_t)sizeof(data));
+		for (n = 0; n < sizeof(data); n++)
+			CHECK(data[n] == CUT_PATTERN || (n >= CUT_SIZE && data[n] == 0));
+	}
 	inode_release(file);
 	ANSWER(unmount("/vol", 0), 0);
 }
@@ -1027,6 +1074,9 @@ truncate_tail_at(
 	printf("%s at %u: the truncate answered %d\n", for_good ? "stopped" : "failed once", place, error);
 	inode_release(file);
 	unmount_ends();
+
+	/* Restarts the machine: a disk whose flush failed refuses writable mounts until then. */
+	disk_restarts();
 
 	/* What the next mount finds is the old file or the new one, whole. */
 	volume_mount(0);
@@ -1405,6 +1455,35 @@ unmount_within(
 		CHECK(error == 0 || error == EIO);
 	}
 	CHECK(error == 0);
+}
+
+/*
+ * Finds the disk anew, as after a restart: the cache keeps nothing of it,
+ * and nothing says that it lost writes.
+ */
+static void
+disk_restarts(void)
+{
+	struct disk *leaf;
+
+	leaf = volume_disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+	ANSWER(buf_invalidate_disk(leaf, BUF_INVALIDATE_DISCARD), 0);
+	leaf->d_flush_lost = 0;
+	leaf->d_flush_covered = 0;
+}
+
+/* Tells whether a failed flush lost writes of the disk. */
+static int
+disk_lost(void)
+{
+	struct disk *leaf;
+
+	leaf = volume_disk;
+	while (leaf->d_parent != NULL)
+		leaf = leaf->d_parent;
+	return leaf->d_flush_lost != 0;
 }
 
 /* Mounts the volume on /vol. */
@@ -2627,6 +2706,7 @@ scenario_short_close_replay(void)
 	char later[16];
 	unsigned refused_before;
 	unsigned refused_after;
+	unsigned losses;
 	unsigned stops;
 	unsigned late;
 	unsigned n;
@@ -2634,9 +2714,11 @@ scenario_short_close_replay(void)
 	int wrote;
 	int error;
 	int hit;
+	int lost;
 
 	refused_before = 0;
 	refused_after = 0;
+	losses = 0;
 	for (n = 0; n < 4U; n++) {
 		late = n / 2U;
 		for (k = 0; k < 100U; k++) {
@@ -2655,14 +2737,17 @@ scenario_short_close_replay(void)
 			hit = fail_after < 0;
 			fail_after = -1;
 			during_join = NULL;
-			if (error == 0) {
+			lost = disk_lost();
+			if (error == 0 && !lost) {
 				CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 				volume_mount(0);
 			}
 
 			/* What a volume that writes on takes is kept. */
 			wrote = 0;
-			if (stops_said == stops) {
+			if (lost) {
+				losses++;
+			} else if (stops_said == stops) {
 				file = make_pattern(later, 65536);
 				inode_release(file);
 				ANSWER(mount_sync_all(), 0);
@@ -2672,7 +2757,12 @@ scenario_short_close_replay(void)
 			} else if (error != 0) {
 				refused_after++;
 			}
-			unmount_ends();
+			if (error != 0 || !lost)
+				unmount_ends();
+			if (lost) {
+				ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+				disk_restarts();
+			}
 			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 			volume_mount(0);
 			file = find_file(old);
@@ -2701,6 +2791,7 @@ scenario_short_close_replay(void)
 	printf("refused before=%u after=%u\n", refused_before, refused_after);
 	CHECK(refused_before != 0U);
 	CHECK(refused_after != 0U);
+	CHECK(losses != 0U);
 }
 
 /* Shutdown preparation ends while commits get no memory and stops nothing. */
@@ -4817,6 +4908,7 @@ journal_once(void)
 			fail_after = -1;
 			seen = once_done(operation);
 			unmount_ends();
+			disk_restarts();
 			volume_mount(0);
 			kept = once_done(operation);
 			ANSWER(unmount("/vol", 0), 0);
@@ -4927,7 +5019,7 @@ scenario_flush_lost(void)
 	wrong = 0;
 	for (operation = 0; operation < ONCE_OPERATIONS; operation++) {
 		for (k = 0; k < ONCE_WRITES; k++) {
-			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
+			disk_restarts();
 			kern_memcpy(image, base, image_bytes);
 			volume_mount(0);
 
@@ -4943,7 +5035,7 @@ scenario_flush_lost(void)
 			/* The power goes: the medium alone is left. */
 			kern_memcpy(kept, medium, image_bytes);
 			unmount_ends();
-			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
+			disk_restarts();
 			kern_memcpy(image, kept, image_bytes);
 			kern_memcpy(medium, kept, image_bytes);
 			cache_count = 0;
@@ -4964,4 +5056,319 @@ scenario_flush_lost(void)
 		printf("flush-lost: operation %u: %u flushes failed in turn\n", operation, k);
 	}
 	CHECK(wrong == 0);
+}
+
+/* The rounds of the driver's own flush: nobody waits, a flush waits, and one gets in before the report. */
+#define CLOSE_ALONE		0
+#define CLOSE_WAITER		1
+#define CLOSE_REPORT_LATE	2
+#define CLOSE_ROUNDS		3
+
+/*
+ * A driver flushes by itself when the disk is closed, and the disk fails it.
+ * Every later fsync says so, and so does a flush that waited for the
+ * driver's to end.  The last round is what a driver must not do: a flush it
+ * lets in before the report covers the lost writes, and nobody hears of them.
+ */
+static void
+scenario_flush_lost_driver_close(void)
+{
+	struct inode *file;
+	unsigned round;
+	int expected;
+	int waiter;
+
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	CHECK(medium != NULL);
+
+	for (round = 0; round < CLOSE_ROUNDS; round++) {
+		/* The disk took a write no flush followed. */
+		kern_memcpy(medium, image, image_bytes);
+		cache_count = 0;
+		ANSWER(once_operation(ONCE_OVERWRITE), 0);
+		ANSWER(buf_sync(volume_disk), 0);
+		CHECK(cache_count != 0);
+
+		/* The driver's flush fails, and another flush is next. */
+		expected = EROFS;
+		waiter = EROFS;
+		driver_loses_cache();
+		if (round == CLOSE_REPORT_LATE) {
+			waiter = bio_flush(volume_disk);
+			expected = 0;
+		}
+		disk_flush_failed(volume_disk, EIO);
+		if (round == CLOSE_WAITER)
+			waiter = bio_flush(volume_disk);
+		CHECK(waiter == expected);
+		CHECK(disk_lost() == (expected != 0));
+
+		/* The fsync that comes after answers the same, each time. */
+		file = find_file("a");
+		ANSWER(fsync_inode(file), expected);
+		ANSWER(fsync_inode(file), expected);
+		inode_release(file);
+
+		/* The next round starts with the disk found anew. */
+		unmount_ends();
+		disk_restarts();
+		volume_mount(0);
+	}
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Lets the disk lose what its cache holds, as a flush that fails does. */
+static void
+driver_loses_cache(void)
+{
+	struct bio bio;
+
+	kern_memset(&bio, 0, sizeof(bio));
+	bio.b_op = BIO_FLUSH;
+	cache_request(&bio, EIO);
+	CHECK(cache_count == 0);
+}
+
+/* The most flushes of a mount the scenario fails in turn. */
+#define BOOT_FLUSHES		20U
+
+/*
+ * The machine starts after a power cut, and one flush of the first mount
+ * fails.  When it lost writes, the next try is refused, the read-only mount
+ * shows what was kept, and after a restart the volume is written again.
+ */
+static void
+scenario_flush_lost_at_boot(void)
+{
+	uint8_t *crash;
+	struct inode *file;
+	unsigned lost;
+	unsigned k;
+	int answer;
+	int hit;
+
+	/* The volume a power cut leaves: its journal holds an fsync's change. */
+	volume_mount(0);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	crash = calloc(1, image_bytes);
+	CHECK(medium != NULL && crash != NULL);
+	kern_memcpy(medium, image, image_bytes);
+	cache_count = 0;
+	ANSWER(once_operation(ONCE_APPEND), 0);
+	file = find_file("a");
+	ANSWER(fsync_inode(file), 0);
+	inode_release(file);
+	kern_memcpy(crash, medium, image_bytes);
+	unmount_ends();
+
+	lost = 0;
+	for (k = 0; k < BOOT_FLUSHES; k++) {
+		disk_restarts();
+		kern_memcpy(image, crash, image_bytes);
+		kern_memcpy(medium, crash, image_bytes);
+		cache_count = 0;
+
+		/* The first try meets the flush. */
+		flush_after = (int)k;
+		answer = volume_mount_error("ufs", "vol", 0);
+		hit = flush_after < 0;
+		flush_after = -1;
+		if (!hit) {
+			ANSWER(answer, 0);
+			ANSWER(unmount("/vol", 0), 0);
+			break;
+		}
+
+		/* A flush that lost nothing leaves the next try as good as the first. */
+		if (!disk_lost()) {
+			if (answer == 0)
+				unmount_ends();
+			volume_mount(0);
+			CHECK(once_done(ONCE_APPEND));
+			ANSWER(unmount("/vol", 0), 0);
+			continue;
+		}
+
+		/* One that did refuses every later try, but not the read-only one. */
+		lost++;
+		CHECK(answer != 0);
+		ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+		ANSWER(volume_mount_error("ufs", "vol", 0), EROFS);
+		volume_mount(MOUNT_READ_ONLY);
+		CHECK(once_done(ONCE_APPEND));
+		ANSWER(unmount("/vol", 0), 0);
+
+		/* The restart finds what the medium kept. */
+		disk_restarts();
+		kern_memcpy(image, medium, image_bytes);
+		cache_count = 0;
+		volume_mount(0);
+		CHECK(once_done(ONCE_APPEND));
+		ANSWER(unmount("/vol", 0), 0);
+	}
+	CHECK(k < BOOT_FLUSHES);
+	CHECK(lost != 0);
+	printf("flush-lost-at-boot: %u flushes failed in turn, %u lost writes\n", k, lost);
+}
+
+/* Mounts the volume on a directory of the root as a type; answers what the mount said. */
+static int
+volume_mount_error(
+	const char *type,
+	const char *name,
+	int flags)
+{
+	struct fat_mount_args args;
+	struct path directory;
+	struct mount *mounted;
+	int error;
+
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = volume_disk->d_name;
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	mounted = NULL;
+	error = mount_at(type, &directory, name, flags, &args, &mounted);
+	path_release(&directory);
+	if (error == 0)
+		volume = mounted;
+	return error;
+}
+
+/*
+ * The flush that ends an fsync fails and the disk loses what it had taken:
+ * that fsync says so, and none after it, of the same file or another one,
+ * answers a success while the disk is not found anew.
+ */
+static void
+scenario_flush_lost_fsync(void)
+{
+	struct inode *file;
+	struct inode *other;
+	int again;
+	int elsewhere;
+
+	flush_lost_start();
+	file = find_file("a");
+	other = find_file("b");
+	flush_after = 0;
+	CHECK(fsync_inode(file) != 0);
+	CHECK(flush_after < 0);
+	(void)fsync_inode(file);
+	again = fsync_inode(file);
+	elsewhere = fsync_inode(other);
+	printf("the third fsync answered %d, another file's %d\n", again, elsewhere);
+	CHECK(again != 0);
+	CHECK(elsewhere != 0);
+	CHECK(bio_flush(volume_disk) == EROFS);
+	inode_release(file);
+	inode_release(other);
+	unmount_ends();
+}
+
+/* The same when a flush in the background, which nobody asks about, lost them. */
+static void
+scenario_flush_lost_silent(void)
+{
+	struct inode *file;
+	int answer;
+
+	flush_lost_start();
+	flush_after = 0;
+	CHECK(bio_flush(volume_disk) == EIO);
+	file = find_file("a");
+	answer = fsync_inode(file);
+	printf("the fsync after it answered %d\n", answer);
+	CHECK(answer != 0);
+	inode_release(file);
+	unmount_ends();
+}
+
+/* The errors the scenario below fails a flush with: the first ones may lose writes. */
+#define ERRNO_CASES		9U
+#define ERRNO_LOSING		4U
+
+/*
+ * A flush that fails with an error which may have lost writes leaves the disk
+ * refusing every later flush; one with another error does not.  A failure
+ * while no write waits loses nothing either.
+ */
+static void
+scenario_flush_lost_errno(void)
+{
+	static const int errnos[ERRNO_CASES] = {
+		EIO, ETIMEDOUT, ENXIO, EROFS,
+		ENOMEM, EBUSY, EINTR, EAGAIN, EOPNOTSUPP
+	};
+	uint8_t *base;
+	struct inode *file;
+	unsigned n;
+	int expected;
+
+	/* Makes the volume every round starts from. */
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	medium = calloc(1, image_bytes);
+	base = calloc(1, image_bytes);
+	CHECK(medium != NULL && base != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	/* Fails one flush with each error in turn. */
+	for (n = 0; n < ERRNO_CASES; n++) {
+		disk_restarts();
+		kern_memcpy(image, base, image_bytes);
+		kern_memcpy(medium, base, image_bytes);
+		cache_count = 0;
+		volume_mount(MOUNT_NO_JOURNAL);
+		ANSWER(once_operation(ONCE_OVERWRITE), 0);
+		ANSWER(buf_sync(volume_disk), 0);
+		CHECK(cache_count != 0);
+		flush_error = errnos[n];
+		CHECK(bio_flush(volume_disk) == errnos[n]);
+		flush_error = 0;
+		expected = 0;
+		if (n < ERRNO_LOSING)
+			expected = EROFS;
+		printf("after error %d the next flush is expected to answer %d\n", errnos[n], expected);
+		CHECK(bio_flush(volume_disk) == expected);
+
+		/* A failure right after a good flush, with nothing written, loses nothing. */
+		if (n >= ERRNO_LOSING) {
+			flush_error = EIO;
+			CHECK(bio_flush(volume_disk) == EIO);
+			flush_error = 0;
+			CHECK(bio_flush(volume_disk) == 0);
+		}
+		unmount_ends();
+	}
+}
+
+/* Leaves the content of "a" in the cache of the disk alone, beside a file that is safe. */
+static void
+flush_lost_start(void)
+{
+	struct inode *file;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	file = make_pattern("b", 4096);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	medium = calloc(1, image_bytes);
+	CHECK(medium != NULL);
+	kern_memcpy(medium, image, image_bytes);
+	cache_count = 0;
+	ANSWER(once_operation(ONCE_OVERWRITE), 0);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(cache_count != 0);
 }

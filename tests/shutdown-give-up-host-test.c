@@ -4255,6 +4255,7 @@ void disk_ref(struct disk *disk) { if (disk != NULL) refcount_get(&disk->d_refs)
 void disk_release(struct disk *disk) { if (disk != NULL) (void)refcount_put_not_last(&disk->d_refs); }
 void disk_cache_release(struct disk *token) { disk_release(token); }
 int disk_open(struct disk *disk) { disk->d_open_count++; return 0; }
+unsigned disk_flush_lost(struct disk *disk) { (void)disk; return 0; }
 void disk_close(struct disk *disk) { CHECK(disk->d_open_count != 0); disk->d_open_count--; }
 int loop_backing_disk_ref(struct disk *disk, struct disk **backing) { (void)disk; (void)backing; return EOPNOTSUPP; }
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }

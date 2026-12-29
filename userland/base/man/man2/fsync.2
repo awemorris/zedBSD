@@ -51,6 +51,10 @@ The file does not support synchronization.
 The file system of the file stopped taking writes, and the file cannot be made
 durable; see
 .BR ufs (4).
+Or the disk failed a flush and may have lost writes; every later
+.B fsync
+on it fails, on a volume mounted read-only too; see
+.BR disk (4).
 .PP
 The file system can return other errors, such as
 .B EIO

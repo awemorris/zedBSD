@@ -494,6 +494,8 @@ struct ufs_snapshot {
 struct ufs_io_owner {
 	struct disk *disk;
 	const struct io_context *context;
+	/* The disk's count of lost flushes at the last flush of the journal. */
+	unsigned lost;
 };
 
 /* One range of a running transaction; a hold is pinned but not logged. */
@@ -4350,11 +4352,23 @@ static int
 journal_flush(
 	void *context)
 {
+	struct ufs_io_owner *owner;
+	unsigned lost;
 	int error;
-	struct ufs_io_owner *owner = context;
 
 	/* The journal is only durable once the device has it. */
-	error = disk_sync(owner->disk);
+	owner = context;
+	error = disk_sync_device(owner->disk);
+
+	/*
+	 * Another's flush that failed since the last one of this journal may
+	 * have lost what was written for it, though this flush worked: the
+	 * group is written again.
+	 */
+	lost = disk_flush_lost(owner->disk);
+	if (error == 0 && lost != owner->lost)
+		error = EIO;
+	owner->lost = lost;
 
 	/* Reports how the flush went. */
 	return error;
@@ -4612,6 +4626,7 @@ journal_discover(
 		return EINVAL;
 	}
 	ms->journal_io.disk = mountp->m_disk;
+	ms->journal_io.lost = disk_flush_lost(mountp->m_disk);
 	io.context = &ms->journal_io;
 	io.read = journal_read;
 	io.write = journal_write;
@@ -4770,6 +4785,7 @@ snapshot_discover(
 	if (ms->snapshot_map == NULL)
 		return ENOMEM;
 	ms->snapshot_io.disk = mountp->m_disk;
+	ms->snapshot_io.lost = disk_flush_lost(mountp->m_disk);
 	io.context = &ms->snapshot_io;
 	io.read = journal_read;
 	io.write = journal_write;
@@ -21231,6 +21247,7 @@ ufs_file_sync(
 	struct inode *inode;
 	struct mount *mountp;
 	struct ufs_mount_state *ms;
+	unsigned lost;
 	int journaled;
 	int writable;
 	int own_error;
@@ -21279,6 +21296,11 @@ ufs_file_sync(
 		/* A volume that stopped since it was mounted writes nothing: the file cannot be made durable. */
 		writable = j3_writable(ms);
 		if (!writable && (mountp->m_flags & MOUNT_READ_ONLY) == 0)
+			return EROFS;
+
+		/* A read-only volume may show what a flush of its disk lost. */
+		lost = disk_flush_lost(mountp->m_disk);
+		if (lost != 0)
 			return EROFS;
 
 		/* Reports why the file's blocks could not be written. */
@@ -31266,8 +31288,8 @@ j3_payload_apply(
 		cursor += count;
 	}
 
-	/* Makes the homes durable. */
-	error = j3_durable(mountp);
+	/* Makes the homes durable; what an earlier flush lost does not keep a mount from reading. */
+	error = disk_sync_device(mountp->m_disk);
 	if (error != 0)
 		return error;
 
@@ -31475,7 +31497,7 @@ j3_replay(
 	error = j3_write_header(mountp, j3);
 	if (error != 0)
 		return error;
-	error = j3_durable(mountp);
+	error = disk_sync_device(mountp->m_disk);
 	if (error != 0)
 		return error;
 
