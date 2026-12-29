@@ -24,7 +24,8 @@ list() {
 }
 sources="$(list userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES)
 $(list userland/base/libcrypto/sources.mk LIBCRYPTO_POSIX_SOURCES)
-$(list userland/base/libssl/sources.mk LIBSSL_SOURCES)"
+$(list userland/base/libssl/sources.mk LIBSSL_SOURCES)
+$(list userland/desktop/librdp/sources.mk LIBRDP_SOURCES)"
 
 # A test CA, a certificate it signed, and a self-signed one.
 certs=$out/certs
@@ -42,6 +43,8 @@ openssl x509 -req -in "$certs/leaf.csr" -CA "$certs/ca.pem" -CAkey "$certs/ca.ke
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
 	-keyout "$certs/self.key" -out "$certs/self.pem" -subj "/CN=self" \
 	-addext "subjectAltName=DNS:localhost" 2>/dev/null
+openssl x509 -in "$certs/leaf.pem" -outform DER -out "$certs/leaf.der" 2>/dev/null
+openssl x509 -in "$certs/self.pem" -outform DER -out "$certs/self.der" 2>/dev/null
 
 # The fingerprints as the host's openssl writes them.
 fingerprint() {
@@ -58,7 +61,7 @@ for check in address,undefined thread; do
 	for file in $sources; do
 		o=$obj/$(basename "$file" .c).o
 		"$cc" -std=gnu11 -O1 -g -w -D_GNU_SOURCE -fsanitize=$check -fno-sanitize-recover=all \
-			-I"$out/include" -I"$root/userland/base/libcrypto" -I"$root/userland/base/libssl" \
+			-I"$out/include" -I"$root" -I"$root/userland/base/libcrypto" -I"$root/userland/base/libssl" \
 			-c "$root/$file" -o "$o"
 		objects="$objects $o"
 	done

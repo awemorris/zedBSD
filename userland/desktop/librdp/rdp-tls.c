@@ -20,6 +20,7 @@
 #include "rdp-known.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <crypto/err.h>
@@ -192,6 +193,65 @@ rdp_tls_judge(
 	}
 
 	/* Succeeded: *trust says what the certificate is. */
+	return 0;
+}
+
+/*
+ * Copies the server's peer certificate in DER form after the handshake.
+ */
+int
+rdp_tls_peer_certificate(
+	SSL *ssl,
+	uint8_t **der,
+	size_t *len)
+{
+	X509 *certificate;
+	uint8_t *buffer;
+	unsigned char *cursor;
+	int needed;
+	int written;
+
+	/* Refuses missing arguments. */
+	if (ssl == NULL || der == NULL || len == NULL)
+		return EINVAL;
+	*der = NULL;
+	*len = 0U;
+
+	/* Takes the peer's leaf certificate; there is none before a handshake completes. */
+	certificate = SSL_get1_peer_certificate(ssl);
+	if (certificate == NULL)
+		return EPROTO;
+
+	/* Queries the DER encoding length before allocating with standard malloc. */
+	needed = i2d_X509(certificate, NULL);
+	if (needed <= 0) {
+		X509_free(certificate);
+		ERR_clear_error();
+		return EPROTO;
+	}
+
+	/* Allocates exact storage for the DER bytes. */
+	buffer = (uint8_t *)malloc((size_t)needed);
+	if (buffer == NULL) {
+		X509_free(certificate);
+		return ENOMEM;
+	}
+
+	/* Serializes the certificate DER into buffer and releases the X509 reference. */
+	cursor = buffer;
+	written = i2d_X509(certificate, &cursor);
+	X509_free(certificate);
+	if (written != needed) {
+		free(buffer);
+		ERR_clear_error();
+		return EPROTO;
+	}
+
+	/* Publishes the allocated DER buffer and its length to the caller. */
+	*der = buffer;
+	*len = (size_t)written;
+
+	/* Succeeded: caller owns *der and frees it with free. */
 	return 0;
 }
 

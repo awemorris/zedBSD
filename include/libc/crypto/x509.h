@@ -70,6 +70,16 @@ extern "C" {
  */
 X509 *d2i_X509(X509 **out, const unsigned char **in, long length);
 
+/*
+ * Writes a certificate's DER encoding (OpenSSL's i2d convention): when
+ * out is NULL returns only the byte length; when *out is NULL allocates
+ * a buffer (the caller frees it with free), copies the DER into it and
+ * stores its start in *out; when *out is not NULL copies the DER to *out
+ * and advances *out past it.  Returns the byte length, or -1 with an
+ * error queued (a NULL certificate, no memory, or a size beyond INT_MAX).
+ */
+int i2d_X509(const X509 *certificate, unsigned char **out);
+
 /* Drops one reference to a certificate and frees it at the last; NULL is ignored. */
 void X509_free(X509 *certificate);
 
