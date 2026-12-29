@@ -404,8 +404,11 @@ audio_route_sync(
 {
 	enum ace_out out;
 	enum ace_in in;
+	int was_speaker;
+	int now_speaker;
 	int error;
 
+	/* Chooses the output and input for the current jack and stream state. */
 	audio_route_choose(ctl, capture_on, &out, &in);
 
 	/* The codec already holds the route. */
@@ -415,23 +418,44 @@ audio_route_sync(
 	*changed = 1;
 
 	/* An amplifier stops before the data that feeds it goes away. */
-	if (audio_route_speaker(ctl->route_out) != 0 && audio_route_speaker(out) == 0)
+	was_speaker = audio_route_speaker(ctl->route_out);
+	now_speaker = audio_route_speaker(out);
+	if (was_speaker != 0 && now_speaker == 0)
 		audio_amps_pause(ctl, ACE_AUDIO_AMPS_PAUSE);
 
-	error = ctl->fn[0].ops->route_set(ctl->fn[0].priv, out, in, cancel);
+	/* Holds the codec's clock so amplifier transitions can complete without a stream. */
+	error = ctl->fn[0].ops->clock_get(ctl->fn[0].priv, cancel);
 	if (error != 0)
 		return error;
 
+	/* Writes the new route to the codec. */
+	error = ctl->fn[0].ops->route_set(ctl->fn[0].priv, out, in, cancel);
+	if (error != 0) {
+		ctl->fn[0].ops->clock_put(ctl->fn[0].priv);
+
+		return error;
+	}
+
+	/* Records the active route now that the codec holds it. */
 	ctl->route_out = out;
 	ctl->route_in = in;
 
 	/* The codec comes up with the volume the mixer holds. */
 	error = ctl->fn[0].ops->volume_set(ctl->fn[0].priv, &ctl->volume[0]);
-	if (error == 0 && audio_route_speaker(out) != 0)
+
+	/* Drops the temporary clock reference once the codec writes finish. */
+	ctl->fn[0].ops->clock_put(ctl->fn[0].priv);
+
+	/* Reports a failed volume write after returning the clock reference. */
+	if (error != 0)
+		return error;
+
+	/* Updates the speaker amplifiers' level when the speaker is routed. */
+	if (now_speaker != 0)
 		audio_amps_volume(ctl);
 
-	/* Succeeded, or reports why the volume could not be written. */
-	return error;
+	/* Succeeded: the codec holds the route and the volume. */
+	return 0;
 }
 
 /*
