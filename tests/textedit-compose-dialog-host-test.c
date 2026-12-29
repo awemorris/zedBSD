@@ -196,6 +196,8 @@ test_panels(
 		check(editor.cursor == 8U && editor.anchor == 8U, name);
 		snprintf(name, sizeof(name), "%s: nothing composed any more", panels[index].name);
 		check(editor.preedit[0] == '\0', name);
+		snprintf(name, sizeof(name), "%s: the composition is to be ended", panels[index].name);
+		check(editor.compose_ended == 1, name);
 		snprintf(name, sizeof(name), "%s: the dialog", panels[index].name);
 		check(editor.dialog == panels[index].dialog, name);
 		te_edit_undo(&editor);
@@ -269,6 +271,7 @@ test_nothing_composed(
 	open_document("abcd", 2U);
 	te_app_action(&editor, TE_ACTION_FIND);
 	check(body_is("abcd") && editor.cursor == 2U, "nothing composed: the document and the cursor stay");
+	check(editor.compose_ended == 0, "nothing composed: no composition to end");
 	te_edit_undo(&editor);
 	check(body_is(""), "nothing composed: one undo takes back the typing");
 }
