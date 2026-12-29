@@ -232,8 +232,12 @@ main(
 {
 	struct probe_state state;
 	struct stat status_buf;
+	uid_t real_uid;
+	uid_t eff_uid;
+	int arg_diff;
 	int prep_result;
 	int stat_result;
+	int aborted;
 
 	/* Initializes the run state before inspecting arguments or environment. */
 	memset(&state, 0, sizeof(state));
@@ -242,8 +246,16 @@ main(
 	state.net_pid = -1;
 
 	/* Parses the optional --service flag and rejects unknown arguments. */
-	if (argc == 2 && strcmp(argv[1], "--service") == 0) {
-		state.service_mode = 1;
+	if (argc == 2) {
+		arg_diff = strcmp(argv[1], "--service");
+		if (arg_diff == 0) {
+			state.service_mode = 1;
+		} else {
+			fprintf(stderr, "usage: account-probe [--service]\n");
+			printf("account-probe: FAIL (1)\n");
+			(void)fflush(stdout);
+			return 1;
+		}
 	} else if (argc != 1) {
 		fprintf(stderr, "usage: account-probe [--service]\n");
 		printf("account-probe: FAIL (1)\n");
@@ -252,7 +264,9 @@ main(
 	}
 
 	/* Refuses to run without root privileges. */
-	if (getuid() != 0 || geteuid() != 0) {
+	real_uid = getuid();
+	eff_uid = geteuid();
+	if (real_uid != 0 || eff_uid != 0) {
 		printf("account-probe: not run (must be root)\n");
 		(void)fflush(stdout);
 		return PROBE_EXIT_NOT_RUN;
@@ -281,22 +295,31 @@ main(
 	}
 
 	/* Runs each verification stage unless setup failed or the run was aborted. */
-	if (prep_result == 0 && !probe_aborted(&state))
-		probe_check_permissions(&state);
-	if (prep_result == 0 && !probe_aborted(&state))
-		probe_check_user_separation(&state);
-	if (prep_result == 0 && !probe_aborted(&state))
-		probe_check_trace(&state);
-	if (prep_result == 0 && !probe_aborted(&state))
-		probe_check_private_restart(&state);
-	if (prep_result == 0 && state.service_mode && !probe_aborted(&state))
-		probe_check_service_restart(&state);
-	if (prep_result == 0 && !probe_aborted(&state))
-		probe_check_log_clean(&state);
+	if (prep_result == 0) {
+		aborted = probe_aborted(&state);
+		if (!aborted)
+			probe_check_permissions(&state);
+		aborted = probe_aborted(&state);
+		if (!aborted)
+			probe_check_user_separation(&state);
+		aborted = probe_aborted(&state);
+		if (!aborted)
+			probe_check_trace(&state);
+		aborted = probe_aborted(&state);
+		if (!aborted)
+			probe_check_private_restart(&state);
+		aborted = probe_aborted(&state);
+		if (!aborted && state.service_mode)
+			probe_check_service_restart(&state);
+		aborted = probe_aborted(&state);
+		if (!aborted)
+			probe_check_log_clean(&state);
 
-	/* Records a timeout or signal interruption that ended the run early. */
-	if (prep_result == 0 && probe_aborted(&state))
-		probe_report(&state, "run", 0, "interrupted or timed out");
+		/* Records a timeout or signal interruption that ended the run early. */
+		aborted = probe_aborted(&state);
+		if (aborted)
+			probe_report(&state, "run", 0, "interrupted or timed out");
+	}
 
 	/* Runs the single cleanup pass and emits the cleanup verification line. */
 	probe_cleanup(&state);
@@ -719,6 +742,9 @@ probe_clean_dir(
 	int users_fd;
 	int status;
 	int error;
+	int is_dot;
+	int is_dotdot;
+	int is_known;
 	size_t i;
 	size_t j;
 
@@ -798,9 +824,12 @@ probe_clean_dir(
 			entry = readdir(users_stream);
 			if (entry == NULL)
 				break;
-			if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			is_dot = strcmp(entry->d_name, ".") == 0;
+			is_dotdot = strcmp(entry->d_name, "..") == 0;
+			if (is_dot || is_dotdot)
 				continue;
-			if (probe_is_known_user_file(entry->d_name, uids, uid_count))
+			is_known = probe_is_known_user_file(entry->d_name, uids, uid_count);
+			if (is_known)
 				continue;
 			(void)snprintf(detail, detail_size, "unknown file users/%s", entry->d_name);
 			(void)closedir(users_stream);
@@ -836,7 +865,9 @@ probe_clean_dir(
 		entry = readdir(dir_stream);
 		if (entry == NULL)
 			break;
-		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+		is_dot = strcmp(entry->d_name, ".") == 0;
+		is_dotdot = strcmp(entry->d_name, "..") == 0;
+		if (is_dot || is_dotdot)
 			continue;
 		(void)snprintf(detail, detail_size, "unknown file %s", entry->d_name);
 		(void)closedir(dir_stream);
@@ -865,6 +896,7 @@ probe_wait_child(
 	int *exit_status)
 {
 	int64_t deadline;
+	int64_t now;
 	pid_t waited;
 	int status;
 	int remaining;
@@ -900,7 +932,8 @@ probe_wait_child(
 			break;
 		if (waited < 0 && errno != EINTR)
 			break;
-		if (probe_clock_ms() >= deadline)
+		now = probe_clock_ms();
+		if (now >= deadline)
 			break;
 		probe_sleep_ms(PROBE_POLL_STEP_MS);
 	}
@@ -1208,6 +1241,7 @@ probe_fd_secret_save(
 	uint32_t err_num;
 	size_t length;
 	int found_err;
+	int next_item;
 	int error;
 
 	/* Encodes the SECRET_SAVE request frame. */
@@ -1239,7 +1273,10 @@ probe_fd_secret_save(
 	err_num = ACP_ERR_EIO;
 	found_err = 0;
 	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
-	while (acp_next(&reader, &item) == 1) {
+	for (;;) {
+		next_item = acp_next(&reader, &item);
+		if (next_item != 1)
+			break;
 		if (item.tag == ACP_TAG_ERRNO) {
 			error = acp_u32(&item, &err_num);
 			if (error == 0)
@@ -1276,6 +1313,7 @@ probe_fd_secret_load(
 	size_t length;
 	int found_err;
 	int found_secret;
+	int next_item;
 	int error;
 
 	/* Clears outputs before issuing the request. */
@@ -1308,7 +1346,10 @@ probe_fd_secret_load(
 	found_err = 0;
 	found_secret = 0;
 	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
-	while (acp_next(&reader, &item) == 1) {
+	for (;;) {
+		next_item = acp_next(&reader, &item);
+		if (next_item != 1)
+			break;
 		if (item.tag == ACP_TAG_ERRNO) {
 			error = acp_u32(&item, &err_num);
 			if (error == 0)
@@ -1351,6 +1392,7 @@ probe_fd_secret_erase(
 	uint32_t err_num;
 	size_t length;
 	int found_err;
+	int next_item;
 	int error;
 
 	/* Encodes and sends the SECRET_ERASE request frame. */
@@ -1374,7 +1416,10 @@ probe_fd_secret_erase(
 	err_num = ACP_ERR_EIO;
 	found_err = 0;
 	acp_read(&reader, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
-	while (acp_next(&reader, &item) == 1) {
+	for (;;) {
+		next_item = acp_next(&reader, &item);
+		if (next_item != 1)
+			break;
 		if (item.tag == ACP_TAG_ERRNO) {
 			error = acp_u32(&item, &err_num);
 			if (error == 0)
@@ -1618,6 +1663,8 @@ probe_run_euid_load(
 	unsigned char got[PROBE_SECRET_LEN + 16U];
 	size_t got_len;
 	uint32_t proto_err;
+	uid_t cur_uid;
+	uid_t cur_euid;
 	pid_t child;
 	int fd;
 	int status;
@@ -1640,7 +1687,9 @@ probe_run_euid_load(
 		status = setreuid(ruid, euid);
 		if (status != 0)
 			_exit(3);
-		if (getuid() != ruid || geteuid() != euid)
+		cur_uid = getuid();
+		cur_euid = geteuid();
+		if (cur_uid != ruid || cur_euid != euid)
 			_exit(4);
 		fd = probe_connect_socket(sock_path);
 		if (fd < 0)
@@ -1688,6 +1737,8 @@ probe_run_fd_after_uid_change(
 	unsigned char got[PROBE_SECRET_LEN + 16U];
 	size_t got_len;
 	uint32_t proto_err;
+	uid_t cur_uid;
+	uid_t cur_euid;
 	pid_t child;
 	int fd;
 	int status;
@@ -1724,7 +1775,9 @@ probe_run_fd_after_uid_change(
 		error = probe_drop_ids(uid2, gid2);
 		if (error != 0)
 			_exit(7);
-		if (getuid() != uid2 || geteuid() != uid2)
+		cur_uid = getuid();
+		cur_euid = geteuid();
+		if (cur_uid != uid2 || cur_euid != uid2)
 			_exit(8);
 
 		/* Uses the pre-connected fd and expects user 1's secret. */
@@ -1876,6 +1929,8 @@ probe_peer_case(
 	unsigned char marker;
 	uid_t peer_uid;
 	gid_t peer_gid;
+	uid_t cur_uid;
+	uid_t cur_euid;
 	pid_t child;
 	int accepted_fd;
 	int client_fd;
@@ -1923,7 +1978,9 @@ probe_peer_case(
 			error = probe_drop_ids(next_uid, next_gid);
 			if (error != 0)
 				_exit(8);
-			if (getuid() != next_uid || geteuid() != next_uid)
+			cur_uid = getuid();
+			cur_euid = geteuid();
+			if (cur_uid != next_uid || cur_euid != next_uid)
 				_exit(9);
 		}
 
@@ -2022,6 +2079,7 @@ probe_check_daemon_isolation(
 	int is_system)
 {
 	char check_name[64];
+	int aborted;
 	int error;
 	int ok;
 
@@ -2033,7 +2091,8 @@ probe_check_daemon_isolation(
 	if (error == 0)
 		error = probe_run_as_load(state, sock_path, state->uid1, state->gid1, ACP_ERR_OK, state->secret1);
 	probe_report(state, check_name, error == 0, "user 1 save or load failed");
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 
 	/* User 2 sees ENOENT initially; both users hold independent values under the same label. */
@@ -2070,14 +2129,16 @@ probe_check_daemon_isolation(
 			ok = 0;
 	}
 	probe_report(state, check_name, ok, "users did not stay isolated");
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 
 	/* Process with real=user 1 and effective=user 2 is treated as user 2. */
 	(void)snprintf(check_name, sizeof(check_name), "%s-euid", prefix);
 	error = probe_run_euid_load(state, sock_path, state->uid1, state->gid1, state->uid2, state->gid2, state->secret2);
 	probe_report(state, check_name, error == 0, "effective UID was not used for peer identity");
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 
 	/* User 2 erasing the label removes only user 2's secret while user 1's stays intact. */
@@ -2097,14 +2158,16 @@ probe_check_daemon_isolation(
 			ok = 0;
 	}
 	probe_report(state, check_name, ok, "user 2 erase affected user 1 or failed");
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 
 	/* An fd connected as user 1 stays user 1 even after the process changes UID to user 2. */
 	(void)snprintf(check_name, sizeof(check_name), "%s-fd-after-uid", prefix);
 	error = probe_run_fd_after_uid_change(state, sock_path, state->uid1, state->gid1, state->uid2, state->gid2, state->secret1);
 	probe_report(state, check_name, error == 0, "connected fd did not preserve connect-time UID");
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 
 	/* Greeter (78) and store (82) UIDs are closed immediately upon connecting. */
@@ -2133,6 +2196,7 @@ probe_check_kernel_getpeereid(
 	size_t length;
 	int listen_fd;
 	int status;
+	int aborted;
 	int error;
 	int ok;
 
@@ -2174,17 +2238,20 @@ probe_check_kernel_getpeereid(
 	error = probe_peer_case(state, listen_fd, state->uid1, state->gid1, 0, 0, 0, reason, sizeof(reason));
 	if (error != 0)
 		ok = 0;
-	if (ok && !probe_aborted(state)) {
+	aborted = probe_aborted(state);
+	if (ok && !aborted) {
 		error = probe_peer_case(state, listen_fd, state->uid2, state->gid2, 0, 0, 0, reason, sizeof(reason));
 		if (error != 0)
 			ok = 0;
 	}
-	if (ok && !probe_aborted(state)) {
+	aborted = probe_aborted(state);
+	if (ok && !aborted) {
 		error = probe_peer_case(state, listen_fd, 0, 0, 0, 0, 0, reason, sizeof(reason));
 		if (error != 0)
 			ok = 0;
 	}
-	if (ok && !probe_aborted(state)) {
+	aborted = probe_aborted(state);
+	if (ok && !aborted) {
 		error = probe_peer_case(state, listen_fd, state->uid1, state->gid1, 1, state->uid2, state->gid2, reason, sizeof(reason));
 		if (error != 0)
 			ok = 0;
@@ -2201,15 +2268,19 @@ static void
 probe_check_user_separation(
 	struct probe_state *state)
 {
+	int aborted;
+
 	/* Checks our private accountd instance first. */
 	probe_check_daemon_isolation(state, PROBE_PRIVATE_SOCK, "private", 0);
 
 	/* Runs the same isolation checks against system accountd when its socket exists. */
-	if (state->system_sock_present && !probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (state->system_sock_present && !aborted)
 		probe_check_daemon_isolation(state, ACP_SOCKET_PATH, "system", 1);
 
 	/* Verifies kernel getpeereid semantics independently of accountd. */
-	if (!probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (!aborted)
 		probe_check_kernel_getpeereid(state);
 }
 
@@ -2371,6 +2442,7 @@ probe_wait_stopped(
 	int timeout_ms)
 {
 	int64_t deadline;
+	int64_t now;
 	pid_t waited;
 	int status;
 
@@ -2389,7 +2461,8 @@ probe_wait_stopped(
 				continue;
 			return errno;
 		}
-		if (probe_clock_ms() >= deadline)
+		now = probe_clock_ms();
+		if (now >= deadline)
 			return ETIMEDOUT;
 		probe_sleep_ms(PROBE_POLL_STEP_MS);
 	}
@@ -2648,6 +2721,7 @@ probe_check_trace(
 	pid_t net_pid;
 	int remaining;
 	int found;
+	int aborted;
 	int error;
 
 	/* Polls /dev/system until store (uid 82/_account) and net (uid 83/_accountnet) appear. */
@@ -2686,33 +2760,38 @@ probe_check_trace(
 	probe_report(state, "trace-pids", 1, NULL);
 
 	/* Checks user 1 cannot PT_ATTACH to the starting daemon, store or network parent. */
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	reason[0] = '\0';
 	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->daemon_pid, reason, sizeof(reason));
 	probe_report(state, "trace-deny-daemon", error == 0, reason);
 
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	reason[0] = '\0';
 	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->store_pid, reason, sizeof(reason));
 	probe_report(state, "trace-deny-store", error == 0, reason);
 
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	reason[0] = '\0';
 	error = probe_try_attach_denied(state, state->uid1, state->gid1, state->net_pid, reason, sizeof(reason));
 	probe_report(state, "trace-deny-net", error == 0, reason);
 
 	/* Checks another process of store's UID (82) also gets EPERM attaching to store. */
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	reason[0] = '\0';
 	error = probe_try_attach_denied(state, state->store_uid, state->store_gid, state->store_pid, reason, sizeof(reason));
 	probe_report(state, "trace-deny-same-uid", error == 0, reason);
 
 	/* Checks as a positive control that user 1 can attach and detach its own child. */
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	reason[0] = '\0';
 	error = probe_try_attach_control(state, reason, sizeof(reason));
@@ -2898,6 +2977,7 @@ probe_check_private_restart(
 	int remaining;
 	int status;
 	int exit_code;
+	int aborted;
 	int error;
 
 	/* Looks up store and net PIDs if Stage 4 did not already record them. */
@@ -3003,7 +3083,8 @@ probe_check_private_restart(
 	}
 
 	/* Restarts private accountd on the same directory and checks user 1's secret persists. */
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	error = probe_start_daemon(state);
 	if (error != 0) {
@@ -3014,7 +3095,8 @@ probe_check_private_restart(
 	probe_report(state, "private-restart", error == 0, "user 1 secret missing after restart");
 
 	/* Stops the restarted private accountd with SIGTERM and verifies exit code 0. */
-	if (probe_aborted(state))
+	aborted = probe_aborted(state);
+	if (aborted)
 		return;
 	exit_code = -1;
 	error = probe_stop_daemon(state, 1, &exit_code);
@@ -3308,6 +3390,7 @@ probe_stop_daemon(
 	int *exit_code)
 {
 	int64_t deadline;
+	int64_t now;
 	pid_t pid;
 	pid_t waited;
 	int status;
@@ -3338,7 +3421,8 @@ probe_stop_daemon(
 			}
 			break;
 		}
-		if (probe_clock_ms() >= deadline)
+		now = probe_clock_ms();
+		if (now >= deadline)
 			break;
 		probe_sleep_ms(PROBE_POLL_STEP_MS);
 	}
@@ -3351,7 +3435,8 @@ probe_stop_daemon(
 			waited = waitpid(pid, &status, WNOHANG);
 			if (waited == pid || (waited < 0 && errno != EINTR))
 				break;
-			if (probe_clock_ms() >= deadline)
+			now = probe_clock_ms();
+			if (now >= deadline)
 				break;
 			probe_sleep_ms(PROBE_POLL_STEP_MS);
 		}
@@ -3377,23 +3462,25 @@ probe_stop_daemon(
 	return 0;
 }
 
-/* Looks up the daemon's service user IDs, falling back to the fixed defaults. */
+/* Looks up the daemon's service user and group IDs, falling back to the fixed defaults. */
 static void
 probe_resolve_service_ids(
 	struct probe_state *state)
 {
 	struct passwd *entry;
+	struct group *grp;
 
-	/* Resolves _account or falls back to UID 82. */
+	/* Resolves _account user and group, falling back to 82. */
 	state->store_uid = (uid_t)PROBE_STORE_DEFAULT_UID;
 	state->store_gid = (gid_t)PROBE_STORE_DEFAULT_UID;
 	entry = getpwnam("_account");
-	if (entry != NULL) {
+	if (entry != NULL)
 		state->store_uid = entry->pw_uid;
-		state->store_gid = entry->pw_gid;
-	}
+	grp = getgrnam("_account");
+	if (grp != NULL)
+		state->store_gid = grp->gr_gid;
 
-	/* Resolves _accountnet or falls back to UID 83. */
+	/* Resolves _accountnet user, falling back to 83. */
 	state->net_uid = (uid_t)PROBE_NET_DEFAULT_UID;
 	entry = getpwnam("_accountnet");
 	if (entry != NULL)
@@ -3415,6 +3502,7 @@ probe_prepare(
 	char *add_argv[8];
 	int exit_code;
 	int status;
+	int differs;
 	int error;
 	size_t i;
 
@@ -3457,7 +3545,7 @@ probe_prepare(
 		}
 	}
 
-	/* Creates both temporary accounts with system-chosen UIDs and no home directory. */
+	/* Creates both temporary accounts with system-chosen UIDs and records each UID immediately. */
 	for (i = 0U; i < 2U; i++) {
 		add_argv[0] = PROBE_USERADD_PATH;
 		add_argv[1] = "-M";
@@ -3477,28 +3565,24 @@ probe_prepare(
 			state->user1_created = 1;
 		else
 			state->user2_created = 1;
+		endpwent();
+		entry = getpwnam(user_names[i]);
+		if (entry == NULL) {
+			probe_report(state, "setup", 0, "getpwnam failed after useradd");
+			return 1;
+		}
+		if (i == 0U) {
+			state->uid1 = entry->pw_uid;
+			state->gid1 = entry->pw_gid;
+			probe_add_known_uid(state, state->uid1);
+		} else {
+			state->uid2 = entry->pw_uid;
+			state->gid2 = entry->pw_gid;
+			probe_add_known_uid(state, state->uid2);
+		}
 	}
 
-	/* Reads the newly assigned UIDs and verifies both are ordinary user IDs >= 1000. */
-	endpwent();
-	entry = getpwnam(PROBE_USER1_NAME);
-	if (entry == NULL) {
-		probe_report(state, "setup", 0, "getpwnam failed for first temporary user");
-		return 1;
-	}
-	state->uid1 = entry->pw_uid;
-	state->gid1 = entry->pw_gid;
-	probe_add_known_uid(state, state->uid1);
-
-	entry = getpwnam(PROBE_USER2_NAME);
-	if (entry == NULL) {
-		probe_report(state, "setup", 0, "getpwnam failed for second temporary user");
-		return 1;
-	}
-	state->uid2 = entry->pw_uid;
-	state->gid2 = entry->pw_gid;
-	probe_add_known_uid(state, state->uid2);
-
+	/* Verifies both assigned UIDs are distinct ordinary user IDs >= 1000. */
 	if (state->uid1 < (uid_t)PROBE_PERSON_UID_MIN ||
 	    state->uid2 < (uid_t)PROBE_PERSON_UID_MIN ||
 	    state->uid1 == state->uid2) {
@@ -3517,7 +3601,8 @@ probe_prepare(
 		probe_report(state, "setup", 0, "could not generate second secret");
 		return 1;
 	}
-	if (strcmp(state->secret1, state->secret2) == 0) {
+	differs = strcmp(state->secret1, state->secret2);
+	if (differs == 0) {
 		probe_report(state, "setup", 0, "generated duplicate secrets");
 		return 1;
 	}
@@ -3738,7 +3823,7 @@ probe_cleanup(
 	struct stat st;
 	char path[PROBE_PATH_MAX];
 	char detail[192];
-	char reason[192];
+	char reason[PROBE_PATH_MAX + 64U];
 	char *del_argv[3];
 	int exit_code;
 	int status;
