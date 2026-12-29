@@ -475,6 +475,7 @@ bind_window_create(
 
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
+	realm->code_like = bind_trusted_code;
 	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
@@ -4092,6 +4093,11 @@ window_define_globals(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
+	/* trustedTypes. */
+	error = bind_trusted_install(window);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
 	/* The callback-interface namespace supplies unsigned traversal constants. */
 	error = bind_traversal_install(window);
 	if (error != 0)
@@ -5105,6 +5111,7 @@ window_trace(
 	vm_heap_visit(heap, &window->validate_form);
 	vm_heap_visit(heap, &window->navigation_handoff);
 	vm_heap_visit(heap, &window->violation_hook);
+	vm_heap_visit(heap, &window->trusted_default);
 	vm_heap_visit(heap, &window->refresh_hook);
 	vm_heap_visit(heap, &window->storage_hook);
 	vm_heap_visit(heap, &window->nonce_reader);

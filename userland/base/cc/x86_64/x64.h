@@ -230,6 +230,11 @@ void x64_finish_frame(struct cg_func *func);
 void x64_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
 
 /*
+ * Appends a lea instruction that computes memory's effective address into reg.
+ */
+void x64_address_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
+
+/*
  * Instruction selection (x64_isel.c)
  */
 
@@ -372,6 +377,16 @@ int x64_encode(const struct x64_asm_inst *inst, struct x64_encoded *out, const c
 int x64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct x64_asm_operand *operand);
 
 /*
+ * Base, index, scale and displacement folded into one memory instruction.
+ */
+struct x64_mem_form {
+	ir_vreg base;
+	ir_vreg index;
+	unsigned scale;			/* 0 when not folded; else 1, 2, 4, or 8 */
+	int64_t disp;
+};
+
+/*
  * The state of lowering one IR function into MIR, shared by the integer and
  * floating parts of instruction selection.
  */
@@ -389,13 +404,25 @@ struct x64_isel {
 	unsigned char *vreg_widths;	/* IR vreg -> upper bound on nonzero low bits (1..64), or NULL */
 	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
 	uint32_t current;		/* MIR block being appended to */
+	uint32_t *block_inst_base;	/* IR block index -> starting flat instruction index */
+	uint32_t current_inst_id;	/* flat index of the IR instruction currently being lowered */
 	struct x64_call_layout params;	/* layout of the function's own parameters */
 	cg_reg hidden_return;		/* vreg holding the caller's result address, or CG_REG_NONE */
 	int32_t save_area_slot;		/* variadic register save area, or -1 */
 	uint64_t max_call_stack;	/* largest outgoing argument area */
 	unsigned jump_table_count;
 	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr that defines it when its one use is the address of a load or store and is folded into it, else NULL */
+	struct x64_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + disp */
+	unsigned char *folded_inst;	/* flat IR instruction index -> 1 when folded and not emitted */
+	const struct ir_inst **folded_load;	/* flat IR instruction index -> IR_LOAD folded into it, else NULL */
+	uint32_t *folded_load_id;	/* flat IR instruction index -> flat index of that IR_LOAD */
 };
+
+/*
+ * Returns the MIR memory operand for a LOAD or STORE at inst_id, using its
+ * folded base + index * scale + disp form when present.
+ */
+struct cg_operand x64_load_store_address(struct x64_isel *isel, const struct ir_inst *inst, uint32_t inst_id, unsigned size);
 
 /*
  * Floating point (x64_fp.c)

@@ -203,7 +203,9 @@ static int assign_spill_slots(struct ra_state *state);
 static int interval_before(const struct ra_interval *left, const struct ra_interval *right);
 static void add_ref(struct ra_state *state, struct ra_ref *refs, unsigned *ref_count, cg_reg reg, int is_use, int is_def, int is_early);
 static cg_reg replacement_register(struct ra_state *state, const struct ra_ref *refs, unsigned ref_count, cg_reg reg);
-static void assign_scratch_registers(struct ra_state *state, struct ra_ref *refs, unsigned ref_count);
+static void assign_scratch_registers(struct ra_state *state, struct ra_ref *refs, unsigned ref_count, unsigned *use_mask, unsigned *def_mask);
+static struct ra_ref *find_ref(struct ra_ref *refs, unsigned ref_count, cg_reg reg);
+static void fold_three_use_addresses(struct ra_state *state, struct cg_inst *inst, struct ra_ref *refs, unsigned ref_count, struct zc_vec *before, struct zc_vec *after, unsigned *use_mask, unsigned *def_mask, unsigned char *emitted);
 static void insert_generated(struct cg_block *block, uint32_t position, const struct zc_vec *generated, const struct zc_loc *loc);
 static void free_state(struct ra_state *state);
 
@@ -1629,6 +1631,9 @@ rewrite_inst(
 	struct cg_inst *inst;
 	struct cg_operand_info info;
 	struct ra_ref refs[RA_MAX_REFS];
+	unsigned char emitted[RA_MAX_REFS];
+	unsigned use_mask[RA_MAX_CLASSES];
+	unsigned def_mask[RA_MAX_CLASSES];
 	unsigned ref_count;
 	unsigned ref_number;
 	unsigned operand_number;
@@ -1670,15 +1675,24 @@ rewrite_inst(
 		}
 	}
 
-	/* Gives each of them a scratch register for the time of the instruction. */
-	assign_scratch_registers(state, refs, ref_count);
-
-	/* Makes the loads that bring the values in and the stores that put the results back. */
+	/* Prepares spill instruction lists and handles any class with three spilled inputs via address_code. */
 	zc_vec_init(&before, sizeof(struct cg_inst));
 	zc_vec_init(&after, sizeof(struct cg_inst));
+	memset(emitted, 0, sizeof(emitted));
+	memset(use_mask, 0, sizeof(use_mask));
+	memset(def_mask, 0, sizeof(def_mask));
+	fold_three_use_addresses(state, inst, refs, ref_count, &before, &after, use_mask, def_mask, emitted);
+
+	/* Gives each remaining memory-resident register a scratch register for the time of the instruction. */
+	assign_scratch_registers(state, refs, ref_count, use_mask, def_mask);
+
+	/* Makes the loads that bring the remaining values in and the stores that put the results back. */
 	for (ref_number = 0;
 	     ref_number < ref_count;
 	     ref_number++) {
+		if (emitted[ref_number])
+			continue;
+
 		ref = &refs[ref_number];
 
 		if (ref->is_use)
@@ -2087,31 +2101,183 @@ replacement_register(
 	return interval->preg;
 }
 
+/* Finds the spill reference entry for reg, or NULL when reg is not spilled. */
+static struct ra_ref *
+find_ref(
+	struct ra_ref *refs,
+	unsigned ref_count,
+	cg_reg reg)
+{
+	unsigned ref_number;
+
+	for (ref_number = 0;
+	     ref_number < ref_count;
+	     ref_number++) {
+		if (refs[ref_number].vreg == reg)
+			return &refs[ref_number];
+	}
+
+	return NULL;
+}
+
+/* Rewrites any class with three spilled input registers by materializing a memory operand's address into scratch 0 first. */
+static void
+fold_three_use_addresses(
+	struct ra_state *state,
+	struct cg_inst *inst,
+	struct ra_ref *refs,
+	unsigned ref_count,
+	struct zc_vec *before,
+	struct zc_vec *after,
+	unsigned *use_mask,
+	unsigned *def_mask,
+	unsigned char *emitted)
+{
+	unsigned class_uses[RA_MAX_CLASSES];
+	unsigned reg_class;
+	unsigned ref_number;
+	unsigned operand_number;
+	struct cg_operand *mem_op;
+	struct cg_operand addr_op;
+	struct ra_ref *base_ref;
+	struct ra_ref *index_ref;
+	struct ra_ref *other_ref;
+	const struct cg_reg_class *class_info;
+	cg_reg scratch0;
+	cg_reg scratch1;
+
+	/* Counts how many spilled inputs each register class needs. */
+	memset(class_uses, 0, sizeof(class_uses));
+	for (ref_number = 0;
+	     ref_number < ref_count;
+	     ref_number++) {
+		if (refs[ref_number].is_use)
+			class_uses[refs[ref_number].reg_class]++;
+	}
+
+	/* Handles each class with three spilled inputs by collapsing base + index * scale + disp into scratch 0. */
+	for (reg_class = 0;
+	     reg_class < state->ops->class_count;
+	     reg_class++) {
+		if (class_uses[reg_class] <= 2)
+			continue;
+
+		if (state->ops->address_code == NULL || class_uses[reg_class] > 3)
+			zc_internal_error(__FILE__, __LINE__, "instruction reads more than two registers of one class from memory");
+
+		/* Locates the memory operand whose base and index are two distinct spilled registers of reg_class. */
+		mem_op = NULL;
+		base_ref = NULL;
+		index_ref = NULL;
+		for (operand_number = 0;
+		     operand_number < inst->operand_count;
+		     operand_number++) {
+			if (inst->op[operand_number].kind != CG_OPD_MEM)
+				continue;
+
+			if (!cg_reg_is_virtual(inst->op[operand_number].u.mem.base) ||
+			    !cg_reg_is_virtual(inst->op[operand_number].u.mem.index))
+				continue;
+
+			if (inst->op[operand_number].u.mem.base == inst->op[operand_number].u.mem.index)
+				continue;
+
+			base_ref = find_ref(refs, ref_count, inst->op[operand_number].u.mem.base);
+			index_ref = find_ref(refs, ref_count, inst->op[operand_number].u.mem.index);
+			if (base_ref != NULL && index_ref != NULL &&
+			    base_ref->reg_class == reg_class &&
+			    index_ref->reg_class == reg_class) {
+				mem_op = &inst->op[operand_number];
+				break;
+			}
+		}
+
+		if (mem_op == NULL || base_ref->is_def || index_ref->is_def)
+			zc_internal_error(__FILE__, __LINE__, "instruction reads more than two registers of one class from memory");
+
+		/* Finds the third spilled input of reg_class. */
+		other_ref = NULL;
+		for (ref_number = 0;
+		     ref_number < ref_count;
+		     ref_number++) {
+			if (refs[ref_number].reg_class == reg_class &&
+			    refs[ref_number].is_use &&
+			    &refs[ref_number] != base_ref &&
+			    &refs[ref_number] != index_ref) {
+				other_ref = &refs[ref_number];
+				break;
+			}
+		}
+
+		if (other_ref == NULL)
+			zc_internal_error(__FILE__, __LINE__, "instruction reads more than two registers of one class from memory");
+
+		class_info = &state->ops->classes[reg_class];
+		scratch0 = class_info->scratch[0];
+		scratch1 = class_info->scratch[1];
+
+		/* Loads base and index into scratch 0 and 1, builds the effective address in scratch 0, then loads the remaining value into scratch 1. */
+		state->ops->spill_code(state->func, before, scratch0, reg_class, base_ref->slot, 1);
+		state->ops->spill_code(state->func, before, scratch1, reg_class, index_ref->slot, 1);
+		addr_op = *mem_op;
+		addr_op.u.mem.base = scratch0;
+		addr_op.u.mem.index = scratch1;
+		state->ops->address_code(state->func, before, scratch0, &addr_op);
+		state->ops->spill_code(state->func, before, scratch1, reg_class, other_ref->slot, 1);
+
+		if (other_ref->is_def)
+			state->ops->spill_code(state->func, after, scratch1, reg_class, other_ref->slot, 0);
+
+		/* Rewrites the memory operand directly to (scratch0) and records scratch assignments. */
+		mem_op->u.mem.base = scratch0;
+		mem_op->u.mem.index = CG_REG_NONE;
+		mem_op->u.mem.scale = 1;
+		mem_op->u.mem.disp = 0;
+		mem_op->u.mem.slot = -1;
+		mem_op->u.mem.symbol = 0;
+
+		base_ref->scratch = scratch0;
+		base_ref->scratch_index = 0;
+		base_ref->has_scratch = 1;
+		emitted[(unsigned)(base_ref - refs)] = 1;
+
+		index_ref->scratch = scratch1;
+		index_ref->scratch_index = 1;
+		index_ref->has_scratch = 1;
+		emitted[(unsigned)(index_ref - refs)] = 1;
+
+		other_ref->scratch = scratch1;
+		other_ref->scratch_index = 1;
+		other_ref->has_scratch = 1;
+		emitted[(unsigned)(other_ref - refs)] = 1;
+
+		use_mask[reg_class] |= 3U;
+		if (other_ref->is_def)
+			def_mask[reg_class] |= 2U;
+	}
+}
+
 /* Gives each memory-resident register of an instruction a scratch register of its class. */
 static void
 assign_scratch_registers(
 	struct ra_state *state,
 	struct ra_ref *refs,
-	unsigned ref_count)
+	unsigned ref_count,
+	unsigned *use_mask,
+	unsigned *def_mask)
 {
-	unsigned use_mask[RA_MAX_CLASSES];
-	unsigned def_mask[RA_MAX_CLASSES];
 	struct ra_ref *ref;
 	const struct cg_reg_class *reg_class;
 	unsigned ref_number;
 	unsigned index;
 	unsigned taken;
 
-	/* No scratch register is taken yet. */
-	memset(use_mask, 0, sizeof(use_mask));
-	memset(def_mask, 0, sizeof(def_mask));
-
 	/* The registers the instruction reads get the scratch registers in operand order. */
 	for (ref_number = 0;
 	     ref_number < ref_count;
 	     ref_number++) {
 		ref = &refs[ref_number];
-		if (!ref->is_use)
+		if (ref->has_scratch || !ref->is_use)
 			continue;
 
 		/* The first two registers of a class are served; a third is a fault of the target. */

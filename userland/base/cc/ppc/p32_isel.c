@@ -142,6 +142,7 @@ const struct cg_target_ops p32_cg_target_ops = {
 	p32_finish_frame,
 	ppc_emit_body,
 	ppc_register_name,
+	NULL,
 	NULL
 };
 
@@ -159,6 +160,7 @@ const struct cg_target_ops p32_cg_target_ops_pic = {
 	p32_finish_frame,
 	ppc_emit_body,
 	ppc_register_name,
+	NULL,
 	NULL
 };
 

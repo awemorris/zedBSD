@@ -1015,3 +1015,36 @@ R	ReadableStreamBYOBRequest	object
 M	ReadableStreamBYOBRequest	view	script:streams-bytes
 M	ReadableStreamBYOBRequest	respond	script:streams-bytes
 M	ReadableStreamBYOBRequest	respondWithNewView	script:streams-bytes
+
+# Trusted Types: the factory, the policies and the values' members are the script group "trusted-types" (bind/surface-js/trusted-types.js);
+# window.trustedTypes and the values themselves are the engine's (bind/trusted-types.c).
+X	TrustedTypePolicyFactory	lazy	illegal	wrap
+R	TrustedTypePolicyFactory	object
+M	TrustedTypePolicyFactory	emptyHTML	script:trusted-types
+M	TrustedTypePolicyFactory	emptyScript	script:trusted-types
+M	TrustedTypePolicyFactory	defaultPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	createPolicy	script:trusted-types
+M	TrustedTypePolicyFactory	getAttributeType	script:trusted-types
+M	TrustedTypePolicyFactory	getPropertyType	script:trusted-types
+M	TrustedTypePolicyFactory	getTypeMapping	script:trusted-types
+M	TrustedTypePolicyFactory	isHTML	script:trusted-types
+M	TrustedTypePolicyFactory	isScript	script:trusted-types
+M	TrustedTypePolicyFactory	isScriptURL	script:trusted-types
+X	TrustedTypePolicy	lazy	illegal	wrap
+R	TrustedTypePolicy	object
+M	TrustedTypePolicy	name	script:trusted-types
+M	TrustedTypePolicy	createHTML	script:trusted-types
+M	TrustedTypePolicy	createScript	script:trusted-types
+M	TrustedTypePolicy	createScriptURL	script:trusted-types
+X	TrustedScriptURL	lazy	illegal	wrap
+R	TrustedScriptURL	object
+M	TrustedScriptURL	toJSON	script:trusted-types
+M	TrustedScriptURL	toString	script:trusted-types
+X	TrustedScript	lazy	illegal	wrap
+R	TrustedScript	object
+M	TrustedScript	toJSON	script:trusted-types
+M	TrustedScript	toString	script:trusted-types
+X	TrustedHTML	lazy	illegal	wrap
+R	TrustedHTML	object
+M	TrustedHTML	toJSON	script:trusted-types
+M	TrustedHTML	toString	script:trusted-types

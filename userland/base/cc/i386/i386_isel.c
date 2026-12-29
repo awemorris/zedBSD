@@ -249,6 +249,7 @@ const struct cg_target_ops i386_cg_target_ops = {
 	i386_finish_frame,
 	i386_emit_body,
 	i386_register_name,
+	NULL,
 	NULL
 };
 
@@ -266,6 +267,7 @@ const struct cg_target_ops i386_cg_target_ops_pic = {
 	i386_finish_frame,
 	i386_emit_body,
 	i386_register_name,
+	NULL,
 	NULL
 };
 

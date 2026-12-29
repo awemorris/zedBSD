@@ -232,6 +232,11 @@ static const struct x64_vector modrm_memory_vectors[] = {
 	{ "movq 0x100, %rax", "48 8B 04 25 00 01 00 00", "absolute: mod 00 rm 100, SIB 00 100 101, disp32" },
 	{ "movq (%r15,%rdi,8), %rax", "49 8B 04 FF", "base r15 (B, low bits 111): no disp; SIB 11 111 111; REX.W+B" },
 	{ "movq -1(%rsp,%r8,2), %rax", "4A 8B 44 44 FF", "REX.W+X; mod 01 rm 100; SIB 01 000 100; disp8 FF" },
+	{ "movq (%rbp,%r12,1), %rax", "4A 8B 44 25 00", "REX.W+X; base rbp mod 01 disp8 0; SIB 00 100 101" },
+	{ "movq 8(%rbp,%r12,2), %rax", "4A 8B 44 65 08", "REX.W+X; scale 2; SIB 01 100 101; disp8 08" },
+	{ "movq 256(%r13,%r12,4), %rax", "4B 8B 84 A5 00 01 00 00", "REX.W+X+B; mod 10; SIB 10 100 101; disp32 256" },
+	{ "movq -8(%r13,%r12,8), %rax", "4B 8B 44 E5 F8", "REX.W+X+B; mod 01; SIB 11 100 101; disp8 -8" },
+	{ "movl 256(%rbp,%r12,4), %eax", "42 8B 84 A5 00 01 00 00", "REX.X; 32-bit; mod 10; SIB 10 100 101; disp32 256" },
 };
 
 /*
