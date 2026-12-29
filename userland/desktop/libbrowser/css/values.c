@@ -1996,6 +1996,8 @@ static int values_offset_path(struct css_parse *parse, const struct css_token *t
 static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
+static int values_cursor_list(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_cursor_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_cursor_images *images);
 static int values_list_style_shorthand(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -8796,6 +8798,10 @@ values_single(
 		break;
 	}
 
+	/* A cursor with images before its keyword is a comma-separated list. */
+	if (property == CSS_PROP_CURSOR && values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
+		return values_cursor_list(parse, tokens, count, value);
+
 	/* A border image's source and a list style's image are one image, read in the background's grammar. */
 	if (property == CSS_PROP_BORDER_IMAGE_SOURCE || property == CSS_PROP_LIST_STYLE_IMAGE) {
 		if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) != count)
@@ -11314,6 +11320,125 @@ values_components(
 
 	/* Reports how many components there are. */
 	return made;
+}
+
+/*
+ * Parses a cursor value with images: each image, with its hotspot's two
+ * numbers or without, and a comma, then the keyword the pointer takes (CSS
+ * UI 4).  A list without its keyword is invalid.
+ */
+static int
+values_cursor_list(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_cursor_images *images;
+	size_t start;
+	size_t comma;
+	size_t first;
+	size_t end;
+	int keyword;
+	int found;
+	int error;
+
+	/* The images, kept in the parse's arena. */
+	images = wb_arena_zalloc(parse->arena, sizeof(*images));
+	if (images == NULL)
+		return ENOMEM;
+
+	/* Each item before a comma is an image. */
+	start = 0;
+	for (;;) {
+		comma = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		if (comma >= count)
+			break;
+		error = values_cursor_image(parse, tokens + start, comma - start, images);
+		if (error != 0)
+			return error;
+		start = comma + 1U;
+	}
+
+	/* The last item is the keyword alone. */
+	first = start;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = count;
+	while (end > first && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+	found = values_keyword(values_cursor, &tokens[first], &keyword);
+	if (!found)
+		return EINVAL;
+
+	/* The keyword and its images. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_CURSOR;
+	value->keyword = keyword;
+	value->cursor_images = images;
+	return 0;
+}
+
+/* Parses one image of a cursor list into images: url() or image-set(), and the hotspot's numbers when they follow. */
+static int
+values_cursor_image(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_cursor_images *images)
+{
+	struct css_value url;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	const struct css_token *first;
+	const struct css_token *x;
+	const struct css_token *y;
+	int image_set;
+	int error;
+
+	/* The image, alone or with two numbers. */
+	components = values_components(tokens, count, starts, lengths, 4U);
+	if (components != 1U && components != 3U)
+		return EINVAL;
+	first = &tokens[starts[0]];
+
+	/* url() or image-set(); none is no image. */
+	image_set = first->type == CSS_TOKEN_FUNCTION &&
+	    (css_ident_equal(first, "image-set") || css_ident_equal(first, "-webkit-image-set"));
+	if (image_set)
+		error = values_image_set(parse, first, lengths[0], &url);
+	else
+		error = values_url(parse, first, lengths[0], &url);
+	if (error != 0)
+		return error;
+	if (url.kind != CSS_VALUE_URL)
+		return EINVAL;
+
+	/* The hotspot's two numbers. */
+	x = NULL;
+	y = NULL;
+	if (components == 3U) {
+		x = &tokens[starts[1]];
+		y = &tokens[starts[2]];
+		if (lengths[1] != 1U || lengths[2] != 1U ||
+		    x->type != CSS_TOKEN_NUMBER || y->type != CSS_TOKEN_NUMBER)
+			return EINVAL;
+	}
+
+	/* The images past the most kept are checked and left out. */
+	if (images->count >= CSS_CURSOR_IMAGES)
+		return 0;
+	images->urls[images->count] = url.url;
+	if (x != NULL) {
+		images->x[images->count] = (float)x->number;
+		images->y[images->count] = (float)y->number;
+		images->has_hotspot[images->count] = 1;
+	}
+	images->count++;
+	return 0;
 }
 
 /*

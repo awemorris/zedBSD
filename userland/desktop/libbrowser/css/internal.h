@@ -213,6 +213,8 @@ enum css_value_kind {
 	CSS_VALUE_COUNTERS,
 	/* A quotes list (an empty one is none). */
 	CSS_VALUE_QUOTES,
+	/* cursor with images: the keyword and the images before it. */
+	CSS_VALUE_CURSOR,
 	/* A comma separated list of values of one longhand (a background with several layers). */
 	CSS_VALUE_LAYERS,
 	/* An offset-path other than none. */
@@ -836,6 +838,8 @@ struct css_value {
 		const struct css_counter_list *counters;
 		/* CSS_VALUE_QUOTES. */
 		const struct css_quotes *quotes;
+		/* CSS_VALUE_CURSOR. */
+		const struct css_cursor_images *cursor_images;
 		/* CSS_VALUE_SHADOWS. */
 		const struct css_shadow_list *shadows;
 		/* CSS_VALUE_FILTERS (the URLs of a sheet's references are resolved in place). */

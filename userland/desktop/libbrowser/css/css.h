@@ -1626,6 +1626,22 @@ struct css_quotes {
 	struct vm_string *strings[CSS_QUOTE_STRINGS];
 };
 
+/* The most images of a cursor value kept; the later ones of a longer list are left out. */
+#define CSS_CURSOR_IMAGES 8
+
+/*
+ * The images a cursor value names before its keyword, in order, each with
+ * its hotspot when it gives one.  They are read and computed, not shown: the
+ * pointer takes the keyword.
+ */
+struct css_cursor_images {
+	size_t count;
+	struct vm_string *urls[CSS_CURSOR_IMAGES];
+	float x[CSS_CURSOR_IMAGES];
+	float y[CSS_CURSOR_IMAGES];
+	unsigned char has_hotspot[CSS_CURSOR_IMAGES];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -2393,6 +2409,8 @@ struct css_style {
 	int line_break;
 	int overflow_wrap;
 	int cursor;
+	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
+	const struct css_cursor_images *cursor_images;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */

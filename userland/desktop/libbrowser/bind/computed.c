@@ -441,6 +441,7 @@ static int computed_write_radius(const struct css_style *style, int index, struc
 static int computed_write_content(const struct css_style *style, struct wb_units *out);
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
+static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -5490,7 +5491,10 @@ computed_write_keyword(
 		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
-		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
+		/* The images before the keyword, each with its hotspot. */
+		error = computed_cursor_images(style->cursor_images, out);
+		if (error == 0)
+			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
@@ -6567,6 +6571,39 @@ computed_write_overflow(
 		return error;
 	error = computed_name(computed_overflows, 5, down, out);
 	return error;
+}
+
+/* Writes the images a cursor value names before its keyword: each url with its hotspot, and a comma. */
+static int
+computed_cursor_images(
+	const struct css_cursor_images *images,
+	struct wb_units *out)
+{
+	size_t index;
+	int error;
+
+	/* Most cursors name none. */
+	if (images == NULL)
+		return 0;
+	for (index = 0; index < images->count; index++) {
+		error = computed_write_url(images->urls[index], out);
+		if (error == 0 && images->has_hotspot[index]) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->x[index], out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->y[index], out);
+		}
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the list before the keyword is written. */
+	return 0;
 }
 
 /* Writes background-image: the image of each layer, a gradient, the URL in quotes, or none, with ", " between them. */

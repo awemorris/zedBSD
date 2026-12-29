@@ -1961,6 +1961,7 @@ static const struct css_try_rule *cascade_try_rule(const struct css_engine *engi
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
 static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
+static const struct css_cursor_images *cascade_keep_cursor(struct css_engine *engine, const struct css_cursor_images *images);
 static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
@@ -8029,6 +8030,7 @@ cascade_compute(
 		style->line_break = parent->line_break;
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
+		style->cursor_images = parent->cursor_images;
 		style->pointer_events = parent->pointer_events;
 		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
@@ -25506,6 +25508,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_CURSOR:
 		style->cursor = value->keyword;
+		style->cursor_images = NULL;
+		if (value->kind == CSS_VALUE_CURSOR)
+			style->cursor_images = cascade_keep_cursor(engine, value->cursor_images);
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
@@ -26868,6 +26873,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CURSOR:
 		style->cursor = parent->cursor;
+		style->cursor_images = parent->cursor_images;
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
@@ -34879,6 +34885,27 @@ cascade_keep_quotes(
 	made.count = quotes->count > CSS_QUOTE_STRINGS ? CSS_QUOTE_STRINGS : quotes->count;
 	for (index = 0; index < made.count; index++)
 		made.strings[index] = quotes->strings[index];
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps a cursor value's images in the engine. */
+static const struct css_cursor_images *
+cascade_keep_cursor(
+	struct css_engine *engine,
+	const struct css_cursor_images *images)
+{
+	struct css_cursor_images made;
+	size_t index;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = images->count > CSS_CURSOR_IMAGES ? CSS_CURSOR_IMAGES : images->count;
+	for (index = 0; index < made.count; index++) {
+		made.urls[index] = images->urls[index];
+		made.x[index] = images->x[index];
+		made.y[index] = images->y[index];
+		made.has_hotspot[index] = images->has_hotspot[index];
+	}
 	return cascade_keep(engine, &made, sizeof(made));
 }
 
