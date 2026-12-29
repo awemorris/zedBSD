@@ -27,11 +27,14 @@
  */
 
 #include "layout/layout.h"
+#include "base/stats.h"
+#include "base/thread.h"
 #include "base/unicode.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +45,20 @@
 /* The bits of a word's faces outside its own: the fallback face, and the colour emoji face. */
 #define INLINE_USES_FALLBACK	1
 #define INLINE_USES_EMOJI	2
+
+/*
+ * The most bytes the words kept of one block, and of all the blocks of a tree, hold for the length of a layout: a long
+ * text must not cost memory in proportion to it.  Past either, a block is cut again each time, which costs only time.
+ */
+#define INLINE_CUTS_BLOCK_MAX	((size_t)4 << 20)
+#define INLINE_CUTS_TREE_MAX	((size_t)16 << 20)
+
+/* How the words kept of blocks are used (BROWSER_LAYOUT_CUTS: off, or verify to cut again and compare). */
+enum inline_cuts_mode {
+	INLINE_CUTS_ON,
+	INLINE_CUTS_OFF,
+	INLINE_CUTS_VERIFY
+};
 
 /*
  * One piece of inline content: a word (or a run that cannot break), a
@@ -166,6 +183,32 @@ struct inline_unseen {
 #define INLINE_LINE_REST	1U	/* it starts with the rest of the word the line before it cut */
 #define INLINE_LINE_CUT		2U	/* it ends inside its last piece, which the next line goes on with */
 
+/* A piece of a block as it was before the lines wrote over the rest of a word they cut, for it to be put back. */
+struct inline_undone {
+	size_t at;
+	struct inline_piece was;
+};
+
+/*
+ * The pieces the lines of one layout of a block wrote over (struct inline_undone), kept while the words are to be kept:
+ * the latest one last.  failed says memory ran out, so the words are not kept.
+ */
+struct inline_undo {
+	struct wb_vector pieces;
+	int failed;
+};
+
+/*
+ * The words kept that one layout of a block takes or will give: the record they were taken from (NULL: they were cut
+ * here), whether they are to be kept, and what the fonts' picks held under as they were cut.
+ */
+struct inline_cuts_use {
+	struct layout_cuts *record;
+	int keep;
+	uint64_t select_serial;
+	struct inline_undo undo;
+};
+
 /*
  * The state of cutting a block's content into pieces: the block's width
  * (which replaced boxes are sized in), the pieces so far, the word being
@@ -174,6 +217,10 @@ struct inline_unseen {
 struct inline_cutter {
 	struct layout_tree *tree;
 	struct layout_box *block;
+	/*
+	 * The block's width.  In a block inline_cuts_plain admits, cutting does not read it: the words kept of one layout
+	 * are used in another at another width.  Reading it in another place needs inline_cuts_plain changed too.
+	 */
 	layout_unit width;
 	struct wb_vector pieces;
 	/* The boxes the lines hold the struts of without a piece (struct inline_lone), in the order of the pieces. */
@@ -330,6 +377,23 @@ struct inline_bidi_context {
 /* The one space a collapsed run of whitespace is drawn as. */
 static const uint16_t inline_space[1] = { 0x20U };
 
+/* How the words kept are used, read from the environment once for the process (inline_cuts_mode_get) and not written again. */
+static struct wb_once inline_cuts_once = WB_ONCE_INIT;
+static enum inline_cuts_mode inline_cuts_env;
+
+static int inline_cut(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter);
+static int inline_cuts_open(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter, struct inline_cuts_use *use);
+static void inline_cuts_close(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter, struct inline_cuts_use *use, int error);
+static enum inline_cuts_mode inline_cuts_mode_get(void);
+static void inline_cuts_mode_read(void *argument);
+static int inline_cuts_plain(const struct layout_tree *tree, const struct layout_box *box);
+static int inline_cuts_content_plain(const struct layout_box *box);
+static void inline_cuts_models(struct layout_box *box, layout_unit width);
+static void inline_cuts_check(const struct layout_cuts *record, const struct inline_cutter *cutter, const struct layout_box *box);
+static size_t inline_cuts_bytes(const struct inline_cutter *cutter);
+static int inline_cuts_fits(const struct layout_tree *tree, const struct layout_box *box, const struct inline_cutter *cutter);
+static void inline_undo_note(struct inline_undo *undo, size_t index, const struct inline_piece *was);
+static void inline_undo_restore(const struct inline_undo *undo, struct inline_piece *pieces);
 static layout_unit inline_pen_clamp(int64_t value);
 static layout_unit inline_pen_add(layout_unit a, layout_unit b);
 static layout_unit inline_pen_sub(layout_unit a, layout_unit b);
@@ -427,7 +491,7 @@ static int inline_run_fills(const struct layout_tree *tree, const struct inline_
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_has_trailing_wbr(const struct wb_vector *lone, size_t at);
 static int inline_is_wbr(const struct layout_box *box);
-static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates);
+static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders, int isolates, struct inline_undo *undo);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
 static int inline_dropped_space(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t trim_from);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
@@ -488,7 +552,8 @@ layout_inline(
 	struct layout_box *box)
 {
 	struct inline_cutter cutter;
-	struct layout_box *child;
+	struct inline_cuts_use cuts;
+	struct inline_undo *undo;
 	const struct inline_piece *pieces;
 	layout_unit room;
 	layout_unit advance;
@@ -536,27 +601,10 @@ layout_inline(
 	    (box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_LEFT) &&
 	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
-	/* Cuts the content into pieces. */
-	memset(&cutter, 0, sizeof(cutter));
-	cutter.tree = tree;
-	cutter.block = box;
-	cutter.width = box->width;
-	cutter.after_space = 1;
-	cutter.open_edge = SIZE_MAX;
-	cutter.bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
-	wb_vector_init(&cutter.pieces, sizeof(struct inline_piece));
-	wb_vector_init(&cutter.lone, sizeof(struct inline_lone));
-	wb_vector_init(&cutter.floats, sizeof(struct inline_lone));
-	for (child = box->first_child; child != NULL; child = child->next)
-		inline_collect(&cutter, child);
-	inline_flush_word(&cutter);
-	if (cutter.error != 0) {
-		wb_vector_release(&cutter.pieces);
-		wb_vector_release(&cutter.lone);
-		wb_vector_release(&cutter.floats);
-		return cutter.error;
-	}
-	inline_ruby_overhang(cutter.pieces.items, cutter.pieces.count);
+	/* Takes the words kept of the block's last layout, or cuts its content into them. */
+	error = inline_cuts_open(tree, box, &cutter, &cuts);
+	if (error != 0)
+		return error;
 
 	/* Only lines that fit a definite physical inline room use this unwrapped mapping. */
 	if (vertical) {
@@ -580,13 +628,16 @@ layout_inline(
 	}
 	box->vertical_inline = vertical;
 
-	/* Packs the pieces into lines. */
+	/* Packs the pieces into lines, noting what they write over when the words are to be kept. */
+	undo = NULL;
+	if (cuts.keep)
+		undo = &cuts.undo;
 	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count, &cutter.lone, &cutter.floats,
 	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB,
-	    cutter.bidi, cutter.isolates);
-	wb_vector_release(&cutter.pieces);
-	wb_vector_release(&cutter.lone);
-	wb_vector_release(&cutter.floats);
+	    cutter.bidi, cutter.isolates, undo);
+
+	/* Keeps the words for the block's next layout, or releases them. */
+	inline_cuts_close(tree, box, &cutter, &cuts, error);
 	if (error != 0)
 		return error;
 	if (vertical && box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
@@ -597,6 +648,69 @@ layout_inline(
 
 	/* Succeeded: the block has its lines and its height. */
 	return 0;
+}
+
+/*
+ * Drops the words kept for a box, for a change to what its content is cut into.  The record stays on the tree's list.
+ */
+void
+layout_cuts_discard(
+	struct layout_box *box)
+{
+	/* A box that holds no record has nothing to drop. */
+	if (box->cuts == NULL)
+		return;
+
+	/* The words go; the record is not of this tree until words are kept in it again. */
+	wb_vector_release(&box->cuts->pieces);
+	wb_vector_release(&box->cuts->lone);
+	box->cuts->tree_serial = 0;
+}
+
+/*
+ * Moves a list of records of words kept to the front of another, which takes them over.
+ */
+void
+layout_cuts_join(
+	struct layout_cuts **into,
+	struct layout_cuts *list)
+{
+	struct layout_cuts *last;
+
+	/* An empty list adds nothing. */
+	if (list == NULL)
+		return;
+
+	/* The other list goes after the last record of this one, walked so that the longer list is not walked again. */
+	for (last = list; last->next != NULL; last = last->next)
+		continue;
+	last->next = *into;
+	*into = list;
+}
+
+/*
+ * Releases every record of words kept for a tree's blocks, and takes them off their boxes.
+ */
+void
+layout_cuts_release(
+	struct layout_tree *tree)
+{
+	struct layout_cuts *record;
+	struct layout_cuts *next;
+
+	/* A box may go on to the next tree, so none keeps a pointer to its record. */
+	for (record = tree->cuts; record != NULL; record = next) {
+		next = record->next;
+		if (record->box->cuts == record)
+			record->box->cuts = NULL;
+		wb_vector_release(&record->pieces);
+		wb_vector_release(&record->lone);
+		free(record);
+	}
+
+	/* The tree holds none. */
+	tree->cuts = NULL;
+	tree->cuts_bytes = 0;
 }
 
 /*
@@ -1005,6 +1119,497 @@ inline_vertical_room(
 	if (room < 0)
 		room = 0;
 	return room;
+}
+
+/*
+ * Takes the words kept of a block's last layout in this tree into the cutter, or cuts its content.  The words are kept
+ * when the block may be laid out again: it is measured now, or was cut in this tree before.  0 or ENOMEM, with nothing
+ * for inline_cuts_close after a failure.
+ */
+static int
+inline_cuts_open(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter,
+	struct inline_cuts_use *use)
+{
+	struct layout_cuts *record;
+	const struct inline_piece *pieces;
+	enum inline_cuts_mode mode;
+	uint64_t select_serial;
+	size_t index;
+	int again;
+	int plain;
+	int fits;
+	int error;
+
+	/* Nothing is taken or kept until the block is known to allow it. */
+	memset(use, 0, sizeof(*use));
+	wb_vector_init(&use->undo.pieces, sizeof(struct inline_undone));
+
+	/* The words may be kept in a block whose cut does not read the width. */
+	mode = inline_cuts_mode_get();
+	plain = 0;
+	if (mode != INLINE_CUTS_OFF)
+		plain = inline_cuts_plain(tree, box);
+
+	/* The record that still holds: of this tree, cut under the fonts there are now. */
+	select_serial = text_select_serial(tree->text);
+	record = NULL;
+	if (plain &&
+	    box->cuts != NULL &&
+	    box->cuts->tree_serial == tree->serial &&
+	    box->cuts->select_serial == select_serial)
+		record = box->cuts;
+
+	/* The words kept are taken out of the record, which holds none until they are put back. */
+	if (record != NULL && mode == INLINE_CUTS_ON) {
+		memset(cutter, 0, sizeof(*cutter));
+		cutter->tree = tree;
+		cutter->block = box;
+		cutter->width = box->width;
+		cutter->bidi = record->bidi;
+		cutter->clones = record->clones;
+		cutter->isolates = record->isolates;
+		cutter->pieces = record->pieces;
+		cutter->lone = record->lone;
+		wb_vector_init(&cutter->floats, sizeof(struct inline_lone));
+		wb_vector_init(&record->pieces, sizeof(struct inline_piece));
+		wb_vector_init(&record->lone, sizeof(struct inline_lone));
+		box->cuts = NULL;
+
+		/* Cutting also sets the inline boxes' sides against the block's width, which drawing and rectangles read. */
+		inline_cuts_models(box, box->width);
+		use->record = record;
+		use->keep = 1;
+		wb_stats_add(WB_STAT_LAYOUT_CUTS_USED_COUNT, 1);
+		return 0;
+	}
+
+	/* Cuts the content. */
+	error = inline_cut(tree, box, cutter);
+	if (error != 0)
+		return error;
+	if (!plain)
+		return 0;
+
+	/* A check: the words kept are those cut again. */
+	if (record != NULL) {
+		inline_cuts_check(record, cutter, box);
+		return 0;
+	}
+
+	/* A block cut once in this tree, and not measured, is likely not cut again. */
+	again = box->cut_serial == tree->serial;
+	box->cut_serial = tree->serial;
+	if (!tree->memo_on)
+		return 0;
+	if (!again && tree->measuring == 0)
+		return 0;
+
+	/* The lines write the width of a tab in its piece, which would not be put back. */
+	pieces = cutter->pieces.items;
+	for (index = 0; index < cutter->pieces.count; index++) {
+		if (pieces[index].tab)
+			return 0;
+	}
+
+	/* The words are not kept past the limits. */
+	fits = inline_cuts_fits(tree, box, cutter);
+	if (!fits)
+		return 0;
+	use->keep = 1;
+	use->select_serial = select_serial;
+
+	/* Succeeded: the content is cut, to be kept. */
+	return 0;
+}
+
+/*
+ * Keeps the words for the block's next layout in this tree, with the pieces the lines wrote over put back, or releases
+ * them: after a failure (error) none are kept.
+ */
+static void
+inline_cuts_close(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter,
+	struct inline_cuts_use *use,
+	int error)
+{
+	struct layout_cuts *record;
+	int keep;
+
+	/* The words are kept when nothing failed, in the layout and in noting what it wrote over. */
+	keep = use->keep;
+	if (error != 0)
+		keep = 0;
+	if (use->undo.failed)
+		keep = 0;
+
+	/* The record the words came from, or the one the box already holds, or a new one; without memory they are not kept. */
+	record = use->record;
+	if (record == NULL)
+		record = box->cuts;
+	if (keep && record == NULL) {
+		record = calloc(1U, sizeof(*record));
+		if (record != NULL) {
+			record->box = box;
+			record->next = tree->cuts;
+			tree->cuts = record;
+			wb_vector_init(&record->pieces, sizeof(struct inline_piece));
+			wb_vector_init(&record->lone, sizeof(struct inline_lone));
+		} else {
+			keep = 0;
+		}
+	}
+
+	/* The words go into the record as they were cut; what the record held before is gone. */
+	if (keep) {
+		inline_undo_restore(&use->undo, cutter->pieces.items);
+		tree->cuts_bytes -= record->bytes;
+		wb_vector_release(&record->pieces);
+		wb_vector_release(&record->lone);
+		record->bytes = inline_cuts_bytes(cutter);
+		tree->cuts_bytes += record->bytes;
+		record->pieces = cutter->pieces;
+		record->lone = cutter->lone;
+		record->tree_serial = tree->serial;
+		if (use->record == NULL)
+			record->select_serial = use->select_serial;
+		record->clones = cutter->clones;
+		record->isolates = cutter->isolates;
+		record->bidi = cutter->bidi;
+		box->cuts = record;
+		wb_vector_init(&cutter->pieces, sizeof(struct inline_piece));
+		wb_vector_init(&cutter->lone, sizeof(struct inline_lone));
+	} else if (use->record != NULL) {
+		/* Words taken and not put back leave their record holding none. */
+		tree->cuts_bytes -= use->record->bytes;
+		use->record->bytes = 0;
+		use->record->tree_serial = 0;
+	}
+
+	/* What the cutter and the notes still hold. */
+	wb_vector_release(&cutter->pieces);
+	wb_vector_release(&cutter->lone);
+	wb_vector_release(&cutter->floats);
+	wb_vector_release(&use->undo.pieces);
+}
+
+/* Tells how the words kept are used, as the environment asks, read once for the process. */
+static enum inline_cuts_mode
+inline_cuts_mode_get(void)
+{
+	/* The first call reads the environment; the value is not written again. */
+	wb_once_run(&inline_cuts_once, inline_cuts_mode_read, NULL);
+	return inline_cuts_env;
+}
+
+/* Reads BROWSER_LAYOUT_CUTS: off cuts every time, verify cuts again and stops at a difference; anything else keeps the words. */
+static void
+inline_cuts_mode_read(
+	void *argument)
+{
+	const char *value;
+	int same;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Words are kept unless the environment says otherwise. */
+	inline_cuts_env = INLINE_CUTS_ON;
+	value = getenv("BROWSER_LAYOUT_CUTS");
+	if (value == NULL)
+		return;
+	same = strcmp(value, "off") == 0;
+	if (same)
+		inline_cuts_env = INLINE_CUTS_OFF;
+	same = strcmp(value, "verify") == 0;
+	if (same)
+		inline_cuts_env = INLINE_CUTS_VERIFY;
+}
+
+/*
+ * Tells whether a block's cut does not read its width, so that the words may be kept from one of its layouts to another:
+ * the lines run across the page, the block holds no annotation and is none, and its content is text, breaks and inline
+ * boxes whose sides are not a share of the width (inline_cuts_content_plain).  A kind it does not know is left out.
+ */
+static int
+inline_cuts_plain(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int plain;
+
+	/* Lines down the page, a kept physical style and annotations size or write the pieces against the width. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (box->physical_style != NULL)
+		return 0;
+	if (box->style->ruby != CSS_RUBY_NONE)
+		return 0;
+	if (box->ruby_text || box->ruby_spread)
+		return 0;
+
+	/* The content, whatever its depth. */
+	plain = inline_cuts_content_plain(box);
+	return plain;
+}
+
+/* Tells whether the content of a block or an inline box in the lines is of the kinds inline_cuts_plain admits. */
+static int
+inline_cuts_content_plain(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	const struct css_style *style;
+	int relative;
+	int plain;
+
+	/* Every child must be of a kind whose words do not read the width. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A box out of the flow is no part of the lines. */
+		if (child->out_of_flow)
+			continue;
+
+		/* A float, an atomic or a replaced box is sized against the width. */
+		if (child->floating != CSS_FLOAT_NONE)
+			return 0;
+		if (child->atomic)
+			return 0;
+		if (child->replaced)
+			return 0;
+
+		/* Text and a line break read no width. */
+		if (child->kind == LAYOUT_TEXT || child->kind == LAYOUT_LINE_BREAK)
+			continue;
+		if (child->kind != LAYOUT_INLINE)
+			return 0;
+
+		/* An inline box in the lines, not a ruby's, whose left and right edges are not a share of the width. */
+		style = child->style;
+		if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			return 0;
+		if (style->ruby != CSS_RUBY_NONE)
+			return 0;
+		relative = css_length_relative(&style->margin[CSS_LEFT]);
+		if (relative)
+			return 0;
+		relative = css_length_relative(&style->margin[CSS_RIGHT]);
+		if (relative)
+			return 0;
+		relative = css_length_relative(&style->padding[CSS_LEFT]);
+		if (relative)
+			return 0;
+		relative = css_length_relative(&style->padding[CSS_RIGHT]);
+		if (relative)
+			return 0;
+
+		/* And so is what it holds. */
+		plain = inline_cuts_content_plain(child);
+		if (!plain)
+			return 0;
+	}
+
+	/* Succeeded: none of the content reads the width. */
+	return 1;
+}
+
+/*
+ * Sets the margin, border and padding of every inline box of a block against its width, as cutting does (inline_add_edge),
+ * for words kept from another layout.  It passes over what inline_collect does not cut into edges.
+ */
+static void
+inline_cuts_models(
+	struct layout_box *box,
+	layout_unit width)
+{
+	struct layout_box *child;
+	int wbr;
+
+	/* The inline boxes in the flow, at every depth. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->kind != LAYOUT_INLINE)
+			continue;
+
+		/* A word break opportunity element has no edges. */
+		wbr = inline_is_wbr(child);
+		if (wbr)
+			continue;
+		layout_box_model(child, width);
+		inline_cuts_models(child, width);
+	}
+}
+
+/*
+ * Stops the program where the words kept differ from those just cut again (BROWSER_LAYOUT_CUTS=verify), naming the
+ * box and the first piece that differs (the piece count when the pieces are the same).
+ */
+static void
+inline_cuts_check(
+	const struct layout_cuts *record,
+	const struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	const struct inline_piece *kept;
+	const struct inline_piece *made;
+	size_t count;
+	size_t index;
+	int difference;
+	int lone_difference;
+
+	/* The first piece that differs, byte for byte. */
+	kept = record->pieces.items;
+	made = cutter->pieces.items;
+	count = record->pieces.count;
+	if (cutter->pieces.count < count)
+		count = cutter->pieces.count;
+	for (index = 0; index < count; index++) {
+		difference = memcmp(&kept[index], &made[index], sizeof(*kept));
+		if (difference != 0)
+			break;
+	}
+
+	/* The boxes noted beside them, and what the cut found. */
+	lone_difference = 0;
+	if (record->lone.count != cutter->lone.count)
+		lone_difference = 1;
+	if (!lone_difference && cutter->lone.count != 0)
+		lone_difference = memcmp(record->lone.items, cutter->lone.items, cutter->lone.count * sizeof(struct inline_lone));
+	if (index == count &&
+	    record->pieces.count == cutter->pieces.count &&
+	    lone_difference == 0 &&
+	    record->clones == cutter->clones &&
+	    record->isolates == cutter->isolates &&
+	    record->bidi == cutter->bidi)
+		return;
+	fprintf(stderr, "layout-cuts: the words kept of a block differ from those cut again (box %p, piece %zu)\n", (const void *)box, index);
+	abort();
+}
+
+/* The bytes the vectors of a cut hold, as they would be kept. */
+static size_t
+inline_cuts_bytes(
+	const struct inline_cutter *cutter)
+{
+	/* What the vectors allocated, not only what they use. */
+	return cutter->pieces.capacity * cutter->pieces.item_size + cutter->lone.capacity * cutter->lone.item_size;
+}
+
+/* Tells whether the words of a cut may be kept without passing the limits of a block and of a tree. */
+static int
+inline_cuts_fits(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct inline_cutter *cutter)
+{
+	size_t bytes;
+	size_t held;
+
+	/* One block's words. */
+	bytes = inline_cuts_bytes(cutter);
+	if (bytes > INLINE_CUTS_BLOCK_MAX)
+		return 0;
+
+	/* What the box's record holds now is given back as the words take its place. */
+	held = tree->cuts_bytes;
+	if (box->cuts != NULL)
+		held -= box->cuts->bytes;
+	if (held + bytes > INLINE_CUTS_TREE_MAX)
+		return 0;
+
+	/* Succeeded: there is room. */
+	return 1;
+}
+
+/* Notes a piece as it was before the rest of a word it cut is written over it; the first note of a piece is the one that counts. */
+static void
+inline_undo_note(
+	struct inline_undo *undo,
+	size_t index,
+	const struct inline_piece *was)
+{
+	const struct inline_undone *last;
+	struct inline_undone undone;
+	int error;
+
+	/* A piece cut again and again, a word over several lines, is noted once. */
+	if (undo->failed)
+		return;
+	if (undo->pieces.count != 0) {
+		last = wb_vector_at(&undo->pieces, undo->pieces.count - 1U);
+		if (last->at == index)
+			return;
+	}
+
+	/* The piece as it was. */
+	undone.at = index;
+	undone.was = *was;
+	error = wb_vector_push(&undo->pieces, &undone);
+	if (error != 0)
+		undo->failed = 1;
+}
+
+/* Puts the pieces the lines wrote over back as they were cut, the latest note first. */
+static void
+inline_undo_restore(
+	const struct inline_undo *undo,
+	struct inline_piece *pieces)
+{
+	const struct inline_undone *noted;
+	size_t index;
+
+	/* The latest note of a piece first, so that the earliest one is what stays. */
+	noted = undo->pieces.items;
+	for (index = undo->pieces.count; index > 0; index--)
+		pieces[noted[index - 1U].at] = noted[index - 1U].was;
+}
+
+/*
+ * Cuts a block's content into pieces, with the boxes and floats noted beside them.  The vectors of the cutter are the
+ * caller's to release; after a failure they are released already.  Returns 0 or the failure.
+ */
+static int
+inline_cut(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter)
+{
+	struct layout_box *child;
+
+	/* The cut is counted for the diagnostic counters. */
+	wb_stats_add(WB_STAT_LAYOUT_CUTS_MADE_COUNT, 1);
+
+	/* The cutter starts at the block's start, where a space is dropped and no edge is open. */
+	memset(cutter, 0, sizeof(*cutter));
+	cutter->tree = tree;
+	cutter->block = box;
+	cutter->width = box->width;
+	cutter->after_space = 1;
+	cutter->open_edge = SIZE_MAX;
+	cutter->bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
+	wb_vector_init(&cutter->pieces, sizeof(struct inline_piece));
+	wb_vector_init(&cutter->lone, sizeof(struct inline_lone));
+	wb_vector_init(&cutter->floats, sizeof(struct inline_lone));
+
+	/* Cuts the content of each child in turn, and ends the word the last one left open. */
+	for (child = box->first_child; child != NULL; child = child->next)
+		inline_collect(cutter, child);
+	inline_flush_word(cutter);
+	if (cutter->error != 0) {
+		wb_vector_release(&cutter->pieces);
+		wb_vector_release(&cutter->lone);
+		wb_vector_release(&cutter->floats);
+		return cutter->error;
+	}
+
+	/* How far annotations reach over what is beside their bases. */
+	inline_ruby_overhang(cutter->pieces.items, cutter->pieces.count);
+
+	/* Succeeded: the pieces are cut. */
+	return 0;
 }
 
 /* Cuts an inline-level box's content: text, a line break, or an inline box's children. */
@@ -3179,7 +3784,8 @@ inline_build_lines(
 	const struct wb_vector *floats,
 	int clones,
 	int reorders,
-	int isolates)
+	int isolates,
+	struct inline_undo *undo)
 {
 	struct inline_piece whole;
 	size_t units;
@@ -3396,6 +4002,10 @@ inline_build_lines(
 					wb_vector_release(&lines);
 					return error;
 				}
+
+				/* The piece as it was is noted before the rest of the word is written over it, for the words to be kept. */
+				if (undo != NULL)
+					inline_undo_note(undo, index, &whole);
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width = inline_pen_sub(pieces[index].width, head);

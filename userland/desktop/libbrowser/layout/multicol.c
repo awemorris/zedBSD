@@ -985,6 +985,8 @@ multicol_cut_block(
 			if (clone == NULL)
 				return;
 			*clone = *box;
+			clone->cuts = NULL;
+			clone->cut_serial = 0;
 
 			/* A cut part has a copy of the style of its own, and tracks of its own: the layout writes the part's, not the box's. */
 			error = layout_style_clone(tree, clone, box);
