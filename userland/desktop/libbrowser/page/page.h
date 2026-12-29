@@ -2161,6 +2161,10 @@ int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
 int page_text_units(const char *text, int lines, struct wb_units *units);
 
+/* The events an undo or a redo of an editing host's edit fires, and the caret shown after it (editing.c). */
+int page_editing_history_before(struct page *page, struct dom_element *host, const char *input_type, int *canceled);
+int page_editing_history_input(struct page *page, struct dom_element *host, const char *input_type);
+
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
 int page_process_key(struct page *page, const char *type);

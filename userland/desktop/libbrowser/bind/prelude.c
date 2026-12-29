@@ -6820,9 +6820,6 @@ bind_undo_note(
 	if (window == NULL || window->detached || window->editing_hook == NULL)
 		return 0;
 
-	/* This edit is newer than any of an editing host. */
-	window->host_edit_newest = 0;
-
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	for (slot = 0; slot < PRELUDE_EDITING_NOTE_ARGUMENTS; slot++)
@@ -6860,33 +6857,6 @@ bind_undo_note(
 
 	/* Succeeded: the history holds the edit. */
 	return vm_pin_return(window->realm->heap, mark, 0);
-}
-
-/*
- * Says that an editing host of the window was edited, which the history does
- * not record.
- */
-void
-bind_undo_host_edit(
-	struct bind_window *window)
-{
-	/* A window that is gone keeps no history to stand against. */
-	if (window == NULL)
-		return;
-	window->host_edit_newest = 1;
-}
-
-/*
- * Tells whether the newest edit of a window was in an editing host.
- */
-int
-bind_undo_host_newest(
-	const struct bind_window *window)
-{
-	/* None without a window. */
-	if (window == NULL)
-		return 0;
-	return window->host_edit_newest;
 }
 
 /*

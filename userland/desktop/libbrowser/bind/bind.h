@@ -1900,16 +1900,12 @@ int bind_editing_remove_around(struct bind_window *window, struct dom_node *host
  * bind_undo_next gives the element whose edit the next undo (redo: the next
  * redo) takes in *element (NULL: none), and bind_undo_apply takes it back or
  * makes it again, *applied saying whether the history still named element.
- * bind_undo_host_edit says that an editing host was edited, which the history
- * does not record; bind_undo_host_newest, whether that is still the newest
- * edit (the next one a text control records is newer).
+ * The edits of editing hosts are recorded by the prelude itself.
  */
 int bind_undo_note(struct bind_window *window, struct dom_element *element, int kind, size_t at, const uint16_t *removed, size_t removed_length,
     const uint16_t *inserted, size_t inserted_length, size_t start, size_t end, int backward, uint32_t serial, int open);
 int bind_undo_next(struct bind_window *window, struct dom_document *document, int redo, struct dom_element **element);
 int bind_undo_apply(struct bind_window *window, struct dom_element *element, int redo, int *applied);
-void bind_undo_host_edit(struct bind_window *window);
-int bind_undo_host_newest(const struct bind_window *window);
 
 /* The composed text of a window's editing host: bind_composition_points gives its start and end, returning 0 without one; bind_composition_clear forgets it. */
 int bind_composition_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
