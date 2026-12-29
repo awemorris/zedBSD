@@ -336,6 +336,8 @@ bind_wrap(
 #if VM_HEAP_NEW
 	/* Ties the DOM node body to the newest wrapper object so each retains the other. */
 	vm_native_tie(heap, (struct vm_native *)(void *)node, &vm_object_of(wrapper)->cell);
+	node->wrapper = vm_object_of(wrapper);
+	dom_node_barrier(node, node->wrapper);
 
 	/* Succeeded: the value is the node's newest wrapper object. */
 	*value = vm_value_newest(node->native_object);

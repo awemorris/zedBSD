@@ -29,6 +29,14 @@ static void bridge_by_value(const struct vm_cell *cell);
 static void bridge_weak_one(struct vm_visitor *visitor, struct vm_cell *cell, const struct vm_weak_type *type, int what);
 static void bridge_weak_all(struct vm_visitor *visitor, int what);
 static void bridge_weak_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
+static struct vm_cell *bridge_find_between(unsigned char *place, const unsigned char *end, uintptr_t word);
+static void bridge_find_fixed(struct heap_space *space, struct vm_cell *cell, void *context);
+
+/* State for a walk over fixed cells looking for one that holds a given address. */
+struct bridge_find_state {
+	uintptr_t word;
+	struct vm_cell *found;
+};
 
 /* What vm_heap_add_weak does with a cell in a marking: puts it in the list, or, where the list had no memory and the marked cells are walked for it, has it visited or cleared at once. */
 #define BRIDGE_WEAK_LIST	0
@@ -781,6 +789,107 @@ bridge_by_value(
 	/* The type says whose slot is missing. */
 	fprintf(stderr, "browser: gc: a reference to a %s that moves was visited by value\n", cell->type->name);
 	abort();
+}
+
+/*
+ * Finds the live cell in heap containing the address word, or NULL when word
+ * does not point into any allocated cell.  Used by host tests to inspect
+ * whether a cell survived a collection.
+ */
+struct vm_cell *
+vm_heap_find_cell(
+	struct vm_heap *heap,
+	uintptr_t word)
+{
+	struct heap_space *space;
+	struct heap_chunk *chunk;
+	struct heap_large *large;
+	struct vm_cell *cell;
+	struct bridge_find_state state;
+	uintptr_t start;
+	size_t bytes;
+
+	if (heap == NULL || word == 0U)
+		return NULL;
+	space = &heap->space;
+
+	/* Young nursery and active graduate half. */
+	cell = bridge_find_between(space->young, space->head.nursery_next, word);
+	if (cell != NULL)
+		return cell;
+	cell = bridge_find_between(space->graduate[space->graduate_used], space->graduate_end, word);
+	if (cell != NULL)
+		return cell;
+
+	/* Tenured chunks. */
+	for (chunk = space->chunks; chunk != NULL; chunk = chunk->next) {
+		cell = bridge_find_between((unsigned char *)heap_chunk_first(chunk),
+		    (unsigned char *)chunk + chunk->bytes, word);
+		if (cell != NULL)
+			return cell;
+	}
+
+	/* Large cells. */
+	for (large = space->larges; large != NULL; large = large->next) {
+		cell = heap_large_cell(large);
+		start = (uintptr_t)cell;
+		bytes = (size_t)cell->size * 8U;
+		if (cell->type != NULL && word >= start && word - start < bytes)
+			return cell;
+	}
+
+	/* Fixed cells. */
+	state.word = word;
+	state.found = NULL;
+	heap_fixed_each(space, bridge_find_fixed, &state);
+	return state.found;
+}
+
+/* Looks for a cell holding word inside a linear stretch of cells and free pieces. */
+static struct vm_cell *
+bridge_find_between(
+	unsigned char *place,
+	const unsigned char *end,
+	uintptr_t word)
+{
+	struct vm_cell *cell;
+	uintptr_t start;
+	size_t bytes;
+
+	if (place >= end || word < (uintptr_t)place || word >= (uintptr_t)end)
+		return NULL;
+	while (place < end) {
+		cell = (struct vm_cell *)(void *)place;
+		bytes = (size_t)cell->size * 8U;
+		if (bytes == 0U)
+			break;
+		start = (uintptr_t)cell;
+		if (word >= start && word - start < bytes)
+			return cell->type != NULL ? cell : NULL;
+		place += bytes;
+	}
+	return NULL;
+}
+
+/* Checks whether a fixed cell contains the target address; context is struct bridge_find_state *. */
+static void
+bridge_find_fixed(
+	struct heap_space *space,
+	struct vm_cell *cell,
+	void *context)
+{
+	struct bridge_find_state *state;
+	uintptr_t start;
+	size_t bytes;
+
+	(void)space;
+	state = context;
+	if (state->found != NULL || cell->type == NULL)
+		return;
+	start = (uintptr_t)cell;
+	bytes = (size_t)cell->size * 8U;
+	if (state->word >= start && state->word - start < bytes)
+		state->found = cell;
 }
 
 #endif

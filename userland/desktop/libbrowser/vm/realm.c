@@ -399,6 +399,8 @@ vm_jobs_trace(
 	/* The microtasks waiting for a checkpoint, and the managed realms they run in. */
 	for (index = 0; index < heap->jobs.count; index++) {
 		job = wb_vector_at(&heap->jobs, index);
+		if (job->callback == VM_VALUE_EMPTY)
+			continue;
 		vm_heap_visit_value(heap, &job->callback);
 		vm_heap_visit_value(heap, &job->argument);
 		if (job->realm != NULL && job->realm->managed)
@@ -485,11 +487,15 @@ vm_jobs_retire(
 	/* The realm queues nothing from now on. */
 	realm->jobs_retired = 1;
 
-	/* Its microtasks keep their place and do nothing. */
+	/* Its microtasks keep their place and hold no references to the retired realm. */
 	for (index = 0; index < realm->heap->jobs.count; index++) {
 		job = wb_vector_at(&realm->heap->jobs, index);
-		if (job->realm == realm)
+		if (job->realm == realm) {
 			job->callback = VM_VALUE_EMPTY;
+			job->argument = VM_VALUE_EMPTY;
+			job->realm = NULL;
+			job->incumbent = NULL;
+		}
 	}
 
 	/* A rejection of a retired realm is not reported. */

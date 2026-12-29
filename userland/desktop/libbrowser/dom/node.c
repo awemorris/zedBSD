@@ -2150,10 +2150,8 @@ node_trace(
 
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
-#if !VM_HEAP_NEW
 	if (node->wrapper != NULL)
-		VM_HEAP_TRACE_FIELD(visitor->heap, node->wrapper);
-#endif
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->wrapper);
 	vm_heap_visit(visitor->heap, &node->listeners);
 
 	/* Registered mutation observers live and die with the node they watch. */

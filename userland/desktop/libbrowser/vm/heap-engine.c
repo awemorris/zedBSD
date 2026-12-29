@@ -212,6 +212,8 @@ void
 vm_heap_collect(
 	struct vm_heap *heap)
 {
+	int release;
+
 	/* A thread the heap is lent to never collects. */
 	if (vm_borrower) {
 		vm_borrower_slipped();
@@ -223,8 +225,14 @@ vm_heap_collect(
 	if (heap->space.collecting || heap->space.lent != 0U || heap->space.no_gc != 0U)
 		return;
 
-	/* What the functions that run hold by its address stays: nobody has said that they hold nothing. */
-	heap_collect(&heap->space, 1, 0);
+	/* Between rounds with no pinned slots or uncovered calls, dead fixed cells may be freed immediately. */
+	release = 0;
+	if (engine_is_between(heap) && heap->head.pin_count == 0U &&
+	    (heap->agent == NULL || heap->agent->uncovered == 0U))
+		release = 1;
+	heap->release = release;
+	heap_collect(&heap->space, 1, release);
+	heap->release = 0;
 	engine_count(heap);
 	engine_count_collections(heap, 0);
 }
@@ -442,7 +450,8 @@ vm_heap_stats(
 	memset(stats, 0, sizeof(*stats));
 	stats->live_bytes = engine_used(heap);
 	stats->heap_bytes = stats->live_bytes;
-	stats->collections = (size_t)heap->space.counts.olds;
+	stats->live_cells = stats->live_bytes / 64U;
+	stats->collections = (size_t)(heap->space.counts.olds + heap->space.counts.copies);
 	stats->freed_cells = (size_t)heap->space.counts.freed_fixed;
 
 	/* The large ones are in a list. */

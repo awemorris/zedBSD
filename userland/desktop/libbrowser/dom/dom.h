@@ -363,9 +363,7 @@ struct dom_node {
 	struct dom_node *last_child;
 	struct dom_node *previous;
 	struct dom_node *next;
-#if !VM_HEAP_NEW
 	struct vm_object *wrapper;
-#endif
 	/* SameObject children survives while its actual node remains reachable. */
 	struct vm_object *children_collection;
 	/* SameObject childNodes survives while its actual node remains reachable. */
