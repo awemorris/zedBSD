@@ -905,6 +905,13 @@ static int svg_use_circular(const struct svg_run *run, const struct dom_element 
 static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
 struct svg_text;
+struct svg_text_lists;
+static int svg_text_list_read(const struct dom_element *element, const char *name, int rotate, float font_size, struct wb_vector *values);
+static int svg_text_lists_enter(struct svg_text *text, const struct dom_element *element, float font_size, struct svg_text_lists *lists);
+static void svg_text_lists_leave(struct svg_text *text, struct svg_text_lists *lists);
+static int svg_text_list_find(const struct svg_text *text, int which, float *value);
+static int svg_text_step(struct svg_text *text, const struct svg_style *style);
+static int svg_text_chunk_begin(struct svg_text *text, int anchor, float x);
 static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -2804,10 +2811,29 @@ struct svg_glyphs {
 	unsigned contour_capacity;
 };
 
-/* The chunks (runs of characters that an absolute x or y starts) of a text that are anchored on their own; later chunks use the last one's. */
-#define SVG_TEXT_CHUNKS 64
+/* The lists an element of a text gives its characters. */
+enum { SVG_TEXT_X, SVG_TEXT_Y, SVG_TEXT_DX, SVG_TEXT_DY, SVG_TEXT_ROTATE, SVG_TEXT_LISTS };
 
-/* A <text> being laid out: the pen in its user space, a collapsed space waiting for the next character, and whether only the pen moves. */
+/* An element's lists: the values of each, the number of its first character in the text, and the element around it. */
+struct svg_text_lists {
+	struct wb_vector values[SVG_TEXT_LISTS];
+	size_t first;
+	const struct svg_text_lists *outer;
+};
+
+/* One chunk of a text (the characters from one given an x or y to the next): where it starts, how wide it is, and how it is anchored. */
+struct svg_text_chunk {
+	float start;
+	float width;
+	int anchor;
+};
+
+/*
+ * A <text> being laid out: the pen in its user space, a collapsed space
+ * waiting for the next character, the lists of the elements it is in, the
+ * number of the next character, its turn in degrees, the chunks and how many
+ * have started, and whether only the pen moves.
+ */
 struct svg_text {
 	struct svg_canvas *canvas;
 	struct svg_run *run;
@@ -2824,17 +2850,13 @@ struct svg_text {
 	int box_mode;
 	float box_bounds[4];
 	int box_has;
-	unsigned chunk;
-	float chunk_start[SVG_TEXT_CHUNKS];
-	float chunk_width[SVG_TEXT_CHUNKS];
-	int chunk_anchor[SVG_TEXT_CHUNKS];
+	struct wb_vector chunks;
+	size_t chunk;
+	const struct svg_text_lists *lists;
+	size_t index;
+	float turn;
 };
 
-/*
- * Reads the first length of an attribute's list (x, y, dx, dy); 0 when it has
- * none, or when any length of the list is not valid (the list is then
- * ignored).
- */
 /*
  * Reads one length of a text's list at the cursor and moves past it: a number
  * with a unit as svg_length takes, or a percentage of the viewport's width
@@ -2864,61 +2886,234 @@ svg_text_length(
 	return 1;
 }
 
+/*
+ * Reads every value of an attribute's list (x, y, dx, dy, or rotate, which
+ * takes numbers alone) into values, floats; a list with a value that cannot
+ * be read is left empty, as no list.  Returns 0 or ENOMEM.
+ */
 static int
-svg_text_number(
+svg_text_list_read(
 	const struct dom_element *element,
 	const char *name,
+	int rotate,
 	float font_size,
-	float *value)
+	struct wb_vector *values)
 {
 	struct wb_buffer buffer;
 	const char *text;
-	float first;
-	float rest;
-	int found;
+	float value;
+	int good;
+	int error;
 
-	found = 0;
+	/* No attribute, no values. */
+	error = 0;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(element, name, &buffer);
-	if (text != NULL && svg_text_length(&text, name, font_size, &first)) {
-		found = 1;
-		svg_skip(&text);
-		while (found && *text != '\0') {
-			found = svg_text_length(&text, name, font_size, &rest);
-			svg_skip(&text);
+
+	/* One value after the other, each followed by white space, a comma or the end. */
+	while (text != NULL) {
+		if (rotate) {
+			good = svg_number(&text, &value);
+			if (good && strchr(" \t\n\f\r,", *text) == NULL)
+				good = 0;
+		} else {
+			good = svg_text_length(&text, name, font_size, &value);
 		}
-		if (found)
-			*value = first;
+		if (!good) {
+			wb_vector_clear(values);
+			break;
+		}
+		error = wb_vector_push(values, &value);
+		if (error != 0)
+			break;
+		svg_skip(&text);
+		if (*text == '\0')
+			break;
 	}
 	wb_buffer_release(&buffer);
-	return found;
+	return error;
 }
 
 /*
- * Starts a chunk of a text at the pen's new x: the measuring pass closes the
- * chunk before it (its width is what the anchor shifts by) and opens this
- * one; the drawing pass takes this chunk's shift.
+ * Makes an element's lists the innermost ones of a text, its first character
+ * being the next one (after a space still held, which is the outer
+ * element's).  svg_text_lists_leave takes them out again, after a failure
+ * too.  Returns 0 or ENOMEM.
  */
+static int
+svg_text_lists_enter(
+	struct svg_text *text,
+	const struct dom_element *element,
+	float font_size,
+	struct svg_text_lists *lists)
+{
+	static const char *const names[SVG_TEXT_LISTS] = { "x", "y", "dx", "dy", "rotate" };
+	int which;
+	int error;
+
+	/* The lists, inside the ones of the element around. */
+	for (which = 0; which < SVG_TEXT_LISTS; which++)
+		wb_vector_init(&lists->values[which], sizeof(float));
+	lists->first = text->index;
+	if (text->space)
+		lists->first++;
+	lists->outer = text->lists;
+	text->lists = lists;
+
+	/* Their values. */
+	for (which = 0; which < SVG_TEXT_LISTS; which++) {
+		error = svg_text_list_read(element, names[which], which == SVG_TEXT_ROTATE, font_size, &lists->values[which]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the lists are the innermost ones. */
+	return 0;
+}
+
+/* Takes an element's lists out of a text again. */
 static void
-svg_text_chunk(
+svg_text_lists_leave(
+	struct svg_text *text,
+	struct svg_text_lists *lists)
+{
+	int which;
+
+	/* The outer element's lists are the innermost ones again. */
+	text->lists = lists->outer;
+	for (which = 0; which < SVG_TEXT_LISTS; which++)
+		wb_vector_release(&lists->values[which]);
+}
+
+/*
+ * Finds the value a list gives the next character: the innermost element's
+ * that reaches it, numbered from that element's first character; the last
+ * angle of a rotate goes on for the characters after it.  Returns 0 when no
+ * list has one.
+ */
+static int
+svg_text_list_find(
+	const struct svg_text *text,
+	int which,
+	float *value)
+{
+	const struct svg_text_lists *lists;
+	const float *found;
+	size_t count;
+	size_t at;
+
+	/* From the innermost element outward. */
+	for (lists = text->lists; lists != NULL; lists = lists->outer) {
+		if (text->index < lists->first)
+			continue;
+		at = text->index - lists->first;
+		count = lists->values[which].count;
+		if (which == SVG_TEXT_ROTATE && count != 0U && at >= count)
+			at = count - 1U;
+		if (at < count) {
+			found = wb_vector_at(&lists->values[which], at);
+			*value = *found;
+			return 1;
+		}
+	}
+
+	/* No list has a value for it. */
+	return 0;
+}
+
+/*
+ * Puts the pen where the lists place the next character, and reads its turn: a
+ * character given an x or a y, and the first one, start a chunk.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+svg_text_step(
+	struct svg_text *text,
+	const struct svg_style *style)
+{
+	float value;
+	float x;
+	int absolute_x;
+	int absolute_y;
+	int found;
+	int error;
+
+	/* An absolute x and y, then the moves. */
+	x = text->x;
+	absolute_x = svg_text_list_find(text, SVG_TEXT_X, &value);
+	if (absolute_x)
+		x = value;
+	absolute_y = svg_text_list_find(text, SVG_TEXT_Y, &value);
+	if (absolute_y)
+		text->y = value;
+	found = svg_text_list_find(text, SVG_TEXT_DX, &value);
+	if (found)
+		x += value;
+	found = svg_text_list_find(text, SVG_TEXT_DY, &value);
+	if (found)
+		text->y += value;
+
+	/* A new chunk, measured up to the pen before it moves. */
+	if (absolute_x || absolute_y || text->chunk == 0U) {
+		error = svg_text_chunk_begin(text, style->anchor, x);
+		if (error != 0)
+			return error;
+	}
+	text->x = x;
+
+	/* The character's turn. */
+	text->turn = 0.0f;
+	found = svg_text_list_find(text, SVG_TEXT_ROTATE, &value);
+	if (found)
+		text->turn = value;
+
+	/* Succeeded: the pen is at the character. */
+	return 0;
+}
+
+/*
+ * Starts a chunk of a text at x: the measuring pass closes the chunk before it
+ * at the pen (its width is what the anchor shifts by) and adds this one; the
+ * drawing pass takes this chunk's shift, none when nothing was measured.
+ * Returns 0 or ENOMEM.
+ */
+static int
+svg_text_chunk_begin(
 	struct svg_text *text,
 	int anchor,
 	float x)
 {
-	unsigned index;
+	struct svg_text_chunk *measured;
+	struct svg_text_chunk chunk;
+	int error;
 
-	if (text->measure && text->chunk < SVG_TEXT_CHUNKS)
-		text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
-	text->chunk++;
-	index = text->chunk < SVG_TEXT_CHUNKS ? text->chunk : SVG_TEXT_CHUNKS - 1U;
 	if (text->measure) {
-		if (text->chunk < SVG_TEXT_CHUNKS) {
-			text->chunk_start[index] = x;
-			text->chunk_anchor[index] = anchor;
+		/* The chunk before ends at the pen. */
+		if (text->chunk > 0U) {
+			measured = wb_vector_at(&text->chunks, text->chunk - 1U);
+			measured->width = text->x - measured->start;
 		}
-		return;
+		chunk.start = x;
+		chunk.width = 0.0f;
+		chunk.anchor = anchor;
+		error = wb_vector_push(&text->chunks, &chunk);
+		if (error != 0)
+			return error;
+	} else {
+		/* Its anchor moves it back by half or the whole of its width. */
+		text->shift = 0.0f;
+		if (text->chunk < text->chunks.count) {
+			measured = wb_vector_at(&text->chunks, text->chunk);
+			if (measured->anchor == 1)
+				text->shift = -measured->width * 0.5f;
+			else if (measured->anchor == 2)
+				text->shift = -measured->width;
+		}
 	}
-	text->shift = -text->chunk_width[index] * (text->chunk_anchor[index] == 1 ? 0.5f : (text->chunk_anchor[index] == 2 ? 1.0f : 0.0f));
+	text->chunk++;
+
+	/* Succeeded: the chunk has started. */
+	return 0;
 }
 
 /* Reads a glyph's outline into the scratch, growing it when the glyph needs more.  Returns 0, ENOMEM, or an error for a glyph without an outline. */
@@ -3550,6 +3745,7 @@ svg_text_chars(
 	struct text_system *system;
 	uint16_t *units;
 	size_t count;
+	size_t at;
 	int preserve;
 	int more;
 	int error;
@@ -3591,7 +3787,19 @@ svg_text_chars(
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)
 			break;
-		error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point);
+
+		/* A glyph of characters is placed by the lists; one left over from them follows the pen. */
+		if (shaped.units > 0U)
+			error = svg_text_step(text, style);
+		if (error == 0)
+			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point);
+
+		/* The characters it covers, a surrogate pair as one. */
+		for (at = shaped.offset; at < shaped.offset + shaped.units; at++) {
+			if (at > 0U && units[at] >= 0xdc00U && units[at] <= 0xdfffU && units[at - 1U] >= 0xd800U && units[at - 1U] <= 0xdbffU)
+				continue;
+			text->index++;
+		}
 	}
 
 	/* Drawn with the element's paints. */
@@ -3618,11 +3826,10 @@ svg_text_children(
 	const struct css_style *computed;
 	struct css_style *copy;
 	struct svg_style own;
-	float value;
-	float x;
-	int absolute;
+	struct svg_text_lists lists;
 	int preserve;
 	int hidden;
+	int tspan;
 	int error;
 
 	if (depth > SVG_DEPTH)
@@ -3651,7 +3858,7 @@ svg_text_children(
 		if (inner->ns != DOM_NS_SVG || !(svg_name_is(inner, "tspan") || svg_name_is(inner, "a")))
 			continue;
 
-		/* Its style over the text's; its position, absolute or moved from the pen. */
+		/* Its style over the text's. */
 		own = *style;
 		hidden = 0;
 		svg_style_read(inner, &own, &hidden, 0);
@@ -3666,31 +3873,18 @@ svg_text_children(
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
 		if (own.baseline == SVG_BASELINE_AUTO)
 			own.baseline = style->baseline;
-		x = text->x;
-		absolute = 0;
-		if (svg_text_number(inner, "x", own.font_size, &value)) {
-			x = value;
-			absolute = 1;
+		/* A tspan's lists place its characters; an <a> has none. */
+		tspan = svg_name_is(inner, "tspan");
+		if (tspan)
+			error = svg_text_lists_enter(text, inner, own.font_size, &lists);
+		if (error == 0) {
+			preserve = text->preserve;
+			text->preserve = svg_text_preserve(inner, preserve);
+			error = svg_text_children(text, inner, &own, depth + 1);
+			text->preserve = preserve;
 		}
-		if (svg_text_number(inner, "y", own.font_size, &value)) {
-			text->y = value;
-			absolute = 1;
-		}
-		if (svg_text_number(inner, "dx", own.font_size, &value))
-			x += value;
-		if (svg_text_number(inner, "dy", own.font_size, &value))
-			text->y += value;
-
-		/* An absolute position starts a chunk: a space before it belongs to the chunk before. */
-		if (absolute) {
-			text->space = 0;
-			svg_text_chunk(text, own.anchor, x);
-		}
-		text->x = x;
-		preserve = text->preserve;
-		text->preserve = svg_text_preserve(inner, preserve);
-		error = svg_text_children(text, inner, &own, depth + 1);
-		text->preserve = preserve;
+		if (tspan)
+			svg_text_lists_leave(text, &lists);
 		if (error != 0)
 			break;
 	}
@@ -3698,64 +3892,69 @@ svg_text_children(
 	return error;
 }
 
-/* Runs the two-pass layout (anchor measurement and main pass) of a <text> element. */
+/*
+ * Lays out a <text> element: a pass that measures the chunks, when
+ * text-anchor may move one, then the pass that draws, boxes or hits it.
+ * Returns 0 or an errno.
+ */
 static int
 svg_text_layout(
 	struct svg_text *text,
 	const struct dom_element *element,
 	const struct svg_style *style)
 {
-	float x;
-	float y;
-	float value;
+	const struct dom_node *child;
+	struct svg_text_lists lists;
+	struct svg_text_chunk *last;
 	int error;
 
-	/* Reads the starting pen position from x, y, dx, and dy. */
-	x = 0.0f;
-	y = 0.0f;
-	svg_text_number(element, "x", style->font_size, &x);
-	svg_text_number(element, "y", style->font_size, &y);
-	if (svg_text_number(element, "dx", style->font_size, &value))
-		x += value;
-	if (svg_text_number(element, "dy", style->font_size, &value))
-		y += value;
-
-	/* Measures the advance of each chunk when text-anchor shifts the text. */
-	text->x = x;
-	text->y = y;
+	/* The element's lists, and the white space it keeps. */
+	wb_vector_init(&text->chunks, sizeof(struct svg_text_chunk));
 	text->preserve = svg_text_preserve(element, 0);
-	text->chunk_start[0] = x;
-	text->chunk_anchor[0] = style->anchor;
-	if (style->anchor != 0) {
-		text->measure = 1;
-		error = svg_text_children(text, element, style, 0);
-		if (error != 0)
-			return error;
-		if (text->chunk < SVG_TEXT_CHUNKS)
-			text->chunk_width[text->chunk] = text->x - text->chunk_start[text->chunk];
+	error = svg_text_lists_enter(text, element, style->font_size, &lists);
+
+	/* An element child may anchor a chunk of its own. */
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT)
+			break;
 	}
 
-	/* Runs the main pass with chunk anchor shifts applied. */
-	text->measure = 0;
-	text->x = x;
-	text->y = y;
-	text->started = 0;
-	text->space = 0;
-	text->chunk = 0;
-	text->shift = -text->chunk_width[0] * (style->anchor == 1 ? 0.5f : (style->anchor == 2 ? 1.0f : 0.0f));
-	error = svg_text_children(text, element, style, 0);
+	/* Measures the advance of each chunk when text-anchor may shift the text. */
+	if (error == 0 && (style->anchor != 0 || child != NULL)) {
+		text->measure = 1;
+		error = svg_text_children(text, element, style, 0);
+		if (error == 0 && text->chunk > 0U) {
+			last = wb_vector_at(&text->chunks, text->chunk - 1U);
+			last->width = text->x - last->start;
+		}
+	}
+
+	/* Runs the main pass from the start again, with the chunks' shifts applied. */
+	if (error == 0) {
+		text->measure = 0;
+		text->x = 0.0f;
+		text->y = 0.0f;
+		text->shift = 0.0f;
+		text->started = 0;
+		text->space = 0;
+		text->chunk = 0U;
+		text->index = 0U;
+		error = svg_text_children(text, element, style, 0);
+	}
+	svg_text_lists_leave(text, &lists);
+	wb_vector_release(&text->chunks);
 	return error;
 }
 
 /*
- * Draws a <text>: its characters from its x and y (the first of each list,
- * moved by the first dx and dy), in the font its style gives, placed along
- * the baseline by text-anchor (the whole text's advance), filled and stroked
- * with its paints.  The baseline is moved by dominant-baseline and
+ * Draws a <text>: its characters in the font its style gives, each placed by
+ * the x, y, dx, dy and rotate lists of the <text> and its <tspan> (else after
+ * the one before), each chunk moved along the baseline by text-anchor, filled
+ * and stroked with its paints.  The baseline is moved by dominant-baseline and
  * alignment-baseline; spaces are kept when xml:space of the <text> or of a
- * <tspan> is "preserve" (a <g>'s is not inherited), and folded otherwise;
- * CDATA sections are text.  Positions per character, text on a path, kerning
- * and shaping are not done; a <tspan> with its own x or y starts there.
+ * <tspan> is "preserve" (a <g>'s is not inherited) or CSS white-space keeps
+ * them, and folded otherwise; CDATA sections are text.  Text on a path,
+ * kerning and shaping are not done.
  */
 static int
 svg_draw_text(
