@@ -612,13 +612,18 @@ static uint64_t readahead_run_max_ns;
 struct thread *thread_current(void);
 
 /*
- * XXX: なぜweakなのa説明を入れる。
+ * Shared cache budget entry points.
+ *
+ * Standalone host tests link buf.c without cache.c.  Declaring these weak
+ * lets those builds link without stubs; a null pointer means the shared
+ * budget or that individual operation is absent and its step is skipped.
  */
 extern int cache_memory_reserve(enum cache_memory_kind, size_t, int) __attribute__((weak));
 extern void cache_memory_commit(enum cache_memory_kind, size_t) __attribute__((weak));
 extern void cache_memory_cancel(enum cache_memory_kind, size_t) __attribute__((weak));
 extern void cache_memory_release(enum cache_memory_kind, size_t) __attribute__((weak));
 extern size_t cache_memory_reclaim(size_t) __attribute__((weak));
+extern int cache_memory_above_floor(size_t) __attribute__((weak));
 
 /*
  * Forward declaration
@@ -3987,6 +3992,7 @@ reserve_bytes(
 	enum cache_memory_kind kind;
 	size_t reclaimed;
 	int error;
+	int above_floor;
 	unsigned attempt;
 	unsigned long irq;
 
@@ -4005,13 +4011,21 @@ reserve_bytes(
 		/*
 		 * General reclaim retires clean file pages first, which leaves
 		 * an exhausted buffer share stuck while total cache stays above
-		 * the soft target.  Evicts clean buffer lines directly before
-		 * taking cache_admission and tries one last time.
+		 * the soft target.  When free memory still clears the physical
+		 * floor, evict clean buffer lines directly before taking
+		 * cache_admission and try one last time.  Skip direct eviction
+		 * when below the floor (or when the floor query is absent),
+		 * because freeing a line would still be refused and would only
+		 * drain the cache; a concurrent drop in free memory between
+		 * the check and the retry costs at most one line.
 		 */
-		if (error != 0 && !needed) {
-			reclaimed = buf_reclaim(size, 0);
-			if (reclaimed != 0)
-				error = cache_memory_reserve(kind, size, 1);
+		if (error != 0 && !needed && cache_memory_above_floor != NULL) {
+			above_floor = cache_memory_above_floor(size);
+			if (above_floor) {
+				reclaimed = buf_reclaim(size, 0);
+				if (reclaimed != 0)
+					error = cache_memory_reserve(kind, size, 1);
+			}
 		}
 
 		/* Gives up when the shared budget still refuses admission. */
