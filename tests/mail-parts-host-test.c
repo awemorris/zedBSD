@@ -517,6 +517,7 @@ test_shapes(void)
 	unsigned depth;
 	unsigned levels;
 	unsigned index;
+	int error;
 
 	/* One boundary that starts like another. */
 	count = read_parts(inner, parts);
@@ -563,7 +564,8 @@ test_shapes(void)
 
 	/* A read into fewer slots than there are leaves fills them. */
 	count = 0;
-	check(ml_parts_read(inner, strlen(inner), parts, 2U, &count) == 0 && count == 2U, "M4 capacity");
+	error = ml_parts_read(inner, strlen(inner), parts, 2U, &count);
+	check(error == 0 && count == 2U, "M4 capacity");
 }
 
 /* M5: what Mail writes can be read again. */
@@ -590,6 +592,7 @@ test_composed(void)
 	size_t count;
 	size_t index;
 	size_t at;
+	int same;
 	int error;
 
 	/* The attachments, of bytes of every value. */
@@ -622,7 +625,8 @@ test_composed(void)
 	check(parts[0].file == 0, "M5 words");
 	for (index = 0; index < 5U; index++) {
 		check(parts[index + 1U].file == 1, "M5 is a file");
-		check(same_text(parts[index + 1U].name, names[index]), "M5 name");
+		same = same_text(parts[index + 1U].name, names[index]);
+		check(same, "M5 name");
 		check(parts[index + 1U].size == (int64_t)sizes[index], "M5 size");
 		bytes = written_part(raw, &parts[index + 1U], &length);
 		check(length == sizes[index], "M5 written length");
