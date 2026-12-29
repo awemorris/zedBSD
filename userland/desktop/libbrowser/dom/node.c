@@ -523,7 +523,7 @@ dom_insert_before(
 
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
-	if (parent->document->inserted != NULL)
+	if (parent->document->inserted != NULL && !parent->document->moving)
 		parent->document->inserted(parent->document->inserted_context, child);
 
 	/* Reconcile option owners after the complete incoming subtree has its final links. */
@@ -534,6 +534,36 @@ dom_insert_before(
 
 	/* The slots the node goes into or holds are assigned again. */
 	dom_slots_inserted(parent, child);
+}
+
+/*
+ * Moves a node inside its tree, before reference (NULL for the end; node
+ * itself stands for its next sibling), without taking it out of its document.
+ * The caller has checked that the move keeps the hierarchy.  What the node holds
+ * stays as it is (child documents, focus, the top layer, scroll offsets,
+ * animations and the marks of what has been read), while live ranges and node
+ * iterators, the table of names, slots, the owners of options and the styles
+ * are repaired as for a removal and an insertion.
+ */
+void
+dom_move_before(
+	struct dom_node *parent,
+	struct dom_node *child,
+	struct dom_node *reference)
+{
+	struct dom_document *document;
+	int moving;
+
+	/* A node moved before itself goes before its next sibling. */
+	if (reference == child)
+		reference = child->next;
+
+	/* The removal and the insertion know they are one move; a caller that set the mark keeps it. */
+	document = parent->document;
+	moving = document->moving;
+	document->moving = 1;
+	dom_insert_before(parent, child, reference);
+	document->moving = moving;
 }
 
 /*
@@ -589,19 +619,19 @@ dom_remove(
 	if (parent == NULL)
 		return;
 
-	/* A layout made before may hold it: the document keeps it while asked to. */
-	if (parent->document->keep_removed)
+	/* A layout made before may hold it: the document keeps it while asked to (a moving node stays in the tree). */
+	if (parent->document->keep_removed && !parent->document->moving)
 		node_keep(parent->document, parent, child);
 
 	/* A node taken out of a template's contents stays of their inert document. */
-	if (dom_template_inert(parent))
+	if (dom_template_inert(parent) && !parent->document->moving)
 		child->flags |= DOM_NODE_TEMPLATE_INERT;
 
 	/* Repairs weak traversal positions while every original DOM link remains available. */
 	dom_removal_notify(child->document, child);
 
-	/* Retires any child browsing contexts before their connection disappears. */
-	if (child->document->removed != NULL)
+	/* Retires any child browsing contexts before their connection disappears (a moving node keeps them). */
+	if (child->document->removed != NULL && !child->document->moving)
 		child->document->removed(child->document, child);
 
 	/* Joins its neighbours, or moves the parent's ends past it. */
@@ -626,12 +656,13 @@ dom_remove(
 	child->previous = NULL;
 	child->next = NULL;
 
-	/* Removed styles and their old parent's child-list changes retire current source identities. */
+	/* Removed styles and their old parent's child-list changes retire current source identities (a moving node is not read again). */
 	node_style_reset(parent);
-	node_style_reset_tree(child, 1);
+	node_style_reset_tree(child, !parent->document->moving);
 
-	/* Repair old and new option owners after the complete removed subtree is detached. */
-	dom_select_tree_changed(child);
+	/* Repair old and new option owners after the complete removed subtree is detached; a moving one is repaired once it is in. */
+	if (!parent->document->moving)
+		dom_select_tree_changed(child);
 
 	/* The tree changed: the document's style and layout are out of date (the child's place told while it is recorded). */
 	parent->document->removing = child;

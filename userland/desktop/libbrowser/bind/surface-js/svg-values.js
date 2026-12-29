@@ -9,7 +9,9 @@
   // a record in a WeakMap, which the page never sees.  The source names no global (the page may have replaced them)
   // and calls no method of a built-in prototype (the page may have changed them): the engine's functions come in with
   // host.  The arithmetic is that of a 2D affine matrix [a, b, c, d, e, f] in doubles; the float members are rounded
-  // to float.
+  // to float.  Also the members of SVGTransformList: the list a page holds is a Proxy of the wrapper the engine made,
+  // whose indices are the transforms the attribute lists, and its record is in the WeakMap under both.  The attribute's
+  // text is the one truth: the transforms are read again when it changes.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -31,6 +33,7 @@
   var TRANSFORM = 3;
   var NUMBER = 4;
   var ANGLE = 5;
+  var LIST = 6;
 
   // The types of an SVGTransform.
   var TYPE_MATRIX = 1;
@@ -148,6 +151,8 @@
     if (record.owner !== null) {
       record.owner.type = TYPE_MATRIX;
       record.owner.angle = 0;
+      record.owner.cx = 0;
+      record.owner.cy = 0;
     }
   }
 
@@ -158,21 +163,31 @@
 
   // ---- Transforms.
 
-  // A new transform of a matrix (a copy of the six numbers).
-  function makeTransform(m) {
-    var record = { __proto__: null, kind: TRANSFORM, type: TYPE_MATRIX, angle: 0, matrix: null, values: null };
+  // The record of a new transform of a matrix (a copy of the six numbers), with its object and its matrix's.
+  // cx and cy are a rotation's center; list is the list record it is in.
+  function transformRecord(type, angle, cx, cy, m) {
+    var record = { __proto__: null, kind: TRANSFORM, type: type, angle: angle, cx: cx, cy: cy,
+      matrix: null, values: null, object: null, list: null };
     var matrix = matrixRecord(m[0], m[1], m[2], m[3], m[4], m[5]);
     matrix.owner = record;
     record.values = matrix;
     record.matrix = make('SVGMatrix', matrix);
-    return make('SVGTransform', record);
+    record.object = make('SVGTransform', record);
+    return record;
   }
 
-  function setTransform(record, type, angle, m) {
+  // A new transform of a matrix.
+  function makeTransform(m) {
+    return transformRecord(TYPE_MATRIX, 0, 0, 0, m).object;
+  }
+
+  function setTransform(record, type, angle, cx, cy, m) {
     var values = record.values.m, i;
     for (i = 0; i < 6; i++) values[i] = m[i];
     record.type = type;
     record.angle = angle;
+    record.cx = cx;
+    record.cy = cy;
   }
 
   var IDENTITY = [1, 0, 0, 1, 0, 0];
@@ -208,6 +223,124 @@
     return unit - (unit % 1);
   }
 
+  // ---- Transform lists.
+
+  // The record of the transform whose eight numbers (type, count of written arguments, six arguments) start at raw[at].
+  function readTransform(raw, at) {
+    var type = raw[at], written = raw[at + 1];
+    var a = fround(raw[at + 2]), b = fround(raw[at + 3]), c = fround(raw[at + 4]);
+    var d = fround(raw[at + 5]), e = fround(raw[at + 6]), f = fround(raw[at + 7]);
+    var x, y;
+    if (type === TYPE_MATRIX) return transformRecord(type, 0, 0, 0, [a, b, c, d, e, f]);
+    if (type === TYPE_TRANSLATE) {
+      y = written === 2 ? b : 0;
+      return transformRecord(type, 0, 0, 0, translated(IDENTITY, a, y));
+    }
+    if (type === TYPE_SCALE) {
+      y = written === 2 ? b : a;
+      return transformRecord(type, 0, 0, 0, scaled(IDENTITY, a, y));
+    }
+    if (type === TYPE_ROTATE) {
+      x = written === 3 ? b : 0;
+      y = written === 3 ? c : 0;
+      return transformRecord(type, a, x, y, translated(rotated(translated(IDENTITY, x, y), a), -x, -y));
+    }
+    if (type === TYPE_SKEWX) return transformRecord(type, a, 0, 0, [1, 0, tan(a * PI / 180), 1, 0, 0]);
+    return transformRecord(type, a, 0, 0, [1, tan(a * PI / 180), 0, 1, 0, 0]);
+  }
+
+  // Takes every transform out of a list.
+  function release(list) {
+    var i;
+    for (i = 0; i < list.count; i++) list.items[i].list = null;
+    list.items = { __proto__: null };
+    list.count = 0;
+  }
+
+  // Reads the list's attribute again when its text changed; the transforms read before leave the list.
+  function sync(list) {
+    var text = host.transformText(list.wrapper);
+    if (text === list.text) return;
+    release(list);
+    list.text = text;
+    var raw = host.transformRead(list.wrapper);
+    var total = raw.length / 8, i, record;
+    for (i = 0; i < total; i++) {
+      record = readTransform(raw, i * 8);
+      record.list = list;
+      list.items[i] = record;
+    }
+    list.count = total;
+  }
+
+  // The index a property key names, or -1.
+  function indexOf(key) {
+    if (typeof key !== 'string') return -1;
+    var n = key >>> 0;
+    if (`${n}` !== key || n === 4294967295) return -1;
+    return n;
+  }
+
+  // The handler of a list's Proxy: its indices are the list's transforms, which a page cannot define or remove.
+  function traps(list) {
+    return {
+      __proto__: null,
+      get(target, key, receiver) {
+        var n = indexOf(key);
+        if (n < 0) return host.reflectGet(target, key, receiver);
+        sync(list);
+        if (n < list.count) return list.items[n].object;
+        return undefined;
+      },
+      has(target, key) {
+        var n = indexOf(key);
+        if (n < 0) return host.reflectHas(target, key);
+        sync(list);
+        return n < list.count;
+      },
+      getOwnPropertyDescriptor(target, key) {
+        var n = indexOf(key);
+        if (n < 0) return host.getOwnPropertyDescriptor(target, key);
+        sync(list);
+        if (n >= list.count) return undefined;
+        return { __proto__: null, value: list.items[n].object, writable: true, enumerable: true, configurable: true };
+      },
+      ownKeys(target) {
+        sync(list);
+        var own = host.reflectOwnKeys(target);
+        var count = list.count, keys = { __proto__: null, length: count + own.length }, i;
+        for (i = 0; i < count; i++) keys[i] = `${i}`;
+        for (i = 0; i < own.length; i++) keys[count + i] = own[i];
+        return keys;
+      },
+      set(target, key, value, receiver) {
+        if (indexOf(key) >= 0) return true;
+        return host.reflectSet(target, key, value, receiver);
+      },
+      defineProperty(target, key, descriptor) {
+        if (indexOf(key) >= 0) return false;
+        return host.reflectDefineProperty(target, key, descriptor);
+      },
+      deleteProperty(target, key) {
+        var n = indexOf(key);
+        if (n < 0) return host.reflectDeleteProperty(target, key);
+        sync(list);
+        return n >= list.count;
+      },
+      preventExtensions() {
+        return false;
+      }
+    };
+  }
+
+  // The IndexSizeError of an index past the list.
+  function bounds(list, at, method) {
+    if (at < list.count) return;
+    var relation = at === list.count ? 'greater than or equal to' : 'greater than';
+    throw host.domException('IndexSizeError',
+      `${executing(method, 'SVGTransformList')}The index provided (${at}) is ${relation} the maximum bound (${list.count}).`);
+  }
+
   // ---- What the table's members call.
 
   function svgElement(receiver) {
@@ -219,6 +352,40 @@
 
     makeMatrix: function (a, b, c, d, e, f) {
       return makeMatrix(a, b, c, d, e, f);
+    },
+
+    // The list of a wrapper the engine made of a transform attribute, the same Proxy every time.
+    transformList: function (wrapper, readonly) {
+      var record = call(weakMapGet, records, wrapper);
+      if (record !== undefined) return record.proxy;
+      record = { __proto__: null, kind: LIST, wrapper: wrapper, proxy: null, readonly: readonly, text: null, count: 0,
+        items: { __proto__: null } };
+      record.proxy = new host.Proxy(wrapper, traps(record));
+      call(weakMapSet, records, wrapper, record);
+      call(weakMapSet, records, record.proxy, record);
+      return record.proxy;
+    },
+
+    SVGTransformList: {
+      __proto__: null,
+      get_length(receiver) {
+        var list = need(receiver, LIST);
+        sync(list);
+        return list.count;
+      },
+      get_numberOfItems(receiver) {
+        var list = need(receiver, LIST);
+        sync(list);
+        return list.count;
+      },
+      getItem(receiver, index) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 1, 'getItem', 'SVGTransformList');
+        var at = index >>> 0;
+        sync(list);
+        bounds(list, at, 'getItem');
+        return list.items[at].object;
+      }
     },
 
     SVGSVGElement: {
@@ -372,7 +539,7 @@
       setMatrix(receiver, matrix) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setMatrix', 'SVGTransform');
-        setTransform(record, TYPE_MATRIX, 0, matrixArgument(matrix, 'setMatrix', 'SVGTransform').m);
+        setTransform(record, TYPE_MATRIX, 0, 0, 0, matrixArgument(matrix, 'setMatrix', 'SVGTransform').m);
       },
       setRotate(receiver, angle, cx, cy) {
         var record = need(receiver, TRANSFORM);
@@ -381,33 +548,33 @@
         var degrees = finiteFloat(angle, context);
         var x = finiteFloat(cx, context);
         var y = finiteFloat(cy, context);
-        setTransform(record, TYPE_ROTATE, degrees, translated(rotated(translated(IDENTITY, x, y), degrees), -x, -y));
+        setTransform(record, TYPE_ROTATE, degrees, x, y, translated(rotated(translated(IDENTITY, x, y), degrees), -x, -y));
       },
       setScale(receiver, sx, sy) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 2, 'setScale', 'SVGTransform');
         var context = executing('setScale', 'SVGTransform');
         var x = finiteFloat(sx, context);
-        setTransform(record, TYPE_SCALE, 0, scaled(IDENTITY, x, finiteFloat(sy, context)));
+        setTransform(record, TYPE_SCALE, 0, 0, 0, scaled(IDENTITY, x, finiteFloat(sy, context)));
       },
       setSkewX(receiver, angle) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setSkewX', 'SVGTransform');
         var degrees = finiteFloat(angle, executing('setSkewX', 'SVGTransform'));
-        setTransform(record, TYPE_SKEWX, degrees, [1, 0, tan(degrees * PI / 180), 1, 0, 0]);
+        setTransform(record, TYPE_SKEWX, degrees, 0, 0, [1, 0, tan(degrees * PI / 180), 1, 0, 0]);
       },
       setSkewY(receiver, angle) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setSkewY', 'SVGTransform');
         var degrees = finiteFloat(angle, executing('setSkewY', 'SVGTransform'));
-        setTransform(record, TYPE_SKEWY, degrees, [1, tan(degrees * PI / 180), 0, 1, 0, 0]);
+        setTransform(record, TYPE_SKEWY, degrees, 0, 0, [1, tan(degrees * PI / 180), 0, 1, 0, 0]);
       },
       setTranslate(receiver, tx, ty) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 2, 'setTranslate', 'SVGTransform');
         var context = executing('setTranslate', 'SVGTransform');
         var x = finiteFloat(tx, context);
-        setTransform(record, TYPE_TRANSLATE, 0, translated(IDENTITY, x, finiteFloat(ty, context)));
+        setTransform(record, TYPE_TRANSLATE, 0, 0, 0, translated(IDENTITY, x, finiteFloat(ty, context)));
       }
     },
 

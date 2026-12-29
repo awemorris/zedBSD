@@ -259,10 +259,10 @@ dom_select_tree_changed(
 	struct dom_element *option;
 	int actual;
 
-	/* Skips subtrees containing no options, and insertions outside any enclosing select. */
+	/* Skips subtrees containing no options, and insertions outside any enclosing select (a moving one may have left a select). */
 	if ((root->flags & DOM_NODE_HAS_OPTION) == 0U)
 		return;
-	if (root->parent != NULL && select_ancestor(root) == NULL)
+	if (root->parent != NULL && !root->document->moving && select_ancestor(root) == NULL)
 		return;
 
 	/* The linked tree is already consistent; normalization cannot allocate or trigger GC. */

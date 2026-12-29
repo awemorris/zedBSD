@@ -18,4 +18,6 @@ CALENDAR_CORE_SOURCES := \
 # Core sources that also need LIBONLINE_CORE_SOURCES, for the events of accounts.
 CALENDAR_CORE_JSON_SOURCES := \
 	userland/desktop/calendar/core/record.c \
-	userland/desktop/calendar/core/item.c
+	userland/desktop/calendar/core/item.c \
+	userland/desktop/calendar/core/item-group.c \
+	userland/desktop/calendar/core/compare.c

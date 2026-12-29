@@ -274,8 +274,8 @@ editor_open(
 	 */
 	master = group->master;
 	series = group->rule_count != 0 || group->date_count != 0;
-	view->edit_repeats = series || group->turn_count != 0 || group->change_count != 0 || master->original[0] != '\0';
-	view->edit_fixed = (master->marks & CE_END_UNREAD) != 0U || (values->marks & CE_END_UNREAD) != 0U || master->original[0] != '\0' || group->turn_count != 0;
+	view->edit_repeats = series || group->spread != 0 || group->change_count != 0 || master->original[0] != '\0';
+	view->edit_fixed = (master->marks & CE_END_UNREAD) != 0U || (values->marks & CE_END_UNREAD) != 0U || master->original[0] != '\0' || group->spread != 0;
 	if (series && ((group->partly & CE_PARTLY_STRANGE) != 0U || (master->start.zone == NULL && master->start.zone_name[0] != '\0')))
 		view->edit_fixed = 1;
 	if (!items[index].memo)
