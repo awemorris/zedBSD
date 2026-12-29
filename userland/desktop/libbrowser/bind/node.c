@@ -49,7 +49,7 @@ static int node_same_tree(const struct dom_node *first, const struct dom_node *s
 static int node_attribute_position(const struct dom_attr *other, const struct dom_attr *attribute);
 static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
-static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, const char *prefix, vm_value value);
 static int node_details_inserted(struct dom_node *node);
 static int node_notify_style_parent(struct dom_node *parent, int prior_removed);
 
@@ -1453,7 +1453,7 @@ node_value_set(
 
 	/* An Attr's value is its attribute's (null is the empty string). */
 	if (node->type == DOM_ATTRIBUTE) {
-		status = node_attr_value_set(realm, node, js_argument(args, count, 0));
+		status = node_attr_value_set(realm, node, "Failed to set the 'nodeValue' property on 'Node'", js_argument(args, count, 0));
 		return status;
 	}
 
@@ -1604,13 +1604,18 @@ node_text_content_set(
 	if (status != 0)
 		return status;
 
-	/* Character data and an Attr set their data, as nodeValue does. */
+	/* Character data sets its data, as nodeValue does. */
 	if (node->type == DOM_TEXT ||
 	    node->type == DOM_CDATA_SECTION ||
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
-	    node->type == DOM_COMMENT ||
-	    node->type == DOM_ATTRIBUTE) {
+	    node->type == DOM_COMMENT) {
 		status = vm_native_run(realm, node_value_set, this_value, args, count, result);
+		return status;
+	}
+
+	/* An Attr sets its attribute's value, as nodeValue does, under the name of this property. */
+	if (node->type == DOM_ATTRIBUTE) {
+		status = node_attr_value_set(realm, node, "Failed to set the 'textContent' property on 'Node'", js_argument(args, count, 0));
 		return status;
 	}
 
@@ -2698,14 +2703,18 @@ node_notify_style_parent(
 	return 0;
 }
 
-/* Gives an Attr a new value; null is the empty string. */
+/* Gives an Attr a new value; null is the empty string.  prefix starts the exception of a document that requires trusted values. */
 static int
 node_attr_value_set(
 	struct vm_realm *realm,
 	struct dom_node *node,
+	const char *prefix,
 	vm_value value)
 {
+	struct dom_attr *attr;
 	struct vm_string *string;
+	vm_value judged;
+	size_t mark;
 	int status;
 
 	/* The value as a fixed string. */
@@ -2719,13 +2728,23 @@ node_attr_value_set(
 			return status;
 	}
 
+	/* The value of an Attr on an element is judged as that element's attribute; script may run. */
+	attr = (struct dom_attr *)node;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	judged = vm_value_cell(string);
+	status = 0;
+	if (attr->owner != NULL)
+		status = bind_trusted_attribute(realm, attr->owner, attr->self.ns, attr->self.name, prefix, &judged);
+
 	/* The Attr (and the element it is on) takes it. */
-	status = dom_attr_set_value((struct dom_attr *)node, string);
+	if (status == 0)
+		status = dom_attr_set_value(attr, (struct vm_string *)vm_value_as_cell(judged));
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the value is set. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
