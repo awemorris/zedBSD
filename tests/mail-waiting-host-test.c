@@ -902,8 +902,8 @@ test_moved_chains(void)
 		test_put_item(db, key[at], 'L');
 	}
 	for (at = 0U; at < 10U; at++) {
-		snprintf(mark, sizeof(mark), "k/moved/%s", key[at]);
-		length = snprintf(value, sizeof(value), "{\"v\":1,\"to\":\"%s\"}", key[at + 1U]);
+		snprintf(mark, sizeof(mark), "k/moved/%.480s", key[at]);
+		length = snprintf(value, sizeof(value), "{\"v\":1,\"to\":\"%.480s\"}", key[at + 1U]);
 		test_put_raw(db, mark, value, (size_t)length);
 	}
 	test_moved_one(db, key[0], key[8]);
