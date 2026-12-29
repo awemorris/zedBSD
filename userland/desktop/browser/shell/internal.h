@@ -350,7 +350,11 @@ struct shell_overlay {
 	uint32_t width;
 	uint32_t height;
 	size_t capacity;
+	int top;	/* rows above it in the frame, or SHELL_OVERLAY_MIDDLE */
 };
+
+/* The place of a picture over the frames that goes in their middle (a card of prompt.c's). */
+#define SHELL_OVERLAY_MIDDLE	(-1)
 
 /*
  * The CPU presenter (present-cpu.c): the size libkeiland shows frames at in
@@ -417,9 +421,12 @@ struct shell_cpu_frame {
  * - overlay and overlay_changed: the picture the window's thread gives to
  *   copy over every frame (shell_render_overlay; width 0: none), and
  *   whether it changed since the drawing thread took it; the drawing
- *   thread copies it into drawn_overlay, its own, before it draws.
+ *   thread copies it into drawn_overlay, its own, before it draws.  It
+ *   goes in the frame's middle (a card of prompt.c's) or a number of rows
+ *   below its top (notice.c's).
  * - card, drawn_card and card_us: the number of the card the overlay is a
- *   picture of (one more for each that came after none), the one the drawing
+ *   picture of (one more for each that came in the middle after none or one
+ *   not in the middle), the one the drawing
  *   thread has in drawn_overlay (0 for none), and when the first frame with
  *   the card was presented (0: none was yet, by the clock of libkeiland).
  *
@@ -519,6 +526,39 @@ struct shell_render {
 	uint64_t fence_still_count;
 	uint64_t present_copy_bytes;
 	uint64_t copy_shm_bytes;
+};
+
+/* What the notice of a page's full screen does (shell_notice_step). */
+enum shell_notice_change {
+	SHELL_NOTICE_NONE,		/* nothing changes */
+	SHELL_NOTICE_SHOW,		/* its card is drawn over the frames */
+	SHELL_NOTICE_HIDE,		/* its card is taken off them */
+	SHELL_NOTICE_GIVE_WAY		/* another card has taken its place */
+};
+
+/* The rule of the notice: whether the page's full screen lasts, whether the card shows, and since when. */
+struct shell_notice_rule {
+	int page;
+	int showing;
+	uint64_t since;
+};
+
+/* The longest origin the notice writes out, in bytes. */
+#define SHELL_NOTICE_ORIGIN_MAX	256U
+
+/*
+ * The notice of a page's full screen (notice.c): its rule, the page's origin
+ * and the input it was worded for, the window's width and scale its card was
+ * drawn for, and the card's memory (pixel_count words).
+ */
+struct shell_notice {
+	struct shell_notice_rule rule;
+	char origin[SHELL_NOTICE_ORIGIN_MAX];
+	int touch;
+	uint32_t window_width;
+	unsigned scale;
+	uint32_t *pixels;
+	size_t pixel_count;
 };
 
 /*
@@ -1086,7 +1126,7 @@ void shell_render_resize(struct shell_render *render, uint32_t width, uint32_t h
 void shell_render_ack(struct shell_render *render);
 struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
-void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
+void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height, int top);
 uint64_t shell_render_card_us(struct shell_render *render);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
@@ -1132,6 +1172,12 @@ int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, s
     const struct shell_touch_event *event, uint64_t now_ms);
 void shell_prompt_switch(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_close(struct shell_prompt *prompt);
+
+/* notice.c: how to leave a page's full screen, told at the window's top for a few seconds. */
+enum shell_notice_change shell_notice_step(struct shell_notice_rule *rule, int page, int card, uint64_t now_ms, int *timeout);
+int shell_notice_round(struct shell_notice *notice, struct kl_text *text, struct browser_view *view, struct shell_render *render,
+    int page, int card, int touch, uint32_t width, unsigned scale, uint64_t now_ms);
+void shell_notice_close(struct shell_notice *notice);
 
 /* The row of a window's tabs (tabs.c). */
 void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);

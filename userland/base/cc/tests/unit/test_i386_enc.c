@@ -550,7 +550,13 @@ static const struct i386_vector shift_vectors[] = {
 	{ "shldl $31, %ebx, (%ecx)", "0F A4 19 1F", "reg=ebx(3) rm=(ecx): ModRM 00 011 001" },
 	{ "shrdl $1, %esi, %edi", "0F AC F7 01", "reg=esi(6) rm=edi(7): ModRM 11 110 111" },
 	{ "shld %cl, %edx, %eax", "0F A5 D0", "the bytes of GNU as --32" },
+	{ "shld %edx, %eax", "0F A5 D0", "two-operand shld uses %cl implicitly" },
+	{ "shldw %ax, %bx", "66 0F A5 C3", "two-operand shldw uses %cl implicitly" },
+	{ "shld %eax, (%ebx)", "0F A5 03", "two-operand shld with memory destination" },
 	{ "shrd %cl, %eax, (%ebx)", "0F AD 03", "the bytes of GNU as --32" },
+	{ "shrd %eax, (%ebx)", "0F AD 03", "two-operand shrd uses %cl implicitly" },
+	{ "shrdw %ax, %bx", "66 0F AD C3", "two-operand shrdw uses %cl implicitly" },
+	{ "shrd %edx, %eax", "0F AD D0", "two-operand shrd register-to-register" },
 	{ "shldw $3, %ax, %bx", "66 0F A4 C3 03", "the bytes of GNU as --32" },
 	{ "shrdw %cl, %ax, %bx", "66 0F AD C3", "the bytes of GNU as --32" },
 	{ "shld $5, %eax, %ebx", "0F A4 C3 05", "the bytes of GNU as --32" },
@@ -2719,6 +2725,40 @@ test_enc_errors(void)
 	inst.op[0] = op_reg(I386_EAX, 4);
 	inst.op[1] = op_mem(I386_EBX, CG_REG_NONE, 1, 0);
 	check_error(&inst, "lock prefix needs a read-modify-write instruction with a memory destination");
+
+	/* Unsized instructions with only immediate/memory operands report an ambiguous operand size. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "shl";
+	inst.operand_count = 2;
+	inst.op[0] = op_imm(1);
+	inst.op[1] = op_mem(I386_EAX, CG_REG_NONE, 1, 0);
+	check_error(&inst, "ambiguous operand size: write 'shlb', 'shlw' or 'shll'");
+	inst.op[0] = op_reg(I386_ECX, 1);
+	check_error(&inst, "ambiguous operand size: write 'shlb', 'shlw' or 'shll'");
+
+	inst.mnemonic = "rol";
+	inst.op[0] = op_imm(1);
+	check_error(&inst, "ambiguous operand size: write 'rolb', 'rolw' or 'roll'");
+
+	inst.mnemonic = "add";
+	check_error(&inst, "ambiguous operand size: write 'addb', 'addw' or 'addl'");
+
+	inst.mnemonic = "test";
+	check_error(&inst, "ambiguous operand size: write 'testb', 'testw' or 'testl'");
+
+	inst.mnemonic = "inc";
+	inst.operand_count = 1;
+	inst.op[0] = op_mem(I386_EAX, CG_REG_NONE, 1, 0);
+	check_error(&inst, "ambiguous operand size: write 'incb', 'incw' or 'incl'");
+
+	inst.mnemonic = "dec";
+	check_error(&inst, "ambiguous operand size: write 'decb', 'decw' or 'decl'");
+
+	inst.mnemonic = "not";
+	check_error(&inst, "ambiguous operand size: write 'notb', 'notw' or 'notl'");
+
+	inst.mnemonic = "neg";
+	check_error(&inst, "ambiguous operand size: write 'negb', 'negw' or 'negl'");
 
 	/* Instructions that stand next to a refused one are still assembled: an error does not stop the rest. */
 	check_rejected("movl %al, %eax\nnop");

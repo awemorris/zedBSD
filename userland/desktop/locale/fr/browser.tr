@@ -17,5 +17,9 @@ msg	Copied text and images will be given to this site.	Le texte et les images co
 msg	Allow	Autoriser
 # userland/desktop/locale/browser.keys:13
 msg	Block	Bloquer
+# userland/desktop/locale/browser.keys:15
+msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+# userland/desktop/locale/browser.keys:16
+msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nouvel onglet

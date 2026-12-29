@@ -218,6 +218,8 @@ struct cascade_sheet {
 	struct dom_node *scope;
 	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
 	size_t layered;
+	/* Whether a user agent's sheet styles the elements of every namespace, not the HTML ones alone. */
+	int any_namespace;
 };
 
 /*
@@ -888,6 +890,8 @@ struct css_engine {
 	float screen_height;
 	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
 	int dark;
+	/* Nonzero when the program's window is fullscreen (display-mode). */
+	int window_fullscreen;
 	/* The color scheme the document asks for (its color-scheme meta, the CSS_COLOR_SCHEME_ bits): that of the elements whose color-scheme is normal. */
 	unsigned page_scheme;
 	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
@@ -2173,9 +2177,15 @@ css_engine_create(
 		return error;
 	}
 
-	/* Parses the user agent's sheet as the first sheet. */
+	/* Parses the user agent's sheets as the first sheets: the HTML elements' one, then the one of every namespace. */
 	wb_units_init(&units);
 	error = wb_utf8_to_units((const unsigned char *)css_user_agent_sheet, strlen(css_user_agent_sheet), &units);
+	if (error == 0)
+		error = css_engine_add_sheet_origin(created, units.data, units.length, CSS_ORIGIN_USER_AGENT);
+	wb_units_release(&units);
+	wb_units_init(&units);
+	if (error == 0)
+		error = wb_utf8_to_units((const unsigned char *)css_user_agent_any_sheet, strlen(css_user_agent_any_sheet), &units);
 	if (error == 0)
 		error = css_engine_add_sheet_origin(created, units.data, units.length, CSS_ORIGIN_USER_AGENT);
 	wb_units_release(&units);
@@ -2183,6 +2193,7 @@ css_engine_create(
 		css_engine_destroy(created);
 		return error;
 	}
+	((struct cascade_sheet *)wb_vector_at(&created->sheets, created->sheets.count - 1U))->any_namespace = 1;
 
 	/* Succeeded: the engine is ready for the author's sheets. */
 	*engine = created;
@@ -3963,6 +3974,7 @@ cascade_media_env(
 	env->viewport_width = engine->viewport_width;
 	env->viewport_height = engine->viewport_height;
 	env->dark = engine->dark;
+	env->fullscreen = engine->window_fullscreen;
 	env->resolution = engine->base_zoom;
 	env->device_width = engine->screen_width;
 	env->device_height = engine->screen_height;
@@ -4012,6 +4024,30 @@ css_engine_set_color_scheme(
 
 	/* Remembers the scheme. */
 	engine->dark = scheme;
+}
+
+/*
+ * Sets whether the program's window is fullscreen, which the display-mode
+ * media feature tests (an engine starts windowed).
+ */
+void
+css_engine_set_window_fullscreen(
+	struct css_engine *engine,
+	int fullscreen)
+{
+	int mode;
+
+	/* Fullscreen as 0 or 1. */
+	mode = 0;
+	if (fullscreen)
+		mode = 1;
+
+	/* The styles computed in the other mode may differ (its media queries). */
+	if (engine->window_fullscreen != mode)
+		cascade_style_forget(engine);
+
+	/* Remembers the mode. */
+	engine->window_fullscreen = mode;
 }
 
 /*
@@ -9885,7 +9921,7 @@ cascade_collect_entry(
 		return 0;
 
 	/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
-	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML)
+	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML && !entry->any_namespace)
 		return 0;
 
 	/* The sheet's matching rules. */
@@ -17329,6 +17365,7 @@ cascade_container_layer_holds(
 		env.viewport_width = engine->viewport_width;
 		env.viewport_height = engine->viewport_height;
 		env.dark = engine->dark;
+		env.fullscreen = engine->window_fullscreen;
 		env.resolution = engine->base_zoom;
 		env.scripting = engine->scripting;
 		env.em = cached->style->font_size / zoom;
@@ -18684,7 +18721,7 @@ cascade_pseudo_class(
 		return element->node.document->target == &element->node;
 	case CSS_PSEUDO_POPOVER_OPEN:
 		/* A popover that is showing (a modal dialog is in the top layer too, but is no popover). */
-		return element->popover_open != 0 && !element->dialog_modal && !element->fullscreen;
+		return element->popover_open != 0 && !element->dialog_modal && element->fullscreen != 1;
 	case CSS_PSEUDO_MODAL:
 		/* A dialog shown as a modal one. */
 		return element->popover_open != 0 && element->dialog_modal;
@@ -18694,6 +18731,9 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_FULLSCREEN:
 		/* An element its document holds fullscreen. */
 		return element->fullscreen == 1;
+	case CSS_PSEUDO_FULLSCREEN_ANCESTOR:
+		/* The document element above a fullscreen element (the user agent's own). */
+		return element->fullscreen == 2;
 	case CSS_PSEUDO_OPEN:
 		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
 		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
@@ -36232,7 +36272,7 @@ cascade_state_scope(
 
 	/* The states of any element, then those of a control and of an option. */
 	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |
-	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN);
+	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN) | ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN_ANCESTOR);
 	if (element->ns == DOM_NS_HTML) {
 		if (element->tag == DOM_TAG_SELECT)
 			return 1;

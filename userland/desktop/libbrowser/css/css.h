@@ -2809,6 +2809,8 @@ struct css_media_env {
 	float width;
 	float height;
 	int dark;
+	/* Nonzero when the program's window is fullscreen (the display-mode media feature). */
+	int fullscreen;
 	float resolution;
 	float device_width;
 	float device_height;
@@ -2846,6 +2848,8 @@ int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_
 int css_sizes_text_width(const uint16_t *units, size_t length, const struct css_media_env *env, float *width);
 void css_engine_set_viewport(struct css_engine *engine, float width, float height);
 void css_engine_set_color_scheme(struct css_engine *engine, int dark);
+/* Sets whether the program's window is fullscreen, which display-mode tests (an engine starts windowed). */
+void css_engine_set_window_fullscreen(struct css_engine *engine, int fullscreen);
 /* Sets the color scheme the document asks for (its color-scheme meta; the CSS_COLOR_SCHEME_ bits, 0 for none): the one an element whose color-scheme is normal is used in. */
 void css_engine_set_page_color_scheme(struct css_engine *engine, unsigned bits);
 /* Reads the content of a color-scheme meta (the value of the property, in UTF-16) as its CSS_COLOR_SCHEME_ bits; 0 for normal or a content that is not a color-scheme's. */

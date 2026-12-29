@@ -975,6 +975,9 @@ layout_forget_widths(
 	/* The max-content widths, and the min-content ones. */
 	memset(box->max_content, 0, sizeof(box->max_content));
 	memset(box->min_content, 0, sizeof(box->min_content));
+
+	/* What changes what the box measures may change the words its text is cut into. */
+	layout_cuts_discard(box);
 }
 
 /*
@@ -2565,6 +2568,7 @@ position_check_kept_width(
 	/* A copy not marked as answered is walked into its content, which it shares. */
 	copy = *box;
 	copy.sized = 0;
+	copy.cuts = NULL;
 	walked = position_measured_width(&copy, narrow, before, depth);
 	if (walked == kept)
 		return;
@@ -3633,6 +3637,8 @@ position_place_fallbacks(
 	if (saved == NULL)
 		return ENOMEM;
 	*saved = *box;
+	saved->cuts = NULL;
+	saved->cut_serial = 0;
 
 	/* The saved box has a copy of the style of its own, which the passes do not write. */
 	copy = wb_arena_alloc(&tree->arena, sizeof(*copy));
@@ -3777,11 +3783,17 @@ position_restore(
 {
 	const struct css_style *own;
 	struct css_style *style;
+	struct layout_cuts *cuts;
+	uint64_t cut_serial;
 
-	/* The box keeps the copy it owns (saved points at it as well); only the contents come back. */
+	/* The box keeps the copy it owns (saved points at it as well) and the words kept for it; only the contents come back. */
 	own = box->style;
+	cuts = box->cuts;
+	cut_serial = box->cut_serial;
 	*box = *saved;
 	box->style = own;
+	box->cuts = cuts;
+	box->cut_serial = cut_serial;
 
 	/* What is in it stands where the last placing put it. */
 	position_forget(box, 0);

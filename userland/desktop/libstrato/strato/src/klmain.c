@@ -40,8 +40,8 @@
  * frame that was not presented, a window whose frames the compositor takes
  * slowly, or a screen faster than 60 Hz is paced by the clock at 1/60 s.
  *
- * Video is not played yet, and the files are read and written from the
- * current directory.
+ * Video is not played yet.  Save files and log.txt are written under a
+ * writable save directory in the game folder or in the user's data directory.
  */
 
 #include <strato/strato.h>
@@ -53,6 +53,8 @@
 #include <keiland/keiland.h>
 
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <stdarg.h>
@@ -142,6 +144,9 @@ struct klmain_language {
 int hal_argc;
 char **hal_argv;
 
+/* Exit status returned when hal_bootstrap_ptr returns false. */
+int hal_exit_status = 1;
+
 /* The program's entry point for starting, set by HAL_DEFINE_MAIN(). */
 HAL_DLL
 bool
@@ -181,6 +186,19 @@ static bool continuous_swipe;
 
 /* The user's language. */
 static const char *language = "en";
+
+/*
+ * Save-area directory state: save_dir_path holds the chosen directory path
+ * (NULL when no HOME or XDG_DATA_HOME is valid and no writable ./save exists),
+ * save_fd holds an O_CLOEXEC directory descriptor for openat(), and log_fp
+ * writes log.txt opened through the same save-file open path.
+ */
+static int save_fd = -1;
+static char *save_dir_path;
+static bool paths_decided;
+static FILE *log_fp;
+static bool log_opening;
+static bool log_disabled;
 
 /* The languages by the start of their locale's name, the longer names first. */
 static const struct klmain_language languages[] = {
@@ -226,6 +244,14 @@ static void wheel_reset(struct klmain_wheel *state);
 static void touch_step(struct klmain_touch *state, const struct kl_window_event *event, unsigned scale, bool continuous, struct klmain_gesture *gesture);
 static int get_keycode(uint32_t code);
 static int create_surface(void *context, VkInstance instance, VkSurfaceKHR *surface);
+static const char *program_base_name(const char *program);
+static uint32_t fnv1a_32(const char *text);
+static const char *cwd_last_name(const char *cwd);
+static bool resolve_fallback_save_dir(const char *program, char *out, size_t out_size);
+static bool create_directory_parents(const char *path);
+static bool reopen_save_directory_for_read(void);
+static int open_save_parent_fd(const char *const *parts, size_t part_count, int *owned_fd);
+static void open_log_file(void);
 static void log_line(const char *format, va_list arguments);
 
 /*
@@ -243,6 +269,7 @@ hal_main(
 
 	hal_argc = argc;
 	hal_argv = argv;
+	hal_exit_status = 1;
 
 	/* A program run without its name is called after the library. */
 	program = "strato";
@@ -253,15 +280,19 @@ hal_main(
 	prepare_arguments(argc, argv);
 
 	init_locale();
+	init_save_paths(program);
 
 	/* The files the program reads. */
-	if (!init_file())
+	if (!init_file()) {
+		cleanup_save_paths();
 		return 1;
+	}
 
 	/* The program names its title, its size and its callbacks. */
 	if (hal_bootstrap_ptr == NULL || !hal_bootstrap_ptr(&window_title, &screen_width, &screen_height, &callback)) {
 		cleanup_file();
-		return 1;
+		cleanup_save_paths();
+		return hal_exit_status;
 	}
 
 	/* The program runs without sound if there is none. */
@@ -274,6 +305,7 @@ hal_main(
 	if (error != 0) {
 		cleanup_sound();
 		cleanup_file();
+		cleanup_save_paths();
 		return 1;
 	}
 
@@ -283,6 +315,7 @@ hal_main(
 		window = NULL;
 		cleanup_sound();
 		cleanup_file();
+		cleanup_save_paths();
 		return 1;
 	}
 
@@ -301,6 +334,7 @@ hal_main(
 	window = NULL;
 	cleanup_sound();
 	cleanup_file();
+	cleanup_save_paths();
 
 	/* Reports a program that did not start. */
 	if (error != 0)
@@ -377,13 +411,343 @@ hal_log_out_of_memory(void)
 }
 
 /*
- * Makes the save directory (not decided yet, so nothing is made).
+ * Chooses the save directory once for the running process.
+ *
+ * Uses a writable non-symlink ./save directory when present, otherwise a
+ * per-game directory under XDG_DATA_HOME or $HOME/.local/share.
+ */
+void
+init_save_paths(
+	const char *program)
+{
+	char cwd[PATH_MAX];
+	char candidate[PATH_MAX];
+	struct stat link_stat;
+	bool save_was_symlink;
+	int fd;
+	int writable;
+	int written;
+
+	if (paths_decided)
+		return;
+
+	save_was_symlink = false;
+
+	/* Check whether a real writable save directory already exists here. */
+	fd = openat(AT_FDCWD, "save", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0) {
+		writable = faccessat(fd, ".", W_OK, AT_EACCESS);
+		if (writable == 0) {
+			if (getcwd(cwd, sizeof(cwd)) != NULL) {
+				if (strcmp(cwd, "/") == 0)
+					written = snprintf(candidate, sizeof(candidate), "/save");
+				else
+					written = snprintf(candidate, sizeof(candidate), "%s/save", cwd);
+				if (written > 0 && (size_t)written < sizeof(candidate))
+					save_dir_path = strdup(candidate);
+				else
+					save_dir_path = strdup("save");
+			} else {
+				save_dir_path = strdup("save");
+			}
+
+			if (save_dir_path == NULL) {
+				close(fd);
+				hal_log_out_of_memory();
+				paths_decided = true;
+				return;
+			}
+
+			save_fd = fd;
+			paths_decided = true;
+			return;
+		}
+
+		close(fd);
+	} else if (errno == ELOOP) {
+		save_was_symlink = true;
+	} else if (errno == ENOTDIR) {
+		if (fstatat(AT_FDCWD, "save", &link_stat, AT_SYMLINK_NOFOLLOW) == 0 &&
+		    S_ISLNK(link_stat.st_mode))
+			save_was_symlink = true;
+	}
+
+	/* Fall back to the user's data directory when ./save cannot be used. */
+	if (resolve_fallback_save_dir(program, candidate, sizeof(candidate))) {
+		save_dir_path = strdup(candidate);
+		if (save_dir_path == NULL)
+			hal_log_out_of_memory();
+	}
+
+	paths_decided = true;
+
+	/* Report ignored symlink or missing home environment after path state is ready. */
+	if (save_was_symlink) {
+		if (save_dir_path != NULL)
+			hal_log_warn("Ignoring symlink \"save\"; using \"%s\".", save_dir_path);
+		else
+			hal_log_warn("Ignoring symlink \"save\"; no valid HOME or XDG_DATA_HOME.");
+	} else if (save_dir_path == NULL) {
+		hal_log_warn("No valid HOME or XDG_DATA_HOME; save writes are disabled.");
+	}
+}
+
+/*
+ * Closes the save-directory descriptor, log stream, and saved path string.
+ */
+void
+cleanup_save_paths(void)
+{
+	if (log_fp != NULL) {
+		fclose(log_fp);
+		log_fp = NULL;
+	}
+
+	if (save_fd >= 0) {
+		close(save_fd);
+		save_fd = -1;
+	}
+
+	free(save_dir_path);
+	save_dir_path = NULL;
+	paths_decided = false;
+	log_opening = false;
+	log_disabled = false;
+}
+
+/*
+ * Ensures the save directory exists on disk and keeps an open O_CLOEXEC fd.
  */
 bool
 make_save_directory(void)
 {
-	/* Nothing was made. */
-	return false;
+	struct stat dir_stat;
+	int fd;
+	int status;
+
+	if (!paths_decided)
+		init_save_paths(hal_argc > 0 && hal_argv != NULL ? hal_argv[0] : "strato");
+
+	if (save_dir_path == NULL)
+		return false;
+
+	/* Keep the existing descriptor while the directory still has a link. */
+	if (save_fd >= 0) {
+		status = fstat(save_fd, &dir_stat);
+		if (status == 0 && dir_stat.st_nlink > 0)
+			return true;
+		close(save_fd);
+		save_fd = -1;
+	}
+
+	/* Create parent directories as needed, then open without following a final symlink. */
+	if (!create_directory_parents(save_dir_path))
+		return false;
+
+	fd = openat(AT_FDCWD, save_dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	save_fd = fd;
+
+	/* Succeeded: save_fd points to the save directory. */
+	return true;
+}
+
+/*
+ * Opens a file for writing under the save directory using O_NOFOLLOW and O_CLOEXEC.
+ */
+int
+open_save_write_fd(
+	const char *const *parts,
+	size_t part_count)
+{
+	struct stat dir_stat;
+	struct stat file_stat;
+	int attempt;
+	int parent_fd;
+	int owned_fd;
+	int file_fd;
+	int status;
+
+	if (parts == NULL || part_count == 0U) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Retry once if the save directory itself was deleted while running. */
+	for (attempt = 0; attempt < 2; attempt++) {
+		if (!make_save_directory())
+			return -1;
+
+		parent_fd = open_save_parent_fd(parts, part_count, &owned_fd);
+		if (parent_fd < 0) {
+			if (attempt == 0 && errno == ENOENT) {
+				status = fstat(save_fd, &dir_stat);
+				if (status != 0 || dir_stat.st_nlink == 0) {
+					close(save_fd);
+					save_fd = -1;
+					continue;
+				}
+			}
+			return -1;
+		}
+
+		file_fd = openat(parent_fd,
+				 parts[part_count - 1U],
+				 O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC,
+				 0600);
+		if (owned_fd >= 0)
+			close(owned_fd);
+
+		if (file_fd < 0) {
+			if (attempt == 0 && errno == ENOENT && part_count == 1U) {
+				close(save_fd);
+				save_fd = -1;
+				continue;
+			}
+			return -1;
+		}
+
+		/* Accept only unshared regular files before truncating. */
+		status = fstat(file_fd, &file_stat);
+		if (status != 0) {
+			close(file_fd);
+			return -1;
+		}
+
+		if (!S_ISREG(file_stat.st_mode)) {
+			close(file_fd);
+			errno = EINVAL;
+			return -1;
+		}
+
+		if (file_stat.st_nlink > 1) {
+			close(file_fd);
+			errno = EMLINK;
+			return -1;
+		}
+
+		status = ftruncate(file_fd, 0);
+		if (status != 0) {
+			close(file_fd);
+			return -1;
+		}
+
+		/* Succeeded: caller wraps or closes file_fd. */
+		return file_fd;
+	}
+
+	return -1;
+}
+
+/*
+ * Opens an existing file for reading under the save directory without creating directories.
+ */
+int
+open_save_read_fd(
+	const char *const *parts,
+	size_t part_count)
+{
+	struct stat dir_stat;
+	struct stat file_stat;
+	int attempt;
+	int parent_fd;
+	int owned_fd;
+	int file_fd;
+	int status;
+
+	if (parts == NULL || part_count == 0U) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Reopen the save directory once if it was replaced while running. */
+	for (attempt = 0; attempt < 2; attempt++) {
+		if (!reopen_save_directory_for_read())
+			return -1;
+
+		parent_fd = open_save_parent_fd(parts, part_count, &owned_fd);
+		if (parent_fd < 0) {
+			if (attempt == 0 && errno == ENOENT) {
+				status = fstat(save_fd, &dir_stat);
+				if (status != 0 || dir_stat.st_nlink == 0) {
+					close(save_fd);
+					save_fd = -1;
+					continue;
+				}
+			}
+			return -1;
+		}
+
+		file_fd = openat(parent_fd,
+				 parts[part_count - 1U],
+				 O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+		if (owned_fd >= 0)
+			close(owned_fd);
+
+		if (file_fd < 0) {
+			if (attempt == 0 && errno == ENOENT) {
+				status = fstat(save_fd, &dir_stat);
+				if (status != 0 || dir_stat.st_nlink == 0) {
+					close(save_fd);
+					save_fd = -1;
+					continue;
+				}
+			}
+			return -1;
+		}
+
+		status = fstat(file_fd, &file_stat);
+		if (status != 0) {
+			close(file_fd);
+			return -1;
+		}
+
+		if (!S_ISREG(file_stat.st_mode)) {
+			close(file_fd);
+			errno = EINVAL;
+			return -1;
+		}
+
+		/* Succeeded: caller wraps or closes file_fd. */
+		return file_fd;
+	}
+
+	return -1;
+}
+
+/*
+ * Unlinks a file under the save directory without following symlinks.
+ */
+bool
+remove_save_at(
+	const char *const *parts,
+	size_t part_count)
+{
+	int parent_fd;
+	int owned_fd;
+	int status;
+
+	if (parts == NULL || part_count == 0U)
+		return false;
+
+	if (!reopen_save_directory_for_read())
+		return false;
+
+	parent_fd = open_save_parent_fd(parts, part_count, &owned_fd);
+	if (parent_fd < 0)
+		return false;
+
+	status = unlinkat(parent_fd, parts[part_count - 1U], 0);
+	if (owned_fd >= 0)
+		close(owned_fd);
+
+	if (status != 0)
+		return false;
+
+	/* Succeeded: the save entry was removed. */
+	return true;
 }
 
 /*
@@ -1658,12 +2022,291 @@ create_surface(
 	return 0;
 }
 
-/* Writes one line of the log. */
+/* Returns the final component of a program path, or "strato". */
+static const char *
+program_base_name(
+	const char *program)
+{
+	const char *slash;
+	const char *base;
+
+	if (program == NULL || program[0] == '\0')
+		return "strato";
+
+	slash = strrchr(program, '/');
+	if (slash != NULL)
+		base = slash + 1;
+	else
+		base = program;
+
+	if (base[0] == '\0' || strcmp(base, ".") == 0 || strcmp(base, "..") == 0)
+		return "strato";
+
+	/* The executable name for the data subdirectory. */
+	return base;
+}
+
+/* Computes the 32-bit FNV-1a hash of a NUL-terminated string. */
+static uint32_t
+fnv1a_32(
+	const char *text)
+{
+	const unsigned char *cursor;
+	uint32_t hash;
+
+	hash = 0x811c9dc5U;
+
+	/* Mix every byte of the absolute directory path. */
+	for (cursor = (const unsigned char *)text; *cursor != '\0'; cursor++) {
+		hash ^= (uint32_t)(*cursor);
+		hash *= 0x01000193U;
+	}
+
+	return hash;
+}
+
+/* Returns the final directory name of an absolute working directory path. */
+static const char *
+cwd_last_name(
+	const char *cwd)
+{
+	const char *slash;
+
+	if (strcmp(cwd, "/") == 0)
+		return "root";
+
+	slash = strrchr(cwd, '/');
+	if (slash == NULL || slash[1] == '\0')
+		return "game";
+
+	return slash + 1;
+}
+
+/* Builds the XDG_DATA_HOME or HOME fallback save directory path. */
+static bool
+resolve_fallback_save_dir(
+	const char *program,
+	char *out,
+	size_t out_size)
+{
+	char cwd[PATH_MAX];
+	char base[PATH_MAX];
+	const char *xdg;
+	const char *home;
+	const char *prog_name;
+	const char *dir_name;
+	uint32_t hash;
+	size_t len;
+	int written;
+
+	xdg = getenv("XDG_DATA_HOME");
+	home = getenv("HOME");
+
+	/* Accept XDG_DATA_HOME only when non-empty and absolute; otherwise require absolute HOME. */
+	if (xdg != NULL && xdg[0] != '\0') {
+		if (xdg[0] != '/') {
+			if (home == NULL || home[0] != '/')
+				return false;
+			if (strcmp(home, "/") == 0)
+				written = snprintf(base, sizeof(base), "/.local/share");
+			else
+				written = snprintf(base, sizeof(base), "%s/.local/share", home);
+		} else {
+			written = snprintf(base, sizeof(base), "%s", xdg);
+		}
+	} else if (home != NULL && home[0] == '/') {
+		if (strcmp(home, "/") == 0)
+			written = snprintf(base, sizeof(base), "/.local/share");
+		else
+			written = snprintf(base, sizeof(base), "%s/.local/share", home);
+	} else {
+		return false;
+	}
+
+	if (written < 0 || (size_t)written >= sizeof(base))
+		return false;
+
+	len = strlen(base);
+	while (len > 1U && base[len - 1U] == '/') {
+		base[len - 1U] = '\0';
+		len--;
+	}
+
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		return false;
+
+	prog_name = program_base_name(program);
+	dir_name = cwd_last_name(cwd);
+	hash = fnv1a_32(cwd);
+	written = snprintf(out,
+			   out_size,
+			   "%s/%s/%s-%08x",
+			   base,
+			   prog_name,
+			   dir_name,
+			   (unsigned int)hash);
+	if (written < 0 || (size_t)written >= out_size)
+		return false;
+
+	/* Succeeded: fallback save path fits within PATH_MAX. */
+	return true;
+}
+
+/* Creates missing directory components from the root down with mode 0700. */
+static bool
+create_directory_parents(
+	const char *path)
+{
+	char buffer[PATH_MAX];
+	size_t length;
+	size_t index;
+	int status;
+
+	length = strlen(path);
+	if (length == 0U || length >= sizeof(buffer))
+		return false;
+
+	memcpy(buffer, path, length + 1U);
+	while (length > 1U && buffer[length - 1U] == '/') {
+		buffer[length - 1U] = '\0';
+		length--;
+	}
+
+	/* Create each intermediate directory if absent. */
+	for (index = 1U; index < length; index++) {
+		if (buffer[index] != '/')
+			continue;
+		buffer[index] = '\0';
+		status = mkdir(buffer, 0700);
+		if (status != 0 && errno != EEXIST) {
+			buffer[index] = '/';
+			return false;
+		}
+		buffer[index] = '/';
+	}
+
+	status = mkdir(buffer, 0700);
+	if (status != 0 && errno != EEXIST)
+		return false;
+
+	/* Succeeded: the full path exists. */
+	return true;
+}
+
+/* Reopens the save directory for reading if needed, without creating it. */
+static bool
+reopen_save_directory_for_read(void)
+{
+	struct stat dir_stat;
+	int fd;
+	int status;
+
+	if (!paths_decided)
+		init_save_paths(hal_argc > 0 && hal_argv != NULL ? hal_argv[0] : "strato");
+
+	if (save_dir_path == NULL)
+		return false;
+
+	if (save_fd >= 0) {
+		status = fstat(save_fd, &dir_stat);
+		if (status == 0 && dir_stat.st_nlink > 0)
+			return true;
+		close(save_fd);
+		save_fd = -1;
+	}
+
+	fd = openat(AT_FDCWD, save_dir_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	save_fd = fd;
+
+	/* Succeeded: save_fd is open on the existing directory. */
+	return true;
+}
+
+/* Opens each intermediate directory under save_fd without following symlinks. */
+static int
+open_save_parent_fd(
+	const char *const *parts,
+	size_t part_count,
+	int *owned_fd)
+{
+	size_t index;
+	int current_fd;
+	int next_fd;
+
+	*owned_fd = -1;
+	current_fd = save_fd;
+
+	/* Walk each parent component strictly with O_NOFOLLOW. */
+	for (index = 0U; index + 1U < part_count; index++) {
+		next_fd = openat(current_fd, parts[index], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (*owned_fd >= 0)
+			close(*owned_fd);
+		if (next_fd < 0) {
+			*owned_fd = -1;
+			return -1;
+		}
+		*owned_fd = next_fd;
+		current_fd = next_fd;
+	}
+
+	/* Succeeded: caller closes *owned_fd if non-negative. */
+	return current_fd;
+}
+
+/* Opens log.txt inside the save directory using the safe write rules. */
+static void
+open_log_file(void)
+{
+	const char *parts[1];
+	int fd;
+
+	if (log_fp != NULL || !paths_decided || log_disabled || log_opening)
+		return;
+
+	if (save_dir_path == NULL) {
+		log_disabled = true;
+		return;
+	}
+
+	log_opening = true;
+	parts[0] = "log.txt";
+	fd = open_save_write_fd(parts, 1U);
+	log_opening = false;
+	if (fd < 0) {
+		log_disabled = true;
+		return;
+	}
+
+	log_fp = fdopen(fd, "w");
+	if (log_fp == NULL) {
+		close(fd);
+		log_disabled = true;
+	}
+}
+
+/* Writes one line of the log to stderr and log.txt. */
 static void
 log_line(
 	const char *format,
 	va_list arguments)
 {
-	vfprintf(stderr, format, arguments);
+	char line[4096];
+	int written;
+
+	written = vsnprintf(line, sizeof(line), format, arguments);
+	if (written < 0)
+		return;
+
+	fputs(line, stderr);
 	fputc('\n', stderr);
+
+	open_log_file();
+	if (log_fp != NULL) {
+		fputs(line, log_fp);
+		fputc('\n', log_fp);
+		fflush(log_fp);
+	}
 }

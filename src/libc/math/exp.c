@@ -35,6 +35,9 @@
  */
 #define LIBM_EXPM1_DIRECT 0.0027
 
+static LIBM_NOINLINE double libm_exp_core(double x);
+static LIBM_NOINLINE double libm_exp2_core(double x);
+static LIBM_NOINLINE double libm_expm1_core(double x);
 static double libm_power_of_two(int exponent);
 
 /*
@@ -155,6 +158,99 @@ double
 exp(
 	double x)
 {
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_exp_core, x);
+}
+
+/*
+ * Returns 2 raised to the power x.
+ */
+double
+exp2(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_exp2_core, x);
+}
+
+/*
+ * Returns e raised to the power x, minus one.
+ */
+double
+expm1(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_expm1_core, x);
+}
+
+/*
+ * Returns e raised to the power x in binary32.
+ */
+float
+expf(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = exp((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Returns 2 raised to the power x in binary32.
+ */
+float
+exp2f(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = exp2((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Returns e raised to the power x, minus one, in binary32.
+ */
+float
+expm1f(
+	float x)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = expm1((double)x);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Computes exp(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_exp_core(
+	double x)
+{
 	struct libm_dd argument;
 	struct libm_dd value;
 	uint64_t magnitude;
@@ -199,10 +295,10 @@ exp(
 }
 
 /*
- * Returns 2 raised to the power x.
+ * Computes exp2(x) in round-to-nearest.
  */
-double
-exp2(
+static LIBM_NOINLINE double
+libm_exp2_core(
 	double x)
 {
 	struct libm_dd reduced;
@@ -263,10 +359,10 @@ exp2(
 }
 
 /*
- * Returns e raised to the power x, minus one.
+ * Computes expm1(x) in round-to-nearest.
  */
-double
-expm1(
+static LIBM_NOINLINE double
+libm_expm1_core(
 	double x)
 {
 	struct libm_dd argument;
@@ -333,66 +429,6 @@ expm1(
 
 	/* Succeeded: the renormalized high part is the rounded result. */
 	return value.high;
-}
-
-/*
- * Returns e raised to the power x in binary32.
- */
-float
-expf(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = exp((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
-}
-
-/*
- * Returns 2 raised to the power x in binary32.
- */
-float
-exp2f(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = exp2((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
-}
-
-/*
- * Returns e raised to the power x, minus one, in binary32.
- */
-float
-expm1f(
-	float x)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = expm1((double)x);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
 }
 
 /*

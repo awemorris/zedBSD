@@ -874,6 +874,9 @@ struct page_picker {
 	float widest_size;
 	layout_unit widest;
 
+	int press_held;				/* the main button's press that opened it is still down */
+	double wheel_rest;			/* the wheel's distance not yet a whole row, in pixels */
+
 	/* Where the last page_paint put it (placed: it did). */
 	int placed;
 	struct layout_rect anchor;		/* the select's border box */
@@ -1441,6 +1444,9 @@ struct page {
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list (page/picker.c). */
 	struct page_picker picker;
+	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
+	int picker_press;
+	uint32_t picker_touch;
 	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -1538,6 +1544,8 @@ struct page {
 	int screen_width;
 	int screen_height;
 	int dark;
+	/* Whether the view's window is fullscreen (the display-mode media feature). */
+	int window_fullscreen;
 	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
 	unsigned scheme_bits;
 	unsigned long scheme_seen;
@@ -2145,6 +2153,13 @@ void page_picker_place(struct page *page);
 int page_picker_paint(struct page *page);
 int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
 void page_picker_release(struct page *page);
+int page_picker_busy(const struct page *page);
+int page_picker_hit(const struct page *page, int x, int y);
+int page_picker_button(struct page *page, const struct page_pointer *pointer, int pressed, int *taken);
+int page_picker_move(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
+int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
@@ -2257,10 +2272,15 @@ int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
 int page_text_units(const char *text, int lines, struct wb_units *units);
 
+/* The events an undo or a redo of an editing host's edit fires, and the caret shown after it (editing.c). */
+int page_editing_history_before(struct page *page, struct dom_element *host, const char *input_type, int *canceled);
+int page_editing_history_input(struct page *page, struct dom_element *host, const char *input_type);
+
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
 int page_process_key(struct page *page, const char *type);
 int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
+void page_editing_context(struct page *page, struct dom_element *host, struct wb_buffer *text, size_t *caret);
 int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
@@ -2369,6 +2389,8 @@ void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
+/* Tells the page whether the program's window is fullscreen (page.c). */
+void page_set_window_fullscreen(struct page *page, int fullscreen);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
@@ -2454,6 +2476,7 @@ void page_frames_collect_hidden_paint(struct page *page, const struct paint_list
 void page_frames_check_pixels(struct page *page, const struct paint_list *list);
 int page_node_rects(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
 int page_paint_candidates(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
+int page_layout_waiting(void *context, const struct dom_document *document);
 int page_caret_rect(void *context, struct dom_node *node, uint32_t offset, int painted, struct bind_rect *rect);
 int page_position_at(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);

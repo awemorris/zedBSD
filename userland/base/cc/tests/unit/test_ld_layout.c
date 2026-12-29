@@ -2699,13 +2699,28 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	words[0] = "-unique";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
-	words[0] = "-undefined-version";
+	words[0] = "-undefined-versions";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	words[0] = "-unresolved-symbols";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(diag.error_count, 42);
 	CHECK_U64(options.undefined_names.count, 4);
 	CHECK_STR(options.entry, "third");
+
+	/* --no-undefined-version and --undefined-version toggle the check, with the last one winning. */
+	words[0] = "--no-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 1);
+	words[0] = "--undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 0);
+	words[0] = "-no-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 1);
+	words[0] = "-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 0);
+	CHECK_U64(options.undefined_names.count, 4);
 
 	/* The messages. */
 	fflush(log);
@@ -2743,7 +2758,7 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-e=x'"));
 	CHECK(contains(text, "unknown linker option `-u=x'"));
 	CHECK(contains(text, "unknown linker option `-unique'"));
-	CHECK(contains(text, "unknown linker option `-undefined-version'"));
+	CHECK(contains(text, "unknown linker option `-undefined-versions'"));
 	CHECK(contains(text, "unknown linker option `-unresolved-symbols'"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);
@@ -5018,6 +5033,124 @@ test_ld_program_arguments(void)
 	fclose(log);
 }
 
+/* Checks that the ld program expands @file response files (nested, empty, missing, quoted whitespace, and 5000 objects). */
+static void
+test_ld_response_file(void)
+{
+	struct zc_obj *start_object;
+	struct zc_obj *empty_object;
+	const char *directory;
+	const char *host_bin;
+	char start_path[256];
+	char empty_path[256];
+	char spaced_path[300];
+	char resp_inner[256];
+	char resp_outer[256];
+	char resp_empty[256];
+	char resp_big[256];
+	char out_path[256];
+	char arg[300];
+	char args_line[320];
+	char text[TEXT_MAX];
+	char *argv[4];
+	FILE *file;
+	uint32_t code;
+	unsigned type;
+	unsigned machine;
+	size_t index;
+	int status;
+
+	/* Builds one object defining _start and one empty object, and derives the paths in TMPDIR. */
+	directory = getenv("TMPDIR");
+	if (directory == NULL || directory[0] == '\0')
+		directory = "/tmp";
+	start_object = new_object();
+	code = add_section(start_object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 16, 1);
+	add_global(start_object, "_start", ZC_STT_FUNC, code, 0);
+	write_object_file("resp_start.o", start_object, start_path);
+	free_object(start_object);
+
+	empty_object = new_object();
+	add_section(empty_object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 4, 2);
+	write_object_file("resp_empty.o", empty_object, empty_path);
+	write_object_file("with space.o", empty_object, spaced_path);
+	free_object(empty_object);
+
+	sprintf(resp_inner, "%s/zcc-ldresp-%lu-inner.txt", directory, (unsigned long)getpid());
+	sprintf(resp_outer, "%s/zcc-ldresp-%lu-outer.txt", directory, (unsigned long)getpid());
+	sprintf(resp_empty, "%s/zcc-ldresp-%lu-empty.txt", directory, (unsigned long)getpid());
+	sprintf(resp_big, "%s/zcc-ldresp-%lu-big.txt", directory, (unsigned long)getpid());
+	sprintf(out_path, "%s/zcc-ldresp-%lu.out", directory, (unsigned long)getpid());
+
+	/* Nested @file and quoted path with whitespace. */
+	file = fopen(resp_inner, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fprintf(file, "-static -o \"%s\"\n\"%s\"\n", out_path, spaced_path);
+		fclose(file);
+	}
+	file = fopen(resp_outer, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fprintf(file, "@%s\n%s\n", resp_inner, start_path);
+		fclose(file);
+	}
+	sprintf(arg, "@%s", resp_outer);
+	argv[0] = "ld";
+	argv[1] = arg;
+	argv[2] = NULL;
+	status = ld_program_main(2, argv);
+	CHECK_I64(status, 0);
+	read_output_kind(out_path, &type, &machine);
+	CHECK_U64(type, ZC_ET_EXEC);
+	remove(out_path);
+
+	/* An empty response file leaves no operands, so ld reports usage error 2. */
+	file = fopen(resp_empty, "wb");
+	CHECK(file != NULL);
+	if (file != NULL)
+		fclose(file);
+	sprintf(arg, "@%s", resp_empty);
+	argv[1] = arg;
+	status = ld_program_main(2, argv);
+	CHECK_I64(status, 2);
+
+	/* An @file that cannot be opened stays as-is and fails as a missing input operand. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin != NULL && host_bin[0] != '\0') {
+		sprintf(args_line, "-static -o '%s' @/nonexistent-zcc-directory/missing.rsp", out_path);
+		status = run_ld_text(args_line, text, sizeof(text));
+		CHECK_I64(status, 1);
+		CHECK(contains(text, "@/nonexistent-zcc-directory/missing.rsp"));
+	}
+
+	/* A ~200 KiB command line of 5000 objects links cleanly. */
+	file = fopen(resp_big, "wb");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		fprintf(file, "-static -o \"%s\" \"%s\"\n", out_path, start_path);
+		for (index = 0; index < 5000; index++)
+			fprintf(file, "\"%s\"\n", empty_path);
+		fclose(file);
+	}
+	sprintf(arg, "@%s", resp_big);
+	argv[1] = arg;
+	status = ld_program_main(2, argv);
+	CHECK_I64(status, 0);
+	read_output_kind(out_path, &type, &machine);
+	CHECK_U64(type, ZC_ET_EXEC);
+
+	/* Removes the temporary files. */
+	remove(out_path);
+	remove(resp_big);
+	remove(resp_empty);
+	remove(resp_outer);
+	remove(resp_inner);
+	remove(spaced_path);
+	remove(empty_path);
+	remove(start_path);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5059,6 +5192,9 @@ main(void)
 	test_link_with_archive();
 	test_ld_program_arguments();
 	test_ld_program_main();
+
+	/* Checks the response-file expansion of ld (@file). */
+	test_ld_response_file();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ld_layout");

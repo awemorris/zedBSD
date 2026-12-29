@@ -985,11 +985,38 @@ struct layout_box {
 	struct layout_motion *motion;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
+	/* The words the block's text was cut into, kept for its next layout in this tree (NULL: none), and the tree that last cut them (0: never). */
+	struct layout_cuts *cuts;
+	uint64_t cut_serial;
 	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
 	uint64_t trace;
 	/* The weight and the height of the box and all below it, for the tasks of a parallel layout (0: not weighed yet). */
 	uint32_t task_weight;
 	uint32_t task_height;
+};
+
+/*
+ * The words a block's inline content was cut into, kept on the block's box from one of its layouts to the next in the
+ * same tree: in a block the words do not read the width of (inline.c, inline_cuts_plain) they come out the same each time,
+ * so a flex or grid container that lays its items out several times cuts each one once.  The tree lists every record,
+ * and releases them all when its layout ends (layout_cuts_release), as a box may go on to the next tree.
+ */
+struct layout_cuts {
+	struct layout_cuts *next;
+	/* The box the words are kept on, whose cuts points back while it holds the record. */
+	struct layout_box *box;
+	/* The pieces and the boxes noted beside them (inline.c); both empty while the record holds no words. */
+	struct wb_vector pieces;
+	struct wb_vector lone;
+	/* The tree that cut the words (0: none held), and what the fonts' picks held under as it did (text_select_serial). */
+	uint64_t tree_serial;
+	uint64_t select_serial;
+	/* The bytes of the two vectors, counted against the tree's limit. */
+	size_t bytes;
+	/* What the cut found: a box repeats its borders on each line, one isolates its content, the lines are reordered. */
+	int clones;
+	int isolates;
+	int bidi;
 };
 
 /*
@@ -1421,6 +1448,9 @@ struct layout_tree {
 	uint64_t memo_stretch;
 	/* How many layouts of items the flex containers made (those not left out). */
 	uint64_t memo_laid;
+	/* Every record of the words kept for the blocks (struct layout_cuts), and the bytes they hold; released when the layout ends. */
+	struct layout_cuts *cuts;
+	size_t cuts_bytes;
 	/*
 	 * Set (counted) while a flex container measures an item's content height, when only the sizes of what is
 	 * laid out are read; and how many size queries were answered without a layout (entries made above them are hollow).
@@ -2080,6 +2110,10 @@ layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 void layout_forget_widths(struct layout_box *box);
+/* The words kept for blocks (inline.c): drop what a box holds, move a list of records onto another, release a tree's records. */
+void layout_cuts_discard(struct layout_box *box);
+void layout_cuts_join(struct layout_cuts **into, struct layout_cuts *list);
+void layout_cuts_release(struct layout_tree *tree);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_content_widths(struct layout_tree *tree, struct layout_box *box, layout_unit *most, layout_unit *least);
 int layout_carried_width(const struct layout_tree *tree, const struct layout_box *box, layout_unit *width);

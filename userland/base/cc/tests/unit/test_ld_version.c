@@ -1407,6 +1407,85 @@ test_version_tables(void)
 	CHECK_U64(lk_sysv_hash("libv.so"), 0x02f995ef);
 }
 
+/* Checks --no-undefined-version and --undefined-version. */
+static void
+test_no_undefined_version(void)
+{
+	struct linked result;
+	const char *host_bin;
+	const char *directory;
+	char source_path[256];
+	char so_path[256];
+	char cmd[1024];
+	FILE *file;
+	int status;
+
+	/* Default and --undefined-version allow undefined names in global:. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: foo; missing_a; local: *; };", NULL, THREE_WORDS);
+	CHECK_I64(result.status, 0);
+	release(&result);
+
+	link_text(&result, LK_OUTPUT_SHARED, "V1 { global: foo; missing_a; local: *; };", "--undefined-version", THREE_WORDS);
+	CHECK_I64(result.status, 0);
+	release(&result);
+
+	/* --no-undefined-version reports each undefined non-wildcard global name with 'global' for anonymous or the node's name. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: foo; missing_a; missing_b; local: missing_local; *; };", "--no-undefined-version", THREE_WORDS);
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "version script assignment of 'global' to symbol 'missing_a' failed: symbol not defined") != NULL);
+	CHECK(strstr(result.message, "version script assignment of 'global' to symbol 'missing_b' failed: symbol not defined") != NULL);
+	CHECK(strstr(result.message, "missing_local") == NULL);
+	release(&result);
+
+	link_text(&result, LK_OUTPUT_SHARED, "V1 { global: foo; missing_v1; }; V2 { global: foo_*; bar; q?x; [ab]; missing_v2; local: missing_loc; } V1;", "--no-undefined-version", THREE_WORDS);
+	CHECK_I64(result.status, -1);
+	CHECK(strstr(result.message, "version script assignment of 'V1' to symbol 'missing_v1' failed: symbol not defined") != NULL);
+	CHECK(strstr(result.message, "version script assignment of 'V2' to symbol 'missing_v2' failed: symbol not defined") != NULL);
+	CHECK(strstr(result.message, "foo_*") == NULL);
+	CHECK(strstr(result.message, "q?x") == NULL);
+	CHECK(strstr(result.message, "[ab]") == NULL);
+	CHECK(strstr(result.message, "missing_loc") == NULL);
+	release(&result);
+
+	/* Wildcards and local: missing names succeed even under --no-undefined-version, and linker-defined symbols count as defined. */
+	link_text(&result, LK_OUTPUT_SHARED, "V1 { global: foo; nosuch_*; a?b; [xy]; local: missing_local; *; };", "--no-undefined-version", THREE_WORDS);
+	CHECK_I64(result.status, 0);
+	release(&result);
+
+	link_text(&result, LK_OUTPUT_SHARED, "V1 { global: foo; _end; };", "--no-undefined-version",
+		  "\t.data\n\t.p2align 3\n\t.globl foo\nfoo:\t.quad _end\n");
+	CHECK_I64(result.status, 0);
+	release(&result);
+
+	/* -Wl,--no-undefined-version passes through the cc driver. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin != NULL && host_bin[0] != '\0') {
+		directory = getenv("TMPDIR");
+		if (directory == NULL || directory[0] == '\0')
+			directory = "/tmp";
+		sprintf(source_path, "%s/zcc-ldver-%lu.c", directory, (unsigned long)getpid());
+		sprintf(so_path, "%s/zcc-ldver-%lu.so", directory, (unsigned long)getpid());
+		file = fopen(source_path, "wb");
+		CHECK(file != NULL);
+		if (file != NULL) {
+			fputs("int present(void) { return 1; }\n", file);
+			fclose(file);
+		}
+		write_script("V1 { global: present; absent; local: *; };\n");
+		sprintf(cmd, "'%s/cc' --sysroot=/s -shared -nostdlib -Wl,--version-script,%s -Wl,--no-undefined-version -o '%s' '%s' >/dev/null 2>&1",
+			host_bin, script_path, so_path, source_path);
+		status = system(cmd);
+		CHECK(status != -1 && ((status >> 8) & 0xff) != 0);
+		remove(so_path);
+		sprintf(cmd, "'%s/cc' --sysroot=/s -shared -nostdlib -Wl,--version-script,%s -Wl,--no-undefined-version -Wl,--undefined-version -o '%s' '%s' >/dev/null 2>&1",
+			host_bin, script_path, so_path, source_path);
+		status = system(cmd);
+		CHECK(status != -1 && ((status >> 8) & 0xff) == 0);
+		remove(so_path);
+		remove(source_path);
+	}
+}
+
 int
 main(void)
 {
@@ -1437,6 +1516,7 @@ main(void)
 	test_parent_limit();
 	test_nul();
 	test_version_tables();
+	test_no_undefined_version();
 	test_pie_unchanged();
 	test_icf();
 

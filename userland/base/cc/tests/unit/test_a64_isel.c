@@ -1261,6 +1261,9 @@ test_a64_lower_global_local_vs_got(void)
 		"object $local_data size 16 align 8 local zero",
 		"object $hid size 8 align 8 global hidden zero",
 		"declare object $ext",
+		"declare object $undef_hidden hidden",
+		"declare object $undef_prot protected",
+		"declare object $undef_weak_hidden weak hidden",
 		"func $f global () -> i64 {",
 		"b0:",
 		"  v1 = globaladdr $local_data+4",
@@ -1268,6 +1271,9 @@ test_a64_lower_global_local_vs_got(void)
 		"  v3 = globaladdr $hid",
 		"  v4 = load.i32 [$local_data+0] align 4",
 		"  v5 = load.i32 [$ext+0] align 4",
+		"  v6 = globaladdr $undef_hidden",
+		"  v7 = globaladdr $undef_prot",
+		"  v8 = globaladdr $undef_weak_hidden",
 		"  ret v2",
 		"}",
 		NULL
@@ -1281,12 +1287,18 @@ test_a64_lower_global_local_vs_got(void)
 		"1: ADD v1.8, v1.8, $8",
 		"1: ADRP v2.8, $hid pcrel",
 		"1: ADD_LO12 v2.8, v2.8, $hid pcrel",
-		"1: ADRP v5.8, $local_data pcrel",
-		"1: ADD_LO12 v5.8, v5.8, $local_data pcrel",
-		"1: LDR v3.4, [v5+0].4",
-		"1: ADRP v6.8, $ext got",
-		"1: LDR_GOT v6.8, v6.8, $ext got",
-		"1: LDR v4.4, [v6+0].4",
+		"1: ADRP v8.8, $local_data pcrel",
+		"1: ADD_LO12 v8.8, v8.8, $local_data pcrel",
+		"1: LDR v3.4, [v8+0].4",
+		"1: ADRP v9.8, $ext got",
+		"1: LDR_GOT v9.8, v9.8, $ext got",
+		"1: LDR v4.4, [v9+0].4",
+		"1: ADRP v5.8, $undef_hidden pcrel",
+		"1: ADD_LO12 v5.8, v5.8, $undef_hidden pcrel",
+		"1: ADRP v6.8, $undef_prot got",
+		"1: LDR_GOT v6.8, v6.8, $undef_prot got",
+		"1: ADRP v7.8, $undef_weak_hidden got",
+		"1: LDR_GOT v7.8, v7.8, $undef_weak_hidden got",
 		"1: MOV %x0.8, v1.8",
 		"1: RET mask=1",
 		NULL
@@ -5028,6 +5040,190 @@ test_a64_lower_asm_no_register(void)
 	fixture_close(&fx);
 }
 
+/* Checks drop-extend: redundant zext/sext become 8-byte copies, while boundary sext stays. */
+static void
+test_a64_lower_drop_extend(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = icmp.slt.i32 v1, 10",
+		"  v4 = zext.i64.i32 v3",
+		"  v5 = trunc.i8.i64 v4",
+		"  v6 = sext.i64.i8 v5",
+		"  v7 = and.i64 v2, 255",
+		"  v8 = trunc.i8.i64 v7",
+		"  v9 = sext.i64.i8 v8",
+		"  v10 = add.i64 v4, v6",
+		"  v11 = add.i64 v10, v9",
+		"  ret v11",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	unsigned uxtw_count;
+	unsigned sxtb_count;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t inst_number;
+	int status;
+
+	/* With drop-extend and wide-copy: v4 and v6 drop, while v9 (8 bits > 7) keeps sxtb. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			uxtw_count = 0;
+			sxtb_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == A64_UXTW)
+					uxtw_count++;
+				else if (inst->opcode == A64_SXTB)
+					sxtb_count++;
+			}
+
+			CHECK_U64(uxtw_count, 0);
+			CHECK_U64(sxtb_count, 1);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks load+extend fusion (including volatile) and non-fusion cases. */
+static void
+test_a64_lower_load_extend_fusion(void)
+{
+	static const char *const fused_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = zext.i32.i8 v2",
+		"  v4 = load.i16 [v1] align 2 !volatile",
+		"  v5 = sext.i64.i16 v4",
+		"  v6 = load.i32 [v1] align 4",
+		"  v7 = sext.i64.i32 v6",
+		"  v8 = zext.i64.i32 v3",
+		"  v9 = add.i64 v5, v7",
+		"  v10 = add.i64 v9, v8",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const unfused_ir[] = {
+		"func $g global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  store.i8 [v1], 1 align 1",
+		"  v3 = sext.i64.i8 v2",
+		"  v4 = load.i8 [v1] align 1",
+		"  v5 = sext.i64.i8 v4",
+		"  v6 = zext.i64.i8 v4",
+		"  v7 = load.i8 [v1] align 1",
+		"  v7 = copy.i8 3",
+		"  v8 = sext.i64.i8 v7",
+		"  v9 = load.i8 [v1] align 1",
+		"  br b1",
+		"b1:",
+		"  v10 = sext.i64.i8 v9",
+		"  v11 = add.i64 v3, v6",
+		"  v12 = add.i64 v11, v8",
+		"  v13 = add.i64 v12, v10",
+		"  ret v13",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned ldr_count;
+	unsigned signed_ldr_count;
+	unsigned uxtb_count;
+	unsigned sxtb_count;
+	int status;
+
+	/* Fused cases: 1 ldrb, 1 ldrsh, 1 ldrsw; no uxtb/uxtw/sxth/sxtw. */
+	fixture_parse(&fx, fused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			ldr_count = 0;
+			signed_ldr_count = 0;
+			uxtb_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == A64_LDR) {
+					ldr_count++;
+					if (inst->operand_count == 3)
+						signed_ldr_count++;
+				} else if (inst->opcode == A64_UXTB || inst->opcode == A64_UXTW ||
+					   inst->opcode == A64_SXTH || inst->opcode == A64_SXTW) {
+					uxtb_count++;
+				}
+			}
+
+			CHECK_U64(ldr_count, 3);
+			CHECK_U64(signed_ldr_count, 2);
+			CHECK_U64(uxtb_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Unfused cases keep separate sxtb instructions. */
+	fixture_parse(&fx, unfused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			sxtb_count = 0;
+			signed_ldr_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == A64_SXTB)
+						sxtb_count++;
+					if (inst->opcode == A64_LDR && inst->operand_count == 3)
+						signed_ldr_count++;
+				}
+			}
+
+			CHECK_U64(sxtb_count, 4);
+			CHECK_U64(signed_ldr_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks every ir opcode covered: every operation has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
@@ -5043,6 +5239,139 @@ test_a64_every_ir_opcode_covered(void)
 
 		CHECK_I64(covered_operations[op], 1);
 	}
+}
+
+/* Checks wide-copy: narrow copy and trunc become full-width copies, and an int loop drops same-register moves after allocation. */
+static void
+test_a64_lower_wide_copy(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i64 v1, i32 v2) -> i8 {",
+		"b0:",
+		"  v3 = trunc.i32.i64 v1",
+		"  v4 = copy.i32 v3",
+		"  v5 = trunc.i8.i32 v4",
+		"  v6 = copy.i8 v5",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const loop_ir[] = {
+		"func $g global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = copy.i32 0",
+		"  v3 = copy.i32 0",
+		"  br b1",
+		"b1:",
+		"  v4 = icmp.slt.i32 v3, v1",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  v5 = add.i32 v2, v3",
+		"  v6 = copy.i32 v5",
+		"  v7 = add.i32 v3, 1",
+		"  v8 = copy.i32 v7",
+		"  v2 = copy.i32 v6",
+		"  v3 = copy.i32 v8",
+		"  br b1",
+		"b3:",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct cg_operand_info info;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned copy_count;
+	unsigned self_mov_count;
+	int status;
+
+	/* Without the pass, narrow moves keep 4-byte width. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		block = cg_block_at(&fx.func, 1);
+		inst = cg_inst_at(block, 0);
+		CHECK_U64(inst->opcode, A64_MOV);
+		CHECK_U64(inst->op[0].size, 4);
+		a64_operand_info(inst, &info);
+		CHECK_U64(info.is_copy, 0);
+	}
+
+	fixture_close(&fx);
+
+	/* With wide-copy, narrow copy and trunc emit 8-byte register moves that operand_info marks as copies. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			copy_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode != A64_MOV)
+					continue;
+
+				a64_operand_info(inst, &info);
+				if (info.is_copy) {
+					CHECK_U64(inst->op[0].size, 8);
+					CHECK_U64(inst->op[1].size, 8);
+					copy_count++;
+				}
+			}
+
+			CHECK_U64(copy_count, 4);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* An int loop compiled with wide-copy leaves no same-register mov after allocation. */
+	fixture_parse(&fx, loop_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_WIDE_COPY;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			cg_func_compute_cfg(&fx.func, &a64_cg_target_ops);
+			status = cg_allocate(&fx.func, &a64_cg_target_ops, 1, &fx.diag);
+			CHECK_I64(status, 0);
+			self_mov_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == A64_MOV &&
+					    inst->op[0].kind == CG_OPD_REG &&
+					    inst->op[1].kind == CG_OPD_REG &&
+					    inst->op[0].u.reg == inst->op[1].u.reg)
+						self_mov_count++;
+				}
+			}
+
+			CHECK_U64(self_mov_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
 }
 
 /*
@@ -5112,6 +5441,9 @@ main(void)
 	test_a64_lower_frameaddr();
 	test_a64_lower_retaddr();
 	test_a64_lower_mulh();
+	test_a64_lower_wide_copy();
+	test_a64_lower_drop_extend();
+	test_a64_lower_load_extend_fusion();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

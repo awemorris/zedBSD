@@ -21,12 +21,12 @@
 /*
  * Whether fesetround accepts the directed rounding modes.
  *
- * The library's own software floating-point code and its mathematical
- * functions follow the direction only once they have been taught to, so the
- * modes stay refused until a build turns this on.
+ * The library's software floating-point code and its mathematical functions
+ * follow the active rounding direction, so all four IEEE modes are enabled by
+ * default on hardware targets unless a build overrides this to 0.
  */
 #ifndef FENV_DIRECTED_ROUNDING
-#define FENV_DIRECTED_ROUNDING 0
+#define FENV_DIRECTED_ROUNDING 1
 #endif
 
 #ifdef __ZED_FENV_HARDWARE

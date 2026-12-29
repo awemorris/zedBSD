@@ -1680,7 +1680,8 @@ fullscreen_top(
 /*
  * Tells whether a frame draws only the fullscreen window on top
  * (kwl_glass_draw): with nothing shown over it or moving, it covers the
- * output with an opaque image, so what is under it is not seen.
+ * output with an opaque image, or with its image and the videos under it,
+ * so what is under it is not seen.
  */
 static int
 fullscreen_whole(
@@ -1690,9 +1691,11 @@ fullscreen_whole(
 	struct kwl_object *top;
 	const struct kwl_import *image;
 	struct shell_rect body;
+	struct kwl_overlay_box area;
 	unsigned panels;
 	float progress;
 	int still;
+	int covered;
 
 	/* The fullscreen window on top with nothing over it (fullscreen_top), App Home and Wiseview gone. */
 	top = fullscreen_top(server);
@@ -1707,12 +1710,12 @@ fullscreen_whole(
 	if (!still)
 		return 0;
 
-	/* Its image is opaque, with no sub-surfaces under it and no glass panels. */
+	/* It has an image and no glass panels. */
 	image = kwl_compose_surface_image(top);
-	if (image == NULL || image->draw != KWL_DRAW_OPAQUE)
+	if (image == NULL)
 		return 0;
 	panels = kwl_panels_count(top);
-	if (top->sub_children != NULL || panels > 0U)
+	if (panels > 0U)
 		return 0;
 
 	/* It covers the output. */
@@ -1722,8 +1725,20 @@ fullscreen_whole(
 	    body.y + body.height < (int32_t)server->height)
 		return 0;
 
-	/* Succeeded: only that window is drawn. */
-	return 1;
+	/* Without sub-surfaces its image must be opaque; with them, it and the videos under it must cover it. */
+	if (top->sub_children == NULL) {
+		if (image->draw != KWL_DRAW_OPAQUE)
+			return 0;
+		return 1;
+	}
+	area.x = body.x;
+	area.y = body.y;
+	area.width = (uint32_t)body.width;
+	area.height = (uint32_t)body.height;
+	covered = kwl_overlay_window_covered(server, top, &area);
+
+	/* Succeeded: whether only that window is drawn. */
+	return covered;
 }
 
 /*
@@ -11682,4 +11697,59 @@ kwl_glass_body_rect(
 	*y = body.y;
 	*width = (body.width > 0) ? (uint32_t)body.width : 0U;
 	*height = (body.height > 0) ? (uint32_t)body.height : 0U;
+}
+
+/*
+ * Adds to what a window covers how the glass look draws it: its glass
+ * panels, their blur of what is under them (the title bar's glass then
+ * covered too), its centring over the darkened scene, a see-through body and
+ * an animation or a pull that moves it.
+ */
+void
+kwl_glass_window_over(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	struct kwl_overlay_cover *cover)
+{
+	struct shell_rect body;
+	struct shell_rect panel;
+	uint32_t scale;
+	int32_t bottom;
+	unsigned panels;
+	unsigned blur;
+	int decorated;
+	int centred;
+
+	panels = kwl_panels_count(surface);
+	blur = kwl_panels_blur(surface);
+	centred = window_centred_over(server, surface);
+	if (panels > 0U)
+		cover->glass = 1U;
+	if (centred)
+		cover->centred = 1U;
+	if (server->window_opacity < 1.0f)
+		cover->translucent = 1U;
+	if (server->anim == surface || server->pull == surface)
+		cover->moving = 1U;
+	if (!blur)
+		return;
+
+	/* The blur reads as far around the glass as it carries, in the desktop's units. */
+	cover->blur = 1U;
+	scale = KWL_SCALE_ONE;
+	if (server->scale120 != 0U)
+		scale = server->scale120;
+	cover->reach = (kwl_backdrop_reach() * KWL_SCALE_ONE + scale - 1U) / scale;
+
+	/* A floating window's title bar is glass too. */
+	decorated = kwl_decoration_server(surface);
+	if (!decorated || surface->maximized || surface->fullscreen)
+		return;
+	body_rect(server, surface, &body);
+	floating_title(&body, &panel);
+	bottom = cover->box.y + (int32_t)cover->box.height;
+	if (panel.y >= cover->box.y)
+		return;
+	cover->box.y = panel.y;
+	cover->box.height = (uint32_t)(bottom - panel.y);
 }

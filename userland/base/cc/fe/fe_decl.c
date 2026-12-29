@@ -111,6 +111,7 @@ struct fe_derive {
 	struct fe_expr *length;		/* ARRAY; NULL for [] and [*]; typed once the length is not a syntax-only operand */
 	int is_vla;			/* ARRAY: the length is an expression that is not constant */
 	int is_star;			/* ARRAY: the size is * (C99 6.7.5.2) */
+	int from_system_header;		/* ARRAY: the '[' token came from a system header */
 	unsigned array_quals;		/* ARRAY: the type qualifiers written inside the brackets (C99 6.7.5.3p7) */
 	int array_static;		/* ARRAY: static written inside the brackets */
 	int has_star_parameter;		/* FUNCTION: a parameter wrote [*] in its declarator */
@@ -3897,6 +3898,7 @@ parse_suffixes(
 		/* An array suffix, with or without a length. */
 		if (token->punct == FE_P_LBRACKET) {
 			entry.kind = FE_DERIVE_ARRAY;
+			entry.from_system_header = token->from_system_header;
 			fe_advance(&ctx->lexer);
 
 			/* The later standards read the whole bracket, with their own forms. */
@@ -4746,11 +4748,18 @@ apply_derive(
 			return type;
 		}
 
-		/* The length of an array has to be greater than zero. */
-		if ((int64_t)value <= 0) {
+		/* The length of an array has to be greater than zero; zero is accepted as a GNU C extension. */
+		if ((int64_t)value < 0) {
 			zc_error(ctx->diag, &derive->loc, "the size of an array must be greater than zero");
 			type = fe_type_array(ctx, base, 1, 1);
 			return type;
+		}
+
+		if (value == 0 && ctx->extension_depth == 0 && derive->from_system_header == 0) {
+			if (ctx->options->pedantic_errors != 0)
+				zc_error(ctx->diag, &derive->loc, "ISO C forbids an array of size zero");
+			else if (ctx->options->pedantic != 0)
+				zc_warning(ctx->diag, &derive->loc, "ISO C forbids an array of size zero");
 		}
 
 		/* An element of variable length makes the array one too, whatever its own length (C99 6.7.5.2p4). */

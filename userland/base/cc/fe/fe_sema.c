@@ -2889,7 +2889,9 @@ sema_additive(
 	const struct fe_type *left_type;
 	const struct fe_type *right_type;
 	const struct fe_type *type;
+	uint64_t pointee_size;
 	int is_failed;
+	int is_vm;
 	int left_arithmetic;
 	int right_arithmetic;
 	int left_complex;
@@ -2962,6 +2964,16 @@ sema_additive(
 	if (is_minus != 0 && left_pointer != 0 && right_pointer != 0) {
 		compatible = pointers_compatible_ignoring_quals(left->type, right->type);
 		if (compatible != 0) {
+			is_vm = fe_type_is_variably_modified(left->type->base);
+			if (is_vm == 0) {
+				pointee_size = fe_type_size(ctx, left->type->base, &expr->loc);
+				if (pointee_size == 0) {
+					zc_error(ctx->diag, &expr->loc, "cannot subtract pointers to a type of size zero");
+					node = fe_sema_error(ctx, &expr->loc);
+					return node;
+				}
+			}
+
 			expr->type = ctx->ptrdiff_type;
 			expr->is_lvalue = 0;
 			return expr;

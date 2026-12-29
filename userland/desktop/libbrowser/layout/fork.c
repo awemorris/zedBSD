@@ -91,6 +91,7 @@ struct fork_group {
 	uint64_t memo_laid;
 	uint64_t hollows;
 	uint64_t reuse_grafts;
+	uint64_t cuts_bytes;
 	int touched_above;
 };
 
@@ -177,6 +178,10 @@ layout_par_close(
 		for (lane = 2U; lane < par->lane_count; lane++)
 			wb_arena_adopt(&par->lanes[1].arena, &par->lanes[lane].arena);
 		wb_arena_adopt(&tree->arena, &par->lanes[1].arena);
+
+		/* The records of words kept go with the boxes that hold them, to be released with the tree's. */
+		for (lane = 0; lane < par->lane_count; lane++)
+			layout_cuts_join(&tree->cuts, par->lanes[lane].cuts);
 		for (lane = 0; lane < par->lane_count; lane++)
 			free(par->lanes[lane].cache);
 		free(par->lanes);
@@ -608,6 +613,7 @@ fork_task(
 	/* The copy of the tree the items are laid out on. */
 	copy = *group->tree;
 	copy.arena = lane->arena;
+	copy.cuts = NULL;
 	copy.font_memo = NULL;
 	glyphs = NULL;
 	if (lane->cache != NULL) {
@@ -648,12 +654,16 @@ fork_task(
 	(void)css_compute_forbid(forbade);
 	lane->arena = copy.arena;
 
-	/* What the copy counted (the counts only grow). */
+	/* The records the copy made are the lane's (a lane runs one task at a time, so its list needs no lock). */
+	layout_cuts_join(&lane->cuts, copy.cuts);
+
+	/* What the copy counted (the counts only grow, but the bytes kept may also shrink, which wraps and adds back). */
 	(void)portable_atomic_add_fetch(&group->memo_live, (uint64_t)(copy.memo_live - group->tree->memo_live), PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_same, copy.memo_same - group->tree->memo_same, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_measured, copy.memo_measured - group->tree->memo_measured, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_stretch, copy.memo_stretch - group->tree->memo_stretch, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->memo_laid, copy.memo_laid - group->tree->memo_laid, PORTABLE_RELAXED);
+	(void)portable_atomic_add_fetch(&group->cuts_bytes, (uint64_t)(copy.cuts_bytes - group->tree->cuts_bytes), PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->hollows, copy.hollows - group->tree->hollows, PORTABLE_RELAXED);
 	(void)portable_atomic_add_fetch(&group->reuse_grafts, copy.reuse_grafts - group->tree->reuse_grafts, PORTABLE_RELAXED);
 	if (task.touched_above)
@@ -683,6 +693,7 @@ fork_join(
 	tree->memo_measured += portable_atomic_load(&group->memo_measured, PORTABLE_RELAXED);
 	tree->memo_stretch += portable_atomic_load(&group->memo_stretch, PORTABLE_RELAXED);
 	tree->memo_laid += portable_atomic_load(&group->memo_laid, PORTABLE_RELAXED);
+	tree->cuts_bytes += (size_t)portable_atomic_load(&group->cuts_bytes, PORTABLE_RELAXED);
 	tree->hollows += portable_atomic_load(&group->hollows, PORTABLE_RELAXED);
 	tree->reuse_grafts += portable_atomic_load(&group->reuse_grafts, PORTABLE_RELAXED);
 
@@ -844,6 +855,8 @@ fork_tree_check(
 	have.memo_measured = before->tree.memo_measured;
 	have.memo_stretch = before->tree.memo_stretch;
 	have.memo_laid = before->tree.memo_laid;
+	have.cuts = before->tree.cuts;
+	have.cuts_bytes = before->tree.cuts_bytes;
 	have.hollows = before->tree.hollows;
 	have.reuse_grafts = before->tree.reuse_grafts;
 	a = (const unsigned char *)&before->tree;

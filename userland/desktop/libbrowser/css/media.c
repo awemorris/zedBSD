@@ -65,6 +65,7 @@ enum media_feature {
 	MEDIA_FEATURE_DEVICE_HEIGHT,
 	MEDIA_FEATURE_DEVICE_ASPECT_RATIO,
 	MEDIA_FEATURE_SCRIPTING,
+	MEDIA_FEATURE_DISPLAY_MODE,
 	MEDIA_FEATURE_DISCRETE
 };
 
@@ -205,7 +206,7 @@ static const struct media_name media_names[] = {
     {"any-hover", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"pointer", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"any-pointer", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
-    {"display-mode", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
+    {"display-mode", MEDIA_FEATURE_DISPLAY_MODE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"scan", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"update", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
     {"color-gamut", MEDIA_FEATURE_DISCRETE, MEDIA_EQUAL, CSS_MEDIA_FEATURES_PAGE},
@@ -225,7 +226,6 @@ static const struct media_discrete media_discretes[] = {
     {"any-hover", "hover", {"none", NULL}},
     {"pointer", "fine", {"coarse", "none", NULL}},
     {"any-pointer", "fine", {"coarse", "none", NULL}},
-    {"display-mode", "browser", {"standalone", "minimal-ui", "fullscreen", "picture-in-picture", "window-controls-overlay", NULL}},
     {"scan", "progressive", {"interlace", NULL}},
     {"update", "fast", {"slow", "none", NULL}},
     {"color-gamut", "srgb", {"p3", "rec2020", NULL}},
@@ -234,6 +234,9 @@ static const struct media_discrete media_discretes[] = {
     {"overflow-inline", "scroll", {"none", NULL}},
     {"device-posture", "continuous", {"folded", NULL}},
     {NULL, NULL, {NULL}}};
+
+/* The display modes of installed applications, which the browser's window never is. */
+static const char *const media_other_modes[] = {"standalone", "minimal-ui", "picture-in-picture", "window-controls-overlay"};
 
 static int media_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, unsigned features, struct css_media_query *query);
 static int media_type_query(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t index, unsigned features, struct css_media_query *query);
@@ -1670,6 +1673,32 @@ media_ident_value(
 		return 0;
 	}
 
+	/* The window is browser (0) or fullscreen (1); the other display modes are never this browser's (2). */
+	if (feature == MEDIA_FEATURE_DISPLAY_MODE) {
+		same = css_ident_equal(token, "browser");
+		if (same) {
+			*value = 0;
+			return 0;
+		}
+
+		/* The window made fullscreen. */
+		same = css_ident_equal(token, "fullscreen");
+		if (same) {
+			*value = 1;
+			return 0;
+		}
+
+		/* The modes of installed applications. */
+		for (index = 0; index < sizeof(media_other_modes) / sizeof(media_other_modes[0]); index++) {
+			same = css_ident_equal(token, media_other_modes[index]);
+			if (same) {
+				*value = 2;
+				return 0;
+			}
+		}
+		return EINVAL;
+	}
+
 	/* enabled is 1, none 0, and initial-only holds nowhere. */
 	if (feature == MEDIA_FEATURE_SCRIPTING) {
 		same = css_ident_equal(token, "enabled");
@@ -2241,6 +2270,11 @@ media_test_holds(
 		if (env->dark)
 			actual = 1;
 		break;
+	case MEDIA_FEATURE_DISPLAY_MODE:
+		/* The program's window: 0 browser, 1 fullscreen. */
+		if (env->fullscreen)
+			actual = 1;
+		break;
 	case MEDIA_FEATURE_SCRIPTING:
 		/* The document's scripting: 1 enabled, 0 none. */
 		if (env->scripting)
@@ -2252,7 +2286,7 @@ media_test_holds(
 
 	/* Alone, the feature is true unless it is zero; either orientation and either scheme is something. */
 	if (test->form == MEDIA_FORM_BOOLEAN) {
-		if (feature == MEDIA_FEATURE_ORIENTATION || feature == MEDIA_FEATURE_COLOR_SCHEME)
+		if (feature == MEDIA_FEATURE_ORIENTATION || feature == MEDIA_FEATURE_COLOR_SCHEME || feature == MEDIA_FEATURE_DISPLAY_MODE)
 			return 1;
 		return actual != 0;
 	}

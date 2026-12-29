@@ -71,7 +71,7 @@ WANT
 failed=0
 for mode in single threads verify; do
 	if [ "$mode" = "threads" ]; then
-		BROWSER_LAYOUT_PARALLEL=4 timeout 60 "$browser" --run --threads "$work/test.html" > "$work/out-$mode" 2>&1 || { echo "$name: FAIL (run $mode)"; exit 1; }
+		BROWSER_LAYOUT_PARALLEL=on BROWSER_LAYOUT_THREADS=4 BROWSER_LAYOUT_GRAIN=0 timeout 60 "$browser" --run --threads "$work/test.html" > "$work/out-$mode" 2>&1 || { echo "$name: FAIL (run $mode)"; exit 1; }
 	elif [ "$mode" = "verify" ]; then
 		BROWSER_LAYOUT_MEMO_VERIFY=1 BROWSER_LAYOUT_PARALLEL=0 timeout 60 "$browser" --run "$work/test.html" > "$work/out-$mode" 2>&1 || { echo "$name: FAIL (run $mode)"; exit 1; }
 	else

@@ -48,9 +48,6 @@
 /* Flag to show whether the system button is enabled or not. */
 static bool is_sysbtn_enabled;
 
-/* Flag to show whether the system button is pointed or not. */
-static bool is_sysbtn_pointed;
-
 /* Flag to show whether the system button is clicked or not. */
 static bool is_sysbtn_clicked;
 
@@ -80,7 +77,6 @@ s3i_init_sysbtn(void)
 	s3_load_anime_from_file(conf_sysbtn_anime_out, NULL, NULL);
 
 	is_sysbtn_enabled = false;
-	is_sysbtn_pointed = false;
 	is_sysbtn_clicked = false;
 
 	last_mouse_pos_x = 0;
@@ -96,7 +92,6 @@ void
 s3i_cleanup_sysbtn(void)
 {
 	is_sysbtn_enabled = false;
-	is_sysbtn_pointed = false;
 	is_sysbtn_clicked = false;
 }
 

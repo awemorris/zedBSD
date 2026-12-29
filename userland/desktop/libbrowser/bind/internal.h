@@ -839,8 +839,6 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
-	/* Whether the last edit the user or a command made was in an editing host, whose edits have no history (bind_undo_host_edit). */
-	int host_edit_newest;
 	/* The live Range of the text an input method composes in an editing host of the window (NULL for none), which a paint underlines. */
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
@@ -859,6 +857,15 @@ struct bind_window {
 	unsigned fullscreen_told_count;
 	/* Whether fullscreen events wait for the next rendering update. */
 	int fullscreen_events;
+	/*
+	 * The elements made fullscreen (struct vm_cell *, traced), watched for their removal from the document by the
+	 * subscription (NULL until the first is made so); fullscreen_removed says one left and the hook has not heard.
+	 */
+	struct wb_vector fullscreen_elements;
+	struct dom_removal_subscription *fullscreen_removal;
+	int fullscreen_removed;
+	/* Whether the program's window is fullscreen (the display-mode media feature), for the page or by itself. */
+	int window_fullscreen;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */

@@ -521,6 +521,7 @@ bind_frame_install(
 		host.context = parent->host.context;
 		host.console = parent->host.console;
 		host.node_box = parent->host.node_box;
+		host.layout_waiting = parent->host.layout_waiting;
 		host.user_states_settle = parent->host.user_states_settle;
 		host.pseudo_box = parent->host.pseudo_box;
 		host.grid_tracks = parent->host.grid_tracks;
@@ -610,6 +611,7 @@ bind_frame_install(
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;
 		host.focus = parent->host.focus;
+		host.open_picker = parent->host.open_picker;
 		host.press_extends = parent->host.press_extends;
 
 		/* The text controls of a frame's document get their values back for an undo as the parent's do. */
@@ -717,6 +719,7 @@ bind_frame_install(
 		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
+		bind_window_set_window_fullscreen(made, parent->window_fullscreen);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);

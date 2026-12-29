@@ -318,6 +318,10 @@ struct shell_state {
 	int fullscreen_before;
 	uint64_t fullscreen_deadline;
 	int fullscreen_key;
+
+	/* The notice of how to leave the page's full screen (notice.c), and whether the last press was a finger's, which words it. */
+	struct shell_notice notice;
+	int touched;
 	struct shell_stats stats;
 	struct shell_tab_row row;
 	int switching;
@@ -2172,6 +2176,11 @@ shell_loop(
 
 			/* Its question's and counters' times, and whether input waits. */
 			shell_timeout_min(&timeout, shell_prompt_round(&state->prompt, state->tab->view, &state->render, shell_clock()));
+
+			/* How to leave the page's full screen, told as it begins, under the question's card when that shows. */
+			shell_timeout_min(&timeout, shell_notice_round(&state->notice, state->prompt.text_open ? &state->prompt.text : NULL,
+			    state->tab->view, &state->render, state->fullscreen_told == BROWSER_FULLSCREEN_PAGE && !state->fullscreen_leaving,
+			    state->prompt.shown, state->touched, state->width, state->window.scale, shell_clock()));
 			shell_timeout_min(&timeout, state->stats_due);
 			if (shell_window_pending(&state->window))
 				pending = 1;
@@ -3264,6 +3273,10 @@ shell_input(
 	modifiers = shell_key_modifiers(event->modifiers);
 	page = *event;
 	page.y -= (int)state->top;
+
+	/* A button or a key is not a finger's. */
+	if (event->type == SHELL_EVENT_BUTTON || event->type == SHELL_EVENT_KEY)
+		state->touched = 0;
 
 	/* Each kind of input to its call. */
 	error = 0;
@@ -4776,6 +4789,7 @@ shell_release(
 	state->window.render = NULL;
 	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
+	shell_notice_close(&state->notice);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
 	shell_render_video_release(&state->render);
@@ -5276,6 +5290,10 @@ shell_touch_round(
 	for (index = 0; index < state->window.touch_count; index++) {
 		/* The card's fingers are the card's: the page sees none of them. */
 		input = &state->window.touches[index];
+
+		/* A finger on the screen is the last input. */
+		if (input->type == SHELL_TOUCH_DOWN)
+			state->touched = 1;
 		taken = shell_prompt_touch(&state->prompt, state->tab->view, &state->render, input, shell_clock());
 		if (taken)
 			continue;

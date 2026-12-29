@@ -1,0 +1,4 @@
+# Playfield Engine, the game engine used by suika3 and playfield.
+name=Playfield Engine
+license=Zlib
+files=LICENSE

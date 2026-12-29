@@ -1,0 +1,4 @@
+# StratoHAL, the platform layer of the Playfield engine and suika3.
+name=StratoHAL
+license=Zlib
+files=LICENSE

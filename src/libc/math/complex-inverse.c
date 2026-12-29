@@ -34,7 +34,7 @@
 #include <complex.h>
 #include <math.h>
 
-#include "src/libc/math/math-fenv.h"
+#include "src/libc/math/math-internal.h"
 
 /*
  * The compiler may fuse a product and a sum into one instruction, which would
@@ -79,6 +79,10 @@
 #define LIBC_CINV_TINY_DENOMINATOR 3.0549363634996047e-151
 
 /* Forward declarations of the static helpers. */
+static LIBM_NOINLINE double complex libm_casinh_core(double complex z);
+static LIBM_NOINLINE double complex libm_cacos_core(double complex z);
+static LIBM_NOINLINE double complex libm_cacosh_core(double complex z);
+static LIBM_NOINLINE double complex libm_catanh_core(double complex z);
 static int libc_cinv_is_large(double x, double y);
 static int libc_cinv_is_small(double x, double y);
 
@@ -89,6 +93,128 @@ static int libc_cinv_is_small(double x, double y);
  */
 double complex
 casinh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_casinh_core, z);
+}
+
+/*
+ * Returns the inverse sine of a complex value.
+ *
+ * C17 G.6: casin(z) = -i casinh(iz), so the special values come from casinh.
+ */
+double complex
+casin(
+	double complex z)
+{
+	double complex result;
+	double complex rotated;
+	double complex hyperbolic;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Splits z into its parts. */
+	x = __real__ z;
+	y = __imag__ z;
+
+	/* Multiplies z by i: i(x + iy) = -y + ix. */
+	rotated = CMPLX(-y, x);
+
+	/* Takes the inverse hyperbolic sine of the rotated value. */
+	hyperbolic = casinh(rotated);
+
+	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
+	real_part = __imag__ hyperbolic;
+	imaginary_part = -(__real__ hyperbolic);
+	result = CMPLX(real_part, imaginary_part);
+
+	/* Succeeded: the inverse sine of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse tangent of a complex value.
+ *
+ * C17 G.6: catan(z) = -i catanh(iz), so the special values come from catanh.
+ */
+double complex
+catan(
+	double complex z)
+{
+	double complex result;
+	double complex rotated;
+	double complex hyperbolic;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Splits z into its parts. */
+	x = __real__ z;
+	y = __imag__ z;
+
+	/* Multiplies z by i: i(x + iy) = -y + ix. */
+	rotated = CMPLX(-y, x);
+
+	/* Takes the inverse hyperbolic tangent of the rotated value. */
+	hyperbolic = catanh(rotated);
+
+	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
+	real_part = __imag__ hyperbolic;
+	imaginary_part = -(__real__ hyperbolic);
+	result = CMPLX(real_part, imaginary_part);
+
+	/* Succeeded: the inverse tangent of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse cosine of a complex value.
+ *
+ * C17 G.6.1.1.  The rules run from the most special to the general case.
+ */
+double complex
+cacos(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_cacos_core, z);
+}
+
+/*
+ * Returns the inverse hyperbolic cosine of a complex value.
+ *
+ * C17 G.6.2.1.  The rules run from the most special to the general case.
+ */
+double complex
+cacosh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_cacosh_core, z);
+}
+
+/*
+ * Returns the inverse hyperbolic tangent of a complex value.
+ *
+ * C17 G.6.2.3.  The rules run from the most special to the general case.
+ */
+double complex
+catanh(
+	double complex z)
+{
+	/* Evaluates the core in round-to-nearest and restores the caller's mode. */
+	return __libm_guard_unary_complex(libm_catanh_core, z);
+}
+
+/*
+ * Computes casinh(z) in round-to-nearest.
+ */
+static LIBM_NOINLINE double complex
+libm_casinh_core(
 	double complex z)
 {
 	double complex result;
@@ -222,84 +348,10 @@ casinh(
 }
 
 /*
- * Returns the inverse sine of a complex value.
- *
- * C17 G.6: casin(z) = -i casinh(iz), so the special values come from casinh.
+ * Computes cacos(z) in round-to-nearest.
  */
-double complex
-casin(
-	double complex z)
-{
-	double complex result;
-	double complex rotated;
-	double complex hyperbolic;
-	double x;
-	double y;
-	double real_part;
-	double imaginary_part;
-
-	/* Splits z into its parts. */
-	x = __real__ z;
-	y = __imag__ z;
-
-	/* Multiplies z by i: i(x + iy) = -y + ix. */
-	rotated = CMPLX(-y, x);
-
-	/* Takes the inverse hyperbolic sine of the rotated value. */
-	hyperbolic = casinh(rotated);
-
-	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
-	real_part = __imag__ hyperbolic;
-	imaginary_part = -(__real__ hyperbolic);
-	result = CMPLX(real_part, imaginary_part);
-
-	/* Succeeded: the inverse sine of z. */
-	return result;
-}
-
-/*
- * Returns the inverse tangent of a complex value.
- *
- * C17 G.6: catan(z) = -i catanh(iz), so the special values come from catanh.
- */
-double complex
-catan(
-	double complex z)
-{
-	double complex result;
-	double complex rotated;
-	double complex hyperbolic;
-	double x;
-	double y;
-	double real_part;
-	double imaginary_part;
-
-	/* Splits z into its parts. */
-	x = __real__ z;
-	y = __imag__ z;
-
-	/* Multiplies z by i: i(x + iy) = -y + ix. */
-	rotated = CMPLX(-y, x);
-
-	/* Takes the inverse hyperbolic tangent of the rotated value. */
-	hyperbolic = catanh(rotated);
-
-	/* Multiplies the result by -i: -i(a + ib) = b - ia. */
-	real_part = __imag__ hyperbolic;
-	imaginary_part = -(__real__ hyperbolic);
-	result = CMPLX(real_part, imaginary_part);
-
-	/* Succeeded: the inverse tangent of z. */
-	return result;
-}
-
-/*
- * Returns the inverse cosine of a complex value.
- *
- * C17 G.6.1.1.  The rules run from the most special to the general case.
- */
-double complex
-cacos(
+static LIBM_NOINLINE double complex
+libm_cacos_core(
 	double complex z)
 {
 	double complex result;
@@ -455,12 +507,10 @@ cacos(
 }
 
 /*
- * Returns the inverse hyperbolic cosine of a complex value.
- *
- * C17 G.6.2.1.  The rules run from the most special to the general case.
+ * Computes cacosh(z) in round-to-nearest.
  */
-double complex
-cacosh(
+static LIBM_NOINLINE double complex
+libm_cacosh_core(
 	double complex z)
 {
 	double complex result;
@@ -622,12 +672,10 @@ cacosh(
 }
 
 /*
- * Returns the inverse hyperbolic tangent of a complex value.
- *
- * C17 G.6.2.3.  The rules run from the most special to the general case.
+ * Computes catanh(z) in round-to-nearest.
  */
-double complex
-catanh(
+static LIBM_NOINLINE double complex
+libm_catanh_core(
 	double complex z)
 {
 	double complex result;

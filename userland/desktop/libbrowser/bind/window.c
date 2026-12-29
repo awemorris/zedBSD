@@ -488,6 +488,7 @@ bind_window_create(
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
+	wb_vector_init(&made->fullscreen_elements, sizeof(struct vm_cell *));
 	wb_vector_init(&made->layout_serving, sizeof(struct vm_cell *));
 	wb_vector_init(&made->scroll_pending, sizeof(struct bind_scroll_pending));
 
@@ -1355,6 +1356,25 @@ bind_window_set_color_scheme(
 	window->dark = 0;
 	if (dark)
 		window->dark = 1;
+}
+
+/*
+ * Tells the window whether the program's window is fullscreen (fullscreen
+ * nonzero), which its display-mode media queries and matchMedia see.
+ */
+void
+bind_window_set_window_fullscreen(
+	struct bind_window *window,
+	int fullscreen)
+{
+	/* The media query lists are asked again when it changes. */
+	if ((fullscreen != 0) != (window->window_fullscreen != 0))
+		window->media_changed = 1;
+
+	/* As 0 or 1. */
+	window->window_fullscreen = 0;
+	if (fullscreen)
+		window->window_fullscreen = 1;
 }
 
 /*
@@ -4959,6 +4979,8 @@ window_release(
 	for (index = 0; index < window->registered_sheets.count; index++)
 		css_sheet_destroy(*(struct css_sheet **)wb_vector_at(&window->registered_sheets, index));
 	wb_vector_release(&window->registered_sheets);
+	dom_removal_unsubscribe(window->fullscreen_removal);
+	wb_vector_release(&window->fullscreen_elements);
 	if (window->realm->host == window)
 		window->realm->host = NULL;
 	window->realm->host_trace = NULL;
@@ -4998,6 +5020,7 @@ window_trace(
 	void *context)
 {
 	struct bind_window *window;
+	size_t held;
 	int index;
 
 	/* The owned Document remains available even if global.document was removed. */
@@ -5053,6 +5076,8 @@ window_trace(
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
+	for (held = 0; held < window->fullscreen_elements.count; held++)
+		vm_heap_visit(heap, (struct vm_cell **)wb_vector_at(&window->fullscreen_elements, held));
 	vm_heap_visit(heap, &window->clipboard_hook);
 	vm_heap_visit(heap, &window->selection_range);
 	vm_heap_visit(heap, &window->editing_hook);

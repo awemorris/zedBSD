@@ -477,6 +477,25 @@ __libm_guard_leave(
 	return result;
 }
 
+/*
+ * Restores the caller's environment and merges raised exception flags without
+ * adjusting the returned values.
+ */
+void
+__libm_guard_leave_env(
+	struct libm_guard *guard)
+{
+	int raised;
+
+	/* Captures exceptions raised by the core and restores the saved state. */
+	raised = fetestexcept(FE_ALL_EXCEPT);
+	(void)fesetenv(&guard->env);
+
+	/* Merges the exceptions raised by the core into the caller's flags. */
+	if (raised != 0)
+		(void)feraiseexcept(raised);
+}
+
 /* Returns the overflow result for a rounding mode and sign. */
 static double
 libm_overflow_value(

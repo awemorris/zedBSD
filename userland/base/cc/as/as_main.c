@@ -38,6 +38,7 @@ struct as_options {
 	const char *output;
 	const struct zc_target *target;
 	struct zc_vec inputs;		/* const char * */
+	struct zc_vec include_dirs;	/* const char * */
 	struct as_switches switches;
 };
 
@@ -79,6 +80,7 @@ as_main(
 	status = as_parse_arguments(expanded.count, expanded.values, &options, &diag);
 	if (status != 0) {
 		as_usage(stderr);
+		zc_vec_free(&options.include_dirs);
 		zc_vec_free(&options.inputs);
 		zc_args_free(&expanded);
 		return 2;
@@ -87,6 +89,7 @@ as_main(
 	/* --version prints and stops: no input is read and no object is written. */
 	if (options.switches.identity != 0) {
 		zc_print_identity(stdout, zc_path_basename(expanded.values[0]), options.target);
+		zc_vec_free(&options.include_dirs);
 		zc_vec_free(&options.inputs);
 		zc_args_free(&expanded);
 		return 0;
@@ -101,6 +104,7 @@ as_main(
 	status = as_read_inputs(&options, &text, &diag);
 	if (status != 0) {
 		zc_buf_free(&text);
+		zc_vec_free(&options.include_dirs);
 		zc_vec_free(&options.inputs);
 		zc_args_free(&expanded);
 		return 1;
@@ -111,7 +115,14 @@ as_main(
 
 	/* Assembles the text into an object for the target. */
 	zc_obj_init(&obj, options.target);
-	status = as_assemble(source_name, (const char *)text.data, text.length, options.target, &obj, &diag);
+	status = as_assemble_with_paths(source_name,
+					(const char *)text.data,
+					text.length,
+					options.target,
+					(const char *const *)options.include_dirs.items,
+					options.include_dirs.count,
+					&obj,
+					&diag);
 
 	/* Writes the object unless an error was diagnosed; a failed run leaves no output behind. */
 	exit_status = 0;
@@ -126,6 +137,7 @@ as_main(
 	/* Releases what the run held. */
 	zc_obj_free(&obj);
 	zc_buf_free(&text);
+	zc_vec_free(&options.include_dirs);
 	zc_vec_free(&options.inputs);
 	zc_args_free(&expanded);
 
@@ -176,6 +188,7 @@ as_parse_arguments(
 	options->output = AS_DEFAULT_OUTPUT;
 	options->target = zc_target_default();
 	zc_vec_init(&options->inputs, sizeof(const char *));
+	zc_vec_init(&options->include_dirs, sizeof(const char *));
 	memset(&options->switches, 0, sizeof(options->switches));
 	failed = 0;
 
@@ -199,6 +212,22 @@ as_parse_arguments(
 				options->output = argv[index];
 			} else {
 				zc_error(diag, NULL, "option -o needs an argument");
+				failed = 1;
+			}
+			continue;
+		}
+
+		/* An include directory follows -I in the same word or in the next word. */
+		if (word[1] == 'I') {
+			if (word[2] != '\0') {
+				input = zc_vec_push(&options->include_dirs);
+				*input = word + 2;
+			} else if (index + 1 < argc) {
+				index++;
+				input = zc_vec_push(&options->include_dirs);
+				*input = argv[index];
+			} else {
+				zc_error(diag, NULL, "option -I needs an argument");
 				failed = 1;
 			}
 			continue;
@@ -395,6 +424,6 @@ as_usage(
 	FILE *stream)
 {
 	/* Writes the synopsis. */
-	fputs("usage: as [-o output] [--target=name] [-W | --no-warn] [--warn] [--fatal-warnings]\n", stream);
-	fputs("          [--noexecstack] [-g] [--64] [-v] [--version] [file ...]\n", stream);
+	fputs("usage: as [-o output] [-I dir]... [--target=name] [-W | --no-warn] [--warn] [--fatal-warnings]\n", stream);
+	fputs("          [--noexecstack] [-g] [--32 | --64] [-v] [--version] [file ...]\n", stream);
 }

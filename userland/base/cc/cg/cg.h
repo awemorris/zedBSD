@@ -591,4 +591,26 @@ const struct cg_target_ops *cg_target_ops_for_module(const struct ir_module *mod
  */
 int cg_compile(const struct ir_module *module, int optimize, struct zc_buf *out, struct zc_diag *diag);
 
+/* Value bit-width analysis (cg_width.c) */
+/*
+ * Target-dependent bit counts left in a 64-bit register by loads and narrow
+ * operations: load_bits_* give the count after a load of each narrow integer
+ * type, narrow_bits gives the count after a 32-bit operation, and subword_bits
+ * gives the count after an 8-bit or 16-bit operation.
+ */
+struct cg_width_rules {
+	unsigned load_bits_8;	/* bits left by a load of I8: 8 when the load clears the rest, 64 when it does not */
+	unsigned load_bits_16;
+	unsigned load_bits_32;
+	unsigned narrow_bits;	/* bits left by an operation of I32: 32 when it clears the upper half */
+	unsigned subword_bits;	/* bits left by an operation of I8 or I16: 32 when it clears the upper half, 64 when it does not */
+};
+
+/*
+ * Computes for each virtual register of func (1 .. func->vreg_count) an upper
+ * bound (1..64) on the number of low bits that may be nonzero in the whole
+ * 64-bit machine register; free() by the caller.
+ */
+unsigned char *cg_width_compute(const struct ir_func *func, const struct cg_width_rules *rules);
+
 #endif

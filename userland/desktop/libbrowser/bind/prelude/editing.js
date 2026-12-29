@@ -32,6 +32,8 @@
                  ['left', 'word'], ['right', 'word'], ['backward', 'documentboundary'], ['forward', 'documentboundary'],
                  ['backward', 'paragraph'], ['forward', 'paragraph'], ['backward', 'page'], ['forward', 'page']];
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6, RANGE_START = 7, NOTE = 8, HISTORY = 9, RESTORE = 10;
+    // What the history calls a composition and an input method's deletion (BIND_EDIT_COMPOSE and _AROUND).
+    var EDIT_COMPOSE = 10, EDIT_AROUND = 11;
     // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
     // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
     var TABLE = 1, UNIT = 2;
@@ -95,25 +97,44 @@
     // What getComposedRanges() (selection.js) makes its ranges with.
     EDITING.staticRange = staticRange;
 
-    // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
-    // given to put is first taken out through pull.
+    // The only three functions of an edit that change the DOM, so that the history records the changes here (UNDO.record).  A
+    // node with a parent given to put is first taken out through pull.
     // Puts a node into a parent before a child of it (at its end for null); false when the page's own code kept the node where it was.
     function put(parent, node, before) {
+      var kids = null, c, i;
       if (PARENT(node)) pull(node);
       if (PARENT(node)) return false;
       if (before && PARENT(before) !== parent) before = null;
+      // A fragment leaves its children in the parent, each of which the history keeps.
+      if (UNDO.record !== null && KIND(node) === 11) {
+        kids = { __proto__: null, length: 0 };
+        for (c = FIRST(node); c; c = NEXT(c)) kids[kids.length++] = c;
+      }
       INSERT_BEFORE(parent, node, before);
+      if (UNDO.record !== null) {
+        if (kids === null) UNDO.record.put(node, parent);
+        else for (i = 0; i < kids.length; i++) UNDO.record.put(kids[i], parent);
+      }
       return true;
     }
     // Takes a node out of its parent.
     function pull(node) {
-      var parent = PARENT(node);
-      if (parent) REMOVE_CHILD(parent, node);
+      var parent = PARENT(node), next, prev;
+      if (!parent) return;
+      if (UNDO.record !== null) {
+        next = NEXT(node);
+        prev = PREVIOUS(node);
+      }
+      REMOVE_CHILD(parent, node);
+      if (UNDO.record !== null && PARENT(node) !== parent) UNDO.record.pulled(node, parent, next, prev);
     }
     // Writes a string in place of the count of characters of a text from an offset.
     function write(text, offset, count, string) {
+      var removed = null;
+      if (UNDO.record !== null) removed = count === 0 ? '' : STRING_SLICE(DATA(text), offset, offset + count);
       if (count === 0) INSERT_DATA(text, offset, string);
       else REPLACE_DATA(text, offset, count, string);
+      if (UNDO.record !== null && removed !== null) UNDO.record.wrote(text, offset, removed, string);
     }
 
     function isText(node) { var k = KIND(node); return k === 3 || k === 4; }
@@ -1110,6 +1131,28 @@
       SELECTION.move(g.document, extend ? 'extend' : 'move', MOVES[kind][0], MOVES[kind][1]);
       return true;
     }
+    // Makes an edit, a composition or an input method's deletion, the history recording its changes of the DOM.
+    function record(what, host, kind, data, extra) {
+      var frame = UNDO.begin(host);
+      try {
+        if (what === APPLY) return apply(host, kind, data);
+        if (what === COMPOSE) return compose(host, data, kind, extra);
+        return removeAround(host, kind, data, extra);
+      } finally {
+        if (what === APPLY) UNDO.end(frame, kind, data, false);
+        else if (what === COMPOSE) UNDO.end(frame, EDIT_COMPOSE, data, extra === undefined || data === '');
+        else UNDO.end(frame, EDIT_AROUND, '', extra);
+      }
+    }
+    // Makes a move of the selection for a key; one that moved closes the history's open entry.
+    function moved(host, kind, extend) {
+      var from = SELECTION.ends(g.document), to, result;
+      UNDO.hold(1);
+      try { result = move(host, kind, extend); } finally { UNDO.hold(-1); }
+      to = SELECTION.ends(g.document);
+      if (from && to && !SELECTION.same(from, to)) UNDO.moved();
+      return result;
+    }
     // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around),
     // and the start node of a range it gave (_range_start).  The undo of the window's edits (editing-undo.js) is asked here too:
     // a note of an edit, whose host is the control, data the offset and extra the units removed (bind_undo_note), the next
@@ -1122,16 +1165,20 @@
       if (what === RANGE_START) { t = WEAK_MAP_GET(ENDS, data); return t ? t[0] : null; }
       // What is asked only outside a composition lets go of one the page ended, which is still kept here.
       if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
-      if (what === APPLY) return apply(host, kind, data);
-      if (what === MOVE) return move(host, kind, data);
-      if (what === COMPOSE) return compose(host, data, kind, extra);
-      if (what === AROUND) return removeAround(host, kind, data, extra);
-      if (what === AROUND_TARGET) {
-        a = around(host, kind, data, extra);
-        return a && reached(a, extra) ? staticRange([a.from[0], a.from[1], a.to[0], a.to[1]]) : null;
+      if (what === APPLY || what === COMPOSE || what === AROUND) return record(what, host, kind, data, extra);
+      if (what === MOVE) return moved(host, kind, data);
+      // A target may put the caret where the edit goes, which is the edit's own move.
+      UNDO.hold(1);
+      try {
+        if (what === AROUND_TARGET) {
+          a = around(host, kind, data, extra);
+          return a && reached(a, extra) ? staticRange([a.from[0], a.from[1], a.to[0], a.to[1]]) : null;
+        }
+        t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
+        return t ? staticRange(t) : null;
+      } finally {
+        UNDO.hold(-1);
       }
-      t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
-      return t ? staticRange(t) : null;
     });
     // What the part that splits and joins blocks uses of this one.
     EDITING.isText = isText; EDITING.isElement = isElement; EDITING.isBlock = isBlock; EDITING.isUnit = isUnit;
@@ -1140,6 +1187,7 @@
     EDITING.adjacent = adjacent; EDITING.nothing = nothing; EDITING.canonical = canonical; EDITING.squeeze = squeeze;
     EDITING.rebalance = rebalance; EDITING.holdLine = holdLine; EDITING.prune = prune; EDITING.clearEnd = clearEnd;
     EDITING.held = held; EDITING.textAt = textAt; EDITING.put = put; EDITING.pull = pull; EDITING.write = write;
+    EDITING.editableAt = editableAt;
     EDITING.KEPT = KEPT; EDITING.CELLS = CELLS;
     EDITING.PARENT = PARENT; EDITING.FIRST = FIRST; EDITING.LAST = LAST; EDITING.NEXT = NEXT; EDITING.PREVIOUS = PREVIOUS;
     EDITING.DATA = DATA; EDITING.NAME = NAME; EDITING.OWNER = OWNER; EDITING.CREATE_ELEMENT = CREATE_ELEMENT;

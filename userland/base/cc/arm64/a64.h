@@ -438,6 +438,8 @@ struct a64_isel {
 	cg_reg *vreg_map;		/* IR vreg -> cg virtual register (GPR or FPR), or CG_REG_NONE for F128 */
 	int32_t *f128_slot;		/* IR vreg -> cg slot of a long double value, or -1 */
 	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	unsigned *def_count;		/* IR vreg -> number of definitions in the function */
+	unsigned char *vreg_widths;	/* IR vreg -> upper bound on nonzero low bits (1..64), or NULL */
 	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
 	uint32_t current;		/* MIR block being appended to */
 	struct a64_call_layout params;	/* layout of the function's own parameters */

@@ -1957,6 +1957,8 @@ test_rv_lower_global_local_vs_got(void)
 		"declare object $ext",
 		"object $prot size 8 align 8 global protected zero",
 		"declare object $undef_hidden hidden",
+		"declare object $undef_prot protected",
+		"declare object $undef_weak_hidden weak hidden",
 		"func $f global () -> i64 {",
 		"b0:",
 		"  v1 = globaladdr $local_data+4",
@@ -1968,6 +1970,8 @@ test_rv_lower_global_local_vs_got(void)
 		"  v7 = globaladdr $prot",
 		"  v8 = globaladdr $undef_hidden",
 		"  v9 = globaladdr $ext+4096",
+		"  v10 = globaladdr $undef_prot",
+		"  v11 = globaladdr $undef_weak_hidden",
 		"  ret v1",
 		"}",
 		NULL
@@ -1978,17 +1982,19 @@ test_rv_lower_global_local_vs_got(void)
 		"1: LA v1, $ext got",
 		"1: ADDI v1, v1, $8",
 		"1: LA v2, $hid pcrel",
-		"1: LA v9, $local_data pcrel",
-		"1: LW v3, [v9+0].4",
-		"1: LA v10, $ext got",
-		"1: LW v4, [v10+0].4",
+		"1: LA v11, $local_data pcrel",
+		"1: LW v3, [v11+0].4",
+		"1: LA v12, $ext got",
+		"1: LW v4, [v12+0].4",
 		"1: LA v5, $ext got",
 		"1: ADDI v5, v5, $16",
 		"1: LA v6, $prot pcrel",
-		"1: LA v7, $undef_hidden got",
+		"1: LA v7, $undef_hidden pcrel",
 		"1: LA v8, $ext got",
-		"1: LI v11, $4096",
-		"1: ADD v8, v8, v11",
+		"1: LI v13, $4096",
+		"1: ADD v8, v8, v13",
+		"1: LA v9, $undef_prot got",
+		"1: LA v10, $undef_weak_hidden got",
 		"1: MV %a0, v0",
 		"1: RET mask=1",
 		NULL
@@ -5454,6 +5460,149 @@ test_rv_lower_allocates_with_target_tables(void)
 	check_allocates("variadic", variadic_ir, "g");
 }
 
+/* Checks load+extend fusion on riscv64: lbu/lhu/lwu/lb/lh/lw, volatile, and non-fusion including unaligned loads. */
+static void
+test_rv_lower_load_extend_fusion(void)
+{
+	static const char *const fused_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = zext.i32.i8 v2",
+		"  v4 = load.i16 [v1] align 2 !volatile",
+		"  v5 = zext.i64.i16 v4",
+		"  v6 = load.i32 [v1] align 4",
+		"  v7 = zext.i64.i32 v6",
+		"  v8 = load.i8 [v1] align 1",
+		"  v9 = sext.i64.i8 v8",
+		"  v10 = sext.i64.i32 v3",
+		"  v11 = add.i64 v5, v7",
+		"  v12 = add.i64 v11, v9",
+		"  v13 = add.i64 v12, v10",
+		"  ret v13",
+		"}",
+		NULL
+	};
+	static const char *const unfused_ir[] = {
+		"func $g global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  store.i8 [v1], 1 align 1",
+		"  v3 = zext.i64.i8 v2",
+		"  v4 = load.i8 [v1] align 1",
+		"  v5 = zext.i64.i8 v4",
+		"  v6 = sext.i64.i8 v4",
+		"  v7 = load.i8 [v1] align 1",
+		"  v7 = copy.i8 3",
+		"  v8 = zext.i64.i8 v7",
+		"  v9 = load.i16 [v1] align 1",
+		"  v10 = zext.i64.i16 v9",
+		"  v11 = load.i8 [v1] align 1",
+		"  br b1",
+		"b1:",
+		"  v12 = zext.i64.i8 v11",
+		"  v13 = add.i64 v3, v5",
+		"  v14 = add.i64 v13, v8",
+		"  v15 = add.i64 v14, v10",
+		"  v16 = add.i64 v15, v12",
+		"  ret v16",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned lbu_count;
+	unsigned lhu_count;
+	unsigned lwu_count;
+	unsigned lb_count;
+	unsigned andi_255_count;
+	int status;
+
+	/* Fused cases produce lbu, lhu, lwu, lb without andi 255. */
+	fixture_parse(&fx, fused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = rv_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			lbu_count = 0;
+			lhu_count = 0;
+			lwu_count = 0;
+			lb_count = 0;
+			andi_255_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == RV_LBU)
+					lbu_count++;
+				else if (inst->opcode == RV_LHU)
+					lhu_count++;
+				else if (inst->opcode == RV_LWU)
+					lwu_count++;
+				else if (inst->opcode == RV_LB)
+					lb_count++;
+				else if (inst->opcode == RV_ANDI && inst->op[2].u.imm == 255)
+					andi_255_count++;
+			}
+
+			CHECK_U64(lbu_count, 1);
+			CHECK_U64(lhu_count, 1);
+			CHECK_U64(lwu_count, 1);
+			CHECK_U64(lb_count, 1);
+			CHECK_U64(andi_255_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Unfused cases (store between, 2 uses, 2 defs, align < size, different block) keep separate extensions. */
+	fixture_parse(&fx, unfused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = rv_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			lbu_count = 0;
+			lhu_count = 0;
+			andi_255_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == RV_LBU)
+						lbu_count++;
+					else if (inst->opcode == RV_LHU)
+						lhu_count++;
+					else if (inst->opcode == RV_ANDI && inst->op[2].u.imm == 255)
+						andi_255_count++;
+				}
+			}
+
+			/* Unaligned i16 uses two lbu; the four unfused zext.i8 emit four andi 255; no lhu. */
+			CHECK_U64(lbu_count, 2);
+			CHECK_U64(lhu_count, 0);
+			CHECK_U64(andi_255_count, 4);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5503,6 +5652,7 @@ main(void)
 	test_rv_lower_asm();
 	test_rv_lower_asm_register_variable();
 	test_rv_lower_asm_no_register();
+	test_rv_lower_load_extend_fusion();
 	test_rv_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

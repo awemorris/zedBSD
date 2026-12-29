@@ -299,10 +299,7 @@ static void renumber_blocks(struct ir_func *func, const uint32_t *new_index);
 static unsigned simplify_branches(struct ir_func *func);
 static unsigned thread_empty_blocks(struct ir_func *func);
 static unsigned merge_straight_blocks(struct ir_func *func);
-static unsigned mark_slot_addresses(const struct ir_func *func, uint32_t slot, unsigned char *mark);
-static int slot_promotable(const struct ir_func *func, uint32_t slot, enum ir_type *type);
-static void find_slot_uses(const struct ir_func *func, struct slot_use *uses);
-static void promote_slot(struct ir_func *func, uint32_t slot, enum ir_type type);
+static void find_slot_uses(const struct ir_func *func, struct slot_use *uses, uint32_t *owner_out);
 static int operand_constant(const struct ir_operand *operand, enum ir_type type, const uint64_t *known, const unsigned char *is_known, uint64_t *value);
 static int int_binary_value(enum ir_op op, enum ir_type type, uint64_t left, uint64_t right, uint64_t *value);
 static int int_compare_value(enum ir_cond cond, enum ir_type type, uint64_t left, uint64_t right);
@@ -384,7 +381,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes both -O2 and -Os run. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_PLACE | IR_PASS_SCHEDULE;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SCHEDULE;
 
 	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
 	if (size == 0)
@@ -668,26 +665,141 @@ unsigned
 ir_opt_promote(
 	struct ir_func *func)
 {
-	enum ir_type type;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_inst *items;
+	struct ir_inst init;
+	struct ir_operand value;
+	struct zc_loc loc;
+	const struct ir_slot *slot_info;
+	struct slot_use *uses;
+	uint32_t *owner;
+	ir_vreg *promoted_vreg;
+	ir_vreg reg;
 	uint32_t slot_count;
 	uint32_t slot_number;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	uint32_t slot_owner;
+	uint32_t write_index;
+	size_t orig_count;
 	unsigned promoted;
-	int promotable;
+	unsigned index;
 
-	promoted = 0;
 	slot_count = (uint32_t)func->slots.count;
+	if (slot_count == 0)
+		return 0;
 
-	/* Promotes each slot that qualifies, in slot order. */
+	/* Collects every slot's address uses and access type in one scan of the function. */
+	uses = zc_xcalloc((size_t)slot_count + 1, sizeof(*uses));
+	owner = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(*owner));
+	find_slot_uses(func, uses, owner);
+
+	/* Assigns one new register per promotable slot, in slot order. */
+	promoted = 0;
+	promoted_vreg = zc_xcalloc((size_t)slot_count + 1, sizeof(*promoted_vreg));
 	for (slot_number = 0;
 	     slot_number < slot_count;
 	     slot_number++) {
-		promotable = slot_promotable(func, slot_number, &type);
-		if (!promotable)
+		slot_info = ir_slot_at(func, slot_number);
+		if (slot_info->address_taken)
 			continue;
 
-		promote_slot(func, slot_number, type);
+		if (!uses[slot_number].addressed || uses[slot_number].rejected || uses[slot_number].type == IR_VOID)
+			continue;
+
+		promoted_vreg[slot_number] = ir_vreg_new(func, uses[slot_number].type);
 		promoted++;
 	}
+
+	/* Leaves the function untouched when no slot qualifies. */
+	if (promoted == 0) {
+		free(promoted_vreg);
+		free(owner);
+		free(uses);
+		return 0;
+	}
+
+	/* Rewrites every load and store of a promoted slot into a copy in one scan. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op != IR_LOAD && inst->op != IR_STORE)
+				continue;
+
+			if (inst->a[0].kind != IR_OPD_VREG)
+				continue;
+
+			slot_owner = owner[inst->a[0].u.vreg];
+			if (slot_owner == 0 || slot_owner == SLOT_OWNER_SHARED)
+				continue;
+
+			reg = promoted_vreg[slot_owner - 1];
+			if (reg == 0)
+				continue;
+
+			if (inst->op == IR_LOAD) {
+				/* The loaded value is the register's value. */
+				value = ir_opd_vreg(reg);
+				rewrite_as_copy(inst, &value);
+				continue;
+			}
+
+			/* The stored value becomes the register's value. */
+			value = inst->a[1];
+			rewrite_as_copy(inst, &value);
+			inst->result = reg;
+		}
+	}
+
+	/* Prepends a zero initializer for each promoted register at the entry in reverse slot order, matching per-slot prepend. */
+	block = ir_block_at(func, 0);
+	memset(&loc, 0, sizeof(loc));
+	orig_count = block->insts.count;
+	if (orig_count != 0) {
+		inst = ir_inst_at(block, 0);
+		loc = inst->loc;
+	}
+
+	/* Extends the entry block once and shifts the original instructions down. */
+	for (index = 0;
+	     index < promoted;
+	     index++)
+		zc_vec_push(&block->insts);
+
+	items = block->insts.items;
+	if (orig_count != 0)
+		memmove(&items[promoted], &items[0], orig_count * sizeof(struct ir_inst));
+
+	/* Writes the constants in reverse slot order so the last promoted slot comes first. */
+	write_index = promoted;
+	for (slot_number = 0;
+	     slot_number < slot_count;
+	     slot_number++) {
+		if (promoted_vreg[slot_number] == 0)
+			continue;
+
+		write_index--;
+		memset(&init, 0, sizeof(init));
+		init.op = IR_CONST;
+		init.type = uses[slot_number].type;
+		init.result = promoted_vreg[slot_number];
+		init.loc = loc;
+		items[write_index] = init;
+	}
+
+	free(promoted_vreg);
+	free(owner);
+	free(uses);
 
 	/* Reports how many slots became registers. */
 	return promoted;
@@ -1372,7 +1484,7 @@ ir_opt_release_slots(
 	released = 0;
 	slot_count = (uint32_t)func->slots.count;
 	uses = zc_xcalloc((size_t)slot_count + 1, sizeof(*uses));
-	find_slot_uses(func, uses);
+	find_slot_uses(func, uses, NULL);
 
 	/* Each marked slot that is loaded or stored, and only so, loses its mark. */
 	for (slot_number = 0;
@@ -2764,57 +2876,19 @@ merge_straight_blocks(
 }
 
 /*
- * Marks the registers that hold the address of a slot (the results of its slotaddr instructions); returns how many there are.
- */
-static unsigned
-mark_slot_addresses(
-	const struct ir_func *func,
-	uint32_t slot,
-	unsigned char *mark)
-{
-	const struct ir_block *block;
-	const struct ir_inst *inst;
-	uint32_t block_count;
-	uint32_t block_number;
-	uint32_t inst_count;
-	uint32_t inst_number;
-	unsigned found;
-
-	found = 0;
-
-	/* Looks at every instruction for the address of this slot. */
-	block_count = ir_block_count(func);
-	for (block_number = 0;
-	     block_number < block_count;
-	     block_number++) {
-		block = ir_block_at(func, block_number);
-		inst_count = ir_inst_count(block);
-		for (inst_number = 0;
-		     inst_number < inst_count;
-		     inst_number++) {
-			inst = ir_inst_at(block, inst_number);
-			if (inst->op != IR_SLOTADDR || inst->slot != slot || inst->result == 0)
-				continue;
-
-			mark[inst->result] = 1;
-			found++;
-		}
-	}
-
-	/* How many addresses of the slot were taken. */
-	return found;
-}
-
-/*
- * Looks over a function once and judges every slot by the rules of
- * slot_promotable, without the mark of its address: uses, one zeroed entry
- * per slot, gets what each slot's address is used for.  A register that holds
- * the addresses of two slots rejects both.
+ * Looks over a function once and judges every slot by whether its address
+ * escapes or is used for anything other than whole, non-volatile loads and
+ * stores of one type: uses, one zeroed entry per slot, gets what each slot's
+ * address is used for.  A register that holds the addresses of two slots
+ * rejects both.  When owner_out is non-NULL, it must hold vreg_count + 1
+ * zeroed entries and receives slot + 1 (or SLOT_OWNER_SHARED) per address
+ * register.
  */
 static void
 find_slot_uses(
 	const struct ir_func *func,
-	struct slot_use *uses)
+	struct slot_use *uses,
+	uint32_t *owner_out)
 {
 	const struct ir_param *param;
 	const struct ir_block *block;
@@ -2831,7 +2905,10 @@ find_slot_uses(
 	size_t param_number;
 
 	/* owner[v] is one more than the slot whose address register v holds, 0 for none. */
-	owner = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(*owner));
+	if (owner_out != NULL)
+		owner = owner_out;
+	else
+		owner = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(*owner));
 	block_count = ir_block_count(func);
 	for (block_number = 0;
 	     block_number < block_count;
@@ -2905,211 +2982,8 @@ find_slot_uses(
 		}
 	}
 
-	free(owner);
-}
-
-/* Tells whether a slot is accessed only by whole loads and stores of one type. */
-static int
-slot_promotable(
-	const struct ir_func *func,
-	uint32_t slot,
-	enum ir_type *type)
-{
-	const struct ir_slot *slot_info;
-	const struct ir_param *param;
-	const struct ir_block *block;
-	const struct ir_inst *inst;
-	const struct ir_operand *operand;
-	unsigned char *mark;
-	enum ir_type access_type;
-	uint32_t block_count;
-	uint32_t block_number;
-	uint32_t inst_count;
-	uint32_t inst_number;
-	unsigned address_count;
-	unsigned operand_count;
-	unsigned operand_number;
-	unsigned accesses;
-	size_t param_count;
-	size_t param_number;
-	int rejected;
-
-	/* A slot whose address the front end marked as escaping is never promoted. */
-	slot_info = ir_slot_at(func, slot);
-	if (slot_info->address_taken)
-		return 0;
-
-	/* The slot of an aggregate parameter is filled by the back end, not by instructions. */
-	param_count = func->params.count;
-	for (param_number = 0;
-	     param_number < param_count;
-	     param_number++) {
-		param = ir_param_at(func, (uint32_t)param_number);
-		if (param->type == IR_BLK && param->slot == slot)
-			return 0;
-	}
-
-	/* Finds the registers that hold the slot's address; a slot nobody takes the address of has nothing to promote. */
-	mark = zc_xcalloc((size_t)func->vreg_count + 1, 1);
-	address_count = mark_slot_addresses(func, slot, mark);
-	if (address_count == 0) {
-		free(mark);
-		return 0;
-	}
-
-	rejected = 0;
-	accesses = 0;
-	access_type = IR_VOID;
-
-	/* A parameter register that also holds the address would be assigned by the ABI too. */
-	for (param_number = 0;
-	     param_number < param_count;
-	     param_number++) {
-		param = ir_param_at(func, (uint32_t)param_number);
-		if (param->type != IR_BLK && mark[param->vreg])
-			rejected = 1;
-	}
-
-	/* Checks every instruction: the address registers may be assigned only by the slot's slotaddr and read only as the address of a plain load or store of one type. */
-	block_count = ir_block_count(func);
-	for (block_number = 0;
-	     block_number < block_count && !rejected;
-	     block_number++) {
-		block = ir_block_at(func, block_number);
-		inst_count = ir_inst_count(block);
-		for (inst_number = 0;
-		     inst_number < inst_count && !rejected;
-		     inst_number++) {
-			inst = ir_inst_at(block, inst_number);
-			if (inst->result != 0 && mark[inst->result]) {
-				if (inst->op != IR_SLOTADDR || inst->slot != slot)
-					rejected = 1;
-			}
-
-			operand_count = ir_inst_operand_count(inst);
-			for (operand_number = 0;
-			     operand_number < operand_count && !rejected;
-			     operand_number++) {
-				/* Reads the operand only; it is not changed. */
-				operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
-				if (operand->kind != IR_OPD_VREG || !mark[operand->u.vreg])
-					continue;
-
-				/* Only the address operand of a whole, non-volatile load or store at offset 0 is allowed; any other use lets the address escape. */
-				if (operand_number != 0 || (inst->op != IR_LOAD && inst->op != IR_STORE)) {
-					rejected = 1;
-					continue;
-				}
-
-				if (inst->offset != 0 || (inst->flags & IR_FLAG_VOLATILE) != 0) {
-					rejected = 1;
-					continue;
-				}
-
-				if (inst->type == IR_VOID || inst->type == IR_BLK) {
-					rejected = 1;
-					continue;
-				}
-
-				/* Every access has to use the same type. */
-				if (accesses != 0 && inst->type != access_type) {
-					rejected = 1;
-					continue;
-				}
-
-				access_type = inst->type;
-				accesses++;
-			}
-		}
-	}
-
-	free(mark);
-
-	/* A slot that is never loaded or stored needs no register. */
-	if (rejected || accesses == 0)
-		return 0;
-
-	/* Succeeded: the slot is promotable and every access has this type. */
-	*type = access_type;
-	return 1;
-}
-
-/*
- * Rewrites a slot that slot_promotable accepted: its loads become copies from a new register, its stores copies into it.
- */
-static void
-promote_slot(
-	struct ir_func *func,
-	uint32_t slot,
-	enum ir_type type)
-{
-	struct ir_block *block;
-	struct ir_inst *inst;
-	struct ir_inst init;
-	struct ir_operand value;
-	struct zc_loc loc;
-	unsigned char *mark;
-	ir_vreg promoted;
-	uint32_t block_count;
-	uint32_t block_number;
-	uint32_t inst_count;
-	uint32_t inst_number;
-
-	/* The register that stands for the slot's contents. */
-	promoted = ir_vreg_new(func, type);
-
-	/* Finds the registers that hold the slot's address. */
-	mark = zc_xcalloc((size_t)func->vreg_count + 1, 1);
-	mark_slot_addresses(func, slot, mark);
-
-	/* Turns each access through those registers into a copy. */
-	block_count = ir_block_count(func);
-	for (block_number = 0;
-	     block_number < block_count;
-	     block_number++) {
-		block = ir_block_at(func, block_number);
-		inst_count = ir_inst_count(block);
-		for (inst_number = 0;
-		     inst_number < inst_count;
-		     inst_number++) {
-			inst = ir_inst_at(block, inst_number);
-			if (inst->op != IR_LOAD && inst->op != IR_STORE)
-				continue;
-
-			if (inst->a[0].kind != IR_OPD_VREG || !mark[inst->a[0].u.vreg])
-				continue;
-
-			if (inst->op == IR_LOAD) {
-				/* The loaded value is the register's value. */
-				value = ir_opd_vreg(promoted);
-				rewrite_as_copy(inst, &value);
-				continue;
-			}
-
-			/* The stored value becomes the register's value. */
-			value = inst->a[1];
-			rewrite_as_copy(inst, &value);
-			inst->result = promoted;
-		}
-	}
-
-	free(mark);
-
-	/* Gives the register a value at the entry, so a read before any store is defined (it reads 0). */
-	block = ir_block_at(func, 0);
-	memset(&loc, 0, sizeof(loc));
-	inst_count = ir_inst_count(block);
-	if (inst_count != 0) {
-		inst = ir_inst_at(block, 0);
-		loc = inst->loc;
-	}
-
-	memset(&init, 0, sizeof(init));
-	init.op = IR_CONST;
-	init.type = type;
-	init.result = promoted;
-	init.loc = loc;
-	insert_inst(block, 0, &init);
+	if (owner_out == NULL)
+		free(owner);
 }
 
 /*

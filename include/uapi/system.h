@@ -591,6 +591,181 @@ _Static_assert(offsetof(struct system_firmware_variable, space) == 24U,
 #define KERN_SYSTEM_GET_COMMIT                                              \
 	_IOR(KERN_SYSTEM_IOC_GROUP, 25, struct vm_commit_statistics)
 
+/*
+ * Registered interrupt lines, message vectors, host-owned messages, and
+ * per-CPU local interrupts (used by lsirq).
+ *
+ * This interface is for the base system's ls utilities and is not promised
+ * as a stable ABI across releases.
+ *
+ * The caller sets version to KERN_SYSTEM_INTERRUPT_VERSION, struct_size to
+ * sizeof(struct system_interrupt_info), and index to 0, 1, 2 and so on
+ * until ENOENT.  Entries are ordered by kind, then irq, then vector.
+ */
+#define KERN_SYSTEM_INTERRUPT_VERSION		1U
+#define KERN_SYSTEM_INTERRUPT_LINE		1U
+#define KERN_SYSTEM_INTERRUPT_MSI		2U
+#define KERN_SYSTEM_INTERRUPT_MSIX		3U
+#define KERN_SYSTEM_INTERRUPT_MESSAGE		4U
+#define KERN_SYSTEM_INTERRUPT_LOCAL		5U
+
+#define KERN_SYSTEM_INTERRUPT_SHARED		0x1U
+#define KERN_SYSTEM_INTERRUPT_WAKE		0x2U
+#define KERN_SYSTEM_INTERRUPT_HOST		0x4U
+
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_UNKNOWN	0U
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_EDGE	1U
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_LEVEL	2U
+
+#define KERN_SYSTEM_INTERRUPT_POLARITY_UNKNOWN	0U
+#define KERN_SYSTEM_INTERRUPT_POLARITY_HIGH	1U
+#define KERN_SYSTEM_INTERRUPT_POLARITY_LOW	2U
+
+#define KERN_SYSTEM_INTERRUPT_CONTROLLER_MAX	16U
+#define KERN_SYSTEM_INTERRUPT_DEVICE_MAX	32U
+#define KERN_SYSTEM_INTERRUPT_NAME_MAX		32U
+#define KERN_SYSTEM_INTERRUPT_AFFINITY_WORDS	8U
+
+struct system_interrupt_info {
+	uint32_t index;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t kind;
+	int32_t irq;
+	int32_t parent_irq;
+	uint32_t vector;
+	uint32_t flags;
+	uint32_t trigger;
+	uint32_t polarity;
+	uint64_t count;
+	uint64_t affinity[KERN_SYSTEM_INTERRUPT_AFFINITY_WORDS];
+	char controller[KERN_SYSTEM_INTERRUPT_CONTROLLER_MAX];
+	char device[KERN_SYSTEM_INTERRUPT_DEVICE_MAX];
+	char name[KERN_SYSTEM_INTERRUPT_NAME_MAX];
+	uint32_t generation;
+	uint32_t reserved[3];
+};
+
+_Static_assert(sizeof(struct system_interrupt_info) == 208U,
+    "interrupt info ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_interrupt_info, count) == 40U,
+    "interrupt info count offset is an ABI contract");
+_Static_assert(offsetof(struct system_interrupt_info, affinity) == 48U,
+    "interrupt info affinity offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_INTERRUPT                                           \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 26, struct system_interrupt_info)
+
+/*
+ * Process open files, working/root directories, file-backed memory mappings,
+ * and record locks.  This interface is for the base system's ls-family
+ * commands and is not promised as a stable ABI.
+ */
+#define KERN_SYSTEM_PROCESS_FILE_VERSION	1U
+/* slot: the walk goes CWD, ROOT, DESCRIPTOR 0..1023, MAPPED 0..; START begins it */
+#define KERN_SYSTEM_PROCESS_FILE_START		0U
+#define KERN_SYSTEM_PROCESS_FILE_CWD		1U
+#define KERN_SYSTEM_PROCESS_FILE_ROOT		2U
+#define KERN_SYSTEM_PROCESS_FILE_DESCRIPTOR	3U
+#define KERN_SYSTEM_PROCESS_FILE_MAPPED		4U
+
+/* kind: file or descriptor object classification. */
+#define KERN_SYSTEM_FILE_KIND_UNKNOWN		0U
+#define KERN_SYSTEM_FILE_KIND_REGULAR		1U
+#define KERN_SYSTEM_FILE_KIND_DIRECTORY		2U
+#define KERN_SYSTEM_FILE_KIND_CHARACTER		3U
+#define KERN_SYSTEM_FILE_KIND_BLOCK		4U
+#define KERN_SYSTEM_FILE_KIND_FIFO		5U
+#define KERN_SYSTEM_FILE_KIND_SYMLINK		6U
+#define KERN_SYSTEM_FILE_KIND_SOCKET		7U
+#define KERN_SYSTEM_FILE_KIND_PIPE		8U	/* anonymous pipe */
+#define KERN_SYSTEM_FILE_KIND_HANDLE		9U	/* kernel handle */
+
+#define KERN_SYSTEM_PROCESS_FILE_DELETED	0x01U	/* no name left */
+#define KERN_SYSTEM_PROCESS_FILE_CLOEXEC	0x02U
+#define KERN_SYSTEM_PROCESS_FILE_LOCK_READ	0x10U	/* process (POSIX) or description (OFD, flock) holds one */
+#define KERN_SYSTEM_PROCESS_FILE_LOCK_WRITE	0x20U
+#define KERN_SYSTEM_PROCESS_FILE_LOCK_WHOLE	0x40U
+#define KERN_SYSTEM_PROCESS_FILE_PATH_CUT	0x80U
+#define KERN_SYSTEM_PROCESS_FILE_PATH_MAX	256U
+
+struct system_process_file {
+	uint32_t version;
+	uint32_t struct_size;
+	int32_t pid;			/* in */
+	uint32_t slot;			/* in: slot of the last answer (START to begin); out */
+	int32_t index;			/* in: index of the last answer; out: descriptor or mapping's place */
+	uint32_t kind;
+	uint32_t open_flags;		/* as F_GETFL */
+	uint32_t flags;
+	uint64_t description;		/* open file description id; 0 for CWD, ROOT, MAPPED */
+	uint64_t device;		/* st_dev */
+	uint64_t rdev;
+	uint64_t inode;			/* as fstat gives */
+	uint64_t size;
+	int64_t offset;			/* -1 where none */
+	uint64_t map_start;		/* MAPPED only */
+	uint64_t map_end;
+	uint32_t map_prot;
+	uint32_t socket_family;		/* AF_*; 0 unless a socket */
+	uint32_t socket_type;
+	uint32_t socket_protocol;
+	uint32_t socket_state;		/* TCP: net.tcpstats's state numbers */
+	uint16_t local_port;
+	uint16_t remote_port;
+	uint8_t local_address[16];	/* IPv4 in the first 4 bytes, network order */
+	uint8_t remote_address[16];
+	char path[KERN_SYSTEM_PROCESS_FILE_PATH_MAX];	/* fs_path_of; unix socket's bound path; "" when no name */
+	uint32_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_process_file) == 424U,
+    "process file ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_process_file, description) == 32U,
+    "process file description offset is an ABI contract");
+_Static_assert(offsetof(struct system_process_file, path) == 152U,
+    "process file path offset is an ABI contract");
+
+#define KERN_SYSTEM_PROCESS_LOCK_VERSION	1U
+#define KERN_SYSTEM_LOCK_POSIX			1U	/* fcntl F_SETLK: the process owns it */
+#define KERN_SYSTEM_LOCK_OFD			2U	/* F_OFD_SETLK: the description owns it */
+#define KERN_SYSTEM_LOCK_FLOCK			3U	/* flock: the description owns it, whole file */
+#define KERN_SYSTEM_LOCK_READ			1U
+#define KERN_SYSTEM_LOCK_WRITE			2U
+#define KERN_SYSTEM_LOCK_WAITERS		0x1U	/* someone waits on this file's locks */
+#define KERN_SYSTEM_PROCESS_LOCK_PATH_MAX	256U
+
+struct system_process_lock {
+	uint32_t version;
+	uint32_t struct_size;
+	int32_t pid;			/* in */
+	int32_t descriptor;		/* in: last answer's (-1 to begin); out */
+	uint32_t ordinal;		/* in: last answer's; out: place in that file's list */
+	uint32_t kind;
+	uint32_t type;
+	uint32_t flags;
+	int64_t start;
+	int64_t end;			/* last byte; INT64_MAX: to the end and beyond */
+	uint64_t device;
+	uint64_t inode;
+	uint64_t description;		/* open file description id for OFD and FLOCK, 0 for POSIX */
+	uint64_t size;			/* the file's size now */
+	char path[KERN_SYSTEM_PROCESS_LOCK_PATH_MAX];
+	uint32_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_process_lock) == 352U,
+    "process lock ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_process_lock, start) == 32U,
+    "process lock start offset is an ABI contract");
+_Static_assert(offsetof(struct system_process_lock, path) == 80U,
+    "process lock path offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_PROCESS_FILE                                        \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 27, struct system_process_file)
+#define KERN_SYSTEM_GET_PROCESS_LOCK                                        \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 28, struct system_process_lock)
+
 #ifdef __cplusplus
 }
 #endif

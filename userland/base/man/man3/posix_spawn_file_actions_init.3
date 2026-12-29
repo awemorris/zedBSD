@@ -87,9 +87,9 @@ with
 Close every descriptor from
 .I from
 upward.
-The descriptors that are examined are those below the
+The descriptors that are examined are those below the larger of the
 .B RLIMIT_NOFILE
-soft limit, or below 1024 if the limit is unlimited or cannot be read;
+soft limit and the kernel descriptor limit (1024);
 errors from closing are ignored.
 .TP
 .B posix_spawn_file_actions_addtcsetpgrp_np

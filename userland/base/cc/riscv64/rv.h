@@ -172,6 +172,7 @@ struct rv_isel {
 	cg_reg *vreg_map;		/* IR vreg -> cg virtual register (GPR or FPR), CG_REG_NONE for F128 */
 	int32_t *f128_slot;		/* IR vreg -> 16-byte slot of a long double value, or -1 */
 	unsigned *use_count;
+	unsigned *def_count;
 	uint32_t block_base;		/* MIR block of IR block 0 (1) */
 	uint32_t current;		/* MIR block being appended to */
 	struct rv_call_layout params;

@@ -135,6 +135,7 @@ static const struct lk_version_pattern *match_pattern(const struct lk_version_sc
 static const struct lk_version_pattern *match_wildcards(const struct lk_version_script *script, const char *name, enum lk_pattern_kind kind);
 static int has_cplusplus(const struct lk_version_script *script);
 static int is_mangled(const char *name);
+static int check_defined_versions(const struct lk_ctx *ctx, const struct lk_version_script *script);
 static const char *node_name(const struct lk_version_script *script, size_t node);
 static void put_verdef(struct lk_ctx *ctx, struct zc_buf *table, size_t version, const char *name);
 static void put_verdaux(struct lk_ctx *ctx, struct zc_buf *table, const char *name, size_t remaining);
@@ -248,6 +249,13 @@ lk_version_apply(
 			symbol->version = (uint16_t)(pattern->node + VERSION_FIRST_NODE);
 	}
 	zc_hash_free(&exact);
+
+	/* Under --no-undefined-version, every explicit global name in the script must be defined. */
+	if (ctx->options->no_undefined_version != 0) {
+		status = check_defined_versions(ctx, script);
+		if (status != 0)
+			return -1;
+	}
 
 	/* Succeeded. */
 	return 0;
@@ -982,6 +990,44 @@ is_mangled(
 		return 1;
 
 	/* A name as the source has it. */
+	return 0;
+}
+
+/* Tells whether every explicit global name in the script is defined: 0, or -1 after diagnostics. */
+static int
+check_defined_versions(
+	const struct lk_ctx *ctx,
+	const struct lk_version_script *script)
+{
+	const struct lk_version_pattern *pattern;
+	const struct lk_symbol *symbol;
+	const char *version;
+	unsigned long errors_before;
+	size_t index;
+
+	/* Checks each non-wildcard global entry in script order. */
+	errors_before = ctx->diag->error_count;
+	for (index = 0; index < script->patterns.count; index++) {
+		pattern = zc_vec_at(&script->patterns, index);
+		if (pattern->local != 0 || pattern->kind != LK_PATTERN_NAME)
+			continue;
+		symbol = lk_symbol_lookup(ctx, pattern->text);
+		if (symbol != NULL &&
+		    (symbol->state == LK_SYM_DEFINED ||
+		     symbol->state == LK_SYM_COMMON ||
+		     symbol->state == LK_SYM_SYNTHETIC))
+			continue;
+		version = node_name(script, pattern->node);
+		if (version == NULL)
+			version = "global";
+		zc_error(ctx->diag, NULL, "version script assignment of '%s' to symbol '%s' failed: symbol not defined", version, pattern->text);
+	}
+
+	/* Reports whether any explicit global name lacked a definition. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: every explicit global name is defined. */
 	return 0;
 }
 

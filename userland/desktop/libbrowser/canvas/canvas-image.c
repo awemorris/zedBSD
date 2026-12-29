@@ -73,6 +73,8 @@ struct canvas_image_column {
 	double cover;
 };
 
+static int canvas_image_drawing(const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh);
+static void canvas_image_put(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
 static int canvas_image_whole(double a, double b, double c, double d);
 static int canvas_floor(double value);
 static void canvas_sample_axis(const struct canvas_samples *samples, double point, int low, int high, size_t *first, size_t *second, double *far);
@@ -92,6 +94,69 @@ static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
  */
 void
 canvas_draw_image(
+	struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	double sx,
+	double sy,
+	double sw,
+	double sh,
+	double dx,
+	double dy,
+	double dw,
+	double dh,
+	int *note)
+{
+	struct canvas_apart apart;
+	int drawing;
+	int drawn;
+
+	/* A rectangle with no area or no number, or a source rectangle outside the picture, is no drawing. */
+	*note = CANVAS_NOTE_NONE;
+	drawing = canvas_image_drawing(source, sx, sy, sw, sh, dx, dy, dw, dh);
+	if (!drawing)
+		return;
+
+	/* The picture, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, NULL);
+	if (!drawn)
+		return;
+	canvas_image_put(surface, source, sx, sy, sw, sh, dx, dy, dw, dh, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/*
+ * Tells whether the rectangles of drawImage make a drawing: all numbers, both
+ * with area, and the source rectangle meeting the picture.
+ */
+static int
+canvas_image_drawing(
+	const struct img_bitmap *source,
+	double sx,
+	double sy,
+	double sw,
+	double sh,
+	double dx,
+	double dy,
+	double dw,
+	double dh)
+{
+	/* Numbers, and areas. */
+	if (!isfinite(sx) || !isfinite(sy) || !isfinite(sw) || !isfinite(sh) || !isfinite(dx) || !isfinite(dy) || !isfinite(dw) || !isfinite(dh))
+		return 0;
+	if (sw == 0.0 || sh == 0.0 || dw == 0.0 || dh == 0.0)
+		return 0;
+
+	/* Succeeded: whether the source rectangle (either way round) meets the picture. */
+	if ((sw < 0.0 ? sx : sx + sw) <= 0.0 || (sw < 0.0 ? sx + sw : sx) >= (double)source->width)
+		return 0;
+	if ((sh < 0.0 ? sy : sy + sh) <= 0.0 || (sh < 0.0 ? sy + sh : sy) >= (double)source->height)
+		return 0;
+	return 1;
+}
+
+/* Draws the picture of drawImage, as canvas_draw_image says. */
+static void
+canvas_image_put(
 	struct canvas_surface *surface,
 	const struct img_bitmap *source,
 	double sx,
@@ -168,6 +233,7 @@ canvas_draw_image(
 	int row;
 	int column;
 	int general;
+	int clearing;
 	int partial;
 	int mip_level;
 	int eligible;
@@ -203,7 +269,8 @@ canvas_draw_image(
 	}
 
 	/* A move of the drawing is made first; a turn or a stretch, or a clip of another shape than a box of pixels, is another way of drawing. */
-	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f;
+	clearing = surface->apart != NULL && surface->apart->composite == CANVAS_COMPOSITE_CLEAR;
+	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f || clearing;
 	if (!general) {
 		dx += (double)surface->state.matrix.e;
 		dy += (double)surface->state.matrix.f;
@@ -320,8 +387,13 @@ canvas_draw_image(
 		outer[1] = top;
 		outer[2] = right;
 		outer[3] = bottom;
-		if (canvas_rects_coverage(surface, outer, NULL))
-			canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, note);
+		/* Under clear the picture's place is what is taken, whatever its pixels. */
+		if (canvas_rects_coverage(surface, outer, NULL)) {
+			if (clearing)
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0xff000000U, NULL, NULL, &surface->cover, note);
+			else
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, note);
+		}
 		free(copy);
 		return;
 	}

@@ -75,6 +75,30 @@
 #define EDITING_CARET_NODES	256
 #define EDITING_CARET_CLUSTERS	256
 
+/*
+ * The most text an input method is told before and after the caret of a host, the most nodes stepped over to find it each
+ * way, and the most elements asked for their display, both ways together.
+ */
+#define EDITING_CONTEXT_BEFORE		2048
+#define EDITING_CONTEXT_AFTER		1024
+#define EDITING_CONTEXT_NODES		512
+#define EDITING_CONTEXT_STYLES		128
+
+/* The units of a text, from from to to, that are told around the caret. */
+struct editing_span {
+	const struct dom_character_data *text;
+	size_t from;
+	size_t to;
+};
+
+/* What a walk from the caret of a host reads with: the host, room for a style, and how many more elements may be asked. */
+struct editing_walk {
+	struct page *page;
+	const struct dom_element *host;
+	struct css_style *style;
+	unsigned styles;
+};
+
 /* The units of an empty text, told where a text of none has no units of its own. */
 static const uint16_t editing_empty[1] = { 0 };
 
@@ -98,6 +122,12 @@ static int editing_type(struct page *page, struct dom_element *host, int edit, c
 static int editing_transfer(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
 static int editing_move_of(const char *key, int control);
 static void editing_reveal(struct page *page);
+static int editing_context_place(struct page *page, struct dom_element *host, struct dom_node **node, size_t *before, size_t *after);
+static size_t editing_context_spans(struct editing_walk *walk, const struct dom_node *node, size_t offset, int forward, size_t limit, struct editing_span *spans, size_t *total);
+static const struct dom_node *editing_context_text(struct editing_walk *walk, const struct dom_node *container, const struct dom_node *candidate, int forward, unsigned *nodes);
+static int editing_context_inline(struct editing_walk *walk, struct dom_element *element);
+static int editing_context_ends(struct editing_walk *walk, struct dom_element *element);
+static int editing_context_append(struct wb_units *units, const struct editing_span *span);
 static const char *editing_input_type(int edit, int composing);
 static const struct wb_units *editing_data(const struct dom_element *host, int edit, const struct wb_units *text);
 static int editing_inside(const struct dom_node *host, const struct dom_node *node);
@@ -115,6 +145,76 @@ static int editing_paint_range(struct page *page, struct paint_list *list, const
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
+
+/*
+ * Tells a host's page that an undo or a redo is about to change it
+ * (beforeinput); *canceled says that a listener refused it.
+ */
+int
+page_editing_history_before(
+	struct page *page,
+	struct dom_element *host,
+	const char *input_type,
+	int *canceled)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int skipped;
+	int error;
+
+	/* Nobody to hear it is nobody to refuse it. */
+	*canceled = 0;
+	window = page_input_window(page, &host->node);
+	skipped = bind_event_skip(window, &host->node, "beforeinput");
+	if (skipped)
+		return 0;
+
+	/* The event, which carries no data and no range. */
+	memset(&input, 0, sizeof(input));
+	input.type = "beforeinput";
+	input.input_type = input_type;
+	input.cancelable = 1;
+	error = bind_fire_input_event(window, &host->node, &input, canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change to come. */
+	return 0;
+}
+
+/* Tells a host's page of an undo or a redo made (input), and shows the caret it put back. */
+int
+page_editing_history_input(
+	struct page *page,
+	struct dom_element *host,
+	const char *input_type)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int canceled;
+	int skipped;
+	int error;
+
+	/* The event, or the jobs the change left when nobody hears it. */
+	window = page_input_window(page, &host->node);
+	skipped = bind_event_skip(window, &host->node, "input");
+	if (skipped) {
+		error = bind_checkpoint(window);
+		if (error != 0)
+			return error;
+	} else {
+		memset(&input, 0, sizeof(input));
+		input.type = "input";
+		input.input_type = input_type;
+		error = bind_fire_input_event(window, &host->node, &input, &canceled);
+		if (error != 0)
+			return error;
+	}
+	editing_reveal(page);
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
 
 /*
  * Finds the editing host that takes an input method's text: the host of the
@@ -152,6 +252,90 @@ page_editing_host(
 
 	/* The host. */
 	return element;
+}
+
+/*
+ * Gives the text an input method reads around the caret of a host: the run of
+ * its block the caret is in, through inline elements, up to a line break, a
+ * picture, a field or what is not edited.  text takes it as UTF-8, a no-break
+ * space as a space, and *caret the byte offset of the caret in it; the text
+ * the input method composes is left out.  Nothing (no text and offset 0) is
+ * told while something is selected, or for a want of memory.
+ */
+void
+page_editing_context(
+	struct page *page,
+	struct dom_element *host,
+	struct wb_buffer *text,
+	size_t *caret)
+{
+	static const size_t limits[2] = { EDITING_CONTEXT_BEFORE, EDITING_CONTEXT_AFTER };
+	struct editing_span *spans[2];
+	struct editing_walk walk;
+	struct wb_units units;
+	struct dom_node *node;
+	size_t counts[2];
+	size_t totals[2];
+	size_t offsets[2];
+	size_t index;
+	size_t split;
+	size_t start;
+	int found;
+	int error;
+	int side;
+
+	/* Where the caret is, and where the composed text stands around it. */
+	*caret = 0;
+	start = text->length;
+	found = editing_context_place(page, host, &node, &offsets[0], &offsets[1]);
+	if (!found)
+		return;
+
+	/* The texts before and after it, and room for the style an element is asked for. */
+	walk.page = page;
+	walk.host = host;
+	walk.styles = EDITING_CONTEXT_STYLES;
+	walk.style = malloc(sizeof(*walk.style));
+	spans[0] = malloc(EDITING_CONTEXT_NODES * 2U * sizeof(**spans));
+	spans[1] = NULL;
+	if (walk.style == NULL || spans[0] == NULL) {
+		free(walk.style);
+		free(spans[0]);
+		return;
+	}
+	spans[1] = spans[0] + EDITING_CONTEXT_NODES;
+	for (side = 0; side < 2; side++)
+		counts[side] = editing_context_spans(&walk, node, offsets[side], side, limits[side], spans[side], &totals[side]);
+
+	/* Put in the order of the page: the ones before the caret were found going back. */
+	wb_units_init(&units);
+	error = 0;
+	for (index = counts[0]; index > 0 && error == 0; index--)
+		error = editing_context_append(&units, &spans[0][index - 1U]);
+	split = units.length;
+	for (index = 0; index < counts[1] && error == 0; index++)
+		error = editing_context_append(&units, &spans[1][index]);
+	free(spans[0]);
+	free(walk.style);
+
+	/* A no-break space is told as the space it was typed as. */
+	for (index = 0; index < units.length; index++) {
+		if (units.data[index] == 0x00a0U)
+			units.data[index] = 0x20U;
+	}
+
+	/* As UTF-8, the caret after the part before it. */
+	if (error == 0)
+		error = wb_units_to_utf8(units.data, split, text);
+	if (error == 0) {
+		*caret = text->length - start;
+		error = wb_units_to_utf8(units.data + split, units.length - split, text);
+	}
+	wb_units_release(&units);
+	if (error != 0) {
+		text->length = start;
+		*caret = 0;
+	}
 }
 
 /*
@@ -1755,6 +1939,286 @@ editing_inside(
 	return 0;
 }
 
+/*
+ * Finds the caret of a host's selection for the input method: its node and the
+ * offsets where the text before it ends and the text after it starts, apart
+ * from each other only around a composition.  0 when there is nothing to tell:
+ * no caret in the host, a selection, or a composed text no longer where it was
+ * put.
+ */
+static int
+editing_context_place(
+	struct page *page,
+	struct dom_element *host,
+	struct dom_node **node,
+	size_t *before,
+	size_t *after)
+{
+	const struct dom_character_data *data;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
+	size_t length;
+	size_t cursor;
+	int backward;
+	int composing;
+	int inside;
+	int found;
+	int differs;
+
+	/* Both ends of the selection in the host. */
+	found = bind_selection_points(page_input_window(page, &host->node), &start, &start_offset, &end, &end_offset, &backward);
+	if (!found)
+		return 0;
+	inside = editing_inside(&host->node, start);
+	if (inside)
+		inside = editing_inside(&host->node, end);
+	if (!inside)
+		return 0;
+
+	/* While composing, the selection is the composed text's cursor, which stands a way into that text. */
+	composing = page->editing.composing && page->editing.host == host;
+	if (composing) {
+		cursor = page->editing.cursor;
+		if (page->editing.cursor_begin > cursor)
+			cursor = page->editing.cursor_begin;
+		if (end->type != DOM_TEXT && end->type != DOM_CDATA_SECTION)
+			return 0;
+		data = (const struct dom_character_data *)end;
+		length = page->editing.composed.length;
+		if (end_offset < cursor || end_offset - cursor > data->data.length || length > data->data.length - (end_offset - cursor))
+			return 0;
+		differs = 0;
+		if (length != 0)
+			differs = memcmp(data->data.data + (end_offset - cursor), page->editing.composed.data, length * sizeof(uint16_t));
+		if (differs != 0)
+			return 0;
+		*node = end;
+		*before = end_offset - cursor;
+		*after = end_offset - cursor + length;
+		return 1;
+	}
+
+	/* A selection has no caret. */
+	if (start != end || start_offset != end_offset)
+		return 0;
+	*node = start;
+	*before = start_offset;
+	*after = start_offset;
+
+	/* Succeeded: the caret. */
+	return 1;
+}
+
+/*
+ * Lists the parts of the texts to tell on one side of the caret, going away
+ * from it (forward 0: backward), up to limit units.  offset is the caret's in
+ * node, in units of a text or in children of an element.  Gives how many spans
+ * were listed; *total is their units.
+ */
+static size_t
+editing_context_spans(
+	struct editing_walk *walk,
+	const struct dom_node *node,
+	size_t offset,
+	int forward,
+	size_t limit,
+	struct editing_span *spans,
+	size_t *total)
+{
+	const struct dom_character_data *data;
+	const struct dom_node *container;
+	const struct dom_node *candidate;
+	const struct dom_node *found;
+	size_t count;
+	size_t length;
+	size_t from;
+	size_t to;
+	size_t index;
+	unsigned nodes;
+
+	/* The part of the caret's own text, or the child beside the caret among an element's children. */
+	*total = 0;
+	count = 0;
+	nodes = 0;
+	found = NULL;
+	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION) {
+		found = node;
+		container = node->parent;
+		candidate = NULL;
+	} else {
+		container = node;
+		candidate = node->first_child;
+		for (index = 0; index < offset && candidate != NULL; index++)
+			candidate = candidate->next;
+		if (!forward)
+			candidate = candidate != NULL ? candidate->previous : node->last_child;
+		if (!forward && offset == 0)
+			candidate = NULL;
+		found = editing_context_text(walk, container, candidate, forward, &nodes);
+	}
+
+	/* Each text in turn, cut to the limit, a surrogate pair kept whole. */
+	while (found != NULL && count < EDITING_CONTEXT_NODES && *total < limit) {
+		data = (const struct dom_character_data *)found;
+		from = 0;
+		to = data->data.length;
+		if (found == node) {
+			if (forward)
+				from = offset < to ? offset : to;
+			else
+				to = offset < to ? offset : to;
+		}
+		length = to - from;
+		if (length > limit - *total) {
+			length = limit - *total;
+			if (forward) {
+				to = from + length;
+				if (to > from && data->data.data[to - 1U] >= 0xd800U && data->data.data[to - 1U] <= 0xdbffU)
+					to--;
+			} else {
+				from = to - length;
+				if (from < to && data->data.data[from] >= 0xdc00U && data->data.data[from] <= 0xdfffU)
+					from++;
+			}
+			limit = *total;
+		}
+		if (to > from) {
+			spans[count].text = data;
+			spans[count].from = from;
+			spans[count].to = to;
+			count++;
+			*total += to - from;
+		}
+		if (*total >= limit)
+			break;
+		container = found->parent;
+		candidate = forward ? found->next : found->previous;
+		found = editing_context_text(walk, container, candidate, forward, &nodes);
+	}
+
+	/* The spans listed. */
+	return count;
+}
+
+/*
+ * Gives the next text going forward (or back) from candidate, a child of
+ * container, or from the end of container's children when candidate is NULL;
+ * NULL where the run the caret is in ends.
+ */
+static const struct dom_node *
+editing_context_text(
+	struct editing_walk *walk,
+	const struct dom_node *container,
+	const struct dom_node *candidate,
+	int forward,
+	unsigned *nodes)
+{
+	int in_line;
+	int ends;
+
+	/* In the order of the tree, into inline elements and out of them. */
+	for (;;) {
+		if (candidate == NULL) {
+			if (container == NULL || container == &walk->host->node || container->type != DOM_ELEMENT)
+				return NULL;
+			in_line = editing_context_inline(walk, (struct dom_element *)container);
+			if (!in_line)
+				return NULL;
+			candidate = forward ? container->next : container->previous;
+			container = container->parent;
+			continue;
+		}
+		(*nodes)++;
+		if (*nodes > EDITING_CONTEXT_NODES)
+			return NULL;
+		if (candidate->type == DOM_TEXT || candidate->type == DOM_CDATA_SECTION)
+			return candidate;
+		if (candidate->type == DOM_ELEMENT) {
+			ends = editing_context_ends(walk, (struct dom_element *)candidate);
+			if (ends)
+				return NULL;
+			container = candidate;
+			candidate = forward ? candidate->first_child : candidate->last_child;
+			continue;
+		}
+		candidate = forward ? candidate->next : candidate->previous;
+	}
+}
+
+/* Tells whether an element is drawn in the line of its text (inline, or no box of its own); 0 too when it cannot be asked. */
+static int
+editing_context_inline(
+	struct editing_walk *walk,
+	struct dom_element *element)
+{
+	int error;
+
+	/* No more elements are asked once the bound is reached. */
+	if (walk->styles == 0U)
+		return 0;
+	walk->styles--;
+
+	/* The style as it stands, without a new layout. */
+	error = page_cascaded_style(walk->page, element, walk->style);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: whether it stays in the line. */
+	return walk->style->display == CSS_DISPLAY_INLINE || walk->style->display == CSS_DISPLAY_CONTENTS;
+}
+
+/* Tells whether an element met on the way ends the run: a line break, what is drawn whole, what is not edited, or a block. */
+static int
+editing_context_ends(
+	struct editing_walk *walk,
+	struct dom_element *element)
+{
+	static const int whole[] = { DOM_TAG_BR, DOM_TAG_IMG, DOM_TAG_VIDEO, DOM_TAG_AUDIO, DOM_TAG_CANVAS, DOM_TAG_IFRAME, DOM_TAG_OBJECT, DOM_TAG_EMBED };
+	size_t index;
+	int control;
+	int editable;
+	int in_line;
+	int match;
+
+	/* An element of another kind than HTML's is a picture or a formula; a form control keeps its own text. */
+	if (element->ns != DOM_NS_HTML)
+		return 1;
+	control = dom_control_kind(element);
+	if (control != DOM_CONTROL_NONE)
+		return 1;
+	for (index = 0; index < sizeof(whole) / sizeof(whole[0]); index++) {
+		match = element->tag == whole[index];
+		if (match)
+			return 1;
+	}
+
+	/* What is not edited, and a block. */
+	editable = dom_element_editable(element);
+	if (!editable)
+		return 1;
+	in_line = editing_context_inline(walk, element);
+	return !in_line;
+}
+
+/* Appends a span's units. */
+static int
+editing_context_append(
+	struct wb_units *units,
+	const struct editing_span *span)
+{
+	int error;
+
+	/* The part of the text's data. */
+	error = wb_units_append(units, span->text->data.data + span->from, span->to - span->from);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the units are added. */
+	return 0;
+}
+
 /* Appends the text selected within a host to text (nothing for a caret, or for a selection that leaves the host). */
 static int
 editing_selected(
@@ -2846,11 +3310,8 @@ editing_input(
 	int skipped;
 	int error;
 
-	/* The host's edit, which the history of the text controls' edits does not hold, is the newest now. */
-	window = page_input_window(page, &host->node);
-	bind_undo_host_edit(window);
-
 	/* Nobody to hear it. */
+	window = page_input_window(page, &host->node);
 	skipped = bind_event_skip(window, &host->node, "input");
 	if (skipped) {
 		error = bind_checkpoint(window);

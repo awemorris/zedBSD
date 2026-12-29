@@ -72,6 +72,8 @@ struct canvas_segment {
 	int vertical;
 };
 
+static void canvas_fill_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+static void canvas_stroke_rect_outline(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 static void canvas_hold_edges(const struct canvas_surface *surface, const struct canvas_edges *edges, struct canvas_edges *held);
 static int canvas_edges_box(const struct canvas_surface *surface, const struct canvas_edges *edges, int box[4]);
 static size_t canvas_segment_count(const struct vec_path *path);
@@ -94,10 +96,40 @@ static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_
 
 /*
  * Fills a rectangle with the fill color (fillRect).  A rectangle with a
- * side of no length or one that is not a number paints nothing.
+ * side of no length paints nothing, which a compositing that changes every
+ * pixel of the clip takes as a drawing; one with a value that is not a
+ * number is no drawing.
  */
 void
 canvas_fill_rect(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	int *note)
+{
+	struct canvas_apart apart;
+	int finite;
+	int drawn;
+
+	/* The values are numbers. */
+	*note = CANVAS_NOTE_NONE;
+	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
+	if (!finite)
+		return;
+
+	/* The rectangle, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.fill);
+	if (!drawn)
+		return;
+	canvas_fill_rect_shape(surface, x, y, width, height, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Fills the rectangle of fillRect. */
+static void
+canvas_fill_rect_shape(
 	struct canvas_surface *surface,
 	double x,
 	double y,
@@ -191,6 +223,36 @@ canvas_stroke_rect(
 	double height,
 	int *note)
 {
+	struct canvas_apart apart;
+	int finite;
+	int drawn;
+
+	/* A value that is not a number, or both sides of no length, is no drawing. */
+	*note = CANVAS_NOTE_NONE;
+	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
+	if (!finite)
+		return;
+	if (width == 0.0 && height == 0.0)
+		return;
+
+	/* The outline, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, &surface->state.stroke);
+	if (!drawn)
+		return;
+	canvas_stroke_rect_outline(surface, x, y, width, height, note);
+	canvas_apart_end(surface, &apart, note);
+}
+
+/* Strokes the outline of strokeRect. */
+static void
+canvas_stroke_rect_outline(
+	struct canvas_surface *surface,
+	double x,
+	double y,
+	double width,
+	double height,
+	int *note)
+{
 	struct canvas_edges outer;
 	struct canvas_edges inner;
 	struct canvas_edges mapped_outer;
@@ -199,15 +261,6 @@ canvas_stroke_rect(
 	double user_inner[4];
 	double half;
 	int has_inner;
-	int finite;
-
-	/* A value that is not a number, or both sides of no length, draws nothing. */
-	*note = CANVAS_NOTE_NONE;
-	finite = isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height);
-	if (!finite)
-		return;
-	if (width == 0.0 && height == 0.0)
-		return;
 
 	/* A style with corners that are not mitered, or with dashes, is the stroker's shape of the outline. */
 	if (!canvas_stroke_is_plain(&surface->state)) {

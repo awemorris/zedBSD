@@ -88,6 +88,17 @@ C99, POSIX.1-2008.
 Stepping out of a zero, or into a subnormal number, sets
 .BR ERANGE .
 .PP
+.B nextafter
+and
+.B nexttoward
+step by one representable value independent of the current rounding
+direction, and an overflow always produces an infinity of the sign of
+.I x
+with
+.B ERANGE
+and
+.B FE_OVERFLOW | FE_INEXACT .
+.PP
 .B nextafterf
 and
 .B nexttowardf

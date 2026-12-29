@@ -1253,7 +1253,7 @@ write_f32(
 	if (!resize_buffer(4))
 		return false;
 
-	v = *(uint32_t *)&val;
+	memcpy(&v, &val, sizeof(v));
 	stream_buf[stream_buf_pos + 0] = (uint8_t)(v & 0xff);
 	stream_buf[stream_buf_pos + 1] = (uint8_t)((v >> 8) & 0xff);
 	stream_buf[stream_buf_pos + 2] = (uint8_t)((v >> 16) & 0xff);
@@ -1436,13 +1436,16 @@ static bool
 read_f32(
 	float *ret)
 {
+	uint32_t v;
+
 	if (stream_buf_pos + 4 > stream_buf_alloc_size)
 		return false;
 
-	*(uint32_t *)ret = ((uint32_t)stream_buf[stream_buf_pos + 0] |
-			    ((uint32_t)stream_buf[stream_buf_pos + 1] << 8) |
-			    ((uint32_t)stream_buf[stream_buf_pos + 2] << 16) |
-			    ((uint32_t)stream_buf[stream_buf_pos + 3] << 24));
+	v = ((uint32_t)stream_buf[stream_buf_pos + 0] |
+	     ((uint32_t)stream_buf[stream_buf_pos + 1] << 8) |
+	     ((uint32_t)stream_buf[stream_buf_pos + 2] << 16) |
+	     ((uint32_t)stream_buf[stream_buf_pos + 3] << 24));
+	memcpy(ret, &v, sizeof(*ret));
 
 	stream_buf_pos += 4;
 

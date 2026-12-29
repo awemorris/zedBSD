@@ -21,6 +21,7 @@
  * has size 0 and is placed by the frame layout.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -230,6 +231,8 @@ static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, co
 static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
 static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
+static int a64_load_extend_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+static void a64_lower_load_extend(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void a64_lower_store(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_memcpy(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
 static void a64_lower_memset(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
@@ -292,6 +295,7 @@ a64_lower_function(
 	struct zc_diag *diag)
 {
 	struct a64_isel isel;
+	struct cg_width_rules width_rules;
 	unsigned long errors_before;
 	uint32_t block_count;
 	uint32_t block_number;
@@ -316,6 +320,16 @@ a64_lower_function(
 	a64_count_uses(&isel);
 	a64_map_registers(&isel);
 
+	/* Computes bit widths when drop-extend is active. */
+	if ((func->passes & IR_PASS_DROP_EXTEND) != 0) {
+		width_rules.load_bits_8 = 8;
+		width_rules.load_bits_16 = 16;
+		width_rules.load_bits_32 = 32;
+		width_rules.narrow_bits = 32;
+		width_rules.subword_bits = 32;
+		isel.vreg_widths = cg_width_compute(func, &width_rules);
+	}
+
 	/* Creates the entry block and then one block for each IR block, so that IR block n is block n + 1. */
 	cg_block_new(out);
 	isel.block_base = 1;
@@ -334,6 +348,9 @@ a64_lower_function(
 	     block_number < block_count;
 	     block_number++)
 		a64_lower_block(&isel, ir_block_at(func, block_number));
+
+	free(isel.vreg_widths);
+	isel.vreg_widths = NULL;
 
 	/* Reports a function that had a form this lowering cannot do. */
 	if (diag->error_count != errors_before)
@@ -747,6 +764,7 @@ a64_count_uses(
 	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	isel->def_count = definition_count;
 	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	memset(isel->use_count, 0, register_total * sizeof(unsigned));
@@ -1124,6 +1142,9 @@ a64_lower_block(
 		a64_lower_inst(isel, inst, next);
 
 		fused = a64_branch_fused(isel, inst, next);
+		if (!fused)
+			fused = a64_load_extend_fused(isel, inst, next);
+
 		if (fused)
 			inst_number++;
 	}
@@ -1268,6 +1289,8 @@ a64_lower_inst(
 	case IR_LOAD:
 		if (is_float)
 			a64_fp_lower(isel, inst, next);
+		else if (a64_load_extend_fused(isel, inst, next))
+			a64_lower_load_extend(isel, inst, next);
 		else
 			a64_lower_load(isel, inst);
 		break;
@@ -1943,10 +1966,12 @@ a64_lower_global_address(
 }
 
 /*
- * Tells whether a symbol is defined in this module and bound here.
+ * Tells whether a symbol is bound in this module.
  *
  * Such a symbol cannot be replaced by another module's definition, so its
- * address needs no GOT slot and a call to it needs no PLT entry.
+ * address needs no GOT slot and a call to it needs no PLT entry.  A non-weak
+ * undefined symbol with hidden or internal visibility must be defined in the
+ * same linked output, so it needs no GOT slot either.
  */
 static int
 a64_symbol_is_local(
@@ -1957,9 +1982,14 @@ a64_symbol_is_local(
 
 	definition = ir_symbol_at(module, symbol);
 
-	/* A symbol this module does not define is somebody else's. */
-	if (!definition->defined)
+	/* An undefined symbol is bound here only when it is non-weak and hidden or internal. */
+	if (!definition->defined) {
+		if (definition->weak)
+			return 0;
+		if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_INTERNAL)
+			return 1;
 		return 0;
+	}
 
 	/* A static definition and a definition that is not exported cannot be interposed. */
 	if (definition->linkage == IR_LINK_INTERNAL)
@@ -1991,8 +2021,11 @@ a64_lower_copy(
 	result = isel->vreg_map[inst->result];
 	size = a64_reg_size(inst->type);
 
-	/* A register is copied; a constant or an address is made in the result directly. */
+	/* A register is copied; with wide-copy the move spans all 64 bits so allocation may drop it. */
 	if (inst->a[0].kind == IR_OPD_VREG) {
+		if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+			size = 8;
+
 		source = isel->vreg_map[inst->a[0].u.vreg];
 		a64_emit2(isel, A64_MOV, cg_opd_reg(result, size), cg_opd_reg(source, size));
 	} else if (inst->a[0].kind == IR_OPD_IMM) {
@@ -2443,6 +2476,9 @@ a64_lower_int_conversion(
 	cg_reg result;
 	cg_reg source;
 	unsigned size;
+	unsigned move_size;
+	unsigned from_bits;
+	unsigned src_width;
 	uint64_t bits;
 	uint32_t opcode;
 
@@ -2461,10 +2497,28 @@ a64_lower_int_conversion(
 
 	source = a64_value(isel, &inst->a[0], inst->from_type);
 
-	/* A truncation is a copy of the low bits. */
+	/* A truncation is a copy of the low bits; with wide-copy the move spans all 64 bits so allocation may drop it. */
 	if (inst->op == IR_TRUNC) {
-		a64_emit2(isel, A64_MOV, cg_opd_reg(result, 4), cg_opd_reg(source, 4));
+		move_size = 4;
+		if ((isel->func->passes & IR_PASS_WIDE_COPY) != 0)
+			move_size = 8;
+
+		a64_emit2(isel, A64_MOV, cg_opd_reg(result, move_size), cg_opd_reg(source, move_size));
 		return;
+	}
+
+	/* Drops extensions whose input already has all upper bits zero. */
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) != 0 &&
+	    isel->vreg_widths != NULL &&
+	    inst->a[0].kind == IR_OPD_VREG &&
+	    (inst->op == IR_ZEXT || inst->op == IR_SEXT)) {
+		from_bits = ir_type_size(inst->from_type) * 8;
+		src_width = isel->vreg_widths[inst->a[0].u.vreg];
+		if ((inst->op == IR_ZEXT && src_width <= from_bits) ||
+		    (inst->op == IR_SEXT && src_width <= from_bits - 1)) {
+			a64_emit2(isel, A64_MOV, cg_opd_reg(result, 8), cg_opd_reg(source, 8));
+			return;
+		}
 	}
 
 	/* An extension is the instruction for the width of the source. */
@@ -2503,6 +2557,59 @@ a64_lower_load(
 	/* The loaded byte, halfword or word fills the low bits of the register and clears the rest. */
 	memory = a64_address(isel, &inst->a[0], inst->offset, access);
 	a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
+}
+
+/* Tells whether an IR_LOAD and the following ZEXT or SEXT combine into one extending load. */
+static int
+a64_load_extend_fused(
+	const struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) == 0)
+		return 0;
+
+	if (next == NULL || inst->op != IR_LOAD || ir_type_is_float(inst->type) || inst->result == 0)
+		return 0;
+
+	if (next->op != IR_ZEXT && next->op != IR_SEXT)
+		return 0;
+
+	if (next->a[0].kind != IR_OPD_VREG || next->a[0].u.vreg != inst->result)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	/* Succeeded: the load and extension lower as one instruction. */
+	return 1;
+}
+
+/* Lowers a fused IR_LOAD followed immediately by IR_ZEXT or IR_SEXT into one instruction. */
+static void
+a64_lower_load_extend(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	cg_reg result;
+	struct cg_operand memory;
+	unsigned access;
+	unsigned reg_size;
+
+	result = isel->vreg_map[next->result];
+	access = ir_type_size(inst->type);
+	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+
+	/* Zero-extending loads always target a w register, clearing bits 32..63 as well. */
+	if (next->op == IR_ZEXT) {
+		a64_emit2(isel, A64_LDR, cg_opd_reg(result, 4), memory);
+		return;
+	}
+
+	/* Sign-extending loads carry a third immediate operand so emission picks ldrsb/ldrsh/ldrsw. */
+	reg_size = a64_reg_size(next->type);
+	a64_emit3(isel, A64_LDR, cg_opd_reg(result, reg_size), memory, cg_opd_imm(1, 4));
 }
 
 /* Lowers a store of each size. */
