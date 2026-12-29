@@ -38,7 +38,8 @@
 
 /*
  * The page.  Each block's top is written out.  A keyup of "eval:..." tells
- * what the script evaluates to.  L lists the types of the events heard by the
+ * what the script evaluates to (the frame's keyups ask the page, which has
+ * no focus after a press in the frame).  L lists the types of the events heard by the
  * window and by the frame's, S, C and E what dragstart, pointercancel and
  * dragend told; act is run by dragstart, and cap makes a press capture the
  * pointer.
@@ -71,7 +72,8 @@ static const char page_text[] =
 	"if(kev.key.indexOf('eval:')===0)console.log('R '+eval(kev.key.substring(5)))},true);"
 	"</script>"
 	"<iframe id=f style=\"left:100px;top:200px;height:40px\" srcdoc=\"<style>*{margin:0;padding:0}"
-	"body{font:16px/20px monospace}</style><p id=q>inside the frame</p><script>parent.watch(window)</script>\"></iframe>"
+	"body{font:16px/20px monospace}</style><p id=q>inside the frame</p><script>parent.watch(window);"
+	"addEventListener('keyup',function(e){if(e.key.indexOf('eval:')===0)console.log('R '+parent.eval(e.key.substring(5)))},true)</script>\"></iframe>"
 	"</body></html>";
 
 /* The last value ("R ...") the page told, and the drags with their forms. */
