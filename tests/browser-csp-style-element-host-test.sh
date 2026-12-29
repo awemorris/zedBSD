@@ -50,7 +50,7 @@ POLICY_CORE = (
     "'sha256-" + sha256_b64(HASH_CSS_SVG) + "'"
 )
 
-hits = {'refused_import': 0}
+hits = {'refused_import': 0, 'unclosed_bg': 0, 'allowed_bg': 0}
 
 COMMON_JS = r'''
 var LOGS = [];
@@ -447,6 +447,85 @@ PAGES['/xhtml'] = (
     '});]]></script></body></html>'
 )
 
+# 10. Unclosed SVG <style> under CSP: stays inactive while open and after EOF when unauthorized,
+#     and applies on close when authorized by nonce.
+PAGES['/unclosed-svg-blocked'] = (
+    'text/html; charset=utf-8',
+    [('Content-Security-Policy', "script-src 'self' 'unsafe-inline'; style-src 'nonce-n'; img-src *")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p>x</p>'
+    '<svg><style id=us_bad>#p{color:rgb(3,3,3);background-image:url(/unclosed-bg.png)}'
+    '<foreignObject><div>body</div>'
+    '<script>L("during", C("p"));</script>'
+    '<script src="/slow-layout.js"></script>'
+    '<script>L("after_slow", C("p")); setTimeout(function() {'
+    'L("end", C("p")); L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE");'
+    '}, 300);</script>'
+)
+
+PAGES['/unclosed-svg-allowed'] = (
+    'text/html; charset=utf-8',
+    [('Content-Security-Policy', "script-src 'self' 'unsafe-inline'; style-src 'nonce-n'; img-src *")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p>x</p><div id=bg>b</div>'
+    '<svg><style id=us_ok nonce=n>#p{color:rgb(5,6,7)} #bg{width:16px;height:16px;background-image:url(/allowed-bg.png)}'
+    '<foreignObject><script>L("during", C("p"));</script></foreignObject></style></svg>'
+    '<script>L("after", C("p")); setTimeout(function() {'
+    'L("end", C("p")); L("sheet", !!document.getElementById("us_ok").sheet);'
+    'L("spv_count", SPVS.length); console.log("DONE");'
+    '}, 300);</script>'
+)
+
+PAGES['/unclosed-svg-nopolicy'] = (
+    'text/html; charset=utf-8',
+    [],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p>x</p>'
+    '<svg><style id=us_np>#p{color:rgb(8,9,10)}'
+    '<foreignObject><script>L("during", C("p"));</script></foreignObject></style></svg>'
+    '<script>L("after", C("p")); setTimeout(function() {'
+    'L("spv_count", SPVS.length); console.log("DONE");'
+    '}, 200);</script>'
+)
+
+# 11. document.write <style> under CSP (unauthorized and nonce-authorized) and without CSP.
+PAGES['/docwrite-csp'] = (
+    'text/html; charset=utf-8',
+    [('Content-Security-Policy', "script-src 'unsafe-inline'; style-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p1>1</p><p id=p2>2</p>'
+    '<script>'
+    'document.write("<style id=dw_bad>#p1{color:rgb(3,3,3)}");'
+    'L("bad_open", C("p1"));'
+    'document.write("</style>");'
+    'L("bad_closed", C("p1"));'
+    'document.write("<style id=dw_ok nonce=n>#p2{color:rgb(11,12,13)}");'
+    'L("ok_open", C("p2"));'
+    'document.write("</style>");'
+    'L("ok_closed", C("p2"));'
+    'setTimeout(function() {'
+    'L("bad_later", C("p1")); L("ok_later", C("p2"));'
+    'L("bad_sheet", !!document.getElementById("dw_bad").sheet);'
+    'L("ok_sheet", !!document.getElementById("dw_ok").sheet);'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE");'
+    '}, 300);'
+    '</script>'
+)
+
+PAGES['/docwrite-nopolicy'] = (
+    'text/html; charset=utf-8',
+    [],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p1>1</p>'
+    '<script>'
+    'document.write("<style id=dw_np>#p1{color:rgb(14,15,16)}");'
+    'L("open", C("p1"));'
+    'document.write("</style>");'
+    'L("closed", C("p1"));'
+    'setTimeout(function() { L("spv_count", SPVS.length); console.log("DONE"); }, 200);'
+    '</script>'
+)
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -459,6 +538,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = b'#sb{background-color:rgb(255,0,0)}'
             self.send_response(200)
             self.send_header('Content-Type', 'text/css')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path in ('/unclosed-bg.png', '/allowed-bg.png'):
+            key = 'unclosed_bg' if path == '/unclosed-bg.png' else 'allowed_bg'
+            hits[key] += 1
+            body = (
+                b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+                b'\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0'
+                b'\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82'
+            )
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == '/slow-layout.js':
+            time.sleep(0.35)
+            body = b'document.getElementById("p").offsetTop;'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -516,20 +618,25 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 failures = []
 passed = 0
 
-def run_page(path, expect, async_mode=True):
+def run_page(path, expect, async_mode=True, render_output=None):
     global passed
-    cmd = [browser, '--run']
+    if render_output is not None:
+        cmd = [browser, '--render', '--output=' + render_output]
+    else:
+        cmd = [browser, '--run']
     if async_mode:
         cmd.append('--async')
     cmd.extend(['--settle-ms=2500', 'http://127.0.0.1:%d%s' % (port, path)])
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     out = res.stdout.decode('utf-8', 'replace')
-    tag = path.lstrip('/') + ('-async' if async_mode else '-sync')
+    tag = path.lstrip('/') + ('-render' if render_output else ('-async' if async_mode else '-sync'))
     with open(os.path.join(work, tag + '.out'), 'w', encoding='utf-8') as fh:
         fh.write(out)
     got = {}
     done = False
     for line in out.splitlines():
+        if line.startswith('console: '):
+            line = line[9:]
         if line == 'DONE':
             done = True
         elif line.startswith('CHK '):
@@ -686,6 +793,55 @@ run_page('/xhtml', {
     'xok_c': 'rgb(7, 8, 9)',
     'xok_s': 'true',
     'x_spv': '1',
+})
+
+run_page('/unclosed-svg-blocked', {
+    'during': 'rgb(0, 0, 0)',
+    'after_slow': 'rgb(0, 0, 0)',
+    'end': 'rgb(0, 0, 0)',
+    'spv_count': '1',
+    'spvs': 'style-src-elem|inline|us_bad|enforce',
+}, render_output=os.path.join(work, 'unclosed-svg-blocked.png'))
+if hits['unclosed_bg'] == 0:
+    passed += 1
+else:
+    failures.append('unclosed-svg-blocked unclosed_bg hits=%d want=0' % hits['unclosed_bg'])
+
+run_page('/unclosed-svg-allowed', {
+    'during': 'rgb(0, 0, 0)',
+    'after': 'rgb(5, 6, 7)',
+    'end': 'rgb(5, 6, 7)',
+    'sheet': 'true',
+    'spv_count': '0',
+}, render_output=os.path.join(work, 'unclosed-svg-allowed.png'))
+if hits['allowed_bg'] >= 1:
+    passed += 1
+else:
+    failures.append('unclosed-svg-allowed allowed_bg hits=%d want>=1' % hits['allowed_bg'])
+
+run_page('/unclosed-svg-nopolicy', {
+    'during': 'rgb(8, 9, 10)',
+    'after': 'rgb(8, 9, 10)',
+    'spv_count': '0',
+})
+
+run_page('/docwrite-csp', {
+    'bad_open': 'rgb(0, 0, 0)',
+    'bad_closed': 'rgb(0, 0, 0)',
+    'bad_later': 'rgb(0, 0, 0)',
+    'bad_sheet': 'false',
+    'ok_open': 'rgb(0, 0, 0)',
+    'ok_closed': 'rgb(11, 12, 13)',
+    'ok_later': 'rgb(11, 12, 13)',
+    'ok_sheet': 'true',
+    'spv_count': '1',
+    'spvs': 'style-src-elem|inline|dw_bad|enforce',
+})
+
+run_page('/docwrite-nopolicy', {
+    'open': 'rgb(14, 15, 16)',
+    'closed': 'rgb(14, 15, 16)',
+    'spv_count': '0',
 })
 
 print('checks passed=%d failed=%d' % (passed, len(failures)))

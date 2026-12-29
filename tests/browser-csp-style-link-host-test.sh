@@ -77,6 +77,24 @@ CSS_BODIES = {
     '/ro-imp-parent.css': '@import "@B@/ro-imp-child.css"; #p_roip{color:rgb(46,47,48)}',
     '/ro-imp-child.css': '#p_roic{color:rgb(49,50,51)}',
     '/def.css': '#p_def{color:rgb(52,53,54)}',
+    '/frame-imp-blocked.css': '#fp_imp{color:rgb(60,61,62)}',
+    '/frame-imp-free.css': '#fp_imp{color:rgb(61,62,63)}',
+    '/frame-imp-sand.css': '#fp_imp{color:rgb(62,63,64)}',
+    '/frame-imp-same.css': '#fp_imp{color:rgb(64,65,66)}',
+    '/stable1.css': '#p1{color:rgb(70,71,72)}',
+    '/stable2.css': '#p2{color:rgb(71,72,73)}',
+    '/refused-later.css': '#p_ref{color:rgb(72,73,74)}',
+    '/refused-rehref.css': '#p_ref{color:rgb(73,74,75)}',
+    '/meta-before.css': '#p_mb{color:rgb(76,77,78)}',
+    '/meta-after.css': '#p_ma{color:rgb(77,78,79)}',
+    '/np-sheet.css': '#p_np{color:rgb(80,81,82)}',
+    '/alt-notitle.css': '#p_np{background-color:rgb(81,82,83)}',
+    '/alt-emptytitle.css': '#p_np{background-color:rgb(82,83,84)}',
+    '/alt-titled.css': '#p_np{background-color:rgb(83,84,85)}',
+    '/alt-csp-notitle.css': '#p_alt{color:rgb(84,85,86)}',
+    '/alt-csp-empty.css': '#p_alt{color:rgb(85,86,87)}',
+    '/alt-csp-titled.css': '#p_alt{color:rgb(86,87,88)}',
+    '/b-multi-target.css': '#p_multi{color:rgb(90,91,92)}',
 }
 
 PAGES = {}
@@ -321,6 +339,213 @@ PAGES['/report-only'] = (
 });</script>'''
 )
 
+# 7. Iframe <style> @import policy isolation across parent/child policy combinations and sandboxed frames.
+PAGES['/frame-imp-child-blocked'] = (
+    [('Content-Security-Policy', "style-src 'unsafe-inline'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<style>@import "@B@/frame-imp-blocked.css"; #fp{color:rgb(1,2,3)}</style>'
+    '<p id=fp>1</p><p id=fp_imp>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'parent.postMessage({from:"blocked", own:C("fp"), imp:C("fp_imp"), spv:SPVS.length, spvs:SPVS.join(";")}, "*");'
+    '}, 350);'
+    '});</script>'
+)
+PAGES['/frame-imp-child-csp'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<iframe src="/frame-imp-child-blocked"></iframe>'
+    '<script>addEventListener("message", function(e) {'
+    'L("child_own", e.data.own); L("child_imp", e.data.imp);'
+    'L("child_spv", e.data.spv); L("child_spvs", e.data.spvs);'
+    'L("parent_spv", SPVS.length); console.log("DONE");'
+    '});</script>'
+)
+
+PAGES['/frame-imp-child-free'] = (
+    [],
+    '<!doctype html><meta charset=utf-8>'
+    '<style>@import "@B@/frame-imp-free.css"; #fp{color:rgb(2,3,4)}</style>'
+    '<p id=fp>1</p><p id=fp_imp>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'parent.postMessage({from:"free", imp:getComputedStyle(document.getElementById("fp_imp")).color}, "*");'
+    '}, 350);'
+    '});</script>'
+)
+PAGES['/frame-imp-parent-csp'] = (
+    [('Content-Security-Policy', "style-src 'unsafe-inline'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + '</script>'
+    '<iframe src="/frame-imp-child-free"></iframe>'
+    '<script nonce=n>addEventListener("message", function(e) {'
+    'L("child_imp", e.data.imp); L("parent_spv", SPVS.length); console.log("DONE");'
+    '});</script>'
+)
+
+PAGES['/frame-imp-child-sand'] = (
+    [],
+    '<!doctype html><meta charset=utf-8>'
+    '<style>@import "@B@/frame-imp-sand.css";</style>'
+    '<p id=fp_imp>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'parent.postMessage({from:"sand", imp:getComputedStyle(document.getElementById("fp_imp")).color}, "*");'
+    '}, 350);'
+    '});</script>'
+)
+PAGES['/frame-imp-sandbox'] = (
+    [('Content-Security-Policy', "style-src 'unsafe-inline'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + '</script>'
+    '<iframe sandbox="allow-scripts" src="@B@/frame-imp-child-sand"></iframe>'
+    '<script nonce=n>addEventListener("message", function(e) {'
+    'L("child_imp", e.data.imp); L("parent_spv", SPVS.length); console.log("DONE");'
+    '});</script>'
+)
+
+PAGES['/frame-imp-child-allow'] = (
+    [('Content-Security-Policy', "style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<style>@import "/frame-imp-same.css";</style>'
+    '<p id=fp_imp>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'parent.postMessage({from:"allow", imp:C("fp_imp"), spv:SPVS.length}, "*");'
+    '}, 350);'
+    '});</script>'
+)
+PAGES['/frame-imp-child-nopolicy'] = (
+    [],
+    '<!doctype html><meta charset=utf-8>'
+    '<style>@import "/frame-imp-same.css";</style>'
+    '<p id=fp_imp>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'parent.postMessage({from:"nopolicy", imp:getComputedStyle(document.getElementById("fp_imp")).color}, "*");'
+    '}, 350);'
+    '});</script>'
+)
+PAGES['/frame-imp-allow'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<iframe src="/frame-imp-child-allow"></iframe>'
+    '<iframe src="/frame-imp-child-nopolicy"></iframe>'
+    '<script>var R = {}; addEventListener("message", function(e) {'
+    'R[e.data.from] = e.data;'
+    'if (R.allow && R.nopolicy) {'
+    '  L("allow_imp", R.allow.imp); L("allow_spv", R.allow.spv);'
+    '  L("np_imp", R.nopolicy.imp); L("parent_spv", SPVS.length); console.log("DONE");'
+    '}'
+    '});</script>'
+)
+
+# 8. One-time <link> judgment: nonce removal preserves applied sheets, later nonce alone does not
+#    fetch refused links, changing href re-judges, and links before <meta> CSP keep their sheet.
+PAGES['/link-nonce-stable'] = (
+    [('Content-Security-Policy', "script-src 'unsafe-inline'; style-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<link id=l1 nonce=n rel=stylesheet href="/stable1.css">'
+    '<link id=l2 nonce=n rel=stylesheet href="/stable2.css">'
+    '<p id=p1>1</p><p id=p2>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'L("before1", C("p1")); L("before2", C("p2"));'
+    'document.getElementById("l1").removeAttribute("nonce");'
+    'document.getElementById("l2").nonce = "";'
+    'var s = document.createElement("style"); s.nonce = "n"; s.textContent = "b{color:red}"; document.head.appendChild(s);'
+    'document.getElementById("p1").className = "changed";'
+    'L("after1", C("p1")); L("after2", C("p2"));'
+    'setTimeout(function() {'
+    'L("later1", C("p1")); L("later2", C("p2")); L("spv_count", SPVS.length); console.log("DONE");'
+    '}, 350);'
+    '});</script>'
+)
+
+PAGES['/link-refused-stable'] = (
+    [('Content-Security-Policy', "script-src 'unsafe-inline'; style-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<link id=lbad rel=stylesheet href="/refused-later.css">'
+    '<p id=p_ref>1</p>'
+    '<script>window.addEventListener("load", function() {'
+    'L("before", C("p_ref"));'
+    'var el = document.getElementById("lbad");'
+    'el.nonce = "n";'
+    'var s = document.createElement("style"); s.nonce = "n"; s.textContent = "b{color:red}"; document.head.appendChild(s);'
+    'L("after_nonce", C("p_ref"));'
+    'setTimeout(function() {'
+    'L("still_refused", C("p_ref"));'
+    'L("spv_before_rehref", SPVS.length);'
+    'el.href = "/refused-rehref.css";'
+    'setTimeout(function() {'
+    'L("after_rehref", C("p_ref")); L("spv_final", SPVS.length); console.log("DONE");'
+    '}, 350);'
+    '}, 350);'
+    '});</script>'
+)
+
+PAGES['/link-meta-order'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<link id=l_before rel=stylesheet href="/meta-before.css">'
+    '<script>void getComputedStyle(document.documentElement).color;</script>'
+    '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'">'
+    '<link id=l_after rel=stylesheet href="/meta-after.css">'
+    '</head><body><p id=p_mb>1</p><p id=p_ma>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'L("before_c", C("p_mb")); L("after_c", C("p_ma"));'
+    'setTimeout(function() {'
+    'L("later_before_c", C("p_mb")); L("later_after_c", C("p_ma"));'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE");'
+    '}, 350);'
+    '});</script></body>'
+)
+
+# 9. Alternate stylesheet title filtering and policy-less unchanged behavior.
+PAGES['/link-nopolicy'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<link rel=stylesheet href="/np-sheet.css">'
+    '<link rel="alternate stylesheet" href="/alt-notitle.css">'
+    '<link rel="alternate stylesheet" title="" href="/alt-emptytitle.css">'
+    '<link rel="alternate stylesheet" title="alt1" href="/alt-titled.css">'
+    '<p id=p_np>1</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() { L("c", C("p_np")); L("spv", SPVS.length); console.log("DONE"); }, 350);'
+    '});</script>'
+)
+
+PAGES['/link-alt-csp'] = (
+    [('Content-Security-Policy', "style-src 'none'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<link rel="alternate stylesheet" href="/alt-csp-notitle.css">'
+    '<link rel="alternate stylesheet" title="" href="/alt-csp-empty.css">'
+    '<link rel="alternate stylesheet" title="t" href="/alt-csp-titled.css">'
+    '<p id=p_alt>1</p>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() { L("c", C("p_alt")); L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE"); }, 350);'
+    '});</script>'
+)
+
+# 10. Multi-policy redirect hop rules cache separation: two links to the same redirecting URL
+#     with distinct effective redirect rules do not share a cached sheet entry.
+PAGES['/link-redir-rules'] = (
+    [
+        ('Content-Security-Policy', "style-src 'nonce-a' 'self' @B@; script-src 'unsafe-inline'"),
+        ('Content-Security-Policy', "style-src 'nonce-b' 'self'; script-src 'unsafe-inline'"),
+        ('Content-Security-Policy', "style-src 'self' @B@; script-src 'unsafe-inline'"),
+    ],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + '</script>'
+    '<p id=p_multi>1</p>'
+    '<script>window.addEventListener("load", function() {'
+    'var lAllow = document.createElement("link"); lAllow.rel = "stylesheet"; lAllow.nonce = "b"; lAllow.href = "/redir-multi.css"; watch(lAllow, "allow");'
+    'var lBlock = document.createElement("link"); lBlock.rel = "stylesheet"; lBlock.nonce = "a"; lBlock.href = "/redir-multi.css"; watch(lBlock, "block");'
+    'document.head.appendChild(lAllow);'
+    'document.head.appendChild(lBlock);'
+    'setTimeout(function() {'
+    'L("allow_ev", EV["allow"] || "none"); L("block_ev", EV["block"] || "none");'
+    'L("c", C("p_multi")); L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE");'
+    '}, 500);'
+    '});</script>'
+)
+
 
 def make_handler(origin_name):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -357,11 +582,20 @@ def make_handler(origin_name):
                 if path == '/ro-redir.css':
                     self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/ro-redir-target.css')])
                     return
+                if path == '/redir-multi.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/b-multi-target.css')])
+                    return
                 if path in PAGES:
                     hdrs, text = PAGES[path]
+                    hdrs = [(k, v.replace('@B@', ports['B'])) for k, v in hdrs]
                     text = text.replace('@B_PLACEHOLDER@', ports['B']).replace('@B@', ports['B'])
                     self.reply(200, 'text/html; charset=utf-8', text.encode('utf-8'), hdrs)
                     return
+            elif path == '/frame-imp-child-sand':
+                hdrs, text = PAGES[path]
+                text = text.replace('@B_PLACEHOLDER@', ports['B']).replace('@B@', ports['B'])
+                self.reply(200, 'text/html; charset=utf-8', text.encode('utf-8'), hdrs)
+                return
             if path in CSS_BODIES:
                 text = CSS_BODIES[path].replace('@B@', ports['B']).replace('@A@', ports['A'])
                 self.reply(200, 'text/css; charset=utf-8', text.encode('utf-8'))
@@ -515,6 +749,88 @@ run_page('/report-only', {
         'style-src-elem|@B@/ro-blocked.css|#document|report;'
         'style-src-elem|@B@/ro-imp-child.css|#document|report'
     ),
+}, async_mode=True)
+
+run_page('/frame-imp-child-csp', {
+    'child_own': 'rgb(1, 2, 3)',
+    'child_imp': 'rgb(0, 0, 0)',
+    'child_spv': '1',
+    'child_spvs': 'style-src-elem|@B@/frame-imp-blocked.css|#document|enforce',
+    'parent_spv': '0',
+}, async_mode=True)
+check_eq('hits B /frame-imp-blocked.css', hits[('B', '/frame-imp-blocked.css')], 0)
+
+run_page('/frame-imp-parent-csp', {
+    'child_imp': 'rgb(61, 62, 63)',
+    'parent_spv': '0',
+}, async_mode=True)
+
+run_page('/frame-imp-sandbox', {
+    'child_imp': 'rgb(62, 63, 64)',
+    'parent_spv': '0',
+}, async_mode=True)
+
+run_page('/frame-imp-allow', {
+    'allow_imp': 'rgb(64, 65, 66)',
+    'allow_spv': '0',
+    'np_imp': 'rgb(64, 65, 66)',
+    'parent_spv': '0',
+}, async_mode=True)
+
+run_page('/link-nonce-stable', {
+    'before1': 'rgb(70, 71, 72)',
+    'before2': 'rgb(71, 72, 73)',
+    'after1': 'rgb(70, 71, 72)',
+    'after2': 'rgb(71, 72, 73)',
+    'later1': 'rgb(70, 71, 72)',
+    'later2': 'rgb(71, 72, 73)',
+    'spv_count': '0',
+}, async_mode=True)
+
+run_page('/link-refused-stable', {
+    'before': 'rgb(0, 0, 0)',
+    'after_nonce': 'rgb(0, 0, 0)',
+    'still_refused': 'rgb(0, 0, 0)',
+    'spv_before_rehref': '1',
+    'after_rehref': 'rgb(73, 74, 75)',
+    'spv_final': '1',
+}, async_mode=True)
+check_eq('hits A /refused-later.css', hits[('A', '/refused-later.css')], 0)
+check_eq('hits A /refused-rehref.css', hits[('A', '/refused-rehref.css')], 1)
+
+run_page('/link-meta-order', {
+    'before_c': 'rgb(76, 77, 78)',
+    'after_c': 'rgb(0, 0, 0)',
+    'later_before_c': 'rgb(76, 77, 78)',
+    'later_after_c': 'rgb(0, 0, 0)',
+    'spv_count': '1',
+    'spvs': 'style-src-elem|@A@/meta-after.css|#document|enforce',
+}, async_mode=True)
+check_eq('hits A /meta-after.css', hits[('A', '/meta-after.css')], 0)
+
+run_page('/link-nopolicy', {
+    'c': 'rgb(80, 81, 82)',
+    'spv': '0',
+}, async_mode=True)
+check_eq('hits A /alt-notitle.css', hits[('A', '/alt-notitle.css')], 0)
+check_eq('hits A /alt-emptytitle.css', hits[('A', '/alt-emptytitle.css')], 0)
+check_eq('hits A /alt-titled.css', hits[('A', '/alt-titled.css')] >= 1, True)
+
+run_page('/link-alt-csp', {
+    'c': 'rgb(0, 0, 0)',
+    'spv_count': '1',
+    'spvs': 'style-src-elem|@A@/alt-csp-titled.css|#document|enforce',
+}, async_mode=True)
+check_eq('hits A /alt-csp-notitle.css', hits[('A', '/alt-csp-notitle.css')], 0)
+check_eq('hits A /alt-csp-empty.css', hits[('A', '/alt-csp-empty.css')], 0)
+check_eq('hits A /alt-csp-titled.css', hits[('A', '/alt-csp-titled.css')], 0)
+
+run_page('/link-redir-rules', {
+    'allow_ev': 'L',
+    'block_ev': 'E',
+    'c': 'rgb(90, 91, 92)',
+    'spv_count': '1',
+    'spvs': 'style-src-elem|@A@/redir-multi.css|#document|enforce',
 }, async_mode=True)
 
 print('checks passed=%d failed=%d' % (passed, len(failures)))
