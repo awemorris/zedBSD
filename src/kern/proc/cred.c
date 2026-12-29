@@ -16,6 +16,7 @@
 
 #include "kern/cred.h"
 #include "kern/inode.h"
+#include "kern/mount.h"
 #include "kern/kmem.h"
 #include "kern/process.h"
 #include "kern/posix-acl.h"
@@ -330,6 +331,15 @@ vfs_access(
 	    cred == NULL ||
 	    (requested & ~(R_OK|W_OK|X_OK)) != 0)
 		return EINVAL;
+
+	/* Lets a filesystem enforce mount-wide access policy before all other rules. */
+	if (inode->i_mount != NULL &&
+	    inode->i_mount->m_type != NULL &&
+	    inode->i_mount->m_type->access != NULL) {
+		error = inode->i_mount->m_type->access(inode, cred, requested);
+		if (error != 0)
+			return error;
+	}
 
 	/* Existence needs no permission. */
 	if (requested == F_OK)
