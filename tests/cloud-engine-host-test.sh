@@ -37,7 +37,7 @@ TSAN_FLAGS="$COMMON_FLAGS -fsanitize=thread -DTSAN_ONLY"
 
 # 1. ASan+UBSan binary covering groups 1..13.
 # shellcheck disable=SC2086
-"$CC" $ASAN_FLAGS -DCL_ENGINE_TEST_HOOKS -DOL_DB_TEST_HOOKS -pthread \
+"$CC" $ASAN_FLAGS -DCL_ENGINE_TEST_HOOKS -DOL_DB_TEST_HOOKS -DCL_STORE_TEST_HOOKS -pthread \
 	"$ROOT/tests/cloud-engine-host-test.c" \
 	"$ROOT/tests/cloud-remote-model.c" \
 	"$CLOUD/account.c" \
