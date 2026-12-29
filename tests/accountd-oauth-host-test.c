@@ -192,8 +192,6 @@ number_of(
 	return -1;
 }
 
-#ifndef AC_ORDER_WRAP
-
 static int
 text_of(
 	const unsigned char *body,
@@ -213,6 +211,8 @@ text_of(
 	out[item.length] = '\0';
 	return 1;
 }
+
+#ifndef AC_ORDER_WRAP
 
 /* ---- mode: unit ---- */
 
@@ -1321,6 +1321,10 @@ static int hook_client_peer = -1;
 static int hook_called;
 static int hook_client_was_silent;
 static char hook_seen_secret[8193];
+static int hook_vault_stale_countdown;
+static int hook_reload_active;
+static size_t hook_reload_count;
+static struct ac_account hook_reload_accounts[AC_ACCOUNTS_MAX];
 
 int
 ac_vault_write(
@@ -1360,6 +1364,15 @@ ac_vault_read(
 	memset(user, 0, sizeof(*user));
 	user->uid = uid;
 	(void)snprintf(user->login, sizeof(user->login), "%s", login);
+	if (hook_reload_active != 0) {
+		hook_reload_active = 0;
+		user->accounts = calloc(AC_ACCOUNTS_MAX, sizeof(*user->accounts));
+		if (user->accounts == NULL)
+			return ENOMEM;
+		if (hook_reload_count > 0U)
+			memcpy(user->accounts, hook_reload_accounts, hook_reload_count * sizeof(*user->accounts));
+		user->account_count = hook_reload_count;
+	}
 	return 0;
 }
 
@@ -1370,13 +1383,19 @@ ac_vault_same(
 {
 	(void)directory;
 	(void)user;
+	if (hook_vault_stale_countdown > 0) {
+		hook_vault_stale_countdown--;
+		if (hook_vault_stale_countdown == 0)
+			return ESTALE;
+	}
 	return 0;
 }
 
 /* Receives one worker job fd sent by ac_job_send over the DGRAM channel (with timeout). */
 static int
-recv_job_fd(
-	int channel)
+recv_job_fd_timeout(
+	int channel,
+	int timeout_ms)
 {
 	union {
 		struct cmsghdr hdr;
@@ -1393,7 +1412,7 @@ recv_job_fd(
 	pfd.fd = channel;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	if (poll(&pfd, 1, 5000) <= 0)
+	if (poll(&pfd, 1, timeout_ms) <= 0)
 		return -1;
 	memset(&msg, 0, sizeof(msg));
 	memset(&control, 0, sizeof(control));
@@ -1411,6 +1430,13 @@ recv_job_fd(
 		return -1;
 	memcpy(&fd, CMSG_DATA(cmsg), sizeof(int));
 	return fd;
+}
+
+static int
+recv_job_fd(
+	int channel)
+{
+	return recv_job_fd_timeout(channel, 5000);
 }
 
 static void
@@ -1636,6 +1662,933 @@ run_order_tests(
 	(void)close(channel[1]);
 }
 
+static void
+send_job_password_ok(
+	int worker_fd,
+	const char *password,
+	const char *user)
+{
+	struct acp_writer w;
+	unsigned char buf[1024];
+	size_t len;
+
+	/* Encodes a successful password verification result from a worker. */
+	acp_begin(&w, buf, sizeof(buf), ACP_OP_JOB_RESULT, 1U);
+	acp_put_u32(&w, ACP_TAG_RESULT, KL_ONLINE_OK);
+	acp_put_bytes(&w, ACP_TAG_SECRET, password, strlen(password));
+	acp_put_text(&w, ACP_TAG_USER, user);
+	len = acp_end(&w);
+	CHECK(len != 0U && send_all_fd(worker_fd, buf, len) == 0);
+}
+
+static void
+run_op_frame(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	struct acp_writer *writer,
+	unsigned char *buffer)
+{
+	struct acp_header header;
+	size_t length;
+
+	/* Validates the constructed client frame and executes it against store. */
+	length = acp_end(writer);
+	CHECK(length >= ACP_HEADER_SIZE);
+	CHECK(acp_header_read(buffer, &header) == 0);
+	CHECK(acp_check(header.op, buffer + ACP_HEADER_SIZE, length - ACP_HEADER_SIZE) == 0);
+	op_run(store, connection, &header, buffer + ACP_HEADER_SIZE, length - ACP_HEADER_SIZE);
+}
+
+static void
+run_op_token(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *id,
+	uint32_t use,
+	uint64_t rejected)
+{
+	struct acp_writer writer;
+	unsigned char buf[512];
+
+	/* Dispatches a TOKEN request directly into op_run. */
+	acp_begin(&writer, buf, sizeof(buf), ACP_OP_TOKEN, request);
+	acp_put_text(&writer, ACP_TAG_ID, id);
+	acp_put_u32(&writer, ACP_TAG_USES, use);
+	if (rejected != 0U)
+		acp_put_u64(&writer, ACP_TAG_SERIAL, rejected);
+	run_op_frame(store, connection, &writer, buf);
+}
+
+static void
+run_op_set_uses(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *id,
+	uint32_t uses)
+{
+	struct acp_writer writer;
+	unsigned char buf[512];
+
+	/* Dispatches a SET_USES request directly into op_run. */
+	acp_begin(&writer, buf, sizeof(buf), ACP_OP_SET_USES, request);
+	acp_put_text(&writer, ACP_TAG_ID, id);
+	acp_put_u32(&writer, ACP_TAG_USES, uses);
+	run_op_frame(store, connection, &writer, buf);
+}
+
+static void
+run_op_remove(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *id)
+{
+	struct acp_writer writer;
+	unsigned char buf[512];
+
+	/* Dispatches a REMOVE request directly into op_run. */
+	acp_begin(&writer, buf, sizeof(buf), ACP_OP_REMOVE, request);
+	acp_put_text(&writer, ACP_TAG_ID, id);
+	run_op_frame(store, connection, &writer, buf);
+}
+
+static void
+run_op_apple_sign_in(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *target_id,
+	uint32_t uses,
+	const char *address,
+	const char *password)
+{
+	struct acp_writer writer;
+	unsigned char buf[1024];
+
+	/* Dispatches an Apple password SIGN_IN request directly into op_run. */
+	acp_begin(&writer, buf, sizeof(buf), ACP_OP_SIGN_IN, request);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, KL_ONLINE_SERVICE_APPLE);
+	acp_put_u32(&writer, ACP_TAG_USES, uses);
+	if (target_id != NULL)
+		acp_put_text(&writer, ACP_TAG_ID, target_id);
+	if (address != NULL)
+		acp_put_text(&writer, ACP_TAG_ADDRESS, address);
+	acp_put_bytes(&writer, ACP_TAG_SECRET, password, strlen(password));
+	run_op_frame(store, connection, &writer, buf);
+}
+
+static void
+setup_queue_store(
+	struct ac_store *store,
+	unsigned char key[32],
+	int channel[2],
+	int client_pair[2],
+	uid_t uid,
+	struct ac_live **live)
+{
+	unsigned i;
+
+	/* Initializes an isolated in-memory store with one connected client. */
+	hook_client_peer = -1;
+	hook_vault_stale_countdown = 0;
+	hook_reload_active = 0;
+	hook_reload_count = 0U;
+	memset(store, 0, sizeof(*store));
+	memset(key, 0x44, 32U);
+	for (i = 0U; i < AC_CONNECTIONS_MAX; i++)
+		store->connections[i].descriptor = -1;
+	CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) == 0);
+	CHECK(fcntl(channel[0], F_SETFL, O_NONBLOCK) == 0);
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, client_pair) == 0);
+	store->channel = channel[0];
+	store->key = key;
+	store->serial = 1000U;
+	store->connections[0].descriptor = client_pair[0];
+	store->connections[0].uid = uid;
+	CHECK(ac_live_get(store, uid, live) == 0);
+}
+
+static void
+teardown_queue_store(
+	struct ac_store *store,
+	int channel[2],
+	int client_pair[2],
+	uid_t uid)
+{
+	unsigned i;
+
+	/* Releases jobs, user states, connection buffers and sockets. */
+	ac_refresh_shutdown(store);
+	ac_live_drop(store, uid);
+	for (i = 0U; i < AC_CONNECTIONS_MAX; i++) {
+		if (store->connections[i].output != NULL) {
+			free(store->connections[i].output);
+			store->connections[i].output = NULL;
+		}
+		if (store->connections[i].descriptor >= 0) {
+			(void)close(store->connections[i].descriptor);
+			store->connections[i].descriptor = -1;
+		}
+	}
+	(void)close(client_pair[1]);
+	(void)close(channel[0]);
+	(void)close(channel[1]);
+	hook_vault_stale_countdown = 0;
+	hook_reload_active = 0;
+	hook_reload_count = 0U;
+}
+
+static void
+add_oauth_account(
+	struct ac_live *live,
+	uint32_t uses,
+	const char *secret,
+	char out_id[33])
+{
+	struct ac_account *acct;
+
+	/* Adds one Microsoft Work account ready for OAuth refresh tests. */
+	CHECK(ac_account_add(&live->user, &acct) == 0);
+	acct->service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
+	acct->uses = uses;
+	acct->state = KL_ONLINE_OK;
+	(void)snprintf(acct->secret, sizeof(acct->secret), "%s", secret);
+	(void)snprintf(acct->scopes, sizeof(acct->scopes), "openid offline_access Mail.ReadWrite Calendars.ReadWrite");
+	memcpy(out_id, acct->id, 33U);
+}
+
+static void
+add_apple_account(
+	struct ac_live *live,
+	uint32_t uses,
+	const char *address,
+	const char *password,
+	char out_id[33])
+{
+	struct ac_account *acct;
+
+	/* Adds one Apple password account ready for password check and sign-in tests. */
+	CHECK(ac_account_add(&live->user, &acct) == 0);
+	acct->service = KL_ONLINE_SERVICE_APPLE;
+	acct->uses = uses;
+	acct->state = KL_ONLINE_OK;
+	(void)snprintf(acct->subject, sizeof(acct->subject), "%s", address);
+	(void)snprintf(acct->address, sizeof(acct->address), "%s", address);
+	(void)snprintf(acct->name, sizeof(acct->name), "%s", address);
+	(void)snprintf(acct->user, sizeof(acct->user), "%s", address);
+	(void)snprintf(acct->secret, sizeof(acct->secret), "%s", password);
+	memcpy(out_id, acct->id, 33U);
+}
+
+/* Verifies queue relaunch when 2 queued OAuth jobs become stale via SET_USES. */
+static void
+test_relaunch_two_stale_oauth(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[6][33];
+	char secret_buf[64];
+	char refresh_buf[64];
+	int channel[2];
+	int client_pair[2];
+	int wfd[6];
+	uid_t uid;
+	unsigned i;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 6U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-two-%u", i);
+		add_oauth_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, secret_buf, ids[i]);
+	}
+
+	/* Starts 4 running refresh jobs and queues 2 more for the same user. */
+	for (i = 0U; i < 6U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Reduces uses on both queued accounts so both queued jobs have stale versions. */
+	for (i = 4U; i < 6U; i++) {
+		run_op_set_uses(&store, &store.connections[0], 100U + i, ids[i], KL_ONLINE_USE_MAIL);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 100U + i);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+	}
+
+	/* Completing worker 0 retries both stale queued jobs and launches account 4 into slot 4. */
+	send_job_ok(wfd[0], "at-two-0", NULL);
+	(void)close(wfd[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U);
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-two-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completing worker 1 launches account 5 next in FIFO order. */
+	send_job_ok(wfd[1], "at-two-1", NULL);
+	(void)close(wfd[1]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 2U);
+	wfd[5] = recv_job_fd(channel[1]);
+	CHECK(wfd[5] >= 0);
+	CHECK(read_frame(wfd[5], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-two-5") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completes the remaining four workers and verifies every client reply. */
+	for (i = 2U; i < 6U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "at-two-%u", i);
+		send_job_ok(wfd[i], secret_buf, NULL);
+		(void)close(wfd[i]);
+		pump_store_jobs(&store);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U + i);
+	}
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies queue relaunch when 4 queued OAuth jobs become stale (with a mix of retry and USE_OFF). */
+static void
+test_relaunch_many_stale_oauth(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[8][33];
+	char secret_buf[64];
+	char refresh_buf[64];
+	int channel[2];
+	int client_pair[2];
+	int wfd[7];
+	uid_t uid;
+	unsigned i;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 8U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-many-%u", i);
+		add_oauth_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, secret_buf, ids[i]);
+	}
+
+	/* Starts 4 running jobs and queues 4 more (accounts 4, 5, 6, 7). */
+	for (i = 0U; i < 8U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Keeps MAIL on 4, 6, 7 and disables MAIL on 5 so all 4 queued jobs become stale. */
+	run_op_set_uses(&store, &store.connections[0], 104U, ids[4], KL_ONLINE_USE_MAIL);
+	run_op_set_uses(&store, &store.connections[0], 105U, ids[5], KL_ONLINE_USE_CALENDAR);
+	run_op_set_uses(&store, &store.connections[0], 106U, ids[6], KL_ONLINE_USE_MAIL);
+	run_op_set_uses(&store, &store.connections[0], 107U, ids[7], KL_ONLINE_USE_MAIL);
+	for (i = 4U; i < 8U; i++) {
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 100U + i);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+	}
+
+	/* Worker 0 finishes: account 5 immediately gets USE_OFF, account 4 launches in FIFO order. */
+	send_job_ok(wfd[0], "at-many-0", NULL);
+	(void)close(wfd[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 6U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_USE_OFF);
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-many-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Worker 1 finishes -> account 6 launches next. */
+	send_job_ok(wfd[1], "at-many-1", NULL);
+	(void)close(wfd[1]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 2U);
+	wfd[5] = recv_job_fd(channel[1]);
+	CHECK(wfd[5] >= 0);
+	CHECK(read_frame(wfd[5], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-many-6") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Worker 2 finishes -> account 7 launches next. */
+	send_job_ok(wfd[2], "at-many-2", NULL);
+	(void)close(wfd[2]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 3U);
+	wfd[6] = recv_job_fd(channel[1]);
+	CHECK(wfd[6] >= 0);
+	CHECK(read_frame(wfd[6], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-many-7") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completes remaining workers 3 (req 4), 4 (req 5), 5 (req 7), 6 (req 8). */
+	send_job_ok(wfd[3], "at-many-3", NULL);
+	(void)close(wfd[3]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 4U);
+
+	send_job_ok(wfd[4], "at-many-4", NULL);
+	(void)close(wfd[4]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 5U);
+
+	send_job_ok(wfd[5], "at-many-6", NULL);
+	(void)close(wfd[5]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 7U);
+
+	send_job_ok(wfd[6], "at-many-7", NULL);
+	(void)close(wfd[6]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 8U);
+
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies REMOVE on a running account triggering launch_queued with 2 stale queued jobs. */
+static void
+test_relaunch_remove(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[6][33];
+	char secret_buf[64];
+	char refresh_buf[64];
+	int channel[2];
+	int client_pair[2];
+	int wfd[6];
+	uid_t uid;
+	unsigned i;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 6U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-rem-%u", i);
+		add_oauth_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, secret_buf, ids[i]);
+	}
+
+	/* Starts 4 running jobs and queues 2 more. */
+	for (i = 0U; i < 6U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Marks both queued jobs stale via SET_USES. */
+	for (i = 4U; i < 6U; i++) {
+		run_op_set_uses(&store, &store.connections[0], 100U + i, ids[i], KL_ONLINE_USE_MAIL);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 100U + i);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+	}
+
+	/* Removing running account 0 answers req 1 with GONE and triggers launch_queued. */
+	run_op_remove(&store, &store.connections[0], 200U, ids[0]);
+	(void)close(wfd[0]);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 1U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_GONE);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 200U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+
+	/* Account 4 launches into the freed slot while account 5 waits. */
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-rem-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completing worker 1 launches account 5 next. */
+	send_job_ok(wfd[1], "at-rem-1", NULL);
+	(void)close(wfd[1]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 2U);
+	wfd[5] = recv_job_fd(channel[1]);
+	CHECK(wfd[5] >= 0);
+	CHECK(read_frame(wfd[5], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-rem-5") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completes remaining workers 2, 3, 4, 5. */
+	for (i = 2U; i < 6U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "at-rem-%u", i);
+		send_job_ok(wfd[i], secret_buf, NULL);
+		(void)close(wfd[i]);
+		pump_store_jobs(&store);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U + i);
+	}
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies generation reload during launch_queued when a queued account was removed from the file. */
+static void
+test_relaunch_reload_removed(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[7][33];
+	char secret_buf[64];
+	char refresh_buf[64];
+	int channel[2];
+	int client_pair[2];
+	int wfd[6];
+	uid_t uid;
+	unsigned i;
+	size_t dst;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 7U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-gen-%u", i);
+		add_oauth_account(live, KL_ONLINE_USE_MAIL, secret_buf, ids[i]);
+	}
+
+	/* Starts 4 running jobs and queues 3 more (accounts 4, 5, 6). */
+	for (i = 0U; i < 7U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Prepares a reloaded account list missing account 5, triggered on job_launch for account 4. */
+	dst = 0U;
+	for (i = 0U; i < 7U; i++) {
+		if (i == 5U)
+			continue;
+		hook_reload_accounts[dst] = live->user.accounts[i];
+		dst++;
+	}
+	hook_reload_count = dst;
+	hook_reload_active = 1;
+	hook_vault_stale_countdown = 2;
+
+	/* Worker 0 completes on the first ac_vault_same check; launch_queued reloads on the second. */
+	send_job_ok(wfd[0], "at-gen-0", NULL);
+	(void)close(wfd[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 6U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_GONE);
+
+	/* Account 4's fresh retry launches into slot 4 while account 6's fresh retry waits. */
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-gen-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completing account 4 (new generation) succeeds and launches account 6 (new generation). */
+	send_job_ok(wfd[4], "at-gen-4", NULL);
+	(void)close(wfd[4]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 5U);
+
+	wfd[5] = recv_job_fd(channel[1]);
+	CHECK(wfd[5] >= 0);
+	CHECK(read_frame(wfd[5], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-gen-6") == 0);
+	send_job_ok(wfd[5], "at-gen-6", NULL);
+	(void)close(wfd[5]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 7U);
+
+	for (i = 1U; i < 4U; i++)
+		(void)close(wfd[i]);
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies Apple re-sign-in finishing and bumping version while queued jobs are stale. */
+static void
+test_relaunch_apple_resignin(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[5][33];
+	char secret_buf[64];
+	char text_buf[128];
+	uint64_t apple_serial;
+	int channel[2];
+	int client_pair[2];
+	int wfd[5];
+	uid_t uid;
+	unsigned i;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 3U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-rs-%u", i);
+		add_oauth_account(live, KL_ONLINE_USE_MAIL, secret_buf, ids[i]);
+	}
+	add_apple_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR,
+			  "apple-rs@example.com", "old-apple-pw", ids[3]);
+	add_oauth_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, "rt-rs-4", ids[4]);
+
+	/* Obtains the Apple account's initial password serial. */
+	run_op_token(&store, &store.connections[0], 50U, ids[3], KL_ONLINE_USE_MAIL, 0U);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 50U);
+	apple_serial = (uint64_t)number_of(f.body, f.length, ACP_TAG_SERIAL);
+	CHECK(apple_serial != 0U);
+
+	/* Fills all 4 running slots: 3 OAuth refreshes and 1 Apple re-sign-in for account 3. */
+	for (i = 0U; i < 3U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+	run_op_apple_sign_in(&store, &store.connections[0], 10U, ids[3],
+			     KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR,
+			     "apple-rs@example.com", "new-apple-pw");
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0);
+	}
+	CHECK(job_req.header.op == ACP_OP_JOB_PASSWORD);
+
+	/* Queues OAuth refresh on account 4 and rejected-password check on Apple account 3. */
+	run_op_token(&store, &store.connections[0], 5U, ids[4], KL_ONLINE_USE_MAIL, 0U);
+	run_op_token(&store, &store.connections[0], 6U, ids[3], KL_ONLINE_USE_MAIL, apple_serial);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Makes queued OAuth job 4 stale via SET_USES before re-sign-in finishes. */
+	run_op_set_uses(&store, &store.connections[0], 104U, ids[4], KL_ONLINE_USE_MAIL);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 104U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+
+	/* Re-sign-in completes, bumping account 3's version and clearing its old serial. */
+	send_job_password_ok(wfd[3], "new-apple-pw", "apple-rs@example.com");
+	(void)close(wfd[3]);
+	pump_store_jobs(&store);
+
+	/* Sign-in ends OK, stale Apple check retries and immediately serves the new password. */
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 10U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+	CHECK(text_of(f.body, f.length, ACP_TAG_ID, text_buf, sizeof(text_buf)) && strcmp(text_buf, ids[3]) == 0);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 6U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_PASSWORD) == 1);
+	CHECK(text_of(f.body, f.length, ACP_TAG_SECRET, text_buf, sizeof(text_buf)) && strcmp(text_buf, "new-apple-pw") == 0);
+
+	/* Account 4's retried refresh launches into the freed slot 4. */
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, text_buf, sizeof(text_buf)));
+	CHECK(strcmp(text_buf, "rt-rs-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completes remaining OAuth workers 0, 1, 2 and 4. */
+	for (i = 0U; i < 3U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "at-rs-%u", i);
+		send_job_ok(wfd[i], secret_buf, NULL);
+		(void)close(wfd[i]);
+		pump_store_jobs(&store);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U + i);
+	}
+	send_job_ok(wfd[4], "at-rs-4", NULL);
+	(void)close(wfd[4]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 5U);
+
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies queue relaunch when 2 queued Apple password check jobs become stale via SET_USES. */
+static void
+test_relaunch_apple_check(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live;
+	struct frame f;
+	struct frame job_req;
+	char ids[6][33];
+	char addr_buf[64];
+	char pass_buf[64];
+	char seen_addr[128];
+	uint64_t serials[6];
+	int channel[2];
+	int client_pair[2];
+	int wfd[6];
+	uid_t uid;
+	unsigned i;
+
+	uid = getuid();
+	setup_queue_store(&store, key, channel, client_pair, uid, &live);
+	for (i = 0U; i < 6U; i++) {
+		(void)snprintf(addr_buf, sizeof(addr_buf), "apple%u@example.com", i);
+		(void)snprintf(pass_buf, sizeof(pass_buf), "pw-chk-%u", i);
+		add_apple_account(live, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, addr_buf, pass_buf, ids[i]);
+	}
+
+	/* Reads each Apple password once to establish its serial. */
+	for (i = 0U; i < 6U; i++) {
+		run_op_token(&store, &store.connections[0], 1U + i, ids[i], KL_ONLINE_USE_MAIL, 0U);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U + i);
+		serials[i] = (uint64_t)number_of(f.body, f.length, ACP_TAG_SERIAL);
+		CHECK(serials[i] != 0U);
+	}
+
+	/* Rejecting all 6 serials starts 4 Apple password check jobs and queues 2 more. */
+	for (i = 0U; i < 6U; i++)
+		run_op_token(&store, &store.connections[0], 11U + i, ids[i], KL_ONLINE_USE_MAIL, serials[i]);
+	for (i = 0U; i < 4U; i++) {
+		wfd[i] = recv_job_fd(channel[1]);
+		CHECK(wfd[i] >= 0);
+		CHECK(read_frame(wfd[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_PASSWORD);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Reduces uses on queued Apple accounts 4 and 5, bumping their versions while keeping serials. */
+	for (i = 4U; i < 6U; i++) {
+		run_op_set_uses(&store, &store.connections[0], 100U + i, ids[i], KL_ONLINE_USE_MAIL);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 100U + i);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_OK);
+	}
+
+	/* Completing check 0 retries both stale Apple checks and launches account 4's check in FIFO order. */
+	send_job_password_ok(wfd[0], "pw-chk-0", "apple0@example.com");
+	(void)close(wfd[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 11U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RETRY_AFTER) == 300);
+
+	wfd[4] = recv_job_fd(channel[1]);
+	CHECK(wfd[4] >= 0);
+	CHECK(read_frame(wfd[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_PASSWORD);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_ADDRESS, seen_addr, sizeof(seen_addr)));
+	CHECK(strcmp(seen_addr, "apple4@example.com") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completing check 1 launches account 5's check next. */
+	send_job_password_ok(wfd[1], "pw-chk-1", "apple1@example.com");
+	(void)close(wfd[1]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 12U);
+	CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
+
+	wfd[5] = recv_job_fd(channel[1]);
+	CHECK(wfd[5] >= 0);
+	CHECK(read_frame(wfd[5], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_PASSWORD);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_ADDRESS, seen_addr, sizeof(seen_addr)));
+	CHECK(strcmp(seen_addr, "apple5@example.com") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completes remaining Apple check workers 2, 3, 4, 5. */
+	for (i = 2U; i < 6U; i++) {
+		(void)snprintf(addr_buf, sizeof(addr_buf), "apple%u@example.com", i);
+		(void)snprintf(pass_buf, sizeof(pass_buf), "pw-chk-%u", i);
+		send_job_password_ok(wfd[i], pass_buf, addr_buf);
+		(void)close(wfd[i]);
+		pump_store_jobs(&store);
+		CHECK(read_frame(client_pair[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 11U + i);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
+		CHECK(number_of(f.body, f.length, ACP_TAG_RETRY_AFTER) == 300);
+	}
+	teardown_queue_store(&store, channel, client_pair, uid);
+}
+
+/* Verifies channel_busy stop/resume and global (8) + per-user (4) limits across users. */
+static void
+test_relaunch_limits_and_channel_busy(
+	void)
+{
+	static struct ac_store store;
+	static unsigned char key[32];
+	struct ac_live *live0;
+	struct ac_live *live1;
+	struct passwd *pw;
+	struct frame f;
+	struct frame job_req;
+	struct pollfd empty_poll[1];
+	char ids0[5][33];
+	char ids1[5][33];
+	char secret_buf[64];
+	char refresh_buf[64];
+	unsigned char filler[2048];
+	int channel[2];
+	int pair0[2];
+	int pair1[2];
+	int wfd0[5];
+	int wfd1[5];
+	int buf_size;
+	uid_t uids[2];
+	unsigned found_uids;
+	unsigned filled;
+	unsigned i;
+	ssize_t sent;
+	ssize_t got;
+
+	/* Part 1: channel_busy stops launch_queued on EAGAIN and resumes after draining. */
+	uids[0] = getuid();
+	setup_queue_store(&store, key, channel, pair0, uids[0], &live0);
+	buf_size = 4096;
+	(void)setsockopt(channel[0], SOL_SOCKET, SO_SNDBUF, &buf_size, (socklen_t)sizeof(buf_size));
+	(void)setsockopt(channel[1], SOL_SOCKET, SO_RCVBUF, &buf_size, (socklen_t)sizeof(buf_size));
+	memset(filler, 0x55, sizeof(filler));
+	filled = 0U;
+	for (;;) {
+		sent = send(channel[0], filler, sizeof(filler), MSG_DONTWAIT);
+		if (sent < 0) {
+			CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
+			break;
+		}
+		filled++;
+		if (filled > 10000U)
+			break;
+	}
+	CHECK(filled > 0U);
+
+	add_oauth_account(live0, KL_ONLINE_USE_MAIL, "rt-busy-0", ids0[0]);
+	add_oauth_account(live0, KL_ONLINE_USE_MAIL, "rt-busy-1", ids0[1]);
+	run_op_token(&store, &store.connections[0], 1U, ids0[0], KL_ONLINE_USE_MAIL, 0U);
+	run_op_token(&store, &store.connections[0], 2U, ids0[1], KL_ONLINE_USE_MAIL, 0U);
+	CHECK(ac_refresh_poll_timeout(&store, -1) == 100);
+	CHECK(ac_refresh_poll_timeout(&store, 50) == 50);
+
+	/* Drains the filler datagrams and retries queued launches via ac_refresh_poll_handle. */
+	for (i = 0U; i < filled; i++) {
+		got = recv(channel[1], filler, sizeof(filler), MSG_DONTWAIT);
+		CHECK(got == (ssize_t)sizeof(filler));
+	}
+	memset(empty_poll, 0, sizeof(empty_poll));
+	ac_refresh_poll_handle(&store, empty_poll, 0U);
+	CHECK(ac_refresh_poll_timeout(&store, -1) == -1);
+	for (i = 0U; i < 2U; i++) {
+		wfd0[i] = recv_job_fd(channel[1]);
+		CHECK(wfd0[i] >= 0);
+		CHECK(read_frame(wfd0[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+		CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-busy-%u", i);
+		CHECK(strcmp(refresh_buf, secret_buf) == 0);
+		(void)close(wfd0[i]);
+	}
+	teardown_queue_store(&store, channel, pair0, uids[0]);
+
+	/* Part 2: global (8) and per-user (4) limits across two distinct users with stale queued jobs. */
+	found_uids = 0U;
+	setpwent();
+	while (found_uids < 2U && (pw = getpwent()) != NULL) {
+		if (found_uids == 1U && pw->pw_uid == uids[0])
+			continue;
+		uids[found_uids] = pw->pw_uid;
+		found_uids++;
+	}
+	endpwent();
+	CHECK(found_uids == 2U);
+
+	setup_queue_store(&store, key, channel, pair0, uids[0], &live0);
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair1) == 0);
+	store.connections[1].descriptor = pair1[0];
+	store.connections[1].uid = uids[1];
+	CHECK(ac_live_get(&store, uids[1], &live1) == 0);
+
+	for (i = 0U; i < 5U; i++) {
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-u0-%u", i);
+		add_oauth_account(live0, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, secret_buf, ids0[i]);
+		(void)snprintf(secret_buf, sizeof(secret_buf), "rt-u1-%u", i);
+		add_oauth_account(live1, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR, secret_buf, ids1[i]);
+	}
+
+	/* Starts 4 jobs for user 0 (1 queued) and 4 jobs for user 1 (1 queued): 8 total running. */
+	for (i = 0U; i < 5U; i++)
+		run_op_token(&store, &store.connections[0], 1U + i, ids0[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd0[i] = recv_job_fd(channel[1]);
+		CHECK(wfd0[i] >= 0);
+		CHECK(read_frame(wfd0[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	for (i = 0U; i < 5U; i++)
+		run_op_token(&store, &store.connections[1], 21U + i, ids1[i], KL_ONLINE_USE_MAIL, 0U);
+	for (i = 0U; i < 4U; i++) {
+		wfd1[i] = recv_job_fd(channel[1]);
+		CHECK(wfd1[i] >= 0);
+		CHECK(read_frame(wfd1[i], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	}
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Marks both queued jobs stale via SET_USES. */
+	run_op_set_uses(&store, &store.connections[0], 104U, ids0[4], KL_ONLINE_USE_MAIL);
+	CHECK(read_frame(pair0[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 104U);
+	run_op_set_uses(&store, &store.connections[1], 204U, ids1[4], KL_ONLINE_USE_MAIL);
+	CHECK(read_frame(pair1[1], &f) == 0 && f.header.op == ACP_OP_END && f.header.request == 204U);
+
+	/* Completing user 0's first worker launches only user 0's queued job; user 1's waits. */
+	send_job_ok(wfd0[0], "at-u0-0", NULL);
+	(void)close(wfd0[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(pair0[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 1U);
+	wfd0[4] = recv_job_fd(channel[1]);
+	CHECK(wfd0[4] >= 0);
+	CHECK(read_frame(wfd0[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-u0-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	/* Completing user 1's first worker now launches user 1's queued job. */
+	send_job_ok(wfd1[0], "at-u1-0", NULL);
+	(void)close(wfd1[0]);
+	pump_store_jobs(&store);
+	CHECK(read_frame(pair1[1], &f) == 0 && f.header.op == ACP_OP_SECRET && f.header.request == 21U);
+	wfd1[4] = recv_job_fd(channel[1]);
+	CHECK(wfd1[4] >= 0);
+	CHECK(read_frame(wfd1[4], &job_req) == 0 && job_req.header.op == ACP_OP_JOB_REFRESH);
+	CHECK(text_of(job_req.body, job_req.length, ACP_TAG_REFRESH, refresh_buf, sizeof(refresh_buf)));
+	CHECK(strcmp(refresh_buf, "rt-u1-4") == 0);
+	CHECK(recv_job_fd_timeout(channel[1], 20) == -1);
+
+	for (i = 1U; i < 5U; i++) {
+		(void)close(wfd0[i]);
+		(void)close(wfd1[i]);
+	}
+	ac_live_drop(&store, uids[1]);
+	(void)close(pair1[1]);
+	teardown_queue_store(&store, channel, pair0, uids[0]);
+}
+
 #endif /* AC_ORDER_WRAP */
 
 int
@@ -1667,7 +2620,35 @@ main(
 #else
 	if (strcmp(argv[1], "order") != 0)
 		return 2;
-	run_order_tests();
+	if (argc == 2) {
+		run_order_tests();
+		test_relaunch_two_stale_oauth();
+		test_relaunch_many_stale_oauth();
+		test_relaunch_remove();
+		test_relaunch_reload_removed();
+		test_relaunch_apple_resignin();
+		test_relaunch_apple_check();
+		test_relaunch_limits_and_channel_busy();
+	} else if (argc == 3) {
+		if (strcmp(argv[2], "two") == 0)
+			test_relaunch_two_stale_oauth();
+		else if (strcmp(argv[2], "many") == 0)
+			test_relaunch_many_stale_oauth();
+		else if (strcmp(argv[2], "remove") == 0)
+			test_relaunch_remove();
+		else if (strcmp(argv[2], "reload") == 0)
+			test_relaunch_reload_removed();
+		else if (strcmp(argv[2], "resignin") == 0)
+			test_relaunch_apple_resignin();
+		else if (strcmp(argv[2], "apple") == 0)
+			test_relaunch_apple_check();
+		else if (strcmp(argv[2], "limits") == 0)
+			test_relaunch_limits_and_channel_busy();
+		else
+			return 2;
+	} else {
+		return 2;
+	}
 #endif
 	printf("%s: %u failures\n", argv[1], failures);
 	return failures == 0U ? 0 : 1;
