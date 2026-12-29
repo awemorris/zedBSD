@@ -712,6 +712,7 @@ grid_layout(
 	struct css_length subgrid_min;
 	struct css_length subgrid_max;
 	layout_unit free_height;
+	layout_unit free_width;
 	layout_unit saved_height;
 	layout_unit known_height;
 	size_t index;
@@ -723,6 +724,9 @@ grid_layout(
 	int auto_top;
 	int auto_bottom;
 	int auto_block_margin;
+	int auto_left;
+	int auto_right;
+	int auto_inline_margin;
 	int ratio_fit;
 	int saved_definite;
 	int handled;
@@ -1178,7 +1182,22 @@ grid_layout(
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
 		child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
-		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+
+		/* An orthogonal item's auto left and right margins take the room its area leaves (the item's layout did not). */
+		auto_left = child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		auto_right = child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		auto_inline_margin = 0;
+		if ((auto_left || auto_right) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->grid_orthogonal)
+			auto_inline_margin = 1;
+		if (auto_inline_margin) {
+			/* Auto margins absorb only positive space left in the area. */
+			outer_width = grid_clamp_unit((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
+			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
+			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
+			free_width = grid_clamp_unit((int64_t)area_width - outer_width);
+			if (free_width > 0 && auto_left)
+				child->x = grid_clamp_unit((int64_t)child->x + (auto_right ? free_width / 2 : free_width));
+		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&

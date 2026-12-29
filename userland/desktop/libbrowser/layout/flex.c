@@ -135,6 +135,7 @@ static layout_unit flex_divide_nearest(layout_unit numerator, layout_unit denomi
 static int flex_relay_column(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, layout_unit line_cross);
 static int flex_relay_column_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, layout_unit line_cross);
 static void flex_static_positions(struct layout_box *box, int row, layout_unit content_height);
+static int flex_item_self_start(const struct layout_box *box, const struct layout_box *child, int row);
 static void flex_place_line(struct layout_box *box, struct flex_item *items, size_t count, int row, int natural, layout_unit available, layout_unit gap, layout_unit cross_start, layout_unit line_cross);
 static layout_unit flex_cross_outer(const struct layout_box *item, int row);
 static int flex_align_of(const struct layout_box *box, const struct layout_box *item);
@@ -2296,8 +2297,7 @@ flex_static_positions(
 	int flex;
 	int safe_main;
 	int safe_cross;
-	int child_inline_start;
-	int child_block_start;
+	int child_cross_start;
 	int physical;
 	int physical_vertical;
 	int physical_rl;
@@ -2371,8 +2371,7 @@ flex_static_positions(
 			value = box->style->align_items;
 			flex = (box->style->flex_keywords & 4u) != 0;
 		}
-		child_inline_start = child->style->direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
-		child_block_start = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+		child_cross_start = flex_item_self_start(box, child, row);
 		switch (value) {
 		case CSS_ALIGN_CENTER:
 			cross_side = FLEX_SIDE_CENTER;
@@ -2387,10 +2386,10 @@ flex_static_positions(
 			cross_side = flex ? flex_side_flip(cross_start) : flex_side_flip(cross_axis_start);
 			break;
 		case CSS_ALIGN_SELF_START:
-			cross_side = row ? child_block_start : child_inline_start;
+			cross_side = child_cross_start;
 			break;
 		case CSS_ALIGN_SELF_END:
-			cross_side = flex_side_flip(row ? child_block_start : child_inline_start);
+			cross_side = flex_side_flip(child_cross_start);
 			break;
 		default:
 			cross_side = cross_start;
@@ -2432,6 +2431,71 @@ flex_static_positions(
 		else if (vertical == FLEX_SIDE_END)
 			child->static_y_align = CSS_ALIGN_END;
 	}
+}
+
+/*
+ * Reports the side of the cross axis where a child's own start is (its self-start): its block start across a row
+ * container, its inline start across a column one, or the matching side when the child's lines run across the
+ * container's.
+ */
+static int
+flex_item_self_start(
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int row)
+{
+	int inline_start;
+	int block_start;
+	int child_mode;
+	int child_horizontal;
+	int container_mode;
+	int container_horizontal;
+	int sideways_lr;
+	int rtl;
+
+	/* The child's own sides, and whether its lines run as the container's do. */
+	inline_start = child->style->direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
+	block_start = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+	child_mode = layout_physical_mode(child);
+	child_horizontal = child_mode == CSS_WRITING_HORIZONTAL_TB;
+	container_mode = layout_physical_mode(box);
+	container_horizontal = container_mode == CSS_WRITING_HORIZONTAL_TB;
+	if (child_horizontal == container_horizontal) {
+		if (row)
+			return block_start;
+		return inline_start;
+	}
+
+	/* A vertical child in a horizontal container: its inline axis is down, its block axis across. */
+	if (container_horizontal) {
+		if (!row)
+			return block_start;
+		sideways_lr = child->style->writing_mode == CSS_WRITING_VERTICAL_LR && child->style->writing_sideways == 1;
+		if (sideways_lr)
+			return flex_side_flip(inline_start);
+		return inline_start;
+	}
+
+	/* A vertical container that is not laid out in its logical coordinates keeps the child's own sides. */
+	if (box->physical_style == NULL) {
+		if (row)
+			return block_start;
+		return inline_start;
+	}
+
+	/* A horizontal child across a row in the logical coordinates: its left (right in rtl) is at the frame's top or bottom. */
+	if (row) {
+		rtl = child->style->direction == CSS_DIRECTION_RTL;
+		if ((container_mode == CSS_WRITING_VERTICAL_RL) != rtl)
+			return FLEX_SIDE_END;
+		return FLEX_SIDE_START;
+	}
+
+	/* Across a column, its top is at the frame's left, but sideways-lr's left is the bottom. */
+	sideways_lr = box->physical_style->writing_mode == CSS_WRITING_VERTICAL_LR && box->physical_style->writing_sideways == 1;
+	if (sideways_lr)
+		return FLEX_SIDE_END;
+	return FLEX_SIDE_START;
 }
 
 /*
