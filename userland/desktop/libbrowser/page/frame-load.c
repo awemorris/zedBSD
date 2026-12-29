@@ -2793,9 +2793,9 @@ frame_load_note_policies(
 
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins, and any page may embed a data: document, which has an opaque origin.  Any page
- * may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
+ * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window
+ * its scripts reach only across origins, and any page may embed a data: document, which has an opaque origin.
+ * Any page may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
  * blob: owner of a web origin embeds as a web page of that origin does.
  */
 static int
@@ -3598,9 +3598,9 @@ frame_load_object_leave(
 
 /*
  * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
- * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse, but an
- * embed hears error of a picture that cannot be shown), then ends the document it showed.  An object whose data loaded, but is of a type that is not shown, only shows its fallback
- * content.
+ * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse; of a
+ * picture that cannot be shown it hears error, as an object does), then ends the document it showed.  An object whose
+ * data loaded, but is of a type that is not shown, only shows its fallback content.
  */
 static int
 frame_load_object_failed(
