@@ -10541,6 +10541,34 @@ cascade_sheet_trees(
 	return count;
 }
 
+/*
+ * The node of the tree a style remembers (css_style's animation_tree) among the
+ * trees whose rules reach the element now; NULL for the document's and for one
+ * that is none of them.  The address a style kept is not used as a node: it is
+ * only looked for among the trees as they are now.
+ */
+struct dom_node *
+css_element_tree(
+	struct dom_element *element,
+	const void *tree)
+{
+	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	size_t count;
+	size_t index;
+
+	/* The document's rules have no tree of their own. */
+	if (tree == NULL)
+		return NULL;
+
+	/* The same address among the trees gives the node. */
+	count = cascade_sheet_trees(element, trees);
+	for (index = 0; index < count; index++) {
+		if (trees[index] == tree)
+			return (struct dom_node *)trees[index];
+	}
+	return NULL;
+}
+
 /* Makes the engine match the selectors of one of its sheets: the element whose sheet it is, and the tree its selectors stay in. */
 static void
 cascade_sheet_enter(
