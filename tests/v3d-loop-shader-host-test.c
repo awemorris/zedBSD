@@ -49,6 +49,7 @@
 #define TEST_WADDR_TLB		7U
 #define TEST_WADDR_TLBU		8U
 #define TEST_WADDR_TMUA		12U
+#define TEST_WADDR_TMUAU	13U
 #define TEST_WADDR_TMU_S	33U
 #define TEST_WADDR_TMU_T	34U
 #define TEST_WADDR_TMU_R	35U
@@ -58,6 +59,9 @@
 #define TEST_WADDR_TMU_SCM	40U
 #define TEST_WADDR_TMU_SF	41U
 #define TEST_WADDR_TMU_SLOD	42U
+
+/* The configuration of a block read in a fragment shader: a regular 32-bit read with one address per lane. */
+#define TEST_CONFIG_LANE_READ	0xffffff7fU
 
 /* Poison written into a register upon release so stale reads are immediately visible. */
 #define TEST_REG_POISON		0xdeadbeefU
@@ -1520,6 +1524,24 @@ run_qpu_interpreter(
 						}
 						break;
 					case TEST_WADDR_TMUA:
+						res->error = "block read with one address for the quad";
+						res->error_pc = pc;
+						free(uniform_words);
+						free(op_uniform_idx);
+						return EINVAL;
+					case TEST_WADDR_TMUAU:
+						/* Checks that the configuration word takes one address per lane. */
+						if (uniform_cursor < 0 ||
+						    (uint32_t)uniform_cursor != op_uniform_idx[pc] ||
+						    uniform_words[uniform_cursor] != TEST_CONFIG_LANE_READ) {
+							res->error = "block read configuration is wrong";
+							res->error_pc = pc;
+							free(uniform_words);
+							free(op_uniform_idx);
+							return EINVAL;
+						}
+						uniform_cursor++;
+
 						/* Checks that the four-byte TMU read stays strictly within the fake UBO range. */
 						if (write_enabled != 0) {
 							addr = alu_val;

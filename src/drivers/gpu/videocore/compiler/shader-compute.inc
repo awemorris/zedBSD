@@ -49,13 +49,14 @@
  * Values referenced: Mesa 26.2.6 src/broadcom/compiler/nir_to_vir.c lines
  * 43-52 and 641-685 (the configuration) and src/broadcom/cle/v3d_packet.xml
  * (TMU Op: add 0, sub 1, xchg 2, cmpxchg 3, umin 4, umax 5, smin 6, smax 7,
- * and 8, or 9, xor 10).
+ * and 8, or 9, xor 10, regular read 15).
  */
 #define COMPUTE_CONFIG_BASE 0xffffff00U
 #define COMPUTE_CONFIG_OPERATION_SHIFT 3
 #define COMPUTE_CONFIG_PER_PIXEL 0x80U
 #define COMPUTE_CONFIG_WORD 7U
 #define COMPUTE_CONFIG_PAIR 2U
+#define COMPUTE_CONFIG_READ 15U
 #define COMPUTE_ATOMIC_ADD 0U
 #define COMPUTE_ATOMIC_SUB 1U
 #define COMPUTE_ATOMIC_XCHG 2U
@@ -517,6 +518,7 @@ lower_load(
 	struct bcm2711_shader_uniform uniform;
 	struct bcm2711_qpu_source none;
 	uint32_t address;
+	uint32_t magic;
 	int error;
 
 	/* The group counts: three words at constant offsets of the system buffer. */
@@ -547,9 +549,26 @@ lower_load(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A block load of a fragment shader reads one word for each of the four
+	 * lanes, so its configuration clears the per-pixel bit: the default one
+	 * takes a single address for the whole quad.
+	 */
+	magic = COMPUTE_TMUA;
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT &&
+	    compiler->binary->stage == BCM2711_SHADER_FRAGMENT) {
+		kern_memset(&uniform, 0, sizeof(uniform));
+		uniform.kind = BCM2711_SHADER_CONSTANT;
+		uniform.bits = COMPUTE_CONFIG_BASE | COMPUTE_CONFIG_READ << COMPUTE_CONFIG_OPERATION_SHIFT | COMPUTE_CONFIG_WORD;
+		error = bcm2711_shader_uniform_append(compiler, &uniform);
+		if (error != 0)
+			return error;
+		magic = COMPUTE_TMUAU;
+	}
+
 	/* The address launches the lookup; the switch lets the other threads run until it completes. */
 	none = bcm2711_shader_bits(0);
-	error = emit_magic(compiler, BCM2711_QPU_MOVE, COMPUTE_TMUA, bcm2711_shader_rf(address), none, 0, 0);
+	error = emit_magic(compiler, BCM2711_QPU_MOVE, magic, bcm2711_shader_rf(address), none, 0, 0);
 	if (error != 0)
 		return error;
 	error = bcm2711_shader_switch(compiler, BCM2711_SHADER_SWITCH_SAMPLE);
