@@ -55,7 +55,7 @@ static const struct refusal refusals[] = {
 	{"paint_blur_frag", TEST_V3D_42},
 	{"paint_filter_blur_frag", TEST_V3D_42},
 	{"paint_filter_transfer_frag", TEST_V3D_42 | TEST_V3D_71},
-	{"paint_blend_frag", TEST_V3D_42 | TEST_V3D_71},
+	{"paint_blend_frag", TEST_V3D_42},
 	{"paint_mirror_frag", TEST_V3D_42}
 };
 

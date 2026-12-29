@@ -30,6 +30,7 @@ static int image_reads(struct bcm2711_shader_compiler *compiler, const struct dr
 static bool size_of_image(const struct drv_gpu_shader_ir *ir, const struct drv_gpu_shader_ir_inst *instruction);
 static int graphics_shape(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
 static int loop_liveness(struct bcm2711_shader_compiler *compiler);
+static void input_liveness(struct bcm2711_shader_compiler *compiler);
 static int note_read(struct bcm2711_shader_compiler *compiler, uint32_t number);
 static int output_interface(struct bcm2711_shader_compiler *compiler);
 
@@ -124,6 +125,9 @@ bcm2711_shader_analyze(
 	error = output_interface(compiler);
 	if (error != 0)
 		return error;
+
+	/* Finds which LOAD_INPUT value owns the final read of each fragment varying. */
+	input_liveness(compiler);
 
 	/* Source and uniform capacities include conservative scheduling and stage epilogues. */
 	compiler->code_capacity = ir->instruction_count * 64U + 2048U;
@@ -1117,11 +1121,24 @@ loop_liveness(
 		depth--;
 		begin = starts[depth];
 
-		/* A value defined before the loop and still read or redefined inside it lives at least to the loop's end. */
+		/*
+		 * A value defined before the loop, or a preloaded fragment varying
+		 * (which arrives before every loop regardless of where LOAD_INPUT
+		 * sits), that is still read or redefined inside it lives at least
+		 * to the loop's end.
+		 */
 		for (value = 0; value < ir->value_count; value++) {
 			scalar = &compiler->values[value];
-			if (scalar->definition == BCM2711_SHADER_ABSENT || scalar->definition >= begin)
+			if (scalar->definition == BCM2711_SHADER_ABSENT)
 				continue;
+			if (scalar->definition >= begin) {
+				if (ir->stage != DRV_GPU_STAGE_FRAGMENT)
+					continue;
+				if (ir->instructions[scalar->definition].op != DRV_GPU_IR_LOAD_INPUT)
+					continue;
+				if (ir->instructions[scalar->definition].location >= 16U)
+					continue;
+			}
 			if (scalar->last_read <= begin || scalar->last_read >= index)
 				continue;
 			scalar->last_read = index;
@@ -1134,4 +1151,64 @@ loop_liveness(
 
 	/* Succeeded: loop-carried values keep their registers through every iteration. */
 	return 0;
+}
+
+/*
+ * Records which LOAD_INPUT value owns the latest read of each fragment
+ * varying in a single pass over the instructions, breaking ties by the
+ * largest value number so only one alias releases the shared register.
+ */
+static void
+input_liveness(
+	struct bcm2711_shader_compiler *compiler)
+{
+	const struct drv_gpu_shader_ir *ir;
+	const struct drv_gpu_shader_ir_inst *instruction;
+	const struct bcm2711_shader_component *component;
+	uint32_t slot_of[64];
+	uint32_t last_reads[BCM2711_SHADER_INTERFACE_WORDS];
+	uint32_t index;
+	uint32_t slot;
+	uint32_t value;
+	uint32_t last;
+
+	/* Starts with every input unmarked so non-fragment stages keep inputs pinned. */
+	for (index = 0; index < BCM2711_SHADER_INTERFACE_WORDS; index++) {
+		compiler->input_last_value[index] = BCM2711_SHADER_ABSENT;
+		last_reads[index] = 0;
+	}
+	if (compiler->binary->stage != BCM2711_SHADER_FRAGMENT)
+		return;
+
+	/* Maps each declared (location, component) to its input slot in constant time. */
+	for (index = 0; index < 64U; index++)
+		slot_of[index] = BCM2711_SHADER_ABSENT;
+	for (index = 0; index < compiler->binary->input_count; index++) {
+		component = &compiler->binary->inputs[index];
+		slot_of[component->location * 4U + component->component] = index;
+	}
+
+	/* Picks the LOAD_INPUT value with the greatest last_read for each fragment varying. */
+	ir = compiler->ir;
+	for (index = 0; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		if (instruction->op != DRV_GPU_IR_LOAD_INPUT ||
+		    instruction->location >= 16U ||
+		    instruction->component >= 4U)
+			continue;
+		slot = slot_of[instruction->location * 4U + instruction->component];
+		if (slot == BCM2711_SHADER_ABSENT)
+			continue;
+		value = instruction->dst;
+		last = compiler->values[value].last_read;
+		if (compiler->input_last_value[slot] == BCM2711_SHADER_ABSENT ||
+		    last > last_reads[slot] ||
+		    (last == last_reads[slot] && value > compiler->input_last_value[slot])) {
+			compiler->input_last_value[slot] = value;
+			last_reads[slot] = last;
+		}
+	}
+
+	/* Succeeded: each fragment input knows the single value that releases its register. */
+	return;
 }

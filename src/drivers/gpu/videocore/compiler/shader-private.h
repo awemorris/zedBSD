@@ -108,6 +108,8 @@ struct bcm2711_shader_compiler {
 	struct bcm2711_shader_value *values;
 	uint32_t registers[64];
 	uint32_t input_registers[BCM2711_SHADER_INTERFACE_WORDS];
+	/* Fragment: the LOAD_INPUT value with the final read of each preloaded input, or BCM2711_SHADER_ABSENT. */
+	uint32_t input_last_value[BCM2711_SHADER_INTERFACE_WORDS];
 	/* A fragment program's gl_PointCoord s and t, read from the implicit point varyings (binary->point_coord). */
 	uint32_t point_registers[2];
 	/* A vertex program's gl_InstanceIndex and gl_VertexIndex (BCM2711_SHADER_ABSENT when not read). */
