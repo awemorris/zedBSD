@@ -201,6 +201,7 @@ large = load('p2000')
 if large is None:
     bad.append('4 2000px: no picture')
 else:
+    ink('4 2000px', 'p2000', dark, 100000)
     want = box(large, dark)[0]
     near('4 scaled', 'scaled', want, 8)
     near('4 scaled gpu', 'scaled-gpu', want, 8)

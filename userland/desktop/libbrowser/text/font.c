@@ -48,9 +48,11 @@
 
 /* The smallest and largest pixel size a font is drawn at. */
 #define FONT_PIXELS_MIN		1U
-#define FONT_PIXELS_MAX		400U
-/* The largest size a size-adjusted face, or a font the painting has scaled, is drawn at (the rasterizer refuses more). */
-#define FONT_PIXELS_SCALED_MAX	1024U
+#define FONT_PIXELS_MAX		1024U
+/* The largest size a font is laid out at (above any CSS size a page zoom can reach); past FONT_PIXELS_MAX the rasterizer refuses. */
+#define FONT_SIZE_MAX		100000.0f
+/* The size a letter is measured at to find its height in the face. */
+#define FONT_PROBE_PIXELS	400U
 
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
@@ -222,6 +224,8 @@ static void font_emoji_open(struct text_system *system);
 static unsigned font_emoji_index(struct text_system *system, uint32_t code_point);
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
+static float font_probe(const struct text_font *font, struct text_font *probe);
+static void font_glyph_enlarge(struct text_glyph *glyph, float ratio);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
@@ -447,9 +451,9 @@ text_select_font(
 	if (size < (float)FONT_PIXELS_MIN)
 		size = (float)FONT_PIXELS_MIN;
 
-	/* The rasterizer's existing upper bound also remains the positive logical bound. */
-	if (size > (float)FONT_PIXELS_MAX)
-		size = (float)FONT_PIXELS_MAX;
+	/* A layout measures a font larger than the rasterizer draws; its bound only keeps the arithmetic finite. */
+	if (size > FONT_SIZE_MAX)
+		size = FONT_SIZE_MAX;
 
 	/* Layout and metrics observe true zero independently of the safe rasterizer size. */
 	font->size = size;
@@ -2079,10 +2083,10 @@ text_face_size(
 	if (!open || system->faces[face].adjust.size == 1.0f)
 		return font->size;
 
-	/* Scaled, within the raster's bound. */
+	/* Scaled, within the raster's bound; a font larger than that bound is drawn enlarged, so its size is not cut. */
 	size = font->size * system->faces[face].adjust.size;
-	if (size > (float)FONT_PIXELS_SCALED_MAX)
-		size = (float)FONT_PIXELS_SCALED_MAX;
+	if (font->size <= (float)FONT_PIXELS_MAX && size > (float)FONT_PIXELS_MAX)
+		size = (float)FONT_PIXELS_MAX;
 	return size;
 }
 
@@ -2630,8 +2634,8 @@ text_letter_height(
 
 	/* The font at the measuring size, without bold or stroke, which would widen the box. */
 	probe = *font;
-	probe.size = (float)FONT_PIXELS_MAX;
-	probe.pixels = FONT_PIXELS_MAX;
+	probe.size = (float)FONT_PROBE_PIXELS;
+	probe.pixels = FONT_PROBE_PIXELS;
 	probe.bold = 0;
 	probe.stroke = 0U;
 
@@ -2645,7 +2649,7 @@ text_letter_height(
 		return ENOENT;
 
 	/* Scaled back to the font's size. */
-	*height = (float)glyph.top * font->size / (float)FONT_PIXELS_MAX;
+	*height = (float)glyph.top * font->size / (float)FONT_PROBE_PIXELS;
 
 	/* Succeeded: the letter's height is reported. */
 	return 0;
@@ -2662,6 +2666,9 @@ text_letter_height(
  *
  * The glyph's bitmap stays valid until the text system is closed or trimmed
  * (text_system_trim) or one of its faces changes (text_system_use_face).
+ *
+ * A glyph of a font larger than 1024px has only its measures, no bitmap (what
+ * draws sees the glyphs of 1024px that the display list has made a group of).
  */
 int
 text_glyph(
@@ -2673,8 +2680,10 @@ text_glyph(
 {
 	struct text_glyph_l1 *l1;
 	struct text_glyph_l1_slot *place;
+	struct text_font probe;
 	uint64_t generation;
 	uint64_t key;
+	float ratio;
 	int error;
 
 	/* Zero logical size has neither advance nor coverage, including bold and fallback glyphs. */
@@ -2683,6 +2692,18 @@ text_glyph(
 		glyph->face = font->face;
 
 		/* Succeeded: callers receive the ordinary empty-ink glyph contract. */
+		return 0;
+	}
+
+	/* A size the rasterizer does not draw is measured at the largest it does and enlarged. */
+	ratio = font_probe(font, &probe);
+	if (ratio > 1.0f) {
+		error = text_glyph(system, &probe, code_point, 0, glyph);
+		if (error != 0)
+			return error;
+		font_glyph_enlarge(glyph, ratio);
+
+		/* Succeeded: the glyph's measures at the font's size. */
 		return 0;
 	}
 
@@ -2800,6 +2821,7 @@ text_glyph_cached(
 	uint32_t code_point)
 {
 	const struct text_glyph_entry *entry;
+	struct text_font probe;
 	uint64_t key;
 	size_t slot;
 	unsigned index;
@@ -2807,6 +2829,9 @@ text_glyph_cached(
 	/* A zero size has none. */
 	if (font->size == 0.0f)
 		return 0;
+
+	/* A size past the rasterizer's is measured, and so cached, at the largest it draws. */
+	(void)font_probe(font, &probe);
 
 	/* The cache is looked at under the lock when other threads may add to it. */
 	font_lock(system);
@@ -2818,11 +2843,11 @@ text_glyph_cached(
 	}
 
 	/* Probes for the key as font_slot does, without changing the cache. */
-	key = font_key(font, code_point);
-	slot = font_hash(system, key, font->stroke);
+	key = font_key(&probe, code_point);
+	slot = font_hash(system, key, probe.stroke);
 	while (system->cache[slot] != NULL) {
 		entry = system->cache[slot];
-		if (entry->key == key && entry->stroke == font->stroke) {
+		if (entry->key == key && entry->stroke == probe.stroke) {
 			index = entry->glyph.index;
 			if (entry->glyph.face != font->face)
 				index = 0;
@@ -2867,8 +2892,8 @@ font_key(
 	uint64_t key;
 
 	/*
-	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 37:
-	 * FONT_PIXELS_MAX is below 2048), whether the default face is the
+	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 37: a
+	 * glyph is looked up at FONT_PIXELS_MAX at most, below 2048), whether the default face is the
 	 * monospaced one (38), the Japanese flag (39), the bold flag (40), the
 	 * face (41 to 49: TEXT_FACES is below 512) and the chain (50 to 63:
 	 * TEXT_DECLARED_MAX is below 16384), in separate bits.
@@ -3967,9 +3992,75 @@ font_face_pixels(
 	size += 0.5f;
 	if (size < (float)FONT_PIXELS_MIN)
 		size = (float)FONT_PIXELS_MIN;
-	if (size > (float)FONT_PIXELS_SCALED_MAX)
-		size = (float)FONT_PIXELS_SCALED_MAX;
+	if (size > (float)FONT_PIXELS_MAX)
+		size = (float)FONT_PIXELS_MAX;
 	return (unsigned)size;
+}
+
+/*
+ * Sets probe to the font a glyph of font is found with: the font itself, or,
+ * past the rasterizer's size, the font at FONT_PIXELS_MAX with its outline
+ * thinned alike.  Reports how many times larger font is than probe.
+ */
+static float
+font_probe(
+	const struct text_font *font,
+	struct text_font *probe)
+{
+	float ratio;
+	float stroke;
+
+	/* A size the rasterizer draws is asked for as it is. */
+	*probe = *font;
+	if (font->size <= (float)FONT_PIXELS_MAX)
+		return 1.0f;
+
+	/* A larger one is asked for at the largest size. */
+	ratio = font->size / (float)FONT_PIXELS_MAX;
+	probe->size = (float)FONT_PIXELS_MAX;
+	probe->pixels = FONT_PIXELS_MAX;
+
+	/* The outline keeps its share of the letter, and stays one. */
+	if (probe->stroke != 0U) {
+		stroke = (float)probe->stroke / ratio + 0.5f;
+		if (stroke < 1.0f)
+			stroke = 1.0f;
+		probe->stroke = (unsigned)stroke;
+	}
+
+	/* Succeeded: the font to measure and the factor. */
+	return ratio;
+}
+
+/* Turns the measures of a glyph into those of the same glyph ratio times larger; it has no bitmap. */
+static void
+font_glyph_enlarge(
+	struct text_glyph *glyph,
+	float ratio)
+{
+	float left;
+	float right;
+	float top;
+	float bottom;
+
+	/* The advances. */
+	glyph->advance_units = (int32_t)lroundf((float)glyph->advance_units * ratio);
+	glyph->advance = (int)lroundf((float)glyph->advance * ratio);
+
+	/* The box of the ink (top is up from the baseline), rounded outwards. */
+	if (glyph->width > 0 && glyph->height > 0) {
+		left = floorf((float)glyph->left * ratio);
+		right = ceilf((float)(glyph->left + glyph->width) * ratio);
+		top = ceilf((float)glyph->top * ratio);
+		bottom = floorf((float)(glyph->top - glyph->height) * ratio);
+		glyph->left = (int)left;
+		glyph->top = (int)top;
+		glyph->width = (int)(right - left);
+		glyph->height = (int)(top - bottom);
+	}
+
+	/* What draws it draws the smaller glyph enlarged. */
+	glyph->bitmap = NULL;
 }
 
 /* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */
