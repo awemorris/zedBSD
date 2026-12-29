@@ -113,7 +113,7 @@ port=$(cat "$work/port")
 failures=0
 timeout 60 "$browser" --run --settle-ms=300 --width=400 --height=600 "http://127.0.0.1:${port}/page.html" > "$work/out" 2>&1
 grep -E '(PASS|FAIL) ' "$work/out"
-grep -q 'DONE 22 0' "$work/out" || failures=1
+grep -q 'DONE 23 0' "$work/out" || failures=1
 
 # A soft hyphen not broken at draws nothing: the picture is that of the word without it.
 draw() {

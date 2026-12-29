@@ -81,7 +81,7 @@ text_is_space(
 
 /*
  * Tells whether a line may break between two code points; flags carries
- * TEXT_BREAK_* language and CSS line-break strictness bits.
+ * TEXT_BREAK_* language, CSS line-break strictness and hyphens bits.
  */
 int
 text_break_between(
@@ -119,6 +119,13 @@ text_break_between(
 	space = text_is_space(raw_before);
 	if (space || raw_before == 0x200bU)
 		return 1;
+
+	/* hyphens: none takes no break after a soft hyphen; before a space the space's rules stand. */
+	if ((flags & TEXT_BREAK_NO_SOFT_HYPHEN) != 0 && raw_before == 0x00adU) {
+		space = text_is_space(after);
+		if (!space)
+			return 0;
+	}
 
 	/* Both-ASCII pairs (including LINEBREAK_MINUS or flagged ASCII) use the ASCII path. */
 	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
