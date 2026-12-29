@@ -1808,10 +1808,14 @@ static const char prelude_net_source_6[] =
 	"      protocols = protocols.length === 0 ? undefined : joinProtocols(protocols);\n"
 	"      if (closeEvent === null) closeEvent = g.CloseEvent;\n"
 	"      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);\n"
-	"      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: true };\n"
-	"      WEAK_MAP_SET(STATES, self, s);\n"
-	"      native.eventSources(1);\n"
+	"      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: false };\n"
+	"      // The host calls back only from a task of its own, after s is complete.\n"
 	"      id = native.socketOpen(address, protocols, function (kind, data, code, clean) { hear(s, kind, data, code, clean); });\n"
+	"      if (id === -2)\n"
+	"        throw new SAFE_DOM_EXCEPTION(WHERE + 'An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.', 'SecurityError');\n"
+	"      WEAK_MAP_SET(STATES, self, s);\n"
+	"      s.counted = true;\n"
+	"      native.eventSources(1);\n"
 	"      if (id > 0) s.id = id;\n"
 	"      else if (id < 0) {\n"
 	"        // Refused by a policy: an error, and no close.\n"
@@ -1985,7 +1989,8 @@ static const char prelude_net_source_6[] =
 	"    }\n"
 	"  }\n"
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
-	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n"
+	"    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });\n";
+static const char prelude_net_source_7[] =
 	"    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
 	"  });\n"
 	"  tag(FileReader, 'FileReader');\n"
@@ -1996,8 +2001,7 @@ static const char prelude_net_source_6[] =
 	"    constructor() {\n"
 	"      super();\n"
 	"    }\n"
-	"  }\n";
-static const char prelude_net_source_7[] =
+	"  }\n"
 	"  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}\n"
 	"  tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');\n"
 	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n"
@@ -2303,7 +2307,8 @@ static const char prelude_net_source_7[] =
 	"        fire(this, 'error', 0, 0);\n"
 	"        fire(this, 'loadend', 0, 0);\n"
 	"        return;\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_net_source_8[] =
 	"      // A response whose head was heard has its status and headers already.  A synchronous request tells of no state\n"
 	"      // between OPENED and DONE, and of no progress.\n"
 	"      if (!this._headed) {\n"
@@ -2311,8 +2316,7 @@ static const char prelude_net_source_7[] =
 	"        if (this._async) setState(this, 2);\n"
 	"      }\n"
 	"      this._body = new Uint8Array(buffer);\n"
-	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n";
-static const char prelude_net_source_8[] =
+	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n"
 	"      length = this._body.length;\n"
 	"      if (this._async) {\n"
 	"        // The bytes no progress event has told of (those that came with the end, or a part that came too soon after the\n"
