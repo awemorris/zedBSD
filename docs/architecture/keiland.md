@@ -1125,6 +1125,60 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: PDF documents
+
+A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
+is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
+`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
+is fixed markup, with nothing of the PDF, its name or its title in it, and it
+has an origin of its own, so the page around it cannot read what it shows.
+
+Each document has one client, one thread and one reader process, `keiland-pdf`
+(`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
+The page's thread never waits for the reader: it puts requests on a list and
+takes answers off one.
+
+A reader is started only for a document that shows. The browser keeps the
+document's bytes in its own memory and sends them down a pipe each time a
+reader starts. The pixels come back in a shared file of two slots, and the
+browser copies them out before it uses them.
+
+A client is let go at four places:
+
+- its frame is removed, or shows something else;
+- the page is destroyed;
+- the page is put away for going back (only the reader ends; the bytes stay);
+- the document is collected.
+
+What is left to do after that is done by the client's thread, and the page does
+not wait for it. Only the end of the browser waits, at most 2 seconds.
+
+The limits (`pdf/pdf-client.c`):
+
+| What | Limit |
+| --- | --- |
+| One file | the smaller of 256 MiB and a third of a reader's memory |
+| All documents' bytes | an eighth of the machine's memory, at most 512 MiB |
+| A reader's memory | an eighth of the machine's memory, from 256 MiB to 1 GiB |
+| Readers at once | as many as fit in a quarter of the memory, 1 to 4; 3 for one page |
+| Time to open | 30 seconds |
+| Time for one request | 20 seconds |
+| CPU time of a reader | 600 seconds |
+| Restarts of a document | 2 |
+| Pages shown | 100,000 |
+
+A page a reader was drawing when it died, or was ended for being too slow, is
+left white with a note, and a new reader draws the others. The document is
+given up, with one line that says why, when the reader says it cannot be shown,
+when a reader fails while opening it or reading its page sizes, or when a third
+reader fails while drawing it. A reader that used up its CPU time is replaced
+without being counted.
+
+A password is typed into a field of the viewer. The browser wipes its copy once
+it is written to the reader and does not remember it, so it is asked for again
+when a new reader opens the document. It is not written to the log (see
+[Typed text in logs](#typed-text-in-logs)).
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
