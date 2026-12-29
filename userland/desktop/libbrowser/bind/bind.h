@@ -502,6 +502,22 @@ struct bind_request {
 	int worker;
 };
 
+/*
+ * The news of a WebSocket, as bind_socket_told takes it: it opened (bytes:
+ * the subprotocol the server chose), a text message came (bytes: its UTF-8),
+ * the server asked to close, it failed (bytes: why; BIND_SOCKET_CLOSED
+ * follows at once) and it closed (bytes: the close's reason, with its code and
+ * whether it was clean; the socket's handle is over once it returns).
+ */
+#define BIND_SOCKET_OPEN	0
+#define BIND_SOCKET_TEXT	1
+#define BIND_SOCKET_CLOSING	4
+#define BIND_SOCKET_FAILED	5
+#define BIND_SOCKET_CLOSED	6
+
+/* What the binding hears of a WebSocket the host opened for it. */
+typedef void (*bind_socket_told)(void *context, int kind, const unsigned char *bytes, size_t length, int code, int clean);
+
 /* The type of a request's response (as Response.type names it). */
 #define BIND_RESPONSE_BASIC		0
 #define BIND_RESPONSE_CORS		1
@@ -1157,6 +1173,17 @@ struct bind_host {
 	void (*request_cancel)(void *context, void *handle);
 	/* Lets go of a request of a window that goes, without calling done: the host may let one kept alive go on (may be NULL: request_cancel is called). */
 	void (*request_leave)(void *context, void *handle);
+	/*
+	 * Starts a WebSocket to url (ws or wss) for window's document, with the subprotocols asked ("a, b"; NULL: none):
+	 * told hears its news, and *handle names it for socket_drop until told gets BIND_SOCKET_CLOSED.  0, EACCES (a
+	 * policy refused it), or why it did not start (may be NULL: no WebSockets).  told is not called from inside it.
+	 */
+	int (*socket_open)(void *context, struct bind_window *window, const char *url, const char *protocols, bind_socket_told told, void *told_context, void **handle);
+	/* Drops a socket, whose told is not called any more. */
+	void (*socket_drop)(void *context, void *handle);
+	/* Queues a text message of an open socket (kind is BIND_SOCKET_TEXT), and the close frame (code 0: none); 0 or why not. */
+	int (*socket_send)(void *context, void *handle, int kind, const unsigned char *bytes, size_t length);
+	int (*socket_close)(void *context, void *handle, int code, const unsigned char *reason, size_t length);
 	int (*fetch_sync)(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);

@@ -640,6 +640,10 @@ bind_frame_install(
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
 		host.request_leave = parent->host.request_leave;
+		host.socket_open = parent->host.socket_open;
+		host.socket_drop = parent->host.socket_drop;
+		host.socket_send = parent->host.socket_send;
+		host.socket_close = parent->host.socket_close;
 		host.fetch_sync = parent->host.fetch_sync;
 		host.request_sync = parent->host.request_sync;
 
