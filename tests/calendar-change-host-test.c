@@ -1,0 +1,890 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the changes made from the user's operations (core/change.c).
+ *
+ * Series are read from their records, the operations are run on them, and
+ * each change is compared with the patch worked out by hand.  The weekly
+ * series starts on Tuesday 5 January 2027 at 10:00 in Tokyo.
+ */
+
+#include "userland/desktop/calendar/core/change.h"
+#include "userland/desktop/calendar/core/compare.h"
+#include "userland/desktop/libonline/json.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The key and etag every operation is run with. */
+#define TEST_KEY "i/0123456789abcdef/m"
+#define TEST_ETAG "etag-1"
+#define TEST_STREAM "0123456789abcdef"
+
+/* The most items a series of a case takes. */
+#define TEST_ITEM_MAX 4
+
+/* A time of Tokyo as the record writes it. */
+#define TOKYO(clock) "{\"t\":\"" clock "\",\"z\":\"Asia/Tokyo\"}"
+
+/* A time of Tokyo as a change writes it, with the moment. */
+#define TOKYO_U(clock, moment) "{\"t\":\"" clock "\",\"z\":\"Asia/Tokyo\",\"u\":" moment "}"
+
+/* The words that allow every change. */
+#define CAN_ALL "[\"change\",\"when\",\"notes\",\"delete\",\"answer\",\"alarm\"]"
+
+/* The beginning of a record of the weekly series. */
+#define SERIES_HEAD(can) "{\"v\":1,\"kind\":\"series\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Standup\",\"can\":" can "," \
+	"\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000")
+
+/* The rule of the weekly series, as the record writes it and as it is. */
+#define WEEKLY_RULE "RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270223T010000Z"
+
+/* The record of the weekly series. */
+#define SERIES SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\"]}"
+
+/* The head of the series after a cut at 19 January. */
+#define CUT_RULE "RRULE:FREQ=WEEKLY;UNTIL=20270112T010000Z;BYDAY=TU"
+
+/* The times of the turns of 5 and 19 January, as a change writes them. */
+#define WHEN_05 "{\"start\":" TOKYO_U("20270105T100000", "1799110800") ",\"end\":" TOKYO_U("20270105T110000", "1799114400") "}"
+#define WHEN_06 "{\"start\":" TOKYO_U("20270106T110000", "1799200800") ",\"end\":" TOKYO_U("20270106T120000", "1799204400") "}"
+#define WHEN_19 "{\"start\":" TOKYO_U("20270119T100000", "1800320400") ",\"end\":" TOKYO_U("20270119T110000", "1800324000") "}"
+
+/* How many checks failed so far. */
+static int failures;
+
+#define CHECK(condition) test_check((condition) != 0, __LINE__, #condition)
+
+static void test_check(int ok, int line, const char *text);
+static struct mj_value *test_json(const char *text);
+static void test_patch(const struct ol_change *change, const char *expected, int line);
+static struct ce_group *test_group(const char *const *texts, size_t count);
+static struct ce_group *test_series(const char *text);
+static struct ce_target test_target(const struct ce_group *group);
+static void test_time(struct ce_when *when, const char *name);
+static struct ce_event *test_event(const struct ce_group *group, const char *start, const char *end);
+static void test_refused(int error, int expected, const struct ce_changes *changes, int line);
+static void test_create(void);
+static void test_remove(void);
+static void test_answer(void);
+static void test_all(void);
+static void test_one(void);
+static void test_later(void);
+static void test_denied(void);
+static void test_dates(void);
+static void test_large(void);
+
+/* Runs every part and tells how many checks failed. */
+int
+main(void)
+{
+	/* Runs the parts one after another. */
+	test_create();
+	test_remove();
+	test_answer();
+	test_all();
+	test_one();
+	test_later();
+	test_denied();
+	test_dates();
+	test_large();
+
+	if (failures != 0) {
+		printf("calendar-change: FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded: every check passed. */
+	printf("calendar-change: PASS\n");
+	return 0;
+}
+
+/* Counts a failed check and says where it was. */
+static void
+test_check(
+	int ok,
+	int line,
+	const char *text)
+{
+	if (ok != 0)
+		return;
+	failures++;
+	if (failures <= 40)
+		printf("FAIL line %d: %s\n", line, text);
+}
+
+/* Parses a JSON text that must be good. */
+static struct mj_value *
+test_json(
+	const char *text)
+{
+	struct mj_value *value;
+	int error;
+
+	value = NULL;
+	error = ol_json_parse(text, strlen(text), &value);
+	CHECK(error == 0);
+	if (error != 0)
+		exit(1);
+	return value;
+}
+
+/* Checks that a change's patch is written as the expected JSON. */
+static void
+test_patch(
+	const struct ol_change *change,
+	const char *expected,
+	int line)
+{
+	struct mj_value *wanted;
+	char *got_text;
+	char *wanted_text;
+	size_t length;
+	int same;
+
+	if (change->patch == NULL) {
+		test_check(0, line, "no patch");
+		return;
+	}
+
+	/* Both texts come from the same writer, so only the values differ. */
+	wanted = test_json(expected);
+	got_text = NULL;
+	wanted_text = NULL;
+	CHECK(ol_json_write(change->patch, &got_text, &length) == 0);
+	CHECK(ol_json_write(wanted, &wanted_text, &length) == 0);
+	same = got_text != NULL && wanted_text != NULL && strcmp(got_text, wanted_text) == 0;
+	test_check(same, line, expected);
+	free(got_text);
+	free(wanted_text);
+	mj_free(wanted);
+}
+
+/* Reads the records and puts them together as a series. */
+static struct ce_group *
+test_group(
+	const char *const *texts,
+	size_t count)
+{
+	struct ce_item *items[TEST_ITEM_MAX];
+	const struct ce_item *given[TEST_ITEM_MAX];
+	struct ce_group *group;
+	size_t at;
+	int error;
+
+	for (at = 0; at < count; at++) {
+		items[at] = NULL;
+		error = ce_item_read(texts[at], strlen(texts[at]), &items[at]);
+		CHECK(error == 0);
+		if (error != 0)
+			exit(1);
+		given[at] = items[at];
+	}
+	group = NULL;
+	error = ce_items_group(given, count, &group);
+	CHECK(error == 0);
+	if (error != 0)
+		exit(1);
+	for (at = 0; at < count; at++)
+		ce_item_free(items[at]);
+	return group;
+}
+
+/* Puts one record together. */
+static struct ce_group *
+test_series(
+	const char *text)
+{
+	return test_group(&text, 1);
+}
+
+/* Describes the event an operation is run on. */
+static struct ce_target
+test_target(
+	const struct ce_group *group)
+{
+	struct ce_target target;
+
+	target.group = group;
+	target.key = TEST_KEY;
+	target.etag = TEST_ETAG;
+	target.last = NULL;
+	return target;
+}
+
+/* Sets one time to a clock of Tokyo. */
+static void
+test_time(
+	struct ce_when *when,
+	const char *name)
+{
+	int error;
+
+	memset(when, 0, sizeof(*when));
+	error = ce_name_read(name, &when->clock, &when->all_day);
+	CHECK(error == 0);
+	strcpy(when->zone_name, "Asia/Tokyo");
+	when->zone = ce_zone_named("Asia/Tokyo");
+	when->instant = CE_NO_INSTANT;
+}
+
+/* Copies the master as the user sees it in the editor, at a turn's times. */
+static struct ce_event *
+test_event(
+	const struct ce_group *group,
+	const char *start,
+	const char *end)
+{
+	struct ce_event *event;
+	int error;
+
+	event = NULL;
+	error = ce_event_copy(group->master, &event);
+	CHECK(error == 0);
+	if (error != 0)
+		exit(1);
+	test_time(&event->start, start);
+	test_time(&event->end, end);
+	return event;
+}
+
+/* Checks that an operation was refused and left no change. */
+static void
+test_refused(
+	int error,
+	int expected,
+	const struct ce_changes *changes,
+	int line)
+{
+	test_check(error == expected, line, "the wrong error");
+	test_check(changes->count == 0, line, "a change is left");
+}
+
+/* New events (C1). */
+static void
+test_create(void)
+{
+	struct ce_group *group;
+	struct ce_event *event;
+	struct ce_changes changes;
+	char expected[1024];
+	char object[96];
+	int error;
+
+	group = test_series(SERIES);
+	event = test_event(group, "20270105T100000", "20270105T110000");
+
+	error = ce_change_create(TEST_STREAM, event, NULL, NULL, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CREATE);
+	CHECK(changes.change[0].base == NULL);
+	CHECK(strlen(changes.change[0].uuid) == 36);
+	CHECK(changes.change[0].after[0][0] == '\0');
+	snprintf(object, sizeof(object), "i/" TEST_STREAM "/new-%s", changes.change[0].uuid);
+	CHECK(changes.change[0].object != NULL && strcmp(changes.change[0].object, object) == 0);
+	snprintf(expected, sizeof(expected),
+		"{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Standup\",\"place\":\"\",\"notes\":\"\","
+		"\"when\":" WHEN_05 ",\"rules\":[],\"alarms\":[]}}");
+	test_patch(&changes.change[0], expected, __LINE__);
+	ce_changes_clear(&changes);
+	CHECK(changes.count == 0);
+
+	/* A copied event says so, and a weekly one holds its rule. */
+	error = ce_change_create(TEST_STREAM, event, "FREQ=WEEKLY;BYDAY=TU", "copy", &changes);
+	CHECK(error == 0);
+	snprintf(expected, sizeof(expected),
+		"{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Standup\",\"place\":\"\",\"notes\":\"\","
+		"\"when\":" WHEN_05 ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU\"],\"alarms\":[]},\"from\":\"copy\"}");
+	test_patch(&changes.change[0], expected, __LINE__);
+	ce_changes_clear(&changes);
+
+	/* Bad arguments. */
+	error = ce_change_create("0123456789abcde", event, NULL, NULL, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_create(NULL, event, NULL, NULL, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_create(TEST_STREAM, NULL, NULL, NULL, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_create(TEST_STREAM, event, NULL, "split", &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+
+	ce_event_free(event);
+	ce_group_free(group);
+}
+
+/* Removing an event (C2). */
+static void
+test_remove(void)
+{
+	struct ce_group *group;
+	struct ce_group *no_delete;
+	struct ce_group *no_when;
+	struct ce_group *single;
+	struct ce_target target;
+	struct ce_changes changes;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+
+	/* All of the series. */
+	error = ce_change_remove(&target, CE_REACH_ALL, NULL, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_DELETE);
+	CHECK(changes.change[0].object != NULL && strcmp(changes.change[0].object, TEST_KEY) == 0);
+	CHECK(changes.change[0].base != NULL && strcmp(changes.change[0].base, TEST_ETAG) == 0);
+	test_patch(&changes.change[0], "{\"v\":1,\"was\":{\"title\":\"Standup\",\"start\":" TOKYO_U("20270105T100000", "1799110800") "},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+
+	/* One turn. */
+	error = ce_change_remove(&target, CE_REACH_ONE, "20270119T100000", 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_DELETE_ONE);
+	test_patch(&changes.change[0], "{\"v\":1,\"original\":\"20270119T100000\",\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+
+	/* From a turn on. */
+	error = ce_change_remove(&target, CE_REACH_LATER, "20270119T100000", 1, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CHANGE);
+	test_patch(&changes.change[0], "{\"v\":1,\"cut\":\"20270119T100000\",\"set\":{\"rules\":[\"" CUT_RULE "\"]},"
+		"\"was\":{\"rules\":[\"" WEEKLY_RULE "\"]},\"tell\":1}", __LINE__);
+	ce_changes_clear(&changes);
+
+	/* From the first turn on is the whole series. */
+	error = ce_change_remove(&target, CE_REACH_LATER, "20270105T100000", 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_DELETE);
+	ce_changes_clear(&changes);
+
+	/* A turn that is not there. */
+	error = ce_change_remove(&target, CE_REACH_ONE, "20270120T100000", 0, &changes);
+	test_refused(error, ENOENT, &changes, __LINE__);
+
+	/* A single event goes at any reach. */
+	single = test_series(SERIES_HEAD(CAN_ALL) "}");
+	target = test_target(single);
+	error = ce_change_remove(&target, CE_REACH_ONE, NULL, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1 && changes.change[0].op == CE_OP_DELETE);
+	ce_changes_clear(&changes);
+
+	/* What may not be done. */
+	no_delete = test_series(SERIES_HEAD("[\"change\",\"when\"]") ",\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(no_delete);
+	error = ce_change_remove(&target, CE_REACH_ALL, NULL, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	error = ce_change_remove(&target, CE_REACH_ONE, "20270119T100000", 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	no_when = test_series(SERIES_HEAD("[\"change\",\"delete\"]") ",\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(no_when);
+	error = ce_change_remove(&target, CE_REACH_LATER, "20270119T100000", 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+
+	ce_group_free(single);
+	ce_group_free(no_delete);
+	ce_group_free(no_when);
+	ce_group_free(group);
+}
+
+/* Answering an invitation (C3). */
+static void
+test_answer(void)
+{
+	struct ce_group *group;
+	struct ce_group *no_answer;
+	struct ce_target target;
+	struct ce_changes changes;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+
+	error = ce_change_answer(&target, NULL, CE_ANSWER_YES, 1, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_ANSWER);
+	test_patch(&changes.change[0], "{\"v\":1,\"answer\":\"yes\",\"tell\":1}", __LINE__);
+	ce_changes_clear(&changes);
+
+	error = ce_change_answer(&target, "20270119T100000", CE_ANSWER_MAYBE, 1, &changes);
+	CHECK(error == 0);
+	test_patch(&changes.change[0], "{\"v\":1,\"original\":\"20270119T100000\",\"answer\":\"maybe\",\"tell\":1}", __LINE__);
+	ce_changes_clear(&changes);
+
+	error = ce_change_answer(&target, NULL, CE_ANSWER_HOST, 1, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_answer(&target, "20270120T100000", CE_ANSWER_NO, 1, &changes);
+	test_refused(error, ENOENT, &changes, __LINE__);
+
+	no_answer = test_series(SERIES_HEAD("[\"change\"]") "}");
+	target = test_target(no_answer);
+	error = ce_change_answer(&target, NULL, CE_ANSWER_YES, 1, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+
+	ce_group_free(no_answer);
+	ce_group_free(group);
+}
+
+/* Changes of the whole series (C4). */
+static void
+test_all(void)
+{
+	struct ce_group *group;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	const char *moved;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+
+	/* The title. */
+	event = test_event(group, "20270105T100000", "20270105T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CHANGE);
+	CHECK(changes.change[0].object != NULL && strcmp(changes.change[0].object, TEST_KEY) == 0);
+	CHECK(changes.change[0].base != NULL && strcmp(changes.change[0].base, TEST_ETAG) == 0);
+	test_patch(&changes.change[0], "{\"v\":1,\"set\":{\"title\":\"Sync\"},\"was\":{\"title\":\"Standup\"},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* One day and one hour later. */
+	moved = "{\"v\":1,\"set\":{\"when\":" WHEN_06 ",\"rules\":[\"RRULE:FREQ=WEEKLY;UNTIL=20270224T020000Z;BYDAY=WE\"]},"
+		"\"was\":{\"when\":" WHEN_05 ",\"rules\":[\"" WEEKLY_RULE "\"]},\"tell\":0}";
+	event = test_event(group, "20270106T110000", "20270106T120000");
+	edit.event = event;
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_ALL, "20270105T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	test_patch(&changes.change[0], moved, __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* The same from the third turn. */
+	event = test_event(group, "20270120T110000", "20270120T120000");
+	edit.event = event;
+	error = ce_change_edit(&target, CE_REACH_ALL, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	test_patch(&changes.change[0], moved, __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* From the first turn on is the whole series. */
+	event = test_event(group, "20270105T100000", "20270105T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270105T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CHANGE);
+	test_patch(&changes.change[0], "{\"v\":1,\"set\":{\"title\":\"Sync\"},\"was\":{\"title\":\"Standup\"},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* Nothing differs. */
+	event = test_event(group, "20270105T100000", "20270105T110000");
+	edit.event = event;
+	edit.fields = CE_F_TITLE | CE_F_PLACE | CE_F_NOTES | CE_F_WHEN | CE_F_ALARMS;
+	error = ce_change_edit(&target, CE_REACH_ALL, "20270105T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 0);
+	error = ce_change_edit(&target, CE_REACH_ONE, "20270105T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 0);
+	ce_event_free(event);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	edit.event = event;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 0);
+	ce_event_free(event);
+
+	ce_group_free(group);
+}
+
+/* Changes of one turn (C5). */
+static void
+test_one(void)
+{
+	const char *texts[2];
+	struct ce_group *group;
+	struct ce_group *changed;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_ONE, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CHANGE_ONE);
+	CHECK(changes.change[0].object != NULL && strcmp(changes.change[0].object, TEST_KEY) == 0);
+	test_patch(&changes.change[0], "{\"v\":1,\"original\":\"20270119T100000\",\"set\":{\"title\":\"Sync\"},\"was\":{\"title\":\"Standup\"},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+
+	/* A turn that was changed already. */
+	texts[0] = SERIES;
+	texts[1] = "{\"v\":1,\"kind\":\"change\",\"id\":\"c\",\"series\":\"" TEST_KEY "\",\"original\":\"20270119T100000\",\"title\":\"Late\",\"can\":" CAN_ALL ","
+		"\"start\":" TOKYO("20270119T150000") ",\"end\":" TOKYO("20270119T160000") "}";
+	changed = test_group(texts, 2);
+	target = test_target(changed);
+	error = ce_change_edit(&target, CE_REACH_ONE, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	/* The editor hands over the turn's own times too. */
+	test_patch(&changes.change[0], "{\"v\":1,\"original\":\"20270119T100000\",\"set\":{\"title\":\"Sync\"},\"was\":{\"title\":\"Late\"},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+
+	test_time(&event->start, "20270119T170000");
+	test_time(&event->end, "20270119T180000");
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_ONE, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	test_patch(&changes.change[0],
+		"{\"v\":1,\"original\":\"20270119T100000\","
+		"\"set\":{\"when\":{\"start\":" TOKYO_U("20270119T170000", "1800345600") ",\"end\":" TOKYO_U("20270119T180000", "1800349200") "}},"
+		"\"was\":{\"when\":{\"start\":" TOKYO_U("20270119T150000", "1800338400") ",\"end\":" TOKYO_U("20270119T160000", "1800342000") "}},\"tell\":0}",
+		__LINE__);
+	ce_changes_clear(&changes);
+
+	ce_event_free(event);
+	ce_group_free(changed);
+	ce_group_free(group);
+}
+
+/* Changes from a turn on (C6). */
+static void
+test_later(void)
+{
+	struct ce_group *group;
+	struct ce_group *counted;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	char expected[2048];
+	char object[96];
+	char *written;
+	size_t length;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	CHECK(changes.change[0].op == CE_OP_CREATE);
+	CHECK(changes.change[0].base == NULL);
+	CHECK(changes.change[0].after[0][0] == '\0');
+	snprintf(object, sizeof(object), "i/" TEST_STREAM "/new-%s", changes.change[0].uuid);
+	CHECK(changes.change[0].object != NULL && strcmp(changes.change[0].object, object) == 0);
+	snprintf(expected, sizeof(expected),
+		"{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Sync\",\"place\":\"\",\"notes\":\"\","
+		"\"when\":" WHEN_19 ",\"rules\":[\"" WEEKLY_RULE "\"],\"alarms\":[]},"
+		"\"from\":\"split\",\"of\":{\"key\":\"" TEST_KEY "\",\"original\":\"20270119T100000\"}}");
+	test_patch(&changes.change[0], expected, __LINE__);
+	CHECK(changes.change[1].op == CE_OP_CHANGE);
+	CHECK(changes.change[1].object != NULL && strcmp(changes.change[1].object, TEST_KEY) == 0);
+	CHECK(changes.change[1].base != NULL && strcmp(changes.change[1].base, TEST_ETAG) == 0);
+	CHECK(strcmp(changes.change[1].after[0], changes.change[0].uuid) == 0);
+	CHECK(strcmp(changes.change[1].uuid, changes.change[0].uuid) != 0);
+	test_patch(&changes.change[1], "{\"v\":1,\"part\":1,\"cut\":\"20270119T100000\",\"set\":{\"rules\":[\"" CUT_RULE "\"]},"
+		"\"was\":{\"rules\":[\"" WEEKLY_RULE "\"]},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+
+	/* The new series waits for the last change of the old one. */
+	target.last = "11111111-2222-4333-8444-555555555555";
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(strcmp(changes.change[0].after[0], target.last) == 0);
+	CHECK(strcmp(changes.change[1].after[0], changes.change[0].uuid) == 0);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* The turns that are left are counted. */
+	counted = test_series(SERIES_HEAD(CAN_ALL) ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=8\"]}");
+	target = test_target(counted);
+	event = test_event(counted, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	written = NULL;
+	CHECK(ol_json_write(changes.change[0].patch, &written, &length) == 0);
+	CHECK(written != NULL && strstr(written, "COUNT=6") != NULL);
+	free(written);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	ce_group_free(counted);
+	ce_group_free(group);
+}
+
+/* What is refused (C7). */
+static void
+test_denied(void)
+{
+	const char *texts[2];
+	struct ce_group *group;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	int error;
+
+	/* Words that are missing. */
+	group = test_series(SERIES_HEAD("[\"delete\"]") ",\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(group);
+	event = test_event(group, "20270106T110000", "20270106T120000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	CHECK(ce_event_text(&event->notes, "new") == 0);
+	event->alarms[0] = 10;
+	event->alarm_count = 1;
+	edit.event = event;
+	edit.rule = "FREQ=DAILY";
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	edit.fields = CE_F_PLACE;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	edit.fields = CE_F_NOTES;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	edit.fields = CE_F_RULE;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	edit.fields = CE_F_ALARMS;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* Cutting a series needs the times. */
+	group = test_series(SERIES_HEAD("[\"change\"]") ",\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(group);
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, EACCES, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* Others are in the series. */
+	group = test_series(SERIES_HEAD(CAN_ALL) ",\"people\":[{\"mail\":\"a@example.org\"}],\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(group);
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* Somebody is in one turn only. */
+	texts[0] = SERIES;
+	texts[1] = "{\"v\":1,\"kind\":\"change\",\"id\":\"c\",\"series\":\"" TEST_KEY "\",\"original\":\"20270112T100000\",\"title\":\"Standup\",\"can\":" CAN_ALL ","
+		"\"people\":[{\"mail\":\"a@example.org\"}],\"start\":" TOKYO("20270112T100000") ",\"end\":" TOKYO("20270112T110000") "}";
+	group = test_group(texts, 2);
+	target = test_target(group);
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* The notes are cut. */
+	group = test_series(SERIES_HEAD(CAN_ALL) ",\"notes\":\"x\",\"notes_cut\":1,\"rules\":[\"" WEEKLY_RULE "\"]}");
+	target = test_target(group);
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* Two rules, and a change of the rule. */
+	group = test_series(SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\",\"RRULE:FREQ=MONTHLY;BYMONTHDAY=1;COUNT=2\"]}");
+	target = test_target(group);
+	edit.fields = CE_F_RULE;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	ce_changes_clear(&changes);
+	ce_group_free(group);
+
+	/* Added days alone cannot stop repeating. */
+	group = test_series(SERIES_HEAD(CAN_ALL) ",\"rules\":[\"RDATE;TZID=Asia/Tokyo:20270112T100000\"]}");
+	target = test_target(group);
+	edit.fields = CE_F_RULE;
+	edit.rule = "";
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, ENOTSUP, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* What the series itself refuses is passed on. */
+	group = test_series(SERIES_HEAD(CAN_ALL) ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20270223T010000Z\"]}");
+	target = test_target(group);
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_ALL, "20270105T100000", &edit, 0, &changes);
+	test_refused(error, EDOM, &changes, __LINE__);
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_ONE, "20270106T100000", &edit, 0, &changes);
+	test_refused(error, ENOENT, &changes, __LINE__);
+
+	/* Arguments that are missing or keys of another form. */
+	target.key = "i/short/m";
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	target.key = "x/0123456789abcdef/m";
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	target.key = "i/0123456789abcdef/";
+	error = ce_change_remove(&target, CE_REACH_ALL, NULL, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	target.key = TEST_KEY;
+	error = ce_change_edit(&target, 9, NULL, &edit, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, NULL, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_edit(NULL, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+
+	ce_event_free(event);
+	ce_group_free(group);
+}
+
+/* Added and removed days stay with the series (C8). */
+static void
+test_dates(void)
+{
+	const char *texts[2];
+	const char *series;
+	struct ce_group *group;
+	struct ce_item *item;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	struct mj_value *left;
+	struct mj_value *fields;
+	unsigned answer;
+	int error;
+
+	series = SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\",\"EXDATE;TZID=Asia/Tokyo:20270126T100000\",\"RDATE;TZID=Asia/Tokyo:20270130T100000\"]}";
+	texts[0] = series;
+	texts[1] = "{\"v\":1,\"kind\":\"gone\",\"id\":\"g\",\"series\":\"" TEST_KEY "\",\"original\":\"20270112T100000\"}";
+	group = test_group(texts, 2);
+	target = test_target(group);
+
+	event = test_event(group, "20270105T100000", "20270105T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	test_patch(&changes.change[0], "{\"v\":1,\"set\":{\"title\":\"Sync\"},\"was\":{\"title\":\"Standup\"},\"tell\":0}", __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	/* A move of the series compares free against the same record. */
+	event = test_event(group, "20270106T110000", "20270106T120000");
+	edit.event = event;
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_ALL, "20270105T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	item = NULL;
+	CHECK(ce_item_read(series, strlen(series), &item) == 0);
+	left = NULL;
+	fields = NULL;
+	answer = CE_CLASH;
+	CHECK(changes.count == 1 && ce_compare(item, changes.change[0].patch, &answer, &left, &fields) == 0);
+	CHECK(answer == CE_FREE);
+	mj_free(left);
+	mj_free(fields);
+	ce_item_free(item);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+
+	ce_group_free(group);
+}
+
+/* Changes too large, and the base (C9). */
+static void
+test_large(void)
+{
+	struct ce_group *group;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	char *notes;
+	const char *etag;
+	int error;
+
+	group = test_series(SERIES);
+	target = test_target(group);
+	notes = malloc(70001);
+	CHECK(notes != NULL);
+	if (notes == NULL)
+		exit(1);
+	memset(notes, 'a', 70000);
+	notes[70000] = '\0';
+	event = test_event(group, "20270105T100000", "20270105T110000");
+	CHECK(ce_event_text(&event->notes, notes) == 0);
+	error = ce_change_create(TEST_STREAM, event, NULL, NULL, &changes);
+	test_refused(error, EMSGSIZE, &changes, __LINE__);
+	edit.event = event;
+	edit.fields = CE_F_NOTES;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	test_refused(error, EMSGSIZE, &changes, __LINE__);
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	test_refused(error, EMSGSIZE, &changes, __LINE__);
+
+	etag = TEST_ETAG;
+	target.etag = etag;
+	error = ce_change_remove(&target, CE_REACH_ALL, NULL, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.change[0].base != NULL && changes.change[0].base != etag && strcmp(changes.change[0].base, etag) == 0);
+	ce_changes_clear(&changes);
+
+	ce_event_free(event);
+	free(notes);
+	ce_group_free(group);
+}
