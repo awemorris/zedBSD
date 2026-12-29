@@ -108,6 +108,27 @@ struct canvas_fill {
 	struct canvas_ramp *ramp;
 };
 
+/*
+ * A picture placed on the canvas by drawImage: the pixels of it the sampling
+ * reads (left, top, right, bottom; the edge ones stand for what lies beyond),
+ * the rectangle drawn into and the pixels of it drawn (cut to the canvas and
+ * the clip), and the map of a point p of the canvas to the picture's point
+ * s + (p - d) / scale, with the global alpha and whether it is smoothed.
+ */
+struct canvas_placement {
+	int source[4];
+	double dest[4];
+	int area[4];
+	double sx;
+	double sy;
+	double dx;
+	double dy;
+	double scale_x;
+	double scale_y;
+	double alpha;
+	int smooth;
+};
+
 /* How the quads of a run change the pixels. */
 enum canvas_run_kind {
 	CANVAS_RUN_OVER,
