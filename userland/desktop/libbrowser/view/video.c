@@ -55,8 +55,6 @@
 #include "userland/desktop/libmedia/media.h"
 #include "userland/desktop/portable.h"
 
-#include <uapi/gpu.h>
-
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,7 +79,7 @@ struct browser_video_picture {
 	struct media_frame *frame;
 	struct media_gpu_picture gpu;
 	struct media_gpu_scanout scanout;
-	struct gpu_image_descriptor image;
+	struct media_gpu_description image;
 };
 
 /*
@@ -1722,8 +1720,8 @@ browser_video_picture_scanout(
 	/* What the picture's image is. */
 	memset(scanout, 0, sizeof(*scanout));
 	scanout->fd = picture->scanout.scanout_fd;
-	scanout->description = &picture->image;
-	scanout->description_size = sizeof(picture->image);
+	scanout->description = picture->image.data;
+	scanout->description_size = picture->image.size;
 	scanout->image_width = picture->gpu.image_width;
 	scanout->image_height = picture->gpu.image_height;
 	scanout->x = picture->gpu.x;

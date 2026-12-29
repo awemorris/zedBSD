@@ -336,9 +336,6 @@ list(TRANSFORM MIKUSCAPE_BROWSER_WIN32_SOURCES PREPEND ${MIKUSCAPE_ROOT}/)
 list(APPEND MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_WIN32_SOURCES})
 list(REMOVE_DUPLICATES MIKUSCAPE_BROWSER_SOURCES)
 add_library(mikuscape_browser STATIC ${MIKUSCAPE_BROWSER_SOURCES})
-# Windows has no <sys/ioctl.h>, so the uapi headers libbrowser's video layer reads use their own ioctl macros.
-set_source_files_properties(${MIKUSCAPE_ROOT}/userland/desktop/libbrowser/view/video.c
-	PROPERTIES COMPILE_DEFINITIONS KERN_UAPI_NATIVE)
 
 # The browser app's user interface, without the POSIX entry, with the one of the Windows program that protects its data.
 mikuscape_make_list(MIKUSCAPE_UI_SOURCES userland/desktop/browser/sources.mk KEILAND_BROWSER_SOURCES)
