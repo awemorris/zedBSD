@@ -28,15 +28,32 @@ using `ol_db`:
 - **In-flight edits (`k/w/<file>`)**: `struct cl_write` keyed by backing file
   number, recording the object id, boot identifier, starting version and
   SHA-256, parent and name, replacement target, modified time, and start time.
+  At most one `k/w` record exists per object; additional writers receive
+  `EEXIST` until assigned a separate object identifier.
+- **Start epoch (`k/start`)**: monotonically incremented 32-bit epoch committed
+  at `cl_store_open` above `k/start`, `cache/` and `edit/` filenames, and
+  `k/w/` high halves so backing file numbers `(start << 32) | seq` are never
+  reused across restarts or database damage.  When `ol_db` reports damage,
+  `cl_store_open` deletes all `k/c/` records in 1,000-entry batches before
+  returning so stale records cannot expose edited files as clean copies.
 - **Pending changes (`q/`)**: `struct cl_edit` patches (`CL_MAKE`,
   `CL_CONTENT`, `CL_MOVE`, `CL_REMOVE`) with up to `CL_SENT_MAX` (8) uncertain
   prior upload attempts.
 
 ## Where the bytes are
 
-File contents reside in sibling directories by role: `cache/<number>` for
-clean copies of remote files, `edit/<number>` for modified or newly created
-local contents, and `payload/<uuid>` hard links queued for upload.
+File contents reside in sibling directories by role (`0700` directories, `0600`
+files named by 16-digit lowercase hex file number, opened with `O_CLOEXEC` and
+`O_NOFOLLOW`, created with `O_EXCL`): `cache/<number>` for clean copies of
+remote files, `edit/<number>` for modified or newly created local contents,
+`payload/<uuid>` hard links queued for upload, and the external rescue
+directory (`~/Documents/<service> から戻したファイル/`) where `cl_store_rescue`
+copies unreferenced `edit/` strays (temp file, `fsync`, rename, byte-for-byte
+re-read) before unlinking them from `edit/`.  No files in `cache/` or `edit/`
+are deleted before `cl_store_recover` completes, and `cl_store_make_room`
+evicts only unheld, unshared (`st_nlink == 1`), non-writing `cache/` files
+ordered by the last-opened timestamp stamped via `futimens` when available space
+drops below `max(2 GiB, min(20 GiB, 10% of total)) + bytes`.
 
 ## Writing a file
 
@@ -80,6 +97,20 @@ because 160-byte strides fold onto identical bit positions, `cl_quickxor` is
 used strictly as proof of inequality, and local byte-equality checks always use
 SHA-256.
 
+`remote.h` defines the service adapter table (`struct cl_remote`, `struct
+cl_send`, `struct cl_line`).  `account.[ch]` serializes tree and order updates
+under a single `cl_account_lock` that drains `ol_db_watch_take` in strict
+`a/` -> `q/` -> touched object order (rebuilding from `a/`, `q/`, and `i/drive/`
+when `all` is set), renumbers open remotely modified files when no active `k/w`
+write exists, and forgets stale unheld `k/c` copies.  `engine.[ch]` drives
+`ol_sync_run` with a single `engine_took` ingestion filter (preserving `ours`
+and dropping stale `k/c` copies when size or timestamp changes under an
+identical QuickXorHash) and a 500,000-item `crowded` limit, queues edits through
+`cl_engine_add` with 2-second idle / 10-second maximum upload coalescing, and
+implements `OL_HOW_REPEAT | OL_HOW_JOINS` execution, `engine_child` ownership
+checks, `ol_stall_*` progress monitoring, and `cl_order_waits`/`cl_order_join`
+integration.
+
 ## Conflicts
 
 When the remote version no longer matches the edit's base or any recorded
@@ -93,6 +124,11 @@ Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
 
 ## What each service is like
 
+| Service | Name rules | Hash (`cl_remote.hash`) | `same_folded` | Duplicate names in one folder |
+| --- | --- | --- | --- | --- |
+| OneDrive | `CL_NAMES_ONEDRIVE` | `'q'` (QuickXorHash) | `1` (ASCII case-folded) | Disallowed (`OL_CONFLICT` `exists`) |
+| Google Drive | `CL_NAMES_ANY` | `'s'` (SHA-256) | `0` (case-exact) | Allowed |
+
 - **OneDrive (`CL_NAMES_ONEDRIVE`)**: disallows `" * : < > ? / \ |`, control
   characters, leading or trailing spaces, `_vti_` substrings, `~$` prefixes,
   `.lock`, `desktop.ini`, and Windows device names (`CON`, `PRN`, `AUX`, `NUL`,
@@ -103,8 +139,10 @@ Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
 ## What can be lost
 
 QuickXorHash collisions between different contents of the same size and timestamp
-cannot be detected from the hash alone; local comparisons therefore rely on
-SHA-256 whenever full contents are present.
+cannot be detected from the hash alone (including while a file is open or has a
+pending change on OneDrive; SHA-256 services do not have this gap); local
+comparisons therefore rely on SHA-256 whenever full contents are present, and
+prior remote contents remain in the service's version history.
 
 ## The daemon's commands
 
@@ -133,3 +171,22 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   rules, `cl_order_waits` and `cl_order_early` edge cases, 3-wide parallel queue
   simulation against a conflict-checking fake service, and 300,000-item /
   100,000-change scale performance.
+- `tests/cloud-store-host-test.{c,sh}` and
+  `tests/cloud-store-host-test-mutations.sh`: test `store.[ch]` against real
+  `ol_db` and `ol_queue` across all transition and recovery rows with `SIGKILL`
+  restarts under matching and differing boot identifiers, `ENOSPC`/`EIO`
+  injection at every I/O and commit step, same-QuickXorHash/different-SHA-256
+  twins, concurrent writers and `hold` replacement ordering, power-loss
+  restoration of `replaces` writes, deleted remote items during editing,
+  damaged-database recovery and `rescue` retries, 300-seed × 1,000-step
+  randomized durability and eviction checks, mid-hash cancellation/races,
+  10 GiB sparse recovery latency, and two-thread TSan concurrency.
+- `tests/cloud-engine-host-test.{c,sh}` and `tests/cloud-remote-model.[ch]`:
+  test `remote.h`, `account.[ch]`, and `engine.[ch]` under ASan+UBSan and TSan
+  against a configurable fake service (`'q'`/`'s'`/`'e'` hashes, pagination,
+  trash, version history, byte rewrites, and per-call cuts), covering the op ×
+  state matrix, `sent_twice_is_one`, QuickXorHash twin pairs, service byte
+  rewrites, `became_while_open`, `everything_again` rebuilds,
+  `made_removed_made_again`, offline restart, 2-wide parallel uploads, stalled
+  uploads vs progress, `WAIT`/`FULL`/`SIGN_IN` recovery, and the 10-second
+  coalescing cap.
