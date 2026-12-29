@@ -14,6 +14,8 @@
 #ifndef RDPD_H
 #define RDPD_H
 
+#include "userland/desktop/paths.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -29,8 +31,9 @@ extern "C" {
 #define RDPD_KEY_PATH		"/var/db/rdpd/key.pem"
 #define RDPD_NTLM_USERS_PATH	"/var/db/rdpd/ntlm.users"
 #define RDPD_PASSKEY_PATH	"/usr/sbin/passkey"
-#define RDPD_WAYLAND_PATH	"/usr/bin/wayland"
-#define RDPD_SESSION_PATH	"/etc/keiland/session"
+#define RDPD_WAYLAND_PATH	KEILAND_BINDIR "/wayland"
+#define RDPD_SESSION_PATH	KEILAND_SYSCONFDIR "/keiland/session"
+#define RDPD_WALLPAPER		KEILAND_DATADIR "/keiland/wallpaper.png"
 #define RDPD_INPUT_BRIDGE	"/dev/input/bridge"
 
 /* Virtual HID state (keyboard + absolute mouse over /dev/input/bridge). */
