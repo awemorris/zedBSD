@@ -214,8 +214,8 @@
  * Bounded multi-target redo is the sole journal format.
  * The owner serializes non-view calls and replays after initialization before
  * mutation. Payloads remain immutable through commitv. A nonempty slot returns
- * EBUSY; commit errors remain errors even when immediate recovery installs the
- * group.
+ * EBUSY; a commit error turns into success only when the immediate recovery
+ * writes that very group home and flushes it.
  */
 #define UFS_JOURNAL_EXTENTS 30U
 #define UFS_JOURNAL_GROUP_SECTORS 128U
@@ -2394,6 +2394,7 @@ ufs_journal_commitv(
 	const struct ufs_journal_extent *extents,
 	unsigned count)
 {
+	uint64_t sequence;
 	int replayed;
 	int error;
 
@@ -2411,15 +2412,24 @@ ufs_journal_commitv(
 	}
 
 	/*
-	 * Preserves the operation error even when recovery establishes a safe
-	 * slot.
+	 * Preserves the operation error when recovery only establishes a safe
+	 * slot without the group.  A group the second try writes home succeeds
+	 * even after a failed flush: with this journal every write of this
+	 * volume's content and metadata goes through a group, and a group is
+	 * flushed before the next begins, so the flush can only have lost this
+	 * group's writes, which the second try writes and flushes again.
 	 */
 	error = ufs_journal_publishv(journal, extents, count);
 	if (error == 0)
 		error = ufs_journal_checkpoint(journal);
 	if (error != 0 && journal != NULL && journal->pending_sequence != 0) {
 		/* Tries to write out the group the slot still holds. */
+		sequence = journal->pending_sequence;
 		replayed = ufs_journal_replay(journal);
+
+		/* A group this second try wrote home is committed, not failed. */
+		if (replayed == 0 && journal->committed_sequence == sequence)
+			error = 0;
 
 		/* A slot that cannot be recovered may never be reused. */
 		if (replayed != 0) {
@@ -9285,6 +9295,10 @@ metadata_group_commit(
 				error = ufs_journal_publishv(&ms->journal, extents, count);
 				if (error != 0 && ms->journal.pending_sequence != 0) {
 					(void)ufs_journal_drain(&ms->journal);
+
+					/* A group the drain wrote home is committed, not failed. */
+					if (ms->journal.pending_sequence == 0 && ms->journal.committed_sequence == sequence)
+						error = 0;
 				}
 			} else {
 				error = ufs_journal_commitv(&ms->journal, extents, count);
@@ -25891,6 +25905,24 @@ journal_replay(
 			 */
 			if (digest != stored_digest)
 				return EIO;
+		}
+
+		/*
+		 * The disk may still hold the commit record in its cache
+		 * alone: the flush after it failed, or the machine stopped
+		 * before that flush.  It is written again and flushed ahead of
+		 * the homes, or a power cut among them leaves a part of the
+		 * group with no record to finish it by.  The redo it names was
+		 * flushed before it was first written.
+		 */
+		if (apply && !journal->pending_ready) {
+			error = journal->io.write(journal->io.context,
+						  journal->first_sector + journal->sector_count - 1U,
+						  1, commit);
+			if (error == 0)
+				error = journal->io.flush(journal->io.context);
+			if (error != 0)
+				return error;
 		}
 
 		/* A bound image serves the payload instead of the device. */

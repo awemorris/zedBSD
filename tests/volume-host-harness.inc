@@ -1770,4 +1770,6 @@ vm_reclaim_wait_free(void)
 	if (in_reclaim_wait != NULL)
 		in_reclaim_wait();
 }
-int writeback_mount_active(struct mount *mountp) { (void)mountp; return 0; }
+/* Whether the journal at a volume's end writes its groups home later. */
+static int deferred_groups;
+int writeback_mount_active(struct mount *mountp) { (void)mountp; return deferred_groups; }
