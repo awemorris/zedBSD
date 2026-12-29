@@ -54,13 +54,15 @@ struct mview_texture {
 	uint8_t *pixels;
 };
 
-/* One material: its texture, how alpha is used, face culling and a base colour. */
+/* One material: its texture, how alpha is used, face culling, shading and a base colour. */
 struct mview_material {
 	char name[MVIEW_NAME_MAX];
 	int32_t texture;
 	enum mview_alpha alpha;
 	enum mview_cull cull;
 	float color[4];
+	int unlit;
+	float alpha_cutoff;
 	uint32_t triangles;
 };
 

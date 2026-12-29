@@ -59,9 +59,9 @@ static const struct bad_rig_case bad_rig_cases[] = {
 	},
 	{
 		"bad-version",
-		"mview-rig 2\n",
+		"mview-rig 3\n",
 		0U,
-		"expected '1'"
+		"expected '1' or '2'"
 	},
 	{
 		"zero-bones",

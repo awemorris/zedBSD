@@ -488,7 +488,7 @@ model_texture(
 
 /*
  * Reads "material <index> <name> texture <index|-> alpha <mode> cull <mode>
- * color <r> <g> <b> <a>".
+ * color <r> <g> <b> <a> [shading lit|unlit] [cutoff <value>]".
  */
 static int
 model_material(
@@ -500,12 +500,15 @@ model_material(
 	size_t length;
 	uint32_t index;
 	uint32_t channel;
+	uint32_t option;
+	int have_shading;
+	int have_cutoff;
 	int match;
 	int status;
 
-	/* Every field is required and appears in a fixed order. */
+	/* Required fields appear first; optional trailing attributes come in key/value pairs. */
 	model = reader->model;
-	if (reader->token_count != 14U)
+	if (reader->token_count < 14U || ((reader->token_count - 14U) % 2U) != 0U)
 		return model_fail(reader, "material needs index, name, texture, alpha, cull and color");
 
 	/* Materials are numbered densely in file order. */
@@ -534,6 +537,7 @@ model_material(
 	model->materials = materials;
 	material = &materials[model->material_count];
 	memset(material, 0, sizeof(*material));
+	material->alpha_cutoff = 0.5f;
 	model->material_count++;
 	strcpy(material->name, reader->tokens[2]);
 
@@ -596,6 +600,44 @@ model_material(
 		/* A colour outside 0..1 cannot be represented by the target. */
 		if (material->color[channel] < 0.0f || material->color[channel] > 1.0f)
 			return model_fail(reader, "material color outside 0..1");
+	}
+
+	/* Reads optional trailing shading and alpha-cutoff attributes, each at most once. */
+	have_shading = 0;
+	have_cutoff = 0;
+	for (option = 14U; option < reader->token_count; option += 2U) {
+		match = strcmp(reader->tokens[option], "shading");
+		if (match == 0) {
+			if (have_shading != 0)
+				return model_fail(reader, "material shading given twice");
+
+			status = model_keyword(reader->tokens[option + 1U], "lit", "unlit", NULL);
+			if (status < 0)
+				return model_fail(reader, "unknown shading mode '%s'", reader->tokens[option + 1U]);
+
+			material->unlit = status;
+			have_shading = 1;
+			continue;
+		}
+
+		match = strcmp(reader->tokens[option], "cutoff");
+		if (match == 0) {
+			if (have_cutoff != 0)
+				return model_fail(reader, "material cutoff given twice");
+
+			status = model_float(reader, option + 1U, &material->alpha_cutoff);
+			if (status != 0)
+				return -1;
+
+			if (material->alpha_cutoff < 0.0f || material->alpha_cutoff > 1.0f)
+				return model_fail(reader, "material cutoff outside 0..1");
+
+			have_cutoff = 1;
+			continue;
+		}
+
+		/* Refuses any unrecognized trailing attribute. */
+		return model_fail(reader, "unknown material attribute '%s'", reader->tokens[option]);
 	}
 
 	/* Succeeded: the material is declared. */
@@ -1519,6 +1561,7 @@ model_plain_keep(
 	double u;
 	double v;
 	uint32_t alpha;
+	uint32_t cutoff;
 	uint32_t corner;
 
 	/* Only a cut-out material with a texture has a centre to look at. */
@@ -1537,10 +1580,11 @@ model_plain_keep(
 	u = ((double)model->vertices[triangle[0]].uv[0] + (double)model->vertices[triangle[1]].uv[0] + (double)model->vertices[triangle[2]].uv[0]) / 3.0;
 	v = ((double)model->vertices[triangle[0]].uv[1] + (double)model->vertices[triangle[1]].uv[1] + (double)model->vertices[triangle[2]].uv[1]) / 3.0;
 
-	/* The texel under the centroid decides. */
+	/* The texel under the centroid decides against the material's cutoff. */
 	texture = &model->textures[material->texture];
 	alpha = model_plain_alpha(texture, u, v);
-	if (alpha < MVIEW_PLAIN_ALPHA_MIN)
+	cutoff = (uint32_t)(material->alpha_cutoff * 255.0f + 0.5f);
+	if (alpha < cutoff)
 		return 0;
 
 	/* Succeeded: the triangle is opaque enough at its centre. */
