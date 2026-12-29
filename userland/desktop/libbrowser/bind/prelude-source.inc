@@ -20197,7 +20197,7 @@ static const char prelude_source_68[] =
 	"    // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line\n"
 	"    // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.\n"
 	"    function apply(host, kind, text, pasted) {\n"
-	"      var t, at, after, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;\n"
+	"      var t, at, after, collapsed, wanted, split = kind === PARAGRAPH || kind === LINE_BREAK;\n"
 	"      if (kind === INSERT_HTML) return insertHtml(host, text);\n"
 	"      if (kind === PASTE) return paste(host, text);\n"
 	"      if (kind === PASTE_HTML) return EDITING.pasteHtml ? EDITING.pasteHtml(host, text) : false;\n"
@@ -20213,12 +20213,16 @@ static const char prelude_source_68[] =
 	"      if (!t) return false;\n"
 	"      collapsed = t[0] === t[2] && t[1] === t[3];\n"
 	"      if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {\n"
+	"        // A join of lines takes no text whose format could be held, and lets go of what was held.\n"
+	"        if (EDITING.forget) EDITING.forget();\n"
 	"        at = EDITING.start(host, t[0], t[1]);\n"
 	"        if (at) SELECTION.put(g.document, at[0], at[1]);\n"
 	"        return at !== undefined;\n"
 	"      }\n"
 	"      if (collapsed && kind !== INSERT && !split) return false;\n"
 	"      if (collapsed && kind === INSERT && text === '') return false;\n"
+	"      // What the text typed next is to be formatted as, read before the texts, and their elements, are taken out.\n"
+	"      wanted = EDITING.wanted ? EDITING.wanted(host, t) : null;\n"
 	"      after = taken(t) === UNIT ? childAt(t[5], t[6]) : null;\n"
 	"      if (!collapsed) erase(host, t, kind !== INSERT || text === '');\n"
 	"      if (!collapsed && taken(t) === UNIT) {\n"
@@ -20239,8 +20243,12 @@ static const char prelude_source_68[] =
 	"      } else if (kind === INSERT) {\n"
 	"        at = exitLink(host, at[0], at[1], collapsed);\n"
 	"        placed = at = insert(host, at[0], at[1], text);\n"
+	"        // The composed text is found by placed, so it is set to the boundary after the formatted text.\n"
+	"        if (wanted) placed = at = EDITING.dress(host, at, text.length, wanted);\n"
 	"      } else at = tidy(host, at[0], at[1]);\n"
 	"      if (at) SELECTION.put(g.document, at[0], at[1]);\n"
+	"      // An edit that typed no text holds the format for the caret it left (after the caret is put there).\n"
+	"      if (wanted && at && (kind !== INSERT || text === '')) EDITING.expect(host, wanted);\n"
 	"      return true;\n"
 	"    }\n"
 	"\n"
@@ -20359,7 +20367,8 @@ static const char prelude_source_69[] =
 	"      } else {\n"
 	"        a = locate(host, composition.at + begin, begin < composition.size);\n"
 	"        b = locate(host, composition.at + cursor, cursor < composition.size);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_69[] =
 	"      if (a && b) SELECTION.span(g.document, a[0], a[1], b[0], b[1]);\n"
 	"      if (over) drop();\n"
 	"      return true;\n"
@@ -20631,7 +20640,8 @@ static const char prelude_source_70[] =
 	"        moves[moves.length] = list;\n"
 	"        if (e === unit) break;\n"
 	"        c = NEXT(e);\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_70[] =
 	"      // Of the host's own children only what comes before the next block follows.\n"
 	"      if (unit === host) {\n"
 	"        for (; c; c = NEXT(c)) {\n"
@@ -20967,7 +20977,8 @@ static const char prelude_source_71[] =
 	"          if (shows(cur) && !(forward && holds(host, block, cur))) break;\n"
 	"          continue;\n"
 	"        }\n"
-	"        if (!isEditable(cur)) {\n"
+	"        if (!isEditable(cur)) {\n";
+static const char prelude_source_71[] =
 	"          if (isBlock(cur)) return null;\n"
 	"          break;\n"
 	"        }\n"
@@ -21287,7 +21298,8 @@ static const char prelude_source_72[] =
 	"    // Adds an op to an entry.  A write inside what the last op wrote joins it, so that typing, and a composition's updates,\n"
 	"    // keep one op.\n"
 	"    function add(s, op) {\n"
-	"      var last = top(s.ops), at, more;\n"
+	"      var last = top(s.ops), at, more;\n";
+static const char prelude_source_72[] =
 	"      if (op.kind === WRITE && last !== null && last.kind === WRITE && last.n === op.n && op.o >= last.o &&\n"
 	"          op.o + op.del.length <= last.o + last.ins.length) {\n"
 	"        at = op.o - last.o;\n"
@@ -21379,7 +21391,10 @@ static const char prelude_source_72[] =
 	"    };\n"
 	"    UNDO.hold = function (step) { inside += step; };\n"
 	"    UNDO.moved = function () {\n"
-	"      if (inside === 0 && applying === 0 && opened !== null && opened.host) opened = null;\n"
+	"      if (inside !== 0 || applying !== 0) return;\n"
+	"      if (opened !== null && opened.host) opened = null;\n"
+	"      // A format held for the caret (editing-format, read after this part) goes with the move.\n"
+	"      if (EDITING.forget) EDITING.forget();\n"
 	"    };\n"
 	"\n"
 	"    // Puts a node of an undone or redone op back where it was, when its parent and it are still where that can be done.\n"
@@ -21476,7 +21491,7 @@ static const char prelude_source_72[] =
 	"  // put on as elements (b, i, u, strike) and taken off again.  The DOM is changed only through put, pull and write, so that the\n"
 	"  // history records it; an element whose attributes would change is replaced by a copy made whole outside the document, and a\n"
 	"  // new element is put into the document empty and filled there.  Only the built-ins taken before any script of the page ran\n"
-	"  // are used.\n"
+	"  // are used.  A format asked for at a caret, or had by the text an edit takes out, is held for the text typed next.\n"
 	"  if (EDITING.put && EDITING.shell && typeof g.HTMLElement === 'function' && typeof g.CSSStyleDeclaration === 'function') (function () {\n"
 	"    var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, within = EDITING.within,\n"
 	"        style = EDITING.style, length = EDITING.length, drawn = EDITING.drawn, childAt = EDITING.childAt,\n"
@@ -21496,6 +21511,11 @@ static const char prelude_source_72[] =
 	"    var HTML_NS = 'http://www.w3.org/1999/xhtml';\n"
 	"    // The lines text-decoration-line can name, in the order they are written back.\n"
 	"    var LINES = ['underline', 'overline', 'line-through'];\n"
+	"    // The first and the last of the formatting edits (BIND_EDIT_BOLD and _STRIKE).\n"
+	"    var BOLD = 15, STRIKE = 18;\n"
+	"    // The format held for the text typed next, {host, ends, values}: values says true or false for each edit it decides, the\n"
+	"    // others staying as they are around the caret; it holds while the selection is at ends.  null for none.\n"
+	"    var pending = null;\n"
 	"    // The formats by the engine's edit (BIND_EDIT_BOLD, _ITALIC, _UNDERLINE and _STRIKE): the elements that give it, the one\n"
 	"    // made to put it on, the property that shows it (and the name its computed value is read by, as a computed declaration does\n"
 	"    // not answer the prototype's getPropertyValue), the word of a line, and whether a span with \"normal\" takes it away.\n"
@@ -21548,11 +21568,18 @@ static const char prelude_source_72[] =
 	"        if (isText(node) && editableAt(host, node) && drawn(node)) list[list.length] = node;\n"
 	"      return list;\n"
 	"    }\n"
-	"    // The outermost inline element around a text that gives the format, within its block; null for none.\n"
-	"    function carrier(host, text, f) {\n"
+	"    // The outermost inline element around a node (itself, for an element) that gives the format, within its block; null for none.\n"
+	"    function carrier(host, node, f) {\n"
 	"      var found = null, e;\n"
-	"      for (e = PARENT(text); e && e !== host && !isBlock(e) && editableAt(host, e); e = PARENT(e)) if (carries(e, f)) found = e;\n"
+	"      for (e = isElement(node) ? node : PARENT(node); e && e !== host && !isBlock(e) && editableAt(host, e); e = PARENT(e))\n"
+	"        if (carries(e, f)) found = e;\n"
 	"      return found;\n"
+	"    }\n"
+	"    // Whether the format is on a node as an edit puts it: a line only by an element of its own, so that a link's underline is\n"
+	"    // not taken for it.\n"
+	"    function state(host, node, f) {\n"
+	"      if (f.plain) return has(host, isText(node) ? PARENT(node) : node, f);\n"
+	"      return carrier(host, node, f) !== null;\n"
 	"    }\n"
 	"\n"
 	"    // ---- Changing the DOM.\n"
@@ -21580,7 +21607,8 @@ static const char prelude_source_72[] =
 	"        if (PREVIOUS(node)) {\n"
 	"          copy = shell(e, false);\n"
 	"          put(PARENT(e), copy, NEXT(e));\n"
-	"          for (c = node; c; c = next) {\n"
+	"          for (c = node; c; c = next) {\n";
+static const char prelude_source_73[] =
 	"            next = NEXT(c);\n"
 	"            if (!put(copy, c, null)) break;\n"
 	"          }\n"
@@ -21791,10 +21819,87 @@ static const char prelude_source_73[] =
 	"      wrap(host, list, f, on);\n"
 	"      return list;\n"
 	"    }\n"
+	"\n"
+	"    // ---- The format held for the text typed next.\n"
+	"\n"
+	"    // The values held for the host's caret where it is now; null for none.\n"
+	"    function current(host) {\n"
+	"      var now;\n"
+	"      if (pending === null || pending.host !== host) return null;\n"
+	"      now = SELECTION.ends(g.document);\n"
+	"      return now !== null && SELECTION.same(pending.ends, now) ? pending.values : null;\n"
+	"    }\n"
+	"    // Holds the values for the selection where it is; nothing when there is none.\n"
+	"    function hold(host, values) {\n"
+	"      var ends = SELECTION.ends(g.document);\n"
+	"      pending = ends === null ? null : { __proto__: null, host: host, ends: ends, values: values };\n"
+	"    }\n"
+	"    // The key at a caret turns its format over for the text typed next, as it would be typed there now (a link's underline\n"
+	"    // counting here, so that the key takes it off).\n"
+	"    function turn(host, kind, t) {\n"
+	"      var old = current(host), values = { __proto__: null }, now, k;\n"
+	"      if (old !== null) for (k = BOLD; k <= STRIKE; k++) if (old[k] !== undefined) values[k] = old[k];\n"
+	"      now = values[kind] !== undefined ? values[kind] : has(host, isText(t[0]) ? PARENT(t[0]) : t[0], FORMATS[kind]);\n"
+	"      values[kind] = !now;\n"
+	"      hold(host, values);\n"
+	"    }\n"
+	"    // What the text an edit puts in is to be formatted as, read before the range is taken out: at a caret what is held there,\n"
+	"    // else the format of the first shown text of the range; null for no say.  Nothing is held after it.\n"
+	"    function wanted(host, t) {\n"
+	"      var values = null, list, k;\n"
+	"      if (t[0] === t[2] && t[1] === t[3]) {\n"
+	"        values = current(host);\n"
+	"      } else {\n"
+	"        list = texts(host, t);\n"
+	"        if (list.length > 0) {\n"
+	"          values = { __proto__: null };\n"
+	"          for (k = BOLD; k <= STRIKE; k++) values[k] = state(host, list[0], FORMATS[k]);\n"
+	"        }\n"
+	"      }\n"
+	"      pending = null;\n"
+	"      return values;\n"
+	"    }\n"
+	"    // Holds the values for the caret an edit left, unless what is typed there would have them anyway.\n"
+	"    function expect(host, values) {\n"
+	"      var ends = SELECTION.ends(g.document), k;\n"
+	"      pending = null;\n"
+	"      if (ends === null) return;\n"
+	"      for (k = BOLD; k <= STRIKE; k++) {\n"
+	"        if (values[k] !== undefined && state(host, ends[0], FORMATS[k]) !== values[k]) {\n"
+	"          hold(host, values);\n"
+	"          return;\n"
+	"        }\n"
+	"      }\n"
+	"    }\n"
+	"    function forget() { pending = null; }\n"
+	"    // Puts the values on the size characters typed before a boundary and gives the boundary after them.\n"
+	"    function dress(host, at, size, values) {\n"
+	"      var t = [at[0], at[1] - size, at[0], at[1]], k, list, last;\n"
+	"      for (k = BOLD; k <= STRIKE; k++) {\n"
+	"        if (values[k] === undefined || state(host, t[0], FORMATS[k]) === values[k]) continue;\n"
+	"        list = change(host, t, FORMATS[k], values[k]);\n"
+	"        if (list === null) continue;\n"
+	"        // The texts were split, so that the typed ones are whole; the page's own code may have taken them away.\n"
+	"        last = list[list.length - 1];\n"
+	"        if (!within(host, last)) return at;\n"
+	"        t = [last, 0, last, length(last)];\n"
+	"      }\n"
+	"      return [t[2], t[3]];\n"
+	"    }\n"
+	"\n"
+	"    // ---- The formatting key.\n"
+	"\n"
 	"    // Carries out a formatting edit on the range the selection gives, keeping the selection on the same texts and its direction;\n"
-	"    // false when nothing was changed.\n"
+	"    // at a caret the format is held for the text typed next.  false when the DOM was not changed.\n"
 	"    function format(host, kind, t) {\n"
-	"      var f = FORMATS[kind], ends = SELECTION.ends(g.document), points = SELECTION.points(g.document), list, on, backward, a, b, i;\n"
+	"      var f = FORMATS[kind], ends, points, list, on, backward, a, b, i;\n"
+	"      if (t[0] === t[2] && t[1] === t[3]) {\n"
+	"        turn(host, kind, t);\n"
+	"        return false;\n"
+	"      }\n"
+	"      pending = null;\n"
+	"      ends = SELECTION.ends(g.document);\n"
+	"      points = SELECTION.points(g.document);\n"
 	"      backward = !!ends && !!points && !SELECTION.same(ends, points);\n"
 	"      list = texts(host, t);\n"
 	"      if (list.length === 0) return false;\n"
@@ -21814,8 +21919,10 @@ static const char prelude_source_73[] =
 	"    }\n"
 	"\n"
 	"    EDITING.format = format;\n"
+	"    // What an edit that types or takes out text (editing.js) does with the held format.\n"
+	"    EDITING.wanted = wanted; EDITING.dress = dress; EDITING.expect = expect; EDITING.forget = forget;\n"
 	"    // What typing with a format held and execCommand use of this part.\n"
-	"    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change };\n"
+	"    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change, pending: current };\n"
 	"  })();\n"
 	"  // ---- Pasting HTML into a rich editing host (contenteditable).  The HTML of the clipboard is cleaned of what could run\n"
 	"  // (clipboard.js), read into a document that runs nothing, rearranged there, and only then are its nodes moved into the host: no\n"
@@ -21836,7 +21943,8 @@ static const char prelude_source_73[] =
 	"    var TEXT_CONTENT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'textContent').get);\n"
 	"    var ATTRIBUTE_NAMES = UNCURRY(g.Element.prototype.getAttributeNames), GET_ATTRIBUTE = UNCURRY(g.Element.prototype.getAttribute),\n"
 	"        SET_ATTRIBUTE = UNCURRY(g.Element.prototype.setAttribute), REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);\n"
-	"    var HTML_STYLE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style').get);\n"
+	"    var HTML_STYLE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLElement.prototype, 'style').get);\n";
+static const char prelude_source_74[] =
 	"    var STYLE_PROTO = g.CSSStyleDeclaration.prototype;\n"
 	"    var VALUE = UNCURRY(STYLE_PROTO.getPropertyValue), PRIORITY = UNCURRY(STYLE_PROTO.getPropertyPriority),\n"
 	"        SET_PROPERTY = UNCURRY(STYLE_PROTO.setProperty), REMOVE_PROPERTY = UNCURRY(STYLE_PROTO.removeProperty);\n"
@@ -22120,7 +22228,8 @@ static const char prelude_source_74[] =
 	"        if (data !== '' && data[data.length - 1] === ' ' && (next ? blockish(next) : block)) data = STRING_SLICE(data, 0, data.length - 1);\n"
 	"        if (hasBlocks && parent === body && data === ' ' && !(previous && next)) data = '';\n"
 	"        if (data === '') pull(node);\n"
-	"        else setText(node, data);\n"
+	"        else setText(node, data);\n";
+static const char prelude_source_75[] =
 	"      }\n"
 	"    }\n"
 	"    // The style declarations of an element's text: {name, text, important}.\n"
@@ -22482,7 +22591,8 @@ static const char prelude_source_75[] =
 	"    }\n"
 	"    // Before which child of a block what joins its end goes: before its last line break.\n"
 	"    function endOf(block) { return isBreak(LAST(block)) ? LAST(block) : null; }\n"
-	"    // The items a list element given as a unit puts into a list: its items and the lists written right in it, as they are, each\n"
+	"    // The items a list element given as a unit puts into a list: its items and the lists written right in it, as they are, each\n";
+static const char prelude_source_76[] =
 	"    // other block in an item of its own, and each run of text and inline elements between them in one item.\n"
 	"    function itemsOf(unit) {\n"
 	"      var list = childrenOf(unit.el), out = nodeArray(), i, c, item = null;\n"
@@ -22811,7 +22921,8 @@ static const char prelude_source_76[] =
 	"      t = EDITING.plan(host, INSERT);\n"
 	"      if (!t) return false;\n"
 	"      if (t[0] !== t[2] || t[1] !== t[3]) {\n"
-	"        EDITING.erase(host, t, false);\n"
+	"        EDITING.erase(host, t, false);\n";
+static const char prelude_source_77[] =
 	"        at = held(host, t[0], t[1]);\n"
 	"        if (!at) return true;\n"
 	"      } else {\n"
@@ -23104,7 +23215,8 @@ static const char prelude_source_77[] =
 	"      // Every error rejects the promise.  A type that is not image/jpeg gives a PNG; a JPEG asked for without a quality is made at the best one.\n"
 	"      try {\n"
 	"        WIDTH(this);\n"
-	"        if (options !== undefined && options !== null) {\n"
+	"        if (options !== undefined && options !== null) {\n";
+static const char prelude_source_78[] =
 	"          if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(\"Failed to execute 'convertToBlob' on 'OffscreenCanvas': The provided value is not of type 'ImageEncodeOptions'.\");\n"
 	"          quality = options.quality;\n"
 	"          if (quality !== undefined) quality = +quality;\n"
@@ -23335,7 +23447,8 @@ static const char prelude_source_78[] =
 	"\n"
 	"    // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.  The path's methods are the context's and Path2D's alike.\n"
 	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26, reset: 27, effectGet: 28, effectSet: 29 };\n"
-	"    function argumentsRequired(method, required, given, owner) {\n"
+	"    function argumentsRequired(method, required, given, owner) {\n";
+static const char prelude_source_79[] =
 	"      return new TypeError(\"Failed to execute '\" + method + \"' on '\" + (owner || O) + \"': \" + required + (required === 1 ? ' argument' : ' arguments') + \" required, but only \" + given + \" present.\");\n"
 	"    }\n"
 	"    function numbers(args, count) {\n"
@@ -23611,7 +23724,8 @@ static const char prelude_source_79[] =
 	"        OBJECT_DEFINE_PROPERTY(g.Path2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });\n"
 	"      });\n"
 	"    })();\n"
-	"\n"
+	"\n";
+static const char prelude_source_80[] =
 	"    // The line's style: the width, the shapes of the ends and of the corners, the miter limit and where the dashes start.  A value the attribute cannot take is ignored.\n"
 	"    var LINE = { width: 0, cap: 1, join: 2, miterLimit: 3, dashOffset: 4 };\n"
 	"    var CAPS = ['butt', 'round', 'square'], JOINS = ['miter', 'round', 'bevel'];\n"
@@ -23865,7 +23979,8 @@ static const char prelude_source_80[] =
 	"      set: function (v) { hidden(this, '__zedReturn', String(v)); },\n"
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"    // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.\n"
+	"    // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.\n";
+static const char prelude_source_81[] =
 	"    function beforeToggle(d, from, to, source) {\n"
 	"      return EVENT_TARGET_DISPATCH(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }));\n"
 	"    }\n"
@@ -24162,7 +24277,8 @@ static const char prelude_source_81[] =
 	"        list = events;\n"
 	"        events = [];\n"
 	"        for (index = 0; index < list.length; index++) {\n"
-	"          target = inDocument(list[index][1]) ? list[index][1] : g.document;\n"
+	"          target = inDocument(list[index][1]) ? list[index][1] : g.document;\n";
+static const char prelude_source_82[] =
 	"          native.fire(target, new SAFE_EVENT(list[index][0], { __proto__: null, bubbles: true, composed: true }), list[index][0]);\n"
 	"        }\n"
 	"      } else if (op === 3) {\n"
@@ -24427,7 +24543,8 @@ static const char prelude_source_82[] =
 	"    }\n"
 	"    // An item answers while its entry is in the list of an event that lasts.\n"
 	"    function live(self) { var it = of(ITEMS, self), i; for (i = 0; i < it.of.entries.length; i++) if (it.of.entries[i] === it.entry) return it.entry; return null; }\n"
-	"    accessor(DataTransferItem, 'kind', function () { var e = live(this); return e ? e.kind : ''; }, undefined);\n"
+	"    accessor(DataTransferItem, 'kind', function () { var e = live(this); return e ? e.kind : ''; }, undefined);\n";
+static const char prelude_source_83[] =
 	"    // A drag under way tells an item's kind, but of a file neither its type nor its contents, and of a string not its text.\n"
 	"    function hidden(self) { return of(ITEMS, self).of.mode === PROTECTED; }\n"
 	"    accessor(DataTransferItem, 'type', function () { var e = live(this); return !e || (e.kind === 'file' && hidden(this)) ? '' : e.type; }, undefined);\n"
@@ -24681,7 +24798,8 @@ static const char prelude_source_83[] =
 	"      var names = ATTRIBUTE_NAMES(element), target, i;\n"
 	"      for (i = 0; i < names.length; i++) {\n"
 	"        if (STRING_TO_LOWER_CASE(names[i]) !== 'attributename') continue;\n"
-	"        target = packed(GET_ATTRIBUTE(element, names[i]));\n"
+	"        target = packed(GET_ATTRIBUTE(element, names[i]));\n";
+static const char prelude_source_84[] =
 	"        if (target === 'href' || target === 'xlink:href') return true;\n"
 	"      }\n"
 	"      return false;\n"
@@ -24970,7 +25088,8 @@ static const char prelude_source_84[] =
 	"    OBJECT_DEFINE_PROPERTY(g.Navigator.prototype, 'clipboard', {\n"
 	"      __proto__: null,\n"
 	"      get: function clipboard_() {\n"
-	"        navigatorState(this);\n"
+	"        navigatorState(this);\n";
+static const char prelude_source_85[] =
 	"        if (!secureContext()) return undefined;\n"
 	"        if (clipboard === null) clipboard = OBJECT_CREATE(Clipboard.prototype);\n"
 	"        return clipboard;\n"
@@ -25279,7 +25398,8 @@ static const char prelude_source_85[] =
 	"        return rsCancel(this, reason);\n"
 	"      }\n"
 	"    }\n"
-	"    tag(ReadableStream, 'ReadableStream');\n"
+	"    tag(ReadableStream, 'ReadableStream');\n";
+static const char prelude_source_86[] =
 	"    def(g, 'ReadableStream', ReadableStream);\n"
 	"\n"
 	"    // The class an object was made by (a brand), so a method called on another object is refused.\n"
@@ -25597,7 +25717,8 @@ static const char prelude_source_86[] =
 	"        return wsAbort(this._stream, reason);\n"
 	"      }\n"
 	"      close() {\n"
-	"        var s = this._stream;\n"
+	"        var s = this._stream;\n";
+static const char prelude_source_87[] =
 	"        if (!isBrand(this, B_WS_WRITER)) return brandReject();\n"
 	"        if (!s) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot close it'));\n"
 	"        if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': Cannot close a closing or closed stream'));\n"
@@ -25921,7 +26042,8 @@ static const char prelude_source_87[] =
 	"    }\n"
 	"    ReadableStream.prototype.pipeTo = function pipeTo(destination, options = undefined) {\n"
 	"      var o;\n"
-	"      try {\n"
+	"      try {\n";
+static const char prelude_source_88[] =
 	"        if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n"
 	"        if (!isBrand(destination, B_WS)) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Parameter 1 is not of type 'WritableStream'.\");\n"
 	"        o = pipeOptions(options, 'pipeTo');\n"
@@ -26227,7 +26349,8 @@ static const char prelude_source_88[] =
 	"      defaultReader: function (stream) { return new ReadableStreamDefaultReader(stream); },\n"
 	"      byobRecord: byobRecord,\n"
 	"      byteStream: function (pull, cancel) { return new ReadableStream({ __proto__: null, type: 'bytes', pull: pull, cancel: cancel }); },\n"
-	"      numRequests: function (reader) { return reader._requests.length; },\n"
+	"      numRequests: function (reader) { return reader._requests.length; },\n";
+static const char prelude_source_89[] =
 	"      addRequest: function (reader, resolve, reject) { reader._requests.push({ resolve: resolve, reject: reject }); },\n"
 	"      fulfill: function (reader, value, done) { reader._requests.shift().resolve({ value: value, done: done }); }\n"
 	"    });\n"
@@ -26526,7 +26649,8 @@ static const char prelude_source_89[] =
 	"      },\n"
 	"      function (value) { if (value === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(value)); });\n"
 	"    mediaAccessor(P, 'preload',\n"
-	"      function () {\n"
+	"      function () {\n";
+static const char prelude_source_90[] =
 	"        var value = this.getAttribute('preload');\n"
 	"        if (value === null) return 'metadata';\n"
 	"        value = value.toLowerCase();\n"
@@ -26818,7 +26942,8 @@ static const char prelude_source_90[] =
 	"      if (mode !== 'segments' && mode !== 'sequence') {\n"
 	"        throw new TypeError(\"Failed to set the 'mode' property on 'SourceBuffer': The provided value '\" + mode + \"' is not a valid enum value of type AppendMode.\");\n"
 	"      }\n"
-	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
+	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n";
+static const char prelude_source_91[] =
 	"      if (this._inSegment) throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The mode may not be changed while the parser is within a media segment.\", 'InvalidStateError');\n"
 	"      if (mode === 'sequence') throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The 'sequence' mode is not supported.\", 'NotSupportedError');\n"
 	"    }\n"
@@ -27095,7 +27220,8 @@ static const char prelude_source_91[] =
 	"  mediaDetach = function (element) {\n"
 	"    var ms = mseAttached.get(element), buffers, i;\n"
 	"    if (!ms) return;\n"
-	"    mseAttached.delete(element);\n"
+	"    mseAttached.delete(element);\n";
+static const char prelude_source_92[] =
 	"    ms._state = 'closed';\n"
 	"    ms._id = 0;\n"
 	"    ms._element = null;\n"
@@ -27406,7 +27532,8 @@ static const char prelude_source_92[] =
 	"    else if (info === 26) { n = bytes[at.i] * 16777216 + (bytes[at.i + 1] << 16) + (bytes[at.i + 2] << 8) + bytes[at.i + 3]; at.i += 4; }\n"
 	"    else throw new Error('cbor');\n"
 	"    if (major === 0) return n;\n"
-	"    if (major === 1) return -1 - n;\n"
+	"    if (major === 1) return -1 - n;\n";
+static const char prelude_source_93[] =
 	"    if (major === 2 || major === 3) { v = bytes.slice(at.i, at.i + n); at.i += n; return v; }\n"
 	"    if (major === 4) { items = []; for (i = 0; i < n; i++) items.push(waCbor(bytes, at)); return items; }\n"
 	"    if (major === 5) { map = {}; for (i = 0; i < n; i++) { k = waCbor(bytes, at); map[k] = waCbor(bytes, at); } return map; }\n"
@@ -27705,7 +27832,8 @@ static const char prelude_source_93[] =
 	"    OBJECT_DEFINE_PROPERTY(g.Navigator.prototype, 'locks', {\n"
 	"      get: Object.getOwnPropertyDescriptor({ get locks() {\n"
 	"        NAVIGATOR_CHECK(this);\n"
-	"        return native.locksAvailable() ? native.locksManager() : undefined;\n"
+	"        return native.locksAvailable() ? native.locksManager() : undefined;\n";
+static const char prelude_source_94[] =
 	"      } }, 'locks').get,\n"
 	"      enumerable: true, configurable: true\n"
 	"    });\n"
@@ -27808,4 +27936,5 @@ static const struct prelude_piece prelude_source[] = {
 	{ prelude_source_91, sizeof(prelude_source_91) - 1U },
 	{ prelude_source_92, sizeof(prelude_source_92) - 1U },
 	{ prelude_source_93, sizeof(prelude_source_93) - 1U },
+	{ prelude_source_94, sizeof(prelude_source_94) - 1U },
 };
