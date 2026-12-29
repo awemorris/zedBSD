@@ -1004,7 +1004,7 @@ struct bind_host {
 	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
 	void (*node_removed)(void *context, struct dom_node *node);
-	int (*style_changed)(void *context, struct dom_element *element);
+	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	int (*checkpoint)(void *context);

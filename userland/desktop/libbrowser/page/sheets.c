@@ -298,6 +298,7 @@ static int sheets_frame_links_scan(struct page *page, struct dom_document *docum
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 static int sheets_start_imports(struct page *page, struct page_sheet *entry, struct bind_window *window, size_t depth);
 static int sheets_frame_media_holds(struct dom_document *document, const struct dom_element *element);
+static int sheets_style_changed(struct page *page, struct dom_element *element, int prior_removed);
 
 /*
  * Starts a page's table of sheets empty.
@@ -3485,19 +3486,12 @@ sheets_is_style_element(
 	    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "style"));
 }
 
-/*
- * Updates a connected <style> element's block: judges it against the owning
- * window's Content-Security-Policy (style-src-elem), clears
- * DOM_NODE_STYLE_PENDING, sets or clears DOM_NODE_STYLE_REFUSED, advances
- * sheet generations when availability changes, and queues its load or error
- * event.  Admitted sheets with @import wait for sheets_put_style so load/error
- * fires once their imports settle; refused sheets queue error immediately and
- * fetch no imports.
- */
-int
-page_sheets_style_changed(
+/* Evaluates a connected <style> element's block and queues its load or error event. */
+static int
+sheets_style_changed(
 	struct page *page,
-	struct dom_element *element)
+	struct dom_element *element,
+	int prior_removed)
 {
 	struct bind_window *window;
 	struct dom_node *top;
@@ -3506,6 +3500,7 @@ page_sheets_style_changed(
 	int is_blocked;
 	int admitted;
 	int connected;
+	int has_import;
 	int error;
 
 	/* Only a connected HTML or SVG <style> element with a CSS type updates a style block. */
@@ -3587,8 +3582,19 @@ page_sheets_style_changed(
 		return 0;
 	}
 
+	/* Queues the removal-phase load event when previously admitted children were replaced by admitted content. */
+	if (prior_removed != 0 && !was_blocked) {
+		memset(&event, 0, sizeof(event));
+		event.element = element;
+		event.failed = 0;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+	}
+
 	/* Admitted sheets with @import fire load or error once their imports settle. */
-	if (sheets_style_has_import(element)) {
+	has_import = sheets_style_has_import(element);
+	if (has_import) {
 		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 		return 0;
 	}
@@ -3603,6 +3609,52 @@ page_sheets_style_changed(
 		return error;
 
 	/* Succeeded: the style element was admitted and its load event queued. */
+	return 0;
+}
+
+/*
+ * Updates a connected <style> element's block: judges it against the owning
+ * window's Content-Security-Policy (style-src-elem), clears
+ * DOM_NODE_STYLE_PENDING, sets or clears DOM_NODE_STYLE_REFUSED, advances
+ * sheet generations when availability changes, and queues its load or error
+ * event.  Admitted sheets with @import wait for sheets_put_style so load/error
+ * fires once their imports settle; refused sheets queue error immediately and
+ * fetch no imports.
+ */
+int
+page_sheets_style_changed(
+	struct page *page,
+	struct dom_element *element)
+{
+	int error;
+
+	/* Runs a single style-block update without a separate removal-phase load event. */
+	error = sheets_style_changed(page, element, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was updated. */
+	return 0;
+}
+
+/*
+ * Updates a connected <style> element whose prior children were removed before
+ * replacement children were inserted, queuing the removal-phase load event
+ * without duplicating policy checks or adding load events for refused content.
+ */
+int
+page_sheets_style_replaced(
+	struct page *page,
+	struct dom_element *element)
+{
+	int error;
+
+	/* Runs a replacement style-block update with one policy check. */
+	error = sheets_style_changed(page, element, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the replaced style element was updated. */
 	return 0;
 }
 

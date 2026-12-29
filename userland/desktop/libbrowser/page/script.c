@@ -443,7 +443,7 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
-static int script_style_changed(void *context, struct dom_element *element);
+static int script_style_changed(void *context, struct dom_element *element, int prior_removed);
 static int script_link_changed(void *context, struct dom_element *element);
 static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
@@ -5311,7 +5311,8 @@ script_node_removed(
 static int
 script_style_changed(
 	void *context,
-	struct dom_element *element)
+	struct dom_element *element,
+	int prior_removed)
 {
 	struct page *page;
 	int error;
@@ -5319,8 +5320,14 @@ script_style_changed(
 	/* Routes to the page owning the element's document. */
 	if (context == NULL || element == NULL)
 		return 0;
+
+	/* Uses the replacement entry point when prior children were removed before inserting new ones. */
 	page = page_of_document(context, element->node.document);
-	error = page_sheets_style_changed(page, element);
+	if (prior_removed != 0) {
+		error = page_sheets_style_replaced(page, element);
+	} else {
+		error = page_sheets_style_changed(page, element);
+	}
 	if (error != 0)
 		return error;
 
