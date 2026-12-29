@@ -316,6 +316,31 @@ cl_model_move(
 /*
  * Directly moves an item into the remote trash and records a gone delta event.
  */
+/* Makes an item a document, a shortcut or a read-only file, with its URL. */
+int
+cl_model_set_kind(
+	struct cl_model *m,
+	const char *id,
+	unsigned kind,
+	const char *url,
+	int read_only)
+{
+	struct cl_model_item *it;
+
+	(void)pthread_mutex_lock(&m->lock);
+	it = model_find_id_locked(m, id);
+	if (it == NULL) {
+		(void)pthread_mutex_unlock(&m->lock);
+		return ENOENT;
+	}
+	it->kind = kind;
+	it->read_only = read_only;
+	(void)snprintf(it->url, sizeof(it->url), "%s", url != NULL ? url : "");
+	model_record_event_locked(m, id, 0);
+	(void)pthread_mutex_unlock(&m->lock);
+	return 0;
+}
+
 int
 cl_model_trash(
 	struct cl_model *m,
@@ -717,6 +742,7 @@ model_fill_cl_item_locked(
 	out->created = it->created;
 	out->read_only = it->read_only;
 	out->unsafe = it->unsafe;
+	out->url = it->url[0] != '\0' ? strdup(it->url) : NULL;
 }
 
 static int

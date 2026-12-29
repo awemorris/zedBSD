@@ -51,6 +51,7 @@ struct cl_model_item {
 	int64_t created;
 	int read_only;
 	int unsafe;
+	char url[512];		/* for a document or a shortcut; "": none */
 	int trashed;
 	struct cl_model_history *history;
 	size_t history_count;
@@ -152,6 +153,7 @@ int cl_model_mkdir(struct cl_model *m, const char *parent, const char *name, cha
 int cl_model_update_file(struct cl_model *m, const char *id, const void *bytes, size_t len, int64_t modified);
 int cl_model_move(struct cl_model *m, const char *id, const char *new_parent, const char *new_name);
 int cl_model_trash(struct cl_model *m, const char *id);
+int cl_model_set_kind(struct cl_model *m, const char *id, unsigned kind, const char *url, int read_only);
 int cl_model_restore(struct cl_model *m, const char *id);
 void cl_model_invalidate_marks(struct cl_model *m);
 

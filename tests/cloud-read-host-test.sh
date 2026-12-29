@@ -23,6 +23,9 @@ for header in crypto err x509 evp; do
 	printf '#include <openssl/%s.h>\n' "$header" > "$OUT/shim/crypto/$header.h"
 done
 printf '#include <openssl/ssl.h>\n' > "$OUT/shim/ssl/ssl.h"
+mkdir -p "$OUT/shim/uapi"
+printf '#include <sys/ioctl.h>\n' > "$OUT/shim/uapi/ioctl.h"
+printf '#include "%s/include/uapi/userfs.h"\n' "$ROOT" > "$OUT/shim/uapi/userfs.h"
 
 KEILAND="$ROOT/userland/desktop/libkeiland"
 ONLINE="$ROOT/userland/desktop/libonline"
@@ -35,6 +38,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 "$CC" $FLAGS -pthread \
 	"$ROOT/tests/cloud-read-host-test.c" \
 	"$ROOT/tests/cloud-remote-model.c" \
+	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$CLOUD/account.c" \
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \

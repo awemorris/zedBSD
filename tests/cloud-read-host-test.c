@@ -7,13 +7,14 @@
 
 /*
  * Host test of the reading side of cloudsync's mount: the digest of content,
- * and what the queue answers the store (tests/cloud-remote-model.[ch] stands
- * for the service).
+ * what the queue answers the store, and the mount's answers to a kernel
+ * (tests/cloud-kernel-fake.[ch]) over a service (tests/cloud-remote-model.[ch]).
  *
  * Every expected value is worked out by hand from the rules, not taken from
  * what the code printed.
  */
 
+#include "tests/cloud-kernel-fake.h"
 #include "tests/cloud-remote-model.h"
 #include "userland/desktop/cloudsync/account.h"
 #include "userland/desktop/cloudsync/digest.h"
@@ -28,10 +29,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHECK(cond) do { \
@@ -61,6 +64,8 @@ struct env {
 	struct ol_queue *queue;
 	struct cl_store *store;
 	struct cl_store_options options;
+	struct cl_mount *mount;
+	struct userfs_session *session;
 	unsigned payloads;	/* how many payload files were made, for their names */
 };
 
@@ -74,6 +79,14 @@ static void queue_plain(struct env *env, const char *object, unsigned op, const 
 static void ask(struct env *env, const char *object, const char *parent, const char *name, const char *replaces, const char *sha256, int waiting, int there, int line);
 static void test_digest(const char *base);
 static void test_there_or_not(const char *base);
+static void expect_read(struct fake_file *file, const char *want);
+static void expect_stat(struct env *env, const char *path, uint32_t mode, uint64_t size, uint64_t blocks);
+static const struct fake_entry *entry_named(const struct fake_entry *entries, size_t count, const char *name);
+static void *open_thread(void *argument);
+static void test_listing(const char *base);
+static void test_fifty_thousand(const char *base);
+static void test_unsettled_is_what_opens(const char *base);
+static void test_release_and_open_cross(const char *base);
 
 /* Opens an account the way the program does. */
 static void
@@ -84,6 +97,7 @@ env_open(
 	struct cl_model *model)
 {
 	struct cl_account_options options;
+	struct userfs_options session_options;
 	char path[1024];
 	char rescue[1024];
 	char database[1024];
@@ -111,6 +125,7 @@ env_open(
 	options.remote_ctx = model;
 	options.root_id = model->root_id;
 	CHECK(cl_account_open(&options, &env->account) == 0);
+	CHECK(cl_mount_new(env->account, &env->mount) == 0);
 	CHECK(ol_queue_open(env->db, env->dir, damaged, cl_engine_queue_ops(), env->account, &env->queue) == 0);
 
 	/* The store, its queue answered by the mount. */
@@ -123,6 +138,14 @@ env_open(
 	CHECK(cl_store_open(&env->options, &env->store) == 0);
 	CHECK(cl_store_recover(env->store, restored_none, NULL) == 0);
 	CHECK(cl_account_attach(env->account, env->queue, env->store) == 0);
+
+	/* The mount, served by the fake kernel. */
+	memset(&session_options, 0, sizeof(session_options));
+	session_options.directory = env->dir;
+	session_options.name = "cloud";
+	CHECK(userfs_session_open(&session_options, cl_mount_operations(), env->mount, &env->session) == 0);
+	cl_mount_serving(env->mount, env->session, NULL);
+	fake_run(env->session);
 }
 
 /* Closes an account. */
@@ -131,6 +154,9 @@ env_close(
 	struct env *env)
 {
 	cl_account_stop(env->account);
+	fake_halt(env->session);
+	userfs_session_close(env->session);
+	cl_mount_free(env->mount);
 	cl_account_close(env->account);
 	cl_store_close(env->store);
 	ol_queue_close(env->queue);
@@ -451,6 +477,375 @@ test_there_or_not(
 	cl_model_destroy(&model);
 }
 
+/* Reads the whole content and compares it with a string. */
+static void
+expect_read(
+	struct fake_file *file,
+	const char *want)
+{
+	char bytes[512];
+	size_t got;
+
+	got = 0U;
+	CHECK(fake_read(file, 0U, bytes, sizeof(bytes), &got) == 0);
+	CHECK(got == strlen(want));
+	CHECK(memcmp(bytes, want, got) == 0);
+}
+
+/* Checks the attributes a path shows. */
+static void
+expect_stat(
+	struct env *env,
+	const char *path,
+	uint32_t mode,
+	uint64_t size,
+	uint64_t blocks)
+{
+	struct userfs_attr attr;
+
+	CHECK(fake_stat(env->session, path, &attr) == 0);
+	if (attr.mode != mode || attr.size != size || attr.blocks != blocks) {
+		fprintf(stderr, "stat %s: mode %o size %llu blocks %llu\n", path, attr.mode, (unsigned long long)attr.size, (unsigned long long)attr.blocks);
+		exit(1);
+	}
+}
+
+/* The entry of a list with a name, or NULL. */
+static const struct fake_entry *
+entry_named(
+	const struct fake_entry *entries,
+	size_t count,
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0U; index < count; index++) {
+		if (strcmp(entries[index].name, name) == 0)
+			return &entries[index];
+	}
+	return NULL;
+}
+
+/* Lists, attributes, links, names given by the tree, and old numbers. */
+static void
+test_listing(
+	const char *base)
+{
+	static const char doc_text[] = "[InternetShortcut]\r\nURL=https://example.com/d\r\n";
+	static const char page_text[] = "[InternetShortcut]\r\nURL=https://drive.google.com/\r\n";
+	struct cl_model model;
+	struct env env;
+	struct fake_entry *entries;
+	const struct fake_entry *entry;
+	struct fake_file *file;
+	struct userfs_attr attr;
+	struct userfs_attr top;
+	char id[128];
+	char folder[128];
+	char a_id[128];
+	size_t count;
+	size_t index;
+	size_t aliases;
+	uint64_t old_node;
+	int tries;
+	int error;
+
+	cl_model_init(&model, 'q', 0, 1, 0U);
+	CHECK(strcmp(model.vtable.name, "Google Drive") == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "a.txt", "hello", 5U, 1000, a_id) == 0);
+	CHECK(cl_model_mkdir(&model, model.root_id, "d", folder) == 0);
+	CHECK(cl_model_put_file(&model, folder, "x.txt", "x", 1U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "dup.txt", "1", 1U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "dup.txt", "2", 1U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "x/y", "s", 1U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "Doc", "", 0U, 1000, id) == 0);
+	CHECK(cl_model_set_kind(&model, id, CL_DOCUMENT, "https://example.com/d", 0) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "Short", "", 0U, 1000, id) == 0);
+	CHECK(cl_model_set_kind(&model, id, CL_SHORTCUT, "https://example.com/\r\nIconFile=x", 0) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "ro.txt", "ab", 2U, 1000, id) == 0);
+	CHECK(cl_model_set_kind(&model, id, CL_FILE, NULL, 1) == 0);
+	env_open(&env, base, "listing", &model);
+	env_round(&env);
+
+	/* The list: eight names, no "." and "..". */
+	CHECK(fake_list(env.session, "", &entries, &count) == 0);
+	CHECK(count == 8U);
+	entry = entry_named(entries, count, "d");
+	CHECK(entry != NULL && entry->type == S_IFDIR);
+	entry = entry_named(entries, count, "a.txt");
+	CHECK(entry != NULL && entry->type == S_IFREG);
+	CHECK(entry_named(entries, count, "x_y") != NULL);
+	CHECK(entry_named(entries, count, "Doc.url") != NULL);
+	CHECK(entry_named(entries, count, "Short.url") != NULL);
+	CHECK(entry_named(entries, count, "ro.txt") != NULL);
+	CHECK(entry_named(entries, count, "dup.txt") != NULL);
+
+	/* The second file of the same name: "dup (....).txt" with four characters of its id's hash. */
+	aliases = 0U;
+	for (index = 0U; index < count; index++) {
+		if (strncmp(entries[index].name, "dup (", 5U) == 0 && strlen(entries[index].name) == 14U &&
+		    strcmp(entries[index].name + 9, ").txt") == 0)
+			aliases++;
+	}
+	CHECK(aliases == 1U);
+	free(entries);
+
+	/* Attributes: nothing is here yet, so no file has a block. */
+	CHECK(fake_stat(env.session, "", &top) == 0);
+	CHECK(top.node == 1U && top.mode == (S_IFDIR | 0700U));
+	expect_stat(&env, "a.txt", S_IFREG | 0600U, 5U, 0U);
+	expect_stat(&env, "d", S_IFDIR | 0700U, 0U, 0U);
+	expect_stat(&env, "ro.txt", S_IFREG | 0400U, 2U, 0U);
+	CHECK(fake_stat(env.session, "a.txt", &attr) == 0);
+	CHECK(attr.mtime == 1000 && attr.atime == 1000 && attr.ctime == 1000 && attr.nlink == 1U);
+	CHECK(fake_stat(env.session, "d", &attr) == 0);
+	CHECK(attr.nlink == 2U);
+	CHECK(fake_stat(env.session, "d/..", &attr) == 0);
+	CHECK(attr.node == 1U);
+	CHECK(fake_stat(env.session, "..", &attr) == 0);
+	CHECK(attr.node == 1U);
+	CHECK(fake_stat(env.session, "d/x.txt", &attr) == 0);
+	CHECK(fake_stat(env.session, "nothing", &attr) == ENOENT);
+	CHECK(fake_stat(env.session, "a.txt/x", &attr) == ENOTDIR);
+	CHECK(fake_getattr(env.session, 999999999ULL, &attr) == ESTALE);
+
+	/* A document and a shortcut: small read-only files, read without the service. */
+	expect_stat(&env, "Doc.url", S_IFREG | 0400U, sizeof(doc_text) - 1U, 1U);
+	expect_stat(&env, "Short.url", S_IFREG | 0400U, sizeof(page_text) - 1U, 1U);
+	CHECK(fake_open(env.session, "Doc.url", 0U, &file) == 0);
+	CHECK(fake_present(file) == 1);
+	expect_read(file, doc_text);
+	fake_close(file);
+	CHECK(fake_open(env.session, "Short.url", 0U, &file) == 0);
+	expect_read(file, page_text);
+	fake_close(file);
+	CHECK(model.read_count == 0U);
+
+	/* Opening to truncate is writing. */
+	CHECK(fake_open(env.session, "a.txt", USERFS_OPEN_TRUNCATE, &file) == EROFS);
+
+	/* A file with no bytes here: a file with holes of the full size. */
+	CHECK(fake_open(env.session, "a.txt", 0U, &file) == 0);
+	CHECK(fake_present(file) == 0);
+	CHECK(fake_size(file) == 5U);
+	old_node = fake_node(file);
+	expect_stat(&env, "a.txt", S_IFREG | 0600U, 5U, 0U);
+
+	/* Changed at the service while open: the name gets a new number, the old one still answers. */
+	CHECK(cl_model_update_file(&model, a_id, "bigger one", 10U, 2000) == 0);
+	env_round(&env);
+	CHECK(fake_stat(env.session, "a.txt", &attr) == 0);
+	CHECK(attr.node != old_node && attr.size == 10U);
+	CHECK(fake_getattr(env.session, old_node, &attr) == 0);
+	CHECK(attr.size == 5U && attr.mtime == 1000);
+	fake_close(file);
+
+	/* After the RELEASE the old number is stale. */
+	error = 0;
+	for (tries = 0; tries < 200 && error != ESTALE; tries++) {
+		error = fake_getattr(env.session, old_node, &attr);
+		(void)usleep(10000U);
+	}
+	CHECK(error == ESTALE);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* A folder of 50,000 names is listed within a second. */
+static void
+test_fifty_thousand(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_entry *entries;
+	struct cl_item item;
+	struct timespec before;
+	struct timespec after;
+	char folder[128];
+	char id[32];
+	char name[32];
+	size_t count;
+	unsigned index;
+	double seconds;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_mkdir(&model, model.root_id, "big", folder) == 0);
+	env_open(&env, base, "fifty", &model);
+	env_round(&env);
+
+	/* The items are put straight into the tree: the sync of them is not what is timed. */
+	cl_account_lock(env.account);
+	for (index = 0U; index < 50000U; index++) {
+		(void)snprintf(id, sizeof(id), "item-%05u", index);
+		(void)snprintf(name, sizeof(name), "f%05u", index);
+		memset(&item, 0, sizeof(item));
+		item.parent = folder;
+		item.name = name;
+		item.version = "q:v";
+		item.kind = CL_FILE;
+		item.size = 1U;
+		CHECK(cl_tree_put(env.account->tree, id, &item, NULL, 0U, NULL) == 0);
+	}
+	cl_account_unlock(env.account);
+
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &before) == 0);
+	CHECK(fake_list(env.session, "big", &entries, &count) == 0);
+	CHECK(clock_gettime(CLOCK_MONOTONIC, &after) == 0);
+	CHECK(count == 50000U);
+	CHECK(entry_named(entries, count, "f00000") != NULL);
+	CHECK(entry_named(entries, count, "f49999") != NULL);
+	free(entries);
+	seconds = (double)(after.tv_sec - before.tv_sec) + (double)(after.tv_nsec - before.tv_nsec) / 1e9;
+	printf("cloud-read: 50000 names listed in %.3f s\n", seconds);
+	CHECK(seconds < 1.0);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* A write that is not settled is what opens, not the service's bytes. */
+static void
+test_unsettled_is_what_opens(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_write as;
+	struct cl_write write;
+	struct cl_write again;
+	struct cl_seen seen;
+	struct fake_file *file;
+	char id[128];
+	char version[513];
+	int descriptor;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "w.txt", "remote", 6U, 1000, id) == 0);
+	env_open(&env, base, "unsettled", &model);
+	env_round(&env);
+
+	/* A write of a file at the service, not finished. */
+	cl_account_lock(env.account);
+	CHECK(cl_tree_get(env.account->tree, id, &seen) == 0);
+	(void)snprintf(version, sizeof(version), "%s", seen.version);
+	cl_account_unlock(env.account);
+	memset(&as, 0, sizeof(as));
+	as.object = id;
+	as.base = version;
+	as.parent = model.root_id;
+	as.name = "w.txt";
+	as.modified = -1;
+	descriptor = -1;
+	CHECK(cl_store_truncate(env.store, &as, &descriptor, &write) == 0);
+	write_all(descriptor, "changed", 7U);
+	CHECK(close(descriptor) == 0);
+
+	/* Not open: the tree's size; open: the written file's. */
+	expect_stat(&env, "w.txt", S_IFREG | 0600U, 6U, 1U);
+	CHECK(fake_open(env.session, "w.txt", 0U, &file) == 0);
+	CHECK(fake_present(file) == 1);
+	CHECK(fake_size(file) == 7U);
+	expect_stat(&env, "w.txt", S_IFREG | 0600U, 7U, 1U);
+	expect_read(file, "changed");
+	fake_close(file);
+	cl_write_clear(&write);
+
+	/* The record stays: this side does not settle it. */
+	CHECK(cl_store_write_of(env.store, id, &again) == 0);
+	cl_write_clear(&again);
+
+	/* A new file not at the service at all. */
+	descriptor = -1;
+	CHECK(cl_store_create(env.store, "new-33333333-3333-4333-8333-333333333333", model.root_id, "made.txt", &descriptor, &write) == 0);
+	write_all(descriptor, "local bytes", 11U);
+	CHECK(close(descriptor) == 0);
+	cl_write_clear(&write);
+	CHECK(fake_open(env.session, "made.txt", 0U, &file) == 0);
+	expect_read(file, "local bytes");
+	fake_close(file);
+	CHECK(model.read_count == 0U);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* What a thread that opens a file came back with. */
+struct opening {
+	struct userfs_session *session;
+	const char *path;
+	struct fake_file *file;
+	int error;
+	int done;
+	pthread_mutex_t lock;
+};
+
+/* Opens a file and says when it did. */
+static void *
+open_thread(
+	void *argument)
+{
+	struct opening *opening;
+	struct fake_file *file;
+	int error;
+
+	opening = argument;
+	file = NULL;
+	error = fake_open(opening->session, opening->path, 0U, &file);
+	(void)pthread_mutex_lock(&opening->lock);
+	opening->file = file;
+	opening->error = error;
+	opening->done = 1;
+	(void)pthread_mutex_unlock(&opening->lock);
+	return NULL;
+}
+
+/* An OPEN that overtakes the RELEASE before it waits for it. */
+static void
+test_release_and_open_cross(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *first;
+	struct opening opening;
+	pthread_t thread;
+	char id[128];
+	uint64_t content;
+	int done;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "r.txt", "abc", 3U, 1000, id) == 0);
+	env_open(&env, base, "cross", &model);
+	env_round(&env);
+
+	CHECK(fake_open(env.session, "r.txt", 0U, &first) == 0);
+	content = fake_content(first);
+	fake_hold_releases(env.session);
+	fake_close(first);
+
+	memset(&opening, 0, sizeof(opening));
+	opening.session = env.session;
+	opening.path = "r.txt";
+	CHECK(pthread_mutex_init(&opening.lock, NULL) == 0);
+	CHECK(pthread_create(&thread, NULL, open_thread, &opening) == 0);
+	(void)usleep(200000U);
+	(void)pthread_mutex_lock(&opening.lock);
+	done = opening.done;
+	(void)pthread_mutex_unlock(&opening.lock);
+	CHECK(done == 0);
+	fake_deliver_releases(env.session);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(opening.error == 0);
+	CHECK(fake_content(opening.file) != content);
+	fake_close(opening.file);
+	(void)pthread_mutex_destroy(&opening.lock);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -469,6 +864,14 @@ main(
 	printf("cloud-read: digest ok\n");
 	test_there_or_not(base);
 	printf("cloud-read: there_or_not ok\n");
+	test_listing(base);
+	printf("cloud-read: listing ok\n");
+	test_fifty_thousand(base);
+	printf("cloud-read: fifty_thousand ok\n");
+	test_unsettled_is_what_opens(base);
+	printf("cloud-read: unsettled_is_what_opens ok\n");
+	test_release_and_open_cross(base);
+	printf("cloud-read: release_and_open_cross ok\n");
 	printf("cloud-read: PASS\n");
 	return 0;
 }
