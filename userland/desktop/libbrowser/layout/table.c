@@ -59,6 +59,10 @@ struct table_cell {
 	int span;
 	int row_span;
 	layout_unit wanted;
+
+	/* How far the first line's baseline lies below the cell's top, for a cell its row aligns by it. */
+	layout_unit baseline;
+	int has_baseline;
 };
 
 /*
@@ -132,6 +136,8 @@ static int table_lay_rows(struct layout_tree *tree, struct table_state *state, l
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
 static void table_collapse(struct table_state *state);
 static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit *wanted);
+static int table_cell_aligns(const struct layout_box *cell);
+static void table_row_baselines(struct table_state *state, layout_unit *baselines, layout_unit *heights);
 static void table_shift(struct layout_box *cell, layout_unit offset);
 static void table_release(struct table_state *state);
 static layout_unit table_frame(const struct layout_box *box);
@@ -1779,7 +1785,6 @@ table_lay_rows(
 	layout_unit wanted;
 	layout_unit target;
 	layout_unit offset;
-	layout_unit baseline;
 	layout_unit *row_baselines;
 	layout_unit have;
 	layout_unit missing;
@@ -1796,6 +1801,11 @@ table_lay_rows(
 	heights = calloc(state->rows.count + 1U, sizeof(*heights));
 	if (heights == NULL)
 		return ENOMEM;
+	row_baselines = calloc(state->rows.count + 1U, sizeof(*row_baselines));
+	if (row_baselines == NULL) {
+		free(heights);
+		return ENOMEM;
+	}
 	for (number = 0; number < state->rows.count; number++) {
 		row = *(struct layout_box **)wb_vector_at(&state->rows, number);
 		if (row->style->height.unit == CSS_UNIT_PX)
@@ -1827,6 +1837,7 @@ table_lay_rows(
 			width += state->widths[column];
 		error = table_lay_cell(tree, cell->box, width, &wanted);
 		if (error != 0) {
+			free(row_baselines);
 			free(heights);
 			return error;
 		}
@@ -1844,6 +1855,9 @@ table_lay_rows(
 		if (cell->row_span == 1 && cell->wanted > heights[cell->row])
 			heights[cell->row] = cell->wanted;
 	}
+
+	/* The rows' baselines, and the height the cells they move down need. */
+	table_row_baselines(state, row_baselines, heights);
 
 	/* A spanning cell may make the last row it reaches taller. */
 	for (index = 0; index < state->cells.count; index++) {
@@ -1881,6 +1895,7 @@ table_lay_rows(
 			/* Rows with no height of their own (the row's, or a cell's) take the extra first; with none, every row shares it. */
 			takes = calloc(state->rows.count + 1U, sizeof(*takes));
 			if (takes == NULL) {
+				free(row_baselines);
 				free(heights);
 				return ENOMEM;
 			}
@@ -1960,20 +1975,6 @@ table_lay_rows(
 		}
 	}
 
-	/* The baseline of each row: the farthest down the first baselines of its baseline-aligned cells lie. */
-	row_baselines = calloc(state->rows.count + 1U, sizeof(*row_baselines));
-	if (row_baselines == NULL) {
-		free(heights);
-		return ENOMEM;
-	}
-	for (index = 0; index < state->cells.count; index++) {
-		cell = wb_vector_at(&state->cells, index);
-		if (cell->box->style->vertical_align != CSS_VALIGN_BASELINE || cell->row_span != 1 || cell->row >= state->rows.count)
-			continue;
-		if (layout_first_baseline(cell->box, &offset) && offset > row_baselines[cell->row])
-			row_baselines[cell->row] = offset;
-	}
-
 	/* Each cell fills all the rows it spans, with its content vertically aligned. */
 	for (index = 0; index < state->cells.count; index++) {
 		cell = wb_vector_at(&state->cells, index);
@@ -1992,9 +1993,8 @@ table_lay_rows(
 			offset = (target - cell->box->height) / 2;
 		if (align == CSS_VALIGN_BOTTOM)
 			offset = target - cell->box->height;
-		if (align == CSS_VALIGN_BASELINE && cell->row_span == 1 && cell->row < state->rows.count &&
-		    layout_first_baseline(cell->box, &baseline) && row_baselines[cell->row] > baseline)
-			offset = row_baselines[cell->row] - baseline;
+		if (cell->has_baseline && row_baselines[cell->row] > cell->baseline)
+			offset = row_baselines[cell->row] - cell->baseline;
 		if (offset > 0)
 			table_shift(cell->box, offset);
 		cell->box->height = target;
@@ -2454,6 +2454,62 @@ table_lay_cell(
 
 	/* Succeeded: the cell is laid out in its column. */
 	return 0;
+}
+
+/* Tells whether a cell is one its row aligns by the baseline: any but one aligned to the top, the middle or the bottom. */
+static int
+table_cell_aligns(
+	const struct layout_box *cell)
+{
+	int align;
+
+	align = cell->style->vertical_align;
+	return align != CSS_VALIGN_TOP && align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM;
+}
+
+/*
+ * Finds each row's baseline, the farthest down the first baselines of the
+ * cells it aligns lie (a spanning cell counts in the row it starts in), and
+ * makes a row tall enough for what a one-row cell holds below its own once
+ * the cell is moved down to the row's.
+ */
+static void
+table_row_baselines(
+	struct table_state *state,
+	layout_unit *baselines,
+	layout_unit *heights)
+{
+	struct table_cell *cell;
+	layout_unit need;
+	size_t index;
+	int aligns;
+	int found;
+
+	/* Each aligned cell's baseline, and the lowest in its row. */
+	for (index = 0; index < state->cells.count; index++) {
+		cell = wb_vector_at(&state->cells, index);
+		cell->baseline = 0;
+		cell->has_baseline = 0;
+		aligns = table_cell_aligns(cell->box);
+		if (!aligns || cell->row >= state->rows.count)
+			continue;
+		found = layout_first_baseline(cell->box, &cell->baseline);
+		if (!found)
+			continue;
+		cell->has_baseline = 1;
+		if (cell->baseline > baselines[cell->row])
+			baselines[cell->row] = cell->baseline;
+	}
+
+	/* The room a moved cell needs: the row's baseline and what the cell holds below its own. */
+	for (index = 0; index < state->cells.count; index++) {
+		cell = wb_vector_at(&state->cells, index);
+		if (!cell->has_baseline || cell->row_span != 1)
+			continue;
+		need = baselines[cell->row] + cell->box->height + table_frame_down(cell->box) - cell->baseline;
+		if (need > heights[cell->row])
+			heights[cell->row] = need;
+	}
 }
 
 /* Moves a laid out cell's content down by an offset: its lines, or its child boxes (floats and boxes out of the flow too). */
