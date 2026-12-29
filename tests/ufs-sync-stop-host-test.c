@@ -103,6 +103,7 @@
  *                    nothing and stops nothing
  *   pinned-whole     a pinned write of several lines changes all of them or none
  *   drop-busy        a journal dropped without a commit waits for a line in use
+ *   grown-zeroed     without a journal a grown file's new blocks hold zeroes before its data
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -286,6 +287,7 @@ static void scenario_clean_mark_back(void);
 static void scenario_xattr_remove_short(void);
 static void scenario_pinned_whole(void);
 static void scenario_drop_busy(void);
+static void scenario_grown_zeroed(void);
 static void release_held_later(void);
 static int pinned_write_refused(int reads, int allowed);
 static void clean_mark_fails(uint64_t flags, const char *name);
@@ -513,7 +515,8 @@ static const struct scenario scenarios[] = {
 	{ "clean-mark-back", scenario_clean_mark_back },
 	{ "xattr-remove-short", scenario_xattr_remove_short },
 	{ "pinned-whole", scenario_pinned_whole },
-	{ "drop-busy", scenario_drop_busy }
+	{ "drop-busy", scenario_drop_busy },
+	{ "grown-zeroed", scenario_grown_zeroed }
 };
 
 /*
@@ -4582,4 +4585,57 @@ release_held_later(void)
 		return;
 	buf_release(held_line);
 	held_line = NULL;
+}
+
+/*
+ * A volume without a journal whose free blocks hold what a removed file
+ * wrote: the blocks a new file grows by hold zeroes on the disk before any
+ * data of the file reaches them, so it reads as zeroes after a power cut.
+ */
+static void
+scenario_grown_zeroed(void)
+{
+	struct inode_data_extent extent;
+	struct inode *file;
+	uint8_t *before;
+	size_t place;
+	unsigned reused;
+
+	/* Leaves the removed file's bytes in free blocks. */
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("old", 262144);
+	inode_release(file);
+	ANSWER(mount_sync_all(), 0);
+	unlink_file("old", 0);
+	ANSWER(mount_sync_all(), 0);
+	before = malloc(image_bytes);
+	CHECK(before != NULL);
+	kern_memcpy(before, image, image_bytes);
+
+	/* Grows a new file without writing its data. */
+	reused = 0;
+	file = make_empty("new");
+	while (file->i_size < 262144) {
+		ANSWER(file->i_op->data_map(file, file->i_size, 262144U - (uint64_t)file->i_size,
+		    INODE_DATA_ALLOCATE, NULL, &extent), 0);
+		CHECK(extent.kind == INODE_DATA_NEW && extent.length != 0);
+		for (place = 0; place < extent.length; place += TEST_SECTOR) {
+			if (before[(size_t)extent.sector * TEST_SECTOR + place] != 0)
+				reused++;
+		}
+	}
+	free(before);
+	printf("%u sectors of the removed file were taken again\n", reused);
+	CHECK(reused != 0);
+
+	/* The pointers reach the disk; the data never does. */
+	ANSWER(mount_sync_all(), 0);
+	check_bytes(file, 0, 262144, 0, 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	file = find_file("new");
+	check_bytes(file, 0, 262144, 0, 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
 }

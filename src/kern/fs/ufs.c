@@ -10052,7 +10052,9 @@ allocation_run_release(
  *
  * Without a buffer the run's blocks are allocated and published but not
  * written: the page cache holds their bytes and writes them back itself,
- * every byte of every block of the run, which the caller covers whole.
+ * every byte of every block of the run, which the caller covers whole.  Only
+ * a volume with the batched journal asks for that: its commit zeroes what
+ * the page cache has not written yet.
  */
 static ssize_t
 allocation_write_run(
@@ -25187,10 +25189,13 @@ ufs_data_allocate_once(
 	 * write that does not complete leaves a hole's zeroes there.  A volume
 	 * with a snapshot zeroes every new block in the allocator too: a seal
 	 * that writes zeroes over the pages of a run no data reached writes
-	 * beneath the snapshot's preservation.
+	 * beneath the snapshot's preservation.  So does a volume without the
+	 * batched journal, where nothing writes those zeroes before the
+	 * pointers reach the disk: a run whose data never came would show
+	 * what its blocks held before.
 	 */
 	if (error == 0 && fragment == 0 && within == 0 && length >= super->bsize &&
-	    (uint64_t)offset >= (uint64_t)inode->i_size && !ms->snapshot_available) {
+	    (uint64_t)offset >= (uint64_t)inode->i_size && !ms->snapshot_available && ms->j3.active) {
 		allocated = allocation_write_run(inode, NULL, (size_t)length, logical, context);
 		if (allocated < 0) {
 			error = (int)-allocated;
