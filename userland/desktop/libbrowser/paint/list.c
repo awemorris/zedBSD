@@ -655,6 +655,9 @@ static float list_larger_size(struct list_walk *walk, const struct text_font *fo
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
 static uint32_t list_faded_color(uint32_t color, float opacity);
+static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
+static void list_highlight_area(const struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
+static void list_highlight_grounds(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, float opacity, const struct layout_highlight_span *spans, size_t count);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point);
@@ -7110,6 +7113,8 @@ list_fragment(
 	float width;
 	uint32_t decoration;
 	struct paint_item marks;
+	const struct layout_highlight_span *spans;
+	size_t highlighted;
 	int marked;
 	int joined;
 	int more;
@@ -7311,6 +7316,11 @@ list_fragment(
 			return;
 	}
 
+	/* The grounds of the custom highlights over the text go over its shadow and under its glyphs (while its font is waited for too). */
+	highlighted = list_highlight_spans(walk, fragment, &spans);
+	if (highlighted != 0)
+		list_highlight_grounds(walk, fragment, x, baseline, vertical, opacity, spans, highlighted);
+
 	/* Glyphs without alpha are not drawn. */
 	if ((item.color >> 24) != 0U && !hidden) {
 		error = list_push_text(walk, &item);
@@ -7468,6 +7478,206 @@ list_faded_color(
 	/* The alpha, rounded. */
 	alpha = (uint32_t)((float)(color >> 24) * opacity + 0.5f);
 	return (color & 0x00ffffffU) | (alpha << 24);
+}
+
+/*
+ * Finds the parts of a fragment's text the custom highlights cover: the
+ * first of its spans that overlap the fragment, and how many do (0 without
+ * any).
+ */
+static size_t
+list_highlight_spans(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct layout_highlight_span **spans)
+{
+	const struct layout_tree *tree;
+	const struct layout_highlights *highlights;
+	const struct layout_highlight_text *text;
+	const struct layout_highlight_span *all;
+	const struct dom_node *node;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t count;
+	size_t end;
+
+	/* Only a text node's glyphs are highlighted (a list marker and an ellipsis are of no text). */
+	*spans = NULL;
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	highlights = tree->highlights;
+	node = fragment->box->node;
+	if (highlights == NULL || node == NULL || node->type != DOM_TEXT)
+		return 0;
+
+	/* The node's parts, found among the texts by its address. */
+	low = 0;
+	high = highlights->texts.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		text = wb_vector_at(&highlights->texts, middle);
+		if ((uintptr_t)text->node < (uintptr_t)node)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+	if (low >= highlights->texts.count)
+		return 0;
+	text = wb_vector_at(&highlights->texts, low);
+	if (text->node != node)
+		return 0;
+
+	/* The first of its spans that ends past the fragment's start (the spans are in order and apart). */
+	all = (const struct layout_highlight_span *)highlights->spans.items + text->first;
+	low = 0;
+	high = text->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (all[middle].to <= fragment->source)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Those that start before the fragment's end. */
+	end = fragment->source + fragment->source_length;
+	for (count = 0; low + count < text->count && all[low + count].from < end; count++)
+		continue;
+	*spans = all + low;
+	return count;
+}
+
+/* Gives the area of a fragment's content box over the units [start, end) of its text node's data. */
+static void
+list_highlight_area(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	size_t start,
+	size_t end,
+	struct list_area *area)
+{
+	const struct layout_tree *tree;
+	layout_unit from;
+	layout_unit to;
+
+	/* How far along the line the part is. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	layout_fragment_part(tree, fragment, start, end, &from, &to);
+
+	/* A horizontal line: the baseline is under the ascent. */
+	if (vertical == 0) {
+		area->x = x + from;
+		area->y = baseline - fragment->ascent;
+		area->width = to - from;
+		area->height = fragment->ascent + fragment->descent;
+		return;
+	}
+
+	/* A vertical line that runs down, and one that runs up from the bottom. */
+	if (vertical == 1) {
+		area->x = x - fragment->descent;
+		area->y = baseline + from;
+	} else {
+		area->x = x - fragment->ascent;
+		area->y = baseline - to;
+	}
+	area->width = fragment->ascent + fragment->descent;
+	area->height = to - from;
+}
+
+/*
+ * Paints the grounds of the custom highlights over a fragment, one
+ * highlight after another in their painting order; the neighbouring parts
+ * of one highlight make one rectangle.
+ */
+static void
+list_highlight_grounds(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	float opacity,
+	const struct layout_highlight_span *spans,
+	size_t count)
+{
+	const struct layout_tree *tree;
+	const struct layout_highlights *highlights;
+	const struct layout_highlight_layer *layers;
+	const struct layout_highlight_style *style;
+	const struct layout_highlight_style *run_style;
+	struct list_area area;
+	uint32_t painted;
+	uint32_t rank;
+	size_t index;
+	size_t layer;
+	size_t run_start;
+	size_t run_end;
+	int found;
+	int first;
+
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	highlights = tree->highlights;
+	layers = highlights->layers.items;
+
+	/* Each rank over the fragment, the lowest first. */
+	painted = 0;
+	first = 1;
+	while (walk->error == 0) {
+		/* The lowest rank above the one painted last. */
+		found = 0;
+		rank = 0;
+		for (index = 0; index < count; index++) {
+			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
+				if (!first && layers[layer].rank <= painted)
+					continue;
+				if (!found || layers[layer].rank < rank)
+					rank = layers[layer].rank;
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			return;
+		painted = rank;
+		first = 0;
+
+		/* Its parts, the neighbouring ones of one style made one. */
+		run_style = NULL;
+		run_start = 0;
+		run_end = 0;
+		for (index = 0; index < count; index++) {
+			style = NULL;
+			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
+				if (layers[layer].rank == rank)
+					style = (const struct layout_highlight_style *)highlights->styles.items + layers[layer].style;
+			}
+			if (style != NULL && (style->declared & CSS_HIGHLIGHT_BACKGROUND) == 0U)
+				style = NULL;
+
+			/* A part that goes on from the run makes it longer. */
+			if (style != NULL && run_style == style && spans[index].from == run_end) {
+				run_end = spans[index].to;
+				continue;
+			}
+
+			/* The run before is painted, and a new one begins. */
+			if (run_style != NULL) {
+				list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+				list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
+			}
+			run_style = style;
+			run_start = spans[index].from;
+			run_end = spans[index].to;
+		}
+		if (run_style != NULL) {
+			list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+			list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
+		}
+	}
 }
 
 /*
