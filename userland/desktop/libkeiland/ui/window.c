@@ -24,6 +24,7 @@
 #include "userland/desktop/libkeiland/desktop-private.h"
 
 #include "userland/desktop/libwayland/content-type-v1-client-protocol.h"
+#include "userland/desktop/libwayland/cursor-shape-v1-client-protocol.h"
 #include "userland/desktop/libwayland/fractional-scale-v1-client-protocol.h"
 #include "userland/desktop/libwayland/keiland-gpu-buffer-v1-client-protocol.h"
 #include "userland/desktop/libwayland/viewporter-client-protocol.h"
@@ -181,6 +182,8 @@ static void window_toplevel_decoration_set_mode(struct zxdg_toplevel_decoration_
 static int window_xkb_open(struct kl_window *window);
 static void window_xkb_close(struct kl_window *window);
 static void window_xkb_text(struct kl_window *window, uint32_t key, char *text, size_t size);
+static int window_cursor_apply(struct kl_window *window, unsigned cursor);
+static void window_cursor_device_destroy(struct kl_window *window);
 
 /*
  * The globals a window on another's connection finds through a registry of
@@ -198,6 +201,7 @@ struct window_found {
 	uint32_t viewporter;
 	uint32_t fractional_manager;
 	uint32_t decoration_manager;
+	uint32_t cursor_manager;
 };
 
 /*
@@ -375,6 +379,17 @@ static const struct wl_keyboard_listener keyboard_listener = {
 };
 
 /*
+ * Translates public KL_CURSOR_* values to wp_cursor_shape_device_v1 shapes.
+ * Indexed by the sequential KL_CURSOR_* constants; any index past this
+ * table is rejected as EINVAL.
+ */
+static const uint32_t window_cursor_shapes[] = {
+	WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
+	WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE,
+	WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE
+};
+
+/*
  * Connects to the compositor and makes a toplevel window, configured and
  * ready to be drawn into (the presenter made, except for
  * KL_PRESENT_NONE).
@@ -457,6 +472,9 @@ kl_window_close(
 	free(window->clipboard);
 	free(window->primary_text);
 
+	/* The cursor shape device before the pointer it belongs to. */
+	window_cursor_device_destroy(window);
+
 	/* The devices and the seat. */
 	if (window->touch != NULL)
 		wl_touch_destroy(window->touch);
@@ -474,6 +492,10 @@ kl_window_close(
 		wp_content_type_v1_destroy(window->content_type);
 	if (window->content_manager != NULL)
 		wp_content_type_manager_v1_destroy(window->content_manager);
+
+	/* The cursor shape manager. */
+	if (window->cursor_manager != NULL)
+		wp_cursor_shape_manager_v1_destroy(window->cursor_manager);
 
 	/* The surface's scale and viewport before the surface, their managers with them. */
 	if (window->fractional != NULL)
@@ -1436,6 +1458,48 @@ kl_window_set_content_type(
 }
 
 /*
+ * Sets the pointer's cursor shape over the window.
+ *
+ * Unchanged values send nothing.  When the pointer is outside the window,
+ * the shape is kept and sent on the next enter.  Returns 0, EINVAL without
+ * a window or for an unknown cursor value (sending nothing and keeping the
+ * current shape), ENOTSUP when the compositor has no cursor shape protocol
+ * or the seat has no pointer, or ENOMEM.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	size_t count;
+	int error;
+
+	/* Refuses a missing window or an unknown cursor shape without changing state. */
+	count = sizeof(window_cursor_shapes) / sizeof(window_cursor_shapes[0]);
+	if (window == NULL || cursor >= count)
+		return EINVAL;
+
+	/* Requires both the compositor's cursor shape protocol and a seat pointer. */
+	if (window->cursor_manager == NULL || window->pointer == NULL)
+		return ENOTSUP;
+
+	/* Sends nothing when the requested shape is already active. */
+	if (cursor == window->cursor_shape)
+		return 0;
+
+	/* Sends the shape right away while the pointer is over this window. */
+	if (window->pointer_ours) {
+		error = window_cursor_apply(window, cursor);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: remembers the shape for future enter events. */
+	window->cursor_shape = cursor;
+	return 0;
+}
+
+/*
  * Tells what the compositor can show of a video under a window (KL_VERSION
  * 119), as it told last; from any thread.  Returns 0, EINVAL, or ENOTSUP
  * when the compositor has told nothing.
@@ -2298,6 +2362,10 @@ window_setup_shared(
 	if (found.decoration_manager != 0U)
 		window->decoration_manager = wl_registry_bind(registry, found.decoration_manager, &window_decoration_manager_interface, 1U);
 
+	/* The cursor shape manager, when the compositor offers named cursor shapes. */
+	if (found.cursor_manager != 0U)
+		window->cursor_manager = wl_registry_bind(registry, found.cursor_manager, &wp_cursor_shape_manager_v1_interface, 1U);
+
 	/* The search's objects go. */
 	wl_registry_destroy(registry);
 	wl_proxy_wrapper_destroy(wrapper);
@@ -2331,6 +2399,8 @@ window_setup_shared(
 		wl_proxy_set_queue((struct wl_proxy *)window->fractional_manager, NULL);
 	if (window->decoration_manager != NULL)
 		wl_proxy_set_queue((struct wl_proxy *)window->decoration_manager, NULL);
+	if (window->cursor_manager != NULL)
+		wl_proxy_set_queue((struct wl_proxy *)window->cursor_manager, NULL);
 
 	/* The search's queue is empty and goes. */
 	wl_event_queue_destroy(queue);
@@ -2596,6 +2666,13 @@ window_search(
 		return;
 	}
 
+	/* The cursor shape manager, for naming the pointer's shape. */
+	match = strcmp(interface, "wp_cursor_shape_manager_v1");
+	if (match == 0 && found->cursor_manager == 0U) {
+		found->cursor_manager = name;
+		return;
+	}
+
 	/* The first seat. */
 	match = strcmp(interface, "wl_seat");
 	if (match == 0 && found->seat == 0U) {
@@ -2763,6 +2840,13 @@ window_global(
 	match = strcmp(interface, "wp_content_type_manager_v1");
 	if (match == 0 && window->content_manager == NULL) {
 		window->content_manager = wl_registry_bind(registry, name, &wp_content_type_manager_v1_interface, 1U);
+		return;
+	}
+
+	/* The cursor shape manager, bound for a window that names its pointer's shape. */
+	match = strcmp(interface, "wp_cursor_shape_manager_v1");
+	if (match == 0 && window->cursor_manager == NULL) {
+		window->cursor_manager = wl_registry_bind(registry, name, &wp_cursor_shape_manager_v1_interface, 1U);
 		return;
 	}
 
@@ -3068,13 +3152,31 @@ window_seat_capabilities(
 	uint32_t capabilities)
 {
 	struct kl_window *window;
+	uint32_t pointer_version;
 
-	/* A pointer, once. */
+	/* A pointer, created when offered and released with its cursor shape device when gone. */
 	window = data;
-	if ((capabilities & WL_SEAT_CAPABILITY_POINTER) != 0U && window->pointer == NULL) {
-		window->pointer = wl_seat_get_pointer(seat);
-		if (window->pointer != NULL)
-			(void)wl_pointer_add_listener(window->pointer, &pointer_listener, window);
+	if ((capabilities & WL_SEAT_CAPABILITY_POINTER) != 0U) {
+		/* Creates the pointer once when the seat begins offering one. */
+		if (window->pointer == NULL) {
+			window->pointer = wl_seat_get_pointer(seat);
+			if (window->pointer != NULL)
+				(void)wl_pointer_add_listener(window->pointer, &pointer_listener, window);
+		}
+	} else if (window->pointer != NULL) {
+		/* Destroys the cursor shape device before releasing the pointer it named. */
+		window_cursor_device_destroy(window);
+		pointer_version = wl_pointer_get_version(window->pointer);
+		if (pointer_version >= WL_POINTER_RELEASE_SINCE_VERSION) {
+			wl_pointer_release(window->pointer);
+		} else {
+			wl_pointer_destroy(window->pointer);
+		}
+
+		/* Clears the pointer state until the seat offers a pointer again. */
+		window->pointer = NULL;
+		window->pointer_ours = 0;
+		window->pointer_buttons = 0U;
 	}
 
 	/* A keyboard, once. */
@@ -3127,8 +3229,15 @@ window_pointer_enter(
 
 	/* The pointer's place in the window's pixels, as a motion. */
 	window->serial = serial;
+	window->pointer_enter_serial = serial;
 	window->pointer_x = keiui_window_pixels(window, wl_fixed_to_double(x));
 	window->pointer_y = keiui_window_pixels(window, wl_fixed_to_double(y));
+
+	/* Restores a non-arrow cursor shape for this enter serial. */
+	if (window->cursor_shape != KL_CURSOR_ARROW)
+		(void)window_cursor_apply(window, window->cursor_shape);
+
+	/* Queues the arrival as a motion at the entry point. */
 	(void)window_push(window, KL_WINDOW_MOTION);
 }
 
@@ -5069,4 +5178,55 @@ window_xkb_text(
 		size);
 	if (length <= 0 || (size_t)length >= size)
 		text[0] = '\0';
+}
+
+/* Sends a cursor shape to the compositor, creating the pointer's device on demand. */
+static int
+window_cursor_apply(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	size_t count;
+	uint32_t shape;
+
+	/* Refuses an out-of-range cursor value or an unsupported environment. */
+	count = sizeof(window_cursor_shapes) / sizeof(window_cursor_shapes[0]);
+	if (cursor >= count)
+		return EINVAL;
+
+	/* Requires both the compositor's cursor shape manager and a seat pointer. */
+	if (window->cursor_manager == NULL || window->pointer == NULL)
+		return ENOTSUP;
+
+	/* Creates the cursor shape device for the current pointer on first use. */
+	if (window->cursor_device == NULL) {
+		window->cursor_device = wp_cursor_shape_manager_v1_get_pointer(window->cursor_manager, window->pointer);
+		if (window->cursor_device == NULL)
+			return ENOMEM;
+	}
+
+	/* Sends the mapped protocol shape with the last pointer enter serial. */
+	shape = window_cursor_shapes[cursor];
+	wp_cursor_shape_device_v1_set_shape(window->cursor_device, window->pointer_enter_serial, shape);
+
+	/* Flushes the request so the cursor shape changes without waiting for the next poll. */
+	if (window->display != NULL)
+		(void)wl_display_flush(window->display);
+
+	/* Succeeded: the compositor has been asked for the new shape. */
+	return 0;
+}
+
+/* Destroys the pointer's cursor shape device when one exists. */
+static void
+window_cursor_device_destroy(
+	struct kl_window *window)
+{
+	/* Nothing to destroy when no device was created. */
+	if (window->cursor_device == NULL)
+		return;
+
+	/* Retires the protocol device and clears the reference. */
+	wp_cursor_shape_device_v1_destroy(window->cursor_device);
+	window->cursor_device = NULL;
 }
