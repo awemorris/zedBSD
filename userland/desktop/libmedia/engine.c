@@ -30,10 +30,10 @@
  * back.  A picture decoded after its time has passed is dropped unseen
  * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
  * keeps up with the sound still shows the picture move.  Pictures that keep
- * coming late make the decoder's deblocking filter cheaper, step by step,
- * as Video Player's reader does.  While the pictures come out of the
- * decoder late, an H.264 packet whose picture no other is predicted from is
- * not decoded at all.
+ * coming late make the decoder's deblocking filter cheaper (leaving
+ * reference pictures exact), as Video Player's reader does.  While the
+ * pictures come out of the decoder late, an H.264 packet whose picture no
+ * other is predicted from is not decoded at all.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -94,13 +94,14 @@
  * late is added up, a picture counting for ENGINE_LATE_STEP at most, and
  * half of the time in time is taken off it: a decoder late for more than a
  * third of the time comes to ENGINE_LATE_SECONDS even if it catches up now
- * and then, and a passing hold-up does not.  That takes the filter one
- * step cheaper (exact, fast, off); no late picture for the calm time
- * takes it one step back.  The calm time starts
- * at ENGINE_CALM_SECONDS and doubles, up to ENGINE_CALM_MAX_SECONDS, each
- * time the pictures fall late again within ENGINE_RELAPSE_SECONDS of a
- * step back, so that a file the decoder only just keeps up with does not
- * swing.  The times are the engine's clock (seconds).
+ * and then, and a passing hold-up does not.  That takes the filter from
+ * exact to fast (leaving reference pictures exact; off is never chosen
+ * automatically); no late picture for the calm time takes it back.  The calm
+ * time starts at ENGINE_CALM_SECONDS and doubles, up to
+ * ENGINE_CALM_MAX_SECONDS, each time the pictures fall late again within
+ * ENGINE_RELAPSE_SECONDS of a step back, so that a file the decoder only
+ * just keeps up with does not swing.  The times are the engine's clock
+ * (seconds).
  */
 #define ENGINE_LATE_SECONDS	1.0
 #define ENGINE_LATE_STEP	0.25
@@ -137,10 +138,16 @@
 /*
  * How late a picture the CPU decoded may be and still be shown whenever no
  * other waits in the ring (seconds): dropping it would not make a decoder
- * slower than the pictures any faster.  Also how far ahead of the clock
+ * slower than the pictures any faster.  Also the most ahead of the clock
  * engine_late_skip passes packets over.
  */
 #define ENGINE_LATE_MAX		0.3
+
+/* Extra margin added to the measured decoder reorder depth for engine_late_skip (seconds). */
+#define ENGINE_SKIP_MARGIN	0.05
+
+/* How many decoded pictures the largest measured skip_ahead is held over to smooth B-frame reorder swings. */
+#define ENGINE_SKIP_HOLD	8U
 
 /* How little before its time a picture comes when the decoding is falling behind (seconds; engine_late_skip). */
 #define ENGINE_LATE_NEAR	0.02
@@ -207,7 +214,11 @@ struct engine_queued {
  * decoder has said it has no choice.  placed_us is when a picture last went
  * into the ring (the monotonic clock's microseconds, 0 before the first).
  * came_late is 1 when the latest picture decoded came late or nearly so,
- * and unseen_told 1 when the decoder saves work on pictures not looked at.
+ * unseen_told 1 when the decoder saves work on pictures not looked at,
+ * sent_time the largest packet time sent to the current video decoder
+ * (seconds, negative before any), and skip_ahead how far ahead of the clock
+ * engine_late_skip passes packets over (seconds, smoothed over the last
+ * ENGINE_SKIP_HOLD pictures in skip_recent).
  *
  * A feed's engine also keeps, on the thread, the generation each kind's
  * decoder was opened for, whether the last read of a kind found its next
@@ -243,8 +254,9 @@ struct engine_queued {
  * last looked, the clock's anchor (clock_time at the frames clock_frames
  * the sink had heard), the rate of playing, the inner sink's state, the
  * requests (a seek, the end of the thread), the numbers of pictures
- * decoded and dropped, the number of the latest picture taken, and the
- * size of each picture waiting.
+ * decoded, dropped, skipped, placed in the ring, and taken, the size of
+ * each picture waiting, and the deblocking filter mode and skip-ahead
+ * window published for the MEDIA AV trace line.
  *
  * The pictures the GPU holds (media_engine_set_gpu): gpu_managed says that
  * the engine chooses the video decoder's number of pictures the caller
@@ -301,6 +313,11 @@ struct media_engine {
 	unsigned deblock;
 	int came_late;
 	int unseen_told;
+	double sent_time;
+	double skip_ahead;
+	double skip_recent[ENGINE_SKIP_HOLD];
+	unsigned skip_slot;
+	unsigned skip_count;
 	double late_time;
 	double judged_at;
 	double calm_since;
@@ -385,14 +402,17 @@ struct media_engine {
 	int quit;
 	uint64_t decoded;
 	uint64_t dropped;
+	uint64_t skipped;
+	uint64_t placed;
 	uint64_t taken;
 
 	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
 	uint64_t wait_began_ns;
 
 	/*
-	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), and what the
-	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.
+	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), what the
+	 * pictures taken since then were late by (ms): how many, their sum, the least and the most, and the
+	 * deblocking mode and skip-ahead length (ms) published by the engine thread under engine->lock.
 	 */
 	int av_trace;
 	uint64_t av_last_ns;
@@ -400,6 +420,8 @@ struct media_engine {
 	double av_sum_ms;
 	double av_min_ms;
 	double av_max_ms;
+	unsigned av_deblock;
+	unsigned av_ahead_ms;
 };
 
 /* The library's log: the caller's function and its context (media_set_log). */
@@ -474,6 +496,7 @@ static int engine_kept_put(struct media_engine *engine);
 static int engine_late_due(struct media_engine *engine, unsigned quiet_ms);
 static void engine_unseen_tell(struct media_engine *engine);
 static unsigned engine_nal_length(const struct media_track *track);
+static void engine_skip_reset(struct media_engine *engine);
 static int engine_late_skip(struct media_engine *engine, const struct media_packet *packet);
 static int engine_disposable(const struct media_packet *packet, unsigned nal_length);
 static int engine_video_pump(struct media_engine *engine);
@@ -1055,6 +1078,10 @@ engine_pick(
 	double line_clock;
 	uint64_t line_decoded;
 	uint64_t line_dropped;
+	uint64_t line_skipped;
+	uint64_t line_shown;
+	unsigned line_deblock;
+	unsigned line_ahead_ms;
 	uint64_t now_ns;
 
 	/* The latest due: it replaces the ones before it. */
@@ -1070,6 +1097,10 @@ engine_pick(
 	line_clock = 0.0;
 	line_decoded = 0U;
 	line_dropped = 0U;
+	line_skipped = 0U;
+	line_shown = 0U;
+	line_deblock = 0U;
+	line_ahead_ms = 0U;
 	*next = -1.0;
 	media_os_mutex_lock(&engine->lock);
 	clock = engine_clock(engine);
@@ -1142,6 +1173,10 @@ engine_pick(
 			line_clock = clock;
 			line_decoded = engine->decoded;
 			line_dropped = engine->dropped;
+			line_skipped = engine->skipped;
+			line_shown = engine->placed;
+			line_deblock = engine->av_deblock;
+			line_ahead_ms = engine->av_ahead_ms;
 			engine->av_last_ns = now_ns;
 			engine->av_count = 0U;
 			engine->av_sum_ms = 0.0;
@@ -1163,10 +1198,22 @@ engine_pick(
 	}
 
 	/* Writes the diagnostic line, outside the lock, as one call. */
-	if (write_line)
-		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
-		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
-		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
+	if (write_line) {
+		fprintf(stderr,
+		    "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu skipped=%llu shown=%llu deblock=%u ahead_ms=%u\n",
+		    (unsigned long long)(now_ns / 1000000ULL),
+		    (unsigned long long)line_count,
+		    line_min_ms,
+		    line_mean_ms,
+		    line_max_ms,
+		    line_clock,
+		    (unsigned long long)line_decoded,
+		    (unsigned long long)line_dropped,
+		    (unsigned long long)line_skipped,
+		    (unsigned long long)line_shown,
+		    line_deblock,
+		    line_ahead_ms);
+	}
 
 	/* Succeeded: the picture due, or none. */
 	*frame = taken;
@@ -1607,6 +1654,7 @@ engine_create(
 	made->calm_needed = ENGINE_CALM_SECONDS;
 	made->stepped_back = -1.0;
 	(void)media_os_mutex_init(&made->lock);
+	engine_skip_reset(made);
 
 	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write a line for each and one a second of how late they were. */
 	if (getenv("MEDIA_AV_TRACE") != NULL)
@@ -1729,6 +1777,7 @@ engine_open_track(
 		engine->gpu_readback = 0;
 		media_os_mutex_unlock(&engine->lock);
 		engine->nal_length = engine_nal_length(track);
+		engine_skip_reset(engine);
 		if (managed)
 			media_log("MEDIA gpu on=%u hold=%u", options.gpu_hold != 0U ? 1U : 0U, options.gpu_hold);
 	}
@@ -3190,7 +3239,10 @@ engine_picture_put(
 	int sought)
 {
 	double length;
+	double ahead;
+	double peak;
 	double clock;
+	unsigned index;
 	unsigned quiet_ms;
 	int playing;
 	int status;
@@ -3200,9 +3252,33 @@ engine_picture_put(
 	if (time + length > engine->last_picture_end)
 		engine->last_picture_end = time + length;
 
+	/* Updates the skip-ahead window from the decoder's reorder depth (clamped, NaN falling to the upper bound). */
+	if (engine->sent_time >= 0.0 && !sought) {
+		ahead = engine->sent_time - time + ENGINE_SKIP_MARGIN;
+		if (ahead < 0.0)
+			ahead = 0.0;
+		if (!(ahead <= ENGINE_LATE_MAX))
+			ahead = ENGINE_LATE_MAX;
+
+		/* Records this sample and holds the largest over the last ENGINE_SKIP_HOLD pictures. */
+		engine->skip_recent[engine->skip_slot] = ahead;
+		engine->skip_slot = (engine->skip_slot + 1U) % ENGINE_SKIP_HOLD;
+		if (engine->skip_count < ENGINE_SKIP_HOLD)
+			engine->skip_count++;
+
+		/* Picks the largest reorder depth seen in the window. */
+		peak = engine->skip_recent[0];
+		for (index = 1U; index < engine->skip_count; index++) {
+			if (engine->skip_recent[index] > peak)
+				peak = engine->skip_recent[index];
+		}
+		engine->skip_ahead = peak;
+	}
+
 	/* The picture is counted, and the clock it is judged against is read. */
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
+	engine->av_ahead_ms = (unsigned)(engine->skip_ahead * 1000.0 + 0.5);
 	playing = 0;
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted && !sought)
 		playing = 1;
@@ -3348,6 +3424,7 @@ engine_place(
 	engine->picture_widths[slot] = engine->held_width;
 	engine->picture_heights[slot] = engine->held_height;
 	engine->picture_count++;
+	engine->placed++;
 	media_os_mutex_unlock(&engine->lock);
 
 	/* Succeeded: the ring owns the picture now, and the caller hears of it. */
@@ -3396,6 +3473,7 @@ engine_video_pump_run(
 {
 	struct engine_queued *head;
 	const struct media_packet *packet;
+	double sent;
 	int tries;
 	int status;
 	int room;
@@ -3494,6 +3572,13 @@ engine_video_pump_run(
 		if (status != 0)
 			return -status;
 
+		/* Tracks the latest packet time sent to this decoder to measure its reorder depth. */
+		if (packet != NULL) {
+			sent = (double)packet->pts_us / 1000000.0;
+			if (sent >= 0.0 && sent > engine->sent_time)
+				engine->sent_time = sent;
+		}
+
 		/* Taken: its output is drained at the next turn of the loop. */
 		tries = 0;
 		head->sent = 1;
@@ -3524,6 +3609,23 @@ engine_nal_length(
 
 	/* Succeeded: the bytes of each length. */
 	return length;
+}
+
+/* Resets the reorder-depth window used by engine_late_skip to its initial upper bound. */
+static void
+engine_skip_reset(
+	struct media_engine *engine)
+{
+	/* Clears the sent-time watermark and recent reorder samples so skipping starts from ENGINE_LATE_MAX. */
+	engine->sent_time = -1.0;
+	engine->skip_ahead = ENGINE_LATE_MAX;
+	engine->skip_slot = 0U;
+	engine->skip_count = 0U;
+
+	/* Publishes the reset skip-ahead window for the MEDIA AV diagnostic line. */
+	media_os_mutex_lock(&engine->lock);
+	engine->av_ahead_ms = (unsigned)(ENGINE_LATE_MAX * 1000.0 + 0.5);
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /*
@@ -3557,7 +3659,7 @@ engine_late_skip(
 	media_os_mutex_lock(&engine->lock);
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
 		clock = engine_clock(engine);
-		if (time < clock + ENGINE_LATE_MAX)
+		if (time < clock + engine->skip_ahead)
 			late = 1;
 	}
 	media_os_mutex_unlock(&engine->lock);
@@ -3573,10 +3675,11 @@ engine_late_skip(
 	if (time + length > engine->last_picture_end)
 		engine->last_picture_end = time + length;
 
-	/* It is counted as decoded and dropped. */
+	/* It is counted as decoded, dropped, and skipped. */
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
 	engine->dropped++;
+	engine->skipped++;
 	media_os_mutex_unlock(&engine->lock);
 
 	/* Succeeded: the packet is not decoded. */
@@ -3988,19 +4091,23 @@ engine_deblock_follow(
 	if (engine->late_time < ENGINE_LATE_SECONDS)
 		return;
 
-	/* Late for long enough: falling late soon after a step back makes the next step back wait longer. */
-	if (engine->stepped_back >= 0.0) {
-		if (clock - engine->stepped_back < ENGINE_RELAPSE_SECONDS) {
-			engine->calm_needed *= 2.0;
-			if (engine->calm_needed > ENGINE_CALM_MAX_SECONDS)
-				engine->calm_needed = ENGINE_CALM_MAX_SECONDS;
+	/* One step cheaper, up to fast (leaving reference pictures exact). */
+	if (engine->deblock < MEDIA_DEBLOCK_FAST) {
+		/* Falling late soon after a step back makes the next step back wait longer. */
+		if (engine->stepped_back >= 0.0) {
+			if (clock - engine->stepped_back < ENGINE_RELAPSE_SECONDS) {
+				engine->calm_needed *= 2.0;
+				if (engine->calm_needed > ENGINE_CALM_MAX_SECONDS)
+					engine->calm_needed = ENGINE_CALM_MAX_SECONDS;
+			}
 		}
-	}
-	engine->stepped_back = -1.0;
 
-	/* One step cheaper, unless the filter is already off; the late time starts again. */
-	if (engine->deblock != MEDIA_DEBLOCK_OFF)
+		/* Moves the filter one step cheaper and clears the earlier step back. */
+		engine->stepped_back = -1.0;
 		engine_deblock_choose(engine, engine->deblock + 1U, clock);
+	}
+
+	/* The late time starts again. */
 	engine->late_time = 0.0;
 }
 
@@ -4027,6 +4134,11 @@ engine_deblock_choose(
 	/* Succeeded: the filter is the one chosen from the next picture on. */
 	media_log("MEDIA deblock mode=%u time_ms=%lld", deblock, (long long)(clock * 1000.0));
 	engine->deblock = deblock;
+
+	/* Publishes the active filter mode for the MEDIA AV diagnostic line. */
+	media_os_mutex_lock(&engine->lock);
+	engine->av_deblock = deblock;
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /* Reports how long a picture lasts (microseconds): its decoder's frame, or 25 pictures a second. */
@@ -4283,6 +4395,7 @@ engine_seek(
 	engine->judged_at = start;
 	engine->calm_since = -1.0;
 	engine->came_late = 0;
+	engine_skip_reset(engine);
 
 	/*
 	 * The sink emptied and the clock anchored at the time sought, with
