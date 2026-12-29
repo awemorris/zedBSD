@@ -638,6 +638,30 @@ js_emit_source(
 }
 
 /*
+ * Makes the string of a function's own name.  An anonymous function's empty
+ * one is the same cell for every function.
+ */
+struct vm_string *
+js_emit_name(
+	struct js_compiler *compiler,
+	const uint16_t *name,
+	size_t name_length)
+{
+	struct vm_string *string;
+
+	/* The empty name is an atom, and any other a string that goes with its function. */
+	if (name_length == 0U)
+		string = vm_atom_from_units(compiler->realm->heap, name, 0);
+	else
+		string = vm_string_from_units(compiler->realm->heap, name, name_length);
+	if (string == NULL)
+		js_compile_out_of_memory(compiler);
+
+	/* Reports the string. */
+	return string;
+}
+
+/*
  * Reports the string of the name a call stack shows for a function's node
  * (js_infer_names), NULL when it has none or when name_length says its
  * code has a name of its own (which is shown first, so the inferred one
@@ -717,13 +741,10 @@ js_emit_finish(
 	/* The name (the stub being compiled keeps its own). */
 	compiler = fc->compiler;
 	lazy_root = compiler->lazy_root != NULL && fc->info->node == compiler->lazy_root_node;
-	if (lazy_root) {
+	if (lazy_root)
 		string = compiler->lazy_root->name;
-	} else {
-		string = vm_string_from_units(compiler->realm->heap, name, name_length);
-		if (string == NULL)
-			js_compile_out_of_memory(compiler);
-	}
+	else
+		string = js_emit_name(compiler, name, name_length);
 
 	/* The model of the unit. */
 	memset(&model, 0, sizeof(model));
