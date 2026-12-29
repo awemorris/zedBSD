@@ -180,13 +180,67 @@ static int svg_length_write(struct vm_realm *realm, vm_value receiver, vm_value 
 static int svg_length_current(const struct svg_reflect *state, double *number, int *unit);
 static int svg_length_parse(const struct vm_string *text, double *number, int *unit);
 static int svg_length_format(double number, int unit, char *text, size_t capacity);
-static int svg_length_factor(struct vm_realm *realm, const struct svg_reflect *state, int unit, double *factor);
+static int svg_length_factor(struct vm_realm *realm, int detached, struct dom_element *element, const char *attribute, int unit, double *factor);
 static int svg_length_publish(struct svg_reflect *state, double number, int unit);
 static double svg_length_in_unit(double user, double factor);
 static int svg_length_is_function(const char *text);
 static int svg_length_function_text(struct vm_realm *realm, const struct svg_reflect *state, vm_value *result);
 static int svg_length_unit_argument(struct vm_realm *realm, vm_value value, int *unit);
 static int svg_length_float_argument(struct vm_realm *realm, vm_value value, double *number);
+
+/*
+ * Gives a length attribute of an element in user units, and whether the
+ * element has it.  A missing attribute, and one that is not a length, is not
+ * present.  A unit that cannot be worked out, such as a relative one of an
+ * element outside a document, gives 0.
+ */
+int
+bind_svg_length_pixels(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const char *attribute,
+	double *value,
+	int *present)
+{
+	struct vm_string *text;
+	double number;
+	double factor;
+	int connected;
+	int detached;
+	int unit;
+	int error;
+
+	/* Nothing until the attribute gives a length. */
+	*value = 0;
+	*present = 0;
+
+	/* The number and the unit the attribute has now. */
+	text = dom_attribute_ascii(element, attribute);
+	number = 0;
+	unit = 1;
+	error = svg_length_parse(text, &number, &unit);
+	if (error == EINVAL)
+		return 0;
+	if (error != 0)
+		return error;
+	*present = 1;
+
+	/* Outside a document a relative unit is a part of nothing: it is not asked for. */
+	connected = dom_is_connected(&element->node);
+	detached = !connected;
+
+	/* One of the unit in user units. */
+	factor = 0;
+	error = svg_length_factor(realm, detached, element, attribute, unit, &factor);
+	if (error == ENOTSUP)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a float, as an SVGLength's value is. */
+	*value = (float)(number * factor);
+	return 0;
+}
 
 /* Gives the SVGAnimatedLength of a length attribute of an element of one local name. */
 static int
@@ -821,9 +875,9 @@ svg_convert_units(
 	from = 0;
 	to = 0;
 	if (error == 0)
-		error = svg_length_factor(realm, state, current, &from);
+		error = svg_length_factor(realm, state->detached, state->owner, state->attribute, current, &from);
 	if (error == 0)
-		error = svg_length_factor(realm, state, unit, &to);
+		error = svg_length_factor(realm, state->detached, state->owner, state->attribute, unit, &to);
 	if (error == ENOTSUP && state->detached)
 		error = bind_throw_dom(realm, "NotSupportedError",
 		    "Failed to execute 'convertToSpecifiedUnits' on 'SVGLength': Could not resolve relative length.");
@@ -976,7 +1030,7 @@ svg_length_read(
 	error = svg_length_current(state, &number, &unit);
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
-		error = svg_length_factor(realm, state, unit, &factor);
+		error = svg_length_factor(realm, state->detached, state->owner, state->attribute, unit, &factor);
 		if (error == ENOTSUP && state->detached) {
 			error = bind_throw_dom(realm, "NotSupportedError",
 			    "Failed to read the 'value' property from 'SVGLength': Could not resolve relative length.");
@@ -1090,7 +1144,7 @@ svg_length_write(
 	/* value is in user units, so it is written as that many of the unit, which must be one that is worked out. */
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
-		error = svg_length_factor(realm, state, unit, &factor);
+		error = svg_length_factor(realm, state->detached, state->owner, state->attribute, unit, &factor);
 		if (error == ENOTSUP && state->detached)
 			error = bind_throw_dom(realm, "NotSupportedError",
 			    "Failed to set the 'value' property on 'SVGLength': Could not resolve relative length.");
@@ -1461,15 +1515,18 @@ svg_length_format(
 }
 
 /*
- * Gives how many user units one of a unit is for the record's attribute:
+ * Gives how many user units one of a unit is for an element's attribute:
  * the absolute units' own size at 96 CSS pixels per inch, or what a relative
- * one is a part of.  ENOTSUP for a unit that is not worked out and for a
- * function; a relative unit of an element outside a document throws.
+ * one is a part of.  ENOTSUP for a unit that is not worked out, for a
+ * function and for a relative unit of a detached length, which has no
+ * element; a relative unit of an element outside a document throws.
  */
 static int
 svg_length_factor(
 	struct vm_realm *realm,
-	const struct svg_reflect *state,
+	int detached,
+	struct dom_element *element,
+	const char *attribute,
 	int unit,
 	double *factor)
 {
@@ -1520,11 +1577,11 @@ svg_length_factor(
 	}
 
 	/* A detached length is measured against no element: a relative unit is not worked out. */
-	if (state->detached)
+	if (detached)
 		return ENOTSUP;
 
 	/* The size the relative unit is a part of now. */
-	error = bind_svg_length_basis(realm, state->owner, state->attribute, basis, factor);
+	error = bind_svg_length_basis(realm, element, attribute, basis, factor);
 	if (error != 0)
 		return error;
 
