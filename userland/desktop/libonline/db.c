@@ -2065,6 +2065,7 @@ db_crc32_init(void)
 
 	/* Builds the primary single-byte table using the reflected IEEE polynomial. */
 	for (entry = 0U; entry < 256U; entry++) {
+		/* Reduces all eight bits of this byte entry. */
 		crc = (uint32_t)entry;
 		for (bit = 0U; bit < 8U; bit++) {
 			if ((crc & 1U) != 0U)
@@ -2072,11 +2073,14 @@ db_crc32_init(void)
 			else
 				crc >>= 1U;
 		}
+
+		/* Records the single-byte CRC remainder. */
 		db_crc32_tables[0][entry] = crc;
 	}
 
 	/* Derives higher slices so table[s][b] gives the CRC of byte b followed by s zero bytes. */
 	for (slice = 1U; slice < 8U; slice++) {
+		/* Advances each byte entry by one additional zero byte. */
 		for (entry = 0U; entry < 256U; entry++) {
 			crc = db_crc32_tables[slice - 1U][entry];
 			db_crc32_tables[slice][entry] =
@@ -5122,6 +5126,7 @@ db_mark_broken_locked(
 
 	/* Propagates broken state to every open watcher under its inner mutex. */
 	for (watch = db->watches; watch != NULL; watch = watch->next) {
+		/* Sets the watcher broken flag and wakes blocked waiters under watch->lock. */
 		error = pthread_mutex_lock(&watch->lock);
 		if (error != 0)
 			continue;
