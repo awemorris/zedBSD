@@ -93,6 +93,7 @@ static int read_frame_timeout(int descriptor, struct frame *frame, int timeout_m
 static int read_frame(int descriptor, struct frame *frame);
 static int item_of(const unsigned char *body, size_t length, uint16_t tag, struct acp_item *item);
 static long long number_of(const unsigned char *body, size_t length, uint16_t tag);
+static int u64_of(const unsigned char *body, size_t length, uint16_t tag, uint64_t *value);
 static int text_of(const unsigned char *body, size_t length, uint16_t tag, char *out, size_t size);
 static int holds(const unsigned char *body, size_t length, uint16_t tag, const void *expected, size_t size);
 static int send_bytes(int descriptor, const unsigned char *bytes, size_t length);
@@ -301,6 +302,21 @@ number_of(
 	if (item.length == 8U && acp_u64(&item, &wide) == 0)
 		return (long long)wide;
 	return -1;
+}
+
+/* Decodes a u64 TLV item without signed truncation; 1 decoded, 0 absent or invalid. */
+static int
+u64_of(
+	const unsigned char *body,
+	size_t length,
+	uint16_t tag,
+	uint64_t *value)
+{
+	struct acp_item item;
+
+	if (!item_of(body, length, tag, &item))
+		return 0;
+	return acp_u64(&item, value) == 0 ? 1 : 0;
 }
 
 /* Copies a text TLV item into out; 1 copied, 0 absent or invalid. */
@@ -800,9 +816,9 @@ run_unit(
 	CHECK(failure.result == KL_ONLINE_BAD_PASSWORD);
 	CHECK(ac_apple_check(&imap, "alice@icloud.com", "ab\tcd", user, sizeof(user), &failure) != 0);
 	CHECK(failure.result == KL_ONLINE_BAD_PASSWORD);
-	CHECK(ac_apple_check(&imap, "alice@icloud.com", "ab\x7fcd", user, sizeof(user), &failure) != 0);
+	CHECK(ac_apple_check(&imap, "alice@icloud.com", "ab\x7f" "cd", user, sizeof(user), &failure) != 0);
 	CHECK(failure.result == KL_ONLINE_BAD_PASSWORD);
-	CHECK(ac_apple_check(&imap, "alice@icloud.com", "p\xc3\xa4ss", user, sizeof(user), &failure) != 0);
+	CHECK(ac_apple_check(&imap, "alice@icloud.com", "p\xc3\xa4" "ss", user, sizeof(user), &failure) != 0);
 	CHECK(failure.result == KL_ONLINE_BAD_PASSWORD);
 	CHECK(ac_apple_check(&imap, "alice@icloud.com", "", user, sizeof(user), &failure) != 0);
 	CHECK(failure.result == KL_ONLINE_BAD_PASSWORD);
@@ -1043,9 +1059,9 @@ run_daemon(
 	char addr_buf[64];
 	char mode_json[512];
 	long long services;
-	long long serial1;
-	long long serial2;
-	long long ms_serial;
+	uint64_t serial1;
+	uint64_t serial2;
+	uint64_t ms_serial;
 	unsigned changed;
 	int64_t before_remove;
 	int64_t remove_elapsed;
@@ -1078,7 +1094,7 @@ run_daemon(
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_BAD_PASSWORD);
 	sign_in_apple_call(client, NULL, KL_ONLINE_USE_MAIL, "Alice@iCloud.com", "bad\0pw", 6U, &frame, NULL);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_BAD_PASSWORD);
-	sign_in_apple_call(client, NULL, KL_ONLINE_USE_MAIL, "Alice@iCloud.com", "p\xc3\xa4ss", 5U, &frame, NULL);
+	sign_in_apple_call(client, NULL, KL_ONLINE_USE_MAIL, "Alice@iCloud.com", "p\xc3\xa4" "ss", 5U, &frame, NULL);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_BAD_PASSWORD);
 	CHECK(read_int_field(imap_stats, "connections") == c0);
 
@@ -1117,8 +1133,8 @@ run_daemon(
 	CHECK(holds(frame.body, frame.length, ACP_TAG_USER, "Alice@iCloud.com", 16U));
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_PASSWORD) == 1);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_VALID) == 0);
-	serial1 = number_of(frame.body, frame.length, ACP_TAG_SERIAL);
-	CHECK(serial1 > 0);
+	serial1 = 0U;
+	CHECK(u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 != 0U);
 
 	/* 4. Upsert by lowercased address updates existing account instead of adding a duplicate. */
 	write_file_text(imap_mode, "{\"mode\":\"accept\",\"expected_user\":\"alice\",\"expected_password\":\"apple\\\"pw\\\\2\"}");
@@ -1138,18 +1154,18 @@ run_daemon(
 	/* 5. Apple rejected: when IMAP accepts -> SERVER (300s) and 2nd reject within 5 min skips IMAP. */
 	token_call(client, apple_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_SECRET);
-	serial1 = number_of(frame.body, frame.length, ACP_TAG_SERIAL);
-	CHECK(serial1 > 0);
+	serial1 = 0U;
+	CHECK(u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 != 0U);
 
 	c0 = read_int_field(imap_stats, "connections");
-	token_call(client, apple_id, KL_ONLINE_USE_MAIL, (uint64_t)serial1, &frame, NULL);
+	token_call(client, apple_id, KL_ONLINE_USE_MAIL, serial1, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_END);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RETRY_AFTER) == 300);
 	CHECK(read_int_field(imap_stats, "connections") == c0 + 1);
 
 	/* Immediate second rejection of the same serial hits the 5-minute cooldown without calling IMAP. */
-	token_call(client, apple_id, KL_ONLINE_USE_MAIL, (uint64_t)serial1, &frame, NULL);
+	token_call(client, apple_id, KL_ONLINE_USE_MAIL, serial1, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_END);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_SERVER);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RETRY_AFTER) == 300);
@@ -1170,14 +1186,16 @@ run_daemon(
 
 	token_call(client, apple2_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_SECRET);
-	serial2 = number_of(frame.body, frame.length, ACP_TAG_SERIAL);
-	CHECK(serial2 > 0);
+	serial2 = 0U;
+	CHECK(u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial2) == 1 && serial2 != 0U);
 
 	write_file_text(imap_mode, "{\"mode\":\"reject_all\"}");
-	token_call(client, apple2_id, KL_ONLINE_USE_MAIL, (uint64_t)serial2, &frame, NULL);
+	token_call(client, apple2_id, KL_ONLINE_USE_MAIL, serial2, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_END);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_SIGN_IN);
 	CHECK(read_frame(watcher, &frame) == 0 && frame.header.op == ACP_OP_CHANGED);
+	CHECK(list_accounts(watcher, -1, list, 17U, NULL, NULL) == 2);
+	CHECK(list[1].state == KL_ONLINE_SIGN_IN);
 
 	/* Decrypts vault file to verify bob's password was wiped and state is SIGN_IN. */
 	memset(&vault_user, 0, sizeof(vault_user));
@@ -1258,8 +1276,9 @@ run_daemon(
 	o0 = read_int_field(oauth_stats, "count");
 	token_call(client, ms_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_SECRET);
-	ms_serial = number_of(frame.body, frame.length, ACP_TAG_SERIAL);
-	CHECK(ms_serial > 0 && read_int_field(oauth_stats, "count") == o0 + 1);
+	ms_serial = 0U;
+	CHECK(u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &ms_serial) == 1 && ms_serial != 0U);
+	CHECK(read_int_field(oauth_stats, "count") == o0 + 1);
 
 	/* Offered bit check: Apple refuses STORAGE -> FAILED. */
 	set_uses_call(client, apple_id, KL_ONLINE_USE_MAIL | KL_ONLINE_USE_STORAGE, &frame, NULL);
@@ -1273,7 +1292,7 @@ run_daemon(
 	token_call(client, ms_id, KL_ONLINE_USE_CALENDAR, 0U, &frame, NULL);
 	CHECK(frame.header.op == ACP_OP_END && number_of(frame.body, frame.length, ACP_TAG_RESULT) == KL_ONLINE_USE_OFF);
 	token_call(client, ms_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
-	CHECK(frame.header.op == ACP_OP_SECRET && number_of(frame.body, frame.length, ACP_TAG_SERIAL) == ms_serial);
+	CHECK(frame.header.op == ACP_OP_SECRET && u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 == ms_serial);
 	CHECK(read_int_field(oauth_stats, "count") == o0 + 1);
 
 	/* Increase (covered by scopes): MAIL -> MAIL|CALENDAR succeeds and reuses same cached token! */
@@ -1282,7 +1301,7 @@ run_daemon(
 	CHECK(read_frame(watcher, &frame) == 0 && frame.header.op == ACP_OP_CHANGED);
 	CHECK(list_accounts(watcher, -1, list, 17U, NULL, NULL) == 3);
 	token_call(client, ms_id, KL_ONLINE_USE_CALENDAR, 0U, &frame, NULL);
-	CHECK(frame.header.op == ACP_OP_SECRET && number_of(frame.body, frame.length, ACP_TAG_SERIAL) == ms_serial);
+	CHECK(frame.header.op == ACP_OP_SECRET && u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 == ms_serial);
 	CHECK(read_int_field(oauth_stats, "count") == o0 + 1);
 
 	/* Increase (NOT covered by scopes): adding STORAGE returns SIGN_IN without modifying account. */
@@ -1306,7 +1325,7 @@ run_daemon(
 	CHECK(read_frame(watcher, &frame) == 0 && frame.header.op == ACP_OP_CHANGED);
 	CHECK(list_accounts(watcher, -1, list, 17U, NULL, NULL) == 3);
 	token_call(client, ms_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
-	CHECK(frame.header.op == ACP_OP_SECRET && number_of(frame.body, frame.length, ACP_TAG_SERIAL) == ms_serial);
+	CHECK(frame.header.op == ACP_OP_SECRET && u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 == ms_serial);
 
 	/* 9. Save failure rollback on SET_USES and REMOVE leaves memory intact (skip if root). */
 	if (geteuid() != 0) {
@@ -1320,7 +1339,7 @@ run_daemon(
 		/* Account and its cached token must still be intact in memory. */
 		CHECK(list_accounts(watcher, -1, list, 17U, NULL, NULL) == 3);
 		token_call(client, ms_id, KL_ONLINE_USE_MAIL, 0U, &frame, NULL);
-		CHECK(frame.header.op == ACP_OP_SECRET && number_of(frame.body, frame.length, ACP_TAG_SERIAL) == ms_serial);
+		CHECK(frame.header.op == ACP_OP_SECRET && u64_of(frame.body, frame.length, ACP_TAG_SERIAL, &serial1) == 1 && serial1 == ms_serial);
 	}
 
 	/* 10. REMOVE during an in-flight slow refresh cancels the job immediately, answers GONE, and leaves nothing in file or memory. */
@@ -1333,7 +1352,7 @@ run_daemon(
 	acp_begin(&writer, raw, sizeof(raw), ACP_OP_TOKEN, 6100U);
 	acp_put_text(&writer, ACP_TAG_ID, ms_id);
 	acp_put_u32(&writer, ACP_TAG_USES, KL_ONLINE_USE_MAIL);
-	acp_put_u64(&writer, ACP_TAG_SERIAL, (uint64_t)ms_serial);
+	acp_put_u64(&writer, ACP_TAG_SERIAL, ms_serial);
 	length = acp_end(&writer);
 	CHECK(send_bytes(aux, raw, length) == 0);
 	CHECK(wait_stat_at_least(oauth_stats, "count", o0 + 1, 5000));
