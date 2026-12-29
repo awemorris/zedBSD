@@ -2118,6 +2118,12 @@ element_trace(
 	if (element->frame_window != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_window);
 
+	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
+	for (index = 0; index < element->manual_count; index++)
+		vm_visit_fixed(visitor, &element->manual_nodes[index]->cell);
+	if (element->manual_slot != NULL)
+		vm_visit_fixed(visitor, &element->manual_slot->node.cell);
+
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->controls_collection);
@@ -2220,6 +2226,7 @@ element_finalize(
 	dom_element_reset_style_imports(element);
 	free(element->transitions);
 	free(element->slot_nodes);
+	free(element->manual_nodes);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);
@@ -2244,6 +2251,10 @@ character_data_trace(
 
 	/* Succeeded: the target has no independent permanent root. */
 	return;
+
+	/* A text keeps the slot it was given to. */
+	if (data->manual_slot != NULL)
+		vm_visit_fixed(visitor, &data->manual_slot->node.cell);
 }
 
 /* Frees the C character buffer of a dead Text, CDATA, Comment or PI node. */
