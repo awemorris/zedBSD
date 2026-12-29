@@ -575,6 +575,10 @@ canvas_begin(
 	int may;
 	int error;
 
+	/* A drawing apart goes into its own picture. */
+	if (surface->apart != NULL)
+		return canvas_apart_window(surface, left, top, right, bottom, note);
+
 	/* A canvas that has no size has no picture. */
 	*note = CANVAS_NOTE_NONE;
 	if (surface->width <= 0 || surface->height <= 0)

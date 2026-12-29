@@ -349,6 +349,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/image/mip.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-mode.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \

@@ -19,6 +19,7 @@
  * alpha it leaves there.
  */
 
+#include "paint/blend.h"
 #include "paint/paint.h"
 #include "canvas/canvas-log.h"
 #include "svg/svg-filter-program.h"
@@ -3814,8 +3815,8 @@ software_mix_channel(
 }
 
 /* Gives the blend of a source color with a backdrop color by a mode (PAINT_BLEND_MULTIPLY and up). */
-static void
-software_mix_color(
+void
+paint_mix_color(
 	int mode,
 	const float *b,
 	const float *s,
@@ -3897,7 +3898,7 @@ software_group_mix(
 				source[channel] = pixels[3 * index + channel];
 			}
 			if (mode >= PAINT_BLEND_MULTIPLY)
-				software_mix_color(mode, backdrop, source, mixed);
+				paint_mix_color(mode, backdrop, source, mixed);
 			out = mode == PAINT_BLEND_PLUS_LIGHTER ? (over + under > 1.0f ? 1.0f : over + under) : over + under * (1.0f - over);
 			base = (uint32_t)(out * 255.0f + 0.5f) << 24;
 			for (channel = 0; channel < 3; channel++) {
