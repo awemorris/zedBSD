@@ -70,6 +70,27 @@
 /* How far an arrow key moves the pages sideways, in CSS pixels. */
 #define VIEW_ARROW_STEP		40.0
 
+/* The zoom a second tap in a row gives pages fitted to the window's width. */
+#define VIEW_ZOOM_TAPPED	2.0
+
+/* How the zoom grows with a turn of the wheel under Control: a notch of 100 units is one step of about a quarter. */
+#define VIEW_WHEEL_ZOOM		0.0022314355131420976
+
+/* How long the zoom must rest before the tiles of the new scale are asked. */
+#define VIEW_QUIET_NS		150000000ULL
+
+/* The least distance two fingers of a pinch are taken to be apart, in CSS pixels. */
+#define VIEW_PINCH_LEAST	16.0
+
+/* A tap: how far its finger may move and how long it may stay, and how soon and how near a second one must come. */
+#define VIEW_TAP_SLOP		10.0
+#define VIEW_TAP_NS		500000000ULL
+#define VIEW_DOUBLE_TAP_NS	300000000ULL
+#define VIEW_DOUBLE_TAP_SLOP	40.0
+
+/* The fingers a viewer follows: those of a pinch. */
+#define VIEW_FINGERS		2U
+
 /* How the zoom is chosen. */
 #define VIEW_MODE_FIRST		0	/* the width, and never more than 100 % */
 #define VIEW_MODE_WIDTH		1
@@ -113,7 +134,7 @@ static const char view_markup[] =
 	"#pdf-note { position: fixed; top: 44px; left: 0; right: 0; padding: 8px 16px; background: #fff3c4; color: #33290a; text-align: center; }\n"
 	"#pdf-lock { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; margin: 0; padding: 16px; background: #323639; }\n"
 	"#pdf-password { height: 40px; }\n"
-	"#pdf-pages { display: block; margin: 0 auto; }\n"
+	"#pdf-pages { display: block; margin: 0 auto; touch-action: pan-x pan-y; }\n"
 	"#pdf-bar button:focus-visible, #pdf-page:focus-visible, #pdf-pages:focus-visible, #pdf-password:focus-visible, #pdf-open:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }\n"
 	"@media (prefers-color-scheme: light) { #pdf-bar, #pdf-lock { background: #f1f3f4; color: #202124; } }\n"
 	"@media (max-width: 420px) { #pdf-count, #pdf-zoom { display: none !important; } #pdf-bar { gap: 2px; } }\n"
@@ -153,6 +174,31 @@ static const char view_markup[] =
 #define VIEW_ZOOM		"%u%%"
 #define VIEW_BOX_LABEL		"PDF document, %u pages"
 #define VIEW_NOT_DRAWN		"Some pages could not be drawn."
+
+/* The place a viewer was read at, taken before the pages are arranged anew. */
+struct view_place {
+	int anchored;			/* the view is past the document's top, or a point was given */
+	int pointed;			/* the place is a point of the viewport, not the one below the bar */
+	double at_x;			/* that point, in CSS pixels of the viewport */
+	double at_y;
+	uint32_t page;
+	double fraction;		/* of the page's height */
+	double across;			/* the point's (else the window's middle's) part of the pages' width; below 0: nothing to keep */
+	double scroll_y;
+};
+
+/* A finger on a viewer's window. */
+struct view_finger {
+	int used;
+	uint32_t contact;
+	double x;			/* where it is, in CSS pixels of the viewport */
+	double y;
+	double down_x;			/* where it went down, and when */
+	double down_y;
+	uint64_t down_ns;
+	int moved;			/* 1: it went too far, or pinched, to be a tap */
+	int on_pages;			/* it went down on the box of the pages */
+};
 
 /*
  * The viewer of one document.  It holds no cell of the heap: the document
@@ -200,15 +246,28 @@ struct page_pdf {
 	double box_height;
 	int listed;			/* a list drew the box since the viewer was made */
 	int stale;			/* 1: the list no longer draws what is wanted; 2: and the page was told */
-};
 
-/* The place a viewer was read at, taken before the pages are arranged anew. */
-struct view_place {
-	int anchored;			/* the view is past the document's top */
-	uint32_t page;
-	double fraction;		/* of the page's height */
-	double across;			/* the middle of the window as a part of the pages' width; below 0: nothing to keep */
-	double scroll_y;
+	/* The fingers on the window, and the pinch of two of them: what it started from, and where it was put last. */
+	struct view_finger fingers[VIEW_FINGERS];
+	int pinching;
+	int pinch_changed;
+	double pinch_distance;
+	double pinch_zoom;
+	int pinch_mode;
+	double pinch_chosen;
+	double pinch_x;
+	double pinch_y;
+	double pinch_last_x;
+	double pinch_last_y;
+	struct view_place pinch_place;
+
+	/* The tap before, for a second one in a row (tap_ns 0: none). */
+	double tap_x;
+	double tap_y;
+	uint64_t tap_ns;
+
+	/* The end of the rest the zoom needs before tiles are asked (0: none). */
+	uint64_t quiet_until;
 };
 
 /* What the list's painting of the tiles works on. */
@@ -224,6 +283,20 @@ static int view_fragment(struct dom_document *document, const char *fragment, si
 static void view_fragment_read(const char *text, size_t length, uint32_t *page, int *toolbar_off);
 static void view_bar(struct page_pdf *pdf, struct dom_document *document);
 static void view_place_take(struct page_pdf *pdf, struct view_place *place);
+static void view_point_take(struct page_pdf *pdf, struct view_place *place, double x, double y);
+static double view_box_left(const struct page_pdf *pdf);
+static void view_zoom_apply(struct page_pdf *pdf, struct view_place *place, int mode, double zoom);
+static void view_zoom_point(struct page_pdf *pdf, int mode, double zoom, double x, double y);
+static double view_zoom_held(double zoom);
+static struct view_finger *view_finger_find(struct page_pdf *pdf, uint32_t contact);
+static void view_finger_down(struct page_pdf *pdf, uint32_t contact, double x, double y, int on_pages);
+static void view_finger_lift(struct page_pdf *pdf, struct view_finger *finger, int cancel);
+static void view_pinch_begin(struct page_pdf *pdf);
+static void view_pinch_move(struct page_pdf *pdf);
+static void view_pinch_cancel(struct page_pdf *pdf);
+static double view_pinch_apart(const struct page_pdf *pdf);
+static void view_tap(struct page_pdf *pdf, double x, double y);
+static void view_tiles_ask(struct page_pdf *pdf);
 static void view_place_keep(struct page_pdf *pdf, struct dom_document *document, struct view_place *place);
 static double view_content_width(const struct page_pdf *pdf);
 static double view_box_width(const struct page_pdf *pdf);
@@ -381,9 +454,15 @@ pdf_view_process(
 {
 	struct page_pdf *pdf;
 
-	/* Each viewer of the page. */
-	for (pdf = first; pdf != NULL; pdf = pdf->next)
+	/* Each viewer of the page; one whose zoom has rested asks the tiles of the new scale now. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
 		view_take(pdf);
+		if (pdf->quiet_until == 0U || wb_os_monotonic_ns() < pdf->quiet_until)
+			continue;
+		pdf->quiet_until = 0U;
+		if (pdf->visible && pdf->listed && pdf->stale == 0)
+			view_tiles_ask(pdf);
+	}
 }
 
 /*
@@ -429,16 +508,11 @@ pdf_view_step(
 	void *context,
 	const struct dom_element *focused)
 {
-	struct wb_pdf_tile_area visible;
 	struct page_pdf *pdf;
 	struct dom_document *document;
-	double scale;
-	double width;
-	double height;
 	int shown;
 	int changed;
 	int repaint;
-	int done;
 
 	/* Each viewer of the page. */
 	repaint = 0;
@@ -477,12 +551,7 @@ pdf_view_step(
 		}
 		if (pdf->stale != 0)
 			continue;
-
-		/* The tiles the screen shows; with all of them there, the ones of the scale before are done with. */
-		view_screen(pdf, &scale, &width, &height, &visible);
-		done = wb_pdf_tiles_ask(pdf->tiles, &pdf->shown, &visible);
-		if (done)
-			wb_pdf_tiles_forget_previous(pdf->tiles);
+		view_tiles_ask(pdf);
 	}
 
 	/* Succeeded: whether the list is to be painted again. */
@@ -590,6 +659,144 @@ pdf_view_resized(
 }
 
 /*
+ * Takes what a finger did on a viewer's window; the place is in device
+ * pixels of the window's viewport.
+ */
+int
+pdf_view_finger(
+	struct page_pdf *pdf,
+	int what,
+	uint32_t contact,
+	double x,
+	double y,
+	int on_pages)
+{
+	struct view_finger *finger;
+	double device;
+	unsigned index;
+	int others;
+	int cancel;
+
+	/* In CSS pixels. */
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+	x /= device;
+	y /= device;
+
+	/* Whether another finger is down: the gesture is then the viewer's, not the page's scroll. */
+	others = 0;
+	for (index = 0U; index < VIEW_FINGERS; index++) {
+		if (pdf->fingers[index].used && pdf->fingers[index].contact != contact)
+			others = 1;
+	}
+
+	/* A finger that goes down is followed while there is room. */
+	finger = view_finger_find(pdf, contact);
+	if (what == PDF_VIEW_FINGER_DOWN) {
+		if (finger == NULL)
+			view_finger_down(pdf, contact, x, y, on_pages);
+		return others;
+	}
+	if (finger == NULL)
+		return others;
+
+	/* It moves: a pinch follows it, and a finger that went far is no tap. */
+	finger->x = x;
+	finger->y = y;
+	if (hypot(x - finger->down_x, y - finger->down_y) > VIEW_TAP_SLOP)
+		finger->moved = 1;
+	if (what == PDF_VIEW_FINGER_MOVE) {
+		if (pdf->pinching)
+			view_pinch_move(pdf);
+		return others;
+	}
+
+	/* It is lifted or taken away. */
+	cancel = what == PDF_VIEW_FINGER_CANCEL;
+	view_finger_lift(pdf, finger, cancel);
+	return others;
+}
+
+/*
+ * Reports the document whose viewer follows a finger, or NULL.
+ */
+struct dom_document *
+pdf_view_finger_document(
+	const struct page_pdf *first,
+	uint32_t contact)
+{
+	const struct page_pdf *pdf;
+	unsigned index;
+
+	/* Each viewer's fingers. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		for (index = 0U; index < VIEW_FINGERS; index++) {
+			if (pdf->fingers[index].used && pdf->fingers[index].contact == contact)
+				return pdf->window->document;
+		}
+	}
+
+	/* None has it. */
+	return NULL;
+}
+
+/*
+ * Zooms a viewer for a turn of the wheel under Control, keeping the point
+ * under the pointer (in device pixels of the window's viewport).
+ */
+void
+pdf_view_wheel(
+	struct page_pdf *pdf,
+	double x,
+	double y,
+	double delta_y)
+{
+	double device;
+	double zoom;
+
+	/* Nothing before the pages stand, or for no turn. */
+	if (!pdf->opened || pdf->pages.shown == 0U || !isfinite(delta_y) || delta_y == 0.0)
+		return;
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+
+	/* Turned away from the reader zooms in. */
+	zoom = view_zoom_held(pdf->pages.zoom * exp(-delta_y * VIEW_WHEEL_ZOOM));
+	view_zoom_point(pdf, VIEW_MODE_CHOSEN, zoom, x / device, y / device);
+}
+
+/*
+ * Reports how long until a viewer's zoom has rested, in milliseconds, or -1.
+ */
+int
+pdf_view_timeout(
+	const struct page_pdf *first)
+{
+	const struct page_pdf *pdf;
+	uint64_t now;
+	int least;
+	int wait;
+
+	/* The soonest of the viewers that wait. */
+	least = -1;
+	now = wb_os_monotonic_ns();
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (pdf->quiet_until == 0U)
+			continue;
+		wait = 0;
+		if (pdf->quiet_until > now)
+			wait = (int)((pdf->quiet_until - now + 999999U) / 1000000U);
+		if (least < 0 || wait < least)
+			least = wait;
+	}
+
+	/* Succeeded: the wait. */
+	return least;
+}
+
+/*
  * Tells whether a tile that came waits to be put into its record.
  */
 int
@@ -621,6 +828,12 @@ pdf_view_suspend(
 	for (pdf = first; pdf != NULL; pdf = pdf->next) {
 		wb_pdf_tiles_hide(pdf->tiles);
 		wb_pdf_client_suspend(pdf->client);
+
+		/* Fingers on a page put away never lift on it. */
+		memset(pdf->fingers, 0, sizeof(pdf->fingers));
+		pdf->pinching = 0;
+		pdf->tap_ns = 0U;
+		pdf->quiet_until = 0U;
 	}
 }
 
@@ -951,6 +1164,35 @@ view_place_take(
 		place->across = width > viewport ? (pdf->pan + viewport / 2.0) / width : 0.5;
 }
 
+/* Takes the point of the viewport (in CSS pixels) as a page, a part of it and a part of the pages' width. */
+static void
+view_point_take(
+	struct page_pdf *pdf,
+	struct view_place *place,
+	double x,
+	double y)
+{
+	double width;
+	double scroll_x;
+
+	/* Nothing before the pages stand. */
+	memset(place, 0, sizeof(*place));
+	place->across = -1.0;
+	place->pointed = 1;
+	place->at_x = x;
+	place->at_y = y;
+	bind_window_scroll(pdf->window, &scroll_x, &place->scroll_y);
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+
+	/* The page under the point, and the point's place across the pages. */
+	place->anchored = 1;
+	wb_pdf_pages_anchor(&pdf->pages, place->scroll_y + y - pdf->top, &place->page, &place->fraction);
+	width = view_content_width(pdf);
+	if (width > 0.0)
+		place->across = (x - view_box_left(pdf) + pdf->pan) / width;
+}
+
 /* Arranges the pages anew for the window and the zoom, and puts the place read back where it was. */
 static void
 view_place_keep(
@@ -962,6 +1204,7 @@ view_place_keep(
 	double height;
 	double width;
 	double pan;
+	double at_x;
 	double scroll_x;
 	double scroll_y;
 	uint32_t page;
@@ -987,21 +1230,24 @@ view_place_keep(
 	if (pdf->pages.shown == 0U)
 		return;
 
-	/* The place read stays where it was below the bar; a whole page starts there. */
+	/* The place read stays where it was: below the bar (a whole page starts there), or at the point. */
 	if (place->anchored) {
-		if (pdf->mode == VIEW_MODE_PAGE)
+		if (pdf->mode == VIEW_MODE_PAGE && !place->pointed)
 			place->fraction = 0.0;
 		bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
 		scroll_y = wb_pdf_pages_place(&pdf->pages, page, place->fraction);
+		if (place->pointed)
+			scroll_y += pdf->top - place->at_y;
 		bind_window_scroll_move(pdf->window, scroll_x, scroll_y);
 	}
 
-	/* Across, the middle stays; the pages that now fit are not moved. */
+	/* Across, the middle or the point stays; the pages that now fit are not moved. */
 	bind_window_viewport_exact(pdf->window, &viewport, &height);
 	width = view_content_width(pdf);
+	at_x = place->pointed ? place->at_x : viewport / 2.0;
 	pan = pdf->pan;
 	if (place->across >= 0.0)
-		pan = place->across * width - viewport / 2.0;
+		pan = place->across * width - (at_x - view_box_left(pdf));
 	view_pan_set(pdf, pan);
 }
 
@@ -1029,6 +1275,18 @@ view_box_width(
 	if (pdf->viewport > 0.0 && width > pdf->viewport)
 		width = pdf->viewport;
 	return width;
+}
+
+/* Reports where the box of the pages starts across the window, in CSS pixels: the pages narrower than it are in its middle. */
+static double
+view_box_left(
+	const struct page_pdf *pdf)
+{
+	double left;
+
+	/* Never left of the window. */
+	left = (pdf->viewport - view_box_width(pdf)) / 2.0;
+	return left > 0.0 ? left : 0.0;
 }
 
 /* Reports how far the pages are moved across, in device pixels. */
@@ -1138,6 +1396,36 @@ view_zoom(
 	double zoom)
 {
 	struct view_place place;
+
+	/* The pages at the zoom, around the place read below the bar. */
+	view_place_take(pdf, &place);
+	view_zoom_apply(pdf, &place, mode, zoom);
+}
+
+/* Chooses how the zoom is taken around a point of the viewport, in CSS pixels. */
+static void
+view_zoom_point(
+	struct page_pdf *pdf,
+	int mode,
+	double zoom,
+	double x,
+	double y)
+{
+	struct view_place place;
+
+	/* The pages at the zoom, the point kept. */
+	view_point_take(pdf, &place, x, y);
+	view_zoom_apply(pdf, &place, mode, zoom);
+}
+
+/* Arranges the pages at a zoom and puts a place taken before back; the tiles of the new scale wait until it rests. */
+static void
+view_zoom_apply(
+	struct page_pdf *pdf,
+	struct view_place *place,
+	int mode,
+	double zoom)
+{
 	struct dom_document *document;
 
 	/* The viewer's document. */
@@ -1146,11 +1434,242 @@ view_zoom(
 		return;
 
 	/* A page the fragment asked for is let go, since the person now moves the view. */
-	view_place_take(pdf, &place);
 	pdf->mode = mode;
 	pdf->chosen = zoom;
 	pdf->wanted = 0U;
-	view_place_keep(pdf, document, &place);
+	pdf->quiet_until = wb_os_monotonic_ns() + VIEW_QUIET_NS;
+	view_place_keep(pdf, document, place);
+}
+
+/* Holds a zoom within what may be chosen. */
+static double
+view_zoom_held(
+	double zoom)
+{
+	/* A zoom that is not a number is the least. */
+	if (!(zoom > VIEW_ZOOM_LEAST))
+		return VIEW_ZOOM_LEAST;
+	if (zoom > VIEW_ZOOM_MOST)
+		return VIEW_ZOOM_MOST;
+	return zoom;
+}
+
+/* Finds a finger a viewer follows, or NULL. */
+static struct view_finger *
+view_finger_find(
+	struct page_pdf *pdf,
+	uint32_t contact)
+{
+	unsigned index;
+
+	/* The finger of the number. */
+	for (index = 0U; index < VIEW_FINGERS; index++) {
+		if (pdf->fingers[index].used && pdf->fingers[index].contact == contact)
+			return &pdf->fingers[index];
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Follows a finger that went down (a third one is left); the second starts a pinch. */
+static void
+view_finger_down(
+	struct page_pdf *pdf,
+	uint32_t contact,
+	double x,
+	double y,
+	int on_pages)
+{
+	struct view_finger *finger;
+	unsigned index;
+
+	/* A free place. */
+	finger = NULL;
+	for (index = 0U; index < VIEW_FINGERS; index++) {
+		if (!pdf->fingers[index].used) {
+			finger = &pdf->fingers[index];
+			break;
+		}
+	}
+	if (finger == NULL)
+		return;
+	memset(finger, 0, sizeof(*finger));
+	finger->used = 1;
+	finger->contact = contact;
+	finger->x = x;
+	finger->y = y;
+	finger->down_x = x;
+	finger->down_y = y;
+	finger->down_ns = wb_os_monotonic_ns();
+	finger->on_pages = on_pages;
+
+	/* With both down the pinch starts. */
+	if (pdf->fingers[0].used && pdf->fingers[1].used)
+		view_pinch_begin(pdf);
+}
+
+/* Lets a finger go: a pinch ends with it (canceled, the zoom goes back), and a tap of it is read. */
+static void
+view_finger_lift(
+	struct page_pdf *pdf,
+	struct view_finger *finger,
+	int cancel)
+{
+	uint64_t held;
+	int tapped;
+
+	/* The pinch ends with either of its fingers. */
+	if (pdf->pinching) {
+		if (cancel)
+			view_pinch_cancel(pdf);
+		pdf->pinching = 0;
+	}
+
+	/* A tap: lifted on the pages, neither moved far nor held long. */
+	held = wb_os_monotonic_ns() - finger->down_ns;
+	tapped = !cancel && finger->on_pages && !finger->moved && held <= VIEW_TAP_NS;
+	finger->used = 0;
+	if (tapped)
+		view_tap(pdf, finger->x, finger->y);
+}
+
+/* Starts a pinch from the fingers' distance, the zoom and the point between them; neither finger is a tap now. */
+static void
+view_pinch_begin(
+	struct page_pdf *pdf)
+{
+	pdf->fingers[0].moved = 1;
+	pdf->fingers[1].moved = 1;
+	pdf->tap_ns = 0U;
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+	pdf->pinching = 1;
+	pdf->pinch_changed = 0;
+	pdf->pinch_distance = view_pinch_apart(pdf);
+	pdf->pinch_zoom = pdf->pages.zoom;
+	pdf->pinch_mode = pdf->mode;
+	pdf->pinch_chosen = pdf->chosen;
+	pdf->pinch_x = (pdf->fingers[0].x + pdf->fingers[1].x) / 2.0;
+	pdf->pinch_y = (pdf->fingers[0].y + pdf->fingers[1].y) / 2.0;
+	pdf->pinch_last_x = pdf->pinch_x;
+	pdf->pinch_last_y = pdf->pinch_y;
+	view_point_take(pdf, &pdf->pinch_place, pdf->pinch_x, pdf->pinch_y);
+}
+
+/* Zooms by the fingers' distance against the start, with the point between them at the start now between them. */
+static void
+view_pinch_move(
+	struct page_pdf *pdf)
+{
+	struct view_place place;
+	double zoom;
+	double x;
+	double y;
+
+	/* The zoom and the middle now. */
+	zoom = view_zoom_held(pdf->pinch_zoom * view_pinch_apart(pdf) / pdf->pinch_distance);
+	x = (pdf->fingers[0].x + pdf->fingers[1].x) / 2.0;
+	y = (pdf->fingers[0].y + pdf->fingers[1].y) / 2.0;
+
+	/* Nothing arranged again for what does not change. */
+	if (fabs(zoom - pdf->pages.zoom) < 0.0005 && fabs(x - pdf->pinch_last_x) < 0.5 && fabs(y - pdf->pinch_last_y) < 0.5)
+		return;
+	pdf->pinch_last_x = x;
+	pdf->pinch_last_y = y;
+	pdf->pinch_changed = 1;
+	place = pdf->pinch_place;
+	place.at_x = x;
+	place.at_y = y;
+	view_zoom_apply(pdf, &place, VIEW_MODE_CHOSEN, zoom);
+}
+
+/* Puts the zoom and the place back as they were when the pinch started. */
+static void
+view_pinch_cancel(
+	struct page_pdf *pdf)
+{
+	struct view_place place;
+
+	/* A pinch that changed nothing has nothing to put back. */
+	if (!pdf->pinch_changed)
+		return;
+	place = pdf->pinch_place;
+	place.at_x = pdf->pinch_x;
+	place.at_y = pdf->pinch_y;
+	view_zoom_apply(pdf, &place, pdf->pinch_mode, pdf->pinch_chosen);
+}
+
+/* Reports how far apart the two fingers are, and never less than a small distance. */
+static double
+view_pinch_apart(
+	const struct page_pdf *pdf)
+{
+	double apart;
+
+	/* Fingers together would make the ratio run away. */
+	apart = hypot(pdf->fingers[1].x - pdf->fingers[0].x, pdf->fingers[1].y - pdf->fingers[0].y);
+	return apart > VIEW_PINCH_LEAST ? apart : VIEW_PINCH_LEAST;
+}
+
+/*
+ * A tap: the second in a row near the first switches between the window's
+ * width and 200 %, keeping the point tapped.
+ */
+static void
+view_tap(
+	struct page_pdf *pdf,
+	double x,
+	double y)
+{
+	double fit;
+	double widest;
+	uint64_t now;
+	int second;
+
+	/* The first of two is kept. */
+	now = wb_os_monotonic_ns();
+	second = pdf->tap_ns != 0U && now - pdf->tap_ns <= VIEW_DOUBLE_TAP_NS &&
+	    hypot(x - pdf->tap_x, y - pdf->tap_y) <= VIEW_DOUBLE_TAP_SLOP;
+	if (!second) {
+		pdf->tap_ns = now;
+		pdf->tap_x = x;
+		pdf->tap_y = y;
+		return;
+	}
+	pdf->tap_ns = 0U;
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+
+	/* Pages at the window's width grow to 200 %; any others go to the width. */
+	fit = 0.0;
+	widest = wb_pdf_pages_widest(&pdf->pages);
+	if (pdf->viewport > 0.0 && widest > 0.0)
+		fit = view_zoom_held((pdf->viewport - 2.0 * VIEW_SIDE) / widest);
+	if (fabs(pdf->pages.zoom - fit) < 0.001)
+		view_zoom_point(pdf, VIEW_MODE_CHOSEN, VIEW_ZOOM_TAPPED, x, y);
+	else
+		view_zoom_point(pdf, VIEW_MODE_WIDTH, 0.0, x, y);
+}
+
+/* Asks the tiles the screen shows, once the zoom has rested; with all of them there, the ones of the scale before are done with. */
+static void
+view_tiles_ask(
+	struct page_pdf *pdf)
+{
+	struct wb_pdf_tile_area visible;
+	double scale;
+	double width;
+	double height;
+	int done;
+
+	/* The tiles wait while the zoom moves; the ones of the scale before are drawn stretched meanwhile. */
+	if (pdf->quiet_until != 0U && wb_os_monotonic_ns() < pdf->quiet_until)
+		return;
+	view_screen(pdf, &scale, &width, &height, &visible);
+	done = wb_pdf_tiles_ask(pdf->tiles, &pdf->shown, &visible);
+	if (done)
+		wb_pdf_tiles_forget_previous(pdf->tiles);
 }
 
 /*

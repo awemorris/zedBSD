@@ -2031,6 +2031,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* A PDF viewer's zoom that has to rest before its tiles are asked. */
+	media = page_pdf_timeout(view->page);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))

@@ -1866,6 +1866,15 @@ void page_pdf_activate(struct dom_element *element);
  * (modifiers are BIND_MOD_*); returns 1 when it took it.
  */
 int page_pdf_key(struct page *page, const char *key, unsigned modifiers);
+/*
+ * Gives a finger (PAGE_TOUCH_*) to the PDF viewers: one that goes down to the viewer of node's document, the others
+ * to the viewer that follows it.  Returns 1 when that viewer has another finger down too.
+ */
+int page_pdf_finger(struct page *page, const struct dom_node *node, int what, uint32_t contact, const struct page_pointer *pointer);
+/* Gives a turn of the wheel under Control at node to the viewer of its document, to zoom; returns 1 when it has one. */
+int page_pdf_wheel(struct page *page, const struct dom_node *node, const struct page_pointer *pointer);
+/* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
+int page_pdf_timeout(const struct page *page);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*

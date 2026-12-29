@@ -1922,6 +1922,11 @@ page_pointer_touch(
 		error = pointer_touch_down(page, contact, pointer);
 		if (error != 0)
 			return error;
+
+		/* Two fingers on a PDF viewer are its pinch: the second keeps the page from scrolling under them. */
+		state = pointer_touch_find(page, contact);
+		if (state != NULL && state->over != NULL && page_pdf_finger(page, &state->over->node, what, contact, pointer))
+			*actions &= ~CSS_TOUCH_ALLOW_ALL;
 		return 0;
 	}
 
@@ -1949,6 +1954,9 @@ page_pointer_touch(
 	}
 	if (error != 0)
 		return error;
+
+	/* A PDF viewer that follows the finger sees it too (the pointer is gone by now when it was lifted). */
+	(void)page_pdf_finger(page, NULL, what, contact, pointer);
 
 	/* Succeeded: the events are dispatched. */
 	return 0;
