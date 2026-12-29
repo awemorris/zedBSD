@@ -1830,6 +1830,30 @@ size_t kl_backend_users_read(struct kl_backend_user *list, size_t capacity, unsi
  */
 int kl_backend_mounts_read(struct kl_backend_mount *list, size_t capacity, size_t *count, unsigned *skipped);
 
+#define KL_BACKEND_TIME_ZONE		65U
+#define KL_BACKEND_RELEASE		128U
+#define KL_BACKEND_INSTALL_MEDIUM	0x1U
+
+/* The installed release tag (empty when none is known) and KL_BACKEND_INSTALL_* flags. */
+struct kl_backend_install {
+	char release[KL_BACKEND_RELEASE];
+	unsigned flags;
+};
+
+/*
+ * Reads the system's time zone (Olson name, or empty when none is set)
+ * into name (size bytes with its NUL).  The compositor calls this on its
+ * machine thread.  Returns 0, EINVAL or ERANGE.
+ */
+int kl_backend_time_zone_read(char *name, size_t size);
+
+/*
+ * Reads the installed release tag and whether the system runs from
+ * install media.  The compositor calls this on its machine thread.
+ * Returns 0, or EINVAL.
+ */
+int kl_backend_install_read(struct kl_backend_install *install);
+
 /*
  * The peer of a client's connection: which user runs the process at the
  * other end of a connected local socket, so that the compositor shows its

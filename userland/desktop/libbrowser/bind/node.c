@@ -2454,6 +2454,7 @@ node_clone(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct dom_node *clone;
+	struct dom_shadow_root *shadow;
 	struct vm_cell *source_root;
 	struct vm_cell *copy_root;
 	int deep;
@@ -2481,6 +2482,15 @@ node_clone(
 	/* Document cloning remains outside the existing supported node kinds. */
 	if (node->type == DOM_DOCUMENT) {
 		status = bind_throw_dom(realm, "NotSupportedError", "Cloning a document is not supported.");
+		vm_heap_remove_root(realm->heap, &copy_root);
+		vm_heap_remove_root(realm->heap, &source_root);
+		return status;
+	}
+
+	/* A shadow root is not copied by itself. */
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL) {
+		status = bind_throw_dom(realm, "NotSupportedError", "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.");
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
 		return status;

@@ -12,6 +12,8 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	userland/desktop/wayland/backend/machine/users.c \
 	userland/desktop/wayland/backend/machine/mounts.c \
 	userland/desktop/wayland/backend/machine/mounts-mntent.c \
+	userland/desktop/wayland/backend/machine/time-zone.c \
+	userland/desktop/wayland/backend/unsupported/install-unsupported.c \
 	apps/keiland/linux/backend/users-linux.c \
 	apps/keiland/linux/backend/wpa/network-wpa.c \
 	apps/keiland/linux/backend/wpa/network-config-wpa.c \

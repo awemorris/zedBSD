@@ -2157,9 +2157,11 @@ element_trace(
 			vm_visit_fixed(visitor, &reference->elements[index]->node.cell);
 	}
 
-	/* The part list a script asked for. */
-	if (element->part_list != NULL)
-		VM_HEAP_TRACE_FIELD(visitor->heap, element->part_list);
+	/* The token lists a script asked for. */
+	for (index = 0; index < DOM_TOKEN_LISTS; index++) {
+		if (element->token_lists[index] != NULL)
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->token_lists[index]);
+	}
 
 	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
 	for (index = 0; index < element->manual_count; index++)
