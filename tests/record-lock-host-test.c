@@ -71,6 +71,7 @@ struct file {
 	struct mutex f_lock;
 	int64_t f_offset;
 	int flags;
+	struct file *f_inner;
 };
 
 struct process {
@@ -237,10 +238,10 @@ main(void)
 	struct inode inode = { INODE_REG, { 0 }, 100, NULL };
 	struct process parent = { 100, 1 };
 	struct process child = { 200, 1 };
-	struct file parent_file = { &inode, { 0 }, 0, O_RDWR };
-	struct file read_file = { &inode, { 0 }, 0, O_RDONLY };
-	struct file write_file = { &inode, { 0 }, 0, O_WRONLY };
-	struct file ofd_file = { &inode, { 0 }, 0, O_RDWR };
+	struct file parent_file = { &inode, { 0 }, 0, O_RDWR, NULL };
+	struct file read_file = { &inode, { 0 }, 0, O_RDONLY, NULL };
+	struct file write_file = { &inode, { 0 }, 0, O_WRONLY, NULL };
+	struct file ofd_file = { &inode, { 0 }, 0, O_RDWR, NULL };
 	struct flock_record request;
 	int error;
 
