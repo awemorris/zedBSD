@@ -20,6 +20,7 @@
  *   accounts DAEMON SEED BASE    lists, tokens, CHANGED, a file taken away
  *   connections DAEMON BASE      frames in pieces, the clients of one user, a
  *                                client that does not read
+ *   frame_timeout DAEMON BASE    incomplete frame timeouts with a short limit
  *   fuzz DAEMON BASE             100000 frames of a fixed random run
  *
  * The expected values are worked out from the design and the protocol's table:
@@ -1333,6 +1334,151 @@ fuzz(
 	stop_daemon(&daemon);
 }
 
+/* Reports whether the peer closes descriptor within timeout_ms milliseconds. */
+static int
+closed_within(
+	int descriptor,
+	int timeout_ms)
+{
+	struct timespec now;
+	struct pollfd watched;
+	unsigned char buffer[64];
+	int64_t deadline;
+	int64_t current;
+	int64_t left;
+	ssize_t got;
+	int ready;
+
+	/* Computes the monotonic deadline for observing EOF or reset. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	deadline = (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L) + timeout_ms;
+	for (;;) {
+		(void)clock_gettime(CLOCK_MONOTONIC, &now);
+		current = (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000L);
+		left = deadline - current;
+		if (left <= 0)
+			return 0;
+
+		watched.fd = descriptor;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		ready = poll(&watched, 1, (int)left);
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
+			return 0;
+		}
+		if (ready == 0)
+			return 0;
+
+		got = read(descriptor, buffer, sizeof(buffer));
+		if (got == 0)
+			return 1;
+		if (got < 0 && errno == ECONNRESET)
+			return 1;
+		if (got < 0 && errno == EINTR)
+			continue;
+		return 0;
+	}
+}
+
+/* Incomplete frames close past AC_FRAME_MS, while idle connections stay open. */
+static void
+frame_timeout(
+	const char *program,
+	const char *base)
+{
+	static unsigned char list_bytes[128];
+	static unsigned char save_bytes[256];
+	static struct listed list[17];
+	struct daemon daemon;
+	int stalled[16];
+	size_t list_len;
+	size_t save_len;
+	size_t i;
+	ssize_t sent;
+	int fd;
+	int idle_fresh;
+	int idle_used;
+	int fresh;
+	int closed;
+	int status;
+
+	/* Starts the daemon built with a 300 ms frame limit. */
+	status = start_daemon(&daemon, program, base);
+	if (status != 0)
+		return;
+	list_len = make(list_bytes, ACP_OP_LIST, 1U, NULL, -1, 0, NULL, NULL, 0);
+	save_len = make(save_bytes, ACP_OP_SECRET_SAVE, 2U, NULL, -1, 0, "partial-body", "0123456789abcdef0123456789abcdef", 32U);
+	CHECK(list_len == ACP_HEADER_SIZE);
+	CHECK(save_len > ACP_HEADER_SIZE + 20U);
+
+	/* Stopping in the middle of a header closes the connection after the limit. */
+	fd = connect_daemon(daemon.socket);
+	CHECK(fd >= 0);
+	CHECK(send_bytes(fd, list_bytes, 5U) == 0);
+	closed = closed_within(fd, 1500);
+	CHECK(closed == 1);
+	(void)close(fd);
+
+	/* Stopping in the middle of a body closes the connection after the limit. */
+	fd = connect_daemon(daemon.socket);
+	CHECK(fd >= 0);
+	CHECK(send_bytes(fd, save_bytes, ACP_HEADER_SIZE + 5U) == 0);
+	closed = closed_within(fd, 1500);
+	CHECK(closed == 1);
+	(void)close(fd);
+
+	/* Sending 1 byte every 100 ms exceeds the 300 ms total limit and closes before completion. */
+	fd = connect_daemon(daemon.socket);
+	CHECK(fd >= 0);
+	closed = 0;
+	for (i = 0U; i < list_len; i++) {
+		sent = send(fd, list_bytes + i, 1U, MSG_NOSIGNAL);
+		if (sent != 1) {
+			closed = 1;
+			break;
+		}
+		closed = closed_within(fd, 100);
+		if (closed != 0)
+			break;
+	}
+	CHECK(closed == 1);
+	CHECK(i < list_len);
+	(void)close(fd);
+
+	/* Silent connections (both fresh and between frames) stay open past 2 seconds and answer. */
+	idle_fresh = connect_daemon(daemon.socket);
+	idle_used = connect_daemon(daemon.socket);
+	CHECK(idle_fresh >= 0 && idle_used >= 0);
+	CHECK(list_accounts(idle_used, -1, list, 17U, NULL) == 0);
+	sleep_milliseconds(2000);
+	CHECK(list_accounts(idle_fresh, -1, list, 17U, NULL) == 0);
+	CHECK(list_accounts(idle_used, -1, list, 17U, NULL) == 0);
+	(void)close(idle_fresh);
+	(void)close(idle_used);
+
+	/* Sixteen partial connections fill the user's share, then clear after the limit so a new client works. */
+	for (i = 0U; i < 16U; i++) {
+		stalled[i] = connect_daemon(daemon.socket);
+		CHECK(stalled[i] >= 0);
+		CHECK(send_bytes(stalled[i], list_bytes, 5U) == 0);
+	}
+	CHECK(closed_after(daemon.socket, list_bytes, list_len));
+	for (i = 0U; i < 16U; i++) {
+		closed = closed_within(stalled[i], 1500);
+		CHECK(closed == 1);
+		(void)close(stalled[i]);
+	}
+	fresh = connect_daemon(daemon.socket);
+	CHECK(fresh >= 0);
+	CHECK(list_accounts(fresh, -1, list, 17U, NULL) == 0);
+	(void)close(fresh);
+
+	/* Stops the daemon cleanly. */
+	stop_daemon(&daemon);
+}
+
 /* Runs one scenario. */
 int
 main(
@@ -1348,6 +1494,8 @@ main(
 		accounts(argv[2], argv[3], argv[4]);
 	else if (argc == 4 && strcmp(argv[1], "connections") == 0)
 		connections(argv[2], argv[3]);
+	else if (argc == 4 && strcmp(argv[1], "frame_timeout") == 0)
+		frame_timeout(argv[2], argv[3]);
 	else if (argc == 4 && strcmp(argv[1], "fuzz") == 0)
 		fuzz(argv[2], argv[3]);
 	else
