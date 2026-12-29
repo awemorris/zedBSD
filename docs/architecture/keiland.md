@@ -839,8 +839,10 @@ it, canceling `mousemove` does not.
   (`KL_DROP_ANY`). One from another program, another window or another tab is
   told to the page with the names of its types (`browser_view_drag_offer`),
   and with its text, HTML, URLs and web data once it was dropped; its source is
-  told of a copy, whatever the page answers. A drop of files or of a picture
-  alone is refused. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  told of a copy, whatever the page answers. Files dropped are given to the page
+  as `File` objects once the engine has read them (`browser_drop.files`,
+  `page/file.c`); the page never sees their paths. A picture alone is refused.
+  The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a

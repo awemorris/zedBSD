@@ -15,7 +15,9 @@
  * that view.  A drag from outside (another program's, another window's or
  * another tab's) is told to the page under the pointer with the names of its
  * types, and with its text, HTML, URLs and web data once it was dropped
- * there; its source is told of a copy.  Files are not taken.
+ * there; its source is told of a copy.  A list of URLs that names files gives
+ * the page the files alone, by their paths, which the engine reads and never
+ * shows the page.
  *
  * What is dragged, its types' names and how long it is never go to the log.
  */
@@ -26,13 +28,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The most types one drag offers: the text under two, the HTML, the picture and the program's own. */
 #define SHELL_DRAG_TYPES	5
 
-/* The types read of a drop from outside, and the most bytes of each. */
+/* The types read of a drop from outside, the list of URLs among them, and the most bytes of each. */
 #define SHELL_DROP_TYPES	4
+#define SHELL_DROP_URI		2
 #define SHELL_DROP_LIMIT	((size_t)1024 * 1024)
+
+/* The most bytes of this machine's name that a file: URL may give. */
+#define SHELL_HOST_BYTES	256
 
 /* One type of a drop from outside: the engine's name of it, and the names it is read by, in the order they are looked for. */
 struct drag_reading {
@@ -40,7 +47,7 @@ struct drag_reading {
 	const char *names[3];
 };
 
-/* The types of a drop, in the order they are read. */
+/* The types of a drop, in the order the view is given them. */
 static const struct drag_reading drag_readings[SHELL_DROP_TYPES] = {
 	{ "text/plain", { "text/plain;charset=utf-8", "text/plain", "UTF8_STRING" } },
 	{ "text/html", { "text/html", NULL, NULL } },
@@ -56,10 +63,13 @@ static void drag_off_page(struct shell_drag *drag);
 static void drag_refuse(struct shell_drag *drag, struct kl_window *window, const struct shell_event *event);
 static int drag_offer_types(struct kl_window *window, struct browser_view *under);
 static void drag_take(struct shell_drag *drag, struct kl_window *window, struct browser_view *under, float x, float y, uint32_t modifiers);
-static size_t drag_read(struct kl_window *window, struct browser_clipboard_item *items, size_t *types);
+static size_t drag_read(struct kl_window *window, struct browser_clipboard_item *items, size_t *types, char ***paths, size_t *path_count, int *error);
 static const char *drag_offered(const struct drag_reading *reading, const char *const *types, size_t count);
-static int drag_files_only(const char *data, size_t length);
+static int drag_line(const char *list, size_t length, size_t *start, const char **line, size_t *size);
 static int drag_file_line(const char *line, size_t length);
+static int drag_line_path(const char *line, size_t length, const char *host, char *path);
+static int drag_same(const char *bytes, const char *word, size_t length);
+static int drag_hex(char digit);
 
 /*
  * Starts the system's drag of what a page drags, from the press still held,
@@ -275,11 +285,62 @@ shell_drag_paths(
 	char ***paths,
 	size_t *count)
 {
-	(void)list;
-	(void)length;
-	(void)host;
+	const char *line;
+	char **table;
+	char *text;
+	size_t start;
+	size_t size;
+	size_t files;
+	size_t index;
+	int more;
+	int file;
+	int error;
+
+	/* How many lines are file URLs. */
 	*paths = NULL;
 	*count = 0U;
+	files = 0U;
+	start = 0U;
+	for (;;) {
+		more = drag_line(list, length, &start, &line, &size);
+		if (!more)
+			break;
+		file = drag_file_line(line, size);
+		if (file)
+			files++;
+	}
+	if (files == 0U)
+		return 0;
+
+	/* The table and the paths in one block: a path is never longer than its line. */
+	table = malloc((files + 1U) * sizeof(*table) + length + files);
+	if (table == NULL)
+		return ENOMEM;
+	text = (char *)(table + files + 1U);
+
+	/* Each file line's path. */
+	index = 0U;
+	start = 0U;
+	while (index < files) {
+		more = drag_line(list, length, &start, &line, &size);
+		if (!more)
+			break;
+		file = drag_file_line(line, size);
+		if (!file)
+			continue;
+		error = drag_line_path(line, size, host, text);
+		if (error != 0) {
+			free(table);
+			return error;
+		}
+		table[index++] = text;
+		text += strlen(text) + 1U;
+	}
+	table[index] = NULL;
+	*paths = table;
+	*count = index;
+
+	/* Succeeded: the paths are given. */
 	return 0;
 }
 
@@ -454,9 +515,11 @@ drag_offer_types(
 
 /*
  * Drops a drag from outside: what the page takes of it is read, given to the
- * view and dropped, and the source told of a copy.  Nothing is read for a drop
- * the page would not take; a drop that reads nothing, or only the paths of
- * files, is given up.
+ * view and dropped, and the source told of a copy.  A list of URLs that names
+ * files gives the view their paths alone, so that the page never sees where
+ * they are.  Nothing is read for a drop the page would not take; a drop that
+ * reads nothing, or names a file that is not one of this machine's, is given
+ * up.
  */
 static void
 drag_take(
@@ -469,11 +532,12 @@ drag_take(
 {
 	struct browser_clipboard_item items[SHELL_DROP_TYPES];
 	struct browser_drop drop;
+	char **paths;
+	size_t path_count;
 	size_t types;
 	size_t count;
 	size_t index;
-	int files;
-	int differs;
+	int refused;
 	int error;
 
 	/* A drop the page answered nothing for, or over no page told of it. */
@@ -484,22 +548,18 @@ drag_take(
 	}
 
 	/* What the drag offers, read. */
-	count = drag_read(window, items, &types);
-	printf("ZBROWSER DND drop outside types=%lu read=%lu\n", (unsigned long)types, (unsigned long)count);
+	count = drag_read(window, items, &types, &paths, &path_count, &refused);
+	printf("ZBROWSER DND drop outside types=%lu read=%lu files=%lu\n", (unsigned long)types, (unsigned long)count, (unsigned long)path_count);
 	fflush(stdout);
 
-	/* A list of files alone is not put in as text: the page would see where they are. */
-	files = 0;
-	for (index = 0; index < count; index++) {
-		differs = strcmp(items[index].type, "text/uri-list");
-		if (!differs)
-			files = drag_files_only(items[index].data, items[index].length);
-	}
-
-	/* Given to the view and dropped, or given up. */
+	/* The files alone, or else what was read, given to the view and dropped; else given up. */
 	error = ENOENT;
-	if (count != 0U && !files) {
-		memset(&drop, 0, sizeof(drop));
+	memset(&drop, 0, sizeof(drop));
+	if (refused == 0 && path_count != 0U) {
+		drop.files = (const char *const *)paths;
+		drop.file_count = path_count;
+		error = browser_view_drag_offer(under, &drop);
+	} else if (refused == 0 && count != 0U) {
 		drop.items = items;
 		drop.count = count;
 		error = browser_view_drag_offer(under, &drop);
@@ -515,50 +575,83 @@ drag_take(
 		drag->answer = BROWSER_DRAG_NONE;
 	}
 
-	/* The bytes read go. */
+	/* The bytes read and the paths go. */
+	free(paths);
 	for (index = 0; index < count; index++)
 		free((void *)items[index].data);
 }
 
 /*
- * Reads of the drop on the window the types the page takes, in order; one that
- * cannot be read is left out, and after one that timed out no more are read.
- * *types is how many types the drag offers.  Returns how many items were read,
- * whose bytes the caller frees.
+ * Reads of the drop on the window the types the page takes: the list of URLs
+ * first, and when it names files nothing more (*paths, which the caller
+ * frees); then the others in order.  One that cannot be read is left out, and
+ * after one that timed out no more are read.  *types is how many types the drag
+ * offers, and *error is not 0 for a list whose files cannot be given.  Returns
+ * how many items were read, whose bytes the caller frees.
  */
 static size_t
 drag_read(
 	struct kl_window *window,
 	struct browser_clipboard_item *items,
-	size_t *types)
+	size_t *types,
+	char ***paths,
+	size_t *path_count,
+	int *error)
 {
+	static const size_t order[SHELL_DROP_TYPES] = { SHELL_DROP_URI, 0, 1, 3 };
+	struct browser_clipboard_item taken[SHELL_DROP_TYPES];
 	const char *names[SHELL_DROP_TYPES];
 	const char *const *offered;
+	char host[SHELL_HOST_BYTES];
 	char *data;
 	size_t length;
 	size_t count;
 	size_t index;
-	int error;
+	size_t reading;
+	int failed;
 
 	/* The name each type is read by, looked for before any read, after which the offer's names may be gone. */
 	offered = kl_window_drop_offer_types(window, types);
 	for (index = 0; index < SHELL_DROP_TYPES; index++)
 		names[index] = drag_offered(&drag_readings[index], offered, *types);
 
+	/* This machine's name, as a file URL may give it. */
+	failed = gethostname(host, sizeof(host));
+	if (failed != 0)
+		host[0] = '\0';
+	host[sizeof(host) - 1U] = '\0';
+
 	/* Each type there is. */
+	*paths = NULL;
+	*path_count = 0U;
+	*error = 0;
+	memset(taken, 0, sizeof(taken));
+	for (index = 0; index < SHELL_DROP_TYPES; index++) {
+		reading = order[index];
+		if (names[reading] == NULL)
+			continue;
+		failed = kl_window_receive_drop_type(window, names[reading], SHELL_DROP_LIMIT, &data, &length);
+		if (failed == ETIMEDOUT)
+			break;
+		if (failed != 0)
+			continue;
+		taken[reading].type = drag_readings[reading].type;
+		taken[reading].data = data;
+		taken[reading].length = length;
+
+		/* Files named by the list are all the page is given. */
+		if (reading != SHELL_DROP_URI)
+			continue;
+		*error = shell_drag_paths(data, length, host, paths, path_count);
+		if (*error != 0 || *path_count != 0U)
+			break;
+	}
+
+	/* The items in the table's order, the order the page sees their types in. */
 	count = 0U;
 	for (index = 0; index < SHELL_DROP_TYPES; index++) {
-		if (names[index] == NULL)
-			continue;
-		error = kl_window_receive_drop_type(window, names[index], SHELL_DROP_LIMIT, &data, &length);
-		if (error == ETIMEDOUT)
-			break;
-		if (error != 0)
-			continue;
-		items[count].type = drag_readings[index].type;
-		items[count].data = data;
-		items[count].length = length;
-		count++;
+		if (taken[index].type != NULL)
+			items[count++] = taken[index];
 	}
 
 	/* Succeeded: what was read. */
@@ -591,33 +684,37 @@ drag_offered(
 	return NULL;
 }
 
-/* Tells whether a list of URLs names files and nothing else: each line, but the comments and empty ones, a file URL. */
+/*
+ * Gives the next line of a list from *start, without its end, passing over the
+ * comments and the empty ones: 1, or 0 past the last.
+ */
 static int
-drag_files_only(
-	const char *data,
-	size_t length)
+drag_line(
+	const char *list,
+	size_t length,
+	size_t *start,
+	const char **line,
+	size_t *size)
 {
-	size_t start;
+	size_t at;
 	size_t end;
-	size_t lines;
-	int file;
 
-	/* Each line. */
-	lines = 0U;
-	for (start = 0; start < length; start = end + 1U) {
-		end = start;
-		while (end < length && data[end] != '\r' && data[end] != '\n')
+	/* The next line that is neither empty nor a comment. */
+	for (at = *start; at < length; at = end + 1U) {
+		end = at;
+		while (end < length && list[end] != '\r' && list[end] != '\n')
 			end++;
-		if (end == start || data[start] == '#')
+		if (end == at || list[at] == '#')
 			continue;
-		file = drag_file_line(data + start, end - start);
-		if (!file)
-			return 0;
-		lines++;
+		*line = list + at;
+		*size = end - at;
+		*start = end + 1U;
+		return 1;
 	}
 
-	/* Succeeded: there is a file, and nothing else. */
-	return lines != 0U;
+	/* No line is left. */
+	*start = length;
+	return 0;
 }
 
 /* Tells whether a line is a file URL, whatever the case of its scheme. */
@@ -627,20 +724,136 @@ drag_file_line(
 	size_t length)
 {
 	static const char scheme[] = "file:";
-	size_t index;
-	char byte;
+	int same;
 
-	/* The scheme, letter by letter. */
+	/* The scheme. */
 	if (length < sizeof(scheme) - 1U)
 		return 0;
-	for (index = 0; index < sizeof(scheme) - 1U; index++) {
-		byte = line[index];
-		if (byte >= 'A' && byte <= 'Z')
-			byte = (char)(byte - 'A' + 'a');
-		if (byte != scheme[index])
+	same = drag_same(line, scheme, sizeof(scheme) - 1U);
+	return same;
+}
+
+/*
+ * Writes into path, of at least the line's length and a NUL, the path a file
+ * URL names on this machine: no authority, localhost or this host's name; the
+ * query and fragment left off and the %XX bytes decoded.  Returns 0, or
+ * EINVAL for one that is not a path of this machine.
+ */
+static int
+drag_line_path(
+	const char *line,
+	size_t length,
+	const char *host,
+	char *path)
+{
+	static const char localhost[] = "localhost";
+	const char *from;
+	const char *end;
+	const char *name;
+	size_t name_length;
+	size_t host_length;
+	size_t used;
+	int high;
+	int low;
+	int byte;
+	int local;
+	int same;
+
+	/* The path ends at a query or a fragment. */
+	from = line + 5;
+	end = from;
+	while (end < line + length && *end != '?' && *end != '#')
+		end++;
+
+	/* An authority, which is this machine or nothing. */
+	if (end - from >= 2 && from[0] == '/' && from[1] == '/') {
+		name = from + 2;
+		from = name;
+		while (from < end && *from != '/')
+			from++;
+		name_length = (size_t)(from - name);
+		local = name_length == 0U;
+		if (!local && name_length == sizeof(localhost) - 1U)
+			local = drag_same(name, localhost, name_length);
+		host_length = strlen(host);
+		if (!local && host_length != 0U && name_length == host_length) {
+			same = drag_same(name, host, name_length);
+			local = same;
+		}
+		if (!local)
+			return EINVAL;
+	}
+
+	/* The path, from the root. */
+	if (from >= end || *from != '/')
+		return EINVAL;
+	used = 0U;
+	while (from < end) {
+		byte = (unsigned char)*from;
+		from++;
+
+		/* A %XX byte; a NUL would cut the path short and a slash split a name. */
+		if (byte == '%') {
+			if (end - from < 2)
+				return EINVAL;
+			high = drag_hex(from[0]);
+			low = drag_hex(from[1]);
+			if (high < 0 || low < 0)
+				return EINVAL;
+			byte = high * 16 + low;
+			if (byte == '/')
+				return EINVAL;
+			from += 2;
+		}
+		if (byte == 0)
+			return EINVAL;
+		path[used++] = (char)byte;
+	}
+	path[used] = '\0';
+
+	/* Succeeded: the path is written. */
+	return 0;
+}
+
+/* Tells whether bytes spell a word, whatever the case of their ASCII letters. */
+static int
+drag_same(
+	const char *bytes,
+	const char *word,
+	size_t length)
+{
+	size_t index;
+	int left;
+	int right;
+
+	/* Letter by letter. */
+	for (index = 0; index < length; index++) {
+		left = (unsigned char)bytes[index];
+		right = (unsigned char)word[index];
+		if (left >= 'A' && left <= 'Z')
+			left += 'a' - 'A';
+		if (right >= 'A' && right <= 'Z')
+			right += 'a' - 'A';
+		if (left != right)
 			return 0;
 	}
 
-	/* Succeeded: a file's. */
+	/* Succeeded: the same. */
 	return 1;
+}
+
+/* The value of a hexadecimal digit, or -1. */
+static int
+drag_hex(
+	char digit)
+{
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	if (digit >= 'A' && digit <= 'F')
+		return digit - 'A' + 10;
+
+	/* Not a digit. */
+	return -1;
 }
