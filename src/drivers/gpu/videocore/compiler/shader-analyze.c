@@ -19,17 +19,21 @@
 #define SHADER_MAX_INSTRUCTIONS 8192U
 #define SHADER_MAX_VALUES 16384U
 
+/* The most scalar values one IR instruction reads: eleven TEXTURE parameters and one guard. */
+#define SHADER_MAX_INST_READS 16U
+
 static int input_interface(struct bcm2711_shader_compiler *compiler);
 static uint32_t read_components(const struct drv_gpu_shader_ir *ir, uint32_t location, uint32_t declared);
 static int analyze_instruction(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction, uint32_t *skip_depth);
 static int instruction_shape(enum drv_gpu_shader_ir_op operation, uint32_t *sources, uint32_t *destinations);
 static int compute_shape(const struct drv_gpu_shader_ir_inst *instruction, uint32_t *sources, uint32_t *destinations);
+static int collect_reads(const struct drv_gpu_shader_ir_inst *instruction, uint32_t sources, uint32_t *reads, uint32_t *count);
 static int storage_check(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
 static int image_check(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
-static int image_reads(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
 static bool size_of_image(const struct drv_gpu_shader_ir *ir, const struct drv_gpu_shader_ir_inst *instruction);
 static int graphics_shape(struct bcm2711_shader_compiler *compiler, const struct drv_gpu_shader_ir_inst *instruction);
 static int loop_liveness(struct bcm2711_shader_compiler *compiler);
+static void input_liveness(struct bcm2711_shader_compiler *compiler);
 static int note_read(struct bcm2711_shader_compiler *compiler, uint32_t number);
 static int output_interface(struct bcm2711_shader_compiler *compiler);
 
@@ -125,6 +129,9 @@ bcm2711_shader_analyze(
 	if (error != 0)
 		return error;
 
+	/* Finds which LOAD_INPUT value owns the final read of each fragment varying. */
+	input_liveness(compiler);
+
 	/* Source and uniform capacities include conservative scheduling and stage epilogues. */
 	compiler->code_capacity = ir->instruction_count * 64U + 2048U;
 	compiler->uniform_capacity = ir->instruction_count * 8U + 256U;
@@ -132,6 +139,47 @@ bcm2711_shader_analyze(
 	compiler->binary->threads = compiler->threads;
 
 	/* The source interface and all scalar lifetimes are now safe for native lowering. */
+	return 0;
+}
+
+/*
+ * Reports whether an IR instruction reads the given scalar value, using
+ * the same operand, contiguous-run and texture-guard rules as analysis.
+ *
+ * Unknown or malformed instructions return nonzero so callers that reorder
+ * instructions stop conservatively before them and let analysis refuse.
+ */
+uint32_t
+bcm2711_shader_instruction_reads(
+	const struct drv_gpu_shader_ir_inst *instruction,
+	uint32_t value)
+{
+	uint32_t reads[SHADER_MAX_INST_READS];
+	uint32_t sources;
+	uint32_t destinations;
+	uint32_t read_count;
+	uint32_t index;
+	int error;
+
+	/* Classifies the operation using the same shape tables as analysis. */
+	error = instruction_shape(instruction->op, &sources, &destinations);
+	if (error == ENOTSUP)
+		error = compute_shape(instruction, &sources, &destinations);
+	if (error != 0)
+		return 1;
+
+	/* Collects every direct source, contiguous run and texture guard. */
+	error = collect_reads(instruction, sources, reads, &read_count);
+	if (error != 0)
+		return 1;
+
+	/* Checks whether the queried value appears among the instruction's reads. */
+	for (index = 0; index < read_count; index++) {
+		if (reads[index] == value)
+			return 1;
+	}
+
+	/* Succeeded: the instruction does not read the value. */
 	return 0;
 }
 
@@ -327,6 +375,8 @@ analyze_instruction(
 {
 	struct bcm2711_shader_value *scalar;
 	const struct drv_gpu_shader_ir_uniform *uniform;
+	uint32_t reads[SHADER_MAX_INST_READS];
+	uint32_t read_count;
 	uint32_t sources;
 	uint32_t destinations;
 	uint32_t index;
@@ -365,37 +415,14 @@ analyze_instruction(
 	if (instruction->op == DRV_GPU_IR_UNPACK_HALF && instruction->component > 1)
 		return EINVAL;
 
-	/* Every meaningful source must have been defined by an earlier scalar instruction. */
-	for (index = 0; index < sources; index++) {
-		error = note_read(compiler, instruction->src[index]);
-		if (error != 0)
-			return error;
-	}
-
-	/* A storage image access reads runs of consecutive values: the texel's coordinates, a write's texel. */
-	error = image_reads(compiler, instruction);
+	/* Collects every scalar read: direct sources, storage image runs, texture parameters and guards. */
+	error = collect_reads(instruction, sources, reads, &read_count);
 	if (error != 0)
 		return error;
 
-	/* A texture message's parameters are src[1] consecutive values from src[0]. */
-	if (instruction->op == DRV_GPU_IR_TEXTURE) {
-		if (instruction->src[1] == 0 || instruction->src[1] > DRV_GPU_IR_TEXTURE_MAX_PARAMS)
-			return EINVAL;
-		for (index = 0; index < instruction->src[1]; index++) {
-			error = note_read(compiler, instruction->src[0] + index);
-			if (error != 0)
-				return error;
-		}
-	}
-
-	/* The frontend texture guard names an earlier Boolean even when unconditional sampling is safe. */
-	if (instruction->guard != 0) {
-		if (instruction->op != DRV_GPU_IR_SAMPLE &&
-		    instruction->op != DRV_GPU_IR_SAMPLE_BIAS &&
-		    instruction->op != DRV_GPU_IR_SAMPLE_LOD &&
-		    instruction->op != DRV_GPU_IR_TEXTURE)
-			return EINVAL;
-		error = note_read(compiler, instruction->guard - 1);
+	/* Every meaningful source must have been defined by an earlier scalar instruction. */
+	for (index = 0; index < read_count; index++) {
+		error = note_read(compiler, reads[index]);
 		if (error != 0)
 			return error;
 	}
@@ -766,6 +793,9 @@ compute_shape(
 		if (instruction->component == 1)
 			*sources = 2;
 		break;
+	case DRV_GPU_IR_LOAD_UBO_INDIRECT:
+		*sources = 1;
+		break;
 	case DRV_GPU_IR_STORE_STORAGE:
 		*sources = 2;
 		if (instruction->component == 1)
@@ -827,14 +857,15 @@ compute_shape(
 
 /*
  * Checks an operation of the compute lowering in a graphics program: the
- * integer operations and loops in every stage (a fragment program with a
- * loop keeps its source-order words, as the scheduler places no branch;
- * the 4.2 lowering refuses loops in every stage); storage buffer accesses
- * in a vertex program only (a fragment program's stores would need its
- * coverage); nothing of a workgroup (built-in ids, shared memory,
- * barriers).  Storage buffer accesses also run in the coordinate variant,
- * so every vertex is stored by the bin, and again by the render for the
- * vertices of drawn primitives, which Vulkan permits.
+ * integer operations, indirect uniform block reads and loops in every
+ * stage (a fragment program with a loop or indirect block read keeps its
+ * source-order words, as the scheduler does not model branches or general
+ * TMU sequences; the 4.2 lowering refuses them in every stage); storage
+ * buffer accesses in a vertex program only (a fragment program's stores
+ * would need its coverage); nothing of a workgroup (built-in ids, shared
+ * memory, barriers).  Storage buffer accesses also run in the coordinate
+ * variant, so every vertex is stored by the bin, and again by the render
+ * for the vertices of drawn primitives, which Vulkan permits.
  */
 static int
 graphics_shape(
@@ -907,6 +938,19 @@ storage_check(
 	if (instruction->op == DRV_GPU_IR_ATOMIC && (instruction->image_shape & DRV_GPU_IR_IMAGE_TEXEL) != 0)
 		return 0;
 
+	/* An indirect uniform block read names a checked uniform block and an aligned place inside its declared range. */
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT) {
+		if (instruction->location >= compiler->ir->uniform_count || (instruction->immediate & 3U) != 0)
+			return EINVAL;
+		uniform = &compiler->ir->uniforms[instruction->location];
+		if (uniform->kind != DRV_GPU_IR_UNIFORM_BLOCK ||
+		    uniform->size < 4U ||
+		    instruction->immediate < uniform->offset ||
+		    instruction->immediate - uniform->offset > uniform->size - 4U)
+			return EINVAL;
+		return 0;
+	}
+
 	/* Only the storage operations name a storage buffer. */
 	if (instruction->op != DRV_GPU_IR_LOAD_STORAGE &&
 	    instruction->op != DRV_GPU_IR_STORE_STORAGE &&
@@ -968,53 +1012,87 @@ image_check(
 }
 
 /*
- * Notes the runs of consecutive values a storage image access reads: the
- * texel's three coordinates from src[0]; a write's four components from
- * src[2] and its predicate src[3]; a read's predicate src[2].  An
- * atomic's first coordinate is src[0] itself (compute_shape).
+ * Lists every scalar value an instruction reads: its direct sources, a
+ * storage image access's consecutive coordinate/texel runs and predicate,
+ * a texture message's consecutive parameters, and a texture guard.
  */
 static int
-image_reads(
-	struct bcm2711_shader_compiler *compiler,
-	const struct drv_gpu_shader_ir_inst *instruction)
+collect_reads(
+	const struct drv_gpu_shader_ir_inst *instruction,
+	uint32_t sources,
+	uint32_t *reads,
+	uint32_t *count)
 {
+	uint32_t total;
 	uint32_t index;
 	uint32_t first;
-	int error;
 
-	/* The coordinates: all three of a read and a write, the two after the first of an atomic. */
-	first = 0;
-	if (instruction->op == DRV_GPU_IR_ATOMIC && (instruction->image_shape & DRV_GPU_IR_IMAGE_TEXEL) != 0)
-		first = 1;
-	else if (instruction->op != DRV_GPU_IR_IMAGE_READ && instruction->op != DRV_GPU_IR_IMAGE_WRITE)
-		return 0;
-	if ((instruction->op == DRV_GPU_IR_IMAGE_READ || instruction->op == DRV_GPU_IR_IMAGE_WRITE) && instruction->src[1] != 3U)
-		return EINVAL;
-	for (index = first; index < 3U; index++) {
-		error = note_read(compiler, instruction->src[0] + index);
-		if (error != 0)
-			return error;
+	/* Direct sources classified by instruction_shape or compute_shape. */
+	total = 0;
+	for (index = 0; index < sources; index++) {
+		reads[total] = instruction->src[index];
+		total++;
 	}
 
-	/* A write's texel, then either access's predicate. */
-	if (instruction->op == DRV_GPU_IR_IMAGE_WRITE) {
-		for (index = 0; index < 4U; index++) {
-			error = note_read(compiler, instruction->src[2] + index);
-			if (error != 0)
-				return error;
+	/* A storage image access reads consecutive coordinates, a write's texel and any predicate. */
+	if ((instruction->op == DRV_GPU_IR_ATOMIC && (instruction->image_shape & DRV_GPU_IR_IMAGE_TEXEL) != 0) ||
+	    instruction->op == DRV_GPU_IR_IMAGE_READ ||
+	    instruction->op == DRV_GPU_IR_IMAGE_WRITE) {
+		first = 0;
+		if (instruction->op == DRV_GPU_IR_ATOMIC)
+			first = 1;
+		else if (instruction->src[1] != 3U)
+			return EINVAL;
+		if (instruction->src[0] > UINT32_MAX - 2U)
+			return EINVAL;
+		for (index = first; index < 3U; index++) {
+			reads[total] = instruction->src[0] + index;
+			total++;
 		}
-		if (instruction->component == 1) {
-			error = note_read(compiler, instruction->src[3]);
-			if (error != 0)
-				return error;
+		if (instruction->op == DRV_GPU_IR_IMAGE_WRITE) {
+			if (instruction->src[2] > UINT32_MAX - 3U)
+				return EINVAL;
+			for (index = 0; index < 4U; index++) {
+				reads[total] = instruction->src[2] + index;
+				total++;
+			}
+			if (instruction->component == 1) {
+				reads[total] = instruction->src[3];
+				total++;
+			}
+		} else if (instruction->op == DRV_GPU_IR_IMAGE_READ && instruction->component == 1) {
+			reads[total] = instruction->src[2];
+			total++;
 		}
-	} else if (instruction->op == DRV_GPU_IR_IMAGE_READ && instruction->component == 1) {
-		error = note_read(compiler, instruction->src[2]);
-		if (error != 0)
-			return error;
 	}
 
-	/* Succeeded: every value the access reads is defined before it. */
+	/* A texture message's parameters are src[1] consecutive values from src[0]. */
+	if (instruction->op == DRV_GPU_IR_TEXTURE) {
+		if (instruction->src[1] == 0 || instruction->src[1] > DRV_GPU_IR_TEXTURE_MAX_PARAMS)
+			return EINVAL;
+		if (instruction->src[0] > UINT32_MAX - (instruction->src[1] - 1U))
+			return EINVAL;
+		for (index = 0; index < instruction->src[1]; index++) {
+			reads[total] = instruction->src[0] + index;
+			total++;
+		}
+	}
+
+	/* The frontend texture guard names an earlier Boolean even when unconditional sampling is safe. */
+	if (instruction->guard != 0) {
+		if (instruction->op != DRV_GPU_IR_SAMPLE &&
+		    instruction->op != DRV_GPU_IR_SAMPLE_BIAS &&
+		    instruction->op != DRV_GPU_IR_SAMPLE_LOD &&
+		    instruction->op != DRV_GPU_IR_TEXTURE)
+			return EINVAL;
+		reads[total] = instruction->guard - 1U;
+		total++;
+	}
+
+	/* Reports the complete read list to the caller. */
+	*count = total;
+
+	/* Succeeded: every scalar read of the instruction is listed. */
 	return 0;
 }
 
@@ -1100,11 +1178,24 @@ loop_liveness(
 		depth--;
 		begin = starts[depth];
 
-		/* A value defined before the loop and still read or redefined inside it lives at least to the loop's end. */
+		/*
+		 * A value defined before the loop, or a preloaded fragment varying
+		 * (which arrives before every loop regardless of where LOAD_INPUT
+		 * sits), that is still read or redefined inside it lives at least
+		 * to the loop's end.
+		 */
 		for (value = 0; value < ir->value_count; value++) {
 			scalar = &compiler->values[value];
-			if (scalar->definition == BCM2711_SHADER_ABSENT || scalar->definition >= begin)
+			if (scalar->definition == BCM2711_SHADER_ABSENT)
 				continue;
+			if (scalar->definition >= begin) {
+				if (ir->stage != DRV_GPU_STAGE_FRAGMENT)
+					continue;
+				if (ir->instructions[scalar->definition].op != DRV_GPU_IR_LOAD_INPUT)
+					continue;
+				if (ir->instructions[scalar->definition].location >= 16U)
+					continue;
+			}
 			if (scalar->last_read <= begin || scalar->last_read >= index)
 				continue;
 			scalar->last_read = index;
@@ -1117,4 +1208,64 @@ loop_liveness(
 
 	/* Succeeded: loop-carried values keep their registers through every iteration. */
 	return 0;
+}
+
+/*
+ * Records which LOAD_INPUT value owns the latest read of each fragment
+ * varying in a single pass over the instructions, breaking ties by the
+ * largest value number so only one alias releases the shared register.
+ */
+static void
+input_liveness(
+	struct bcm2711_shader_compiler *compiler)
+{
+	const struct drv_gpu_shader_ir *ir;
+	const struct drv_gpu_shader_ir_inst *instruction;
+	const struct bcm2711_shader_component *component;
+	uint32_t slot_of[64];
+	uint32_t last_reads[BCM2711_SHADER_INTERFACE_WORDS];
+	uint32_t index;
+	uint32_t slot;
+	uint32_t value;
+	uint32_t last;
+
+	/* Starts with every input unmarked so non-fragment stages keep inputs pinned. */
+	for (index = 0; index < BCM2711_SHADER_INTERFACE_WORDS; index++) {
+		compiler->input_last_value[index] = BCM2711_SHADER_ABSENT;
+		last_reads[index] = 0;
+	}
+	if (compiler->binary->stage != BCM2711_SHADER_FRAGMENT)
+		return;
+
+	/* Maps each declared (location, component) to its input slot in constant time. */
+	for (index = 0; index < 64U; index++)
+		slot_of[index] = BCM2711_SHADER_ABSENT;
+	for (index = 0; index < compiler->binary->input_count; index++) {
+		component = &compiler->binary->inputs[index];
+		slot_of[component->location * 4U + component->component] = index;
+	}
+
+	/* Picks the LOAD_INPUT value with the greatest last_read for each fragment varying. */
+	ir = compiler->ir;
+	for (index = 0; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		if (instruction->op != DRV_GPU_IR_LOAD_INPUT ||
+		    instruction->location >= 16U ||
+		    instruction->component >= 4U)
+			continue;
+		slot = slot_of[instruction->location * 4U + instruction->component];
+		if (slot == BCM2711_SHADER_ABSENT)
+			continue;
+		value = instruction->dst;
+		last = compiler->values[value].last_read;
+		if (compiler->input_last_value[slot] == BCM2711_SHADER_ABSENT ||
+		    last > last_reads[slot] ||
+		    (last == last_reads[slot] && value > compiler->input_last_value[slot])) {
+			compiler->input_last_value[slot] = value;
+			last_reads[slot] = last;
+		}
+	}
+
+	/* Succeeded: each fragment input knows the single value that releases its register. */
+	return;
 }

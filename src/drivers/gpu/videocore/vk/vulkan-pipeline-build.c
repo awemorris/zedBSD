@@ -537,6 +537,7 @@ fragment_key(
 	uint32_t location;
 	uint32_t index;
 	uint32_t component;
+	uint32_t features;
 	int error;
 
 	/* The preliminary varying pass obeys the same stage and finite constant graph as all native compilation entry points. */
@@ -549,7 +550,8 @@ fragment_key(
 	ir = NULL;
 	diagnostic.reason = NULL;
 	diagnostic.word_offset = 0;
-	error = drv_gpu_shader_parse_features(module->words, module->word_count, DRV_GPU_STAGE_FRAGMENT, BCM2711_SHADER_SPIRV_FEATURES, &ir, &diagnostic);
+	features = bcm2711_shader_spirv_features();
+	error = drv_gpu_shader_parse_features(module->words, module->word_count, DRV_GPU_STAGE_FRAGMENT, features, &ir, &diagnostic);
 	if (error != 0) {
 		kern_logf("v3d: fragment program not parsed (%d): %s at %u\n", error,
 			  diagnostic.reason != NULL ? diagnostic.reason : "no reason", diagnostic.word_offset);
@@ -628,6 +630,8 @@ program_interface(
 
 		/* Constants, implicit viewport/depth words and a dispatch's own words require no descriptor binding. */
 		if (uniform->kind != BCM2711_SHADER_BLOCK &&
+		    uniform->kind != BCM2711_SHADER_BLOCK_BASE &&
+		    uniform->kind != BCM2711_SHADER_BLOCK_LIMIT &&
 		    uniform->kind != BCM2711_SHADER_TEXTURE &&
 		    uniform->kind != BCM2711_SHADER_SAMPLER &&
 		    uniform->kind != BCM2711_SHADER_TEXTURE_SIZE &&
@@ -655,7 +659,9 @@ program_interface(
 		if ((binding->stages & stage) == 0)
 			return EINVAL;
 		type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-		if (uniform->kind == BCM2711_SHADER_BLOCK)
+		if (uniform->kind == BCM2711_SHADER_BLOCK ||
+		    uniform->kind == BCM2711_SHADER_BLOCK_BASE ||
+		    uniform->kind == BCM2711_SHADER_BLOCK_LIMIT)
 			type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 		else if (uniform->kind >= BCM2711_SHADER_IMAGE_BASE && uniform->kind <= BCM2711_SHADER_IMAGE_SIZE)
 			type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -667,7 +673,10 @@ program_interface(
 		error = bcm2711_vulkan_layout_type_matches(binding->type, type);
 		if (error != 0)
 			return error;
-		if (uniform->kind == BCM2711_SHADER_BLOCK && (uniform->offset & 3U) != 0)
+		if ((uniform->kind == BCM2711_SHADER_BLOCK ||
+		     uniform->kind == BCM2711_SHADER_BLOCK_BASE ||
+		     uniform->kind == BCM2711_SHADER_BLOCK_LIMIT) &&
+		    (uniform->offset & 3U) != 0)
 			return EINVAL;
 	}
 
