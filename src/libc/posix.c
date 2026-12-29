@@ -4046,7 +4046,8 @@ vfork(
  * both the child and the parent, including on failed fork):
  *   1. __pthread_fork_prepare(): atfork_lock -> user prepare handlers ->
  *      rtld -> system_lock -> [account_lock -> utmp_lock -> log_lock ->
- *      environment_lock -> heap_lock if threads exist]
+ *      environment_lock -> heap_lock if threads exist; setenv/putenv
+ *      allocate outside environment_lock]
  *   2. __stdlib_fork_prepare(): [handler_lock -> random_lock if threads exist]
  *   3. Leaf libc locks (only when __libc_threads_created() != 0):
  *      timezone_lock -> random state_lock -> random48 global_lock ->
