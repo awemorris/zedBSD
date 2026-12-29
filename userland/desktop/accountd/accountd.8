@@ -12,7 +12,7 @@ The daemon stays in the foreground and writes to the system log.
 .PP
 It serves \fBroot\fR and users with a uid of 1000 or more, each only the user's own accounts and secrets: at most 16 connections of one user and 64 in all.
 .PP
-It keeps the named secrets, lists the accounts, signs in to an account, gives and renews its access token or gives the password of an Apple account, changes the uses of an account and removes one. Microsoft and Google accounts need a client identifier in \fB/etc/keiland/account\-providers.conf\fR; Apple accounts need none.
+This version keeps the named secrets, lists the accounts, changes the uses of an account and removes one. It signs in to an Apple account and gives its password. It gives and renews the access token of a Microsoft or Google account, which needs the client identifier in \fB/etc/keiland/account\-providers.conf\fR, but it does not yet sign in to one.
 .SH OPTIONS
 .TP
 \fB\-d\fR

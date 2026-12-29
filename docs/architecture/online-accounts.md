@@ -8,10 +8,10 @@ State of the tree: the public headers, the protocol module
 (`userland/desktop/accountd/protocol.c`) and the library's calls exist; the
 library's calls still answer `ENOTSUP` (`kl_online_accounts_take` answers 0:
 there is never an answer). The daemon keeps the named secrets, lists the
-accounts, signs in, gives and renews tokens, gives Apple passwords, changes an
-account's uses and removes an account. Microsoft and Google are offered only
-when `/etc/keiland/account-providers.conf` has their client identifiers; the
-installed file has none.
+accounts, changes an account's uses, removes an account, signs in to Apple and
+gives its password, and gives and renews the tokens of Microsoft and Google
+accounts. It does not yet sign in to Microsoft or Google, so Apple is the only
+service it offers to add.
 
 ## Scope
 
