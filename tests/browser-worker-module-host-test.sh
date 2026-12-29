@@ -35,6 +35,7 @@ P = {
     '/bare.js': (200, J, 'import "bare";postMessage("ran")'),
     '/depsyn.js': (200, J, 'import "./syn.js";postMessage("ran")'),
     '/depthrow.js': (200, J, 'import "./throw.js";postMessage("ran")'),
+    '/alive.js': (200, J, 'onmessage=e=>postMessage(["got",e.data]);\n  throw new TypeError("still");'),
     '/noexp.js': (200, J, 'import {zz} from "./dep.js";postMessage("ran")'),
     '/tla.js': (200, J, 'postMessage("a");onmessage=e=>postMessage(["got",e.data]);await new Promise(r=>setTimeout(r,200));postMessage("b");'),
     '/imps.js': (200, J, 'try{importScripts("dep.js")}catch(e){postMessage([e.name,e.message])}'),
@@ -136,7 +137,7 @@ function run(n, u, o, then) {
 }
 function b(t, type) { return URL.createObjectURL(new Blob([t], type === undefined ? {} : { type: type })); }
 (async function () {
-	for (var f of ['ok', 'text', 'none', '404', 'redir', 'xredir', 'syn', 'throw', 'miss', 'bare', 'depsyn', 'depthrow', 'noexp', 'tla', 'imps', 'dyn', 'dynbad', 'self', 'hdr'])
+	for (var f of ['ok', 'text', 'none', '404', 'redir', 'xredir', 'syn', 'throw', 'miss', 'bare', 'depsyn', 'depthrow', 'alive', 'noexp', 'tla', 'imps', 'dyn', 'dynbad', 'self', 'hdr'])
 		await run(f, f + '.js');
 	await run('classic', 'classic.js', { type: 'classic' });
 	for (var c of ['omit', 'same-origin', 'include']) {
@@ -238,8 +239,12 @@ expect page throw "msg \"before\"
 $thrown"
 expect page depthrow "msg \"before\"
 $thrown"
+# The worker whose script threw is still there and answers.
+expect page alive "error ErrorEvent true Uncaught TypeError: still $A/alive.js 2 3
+msg [\"got\",\"hello\"]"
 expect page WIN "Uncaught TypeError: boom $A/throw.js 2 3 null
-Uncaught TypeError: boom $A/throw.js 2 3 null"
+Uncaught TypeError: boom $A/throw.js 2 3 null
+Uncaught TypeError: still $A/alive.js 2 3 null"
 
 expect page tla 'msg "a"
 msg ["got","hello"]
