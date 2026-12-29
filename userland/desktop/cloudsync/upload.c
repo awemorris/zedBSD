@@ -49,11 +49,13 @@ cl_upload_identity(
 	size_t used;
 	size_t index;
 	int written;
+	int failed;
 
 	*identity = NULL;
 
 	/* Identifies the local bytes by the file that holds them. */
-	if (fstat(send->source, &status) != 0)
+	failed = fstat(send->source, &status);
+	if (failed != 0)
 		return errno;
 	written = snprintf(file, sizeof(file), "%llu %llu %llu %lld %ld %llu %lld ",
 			   (unsigned long long)status.st_dev,
@@ -140,7 +142,8 @@ cl_upload_load(
 	made_for = ol_json_text(root, "for");
 	matches = url != NULL && made_for != NULL && strcmp(made_for, identity) == 0;
 	until = 0;
-	if (ol_json_integer(root, "until", &until) != 0)
+	error = ol_json_integer(root, "until", &until);
+	if (error != 0)
 		until = 0;
 	now = (int64_t)time(NULL);
 	if (matches == 0 || (until > 0 && until <= now)) {
@@ -200,9 +203,11 @@ cl_upload_save(
 		return error;
 	error = send->save(send->context, text);
 	free(text);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: the engine's store says. */
-	return error;
+	/* Succeeded: the session will be found again. */
+	return 0;
 }
 
 /*

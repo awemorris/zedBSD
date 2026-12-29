@@ -75,6 +75,7 @@ static int onedrive_reply_item(struct cl_onedrive *od, const struct ol_outcome *
 static int onedrive_next_range(const struct ol_outcome *outcome, uint64_t size, uint64_t *next, int64_t *until);
 static void onedrive_make_folder(struct cl_onedrive *od, struct cl_line *line, const struct cl_edit *edit, char id[1025], struct cl_item *item, struct ol_outcome *outcome);
 static void onedrive_send_file(struct onedrive_upload *upload, char *new_id, struct cl_item *item, struct ol_outcome *outcome);
+static void onedrive_run_sessions(struct onedrive_upload *upload, char *new_id, struct cl_item *item, struct ol_outcome *outcome);
 static void onedrive_send_empty(struct onedrive_upload *upload, char *new_id, struct cl_item *item, struct ol_outcome *outcome);
 static void onedrive_open_session(struct onedrive_upload *upload, struct ol_outcome *outcome);
 static int onedrive_position(struct onedrive_upload *upload, uint64_t *next, struct ol_outcome *outcome);
@@ -188,6 +189,7 @@ cl_onedrive_change(
 	struct mj_value *reference;
 	char url[OL_HTTP_URL_MAX + 1U];
 	char found_id[1025];
+	struct cl_item current;
 	const char *refused;
 	char *body;
 	size_t length;
@@ -275,8 +277,6 @@ cl_onedrive_change(
 
 	/* A move says 404 both for a missing item and for a missing new parent. */
 	if (outcome->kind == OL_MISSING && move != 0) {
-		struct cl_item current;
-
 		memset(&current, 0, sizeof(current));
 		ol_outcome_clear(outcome);
 		self->item(remote, line, id, &current, outcome);
@@ -425,9 +425,11 @@ onedrive_item_url(
 	if (written < 0 || (size_t)written >= sizeof(suffix))
 		return EMSGSIZE;
 	error = cl_onedrive_format_url(od, suffix, url, room);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: as the formatter says. */
-	return error;
+	/* Succeeded: url names the item. */
+	return 0;
 }
 
 /* Formats the URL of the child called name under parent, followed by tail. */
@@ -456,9 +458,11 @@ onedrive_child_url(
 	if (written < 0 || (size_t)written >= sizeof(suffix))
 		return EMSGSIZE;
 	error = cl_onedrive_format_url(od, suffix, url, room);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: as the formatter says. */
-	return error;
+	/* Succeeded: url names the child. */
+	return 0;
 }
 
 /* Adds an empty object member and hands it back. */
@@ -469,11 +473,13 @@ onedrive_add_object(
 	struct mj_value **child)
 {
 	struct mj_value *value;
+	int error;
 
 	value = mj_new(MJ_OBJECT);
 	if (value == NULL)
 		return ENOMEM;
-	if (mj_attach(object, key, value) != 0) {
+	error = mj_attach(object, key, value);
+	if (error != 0) {
 		mj_free(value);
 		return ENOMEM;
 	}
@@ -491,13 +497,15 @@ onedrive_add_time(
 {
 	struct mj_value *info;
 	struct tm broken;
+	struct tm *converted;
 	time_t seconds;
 	char text[32];
 	size_t length;
 	int error;
 
 	seconds = (time_t)modified;
-	if (gmtime_r(&seconds, &broken) == NULL)
+	converted = gmtime_r(&seconds, &broken);
+	if (converted == NULL)
 		return EOVERFLOW;
 	length = strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &broken);
 	if (length == 0U)
@@ -506,9 +514,11 @@ onedrive_add_time(
 	if (error != 0)
 		return error;
 	error = ol_json_set_text(info, "lastModifiedDateTime", text);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: as the setter says. */
-	return error;
+	/* Succeeded: object carries the file's time. */
+	return 0;
 }
 
 /* Parses a reply body that is one live driveItem. */
@@ -583,8 +593,11 @@ onedrive_next_range(
 
 	/* Keeps the newer expiry when the service gives one. */
 	text = ol_json_text(root, "expirationDateTime");
-	if (text != NULL && ol_json_time(text, &seconds, &nanoseconds) == 0)
-		*until = seconds;
+	if (text != NULL) {
+		error = ol_json_time(text, &seconds, &nanoseconds);
+		if (error == 0)
+			*until = seconds;
+	}
 	mj_free(root);
 	*next = offset;
 
@@ -673,10 +686,6 @@ onedrive_send_file(
 	struct ol_outcome *outcome)
 {
 	const char *parts[3];
-	uint64_t next;
-	unsigned sessions;
-	int position;
-	int step;
 	int error;
 
 	/* An empty file cannot go through a session. */
@@ -695,23 +704,54 @@ onedrive_send_file(
 		return;
 	}
 
+	onedrive_run_sessions(upload, new_id, item, outcome);
+
+	/* The session URL never leaves in a message or a reply body. */
+	cl_upload_hide(upload->state.url, outcome);
+	ol_reply_clear(&outcome->reply);
+	cl_upload_clear(&upload->state);
+	free(upload->identity);
+	upload->identity = NULL;
+}
+
+/* Continues the saved session and opens new ones until the outcome is settled. */
+static void
+onedrive_run_sessions(
+	struct onedrive_upload *upload,
+	char *new_id,
+	struct cl_item *item,
+	struct ol_outcome *outcome)
+{
+	uint64_t next;
+	unsigned sessions;
+	int position;
+	int stalled;
+	int usable;
+	int step;
+	int error;
+
 	/* Asks an earlier session how far it got. */
 	next = 0U;
 	error = cl_upload_load(upload->send, upload->identity, &upload->state);
-	if (error == 0 && cl_onedrive_valid_https_url(upload->state.url, OL_HTTP_URL_MAX) == 0)
-		cl_upload_clear(&upload->state);
+	if (error == 0) {
+		usable = cl_onedrive_valid_https_url(upload->state.url, OL_HTTP_URL_MAX);
+		if (usable == 0)
+			cl_upload_clear(&upload->state);
+	}
 	if (upload->state.url != NULL) {
 		position = onedrive_position(upload, &next, outcome);
 		if (position == ONEDRIVE_NOT_TOLD)
-			goto end;
+			return;
 		if (position == ONEDRIVE_GONE) {
 			cl_upload_forget(upload->send);
 			cl_upload_clear(&upload->state);
 			next = 0U;
-		} else if (upload->send->progress != NULL &&
-			   upload->send->progress(upload->send->context, next) != 0) {
-			onedrive_settle(outcome, OL_FAILED, "");
-			goto end;
+		} else if (upload->send->progress != NULL) {
+			stalled = upload->send->progress(upload->send->context, next);
+			if (stalled != 0) {
+				onedrive_settle(outcome, OL_FAILED, "");
+				return;
+			}
 		}
 		upload->saved_at = next;
 	}
@@ -721,29 +761,21 @@ onedrive_send_file(
 		if (upload->state.url == NULL) {
 			if (sessions >= ONEDRIVE_SESSIONS_MAX) {
 				onedrive_settle(outcome, OL_UNKNOWN, "");
-				break;
+				return;
 			}
 			sessions++;
 			onedrive_open_session(upload, outcome);
 			if (outcome->kind != OL_DONE)
-				break;
+				return;
 			next = 0U;
 		}
 		step = onedrive_send_fragments(upload, next, new_id, item, outcome);
 		if (step == ONEDRIVE_SETTLED)
-			break;
+			return;
 		cl_upload_forget(upload->send);
 		cl_upload_clear(&upload->state);
 		next = 0U;
 	}
-
-end:
-	/* The session URL never leaves in a message or a reply body. */
-	cl_upload_hide(upload->state.url, outcome);
-	ol_reply_clear(&outcome->reply);
-	cl_upload_clear(&upload->state);
-	free(upload->identity);
-	upload->identity = NULL;
 }
 
 /* Sends a file of no bytes with a single request. */
@@ -834,6 +866,7 @@ onedrive_open_session(
 	int nanoseconds;
 	unsigned attempt;
 	int with_time;
+	int usable;
 	int error;
 
 	headers[0].name = "Content-Type";
@@ -907,14 +940,21 @@ onedrive_open_session(
 		return;
 
 	/* Takes the session URL, which must be HTTPS, and its expiry. */
+	if (outcome->reply.body == NULL) {
+		onedrive_settle(outcome, OL_BROKEN, "");
+		return;
+	}
 	root = NULL;
-	if (outcome->reply.body == NULL ||
-	    ol_json_parse(outcome->reply.body, outcome->reply.length, &root) != 0) {
+	error = ol_json_parse(outcome->reply.body, outcome->reply.length, &root);
+	if (error != 0) {
 		onedrive_settle(outcome, OL_BROKEN, "");
 		return;
 	}
 	text = ol_json_text(root, "uploadUrl");
-	if (text == NULL || cl_onedrive_valid_https_url(text, OL_HTTP_URL_MAX) == 0) {
+	usable = 0;
+	if (text != NULL)
+		usable = cl_onedrive_valid_https_url(text, OL_HTTP_URL_MAX);
+	if (usable == 0) {
 		mj_free(root);
 		onedrive_settle(outcome, OL_BROKEN, "");
 		return;
@@ -922,8 +962,11 @@ onedrive_open_session(
 	upload->state.url = strdup(text);
 	upload->state.until = 0;
 	text = ol_json_text(root, "expirationDateTime");
-	if (text != NULL && ol_json_time(text, &seconds, &nanoseconds) == 0)
-		upload->state.until = seconds;
+	if (text != NULL) {
+		error = ol_json_time(text, &seconds, &nanoseconds);
+		if (error == 0)
+			upload->state.until = seconds;
+	}
 	mj_free(root);
 	ol_reply_clear(&outcome->reply);
 	if (upload->state.url == NULL) {
@@ -1012,13 +1055,17 @@ onedrive_send_fragments(
 	unsigned stalls;
 	int last;
 	int position;
+	int stalled;
+	int finished;
 	int error;
 
+	/* Each pass sends one fragment and follows what the service answers. */
 	send = upload->send;
 	for (stalls = 0U;;) {
 		/* A session that has every byte but gave no item is looked up. */
 		if (next >= send->size) {
-			if (onedrive_find_finished(upload, new_id, item, outcome) != 0)
+			finished = onedrive_find_finished(upload, new_id, item, outcome);
+			if (finished != 0)
 				return ONEDRIVE_SETTLED;
 			return ONEDRIVE_SESSION_GONE;
 		}
@@ -1087,9 +1134,12 @@ onedrive_send_fragments(
 				stalls = 0U;
 			}
 			next = told;
-			if (send->progress != NULL && send->progress(send->context, next) != 0) {
-				onedrive_settle(outcome, OL_FAILED, "");
-				return ONEDRIVE_SETTLED;
+			if (send->progress != NULL) {
+				stalled = send->progress(send->context, next);
+				if (stalled != 0) {
+					onedrive_settle(outcome, OL_FAILED, "");
+					return ONEDRIVE_SETTLED;
+				}
 			}
 
 			/* A state that cannot be saved again still names the session. */
@@ -1108,7 +1158,10 @@ onedrive_send_fragments(
 
 		/* A session that is gone may have finished first. */
 		if (outcome->kind == OL_MISSING || outcome->kind == OL_MARK_GONE) {
-			if (last != 0 && onedrive_find_finished(upload, new_id, item, outcome) != 0)
+			finished = 0;
+			if (last != 0)
+				finished = onedrive_find_finished(upload, new_id, item, outcome);
+			if (finished != 0)
 				return ONEDRIVE_SETTLED;
 			return ONEDRIVE_SESSION_GONE;
 		}
@@ -1127,15 +1180,21 @@ onedrive_send_fragments(
 			if (position == ONEDRIVE_AT) {
 				ol_outcome_clear(&asked);
 				next = told;
-				if (send->progress != NULL && send->progress(send->context, next) != 0) {
-					onedrive_settle(outcome, OL_FAILED, "");
-					return ONEDRIVE_SETTLED;
+				if (send->progress != NULL) {
+					stalled = send->progress(send->context, next);
+					if (stalled != 0) {
+						onedrive_settle(outcome, OL_FAILED, "");
+						return ONEDRIVE_SETTLED;
+					}
 				}
 				continue;
 			}
 			if (position == ONEDRIVE_GONE) {
 				ol_outcome_clear(&asked);
-				if (last != 0 && onedrive_find_finished(upload, new_id, item, outcome) != 0)
+				finished = 0;
+				if (last != 0)
+					finished = onedrive_find_finished(upload, new_id, item, outcome);
+				if (finished != 0)
 					return ONEDRIVE_SETTLED;
 				return ONEDRIVE_SESSION_GONE;
 			}
@@ -1235,10 +1294,12 @@ onedrive_finished(
 	char id[1025];
 	int have_told;
 	int moved;
+	int error;
 
 	self = cl_onedrive_remote();
 	memset(&told, 0, sizeof(told));
-	have_told = onedrive_reply_item(upload->od, outcome, told_id, &told) == 0;
+	error = onedrive_reply_item(upload->od, outcome, told_id, &told);
+	have_told = error == 0;
 	if (upload->id != NULL) {
 		(void)snprintf(id, sizeof(id), "%s", upload->id);
 	} else if (have_told != 0) {
