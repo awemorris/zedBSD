@@ -1678,12 +1678,14 @@ expr_bind_array(
 			continue;
 		}
 
-		/* The next value, which a hole skips. */
-		js_emit2(fc, VM_OP_ITER_NEXT, part, iterator);
-		if (element->kind == JS_NODE_HOLE)
+		/* A hole moves on without reading the value. */
+		if (element->kind == JS_NODE_HOLE) {
+			js_emit1(fc, VM_OP_ITER_SKIP, iterator);
 			continue;
+		}
 
-		/* The element's target takes it. */
+		/* The element's target takes the next value. */
+		js_emit2(fc, VM_OP_ITER_NEXT, part, iterator);
 		js_bind_pattern(fc, element, part, mode);
 	}
 

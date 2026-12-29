@@ -2631,6 +2631,7 @@ interpreter_step_js(
 	case VM_OP_ITER_START:
 	case VM_OP_ITER_NEXT:
 	case VM_OP_ITER_REST:
+	case VM_OP_ITER_SKIP:
 	case VM_OP_ITER_CLOSE:
 	case VM_OP_ARRAY_SPREAD:
 	case VM_OP_COPY_DATA:
@@ -4426,6 +4427,9 @@ interpreter_spread_body(
 	case VM_OP_ITER_REST:
 		status = vm_iter_rest(realm, registers[words[2]], &run->slots[0]);
 		break;
+	case VM_OP_ITER_SKIP:
+		status = vm_iter_skip(realm, registers[words[1]]);
+		return status;
 	case VM_OP_ITER_CLOSE:
 		status = vm_iter_close(realm, registers[words[1]], (int)words[2]);
 		return status;
@@ -5859,6 +5863,7 @@ INTERPRETER_OP2(iter_rest, VM_OP_ITER_REST, spread)
 INTERPRETER_OP2(array_spread, VM_OP_ARRAY_SPREAD, spread)
 INTERPRETER_OP2(copy_data, VM_OP_COPY_DATA, spread)
 INTERPRETER_OP2(iter_close, VM_OP_ITER_CLOSE, spread)
+INTERPRETER_OP1(iter_skip, VM_OP_ITER_SKIP, spread)
 INTERPRETER_OP2(delegate_start, VM_OP_DELEGATE_START, spread)
 INTERPRETER_OP2(async_delegate_start, VM_OP_ASYNC_DELEGATE_START, spread)
 INTERPRETER_OP3(object_rest, VM_OP_OBJECT_REST, spread)
@@ -6244,6 +6249,7 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_ARRAY_SPREAD] = { 2U, { .f2 = interpreter_op_array_spread } },
 	[VM_OP_COPY_DATA] = { 2U, { .f2 = interpreter_op_copy_data } },
 	[VM_OP_ITER_CLOSE] = { 2U, { .f2 = interpreter_op_iter_close } },
+	[VM_OP_ITER_SKIP] = { 1U, { .f1 = interpreter_op_iter_skip } },
 	[VM_OP_DELEGATE_START] = { 2U, { .f2 = interpreter_op_delegate_start } },
 	[VM_OP_ASYNC_DELEGATE_START] = { 2U, { .f2 = interpreter_op_async_delegate_start } },
 	[VM_OP_OBJECT_REST] = { 3U, { .f3 = interpreter_op_object_rest } },
