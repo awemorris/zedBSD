@@ -11,4 +11,5 @@ MAILSYNC_SHARED_SOURCES := \
 # Only mailsync compiles these.
 MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/graph-json.c \
-	userland/desktop/mailsync/graph.c
+	userland/desktop/mailsync/graph.c \
+	userland/desktop/mailsync/graph-read.c

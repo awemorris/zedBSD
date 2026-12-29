@@ -18,6 +18,9 @@
 
 #include <stddef.h>
 
+/* The fields of a message that are asked for. */
+#define MG_SELECT	"$select=id,subject,from,sender,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,hasAttachments,internetMessageId,bodyPreview,parentFolderId"
+
 /* What the adapter keeps for one account. */
 struct mg_state {
 	char *base;	/* the service's address, without a slash at the end */
@@ -28,5 +31,8 @@ int mg_url(const struct mail_line *line, char *url, size_t room, const char *for
 
 /* One GET.  *root is the caller's JSON object on OL_DONE, else NULL; the reply's body is released here. */
 void mg_get(struct mail_line *line, const char *url, unsigned flags, struct mj_value **root, struct ol_outcome *outcome);
+
+/* struct mail_remote's page: one page of a folder's messages (graph-read.c). */
+void mg_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
 
 #endif
