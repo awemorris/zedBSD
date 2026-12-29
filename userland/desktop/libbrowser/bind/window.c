@@ -1014,6 +1014,7 @@ window_stop_loading(
 	int active;
 	int aborted;
 	int host_aborted;
+	int dropped;
 	int status;
 
 	/* A detached window, or one past the frame nesting limit, has nothing to stop. */
@@ -1044,9 +1045,17 @@ window_stop_loading(
 		window->parser_aborted = 1;
 	}
 
+	/* The scripts of the document still on their way are given up, and a parsed document loses a load that has not come. */
+	dropped = 0;
+	if (window->host.stop_loads != NULL) {
+		status = window->host.stop_loads(window->host.context, window, &dropped);
+		if (status != 0)
+			return status;
+	}
+
 	/* Updates readiness before descending so listeners see this document complete first. */
 	status = 0;
-	if (aborted) {
+	if (aborted || dropped) {
 		bind_window_set_load_ended(window);
 		status = bind_window_update_ready_state(window, "complete");
 		if (status != 0 || window->detached)

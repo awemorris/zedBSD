@@ -1080,6 +1080,11 @@ struct bind_host {
 	int (*document_stream_end)(void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
 	int (*stop_parser)(void *context, struct bind_window *window);
+	/*
+	 * Gives up the fetches of the scripts of the window's document, each of which then hears error in a task of its own;
+	 * *dropped is set when the document is parsed and its load has not come, which now never does.  0 or ENOMEM; NULL: none.
+	 */
+	int (*stop_loads)(void *context, struct bind_window *window, int *dropped);
 	/* Queues a javascript: URL task on an iframe whose src attribute was set without srcdoc (old_value is the prior src, or NULL); NULL: none. */
 	int (*frame_script)(void *context, struct dom_element *element, struct vm_string *old_value);
 	/* Replaces an iframe window's document with the HTML string a javascript: URL returned; NULL: none. */

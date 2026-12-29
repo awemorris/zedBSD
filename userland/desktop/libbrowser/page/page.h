@@ -1391,6 +1391,8 @@ struct page {
 	int frames_held;
 	/* The window's load event waits for the frames the document embeds (those of other agents too: how many have not loaded). */
 	int load_pending;
+	/* window.stop() after the parse took the window's load away: it never fires (a script-written document brings its own). */
+	int load_stopped;
 	unsigned remote_loads;
 	/* The document came with Cache-Control: no-store (the view keeps no copy of it for Back and Forward). */
 	int no_store;

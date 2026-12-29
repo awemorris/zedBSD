@@ -479,6 +479,8 @@ static int script_ordered_waits(struct page *page, size_t index, const struct do
 static void script_ring(struct page *page, void *runner);
 static void script_complete(struct page_script *entry);
 static int script_stop_parser(void *context, struct bind_window *window);
+static int script_stop_loads(void *context, struct bind_window *window, int *dropped);
+static void script_cancel_fetch(struct page_script *entry);
 static void script_arrived(void *context, struct net_request *request);
 static void script_release(struct page_script *entry);
 static int script_take_ahead(struct page_script *entry, struct page_prefetched *ahead);
@@ -2106,6 +2108,7 @@ page_start_scripts(
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
+	host.stop_loads = script_stop_loads;
 	host.frame_script = page_frame_script;
 	host.frame_made = page_frame_made;
 	host.media = page_media_host;
@@ -5566,6 +5569,9 @@ script_document_stream_start(
 	/* Opened while the window's load is being dispatched, the end of its input fires no load of its own. */
 	page->stream_in_load = !page->window->load_ended && strcmp(page->window->ready_state, "complete") == 0;
 
+	/* A stop of the parse before the open does not take the load of the written document. */
+	page->load_stopped = 0;
+
 	/* The deferred scripts and modules of the replaced parse that have not run never do; the page's own end not at its events yet stops. */
 	error = page_stream_drop(page, window);
 	if (error != 0)
@@ -7448,8 +7454,8 @@ script_finish(
 			}
 		}
 		wb_buffer_release(&url);
-	} else if (entry->module == 0) {
-		/* The console says which script could not load, and why. */
+	} else if (entry->module == 0 && entry->fail_error != ECANCELED) {
+		/* The console says which script could not load, and why (not one a stop cancelled). */
 		wb_buffer_init(&url);
 		if (wb_buffer_printf(&url, "Failed to load the script %s: %s", entry->location, wb_os_error_text(entry->fail_error != 0 ? entry->fail_error : EINVAL)) == 0)
 			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&url));
@@ -7821,6 +7827,85 @@ script_stop_parser(
 	return stopped;
 }
 
+/*
+ * Gives up the fetches of the scripts of the window's document for its stop,
+ * each of which then hears error in a task of its own.  A module a script
+ * added that waits for its task fetches nothing yet, but its fetch is what
+ * the stop takes.  The page's own parsed document whose load has not come
+ * loses it, and *dropped says so.  A frame's load goes on as it would.
+ */
+static int
+script_stop_loads(
+	void *context,
+	struct bind_window *window,
+	int *dropped)
+{
+	struct page_script *entry;
+	struct page *page;
+	size_t index;
+	int fetching;
+	int interactive;
+
+	/* Each script of the document still on its way. */
+	page = context;
+	*dropped = 0;
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+		if (entry->done || entry->document != window->document)
+			continue;
+
+		/* One the parse waits for, or runs at its end, is dropped with the parse. */
+		if (entry->blocks_parser || entry->deferred)
+			continue;
+
+		/* One that came runs as it would have. */
+		fetching = entry->request != NULL || entry->waiting_on != NULL;
+		if (entry->module == SCRIPT_MODULE_EXTERNAL && entry->queued)
+			fetching = 1;
+		if (!fetching)
+			continue;
+		script_cancel_fetch(entry);
+	}
+
+	/* The page's own load, when its document is parsed and it has not come: it is not to fire. */
+	if (window != page->window || window->load_ended)
+		return 0;
+	interactive = strcmp(window->ready_state, "interactive");
+	if (interactive != 0)
+		return 0;
+	page->load_stopped = 1;
+	page->load_pending = 0;
+	*dropped = 1;
+
+	/* The document is shown all the same: its leaving is heard from here on. */
+	page->showing = 1;
+	return 0;
+}
+
+/* Cancels the fetch a script waits for and queues it to hear error in a task of its own. */
+static void
+script_cancel_fetch(
+	struct page_script *entry)
+{
+	/* The request, or the preload it waited for (left for a later script of its URL). */
+	net_request_cancel(entry->request);
+	entry->request = NULL;
+	if (entry->waiting_on != NULL) {
+		entry->waiting_on->waiter = NULL;
+		entry->waiting_on->used = 0;
+		entry->waiting_on = NULL;
+	}
+
+	/* It failed as a cancelled fetch, and waits for its task. */
+	entry->failed = 1;
+	entry->fail_error = ECANCELED;
+	entry->ready = 0;
+	if (!entry->queued) {
+		entry->queued = 1;
+		entry->page->scripts_queued++;
+	}
+}
+
 /* Releases one dynamic script entry. */
 static void
 script_release(
@@ -7877,9 +7962,12 @@ page_fire_load(
 	/* The document is interactive (an HTML one since its parse ended), and its DOMContentLoaded bubbles to the window. */
 	page->end_events = 1;
 	ends = page->stream_ends;
-	error = bind_window_update_ready_state(page->window, "interactive");
-	if (error != 0)
-		return error;
+	if (!page->load_stopped) {
+		/* A stop left the document complete, which it stays. */
+		error = bind_window_update_ready_state(page->window, "interactive");
+		if (error != 0)
+			return error;
+	}
 	error = bind_fire_dom_content_loaded(page->window);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
@@ -7915,6 +8003,10 @@ page_fire_load(
 
 	/* The text the document shows asks for its web fonts before the load is decided. */
 	script_layout_fonts(page);
+
+	/* window.stop() after the parse took the window's load away. */
+	if (page->load_stopped)
+		return 0;
 
 	/* A resource still on its way holds the window's load back. */
 	if (page_load_waiting(page)) {
