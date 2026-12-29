@@ -1147,6 +1147,8 @@ struct layout_clip_shape {
 	float width;
 	float height;
 	float radius[4][2];
+	/* Set for a url() whose clipPath is more than this rectangle and its corners, which is then drawn by layout_clip_cover. */
+	int around;
 };
 
 /* A rectangle drawn over the picture of a replaced element, in the picture's pixels, and its colour (0xAARRGGBB). */
@@ -1180,6 +1182,15 @@ typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element 
 
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+
+/*
+ * Draws what of an area of a box the <clipPath> a clip-path url() of an element names shows: pixels (pixel_width by
+ * pixel_height, over area: x, y, width, height from the box's border box's top left, in layout pixels) white with
+ * the coverage in the alpha.  width and height are the border box's.  Returns 0, or an errno for one that cannot be
+ * drawn.
+ */
+typedef int (*layout_clip_cover)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
 
 /*
  * Makes the program of the <filter> a filter url() of an element names, for a box: its filter region's units are of
@@ -1299,6 +1310,7 @@ struct layout_tree {
 	layout_frame_remote frame_remote;
 	/* Gives the shape a clip-path url() names, for the painting. */
 	layout_clip_lookup clip_lookup;
+	layout_clip_cover clip_cover;
 	/* Makes the program of a filter url(), for the painting. */
 	layout_filter_lookup filter_lookup;
 	/* Gives what is drawn over the picture of a replaced element (a video's controls), for the painting. */
@@ -2099,6 +2111,9 @@ int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, l
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
+/* The outline a box's clip-path clips to when it is polygon(), path() or shape() (found 0 for any other). */
+struct vec_lines;
+int layout_clip_path_outline(const struct layout_box *box, struct vec_lines *lines, int *evenodd, int *found);
 /*
  * The path a shape() makes in a reference box (its top left and size in pixels), built into an initialized path; 0, or the
  * error the path met.

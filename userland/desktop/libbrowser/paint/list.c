@@ -53,6 +53,7 @@
 #include "base/stats.h"
 #include "canvas/canvas-log.h"
 #include "svg/svg-filter-program.h"
+#include "vector/vec-raster.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/portable.h"
@@ -111,6 +112,10 @@
 
 /* The pixels of the bitmap a gradient's tile is drawn in when it has more than a bitmap may (IMG_PIXELS_MAX), stretched over the tile. */
 #define LIST_LARGE_GRADIENT_PIXELS	(2.0f * 1024.0f * 1024.0f)
+
+/* The most pixels a clip-path's coverage is drawn in (stretched over a larger shape), and the longest side of a shape drawn at all. */
+#define LIST_CLIP_PIXELS		(4.0f * 1024.0f * 1024.0f)
+#define LIST_CLIP_SIDE			65536
 
 /* A gradient's tile of this many pixels or more is painted from a color ramp; a smaller one is drawn whole. */
 #define LIST_RAMP_GRADIENT_PIXELS	(128 * 128)
@@ -519,7 +524,10 @@ static int list_box_isolates(const struct list_walk *walk, const struct layout_b
 static int list_box_blends(const struct layout_box *box);
 static int list_box_holds_blend(const struct layout_box *box);
 static void list_isolators_collect(struct list_walk *walk, const struct layout_box *root);
-static int list_mask_grouped(const struct layout_box *box);
+static int list_mask_grouped(const struct list_walk *walk, const struct layout_box *box);
+static int list_clip_shaped(const struct list_walk *walk, const struct layout_box *box);
+static void list_mask_clip(struct list_walk *walk, const struct layout_box *box, size_t at);
+static void list_mask_clip_draw(struct list_walk *walk, const struct layout_box *box, const struct layout_clip_shape *shape, const struct vec_lines *lines, int evenodd, size_t at);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
 static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
 static void list_mask_element(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *base);
@@ -533,7 +541,7 @@ static void list_mask_picture(struct list_walk *walk, const struct list_area *ar
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
 static int list_mask_solid(const struct layout_box *box);
 static const struct layout_box *list_group_open(const struct list_walk *walk);
-static int list_paints_whole(const struct layout_box *box);
+static int list_paints_whole(const struct list_walk *walk, const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
@@ -2638,7 +2646,7 @@ list_group_begin(
 	list_filter_items(walk, box, filters, count, PAINT_GROUP);
 	if (walk->error != 0 || walk->list->items.count == at)
 		return;
-	if (list_mask_grouped(box)) {
+	if (list_mask_grouped(walk, box)) {
 		/* The mask is scaled as what it covers is, which is painted after it and scaled at its end. */
 		list_group_mask(walk, box, at);
 		list_scale(walk, at + 1U, box);
@@ -2824,12 +2832,13 @@ list_effect_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(box);
+	return list_filter_grouped(box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(walk, box);
 }
 
 /* Tells whether a box's mask makes its painting a group (one that paints only its background color is masked by list_mask instead). */
 static int
 list_mask_grouped(
+	const struct list_walk *walk,
 	const struct layout_box *box)
 {
 	int masked;
@@ -2839,8 +2848,40 @@ list_mask_grouped(
 		return 1;
 	masked = css_style_masked(box->style);
 	if (!masked)
-		return 0;
+		return list_clip_shaped(walk, box);
 	return box->parent != NULL && !list_mask_solid(box);
+}
+
+/*
+ * Tells whether a box's clip-path is more than the rectangle list_clip_path clips to, which its group's mask then
+ * draws: a polygon(), a path(), a shape(), or a url() whose clipPath is more than one rect, circle or ellipse.  Not
+ * the root's nor an inline box's, and not a box with a CSS mask of its own (one mask is all a group has).
+ */
+static int
+list_clip_shaped(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct layout_tree *tree;
+	struct layout_clip_shape shape;
+	int masked;
+
+	style = box->style;
+	if ((style->clip_url == NULL && style->clip_shape == NULL) || box->parent == NULL || box->kind == LAYOUT_INLINE)
+		return 0;
+	masked = css_style_masked(style);
+	if (masked)
+		return 0;
+
+	/* A url(): as its clipPath says, when the tree can draw it. */
+	if (style->clip_url != NULL) {
+		tree = walk->source != NULL ? walk->source : walk->tree;
+		if (tree == NULL || tree->clip_cover == NULL || !layout_clip_path_shape(tree, box, &shape))
+			return 0;
+		return shape.around;
+	}
+	return style->clip_shape->kind == CSS_SHAPE_POLYGON || style->clip_shape->kind == CSS_SHAPE_PATH;
 }
 
 /*
@@ -2862,6 +2903,14 @@ list_group_mask(
 	size_t first;
 	size_t index;
 	int found;
+	int shaped;
+
+	/* A clip-path more than a rectangle masks the group by its shape, over its own area. */
+	shaped = box->svg_fo == NULL || !box->svg_fo->cover ? list_clip_shaped(walk, box) : 0;
+	if (shaped) {
+		list_mask_clip(walk, box, at);
+		return;
+	}
 
 	/* The mask's area: the border box, or an inline box's spans as one piece. */
 	found = list_mask_border(box, &area);
@@ -2901,6 +2950,224 @@ list_group_mask(
 		item = wb_vector_at(&walk->list->items, index);
 		item->masking = 1;
 	}
+}
+
+/*
+ * Pushes the mask of a box's shaped clip-path (its group at at): the coverage of the shape over the rectangle around
+ * it.  A shape that cannot be drawn leaves the group unmasked, clipped to the rectangle alone.
+ */
+static void
+list_mask_clip(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	size_t at)
+{
+	const struct layout_tree *tree;
+	struct layout_clip_shape shape;
+	struct vec_lines lines;
+	float low_x;
+	float low_y;
+	float high_x;
+	float high_y;
+	size_t index;
+	int evenodd;
+	int found;
+	int error;
+
+	/* A url()'s rectangle is its clipPath's; another shape's is around its outline. */
+	vec_lines_init(&lines);
+	evenodd = 0;
+	if (box->style->clip_url != NULL) {
+		tree = walk->source != NULL ? walk->source : walk->tree;
+		if (!layout_clip_path_shape(tree, box, &shape))
+			return;
+	} else {
+		error = layout_clip_path_outline(box, &lines, &evenodd, &found);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		if (!found) {
+			vec_lines_release(&lines);
+			return;
+		}
+		low_x = 0.0f;
+		low_y = 0.0f;
+		high_x = 0.0f;
+		high_y = 0.0f;
+		for (index = 0; index < lines.vertex_count; index++) {
+			if (index == 0) {
+				low_x = lines.vertices[index].x;
+				low_y = lines.vertices[index].y;
+				high_x = low_x;
+				high_y = low_y;
+			}
+			low_x = fminf(low_x, lines.vertices[index].x);
+			low_y = fminf(low_y, lines.vertices[index].y);
+			high_x = fmaxf(high_x, lines.vertices[index].x);
+			high_y = fmaxf(high_y, lines.vertices[index].y);
+		}
+		memset(&shape, 0, sizeof(shape));
+		shape.x = low_x;
+		shape.y = low_y;
+		shape.width = high_x - low_x;
+		shape.height = high_y - low_y;
+	}
+
+	/* The coverage over the rectangle. */
+	list_mask_clip_draw(walk, box, &shape, &lines, evenodd, at);
+	vec_lines_release(&lines);
+}
+
+/*
+ * Draws the coverage of a clip shape over its rectangle (whole pixels of the layout around it, at the size the box is
+ * shown at), from the outline's polylines or from the clipPath a url() names, and pushes it as the group's mask.
+ */
+static void
+list_mask_clip_draw(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_clip_shape *shape,
+	const struct vec_lines *lines,
+	int evenodd,
+	size_t at)
+{
+	const struct layout_tree *tree;
+	const struct layout_box *owner;
+	struct paint_item *group;
+	struct img_bitmap *bitmap;
+	struct vec_coverage coverage;
+	struct vec_lines scaled;
+	struct vec_irect clip;
+	struct list_area area;
+	float covered[4];
+	float magnify;
+	float fit;
+	float scale_x;
+	float scale_y;
+	float right;
+	float bottom;
+	size_t index;
+	size_t count;
+	uint64_t hash;
+	int width;
+	int height;
+	int x;
+	int y;
+	int error;
+
+	/* The rectangle in whole pixels; one of no area shows nothing, and the group is masked by no items. */
+	covered[0] = floorf(shape->x);
+	covered[1] = floorf(shape->y);
+	right = ceilf(shape->x + shape->width);
+	bottom = ceilf(shape->y + shape->height);
+	covered[2] = right - covered[0];
+	covered[3] = bottom - covered[1];
+	group = wb_vector_at(&walk->list->items, at);
+	if (!(shape->width > 0.0f) || !(shape->height > 0.0f)) {
+		group->masked = 1;
+		return;
+	}
+	if (!(covered[2] < (float)LIST_CLIP_SIDE) || !(covered[3] < (float)LIST_CLIP_SIDE))
+		return;
+
+	/* The bitmap's size at the scale the box is shown at, fewer pixels (stretched) for a large one. */
+	magnify = list_magnify(box);
+	fit = (covered[2] * magnify) * (covered[3] * magnify);
+	if (fit > LIST_CLIP_PIXELS)
+		magnify *= sqrtf(LIST_CLIP_PIXELS / fit);
+	width = list_fit_side(covered[2] * magnify + 0.5f);
+	height = list_fit_side(covered[3] * magnify + 0.5f);
+	count = (size_t)width * (size_t)height;
+	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
+	if (bitmap == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	memset(bitmap, 0, sizeof(*bitmap));
+	bitmap->pixels = wb_arena_alloc(&walk->list->arena, count * sizeof(*bitmap->pixels));
+	if (bitmap->pixels == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	bitmap->width = width;
+	bitmap->height = height;
+
+	/* A url()'s coverage is drawn from its clipPath by the tree. */
+	if (box->style->clip_url != NULL) {
+		tree = walk->source != NULL ? walk->source : walk->tree;
+		owner = box;
+		while (owner != NULL && owner->node == NULL)
+			owner = owner->parent;
+		if (owner == NULL || owner->node->type != DOM_ELEMENT)
+			return;
+		error = tree->clip_cover(tree->image_context, (const struct dom_element *)owner->node, box->style->clip_url,
+		    layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]),
+		    layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]),
+		    box->style->zoom_eff, covered, width, height, bitmap->pixels);
+		if (error == ENOMEM)
+			walk->error = error;
+		if (error != 0)
+			return;
+	} else {
+		/* The outline rasterized at the bitmap's pixels. */
+		scale_x = (float)width / covered[2];
+		scale_y = (float)height / covered[3];
+		vec_lines_init(&scaled);
+		vec_coverage_init(&coverage);
+		error = 0;
+		for (index = 0; index < lines->contour_count && error == 0; index++) {
+			for (count = 0; count < lines->contours[index].count && error == 0; count++) {
+				const struct vec_vertex *vertex;
+
+				vertex = &lines->vertices[lines->contours[index].first + count];
+				if (count == 0)
+					error = vec_lines_begin(&scaled, (vertex->x - covered[0]) * scale_x, (vertex->y - covered[1]) * scale_y, vertex->flags);
+				else
+					error = vec_lines_add(&scaled, (vertex->x - covered[0]) * scale_x, (vertex->y - covered[1]) * scale_y, vertex->flags);
+			}
+			if (error == 0)
+				vec_lines_close(&scaled);
+		}
+		clip.left = 0;
+		clip.top = 0;
+		clip.right = width;
+		clip.bottom = height;
+		if (error == 0)
+			error = vec_rasterize(&scaled, evenodd ? VEC_FILL_EVENODD : VEC_FILL_NONZERO, 0.0f, 0.0f, &clip, &coverage);
+		if (error == 0) {
+			for (y = 0; y < height; y++) {
+				for (x = 0; x < width; x++)
+					bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = ((uint32_t)vec_coverage_at(&coverage, x, y) << 24) | 0x00ffffffU;
+			}
+		}
+		vec_lines_release(&scaled);
+		vec_coverage_release(&coverage);
+		if (error == ENOMEM)
+			walk->error = error;
+		if (error != 0)
+			return;
+	}
+
+	/* Its serial, which a GPU knows its pixels by: of the size and the pixels. */
+	hash = 0xcbf29ce484222325ULL;
+	hash ^= (uint64_t)(uint32_t)width << 32 | (uint64_t)(uint32_t)height;
+	hash *= 0x100000001b3ULL;
+	count = (size_t)width * (size_t)height;
+	for (index = 0; index < count; index++) {
+		hash ^= bitmap->pixels[index];
+		hash *= 0x100000001b3ULL;
+	}
+	bitmap->serial = hash | 1ULL << 63;
+
+	/* The coverage over the rectangle, at the box's place. */
+	area.x = box->x + layout_from_px(covered[0]);
+	area.y = box->y + layout_from_px(covered[1]);
+	area.width = layout_from_px(covered[2]);
+	area.height = layout_from_px(covered[3]);
+	group = wb_vector_at(&walk->list->items, at);
+	group->masked = 1;
+	list_mask_picture(walk, &area, bitmap);
 }
 
 /*
@@ -3397,10 +3664,10 @@ list_isolators_collect(
 
 /* Tells whether a block's background and content are painted together (an effect over them all), not split around the floats. */
 static int
-list_paints_whole(const struct layout_box *box)
+list_paints_whole(const struct list_walk *walk, const struct layout_box *box)
 {
 	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0 ||
-	    list_box_turns(box) || list_mask_grouped(box);
+	    list_box_turns(box) || list_mask_grouped(walk, box);
 }
 
 /* Opens the filter groups a layer is painted in: those of the boxes that are not its ancestors end first, then each filtered ancestor (or the layer itself) whose group is not open is opened, the outermost first.  A group in the flow ended with its box's painting, so a filtered box around a layer is opened again for it. */
@@ -3445,7 +3712,7 @@ list_layer_groups(
 			return;
 
 		/* The group of a box that turns what is in it is mapped as the scales around it map it, and a mask is scaled by them. */
-		if (list_box_turns(chain[count]) || list_mask_grouped(chain[count]))
+		if (list_box_turns(chain[count]) || list_mask_grouped(walk, chain[count]))
 			list_layer_scale(walk, walk->group_items[walk->group_depth], chain[count], NULL);
 		walk->groups[walk->group_depth++] = chain[count];
 	}
@@ -3863,7 +4130,7 @@ list_flow(
 		if (child->floating != CSS_FLOAT_NONE) {
 			if (phase == LIST_FLOW_FLOATS)
 				list_box(walk, child, layer, depth + 1);
-		} else if (list_paints_whole(child) || child->control != DOM_CONTROL_NONE || child->replaced || child->vt_old != NULL || child->vt_new != NULL) {
+		} else if (list_paints_whole(walk, child) || child->control != DOM_CONTROL_NONE || child->replaced || child->vt_old != NULL || child->vt_new != NULL) {
 			if (phase == LIST_FLOW_BLOCKS)
 				list_box(walk, child, layer, depth + 1);
 		} else {

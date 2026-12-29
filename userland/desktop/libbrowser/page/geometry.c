@@ -5438,6 +5438,7 @@ geometry_child_build(
 	record->tree.frame_paint = page_frame_paint;
 	record->tree.frame_remote = page_frame_remote;
 	record->tree.clip_lookup = page_svg_clip_shape;
+	record->tree.clip_cover = page_svg_clip_cover;
 	record->tree.filter_lookup = page_svg_filter_lookup;
 	record->tree.overlay_lookup = page_media_overlay;
 

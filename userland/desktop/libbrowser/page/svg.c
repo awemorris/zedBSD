@@ -11759,7 +11759,7 @@ svg_clip_viewport(
  * gives its border box (width by height pixels): its one rect, circle or
  * ellipse, not turned, as a rectangle with round corners, or else the
  * rectangle around the outlines of its shapes (text or a use leaves the box
- * whole).  The clipPath's user space is the border box's, zoomed, or the
+ * whole), with around set: what more it clips is page_svg_clip_cover's.  The clipPath's user space is the border box's, zoomed, or the
  * box itself for objectBoundingBox (its transform acts outside that scale).
  * Reports 0 for a url() that names no clipPath, which clips nothing.
  */
@@ -11930,11 +11930,16 @@ page_svg_clip_shape(
 	if (error != 0 || whole) {
 		out->width = width;
 		out->height = height;
+		out->around = 1;
 	} else if (shapes != 0) {
 		out->x = bounds[0];
 		out->y = bounds[1];
 		out->width = bounds[2] - bounds[0];
 		out->height = bounds[3] - bounds[1];
+
+		/* Only one rect, circle or ellipse that is not turned is the rectangle and its corners alone. */
+		out->around = shapes != 1 || only_matrix.b != 0.0f || only_matrix.c != 0.0f ||
+		    (!svg_name_is(only, "rect") && !svg_name_is(only, "circle") && !svg_name_is(only, "ellipse"));
 
 		/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii (in the same percentages' basis). */
 		if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
@@ -11960,6 +11965,194 @@ page_svg_clip_shape(
 	svg_view_width = saved_width;
 	svg_view_height = saved_height;
 	return 1;
+}
+
+/*
+ * Draws what of an area of an element's box the clipPath a clip-path url()
+ * names shows, for layout_tree.clip_cover: its shapes, text and uses as a
+ * clip path draws them, into pixels (pixel_width by pixel_height over area:
+ * x, y, width, height from the box's border box's top left), white with the
+ * coverage in the alpha.  Returns 0, ENOTSUP for a clipPath that has a
+ * clip-path of its own (the rectangle stands), EINVAL or ENOMEM.
+ */
+int
+page_svg_clip_cover(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	const float area[4],
+	int pixel_width,
+	int pixel_height,
+	uint32_t *pixels)
+{
+	char reference[SVG_REF_MAX];
+	struct wb_buffer buffer;
+	struct svg_canvas canvas;
+	struct svg_run run;
+	struct svg_style plain;
+	struct svg_matrix matrix;
+	struct svg_matrix placed;
+	struct svg_matrix unit;
+	struct svg_matrix local;
+	const struct dom_node *top;
+	const struct dom_element *clip;
+	struct dom_element *found_any;
+	const struct css_style *computed;
+	const struct css_style *kept;
+	const struct css_style *root_style;
+	struct css_style *copy;
+	struct page *page;
+	struct css_engine *css;
+	const char *text;
+	float saved_width;
+	float saved_height;
+	float across;
+	float down;
+	float alpha;
+	size_t index;
+	size_t count;
+	int boxed;
+	int error;
+
+	/* An area or a box of no size has nothing to draw. */
+	if (pixel_width < 1 || pixel_height < 1 || area[2] <= 0.0f || area[3] <= 0.0f || zoom <= 0.0f)
+		return EINVAL;
+
+	/* The clipPath of that id in the element's document, as page_svg_clip_shape finds it. */
+	page = (struct page *)context;
+	svg_ref_from_atom(reference, element->node.document, url);
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+	if (top != &element->node.document->node || dom_document_first_id(element->node.document, reference, &found_any) != 0)
+		clip = svg_find_id(top, reference, 0);
+	else
+		clip = found_any;
+	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+		return EINVAL;
+
+	/* The styles of its document's engine, worked out from the box's element down. */
+	css = NULL;
+	if (page != NULL && element->node.document == page->document)
+		css = page->css;
+	else if (element->node.document != NULL)
+		css = bind_style_context_current(element->node.document->view);
+	root_style = NULL;
+	if (css != NULL)
+		root_style = css_engine_kept_style(css, element);
+
+	/* The canvas of the area's pixels, drawn with the page's fonts and the document's web fonts. */
+	memset(&run, 0, sizeof(run));
+	run.page = page;
+	if (page != NULL)
+		run.text = &page->text;
+	run.font_scope = element->node.document->font_scope;
+	canvas.run = &run;
+	canvas.width = pixel_width;
+	canvas.height = pixel_height;
+	canvas.top = pixel_height;
+	canvas.bottom = 0;
+	canvas.left = pixel_width;
+	canvas.right = 0;
+	canvas.sink = &svg_sink_cpu;
+	canvas.record = NULL;
+	canvas.frame = 0;
+	canvas.pixels = calloc((size_t)pixel_width * (size_t)pixel_height * 4U, sizeof(float));
+	canvas.coverage = calloc((size_t)pixel_width + 2U, sizeof(float));
+	if (canvas.pixels == NULL || canvas.coverage == NULL) {
+		free(canvas.pixels);
+		free(canvas.coverage);
+		return ENOMEM;
+	}
+	if (root_style != NULL) {
+		run.css = css;
+		run.root = element;
+		run.root_style = root_style;
+		run.scratch = malloc(2U * sizeof(*run.scratch));
+	}
+
+	/* The user units are CSS pixels from the border box's top left, which the area puts in the pixels. */
+	across = (float)pixel_width / area[2];
+	down = (float)pixel_height / area[3];
+	matrix.a = zoom * across;
+	matrix.b = 0.0f;
+	matrix.c = 0.0f;
+	matrix.d = zoom * down;
+	matrix.e = -area[0] * across;
+	matrix.f = -area[1] * down;
+
+	/* Percentages are of the border box, or of the viewport of an svg that holds the clipPath. */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = width / zoom;
+	svg_view_height = height / zoom;
+	svg_clip_viewport(clip, &svg_view_width, &svg_view_height);
+
+	/* The clipPath's content drawn from initial values, its transform and the box's units as it says. */
+	memset(&plain, 0, sizeof(plain));
+	plain.fill = 0xffffffffU;
+	plain.fill_opacity = 1.0f;
+	plain.opacity = 1.0f;
+	plain.rule = SVG_NONZERO;
+	plain.clip_rule = SVG_NONZERO;
+	plain.stroke_none = 1;
+	plain.stroke_width = 1.0f;
+	plain.stroke_opacity = 1.0f;
+	run.clips[0] = clip;
+	run.clip_count = 1;
+	svg_content_start(&run, clip, &plain);
+	copy = NULL;
+	kept = NULL;
+	computed = plain.css != NULL ? plain.css : svg_css_of(&run, clip, NULL, &copy, &kept);
+	placed = matrix;
+	if (svg_transform_of(clip, computed, plain.font_size, &local))
+		svg_matrix_multiply(&placed, &placed, &local);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "clipPathUnits", &buffer);
+	boxed = text != NULL && strcmp(text, "objectBoundingBox") == 0;
+	wb_buffer_release(&buffer);
+	if (boxed) {
+		unit.a = width / zoom;
+		unit.b = 0.0f;
+		unit.c = 0.0f;
+		unit.d = height / zoom;
+		unit.e = 0.0f;
+		unit.f = 0.0f;
+		svg_matrix_multiply(&placed, &placed, &unit);
+	}
+	error = svg_effect_of(&run, clip, computed, "clip-path", "clipPath") != NULL ? ENOTSUP : 0;
+	free(copy);
+	svg_style_clip(&run, &plain);
+	if (error == 0)
+		error = svg_walk(&canvas, &clip->node, &placed, &plain, 1);
+
+	/* What was drawn is the coverage. */
+	if (error == 0) {
+		count = (size_t)pixel_width * (size_t)pixel_height;
+		for (index = 0; index < count; index++) {
+			alpha = canvas.pixels[index * 4U + 3U];
+			alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+			pixels[index] = ((uint32_t)(alpha * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+		}
+	}
+
+	/* The viewport, the canvas, the tiles and the layers kept for the next one go. */
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	free(run.scratch);
+	run.scratch = NULL;
+	svg_tiles_free(&run);
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
+	free(canvas.pixels);
+	free(canvas.coverage);
+	return error;
 }
 
 /* The CPU sink's apart: allocates a transparent canvas of the size of another. */
