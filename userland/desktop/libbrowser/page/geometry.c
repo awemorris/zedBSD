@@ -2287,6 +2287,89 @@ page_auto_hold(
 }
 
 /*
+ * Puts the page's own scroll on the snap position a new layout keeps it on (device pixels, inside the document);
+ * the view takes the place, and the document's scroll events wait for the next rendering update.
+ */
+void
+page_scroll_snapped(
+	struct page *page,
+	double x,
+	double y)
+{
+	if (x == page->scroll_x && y == page->scroll_y)
+		return;
+
+	/* The scroll to the URL's fragment is told from another one by where it left the page. */
+	page->fragment_y += y - page->scroll_y;
+	geometry_scroll_place(page, x, y, 1);
+	(void)bind_note_scroll_kept(&page->document->node);
+}
+
+/*
+ * Lends a search for snap positions an up to date layout of a document with its viewport: the page's own, or a
+ * frame's while its window shows it.  Returns 0 (nothing lent) without one.
+ */
+int
+page_snap_borrow(
+	struct page *page,
+	struct dom_document *document,
+	struct page_snap_view *view)
+{
+	struct geometry_child_lease lease;
+	double zoom;
+	int width;
+	int height;
+	int laid_out;
+
+	/* The page's own. */
+	memset(view, 0, sizeof(*view));
+	if (document == page->document) {
+		laid_out = page_layout_current(page);
+		if (!laid_out)
+			return 0;
+		view->tree = &page->layout;
+		view->scroll_x = page->scroll_x;
+		view->scroll_y = page->scroll_y;
+		view->width = (double)page->viewport_width;
+		view->height = (double)page->viewport_height;
+		view->zoom = geometry_page_zoom(page);
+		return 1;
+	}
+
+	/* A frame's, lent until it is given back. */
+	if (document->view == NULL || bind_window_child_document(document->view) != document ||
+	    !geometry_child_tree(page, document->view, &lease, &width, &height, &zoom))
+		return 0;
+	view->tree = lease.tree;
+	view->record = lease.record;
+	view->scroll_x = document->scroll_x * zoom;
+	view->scroll_y = document->scroll_y * zoom;
+	view->width = (double)width;
+	view->height = (double)height;
+	view->zoom = zoom;
+
+	/* Succeeded: the layout is lent. */
+	return 1;
+}
+
+/* Gives back a layout page_snap_borrow lent. */
+void
+page_snap_return(
+	struct page *page,
+	struct page_snap_view *view)
+{
+	struct geometry_child_lease lease;
+
+	if (view->record != NULL) {
+		lease.tree = NULL;
+		lease.record = view->record;
+		geometry_child_return(page, &lease);
+	}
+	view->tree = NULL;
+	view->record = NULL;
+}
+
+/*
  * Writes the places a layout held elements' scrolls at (their boxes grew or
  * their content shrank past them) back to the elements, on the page's thread,
  * when the page takes the tree; their scroll events wait for the next
@@ -5074,6 +5157,8 @@ geometry_child_settle(
 	layout_unit scroll_y;
 	int moved;
 	int reuse;
+	int snapped;
+	int seen;
 	int status;
 
 	/* A frame of no size shows nothing to scroll over: its places wait for it to have one. */
@@ -5115,12 +5200,30 @@ geometry_child_settle(
 	for (index = 0; index < record->tree.scroll_clamp_count; index++)
 		dom_note_change(&record->tree.scroll_clamps[index].element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 
+	/* A scroller that rests on a snap position stays with it; one that moved for it has the document laid out once more. */
+	snapped = 0;
+	seen = css_snap_seen();
+	if (seen)
+		snapped = page_snap_settle(page, document, &record->tree, (double)width, (double)height, zoom);
+	if (snapped) {
+		scroll_x = layout_from_px((float)(document->scroll_x * zoom));
+		scroll_y = layout_from_px((float)(document->scroll_y * zoom));
+		page->frame_why = PAGE_FRAME_WHY_SCROLL;
+		status = geometry_child_build(page, record, engine, record->styles, document, width, height, scroll_x, scroll_y, NULL, 0, record->restyled,
+		    &record->laid.serial);
+		if (status != 0)
+			return status;
+		record->laid.scroll_x = scroll_x;
+		record->laid.scroll_y = scroll_y;
+		page_scroll_settle(page, &record->tree);
+	}
+
 	/* A box an anchor placed before a scroll was held is laid out again next time: this tree is not kept as current. */
 	if (record->tree.anchor_followed && record->tree.scroll_clamp_count != 0)
 		return 0;
 
 	/* What was written back is part of what this layout was made from, unless something else changed the document while it was laid out. */
-	if ((moved || record->tree.scroll_clamp_count != 0) && before == record->laid.generation)
+	if ((moved || snapped || record->tree.scroll_clamp_count != 0) && before == record->laid.generation)
 		record->laid.generation = document->generation;
 
 	/* Succeeded: the scrolls are held. */

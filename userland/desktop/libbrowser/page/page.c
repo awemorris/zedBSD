@@ -3551,7 +3551,7 @@ page_layout(
 	 */
 	seen = css_snap_seen();
 	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
-		moved = page_snap_settle(page, page->document, &page->layout);
+		moved = page_snap_settle(page, page->document, &page->layout, (double)page->viewport_width, (double)page->viewport_height, 1.0);
 		if (moved) {
 			error = page_layout_run(page, width, height);
 			if (error == 0 && !page->layout_gated && page->laid_out)

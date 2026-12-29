@@ -2287,7 +2287,7 @@ prelude_scroll_fragment(
 	/* The target, revealed and scrolled to. */
 	found = 0;
 	if (window->document != NULL)
-		status = bind_scroll_to_fragment(window, &fragment, &found);
+		status = bind_scroll_to_fragment(window, &fragment, 0, &found);
 	wb_buffer_release(&fragment);
 	if (status != 0)
 		return status;
