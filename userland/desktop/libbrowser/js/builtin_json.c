@@ -210,13 +210,13 @@ json_trace_values(
 {
 	struct wb_vector *values;
 	size_t index;
-	vm_value value;
+	vm_value *slot;
 
 	/* Only published vector entries contain valid VM values. */
 	values = context;
 	for (index = 0; index < values->count; index++) {
-		value = *(vm_value *)wb_vector_at(values, index);
-		vm_heap_mark_value(heap, value);
+		slot = wb_vector_at(values, index);
+		vm_heap_visit_value(heap, slot);
 	}
 }
 

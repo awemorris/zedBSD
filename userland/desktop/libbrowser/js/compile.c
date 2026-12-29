@@ -2540,9 +2540,9 @@ compile_trace(
 	/* The source string the finished code units share, the inferred name shared last, the stub being compiled, the records of the scopes around the code, and the records the stubs made so far hold. */
 	compiler = context;
 	if (compiler->source_string != NULL)
-		vm_heap_mark(heap, &compiler->source_string->cell);
+		VM_HEAP_VISIT_FIELD(heap, compiler->source_string);
 	if (compiler->inferred_string != NULL)
-		vm_heap_mark(heap, &compiler->inferred_string->cell);
+		VM_HEAP_VISIT_FIELD(heap, compiler->inferred_string);
 	if (compiler->lazy_root != NULL) {
 		vm_heap_mark(heap, &compiler->lazy_root->cell);
 		/* The record the scopes were put back from: they point at it (its outer records are held by value already). */
@@ -2562,7 +2562,7 @@ compile_trace(
 		/* Each of its constants. */
 		for (index = 0; index < fc->constants.count; index++) {
 			constant = wb_vector_at(&fc->constants, index);
-			vm_heap_mark_value(heap, *constant);
+			vm_heap_visit_value(heap, constant);
 		}
 	}
 }

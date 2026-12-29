@@ -3066,22 +3066,22 @@ prelude_name_accessor(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks the values of the descriptor define holds. */
+/* Visits the values of the descriptor define holds. */
 static void
 prelude_trace_descriptor(
 	struct vm_heap *heap,
 	void *context)
 {
-	const struct vm_descriptor *descriptor;
+	struct vm_descriptor *descriptor;
 
 	/* Only the fields present hold values. */
 	descriptor = context;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
+		vm_heap_visit_value(heap, &descriptor->value);
 	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
+		vm_heap_visit_value(heap, &descriptor->getter);
 	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
+		vm_heap_visit_value(heap, &descriptor->setter);
 }
 
 /*

@@ -6274,7 +6274,7 @@ cleanup:
 	return 0;
 }
 
-/* Marks every meaningful key in a for-in iterator's native vector. */
+/* Visits every meaningful key in a for-in iterator's native vector. */
 static void
 access_keys_trace(
 	struct vm_heap *heap,
@@ -6284,7 +6284,7 @@ access_keys_trace(
 
 	/* Unused capacity holds no live values and must never become a collector edge. */
 	for (index = 0; index < keys->count; index++)
-		vm_heap_mark_value(heap, ((vm_value *)keys->items)[index]);
+		vm_heap_visit_value(heap, &((vm_value *)keys->items)[index]);
 }
 
 /*

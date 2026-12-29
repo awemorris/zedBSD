@@ -1092,8 +1092,8 @@ realm_cell_trace(
 	/* Uses the same root walk for explicit and GC ownership. */
 	realm = (struct vm_realm *)cell;
 #if VM_HEAP_NEW
-	/* An explicitly owned one that was ended has nothing, and one that is being made has no heap yet. */
-	if (realm->heap == NULL)
+	/* An explicitly owned realm is traced by its root, and one that was ended or is still being made has no heap. */
+	if (realm->heap == NULL || !realm->managed)
 		return;
 #endif
 	realm_trace(visitor->heap, realm);

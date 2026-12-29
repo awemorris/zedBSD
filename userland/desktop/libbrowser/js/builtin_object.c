@@ -210,17 +210,14 @@ object_trace_values(
 	void *context)
 {
 	struct wb_vector *values;
-	vm_value value;
+	vm_value *slot;
 	size_t index;
-	int is_cell;
 
 	/* Native vector storage is outside the VM stack and collector heap. */
 	values = context;
 	for (index = 0; index < values->count; index++) {
-		value = *(vm_value *)wb_vector_at(values, index);
-		is_cell = vm_value_is_cell(value);
-		if (is_cell)
-			vm_heap_mark(heap, vm_value_as_cell(value));
+		slot = wb_vector_at(values, index);
+		vm_heap_visit_value(heap, slot);
 	}
 }
 

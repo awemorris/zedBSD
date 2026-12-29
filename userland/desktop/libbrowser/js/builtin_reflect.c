@@ -787,7 +787,7 @@ reflect_list_release(
 	list->values = NULL;
 }
 
-/* Marks the keys of a native key vector. */
+/* Visits the keys of a native key vector. */
 static void
 reflect_keys_trace(
 	struct vm_heap *heap,
@@ -799,10 +799,10 @@ reflect_keys_trace(
 	/* Each key: an index, a string or a symbol. */
 	keys = context;
 	for (index = 0; index < keys->count; index++)
-		vm_heap_mark_value(heap, *(vm_value *)wb_vector_at(keys, index));
+		vm_heap_visit_value(heap, wb_vector_at(keys, index));
 }
 
-/* Marks the present values of a temporary property descriptor. */
+/* Visits the present values of a temporary property descriptor. */
 static void
 reflect_descriptor_trace(
 	struct vm_heap *heap,
@@ -813,9 +813,9 @@ reflect_descriptor_trace(
 	/* Only the fields marked present hold language values. */
 	descriptor = context;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
+		vm_heap_visit_value(heap, &descriptor->value);
 	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
+		vm_heap_visit_value(heap, &descriptor->getter);
 	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
+		vm_heap_visit_value(heap, &descriptor->setter);
 }

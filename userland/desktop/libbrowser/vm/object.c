@@ -121,7 +121,7 @@ static int object_array_shrink_keys(struct vm_object *array, uint32_t length, st
 static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
 
-/* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
+/* Visits the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
 vm_value_list_trace(
 	struct vm_heap *heap,
@@ -133,7 +133,7 @@ vm_value_list_trace(
 	/* Each value filled in so far. */
 	list = context;
 	for (index = 0; index < list->count; index++)
-		vm_heap_mark_value(heap, list->values[index]);
+		vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&list->values[index]);
 }
 
 /*

@@ -1477,6 +1477,7 @@ vm_natives_trace(
 {
 	struct vm_native_frame *frame;
 	unsigned index;
+#if !VM_HEAP_NEW
 	int strict;
 
 	/* Only the programs of that test have the switch. */
@@ -1485,9 +1486,18 @@ vm_natives_trace(
 	if (heap->move_blind != 0U)
 		strict = 1;
 #endif
+#endif
 
 	/* Each native, innermost first. */
 	for (frame = realm->natives; frame != NULL; frame = frame->outer) {
+#if VM_HEAP_NEW
+		/* The new heap moves cells out of native frame slots directly. */
+		VM_HEAP_VISIT_FIELD(heap, frame->function);
+		vm_heap_visit_value(heap, &frame->this_value);
+		for (index = 0; index < frame->count; index++)
+			vm_heap_visit_value(heap, (vm_value *)(uintptr_t)&frame->args[index]);
+		vm_heap_visit_value(heap, frame->result);
+#else
 		/* The test's way. */
 		if (strict) {
 			VM_HEAP_VISIT_FIELD(heap, frame->function);
@@ -1502,6 +1512,7 @@ vm_natives_trace(
 		for (index = 0; index < frame->count; index++)
 			vm_heap_mark_value(heap, frame->args[index]);
 		vm_heap_mark_value(heap, *frame->result);
+#endif
 	}
 }
 
