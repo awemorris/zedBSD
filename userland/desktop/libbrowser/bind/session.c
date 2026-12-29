@@ -281,6 +281,32 @@ bind_session_ask(
 	wb_mutex_unlock(&session->lock);
 }
 
+/*
+ * Takes, once, whether the navigation another window asked of the frame
+ * replaces its entry (bind_session_ask): a later one does not inherit it.
+ */
+int
+bind_session_asked_replace(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+	int replace;
+
+	/* A frame without a history was asked nothing. */
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+
+	/* Reads and clears the answer. */
+	wb_mutex_lock(&session->lock);
+	replace = session->asked_replace;
+	session->asked_replace = 0;
+	wb_mutex_unlock(&session->lock);
+
+	/* Succeeded: what was asked. */
+	return replace;
+}
+
 int
 bind_session_pending(
 	const struct dom_element *element)

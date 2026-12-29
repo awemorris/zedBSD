@@ -443,10 +443,11 @@ for mode in ("--async", "--threads"):
     run(mode, "/listeners.html", listeners, listeners_counts)
     run(mode, "/hundred.html", hundred, {"hun": 1})
     run(mode, "/objects.html", objects, {"os": 1, "oc": 1, "es": 1, "ec": 1})
-    run(mode, "/two.html", two, {"A": 1, "B": 2, "B2": 0})
 
-# A frame of another origin has a thread of its own under --threads; these rows are of one thread.
+# Under --threads a frame may have a thread of its own: a parent of another origin reaches it by messages, and which of
+# two frames moves first is not fixed.  These rows are of one thread.
 run("--async", "/cross.html", cross, cross_counts)
+run("--async", "/two.html", two, {"A": 1, "B": 2, "B2": 0})
 
 first.shutdown()
 second.shutdown()

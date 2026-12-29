@@ -730,6 +730,8 @@ struct dom_element {
 	uint64_t child_loaded_epoch;
 	/* Distinguish an unobserved source from an attempted absent or empty source. */
 	int child_load_seen;
+	/* The next load of the source is a whole one: the frame could not go to the fragment in place. */
+	int child_whole;
 	/* The window proxy a frame element gives for a document its parent cannot reach, kept until the element leaves its document. */
 	struct vm_cell *frame_proxy;
 	/*

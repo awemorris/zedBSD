@@ -119,6 +119,9 @@ struct frame_load {
 	struct frame_load *outer;
 	/* The address of a fragment of the document shown, which is gone to in place (NULL: a load). */
 	char *fragment_url;
+	/* Whether the asker replaces the entry, and whether the address is the element's attribute. */
+	int fragment_replace;
+	int fragment_attribute;
 };
 
 /*
@@ -245,6 +248,7 @@ static int frame_load_queue(struct page *page, struct dom_element *element, stru
 static int frame_load_target_url(struct dom_element *element, struct vm_string *target, struct wb_buffer *location);
 static int frame_load_beside(const char *location, const char *now);
 static int frame_load_fragment(struct page *page, struct dom_element *element, struct vm_string *target, int attribute, int *taken);
+static int frame_load_fragment_go(struct frame_load *load);
 static int frame_load_is_object(const struct dom_element *element);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
@@ -2212,8 +2216,8 @@ frame_load_fragment(
 	if (child == NULL || child->detached || child->base_url != NULL || child->document->resource_url == NULL)
 		return 0;
 
-	/* A form's POST, a revalidating reload and a traversal load. */
-	if (element->child_post != NULL || element->child_revalidate)
+	/* A form's POST, a revalidating reload and a traversal load, and so does one that could not move. */
+	if (element->child_post != NULL || element->child_revalidate || element->child_whole)
 		return 0;
 	traversing = bind_session_traversing(element);
 	if (traversing)
@@ -2253,6 +2257,10 @@ frame_load_fragment(
 		goto done;
 	}
 	load->fragment_url = fragment;
+	load->fragment_attribute = attribute;
+	load->fragment_replace = 0;
+	if (!attribute)
+		load->fragment_replace = bind_session_asked_replace(element);
 	if (attribute)
 		element->child_attribute = target;
 	else
@@ -2267,6 +2275,91 @@ done:
 	/* An address that does not resolve is left to the load. */
 	if (error == ENOMEM)
 		return ENOMEM;
+	return 0;
+}
+
+/*
+ * Goes to the fragment a record names inside the document an element shows.  A
+ * document whose URL has changed since the record was made is not moved: the
+ * source is no longer taken in, so that the next checkpoint loads it whole.
+ * An element whose document the page cannot reach hears load when the loaded
+ * document went there.  Returns 0, ENOMEM, or a fatal status.
+ */
+static int
+frame_load_fragment_go(
+	struct frame_load *load)
+{
+	struct dom_element *element;
+	struct bind_window *parent;
+	struct bind_window *window;
+	struct bind_window *after;
+	struct wb_buffer now;
+	int reached;
+	int current;
+	int beside;
+	int moved;
+	int how;
+	int error;
+
+	/* The element's window and the document it shows. */
+	element = load->element;
+	parent = element->node.document->view;
+	window = bind_frame_child(&element->node);
+	if (parent == NULL || window == NULL)
+		return 0;
+
+	/* The document's address, which scripts may have changed since the record was made. */
+	wb_buffer_init(&now);
+	error = bind_document_url(window->document, 0, &now);
+	if (error != 0) {
+		wb_buffer_release(&now);
+		return error;
+	}
+	beside = frame_load_beside(load->fragment_url, wb_buffer_string(&now));
+	wb_buffer_release(&now);
+
+	/* Not a fragment of it any more: the source is loaded whole. */
+	if (!beside) {
+		current = frame_load_current(load);
+		if (!current)
+			return 0;
+		element->child_whole = 1;
+		if (load->fragment_attribute)
+			element->child_attribute = NULL;
+		else
+			element->child_source = NULL;
+		frame_ring(load->page, NULL);
+		return 0;
+	}
+
+	/* Who asks decides what becomes of the history entry. */
+	how = BIND_FRAGMENT_FOREIGN;
+	reached = bind_window_reachable(parent, window);
+	if (reached)
+		how = BIND_FRAGMENT_OWN;
+	if (load->fragment_replace || element->tag != DOM_TAG_IFRAME)
+		how = BIND_FRAGMENT_REPLACE;
+	error = bind_frame_fragment(window, load->fragment_url, how, &moved);
+	if (error != 0)
+		return error;
+
+	/* load is heard of a document that moved, once it has loaded, where the page cannot reach it. */
+	if (!moved)
+		return 0;
+	current = frame_load_current(load);
+	if (!current)
+		return 0;
+	after = bind_frame_child(&element->node);
+	if (after != window || !window->load_ended)
+		return 0;
+	reached = bind_window_reachable(parent, window);
+	if (reached)
+		return 0;
+	error = frame_load_tell_element(parent, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the element has heard. */
 	return 0;
 }
 
@@ -2432,6 +2525,7 @@ frame_load_send(
 	/* Publish attempted source identity before any callback or recursively observed checkpoint. */
 	element->child_source = source;
 	dom_node_barrier(&element->node, source);
+	element->child_whole = 0;
 	element->child_load_seen = 1;
 	element->child_epoch++;
 	blank = 0;
@@ -4157,7 +4251,6 @@ frame_load_activate(
 	unsigned policy;
 	int permitted;
 	int current;
-	int reached;
 	int gone;
 	int remote;
 	int told;
@@ -4186,22 +4279,10 @@ frame_load_activate(
 		return 0;
 	}
 
-	/* A fragment of the document shown is gone to inside it; an element whose document the page cannot reach hears load. */
+	/* A fragment of the document shown is gone to inside it. */
 	if (load->fragment_url != NULL) {
-		parent = load->element->node.document->view;
-		window = bind_frame_child(&load->element->node);
-		if (parent == NULL || window == NULL)
-			return 0;
-		error = bind_frame_fragment(window, load->fragment_url);
-		if (error != 0)
-			return error;
-		current = frame_load_current(load);
-		if (!current)
-			return 0;
-		reached = bind_window_reachable(parent, window);
-		if (!reached)
-			return frame_load_tell_element(parent, load->element);
-		return 0;
+		error = frame_load_fragment_go(load);
+		return error;
 	}
 
 	/* Nothing to load into an object: only the document it shows is left. */

@@ -4461,14 +4461,17 @@ static const char prelude_source_15[] =
 	"\n"
 	"    // The frame's element is about to load a source from an attribute: the navigate event fires, and false says a listener\n"
 	"    // cancelled the navigation; a fragment of the document shown is gone to in place, and 2 says so.\n"
-	"    function attributeNavigate(url) {\n"
-	"      var frame, fragment = frag(url), now = docURL(), handling, hashChange;\n"
+	"    // how, for a fragment a frame outside asks for: 1 a new entry, 2 the entry replaced; without it as for the document's own.\n"
+	"    function attributeNavigate(url, how) {\n"
+	"      var frame, fragment = frag(url), now = docURL(), handling, hashChange, moved = 3;\n"
 	"      if (native.fullyActive() && !initialBlank() && fragment !== null && noFrag(url) === noFrag(now)) {\n"
 	"        handling = url === now || !native.loadEnded() ? 'replace' : 'push';\n"
+	"        if (how === 1) handling = 'push';\n"
+	"        if (how === 2) handling = 'replace';\n"
 	"        hashChange = fragment !== frag(now);\n"
 	"        fireNavigate({ type: handling, url: url, navState: null, sameDocument: true, hashChange: hashChange,\n"
-	"          commit: function () { navigateToFragment(url, handling, null); } });\n"
-	"        return 2;\n"
+	"          commit: function () { moved = 2; navigateToFragment(url, handling, null); } });\n"
+	"        return moved;\n"
 	"      }\n"
 	"      frame = native.frameElement();\n"
 	"      if (!frame || !native.fullyActive()) return true;\n"
@@ -4625,12 +4628,12 @@ static const char prelude_source_15[] =
 	"    // Only the top-level page's count is told: a frame's entries are steps of its page.\n"
 	"    function noteHistory(pushed) {\n"
 	"      if (!framed) native.historyNote(entries.length + jointFrames(), pushed, current + jointDone(true) + 1);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_16[] =
 	"    // The length of the session history: this document's entries, its frames' steps, and the program's entries of the\n"
 	"    // other documents before and after, but no more than the standard's browsers report.\n"
 	"    var LENGTH_MAX = 50;\n"
-	"    function historyLength() {\n";
-static const char prelude_source_16[] =
+	"    function historyLength() {\n"
 	"      var around = framed ? undefined : native.historyAround(), n = entries.length + jointFrames();\n"
 	"      if (around !== undefined) n += around[0] + around[1];\n"
 	"      return n > LENGTH_MAX ? LENGTH_MAX : n;\n"
@@ -4925,12 +4928,12 @@ static const char prelude_source_16[] =
 	"    ['search', 'pathname', 'host', 'hostname', 'port', 'protocol'].forEach(function (name) {\n"
 	"      locationSetter(name, function (v) {\n"
 	"        var u = new URL(docURL());\n"
-	"        u[name] = v;\n"
+	"        u[name] = v;\n";
+static const char prelude_source_17[] =
 	"        if (name === 'protocol' && u.protocol !== 'http:' && u.protocol !== 'https:') return;\n"
 	"        locationNavigate(u.href, 'auto', \"Failed to set the '\" + name + \"' property on 'Location'\");\n"
 	"      });\n"
-	"    });\n";
-static const char prelude_source_17[] =
+	"    });\n"
 	"    def(LocationProto, 'assign', navigationEntry('assign', function (url) {\n"
 	"      var u = navigatorURL(url);\n"
 	"      if (u === null) throw invalid(url);\n"
@@ -5170,13 +5173,13 @@ static const char prelude_source_17[] =
 	"    state.control(state);\n"
 	"    // Each control asks for a step of its own, queued after the object's event of it; only the last one's runs.\n"
 	"    var asked = state.ask = ++motionAsks;\n"
-	"    PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {\n"
+	"    PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {\n";
+static const char prelude_source_18[] =
 	"      SET_TIMEOUT(function () { if (state.ask !== asked) return; state.ask = 0; state.decide(state); }, 0);\n"
 	"    });\n"
 	"  };\n"
 	"\n"
-	"  // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which\n";
-static const char prelude_source_18[] =
+	"  // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which\n"
 	"  // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.\n"
 	"  if (!g.AnimationEvent) {\n"
 	"    class AnimationEvent extends Event {\n"
@@ -5460,13 +5463,13 @@ static const char prelude_source_18[] =
 	"            motionKnow(element, state, serial);\n"
 	"          }\n"
 	"          // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has\n"
-	"          // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.\n"
+	"          // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.\n";
+static const char prelude_source_19[] =
 	"          if (state.paused !== paused || state.delay !== delay || state.duration !== duration || state.iterations !== iterations) {\n"
 	"            flag = undefined;\n"
 	"            if (state.paused !== paused) {\n"
 	"              flag = paused;\n"
-	"              state.over = 0;\n";
-static const char prelude_source_19[] =
+	"              state.over = 0;\n"
 	"              if (paused) { if (state.held < 0) state.held = now() - state.origin; }\n"
 	"              else if (state.held >= 0) { state.origin = now() - state.held; state.held = -1; }\n"
 	"              state.paused = paused;\n"
@@ -5738,7 +5741,8 @@ static const char prelude_source_19[] =
 	"        getOwnPropertyDescriptor: function () { throw viewBlocked(); },\n"
 	"        defineProperty: function () { throw viewBlocked(); },\n"
 	"        deleteProperty: function () { throw viewBlocked(); },\n"
-	"        getPrototypeOf: function () { return null; },\n"
+	"        getPrototypeOf: function () { return null; },\n";
+static const char prelude_source_20[] =
 	"        setPrototypeOf: function () { return false; },\n"
 	"        preventExtensions: function () { return false; },\n"
 	"        isExtensible: function () { return true; }\n"
@@ -5746,8 +5750,7 @@ static const char prelude_source_19[] =
 	"      return loc;\n"
 	"    }\n"
 	"    // The window's location set: its href set.\n"
-	"    function viewSet(w, k, v) {\n";
-static const char prelude_source_20[] =
+	"    function viewSet(w, k, v) {\n"
 	"      if (k !== 'location') throw viewBlocked();\n"
 	"      viewNavigate(w, v, false, \"Failed to set the 'location' property on 'Window'\");\n"
 	"      return true;\n"
@@ -5997,14 +6000,14 @@ static const char prelude_source_20[] =
 	"      }\n"
 	"      u = resolveURL(action === null || action === '' ? docURL() : action);\n"
 	"      if (u === null) return;\n"
-	"      if (native.sandboxFlags() & SANDBOX_FORMS) {\n"
+	"      if (native.sandboxFlags() & SANDBOX_FORMS) {\n";
+static const char prelude_source_21[] =
 	"        console.error(\"The form was not sent to '\" + u + \"': its frame is sandboxed without 'allow-forms'.\");\n"
 	"        return;\n"
 	"      }\n"
 	"      list = formEntries(form, submitter);\n"
 	"      if (list === null) return;\n"
-	"      data = null;\n";
-static const char prelude_source_21[] =
+	"      data = null;\n"
 	"      // A POST's entries go in its body, which only an http or https address is sent.  A GET's are the query of the action, but a\n"
 	"      // javascript: action runs as it is: the entries are not a query on a script.\n"
 	"      if (method === 'post') {\n"
@@ -6278,12 +6281,12 @@ static const char prelude_source_21[] =
 	"        },\n"
 	"        ownKeys: function (t) {\n"
 	"          var keys = [], own = REFLECT_OWN_KEYS(t), i;\n"
-	"          for (i = 0; i < s.length; i++) add(keys, '' + i);\n"
+	"          for (i = 0; i < s.length; i++) add(keys, '' + i);\n";
+static const char prelude_source_22[] =
 	"          for (i = 0; i < s.names.length; i++) if (named(s.names[i]) >= 0) add(keys, s.names[i]);\n"
 	"          for (i = 0; i < own.length; i++) add(keys, own[i]);\n"
 	"          return keys;\n"
-	"        },\n";
-static const char prelude_source_22[] =
+	"        },\n"
 	"        preventExtensions: function () { return false; }\n"
 	"      });\n"
 	"      WEAK_MAP_SET(STATE, proxy, s);\n"
@@ -6517,9 +6520,9 @@ static const char prelude_source_22[] =
 	"        }\n"
 	"      }\n"
 	"    };\n"
-	"    REFLECT_DELETE_PROPERTY(Permissions.prototype, 'constructor');\n"
-	"    OBJECT_DEFINE_PROPERTY(Permissions.prototype, 'query', { __proto__: null, value: members.query, writable: true, enumerable: true, configurable: true });\n";
+	"    REFLECT_DELETE_PROPERTY(Permissions.prototype, 'constructor');\n";
 static const char prelude_source_23[] =
+	"    OBJECT_DEFINE_PROPERTY(Permissions.prototype, 'query', { __proto__: null, value: members.query, writable: true, enumerable: true, configurable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(Permissions.prototype, 'constructor', { __proto__: null, value: Permissions, writable: true, configurable: true, enumerable: false });\n"
 	"    OBJECT_DEFINE_PROPERTY(Permissions, 'prototype', { __proto__: null, writable: false });\n"
 	"    tag(Permissions, 'Permissions');\n"
@@ -6805,9 +6808,9 @@ static const char prelude_source_23[] =
 	"      get: function () { return read(owner(this)); },\n"
 	"      // A write goes to xlink:href only when that is the attribute the element has.\n"
 	"      set: function (v) {\n"
-	"        var r = owner(this);\n"
-	"        if (r[1] && GET_NS(r[0], null, 'href') === null && GET_NS(r[0], XLINK, 'href') !== null) SET_NS(r[0], XLINK, 'xlink:href', String(v));\n";
+	"        var r = owner(this);\n";
 static const char prelude_source_24[] =
+	"        if (r[1] && GET_NS(r[0], null, 'href') === null && GET_NS(r[0], XLINK, 'href') !== null) SET_NS(r[0], XLINK, 'xlink:href', String(v));\n"
 	"        else SET_NS(r[0], null, r[1] ? 'href' : 'class', String(v));\n"
 	"      },\n"
 	"      configurable: true, enumerable: true\n"
@@ -7049,10 +7052,10 @@ static const char prelude_source_24[] =
 	"    gauge('min', function () { return least(this); });\n"
 	"    gauge('max', function () { return most(this); });\n"
 	"    gauge('low', function () { return low(this); });\n"
-	"    gauge('high', function () { var m = most(this); return clamp(number(this, 'high', m), low(this), m); });\n"
-	"    gauge('optimum', function () { var n = least(this), m = most(this); return clamp(number(this, 'optimum', (n + m) / 2), n, m); });\n"
-	"    if (!S || !OPTIONS) return;\n";
+	"    gauge('high', function () { var m = most(this); return clamp(number(this, 'high', m), low(this), m); });\n";
 static const char prelude_source_25[] =
+	"    gauge('optimum', function () { var n = least(this), m = most(this); return clamp(number(this, 'optimum', (n + m) / 2), n, m); });\n"
+	"    if (!S || !OPTIONS) return;\n"
 	"    if (!('namedItem' in S)) def(S, 'namedItem', function namedItem(name) {\n"
 	"      var o = REFLECT_APPLY(OPTIONS.get, this, []);\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'namedItem' on 'HTMLSelectElement': 1 argument required, but only 0 present.\");\n"
@@ -7329,11 +7332,11 @@ static const char prelude_source_25[] =
 	"    Object.keys(CONTROLS).forEach(function (key) {\n"
 	"      var name = CONTROLS[key];\n"
 	"      var P = g[name] && g[name].prototype;\n"
-	"      if (!P || 'validity' in P) return;\n"
+	"      if (!P || 'validity' in P) return;\n";
+static const char prelude_source_26[] =
 	"      OBJECT_DEFINE_PROPERTY(P, 'validity', {\n"
 	"        get: function () {\n"
-	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n";
-static const char prelude_source_26[] =
+	"          var s = WEAK_MAP_GET(STATE, control(this, 'validity'));\n"
 	"          if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }\n"
 	"          return s;\n"
 	"        },\n"
@@ -7600,9 +7603,9 @@ static const char prelude_source_26[] =
 	"      get url() { return this._u; }\n"
 	"      get element() { var e = this._e; return e && e.isConnected && e.ownerDocument === document && native.fullyActive() ? e : null; }\n"
 	"      toJSON() {\n"
-	"        return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration,\n"
-	"          renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url,\n";
+	"        return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration,\n";
 static const char prelude_source_27[] =
+	"          renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url,\n"
 	"          paintTime: this.paintTime, presentationTime: this.presentationTime };\n"
 	"      }\n"
 	"    }\n"
@@ -7905,9 +7908,9 @@ static const char prelude_source_27[] =
 	"      return x1 > x && y1 > y ? [x, y, x1 - x, y1 - y] : null;\n"
 	"    }\n"
 	"    function clip(r) {\n"
-	"      if (!r) return null;\n"
-	"      var x0 = MATH_MAX(r[0], 0), y0 = MATH_MAX(r[1], 0);\n";
+	"      if (!r) return null;\n";
 static const char prelude_source_28[] =
+	"      var x0 = MATH_MAX(r[0], 0), y0 = MATH_MAX(r[1], 0);\n"
 	"      var x1 = MATH_MIN(r[0] + r[2], INNER_WIDTH(g)), y1 = MATH_MIN(r[1] + r[3], INNER_HEIGHT(g));\n"
 	"      return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;\n"
 	"    }\n"
