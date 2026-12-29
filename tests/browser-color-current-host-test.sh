@@ -60,11 +60,12 @@ var failed = 0;
 function style(id) {
 	return getComputedStyle(document.getElementById(id));
 }
-/* A color is right when each of its numbers is within 1 (alpha within 0.01). */
+/* A color is right when each of its numbers is within 1 (alpha within 0.01), a color()'s fractions within 0.001. */
 function near(got, want) {
 	var a = got.match(/[\d.]+/g), b = want.match(/[\d.]+/g);
 	if (!a || !b || a.length !== b.length || got.split('(')[0] !== want.split('(')[0]) return false;
-	return a.every(function (v, i) { return Math.abs(v - b[i]) <= (i < 3 ? 1 : 0.01); });
+	var fraction = got.indexOf('color(') === 0;
+	return a.every(function (v, i) { return Math.abs(v - b[i]) <= (fraction ? 0.001 : i < 3 ? 1 : 0.01); });
 }
 function check(label, got, want) {
 	if (got === want || near(got, want)) {
@@ -79,17 +80,17 @@ function first(text) {
 	return m ? m[0] : text;
 }
 
-check('mix', style('d').backgroundColor, 'rgb(128, 192, 128)');
-check('own color', style('red').backgroundColor, 'rgb(255, 128, 128)');
-check('relative', style('relative').backgroundColor, 'rgb(0, 128, 0)');
-check('color itself', style('itself').color, 'rgb(128, 192, 128)');
-check('through var()', style('variable').backgroundColor, 'rgb(0, 64, 0)');
+check('mix', style('d').backgroundColor, 'color(srgb 0.5 0.75098 0.5)');
+check('own color', style('red').backgroundColor, 'color(srgb 1 0.5 0.5)');
+check('relative', style('relative').backgroundColor, 'color(srgb 0 0.501961 0)');
+check('color itself', style('itself').color, 'color(srgb 0.5 0.75098 0.5)');
+check('through var()', style('variable').backgroundColor, 'color(srgb 0 0.25098 0)');
 check('gradient stop', first(style('gradient').backgroundImage), 'rgba(0, 128, 0, 0.5)');
-check('border', style('border').borderTopColor, 'rgb(128, 192, 128)');
+check('border', style('border').borderTopColor, 'color(srgb 0.5 0.75098 0.5)');
 check('box-shadow', first(style('shadow').boxShadow), 'rgb(128, 192, 128)');
-check('fill', style('fill').fill, 'rgb(128, 192, 128)');
-check('light-dark', style('scheme').backgroundColor, 'rgb(128, 64, 0)');
-check('color after', style('later').backgroundColor, 'rgb(255, 128, 128)');
+check('fill', style('fill').fill, 'color(srgb 0.5 0.75098 0.5)');
+check('light-dark', style('scheme').backgroundColor, 'color(srgb 0.5 0.25098 0)');
+check('color after', style('later').backgroundColor, 'color(srgb 1 0.5 0.5)');
 check('plain currentcolor inherited', style('inherits').backgroundColor, 'rgb(255, 0, 0)');
 
 /* contrast-color(): black or white, and what is no value of it. */
@@ -118,11 +119,11 @@ var d = document.getElementById('d');
 d.style.backgroundColor = 'color-mix(in srgb, currentcolor, white)';
 check('specified', d.style.getPropertyValue('background-color'), 'color-mix(in srgb, currentcolor, white)');
 d.style.color = 'blue';
-check('changed color', style('d').backgroundColor, 'rgb(128, 128, 255)');
+check('changed color', style('d').backgroundColor, 'color(srgb 0.5 0.5 1)');
 d.style.color = '';
-check('color back', style('d').backgroundColor, 'rgb(128, 192, 128)');
+check('color back', style('d').backgroundColor, 'color(srgb 0.5 0.75098 0.5)');
 document.getElementById('p').style.color = 'white';
-check('changed parent', style('d').backgroundColor, 'rgb(255, 255, 255)');
+check('changed parent', style('d').backgroundColor, 'color(srgb 1 1 1)');
 
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
