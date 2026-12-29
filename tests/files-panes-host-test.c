@@ -2242,15 +2242,13 @@ test_group4_touch(
 	found = find_hit(&test_main_env.app, FM_HIT_TAB, 0, &hit);
 	check("g4e_tab_hit", found != 0 && hit.x == 230);
 	if (found != 0) {
+		/* Sends down+motion+up in one touch round (before main_touch_pointer drains), testing gap_only directly. */
 		t += 500000ULL;
 		batch[0] = make_touch_down(9, (float)(hit.x + 1), (float)(hit.y + 10), t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
-		t += 16000ULL;
-		batch[0] = make_touch_motion(9, (float)(hit.x + 61), (float)(hit.y + 10), t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
-		t += 16000ULL;
-		batch[0] = make_touch_up(9, t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
+		batch[1] = make_touch_motion(9, (float)(hit.x + 61), (float)(hit.y + 10), t + 16000ULL);
+		batch[2] = make_touch_up(9, t + 32000ULL);
+		env_touch_round(&test_main_env, batch, 3U, t + 32000ULL, 1);
+		t += 32000ULL;
 		(void)env_draw(&test_main_env, t, t + 4000ULL);
 		check("g4e_tab_edge_gap_only_no_resize", test_main_env.app.layout.sidebar.width == 212);
 	}
@@ -2261,13 +2259,10 @@ test_group4_touch(
 	if (found != 0) {
 		t += 500000ULL;
 		batch[0] = make_touch_down(10, (float)(hit.x + hit.width - 1), (float)(hit.y + 10), t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
-		t += 16000ULL;
-		batch[0] = make_touch_motion(10, (float)(hit.x + hit.width + 59), (float)(hit.y + 10), t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
-		t += 16000ULL;
-		batch[0] = make_touch_up(10, t);
-		env_touch_round(&test_main_env, batch, 1U, t, 1);
+		batch[1] = make_touch_motion(10, (float)(hit.x + hit.width + 59), (float)(hit.y + 10), t + 16000ULL);
+		batch[2] = make_touch_up(10, t + 32000ULL);
+		env_touch_round(&test_main_env, batch, 3U, t + 32000ULL, 1);
+		t += 32000ULL;
 		(void)env_draw(&test_main_env, t, t + 4000ULL);
 		check("g4e_section_edge_gap_only_no_resize", test_main_env.app.layout.sidebar.width == 212);
 	}
