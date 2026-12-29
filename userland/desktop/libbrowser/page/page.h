@@ -457,6 +457,8 @@ struct page_frame_calls {
 	void (*remote_seen)(void *context, struct page *page);
 	/* Tells the frames of other agents which of their items the page's display list lets a layer below the window show videos in (after each list; the view's agent held). */
 	void (*remote_layers)(void *context, struct page *page);
+	/* Has the document the iframe's frame shows go to a fragment of its URL (attribute: the element's source names it; replace: its entry is replaced).  0 when it was asked; page_remote_fragment_done tells how it went. */
+	int (*remote_fragment)(void *context, struct dom_element *element, const char *url, int attribute, int replace);
 };
 
 /*
@@ -2140,6 +2142,8 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
+/* What a frame of another agent answered for a move to a fragment: epoch is element->child_epoch as it was when the frame was asked; whole: the frame shows another document by now. */
+int page_remote_fragment_done(struct page *page, struct dom_element *element, uint64_t epoch, int whole, int attribute);
 int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules,
     const struct bind_post *post, int revalidate);
 int page_before_unload(struct page *page);
