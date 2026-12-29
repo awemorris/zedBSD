@@ -177,6 +177,7 @@
  *   range-discard-journal  a journal discarded at unmount keeps a neighbour's block
  *   range-discard-journal-read  and reads a disk that stopped answering once
  *   range-discard-stale-pin  a commit that shares a line with a discarded one is replayed onto the disk
+ *   range-discard-reread  blocks given up unread are read from the disk by the next reader
  *   drop-range           invalidations of ranges, against a model of the lines
  *   drop-range-wide      the same with ranges wider than the hash table
  *   drop-range-many      many one-block ranges of a large cache, and its time
@@ -395,6 +396,7 @@ static void scenario_range_discard_gone(void);
 static void scenario_range_discard_journal(void);
 static void scenario_range_discard_journal_read(void);
 static void scenario_range_discard_stale_pin(void);
+static void scenario_range_discard_reread(void);
 static void journal_lines(uint64_t *blocks);
 static void scenario_drop_range(void);
 static void scenario_drop_range_wide(void);
@@ -629,6 +631,7 @@ static const struct scenario scenarios[] = {
 	{ "range-discard-journal", scenario_range_discard_journal },
 	{ "range-discard-journal-read", scenario_range_discard_journal_read },
 	{ "range-discard-stale-pin", scenario_range_discard_stale_pin },
+	{ "range-discard-reread", scenario_range_discard_reread },
 	{ "drop-range", scenario_drop_range },
 	{ "drop-range-wide", scenario_drop_range_wide },
 	{ "drop-range-many", scenario_drop_range_many }
@@ -5678,6 +5681,43 @@ scenario_range_discard_stale_pin(void)
 	/* Nothing keeps the disk's lines from being dropped. */
 	volume->m_type->unmount(volume);
 	ANSWER(buf_invalidate_disk(volume_disk, 0), 0);
+}
+
+/*
+ * Blocks given up while the disk did not read are read from it by the next
+ * reader, although their line still waits for a neighbour's block: a reader
+ * gets the disk's bytes or the failure, never what was given up.
+ */
+static void
+scenario_range_discard_reread(void)
+{
+	static uint8_t line[TEST_LINE_BLOCKS * TEST_SECTOR];
+	struct buf_left left;
+	uint8_t original;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	original = image_byte(TEST_LINE + 2U);
+	put_block(TEST_LINE + 2U, 0, 31);
+	put_block(TEST_LINE + 4U, 0, 32);
+
+	kern_memset(&left, 0, sizeof(left));
+	read_error = EIO;
+	ANSWER(buf_discard_range(volume_disk, TEST_LINE + 2U, 1, &left), 0);
+
+	/* The failing disk fails the given-up block's reader, not the neighbour's. */
+	ANSWER(disk_read(volume_disk, TEST_LINE + 2U, 1, line), EIO);
+	CHECK(disk_byte(volume_disk, TEST_LINE + 4U) == 32);
+	put_block(TEST_LINE + 5U, 0, 33);
+	read_error = 0;
+
+	/* One block and the whole line read as the disk has them. */
+	CHECK(disk_byte(volume_disk, TEST_LINE + 2U) == original);
+	ANSWER(disk_read(volume_disk, TEST_LINE, TEST_LINE_BLOCKS, line), 0);
+	CHECK(line[2U * TEST_SECTOR] == original && line[4U * TEST_SECTOR] == 32 && line[5U * TEST_SECTOR] == 33);
+
+	CHECK(sync_of(volume_disk) == 0);
+	CHECK(image_byte(TEST_LINE + 2U) == original);
+	CHECK(image_byte(TEST_LINE + 4U) == 32 && image_byte(TEST_LINE + 5U) == 33);
 }
 
 /* The driver of the wide disk: every request succeeds. */
