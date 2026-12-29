@@ -72,8 +72,8 @@ struct opener_document {
  * a document parts the window from the others.  creator is the opening
  * window's number (0 for an independent window, and after parting), opener is
  * the currently visible opener number (clearable), and made marks a
- * script-opened window permanently.  ring and context are NULL while state is RESERVED.
- * held suppresses delivery until the published document is shown.  post_head,
+ * script-opened window permanently.  ring and context are NULL while state is
+ * RESERVED.  held suppresses delivery until the published document is shown.  post_head,
  * post_tail, post_count, and post_bytes hold the FIFO queue of post parcels;
  * has_nav and nav hold at most one pending navigation parcel, whose bytes are
  * not counted in post_bytes.
@@ -111,8 +111,8 @@ struct opener_window {
  *
  * lock protects windows, next_number, next_group, and total_bytes.
  * next_number and next_group start at 1 and only increase, on successful
- * row insertion and when a window is parted.  total_bytes is the sum, across all rows, of post_bytes and
- * of the bytes of the remembered navigation.
+ * row insertion and when a window is parted.  total_bytes is the sum, across
+ * all rows, of post_bytes and of the bytes of the remembered navigation.
  */
 struct view_openers {
 	struct wb_mutex lock;
