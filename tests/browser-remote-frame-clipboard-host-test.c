@@ -114,6 +114,8 @@ static void test_paste_timeout(void);
 static void test_paste_lifecycle(void);
 static void test_prevent_and_api(void);
 static void test_main_page(void);
+static int create_test_view(const char *url, void *stack_base, int with_clipboard);
+static void test_close_after_copy(const char *url, void *stack_base);
 
 int
 main(
@@ -187,8 +189,12 @@ main(
 	test_prevent_and_api();
 	test_main_page();
 
-	/* Releases the view and reports summary. */
+	/* Releases the main test view before running teardown-race and no-callback view checks. */
 	browser_view_destroy(view);
+	view = NULL;
+	test_close_after_copy(argv[1], stack_base);
+
+	/* Reports summary. */
 	printf("browser-remote-frame-clipboard-host-test: %s (%u of %u failed)\n",
 	       failures == 0 ? "PASS" : "FAIL",
 	       failures,
@@ -1308,4 +1314,120 @@ test_main_page(void)
 	arrived = wait_log(mark, "T STATE topinp=\"MAINz\"", WAIT_MS);
 	check("s9-main-paste-order", arrived);
 	mock.mode = MOCK_READ_IMMEDIATE;
+}
+
+/* Creates a threaded test view, loads url, and waits for both the main page and cross-origin frame. */
+static int
+create_test_view(
+	const char *url,
+	void *stack_base,
+	int with_clipboard)
+{
+	struct browser_callbacks callbacks;
+	struct browser_view_options options;
+	struct browser_fonts fonts;
+	int loaded_main;
+	int loaded_frame;
+	int error;
+
+	/* Configures callbacks and options for a multi-threaded view. */
+	memset(&callbacks, 0, sizeof(callbacks));
+	memset(&options, 0, sizeof(options));
+	memset(&fonts, 0, sizeof(fonts));
+	callbacks.console = console_cb;
+	if (with_clipboard)
+		callbacks.clipboard = clipboard_cb;
+	fonts.sans = "userland/desktop/fonts/mahora/Mahora-Regular.ttf";
+	fonts.mono = "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
+	fonts.fallback = "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf";
+	options.version = BROWSER_API_VERSION;
+	options.fonts = &fonts;
+	options.callbacks = &callbacks;
+	options.stack_base = stack_base;
+	options.width = VIEW_WIDTH;
+	options.height = VIEW_HEIGHT;
+	options.fetch = BROWSER_FETCH_BACKGROUND;
+	options.threading = BROWSER_THREADING_OWN;
+	error = browser_view_create(&options, &view);
+	if (error != 0)
+		return 0;
+
+	/* Focuses the view and loads the page. */
+	(void)browser_view_focus(view, 1);
+	clear_log();
+	error = browser_view_load(view, url);
+	if (error != 0) {
+		browser_view_destroy(view);
+		view = NULL;
+		return 0;
+	}
+
+	/* Waits until both the main document and cross-origin iframe report ready. */
+	loaded_main = wait_log(0U, "T READY", WAIT_MS);
+	loaded_frame = wait_log(0U, "F READY", WAIT_MS);
+	if (!loaded_main || !loaded_frame) {
+		browser_view_destroy(view);
+		view = NULL;
+		return 0;
+	}
+
+	/* Lets initial layout settle before inputs are sent. */
+	pump(100.0);
+	return 1;
+}
+
+/* Suite 10: No-clipboard view refuses remote cut, and closing a view right after copy/cut has no data race. */
+static void
+test_close_after_copy(
+	const char *url,
+	void *stack_base)
+{
+	static const unsigned delays_us[] = {
+		500U, 1000U, 2000U, 3000U, 5000U, 8000U, 12000U, 20000U
+	};
+	size_t mark;
+	size_t index;
+	int burst;
+	int ready;
+	int all_ready;
+	int cut_kept;
+
+	/* Verifies a view without a clipboard callback does not delete selected text on remote Ctrl+X. */
+	ready = create_test_view(url, stack_base, 0);
+	check("s10-noclip-view-ready", ready);
+	if (ready) {
+		click(40.0f, 90.0f);
+		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+		send_key("x", "KeyX", NULL, BROWSER_MOD_CTRL);
+		probe_frame(&mark);
+		cut_kept = strstr(console_log + mark, "inp=\"hello world\"") != NULL;
+		check("s10-noclip-cut-kept", cut_kept);
+		browser_view_destroy(view);
+		view = NULL;
+	}
+
+	/* Exercises remote copy and cut immediately before browser_view_destroy across varied timings. */
+	all_ready = 1;
+	mock.mode = MOCK_READ_IMMEDIATE;
+	for (index = 0U; index < sizeof(delays_us) / sizeof(delays_us[0]); index++) {
+		ready = create_test_view(url, stack_base, 1);
+		if (!ready) {
+			all_ready = 0;
+			break;
+		}
+		click(40.0f, 90.0f);
+		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
+		if ((index & 1U) == 0U) {
+			for (burst = 0; burst < 24; burst++)
+				send_key_no_pump("c", "KeyC", NULL, BROWSER_MOD_CTRL);
+		} else {
+			for (burst = 0; burst < 12; burst++)
+				send_key_no_pump("c", "KeyC", NULL, BROWSER_MOD_CTRL);
+			send_key_no_pump("x", "KeyX", NULL, BROWSER_MOD_CTRL);
+		}
+		usleep(delays_us[index]);
+		browser_view_destroy(view);
+		view = NULL;
+	}
+	check("s10-close-after-copy-completed", all_ready);
 }

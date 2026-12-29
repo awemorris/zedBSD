@@ -550,6 +550,8 @@ struct remote_authentication {
 struct view_remotes {
 	struct view_frames *frames;
 	struct browser_view *view;
+	/* Whether the view had a clipboard callback when created (set once in view_remotes_set_view). */
+	int has_clipboard;
 	struct wb_mutex lock;
 	struct wb_vector live;
 	/* The clusters (struct view_cluster *), those that end too until their thread was joined. */
@@ -882,14 +884,22 @@ view_remotes_create(
 	return 0;
 }
 
-/* Tells the frames their view. */
+/* Tells the frames their view and records whether the view provides a clipboard callback. */
 void
 view_remotes_set_view(
 	struct view_remotes *remotes,
 	struct browser_view *view)
 {
-	/* The view whose loader, fonts and drawing the frames use. */
+	const struct browser_callbacks *callbacks;
+
+	/* The view whose loader, fonts and drawing the frames use, and whether its program offers a clipboard. */
 	remotes->view = view;
+	remotes->has_clipboard = 0;
+	if (view != NULL) {
+		callbacks = view_clipboard_callbacks(view);
+		if (callbacks->clipboard != NULL)
+			remotes->has_clipboard = 1;
+	}
 	view_workers_set_view(remotes->workers, view);
 }
 
@@ -8582,7 +8592,6 @@ remote_clipboard_write(
 	uint64_t *id)
 {
 	struct view_remote *remote;
-	const struct browser_callbacks *callbacks;
 	struct remote_up up;
 	struct bind_clipboard_data *copy;
 	const struct browser_clipboard_item *plain;
@@ -8597,13 +8606,8 @@ remote_clipboard_write(
 	if (writer == PAGE_CLIPBOARD_PROMISE)
 		return ENOTSUP;
 
-	/* Refuses writes when the program provides no clipboard callback. */
-	if (remote->remotes->view == NULL)
-		return ENOTSUP;
-
-	/* Checks the immutable clipboard callback set when the view was created. */
-	callbacks = view_clipboard_callbacks(remote->remotes->view);
-	if (callbacks->clipboard == NULL)
+	/* Refuses writes when the program provided no clipboard callback at view creation. */
+	if (remote->remotes->view == NULL || !remote->remotes->has_clipboard)
 		return ENOTSUP;
 
 	/* Retains a local copy of plain text for a cut before queueing the upward write. */
