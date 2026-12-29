@@ -2060,7 +2060,7 @@ static const char environment_structured_clone[] =
 	"      if (is === BIGINT) { r = B.Object(B.bigintValue(x)); B.mapSet(seen, x, r); return r; }\n"
 	"      if (is === BUFFER) {\n"
 	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        r = B.abSlice(x, 0); B.mapSet(seen, x, r); return r;\n"
+	"        r = B.taBuffer(new B.Uint8Array(new B.Uint8Array(x))); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        b = B.dvBuffer(x);\n"
