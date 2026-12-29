@@ -43,6 +43,16 @@ em.fix { position: fixed; width: 10px; height: 10px; }
 <div class="c" data-n="bidi-ltr-rtl-mixed"><span dir="rtl">ABC 日本 עברית<em></em></span></div>
 <div class="c" data-n="bidi-ltr-rtl-inner" data-inner="1"><span dir="rtl">ABC<em></em>DEF</span></div>
 <div class="c" data-n="bidi-rtl-ltr-inner" data-inner="1" dir="rtl"><span dir="ltr">אבג<em></em>דהו</span></div>
+<div class="c" data-n="empty-clone-end"><i></i><span style="box-decoration-break:clone;padding:0 5px"><i style="width:100px"></i><i style="width:100px"></i><span class="r"><em style="left:0;top:0"></em></span></span></div>
+<div class="c" data-n="empty-clone-mid"><i></i><span style="box-decoration-break:clone;padding:0 5px"><i style="width:100px"></i><span class="r"><em style="left:0;top:0"></em></span><i style="width:100px"></i></span></div>
+<div class="c" data-n="empty-clone-start"><i></i><span style="box-decoration-break:clone;padding:0 5px"><span class="r"><em style="left:0;top:0"></em></span><i style="width:100px"></i><i style="width:100px"></i></span></div>
+<div class="c" data-n="empty-trailing-space" style="width:50px"><i></i><i></i> <span class="r"><em style="left:0;top:0"></em></span><i></i></div>
+<div class="c" data-n="empty-trailing-space-text" style="width:50px">abcd <span class="r"><em style="left:0;top:0"></em></span>efgh</div>
+<div class="c" data-n="empty-space-after" style="width:50px"><i></i><i></i><span class="r"><em style="left:0;top:0"></em></span> <i></i></div>
+<div class="c" data-n="empty-nospace-wrap" style="width:50px"><i></i><i></i><span class="r"><em style="left:0;top:0"></em></span><i></i></div>
+<div class="c" data-n="empty-trailing-space-nested" style="width:50px"><i></i><i></i><a> <span class="r"><em style="left:0;top:0"></em></span><i></i></a></div>
+<div class="c" data-n="empty-trailing-space-rtl" dir="rtl" style="width:50px"><i></i><i></i> <span class="r"><em style="left:0;top:0"></em></span><i></i></div>
+<div id="sp" style="white-space:nowrap"></div>
 <script>
 for (const c of document.querySelectorAll('.c')) {
 	const b = c.getBoundingClientRect();
@@ -57,6 +67,15 @@ for (const c of document.querySelectorAll('.c')) {
 	const op = e.offsetParent ? (e.offsetParent === c ? 'DIV' : e.offsetParent.tagName) : 'NONE';
 	console.log('AT ' + c.dataset.n + ' ' + Math.round(r.left - b.left) + ' ' + Math.round(r.top - b.top) + ' ' + op);
 }
+let q = 'x';
+for (let i = 0; i < 3000; i++)
+	q += '<span></span>';
+const sp = document.getElementById('sp');
+sp.innerHTML = q;
+const t0 = performance.now();
+void sp.offsetHeight;
+const dt = performance.now() - t0;
+console.log('AT empty-3000 ' + (dt < 200 ? 'fast' : 'slow-' + Math.round(dt)));
 </script>
 HTML
 
@@ -80,6 +99,16 @@ AT bidi-rtl-ltr-mixed 200 0 DIV
 AT bidi-ltr-rtl-mixed -10 0 DIV
 AT bidi-ltr-rtl-inner IN
 AT bidi-rtl-ltr-inner IN
+AT empty-clone-end 105 20 SPAN
+AT empty-clone-mid 125 0 SPAN
+AT empty-clone-start 25 0 SPAN
+AT empty-trailing-space 0 20 SPAN
+AT empty-trailing-space-text 0 20 SPAN
+AT empty-space-after 40 0 SPAN
+AT empty-nospace-wrap 40 0 SPAN
+AT empty-trailing-space-nested 0 20 SPAN
+AT empty-trailing-space-rtl 50 20 SPAN
+AT empty-3000 fast
 WANT
 
 check_output() {
