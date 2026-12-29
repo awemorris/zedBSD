@@ -12482,11 +12482,16 @@ browser_view_drag_over(
 	if (at)
 		error = page_drag_over(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
 	else if (view->page != NULL)
-		page_drag_leave(view->page);
+		error = page_drag_leave(view->page);
+
+	/* The page's listeners may have changed it; the program is told the answer even when the events failed. */
+	view_changed(view);
 	if (error != 0)
-		return error;
+		action = BROWSER_DRAG_NONE;
 	if (view->callbacks.drag_answer != NULL)
 		view->callbacks.drag_answer(view->callbacks.context, view, action);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the program knows what a drop would do. */
 	return 0;
@@ -12507,9 +12512,16 @@ browser_view_drag_leave(
 		return error;
 	}
 
-	/* The page lets go of the place. */
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* What the drag was over hears it leave. */
+	error = 0;
 	if (view->page != NULL)
-		page_drag_leave(view->page);
+		error = page_drag_leave(view->page);
+	view_changed(view);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the drag is off the page. */
 	return 0;
@@ -12541,11 +12553,15 @@ browser_view_drag_drop(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* The drop. */
+	/* The drop; one off the page takes the drag off it and ends it, so that a later end tells no operation. */
+	action = BROWSER_DRAG_NONE;
 	at = view_drag_at(view, x, y, modifiers, &pointer);
-	if (!at)
+	if (at)
+		error = page_drag_drop(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
+	else if (view->page != NULL && view->drag_page == view->page)
+		error = page_drag_leave(view->page);
+	else
 		return 0;
-	error = page_drag_drop(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
 
 	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
 	ended = 0;

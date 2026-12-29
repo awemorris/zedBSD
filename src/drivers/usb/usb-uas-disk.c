@@ -82,6 +82,7 @@ static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
 static void uas_log_refusal(const struct disk *, int);
 static void uas_record_lost_write(struct uas_disk *, const struct drv_usb_scsi_sense *);
+static enum drv_usb_scsi_recovery uas_act_on_sense(struct uas_disk *, const struct drv_usb_scsi_sense *, int);
 static int uas_write_failed_alone(const struct drv_usb_scsi_sense *);
 static int uas_sense_block(const struct drv_usb_uas_result *, uint64_t *);
 static int uas_ioctl(struct disk *, unsigned long, void *);
@@ -210,26 +211,18 @@ uas_command(
 			(void)drv_usb_scsi_parse_sense(result->sense, result->sense_length, &decoded);
 		if (sense != NULL)
 			*sense = decoded;
-		action = drv_usb_scsi_recovery_action(&decoded);
-		if (action == DRV_USB_SCSI_RECOVERY_MEDIA ||
-		    action == DRV_USB_SCSI_RECOVERY_ABSENT)
-			owner->media_pending = 1;
 		owned_reset = owner->reset_probe && cdb_length != 0 &&
-		    ((const uint8_t *)cdb)[0] == 0 && action == DRV_USB_SCSI_RECOVERY_RESET;
-		if (owner->disk != NULL && action != DRV_USB_SCSI_RECOVERY_NONE && !owned_reset)
-			disk_media_gone(owner->disk);
+		    ((const uint8_t *)cdb)[0] == 0;
+		action = uas_act_on_sense(owner, &decoded, owned_reset);
 
-		/* Any command may tell that a write to the published medium was lost. */
-		if (action == DRV_USB_SCSI_RECOVERY_NONE) {
-			uas_record_lost_write(owner, &decoded);
-
-			/* Retries once when a deferred sense interrupted an eligible command. */
-			if (deferred_retried == 0 && cdb_length != 0) {
-				retry = drv_usb_scsi_deferred_retry_allowed(&decoded, ((const uint8_t *)cdb)[0]);
-				if (retry) {
-					deferred_retried = 1;
-					continue;
-				}
+		/* Retries once when a deferred sense interrupted an eligible command. */
+		if (action == DRV_USB_SCSI_RECOVERY_NONE &&
+		    deferred_retried == 0 &&
+		    cdb_length != 0) {
+			retry = drv_usb_scsi_deferred_retry_allowed(&decoded, ((const uint8_t *)cdb)[0]);
+			if (retry) {
+				deferred_retried = 1;
+				continue;
 			}
 		}
 
@@ -412,6 +405,46 @@ uas_record_lost_write(
 }
 
 /*
+ * Closes the disk, or its writes, for what a sense says of its medium.
+ *
+ * Every sense comes here, whichever command it is of and however late it
+ * arrives: the device tells of a changed medium and of a lost write once.
+ * owned_reset is nonzero when this driver has just reset the device, whose
+ * report of that reset closes nothing.  Returns what the sense asks for.
+ */
+static enum drv_usb_scsi_recovery
+uas_act_on_sense(
+	struct uas_disk *owner,
+	const struct drv_usb_scsi_sense *sense,
+	int owned_reset)
+{
+	enum drv_usb_scsi_recovery action;
+
+	/* A changed medium is probed again once its disk has gone. */
+	action = drv_usb_scsi_recovery_action(sense);
+	if (action == DRV_USB_SCSI_RECOVERY_MEDIA ||
+	    action == DRV_USB_SCSI_RECOVERY_ABSENT)
+		owner->media_pending = 1;
+
+	/* Any command may tell that a write to the published medium was lost. */
+	if (action == DRV_USB_SCSI_RECOVERY_NONE) {
+		uas_record_lost_write(owner, sense);
+		return action;
+	}
+
+	/* The reset was this driver's own, and the probe goes on. */
+	if (owned_reset && action == DRV_USB_SCSI_RECOVERY_RESET)
+		return action;
+
+	/* The medium may be another one, so nothing reaches it any more. */
+	if (owner->disk != NULL)
+		disk_media_gone(owner->disk);
+
+	/* Reports what the sense asks for. */
+	return action;
+}
+
+/*
  * Tells whether a failed write puts only its own blocks in doubt.
  *
  * A current MEDIUM ERROR does: the device ended this command because of the
@@ -535,6 +568,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 	int named;
 	int kept;
 	int parsed;
+	int gone;
 	int error;
 
 	owner = disk->d_data;
@@ -574,7 +608,12 @@ uas_submit(struct disk *disk, struct bio *bio)
 					owner->transport.recovered_sense_length,
 					&sense);
 				if (parsed)
-					uas_record_lost_write(owner, &sense);
+					(void)uas_act_on_sense(owner, &sense, 0);
+
+				/* A request meant for the old medium ends here. */
+				gone = disk_media_status(disk);
+				if (gone != 0)
+					error = gone;
 			}
 		}
 		if (error != 0) {

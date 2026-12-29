@@ -491,11 +491,15 @@ fm_trash_list(
 	if (error != 0)
 		return 0;
 
-	/* The trashes at the top of each volume that are there. */
+	/* The trashes at the top of each volume that are there (never inside cloud mounts). */
 	for (;;) {
 		available = fm_mounts_next(table, &mount);
 		if (available <= 0)
 			break;
+		if (mount.type != NULL && strcmp(mount.type, "userfs") == 0)
+			continue;
+		if (fm_mounts_is_cloud(mount.path) != 0)
+			continue;
 		error = trash_list_volume(trashes, count, mount.path);
 		if (error != 0)
 			break;
@@ -1104,6 +1108,10 @@ trash_elsewhere(
 	int written;
 	int error;
 
+	/* Cloud folders never create .Trash-$uid; callers fall back to the home trash. */
+	if (fm_mounts_is_cloud(item) != 0)
+		return EXDEV;
+
 	/* The file system the item is on. */
 	error = lstat(item, &item_status);
 	if (error != 0)
@@ -1126,9 +1134,9 @@ trash_elsewhere(
 	if (error != 0)
 		return error;
 
-	/* A system's mount gets no trash of its own. */
+	/* A system or cloud mount gets no trash of its own. */
 	system = trash_system_top(topdir);
-	if (system != 0)
+	if (system != 0 || fm_mounts_is_cloud(topdir) != 0)
 		return EXDEV;
 
 	/* The trash there, made when missing. */

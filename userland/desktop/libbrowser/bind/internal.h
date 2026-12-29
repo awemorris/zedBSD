@@ -1606,12 +1606,17 @@ int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
 int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
+/* Takes, once, whether the navigation another window asked of the frame replaces its entry. */
+int bind_session_asked_replace(struct dom_element *element);
 int bind_session_load(struct dom_element *element, const struct bind_origin *initiator, const char *url, int posts, char **judged);
 void bind_session_set_posted(struct bind_window *window, int posted);
 int bind_session_set_policies(struct bind_window *window, const char *policies);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
 int bind_session_traversing(const struct dom_element *element);
+/* The URL the document a frame shows has now, whichever agent runs it (ENOENT: not known), and the change of it its window makes. */
+int bind_session_url(struct dom_element *element, struct wb_buffer *out);
+void bind_session_note_url(struct bind_window *window, const char *url);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
@@ -1650,7 +1655,7 @@ int bind_resolve_css_url(struct vm_heap *heap, const struct net_url *base, const
 /* Resolves the two URLs inside the value of a -webkit-cross-fade() with a css_url_resolver (the whole as an atom; a URL it cannot resolve stays). */
 int bind_resolve_cross_fade(struct vm_heap *heap, const struct vm_string *url, int (*resolve)(void *context, const struct vm_string *url, struct vm_string **resolved), void *context, struct vm_string **resolved);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
-int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source, unsigned how);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 /*
@@ -1996,6 +2001,8 @@ struct bind_trusted_sink {
 int bind_trusted_apply(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
 /* The native trustedString(value, text, name): the string to use at the sink of the name in this realm's window, from the value the page gave and its string; throws when the document refuses it. */
 int bind_trusted_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Judges a string that eval or a Function constructor makes into code: 0 lets it be compiled, VM_THROWN has thrown the EvalError. */
+int bind_trusted_compile(struct vm_realm *realm, struct dom_document *document, const struct vm_string *source, int function);
 /* Puts trustedTypes on the window's global object (0 or ENOMEM). */
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */
@@ -2080,6 +2087,7 @@ int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 void bind_computed_exact(int exact);
 int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
+int bind_computed_animation_root(struct vm_realm *realm, vm_value declaration, vm_value *result);
 int bind_computed_transition_change(struct vm_realm *realm, vm_value declaration, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 size_t bind_computed_count(void);
 size_t bind_computed_length(const struct dom_element *element);

@@ -647,6 +647,7 @@ kwl_system_tick(
 
 	/* The online accounts: a notification for one that has to be signed in to again (accounts.c). */
 	kwl_accounts_tick(server);
+	kwl_online_daemons_tick(server);
 
 	/* The sound as volume.c has it, told to every sound object when it changed. */
 	{

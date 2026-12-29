@@ -457,6 +457,8 @@ struct page_frame_calls {
 	void (*remote_seen)(void *context, struct page *page);
 	/* Tells the frames of other agents which of their items the page's display list lets a layer below the window show videos in (after each list; the view's agent held). */
 	void (*remote_layers)(void *context, struct page *page);
+	/* Has the document the iframe's frame shows go to a fragment of its URL (attribute: the element's source names it; replace: its entry is replaced).  0 when it was asked; page_remote_fragment_done tells how it went. */
+	int (*remote_fragment)(void *context, struct dom_element *element, const char *url, int attribute, int replace);
 };
 
 /*
@@ -607,6 +609,11 @@ struct page_modules {
 	unsigned ahead_scan;
 	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
 	int ahead_running;
+	/* The calls of import() whose module has not run yet, in the order they were made (struct page_import *). */
+	struct wb_vector imports;
+	/* The function a timer calls to run one of them that is ready (a global pin; undefined until the first import()), and whether that timer is set. */
+	vm_value import_task;
+	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
 };
@@ -834,7 +841,10 @@ struct page_selecting {
  * data its events give (NULL: it fires none); the operations the source
  * allows (BROWSER_DRAG_* together); a number that changes with each session
  * and is never cleared; and the place of the pointer the drag saw last, in
- * struct page_pointer's units.  source, node and store are roots of the heap.
+ * struct page_pointer's units; whether the selection dragged is kept by the
+ * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
+ * pointer is over (NULL: none); and the operation the last move over the page
+ * answered.  source, node, store and target are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -848,6 +858,9 @@ struct page_drag {
 	int client_x;
 	int client_y;
 	unsigned modifiers;
+	int kept;
+	struct dom_node *target;
+	unsigned action;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -1114,14 +1127,16 @@ struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether the answer came, the reading of its paths (NULL:
- * none) and why they are not read at all (0 when they are).
+ * none), its number, whether a folder was asked for, whether the answer came,
+ * the reading of its paths (NULL: none) and why they are not read at all (0
+ * when they are).
  */
 struct page_files {
 	const struct page_file_calls *calls;
 	void *context;
 	struct dom_element *element;
 	uint64_t id;
+	int folder;
 	int answered;
 	struct page_file_job *job;
 	int error;
@@ -2133,6 +2148,8 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
+/* What a frame of another agent answered for a move to a fragment: epoch is element->child_epoch as it was when the frame was asked; whole: the frame shows another document by now. */
+int page_remote_fragment_done(struct page *page, struct dom_element *element, uint64_t epoch, int whole, int attribute);
 int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules,
     const struct bind_post *post, int revalidate);
 int page_before_unload(struct page *page);
@@ -2168,6 +2185,8 @@ int page_modules_fetching(struct page *page);
 void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
 void page_modules_cancel(struct page *page);
+/* Tells whether an import() of the page's windows has yet to run; with coming_only set, whether what one loads is still on its way. */
+int page_modules_importing(const struct page *page, int coming_only);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
@@ -2199,7 +2218,7 @@ int page_integrity_attribute(const struct dom_element *element, char **metadata)
  * EACCES with the reason on the window's console (a NULL window says nothing) (integrity.c).
  */
 int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
-int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
+int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
 /*
@@ -2669,10 +2688,11 @@ void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struc
 /*
  * Dragging over the page and dropping into it (drag.c).  forms are those of
  * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
- * pointer would carry out.
+ * pointer would carry out.  The page hears the events of the drag over it;
+ * page_drag_leave fires dragleave at what the drag was over.
  */
 int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
-void page_drag_leave(struct page *page);
+int page_drag_leave(struct page *page);
 int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
 
 /*
@@ -2707,6 +2727,9 @@ int page_pointer_give_up(struct page *page, const struct page_pointer *pointer);
 /* The move of a press on a draggable element drags it (drag.c): *taken says whether the press became a drag. */
 int page_drag_press(struct page *page, const struct page_pointer *pointer, int *taken);
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
+/* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
+void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
+void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);

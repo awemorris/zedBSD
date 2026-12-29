@@ -6,8 +6,8 @@
  */
 
 /*
- * Host tests for deferred SCSI errors on USB UAS disks during transport
- * recovery.
+ * Host tests for the SCSI errors a USB UAS disk tells of during the recovery
+ * of its transport: deferred errors, and a medium that may be another one.
  */
 
 #include "../src/drivers/usb/usb-uas-disk.c"
@@ -103,6 +103,11 @@ static void scenario_recover_current_70(void);
 static void scenario_recover_non_check_condition(void);
 static void scenario_recover_bad_length(void);
 static void scenario_recover_long_sense(void);
+static void expect_medium_closed(uint8_t resp, uint8_t key, uint8_t asc, int pending, int abort_fails);
+static void scenario_recover_changed_medium(void);
+static void scenario_recover_absent_medium(void);
+static void scenario_recover_other_attention(void);
+static void scenario_recover_changed_abort_fail(void);
 
 static const struct scenario scenarios[] = {
 	{ "recover-lost-71", scenario_recover_lost_71 },
@@ -112,7 +117,11 @@ static const struct scenario scenarios[] = {
 	{ "recover-current-70", scenario_recover_current_70 },
 	{ "recover-non-check-condition", scenario_recover_non_check_condition },
 	{ "recover-bad-length", scenario_recover_bad_length },
-	{ "recover-long-sense", scenario_recover_long_sense }
+	{ "recover-long-sense", scenario_recover_long_sense },
+	{ "recover-changed-medium", scenario_recover_changed_medium },
+	{ "recover-absent-medium", scenario_recover_absent_medium },
+	{ "recover-other-attention", scenario_recover_other_attention },
+	{ "recover-changed-abort-fail", scenario_recover_changed_abort_fail }
 };
 
 /*
@@ -600,6 +609,96 @@ scenario_recover_long_sense(void)
 	CHECK(owner_state.transport.recovered_sense_length == 252U);
 	CHECK(owner_state.flush_error == EIO);
 	CHECK(forgot_persistence == 1);
+}
+
+/*
+ * Fails a read, brings one stale sense during the recovery that the next
+ * request starts, and expects that request and all later ones to end without
+ * a command to the device.  Each kind of request starts the recovery once.
+ */
+static void
+expect_medium_closed(
+	uint8_t resp,
+	uint8_t key,
+	uint8_t asc,
+	int pending,
+	int abort_fails)
+{
+	static const enum bio_op ops[] = { BIO_READ, BIO_WRITE, BIO_FLUSH };
+	uint8_t buf[TEST_BLOCK_SIZE];
+	unsigned before;
+	unsigned first;
+	unsigned next;
+	int error;
+
+	kern_memset(buf, 0, sizeof(buf));
+	for (first = 0; first < 3; first++) {
+		reset_env();
+
+		/* Fails a read so the transport stops with a failed tag. */
+		stall_next_read = 1;
+		error = submit_bio(BIO_READ, 0, 1, buf);
+		CHECK(error != 0);
+		CHECK(owner_state.transport.stopped != 0);
+		CHECK(test_disk.d_media_revoked == 0);
+
+		/* Arms the stale sense in front of the ABORT response. */
+		stale_iu_pending = 1;
+		abort_should_fail = abort_fails;
+		if (resp == 0x72U) {
+			fill_desc_sense(stale_sense, &stale_sense_len, resp, key, asc, 0x00U);
+		} else {
+			fill_fixed_sense(stale_sense, &stale_sense_len, resp, key, asc, 0x00U);
+		}
+
+		/* The request that recovers the transport meets a closed medium. */
+		before = seen_count;
+		error = submit_bio(ops[first], 0, 1, buf);
+		CHECK(error == ENXIO);
+		CHECK(test_disk.d_media_revoked != 0);
+		CHECK(owner_state.media_pending == pending);
+
+		/* So does every later one, and no command reached the device. */
+		for (next = 0; next < 3; next++) {
+			error = submit_bio(ops[next], 0, 1, buf);
+			CHECK(error == ENXIO);
+		}
+		CHECK(seen_count == before);
+
+		/* The log does not speak of refused writes: the medium is gone. */
+		CHECK(refusals_said == 0);
+	}
+}
+
+/* A medium that may be another one takes nothing meant for the old one. */
+static void
+scenario_recover_changed_medium(void)
+{
+	expect_medium_closed(0x70U, 0x06U, 0x28U, 1, 0);
+	expect_medium_closed(0x72U, 0x06U, 0x28U, 1, 0);
+}
+
+/* A medium that was taken out closes the disk, whichever key tells of it. */
+static void
+scenario_recover_absent_medium(void)
+{
+	expect_medium_closed(0x70U, 0x02U, 0x3aU, 1, 0);
+	expect_medium_closed(0x70U, 0x06U, 0x3aU, 1, 0);
+}
+
+/* A reset of the device and an attention told late close the disk as well. */
+static void
+scenario_recover_other_attention(void)
+{
+	expect_medium_closed(0x70U, 0x06U, 0x29U, 0, 0);
+	expect_medium_closed(0x71U, 0x06U, 0x28U, 0, 0);
+}
+
+/* The disk is closed even when the ABORT TASK fails after the sense. */
+static void
+scenario_recover_changed_abort_fail(void)
+{
+	expect_medium_closed(0x70U, 0x06U, 0x28U, 1, 1);
 }
 
 /*

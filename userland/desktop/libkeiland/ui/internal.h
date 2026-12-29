@@ -299,6 +299,13 @@ typedef int (*keiui_wants_key)(uint32_t code, unsigned modifiers);
 /* Takes the next key a widget wants among those pressed while it had the focus (ui.c); 1 with it, 0 when none is left for it (the others stay for the application). */
 int keiui_ui_take_key(struct kl_ui *ui, uint32_t id, uint32_t index, keiui_wants_key wants, uint32_t *code, unsigned *modifiers);
 
+/* A row lit when it is the list's selected one, and the report of a click on a row (keiui_list_row). */
+#define KEIUI_LIST_LIT_SELECTED	(-1)
+#define KEIUI_LIST_CLICKED	0x100U
+
+/* kl_list_row with the row's lighting given, reporting every click too (list.c). */
+unsigned keiui_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, int lit, struct kl_rect *row, kl_color *ink);
+
 /* What one input taken by a widget that edits text is (keiui_ui_take_input): none, a key, a text to commit, or bytes to delete around the caret. */
 #define KEIUI_INPUT_NONE	0U
 #define KEIUI_INPUT_KEY		1U

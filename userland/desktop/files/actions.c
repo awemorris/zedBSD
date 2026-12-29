@@ -193,7 +193,12 @@ fm_action_trash(
 	struct fm_tab *tab;
 	char trash[FM_PATH_MAX];
 	char **paths;
+	char **local_paths;
+	char **cloud_paths;
+	size_t local_count;
+	size_t cloud_count;
 	size_t count;
+	size_t index;
 	int error;
 
 	/* In the trash, removing is for good and is asked about. */
@@ -210,6 +215,45 @@ fm_action_trash(
 		return;
 	}
 
+	/* Splits cloud items (sent to the service trash) from local items (sent to the home/volume trash). */
+	if (app->cloud_inside != NULL && app->cloud_trash != NULL) {
+		local_paths = calloc(count, sizeof(local_paths[0]));
+		cloud_paths = calloc(count, sizeof(cloud_paths[0]));
+		if (local_paths == NULL || cloud_paths == NULL) {
+			free(local_paths);
+			free(cloud_paths);
+			fm_paths_free(paths, count);
+			fm_ui_message(app, "Out of memory");
+			return;
+		}
+		local_count = 0U;
+		cloud_count = 0U;
+		for (index = 0U; index < count; index++) {
+			if (app->cloud_inside(app, paths[index]) != 0) {
+				cloud_paths[cloud_count] = paths[index];
+				cloud_count++;
+			} else {
+				local_paths[local_count] = paths[index];
+				local_count++;
+			}
+		}
+
+		if (local_count > 0U) {
+			error = fm_trash_path(trash, sizeof(trash));
+			if (error != 0)
+				actions_error(app, "There is no trash", error, "");
+			else
+				(void)actions_start(app, FM_TASK_TRASH, local_paths, local_count, trash, 0);
+		}
+		if (cloud_count > 0U)
+			(void)app->cloud_trash(app, cloud_paths, cloud_count);
+
+		free(local_paths);
+		free(cloud_paths);
+		fm_paths_free(paths, count);
+		return;
+	}
+
 	/* The trash. */
 	error = fm_trash_path(trash, sizeof(trash));
 	if (error != 0) {
@@ -221,6 +265,34 @@ fm_action_trash(
 	/* A trash task. */
 	(void)actions_start(app, FM_TASK_TRASH, paths, count, trash, 0);
 	fm_paths_free(paths, count);
+}
+
+/*
+ * Falls back to moving cloud items into the user's home trash by copying,
+ * syncing, and unlinking when the sync daemon cannot trash them directly.
+ */
+int
+fm_action_trash_fallback(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	char trash[FM_PATH_MAX];
+	int error;
+
+	/* Ignores empty fallback lists. */
+	if (app == NULL || paths == NULL || count == 0U)
+		return 0;
+
+	/* Resolves the home trash directory before queueing the fallback task. */
+	error = fm_trash_path(trash, sizeof(trash));
+	if (error != 0) {
+		actions_error(app, "There is no trash", error, "");
+		return error;
+	}
+
+	/* Runs the normal copy-then-unlink trash task. */
+	return actions_start(app, FM_TASK_TRASH, paths, count, trash, 0);
 }
 
 /*
@@ -910,36 +982,40 @@ actions_finish(
 	 */
 	message[0] = '\0';
 	if (task->error != 0) {
-		reason = strerror(task->error);
-		if (task->error_changed != 0)
-			reason = "it changed while being copied";
-		name = strrchr(task->error_path, '/');
-		if (name == NULL)
-			name = task->error_path;
-		else
-			name++;
-
-		/* Only a move leaves something behind. */
-		stays = "";
-		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
-			stays = ". What was not moved is still in its old place";
-
-		/* Leaves room for any stranded prefix inside the 160-byte status pill. */
-		message_limit = sizeof(app->message);
-		if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
-			message_limit -= strlen(stranded_prefix);
-
-		/* The words for one failure or several. */
-		snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
-		if (task->error_count > 1U) {
-			snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
-			actions_format_path_message(message, message_limit, prefix, name, suffix);
-		} else if (task->error_changed != 0) {
-			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
-			actions_format_path_message(message, message_limit, prefix, name, suffix);
+		if (task->error_cloud_link != 0 && task->error == EPERM) {
+			snprintf(message, sizeof(message), "Cloud documents cannot be moved. Open them from the cloud website.");
 		} else {
-			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
-			actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
+			reason = strerror(task->error);
+			if (task->error_changed != 0)
+				reason = "it changed while being copied";
+			name = strrchr(task->error_path, '/');
+			if (name == NULL)
+				name = task->error_path;
+			else
+				name++;
+
+			/* Only a move leaves something behind. */
+			stays = "";
+			if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+				stays = ". What was not moved is still in its old place";
+
+			/* Leaves room for any stranded prefix inside the 160-byte status pill. */
+			message_limit = sizeof(app->message);
+			if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
+				message_limit -= strlen(stranded_prefix);
+
+			/* The words for one failure or several. */
+			snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
+			if (task->error_count > 1U) {
+				snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
+				actions_format_path_message(message, message_limit, prefix, name, suffix);
+			} else if (task->error_changed != 0) {
+				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_format_path_message(message, message_limit, prefix, name, suffix);
+			} else {
+				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
+			}
 		}
 	}
 

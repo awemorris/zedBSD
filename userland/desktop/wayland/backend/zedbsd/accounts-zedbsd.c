@@ -567,7 +567,7 @@ accounts_list(
 	return 0;
 }
 
-/* Takes one account's ID, address and state from its items. */
+/* Takes one account's ID, address, enabled uses and state from its items. */
 static int
 accounts_account(
 	struct kl_backend_online_account *account,
@@ -577,12 +577,16 @@ accounts_account(
 	struct acp_reader reader;
 	struct acp_item item;
 	uint32_t state;
+	uint32_t uses;
+	uint32_t service;
 	int found;
 	int error;
 
 	/* Each item of the account. */
 	memset(account, 0, sizeof(*account));
 	state = KL_ONLINE_OK;
+	uses = 0U;
+	service = 0U;
 	error = 0;
 	acp_read(&reader, body, length);
 	for (;;) {
@@ -593,13 +597,19 @@ accounts_account(
 			error = acp_text(&item, account->id, sizeof(account->id));
 		else if (item.tag == ACP_TAG_ADDRESS)
 			error = acp_text(&item, account->address, sizeof(account->address));
+		else if (item.tag == ACP_TAG_USES)
+			error = acp_u32(&item, &uses);
 		else if (item.tag == ACP_TAG_STATE)
 			error = acp_u32(&item, &state);
+		else if (item.tag == ACP_TAG_SERVICE)
+			error = acp_u32(&item, &service);
 		if (error != 0)
 			return error;
 	}
 
-	/* Only the state that waits for the user is kept apart. */
+	/* Enabled use bits, service provider and whether the account waits for sign-in. */
+	account->uses = (unsigned)uses;
+	account->service = (unsigned)service;
 	if (state == KL_ONLINE_SIGN_IN)
 		account->sign_in = 1;
 

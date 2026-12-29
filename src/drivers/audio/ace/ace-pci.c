@@ -1478,14 +1478,18 @@ ace_pci_start(
 	if (error != 0)
 		return error;
 
-	/* Hands the rest of the work to the worker. */
+	/*
+	 * Hands the rest of the work to the worker, the state and the request in
+	 * one hold of the mutex.  A worker that woke between them would see the
+	 * link up with nothing asked, take it for an interrupted set-up, run it,
+	 * and then run it once more for the request.
+	 */
 	mutex_lock(&ctl->ctl_mutex);
 
 	ace_pci_state(ctl, ACE_STATE_LINK_UP);
+	ace_setup_request(ctl, ACE_REQ_SETUP);
 
 	mutex_unlock(&ctl->ctl_mutex);
-
-	ace_setup_request(ctl, ACE_REQ_SETUP);
 
 	/* Succeeded: the link runs and the worker enumerates the codec. */
 	return 0;
