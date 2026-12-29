@@ -360,6 +360,8 @@ static int parser_keyframes(struct parser_state *state, const struct css_token *
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
+static int parser_resolve_image_set(struct css_image_set *set, css_url_resolver resolve, void *context);
+static int parser_resolve_declaration(struct css_declaration *declaration, css_url_resolver resolve, void *context);
 static size_t parser_component_span(const struct css_token *tokens, size_t count);
 static int parser_ident_disallowed_custom(const struct css_token *token);
 static int parser_color_with_current(const struct css_token *tokens, size_t count, int *matched_out);
@@ -1218,6 +1220,34 @@ css_sheet_rule_count(
 	return sheet->rule_count;
 }
 
+/* Resolves every URL option inside a parsed image-set(). */
+static int
+parser_resolve_image_set(
+	struct css_image_set *set,
+	css_url_resolver resolve,
+	void *context)
+{
+	struct vm_string *resolved;
+	size_t option;
+	int error;
+
+	/* Resolves each candidate that names a URL in place. */
+	if (set == NULL)
+		return 0;
+	for (option = 0; option < set->count; option++) {
+		if (set->options[option].url == NULL)
+			continue;
+		error = resolve(context, set->options[option].url, &resolved);
+		if (error == ENOMEM)
+			return error;
+		if (error == 0)
+			set->options[option].url = resolved;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Resolves the URL a declaration names (one in each entry of a multiple background's list or a filter list); one the resolver cannot resolve stays. */
 static int
 parser_resolve_declaration(
@@ -1231,10 +1261,16 @@ parser_resolve_declaration(
 	size_t entry;
 	int error;
 
-	/* A list of a multiple background carries a URL in each of its entries. */
+	/* A list of a multiple background carries a URL or image-set in each of its entries. */
 	if (declaration->value.kind == CSS_VALUE_LAYERS && declaration->value.layers != NULL) {
 		for (entry = 0; entry < declaration->value.layers->count; entry++) {
 			item = &declaration->value.layers->items[entry];
+			if (item->kind == CSS_VALUE_IMAGE_SET) {
+				error = parser_resolve_image_set(item->image_set, resolve, context);
+				if (error != 0)
+					return error;
+				continue;
+			}
 			if (item->kind != CSS_VALUE_URL || item->url == NULL)
 				continue;
 			error = resolve(context, item->url, &resolved);
@@ -1246,10 +1282,20 @@ parser_resolve_declaration(
 		return 0;
 	}
 
-	/* A content value carries a URL in each of its url() items. */
+	/* A content value carries a URL or image-set in each of its url() items. */
 	if (declaration->value.kind == CSS_VALUE_CONTENT && declaration->value.content != NULL) {
 		for (entry = 0; entry < declaration->value.content->count; entry++) {
 			if (declaration->value.content->items[entry].kind != CSS_CONTENT_ITEM_URL)
+				continue;
+			if (declaration->value.content->items[entry].image_set != NULL) {
+				error = parser_resolve_image_set((struct css_image_set *)(uintptr_t)declaration->value.content->items[entry].image_set,
+								 resolve,
+								 context);
+				if (error != 0)
+					return error;
+				continue;
+			}
+			if (declaration->value.content->items[entry].text == NULL)
 				continue;
 			error = resolve(context, declaration->value.content->items[entry].text, &resolved);
 			if (error == ENOMEM)
@@ -1259,6 +1305,10 @@ parser_resolve_declaration(
 		}
 		return 0;
 	}
+
+	/* An image-set() carries URLs in its candidate options. */
+	if (declaration->value.kind == CSS_VALUE_IMAGE_SET)
+		return parser_resolve_image_set(declaration->value.image_set, resolve, context);
 
 	/* A filter list carries a URL in each reference to an SVG filter. */
 	if (declaration->value.kind == CSS_VALUE_FILTERS && declaration->value.filters != NULL) {

@@ -6237,6 +6237,7 @@ format_operand(
 {
 	static const char *const conditions[16] = { "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv" };
 	static const char *const shifts[3] = { "lsl", "lsr", "asr" };
+	static const char *const extends[8] = { "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx" };
 	char base[16];
 	char index[16];
 	unsigned number;
@@ -6269,14 +6270,27 @@ format_operand(
 		else
 			sprintf(base, "x%u", number);
 		if (operand->mem_mode == A64_MEM_REGISTER) {
-			if (operand->index == A64_XZR)
+			if (operand->extend == 2 || operand->extend == 6) {
+				if (operand->index == A64_XZR)
+					strcpy(index, "wzr");
+				else
+					sprintf(index, "w%u", (unsigned)(operand->index - A64_X0));
+			} else if (operand->index == A64_XZR) {
 				strcpy(index, "xzr");
-			else
+			} else {
 				sprintf(index, "x%u", (unsigned)(operand->index - A64_X0));
-			if (operand->shift_amount != 0 || operand->value != 0)
+			}
+
+			if (operand->extend != 0) {
+				if (operand->shift_amount != 0 || operand->value != 0)
+					sprintf(out, "[%s, %s, %s #%u]", base, index, extends[operand->extend & 7], operand->shift_amount);
+				else
+					sprintf(out, "[%s, %s, %s]", base, index, extends[operand->extend & 7]);
+			} else if (operand->shift_amount != 0 || operand->value != 0) {
 				sprintf(out, "[%s, %s, lsl #%u]", base, index, operand->shift_amount);
-			else
+			} else {
 				sprintf(out, "[%s, %s]", base, index);
+			}
 		} else if (operand->mem_mode == A64_MEM_PRE_INDEX) {
 			sprintf(out, "[%s, #%ld]!", base, (long)operand->expr.value);
 		} else if (operand->mem_mode == A64_MEM_POST_INDEX) {
@@ -6290,6 +6304,13 @@ format_operand(
 
 	case A64_OPD_SHIFT:
 		sprintf(out, "%s #%u", shifts[operand->shift_type % 3], operand->shift_amount);
+		break;
+
+	case A64_OPD_EXTEND:
+		if (operand->shift_amount != 0)
+			sprintf(out, "%s #%u", extends[operand->value & 7], operand->shift_amount);
+		else
+			strcpy(out, extends[operand->value & 7]);
 		break;
 
 	case A64_OPD_COND:
@@ -6548,6 +6569,13 @@ static const struct known_word known_words[] = {
 	{ 0xB0000000U, "adrp x0, .+4096" },
 	{ 0x1100003FU, "mov wsp, w1" },
 	{ 0xCB2F63FFU, "sub sp, sp, x15" },
+	{ 0x36000000U, "tbz w0, #0, .+0" },
+	{ 0xB7400043U, "tbnz x3, #40, .+8" },
+	{ 0xB822D820U, "str w0, [x1, w2, sxtw #2]" },
+	{ 0xF8625820U, "ldr x0, [x1, w2, uxtw #3]" },
+	{ 0x8B020C20U, "add x0, x1, x2, lsl #3" },
+	{ 0x8B22C820U, "add x0, x1, w2, sxtw #2" },
+	{ 0xCB224020U, "sub x0, x1, w2, uxtw" },
 	{ 0x91400441U, "add x1, x2, #1, lsl #12" },
 };
 
@@ -6599,7 +6627,6 @@ static const uint32_t unknown_words[] = {
 	0xD5280000U,	/* SYSL: op0 = 1 with L = 1 */
 	0x54000010U,	/* B.cond with bit 4 set (BC.cond) */
 	0x54FFFFEFU,	/* B.cond with the condition NV */
-	0x36000000U,	/* TBZ: not in the subset */
 	0x1B008000U | (31U << 10) | (1U << 15),	/* MSUB w0, w0, w0, wzr */
 	0x0B206000U | (2U << 16) | (1U << 5)	/* ADD (extended register) 32-bit with option 011: only the 64-bit form is in the subset */
 };

@@ -67,7 +67,7 @@ static void flow_forget_passwords(struct inst_app *app);
 static int flow_name_valid(const char *name);
 static int flow_text_valid(const char *text, size_t most, int colon);
 static int flow_hostname_valid(const char *name);
-static int flow_system_user(const char *name);
+static int flow_system_user(const struct inst_app *app, const char *name);
 
 /*
  * The edit's write being answered, described for S10's list (the
@@ -87,44 +87,11 @@ void
 inst_flow_start(
 	struct inst_app *app)
 {
-	FILE *release;
-	char line[256];
-	char *value;
-	char *text;
-	size_t length;
-	int same;
-
 	/* No release yet: the catalog comes with the system's download. */
 	app->release_chosen = -1;
 
-	/* The system's name, from os-release's NAME (the build's when it has none). */
+	/* Sets the fallback system name until the probe reports one. */
 	(void)snprintf(app->os_name, sizeof(app->os_name), "%s", ZEDBSD_OS_NAME);
-	release = fopen(INST_OS_RELEASE, "r");
-	if (release != NULL) {
-		for (;;) {
-			/* Reads the next line of the file. */
-			text = fgets(line, sizeof(line), release);
-			if (text == NULL)
-				break;
-
-			/* Only the NAME line matters. */
-			same = strncmp(line, "NAME=", 5U);
-			if (same != 0)
-				continue;
-
-			/* Takes the name between its quotes. */
-			value = line + 5;
-			if (*value == '"')
-				value++;
-			length = strcspn(value, "\"\n");
-			value[length] = '\0';
-			if (length > 0U)
-				(void)snprintf(app->os_name, sizeof(app->os_name), "%s", value);
-		}
-
-		/* The file is read to its end. */
-		(void)fclose(release);
-	}
 
 	/* The choices at their start. */
 	app->whole = -1;
@@ -970,7 +937,7 @@ inst_user_refusal(
 	}
 
 	/* A name the system already uses. */
-	valid = flow_system_user(app->user.text);
+	valid = flow_system_user(app, app->user.text);
 	if (valid) {
 		*reason = kl_tr("That user name is the system's own.");
 		return 1;
@@ -1309,6 +1276,10 @@ flow_probe_read(
 	/* The list. */
 	app->probe = app->incoming;
 	app->probe_state = 2;
+
+	/* Updates the system's name when the probe reported one. */
+	if (app->probe.system_name[0] != '\0')
+		(void)snprintf(app->os_name, sizeof(app->os_name), "%s", app->probe.system_name);
 
 	/* A disk that went, and the partitions that went with it or alone. */
 	disk = inst_disk_find(&app->probe, app->disk);
@@ -1936,52 +1907,27 @@ flow_hostname_valid(
 }
 
 /*
- * Reports whether a name is one of the system's own accounts: a name of
- * the image's /etc/passwd other than the default user's (uid 1000, whom
+ * Reports whether a name is one of the system's own accounts: a name the
+ * probe reported with a uid other than the default user's (uid 1000, whom
  * the installation's user replaces).
  */
 static int
 flow_system_user(
+	const struct inst_app *app,
 	const char *name)
 {
-	FILE *passwd;
-	char line[512];
-	char *colon;
-	char *uid;
-	long number;
+	unsigned i;
 	int same;
-	char *text;
-	int found;
 
-	/* The image's accounts (the base's, as installed). */
-	passwd = fopen(INST_PASSWD, "r");
-	if (passwd == NULL)
-		return 0;
-
-	/* Each line: NAME:PASSWORD:UID:... */
-	found = 0;
-	for (;;) {
-		text = fgets(line, sizeof(line), passwd);
-		if (text == NULL)
-			break;
-		colon = strchr(line, ':');
-		if (colon == NULL)
+	/* Scans the probe's accounts for a non-default account with the same name. */
+	for (i = 0U; i < app->probe.account_count && i < INST_ACCOUNTS_MAX; i++) {
+		if (app->probe.account[i].uid == FLOW_DEFAULT_UID)
 			continue;
-		*colon = '\0';
-		same = strcmp(line, name);
-		if (same != 0)
-			continue;
-		uid = strchr(colon + 1, ':');
-		number = -1;
-		if (uid != NULL)
-			number = strtol(uid + 1, NULL, 10);
-		if (number != FLOW_DEFAULT_UID)
-			found = 1;
+		same = strcmp(app->probe.account[i].name, name);
+		if (same == 0)
+			return 1;
 	}
 
-	/* The file is read to its end. */
-	(void)fclose(passwd);
-
-	/* Whether the name is taken. */
-	return found;
+	/* Not a system account. */
+	return 0;
 }

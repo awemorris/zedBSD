@@ -81,8 +81,10 @@ compile_to_text(
 	}
 
 	/* The optimizer works on the module the front end made. */
-	if (optimize != 0)
-		ir_opt_run(&unit->module, 1);
+	if (optimize != 0) {
+		unit->module.passes = ir_passes_for(optimize, 0);
+		ir_opt_run(&unit->module, optimize);
+	}
 
 	/* Writes the assembly of every function. */
 	zc_buf_init(text);
@@ -371,6 +373,63 @@ test_refusals(void)
 }
 
 /*
+ * Checks C-level optimization effects at -O1 vs -O2 with test-branch and indexed addressing.
+ */
+static void
+test_opt_branches_and_indexing(void)
+{
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	int status;
+	static const char src_cbz[] = "int f(int *p) { if (p) return *p; return 0; }\n";
+	static const char src_idx[] = "int f(int *p, int i) { return p[i]; }\n";
+
+	/* Without -O2 passes, if (p) does not use cbz and p[i] does not use sxtw indexing. */
+	status = compile_to_text(&unit, src_cbz, 1, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "\tcbz\t") == NULL);
+		CHECK(strstr((const char *)text.data, "\tcbnz\t") == NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* With test-branch enabled, if (p) emits cbz. */
+	status = fe_test_open(&unit, "arm64", src_cbz, 0);
+	CHECK_I64(status, 0);
+	if (status == 0 && fe_test_compile(&unit) == 0) {
+		unit.module.passes = ir_passes_for(2, 0) | IR_PASS_TEST_BRANCH;
+		ir_opt_run(&unit.module, 2);
+		zc_buf_init(&text);
+		CHECK_I64(cg_compile(&unit.module, 1, &text, &unit.diag), 0);
+		zc_buf_putc(&text, 0);
+		CHECK(strstr((const char *)text.data, "\tcbz\t") != NULL || strstr((const char *)text.data, "\tcbnz\t") != NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	/* p[i] at -O1 does not emit sxtw #2; at -O2 it emits ldr w0, [x0, w1, sxtw #2]. */
+	status = compile_to_text(&unit, src_idx, 1, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "sxtw #2") == NULL);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+
+	status = compile_to_text(&unit, src_idx, 2, &text);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK(strstr((const char *)text.data, "\tldr\tw") != NULL);
+		CHECK(strstr((const char *)text.data, ", sxtw #2]") != NULL);
+		if (strstr((const char *)text.data, ", sxtw #2]") == NULL)
+			printf("  actual p[i] asm:\n%s\n", (const char *)text.data);
+		zc_buf_free(&text);
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -380,5 +439,6 @@ main(void)
 	test_empty_statement_writes_nothing();
 	test_clobber_is_saved();
 	test_refusals();
+	test_opt_branches_and_indexing();
 	return check_report("test_a64_asm");
 }

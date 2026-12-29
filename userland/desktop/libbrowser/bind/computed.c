@@ -111,6 +111,7 @@ enum computed_property {
 	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
+	COMPUTED_LIST_STYLE_IMAGE,
 	COMPUTED_LIST_STYLE_POSITION,
 	COMPUTED_BORDER_COLLAPSE,
 	COMPUTED_CAPTION_SIDE,
@@ -440,6 +441,8 @@ static int computed_write_radius(const struct css_style *style, int index, struc
 static int computed_write_content(const struct css_style *style, struct wb_units *out);
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
+static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
+static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -480,6 +483,9 @@ static void computed_calc_gather(const struct css_calc_kept *calc, int index, do
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
+static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
+static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
+static int computed_write_url_units(const uint16_t *units, size_t length, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
 static int computed_grid_template(struct bind_window *window, struct dom_element *element, const struct css_style *style, struct wb_units *out);
@@ -559,7 +565,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "transform-style", "flat" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
-	{ "list-style-image", "none" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -778,6 +783,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
+	{ "list-style-image", COMPUTED_LIST_STYLE_IMAGE },
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
 	{ "border-collapse", COMPUTED_BORDER_COLLAPSE },
 	{ "caption-side", COMPUTED_CAPTION_SIDE },
@@ -2249,6 +2255,7 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "border-inline-end", 3, { "border-inline-end-width", "border-inline-end-style", "border-inline-end-color" } },
 	{ "border-block-start", 3, { "border-block-start-width", "border-block-start-style", "border-block-start-color" } },
 	{ "border-block-end", 3, { "border-block-end-width", "border-block-end-style", "border-block-end-color" } },
+	{ "list-style", 3, { "list-style-position", "list-style-image", "list-style-type" } },
 	{ NULL, 0, { NULL } }
 };
 
@@ -3523,7 +3530,10 @@ computed_write_content(
 			error = computed_ascii("no-close-quote", out);
 			break;
 		default:
-			error = computed_write_url(item->text, out);
+			if (item->image_set != NULL)
+				error = computed_write_image_set(item->image_set, out);
+			else
+				error = computed_write_url(item->text, out);
 			break;
 		}
 	}
@@ -4866,7 +4876,11 @@ computed_write_keyword(
 	switch (property) {
 	case COMPUTED_DISPLAY:
 		/* A -webkit-box that clamps shows flow-root or inline-block; one that does not keeps its name. */
-		if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
+		if (style->display_item && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("inline flow-root list-item", out);
+		else if (style->display_item && style->display == CSS_DISPLAY_INLINE)
+			error = computed_ascii("inline list-item", out);
+		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("-webkit-box", out);
 		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
 			error = computed_ascii("-webkit-inline-box", out);
@@ -5484,7 +5498,10 @@ computed_write_keyword(
 		error = computed_name(computed_unicode_bidis, 6, style->unicode_bidi, out);
 		break;
 	case COMPUTED_CURSOR:
-		error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
+		/* The images before the keyword, each with its hotspot. */
+		error = computed_cursor_images(style->cursor_images, out);
+		if (error == 0)
+			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
@@ -5569,6 +5586,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		break;
+	case COMPUTED_LIST_STYLE_IMAGE:
+		/* A gradient, the URL in quotes, or none. */
+		if (style->list_style_gradient != NULL)
+			error = computed_gradient(style->list_style_gradient, out);
+		else if (style->list_style_image != NULL)
+			error = computed_write_url(style->list_style_image, out);
+		else
+			error = computed_ascii("none", out);
 		break;
 	case COMPUTED_LIST_STYLE_POSITION:
 		error = computed_name(computed_list_positions, 2, style->list_style_inside, out);
@@ -6554,6 +6580,39 @@ computed_write_overflow(
 	return error;
 }
 
+/* Writes the images a cursor value names before its keyword: each url with its hotspot, and a comma. */
+static int
+computed_cursor_images(
+	const struct css_cursor_images *images,
+	struct wb_units *out)
+{
+	size_t index;
+	int error;
+
+	/* Most cursors name none. */
+	if (images == NULL)
+		return 0;
+	for (index = 0; index < images->count; index++) {
+		error = computed_write_url(images->urls[index], out);
+		if (error == 0 && images->has_hotspot[index]) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->x[index], out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number((double)images->y[index], out);
+		}
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the list before the keyword is written. */
+	return 0;
+}
+
 /* Writes background-image: the image of each layer, a gradient, the URL in quotes, or none, with ", " between them. */
 static int
 computed_background_image(
@@ -6575,8 +6634,10 @@ computed_background_image(
 				return error;
 		}
 
-		/* A gradient, the URL in quotes, or none. */
-		if (layer.gradient != NULL) {
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (layer.image_set != NULL) {
+			error = computed_write_image_set(layer.image_set, out);
+		} else if (layer.gradient != NULL) {
 			error = computed_gradient(layer.gradient, out);
 		} else if (layer.image == NULL) {
 			error = computed_ascii("none", out);
@@ -6774,8 +6835,10 @@ computed_mask_entry(
 {
 	int background;
 
-	/* The image: a gradient, the URL in quotes, or none. */
+	/* The image: an image-set(), a gradient, the URL in quotes, or none. */
 	if (property == COMPUTED_MASK_IMAGE) {
+		if (layer->base.image_set != NULL)
+			return computed_write_image_set(layer->base.image_set, out);
 		if (layer->base.gradient != NULL)
 			return computed_gradient(layer->base.gradient, out);
 		if (layer->base.image != NULL)
@@ -7383,9 +7446,11 @@ computed_border_image(
 	int side;
 	int error;
 
-	/* The source: none, a gradient or the URL in quotes. */
+	/* The source: none, an image-set(), a gradient or the URL in quotes. */
 	css_border_image_get(style, &image);
 	if (property == COMPUTED_BORDER_IMAGE_SOURCE) {
+		if (image.image_set != NULL)
+			return computed_write_image_set(image.image_set, out);
 		if (image.gradient != NULL)
 			return computed_gradient(image.gradient, out);
 		if (image.image == NULL)
@@ -7464,6 +7529,10 @@ computed_write_url(
 	struct wb_buffer location;
 	int error;
 
+	/* The image of -webkit-cross-fade() is written as the function. */
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return computed_write_cross_fade(url, out);
+
 	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
 	wb_buffer_init(&text);
 	wb_buffer_init(&location);
@@ -7489,6 +7558,129 @@ computed_write_url(
 		error = computed_ascii(")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes the URL value of -webkit-cross-fade() (a NUL, the fraction, and the two URLs each after a NUL) as the function. */
+static int
+computed_write_cross_fade(
+	const struct vm_string *url,
+	struct wb_units *out)
+{
+	struct wb_units text;
+	size_t marks[3];
+	size_t found;
+	size_t at;
+	int error;
+
+	/* The text's units, and where its NULs are. */
+	wb_units_init(&text);
+	error = vm_string_append_units(url, &text);
+	found = 0;
+	for (at = 0; error == 0 && at < text.length && found < 3U; at++) {
+		if (text.data[at] != 0)
+			continue;
+		marks[found] = at;
+		found++;
+	}
+
+	/* -webkit-cross-fade(url, url, fraction). */
+	if (error == 0 && found == 3U) {
+		error = computed_ascii("-webkit-cross-fade(", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[1] + 1U, marks[2] - marks[1] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[2] + 1U, text.length - marks[2] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = wb_units_append(out, text.data + marks[0] + 1U, marks[1] - marks[0] - 1U);
+		if (error == 0)
+			error = computed_ascii(")", out);
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/* Writes url("...") of a URL's code units, the file: URL of a path as computed_write_url does. */
+static int
+computed_write_url_units(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out)
+{
+	struct wb_buffer text;
+	struct wb_buffer location;
+	size_t at;
+	int error;
+
+	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = wb_units_to_utf8(units, length, &text);
+	if (error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text)))
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (error != ENOMEM)
+		error = 0;
+
+	/* The function around the quoted URL. */
+	if (error == 0)
+		error = computed_ascii("url(\"", out);
+	if (error == 0 && location.length != 0) {
+		error = wb_utf8_to_units((const unsigned char *)location.data, location.length, out);
+	} else {
+		for (at = 0; error == 0 && at < length; at++)
+			error = computed_write_quoted_unit(units[at], out);
+	}
+	if (error == 0)
+		error = computed_ascii("\")", out);
+	wb_buffer_release(&text);
+	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes an image-set() with all of its options in order, each resolution in dppx. */
+static int
+computed_write_image_set(
+	const struct css_image_set *set,
+	struct wb_units *out)
+{
+	const struct css_image_option *option;
+	size_t index;
+	int error;
+
+	/* Writes every option inside image-set(...). */
+	error = computed_ascii("image-set(", out);
+	for (index = 0U; error == 0 && index < set->count; index++) {
+		option = &set->options[index];
+		if (index > 0U)
+			error = computed_ascii(", ", out);
+		if (error == 0) {
+			if (option->gradient != NULL)
+				error = computed_gradient(option->gradient, out);
+			else if (option->url != NULL)
+				error = computed_write_url(option->url, out);
+			else
+				error = EINVAL;
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number((double)option->resolution, out);
+		if (error == 0)
+			error = computed_ascii("dppx", out);
+		if (error == 0 && option->type != NULL) {
+			error = computed_ascii(" type(\"", out);
+			if (error == 0)
+				error = computed_write_string_body(option->type, out);
+			if (error == 0)
+				error = computed_ascii("\")", out);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
 	return error;
 }
 
@@ -7957,7 +8149,6 @@ computed_write_url_quoted(
 	const struct vm_string *text,
 	struct wb_units *out)
 {
-	char esc[16];
 	size_t index;
 	uint16_t unit;
 	int error;
@@ -7966,23 +8157,37 @@ computed_write_url_quoted(
 	error = computed_ascii("\"", out);
 	for (index = 0; error == 0 && index < text->length; index++) {
 		unit = vm_string_at(text, index);
-		if (unit == 0U) {
-			uint16_t rep = 0xfffdU;
-			error = wb_units_append(out, &rep, 1U);
-		} else if (unit <= 0x1fU || unit == 0x7fU) {
-			snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
-			error = computed_ascii(esc, out);
-		} else if (unit == '"' || unit == '\\') {
-			error = computed_ascii("\\", out);
-			if (error == 0)
-				error = wb_units_append(out, &unit, 1U);
-		} else {
-			error = wb_units_append(out, &unit, 1U);
-		}
+		error = computed_write_quoted_unit(unit, out);
 	}
 	if (error == 0)
 		error = computed_ascii("\"", out);
 	return error;
+}
+
+/* Writes one code unit of a quoted string: a NUL as U+FFFD, a control character and a quote or backslash escaped. */
+static int
+computed_write_quoted_unit(
+	uint16_t unit,
+	struct wb_units *out)
+{
+	char esc[16];
+	uint16_t replacement;
+	int error;
+
+	if (unit == 0U) {
+		replacement = 0xfffdU;
+		return wb_units_append(out, &replacement, 1U);
+	}
+	if (unit <= 0x1fU || unit == 0x7fU) {
+		snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
+		return computed_ascii(esc, out);
+	}
+	if (unit == '"' || unit == '\\') {
+		error = computed_ascii("\\", out);
+		if (error != 0)
+			return error;
+	}
+	return wb_units_append(out, &unit, 1U);
 }
 
 /* Tells whether a font family's name cannot be written as an unquoted CSS identifier. */

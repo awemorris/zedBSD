@@ -76,13 +76,13 @@
       ['sample', text, ''], ['sourceFile', text, ''], ['statusCode', ushort, 0], ['violatedDirective', text, '']]);
   })();
 
-  // createEvent's legacy names of the interfaces above, which the native factory does not know. Any other call goes to the native as it
+  // createEvent's legacy names of the interfaces above and of DragEvent (clipboard.js), which the native factory does not know. Any other call goes to the native as it
   // is (it checks the receiver and the name), the name is converted once, and an event made here is left uninitialized as the native's are.
   (function () {
     var D = g.Document && g.Document.prototype, d = D ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(D, 'createEvent') : undefined;
     if (!d || typeof d.value !== 'function') return;
     var CREATE = d.value, NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get);
-    var NAMES = { __proto__: null, hashchangeevent: 'HashChangeEvent', storageevent: 'StorageEvent' };
+    var NAMES = { __proto__: null, dragevent: 'DragEvent', hashchangeevent: 'HashChangeEvent', storageevent: 'StorageEvent' };
     function isDocument(v) { try { return NODE_TYPE(v) === 9; } catch (e) { return false; } }
     d.value = { createEvent(name) {
       var text, key, event;

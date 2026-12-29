@@ -11,6 +11,8 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	userland/desktop/wayland/backend/machine/filesystems.c \
 	userland/desktop/wayland/backend/machine/users.c \
 	userland/desktop/wayland/backend/machine/mounts.c \
+	userland/desktop/wayland/backend/machine/time-zone.c \
+	userland/desktop/wayland/backend/unsupported/install-unsupported.c \
 	apps/keiland/freebsd/backend/mounts-freebsd.c \
 	apps/keiland/freebsd/backend/users-freebsd.c \
 	apps/keiland/freebsd/backend/wpa/network-wpa.c \

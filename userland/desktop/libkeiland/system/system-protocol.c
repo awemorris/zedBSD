@@ -585,15 +585,17 @@ static const struct wl_message system_machine_events[] = {
 	{ "login_language", "s", system_plain_types },
 	{ "result", "uuu", system_plain_types },
 	{ "mount", "22ss", system_plain_types },
+	{ "time_zone", "41s", system_plain_types },
+	{ "install", "41su", system_plain_types },
 };
 
-/* kl_system_machine_v1, made at the manager's version (21, ws188-p002; the mounts since 22, ws188-p004): two requests and seven events.  It lives for the program. */
+/* kl_system_machine_v1, made at the manager's version (21; the mounts since 22; time_zone and install since 41): two requests and nine events.  It lives for the program. */
 const struct wl_interface kl_system_machine_v1_interface = {
 	KL_SYSTEM_MACHINE_NAME,
-	KL_SYSTEM_SINCE_MOUNTS,
+	KL_SYSTEM_SINCE_MACHINE_INSTALL,
 	2,
 	system_machine_requests,
-	7,
+	9,
 	system_machine_events
 };
 

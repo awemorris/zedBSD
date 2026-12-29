@@ -1414,14 +1414,18 @@ the reach of the path.  Each step builds and is checked on its own.
   with its sequence number in the unacknowledged data (RFC 5927 section 4.1;
   `tcp6_path_mtu_quotes_segment()`); a UDP datagram must have a socket it
   could have come from (`udp6_path_mtu_quotes_datagram()`); an echo request,
-  an open raw ICMPv6 socket (`icmp6_raw_sends()`).  A quoted packet with an
-  extension header, or too short to show those fields, is ignored: this
-  host's unicast packets carry none, and a router quotes as much as 1280
-  bytes hold (RFC 4443 section 3.2).  `icmp6.c` keeps what TCP's segments
+  an open raw ICMPv6 socket (`icmp6_raw_sends()`).  A quoted packet whose
+  next header is an offset-zero fragment header steps past those 8 bytes
+  to read the upper-layer header; any non-zero fragment offset, other
+  extension header, or quote too short to show those fields is ignored,
+  and a router quotes as much as 1280 bytes hold (RFC 4443 section 3.2).
+  `icmp6.c` keeps what TCP's segments
   taught apart from what the others did (two tables of 16 destinations kept
   for ten minutes): everything sent to the destination respects the first,
   and TCP does not use the second, for which less can be checked.  IPv6
-  output does not fragment, so a datagram or an echo larger than the path is
+  output fragments UDP datagrams and ICMPv6 echo requests/replies larger
+  than the path MTU up to the reassembly payload limit (65495 bytes), while
+  TCP, MLD, neighbor discovery, and ICMPv6 errors larger than the path are
   refused with `EMSGSIZE`.  A message giving an MTU under 1280 is ignored,
   and `net.tcp.pmtud` does not apply.
 - **Black hole fallback (`net.tcp.pmtud_blackhole`, on by default;
@@ -1735,7 +1739,12 @@ is cut into fragments, unless it is TCP's: only TCP carries DF, and TCP cuts
 its segments to the path itself.  The identifications of the datagrams with DF
 and of the others are counted apart.  UDP does not learn the path MTU; a
 router on the way may cut its fragments further.  A datagram must also fit
-one packet.  IPv6 output does not fragment.
+one packet.  IPv6 output fragments UDP datagrams and ICMPv6 echo
+requests/replies larger than the path MTU using RFC 8200 fragment headers
+(with unpredictable per-destination identifications per RFC 7739, and up to
+64 held packets per neighbor / 256 total in `nd6.c`), while TCP, MLD,
+neighbor discovery, and ICMPv6 errors are never fragmented; datagrams
+fitting the path MTU carry no fragment header.
 
 **The size of a datagram.**  On the 64-bit machines a jumbo packet's storage
 holds a 65535-byte IP datagram with its headroom (`packet-buf.h`); one frame,

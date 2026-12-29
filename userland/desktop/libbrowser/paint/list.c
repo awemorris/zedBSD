@@ -275,6 +275,13 @@ struct list_part {
 
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
+
+/* The room a field with suggestions keeps for their indicator, in CSS pixels. */
+#define LIST_SUGGEST_ROOM	18
+
+/* The most ticks a slider draws, and their colour. */
+#define LIST_RANGE_TICKS	1000
+#define LIST_RANGE_TICK	0xff858585U
 #define LIST_PICKER_GROUND	0xffffffffU
 #define LIST_PICKER_THUMB	0xff9e9e9eU
 
@@ -658,6 +665,8 @@ static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int p
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_range_ticks(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    const struct layout_range *range, layout_unit left, layout_unit top);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range_clipped(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint32_t dark, uint32_t *accent);
@@ -668,6 +677,8 @@ static void list_progress(struct list_walk *walk, const struct layout_box *box);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
+static void list_suggest_indicator(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    struct list_area *content);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
 static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
@@ -697,6 +708,7 @@ static void list_units_line(struct list_walk *walk, const struct layout_units_li
 static int list_picker_aside(struct list_walk *walk, const struct paint_picker *picker, const struct paint_picker_row *entry,
     const struct list_area *inner, layout_unit top, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
+static void list_marker_picture(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int vertical);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_broken_icon(struct list_walk *walk, layout_unit x, layout_unit y, float zoom);
 static void list_broken_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -5687,8 +5699,11 @@ list_line_fragment(
 	layout_unit left,
 	layout_unit top)
 {
+	layout_unit x;
+	layout_unit y;
 	size_t first;
 	float opacity;
+	int vertical;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -5705,17 +5720,25 @@ list_line_fragment(
 	/* Text and replaced boxes. */
 	if (box->vertical_inline == 2) {
 		/* sideways-lr: the glyphs turn counterclockwise and the line runs up from the content box's bottom. */
-		list_fragment(walk, fragment,
-		    list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift)),
-		    list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x), 2);
+		x = list_pen_add(list_pen_add(left, line->y), list_pen_add(line->baseline, fragment->shift));
+		y = list_pen_sub(list_pen_sub(list_pen_add(top, box->height), line->left), fragment->x);
+		vertical = 2;
 	} else if (box->vertical_inline) {
-		list_fragment(walk, fragment,
-		    list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift),
-		    list_pen_add(list_pen_add(top, line->left), fragment->x), 1);
+		x = list_pen_sub(list_pen_sub(list_pen_add(list_pen_add(left, line->y), line->height), line->baseline), fragment->shift);
+		y = list_pen_add(list_pen_add(top, line->left), fragment->x);
+		vertical = 1;
 	} else {
-		list_fragment(walk, fragment, list_pen_add(list_pen_add(left, line->left), fragment->x),
-		    list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift)), 0);
+		x = list_pen_add(list_pen_add(left, line->left), fragment->x);
+		y = list_pen_add(list_pen_add(top, line->y), list_pen_add(line->baseline, fragment->shift));
+		vertical = 0;
 	}
+
+	/* A marker's picture stands for its characters. */
+	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
+		list_marker_picture(walk, box, x, y, vertical);
+		return;
+	}
+	list_fragment(walk, fragment, x, y, vertical);
 }
 
 /*
@@ -6223,8 +6246,8 @@ list_block_marker(
 
 	/* Selects the marker's font and measures its glyph advances. */
 	list_style_font(walk, marker_style, &font);
-	width = 0;
-	for (index = 0; index < box->marker_length; index++) {
+	width = box->marker_picture_width;
+	for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
 		error = text_glyph(walk->text, &font, box->marker[index], 0, &glyph);
 		if (error != 0) {
 			walk->error = error;
@@ -6277,20 +6300,26 @@ list_block_marker(
 
 	/* Places the marker outside the start edge in the active writing mode. */
 	if (vertical == 2) {
+		marker_x = baseline;
 		marker_y = content_top + box->height + width + gap;
-		list_fragment(walk, &fragment, baseline, marker_y, 2);
 	} else if (vertical != 0) {
+		marker_x = baseline;
 		marker_y = content_top - (width + gap);
-		list_fragment(walk, &fragment, baseline, marker_y, 1);
 	} else if (owner->physical_style == NULL &&
 		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		   owner->style->direction == CSS_DIRECTION_RTL) {
 		marker_x = content_left + box->width + gap;
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	} else {
 		marker_x = content_left - (width + gap);
-		list_fragment(walk, &fragment, marker_x, baseline, 0);
+		marker_y = baseline;
 	}
+
+	/* Its picture, or its characters. */
+	if (box->marker_picture_width != 0)
+		list_marker_picture(walk, box, marker_x, marker_y, vertical);
+	else
+		list_fragment(walk, &fragment, marker_x, marker_y, vertical);
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
@@ -9348,6 +9377,10 @@ list_range(
 		list_part_end(walk, &range.thumb, &thumb);
 	}
 
+	/* The ticks of its datalist, beside the track. */
+	if (drawn)
+		list_range_ticks(walk, box, element, &range, left, top);
+
 	/* The track's clip ends around the thumb. */
 	if (clips)
 		list_unclip(walk);
@@ -9359,6 +9392,72 @@ list_range(
 	/* So does the rest of the track's painting. */
 	if (drawn && range.track.style != NULL)
 		list_part_end(walk, &range.track, &track);
+}
+
+/*
+ * Draws a slider's ticks: a short grey line a pixel wide beside the track, at
+ * each place its thumb's middle stands for a value of the datalist (lines on
+ * the same pixel are one).
+ */
+static void
+list_range_ticks(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	const struct layout_range *range,
+	layout_unit left,
+	layout_unit top)
+{
+	double ratios[LIST_RANGE_TICKS];
+	layout_unit side;
+	layout_unit at;
+	layout_unit last;
+	layout_unit pixel;
+	layout_unit length;
+	layout_unit across;
+	size_t count;
+	size_t index;
+	double ratio;
+	float zoom;
+	int error;
+
+	error = dom_range_ticks(element, ratios, LIST_RANGE_TICKS, &count);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	if (count == 0U || !range->has_thumb || range->travel <= 0)
+		return;
+
+	/* The thumb's side along the slider, whose middle a value stands at. */
+	zoom = box->style->zoom_eff;
+	if (range->vertical)
+		side = range->thumb.border[CSS_TOP] + range->thumb.padding[CSS_TOP] + range->thumb.height +
+		    range->thumb.padding[CSS_BOTTOM] + range->thumb.border[CSS_BOTTOM];
+	else
+		side = range->thumb.border[CSS_LEFT] + range->thumb.padding[CSS_LEFT] + range->thumb.width +
+		    range->thumb.padding[CSS_RIGHT] + range->thumb.border[CSS_RIGHT];
+
+	/* The lines stand in the room after the track, a pixel in from it. */
+	if (range->vertical)
+		across = left + box->width;
+	else
+		across = top + box->height;
+	across -= layout_from_px((float)(LAYOUT_RANGE_TICK_ROOM - 1) * zoom);
+	pixel = layout_from_px(zoom);
+	length = layout_from_px(4.0f * zoom);
+	last = -1;
+	for (index = 0; index < count; index++) {
+		ratio = range->reversed ? 1.0 - ratios[index] : ratios[index];
+		at = range->from + side / 2 + (layout_unit)((double)range->travel * ratio) - pixel / 2;
+		if (at == last)
+			continue;
+		last = at;
+		if (range->vertical)
+			list_rect(walk, across, top + at, length, pixel, LIST_RANGE_TICK);
+		else
+			list_rect(walk, left + at, across, pixel, length, LIST_RANGE_TICK);
+	}
 }
 
 /*
@@ -9888,6 +9987,9 @@ list_control_text(
 	empty = value.length == 0;
 	wb_units_release(&value);
 
+	/* A field with suggestions keeps room at its right for their indicator. */
+	list_suggest_indicator(walk, box, element, &content);
+
 	/* The line shown, its runs in the order they show from the left. */
 	error = layout_units_line_begin(&ordered, walk->text, &shown_font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
@@ -9992,6 +10094,68 @@ list_control_text(
 	list_control_record(walk, box, control, &content, &font, content.x + lead, caret_x, top, ascent);
 	if (grounded)
 		list_compose_caret(control, color);
+}
+
+/*
+ * Takes the room of the indicator of a field's suggestions from the right of
+ * its content box, and draws the arrow there while the field is focused or
+ * under the pointer.  Nothing for a field with no value to suggest, or whose
+ * rules take the indicator away.
+ */
+static void
+list_suggest_indicator(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	struct list_area *content)
+{
+	const struct css_style *style;
+	layout_unit room;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit pixel;
+	uint32_t color;
+	uint32_t alpha;
+	int suggests;
+	int row;
+	float zoom;
+
+	/* The rules of the indicator may take it away. */
+	style = NULL;
+	if (box->picker_icon != NULL)
+		style = box->picker_icon->style;
+	if (style != NULL && style->display == CSS_DISPLAY_NONE)
+		return;
+	suggests = dom_input_suggests(element);
+	if (!suggests)
+		return;
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	room = layout_from_px((float)LIST_SUGGEST_ROOM * zoom);
+	if (content->width <= room)
+		return;
+	content->width -= room;
+
+	/* The arrow shows on the field the person is at, unless it cannot be used. */
+	if ((element->user_state & (DOM_USER_FOCUS | DOM_USER_HOVER)) == 0U || dom_element_disabled(element) ||
+	    dom_attribute_ascii(element, "readonly") != NULL)
+		return;
+	color = list_control_color(box->style);
+	if (style != NULL && style->color != box->style->color)
+		color = style->color;
+	if (style != NULL && style->opacity < 1.0f) {
+		alpha = (uint32_t)((float)(color >> 24) * style->opacity + 0.5f);
+		color = (color & 0x00ffffffU) | (alpha << 24);
+	}
+	if ((color >> 24) == 0U)
+		return;
+	pixel = layout_from_px(zoom);
+	x = content->x + content->width + (room - layout_from_px(8.0f * zoom)) / 2;
+	y = content->y + (content->height - 5 * pixel) / 2;
+	for (row = 0; row < 5; row++) {
+		width = layout_from_px((float)(10 - 2 * row) * zoom);
+		list_rect(walk, x + row * pixel - pixel, y + row * pixel, width, pixel, color);
+	}
 }
 
 /*
@@ -11957,6 +12121,41 @@ list_magnify(
 
 	/* The step. */
 	return steps[index];
+}
+
+/*
+ * Adds a list marker's picture where its characters would start: (x, y) on
+ * the baseline, in the direction the line runs (vertical as in
+ * list_fragment).  It keeps the page's up and stands on a horizontal line's
+ * baseline, or centred on a vertical line's.
+ */
+static void
+list_marker_picture(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	int vertical)
+{
+	const struct img_bitmap *image;
+	layout_unit width;
+	layout_unit height;
+
+	/* The image, or the gradient drawn at the picture's size. */
+	width = box->marker_picture_width;
+	height = box->marker_picture_height;
+	image = box->marker_image;
+	if (box->marker_gradient != NULL)
+		image = list_gradient(walk, box->marker_gradient, width, height, 0);
+
+	/* Where it stands. */
+	if (vertical == 0) {
+		list_image_item(walk, box, image, x, list_pen_sub(y, height), width, height);
+		return;
+	}
+	if (vertical == 2)
+		y = list_pen_sub(y, height);
+	list_image_item(walk, box, image, list_pen_sub(x, width / 2), y, width, height);
 }
 
 /* Adds an image item: an image stretched over a rectangle. */

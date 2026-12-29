@@ -575,6 +575,8 @@ struct te_app {
 	char preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t preedit_begin;
 	int32_t preedit_end;
+
+	int compose_ended;	/* 1: the composed text went into the document; the program ends the input method's composition (main.c) */
 };
 
 /* The canvas (canvas.c). */

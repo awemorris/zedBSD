@@ -103,6 +103,12 @@ struct net_response {
 	char reason[NET_TLS_REASON_MAX];
 };
 
+/* What holds the document a request loads (struct net_send's frame), which Sec-Fetch-Dest names. */
+#define NET_NESTED_NONE		0
+#define NET_NESTED_IFRAME	1
+#define NET_NESTED_OBJECT	2
+#define NET_NESTED_EMBED	3
+
 /*
  * What a script's request adds to a plain GET: the method
  * (NULL is GET), extra header lines (each "Name: value" ending in CR LF,
@@ -139,7 +145,7 @@ struct net_send {
 	int once;
 	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
 	int mode;
-	/* Whether it loads a document nested in another (an iframe). */
+	/* What element of another document holds the document it loads (a NET_NESTED_*; 0: none, a page of its own). */
 	int frame;
 	/* Whether a script started this navigation without a user's activation (no Sec-Fetch-User). */
 	int scripted;
