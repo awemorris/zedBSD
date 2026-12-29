@@ -419,6 +419,8 @@ struct browser_view {
 	double device_scale;
 	int resized;
 	int dark;
+	/* Whether the program's window is fullscreen (browser_view_set_fullscreen), for the pages' display-mode. */
+	int window_fullscreen;
 	/* The program's user cannot see the view (browser_view_set_visible): its pages are hidden and no frame is committed. */
 	int hidden;
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
@@ -1811,10 +1813,21 @@ browser_view_set_fullscreen(
 		return;
 	}
 
+	/* The window's display mode: a refusal changes nothing, and the pages shown from now on are told it too. */
+	if (state != BROWSER_FULLSCREEN_REFUSED)
+		view->window_fullscreen = state != BROWSER_FULLSCREEN_NONE;
+
 	/* The page shown hears it; with none, nothing asked. */
 	if (view->page == NULL)
 		return;
 	bind_window_set_fullscreen(view->page->window, (int)state);
+	if (view->page->window_fullscreen == view->window_fullscreen)
+		return;
+	page_set_window_fullscreen(view->page, view->window_fullscreen);
+
+	/* The page is laid out again when it is drawn next (its display-mode queries). */
+	view->resized = 1;
+	view_redraw(view);
 }
 
 /*
@@ -7920,6 +7933,7 @@ view_make_page(
 	page_set_device_scale(made, view->device_scale);
 	page_set_viewport(made, (int)view->width, (int)view->height);
 	page_set_color_scheme(made, view->dark);
+	page_set_window_fullscreen(made, view->window_fullscreen);
 	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);
 	page_set_fonts(made, &view->fonts);
 	page_set_font_companions(made, &view->companions);
@@ -8615,6 +8629,7 @@ view_page_adopt(
 	page_set_device_scale(page, view->device_scale);
 	page_set_viewport(page, (int)view->width, (int)view->height);
 	page_set_color_scheme(page, view->dark);
+	page_set_window_fullscreen(page, view->window_fullscreen);
 	page_set_screen(page, (int)view->screen_width, (int)view->screen_height);
 }
 

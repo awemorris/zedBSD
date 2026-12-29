@@ -904,7 +904,7 @@ pointer_top_layer(
 		return 1;
 	if (element->dialog_modal)
 		return 1;
-	if (element->fullscreen)
+	if (element->fullscreen == 1)
 		return 1;
 	return 0;
 }

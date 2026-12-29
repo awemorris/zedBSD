@@ -1544,6 +1544,8 @@ struct page {
 	int screen_width;
 	int screen_height;
 	int dark;
+	/* Whether the view's window is fullscreen (the display-mode media feature). */
+	int window_fullscreen;
 	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
 	unsigned scheme_bits;
 	unsigned long scheme_seen;
@@ -2375,6 +2377,8 @@ void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
+/* Tells the page whether the program's window is fullscreen (page.c). */
+void page_set_window_fullscreen(struct page *page, int fullscreen);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);

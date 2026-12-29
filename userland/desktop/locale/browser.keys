@@ -11,3 +11,6 @@ msg	{1} wants to read your clipboard
 msg	Copied text and images will be given to this site.
 msg	Allow
 msg	Block
+# The notice of how to leave a page's full screen (browser/shell/notice.c, drawn with kl_tr): by Esc, or by a swipe on a touch screen.
+msg	Press Esc to leave full screen
+msg	Swipe up from the bottom edge to leave full screen
