@@ -267,6 +267,23 @@ int socket_requeue_packet_front(struct socket *socket,
 				struct packet_buf *packet);
 int socket_dequeue_packet(struct socket *socket, int flags,
 			  struct packet_buf **result);
+/*
+ * Stream receive helpers that separate waiting from dequeuing:
+ * - socket_wait_stream acquires socket->lock, waits until data or an EOF
+ *   marker is queued, and reports the queued byte count (0 for an EOF marker)
+ *   before releasing socket->lock.
+ * - socket_take_stream acquires socket->lock without waiting, unlinks a chain
+ *   of packets totaling up to limit bytes (setting *partial if the last packet
+ *   exceeds limit), transfers ownership of the returned chain to the caller,
+ *   and wakes receive_space_waitq once.
+ * - socket_return_stream consumes the caller-owned chain, acquires socket->lock
+ *   once, prepends the packets to the head in order (or frees them if the
+ *   socket is no longer open), wakes one receiver, and notifies pollers.
+ */
+int socket_wait_stream(struct socket *socket, int flags, size_t *queued);
+struct packet_buf *socket_take_stream(struct socket *socket, size_t limit,
+				      int *partial);
+void socket_return_stream(struct socket *socket, struct packet_buf *list);
 int socket_file_create(struct socket *socket, struct file **result);
 int socket_file_reserve(struct file **result);
 int socket_file_attach(struct file *file, struct socket *socket);
