@@ -47,6 +47,9 @@
 /* The result of a lock that a worker never finished. */
 #define MF_PENDING (-1)
 
+/* What an interruptible lock reports for an interrupted wait. */
+#define MF_INTERRUPTED 1
+
 /* The kernel side, called by the host side. */
 void mfk_setup(int multi, int real_time);
 void mfk_new_mutex(int fair);
@@ -186,7 +189,7 @@ mfk_lock(
 }
 
 /*
- * Takes the mutex interruptibly.
+ * Takes the mutex interruptibly; reports 0 or MF_INTERRUPTED.
  */
 int
 mfk_lock_interruptible(
@@ -194,7 +197,10 @@ mfk_lock_interruptible(
 {
 	int error;
 
+	/* The kernel's error numbers are not the host's. */
 	error = mutex_lock_interruptible(mfk_mutex);
+	if (error == EINTR)
+		return MF_INTERRUPTED;
 	return error;
 }
 
@@ -1157,7 +1163,7 @@ mf_scenario_empty_queue(
 	mfk_interrupt(b, 1);
 	CHECK(mf_resume(b));
 	CHECK(mf_done(b));
-	CHECK(mf_slots[b].result == EINTR);
+	CHECK(mf_slots[b].result == MF_INTERRUPTED);
 	CHECK(mfk_queue_empty());
 	mfk_become(a);
 	CHECK(mfk_unlock());
@@ -1244,7 +1250,7 @@ mf_scenario_other_interrupted(
 	mfk_interrupt(d, 1);
 	CHECK(mf_resume(d));
 	CHECK(mf_done(d));
-	CHECK(mf_slots[d].result == EINTR);
+	CHECK(mf_slots[d].result == MF_INTERRUPTED);
 	CHECK(mfk_wakeups() == wakeups);
 	CHECK(!mf_woken(b));
 	CHECK(mfk_word() == MF_HANDOFF);
