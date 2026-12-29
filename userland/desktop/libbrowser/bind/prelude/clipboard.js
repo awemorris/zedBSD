@@ -17,7 +17,7 @@
     var OWN = 0, WRITE = 1, READ = 2, GONE = 3, PROTECTED = 4;
     var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
-    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP();
+    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP(), FILES = new SAFE_WEAK_MAP();
     var MOUSE_EVENT = g.MouseEvent;
     // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.
     var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };
@@ -144,6 +144,56 @@
     // The end of the event: the data goes, for whoever kept the object, its list or an item.
     function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }
 
+    // ---- FileList: the files a file input or a DataTransfer holds.  A list never changes once it is made; FILES has its files.
+    function FileList() { throw illegalConstructor('FileList', new.target); }
+    accessor(FileList, 'length', function () { return of(FILES, this).length; }, undefined);
+    def(FileList.prototype, 'item', function item(index) {
+      var files = of(FILES, this), file;
+      need(arguments, 1, 'item', 'FileList');
+      file = own(files, index >>> 0);
+      return file === undefined ? null : file;
+    });
+    tag(FileList, 'FileList');
+    OBJECT_DEFINE_PROPERTY(FileList.prototype, ITERATOR, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
+    def(g, 'FileList', FileList);
+    // The list of an array of Files, which the caller gives up.
+    function fileList(files) {
+      var list = OBJECT_CREATE(FileList.prototype), i;
+      for (i = 0; i < files.length; i++)
+        REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: files[i], writable: false, enumerable: true, configurable: false });
+      WEAK_MAP_SET(FILES, list, files);
+      return FREEZE(list);
+    }
+    // What a file input holds.  The type is read with the getter taken here, which refuses an object that is no input.  The input
+    // itself keeps the list; the first one's name goes with it, for the value and what draws the control.
+    var INPUT_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'type').get);
+    var NO_LIST = "Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.";
+    accessor(g.HTMLInputElement, 'files', function () {
+      var list;
+      if (INPUT_TYPE(this) !== 'file') return null;
+      list = native.inputFiles(this);
+      if (list === null) {
+        list = fileList([]);
+        native.setInputFiles(this, list, 0, '');
+      }
+      return list;
+    }, function (value) {
+      var type = INPUT_TYPE(this), files, first;
+      if (value === null || value === undefined) return;
+      files = WEAK_MAP_GET(FILES, value);
+      if (files === undefined) throw new SAFE_TYPE_ERROR(NO_LIST);
+      if (type !== 'file') return;
+      // A File the page made of the prototype alone has no contents, and no name.
+      first = files.length === 0 ? null : native.shared.clone.readBlob(files[0]);
+      native.setInputFiles(this, value, files.length, first === null ? '' : first.name);
+    });
+    // The Files a file input holds, as an array (empty for none): what a form sends of it.
+    native.shared.inputFiles = function (element) {
+      var list = native.inputFiles(element), files = [], file;
+      if (list !== null) while ((file = own(list, files.length)) !== undefined) push(files, file);
+      return files;
+    };
+
     var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, state(OWN)); } };
     function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }
     accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {
@@ -182,7 +232,7 @@
         for (i = 0; s.mode !== PROTECTED && i < s.entries.length; i++) {
           if (s.entries[i].kind === 'file') push(a, s.entries[i].file);
         }
-        s.files = FREEZE(a);
+        s.files = fileList(a);
       }
       return s.files;
     }, undefined);
