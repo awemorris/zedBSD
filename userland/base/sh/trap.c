@@ -743,6 +743,11 @@ reset_disposition(
 		set_disposition(SIGHUP, hangup_handler);
 		signal_modes[number] = MODE_SHELL;
 	}
+
+	/* An interactive shell with job control ignores terminal stops itself. */
+	if (sh_option[SH_OPT_INTERACTIVE] && sh_job_control_active() &&
+	    (number == SIGTSTP || number == SIGTTIN || number == SIGTTOU))
+		sh_signals_for_job_control();
 }
 
 /* Makes the shell handle a signal for itself, unless something else does. */

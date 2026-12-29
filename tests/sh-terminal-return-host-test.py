@@ -192,6 +192,34 @@ passed = b"caught-42" in session.seen[mark:] and b"Stopped" not in session.seen[
 report("job control started late", passed, session)
 session.close()
 
+# A shell that had SIGTTOU reset or trapped still gives and retakes the
+# terminal without being stopped by SIGTTOU, and Ctrl-Z followed by fg works.
+for name, line in [
+        ("trap reset on TTOU then foreground command", b"trap '' TTOU; trap - TTOU; /bin/true; echo ok-$((40+2))"),
+        ("trap handler on TTOU then foreground command", b"trap 'echo t' TTOU; /bin/true; echo ok-$((40+2))")]:
+    session = Session()
+    mark = session.send(line + b"\n")
+    passed = session.wait_for(b"ok-42", mark, 3.0)
+    if passed:
+        mark2 = session.send(b"echo after-$((40+2))\n")
+        passed = session.wait_for(b"after-42", mark2, 3.0)
+    report(name, passed, session)
+    session.close()
+
+session = Session()
+mark = session.send(b"/bin/sleep 100\n")
+time.sleep(0.3)
+session.send(b"\x1a")
+stopped = session.wait_for(b"ready> ", mark, 5.0)
+mark2 = session.send(b"fg\n")
+time.sleep(0.3)
+session.send(b"\x03")
+resumed = session.wait_for(b"ready> ", mark2, 5.0)
+mark3 = session.send(b"echo fg-ok-$((40+2))\n")
+passed = stopped and resumed and session.wait_for(b"fg-ok-42", mark3, 5.0)
+report("sleep 100 Ctrl-Z then fg", passed, session)
+session.close()
+
 # A read that fails ends the shell, which says why.
 if os.path.exists("fails"):
     os.rename("fails", "fails.old")
