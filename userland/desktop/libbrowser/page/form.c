@@ -749,7 +749,7 @@ page_control_insert_html(
 		return page_control_insert_text(page, element, html, done);
 
 	/* Parses the HTML fragment in a detached div context. */
-	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	tag_name = vm_atom_from_ascii(page->heap, "div");
 	if (tag_name == NULL)
 		return ENOMEM;
 	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
