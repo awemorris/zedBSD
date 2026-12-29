@@ -35,6 +35,7 @@ RECLAIM = "reclaim.c"
 UNMAP = "vmspace-unmap.c"
 FAULT = "vmspace-fault.c"
 PRIVATE = "private-page.c"
+MAP = "vmspace-map.c"
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -363,6 +364,22 @@ MUTATIONS = [
      "range->counted < range->size",
      "range->counted == 0",
      "only the first batch of a range is marked"),
+    ("O8", MAP,
+     "if (locked)\n\t\t\treturn EBUSY;",
+     "if (locked && 0)\n\t\t\treturn EBUSY;",
+     "an invalidation of a locked range is not refused"),
+    ("O9", MAP,
+     "locked = vmspace_lock_overlaps(vm, start, end);",
+     "locked = vmspace_lock_covers(vm, start);",
+     "only the first page of an invalidation is asked about"),
+    ("O10", LOCK,
+     "if (range == NULL || range->start >= end)\n\t\treturn 0;",
+     "if (range == NULL || range->start > end)\n\t\treturn 0;",
+     "a range that only touches a locked one is refused"),
+    ("O11", LOCK,
+     "if (range == NULL || range->start >= end)\n\t\treturn 0;",
+     "if (range == NULL || range->start >= end ||\n\t    (range->flags & VM_LOCK_RANGE_PENDING) != 0)\n\t\treturn 0;",
+     "a range still being locked is not refused"),
     ("D13", RECLAIM,
      "if (clean == 0)\n\t\t\treturn EAGAIN;",
      "if (clean == 0 && 0)\n\t\t\treturn EAGAIN;",
