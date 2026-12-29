@@ -1548,6 +1548,21 @@ daemon_sigkill_restart(
 	new_store = -1;
 	new_net = -1;
 	if (second_process > 0) {
+		/*
+		 * Waits for both children of the restarted daemon before connecting,
+		 * which guarantees the new daemon has already replaced socket_path.
+		 */
+		wait_children(second_process, directory, &new_store, &new_net);
+		CHECK(new_store != old_store && new_net != old_net);
+	}
+
+	/* Verifies the old processes are gone within 5 seconds and the new daemon answers. */
+	old_pids[0] = old_store;
+	old_pids[1] = old_net;
+	wait_all_gone(old_pids, old_vanished, 2U, 5000);
+	CHECK(old_vanished[0]);
+	CHECK(old_vanished[1]);
+	if (second_process > 0) {
 		client = connect_daemon(socket_path);
 		CHECK(client >= 0);
 		if (client >= 0) {
@@ -1557,17 +1572,6 @@ daemon_sigkill_restart(
 			CHECK(read_answer(client, &header, &result, &number) == 0 && header.op == ACP_OP_SECRET && number == 0);
 			(void)close(client);
 		}
-		wait_children(second_process, directory, &new_store, &new_net);
-		CHECK(new_store != old_store && new_net != old_net);
-	}
-
-	/* Verifies the old processes are gone within 5 seconds and stops the restarted daemon. */
-	old_pids[0] = old_store;
-	old_pids[1] = old_net;
-	wait_all_gone(old_pids, old_vanished, 2U, 5000);
-	CHECK(old_vanished[0]);
-	CHECK(old_vanished[1]);
-	if (second_process > 0) {
 		CHECK(kill(second_process, SIGTERM) == 0);
 		status = wait_exit(second_process);
 		CHECK(status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
