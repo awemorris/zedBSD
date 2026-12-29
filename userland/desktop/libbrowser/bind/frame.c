@@ -861,6 +861,7 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	bind_frame_source_take(window->frame);
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
 	free(window->frame->child_rules);
@@ -877,6 +878,37 @@ bind_frame_navigate(
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;
 	return 0;
+}
+
+/*
+ * Takes in the source attribute of a frame element that a script is about to
+ * navigate, as the scan of the frames reads it, so the navigation replaces
+ * what the attribute named in the same task (an attribute set after it
+ * replaces the navigation in turn).  Before the frame's first load the
+ * navigation stands in for the attribute already.
+ */
+void
+bind_frame_source_take(
+	struct dom_element *element)
+{
+	struct vm_string *source;
+
+	/* The first load starts at the navigation. */
+	if (!element->child_load_seen)
+		return;
+
+	/* The attribute the scan reads for the element. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source == NULL)
+			source = dom_attribute_ascii(element, "src");
+	} else if (element->tag == DOM_TAG_EMBED) {
+		source = dom_attribute_ascii(element, "src");
+	} else {
+		source = dom_attribute_ascii(element, "data");
+	}
+	element->child_attribute = source;
+	dom_node_barrier(&element->node, source);
 }
 
 /*
@@ -1781,7 +1813,7 @@ frame_create(
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, NULL, 0, NULL, window);
+		status = bind_frame_install(parent, element, document, NULL, 0, NULL, NULL, window);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
