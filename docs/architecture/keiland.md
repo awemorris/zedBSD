@@ -1122,8 +1122,9 @@ element that would ask for it again.
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
 Into its own pixels, which the page then composes like an image; or as a
 record of what it drew, with no pixels: runs of quads of whole pixels, each a
-color, a coverage and perhaps a mask (glyphs and shapes), or a picture drawn
-apart (gradients, patterns, images). Every run is numbered from the start of
+color, a coverage and perhaps a mask (glyphs and shapes), a gradient that
+paints them (below), or a picture drawn apart (patterns, images, and
+gradients not kept as such). Every run is numbered from the start of
 the canvas, and a clear of the whole canvas drops the runs before it.
 
 The drawing thread draws a record on the GPU (`paint/canvas-gpu.c`) into the
@@ -1138,7 +1139,8 @@ first drawing, or one over the whole of it. A record is drawn into pixels
 (settled) when the script reads or writes pixels, draws the canvas into a
 canvas or a pattern, grows the record past its limits (the canvas's own bytes
 or at least 1 MiB, more to send than one picture, 2 MiB of glyph masks, 1 MiB
-of other masks, 8 MiB of pictures, a picture side over 2048), when the GPU
+of other masks, 8 MiB of pictures, more than 64 different gradient ramps, a
+picture side over 1920), when the GPU
 refuses it, or when the device goes. After settling, the canvas draws into
 pixels for a growing number of drawings over the whole of it (1, 3, 7, up to
 63) before it records again. A context with `willReadFrequently` never
@@ -1151,6 +1153,20 @@ linear places the masks and pictures are read from, takes targets 4096 on a
 side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
+
+With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+fill as what it paints from: a run of quads with the gradient's geometry, the
+global alpha and the ramp of its stops (2048 premultiplied colors, made once
+for a gradient and shared by equal ones). The CPU colors such a run pixel by
+pixel as drawing directly does; the GPU by a shader
+(`canvas-gradient.frag`) that reads the ramp from a band of 128 rows at the
+bottom of the pictures' place, one row per ramp a frame draws, and finds each
+pixel's place on the gradient as `paint/vector/vec-gradient.c` does. A
+gradient the shader's single precision would paint otherwise (numbers over a
+million, or a radial one whose point of radius 0 falls on a pixel's centre)
+is drawn apart. Where a linear or conic gradient of opaque colors fills the
+whole canvas, the canvas is first filled with black, which starts a record
+there; the gradient covers it.
 
 ## libbrowser: drawing the page on the GPU
 

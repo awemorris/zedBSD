@@ -445,6 +445,7 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 int canvas_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
+int canvas_may_record(const struct canvas_surface *surface);
 int canvas_settle(struct canvas_surface *surface);
 void canvas_clip_release(struct canvas_clip *clip);
 struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);

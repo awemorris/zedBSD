@@ -81,6 +81,7 @@ struct canvas_segment {
 };
 
 static void canvas_fill_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
+static void canvas_back_gradient(struct canvas_surface *surface, const double rect[4], int *note);
 static void canvas_stroke_rect_outline(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 static void canvas_hold_edges(const struct canvas_surface *surface, const struct canvas_edges *edges, struct canvas_edges *held);
 static int canvas_edges_box(const struct canvas_surface *surface, const struct canvas_edges *edges, int box[4]);
@@ -150,6 +151,7 @@ canvas_fill_rect_shape(
 	struct canvas_edges outer;
 	double rect[4];
 	int usable;
+	int backed;
 
 	/* The rectangle's edges, when it has any area. */
 	*note = CANVAS_NOTE_NONE;
@@ -163,13 +165,74 @@ canvas_fill_rect_shape(
 
 	/* A turned or clipped drawing, or one painted from a gradient or a pattern, is a shape of the path. */
 	if (!canvas_is_axis_aligned(&surface->state) || surface->state.fill.source != NULL) {
+		canvas_back_gradient(surface, rect, &backed);
 		canvas_paint_rects(surface, CANVAS_OPERATION_PAINT, &surface->state.fill, rect, NULL, note);
+		if (backed > *note)
+			*note = backed;
 		return;
 	}
 
 	/* The paint, over the pixels. */
 	canvas_map_edges(&surface->state.matrix, rect, &outer);
 	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, canvas_fade(surface->state.fill.color, surface->state.global_alpha), &outer, NULL, note);
+}
+
+/*
+ * Where a gradient is about to fill the whole of a canvas that keeps a
+ * record, opaque: paints the canvas opaque black first, which starts the
+ * record there (or drops what it held, or counts down the wait after a
+ * settling), the gradient going over it.  The pixels end the same.  *note is
+ * what that painting changed (CANVAS_NOTE_NONE when nothing was painted).
+ */
+static void
+canvas_back_gradient(
+	struct canvas_surface *surface,
+	const double rect[4],
+	int *note)
+{
+	const struct canvas_source *source;
+	const struct canvas_clip *clip;
+	struct canvas_shading shading;
+	struct canvas_edges outer;
+	canvas_shader shader;
+	int single;
+	int painted;
+	int may;
+	int error;
+
+	/* Gradients kept, drawn on the canvas as they are, over every pixel of it. */
+	*note = CANVAS_NOTE_NONE;
+	source = surface->state.fill.source;
+	if (source == NULL || (source->kind != CANVAS_SOURCE_LINEAR && source->kind != CANVAS_SOURCE_CONIC))
+		return;
+	if (surface->spares == NULL || !surface->spares->fills || surface->apart != NULL)
+		return;
+	if (!canvas_is_axis_aligned(&surface->state) || !(surface->state.global_alpha >= 1.0))
+		return;
+	canvas_map_edges(&surface->state.matrix, rect, &outer);
+	if (!(outer.left <= 0.0 && outer.top <= 0.0 && outer.right >= (double)surface->width && outer.bottom >= (double)surface->height))
+		return;
+	clip = surface->state.clip;
+	if (clip != NULL && (!clip->plain || clip->box[0] > 0 || clip->box[1] > 0 || clip->box[2] < surface->width || clip->box[3] < surface->height))
+		return;
+	may = canvas_may_record(surface);
+	if (!may)
+		return;
+
+	/* One whose every color is opaque, that the record keeps as it is. */
+	canvas_shading_init(&shading);
+	error = canvas_paint_shader(surface, &surface->state.fill, &shading, &shader);
+	painted = 0;
+	if (error == 0 && !shading.empty && shading.ramp != NULL && shading.ramp->opaque) {
+		single = canvas_gradient_single(&shading.gradient);
+		painted = single;
+	}
+	canvas_shading_release(&shading);
+	if (!painted)
+		return;
+
+	/* The black under it, over the whole canvas. */
+	canvas_draw_shape(surface, CANVAS_OPERATION_PAINT, 0xff000000U, &outer, NULL, note);
 }
 
 /*
