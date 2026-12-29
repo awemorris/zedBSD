@@ -405,6 +405,7 @@ cg_opd_mem(
 	operand.u.mem.base = base;
 	operand.u.mem.index = index;
 	operand.u.mem.scale = scale;
+	operand.u.mem.extend = CG_MEM_EXT_NONE;
 	operand.u.mem.disp = disp;
 	operand.u.mem.slot = -1;
 	operand.u.mem.symbol = 0;
@@ -799,6 +800,17 @@ verify_operand(
 		if (operand->u.mem.scale != 1 && operand->u.mem.scale != 2 &&
 		    operand->u.mem.scale != 4 && operand->u.mem.scale != 8) {
 			zc_error(diag, &inst->loc, "%s: operand %u has a scale that is not 1, 2, 4 or 8", func->name, position);
+			return -1;
+		}
+
+		/* Any index extension must be known and paired with an index register. */
+		if (operand->u.mem.extend > CG_MEM_EXT_UXTW) {
+			zc_error(diag, &inst->loc, "%s: operand %u has an unknown memory extension", func->name, position);
+			return -1;
+		}
+
+		if (operand->u.mem.extend != CG_MEM_EXT_NONE && operand->u.mem.index == CG_REG_NONE) {
+			zc_error(diag, &inst->loc, "%s: operand %u has a memory extension without an index register", func->name, position);
 			return -1;
 		}
 

@@ -1307,6 +1307,272 @@ test_a64_emit_asm_words(void)
 	}
 }
 
+/* Checks cbz/cbnz/tbz/tbnz emission, fallthrough inversion and the +-32 KiB TBZ reach boundary (4095, 4096, 4097 words). */
+static void
+test_a64_emit_test_branch(void)
+{
+	static const char *const inverted_text[] = {
+		".L@F.0:",
+		"\tcbnz\tw0, .L@F.2",
+		".L@F.1:",
+		"\tcbz\tx1, .L@F.3",
+		".L@F.2:",
+		"\ttbnz\tw2, #5, .L@F.4",
+		".L@F.3:",
+		"\ttbz\tx3, #40, .L@F.0",
+		".L@F.4:",
+		"\tret",
+		NULL
+	};
+	static const char *const tbz_near_tail[] = {
+		"\ttbz\tw0, #3, .L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const tbz_far_tail[] = {
+		"\ttbnz\tw0, #3, .L@F.c0",
+		"\tb\t.L@F.2",
+		".L@F.c0:",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const cbz_near_tail[] = {
+		"\tcbz\tw0, .L@F.2",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	static const char *const cbz_far_tail[] = {
+		"\tcbnz\tw0, .L@F.c0",
+		"\tb\t.L@F.2",
+		".L@F.c0:",
+		".L@F.1:",
+		"\tret",
+		".L@F.2:",
+		"\tret",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_block *b1;
+	struct cg_block *b2;
+	struct cg_block *b3;
+	struct cg_block *b4;
+	struct zc_buf text;
+	struct zc_buf tail;
+	unsigned padding;
+	unsigned n;
+	int ends;
+
+	/* Inversion across all four test/compare branches when the fallthrough block is the branch target. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_TEST_BRANCH;
+	b1 = cg_block_new(&fx.func);
+	b2 = cg_block_new(&fx.func);
+	b3 = cg_block_new(&fx.func);
+	b4 = cg_block_new(&fx.func);
+	add2(fx.block, A64_CBZ, cg_opd_reg(A64_X0, 4), cg_opd_block(1));
+	add_inst(fx.block, A64_B, 1, cg_opd_block(2), cg_opd_none(), cg_opd_none());
+	add2(b1, A64_CBNZ, cg_opd_reg(A64_X1, 8), cg_opd_block(2));
+	add_inst(b1, A64_B, 1, cg_opd_block(3), cg_opd_none(), cg_opd_none());
+	add3(b2, A64_TBZ, cg_opd_reg(A64_X2, 4), cg_opd_imm(5, 4), cg_opd_block(3));
+	add_inst(b2, A64_B, 1, cg_opd_block(4), cg_opd_none(), cg_opd_none());
+	add3(b3, A64_TBNZ, cg_opd_reg(A64_X3, 8), cg_opd_imm(40, 4), cg_opd_block(4));
+	add_inst(b3, A64_B, 1, cg_opd_block(0), cg_opd_none(), cg_opd_none());
+	add_return(b4);
+	expect_text("inverted test-branch", &fx, inverted_text);
+	fixture_close(&fx);
+
+	/* TBZ boundary: 4095, 4096 (near) and 4097 (far). Padding + TBZ(2) + B(1) + RET(1) + RET(1) = padding + 5. */
+	for (padding = 4090;
+	     padding <= 4092;
+	     padding++) {
+		fixture_open(&fx);
+		for (n = 0;
+		     n < padding;
+		     n++)
+			add2(fx.block, A64_MOV, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8));
+		add3(fx.block, A64_TBZ, cg_opd_reg(A64_X0, 4), cg_opd_imm(3, 4), cg_opd_block(2));
+		add_inst(fx.block, A64_B, 1, cg_opd_block(1), cg_opd_none(), cg_opd_none());
+		add_return(cg_block_new(&fx.func));
+		add_return(cg_block_new(&fx.func));
+
+		zc_buf_init(&text);
+		a64_emit_body(&fx.func, &fx.module, &text);
+		zc_buf_init(&tail);
+		expand_lines(&tail, padding <= 4091 ? tbz_near_tail : tbz_far_tail, fx.function_symbol);
+		ends = text_ends_with(&text, (const char *)tail.data);
+		CHECK(ends);
+		zc_buf_free(&tail);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+
+	/* CBZ boundary around 1 MiB limit: 245760 (near) and 245761 (far). Padding + CBZ(2) + B(1) + RET(1) + RET(1) = padding + 5. */
+	for (padding = 245755;
+	     padding <= 245756;
+	     padding++) {
+		fixture_open(&fx);
+		for (n = 0;
+		     n < padding;
+		     n++)
+			add2(fx.block, A64_MOV, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8));
+		add2(fx.block, A64_CBZ, cg_opd_reg(A64_X0, 4), cg_opd_block(2));
+		add_inst(fx.block, A64_B, 1, cg_opd_block(1), cg_opd_none(), cg_opd_none());
+		add_return(cg_block_new(&fx.func));
+		add_return(cg_block_new(&fx.func));
+
+		zc_buf_init(&text);
+		a64_emit_body(&fx.func, &fx.module, &text);
+		zc_buf_init(&tail);
+		expand_lines(&tail, padding == 245755 ? cbz_near_tail : cbz_far_tail, fx.function_symbol);
+		ends = text_ends_with(&text, (const char *)tail.data);
+		CHECK(ends);
+		zc_buf_free(&tail);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+}
+
+/*
+ * Checks emission of indexed/extended memory operands and shifted/extended ALU instructions.
+ */
+static void
+test_a64_emit_address_and_alu(void)
+{
+	static const char *const expected[] = {
+		"\tldr\tw0, [x1, x2]\n",
+		"\tldr\tw0, [x1, x2, lsl #2]\n",
+		"\tldr\tw0, [x1, w2, sxtw]\n",
+		"\tldr\tw0, [x1, w2, sxtw #2]\n",
+		"\tstr\tx0, [x1, w2, uxtw #3]\n",
+		"\tldr\ts0, [x1, x2, lsl #2]\n",
+		"\tstr\td0, [x1, w2, sxtw #3]\n",
+		"\tadd\tx0, x1, x2, lsl #3\n",
+		"\tsub\tw0, w1, w2, lsl #1\n",
+		"\tand\tx0, x1, x2, lsl #4\n",
+		"\torr\tw0, w1, w2, lsl #2\n",
+		"\teor\tx0, x1, x2, lsl #5\n",
+		"\tadd\tx0, x1, w2, sxtw\n",
+		"\tadd\tx0, x1, w2, sxtw #2\n",
+		"\tsub\tx0, x1, w2, uxtw\n",
+		"\tsub\tx0, x1, w2, uxtw #3\n",
+		NULL
+	};
+	struct fixture fx;
+	struct cg_operand mem;
+	struct cg_inst *ci;
+	struct zc_buf text;
+	struct zc_buf want;
+	size_t idx;
+
+	fixture_open(&fx);
+
+	/* [x1, x2] */
+	mem = cg_opd_mem(A64_X1, A64_X2, 1, 0, 4);
+	add2(fx.block, A64_LDR, cg_opd_reg(A64_X0, 4), mem);
+
+	/* [x1, x2, lsl #2] */
+	mem = cg_opd_mem(A64_X1, A64_X2, 4, 0, 4);
+	add2(fx.block, A64_LDR, cg_opd_reg(A64_X0, 4), mem);
+
+	/* [x1, w2, sxtw] */
+	mem = cg_opd_mem(A64_X1, A64_X2, 1, 0, 4);
+	mem.u.mem.extend = CG_MEM_EXT_SXTW;
+	add2(fx.block, A64_LDR, cg_opd_reg(A64_X0, 4), mem);
+
+	/* [x1, w2, sxtw #2] */
+	mem = cg_opd_mem(A64_X1, A64_X2, 4, 0, 4);
+	mem.u.mem.extend = CG_MEM_EXT_SXTW;
+	add2(fx.block, A64_LDR, cg_opd_reg(A64_X0, 4), mem);
+
+	/* [x1, w2, uxtw #3] */
+	mem = cg_opd_mem(A64_X1, A64_X2, 8, 0, 8);
+	mem.u.mem.extend = CG_MEM_EXT_UXTW;
+	add2(fx.block, A64_STR, cg_opd_reg(A64_X0, 8), mem);
+
+	/* FP indexed load and store. */
+	mem = cg_opd_mem(A64_X1, A64_X2, 4, 0, 4);
+	add2(fx.block, A64_LDR, cg_opd_reg(A64_V0, 4), mem);
+
+	mem = cg_opd_mem(A64_X1, A64_X2, 8, 0, 8);
+	mem.u.mem.extend = CG_MEM_EXT_SXTW;
+	add2(fx.block, A64_STR, cg_opd_reg(A64_V0, 8), mem);
+
+	/* Shifted and extended ALU 4-operand forms. */
+	add3(fx.block, A64_ADD, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 8));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(3, CG_MEM_EXT_NONE);
+
+	add3(fx.block, A64_SUB, cg_opd_reg(A64_X0, 4), cg_opd_reg(A64_X1, 4), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(1, CG_MEM_EXT_NONE);
+
+	add3(fx.block, A64_AND, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 8));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(4, CG_MEM_EXT_NONE);
+
+	add3(fx.block, A64_ORR, cg_opd_reg(A64_X0, 4), cg_opd_reg(A64_X1, 4), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(2, CG_MEM_EXT_NONE);
+
+	add3(fx.block, A64_EOR, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 8));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(5, CG_MEM_EXT_NONE);
+
+	add3(fx.block, A64_ADD, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(0, CG_MEM_EXT_SXTW);
+
+	add3(fx.block, A64_ADD, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(2, CG_MEM_EXT_SXTW);
+
+	add3(fx.block, A64_SUB, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(0, CG_MEM_EXT_UXTW);
+
+	add3(fx.block, A64_SUB, cg_opd_reg(A64_X0, 8), cg_opd_reg(A64_X1, 8), cg_opd_reg(A64_X2, 4));
+	ci = (struct cg_inst *)zc_vec_at(&fx.block->insts, fx.block->insts.count - 1);
+	ci->operand_count = 4;
+	ci->op[3] = cg_opd_imm(3, CG_MEM_EXT_UXTW);
+
+	add_return(fx.block);
+
+	zc_buf_init(&text);
+	a64_emit_body(&fx.func, &fx.module, &text);
+
+	zc_buf_init(&want);
+	for (idx = 0;
+	     expected[idx] != NULL;
+	     idx++)
+		zc_buf_puts(&want, expected[idx]);
+	zc_buf_putc(&want, 0);
+
+	CHECK(strstr((const char *)text.data, (const char *)want.data) != NULL);
+	if (strstr((const char *)text.data, (const char *)want.data) == NULL)
+		printf("  expected in emit output:\n%s  actual:\n%s\n", (const char *)want.data, (const char *)text.data);
+
+	zc_buf_free(&want);
+	zc_buf_free(&text);
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1329,6 +1595,8 @@ main(void)
 	test_a64_emit_c17_forms();
 	test_a64_emit_asm();
 	test_a64_emit_asm_words();
+	test_a64_emit_test_branch();
+	test_a64_emit_address_and_alu();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_a64_emit");
