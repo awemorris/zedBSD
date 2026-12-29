@@ -67,6 +67,9 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 #define VM_OBJECT_HASH_BITS		10U
 #define VM_OBJECT_HASH_BUCKETS		(1U << VM_OBJECT_HASH_BITS)
 
+/* How many resident pages one hold of the object lock marks or unmarks for a locked range. */
+#define VM_OBJECT_LOCK_BATCH		512U
+
 /* How many pages an object-page fault reclaims for its frame before it reports the shortage. */
 #define VM_OBJECT_FAULT_ALLOC_RECLAIMS	16U
 
@@ -221,6 +224,18 @@ struct vm_object_page *vm_object_page_after(const struct vm_object *object, cons
 void vm_object_page_touch(struct vm_object_page *page);
 int vm_object_clock_offer_locked(size_t *budget, struct vm_object_page **page, struct vm_object **owner, off_t *offset);
 size_t vm_object_clock_count(void);
+
+/*
+ * The pages of an object that the locked ranges keep (object-page.c).  The
+ * caller holds the metadata lock and the lock of the address space the range
+ * belongs to; the functions take the object lock.  cut() takes [low, high) of
+ * the range's addresses away and is called before the caller changes the
+ * start or the size; right is the record of the second part, passed only when
+ * something stays on both sides.
+ */
+void vm_object_lock_extend(struct vm_lock_range *range);
+void vm_object_lock_cut(struct vm_lock_range *range, uintptr_t low, uintptr_t high, struct vm_lock_range *right);
+void vm_object_lock_join(struct vm_lock_range *left, struct vm_lock_range *right);
 
 /*
  * Defined in object-content.c, part of changes to an object's content and
