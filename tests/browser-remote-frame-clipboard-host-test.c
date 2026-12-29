@@ -1437,13 +1437,15 @@ create_test_view(
 	int loaded_frame;
 	int error;
 
-	/* Configures callbacks and options for a multi-threaded view. */
+	/* Configures callbacks for a multi-threaded view. */
 	memset(&callbacks, 0, sizeof(callbacks));
 	memset(&options, 0, sizeof(options));
 	memset(&fonts, 0, sizeof(fonts));
 	callbacks.console = console_cb;
 	if (with_clipboard)
 		callbacks.clipboard = clipboard_cb;
+
+	/* Configures fonts and options, then creates the view. */
 	fonts.sans = "userland/desktop/fonts/mahora/Mahora-Regular.ttf";
 	fonts.mono = "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
 	fonts.fallback = "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf";
@@ -1480,6 +1482,8 @@ create_test_view(
 
 	/* Lets initial layout settle before inputs are sent. */
 	pump(100.0);
+
+	/* Succeeded: view is loaded and ready for input. */
 	return 1;
 }
 
@@ -1507,7 +1511,11 @@ test_close_after_copy(
 		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
 		send_key("x", "KeyX", NULL, BROWSER_MOD_CTRL);
 		probe_frame(&mark);
-		cut_kept = strstr(console_log + mark, "inp=\"hello world\"") != NULL;
+
+		/* Confirms the input text remained intact after the refused cut. */
+		cut_kept = 0;
+		if (strstr(console_log + mark, "inp=\"hello world\"") != NULL)
+			cut_kept = 1;
 		check("s10-noclip-cut-kept", cut_kept);
 		browser_view_destroy(view);
 		view = NULL;
@@ -1522,6 +1530,8 @@ test_close_after_copy(
 			all_ready = 0;
 			break;
 		}
+
+		/* Focuses the frame input, selects all, and queues a burst of copies or a cut. */
 		click(40.0f, 90.0f);
 		send_key("a", "KeyA", NULL, BROWSER_MOD_CTRL);
 		if ((index & 1U) == 0U) {
@@ -1532,9 +1542,13 @@ test_close_after_copy(
 				send_key_no_pump("c", "KeyC", NULL, BROWSER_MOD_CTRL);
 			send_key_no_pump("x", "KeyX", NULL, BROWSER_MOD_CTRL);
 		}
+
+		/* Tears down the view while the frame thread is actively processing the clipboard writes. */
 		usleep(delays_us[index]);
 		browser_view_destroy(view);
 		view = NULL;
 	}
+
+	/* Verifies every teardown-race iteration loaded and destroyed cleanly. */
 	check("s10-close-after-copy-completed", all_ready);
 }

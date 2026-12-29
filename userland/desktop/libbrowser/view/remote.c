@@ -891,7 +891,12 @@ view_remotes_create(
 	return 0;
 }
 
-/* Tells the frames their view and records whether the view provides a clipboard callback. */
+/*
+ * Tells the frames their view and records whether the view provides a clipboard callback.
+ *
+ * Capturing the callback's presence once at view creation lets frame threads
+ * check it without racing against view teardown clearing view->callbacks.clipboard.
+ */
 void
 view_remotes_set_view(
 	struct view_remotes *remotes,
@@ -899,7 +904,7 @@ view_remotes_set_view(
 {
 	const struct browser_callbacks *callbacks;
 
-	/* The view whose loader, fonts and drawing the frames use, and whether its program offers a clipboard. */
+	/* Records the view and whether the program provided a clipboard callback. */
 	remotes->view = view;
 	remotes->has_clipboard = 0;
 	if (view != NULL) {
@@ -907,6 +912,8 @@ view_remotes_set_view(
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
 	}
+
+	/* Tells the view's workers their view as well. */
 	view_workers_set_view(remotes->workers, view);
 }
 
@@ -8227,9 +8234,14 @@ remote_clipboard_key(
 		return;
 	}
 
-	/* Drops key repeats once a paste waited or timed out, and drops pastes past the shared deadline. */
-	if (entry->repeat && (remote->paste_serial != 0 || remote->paste_draining || remote->paste_lost))
+	/* Drops key repeats once a paste waited or timed out. */
+	if (entry->repeat &&
+	    (remote->paste_serial != 0 ||
+	     remote->paste_draining ||
+	     remote->paste_lost))
 		return;
+
+	/* Drops pastes past the shared wait window while draining held inputs. */
 	spent = remote_paste_spent(remote);
 	if (spent)
 		return;
@@ -8484,23 +8496,27 @@ remote_paste_should_run(
 		page_press_mark_free(remote->own, held->press_mark);
 		held->press_mark = NULL;
 		if (!same) {
-			/* Records the dropped press so its release and following text are skipped too. */
+			/* Records the dropped press so its release is skipped too. */
 			if (held->kind == REMOTE_ENTRY_POINTER) {
 				remote->paste_dropped |= button_bit;
 			} else {
 				remote->paste_tap_dropped |= button_bit;
 			}
+
+			/* Suppresses following text until another press succeeds, and declines focus. */
 			remote->paste_astray = 1;
 			remote_focus_decline(remote, held->serial);
 			return 0;
 		}
 
-		/* A press on its original element clears prior drop state for that button and ends astray suppression. */
+		/* Clears any prior dropped state for this button when the press matches. */
 		if (held->kind == REMOTE_ENTRY_POINTER) {
 			remote->paste_dropped &= ~button_bit;
 		} else {
 			remote->paste_tap_dropped &= ~button_bit;
 		}
+
+		/* Ends astray text suppression now that a press landed on its target. */
 		remote->paste_astray = 0;
 		return 1;
 	}
@@ -8513,6 +8529,7 @@ remote_paste_should_run(
 			return 0;
 		}
 
+		/* A cancelled press clears all tracked dropped buttons. */
 		order = strcmp(held->type, "cancel");
 		if (order == 0) {
 			remote->paste_dropped = 0U;
@@ -8522,17 +8539,19 @@ remote_paste_should_run(
 	}
 
 	/* Skips a tap release whose tap press was dropped. */
-	if (held->kind == REMOTE_ENTRY_TOUCH && held->touch == VIEW_REMOTE_TAP_RELEASE) {
-		if ((remote->paste_tap_dropped & button_bit) != 0U) {
-			remote->paste_tap_dropped &= ~button_bit;
-			return 0;
-		}
+	if (held->kind == REMOTE_ENTRY_TOUCH &&
+	    held->touch == VIEW_REMOTE_TAP_RELEASE &&
+	    (remote->paste_tap_dropped & button_bit) != 0U) {
+		remote->paste_tap_dropped &= ~button_bit;
+		return 0;
 	}
 
 	/* Drops keys and IME edits typed after a dropped press so they never land in the wrong element. */
 	if (remote->paste_astray) {
 		if (held->kind == REMOTE_ENTRY_KEY)
 			return 0;
+
+		/* Drops held compose and commit entries while still allowing composition finish. */
 		if (held->kind == REMOTE_ENTRY_TEXT && held->op != VIEW_TEXT_FINISH)
 			return 0;
 	}
@@ -8568,6 +8587,8 @@ remote_paste_discard(
 	remote->paste_dropped = 0U;
 	remote->paste_tap_dropped = 0U;
 	remote->paste_astray = 0;
+
+	/* Nothing held to discard. */
 	if (remote->paste_held.count == 0)
 		return;
 
@@ -8579,6 +8600,8 @@ remote_paste_discard(
 			page_press_mark_free(remote->own, entry->press_mark);
 			entry->press_mark = NULL;
 		}
+
+		/* Advances text_done, declines focus on held presses while staying, and frees the entry. */
 		if (entry->kind == REMOTE_ENTRY_TEXT)
 			remote->text_done = entry->serial;
 		is_press = remote_entry_is_press(entry);
@@ -8626,6 +8649,8 @@ remote_paste_drain(
 					page_press_mark_free(remote->own, left->press_mark);
 					left->press_mark = NULL;
 				}
+
+				/* Updates text_done, declines focus on abandoned presses, and frees the entry. */
 				if (left->kind == REMOTE_ENTRY_TEXT)
 					remote->text_done = left->serial;
 				is_press = remote_entry_is_press(left);
@@ -8675,9 +8700,11 @@ remote_paste_drain(
 			remaining * sizeof(struct remote_entry));
 	}
 
-	/* Updates the remaining held count, clears the drain guard, and resets drop masks once drained. */
+	/* Updates the remaining held count and clears the drain guard. */
 	remote->paste_held.count = remaining;
 	remote->paste_draining = 0;
+
+	/* Resets dropped-press tracking once every held entry has drained without another waiting paste. */
 	if (remaining == 0U && remote->paste_serial == 0) {
 		remote->paste_dropped = 0U;
 		remote->paste_tap_dropped = 0U;
@@ -8702,8 +8729,9 @@ remote_paste_answer(
 	/* Clears the waiting serial while preserving the shared deadline for any paste started during drain. */
 	cluster = remote->home;
 	remote->paste_serial = 0;
+
+	/* A timed-out paste marks the wait lost and leaves the page without a paste event. */
 	if (entry->error == ETIMEDOUT) {
-		/* A timed-out paste marks the wait lost and leaves the page without a paste event. */
 		remote->paste_lost = 1;
 		page_clipboard_drop(remote->own);
 		return 1;
@@ -8750,7 +8778,7 @@ remote_clipboard_write(
 	if (writer == PAGE_CLIPBOARD_PROMISE)
 		return ENOTSUP;
 
-	/* Refuses writes when the program provided no clipboard callback at view creation. */
+	/* Refuses writes when no clipboard callback was present at view creation (cached on view_remotes so teardown cannot race with this check). */
 	if (remote->remotes->view == NULL || !remote->remotes->has_clipboard)
 		return ENOTSUP;
 

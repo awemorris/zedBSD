@@ -414,11 +414,13 @@ view_clipboard_frame_read(
 		return 0;
 	}
 
-	/* Uses the frame's shared deadline, bounded to one wait window, and rejects one already expired. */
+	/* Uses the frame's shared deadline, bounded to one wait window. */
 	now_us = wb_stats_now_us();
 	limit_us = now_us + CLIPBOARD_WAIT_US;
 	if (due_us <= 0 || due_us > limit_us)
 		due_us = limit_us;
+
+	/* Rejects a read whose shared deadline has already elapsed. */
 	if (now_us >= due_us) {
 		(void)view_clipboard_frame_reply(view, frame, serial, ETIMEDOUT, NULL);
 		return 0;
