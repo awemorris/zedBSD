@@ -810,7 +810,8 @@ suggest_build(
 	struct wb_units value;
 	struct wb_units label;
 	struct wb_units folded;
-	static const uint16_t other[] = { 'O', 't', 'h', 'e', 'r', 0x2026U };
+	struct dom_datetime *datetime;
+	struct dom_datetime_words words;
 	unsigned seen;
 	int type;
 	int dated;
@@ -870,9 +871,12 @@ suggest_build(
 	/* A date input keeps a way to its calendar, after its values. */
 	dated = type >= DOM_INPUT_DATE && type <= DOM_INPUT_DATETIME_LOCAL;
 	if (error == 0 && dated && suggest->count != 0U) {
+		/* Its word, in the language of the input's fields. */
+		datetime = dom_datetime_of(element);
+		dom_datetime_words(datetime != NULL ? datetime->language : 0UL, &words);
 		wb_units_clear(&value);
 		wb_units_clear(&label);
-		error = wb_units_append(&value, other, sizeof(other) / sizeof(other[0]));
+		error = wb_utf8_to_units((const unsigned char *)words.other, strlen(words.other), &value);
 		if (error == 0)
 			error = suggest_add(suggest, &value, &label, DOM_INPUT_TEXT);
 		if (error == 0)

@@ -275,6 +275,10 @@ struct list_part {
 
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
+
+/* The most ticks a slider draws, and their colour. */
+#define LIST_RANGE_TICKS	1000
+#define LIST_RANGE_TICK	0xff858585U
 #define LIST_PICKER_GROUND	0xffffffffU
 #define LIST_PICKER_THUMB	0xff9e9e9eU
 
@@ -652,6 +656,8 @@ static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int p
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_range_ticks(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    const struct layout_range *range, layout_unit left, layout_unit top);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_range_clipped(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint32_t dark, uint32_t *accent);
@@ -9280,6 +9286,10 @@ list_range(
 		list_part_end(walk, &range.thumb, &thumb);
 	}
 
+	/* The ticks of its datalist, beside the track. */
+	if (drawn)
+		list_range_ticks(walk, box, element, &range, left, top);
+
 	/* The track's clip ends around the thumb. */
 	if (clips)
 		list_unclip(walk);
@@ -9291,6 +9301,72 @@ list_range(
 	/* So does the rest of the track's painting. */
 	if (drawn && range.track.style != NULL)
 		list_part_end(walk, &range.track, &track);
+}
+
+/*
+ * Draws a slider's ticks: a short grey line a pixel wide beside the track, at
+ * each place its thumb's middle stands for a value of the datalist (lines on
+ * the same pixel are one).
+ */
+static void
+list_range_ticks(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	const struct layout_range *range,
+	layout_unit left,
+	layout_unit top)
+{
+	double ratios[LIST_RANGE_TICKS];
+	layout_unit side;
+	layout_unit at;
+	layout_unit last;
+	layout_unit pixel;
+	layout_unit length;
+	layout_unit across;
+	size_t count;
+	size_t index;
+	double ratio;
+	float zoom;
+	int error;
+
+	error = dom_range_ticks(element, ratios, LIST_RANGE_TICKS, &count);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	if (count == 0U || !range->has_thumb || range->travel <= 0)
+		return;
+
+	/* The thumb's side along the slider, whose middle a value stands at. */
+	zoom = box->style->zoom_eff;
+	if (range->vertical)
+		side = range->thumb.border[CSS_TOP] + range->thumb.padding[CSS_TOP] + range->thumb.height +
+		    range->thumb.padding[CSS_BOTTOM] + range->thumb.border[CSS_BOTTOM];
+	else
+		side = range->thumb.border[CSS_LEFT] + range->thumb.padding[CSS_LEFT] + range->thumb.width +
+		    range->thumb.padding[CSS_RIGHT] + range->thumb.border[CSS_RIGHT];
+
+	/* The lines stand in the room after the track, a pixel in from it. */
+	if (range->vertical)
+		across = left + box->width;
+	else
+		across = top + box->height;
+	across -= layout_from_px((float)(LAYOUT_RANGE_TICK_ROOM - 1) * zoom);
+	pixel = layout_from_px(zoom);
+	length = layout_from_px(4.0f * zoom);
+	last = -1;
+	for (index = 0; index < count; index++) {
+		ratio = range->reversed ? 1.0 - ratios[index] : ratios[index];
+		at = range->from + side / 2 + (layout_unit)((double)range->travel * ratio) - pixel / 2;
+		if (at == last)
+			continue;
+		last = at;
+		if (range->vertical)
+			list_rect(walk, across, top + at, length, pixel, LIST_RANGE_TICK);
+		else
+			list_rect(walk, left + at, across, pixel, length, LIST_RANGE_TICK);
+	}
 }
 
 /*

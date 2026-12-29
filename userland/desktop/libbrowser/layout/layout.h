@@ -2403,6 +2403,7 @@ int layout_control_datetime(const struct layout_tree *tree, struct text_system *
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
+#define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
