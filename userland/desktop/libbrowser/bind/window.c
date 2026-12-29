@@ -2361,6 +2361,10 @@ bind_window_terminated(
 	bind_mutation_dropped(window, 1);
 	window->terminated = 1;
 
+	/* A worker is ended by its page or with it, which is no news: what ends one otherwise is told to its owner. */
+	if (window->worker)
+		return;
+
 	/* One line for the task. */
 	task = vm_heap_task_current(window->realm->heap);
 	if (task != 0U && task == window->terminated_task)
