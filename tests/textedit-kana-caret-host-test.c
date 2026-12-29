@@ -195,6 +195,18 @@ reversed(unsigned row, unsigned column, unsigned cells)
 	return count;
 }
 
+/* A document at a byte with a composed text, its cursor at an offset, drawn in kana input. */
+static void
+test_composed(const char *preedit, int cursor, const char *document, size_t at)
+{
+	open_document(document, at);
+	snprintf(editor.preedit, sizeof(editor.preedit), "%s", preedit);
+	editor.preedit_begin = cursor;
+	editor.preedit_end = cursor;
+	editor.kana = 1;
+	draw();
+}
+
 static void
 test_block(void)
 {
@@ -240,17 +252,40 @@ test_block(void)
 	draw();
 	check(block_at(0U, 0U, 1U), "the blink started again: the block");
 
-	/* A selection and composed text keep the bar. */
+	/* A selection keeps the bar. */
 	open_document(document, 2U);
 	editor.anchor = 0U;
 	draw_both();
 	check(same(), "a selection: as direct");
+
+	/* Composed "\xe3\x81\x82" before "a": the block follows it over "a", in one cell. */
+	test_composed("\xe3\x81\x82", 3, document, 0U);
+	check(block_at(0U, 2U, 1U), "composed: the block over the next character");
+	check(reversed(0U, 2U, 1U) > 0, "composed: the character redrawn inside");
+
+	/* A consonant: the same block, one cell on. */
+	test_composed("k", 1, document, 0U);
+	check(block_at(0U, 1U, 1U), "composed k: the same block");
+
+	/* A line's end and a full-width next character: two cells after the composed text. */
+	test_composed("k", 1, document, 9U);
+	check(block_at(0U, editor.layout.tab + 4U + 1U, 2U), "composed at a line's end: two cells");
+	test_composed("k", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 2U), "composed before a full-width character: two cells");
+
+	/* The cursor inside the composed text: that character's cells. */
+	test_composed("ab", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 1U), "inside the composed text: the next one's cell");
+	test_composed("a\xe3\x81\x82", 1, document, 3U);
+	check(block_at(0U, editor.layout.tab + 1U, 2U), "inside the composed text: two cells of a full-width one");
+
+	/* A segment being converted: no cursor, as in direct input. */
 	open_document(document, 0U);
 	snprintf(editor.preedit, sizeof(editor.preedit), "%s", "\xe3\x81\x82");
-	editor.preedit_begin = 3;
+	editor.preedit_begin = 0;
 	editor.preedit_end = 3;
 	draw_both();
-	check(same(), "composed text: as direct");
+	check(same(), "a segment: as direct");
 
 	/* Without wrapping, revealing the end of a long line shows the full two-cell block. */
 	memset(long_line, 'a', 160U);

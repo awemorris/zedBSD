@@ -1795,6 +1795,9 @@ main_window_event(
 		snprintf(main_app.preedit, sizeof(main_app.preedit), "%s", composed);
 		main_app.preedit_begin = event->begin;
 		main_app.preedit_end = event->end;
+
+		/* The blink starts again, so that the cursor does not go out while typing. */
+		main_app.blink_start = main_app.now;
 		main_app.dirty = 1;
 		break;
 	case KL_WINDOW_FOCUS:
