@@ -23,6 +23,7 @@
  * renderers draw it alike.
  */
 
+#include "bind/internal.h"
 #include "page/page.h"
 
 #include <errno.h>
@@ -318,10 +319,14 @@ input_mouse_event_at(
 	page_pointer_click(page, pointer->contact, &from);
 	if (error == 0) {
 		window = page_input_window(page, target);
+
+		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 		mark = vm_pin_enter(page->heap);
 		vm_pin_local(page->heap, &kept_realm);
 		if (window != NULL && window->realm->managed)
 			vm_keep(&kept_realm, window->realm);
+
+		/* The event is a task of the page: the cells its scripts leave go while they run. */
 		cover = vm_cover_task_begin(page->heap);
 		error = bind_fire_pointer_event_covered(cover, window, target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
 		vm_cover_task_end(page->heap, cover);
@@ -341,10 +346,14 @@ input_mouse_event_at(
 	/* The second click in a row is a double click (the third is not). */
 	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0) {
 		window = page_input_window(page, target);
+
+		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 		mark = vm_pin_enter(page->heap);
 		vm_pin_local(page->heap, &kept_realm);
 		if (window != NULL && window->realm->managed)
 			vm_keep(&kept_realm, window->realm);
+
+		/* The event is a task of the page: the cells its scripts leave go while they run. */
 		cover = vm_cover_task_begin(page->heap);
 		error = bind_fire_mouse_event_covered(cover, window, target, "dblclick", &mouse, &ignored);
 		vm_cover_task_end(page->heap, cover);
@@ -386,10 +395,14 @@ input_fire_wheel(
 	mouse.delta_y = pointer->delta_y;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
 	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 	mark = vm_pin_enter(page->heap);
 	vm_pin_local(page->heap, &kept_realm);
 	if (window != NULL && window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_fire_wheel_event_covered(cover, window, target, &mouse, cancelable, canceled);
 	vm_cover_task_end(page->heap, cover);
@@ -545,10 +558,14 @@ page_key_event(
 
 	/* The event, in the window of the target's document. */
 	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 	mark = vm_pin_enter(page->heap);
 	vm_pin_local(page->heap, &kept_realm);
 	if (window != NULL && window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_fire_key_event_covered(cover, window, target, type, &told, canceled);
 	vm_cover_task_end(page->heap, cover);

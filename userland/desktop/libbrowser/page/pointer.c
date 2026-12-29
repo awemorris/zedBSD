@@ -30,6 +30,7 @@
  * change follows its pointerup or pointercancel, and its tap has no mouse events.
  */
 
+#include "bind/internal.h"
 #include "page/page.h"
 
 #include <errno.h>
@@ -546,10 +547,14 @@ pointer_send(
 	pointer.height = POINTER_CONTACT_SIZE;
 	pointer.pressure = pointer_pressure(buttons);
 	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 	mark = vm_pin_enter(page->heap);
 	vm_pin_local(page->heap, &kept_realm);
 	if (window != NULL && window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_fire_pointer_event_covered(cover, window, target, type, flags, &mouse, &pointer, related, canceled);
 	vm_cover_task_end(page->heap, cover);
@@ -632,10 +637,14 @@ pointer_mouse_event(
 	if (strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0)
 		mouse.detail = input->clicks;
 	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
 	mark = vm_pin_enter(page->heap);
 	vm_pin_local(page->heap, &kept_realm);
 	if (window != NULL && window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_fire_mouse_event_ex_covered(cover, window, target, type, flags, &mouse, related, canceled);
 	vm_cover_task_end(page->heap, cover);
