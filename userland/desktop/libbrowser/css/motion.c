@@ -3909,11 +3909,6 @@ motion_channel_apply(
 			motion_bump_revision(motions);
 			return 0;
 		}
-	} else if (run->held - run->delay >= run->duration) {
-		motion_run_free(run);
-		channel->run = NULL;
-		motion_bump_revision(motions);
-		return 0;
 	}
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
@@ -6426,8 +6421,9 @@ css_motions_list(
 				run = record->channel[kind].run;
 				if (run == NULL || run->cancelled)
 					continue;
+				/* One the script holds past its end stays, as paused. */
 				elapsed = motion_run_elapsed(run, now);
-				if (elapsed >= run->delay + run->duration)
+				if (!run->has_held && elapsed >= run->delay + run->duration)
 					continue;
 				motion_fill_run_listed(record, kind, run, elapsed, &item);
 				error = wb_vector_push(out, &item);
@@ -6523,7 +6519,7 @@ css_motions_query(
 			if (run == NULL || run->cancelled || run->serial != serial)
 				continue;
 			elapsed = motion_run_elapsed(run, now);
-			if (elapsed >= run->delay + run->duration)
+			if (!run->has_held && elapsed >= run->delay + run->duration)
 				return 0;
 			motion_fill_run_listed(record, kind, run, elapsed, out);
 
