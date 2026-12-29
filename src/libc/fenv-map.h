@@ -129,16 +129,24 @@ fenv_map_x86_flt_rounds(
 /*
  * Reports whether an x86 environment may be loaded into the hardware.
  *
- * A status word carries only the six flag bits, and a MXCSR may not set a bit
+ * The x87 control word always reads back with bit 6 set even after loading
+ * zero, so every environment captured by fegetenv has bit 6 set while a
+ * zero-filled fenv_t is refused instead of unmasking every x87 trap.  A
+ * status word carries only the six flag bits, and a MXCSR may not set a bit
  * the CPU does not implement, because loading one raises a general protection
  * fault.
  */
 static __inline int
 fenv_map_x86_env_valid(
+	unsigned int control_word,
 	unsigned int status_word,
 	unsigned int mxcsr,
 	unsigned int mxcsr_mask)
 {
+	/* Refuses a control word that could not have been read from the x87 unit. */
+	if ((control_word & 0x40U) == 0U)
+		return 0;
+
 	/* Refuses a status word with bits above the six flags. */
 	if ((status_word & ~0x3fU) != 0U)
 		return 0;

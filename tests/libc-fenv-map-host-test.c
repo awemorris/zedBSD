@@ -117,14 +117,16 @@ test_x86(void)
 	check_int(fenv_map_x86_flt_rounds(2U), 2, "x86 FLT_ROUNDS up");
 	check_int(fenv_map_x86_flt_rounds(3U), 0, "x86 FLT_ROUNDS toward zero");
 
-	/* An environment is refused when it has a bit the CPU cannot take. */
-	check_int(fenv_map_x86_env_valid(0x3fU, 0x1f80U, 0xffbfU), 1, "x86 valid env");
-	check_int(fenv_map_x86_env_valid(0x00U, 0x0000U, 0xffbfU), 1, "x86 zero env");
-	check_int(fenv_map_x86_env_valid(0x40U, 0x1f80U, 0xffbfU), 0, "x86 SF in status word");
-	check_int(fenv_map_x86_env_valid(0x100U, 0x1f80U, 0xffbfU), 0, "x86 condition code in status word");
-	check_int(fenv_map_x86_env_valid(0x00U, 0x10000U, 0xffbfU), 0, "x86 MXCSR bit 16");
-	check_int(fenv_map_x86_env_valid(0x00U, 0x1fc0U, 0xffbfU), 0, "x86 DAZ without DAZ support");
-	check_int(fenv_map_x86_env_valid(0x00U, 0x1fc0U, 0xffffU), 1, "x86 DAZ with DAZ support");
+	/* An environment is refused when it has a bit the CPU cannot take or lacks x87 FCW bit 6. */
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x3fU, 0x1f80U, 0xffbfU), 1, "x86 valid env");
+	check_int(fenv_map_x86_env_valid(0x0040U, 0x00U, 0x1f80U, 0xffbfU), 1, "x86 minimal FCW bit 6");
+	check_int(fenv_map_x86_env_valid(0x0000U, 0x00U, 0x0000U, 0xffbfU), 0, "x86 zero env");
+	check_int(fenv_map_x86_env_valid(0x033fU, 0x00U, 0x1f80U, 0xffbfU), 0, "x86 FCW bit 6 clear");
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x40U, 0x1f80U, 0xffbfU), 0, "x86 SF in status word");
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x100U, 0x1f80U, 0xffbfU), 0, "x86 condition code in status word");
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x00U, 0x10000U, 0xffbfU), 0, "x86 MXCSR bit 16");
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x00U, 0x1fc0U, 0xffbfU), 0, "x86 DAZ without DAZ support");
+	check_int(fenv_map_x86_env_valid(0x037fU, 0x00U, 0x1fc0U, 0xffffU), 1, "x86 DAZ with DAZ support");
 }
 
 /* Checks the AArch64 translations. */

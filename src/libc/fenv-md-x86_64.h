@@ -212,7 +212,8 @@ static __inline int
 fenv_md_env_valid(
 	const fenv_t *environment)
 {
-	return fenv_map_x86_env_valid(environment->__status_word,
+	return fenv_map_x86_env_valid(environment->__control_word,
+	    environment->__status_word,
 	    environment->__mxcsr,
 	    fenv_x86_get_mxcsr_mask());
 }

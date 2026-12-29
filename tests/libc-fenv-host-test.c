@@ -392,6 +392,9 @@ test_hold(void)
 static void
 test_refusals(void)
 {
+	volatile double one = 1.0;
+	volatile double three = 3.0;
+	volatile double quotient;
 	fenv_t environment;
 	fenv_t current;
 	fenv_t after;
@@ -419,6 +422,17 @@ test_refusals(void)
 	zed_fegetenv(&after);
 	check_int(memcmp(&current, &after, sizeof(current)) == 0, 1, "n1 environment unchanged");
 	check_int(zed_fegetround(), FE_DOWNWARD, "n1 round after bad environments");
+
+	/* A zero-filled environment is refused without enabling traps or changing the environment. */
+	memset(&environment, 0, sizeof(environment));
+	check_int(zed_fesetenv(&environment) != 0, 1, "n1 zero env refused");
+	zed_fegetenv(&after);
+	check_int(memcmp(&current, &after, sizeof(current)) == 0, 1, "n1 environment unchanged after zero env");
+	check_int(zed_fegetround(), FE_DOWNWARD, "n1 round unchanged after zero env");
+	zed_feclearexcept(ALL_EXCEPT);
+	quotient = one / three;
+	(void)quotient;
+	check_int(zed_fetestexcept(ALL_EXCEPT), FE_INEXACT, "n1 1.0/3.0 after zero env does not trap");
 
 	zed_fesetenv(FE_DFL_ENV);
 
