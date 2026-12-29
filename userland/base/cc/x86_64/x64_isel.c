@@ -264,6 +264,8 @@ static void x64_lower_shift(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_icmp(struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *branch);
 static void x64_lower_int_conversion(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_load(struct x64_isel *isel, const struct ir_inst *inst);
+static int x64_load_extend_fused(const struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+static void x64_lower_load_extend(struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void x64_lower_store(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_memcpy(struct x64_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
 static void x64_lower_memset(struct x64_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
@@ -385,8 +387,8 @@ x64_lower_function(
 
 	/* Computes bit widths when drop-extend is active. */
 	if ((func->passes & IR_PASS_DROP_EXTEND) != 0) {
-		width_rules.load_bits_8 = 64;
-		width_rules.load_bits_16 = 64;
+		width_rules.load_bits_8 = 8;
+		width_rules.load_bits_16 = 16;
 		width_rules.load_bits_32 = 32;
 		width_rules.narrow_bits = 32;
 		width_rules.subword_bits = 64;
@@ -827,6 +829,7 @@ x64_count_uses(
 	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	isel->def_count = definition_count;
 	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 
@@ -1270,6 +1273,9 @@ x64_lower_block(
 		x64_lower_inst(isel, inst, next);
 
 		fused = x64_branch_fused(isel, inst, next);
+		if (!fused)
+			fused = x64_load_extend_fused(isel, inst, next);
+
 		if (fused)
 			inst_number++;
 	}
@@ -1393,7 +1399,10 @@ x64_lower_inst(
 		break;
 
 	case IR_LOAD:
-		x64_lower_load(isel, inst);
+		if (x64_load_extend_fused(isel, inst, next))
+			x64_lower_load_extend(isel, inst, next);
+		else
+			x64_lower_load(isel, inst);
 		break;
 
 	case IR_STORE:
@@ -2684,10 +2693,76 @@ x64_lower_load(
 		return;
 	}
 
-	/* Any other scalar is one move of its size, with the width of the access in the operand. */
+	/* Any other scalar is one move of its size, or zero-extending when drop-extend is active so upper bits are clear. */
 	size = ir_type_size(inst->type);
 	source = x64_address(isel, &inst->a[0], inst->offset, size);
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) != 0 && (size == 1 || size == 2)) {
+		x64_emit2(isel, X64_MOVZX, cg_opd_reg(isel->vreg_map[inst->result], 4), source);
+		return;
+	}
+
 	x64_copy_value(isel, inst->type, isel->vreg_map[inst->result], &source);
+}
+
+/* Tells whether an IR_LOAD and the following ZEXT or SEXT combine into one extending load. */
+static int
+x64_load_extend_fused(
+	const struct x64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) == 0)
+		return 0;
+
+	if (next == NULL || inst->op != IR_LOAD || ir_type_is_float(inst->type) || inst->result == 0)
+		return 0;
+
+	if (next->op != IR_ZEXT && next->op != IR_SEXT)
+		return 0;
+
+	if (next->a[0].kind != IR_OPD_VREG || next->a[0].u.vreg != inst->result)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	/* Succeeded: the load and extension lower as one instruction. */
+	return 1;
+}
+
+/* Lowers a fused IR_LOAD followed immediately by IR_ZEXT or IR_SEXT into one instruction. */
+static void
+x64_lower_load_extend(
+	struct x64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	struct cg_operand source;
+	cg_reg result;
+	unsigned from_size;
+	unsigned to_size;
+	unsigned dst_size;
+
+	result = isel->vreg_map[next->result];
+	from_size = ir_type_size(inst->type);
+	to_size = ir_type_size(next->type);
+	source = x64_address(isel, &inst->a[0], inst->offset, from_size);
+
+	/* Zero-extending loads clear all bits above the memory access through a 32-bit write. */
+	if (next->op == IR_ZEXT) {
+		if (from_size < 4)
+			x64_emit2(isel, X64_MOVZX, cg_opd_reg(result, 4), source);
+		else
+			x64_emit2(isel, X64_MOV, cg_opd_reg(result, 4), source);
+		return;
+	}
+
+	/* Sign-extending loads write 32 bits for I16/I32 and 64 bits for I64. */
+	dst_size = 4;
+	if (to_size == 8)
+		dst_size = 8;
+
+	x64_emit2(isel, X64_MOVSX, cg_opd_reg(result, dst_size), source);
 }
 
 /* Lowers a store of each size. */

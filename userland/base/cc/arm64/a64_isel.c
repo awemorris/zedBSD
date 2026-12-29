@@ -231,6 +231,8 @@ static void a64_lower_icmp(struct a64_isel *isel, const struct ir_inst *inst, co
 static void a64_extend_for_compare(struct a64_isel *isel, cg_reg *left, cg_reg *right, enum ir_type type, int is_signed);
 static void a64_lower_int_conversion(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_load(struct a64_isel *isel, const struct ir_inst *inst);
+static int a64_load_extend_fused(const struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+static void a64_lower_load_extend(struct a64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void a64_lower_store(struct a64_isel *isel, const struct ir_inst *inst);
 static void a64_lower_memcpy(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *src, uint64_t size, unsigned align);
 static void a64_lower_memset(struct a64_isel *isel, const struct ir_operand *dst, const struct ir_operand *byte, uint64_t size, unsigned align);
@@ -762,6 +764,7 @@ a64_count_uses(
 	isel->use_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
 	isel->folded_address = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_count = zc_arena_alloc(isel->arena, register_total * sizeof(unsigned), sizeof(unsigned));
+	isel->def_count = definition_count;
 	definition = zc_arena_alloc(isel->arena, register_total * sizeof(const struct ir_inst *), sizeof(const struct ir_inst *));
 	definition_block = zc_arena_alloc(isel->arena, register_total * sizeof(uint32_t), sizeof(uint32_t));
 	memset(isel->use_count, 0, register_total * sizeof(unsigned));
@@ -1139,6 +1142,9 @@ a64_lower_block(
 		a64_lower_inst(isel, inst, next);
 
 		fused = a64_branch_fused(isel, inst, next);
+		if (!fused)
+			fused = a64_load_extend_fused(isel, inst, next);
+
 		if (fused)
 			inst_number++;
 	}
@@ -1283,6 +1289,8 @@ a64_lower_inst(
 	case IR_LOAD:
 		if (is_float)
 			a64_fp_lower(isel, inst, next);
+		else if (a64_load_extend_fused(isel, inst, next))
+			a64_lower_load_extend(isel, inst, next);
 		else
 			a64_lower_load(isel, inst);
 		break;
@@ -2542,6 +2550,59 @@ a64_lower_load(
 	/* The loaded byte, halfword or word fills the low bits of the register and clears the rest. */
 	memory = a64_address(isel, &inst->a[0], inst->offset, access);
 	a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
+}
+
+/* Tells whether an IR_LOAD and the following ZEXT or SEXT combine into one extending load. */
+static int
+a64_load_extend_fused(
+	const struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	if ((isel->func->passes & IR_PASS_DROP_EXTEND) == 0)
+		return 0;
+
+	if (next == NULL || inst->op != IR_LOAD || ir_type_is_float(inst->type) || inst->result == 0)
+		return 0;
+
+	if (next->op != IR_ZEXT && next->op != IR_SEXT)
+		return 0;
+
+	if (next->a[0].kind != IR_OPD_VREG || next->a[0].u.vreg != inst->result)
+		return 0;
+
+	if (isel->def_count[inst->result] != 1 || isel->use_count[inst->result] != 1)
+		return 0;
+
+	/* Succeeded: the load and extension lower as one instruction. */
+	return 1;
+}
+
+/* Lowers a fused IR_LOAD followed immediately by IR_ZEXT or IR_SEXT into one instruction. */
+static void
+a64_lower_load_extend(
+	struct a64_isel *isel,
+	const struct ir_inst *inst,
+	const struct ir_inst *next)
+{
+	cg_reg result;
+	struct cg_operand memory;
+	unsigned access;
+	unsigned reg_size;
+
+	result = isel->vreg_map[next->result];
+	access = ir_type_size(inst->type);
+	memory = a64_address(isel, &inst->a[0], inst->offset, access);
+
+	/* Zero-extending loads always target a w register, clearing bits 32..63 as well. */
+	if (next->op == IR_ZEXT) {
+		a64_emit2(isel, A64_LDR, cg_opd_reg(result, 4), memory);
+		return;
+	}
+
+	/* Sign-extending loads carry a third immediate operand so emission picks ldrsb/ldrsh/ldrsw. */
+	reg_size = a64_reg_size(next->type);
+	a64_emit3(isel, A64_LDR, cg_opd_reg(result, reg_size), memory, cg_opd_imm(1, 4));
 }
 
 /* Lowers a store of each size. */

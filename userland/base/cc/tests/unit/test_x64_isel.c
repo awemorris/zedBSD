@@ -5127,6 +5127,128 @@ test_lower_drop_extend(void)
 	fixture_close(&fx);
 }
 
+/* Checks load+extend fusion (including volatile) and non-fusion cases. */
+static void
+test_lower_load_extend_fusion(void)
+{
+	static const char *const fused_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = zext.i32.i8 v2",
+		"  v4 = load.i16 [v1] align 2 !volatile",
+		"  v5 = sext.i64.i16 v4",
+		"  v6 = load.i32 [v1] align 4",
+		"  v7 = sext.i64.i32 v6",
+		"  v8 = zext.i64.i32 v3",
+		"  v9 = add.i64 v5, v7",
+		"  v10 = add.i64 v9, v8",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const unfused_ir[] = {
+		"func $g global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  store.i8 [v1], 1 align 1",
+		"  v3 = sext.i64.i8 v2",
+		"  v4 = load.i8 [v1] align 1",
+		"  v5 = sext.i64.i8 v4",
+		"  v6 = trunc.i8.i64 v5",
+		"  v7 = zext.i64.i8 v4",
+		"  v8 = load.i8 [v1] align 1",
+		"  v8 = copy.i8 3",
+		"  v9 = sext.i64.i8 v8",
+		"  v10 = load.i8 [v1] align 1",
+		"  br b1",
+		"b1:",
+		"  v11 = sext.i64.i8 v10",
+		"  v12 = add.i64 v3, v7",
+		"  v13 = add.i64 v12, v9",
+		"  v14 = add.i64 v13, v11",
+		"  ret v14",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned movzx_count;
+	unsigned movsx_count;
+	unsigned mov_mem_count;
+	int status;
+
+	/* Fused cases: one movzbl, one movswq, one movslq; zext.i64.i32 v3 drops. */
+	fixture_parse(&fx, fused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			movzx_count = 0;
+			movsx_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == X64_MOVZX) {
+					CHECK_U64(inst->op[1].kind, CG_OPD_MEM);
+					movzx_count++;
+				} else if (inst->opcode == X64_MOVSX) {
+					CHECK_U64(inst->op[1].kind, CG_OPD_MEM);
+					movsx_count++;
+				}
+			}
+
+			CHECK_U64(movzx_count, 1);
+			CHECK_U64(movsx_count, 2);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Unfused cases (store between, 2 uses, 2 defs, different block) keep separate loads and reg->reg movsx. */
+	fixture_parse(&fx, unfused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			mov_mem_count = 0;
+			movsx_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == X64_MOVSX && inst->op[1].kind == CG_OPD_REG)
+						movsx_count++;
+					if (inst->opcode == X64_MOVZX && inst->op[1].kind == CG_OPD_MEM)
+						mov_mem_count++;
+				}
+			}
+
+			CHECK_U64(mov_mem_count, 4);
+			CHECK_U64(movsx_count, 4);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5184,6 +5306,7 @@ main(void)
 	test_lower_asm();
 	test_lower_wide_copy();
 	test_lower_drop_extend();
+	test_lower_load_extend_fusion();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

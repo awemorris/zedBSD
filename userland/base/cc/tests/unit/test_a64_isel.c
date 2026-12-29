@@ -5087,6 +5087,131 @@ test_a64_lower_drop_extend(void)
 	fixture_close(&fx);
 }
 
+/* Checks load+extend fusion (including volatile) and non-fusion cases. */
+static void
+test_a64_lower_load_extend_fusion(void)
+{
+	static const char *const fused_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = zext.i32.i8 v2",
+		"  v4 = load.i16 [v1] align 2 !volatile",
+		"  v5 = sext.i64.i16 v4",
+		"  v6 = load.i32 [v1] align 4",
+		"  v7 = sext.i64.i32 v6",
+		"  v8 = zext.i64.i32 v3",
+		"  v9 = add.i64 v5, v7",
+		"  v10 = add.i64 v9, v8",
+		"  ret v10",
+		"}",
+		NULL
+	};
+	static const char *const unfused_ir[] = {
+		"func $g global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  store.i8 [v1], 1 align 1",
+		"  v3 = sext.i64.i8 v2",
+		"  v4 = load.i8 [v1] align 1",
+		"  v5 = sext.i64.i8 v4",
+		"  v6 = zext.i64.i8 v4",
+		"  v7 = load.i8 [v1] align 1",
+		"  v7 = copy.i8 3",
+		"  v8 = sext.i64.i8 v7",
+		"  v9 = load.i8 [v1] align 1",
+		"  br b1",
+		"b1:",
+		"  v10 = sext.i64.i8 v9",
+		"  v11 = add.i64 v3, v6",
+		"  v12 = add.i64 v11, v8",
+		"  v13 = add.i64 v12, v10",
+		"  ret v13",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned ldr_count;
+	unsigned signed_ldr_count;
+	unsigned uxtb_count;
+	unsigned sxtb_count;
+	int status;
+
+	/* Fused cases: 1 ldrb, 1 ldrsh, 1 ldrsw; no uxtb/uxtw/sxth/sxtw. */
+	fixture_parse(&fx, fused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			block = cg_block_at(&fx.func, 1);
+			ldr_count = 0;
+			signed_ldr_count = 0;
+			uxtb_count = 0;
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == A64_LDR) {
+					ldr_count++;
+					if (inst->operand_count == 3)
+						signed_ldr_count++;
+				} else if (inst->opcode == A64_UXTB || inst->opcode == A64_UXTW ||
+					   inst->opcode == A64_SXTH || inst->opcode == A64_SXTW) {
+					uxtb_count++;
+				}
+			}
+
+			CHECK_U64(ldr_count, 3);
+			CHECK_U64(signed_ldr_count, 2);
+			CHECK_U64(uxtb_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Unfused cases keep separate sxtb instructions. */
+	fixture_parse(&fx, unfused_ir);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "g");
+		fx.ir->passes = IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "g");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			sxtb_count = 0;
+			signed_ldr_count = 0;
+			for (block_number = 0;
+			     block_number < cg_block_count(&fx.func);
+			     block_number++) {
+				block = cg_block_at(&fx.func, block_number);
+				for (inst_number = 0;
+				     inst_number < cg_inst_count(block);
+				     inst_number++) {
+					inst = cg_inst_at(block, inst_number);
+					if (inst->opcode == A64_SXTB)
+						sxtb_count++;
+					if (inst->opcode == A64_LDR && inst->operand_count == 3)
+						signed_ldr_count++;
+				}
+			}
+
+			CHECK_U64(sxtb_count, 4);
+			CHECK_U64(signed_ldr_count, 0);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks every ir opcode covered: every operation has been seen by a test, so that none is left unlowered unnoticed. */
 static void
 test_a64_every_ir_opcode_covered(void)
@@ -5306,6 +5431,7 @@ main(void)
 	test_a64_lower_mulh();
 	test_a64_lower_wide_copy();
 	test_a64_lower_drop_extend();
+	test_a64_lower_load_extend_fusion();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
