@@ -53,8 +53,12 @@ if [ -n "${MIKUSCAPE_LINUX_SANITIZE:-}" ]; then
 	san_flags="-fsanitize=$MIKUSCAPE_LINUX_SANITIZE -shared-libsan"
 fi
 
+# The heap the engine was built with.
+. ./tests/browser-host-heap.sh
+heap_flags=$(browser_host_heap_flags "$build") || { echo "browser-layout-oom-host-test: FAIL (heap)"; exit 1; }
+
 # shellcheck disable=SC2086
-${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $heap_flags \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser \
 	$san_flags -Wl,--wrap=malloc -Wl,--wrap=layout_build_reusing \
 	tests/browser-layout-oom-host-test.c $objects $libraries -o "$out/test"
