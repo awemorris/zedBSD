@@ -2870,7 +2870,7 @@ test_real_engine_values(
 	size_t count;
 	size_t i;
 	char label[128];
-	char cmd[128];
+	char cmd[256];
 	FILE *flip_file;
 	uint32_t flip_len;
 	unsigned char flip_buf[1024];
