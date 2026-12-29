@@ -116,6 +116,9 @@ static int firmware_file_finish(struct kern_firmware_file *file);
 /* How many times an external open retries ESTALE from the head of the path. */
 #define FILE_OPEN_EXTERNAL_ESTALE_RETRIES 8U
 
+/* How many times a prepared directory read retries EAGAIN before reporting EIO. */
+#define FILE_READDIR_PREPARE_ATTEMPTS 8U
+
 #ifdef KERN_USER_ABI_LP64
 #define OFF_T_MAX ((off_t)INT64_MAX)
 #define OFF_T_MIN ((off_t)INT64_MIN)
@@ -307,6 +310,10 @@ file_format_reserve(
 
 	/* Validates the object before taking its regular-file I/O mutex. */
 	if (file->f_inode == NULL || file->f_inode->i_type != INODE_REG)
+		return EINVAL;
+
+	/* Refuses delegated files, which do not own direct block extents. */
+	if (file->f_inner != NULL)
 		return EINVAL;
 
 	/*
@@ -709,6 +716,8 @@ file_openat_once(
 			file->f_vm_inode = NULL;
 			file->f_ops = NULL;
 			file->f_data = NULL;
+			file->f_inner = NULL;
+			file->f_keeper = NULL;
 			file->f_offset = 0;
 			atomic_store_release(&file->f_flags, 0U);
 			if (error == ESTALE && external_mount != 0)
@@ -1175,8 +1184,11 @@ file_ioctl(
 		return EBADF;
 
 	/* Handles the regular-file lease before filesystem-specific ioctls. */
-	if (request == KERN_FILE_FORMAT_RESERVE)
+	if (request == KERN_FILE_FORMAT_RESERVE) {
+		if (file->f_inner != NULL)
+			return EINVAL;
 		return file_format_ioctl(file, argument);
+	}
 
 	/* Counts the unread bytes of a regular file, which has no queue to ask. */
 	if (request == FIONREAD && file->f_inode != NULL &&
@@ -1275,6 +1287,10 @@ file_status_flags_update(
 		updated = (old & ~(unsigned)mask) |
 		    ((unsigned)value & (unsigned)mask);
 	} while (!atomic_compare_exchange(&file->f_flags, &old, updated));
+
+	/* Mirrors the status-flag update onto the inner backing file. */
+	if (file->f_inner != NULL)
+		file_status_flags_update(file->f_inner, mask, value);
 }
 
 /*
@@ -2211,6 +2227,7 @@ file_io_transfer(
 	uint64_t limit_existing;
 	uint64_t current_existing;
 	size_t requested_length;
+	size_t ready;
 	size_t useful;
 	int resize_error;
 	int content_error;
@@ -2242,8 +2259,28 @@ file_io_transfer(
 	if (io == NULL || io->file == NULL || (buffer == NULL && length != 0))
 		return -EINVAL;
 
-	/* Counts the request and starts with no transaction of its own. */
+	/* Keeps a guarded transfer inside the byte range already present. */
 	file = io->file;
+	if (file->f_keeper != NULL &&
+	    io->internal_flags == 0 &&
+	    length != 0 &&
+	    file->f_keeper->ops != NULL &&
+	    file->f_keeper->ops->ready != NULL) {
+		ready = file->f_keeper->ops->ready(file->f_keeper, io->offset,
+		    length);
+		if (ready == 0) {
+			if (io->transferred != 0)
+				return 0;
+			return -EAGAIN;
+		}
+
+		if (ready < length) {
+			length = ready;
+			requested_length = length;
+		}
+	}
+
+	/* Counts the request and starts with no transaction of its own. */
 	io_stats_record(file_io_is_write(io->kind) ? IO_FILE_WRITE : IO_FILE_READ,
 	    length);
 	kern_memset(&resize, 0, sizeof(resize));
@@ -2832,6 +2869,7 @@ file_io_transfer_pinned(
 	size_t length)
 {
 	struct file *file;
+	size_t ready;
 	ssize_t result;
 	int write;
 
@@ -2841,6 +2879,24 @@ file_io_transfer_pinned(
 	file = io->file;
 	if (file->f_ops == NULL || file->f_ops->pdirect == NULL)
 		return -EINVAL;
+
+	/* Keeps a guarded transfer inside the byte range already present. */
+	if (file->f_keeper != NULL &&
+	    io->internal_flags == 0 &&
+	    length != 0 &&
+	    file->f_keeper->ops != NULL &&
+	    file->f_keeper->ops->ready != NULL) {
+		ready = file->f_keeper->ops->ready(file->f_keeper, io->offset,
+		    length);
+		if (ready == 0) {
+			if (io->transferred != 0)
+				return 0;
+			return -EAGAIN;
+		}
+
+		if (ready < length)
+			length = ready;
+	}
 
 	/* Counts the request as an ordinary transfer of the file. */
 	write = file_io_is_write(io->kind);
@@ -3159,6 +3215,7 @@ file_readdir(
 	struct dirent *entry,
 	int *eof)
 {
+	unsigned attempt;
 	int error;
 
 	/* Requires a directory whose filesystem can list it. */
@@ -3168,12 +3225,54 @@ file_readdir(
 	if (error != 0)
 		return error;
 
+	/*
+	 * Prepares the listing outside f_lock and retries EAGAIN for a
+	 * filesystem whose listing may be refreshed between calls.
+	 */
+	if (file->f_ops->prepare != NULL) {
+		error = EAGAIN;
+		for (attempt = 0; attempt < FILE_READDIR_PREPARE_ATTEMPTS;
+		     attempt++) {
+			error = file->f_ops->prepare(file,
+			    FILE_PREPARE_READDIR, 0, 0);
+			if (error != 0)
+				return error;
+
+			/* Reads one entry under the file's lock. */
+			mutex_lock(&file->f_lock);
+
+			error = file_readdir_locked(file, entry, eof);
+
+			mutex_unlock(&file->f_lock);
+
+			/* Stops once the call produced an entry, EOF, or a non-retryable error. */
+			if (error != EAGAIN)
+				break;
+		}
+
+		/* Reports I/O failure when EAGAIN exhausted the retry limit. */
+		if (error == EAGAIN)
+			return EIO;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: one entry or EOF was read from the prepared listing. */
+		return 0;
+	}
+
 	/* Reads one entry under the file's lock. */
 	mutex_lock(&file->f_lock);
+
 	error = file_readdir_locked(file, entry, eof);
+
 	mutex_unlock(&file->f_lock);
 
-	return error;
+	/* Reports a failed directory read. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -3419,6 +3518,44 @@ file_fsync(
 	/* Serializes one open-description drain and its error acknowledgement. */
 	if (file == NULL)
 		return EINVAL;
+
+	/*
+	 * Flushes a delegated file's inner backing file first, then runs the
+	 * outer filesystem's durability hook without f_lock so it may wait.
+	 */
+	if (file->f_inner != NULL) {
+		error = file_fsync(file->f_inner);
+		if (error != 0)
+			return error;
+
+		if (file->f_ops != NULL && file->f_ops->fsync != NULL) {
+			error = file->f_ops->fsync(file);
+			if (error != 0)
+				return error;
+		}
+
+		/* Succeeded: the inner backing file and outer state are durable. */
+		return 0;
+	}
+
+	/*
+	 * Runs directory fsync without f_lock when the filesystem prepares
+	 * operations, because its sync hook may wait on a userspace daemon.
+	 */
+	if (file->f_ops != NULL &&
+	    file->f_ops->prepare != NULL &&
+	    file->f_inode != NULL &&
+	    file->f_inode->i_type == INODE_DIR) {
+		if (file->f_ops->fsync == NULL)
+			return EOPNOTSUPP;
+		error = file->f_ops->fsync(file);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the prepared directory is durable. */
+		return 0;
+	}
+
 	mutex_lock(&file->f_lock);
 
 	inode = file_vm_inode(file);
@@ -3522,7 +3659,10 @@ int
 file_close(
 	struct file *file)
 {
+	struct file *inner;
+	struct file_keeper *keeper;
 	int error;
+	int inner_error;
 
 	error = 0;
 
@@ -3546,6 +3686,15 @@ file_close(
 	if (file->f_ops != NULL && file->f_ops->close != NULL)
 		error = file->f_ops->close(file);
 
+	/* Closes the inner backing file after the outer filesystem's close. */
+	inner = file->f_inner;
+	file->f_inner = NULL;
+	if (inner != NULL) {
+		inner_error = file_close(inner);
+		if (error == 0)
+			error = inner_error;
+	}
+
 	/* Releases owner exclusion only after the final backend close completes. */
 	if (file->f_format_claim != NULL) {
 		backing_claim_release(file->f_format_claim);
@@ -3560,6 +3709,15 @@ file_close(
 		path_release(&file->f_path);
 	else if (file->f_inode != NULL)
 		inode_release(file->f_inode);
+
+	/* Drops the keeper hold after the file's path and inode are gone. */
+	keeper = file->f_keeper;
+	file->f_keeper = NULL;
+	if (keeper != NULL &&
+	    keeper->ops != NULL &&
+	    keeper->ops->put != NULL)
+		keeper->ops->put(keeper);
+
 	file_free(file);
 
 	/* Reports the failure. */
@@ -3592,6 +3750,224 @@ file_vm_inode(
 	if (file == NULL)
 		return NULL;
 	return file->f_vm_inode;
+}
+
+/*
+ * Makes a byte range or directory listing ready without changing the file
+ * reference or taking any file lock.
+ */
+int
+file_prepare(
+	struct file *file,
+	unsigned how,
+	off_t offset,
+	size_t length)
+{
+	int error;
+
+	/* Rejects a missing file description. */
+	if (file == NULL)
+		return EINVAL;
+
+	/* Runs the filesystem's preparation hook when requested and present. */
+	if (how != FILE_PREPARE_NONE &&
+	    file->f_ops != NULL &&
+	    file->f_ops->prepare != NULL) {
+		error = file->f_ops->prepare(file, how, offset, length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the requested range is ready or needs no preparation. */
+	return 0;
+}
+
+/*
+ * Prepares a byte range and returns a new reference to the file whose bytes
+ * the transfer moves.
+ *
+ * For an ordinary file with no prepare hook and no inner backing file, this
+ * takes one reference on the file itself without acquiring any lock.
+ */
+int
+file_content_get(
+	struct file *file,
+	unsigned how,
+	off_t offset,
+	size_t length,
+	struct file **result)
+{
+	struct file *target;
+	int error;
+
+	/* Rejects a missing file or output pointer. */
+	if (file == NULL || result == NULL)
+		return EINVAL;
+
+	/* Prepares the requested range outside any lock before selecting the target. */
+	if (how != FILE_PREPARE_NONE &&
+	    file->f_ops != NULL &&
+	    file->f_ops->prepare != NULL) {
+		error = file->f_ops->prepare(file, how, offset, length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Resolves to the inner backing file when this description delegates content. */
+	target = file;
+	if (file->f_inner != NULL)
+		target = file->f_inner;
+
+	/* Publishes a new reference on the content file. */
+	file_ref(target);
+	*result = target;
+
+	/* Succeeded: caller holds a new reference to the content file. */
+	return 0;
+}
+
+/*
+ * Prepares a byte range and trades the caller's reference in *filep for a
+ * reference to the inner content file when one is present.
+ *
+ * For an ordinary file with no prepare hook and no inner file, *filep and its
+ * reference count are left untouched.  On failure *filep is unchanged.
+ */
+int
+file_content_enter(
+	struct file **filep,
+	unsigned how,
+	off_t offset,
+	size_t length)
+{
+	struct file *outer;
+	struct file *inner;
+	int error;
+
+	/* Rejects a missing file pointer or NULL description. */
+	if (filep == NULL || *filep == NULL)
+		return EINVAL;
+
+	/* Prepares the requested range outside any lock before swapping handles. */
+	outer = *filep;
+	if (how != FILE_PREPARE_NONE &&
+	    outer->f_ops != NULL &&
+	    outer->f_ops->prepare != NULL) {
+		error = outer->f_ops->prepare(outer, how, offset, length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Keeps the caller's existing reference when the file carries its own bytes. */
+	inner = outer->f_inner;
+	if (inner == NULL)
+		return 0;
+
+	/* Hands the caller a reference to the inner file and drops the outer one. */
+	file_ref(inner);
+	*filep = inner;
+	(void)file_close(outer);
+
+	/* Succeeded: *filep now holds the caller's reference to the inner file. */
+	return 0;
+}
+
+/*
+ * Returns the file handle the VM may retain for file's bytes: its keeper's
+ * plain handle when present, or the file itself.  Does not take a reference.
+ */
+struct file *
+file_object_file(
+	struct file *file)
+{
+	struct file *plain;
+
+	/* Returns NULL when no file was supplied. */
+	if (file == NULL)
+		return NULL;
+
+	/* Prefers the keeper's plain handle so VM retention does not pin the keeper. */
+	if (file->f_keeper != NULL &&
+	    file->f_keeper->ops != NULL &&
+	    file->f_keeper->ops->plain != NULL) {
+		plain = file->f_keeper->ops->plain(file->f_keeper);
+		if (plain != NULL)
+			return plain;
+	}
+
+	/* Uses the file itself when no keeper supplies a plain handle. */
+	return file;
+}
+
+/*
+ * Changes the size of a regular file through an open description, using the
+ * description's truncate operation when provided or the inode path otherwise.
+ */
+int
+file_truncate_limited_cred(
+	struct file *file,
+	off_t length,
+	uint64_t limit,
+	const struct ucred *cred,
+	int *limit_exceeded)
+{
+	struct inode_truncate_request request;
+	struct inode_truncate_result result;
+	struct inode *inode;
+	int error;
+
+	/* Starts with no growth-limit violation reported. */
+	if (limit_exceeded != NULL)
+		*limit_exceeded = 0;
+
+	/* Rejects a missing file, missing inode, or negative size. */
+	if (file == NULL || file->f_inode == NULL || length < 0)
+		return EINVAL;
+
+	/* Rejects directories, non-regular files, active backing files, and read-only mounts. */
+	inode = file->f_inode;
+	if (inode->i_type == INODE_DIR)
+		return EISDIR;
+	if (inode->i_type != INODE_REG)
+		return EINVAL;
+	if ((inode->i_flags & (INODE_SWAPFILE | INODE_LOOPFILE)) != 0)
+		return EBUSY;
+	if (inode->i_mount != NULL &&
+	    (inode->i_mount->m_flags & MOUNT_READ_ONLY) != 0)
+		return EROFS;
+
+	/* Delegates directly to the open description's truncate operation when present. */
+	if (file->f_ops != NULL && file->f_ops->truncate != NULL) {
+		kern_memset(&request, 0, sizeof(request));
+		request.size = length;
+		request.growth_limit = limit;
+		request.credential = cred;
+		request.content_change = 1U;
+
+		kern_memset(&result, 0, sizeof(result));
+		result.actual_size = inode->i_size;
+
+		error = file->f_ops->truncate(file, &request, &result);
+		if (limit_exceeded != NULL)
+			*limit_exceeded = result.limit_exceeded;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the description's truncate operation completed. */
+		return 0;
+	}
+
+	/* Falls back to the inode's standard limited truncate path. */
+	error = inode_truncate_limited_cred(inode,
+					    length,
+					    limit,
+					    cred,
+					    limit_exceeded);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the inode truncate completed. */
+	return 0;
 }
 
 /*
@@ -4103,6 +4479,8 @@ file_alloc_as(
 	if (file == NULL)
 		return NULL;
 	kern_memset(file, 0, sizeof(*file));
+	file->f_inner = NULL;
+	file->f_keeper = NULL;
 	refcount_init(&file->f_refs, 1);
 	file->f_serial = atomic_u64_fetch_add_relaxed(&file_serial_last, 1U) +
 	    1U;
@@ -4643,6 +5021,12 @@ file_nread_ioctl(
 	off_t size;
 	int count;
 	int error;
+
+	/* Uses the inner backing file for position and size when present. */
+	if (file->f_inner != NULL)
+		file = file->f_inner;
+	if (file->f_inode == NULL)
+		return EINVAL;
 
 	/* Reads the offset and the size together, as a seek does, so a seek cannot split them. */
 	mutex_lock(&file->f_lock);

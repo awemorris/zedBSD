@@ -57,6 +57,7 @@ extern void writeback_ticket_commit(struct writeback_ticket *, size_t) __attribu
 extern int disk_cache_acquire(struct disk *, struct disk **) __attribute__((weak));
 extern void disk_cache_release(struct disk *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
+extern struct file *file_object_file(struct file *file) __attribute__((weak));
 
 static void vm_object_content_finish(struct vm_object_content *content, const void *buffer, size_t committed, int commit);
 static void vm_object_resize_finish(struct vm_object_resize *resize, off_t logical_size, int commit);
@@ -276,6 +277,7 @@ vm_object_content_begin(
 	struct vm_object_content *content)
 {
 	struct inode *inode;
+	struct file *obj_file;
 	struct vm_object *object;
 	unsigned long inode_irq;
 	unsigned long object_irq;
@@ -354,8 +356,13 @@ vm_object_content_begin(
 
 		/* A mapped object keeps the writer that may flush its pages. */
 		if (object->mapping_count != 0 && object->write_file == NULL) {
-			file_ref(file);
-			object->write_file = file;
+			obj_file = file;
+			if (file_object_file != NULL)
+				obj_file = file_object_file(file);
+			if (obj_file != NULL) {
+				file_ref(obj_file);
+				object->write_file = obj_file;
+			}
 		}
 	}
 
