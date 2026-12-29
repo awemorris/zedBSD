@@ -9,7 +9,8 @@
  * The measuring of SVG shapes for script (SVG 2 §9.6.1 and §10): the path
  * of a shape element is built from its geometry properties, or from its
  * attributes when it is in no document, cut into straight lines, and
- * measured along them.
+ * measured along them.  A point is tested against those lines, in the
+ * element's own coordinates.
  */
 
 #include "bind/svg-measure.h"
@@ -43,6 +44,12 @@ enum svg_measure_geometry {
 };
 
 static int svg_measure_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
+static int svg_measure_hit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *refused, vm_value *result);
+static int svg_measure_point(struct vm_realm *realm, const char *refused, const vm_value *args, unsigned count, double *x, double *y);
+static int svg_measure_member(struct vm_realm *realm, vm_value dictionary, const char *name, double *number);
+static int svg_measure_shown(struct dom_element *element, struct css_style *style, int *shown);
+static struct dom_node *svg_measure_above(const struct dom_node *node);
+static int svg_measure_covers(const struct vec_lines *lines, float x, float y, int evenodd);
 static int svg_measure_shape(struct vm_realm *realm, vm_value this_value, struct vec_path *path, struct vec_lines *lines);
 static int svg_measure_text(struct dom_element *element, const char *attribute, struct wb_buffer *text, int *present);
 static int svg_measure_data(struct dom_element *element, struct vec_path *path);
@@ -291,6 +298,23 @@ bind_svg_get_point_at_length(
 	return vm_pin_return(realm->heap, mark, error);
 }
 
+/* isPointInFill(point): whether the point is inside the shape, every subpath closed. */
+int
+bind_svg_is_point_in_fill(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	error = svg_measure_hit(realm, this_value, args, count,
+	    "Failed to execute 'isPointInFill' on 'SVGGeometryElement': The provided value is not of type 'DOMPointInit'.",
+	    result);
+	return error;
+}
+
 /* Finds the SVG shape element a member is used on, throwing a TypeError otherwise. */
 static int
 svg_measure_this(
@@ -368,6 +392,275 @@ svg_measure_shape(
 
 	/* Succeeded: the lines of the path. */
 	return 0;
+}
+
+/*
+ * Answers isPointInFill for the point its argument names: false for a point
+ * that is not finite, or for an element that is not shown.  refused is the
+ * TypeError's message for an argument that is no point.
+ */
+static int
+svg_measure_hit(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *refused,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct css_style *style;
+	struct vec_path path;
+	struct vec_lines lines;
+	double x;
+	double y;
+	int finite;
+	int shown;
+	int inside;
+	size_t mark;
+	int error;
+
+	/* The receiver is checked before the argument is read. */
+	element = NULL;
+	error = svg_measure_this(realm, this_value, &element);
+	if (error != 0)
+		return error;
+
+	/* The element stays alive while the argument's getters run a page's script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+	vec_path_init(&path);
+	vec_lines_init(&lines);
+	style = NULL;
+	inside = 0;
+	x = 0;
+	y = 0;
+
+	/* The point, which is nowhere when a coordinate is not a finite float. */
+	error = svg_measure_point(realm, refused, args, count, &x, &y);
+	finite = isfinite(x) && isfinite(y) && x <= FLT_MAX && x >= -FLT_MAX && y <= FLT_MAX && y >= -FLT_MAX;
+
+	/* The element again, after the script, and its computed style. */
+	if (error == 0 && finite)
+		error = svg_measure_this(realm, this_value, &element);
+	if (error == 0 && finite) {
+		style = malloc(sizeof(*style));
+		if (style == NULL)
+			error = ENOMEM;
+	}
+	shown = 0;
+	if (error == 0 && finite)
+		error = svg_measure_shown(element, style, &shown);
+
+	/* The lines of the path, and whether they cover the point. */
+	if (error == 0 && shown)
+		error = svg_measure_shape(realm, this_value, &path, &lines);
+	if (error == 0 && shown)
+		inside = svg_measure_covers(&lines, (float)x, (float)y, style->fill_rule != 0);
+	if (error == 0)
+		*result = vm_value_boolean(inside);
+
+	free(style);
+	vec_lines_release(&lines);
+	vec_path_release(&path);
+	return vm_pin_return(realm->heap, mark, error);
+}
+
+/*
+ * Gives the point a DOMPointInit argument names: its x and y, 0 for one that
+ * is missing, and (0, 0) with no argument, undefined or null.
+ */
+static int
+svg_measure_point(
+	struct vm_realm *realm,
+	const char *refused,
+	const vm_value *args,
+	unsigned count,
+	double *x,
+	double *y)
+{
+	vm_value given;
+	int is_object;
+	int error;
+
+	/* Nothing given is the origin. */
+	*x = 0;
+	*y = 0;
+	given = VM_VALUE_UNDEFINED;
+	if (count > 0)
+		given = args[0];
+	if (given == VM_VALUE_UNDEFINED || given == VM_VALUE_NULL)
+		return 0;
+
+	/* Only an object is a dictionary. */
+	is_object = vm_value_is_object(given);
+	if (!is_object) {
+		error = vm_throw_type_error(realm, refused);
+		return error;
+	}
+
+	/* Its x, then its y. */
+	error = svg_measure_member(realm, given, "x", x);
+	if (error != 0)
+		return error;
+	error = svg_measure_member(realm, given, "y", y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the point. */
+	return 0;
+}
+
+/* Gives a dictionary's member as a number; number is unchanged when it is missing. */
+static int
+svg_measure_member(
+	struct vm_realm *realm,
+	vm_value dictionary,
+	const char *name,
+	double *number)
+{
+	vm_value value;
+	int present;
+	size_t mark;
+	int error;
+
+	/* The member, kept while its conversion to a number runs a page's script. */
+	mark = vm_pin_enter(realm->heap);
+	value = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &value);
+	present = 0;
+	error = bind_get_option(realm, dictionary, name, &present, &value);
+	if (error == 0 && present)
+		error = vm_to_number(realm, value, number);
+
+	return vm_pin_return(realm->heap, mark, error);
+}
+
+/*
+ * Tells in *shown whether the element is in a document a window shows, and
+ * neither it nor an element around it is display: none; style is left as the
+ * element's computed style.
+ */
+static int
+svg_measure_shown(
+	struct dom_element *element,
+	struct css_style *style,
+	int *shown)
+{
+	struct bind_window *window;
+	struct css_style *around;
+	struct dom_node *node;
+	int connected;
+	int hidden;
+	int error;
+
+	/* An element in no shown document is not shown. */
+	*shown = 0;
+	connected = dom_is_connected(&element->node);
+	window = element->node.document->view;
+	if (!connected || window == NULL)
+		return 0;
+
+	/* Its own style. */
+	error = bind_svg_computed_style(window, element, style);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	if (style->display == CSS_DISPLAY_NONE)
+		return 0;
+
+	/* The elements around it, out to the document, through shadow hosts. */
+	around = malloc(sizeof(*around));
+	if (around == NULL)
+		return ENOMEM;
+	hidden = 0;
+	for (node = svg_measure_above(&element->node); node != NULL && !hidden; node = svg_measure_above(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		error = bind_svg_computed_style(window, (struct dom_element *)node, around);
+		if (error != 0)
+			break;
+		hidden = around->display == CSS_DISPLAY_NONE;
+	}
+	free(around);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: shown unless something around it is not. */
+	*shown = !hidden;
+	return 0;
+}
+
+/* Gives the node around a node: its parent, or a shadow root's host; NULL at the top. */
+static struct dom_node *
+svg_measure_above(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+
+	/* The parent in the node's own tree. */
+	if (node->parent != NULL)
+		return node->parent;
+
+	/* A shadow root's tree is inside its host. */
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL)
+		return &shadow->host->node;
+
+	/* Succeeded: nothing is around the node. */
+	return NULL;
+}
+
+/*
+ * Tells whether the lines, every contour closed, cover a point, by the
+ * even-odd rule or the nonzero one.
+ */
+static int
+svg_measure_covers(
+	const struct vec_lines *lines,
+	float x,
+	float y,
+	int evenodd)
+{
+	const struct vec_contour *contour;
+	const struct vec_vertex *from;
+	const struct vec_vertex *to;
+	float crossing;
+	int winding;
+	int crossings;
+	size_t index;
+	size_t edge;
+
+	/* Every edge, the last of a contour back to its first. */
+	winding = 0;
+	crossings = 0;
+	for (index = 0; index < lines->contour_count; index++) {
+		contour = &lines->contours[index];
+		for (edge = 0; edge < contour->count; edge++) {
+			from = &lines->vertices[contour->first + edge];
+			to = &lines->vertices[contour->first + (edge + 1) % contour->count];
+
+			/* An edge that crosses the point's row right of it counts, by its direction. */
+			if ((from->y <= y) == (to->y <= y))
+				continue;
+			crossing = from->x + (y - from->y) * (to->x - from->x) / (to->y - from->y);
+			if (crossing <= x)
+				continue;
+			crossings++;
+			if (to->y > from->y)
+				winding++;
+			else
+				winding--;
+		}
+	}
+
+	/* Succeeded: an odd number of crossings, or a winding number that is not 0. */
+	if (evenodd)
+		return (crossings & 1) != 0;
+	return winding != 0;
 }
 
 /* Appends an attribute's text as UTF-8 to text, which is empty; *present is 0 when the element has no such attribute. */

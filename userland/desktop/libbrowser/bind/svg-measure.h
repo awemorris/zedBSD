@@ -7,7 +7,8 @@
 
 /*
  * The measuring of SVG shapes for script: the path a shape element draws in
- * its user space, the lengths along it and the points at them.
+ * its user space, the lengths along it, the points at them and whether a
+ * point is inside the shape or its stroke.
  */
 
 #ifndef KEILAND_BROWSER_BIND_SVG_MEASURE_H
@@ -30,5 +31,6 @@ int bind_svg_measure_lines(const struct vec_path *path, struct vec_lines *lines)
 int bind_svg_path_length_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_get_total_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_get_point_at_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_is_point_in_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif
