@@ -3073,7 +3073,7 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
-int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
+int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* Tells whether any sheet has a rule inside @starting-style. */
 int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
