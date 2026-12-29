@@ -238,6 +238,14 @@ struct mount {
 	char m_label[32];		/* the source shown for a mount without a disk; empty shows what it showed before */
 	uid_t m_owner_uid;		/* who may unmount it besides the superuser */
 	unsigned m_owner_set;
+
+	/*
+	 * The registry generation of the last object a recorded mount sync
+	 * stopped on after spending its failing-file budget; 0 when the next
+	 * pass starts from the beginning.  Protected by the VM object
+	 * registry lock.
+	 */
+	uint64_t m_sync_resume;
 };
 
 /*
