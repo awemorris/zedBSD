@@ -42,6 +42,9 @@ static void model_reload(struct keiui_chooser *chooser);
 static void model_shown(struct keiui_chooser *chooser);
 static void model_accept_save(struct keiui_chooser *chooser);
 static void model_answer(struct keiui_chooser *chooser, const char *path);
+static void model_answer_marked(struct keiui_chooser *chooser);
+static void model_mark(struct keiui_chooser *chooser, size_t index, int marked);
+static void model_unmark(struct keiui_chooser *chooser);
 static void model_join(const char *folder, const char *name, char *out, size_t size);
 static void model_message(struct keiui_chooser *chooser, const char *format, const char *name);
 static void model_field_stem(struct kl_field *field, const char *text);
@@ -62,6 +65,8 @@ keiui_chooser_init(
 	const struct kl_file_filter *filter;
 	const char *start;
 	size_t index;
+	unsigned mode;
+	int multiple;
 	int folder;
 	int error;
 
@@ -71,12 +76,22 @@ keiui_chooser_init(
 	/* Only documented modes and filters within the bounds. */
 	if (options == NULL)
 		return EINVAL;
-	if (options->mode != KL_FILE_CHOOSER_OPEN &&
-	    options->mode != KL_FILE_CHOOSER_SAVE &&
-	    options->mode != KL_FILE_CHOOSER_MEDIA &&
-	    options->mode != KL_FILE_CHOOSER_FOLDER)
+
+	/* The mode without the flag that asks for more than one file. */
+	mode = options->mode & ~KL_FILE_CHOOSER_MULTIPLE;
+	multiple = 0;
+	if ((options->mode & KL_FILE_CHOOSER_MULTIPLE) != 0U)
+		multiple = 1;
+
+	/* The documented modes, the flag only where files are opened. */
+	if (mode != KL_FILE_CHOOSER_OPEN &&
+	    mode != KL_FILE_CHOOSER_SAVE &&
+	    mode != KL_FILE_CHOOSER_MEDIA &&
+	    mode != KL_FILE_CHOOSER_FOLDER)
 		return EINVAL;
-	if (options->mode == KL_FILE_CHOOSER_MEDIA && options->filter_count != 0U)
+	if (multiple && mode != KL_FILE_CHOOSER_OPEN && mode != KL_FILE_CHOOSER_MEDIA)
+		return EINVAL;
+	if (mode == KL_FILE_CHOOSER_MEDIA && options->filter_count != 0U)
 		return EINVAL;
 	if (options->filter_count > KL_FILE_CHOOSER_FILTERS_MAX)
 		return EINVAL;
@@ -84,7 +99,9 @@ keiui_chooser_init(
 		return EINVAL;
 	if (options->filter_count > 0U && options->filter >= options->filter_count)
 		return EINVAL;
-	chooser->mode = options->mode;
+	chooser->mode = mode;
+	chooser->multiple = multiple;
+	chooser->anchor = -1;
 
 	/* The list's selection and scroll. */
 	error = kl_list_init(&chooser->list);
@@ -164,6 +181,11 @@ keiui_chooser_fini(
 
 	/* The list's scroll. */
 	kl_list_release(&chooser->list);
+
+	/* The answers' list (its paths were the entries'). */
+	free(chooser->answers);
+	chooser->answers = NULL;
+	chooser->answer_count = 0;
 }
 
 /*
@@ -329,7 +351,8 @@ keiui_chooser_go_place(
 
 /*
  * Selects an item (-1: none) and scrolls it into sight; a file selected in
- * Save gives its name.
+ * Save gives its name.  A chooser of more than one file then marks that file
+ * alone.
  */
 void
 keiui_chooser_select(
@@ -346,6 +369,17 @@ keiui_chooser_select(
 
 	/* The selection. */
 	chooser->list.selected = index;
+
+	/* A plain selection leaves that file alone marked, and a range starts from it. */
+	if (chooser->multiple) {
+		model_unmark(chooser);
+		if (index >= 0L) {
+			model_mark(chooser, (size_t)index, 1);
+			chooser->anchor = index;
+		}
+	}
+
+	/* Nothing to show without a selection. */
 	if (index < 0L)
 		return;
 
@@ -361,6 +395,87 @@ keiui_chooser_select(
 	entry = &chooser->entries[index];
 	if (chooser->mode == KL_FILE_CHOOSER_SAVE && !entry->folder)
 		model_field_stem(&chooser->name, entry->name);
+}
+
+/*
+ * Points at a file of a chooser of more than one, with the modifiers held:
+ * Shift marks the files from the anchor to it, Control turns its mark over.
+ * A folder, or a chooser of one file, does not change.
+ */
+void
+keiui_chooser_mark(
+	struct keiui_chooser *chooser,
+	long index,
+	unsigned modifiers)
+{
+	long first;
+	long last;
+	long at;
+	int marked;
+
+	/* Only a file of a chooser of more than one. */
+	if (!chooser->multiple || index < 0L || index >= (long)chooser->count)
+		return;
+	if (chooser->entries[index].folder)
+		return;
+
+	/* The range from the anchor, or the one file turned over. */
+	if ((modifiers & KL_MOD_SHIFT) != 0U) {
+		if (chooser->anchor < 0L)
+			chooser->anchor = index;
+		first = chooser->anchor;
+		last = index;
+		if (first > last) {
+			first = index;
+			last = chooser->anchor;
+		}
+
+		/* The files of the range, and only they (folders are passed over). */
+		model_unmark(chooser);
+		for (at = first; at <= last; at++)
+			model_mark(chooser, (size_t)at, 1);
+	} else if ((modifiers & KL_MOD_CTRL) != 0U) {
+		marked = !chooser->entries[index].marked;
+		model_mark(chooser, (size_t)index, marked);
+		chooser->anchor = index;
+	}
+
+	/* The file pointed at is the one selected. */
+	chooser->list.selected = index;
+}
+
+/*
+ * Marks every file listed (no folder), in a chooser of more than one.
+ */
+void
+keiui_chooser_mark_all(
+	struct keiui_chooser *chooser)
+{
+	long first;
+	size_t index;
+
+	/* Only a chooser of more than one. */
+	if (!chooser->multiple)
+		return;
+
+	/* Every file, remembering the first. */
+	first = -1L;
+	for (index = 0; index < chooser->count; index++) {
+		if (chooser->entries[index].folder)
+			continue;
+		model_mark(chooser, index, 1);
+		if (first < 0L)
+			first = (long)index;
+	}
+
+	/* The selection stands on a file, the first when it stood on none. */
+	if (first < 0L)
+		return;
+	if (chooser->list.selected < 0L || chooser->list.selected >= (long)chooser->count) {
+		chooser->list.selected = first;
+	} else if (chooser->entries[chooser->list.selected].folder) {
+		chooser->list.selected = first;
+	}
 }
 
 /*
@@ -419,6 +534,12 @@ keiui_chooser_accept(
 		return;
 	}
 
+	/* Files marked are the answer, whatever is selected. */
+	if (chooser->multiple && chooser->marked_count > 0U) {
+		model_answer_marked(chooser);
+		return;
+	}
+
 	/* A folder selected is gone into. */
 	if (selected >= 0L && selected < (long)chooser->count) {
 		entry = &chooser->entries[selected];
@@ -434,6 +555,10 @@ keiui_chooser_accept(
 		model_accept_save(chooser);
 		return;
 	}
+
+	/* A chooser of more than one with no file marked answers nothing. */
+	if (chooser->multiple)
+		return;
 
 	/* Open chooses the file selected. */
 	if (selected < 0L || selected >= (long)chooser->count)
@@ -721,6 +846,13 @@ keiui_chooser_can_accept(
 	/* A selected folder can always be gone into. */
 	if (selected >= 0L && selected < (long)chooser->count && chooser->entries[selected].folder)
 		return 1;
+
+	/* A chooser of more than one needs a file marked. */
+	if (chooser->multiple) {
+		if (chooser->marked_count == 0U)
+			return 0;
+		return 1;
+	}
 
 	/* Save needs a name. */
 	if (chooser->mode == KL_FILE_CHOOSER_SAVE) {
@@ -1104,6 +1236,7 @@ model_add_entry(
 		entry->folder = 1;
 	entry->size = (int64_t)status->st_size;
 	entry->modified = (int64_t)status->st_mtime;
+	entry->marked = 0;
 	chooser->count++;
 
 	/* Succeeded: listed. */
@@ -1123,8 +1256,10 @@ model_clear(
 		free(chooser->entries[index].path);
 	}
 
-	/* No items. */
+	/* No items, and none marked. */
 	chooser->count = 0;
+	chooser->marked_count = 0;
+	chooser->anchor = -1;
 }
 
 /* Orders items: folders before files, then by name without regard to case. */
@@ -1348,6 +1483,77 @@ model_answer(
 	chooser->answered = 1;
 	chooser->result = KL_FILE_CHOOSER_CHOSEN;
 	chooser->confirm = 0;
+}
+
+/* Answers with every file marked, in the list's order; the first is the answer's path. */
+static void
+model_answer_marked(
+	struct keiui_chooser *chooser)
+{
+	const char **answers;
+	size_t count;
+	size_t index;
+
+	/* An answer is given once. */
+	if (chooser->answered)
+		return;
+
+	/* The list of the paths. */
+	answers = calloc(chooser->marked_count, sizeof(answers[0]));
+	if (answers == NULL) {
+		model_message(chooser, "There is not enough memory.", NULL);
+		return;
+	}
+
+	/* The marked entries' own paths, which stay while the list does (nothing changes it after the answer). */
+	count = 0;
+	for (index = 0; index < chooser->count; index++) {
+		if (chooser->entries[index].marked && count < chooser->marked_count)
+			answers[count++] = chooser->entries[index].path;
+	}
+
+	/* The answer's list, and the first of them as its path. */
+	chooser->answers = answers;
+	chooser->answer_count = count;
+	model_answer(chooser, answers[0]);
+}
+
+/* Sets one file's mark and counts it; a folder and a mark unchanged do nothing. */
+static void
+model_mark(
+	struct keiui_chooser *chooser,
+	size_t index,
+	int marked)
+{
+	struct keiui_chooser_entry *entry;
+
+	/* Only a file, and only a change. */
+	entry = &chooser->entries[index];
+	if (entry->folder || entry->marked == marked)
+		return;
+
+	/* The mark and the count. */
+	entry->marked = marked;
+	if (marked) {
+		chooser->marked_count++;
+	} else {
+		chooser->marked_count--;
+	}
+}
+
+/* Takes every mark away. */
+static void
+model_unmark(
+	struct keiui_chooser *chooser)
+{
+	size_t index;
+
+	/* Each item. */
+	for (index = 0; index < chooser->count; index++)
+		chooser->entries[index].marked = 0;
+
+	/* None counted. */
+	chooser->marked_count = 0;
 }
 
 /* Writes a folder and a name joined by one slash. */

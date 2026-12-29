@@ -636,7 +636,9 @@ reflection_url_text(
 }
 
 /*
- * Reflects a branded URL attribute after one scalar string conversion.
+ * Reflects a branded URL attribute after one scalar string conversion.  A
+ * document that requires trusted values judges what an attribute that takes
+ * one is given first.
  */
 int
 bind_reflect_url_set(
@@ -653,20 +655,33 @@ bind_reflect_url_set(
 	struct vm_string *scalar;
 	struct vm_string *name;
 	struct vm_cell *roots[3];
+	vm_value given;
+	size_t mark;
 	unsigned index;
 	unsigned registered;
 	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &given);
 
 	/* Brands the actual node before a potentially reentrant argument conversion. */
 	*result = VM_VALUE_UNDEFINED;
 	error = reflection_this(realm, this_value, tag, &element);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* The value given is judged by the rules of the element's window; script may run. */
+	given = js_argument(args, count, 0);
+	error = bind_trusted_property(realm, element, tag, attribute, &given);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Evaluates the user conversion exactly once and preserves its thrown value. */
-	error = bind_to_string(realm, js_argument(args, count, 0), &text);
+	error = bind_to_string(realm, given, &text);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Retain the converted text, scalar result and attribute atom until publication. */
 	roots[0] = &text->cell;
@@ -710,10 +725,10 @@ cleanup:
 
 	/* A failed conversion or mutation cannot report a completed attribute. */
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* Succeeded: data holds scalar text rather than an expando or serialized rewrite. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*

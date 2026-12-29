@@ -42,6 +42,7 @@ $CC $CFLAGS \
 	"$BACKEND/online-zedbsd.c" \
 	"$ONLINE/control.c" \
 	"$ONLINE/json.c" \
+	"$ONLINE/detail.c" \
 	userland/desktop/mediastorage/json.c \
 	-lm -o "$OUT/online-bar-test"
 

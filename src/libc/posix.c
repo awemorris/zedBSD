@@ -10192,8 +10192,8 @@ spawn_close_from(
 	int first)
 {
 	struct rlimit limit;
-	long last;
-	long descriptor;
+	long long last;
+	long long descriptor;
 	int error;
 
 	/*
@@ -10201,14 +10201,14 @@ spawn_close_from(
 	 * RLIMIT_NOFILE limit so descriptors opened before lowering the limit
 	 * are still closed.
 	 */
-	last = (long)LIBC_KERN_OPEN_MAX;
+	last = (long long)LIBC_KERN_OPEN_MAX;
 	error = getrlimit(RLIMIT_NOFILE, &limit);
 	if (error == 0 && limit.rlim_cur != RLIM_INFINITY &&
 	    limit.rlim_cur > (rlim_t)last) {
 		if (limit.rlim_cur > (rlim_t)INT_MAX)
-			last = (long)INT_MAX + 1L;
+			last = (long long)INT_MAX + 1LL;
 		else
-			last = (long)limit.rlim_cur;
+			last = (long long)limit.rlim_cur;
 	}
 
 	/* Each descriptor from the first (closing one that is not open fails harmlessly). */

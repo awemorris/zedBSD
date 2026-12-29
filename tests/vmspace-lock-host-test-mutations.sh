@@ -35,6 +35,7 @@ RECLAIM = "reclaim.c"
 UNMAP = "vmspace-unmap.c"
 FAULT = "vmspace-fault.c"
 PRIVATE = "private-page.c"
+MAP = "vmspace-map.c"
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -124,8 +125,10 @@ MUTATIONS = [
      "\t    0);\n",
      "a wait cannot be cut by the end of the thread"),
     ("V10", LOCK,
-     "if (fatal != SIGNAL_FATAL_NONE)",
-     "if (fatal != SIGNAL_FATAL_NONE && 0)",
+     "if (fatal != SIGNAL_FATAL_NONE)\n\t\t\treturn EINTR;\n\n"
+     "\t\tvm_metadata_enter();\n\t\trwlock_wlock(&vm->lock);\n\n\t\t/* Walks",
+     "if (fatal != SIGNAL_FATAL_NONE && 0)\n\t\t\treturn EINTR;\n\n"
+     "\t\tvm_metadata_enter();\n\t\trwlock_wlock(&vm->lock);\n\n\t\t/* Walks",
      "no end of the thread is seen between batches"),
     ("V11", LOCK,
      "if (!vm->lock_busy)\n",
@@ -329,6 +332,54 @@ MUTATIONS = [
      "if (!storable) {\n\t\t\tvm_reclaim_queue_remove(backing);",
      "if (!storable && 0) {\n\t\t\tvm_reclaim_queue_remove(backing);",
      "pinned pages at the old end fill every short walk"),
+    ("O1", LOCK,
+     "record->object = region->object;",
+     "record->object = NULL;",
+     "a locked range marks no page of its object"),
+    ("O2", LOCK,
+     "record->offset = (uint64_t)region->file_offset +\n\t\t\t    (position - region->start);",
+     "record->offset = (uint64_t)\n\t\t\t    (position - region->start);",
+     "a mapping from inside a file marks the pages from its start"),
+    ("O3", LOCK,
+     "record->offset = (uint64_t)region->file_offset +\n\t\t\t    (position - region->start);",
+     "record->offset = (uint64_t)region->file_offset;",
+     "a range from inside a mapping marks the pages from its start"),
+    ("O4", LOCK,
+     "\terror = lock_count_objects(vm, first, past);\n\tif (error == 0)\n"
+     "\t\terror = lock_populate(vm, first, past);\n",
+     "\terror = lock_populate(vm, first, past);\n\tif (error == 0)\n"
+     "\t\terror = lock_count_objects(vm, first, past);\n",
+     "the pages are read in before the cached ones are marked"),
+    ("O5", LOCK,
+     "if (fatal != SIGNAL_FATAL_NONE)\n\t\t\treturn EINTR;\n\n"
+     "\t\tvm_metadata_enter();\n\t\trwlock_wlock(&vm->lock);\n\n\t\t/* Steps",
+     "if (fatal != SIGNAL_FATAL_NONE && 0)\n\t\t\treturn EINTR;\n\n"
+     "\t\tvm_metadata_enter();\n\t\trwlock_wlock(&vm->lock);\n\n\t\t/* Steps",
+     "no end of the thread is seen while pages are marked"),
+    ("O6", LOCK,
+     "vm_object_lock_extend(range);\n\t\t\t\tbreak;\n",
+     "vm_object_lock_extend(range);\n",
+     "all pages of a range are marked in one hold of the locks"),
+    ("O7", LOCK,
+     "range->counted < range->size",
+     "range->counted == 0",
+     "only the first batch of a range is marked"),
+    ("O8", MAP,
+     "if (locked)\n\t\t\treturn EBUSY;",
+     "if (locked && 0)\n\t\t\treturn EBUSY;",
+     "an invalidation of a locked range is not refused"),
+    ("O9", MAP,
+     "locked = vmspace_lock_overlaps(vm, start, end);",
+     "locked = vmspace_lock_covers(vm, start);",
+     "only the first page of an invalidation is asked about"),
+    ("O10", LOCK,
+     "if (range == NULL || range->start >= end)\n\t\treturn 0;",
+     "if (range == NULL || range->start > end)\n\t\treturn 0;",
+     "a range that only touches a locked one is refused"),
+    ("O11", LOCK,
+     "if (range == NULL || range->start >= end)\n\t\treturn 0;",
+     "if (range == NULL || range->start >= end ||\n\t    (range->flags & VM_LOCK_RANGE_PENDING) != 0)\n\t\treturn 0;",
+     "a range still being locked is not refused"),
     ("D13", RECLAIM,
      "if (clean == 0)\n\t\t\treturn EAGAIN;",
      "if (clean == 0 && 0)\n\t\t\treturn EAGAIN;",

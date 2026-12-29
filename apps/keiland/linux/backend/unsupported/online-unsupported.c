@@ -100,3 +100,86 @@ kl_backend_online_status_take_pause(
 	/* No reply available. */
 	return 0;
 }
+
+/*
+ * Reports zero per-account summaries where unsupported.
+ */
+size_t
+kl_backend_online_status_accounts(
+	const struct kl_backend_online_status_watch *watch,
+	struct kl_backend_online_account_info *accounts,
+	size_t capacity)
+{
+	(void)watch;
+	(void)accounts;
+	(void)capacity;
+
+	/* Not supported on this platform. */
+	return 0U;
+}
+
+/*
+ * Refuses FILES queries with ENOTSUP.
+ */
+int
+kl_backend_online_files_request(
+	struct kl_backend_online_status_watch *watch)
+{
+	(void)watch;
+
+	/* Not supported on this platform. */
+	return ENOTSUP;
+}
+
+/*
+ * Clears files and returns ENOTSUP.
+ */
+int
+kl_backend_online_files_get(
+	const struct kl_backend_online_status_watch *watch,
+	struct kl_backend_online_files *files)
+{
+	(void)watch;
+	if (files != NULL)
+		memset(files, 0, sizeof(*files));
+
+	/* Not supported on this platform. */
+	return ENOTSUP;
+}
+
+/*
+ * Refuses cloud file actions with ENOTSUP.
+ */
+int
+kl_backend_online_cloud_action(
+	struct kl_backend_online_status_watch *watch,
+	unsigned op,
+	const char *account,
+	const char *key,
+	const char *name)
+{
+	(void)watch;
+	(void)op;
+	(void)account;
+	(void)key;
+	(void)name;
+
+	/* Not supported on this platform. */
+	return ENOTSUP;
+}
+
+/*
+ * Reports no completed cloud file action result.
+ */
+int
+kl_backend_online_action_take(
+	struct kl_backend_online_status_watch *watch,
+	struct kl_backend_online_action_result *result)
+{
+	(void)watch;
+	if (result != NULL)
+		memset(result, 0, sizeof(*result));
+
+	/* No reply available. */
+	return 0;
+}
