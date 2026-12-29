@@ -17,7 +17,9 @@
  * types, and with its text, HTML, URLs and web data once it was dropped
  * there; its source is told of a copy.  A list of URLs that names files gives
  * the page the files alone, by their paths, which the engine reads and never
- * shows the page.
+ * shows the page.  Where the page takes nothing of a drag from outside that
+ * names URLs, the drop leaves the window the web URLs and, of another program,
+ * the files to open (shell_drag_take_urls).
  *
  * What is dragged, its types' names and how long it is never go to the log.
  */
@@ -41,6 +43,9 @@
 /* The most bytes of this machine's name that a file: URL may give. */
 #define SHELL_HOST_BYTES	256
 
+/* The most URLs a drop opens. */
+#define SHELL_DROP_OPENED	10U
+
 /* One type of a drop from outside: the engine's name of it, and the names it is read by, in the order they are looked for. */
 struct drag_reading {
 	const char *type;
@@ -63,6 +68,10 @@ static void drag_off_page(struct shell_drag *drag);
 static void drag_refuse(struct shell_drag *drag, struct kl_window *window, const struct shell_event *event);
 static int drag_offer_types(struct kl_window *window, struct browser_view *under);
 static void drag_take(struct shell_drag *drag, struct kl_window *window, struct browser_view *under, float x, float y, uint32_t modifiers);
+static int drag_offers_urls(struct kl_window *window);
+static void drag_open_dropped(struct shell_drag *drag, struct kl_window *window);
+static int drag_urls_kept(const char *list, size_t length, const char *host, int foreign, char **urls);
+static void drag_host(char *host, size_t size);
 static size_t drag_read(struct kl_window *window, struct browser_clipboard_item *items, size_t *types, char ***paths, size_t *path_count, int *error);
 static const char *drag_offered(const struct drag_reading *reading, const char *const *types, size_t count);
 static int drag_line(const char *list, size_t length, size_t *start, const char **line, size_t *size);
@@ -163,6 +172,7 @@ shell_drag_input(
 	/* The drag left the window. */
 	if (event->type == SHELL_EVENT_DRAG_LEAVE) {
 		drag_off_page(drag);
+		drag->has_urls = 0;
 		return;
 	}
 
@@ -172,6 +182,8 @@ shell_drag_input(
 		drag->over = NULL;
 		drag->on_page = 0;
 		drag->answer = BROWSER_DRAG_NONE;
+		drag->has_urls = 0;
+		drag->foreign = !event->pressed;
 	}
 
 	/* No page under the pointer takes it. */
@@ -198,13 +210,18 @@ shell_drag_input(
 			drag_refuse(drag, window, event);
 			return;
 		}
+		drag->has_urls = drag_offers_urls(window);
 	}
 
 	/* A drop: the page takes it; the page's own is finished with the answer the page gave last. */
 	x = (float)event->x;
 	if (event->type == SHELL_EVENT_DRAG_DROP) {
 		if (flags == 0U) {
-			drag_take(drag, window, under, x, y, modifiers);
+			if (drag->answer == BROWSER_DRAG_NONE && drag->on_page && drag->has_urls)
+				drag_open_dropped(drag, window);
+			else
+				drag_take(drag, window, under, x, y, modifiers);
+			drag->has_urls = 0;
 			return;
 		}
 		drag->on_page = 0;
@@ -242,7 +259,7 @@ shell_drag_answer(
 	system = drag_system(action);
 	if (!drag->own || view != drag->view) {
 		system = 0U;
-		if (action != BROWSER_DRAG_NONE)
+		if (action != BROWSER_DRAG_NONE || drag->has_urls)
 			system = KL_DND_COPY;
 	}
 	kl_window_answer_drop(window, system, system);
@@ -262,6 +279,8 @@ shell_drag_view_gone(
 
 	/* The view under the drag hears no more of it. */
 	if (view == drag->over) {
+		free(drag->open_urls);
+		drag->open_urls = NULL;
 		drag->over = NULL;
 		drag->on_page = 0;
 		drag->answer = BROWSER_DRAG_NONE;
@@ -273,7 +292,23 @@ void
 shell_drag_forget(
 	struct shell_drag *drag)
 {
+	free(drag->open_urls);
 	memset(drag, 0, sizeof(*drag));
+}
+
+/* The URLs a drop left for the window to open (internal.h). */
+char *
+shell_drag_take_urls(
+	struct shell_drag *drag)
+{
+	char *urls;
+
+	/* The window's to open and free from now on. */
+	urls = drag->open_urls;
+	drag->open_urls = NULL;
+
+	/* Succeeded: what was left, or NULL. */
+	return urls;
 }
 
 /* The files a dropped list names (internal.h). */
@@ -581,6 +616,172 @@ drag_take(
 		free((void *)items[index].data);
 }
 
+/* Tells whether the drag over the window names URLs. */
+static int
+drag_offers_urls(
+	struct kl_window *window)
+{
+	const char *const *offered;
+	const char *name;
+	size_t count;
+
+	offered = kl_window_drop_offer_types(window, &count);
+	name = drag_offered(&drag_readings[SHELL_DROP_URI], offered, count);
+
+	/* Succeeded: whether the list is offered. */
+	return name != NULL;
+}
+
+/*
+ * Drops a drag from outside where the page takes nothing: the list of URLs is
+ * read, the page hears the drag leave, and the URLs that may be opened are left
+ * for the window; a list that cannot be read or has none is given up.
+ */
+static void
+drag_open_dropped(
+	struct shell_drag *drag,
+	struct kl_window *window)
+{
+	const char *const *offered;
+	const char *name;
+	char host[SHELL_HOST_BYTES];
+	char *data;
+	char *urls;
+	size_t count;
+	size_t length;
+	int error;
+
+	/* The list, read. */
+	offered = kl_window_drop_offer_types(window, &count);
+	name = drag_offered(&drag_readings[SHELL_DROP_URI], offered, count);
+	urls = NULL;
+	error = ENOENT;
+	if (name != NULL)
+		error = kl_window_receive_drop_type(window, name, SHELL_DROP_LIMIT, &data, &length);
+	if (error == 0) {
+		drag_host(host, sizeof(host));
+		error = drag_urls_kept(data, length, host, drag->foreign, &urls);
+		free(data);
+	}
+
+	/* The page hears it leave; it took nothing. */
+	drag_off_page(drag);
+	if (error != 0 || urls == NULL) {
+		kl_window_finish_drop(window, 0U);
+		return;
+	}
+
+	/* What the window opens once the input is over. */
+	free(drag->open_urls);
+	drag->open_urls = urls;
+	kl_window_finish_drop(window, KL_DND_COPY);
+}
+
+/*
+ * Keeps in *urls (NULL: none) the first ten URLs of a list that may be opened:
+ * the web's, and of another program the files of this machine (a page could
+ * write any file's URL into its own drag).  Returns 0 or ENOMEM.
+ */
+static int
+drag_urls_kept(
+	const char *list,
+	size_t length,
+	const char *host,
+	int foreign,
+	char **urls)
+{
+	static const char http[] = "http:";
+	static const char https[] = "https:";
+	const char *line;
+	const char *nul;
+	char **paths;
+	char *kept;
+	size_t start;
+	size_t size;
+	size_t used;
+	size_t opened;
+	size_t count;
+	int more;
+	int web;
+	int file;
+	int error;
+
+	/* Room for every line with its NUL, and the empty one that ends them. */
+	*urls = NULL;
+	kept = malloc(length + 2U);
+	if (kept == NULL)
+		return ENOMEM;
+
+	/* Each line, in order, until there are enough. */
+	used = 0U;
+	opened = 0U;
+	start = 0U;
+	while (opened < SHELL_DROP_OPENED) {
+		more = drag_line(list, length, &start, &line, &size);
+		if (!more)
+			break;
+		nul = memchr(line, '\0', size);
+		if (nul != NULL)
+			continue;
+		web = 0;
+		if (size >= sizeof(http) - 1U)
+			web = drag_same(line, http, sizeof(http) - 1U);
+		if (!web && size >= sizeof(https) - 1U)
+			web = drag_same(line, https, sizeof(https) - 1U);
+		if (!web) {
+			/* A file of this machine, of another program only. */
+			file = drag_file_line(line, size);
+			if (!file || !foreign)
+				continue;
+			error = shell_drag_paths(line, size, host, &paths, &count);
+			if (error == ENOMEM) {
+				free(kept);
+				return ENOMEM;
+			}
+			if (error != 0)
+				continue;
+			free(paths);
+			if (count != 1U)
+				continue;
+		}
+		memcpy(kept + used, line, size);
+		used += size;
+		kept[used++] = '\0';
+		opened++;
+	}
+
+	/* No URL that may be opened. */
+	if (opened == 0U) {
+		free(kept);
+		return 0;
+	}
+	kept[used] = '\0';
+	*urls = kept;
+
+	/* Succeeded: the URLs are kept. */
+	return 0;
+}
+
+/* Gives this machine's name, as a file URL may give it (empty when it cannot be told). */
+static void
+drag_host(
+	char *host,
+	size_t size)
+{
+#if !defined(_WIN32)
+	int failed;
+
+	failed = gethostname(host, size);
+	if (failed != 0)
+		host[0] = '\0';
+	host[size - 1U] = '\0';
+#else
+	/* Windows names its own files in file: URLs with no host, so only an empty one or localhost is this machine. */
+	(void)size;
+	host[0] = '\0';
+#endif
+}
+
 /*
  * Reads of the drop on the window the types the page takes: the list of URLs
  * first, and when it names files nothing more (*paths, which the caller
@@ -616,10 +817,7 @@ drag_read(
 		names[index] = drag_offered(&drag_readings[index], offered, *types);
 
 	/* This machine's name, as a file URL may give it. */
-	failed = gethostname(host, sizeof(host));
-	if (failed != 0)
-		host[0] = '\0';
-	host[sizeof(host) - 1U] = '\0';
+	drag_host(host, sizeof(host));
 
 	/* Each type there is. */
 	*paths = NULL;

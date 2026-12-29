@@ -862,6 +862,8 @@ it, canceling `mousemove` does not.
   told of a copy, whatever the page answers. Files dropped are given to the page
   as `File` objects once the engine has read them (`browser_drop.files`,
   `page/file.c`); the page never sees their paths. A picture alone is refused.
+  Files and web URLs dropped where the page takes nothing open in new tabs, ten
+  at most; a file: URL a page dragged is not opened.
   The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
