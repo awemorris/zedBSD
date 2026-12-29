@@ -2027,6 +2027,7 @@ static int values_hsl_function(const struct css_token *tokens, size_t count, uin
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_color_mix_function(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_contrast_color(const struct css_token *tokens, size_t count, struct css_color *color);
 static void values_wide_keyword(int property, const struct css_value *value, struct css_declaration *out, size_t *made);
 static int values_background(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_background_layer(struct css_parse *parse, const struct css_token *tokens, size_t count, int last, struct values_bg_layer *layer);
@@ -3807,6 +3808,7 @@ static const struct values_color_function values_color_functions[] = {
 	{ "color", VALUES_COLOR_SPACED, CSS_COLOR_SPACE_SRGB },
 	{ "light-dark", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ "color-mix", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
+	{ "contrast-color", VALUES_COLOR_OTHER, CSS_COLOR_SPACE_SRGB },
 	{ NULL, 0, 0 }
 };
 
@@ -4203,6 +4205,64 @@ values_relative_color(
 }
 
 /*
+ * Parses contrast-color(<color>): black or white, whichever is read better on
+ * the color (the one of the greater WCAG contrast ratio, white when they tie),
+ * opaque.  The color's alpha does not count, and currentcolor stands for no
+ * color here (the cascade puts the element's in its place before).
+ */
+static int
+values_contrast_color(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	struct css_color of;
+	double linear[3];
+	double component;
+	double luminance;
+	double on_white;
+	double on_black;
+	size_t first;
+	int channel;
+	int error;
+
+	/* The one color between the name and the closing parenthesis. */
+	first = values_skip_space(tokens, count, 1);
+	if (first + 1U >= count)
+		return EINVAL;
+	error = css_parse_color_value(tokens + first, count - 1U - first, &of);
+	if (error != 0)
+		return error;
+	if (of.current)
+		return EINVAL;
+
+	/* Its relative luminance, from linear sRGB. */
+	for (channel = 0; channel < 3; channel++) {
+		component = fmin(fmax(of.c[channel], 0.0), 1.0);
+		if (component <= 0.04045)
+			linear[channel] = component / 12.92;
+		else
+			linear[channel] = pow((component + 0.055) / 1.055, 2.4);
+	}
+	luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+
+	/* The one of white and black that stands out more on it. */
+	on_white = 1.05 / (luminance + 0.05);
+	on_black = (luminance + 0.05) / 0.05;
+	component = 0.0;
+	if (on_white >= on_black)
+		component = 1.0;
+	memset(color, 0, sizeof(*color));
+	color->c[0] = component;
+	color->c[1] = component;
+	color->c[2] = component;
+	color->alpha = 1.0;
+
+	/* Succeeded: the color to read on it. */
+	return 0;
+}
+
+/*
  * Parses a color into its channels: every form css_parse_color() reads, and
  * lab(), lch(), oklab(), oklch(), hwb(), color() and the relative colors of
  * them (rgb(from red r g b)), whose origin must not be currentcolor.
@@ -4245,6 +4305,8 @@ css_parse_color_value(
 		}
 		if (css_ident_equal(&tokens[0], "color-mix"))
 			return values_color_mix_function(tokens, count, color);
+		if (css_ident_equal(&tokens[0], "contrast-color"))
+			return values_contrast_color(tokens, count, color);
 	}
 
 	/* The forms packed as they are read. */
