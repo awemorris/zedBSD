@@ -513,7 +513,9 @@ static void list_filter_unpainted(const struct layout_box *box, const float scal
 static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
 static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
 static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
-static int list_program_scale(struct wb_arena *arena, struct paint_item *group, float scale_x, float scale_y);
+static int list_filter_lengths(const struct css_filter *filters, int count);
+static void list_filter_stretch(struct css_filter *filter, float scale_x, float scale_y);
+static int list_item_filters_scale(struct wb_arena *arena, struct paint_item *item, float scale_x, float scale_y);
 static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
@@ -14101,11 +14103,61 @@ list_program_grow(
 	svg_filter_program_seal(program);
 }
 
-/* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */
+/* Tells whether a filter list has a function with a length, which a scale stretches: blur() or drop-shadow(). */
 static int
-list_program_scale(
+list_filter_lengths(
+	const struct css_filter *filters,
+	int count)
+{
+	int index;
+
+	/* Only those two hold lengths. */
+	for (index = 0; index < count; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR || filters[index].kind == CSS_FILTER_DROP_SHADOW)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/*
+ * Stretches the lengths of one filter function by a scale: a drop-shadow's offsets each along its axis, and a blur
+ * radius, which is one for both axes, by their geometric mean (the same whether the scales are applied at once or one
+ * after another).
+ */
+static void
+list_filter_stretch(
+	struct css_filter *filter,
+	float scale_x,
+	float scale_y)
+{
+	float mean;
+
+	/* The other functions' amounts are ratios and angles, which a scale leaves. */
+	mean = sqrtf(fabsf(scale_x * scale_y));
+	switch (filter->kind) {
+	case CSS_FILTER_BLUR:
+		filter->amount *= mean;
+		break;
+	case CSS_FILTER_DROP_SHADOW:
+		filter->dx *= scale_x;
+		filter->dy *= scale_y;
+		filter->blur *= mean;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Scales a group's or a backdrop's filters with what they filter: the lengths of its blurs and shadows and its url()s'
+ * programs, in new copies in an arena; 0 or ENOMEM.
+ */
+static int
+list_item_filters_scale(
 	struct wb_arena *arena,
-	struct paint_item *group,
+	struct paint_item *item,
 	float scale_x,
 	float scale_y)
 {
@@ -14114,10 +14166,14 @@ list_program_scale(
 	struct css_filter *filters;
 	int index;
 
-	filters = list_filters_copy(arena, group->filters, group->filter_count);
+	/* The item's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(arena, item->filters, item->filter_count);
 	if (filters == NULL)
 		return ENOMEM;
-	for (index = 0; index < group->filter_count; index++) {
+
+	/* Each function, and the program a url() has. */
+	for (index = 0; index < item->filter_count; index++) {
+		list_filter_stretch(&filters[index], scale_x, scale_y);
 		if (filters[index].program == NULL)
 			continue;
 		scaled = svg_filter_program_scaled(filters[index].program, scale_x, scale_y);
@@ -14132,11 +14188,11 @@ list_program_scale(
 		free(scaled);
 		filters[index].program = own;
 	}
-	group->filters = filters;
-	group->filter_x = (layout_unit)((float)group->filter_x * scale_x);
-	group->filter_y = (layout_unit)((float)group->filter_y * scale_y);
+	item->filters = filters;
+	item->filter_x = (layout_unit)((float)item->filter_x * scale_x);
+	item->filter_y = (layout_unit)((float)item->filter_y * scale_y);
 
-	/* Succeeded: the programs are scaled. */
+	/* Succeeded: the filters are scaled. */
 	return 0;
 }
 
@@ -14340,6 +14396,8 @@ list_scale(
 	size_t index;
 	size_t glyph;
 	int corner;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* Only a box with a plain scale, about its origin in the document. */
@@ -14380,12 +14438,16 @@ list_scale(
 			item->shadow_y = shadow_y - item->y;
 		}
 
-		/* A group's filter program is scaled with what it filters. */
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			error = list_program_scale(&walk->list->arena, item, scale_x, scale_y);
-			if (error != 0) {
-				walk->error = error;
-				return;
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&walk->list->arena, item, scale_x, scale_y);
+				if (error != 0) {
+					walk->error = error;
+					return;
+				}
 			}
 		}
 
@@ -16647,6 +16709,8 @@ list_vt_remap(
 	size_t index;
 	float scale_x;
 	float scale_y;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* The scale on each axis (a map goes through it as list_scale has it). */
@@ -16677,10 +16741,16 @@ list_vt_remap(
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
 		}
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count) && scale_x > 0.0f && scale_y > 0.0f) {
-			error = list_program_scale(&list->arena, item, scale_x, scale_y);
-			if (error != 0)
-				return error;
+
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&list->arena, item, scale_x, scale_y);
+				if (error != 0)
+					return error;
+			}
 		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
