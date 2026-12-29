@@ -44,6 +44,13 @@ struct vm_private_page;
  */
 #define VM_RECLAIM_SCAN_MAX		4096U
 
+/*
+ * How many queued pages one reclaim examines when no page can be written
+ * out: only a clean page can be given back then, and each walk rotates what
+ * it passes over, so the next one starts further on.
+ */
+#define VM_RECLAIM_SCAN_NOSWAP		128U
+
 /* How long one wait for free memory lasts, in milliseconds. */
 #define VM_FREE_WAIT_MS		10U
 
@@ -270,6 +277,7 @@ void vm_reclaim_queue_insert(struct vm_private_page *backing);
 void vm_reclaim_queue_remove(struct vm_private_page *backing);
 void vm_reclaim_swapped_insert(struct vm_private_page *backing);
 unsigned vm_reclaim_object_fault_reserve(void);
+void vm_reclaim_copy_scan_stats(struct vm_shortage_stats *output);
 
 /*
  * Defined in pageout.c, part of the free-page estimate and the page-out

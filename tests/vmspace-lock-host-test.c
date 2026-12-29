@@ -39,6 +39,8 @@
 #include <kern/resource-limit.h>
 #include <kern/vm-commit.h>
 
+void vm_reclaim_copy_scan_stats(struct vm_shortage_stats *output);
+
 char *strstr(const char *, const char *);
 void __asan_poison_memory_region(const volatile void *, size_t);
 void __asan_unpoison_memory_region(const volatile void *, size_t);
@@ -67,6 +69,7 @@ enum short_path {
 /* The depths of the VM lock and of the reclaim lock. */
 static int vm_depth;
 static int reclaim_depth;
+static unsigned reclaim_locks;
 
 /* The commit books, in pages: committed, locked, and the anonymous ones locked. */
 static uint64_t committed;
@@ -226,6 +229,7 @@ mutex_lock(
 	CHECK(metadata_depth > 0);
 	CHECK(reclaim_depth == 0);
 	reclaim_depth++;
+	reclaim_locks++;
 }
 
 void
@@ -2721,6 +2725,138 @@ run_short_frame_metadata_owned(
 }
 
 /*
+ * With no swap the page-out worker goes on to a file's object page and takes
+ * no anonymous page back; it goes on too when a write to swap fails.
+ */
+static void
+run_no_swap_file_page(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	swap_absent = 1;
+	object_reclaims = 0;
+	CHECK(vm_reclaim_one() == ENOMEM);
+	CHECK(object_reclaims == 1);
+	CHECK(swap_writes == 0);
+	CHECK(pte_find(vm->space, AT(0)) != NULL);
+	CHECK(pte_find(vm->space, AT(1)) != NULL);
+
+	swap_absent = 0;
+	swap_write_error = EIO;
+	CHECK(vm_reclaim_one() == ENOMEM);
+	CHECK(object_reclaims == 2);
+	swap_write_error = 0;
+}
+
+/* How many anonymous pages stand before the one that can be given back. */
+#define SCAN_ANONYMOUS	1000U
+
+/*
+ * With no swap one walk looks at a few pages and the next goes on from
+ * there, until the clean page is reached; with no clean page there is no
+ * walk.  With a swap the oldest page is taken, as before.
+ */
+static void
+run_no_swap_scan_bound(
+	void)
+{
+	struct vm_shortage_stats before;
+	struct vm_shortage_stats after;
+	struct vm_region *region;
+	struct vmspace *vm;
+	unsigned locks;
+	unsigned tries;
+	int result;
+
+	file_uncached = 1;
+	vm = setup(SCAN_ANONYMOUS);
+	fault_pages(vm, 0, SCAN_ANONYMOUS);
+	result = vmspace_map_file(vm, AT(SCAN_ANONYMOUS), PAGE_SIZE,
+	    HAL_SPACE_READ, &fake_file, 0, AT(SCAN_ANONYMOUS), PAGE_SIZE,
+	    &region);
+	CHECK(result == 0);
+	CHECK(vmspace_fault(vm, AT(SCAN_ANONYMOUS), HAL_SPACE_READ) == 0);
+
+	/* With a swap the oldest page goes to it. */
+	CHECK(vm_reclaim_private_one(NULL) == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_SWAPPED) != 0);
+	CHECK(swap_writes == 1);
+
+	/* Without one a walk is short, and the clean page is reached. */
+	swap_absent = 1;
+	result = EAGAIN;
+	for (tries = 0; tries < 16 && result != 0; tries++) {
+		vm_reclaim_copy_scan_stats(&before);
+		result = vm_reclaim_private_one(NULL);
+		vm_reclaim_copy_scan_stats(&after);
+		CHECK(after.scans == before.scans + 1);
+		CHECK(after.scanned - before.scanned <= 128U);
+		CHECK(after.scan_us > before.scan_us);
+	}
+
+	CHECK(result == 0);
+	CHECK(tries >= 8);
+	CHECK(pte_find(vm->space, AT(SCAN_ANONYMOUS)) == NULL);
+	CHECK(pte_find(vm->space, AT(1)) != NULL);
+	CHECK(pte_find(vm->space, AT(SCAN_ANONYMOUS - 1U)) != NULL);
+	CHECK(swap_writes == 1);
+
+	/* With nothing clean left nothing is walked and no lock is taken. */
+	locks = reclaim_locks;
+	vm_reclaim_copy_scan_stats(&before);
+	CHECK(vm_reclaim_private_one(NULL) == EAGAIN);
+	vm_reclaim_copy_scan_stats(&after);
+	CHECK(reclaim_locks == locks);
+	CHECK(after.scans == before.scans);
+	swap_absent = 0;
+	file_uncached = 0;
+}
+
+/* How many pinned pages a short walk is filled with. */
+#define SCAN_PINNED	128U
+
+/*
+ * With no swap, pinned clean pages at the old end are passed over and the
+ * clean page beyond them is reached.
+ */
+static void
+run_no_swap_pinned_clean(
+	void)
+{
+	struct vm_region *region;
+	struct vmspace *vm;
+	unsigned index;
+	unsigned tries;
+	int result;
+
+	file_uncached = 1;
+	vm = space_new();
+	result = vmspace_map_file(vm, AT(0), (SCAN_PINNED + 1U) * PAGE_SIZE,
+	    HAL_SPACE_READ, &fake_file, 0, AT(0),
+	    (SCAN_PINNED + 1U) * PAGE_SIZE, &region);
+	CHECK(result == 0);
+	for (index = 0; index <= SCAN_PINNED; index++)
+		CHECK(vmspace_fault(vm, AT(index), HAL_SPACE_READ) == 0);
+	for (index = 0; index < SCAN_PINNED; index++)
+		backing_at(vm, index)->pin_count = 1;
+
+	swap_absent = 1;
+	result = EAGAIN;
+	for (tries = 0; tries < 4 && result != 0; tries++)
+		result = vm_reclaim_private_one(NULL);
+	CHECK(result == 0);
+	CHECK(pte_find(vm->space, AT(SCAN_PINNED)) == NULL);
+
+	for (index = 0; index < SCAN_PINNED; index++)
+		backing_at(vm, index)->pin_count = 0;
+	swap_absent = 0;
+	file_uncached = 0;
+}
+
+/*
  * A thread marked as ending takes a page under the floor of the frames, down
  * to the floor of the kernel, and no other thread does.
  */
@@ -2810,6 +2946,9 @@ static const struct test_case lock_cases[] = {
 	{ "short_ending_floor", run_short_ending_floor },
 	{ "short_frame_no_sleep", run_short_frame_no_sleep },
 	{ "short_frame_metadata_owned", run_short_frame_metadata_owned },
+	{ "no_swap_file_page", run_no_swap_file_page },
+	{ "no_swap_scan_bound", run_no_swap_scan_bound },
+	{ "no_swap_pinned_clean", run_no_swap_pinned_clean },
 };
 
 /*

@@ -70,6 +70,15 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 /* How many pages an object-page fault reclaims for its frame before it reports the shortage. */
 #define VM_OBJECT_FAULT_ALLOC_RECLAIMS	16U
 
+/* How many busy files one reclaim of an object page passes over before it gives up. */
+#define VM_OBJECT_RECLAIM_BUSY_MAX	16U
+
+/*
+ * Internal sync flag, above the msync() flags: no wait for the inode's I/O
+ * lock or a transaction (EBUSY instead).
+ */
+#define VM_OBJECT_SYNC_TRY		0x20000000
+
 /*
  * The registry of shared objects, in most-recently-published order.
  *

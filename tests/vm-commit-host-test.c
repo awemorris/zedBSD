@@ -112,6 +112,15 @@ static bool stub_in_interrupt;
 static unsigned stub_irq_records;
 static unsigned stub_irq_switches;
 static unsigned log_stall_lines;
+static unsigned log_swap_none;
+static unsigned log_swap_full;
+static unsigned log_swap_slots;
+static unsigned log_cost_lines;
+static const char *log_waiter_name;
+static long log_waiter_pid;
+
+/* What the swap and the reclaim report to a stall. */
+static int stub_can_store;
 static unsigned log_audit_lines;
 static struct swap_backend *stub_backend = (struct swap_backend *)0x1000;
 
@@ -265,6 +274,20 @@ thread_current(void)
 }
 
 int
+swap_can_store(void)
+{
+	return stub_can_store;
+}
+
+void
+vm_reclaim_get_shortage_stats(
+	struct vm_shortage_stats *output)
+{
+	kern_memset(output, 0, sizeof(*output));
+	output->waits = 7;
+}
+
+int
 cred_is_superuser(
 	const struct ucred *cred)
 {
@@ -301,9 +324,26 @@ kern_logf(
 	const char *format,
 	...)
 {
-	/* Counts the first line of each report. */
-	if (contains(format, "VM STALL: a thread has waited"))
+	__builtin_va_list arguments;
+
+	/* Counts the first line of each report, and keeps who it names. */
+	if (contains(format, "VM STALL: a thread has waited")) {
 		log_stall_lines++;
+		__builtin_va_start(arguments, format);
+		(void)__builtin_va_arg(arguments, unsigned long long);
+		(void)__builtin_va_arg(arguments, const char *);
+		log_waiter_name = __builtin_va_arg(arguments, const char *);
+		log_waiter_pid = __builtin_va_arg(arguments, long);
+		__builtin_va_end(arguments);
+	}
+	if (contains(format, "swap: none"))
+		log_swap_none++;
+	if (contains(format, "swap: full"))
+		log_swap_full++;
+	if (contains(format, "swap: %u of %u slots free"))
+		log_swap_slots++;
+	if (contains(format, "waits=%llu"))
+		log_cost_lines++;
 	if (contains(format, "VM AUDIT:"))
 		log_audit_lines++;
 }
@@ -360,6 +400,13 @@ reset(
 	stub_swap_total = 0;
 	stub_ticks = 1000000;
 	log_stall_lines = 0;
+	log_swap_none = 0;
+	log_swap_full = 0;
+	log_swap_slots = 0;
+	log_cost_lines = 0;
+	log_waiter_name = NULL;
+	log_waiter_pid = 0;
+	stub_can_store = 0;
 	log_audit_lines = 0;
 	stub_irq_depth = 0;
 	stub_in_interrupt = false;
@@ -1056,6 +1103,13 @@ test_stall(void)
 	CHECK(stats.stalls == 1);
 	CHECK(log_stall_lines == 1);
 
+	/* A kernel thread is named so, and there is no swap to report. */
+	CHECK(contains(log_waiter_name, "kernel"));
+	CHECK(log_waiter_pid == 0);
+	CHECK(log_swap_none == 1);
+	CHECK(log_swap_full == 0 && log_swap_slots == 0);
+	CHECK(log_cost_lines == 1);
+
 	/* Later ones are counted, and logged once a minute. */
 	stub_ticks += 59999;
 	vm_commit_stall_note(VM_STALL_OBJECT_FRAME, 20000);
@@ -1071,6 +1125,28 @@ test_stall(void)
 	vm_commit_stall_note(VM_STALL_BUF_LINE, 70000);
 	vm_commit_stall_note(VM_STALL_IO_TOKEN, 70000);
 	CHECK(log_stall_lines == 2);
+
+	/* A process that waited is named, and a swap with no room is full. */
+	kern_memset(&test_process, 0, sizeof(test_process));
+	kern_memcpy(test_process.command, "editor", sizeof("editor"));
+	test_process.pid = 42;
+	test_thread.proc = &test_process;
+	stub_have_swap = 1;
+	stub_swap_total = 1000;
+	stub_ticks += 60000;
+	vm_commit_stall_note(VM_STALL_ANON_FRAME, 70000);
+	CHECK(contains(log_waiter_name, "editor"));
+	CHECK(log_waiter_pid == 42);
+	CHECK(log_swap_full == 1);
+	CHECK(log_swap_slots == 0);
+
+	/* With room in the swap, its free slots are told. */
+	stub_can_store = 1;
+	stub_ticks += 60000;
+	vm_commit_stall_note(VM_STALL_ANON_FRAME, 70000);
+	CHECK(log_swap_slots == 1);
+	CHECK(log_swap_full == 1);
+	CHECK(log_cost_lines == 4);
 	check_quiet();
 }
 

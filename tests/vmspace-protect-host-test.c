@@ -1021,6 +1021,28 @@ signal_fatal_pending(
 
 /* Swap takes every page unless a case told it to fail. */
 
+/* A page can be written out when there is a swap. */
+int
+swap_can_store(
+	void)
+{
+	return !swap_absent;
+}
+
+/* A counter that goes on a few microseconds at each reading. */
+bool
+kern_rtc_read_counter(
+	uint64_t *counter,
+	uint64_t *frequency_hz)
+{
+	static uint64_t microseconds;
+
+	microseconds += 5U;
+	*counter = microseconds;
+	*frequency_hz = 1000000U;
+	return true;
+}
+
 struct swap_backend *
 swap_system_backend(
 	void)
@@ -2426,7 +2448,7 @@ run_tail_no_swap(
 	user_store(vm, BASE + 8, 0x77);
 	for (round = 0; round < 4; round++) {
 		error = vm_reclaim_private_one(NULL);
-		CHECK(error == ENOSPC);
+		CHECK(error == EAGAIN);
 	}
 
 	value = user_load(vm, BASE + 8);

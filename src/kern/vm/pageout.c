@@ -280,11 +280,8 @@ vm_reclaim_get_shortage_stats(
 	output->waits = __atomic_load_n(&shortage_waits, __ATOMIC_RELAXED);
 	output->timeouts = __atomic_load_n(&shortage_timeouts, __ATOMIC_RELAXED);
 
-	/* The walks over the private pages are not counted. */
-	output->scans = 0;
-	output->scanned = 0;
-	output->scan_us = 0;
-	output->scan_us_max = 0;
+	/* Adds the walks reclaim made over the private pages. */
+	vm_reclaim_copy_scan_stats(output);
 }
 
 /*
@@ -496,7 +493,7 @@ pageout_pass(
 		free_pages = vm_free_pages_exact();
 		if (free_pages >= target)
 			return 0;
-		error = vm_reclaim_one(NULL);
+		error = vm_reclaim_one();
 		if (error != 0)
 			return 1;
 		taken++;

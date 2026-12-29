@@ -229,11 +229,21 @@ thread_start(
 /* The worker is never run, so it reclaims and pauses nowhere. */
 int
 vm_reclaim_one(
-	struct vm_page *avoid)
+	void)
 {
-	(void)avoid;
 	CHECK(0);
 	return 0;
+}
+
+/* The walks reclaim is taken to have made. */
+void
+vm_reclaim_copy_scan_stats(
+	struct vm_shortage_stats *output)
+{
+	output->scans = 3;
+	output->scanned = 300;
+	output->scan_us = 30;
+	output->scan_us_max = 20;
 }
 
 void
@@ -358,6 +368,11 @@ run_gives_up(void)
 	CHECK(result == ENOMEM);
 	CHECK(clock_now - 1000 >= VM_STALL_REPORT_MS);
 	CHECK(sleeps == VM_STALL_REPORT_MS / VM_FREE_WAIT_MS);
+
+	/* The counts of the walks come with those of the waits. */
+	vm_reclaim_get_shortage_stats(&after);
+	CHECK(after.scans == 3 && after.scanned == 300);
+	CHECK(after.scan_us == 30 && after.scan_us_max == 20);
 	CHECK(stall_notes == 1);
 	CHECK(stall_site == VM_STALL_ANON_FRAME);
 	CHECK(stall_ms >= VM_STALL_REPORT_MS);

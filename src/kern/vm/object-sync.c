@@ -67,7 +67,6 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * at the record: the mount's next sync still reports the failure.
  */
 #define VM_OBJECT_SYNC_NO_BARRIER	0x10000000
-#define VM_OBJECT_SYNC_TRY		0x20000000
 #define VM_OBJECT_SYNC_RECORDED		0x40000000
 
 /* How many pages a pass passes over under one hold of the object lock. */
