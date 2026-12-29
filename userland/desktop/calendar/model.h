@@ -13,8 +13,10 @@
  *
  * A thread of the model reads the files and expands them, so that the window
  * does not wait for them; a change made here (a store call) is shown at once,
- * the next picture taken being made from the store.  Every function but the
- * thread's own work is called from the window thread.
+ * the next picture taken being made from the store.  The events of accounts,
+ * read by whoever gives them, are expanded apart into a part that the days
+ * are listed with beside the store's.  Every function but the thread's own
+ * work and the making of a part is called from the window thread.
  */
 
 #ifndef CALENDAR_MODEL_H
@@ -38,6 +40,11 @@
 #define CAL_TURN_REPEATS	0x1U
 #define CAL_TURN_PARTLY		0x2U
 
+/* Marks of an account's turn: a change of it waits, one could not be made, an invitation not answered. */
+#define CAL_TURN_WAITING	0x4U
+#define CAL_TURN_REFUSED	0x8U
+#define CAL_TURN_ASKED		0x10U
+
 /* A calendar as the sidebar shows it: its key ("local/Work"), name, heading, color and state. */
 struct cal_calendar {
 	char key[96];
@@ -55,7 +62,9 @@ struct cal_calendar {
  * again), the item of it in the store (of this picture), the turn's name,
  * the first and last days it lies on as shown, whether all day, the minute
  * it starts on the first day and ends on the last (1440 for the midnight
- * after), and the moment it starts.
+ * after), and the moment it starts.  Of an account's turn (calendar
+ * CAL_LISTS or more), item is the index of its event among those given to
+ * cal_part_make, and event is -1.
  */
 struct cal_turn {
 	const char *title;
@@ -75,6 +84,41 @@ struct cal_turn {
 
 /* Everything shown. */
 struct cal_picture;
+
+/* The days a picture is made for: from, up to but without to, and today. */
+struct cal_days {
+	struct cal_date from;
+	struct cal_date to;
+	struct cal_date today;
+};
+
+/* An event of an account: its series or event, its calendar (an index into the ones given with it), and WAITING and REFUSED. */
+struct cal_joined {
+	const struct ce_group *group;
+	unsigned calendar;
+	unsigned marks;
+};
+
+/* The accounts' events over some days; never changed once made but for what cal_model_show and cal_model_color set. */
+struct cal_part;
+
+/*
+ * Makes a part (any thread; NULL without memory).  Everything is copied, so
+ * the calendars, the events and their groups may go away after it.  Of the
+ * calendars, those past CAL_CALENDARS less the local ones are left out with
+ * their events.
+ */
+struct cal_part *cal_part_make(const struct cal_days *days, const struct cal_calendar *calendars, size_t calendar_count, const struct cal_joined *events, size_t event_count);
+void cal_part_free(struct cal_part *part);
+
+/* Shows a part with the store's events from now on, in place of the one before (freed); the model's.  NULL: none. */
+void cal_model_join(struct cal_part *part);
+
+/* The days pictures are wanted for now. */
+void cal_model_days(struct cal_days *days);
+
+/* Gives a calendar of the part another color. */
+void cal_model_color(const char *key, kl_color color);
 
 /*
  * Starts the model's thread on the store's root (the store is open) and asks
