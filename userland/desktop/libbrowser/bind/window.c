@@ -112,7 +112,7 @@ static const struct bind_attribute window_attributes[] = {
  */
 static const char *const window_replaceable_names[] = {
 	"parent", "frames", "length", "origin", "navigation", "innerWidth", "innerHeight", "scrollX", "scrollY", "pageXOffset",
-	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio"
+	"pageYOffset", "visualViewport", "outerWidth", "outerHeight", "devicePixelRatio", "scheduler"
 };
 
 /*
@@ -4317,6 +4317,11 @@ window_define_globals(
 
 	/* trustedTypes. */
 	error = bind_trusted_install(window);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* scheduler. */
+	error = bind_scheduler_install(window);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 

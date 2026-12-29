@@ -83,6 +83,7 @@ static void timer_drop(struct bind_window *window, uint32_t id, int own, int ani
 static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_task_first(const struct bind_window *window, const struct bind_task *task, int found, size_t index, uint64_t limit, int ran_other);
+static int timer_find_frame(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct vm_cover cover, struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
@@ -1604,6 +1605,25 @@ timer_run_due(
 	limit = window->next_sequence;
 	started = wb_stats_now_us();
 	ran_other = 0;
+
+	/*
+	 * A task ahead of every timer would keep a due rendering update waiting for as long as such tasks are queued, so
+	 * that update goes first in the round: a page's frames are drawn between its tasks.
+	 */
+	found = 0;
+	task = bind_scheduler_first(window);
+	if (task != NULL && task->rank > BIND_TASK_RANK_VISIBLE)
+		found = timer_find_frame(window, limit, &index);
+	if (found) {
+		timer = *(const struct bind_timer *)wb_vector_at(&window->timers, index);
+		timer_remove(window, index);
+		ran_other = 1;
+		status = timer_run_frame(cover, window, limit, &timer);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* The round: the first of the timers and of the scheduled tasks, one unit of work at a time. */
 	for (;;) {
 		/* A worker that closed itself runs no more tasks. */
 		if (window->scope_closed)
@@ -1723,6 +1743,53 @@ timer_task_first(
 		return 0;
 
 	/* Succeeded: nothing else waits, so the background task's turn has come. */
+	return 1;
+}
+
+/*
+ * Finds the oldest due animation frame of the round that waits for no present: the start of a rendering update.
+ */
+static int
+timer_find_frame(
+	const struct bind_window *window,
+	uint64_t limit,
+	size_t *index)
+{
+	const struct bind_timer *timer;
+	const struct bind_timer *best;
+	double effective;
+	size_t walk;
+	int waits;
+	int before;
+
+	/* Each animation frame that could run now. */
+	best = NULL;
+	for (walk = 0; walk < window->timers.count; walk++) {
+		timer = wb_vector_at(&window->timers, walk);
+		if (!timer->animation || timer->sequence >= limit)
+			continue;
+		effective = timer_effective_due(window, timer);
+		if (effective > window->now)
+			continue;
+		waits = timer_waits_frame(window, timer);
+		if (waits)
+			continue;
+
+		/* The one that runs first of those found so far. */
+		if (best != NULL) {
+			before = timer_before(timer, best);
+			if (!before)
+				continue;
+		}
+		best = timer;
+		*index = walk;
+	}
+
+	/* None is due. */
+	if (best == NULL)
+		return 0;
+
+	/* Succeeded: an update is due. */
 	return 1;
 }
 
