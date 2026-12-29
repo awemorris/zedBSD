@@ -709,6 +709,7 @@ amdrdna_gfx10_compile(
 	struct drv_gpu_shader_ir *ir;
 	struct drv_gpu_shader_ir optimized;
 	struct drv_gpu_shader_optimize_options optimize_options;
+	struct drv_gpu_shader_shared_memory shared;
 	struct drv_gpu_compile_diagnostic parse_diagnostic;
 	uint32_t features;
 	uint32_t reads_view;
@@ -750,6 +751,16 @@ amdrdna_gfx10_compile(
 	/* gl_ViewIndex is the view the program is compiled for. */
 	reads_view = ir->uses_view_index;
 	drv_gpu_shader_ir_bind_view(ir, options != NULL ? options->view : 0U);
+
+	/* Prepares a compute program's shared memory so unwritten words read as zero. */
+	shared.unit = AMDRDNA_GFX10_SHARED_BLOCK;
+	shared.power_of_two = 0U;
+	shared.contain = 0U;
+	error = drv_gpu_shader_ir_clear_shared(ir, &shared);
+	if (error != 0) {
+		drv_gpu_shader_ir_free(ir);
+		return error;
+	}
 
 	/* Optimizes a private copy: every block runs (nothing is skipped), and the known bits fold. */
 	kern_memset(&optimize_options, 0, sizeof(optimize_options));

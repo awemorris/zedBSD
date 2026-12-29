@@ -87,7 +87,6 @@
 #define GFX10_INPUTS_GROUP_ID_XYZ	(7U << 7)
 #define GFX10_INPUTS_LOCAL_ID_SHIFT	11U
 #define GFX10_INPUTS_SHARED_SHIFT	15U
-#define GFX10_INPUTS_SHARED_BLOCK	512U
 
 /*
  * The geometry stage's LDS size (bits 26:19 of its second resource word,
@@ -268,7 +267,7 @@ amdrdna_gfx10_program_registers(
 
 	/* A compute program: the workgroup id, the local ids x, y, z, and the shared memory. */
 	if (program->stage == DRV_GPU_STAGE_COMPUTE) {
-		shared_blocks = (program->shared_bytes + GFX10_INPUTS_SHARED_BLOCK - 1U) / GFX10_INPUTS_SHARED_BLOCK;
+		shared_blocks = (program->shared_bytes + AMDRDNA_GFX10_SHARED_BLOCK - 1U) / AMDRDNA_GFX10_SHARED_BLOCK;
 		registers->inputs |= GFX10_INPUTS_GROUP_ID_XYZ;
 		registers->inputs |= 2U << GFX10_INPUTS_LOCAL_ID_SHIFT;
 		registers->inputs |= shared_blocks << GFX10_INPUTS_SHARED_SHIFT;
@@ -286,7 +285,7 @@ amdrdna_gfx10_program_registers(
 	if (program->stage == DRV_GPU_STAGE_VERTEX && program->primitive_shader != 0U) {
 		registers->primitive_shader = 1U;
 		registers->primitive_culling = program->primitive_culling;
-		shared_blocks = (program->shared_bytes + GFX10_INPUTS_SHARED_BLOCK - 1U) / GFX10_INPUTS_SHARED_BLOCK;
+		shared_blocks = (program->shared_bytes + AMDRDNA_GFX10_SHARED_BLOCK - 1U) / AMDRDNA_GFX10_SHARED_BLOCK;
 		registers->inputs |= shared_blocks << GFX10_INPUTS_PRIMITIVE_SHARED_SHIFT;
 		registers->inputs |= 3U << GFX10_INPUTS_VERTEX_VGPRS_SHIFT;
 		if (program->primitive_culling != 0U)
