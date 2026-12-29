@@ -1425,6 +1425,16 @@ unsigned ir_copy_loop_tests(struct ir_func *func);
 int ir_lower_run(struct ir_module *module);
 
 /*
+ * Pads over-aligned frame slots and inserts address rounding after their
+ * IR_SLOTADDR instructions for targets other than x86_64.
+ *
+ * Runs after ir_opt_run and ir_lower_run and before cg_compile; the module
+ * verifies before and after.  Leaves x86_64 unchanged, as its instruction
+ * selector rounds over-aligned slot addresses directly.
+ */
+void ir_align_slots(struct ir_module *module);
+
+/*
  * Rewrites every 128-bit integer of the module into 64-bit halves.
  *
  * Each IR_I128 register becomes two IR_I64 registers (the low half keeps

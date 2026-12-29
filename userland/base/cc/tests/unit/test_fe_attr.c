@@ -663,6 +663,11 @@ test_attr_unknown(void)
 	check_warning("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
 	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
+	check_ok("void f(void) { [[gnu::aligned(64)]] char a[64]; [[gnu::aligned(4096)]] int b; (void)a; (void)b; }\n");
+	check_text("void f(void) { [[gnu::aligned(8192)]] int a; (void)a; }\n", 1, 0, "requested alignment is not supported for the automatic object 'a'");
+	check_text("void f(void) { [[gnu::aligned(65536)]] int a; (void)a; }\n", 1, 0, "requested alignment is not supported for the automatic object 'a'");
+	check_text("void f(int n) { [[gnu::aligned(64)]] int a[n]; (void)a; }\n", 1, 0, "requested alignment is not supported for the variable length array 'a'");
+	check_text("void f([[gnu::aligned(64)]] int p) { (void)p; }\n", 1, 0, "requested alignment is not supported for the parameter 'p'");
 
 	/* The diagnostics of a gnu:: name give it with its prefix. */
 	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'gnu::unknown_thing' ignored");

@@ -752,6 +752,17 @@ compile_to_assembly(
 	if (status != 0)
 		zc_internal_error(__FILE__, __LINE__, "the lowering made IR that does not verify");
 
+	/* Pads and rounds over-aligned local slots for targets whose frames align slots to 16 bytes or less. */
+	errors_before = diag->error_count;
+	ir_align_slots(&module);
+	if (diag->error_count != errors_before) {
+		ir_module_free(&module);
+		return -1;
+	}
+	status = ir_verify(&module, diag);
+	if (status != 0)
+		zc_internal_error(__FILE__, __LINE__, "the slot alignment made IR that does not verify");
+
 	/* Writes the assembly text of the target. */
 	status = cg_compile(&module, options->optimize, assembly, diag);
 	if (status != 0) {
