@@ -16,6 +16,7 @@
  */
 
 #include "userland/base/common/command.h"
+#include "userland/base/common/fdt-read.h"
 #include "userland/base/common/lstable.h"
 
 #include <errno.h>
@@ -119,6 +120,9 @@ static void lsmem_usage(FILE *out, const struct lstable *table);
 static int lsmem_parse_summary(const char *when, enum lsmem_summary_mode *summary);
 static enum lsmem_options_result lsmem_parse_options(int argc, char **argv, struct lstable *table, struct lsmem_config *config);
 static int lsmem_read_total(uint64_t *total);
+static int lsmem_is_memory_node(const struct fdt_read *fdt, uint32_t node);
+static int lsmem_node_enabled(const struct fdt_read *fdt, uint32_t node);
+static void lsmem_sort_ranges(struct lsmem_range *ranges, size_t count);
 static int lsmem_read_ranges(struct lsmem_range **ranges, size_t *count);
 static int lsmem_add_row(struct lstable *table, const char *range, uint64_t size);
 static int lsmem_fill_table(struct lstable *table, const struct lsmem_range *ranges, size_t count, uint64_t total, uint64_t *online);
@@ -468,24 +472,222 @@ lsmem_read_total(
 }
 
 /*
- * Finds the ranges of physical memory the system runs on.
+ * Reports 1 if a root child node describes physical memory.
+ */
+static int
+lsmem_is_memory_node(
+	const struct fdt_read *fdt,
+	uint32_t node)
+{
+	const uint8_t *value;
+	const char *name;
+	uint32_t length;
+	int error;
+
+	/* Accepts explicit device_type = "memory". */
+	error = fdt_read_property(fdt, node, "device_type", &value, &length);
+	if (error == 0 && length == 7U && memcmp(value, "memory", 7U) == 0)
+		return 1;
+
+	/* Falls back to node name "memory" or "memory@...". */
+	error = fdt_read_node_name(fdt, node, &name);
+	if (error != 0)
+		return 0;
+	if (strcmp(name, "memory") == 0 || strncmp(name, "memory@", 7U) == 0)
+		return 1;
+
+	/* Not a memory node. */
+	return 0;
+}
+
+/*
+ * Reports 1 if a device tree node is enabled (status absent, "okay", or "ok").
+ */
+static int
+lsmem_node_enabled(
+	const struct fdt_read *fdt,
+	uint32_t node)
+{
+	const uint8_t *value;
+	uint32_t length;
+	int error;
+
+	/* A node without a status property is enabled. */
+	error = fdt_read_property(fdt, node, "status", &value, &length);
+	if (error == ENOENT)
+		return 1;
+	if (error != 0)
+		return 0;
+	if (length == 5U && memcmp(value, "okay", 5U) == 0)
+		return 1;
+	if (length == 3U && memcmp(value, "ok", 3U) == 0)
+		return 1;
+
+	/* Disabled or unrecognized status. */
+	return 0;
+}
+
+/*
+ * Sorts memory ranges in ascending order of start address.
+ */
+static void
+lsmem_sort_ranges(
+	struct lsmem_range *ranges,
+	size_t count)
+{
+	struct lsmem_range key;
+	size_t i;
+	size_t j;
+
+	/* Insertion sort keeps small memory-bank arrays ordered. */
+	for (i = 1U; i < count; i++) {
+		key = ranges[i];
+		j = i;
+		while (j > 0U && ranges[j - 1U].start > key.start) {
+			ranges[j] = ranges[j - 1U];
+			j--;
+		}
+		ranges[j] = key;
+	}
+}
+
+/*
+ * Finds the ranges of physical memory the system runs on from hw.fdt.
  *
- * The kernel does not give an ordinary user the ranges yet, so no range is
- * known; a source of ranges is added here and fills a malloc'ed array that
- * the caller frees.
- *
- * Returns 0, with the array (or NULL) and the number of ranges in it.
+ * Returns 0 with count == 0 when the platform provides no device tree or
+ * no usable /memory ranges, so the caller falls back to the total row.
  */
 static int
 lsmem_read_ranges(
 	struct lsmem_range **ranges,
 	size_t *count)
 {
-	/* No source of ranges exists, so none is known. */
+	static const int name[2] = { CTL_HW, HW_FDT };
+	struct fdt_read fdt;
+	struct lsmem_range *array;
+	struct lsmem_range *grown;
+	void *blob;
+	const uint8_t *reg;
+	size_t blob_length;
+	size_t used;
+	size_t capacity;
+	size_t next_capacity;
+	uint32_t root;
+	uint32_t child;
+	uint32_t address_cells;
+	uint32_t size_cells;
+	uint32_t reg_length;
+	uint32_t entry_bytes;
+	uint32_t offset;
+	uint64_t base;
+	uint64_t span;
+	int status;
+	int error;
+
+	/* Starts empty for every fallback path. */
 	*ranges = NULL;
 	*count = 0U;
 
-	/* Succeeded: an empty list is a valid answer. */
+	/* Reads the size of hw.fdt; absence (ENOENT) uses the single total row. */
+	blob_length = 0U;
+	status = sysctl(name, 2U, NULL, &blob_length, NULL, 0U);
+	if (status != 0 || blob_length == 0U)
+		return 0;
+
+	/* Allocates and reads the sanitized device tree blob. */
+	blob = malloc(blob_length);
+	if (blob == NULL)
+		return ENOMEM;
+
+	status = sysctl(name, 2U, blob, &blob_length, NULL, 0U);
+	if (status != 0 || blob_length == 0U) {
+		free(blob);
+		return 0;
+	}
+
+	/* Opens the blob and reads the root node's cell widths. */
+	error = fdt_read_open(&fdt, blob, blob_length);
+	if (error != 0) {
+		free(blob);
+		return 0;
+	}
+
+	error = fdt_read_node_by_path(&fdt, "/", &root);
+	if (error != 0) {
+		free(blob);
+		return 0;
+	}
+
+	address_cells = 2U;
+	size_cells = 1U;
+	error = fdt_read_cells(&fdt, root, &address_cells, &size_cells);
+	if (error != 0 ||
+	    address_cells == 0U || address_cells > 2U ||
+	    size_cells == 0U || size_cells > 2U) {
+		free(blob);
+		return 0;
+	}
+	entry_bytes = (address_cells + size_cells) * 4U;
+
+	/* Walks every direct child of the root looking for enabled /memory nodes. */
+	array = NULL;
+	used = 0U;
+	capacity = 0U;
+	child = FDT_READ_NO_NODE;
+	for (;;) {
+		error = fdt_read_child(&fdt, root, child, &child);
+		if (error != 0)
+			break;
+
+		if (lsmem_is_memory_node(&fdt, child) == 0)
+			continue;
+		if (lsmem_node_enabled(&fdt, child) == 0)
+			continue;
+
+		error = fdt_read_property(&fdt, child, "reg", &reg, &reg_length);
+		if (error != 0 || reg_length < entry_bytes)
+			continue;
+
+		for (offset = 0U; offset + entry_bytes <= reg_length; offset += entry_bytes) {
+			if (fdt_read_cells_value(reg + offset, address_cells, &base) != 0)
+				continue;
+			if (fdt_read_cells_value(reg + offset + address_cells * 4U, size_cells, &span) != 0)
+				continue;
+			if (span == 0U)
+				continue;
+
+			if (used == capacity) {
+				next_capacity = (capacity == 0U) ? 4U : capacity * 2U;
+				grown = realloc(array, next_capacity * sizeof(*array));
+				if (grown == NULL) {
+					free(array);
+					free(blob);
+					return ENOMEM;
+				}
+				array = grown;
+				capacity = next_capacity;
+			}
+
+			array[used].start = base;
+			if (base > UINT64_MAX - (span - 1U))
+				array[used].end = UINT64_MAX;
+			else
+				array[used].end = base + span - 1U;
+			used++;
+		}
+	}
+
+	free(blob);
+	if (used == 0U) {
+		free(array);
+		return 0;
+	}
+
+	lsmem_sort_ranges(array, used);
+	*ranges = array;
+	*count = used;
+
+	/* Succeeded: physical memory ranges collected. */
 	return 0;
 }
 
