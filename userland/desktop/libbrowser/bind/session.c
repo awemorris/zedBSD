@@ -635,7 +635,7 @@ session_value_of(
 	return vm_pin_return(realm->heap, mark, status);
 }
 
-/* The bytes a tape holds: its items and the units of their strings. */
+/* The bytes a tape holds: its items, the units of their strings, their blocks and their pictures. */
 static size_t
 session_tape_bytes(
 	const struct bind_tape *tape)
@@ -644,11 +644,15 @@ session_tape_bytes(
 	size_t bytes;
 	size_t index;
 
-	/* Adds up each item and what its string holds. */
+	/* Adds up each item and what it holds. */
 	bytes = 0;
 	for (index = 0; index < tape->items.count; index++) {
 		item = wb_vector_at(&tape->items, index);
-		bytes += sizeof(*item) + item->length * sizeof(uint16_t);
+		bytes += sizeof(*item);
+		if (item->type == BIND_TAPE_STRING)
+			bytes += item->length * sizeof(uint16_t);
+		else if (item->type == BIND_TAPE_BYTES)
+			bytes += item->length;
 		if (item->bitmap != NULL)
 			bytes += (size_t)item->bitmap->width * (size_t)item->bitmap->height * sizeof(uint32_t);
 	}
