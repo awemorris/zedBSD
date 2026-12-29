@@ -586,6 +586,7 @@ promise_job_trace(
 	vm_visit_value(visitor, &job->derived);
 	vm_visit_value(visitor, &job->resolve);
 	vm_visit_value(visitor, &job->reject);
+	vm_visit_value(visitor, &job->task_state);
 
 	/* The async function's run. */
 	if (job->generator != NULL)
@@ -629,6 +630,7 @@ promise_job_create(
 	job->derived = VM_VALUE_UNDEFINED;
 	job->resolve = VM_VALUE_EMPTY;
 	job->reject = VM_VALUE_EMPTY;
+	job->task_state = VM_VALUE_UNDEFINED;
 
 	/* Succeeded: the job. */
 	return job;
@@ -745,7 +747,7 @@ promise_settle(
 	for (job = object->first; job != NULL; job = job->next) {
 		if (state == VM_PROMISE_REJECTED)
 			job->rejected = 1;
-		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent);
+		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent, job->task_state);
 		if (status != 0)
 			return status;
 	}
@@ -785,6 +787,8 @@ promise_add_job(
 	promise->handled = 1;
 	job->incumbent = vm_incumbent_realm(realm->heap);
 	vm_heap_barrier(realm->heap, &job->cell, job->incumbent);
+	job->task_state = realm->heap->task_state;
+	vm_heap_barrier_value(realm->heap, &job->cell, job->task_state);
 
 	/* A pending promise keeps the job until it settles. */
 	if (promise->state == VM_PROMISE_PENDING) {
@@ -804,7 +808,7 @@ promise_add_job(
 	/* A settled promise queues the job now, with its value or reason. */
 	if (promise->state == VM_PROMISE_REJECTED)
 		job->rejected = 1;
-	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent);
+	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent, job->task_state);
 	if (status != 0)
 		return status;
 

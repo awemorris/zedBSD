@@ -1,0 +1,34 @@
+<!DOCTYPE html><div id=d></div><iframe id=fr></iframe><script>
+function show(v){return Array.isArray(v)?v.join():String(v)}
+const P=(n,v)=>console.log('TT '+n+' = '+show(v)),W=ms=>new Promise(r=>setTimeout(r,ms)),s=scheduler;
+const T=async(n,f)=>{let v;try{v=await f()}catch(e){v='REJECT '+(e&&e.name||typeof e)+': '+(e&&e.message!==undefined?e.message:e)}P(n,v)};
+let ord=[];const X=n=>()=>{ord.push(n)};
+const O=async(n,f)=>{ord=[];await f();await W(40);P(n,ord)};
+(async()=>{
+const c=new TaskController({priority:'background'});
+await T('names',()=>[TaskController,TaskSignal,TaskPriorityChangeEvent].map(k=>k.name+k.length+':'+Object.getOwnPropertyNames(k.prototype)+'/'+Object.getOwnPropertyNames(k)).join(' '));await T('proto',()=>[TaskController,TaskSignal,TaskPriorityChangeEvent].map(k=>Object.getPrototypeOf(k).name));
+await T('instance',()=>[c.signal.priority,c.signal.aborted,c instanceof AbortController,c.signal instanceof AbortSignal]);
+await O('repri',async()=>{s.postTask(X('c1'),{signal:c.signal});s.postTask(X('u'));c.signal.onprioritychange=e=>{ord.push('ev '+e.previousPriority+'>'+c.signal.priority+e.isTrusted+e.bubbles+e.constructor.name)};c.setPriority('user-blocking')});await T('same prio',()=>{ord=[];c.setPriority('user-blocking');return ord.length});await T('setbad',()=>c.setPriority('q'));await T('setnone',()=>c.setPriority());
+await T('abort',async()=>{const k=new TaskController(),p=s.postTask(()=>1,{signal:k.signal,delay:50});k.abort('bye');return p});await T('abort default',async()=>{const k=new TaskController(),p=s.postTask(()=>1,{signal:k.signal});k.abort();return p});
+await T('ctor bad',()=>new TaskController({priority:'x'}));await T('sig ctor',()=>new TaskSignal());await T('any',()=>TaskSignal.any([c.signal],{priority:'background'}).priority);await T('any sig',()=>TaskSignal.any([c.signal],{priority:c.signal}).priority);await T('any def',()=>TaskSignal.any([]).priority);await T('ev none',()=>new TaskPriorityChangeEvent('a'));
+await T('reentrant',()=>{let r;c.signal.onprioritychange=()=>{try{c.setPriority('background')}catch(e){r=e.name+': '+e.message}};c.setPriority('user-visible');return r});
+await T('demote and promote',async()=>{ord=[];const k=new TaskController();for(let i=0;i<4;i++){s.postTask(X('k'+i),{signal:k.signal});s.postTask(X('u'+i))}k.setPriority('background');await s.postTask(()=>0,{priority:'user-blocking'});k.setPriority('user-blocking');await W(30);return ord});
+await T('signal of a frame',async()=>{ord=[];const f=document.createElement('iframe');d.append(f);const k=new f.contentWindow.TaskController({priority:'background'});s.postTask(X('k'),{signal:k.signal});s.postTask(X('u'));k.setPriority('user-blocking');await W(30);return [ord,k.signal.priority]});
+await T('subclass',()=>{class M extends TaskController{};const m=new M({priority:'background'});return [m instanceof M,m.signal.priority,(m.setPriority('user-visible'),m.signal.priority)]});
+await O('fixed priority with signal',async()=>{const c=new TaskController({priority:'background'});s.postTask(X('f'),{signal:c.signal,priority:'user-visible'});c.setPriority('user-blocking');s.postTask(X('uv0'));});
+await T('controller',()=>{const c=new TaskController();return [Object.prototype.toString.call(c),Object.prototype.toString.call(c.signal),c.signal.priority,c.signal===c.signal,'any' in TaskSignal,typeof TaskSignal.abort,typeof TaskSignal.timeout]});
+await T('ctor null',()=>new TaskController(null).signal.priority);await T('ctor undefined priority',()=>new TaskController({priority:undefined}).signal.priority);await T('ctor null priority',()=>new TaskController({priority:null}));
+await T('ctor number',()=>new TaskController(3));await T('ctor no new',()=>TaskController());
+await T('timeout is TaskSignal',()=>[TaskSignal.timeout(9) instanceof TaskSignal,TaskSignal.abort() instanceof TaskSignal]);
+await T('priority on plain',()=>Object.getOwnPropertyDescriptor(TaskSignal.prototype,'priority').get.call(new AbortController().signal));
+await T('setPriority wrong this',()=>TaskController.prototype.setPriority.call(new AbortController(),'background'));
+await T('any follows',async()=>{const c=new TaskController({priority:'background'}),a=TaskSignal.any([],{priority:c.signal}),b=TaskSignal.any([],{priority:a}),l=[];a.onprioritychange=e=>l.push('a '+e.previousPriority+' '+a.priority+' '+(e.target===a));b.addEventListener('prioritychange',e=>l.push('b '+e.previousPriority+' '+b.priority));c.signal.onprioritychange=e=>l.push('c '+a.priority);c.setPriority('user-blocking');return l});
+await T('any abort',async()=>{const c=new TaskController(),a=TaskSignal.any([c.signal],{priority:'background'});c.abort('q');return [a.aborted,a.reason,a.priority]});
+await T('any aborted already',()=>{const a=TaskSignal.any([AbortSignal.abort('w')],{priority:'user-blocking'});return [a.aborted,a.reason,a.priority]});
+await T('any bad',()=>TaskSignal.any([1]));await T('any none',()=>TaskSignal.any());await T('any bad priority',()=>TaskSignal.any([],{priority:'x'}));await T('any plain signal priority',()=>TaskSignal.any([],{priority:new AbortController().signal}));
+await T('any task moves',async()=>{ord=[];const c=new TaskController({priority:'background'}),a=TaskSignal.any([],{priority:c.signal});s.postTask(X('m'),{signal:a});s.postTask(X('uv'));c.setPriority('user-blocking');await W(30);return ord});
+await T('AbortSignal.any of task signal',()=>{const c=new TaskController();const a=AbortSignal.any([c.signal]);c.abort('z');return [a.reason,a instanceof TaskSignal]});
+await T('listener throws',async()=>{const l=[];onerror=m=>{l.push(m);return true};const c=new TaskController();c.signal.addEventListener('prioritychange',()=>{throw new Error('boom')});c.signal.addEventListener('prioritychange',()=>l.push('second'));c.setPriority('background');onerror=null;return l});
+await T('event',()=>{const e=new TaskPriorityChangeEvent('a',{previousPriority:'background',bubbles:true});return [e.type,e.previousPriority,e.bubbles,e.isTrusted,String(e)]});
+await T('event none given',()=>new TaskPriorityChangeEvent('a',{}));await T('event bad',()=>new TaskPriorityChangeEvent('a',{previousPriority:'x'}));
+console.log('TT DONE')})()</script>

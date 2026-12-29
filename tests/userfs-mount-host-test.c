@@ -1036,7 +1036,8 @@ test_space_statvfs_and_root_access(void)
 
 		openf2 = NULL;
 		CHECK_EQ(file_openat_cred(&g_env.ctx, &g_env.owner_cred, "/work/mp", O_RDONLY | O_DIRECTORY, 0, &openf2), 0);
-		CHECK_EQ(file_readdir(openf2, &de, &eof), EOPNOTSUPP);
+		/* The list is asked of the daemon, which may not wait for itself. */
+		CHECK_EQ(file_readdir(openf2, &de, &eof), EDEADLK);
 		(void)file_close(openf2);
 	}
 	/* A name is asked of the daemon, which this process is: it may not wait for itself. */

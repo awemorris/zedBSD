@@ -1600,8 +1600,9 @@ int browser_view_cancel_press(struct browser_view *view);
  *   source gives them, told when it comes over the view.  The page sees the
  *   ones it can be given, without what they hold.
  * - items, count: what was dropped, told before browser_view_drag_drop.
- * - files, file_count: the absolute paths of the files dropped; not taken
- *   yet.
+ * - files, file_count: the absolute paths of the files dropped, in place of
+ *   items.  The view reads them on another thread, and the page hears of the
+ *   drop once they are read.
  */
 struct browser_drop {
 	const char *const *types;

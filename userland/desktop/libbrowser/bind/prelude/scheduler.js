@@ -10,6 +10,10 @@
   var SCHEDULER_THEN = UNCURRY(SCHEDULER_PROMISE.prototype.then);
   var SCHEDULER_LISTEN = UNCURRY(EventTarget.prototype.addEventListener);
   var SCHEDULER_UNLISTEN = UNCURRY(EventTarget.prototype.removeEventListener);
+  // A TaskSignal's onprioritychange is a handler like the others, defined on a holder and reached through its accessors.
+  var SCHEDULER_HANDLERS = {};
+  ownHandler(SCHEDULER_HANDLERS, 'prioritychange');
+  var SCHEDULER_HANDLER = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SCHEDULER_HANDLERS, 'onprioritychange');
   native.schedulerSupport({
     __proto__: null,
     Promise: SCHEDULER_PROMISE,
@@ -22,6 +26,21 @@
     incumbent: native.incumbent,
     callAs: native.callAs,
     later: function (f, ms) { SET_PAGE_TIMEOUT(f, ms); },
+    // The signals and controllers of the prelude, for TaskSignal and TaskController.
+    makeSignal: function (prototype) { return OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype); },
+    makeController: function (object, signal) { hidden(object, '_s', signal); },
+    // AbortSignal.any over a list the group made, so no member of the page's is looked up.
+    any: function (list, prototype) {
+      var s = OBJECT_SET_PROTOTYPE_OF(new AbortSignal(KEY), prototype), i;
+      for (i = 0; i < list.length; i++) {
+        if (SIGNAL_ABORTED(list[i])) { abort(s, SIGNAL_REASON(list[i])); return s; }
+      }
+      for (i = 0; i < list.length; i++) SIGNAL_FOLLOW(s, list[i]);
+      return s;
+    },
+    fire: function (signal, event) { SIGNAL_FIRE(signal, event, 'prioritychange'); },
+    handlerGet: function (target) { return REFLECT_APPLY(SCHEDULER_HANDLER.get, target, []); },
+    handlerSet: function (target, value) { REFLECT_APPLY(SCHEDULER_HANDLER.set, target, [value]); },
     // Chromium's words for a task posted to a window whose frame was removed (the group may not name the window).
     detached: 'Current window is detached'
   });
