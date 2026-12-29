@@ -17,7 +17,7 @@
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName'), HAS_ATTR = UNCURRY(g.Element.prototype.hasAttribute);
-    var SET_INNER_HTML = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'innerHTML').set);
+    var PUT_MARKUP = native.putMarkup;
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = NATIVE_CREATE_ELEMENT, CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
@@ -818,7 +818,7 @@
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
       box = CREATE_ELEMENT(OWNER(host), 'div');
-      SET_INNER_HTML(box, html);
+      PUT_MARKUP(box, html);
       stripStyle(box);
       if (EDITING.plain && EDITING.plain(host)) {
         txt = TEXT_CONTENT(box);

@@ -1604,7 +1604,9 @@ enum bind_csp_kind {
 	BIND_CSP_FORM,
 	BIND_CSP_JAVASCRIPT_URL,
 	/* The making of a Trusted Types policy: the text is its name. */
-	BIND_CSP_TRUSTED_POLICY
+	BIND_CSP_TRUSTED_POLICY,
+	/* A string given to a sink that takes a trusted value: the text is the string. */
+	BIND_CSP_TRUSTED_SINK
 };
 
 /*
@@ -1636,6 +1638,9 @@ struct bind_csp_request {
 	const char *nonce;
 	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
 	int duplicate;
+	/* For BIND_CSP_TRUSTED_SINK: the sink's name, and what the document requires as a sentence. */
+	const char *sink;
+	const char *requirement;
 };
 
 struct net_url;
