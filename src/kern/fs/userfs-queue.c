@@ -55,10 +55,12 @@ userfs_queue_init(
 	queue->copying_req_head = NULL;
 	queue->copying_req_tail = NULL;
 
-	/* Starts request identifiers at 1, order sequence at 0, and outstanding at 0. */
+	/* Starts request identifiers at 1, order sequence at 0, and counters at 0. */
 	queue->next_id = 1U;
 	queue->next_order = 0U;
 	queue->outstanding = 0U;
+	queue->waiting_notices = 0U;
+	queue->copying_notices = 0U;
 }
 
 /*
@@ -138,6 +140,9 @@ userfs_queue_put_notice(
 	event->req_next = NULL;
 	event->req_previous = NULL;
 	userfs_list_push_tail(&queue->waiting, event);
+
+	/* Tracks notices waiting for RECEIVE so has_notices runs in O(1). */
+	queue->waiting_notices++;
 }
 
 /*
@@ -156,7 +161,7 @@ userfs_queue_take(
 	if (queue == NULL || queue->waiting.next == &queue->waiting)
 		return NULL;
 
-	/* Unlinks the oldest waiting event and moves requests to the copying request chain. */
+	/* Unlinks the oldest waiting event and updates per-kind tracking. */
 	event = queue->waiting.next;
 	userfs_list_remove(event);
 	if (event->id != 0U) {
@@ -166,6 +171,9 @@ userfs_queue_take(
 		userfs_req_list_push_tail(&queue->copying_req_head,
 					  &queue->copying_req_tail,
 					  event);
+	} else {
+		queue->waiting_notices--;
+		queue->copying_notices++;
 	}
 
 	/* Marks the event in copyout with clean concurrent-abandon and drain flags. */
@@ -190,10 +198,12 @@ userfs_queue_finish_take(
 	struct userfs_queue *queue,
 	struct userfs_event *event)
 {
-	/* Refuses invalid arguments or an event that is not in COPYING. */
+	/* Refuses invalid arguments or an event that is not linked in COPYING. */
 	if (queue == NULL ||
 	    event == NULL ||
-	    event->state != USERFS_EVENT_COPYING)
+	    event->state != USERFS_EVENT_COPYING ||
+	    event->next == NULL ||
+	    event->previous == NULL)
 		return -1;
 
 	/* Detaches the event from the in-copyout list before applying its final transition. */
@@ -201,6 +211,7 @@ userfs_queue_finish_take(
 
 	/* Notices complete immediately once copied out to the daemon. */
 	if (event->id == 0U) {
+		queue->copying_notices--;
 		event->state = USERFS_EVENT_IDLE;
 		event->copy_abandoned = 0U;
 		event->copy_drained = 0U;
@@ -265,10 +276,12 @@ userfs_queue_untake(
 	struct userfs_queue *queue,
 	struct userfs_event *event)
 {
-	/* Refuses invalid arguments or an event that is not in COPYING. */
+	/* Refuses invalid arguments or an event that is not linked in COPYING. */
 	if (queue == NULL ||
 	    event == NULL ||
-	    event->state != USERFS_EVENT_COPYING)
+	    event->state != USERFS_EVENT_COPYING ||
+	    event->next == NULL ||
+	    event->previous == NULL)
 		return -1;
 
 	/* Detaches the event from the in-copyout list before restoring or retiring it. */
@@ -276,6 +289,8 @@ userfs_queue_untake(
 
 	/* Handles a notice whose copyout faulted. */
 	if (event->id == 0U) {
+		queue->copying_notices--;
+
 		/* Retires a drained notice instead of requeuing it. */
 		if (event->copy_drained != 0U) {
 			event->state = USERFS_EVENT_IDLE;
@@ -290,6 +305,7 @@ userfs_queue_untake(
 		event->copy_abandoned = 0U;
 		event->copy_drained = 0U;
 		userfs_list_insert_ordered(&queue->waiting, event);
+		queue->waiting_notices++;
 
 		return 0;
 	}
@@ -389,6 +405,10 @@ userfs_queue_finish(
 	    event->state != USERFS_EVENT_ABANDONED)
 		return -1;
 
+	/* Refuses finishing an event that has already been detached from taken. */
+	if (event->next == NULL || event->previous == NULL)
+		return -1;
+
 	/* Retires an abandoned request whose late reply just arrived. */
 	if (event->state == USERFS_EVENT_ABANDONED) {
 		userfs_list_remove(event);
@@ -435,6 +455,10 @@ userfs_queue_abandon(
 	if (event->state == USERFS_EVENT_DONE)
 		return 2;
 
+	/* Refuses abandoning an event whose linked state is already detached. */
+	if (event->next == NULL || event->previous == NULL)
+		return -1;
+
 	/* Unlinks a queued request that no daemon thread has started copying out yet. */
 	if (event->state == USERFS_EVENT_QUEUED) {
 		userfs_list_remove(event);
@@ -443,6 +467,8 @@ userfs_queue_abandon(
 					       &queue->waiting_req_tail,
 					       event);
 			queue->outstanding--;
+		} else {
+			queue->waiting_notices--;
 		}
 
 		event->state = USERFS_EVENT_IDLE;
@@ -492,6 +518,7 @@ userfs_queue_drain(
 
 		/* Retires notices to IDLE and queued requests to DONE with EIO. */
 		if (event->id == 0U) {
+			queue->waiting_notices--;
 			event->state = USERFS_EVENT_IDLE;
 		} else {
 			userfs_req_list_remove(&queue->waiting_req_head,
@@ -617,6 +644,29 @@ userfs_queue_has_waiting(
 		return 1;
 
 	/* Reports that waiting is empty. */
+	return 0;
+}
+
+/*
+ * Reports whether at least one notice (id == 0) is in waiting or copying.
+ *
+ * Used after normal unmount so channel RECEIVE and poll wait until in-flight
+ * notices finish copyout (and cannot return to waiting on EFAULT) before
+ * reporting ENODEV or final POLLHUP.
+ */
+int
+userfs_queue_has_notices(
+	const struct userfs_queue *queue)
+{
+	/* Reports no notices when no queue pointer was provided. */
+	if (queue == NULL)
+		return 0;
+
+	/* Reports 1 when any notice is queued in waiting or currently in copying. */
+	if (queue->waiting_notices != 0U || queue->copying_notices != 0U)
+		return 1;
+
+	/* Reports that neither waiting nor copying contains a notice. */
 	return 0;
 }
 

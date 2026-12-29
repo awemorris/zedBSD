@@ -99,6 +99,7 @@ static void test_untake_and_ordering(void);
 static void test_drain_and_drain_requests(void);
 static void test_many_notices_drain_and_oldest(void);
 static void test_outstanding_cap_and_abandoned(void);
+static void test_detached_guards_and_has_notices(void);
 static void test_id_wrap_and_null_guards(void);
 static void test_exhaustive_depth8(void);
 
@@ -119,6 +120,7 @@ main(void)
 	test_drain_and_drain_requests();
 	test_many_notices_drain_and_oldest();
 	test_outstanding_cap_and_abandoned();
+	test_detached_guards_and_has_notices();
 	test_id_wrap_and_null_guards();
 
 	/* Runs the exhaustive depth-8 search over 3 requests and 1 notice. */
@@ -293,6 +295,8 @@ restore_snapshot(
 			}
 
 			dfs_queue.waiting_req_tail = ev;
+		} else {
+			dfs_queue.waiting_notices++;
 		}
 	}
 
@@ -316,6 +320,8 @@ restore_snapshot(
 			}
 
 			dfs_queue.copying_req_tail = ev;
+		} else {
+			dfs_queue.copying_notices++;
 		}
 	}
 
@@ -415,20 +421,30 @@ verify_dfs_invariants(
 	unsigned index;
 	unsigned expected_outstanding;
 	unsigned expected_has_waiting;
+	unsigned expected_waiting_notices;
+	unsigned expected_copying_notices;
+	unsigned expected_has_notices;
 	uint64_t expected_oldest;
 	uint64_t order_diff;
 	struct userfs_event *found;
 	const struct userfs_event *req_cur;
 	const struct userfs_event *req_prev;
 
-	/* Computes expected outstanding count across waiting, copying and taken requests. */
+	/* Computes expected outstanding and notice counts across waiting, copying and taken. */
 	expected_outstanding = 0U;
+	expected_waiting_notices = 0U;
+	expected_copying_notices = 0U;
 	for (index = 0U; index < DFS_EVENT_COUNT; index++) {
 		if (snap->meta[index].loc == SIM_LOC_WAITING ||
 		    snap->meta[index].loc == SIM_LOC_COPYING ||
 		    snap->meta[index].loc == SIM_LOC_TAKEN) {
-			if (snap->meta[index].is_notice == 0U)
+			if (snap->meta[index].is_notice == 0U) {
 				expected_outstanding++;
+			} else if (snap->meta[index].loc == SIM_LOC_WAITING) {
+				expected_waiting_notices++;
+			} else if (snap->meta[index].loc == SIM_LOC_COPYING) {
+				expected_copying_notices++;
+			}
 		}
 
 		/* Ensures no event was ever retired more than once. */
@@ -496,8 +512,10 @@ verify_dfs_invariants(
 	check_ptr(req_cur, NULL, "dfs copying_req terminates at NULL");
 	check_ptr(dfs_queue.copying_req_tail, req_prev, "dfs copying_req_tail matches last");
 
-	/* Verifies outstanding count matches actual active requests. */
+	/* Verifies outstanding and notice counts match live events. */
 	check_uint(dfs_queue.outstanding, expected_outstanding, "dfs outstanding matches live requests");
+	check_uint(dfs_queue.waiting_notices, expected_waiting_notices, "dfs waiting_notices matches");
+	check_uint(dfs_queue.copying_notices, expected_copying_notices, "dfs copying_notices matches");
 
 	/* Verifies has_waiting matches waiting_len > 0. */
 	expected_has_waiting = 0U;
@@ -505,6 +523,13 @@ verify_dfs_invariants(
 		expected_has_waiting = 1U;
 
 	check_int(userfs_queue_has_waiting(&dfs_queue), (int)expected_has_waiting, "dfs has_waiting");
+
+	/* Verifies has_notices matches whether any notice is in waiting or copying. */
+	expected_has_notices = 0U;
+	if (expected_waiting_notices > 0U || expected_copying_notices > 0U)
+		expected_has_notices = 1U;
+
+	check_int(userfs_queue_has_notices(&dfs_queue), (int)expected_has_notices, "dfs has_notices");
 
 	/* Verifies oldest returns the queued timestamp of the first waiting request, or UINT64_MAX. */
 	expected_oldest = UINT64_MAX;
@@ -1348,6 +1373,124 @@ test_outstanding_cap_and_abandoned(void)
 
 	check_uint(index, USERFS_QUEUE_MAX_OUTSTANDING + 1U, "drain returns all 256 reqs + 1 notice");
 	check_uint(queue.outstanding, 0U, "outstanding == 0 after drain");
+}
+
+/* Exercises detached-event misuse guards and userfs_queue_has_notices(). */
+static void
+test_detached_guards_and_has_notices(void)
+{
+	struct userfs_queue queue;
+	struct userfs_event req1;
+	struct userfs_event req2;
+	struct userfs_event req3;
+	struct userfs_event synthetic;
+	struct userfs_event notice1;
+	struct userfs_event notice2;
+	struct userfs_event *ev;
+	int rc;
+
+	/* Sets up an abandoned request and tests double finish (next == NULL) returns -1. */
+	userfs_queue_init(&queue);
+	check_int(userfs_queue_put_request(&queue, &req1, 10U), 0, "detached put req1");
+	check_int(userfs_queue_put_request(&queue, &req2, 20U), 0, "detached put req2");
+	check_ptr(userfs_queue_take(&queue), &req1, "detached take req1");
+	check_int(userfs_queue_finish_take(&queue, &req1), 0, "detached finish_take req1");
+	check_int(userfs_queue_abandon(&queue, &req1), 0, "detached abandon req1");
+	check_int(userfs_queue_finish(&queue, &req1, 0), 1, "first finish ABANDONED returns 1");
+	check_ptr(req1.next, NULL, "finished ABANDONED next is NULL");
+	check_uint(queue.outstanding, 1U, "outstanding is 1 (req2)");
+
+	/* Second finish on the already-detached ABANDONED event must return -1 without crashing. */
+	rc = userfs_queue_finish(&queue, &req1, 0);
+	check_int(rc, -1, "second finish on detached ABANDONED returns -1");
+	check_uint(queue.outstanding, 1U, "outstanding stays 1 after rejected finish");
+
+	/* Drained ABANDONED request (state still ABANDONED, next == NULL) also refuses finish. */
+	check_ptr(userfs_queue_take(&queue), &req2, "detached take req2");
+	check_int(userfs_queue_finish_take(&queue, &req2), 0, "detached finish_take req2");
+	check_int(userfs_queue_abandon(&queue, &req2), 0, "detached abandon req2");
+	ev = userfs_queue_drain_requests(&queue);
+	check_ptr(ev, &req2, "drain_requests returns ABANDONED req2");
+	check_int((int)req2.state, (int)USERFS_EVENT_ABANDONED, "drained req2 still ABANDONED");
+	check_int(userfs_queue_finish(&queue, &req2, 0), -1, "finish after drain_requests returns -1");
+	check_uint(queue.outstanding, 0U, "outstanding stays 0");
+
+	/* finish_take returning 2 (drained+abandoned, state ABANDONED, next == NULL) refuses finish. */
+	check_int(userfs_queue_put_request(&queue, &req3, 30U), 0, "detached put req3");
+	check_ptr(userfs_queue_take(&queue), &req3, "detached take req3");
+	check_int(userfs_queue_abandon(&queue, &req3), 0, "abandon copying req3");
+	check_ptr(userfs_queue_drain(&queue), NULL, "drain marks copying req3");
+	check_int(userfs_queue_finish_take(&queue, &req3), 2, "finish_take drained+abandoned returns 2");
+	check_int((int)req3.state, (int)USERFS_EVENT_ABANDONED, "req3 state ABANDONED");
+	check_int(userfs_queue_finish(&queue, &req3, 0), -1, "finish after finish_take(2) returns -1");
+	check_uint(queue.outstanding, 0U, "outstanding stays 0 after req3");
+
+	/* Detached synthetic events in DELIVERED, COPYING or QUEUED also return -1. */
+	memset(&synthetic, 0, sizeof(synthetic));
+	synthetic.id = 99U;
+	synthetic.state = USERFS_EVENT_DELIVERED;
+	check_int(userfs_queue_finish(&queue, &synthetic, 0), -1, "finish detached DELIVERED returns -1");
+	check_int(userfs_queue_abandon(&queue, &synthetic), -1, "abandon detached DELIVERED returns -1");
+	synthetic.state = USERFS_EVENT_COPYING;
+	check_int(userfs_queue_finish_take(&queue, &synthetic), -1, "finish_take detached COPYING returns -1");
+	check_int(userfs_queue_untake(&queue, &synthetic), -1, "untake detached COPYING returns -1");
+	check_int(userfs_queue_abandon(&queue, &synthetic), -1, "abandon detached COPYING returns -1");
+	synthetic.state = USERFS_EVENT_QUEUED;
+	check_int(userfs_queue_abandon(&queue, &synthetic), -1, "abandon detached QUEUED returns -1");
+
+	/* Exercises userfs_queue_has_notices() across waiting, copying, untake, drain_requests and drain. */
+	userfs_queue_init(&queue);
+	check_int(userfs_queue_has_notices(NULL), 0, "has_notices NULL");
+	check_int(userfs_queue_has_notices(&queue), 0, "has_notices empty");
+
+	/* Requests in waiting, copying and taken must not make has_notices return 1. */
+	check_int(userfs_queue_put_request(&queue, &req1, 1U), 0, "has_notices put req1");
+	check_int(userfs_queue_put_request(&queue, &req2, 2U), 0, "has_notices put req2");
+	check_int(userfs_queue_put_request(&queue, &req3, 3U), 0, "has_notices put req3");
+	check_ptr(userfs_queue_take(&queue), &req1, "has_notices take req1");
+	check_int(userfs_queue_finish_take(&queue, &req1), 0, "has_notices deliver req1");
+	check_ptr(userfs_queue_take(&queue), &req2, "has_notices take req2");
+	check_int(userfs_queue_has_notices(&queue), 0, "has_notices 0 with requests in all lists");
+
+	/* Enqueues two notices, then drains all requests as in normal unmount. */
+	userfs_queue_put_notice(&queue, &notice1, 4U);
+	userfs_queue_put_notice(&queue, &notice2, 5U);
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 with waiting notices");
+	while (userfs_queue_drain_requests(&queue) != NULL)
+		;
+	check_int(userfs_queue_finish_take(&queue, &req2), 1, "has_notices finish_take drained req2");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 after drain_requests");
+
+	/* Takes notice1 and finishes it; notice2 remains in waiting. */
+	check_ptr(userfs_queue_take(&queue), &notice1, "has_notices take notice1");
+	check_int(userfs_queue_has_waiting(&queue), 1, "notice2 still waiting");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 with notice1 copying and notice2 waiting");
+	check_int(userfs_queue_finish_take(&queue, &notice1), 0, "has_notices finish_take notice1");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 with notice2 waiting");
+
+	/* Takes last notice into copying: waiting is now empty, but has_notices MUST stay 1. */
+	check_ptr(userfs_queue_take(&queue), &notice2, "has_notices take notice2");
+	check_int(userfs_queue_has_waiting(&queue), 0, "waiting empty while notice2 copying");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 while notice2 in copying");
+
+	/* Untakes notice2 (EFAULT): returns to waiting and has_notices stays 1. */
+	check_int(userfs_queue_untake(&queue, &notice2), 0, "has_notices untake notice2");
+	check_int(userfs_queue_has_waiting(&queue), 1, "notice2 back in waiting");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 after untake");
+
+	/* Takes notice2 again and finishes copyout: now has_notices drops to 0. */
+	check_ptr(userfs_queue_take(&queue), &notice2, "has_notices re-take notice2");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 during re-copy");
+	check_int(userfs_queue_finish_take(&queue, &notice2), 0, "has_notices finish_take notice2");
+	check_int(userfs_queue_has_notices(&queue), 0, "has_notices 0 once last notice finishes");
+
+	/* Tests drain while a notice is in copying: stays 1 until untake(2) retires it. */
+	userfs_queue_put_notice(&queue, &notice1, 6U);
+	check_ptr(userfs_queue_take(&queue), &notice1, "has_notices take notice1 for drain");
+	check_ptr(userfs_queue_drain(&queue), NULL, "drain marks copying notice1");
+	check_int(userfs_queue_has_notices(&queue), 1, "has_notices 1 until copying notice1 retires");
+	check_int(userfs_queue_untake(&queue, &notice1), 2, "untake drained notice1 returns 2");
+	check_int(userfs_queue_has_notices(&queue), 0, "has_notices 0 after drained notice1 retires");
 }
 
 /* Exercises 64-bit id wrap-around skipping 0 and defensive NULL-pointer checks. */

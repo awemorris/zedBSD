@@ -221,6 +221,7 @@ mutate M7 queue \
 
 		/* Retires notices to IDLE and queued requests to DONE with EIO. */
 		if (event->id == 0U) {
+			queue->waiting_notices--;
 			event->state = USERFS_EVENT_IDLE;
 		} else {
 			userfs_req_list_remove(&queue->waiting_req_head,
@@ -240,6 +241,7 @@ mutate M7 queue \
 
 		/* Retires notices to IDLE and queued requests to DONE with EIO. */
 		if (event->id == 0U) {
+			queue->waiting_notices--;
 			event->state = USERFS_EVENT_IDLE;
 			continue;
 		}
@@ -274,6 +276,7 @@ mutate M8 queue \
 		event = queue->waiting.next;
 		userfs_list_remove(event);
 		if (event->id == 0U) {
+			queue->waiting_notices--;
 			event->state = USERFS_EVENT_IDLE;
 		} else {
 			userfs_req_list_remove(&queue->waiting_req_head,
@@ -371,6 +374,31 @@ mutate M14 queue \
 	"	/* Unsigned modular subtraction places strictly later numbers in (0, 2^63). */
 	(void)diff;
 	if (first < second)
+		return 1;"
+
+# M15: omit detached-event guard (next == NULL) in userfs_queue_finish().
+mutate M15 queue \
+	"	/* Refuses finishing an event that has already been detached from taken. */
+	if (event->next == NULL || event->previous == NULL)
+		return -1;" \
+	"	/* Refuses finishing an event that has already been detached from taken. */"
+
+# M16: return 0 from userfs_present_next_absent() when maximum is smaller than one unit.
+mutate M16 present \
+	"		if (max_end_unit <= run_start) {
+			cap_last_unit = run_start;
+		} else {" \
+	"		if (max_end_unit <= run_start) {
+			return 0;
+		} else {"
+
+# M17: ignore copying notices inside userfs_queue_has_notices().
+mutate M17 queue \
+	"	/* Reports 1 when any notice is queued in waiting or currently in copying. */
+	if (queue->waiting_notices != 0U || queue->copying_notices != 0U)
+		return 1;" \
+	"	/* Reports 1 when any notice is queued in waiting or currently in copying. */
+	if (queue->waiting_notices != 0U)
 		return 1;"
 
 echo "checks: $total"

@@ -289,7 +289,9 @@ userfs_present_ready(
  * Finds the first contiguous run of absent units overlapping [offset, end).
  *
  * The returned range begins on a unit boundary, ends on a unit boundary or at
- * the file size, and has length at most maximum.  Returns 1 if found, 0 if none.
+ * the file size, and has length at most maximum except that at least one absent
+ * unit is always returned when any absent unit exists (even when maximum is
+ * smaller than one unit).  Returns 1 if found, 0 if none.
  */
 int
 userfs_present_next_absent(
@@ -317,10 +319,8 @@ userfs_present_next_absent(
 	unsigned bit_index;
 	const uint32_t *chunk;
 
-	/* Reports nothing absent when state is missing, already complete, or cap is zero. */
-	if (present == NULL ||
-	    present->all != 0U ||
-	    maximum == 0U)
+	/* Reports nothing absent when state is missing or the file is already complete. */
+	if (present == NULL || present->all != 0U)
 		return 0;
 
 	/* Reports nothing absent when the requested range starts at or beyond EOF. */
@@ -367,21 +367,23 @@ userfs_present_next_absent(
 	if (unit > last_unit)
 		return 0;
 
-	/* Caps the run length at maximum while keeping the end on a unit boundary or EOF. */
+	/* Caps the run length at maximum while guaranteeing at least one absent unit. */
 	run_start = unit;
 	run_start_byte = run_start * (uint64_t)USERFS_UNIT;
 	tail_bytes = present->size - run_start_byte;
 	if (maximum >= tail_bytes) {
 		cap_last_unit = last_unit;
 	} else {
-		/* Computes the last whole unit whose exclusive end stays within maximum. */
+		/* Computes the last whole unit within maximum, keeping at least run_start. */
 		max_end_byte = run_start_byte + maximum;
 		max_end_unit = max_end_byte / USERFS_UNIT;
-		if (max_end_unit <= run_start)
-			return 0;
+		if (max_end_unit <= run_start) {
+			cap_last_unit = run_start;
+		} else {
+			cap_last_unit = max_end_unit - 1U;
+		}
 
 		/* Restricts the run end to both the requested span and the byte cap. */
-		cap_last_unit = max_end_unit - 1U;
 		if (cap_last_unit > last_unit)
 			cap_last_unit = last_unit;
 	}

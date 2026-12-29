@@ -58,6 +58,8 @@ struct userfs_queue {
 	uint64_t next_id;
 	uint64_t next_order;
 	unsigned outstanding;		/* the requests QUEUED, COPYING, DELIVERED or ABANDONED */
+	unsigned waiting_notices;	/* notices currently in waiting */
+	unsigned copying_notices;	/* notices currently in copying */
 };
 
 void userfs_queue_init(struct userfs_queue *queue);
@@ -73,5 +75,6 @@ struct userfs_event *userfs_queue_drain(struct userfs_queue *queue);
 struct userfs_event *userfs_queue_drain_requests(struct userfs_queue *queue);
 uint64_t userfs_queue_oldest(const struct userfs_queue *queue);
 int userfs_queue_has_waiting(const struct userfs_queue *queue);
+int userfs_queue_has_notices(const struct userfs_queue *queue);
 
 #endif

@@ -474,8 +474,8 @@ model_next_absent(
 	uint64_t run_end_byte;
 	uint64_t unit_end;
 
-	/* Matches empty, complete and zero-cap edge cases. */
-	if (model->all != 0U || maximum == 0U || offset >= model->size)
+	/* Matches empty and complete edge cases. */
+	if (model->all != 0U || offset >= model->size)
 		return 0;
 
 	if (end > model->size)
@@ -495,7 +495,7 @@ model_next_absent(
 	if (unit > last_unit)
 		return 0;
 
-	/* Extends unit by unit while absent and within maximum bytes. */
+	/* Extends unit by unit while absent, always returning at least the first absent unit. */
 	run_start = unit;
 	run_start_byte = run_start * (uint64_t)USERFS_UNIT;
 	run_end_byte = run_start_byte;
@@ -507,15 +507,11 @@ model_next_absent(
 		if (unit_end > model->size)
 			unit_end = model->size;
 
-		if (unit_end - run_start_byte > maximum)
+		if (unit > run_start && unit_end - run_start_byte > maximum)
 			break;
 
 		run_end_byte = unit_end;
 	}
-
-	/* Reports none when even the first absent unit exceeds maximum. */
-	if (run_end_byte == run_start_byte)
-		return 0;
 
 	/* Publishes the model's absent span. */
 	*start = run_start_byte;
@@ -937,11 +933,15 @@ test_overflow_and_edge_cases(void)
 	error = userfs_present_init(&present, 100000U, 0);
 	check_int(error, 0, "edge init 100000");
 
-	/* Zero cap and cap smaller than unit 0 return 0. */
+	/* Caps smaller than one unit (including zero) still return at least one absent unit. */
 	found = userfs_present_next_absent(&present, 0U, 100000U, 0U, &start, &length);
-	check_int(found, 0, "next_absent maximum=0");
+	check_int(found, 1, "next_absent maximum=0 returns 1 unit");
+	check_u64(start, 0U, "maximum=0 start");
+	check_u64(length, USERFS_UNIT, "maximum=0 length");
 	found = userfs_present_next_absent(&present, 0U, 100000U, 1000U, &start, &length);
-	check_int(found, 0, "next_absent maximum=1000 < unit 0");
+	check_int(found, 1, "next_absent maximum=1000 < unit 0 returns 1 unit");
+	check_u64(start, 0U, "maximum=1000 start");
+	check_u64(length, USERFS_UNIT, "maximum=1000 length");
 
 	/* Cap of 100000 fits both unit 0 and short tail unit 1 ending at EOF. */
 	found = userfs_present_next_absent(&present, 0U, 100000U, 100000U, &start, &length);
@@ -961,13 +961,25 @@ test_overflow_and_edge_cases(void)
 	check_u64(start, USERFS_UNIT, "short tail start");
 	check_u64(length, 100000U - USERFS_UNIT, "short tail length");
 
-	/* Cap of 34463 starting in the short tail unit (34464 bytes) cannot end on boundary or EOF. */
+	/* Caps smaller than the short tail unit still return the single tail unit ending at EOF. */
 	found = userfs_present_next_absent(&present, USERFS_UNIT, 100000U, 34463U, &start, &length);
-	check_int(found, 0, "next_absent short tail smaller cap");
+	check_int(found, 1, "next_absent short tail smaller cap returns tail unit");
+	check_u64(start, USERFS_UNIT, "short tail smaller cap start");
+	check_u64(length, 100000U - USERFS_UNIT, "short tail smaller cap length");
+	found = userfs_present_next_absent(&present, USERFS_UNIT, 100000U, 0U, &start, &length);
+	check_int(found, 1, "next_absent short tail zero cap returns tail unit");
+	check_u64(start, USERFS_UNIT, "short tail zero cap start");
+	check_u64(length, 100000U - USERFS_UNIT, "short tail zero cap length");
 
 	/* Tests SIZE_MAX ready length and UINT64_MAX end/maximum without overflow. */
 	ensure_chunks_for_range(&present, 0U, 100000U);
 	userfs_present_mark(&present, USERFS_UNIT, 100000U);
+
+	/* Small caps still report 0 when every unit in [offset, end) is already present. */
+	found = userfs_present_next_absent(&present, USERFS_UNIT, 100000U, 0U, &start, &length);
+	check_int(found, 0, "next_absent present tail with maximum=0 returns 0");
+	found = userfs_present_next_absent(&present, USERFS_UNIT, 100000U, 1000U, &start, &length);
+	check_int(found, 0, "next_absent present tail with maximum=1000 returns 0");
 	ready = userfs_present_ready(&present, USERFS_UNIT, SIZE_MAX);
 	check_size(ready, SIZE_MAX, "ready SIZE_MAX when tail unit present");
 	ready = userfs_present_ready(&present, 0U, SIZE_MAX);
