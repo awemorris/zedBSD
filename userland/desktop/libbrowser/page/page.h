@@ -1693,6 +1693,7 @@ struct page_pointer {
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
 enum page_canvas_mode page_canvas_mode(void);
+int page_canvas_fills(void);
 void page_set_canvas_record(struct page *page, const unsigned *edge);
 enum page_parallel_mode page_parallel_mode(void);
 enum page_parallel_order page_parallel_order(uint64_t *seed);

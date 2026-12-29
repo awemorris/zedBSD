@@ -24,6 +24,7 @@
 #include "base/base.h"
 #include "base/thread.h"
 #include "image/image.h"
+#include "vector/vec-gradient.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -32,7 +33,8 @@
  * How much a record holds before the canvas gives it up and draws into pixels
  * again: the masks of glyphs and of other shapes, the pictures (and the side
  * of one), the least size of the whole record a small canvas may have, and
- * the bytes a quad costs to send to a GPU.
+ * the bytes a quad costs to send to a GPU, and the different gradient ramps
+ * a record holds.
  */
 #define CANVAS_LOG_GLYPH_BYTES_MAX	((size_t)2U * 1024U * 1024U)
 #define CANVAS_LOG_TILE_BYTES_MAX	((size_t)1U * 1024U * 1024U)
@@ -40,6 +42,7 @@
 #define CANVAS_LOG_PICTURE_SIDE_MAX	2048
 #define CANVAS_LOG_BYTES_MIN		((size_t)1U * 1024U * 1024U)
 #define CANVAS_LOG_INSTANCE_BYTES	48U
+#define CANVAS_LOG_RAMPS_MAX		64U
 
 /*
  * Where a drawing writes its pixels: the pixel (x, y) of the canvas, inside
@@ -77,6 +80,34 @@ struct canvas_mask {
 	unsigned char *alpha;
 };
 
+/*
+ * The colors of a gradient's stops along it: VEC_RAMP_WIDTH_MAX texels,
+ * premultiplied 0xAARRGGBB (vec_gradient_ramp).  It never changes after it is
+ * made, and refs is changed atomically, as a mask's are.  serial is a number
+ * no other ramp of the program had, hash that of the texels (two ramps of one
+ * content have the same), opaque says every texel's alpha is 255.
+ */
+struct canvas_ramp {
+	unsigned refs;
+	uint64_t serial;
+	uint32_t hash;
+	int width;
+	int opaque;
+	uint32_t *texels;
+};
+
+/*
+ * What a run paints from a gradient: its geometry as the drawing found it
+ * (no stops: the ramp holds them), the global alpha, and the ramp.  It never
+ * changes after it is made; refs is changed atomically.
+ */
+struct canvas_fill {
+	unsigned refs;
+	struct vec_gradient gradient;
+	double alpha;
+	struct canvas_ramp *ramp;
+};
+
 /* How the quads of a run change the pixels. */
 enum canvas_run_kind {
 	CANVAS_RUN_OVER,
@@ -104,7 +135,8 @@ struct canvas_quad {
 /*
  * Quads drawn one after the other in one way.  picture (one whose hold is
  * not NULL) is what they show in place of their colors: the texel at the
- * pixel less (picture_x, picture_y).
+ * pixel less (picture_x, picture_y).  fill (not NULL) paints each pixel of
+ * them by a gradient in place of their colors.
  */
 struct canvas_run {
 	int kind;
@@ -115,6 +147,7 @@ struct canvas_run {
 	struct img_bitmap picture;
 	int picture_x;
 	int picture_y;
+	struct canvas_fill *fill;
 };
 
 /*
@@ -188,6 +221,10 @@ struct canvas_log {
 	size_t tile_bytes;
 	size_t picture_bytes;
 	int oversized;
+	/* The different gradient ramps the record holds, each held once; ramps_over says one more than it takes came. */
+	struct canvas_ramp *ramps[CANVAS_LOG_RAMPS_MAX];
+	size_t ramp_count;
+	int ramps_over;
 };
 
 /* The record and its frames (canvas-log.c). */
@@ -195,6 +232,7 @@ int canvas_log_create(struct canvas_log **log, struct img_bitmap *bitmap, int op
 void canvas_log_destroy(struct canvas_log *log);
 void canvas_log_clear(struct canvas_log *log, uint32_t ground);
 int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
+int canvas_log_fill(struct canvas_log *log, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
 int canvas_log_present(struct canvas_log *log);
 int canvas_present(const struct img_bitmap *bitmap);
@@ -207,10 +245,18 @@ const struct canvas_run *canvas_frame_run(const struct canvas_frame *frame, uint
 void canvas_frame_refuse(const struct canvas_frame *frame);
 int canvas_frame_refused(const struct canvas_frame *frame);
 
-/* The masks and the quads (canvas-mask.c). */
+/* The masks, the gradients' ramps and fills, and the quads (canvas-mask.c). */
 struct canvas_mask *canvas_mask_create(int width, int height);
 void canvas_mask_retain(struct canvas_mask *mask);
 void canvas_mask_release(struct canvas_mask *mask);
 void canvas_quads_paint(struct canvas_output *out, enum canvas_run_kind kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks);
+struct canvas_ramp *canvas_ramp_create(const struct vec_gradient *gradient);
+void canvas_ramp_retain(struct canvas_ramp *ramp);
+void canvas_ramp_release(struct canvas_ramp *ramp);
+struct canvas_fill *canvas_fill_create(const struct vec_gradient *gradient, double alpha, struct canvas_ramp *ramp);
+void canvas_fill_retain(struct canvas_fill *fill);
+void canvas_fill_release(struct canvas_fill *fill);
+uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);
+void canvas_fill_paint(struct canvas_output *out, const struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks);
 
 #endif

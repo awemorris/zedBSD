@@ -730,6 +730,7 @@ page_create_in(
 	}
 
 	/* The canvases record their drawing where the process asks for it; a view sets the side its GPU takes. */
+	created->canvas_spares->fills = page_canvas_fills();
 	canvas = page_canvas_mode();
 	if (canvas == PAGE_CANVAS_RECORD)
 		page_set_canvas_record(created, &page_canvas_record_edge);
@@ -10545,6 +10546,31 @@ page_canvas_mode(
 		made = PAGE_CANVAS_CPU;
 	portable_atomic_store(&mode, made, PORTABLE_RELAXED);
 	return (enum page_canvas_mode)made;
+}
+
+/*
+ * Tells whether a canvas's record keeps a gradient as what it paints from,
+ * for the GPU to color, rather than the picture it makes: the value of
+ * BROWSER_CANVAS_FILLS ("on"), read once; any other value, and none, is off.
+ */
+int
+page_canvas_fills(
+	void)
+{
+	static int fills = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&fills, PORTABLE_RELAXED);
+	if (made >= 0)
+		return made;
+	made = 0;
+	value = getenv("BROWSER_CANVAS_FILLS");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = 1;
+	portable_atomic_store(&fills, made, PORTABLE_RELAXED);
+	return made;
 }
 
 /*

@@ -1538,6 +1538,10 @@ canvas_run_stage(
 	int added;
 	int placed;
 
+	/* A gradient's run is colored by no pipeline yet: the CPU draws the canvas. */
+	if (run->fill != NULL)
+		return CANVAS_REFUSED;
+
 	/* A picture run's pixels go into the pictures' place once. */
 	sheet_x = 0U;
 	sheet_y = 0U;

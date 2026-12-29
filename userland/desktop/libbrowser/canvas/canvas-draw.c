@@ -92,6 +92,7 @@ static double canvas_clamp(double value, double low, double high);
 static int canvas_rect_normalize(double *x, double *y, double *width, double *height);
 static void canvas_clamp_box(struct canvas_edges *edges, const int box[4]);
 static void canvas_map_edges(const struct vec_matrix *matrix, const double rect[4], struct canvas_edges *edges);
+static int canvas_record_gradient(struct canvas_surface *surface, const struct canvas_shading *shading, const struct vec_coverage *shape);
 static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
 
 /*
@@ -1222,6 +1223,7 @@ canvas_composite_coverage(
 	int32_t box_right;
 	int32_t box_bottom;
 	int kind;
+	int drawn;
 	int error;
 
 	/* A shape that covers nothing changes nothing. */
@@ -1281,6 +1283,13 @@ canvas_composite_coverage(
 		kind = operation == CANVAS_OPERATION_CLEAR ? CANVAS_RUN_CLEAR : CANVAS_RUN_OVER;
 		canvas_emit_coverage(surface, kind, color, shape);
 		return;
+	}
+
+	/* A gradient, for a record that keeps gradients: what it paints from, not its colors. */
+	if (surface->log != NULL && shader == canvas_shading_color) {
+		drawn = canvas_record_gradient(surface, shader_context, shape);
+		if (drawn)
+			return;
 	}
 
 	/* A gradient or a pattern: its colors, drawn apart when the surface keeps a record. */
@@ -1353,6 +1362,45 @@ canvas_composite_tiles(
 		row = shape->tiles[index].ty * VEC_TILE_SIZE;
 		canvas_composite_pixels(surface, operation, color, shader, shader_context, column, row, column + VEC_TILE_SIZE, row + VEC_TILE_SIZE, shape->tiles[index].alpha, VEC_TILE_SIZE);
 	}
+}
+
+/*
+ * Records a shape painted by a gradient as what it paints from, when the
+ * canvases of the page keep gradients so: 1 when the record holds it (or it
+ * paints nowhere), 0 when the caller is to draw it (a pattern, gradients not
+ * kept, or a record that could not take it and was drawn into pixels).
+ */
+static int
+canvas_record_gradient(
+	struct canvas_surface *surface,
+	const struct canvas_shading *shading,
+	const struct vec_coverage *shape)
+{
+	struct canvas_fill *fill;
+	int error;
+
+	/* Only a gradient, where the page keeps them. */
+	if (surface->spares == NULL || !surface->spares->fills)
+		return 0;
+	if (shading->source == NULL || shading->source->kind == CANVAS_SOURCE_PATTERN)
+		return 0;
+
+	/* A gradient that paints nowhere adds nothing. */
+	if (shading->empty)
+		return 1;
+
+	/* The fill into the record. */
+	fill = canvas_fill_create(&shading->gradient, surface->state.global_alpha, shading->ramp);
+	if (fill != NULL) {
+		error = canvas_emit_fill(surface, fill, shape);
+		canvas_fill_release(fill);
+		if (error == 0)
+			return 1;
+	}
+
+	/* Out of memory: the record into pixels, which the caller draws into. */
+	(void)canvas_settle(surface);
+	return 0;
 }
 
 /*

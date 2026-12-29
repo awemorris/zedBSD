@@ -7,8 +7,8 @@
 
 /*
  * The ways a drawing reaches its canvas: quads of whole pixels, a shape's
- * coverage in one color, and a picture drawn apart (what a gradient, a
- * pattern or a drawn image paints).  Each is taken after canvas_begin has
+ * coverage in one color or painted by a gradient a record keeps, and a
+ * picture drawn apart (what a gradient, a pattern or a drawn image paints).  Each is taken after canvas_begin has
  * made the canvas ready: a surface that keeps a record adds them to it, one
  * without paints them into its pixels (surface->out).
  *
@@ -30,9 +30,10 @@
 #define CANVAS_COVERAGE_TILES_MASK	(CANVAS_COVERAGE_TILES_ACROSS * CANVAS_COVERAGE_TILES_ACROSS)
 
 static void canvas_emit_full(struct canvas_surface *surface);
-static int canvas_record_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
-static int canvas_record_small(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape, const int box[4]);
-static int canvas_record_tiles(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape, const int box[4]);
+static int canvas_record_coverage(struct canvas_surface *surface, int kind, uint32_t color, struct canvas_fill *fill, const struct vec_coverage *shape);
+static int canvas_record_small(struct canvas_surface *surface, int kind, uint32_t color, struct canvas_fill *fill, const struct vec_coverage *shape, const int box[4]);
+static int canvas_record_tiles(struct canvas_surface *surface, int kind, uint32_t color, struct canvas_fill *fill, const struct vec_coverage *shape, const int box[4]);
+static int canvas_record_quads(struct canvas_surface *surface, int kind, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 static int canvas_cut_quad(struct canvas_quad *quad, const int box[4]);
 static void canvas_layer_paint(struct canvas_surface *surface, const struct canvas_layer *layer);
 
@@ -85,7 +86,7 @@ canvas_emit_coverage(
 
 	/* Into the record, or (out of memory) into the pixels it is drawn into. */
 	if (surface->log != NULL) {
-		error = canvas_record_coverage(surface, kind, color, shape);
+		error = canvas_record_coverage(surface, kind, color, NULL, shape);
 		if (error == 0) {
 			canvas_emit_full(surface);
 			return;
@@ -99,6 +100,30 @@ canvas_emit_coverage(
 	operation = kind == CANVAS_RUN_CLEAR ? CANVAS_OPERATION_CLEAR : CANVAS_OPERATION_PAINT;
 	canvas_output_clip(surface);
 	canvas_composite_tiles(surface, operation, color, NULL, NULL, shape);
+}
+
+/*
+ * Records a shape painted by a gradient's fill, cut by a clip as
+ * canvas_emit_coverage takes it.  The surface keeps a record.  Returns 0, or
+ * an error when the record cannot take it (nothing is drawn then; the caller
+ * draws it into pixels).
+ */
+int
+canvas_emit_fill(
+	struct canvas_surface *surface,
+	struct canvas_fill *fill,
+	const struct vec_coverage *shape)
+{
+	int error;
+
+	/* Into the record, its color left to the fill. */
+	error = canvas_record_coverage(surface, CANVAS_RUN_OVER, 0U, fill, shape);
+	if (error != 0)
+		return error;
+	canvas_emit_full(surface);
+
+	/* Succeeded: the record holds the shape. */
+	return 0;
 }
 
 /*
@@ -199,15 +224,16 @@ canvas_emit_full(
 }
 
 /*
- * Records a shape's coverage in one color: a small one as one mask of its
- * bounds, a larger one as the quads of its full tiles and masks of the
- * others.  Returns 0, or ENOMEM (the record is as it was).
+ * Records a shape's coverage in one color, or painted by a fill (not NULL):
+ * a small one as one mask of its bounds, a larger one as the quads of its
+ * full tiles and masks of the others.  Returns 0, or ENOMEM (the record is as it was).
  */
 static int
 canvas_record_coverage(
 	struct canvas_surface *surface,
 	int kind,
 	uint32_t color,
+	struct canvas_fill *fill,
 	const struct vec_coverage *shape)
 {
 	const struct canvas_clip *clip;
@@ -235,9 +261,9 @@ canvas_record_coverage(
 
 	/* One mask, or tiles. */
 	if (box[2] - box[0] <= CANVAS_COVERAGE_SIDE && box[3] - box[1] <= CANVAS_COVERAGE_SIDE)
-		error = canvas_record_small(surface, kind, color, shape, box);
+		error = canvas_record_small(surface, kind, color, fill, shape, box);
 	else
-		error = canvas_record_tiles(surface, kind, color, shape, box);
+		error = canvas_record_tiles(surface, kind, color, fill, shape, box);
 	if (error != 0)
 		return error;
 
@@ -251,6 +277,7 @@ canvas_record_small(
 	struct canvas_surface *surface,
 	int kind,
 	uint32_t color,
+	struct canvas_fill *fill,
 	const struct vec_coverage *shape,
 	const int box[4])
 {
@@ -305,7 +332,7 @@ canvas_record_small(
 	quad.color = color;
 	quad.coverage = 255U;
 	quad.mask = 1U;
-	error = canvas_log_quads(surface->log, kind, &quad, 1U, &mask, 1U);
+	error = canvas_record_quads(surface, kind, fill, &quad, 1U, &mask, 1U);
 	canvas_mask_release(mask);
 	if (error != 0)
 		return error;
@@ -325,6 +352,7 @@ canvas_record_tiles(
 	struct canvas_surface *surface,
 	int kind,
 	uint32_t color,
+	struct canvas_fill *fill,
 	const struct vec_coverage *shape,
 	const int box[4])
 {
@@ -418,7 +446,7 @@ canvas_record_tiles(
 
 	/* All the quads at once. */
 	if (error == 0)
-		error = canvas_log_quads(surface->log, kind, quads, count, masks, made);
+		error = canvas_record_quads(surface, kind, fill, quads, count, masks, made);
 	if (error == 0)
 		wb_stats_add(WB_STAT_CANVAS_QUADS_COUNT, (int64_t)count);
 
@@ -432,6 +460,27 @@ canvas_record_tiles(
 
 	/* Succeeded: the shape is recorded. */
 	return 0;
+}
+
+/* Adds a shape's quads to the record, in their colors or (fill not NULL) painted by a gradient.  Returns 0, or ENOMEM. */
+static int
+canvas_record_quads(
+	struct canvas_surface *surface,
+	int kind,
+	struct canvas_fill *fill,
+	const struct canvas_quad *quads,
+	size_t count,
+	struct canvas_mask *const *masks,
+	size_t mask_count)
+{
+	int error;
+
+	/* The colors are the quads' own, or the fill's. */
+	if (fill != NULL)
+		error = canvas_log_fill(surface->log, fill, quads, count, masks, mask_count);
+	else
+		error = canvas_log_quads(surface->log, kind, quads, count, masks, mask_count);
+	return error;
 }
 
 /* Cuts a quad to a box, its mask's place moving with its corner; 0 when nothing is left. */
