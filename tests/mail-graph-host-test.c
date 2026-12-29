@@ -99,6 +99,11 @@ static const struct mb_folder *find_folder(const struct mb_folder *folders, size
 static void check_folder(const struct mb_folder *folders, size_t count, const char *id, const char *name, enum mb_role role,
 			 const char *parent_id, int64_t unread);
 static void test_example(void);
+static int64_t role_requests(void);
+static void test_again(void);
+static void add_folder(char *data, size_t room, const char *id, const char *name, const char *parent, const char *well_known);
+static void test_tree(void);
+static void test_limits(void);
 
 /* Runs the cases against the fake service. */
 int
@@ -141,6 +146,9 @@ main(
 	CHECK(ready == 1);
 
 	test_example();
+	test_again();
+	test_tree();
+	test_limits();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph: all tests passed\n");
@@ -182,6 +190,7 @@ control_call(
 	char *bytes;
 	char *bigger;
 	size_t body_length;
+	size_t written;
 	size_t capacity;
 	size_t total;
 	ssize_t got;
@@ -214,9 +223,11 @@ control_call(
 	CHECK(head_length > 0 && (size_t)head_length < sizeof(head));
 	sent = write(fd, head, (size_t)head_length);
 	CHECK(sent == (ssize_t)head_length);
-	if (body_length > 0U) {
-		sent = write(fd, body, body_length);
-		CHECK(sent == (ssize_t)body_length);
+	written = 0U;
+	while (written < body_length) {
+		sent = write(fd, body + written, body_length - written);
+		CHECK(sent > 0);
+		written += (size_t)sent;
 	}
 
 	/* Reads the whole answer. */
@@ -485,5 +496,223 @@ test_example(void)
 	CHECK(error == 0);
 	CHECK(can == (MB_CAN_REMOVE | MB_CAN_MOVE | MB_CAN_SEARCH));
 
+	env_close(&env);
+}
+
+/* Counts the requests for the ids of the parts since the last reset. */
+static int64_t
+role_requests(void)
+{
+	static const char *const names[] = {
+		"inbox", "sentitems", "drafts", "archive", "deleteditems", "junkemail", "outbox"
+	};
+	struct mj_value *stats;
+	struct mj_value *counts;
+	char key[128];
+	int64_t total;
+	int64_t number;
+	size_t at;
+	int error;
+
+	stats = control_get("/stats");
+	counts = ol_json_object(stats, "counts");
+	CHECK(counts != NULL);
+	total = 0;
+	for (at = 0U; at < sizeof(names) / sizeof(names[0]); at++) {
+		(void)snprintf(key, sizeof(key), "GET /v1.0/me/mailFolders/%s", names[at]);
+		number = 0;
+		error = ol_json_integer(counts, key, &number);
+		if (error == 0)
+			total += number;
+	}
+	mj_free(stats);
+	return total;
+}
+
+/* A second copy asks for no part and changes nothing; a month later it asks again. */
+static void
+test_again(void)
+{
+	struct mail_env env;
+	uint64_t before;
+	uint64_t after;
+	int64_t asked;
+
+	serve(EXAMPLE);
+	env_open(&env, "again");
+	folders_call(&env, OL_DONE);
+	asked = role_requests();
+	CHECK(asked == 7);
+
+	control_call("POST", "/reset", "{}", NULL);
+	before = ol_db_serial(env.db);
+	folders_call(&env, OL_DONE);
+	after = ol_db_serial(env.db);
+	asked = role_requests();
+	CHECK(asked == 0);
+	CHECK(before == after);
+
+	g_now += 31LL * 24LL * 3600LL;
+	control_call("POST", "/reset", "{}", NULL);
+	folders_call(&env, OL_DONE);
+	asked = role_requests();
+	CHECK(asked == 7);
+
+	env_close(&env);
+}
+
+/* Appends one folder to the data of a mailbox; a NULL parent is the top. */
+static void
+add_folder(
+	char *data,
+	size_t room,
+	const char *id,
+	const char *name,
+	const char *parent,
+	const char *well_known)
+{
+	char element[512];
+	char above[128];
+	char part[64];
+	size_t used;
+	size_t length;
+	int written;
+
+	(void)snprintf(above, sizeof(above), "null");
+	if (parent != NULL)
+		(void)snprintf(above, sizeof(above), "\"%s\"", parent);
+	(void)snprintf(part, sizeof(part), "null");
+	if (well_known != NULL)
+		(void)snprintf(part, sizeof(part), "\"%s\"", well_known);
+	written = snprintf(element, sizeof(element),
+			   "{\"id\":\"%s\",\"name\":\"%s\",\"parent\":%s,\"well_known\":%s,\"unread\":0}",
+			   id, name, above, part);
+	CHECK(written > 0 && (size_t)written < sizeof(element));
+
+	/* Joins it to the elements already there. */
+	used = strlen(data);
+	length = strlen(element);
+	CHECK(used + length + 2U < room);
+	if (data[used - 1U] != '[') {
+		data[used] = ',';
+		used++;
+	}
+	memcpy(data + used, element, length + 1U);
+}
+
+/* Three hundred folders four deep, over many pages, with ids that need encoding. */
+static void
+test_tree(void)
+{
+	static char ids[300][32];
+	static char data[65536];
+	struct mail_env env;
+	struct mb_folder *folders;
+	const struct mb_folder *folder;
+	char parent[MB_STREAM_ROOM];
+	char name[32];
+	int above[300];
+	size_t count;
+	size_t length;
+	int compare;
+	int error;
+	int i;
+
+	/* One inbox, five folders, four in each, three in each of those, and the rest below. */
+	(void)snprintf(data, sizeof(data), "{\"page_size\":7,\"folders\":[");
+	for (i = 0; i < 300; i++) {
+		if (i == 0)
+			(void)snprintf(ids[i], sizeof(ids[i]), "F-IN");
+		else
+			(void)snprintf(ids[i], sizeof(ids[i]), "id=%d/+x", i);
+		above[i] = -1;
+		if (i >= 6 && i < 26)
+			above[i] = 1 + (i - 6) / 4;
+		if (i >= 26 && i < 86)
+			above[i] = 6 + (i - 26) / 3;
+		if (i >= 86)
+			above[i] = 26 + (i - 86) % 60;
+		(void)snprintf(name, sizeof(name), "n%d", i);
+		add_folder(data, sizeof(data), ids[i], name, above[i] >= 0 ? ids[above[i]] : NULL, i == 0 ? "inbox" : NULL);
+	}
+	length = strlen(data);
+	CHECK(length + 3U < sizeof(data));
+	memcpy(data + length, "]}", 3U);
+
+	serve(data);
+	env_open(&env, "tree");
+	folders_call(&env, OL_DONE);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	CHECK(count == 300U);
+	for (i = 0; i < 300; i++) {
+		folder = find_folder(folders, count, ids[i]);
+		CHECK(folder != NULL);
+		parent[0] = '\0';
+		if (above[i] >= 0) {
+			error = mb_stream(ids[above[i]], parent);
+			CHECK(error == 0);
+		}
+		compare = strcmp(folder->parent, parent);
+		CHECK(compare == 0);
+	}
+	mb_folders_free(folders, count);
+	env_close(&env);
+}
+
+/* Folders past the tenth depth and past two thousand are left out. */
+static void
+test_limits(void)
+{
+	static char data[262144];
+	struct mail_env env;
+	struct mb_folder *folders;
+	const struct mb_folder *folder;
+	char id[32];
+	char parent[32];
+	size_t count;
+	size_t length;
+	int error;
+	int i;
+
+	/* A chain of twelve folders. */
+	(void)snprintf(data, sizeof(data), "{\"folders\":[");
+	add_folder(data, sizeof(data), "F-IN", "Inbox", NULL, "inbox");
+	for (i = 1; i <= 12; i++) {
+		(void)snprintf(id, sizeof(id), "D%d", i);
+		(void)snprintf(parent, sizeof(parent), "D%d", i - 1);
+		add_folder(data, sizeof(data), id, id, i == 1 ? NULL : parent, NULL);
+	}
+	length = strlen(data);
+	memcpy(data + length, "]}", 3U);
+	serve(data);
+	env_open(&env, "depth");
+	folders_call(&env, OL_DONE);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	CHECK(count == 11U);
+	folder = find_folder(folders, count, "D10");
+	CHECK(folder != NULL);
+	folder = find_folder(folders, count, "D11");
+	CHECK(folder == NULL);
+	mb_folders_free(folders, count);
+	env_close(&env);
+
+	/* More folders than a table holds. */
+	(void)snprintf(data, sizeof(data), "{\"folders\":[");
+	add_folder(data, sizeof(data), "F-IN", "Inbox", NULL, "inbox");
+	for (i = 1; i <= 2100; i++) {
+		(void)snprintf(id, sizeof(id), "M%d", i);
+		add_folder(data, sizeof(data), id, id, NULL, NULL);
+	}
+	length = strlen(data);
+	memcpy(data + length, "]}", 3U);
+	serve(data);
+	env_open(&env, "many");
+	folders_call(&env, OL_DONE);
+	error = mb_folders_read(env.db, &folders, &count);
+	CHECK(error == 0);
+	CHECK(count == MB_FOLDERS_MAX);
+	mb_folders_free(folders, count);
 	env_close(&env);
 }
