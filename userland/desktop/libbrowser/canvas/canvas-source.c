@@ -39,7 +39,6 @@
 /* The most the offsets of a coordinate in a picture may be, past which a pixel is taken as outside. */
 #define CANVAS_PATTERN_LIMIT 1.0e9
 
-static uint32_t canvas_straight_color(uint32_t premultiplied);
 static uint32_t canvas_pattern_pixel(const struct canvas_shading *shading, long x, long y, int *inside);
 static uint32_t canvas_pattern_color(const struct canvas_shading *shading, double u, double v);
 
@@ -61,6 +60,8 @@ canvas_source_release(
 	struct canvas_source *source)
 {
 	free(source->stops);
+	canvas_ramp_release(source->ramp);
+	source->ramp = NULL;
 	source->stops = NULL;
 	source->stop_count = 0;
 	source->stop_capacity = 0;
@@ -106,6 +107,10 @@ canvas_source_add_stop(
 	source->stops[place].color = color;
 	source->stops[place].has_offset = 1;
 	source->stop_count++;
+
+	/* The ramp of the stops before is no longer theirs. */
+	canvas_ramp_release(source->ramp);
+	source->ramp = NULL;
 	return 0;
 }
 
@@ -175,7 +180,7 @@ void
 canvas_shading_release(
 	struct canvas_shading *shading)
 {
-	free(shading->ramp);
+	canvas_ramp_release(shading->ramp);
 	shading->ramp = NULL;
 }
 
@@ -277,15 +282,15 @@ canvas_paint_shader(
 		shading->gradient.start_angle = (float)(source->r0 + 1.57079632679489661923);
 	}
 
-	/* The ramp of the stops, the widest there is: a pixel then takes the color of its own position to within a thousandth of the gradient's length. */
-	shading->ramp_width = VEC_RAMP_WIDTH_MAX;
-	free(shading->ramp);
-	shading->ramp = malloc((size_t)shading->ramp_width * sizeof(*shading->ramp));
-	if (shading->ramp == NULL)
-		return ENOMEM;
-	error = vec_gradient_ramp(&shading->gradient, shading->ramp_width, shading->ramp);
-	if (error != 0)
-		return EINVAL;
+	/* The ramp of the stops, made once for all the drawings that paint from them. */
+	if (paint->source->ramp == NULL) {
+		paint->source->ramp = canvas_ramp_create(&shading->gradient);
+		if (paint->source->ramp == NULL)
+			return ENOMEM;
+	}
+	canvas_ramp_retain(paint->source->ramp);
+	canvas_ramp_release(shading->ramp);
+	shading->ramp = paint->source->ramp;
 	return 0;
 }
 
@@ -309,35 +314,8 @@ canvas_shading_color(
 		point = vec_matrix_apply(&shading->inverse, point);
 		return canvas_pattern_color(shading, (double)point.x, (double)point.y);
 	}
-	color = vec_gradient_sample(&shading->gradient, shading->ramp, shading->ramp_width, (float)x + 0.5f, (float)y + 0.5f);
-	return canvas_straight_color(color);
-}
-
-/* Makes a premultiplied color straight. */
-static uint32_t
-canvas_straight_color(
-	uint32_t premultiplied)
-{
-	uint32_t alpha;
-	uint32_t red;
-	uint32_t green;
-	uint32_t blue;
-
-	alpha = premultiplied >> 24;
-	if (alpha == 0U)
-		return 0;
-	if (alpha == 255U)
-		return premultiplied;
-	red = (((premultiplied >> 16) & 0xffU) * 255U + alpha / 2U) / alpha;
-	green = (((premultiplied >> 8) & 0xffU) * 255U + alpha / 2U) / alpha;
-	blue = ((premultiplied & 0xffU) * 255U + alpha / 2U) / alpha;
-	if (red > 255U)
-		red = 255U;
-	if (green > 255U)
-		green = 255U;
-	if (blue > 255U)
-		blue = 255U;
-	return (alpha << 24) | (red << 16) | (green << 8) | blue;
+	color = canvas_gradient_color(&shading->gradient, shading->ramp, x, y);
+	return color;
 }
 
 /*

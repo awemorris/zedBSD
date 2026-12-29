@@ -14,6 +14,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <stdlib.h>
 
 static int shadow_this(struct vm_realm *realm, vm_value this_value, struct dom_shadow_root **root);
 static int shadow_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -25,6 +26,7 @@ static int shadow_active_element_get(struct vm_realm *realm, vm_value this_value
 static int shadow_element_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_elements_from_point(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int shadow_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int slot_assign(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int slot_assigned_nodes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int slot_assigned_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int slot_assigned(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result, int elements);
@@ -68,6 +70,7 @@ static const struct bind_attribute slot_attributes[] = {
 static const struct bind_operation slot_operations[] = {
 	{ "assignedNodes", 0, slot_assigned_nodes },
 	{ "assignedElements", 0, slot_assigned_elements },
+	{ "assign", 0, slot_assign },
 	{ NULL, 0, NULL }
 };
 
@@ -323,6 +326,7 @@ bind_attach_shadow(
 	int delegates_focus;
 	int serializable;
 	int clonable;
+	int manual;
 	int present;
 	int closed;
 	int status;
@@ -335,7 +339,7 @@ bind_attach_shadow(
 	/* The mode is required, and one of two words. */
 	if (!vm_value_is_object(js_argument(args, count, 0)))
 		return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not of type 'ShadowRootInit'.");
-	/* The members in the dictionary's order: clonable, delegatesFocus, mode, then serializable. */
+	/* The members in the dictionary's order: clonable, delegatesFocus, mode, serializable, then slotAssignment. */
 	status = bind_get_option(realm, js_argument(args, count, 0), "clonable", &present, &value);
 	if (status != 0)
 		return status;
@@ -362,6 +366,19 @@ bind_attach_shadow(
 	if (status != 0)
 		return status;
 	serializable = vm_to_boolean(value);
+	status = bind_get_option(realm, js_argument(args, count, 0), "slotAssignment", &present, &value);
+	if (status != 0)
+		return status;
+	manual = 0;
+	if (value != VM_VALUE_UNDEFINED) {
+		status = bind_to_string(realm, value, &mode);
+		if (status != 0)
+			return status;
+		if (vm_string_equal_ascii(mode, "manual"))
+			manual = 1;
+		else if (!vm_string_equal_ascii(mode, "named"))
+			return vm_throw_type_error(realm, "Failed to execute 'attachShadow' on 'Element': The provided value is not a valid SlotAssignmentMode.");
+	}
 
 	/* A root the parser made is handed over once, emptied, when the mode is the same. */
 	element = (struct dom_element *)node;
@@ -387,6 +404,7 @@ bind_attach_shadow(
 		return ENOMEM;
 	root->clonable = clonable;
 	root->serializable = serializable;
+	root->slot_manual = manual;
 	return bind_wrap(bind_window_of(realm), &root->node, result);
 }
 
@@ -488,6 +506,52 @@ bind_get_root_node(
 
 	/* Gives the answer back. */
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Gives the slot nodes by hand (assign): each argument an element or a text; a shadow tree with manual slot
+ * assignment then shows them in that order.
+ */
+static int
+slot_assign(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_node *given;
+	struct dom_node **nodes;
+	unsigned index;
+	int status;
+
+	node = bind_node_of(this_value);
+	if (!dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT))
+		return bind_throw_illegal(realm);
+
+	/* Every argument is checked before anything changes. */
+	nodes = NULL;
+	if (count != 0) {
+		nodes = malloc(count * sizeof(*nodes));
+		if (nodes == NULL)
+			return ENOMEM;
+	}
+	for (index = 0; index < count; index++) {
+		given = bind_node_of(args[index]);
+		if (given == NULL || (given->type != DOM_ELEMENT && given->type != DOM_TEXT && given->type != DOM_CDATA_SECTION)) {
+			free(nodes);
+			return vm_throw_type_error(realm, "Failed to execute 'assign' on 'HTMLSlotElement': The provided value is not of type '(Element or Text)'.");
+		}
+		nodes[index] = given;
+	}
+
+	status = dom_slot_assign((struct dom_element *)node, nodes, count);
+	free(nodes);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
 }
 
 /*

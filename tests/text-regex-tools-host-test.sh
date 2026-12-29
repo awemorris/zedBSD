@@ -44,15 +44,17 @@ for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
-ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/ed/file.c $ROOT/userland/base/ed/global.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
-# The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
+# The ed whose calls in main.c and file.c are the test's (see text-regex-tools-host-ed.c).
 STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
 STAND_IN="$STAND_IN -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dclose=ed_test_close -Dferror=ed_test_ferror"
 STAND_IN="$STAND_IN -Ded_buffer_insert=ed_test_buffer_insert"
 $CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
+$CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ROOT/userland/base/ed/file.c" -o "$WORK/ed-file.o" || exit 2
 $CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
-$CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-stand-in.o" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
+ED_TEST_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/ed/global.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+$CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-file.o" "$WORK/ed-stand-in.o" $ED_TEST_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 # AWK_DIR names another directory with awk's .c files, as the mutation check of awk does.
 if [ -n "${AWK_DIR:-}" ]; then
@@ -216,26 +218,29 @@ e1' "$(printf 'w\nw\nf\nq\n' | run ed e1)"
 check ed-count-given-name '9
 9
 9
-e4' "$(printf 'w e4\nw\nf\nq\n' | run ed e1)"
+e1' "$(printf 'w e4\nw\nf\nq\n' | run ed e1)"
 check ed-count-failed '9
 ?
 ?
 ?' "$(printf 'r no/file\nw no/file\nr .\nQ\n' | run ed e1)"
 check ed-count-no-file '' "$(echo q | run ed no-file)"
 
-# A command in the place of the file is refused, and no file of that name is made.
+# A command in the place of the file runs through the shell, and no file of that name is made.
 check ed-shell-command '9
-?
-?
-?
 ab
-漢é' "$(printf 'w !cat\n1w !cat\nr !cat\n1,2p\nq\n' | run ed e1)"
+漢é
+9
+ab
+3
+0
+ab
+漢é' "$(printf 'w !cat\n1w !cat\nr !cat </dev/null\n1,2p\nq\n' | run ed e1)"
 check ed-shell-command-file '' "$(ls | grep '^!cat')"
 echo x >'!note'
 check ed-shell-command-read '9
-?
+0
 2
-11' "$(printf 'r !note\nr ./!note\nw e4\nq\n' | run ed e1)"
+11' "$(printf 'r !true\nr ./!note\nw e4\nq\n' | run ed e1)"
 
 # w writes into the file itself: its mode and its links stay, a link is followed.
 # w1 starts longer than what is written, and is written twice.
@@ -277,7 +282,7 @@ if [ "$(id -u)" != 0 ] && [ -c /dev/full ]; then
 ?
 6
 6
-e6' "$(printf '1d\nw /dev/full\nq\nw e5\nw e6\nf\nq\n' | run ed e1)"
+e1' "$(printf '1d\nw /dev/full\nq\nw e5\nw e6\nf\nq\n' | run ed e1)"
 	check ed-write-after-failure 漢é "$(cat e6)"
 	check ed-write-failed-unchanged '9
 ?
@@ -331,9 +336,11 @@ check ed-fail-close-file "$(cat e1)" "$(cat f5)"
 # The end of a terminal's input ends a, i and c, and commands follow it.
 check ed-input-ended-terminal one "$(/usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-tty.py" "$BIN/ed")"
 
-# A script from a pipe that ends inside a command ends ed, with or without a newline.
-check ed-input-ended-pipe 0 "$(printf 'a\none\n' | run ed; echo $?)"
-check ed-input-ended-partial 0 "$(printf 'a\none' | run ed; echo $?)"
+# A script from a pipe that ends inside a command ends ed (status 1 when modified).
+check ed-input-ended-pipe '?
+1' "$(printf 'a\none\n' | run ed; echo $?)"
+check ed-input-ended-partial '?
+1' "$(printf 'a\none' | run ed; echo $?)"
 
 # wq is refused, and makes no file named q.
 wq_dir=$(mktemp -d "$WORK/files/wq.XXXXXX")
@@ -350,10 +357,9 @@ check ed-global-no-match '9
 # A read that fails closes its file, so that many of them use up no descriptor.
 check ed-read-closed 9 "$( (ulimit -n 20; { i=0; while [ $i -lt 40 ]; do echo 'r .'; i=$((i + 1)); done; echo 'r e1'; echo Q; } | run ed) | tail -n 1)"
 
-# The lines of a read that fails part way stay, and count as a change.
+# A read that fails part way leaves the buffer unchanged.
 check ed-read-failed '?
-?
-漢é' "$(printf 'r e1\nq\n2p\nQ\n' | run_at ferror INT)"
+0' "$(printf 'r e1\n=\nq\n' | run_at ferror INT)"
 
 # Lines inserted by a or i before a failure stay, and count as a change.
 check ed-append-partial-fail '?
@@ -480,6 +486,296 @@ baz' "$(printf 'g/foo/.,/baz/p\nQ\n' | run ed -s ea)"
 check ed-global-sub-skip 'foo
 bar
 baQ' "$(printf 'g/./s/z/Q/\n,p\nQ\n' | run ed -s ea)"
+check ed-s-cur-last-changed '3' "$(printf ',s/a/A/\n.=\nQ\n' | run ed -s ea | tail -n 1)"
+check ed-s-cur-last-changed-2 '2' "$(printf '1,3s/bar/BAR/\n.=\nQ\n' | run ed -s ea)"
+check ed-addr-0a 'top
+foo
+bar
+baz' "$(printf '0a\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0i 'top
+foo
+bar
+baz' "$(printf '0i\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0c 'top
+bar
+baz' "$(printf '0c\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0eq '0' "$(printf '0=\nQ\n' | run ed -s ea)"
+check ed-neg-0p '?' "$(printf '0p\nQ\n' | run ed -s ea)"
+check ed-neg-0d '?' "$(printf '0d\nQ\n' | run ed -s ea)"
+check ed-neg-0s '?' "$(printf '0s/a/b/\nQ\n' | run ed -s ea)"
+check ed-neg-unset-mark '?' "$(printf "'ap\nQ\n" | run ed -s ea)"
+check ed-neg-bad-re-keeps-prev 'bar
+?
+bar' "$(printf '/bar/p\n/[/p\n//p\nQ\n' | run ed -s ea)"
+
+# Stage B: j, k, l, m, t, P, h, H, u, s flags/%/split, suffixes, and negative guards.
+check ed-b-j 'foobar
+baz' "$(printf '1,2j\n,p\nQ\n' | run ed -s ea)"
+check ed-b-j-single 'foo
+bar
+baz' "$(printf '2j\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-before 'baz
+foo
+bar' "$(printf '3m0\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-after 'bar
+baz
+foo' "$(printf '1m$\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-inside '?' "$(printf '1,3m2\nQ\n' | run ed -s ea)"
+check ed-b-m-noop 'foo
+bar
+baz' "$(printf '1,$m0\n,p\nQ\n' | run ed -s ea)"
+check ed-b-t 'foo
+bar
+foo
+bar
+baz' "$(printf '1,2t2\n,p\nQ\n' | run ed -s ea)"
+check ed-b-k-move 'bar
+bar
+baz
+foo' "$(printf '2ka\n1m$\n'\''ap\n,p\nQ\n' | run ed -s ea)"
+check ed-b-k-del-undo '?
+bar' "$(printf '2ka\n2d\n'\''ap\nu\n'\''ap\nQ\n' | run ed -s ea)"
+check ed-b-u-twice 'bar
+baz' "$(printf '1d\nu\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-b-l 'a\tb\\c\$d$' "$(printf 'a\na\tb\\c$d\n.\n1l\nQ\n' | run ed -s)"
+check ed-b-s-2g 'aXaaX' "$(printf 'a\naaaaa\n.\n1s/a/X/2\n1s/a/X/4g\n1p\nQ\n' | run ed -s)"
+check ed-b-s-noclose 'fXo' "$(printf '1s/o/X\nQ\n' | run ed -s ea)"
+check ed-b-s-percent 'fXo
+bXr
+baz' "$(printf '1s/o/X/\n2s/a/%%\n,p\nQ\n' | run ed -s ea | tail -n 3)"
+check ed-b-s-split 'a
+b' "$(printf 'a\na,b\n.\n1s/,/\\\n/\n,p\nQ\n' | run ed -s)"
+check ed-b-suffix-d 'baz' "$(printf '2dp\nQ\n' | run ed -s ea)"
+check ed-b-P '*foo
+*' "$(printf 'P\n1p\nQ\n' | run ed -s ea)"
+check ed-b-h-H '?
+address out of range
+address out of range
+?
+address out of range' "$(printf '99p\nh\nH\n99p\nQ\n' | run ed -s ea)"
+check ed-b-neg-garbage '?
+?
+?' "$(printf '1px\n1dx\nkA\nQ\n' | run ed -s ea)"
+
+# File edit/read/write/shell commands (e/E/r/w/f/!), warnings, and empty writes.
+check ed-c-q-twice '?' "$(printf '1d\nq\nq\n' | run ed -s ea)"
+check ed-c-q-between '?
+bar
+?' "$(printf '1d\nq\n1p\nq\nQ\n' | run ed -s ea)"
+check ed-c-1w-keeps-mod '?
+ea' "$(printf '1d\n1w ec1\nq\nf\nQ\n' | run ed -s ea)"
+check ed-c-w-pipe-keeps-mod 'foo
+bar
+baz
+?' "$(printf '1s/f/f/\nw !cat\nq\nQ\n' | run ed -s ea)"
+check ed-c-r-pipe 'hello
+world' "$(printf 'r !printf "hello\\nworld\\n"\n,p\nQ\n' | run ed -s)"
+check ed-c-e-pipe 'hello
+ea' "$(printf 'e !printf "hello\\n"\n,p\nf\nQ\n' | run ed -s ea)"
+check ed-c-shell-pct 'echo ea
+ea
+!' "$(printf '!echo %%\nQ\n' | run ed ea | tail -n 3)"
+check ed-c-shell-bang 'echo ea
+ea
+!
+echo ea
+ea
+!' "$(printf '!echo %%\n!!\nQ\n' | run ed ea | tail -n 6)"
+check ed-c-empty-w '0' "$(printf 'w ec_empty\nq\n' | run ed)"
+check ed-c-empty-w-size '0' "$(wc -c < ec_empty | tr -d ' ')"
+check ed-c-startup-new '0' "$(printf 'a\nnew\n.\nw\nq\n' | run ed -s "ec_new.$$"; echo $?)"
+check ed-c-startup-new-body 'new' "$(cat "ec_new.$$")"
+check ed-c-e-fail-keeps-buf '?
+bar
+ea' "$(printf '1d\nE ec_no_such_file\n1p\nf\nQ\n' | run ed -s ea)"
+check ed-c-e-fail-then-w '?
+?
+bar
+baz' "$(printf '1d\ne ec_no_such_file\ne ec_no_such_file\nw ec_after_e_fail\nQ\n' | run ed -s ea; cat ec_after_e_fail)"
+
+# Global and interactive global commands (g, v, G, V), command lists, undo, and scale.
+check ed-d-g-reverse 'baz
+bar
+foo' "$(printf 'g/^/m0\n,p\nQ\n' | run ed -s ea)"
+printf 'x1\ny1\nx2\nx3\ny2\n' >ed1
+check ed-d-g-del 'y1
+y2' "$(printf 'g/x/d\n,p\nQ\n' | run ed -s ed1)"
+check ed-d-g-del-pair 'y2' "$(printf 'g/x/.,+1d\n,p\nQ\n' | run ed -s ed1)"
+check ed-d-g-append 'foo
+X
+Y
+bar
+baz' "$(printf 'g/foo/a\\\nX\\\nY\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-insert 'X
+foo
+bar
+baz' "$(printf 'g/foo/i\\\nX\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-change 'X
+bar
+baz' "$(printf 'g/foo/c\\\nX\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-undo 'foo
+bar
+baz' "$(printf 'g/^/m0\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-d-g-err-undo '?
+foo
+bar
+baz' "$(printf 'g/o/s/o/X/\\\n99p\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-d-v 'foo' "$(printf 'v/ba/p\nQ\n' | run ed -s ea)"
+check ed-d-G-exact 'bar
+baz
+foo
+bAr
+bAz' "$(printf 'G/ba/\ns/a/A/\n&\n,p\nQ\n' | run ed -s ea)"
+check ed-d-G-skip 'bar
+baz
+foo
+bar
+bAz' "$(printf 'G/ba/\n\ns/a/A/\n,p\nQ\n' | run ed -s ea)"
+check ed-d-V 'foo
+FOO
+bar
+baz' "$(printf 'V/ba/\ns/foo/FOO/\n,p\nQ\n' | run ed -s ea)"
+check ed-d-neg-nest '?
+?' "$(printf 'g/o/g/a/p\ng/o/!echo hi\nQ\n' | run ed -s ea)"
+check ed-d-neg-G-a 'bar
+?' "$(printf 'G/ba/\na\nQ\n' | run ed -s ea)"
+seq 1 10000 >ed_10k
+check ed-d-scale-10k '10000
+1' "$(timeout 5 "$BIN/ed" -s ed_10k <<'EOF'
+g/^/m0
+1p
+$p
+Q
+EOF
+)"
+yes 'x' | head -n 100000 | awk '{print (NR % 2 == 0) ? "x" : "a"}' >ed_100k
+check ed-d-scale-100k-del '50000' "$(timeout 5 "$BIN/ed" -s ed_100k <<'EOF'
+g/x/d
+$=
+Q
+EOF
+)"
+check ed-d-scale-100k-sub 'b' "$(timeout 5 "$BIN/ed" -s ed_100k <<'EOF'
+,s/a/b/g
+1p
+Q
+EOF
+)"
+
+# Signal handling: SIGINT continues, SIGHUP/SIGTERM write ed.hup mode 0600, O_NOFOLLOW guards symlinks.
+int_dir=$(mktemp -d "$WORK/files/int.XXXXXX")
+mkfifo "$int_dir/in"
+(
+	cd "$int_dir" || exit 1
+	exec "$BIN/ed" -s <"$int_dir/in" >"$int_dir/out" 2>/dev/null
+) &
+int_pid=$!
+exec 3>"$int_dir/in"
+printf 'a\nfirst\n.\n' >&3
+sleep 0.3
+kill -INT "$int_pid" 2>/dev/null || true
+sleep 0.3
+printf '1p\nQ\n' >&3
+exec 3>&-
+wait "$int_pid"
+int_status=$?
+check ed-e-int-continues '
+?
+first' "$(cat "$int_dir/out")"
+check ed-e-int-status 1 "$int_status"
+
+hup_dir=$(mktemp -d "$WORK/files/hup.XXXXXX")
+mkfifo "$hup_dir/in"
+mkdir -p "$hup_dir/home"
+(
+	cd "$hup_dir" || exit 1
+	exec env HOME="$hup_dir/home" "$BIN/ed" -s <"$hup_dir/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_dir/in"
+printf 'a\nsaved-line\n.\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid"
+hup_status=$?
+check ed-e-hup-status 1 "$hup_status"
+check ed-e-hup-body 'saved-line' "$(cat "$hup_dir/ed.hup")"
+check ed-e-hup-mode '-rw-------' "$(ls -l "$hup_dir/ed.hup" | cut -c1-10)"
+
+# SIGTERM saves ed.hup as well, preserving embedded NUL bytes.
+term_dir=$(mktemp -d "$WORK/files/term.XXXXXX")
+mkfifo "$term_dir/in"
+mkdir -p "$term_dir/home"
+(
+	cd "$term_dir" || exit 1
+	exec env HOME="$term_dir/home" "$BIN/ed" -s <"$term_dir/in" >/dev/null 2>&1
+) &
+term_pid=$!
+exec 3>"$term_dir/in"
+printf 'a\na\000b\n.\n' >&3
+sleep 0.3
+kill -TERM "$term_pid" 2>/dev/null || true
+exec 3>&-
+wait "$term_pid"
+term_status=$?
+check ed-e-term-status 1 "$term_status"
+check ed-e-term-nul "$(printf 'a\000b\n' | hex)" "$(hex <"$term_dir/ed.hup")"
+
+# Unmodified buffer on SIGHUP does not create ed.hup.
+hup_unmod=$(mktemp -d "$WORK/files/hup-unmod.XXXXXX")
+mkfifo "$hup_unmod/in"
+mkdir -p "$hup_unmod/home"
+(
+	cd "$hup_unmod" || exit 1
+	exec env HOME="$hup_unmod/home" "$BIN/ed" -s "$WORK/files/ea" <"$hup_unmod/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_unmod/in"
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid"
+hup_unmod_status=$?
+check ed-e-neg-hup-unmod-status 1 "$hup_unmod_status"
+check ed-e-neg-hup-unmod-nofile 0 "$([ -e "$hup_unmod/ed.hup" ] && echo 1 || echo 0)"
+
+# Modified but empty buffer on SIGHUP does not create ed.hup.
+hup_empty=$(mktemp -d "$WORK/files/hup-empty.XXXXXX")
+mkfifo "$hup_empty/in"
+mkdir -p "$hup_empty/home"
+(
+	cd "$hup_empty" || exit 1
+	exec env HOME="$hup_empty/home" "$BIN/ed" -s "$WORK/files/ea" <"$hup_empty/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_empty/in"
+printf '1,$d\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid" 2>/dev/null || true
+check ed-e-neg-hup-empty-nofile 0 "$([ -e "$hup_empty/ed.hup" ] && echo 1 || echo 0)"
+
+# Symlink ed.hup is not followed (O_NOFOLLOW); target stays intact and fallback uses $HOME/ed.hup.
+hup_sym=$(mktemp -d "$WORK/files/hup-sym.XXXXXX")
+mkfifo "$hup_sym/in"
+mkdir -p "$hup_sym/home"
+echo intact >"$hup_sym/target"
+ln -s target "$hup_sym/ed.hup"
+(
+	cd "$hup_sym" || exit 1
+	exec env HOME="$hup_sym/home" "$BIN/ed" -s <"$hup_sym/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_sym/in"
+printf 'a\nnew-data\n.\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid" 2>/dev/null || true
+check ed-e-neg-hup-symlink 'intact' "$(cat "$hup_sym/target")"
+check ed-e-hup-fallback-home 'new-data' "$(cat "$hup_sym/home/ed.hup")"
 
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
@@ -725,13 +1021,21 @@ check_ed_nul() {
 	check "$tag-ed-nul-sub-tail" "$(printf 'X\000foo\n' | hex)" "$(printf '1s/bar/X/\n1p\nQ\n' | run ed -s nul-after | hex)"
 	check "$tag-ed-nul-sub-backref" "$(printf '[bar\000foo]\n' | hex)" "$(printf '1s/\\(bar.foo\\)/[\\1]/\n1p\nQ\n' | run ed -s nul-after | hex)"
 	check "$tag-ed-nul-sub-empty" "$(printf 'XaX\000XbX\n' | hex)" "$(printf 'a\na\000b\n.\n1s/x*/X/g\n1p\nQ\n' | run ed -s | hex)"
+	check "$tag-ed-nul-sub-split" "$(printf 'a\000\n\000foo\n' | hex)" "$(printf '1s/\\(.\\)\\(.\\)foo/\\1\\\n\\2foo/\n,p\nQ\n' | run ed -s nul-two | hex)"
+	# m, t, j, l, w !cat, and g/v across embedded NULs.
+	printf 'bar\000foo\nno\000hit\na\000\000foo\n' >ed-nul-lines
+	check "$tag-ed-nul-m" "$(printf 'no\000hit\na\000\000foo\nbar\000foo\n' | hex)" "$(printf '1m$\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-t" "$(printf 'bar\000foo\nno\000hit\na\000\000foo\nbar\000foo\n' | hex)" "$(printf '1t$\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-j" "$(printf 'bar\000foono\000hit\na\000\000foo\n' | hex)" "$(printf '1,2j\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-l" 'bar\000foo$' "$(printf '1l\nQ\n' | run ed -s nul-after)"
+	check "$tag-ed-nul-w-pipe" "$(hex <ed-nul-lines)" "$(printf 'w !cat\nQ\n' | run ed -s ed-nul-lines | hex)"
 
 	# g and v match across embedded NULs.
-	printf 'bar\000foo\nno\000hit\na\000\000foo\n' >ed-nul-lines
 	check "$tag-ed-nul-global-p" "$(printf 'bar\000foo\na\000\000foo\n' | hex)" "$(printf 'g/foo/p\nQ\n' | run ed -s ed-nul-lines | hex)"
 	check "$tag-ed-nul-global-v" "$(printf 'no\000hit\n' | hex)" "$(printf 'v/foo/p\nQ\n' | run ed -s ed-nul-lines | hex)"
 	check "$tag-ed-nul-global-s" "$(printf 'bar\000Z\nno\000hit\na\000\000Z\n' | hex)" "$(printf 'g/foo/s/foo/Z/\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
 	check "$tag-ed-nul-global-d" "$(printf 'no\000hit\n' | hex)" "$(printf 'g/foo/d\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-G" "$(printf 'bar\000foo\na\000\000foo\nbar\000Z\nno\000hit\na\000\000Z\n' | hex)" "$(printf 'G/foo/\ns/foo/Z/\n&\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
 
 	# Random files with NULs, long lines, and with/without trailing newline.
 	check "$tag-ed-nul-random-roundtrip" ok "$(/usr/bin/python3 - "$BIN/ed" <<'PY'

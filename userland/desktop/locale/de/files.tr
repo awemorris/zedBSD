@@ -86,3 +86,10 @@ msg	Owner	Eigentümer
 msg	Location	Ort
 # userland/desktop/files/ui-list.c:627
 msg	Date Deleted	Löschdatum
+
+msg	"{1}" can't be moved to the Trash	„{1}“ kann nicht in den Papierkorb verschoben werden
+msg	The disk it is on has no Trash. Replacing it deletes it now.	Das Volume hat keinen Papierkorb. Durch das Ersetzen wird es sofort gelöscht.
+msg	This can't be undone.	Dies kann nicht rückgängig gemacht werden.
+msg	Delete and Replace	Löschen und ersetzen
+msg	Keep Both	Beide behalten
+msg	Skip	Überspringen

@@ -228,6 +228,13 @@ jpeg_start_decompress(
 		marker = jpeg_compat_process_segments(cinfo, 1);
 		if (marker == JPEG_EOI)
 			break;
+
+		/* Stops after the scan limit when another scan follows, warning once. */
+		if (cinfo->input_scan_number > JPEG_SCAN_LIMIT) {
+			cinfo->err->msg_parm.i[0] = JPEG_SCAN_LIMIT;
+			jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_SCAN_LIMIT);
+			break;
+		}
 	}
 
 	/* A progressive image's coefficients are complete only now. */

@@ -6,7 +6,7 @@
  */
 
 /*
- * The mounted file systems as the desktop told them (mounts.c, ws188-p004):
+ * The mounted file systems as the desktop told them:
  * a walk over a copy of the last answer, which main.c puts in place.
  */
 #ifndef FM_MOUNTS_H

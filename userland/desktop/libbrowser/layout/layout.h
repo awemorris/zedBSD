@@ -1627,6 +1627,11 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
 struct layout_box *layout_above(const struct layout_box *box);
+/* The axes layout_size_steady is asked of. */
+#define LAYOUT_STEADY_WIDTH	0x1U
+#define LAYOUT_STEADY_HEIGHT	0x2U
+/* Tells whether a box of the tree that stands keeps its width or height whatever changes inside it, as long as nothing else does (steady.c). */
+int layout_size_steady(struct css_engine *css, const struct layout_box *box, unsigned axes);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /*
  * Motion-path state held by a box with an active offset-path (layout/motion.c).
@@ -2043,6 +2048,7 @@ struct layout_snap_answer {
 };
 int layout_snap_find(const struct layout_box *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
 void layout_snap_stops(const struct layout_box *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
+void layout_scroll_padding(const struct css_style *style, double width, double height, double out[4]);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);
@@ -2054,6 +2060,9 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
+
+/* Moves down the floats and the inline blocks inside an inline box, with the lines of the block they are placed from (block.c). */
+void layout_shift_inline_content(struct layout_box *box, layout_unit shift);
 struct layout_box *layout_rendered_legend(const struct layout_box *box);
 layout_unit layout_legend_shift(const struct layout_box *box);
 

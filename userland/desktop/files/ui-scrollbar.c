@@ -6,8 +6,8 @@
  */
 
 /*
- * The content's overlay scroll bar (ws127-p002): the macOS-style bar the
- * user chose on 2026-10-02 for the icons and the list, the shared part of
+ * The content's overlay scroll bar: the macOS-style bar for
+ * the icons and the list, the shared part of
  * libkeiland (kl_scroll_bar, scroll-bar.c) drawn with files' own canvas.
  *
  * It comes out thin when the content scrolls, thick near the window's

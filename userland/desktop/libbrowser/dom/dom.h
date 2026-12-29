@@ -722,6 +722,13 @@ struct dom_element {
 	 */
 	const struct dom_node **slot_nodes;
 	size_t slot_node_count;
+	/*
+	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
+	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
+	 */
+	struct dom_node **manual_nodes;
+	size_t manual_count;
+	struct dom_element *manual_slot;
 	/* The tally of the page's frames the element holds one of (NULL: none). */
 	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
@@ -837,6 +844,8 @@ struct dom_character_data {
 	struct dom_node node;
 	struct wb_units data;
 	struct vm_string *target;
+	/* The slot HTMLSlotElement.assign() last gave a text to (NULL: none). */
+	struct dom_element *manual_slot;
 };
 
 /*
@@ -1347,6 +1356,8 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
 /* The element's style alone is computed again because its animations or transitions moved (a style bit, apart from STYLE). */
 #define DOM_CHANGED_STYLE_TICK		0x800U
+/* Goes with the LAYOUT bit when the node's own box may be another one (its style, its attributes or its state changed, or it came in), not only what is in it (its children or its text). */
+#define DOM_CHANGED_BOX			0x1000U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK)
@@ -1432,6 +1443,8 @@ void dom_element_set_user_state(struct dom_element *element, unsigned states, in
 void dom_changes_watch_style(struct dom_element *element, const struct vm_string *property);
 /* Gives what changed in a document since this was last asked, and forgets it (BROWSER_WATCH). */
 void dom_changes_watch_take(struct dom_document *document, struct dom_change_watch *out);
+/* Tells whether every change recorded for the layout is inside an element of the document's tree, or of its children alone (change.c). */
+int dom_changes_within(const struct dom_element *element, int (*boxless)(void *context, const struct dom_node *node), void *context);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
@@ -1484,6 +1497,7 @@ const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
 int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
+int dom_slot_assign(struct dom_element *slot, struct dom_node *const *nodes, size_t count);
 void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
 void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
 void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);

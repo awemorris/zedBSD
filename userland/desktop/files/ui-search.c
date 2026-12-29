@@ -7,7 +7,7 @@
 
 /*
  * The places of files that are not one folder: the search
- * results (spec §7) and the recent files (spec §19), and the search field
+ * results and the recent files, and the search field
  * that leads to the first.
  *
  * Typing in the search field starts a search a moment after the last key
@@ -239,7 +239,7 @@ fm_search_load(
 		return;
 	}
 
-	/* The recent files, newest first (folders and files that are gone are left out); whether the list is stopped too (ws177-p008). */
+	/* The recent files, newest first (folders and files that are gone are left out), and whether recording is stopped. */
 	if (location->kind == FM_LOCATION_RECENTS) {
 		keep = 1;
 		error = kl_recent_keep(&keep);

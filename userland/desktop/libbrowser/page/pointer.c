@@ -89,6 +89,7 @@ static int pointer_cross_in(struct page *page, struct page_pointer_state *state,
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
 static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
+static int pointer_light_dismiss(struct page *page, struct dom_node *target, const struct page_pointer *input, int released);
 static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_leave(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
@@ -607,6 +608,42 @@ pointer_event(
 		return error;
 
 	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Tells the window of a press or a release on a node, so that it closes what one outside it closes (nothing to do costs a test). */
+static int
+pointer_light_dismiss(
+	struct page *page,
+	struct dom_node *target,
+	const struct page_pointer *input,
+	int released)
+{
+	struct bind_window *window;
+	struct bind_mouse mouse;
+	unsigned needs;
+	int error;
+
+	/* Only a window with a popover or a dialog shown is asked. */
+	window = page_input_window(page, target);
+	if (window == NULL)
+		return 0;
+	needs = bind_close_needs(window);
+	if ((needs & BIND_CLOSE_PRESS) == 0U)
+		return 0;
+
+	/* The place in the viewport of the node's own document. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)input->client_x;
+	mouse.client_y = (double)input->client_y;
+	mouse.page_x = (double)input->x;
+	mouse.page_y = (double)input->y;
+	page_input_frame_point(page, target, input->x, input->y, &mouse);
+	error = bind_light_dismiss(window, target, released, mouse.client_x, mouse.client_y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window was told. */
 	return 0;
 }
 
@@ -1605,6 +1642,13 @@ pointer_press(
 			goto done;
 		if (pointer_canceled)
 			state->prevent_mouse = 1;
+
+		/* A popover or a dialog outside the press notes it, canceled or not. */
+		if (!blank) {
+			error = pointer_light_dismiss(page, target, input, 0);
+			if (error != 0)
+				goto done;
+		}
 	} else {
 		/* A button down with another held is a move that changes the buttons. */
 		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
@@ -1716,6 +1760,13 @@ pointer_release(
 		error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		goto done;
+
+	/* The last button up closes what a press and a release outside close, before its click acts. */
+	if (!blank && state->buttons == 0U) {
+		error = pointer_light_dismiss(page, target, input, 1);
+		if (error != 0)
+			goto done;
+	}
 
 	/* The mouse event, to the element that had the pointer when it went up (none when the listeners took out the iframe that showed its document). */
 	if (!state->prevent_mouse && !blank && pointer_shown_document(page, target->document)) {
@@ -2060,6 +2111,13 @@ pointer_touch_down(
 	if (canceled)
 		state->prevent_mouse = 1;
 
+	/* A popover or a dialog outside the finger notes it. */
+	if (!blank) {
+		error = pointer_light_dismiss(page, target, input, 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* A slider under it takes the value there, even when pointerdown was canceled. */
 	error = page_range_touch_down(page, state, input);
 	if (error != 0)
@@ -2174,6 +2232,13 @@ pointer_touch_up(
 	}
 	if (error != 0)
 		return error;
+
+	/* A finger lifted closes what a press and a release outside close; one taken away (a scroll) does not. */
+	if (!cancel && !blank) {
+		error = pointer_light_dismiss(page, target, input, 1);
+		if (error != 0)
+			return error;
+	}
 
 	/* The capture is given up, and the finger leaves the element it was over. */
 	error = pointer_release_capture(page, state, input, button);

@@ -46,7 +46,6 @@ static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
 static void canvas_output_bitmap(struct canvas_surface *surface);
-static int canvas_may_record(const struct canvas_surface *surface);
 static int canvas_record_start(struct canvas_surface *surface);
 static void canvas_record_changed(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
 static void canvas_settled(struct canvas_surface *surface, int refused);
@@ -732,7 +731,7 @@ canvas_surface_take(
  * it is large enough to be worth it, and the script did not say it reads the
  * pixels often.
  */
-static int
+int
 canvas_may_record(
 	const struct canvas_surface *surface)
 {

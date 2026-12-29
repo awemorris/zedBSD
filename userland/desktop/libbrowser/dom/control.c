@@ -74,6 +74,8 @@ dom_control_kind(
 	struct vm_string *type;
 	size_t index;
 	int same;
+	const struct vm_string *command;
+	const struct vm_string *command_for;
 
 	/* Only HTML elements are form controls. */
 	if (element->ns != DOM_NS_HTML)
@@ -102,6 +104,15 @@ dom_control_kind(
 			if (same)
 				return DOM_CONTROL_RESET;
 		}
+
+		/* With no submit type of its own, a button that names a command or a command's element does not submit. */
+		same = 0;
+		if (type != NULL)
+			same = control_equal_folded(type, "submit");
+		command = dom_attribute_ascii(element, "command");
+		command_for = dom_attribute_ascii(element, "commandfor");
+		if (!same && (command != NULL || command_for != NULL))
+			return DOM_CONTROL_BUTTON;
 
 		/* The default type. */
 		return DOM_CONTROL_SUBMIT;

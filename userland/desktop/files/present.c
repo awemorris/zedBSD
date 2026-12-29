@@ -6,9 +6,9 @@
  */
 
 /*
- * The frames of files shown in its window or on the desktop (WS131 p020):
+ * The frames of files shown in its window or on the desktop:
  * libkeiland's window shows each frame the interface drew on the CPU
- * through its Vulkan presenter (this file's presenter, ws071, moved into
+ * through its Vulkan presenter (this file's presenter moved into
  * libkeiland).  This keeps the size frames are drawn at, whether the frame
  * is see-through (the glass), and the last frame's times for a slow
  * frame's line.
@@ -22,7 +22,7 @@
 static VkResult present_size(struct fm_present *present);
 
 /*
- * Made the Vulkan instance before the window for the desktop (ws094-p009);
+ * Made the Vulkan instance before the window for the desktop;
  * libkeiland's window makes its own with the window, so there is nothing
  * to do.  Returns VK_SUCCESS.
  */
@@ -84,7 +84,7 @@ fm_present_resize(
 
 /*
  * Shows a frame of the presenter's size, of which only count parts changed
- * when count is not 0 (BUG-221: only those parts are copied and told to
+ * when count is not 0 (only those parts are copied and told to
  * the compositor).  Returns VK_SUCCESS, VK_ERROR_OUT_OF_DATE_KHR when the frames
  * need the window's new size, VK_NOT_READY when the compositor still reads
  * every buffer (the frame is drawn again after the window's events were

@@ -86,3 +86,10 @@ msg	Owner	所有者
 msg	Location	位置
 # userland/desktop/files/ui-list.c:627
 msg	Date Deleted	删除日期
+
+msg	"{1}" can't be moved to the Trash	无法将“{1}”移至废纸篓
+msg	The disk it is on has no Trash. Replacing it deletes it now.	所在磁盘没有废纸篓。替换将立即删除该项目。
+msg	This can't be undone.	此操作无法撤销。
+msg	Delete and Replace	删除并替换
+msg	Keep Both	两者都保留
+msg	Skip	跳过

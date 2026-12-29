@@ -50,6 +50,7 @@ static void test_forget_removes_both(void);
 static void test_forget_persistent_only(void);
 static void test_exists(void);
 static void test_foreign_directory_refused(void);
+static void test_search_round_trip(void);
 
 int
 main(int argc, char **argv)
@@ -71,6 +72,7 @@ main(int argc, char **argv)
 	test_forget_persistent_only();
 	test_exists();
 	test_foreign_directory_refused();
+	test_search_round_trip();
 
 	/* The outcome. */
 	printf("dhcp-record-host-test: %u checks, %u failures\n", checks, failures);
@@ -384,4 +386,46 @@ test_foreign_directory_refused(void)
 	CHECK(result == -1);
 	CHECK(errno == EPERM);
 	CHECK(!file_exists("run/dhcpc/ue0.dhcp4"));
+}
+
+/* A lease's domain search list survives a record write and read, and older records without one still parse. */
+static void
+test_search_round_trip(void)
+{
+	struct dhcp_lease lease;
+	struct dhcp_lease back;
+	uint64_t obtained;
+	int descriptor;
+	int result;
+
+	new_case();
+	make_lease(&lease, 0x0a0000b0U);
+	(void)snprintf(lease.search, sizeof(lease.search), "corp.example lab.example");
+	result = dhcp_record_write("ue0", &lease, 1800000012ULL);
+	CHECK(result == 0);
+	memset(&back, 0, sizeof(back));
+	obtained = 0;
+	result = dhcp_record_read("ue0", &back, &obtained);
+	CHECK(result == 0);
+	CHECK(strcmp(back.search, "corp.example lab.example") == 0);
+	CHECK(dhcp_lease_same(&lease, &back));
+	back.search[0] = '\0';
+	CHECK(!dhcp_lease_same(&lease, &back));
+
+	/* An older record file without a search line parses with an empty search list. */
+	new_case();
+	CHECK(mkdir("run", 0755) == 0);
+	CHECK(mkdir("run/dhcpc", 0755) == 0);
+	descriptor = open("run/dhcpc/ue0.dhcp4", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	CHECK(descriptor >= 0);
+	(void)write(descriptor,
+		    "address 192.0.2.176\nnetmask 255.255.255.0\nserver 192.0.2.3\nlease 3600\ndns 192.0.2.2\n",
+		    84U);
+	(void)close(descriptor);
+	memset(&back, 0, sizeof(back));
+	obtained = 0;
+	result = dhcp_record_read("ue0", &back, &obtained);
+	CHECK(result == 0);
+	CHECK(back.search[0] == '\0');
+	CHECK(back.dns_count == 1U);
 }

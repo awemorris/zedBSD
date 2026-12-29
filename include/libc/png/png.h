@@ -11,10 +11,11 @@
  * are libpng's.  Programs of the packages use the real libpng
  * (/usr/include/png.h); base programs include <png/png.h>.
  *
- * This first part reads PNG files of every colour type and bit depth that
- * are not interlaced, into 8-bit gray, gray with alpha, RGB or RGBA in any
- * channel order.  Writing (png_image_write_to_file), the
- * linear 16-bit formats, colour-mapped output and Adam7 come later.
+ * This library reads PNG files of every colour type and bit depth,
+ * including Adam7 interlacing, into 8-bit gray, gray with alpha, RGB or
+ * RGBA in any channel order, and writes 8-bit PNG images to memory
+ * (png_image_write_to_memory).  The linear 16-bit formats, colour-mapped
+ * output and png_image_write_to_file come later.
  */
 
 #ifndef KERN_COMPAT_PNG_H
@@ -37,6 +38,7 @@ typedef int32_t png_int_32;
 typedef uint16_t png_uint_16;
 typedef uint8_t png_byte;
 typedef const void *png_const_voidp;
+typedef size_t png_alloc_size_t;
 
 /* A colour of three 8-bit components (a background). */
 typedef struct png_color_struct {
@@ -126,6 +128,16 @@ int png_image_finish_read(png_imagep image, png_const_colorp background, void *b
  * finishing).
  */
 void png_image_free(png_imagep image);
+
+/*
+ * Writes an 8-bit PNG image (PNG_FORMAT_GRAY, GA, RGB, RGBA, BGR or
+ * BGRA; row_stride 0 uses the tightest row, negative goes up from the
+ * bottom row) into memory.  With memory NULL, stores the required byte
+ * count in *memory_bytes and returns non-zero; when memory is too small,
+ * stores the required byte count and returns 0.  Returns non-zero on
+ * success; on failure image->message says why.
+ */
+int png_image_write_to_memory(png_imagep image, void *memory, png_alloc_size_t *memory_bytes, int convert_to_8_bit, const void *buffer, png_int_32 row_stride, const void *colormap);
 
 #ifdef __cplusplus
 }

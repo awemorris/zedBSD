@@ -6,7 +6,7 @@
  */
 
 /*
- * The touch screen of Files (ws081-p010): the fingers scroll the items and
+ * The touch screen of Files: the fingers scroll the items and
  * the sidebar with libkeiland's gestures and scroller, and play the
  * pointer's buttons for taps, long presses and everything that is not
  * scrolled (touch.h).  The lines starting with "ZFILES TOUCH" (on standard
@@ -176,7 +176,7 @@ fm_touch_event(
 		touch_up(touch, event);
 		break;
 	case FM_TOUCH_PAD:
-		/* A touch pad's fingers scroll the area under the pointer (ws090-p019). */
+		/* A touch pad's fingers scroll the area under the pointer. */
 		touch_pad(touch, event, time);
 		break;
 	case FM_TOUCH_PAD_STOP:
@@ -684,8 +684,8 @@ touch_pointer(
 
 /*
  * A touch pad's two fingers move the area under the pointer by the
- * event's y (units, as a wheel scrolls) at the compositor's time
- * (ws090-p019): libkeiland's scroller takes the area at their first move
+ * event's y (units, as a wheel scrolls) at the compositor's time:
+ * libkeiland's scroller takes the area at their first move
  * (from where it is, unless it already owns it; a glide is caught) and
  * follows them.  Fingers on the screen keep it from them.
  */
@@ -719,7 +719,7 @@ touch_pad(
 		fprintf(stderr, "ZFILES TOUCH caught source=finger area=%u scroll=%d\n", touch->target, touch->scroll);
 }
 
-/* The touch pad's fingers lift: the area flies on at their velocity, as libkeiland's scroller throws it (ws090-p019). */
+/* The touch pad's fingers lift: the area flies on at their velocity, as libkeiland's scroller throws it. */
 static void
 touch_pad_stop(
 	struct fm_touch *touch,

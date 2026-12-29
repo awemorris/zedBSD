@@ -20,6 +20,7 @@ NETWORKD_SOURCES := \
 	userland/base/networkd/lan-configure.c \
 	userland/base/networkd/ipv6.c \
 	userland/base/networkd/resolver6.c \
+	userland/base/net/resolvconf.c \
 	userland/base/networkd/slaac.c \
 	userland/base/common/sha256.c \
 	userland/base/net/netconf.c \

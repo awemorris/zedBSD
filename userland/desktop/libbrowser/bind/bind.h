@@ -155,6 +155,10 @@ struct bind_paint_candidate {
 	const struct vm_string *url;
 };
 
+/* The axes bind_host.node_size is asked for. */
+#define BIND_SIZE_WIDTH		0x1U
+#define BIND_SIZE_HEIGHT	0x2U
+
 struct bind_box {
 	double x;
 	double y;
@@ -173,6 +177,10 @@ struct bind_box {
 	double padding_right;
 	double padding_bottom;
 	double padding_left;
+	/* scroll-margin and scroll-padding (top, right, bottom, left), and scroll-snap-align (block, inline: CSS_SNAP_ALIGN_*). */
+	double scroll_margin[4];
+	double scroll_padding[4];
+	unsigned char snap_align[2];
 	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
@@ -905,6 +913,12 @@ struct bind_host {
 	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
 	int (*node_box)(void *context, struct dom_node *node, struct bind_box *box);
+	/*
+	 * The size of an element's box for the measures that tell nothing of its place (clientWidth, offsetHeight): axes says
+	 * which (BIND_SIZE_WIDTH, BIND_SIZE_HEIGHT; none for the root's client area), and only those sizes, the borders, the
+	 * zoom and block are given.  The host may answer without laying the page out when the size cannot have changed.  NULL: node_box.
+	 */
+	int (*node_size)(void *context, struct dom_node *node, unsigned axes, struct bind_box *box);
 	/* The same with what a block scrolls over (scroll_width, scroll_height, scroll_flip_x and _y, scroll_vertical), which node_box leaves zero: it walks the boxes inside the block. */
 	int (*node_scroll_box)(void *context, struct dom_node *node, struct bind_box *box);
 	/*
@@ -1189,6 +1203,8 @@ struct bind_host {
 	int (*focus)(void *context, struct dom_element *element, int how);
 	/* Opens the picker of a control, as its showPicker() asks; nothing opens for one that has none (may be NULL). */
 	int (*open_picker)(void *context, struct dom_element *element);
+	/* Shows why a control is invalid, by the control that a form's check focused (may be NULL: the host shows nothing). */
+	int (*validation_message)(void *context, struct dom_element *element, const uint16_t *units, size_t length);
 	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
 	int (*press_extends)(void *context, const struct dom_node *node);
 	/*
@@ -1795,6 +1811,14 @@ int bind_run_script_external(struct bind_window *window, const uint16_t *source,
 /* Runs one prepared ahead (js/prepare.h; borrowed, the caller lets it go) as bind_run_script_external does. */
 int bind_run_script_prepared(struct bind_window *window, struct js_prepared *prepared, const char *url, int trusted, int disclosure);
 int bind_checkpoint(struct bind_window *window);
+
+/* What a window's close hook has to close: something a close request (Escape) closes, something a press outside does. */
+#define BIND_CLOSE_REQUEST	1U
+#define BIND_CLOSE_PRESS	2U
+
+unsigned bind_close_needs(const struct bind_window *window);
+int bind_close_request(struct bind_window *window, int *handled);
+int bind_light_dismiss(struct bind_window *window, struct dom_node *target, int released, double client_x, double client_y);
 void bind_window_terminated(struct bind_window *window);
 int bind_callback_status(struct bind_window *window, int status, const char *name);
 int bind_window_was_terminated(const struct bind_window *window);

@@ -14,7 +14,8 @@
  * the textures' table (texture.h), so that the page composes it like any
  * texture.  A frame draws only the runs the picture does not hold yet, over
  * what it has (a pass that loads it), or all of them over the ground color
- * (a pass that clears it).
+ * (a pass that clears it).  A gradient's run is colored by a shader of its
+ * own from its ramp, kept in the last rows of the pictures' place.
  *
  * The renderer's frame goes: canvas_frame_begin; canvas_target_take for each
  * canvas item the page draws (the job of what is to be drawn);
@@ -45,8 +46,13 @@
 #define PAINT_GPU_CANVAS_MASKS_HEIGHT	3072U
 #define PAINT_GPU_CANVAS_GLYPHS_HEIGHT	2048U
 
-/* The side of the place the pictures of the runs are read from, which every frame fills anew. */
+/*
+ * The side of the place the pictures of the runs are read from, which every
+ * frame fills anew, and its last rows, one for each gradient's ramp (as wide
+ * as the place).
+ */
 #define PAINT_GPU_CANVAS_SHEET_SIDE	2048U
+#define PAINT_GPU_CANVAS_RAMPS		128U
 
 /* A quad of one color, without a mask, at least this large is drawn without blending. */
 #define PAINT_GPU_CANVAS_FLAT_AREA	4096
@@ -56,7 +62,8 @@
 #define CANVAS_PIPELINE_CLEAR		1
 #define CANVAS_PIPELINE_PICTURE		2
 #define CANVAS_PIPELINE_FLAT		3
-#define CANVAS_PIPELINES		4
+#define CANVAS_PIPELINE_GRADIENT	4
+#define CANVAS_PIPELINES		5
 
 struct paint_gpu_texture;
 
@@ -145,9 +152,14 @@ struct paint_canvas_job {
 	int recorded;
 };
 
-/* Instances drawn one after the other by one pipeline. */
+/*
+ * Instances drawn one after the other by one pipeline; a gradient's draw by
+ * the fill and its ramp's row too (NULL and 0 otherwise).
+ */
 struct paint_canvas_draw {
 	int pipeline;
+	const struct canvas_fill *fill;
+	uint32_t row;
 	size_t first;
 	size_t count;
 };
@@ -166,6 +178,8 @@ struct paint_canvases {
 	VkRenderPass pass_clear;
 	VkRenderPass pass_load;
 	VkPipelineLayout layout;
+	/* The gradient pipeline's: the masks' and the pictures' sets, and the fragment shader's words. */
+	VkPipelineLayout gradient_layout;
 	VkPipeline pipelines[CANVAS_PIPELINES];
 	VkSampler sampler;
 	VkDescriptorPool pool;
@@ -174,6 +188,9 @@ struct paint_canvases {
 	struct paint_canvas_shelf glyphs;
 	struct paint_canvas_shelf tiles;
 	struct paint_canvas_shelf sheet;
+	/* The serials of the ramps in the pictures' place, in the order of their rows. */
+	uint64_t ramps[PAINT_GPU_CANVAS_RAMPS];
+	size_t ramp_count;
 	struct paint_canvas_glyph *table;
 	size_t table_capacity;
 	size_t table_count;

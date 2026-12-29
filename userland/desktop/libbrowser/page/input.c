@@ -1313,7 +1313,14 @@ input_scope_order(
 		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
 		host = dom_shadow_host(dom_tree_root(scope));
-		if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
+		if (host != NULL && dom_shadow_of(host->shadow_root)->slot_manual) {
+			/* Assigned by hand: the nodes in the slot's order. */
+			for (node = dom_slot_next_assigned((const struct dom_element *)scope, NULL); node != NULL && error == 0;
+			    node = dom_slot_next_assigned((const struct dom_element *)scope, node)) {
+				assigned = 1;
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			}
+		} else if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
 			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
 				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;
@@ -3822,6 +3829,54 @@ input_radio_next(
 	if (after != NULL)
 		return after;
 	return first;
+}
+
+/*
+ * A close request: Escape, with no Ctrl, Alt or Meta, closes what the focused
+ * document's window has to close (a popover, a dialog, a CloseWatcher) rather
+ * than doing its other actions.  *handled says whether there was something,
+ * even when a listener kept it open.  A composition of an input method keeps
+ * the key.
+ */
+int
+page_close_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_document *document;
+	struct dom_element *focused;
+	struct bind_window *window;
+	int differs;
+	int error;
+
+	/* Only a plain Escape asks. */
+	*handled = 0;
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+	differs = strcmp(key, "Escape");
+	if (differs != 0)
+		return 0;
+
+	/* Escape ends what an input method composes, not what is open. */
+	focused = input_focused(page);
+	if (focused != NULL && focused->control != NULL && focused->control->composing)
+		return 0;
+	if (page->editing.composing)
+		return 0;
+
+	/* The window of the document that has the focus answers. */
+	document = input_focus_document(page);
+	window = page_input_window(page, &document->node);
+	if (window == NULL)
+		return 0;
+	error = bind_close_request(window, handled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is answered. */
+	return 0;
 }
 
 /*

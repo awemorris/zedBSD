@@ -1883,9 +1883,8 @@ ahead_weigh_children(
 			if (host_slot == NULL)
 				host_slot = &ahead->unknown_host;
 			assigned = 0;
-			for (child = host->node.first_child; child != NULL; child = child->next) {
-				if (dom_slot_of(child) != (struct dom_element *)node)
-					continue;
+			for (child = dom_slot_next_assigned((struct dom_element *)node, NULL); child != NULL;
+			    child = dom_slot_next_assigned((struct dom_element *)node, child)) {
 				assigned = 1;
 				ahead_weigh_child(ahead, child, slot, host_slot, depth);
 			}

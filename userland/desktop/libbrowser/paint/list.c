@@ -278,6 +278,12 @@ struct list_part {
 #define LIST_CALENDAR_DIM	0xff767676U
 #define LIST_CALENDAR_DISABLED	0xffbdbdbdU
 
+/* The bubble of an invalid control's message: its frame, ground, mark and text. */
+#define LIST_BUBBLE_FRAME	0xff6b6b6bU
+#define LIST_BUBBLE_GROUND	0xffffffffU
+#define LIST_BUBBLE_MARK	0xfff29900U
+#define LIST_BUBBLE_TEXT	0xff202124U
+
 /* The smallest video, in pixels, that a layer below the window shows. */
 #define LIST_VIDEO_WIDTH_MIN	160.0f
 #define LIST_VIDEO_HEIGHT_MIN	90.0f
@@ -1938,6 +1944,79 @@ paint_add_calendar_picker(
 		return error;
 
 	/* Succeeded: the calendar is in the list (or the first error of the walk). */
+	return walk.error;
+}
+
+/*
+ * Adds the bubble of an invalid control's message to a list, over what is in
+ * it: the framed card on white, the arrow to the control, an orange mark and
+ * the lines of the message.
+ */
+int
+paint_add_validation_bubble(
+	struct paint_list *list,
+	struct text_system *text,
+	const struct paint_bubble *bubble)
+{
+	struct list_walk walk;
+	struct layout_units_line ordered;
+	const struct layout_text_line *line;
+	struct text_metrics metrics;
+	layout_unit border;
+	layout_unit step;
+	layout_unit half;
+	layout_unit top;
+	layout_unit left;
+	layout_unit mark;
+	long index;
+	long count;
+	int error;
+
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.text = text;
+
+	/* The frame, and the white ground inside it. */
+	border = layout_from_px(bubble->zoom);
+	list_rect(&walk, bubble->x, bubble->y, bubble->width, bubble->height, LIST_BUBBLE_FRAME);
+	list_rect(&walk, bubble->x + border, bubble->y + border, bubble->width - 2 * border, bubble->height - 2 * border, LIST_BUBBLE_GROUND);
+
+	/* The arrow toward the control: rows that widen toward the card, a pixel each. */
+	step = layout_from_px(bubble->zoom);
+	count = step > 0 ? (long)(bubble->arrow / step) : 0;
+	for (index = 0; index < count; index++) {
+		half = (layout_unit)(index + 1) * step;
+		top = bubble->above ? bubble->y + bubble->height + (layout_unit)(count - 1 - index) * step
+		    : bubble->y - bubble->arrow + (layout_unit)index * step;
+		list_rect(&walk, bubble->arrow_x - half, top, 2 * half, step, LIST_BUBBLE_FRAME);
+	}
+
+	/* The orange mark with its exclamation point. */
+	left = bubble->x + bubble->pad;
+	top = bubble->y + bubble->pad;
+	list_rect(&walk, left, top, bubble->icon, bubble->icon, LIST_BUBBLE_MARK);
+	mark = bubble->icon / 8;
+	list_rect(&walk, left + bubble->icon / 2 - mark / 2, top + 2 * mark, mark, 3 * mark, LIST_BUBBLE_GROUND);
+	list_rect(&walk, left + bubble->icon / 2 - mark / 2, top + 6 * mark, mark, mark, LIST_BUBBLE_GROUND);
+
+	/* The lines of the message. */
+	left += bubble->icon + bubble->gap;
+	error = text_font_metrics(walk.text, &bubble->font, &metrics);
+	for (index = 0; index < bubble->count && error == 0; index++) {
+		line = &bubble->lines[index];
+		if (line->end <= line->start)
+			continue;
+		top = bubble->y + bubble->pad + (layout_unit)index * bubble->row;
+		error = layout_units_line_begin(&ordered, walk.text, &bubble->font, bubble->units, bubble->length, line->start, line->end, 0);
+		if (error != 0)
+			break;
+		list_units_line(&walk, &ordered, LIST_BUBBLE_TEXT, left, top + (layout_unit)metrics.ascent * LAYOUT_UNIT);
+		layout_units_line_end(&ordered);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bubble is in the list (or the first error of the walk). */
 	return walk.error;
 }
 
@@ -4785,9 +4864,13 @@ list_border_image_length(
 	if (length->unit == CSS_UNIT_NUMBER)
 		return length->value * (float)border;
 
-	/* A part of the border image area. */
-	if (length->unit == CSS_UNIT_PERCENT)
-		return length->value / 100.0f * whole;
+	/* A part of the border image area: a percentage with the pixels a calc() adds, or a kept min(), max() or clamp(). */
+	if (css_length_relative(length))
+		return (float)layout_length_percent((layout_unit)whole, length);
+
+	/* A calculation whose percentages are of that area. */
+	if (css_length_relative(length))
+		return (float)layout_length_percent((layout_unit)whole, length);
 
 	/* The image's own size. */
 	if (length->unit == CSS_UNIT_AUTO)
@@ -7821,8 +7904,8 @@ list_text_decoration(
 		if (style->text_decoration_thickness_kind == 2) {
 			length = &style->text_decoration_thickness;
 			thickness = length->value + length->offset;
-			if (length->unit == CSS_UNIT_PERCENT)
-				thickness = length->value * fragment->font.size / 100.0f + length->offset;
+			if (css_length_relative(length))
+				thickness = css_length_at(length, fragment->font.size);
 		}
 		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
 		if (!(thickness >= 1.0f))
@@ -9255,10 +9338,8 @@ list_control_text(
 	content.width = box->width;
 	content.height = box->height;
 	indent = layout_from_px(box->style->text_indent.value);
-	if (box->style->text_indent.unit == CSS_UNIT_PERCENT) {
-		indent = (layout_unit)((float)content.width * box->style->text_indent.value / 100.0f) +
-		    layout_from_px(box->style->text_indent.offset);
-	}
+	if (css_length_relative(&box->style->text_indent))
+		indent = layout_length_percent(content.width, &box->style->text_indent);
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
@@ -12441,8 +12522,8 @@ list_background_size(
 
 	/* Each side given, or auto. */
 	sizes = layer->size;
-	width_auto = sizes[0].unit != CSS_UNIT_PX && sizes[0].unit != CSS_UNIT_PERCENT;
-	height_auto = sizes[1].unit != CSS_UNIT_PX && sizes[1].unit != CSS_UNIT_PERCENT;
+	width_auto = sizes[0].unit != CSS_UNIT_PX && !css_length_relative(&sizes[0]);
+	height_auto = sizes[1].unit != CSS_UNIT_PX && !css_length_relative(&sizes[1]);
 	if (width_auto && height_auto && image->vector && image->view_ratio > 0.0f) {
 		scale = (float)area->width / natural_width;
 		scale_height = (float)area->height / natural_height;
@@ -12498,6 +12579,10 @@ list_background_length(
 		value = (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
 		return value;
 	}
+
+	/* A calculation whose percentages are measured here. */
+	if (css_length_relative(length))
+		return layout_length_percent(whole, length);
 
 	/* Pixels. */
 	value = layout_from_px(length->value);

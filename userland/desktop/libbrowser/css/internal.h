@@ -1056,6 +1056,8 @@ struct css_custom {
 	size_t count;
 	const struct css_custom *next;
 	int invalid;
+	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
+	size_t length;
 };
 
 /* The kinds of node a condition is made of (condition.c). */

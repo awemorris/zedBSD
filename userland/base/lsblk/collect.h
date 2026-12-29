@@ -20,9 +20,10 @@
  *      BLKGETINFO (GEOMETRY) and BLKGETIDENTITY (IDENTITY).  The nodes are
  *      mode 0600, so this works for root only; for anyone else the record
  *      keeps refused = EACCES and only what step 1 found.
- *   3. A later source may fill what step 2 could not, for the records
- *      whose refused is not 0 (a table of the block devices any user may
- *      read); none exists yet.
+ *   3. lsblk_attach_table (pure) with KERN_SYSTEM_GET_BLOCK (anyone may):
+ *      fills the records whose refused is EACCES with geometry, parent
+ *      registration, transport, and any cached identity (older kernels
+ *      that return ENOTTY leave those records as step 2 left them).
  *   4. lsblk_attach_transport (pure) with hw.diskstats (anyone may): TRAN,
  *      and RM and RO of the whole disks step 2 could not read.
  *   5. lsblk_link (pure): each record's parent.
@@ -50,6 +51,7 @@
 #include <uapi/block.h>
 #include <uapi/mountinfo.h>
 #include <uapi/sysctl.h>
+#include <uapi/system.h>
 
 /* The size of a device's name, NUL included (the kernel's limit). */
 #define LSBLK_NAME_MAX		KERN_BLOCK_NAME_MAX
@@ -216,6 +218,23 @@ int lsblk_scan_directory(struct lsblk_list *list, const char *directory);
  * ordinary state for anyone but root; or EINVAL for a NULL device or path.
  */
 int lsblk_query_node(struct lsblk_device *device, const char *path, unsigned int wanted);
+
+/*
+ * Fills records whose step 2 was refused with EACCES from the kernel's
+ * block table (step 3).
+ *
+ * entries: count entries of KERN_SYSTEM_GET_BLOCK (count 0 allowed, entries
+ * may be NULL then).  A record with refused == EACCES whose name matches an
+ * entry's info.name gets GEOMETRY (type, registration, parent_registration,
+ * read_only, removable, sector_size, sector_count, start), transport and
+ * TRANSPORT when entry->transport is nonzero, cached identity and IDENTITY
+ * when wanted has LSBLK_WANT_IDENTITY and entry->identity_known is nonzero,
+ * and refused cleared to 0.
+ *
+ * Returns 0, or EINVAL for a NULL list or NULL entries with a nonzero
+ * count.
+ */
+int lsblk_attach_table(struct lsblk_list *list, const struct system_block_info *entries, size_t count, unsigned int wanted);
 
 /*
  * Gives the transport name lsblk shows for a hw.diskstats kind.

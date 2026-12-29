@@ -6567,15 +6567,20 @@ remote_input(
 	int clicked;
 	int order;
 	int slid;
+	int taken;
 
 	/* The page as it is now before its input, and the pointer's place in its document. */
 	page = remote->own;
 	pointer = entry->pointer;
 	remote_pointer_place(page, &pointer);
 
-	/* A key goes to the focused element. */
+	/* A key goes to an open picker, else to the focused element. */
 	if (entry->kind == REMOTE_ENTRY_KEY) {
-		remote_key(remote, entry);
+		taken = 0;
+		if (page_picker_shown(page))
+			(void)page_picker_key(page, entry->key, entry->text, entry->modifiers, strcmp(entry->type, "keydown") == 0, &taken);
+		if (!taken)
+			remote_key(remote, entry);
 		return;
 	}
 
@@ -6588,6 +6593,10 @@ remote_input(
 	/* A finger: its pointer events (the browser's answers are the parent's), or the mouse events of its tap. */
 	if (entry->kind == REMOTE_ENTRY_TOUCH) {
 		if (entry->touch <= PAGE_TOUCH_CANCEL) {
+			/* A finger an open picker takes is not the page's. */
+			(void)page_picker_touch(page, entry->touch, entry->contact, &pointer, &taken);
+			if (taken)
+				return;
 			(void)page_pointer_touch(page, entry->touch, entry->contact, &pointer, &actions);
 			return;
 		}
@@ -6598,6 +6607,14 @@ remote_input(
 			return;
 		canceled = 0;
 		pointer.contact = entry->contact;
+
+		/* A tap on an open picker is the picker's (its press still says where the keys go). */
+		(void)page_picker_button(page, &pointer, entry->touch == VIEW_REMOTE_TAP_PRESS, &taken);
+		if (taken) {
+			if (entry->touch == VIEW_REMOTE_TAP_PRESS)
+				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+			return;
+		}
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			if (pointer.button == BROWSER_BUTTON_PRIMARY)
 				page_selecting_forget(page);
@@ -6610,6 +6627,7 @@ remote_input(
 				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
+				(void)page_picker_press_default(page, &pointer);
 			} else {
 				remote_focus_decline(remote, entry->serial);
 			}
@@ -6629,10 +6647,19 @@ remote_input(
 		return;
 	}
 
-	/* A wheel goes to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
+	/* A press elsewhere closes an open picker. */
+	order = strcmp(entry->type, "pickerclose");
+	if (order == 0) {
+		(void)page_picker_close(page, 1);
+		return;
+	}
+
+	/* A wheel goes to an open picker, else to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
 	order = strcmp(entry->type, "wheel");
 	if (order == 0) {
-		remote_wheel(remote, &pointer, entry->still);
+		(void)page_picker_wheel(page, &pointer, &taken);
+		if (!taken)
+			remote_wheel(remote, &pointer, entry->still);
 		return;
 	}
 	order = strcmp(entry->type, "wheeltold");
@@ -6666,6 +6693,10 @@ remote_input(
 	/* A move: the boundary events, pointermove and mousemove (to the element that captures the pointer, if one does). */
 	order = strcmp(entry->type, "mousemove");
 	if (order == 0) {
+		/* Over an open picker it only moves the highlight. */
+		(void)page_picker_move(page, &pointer, &taken);
+		if (taken)
+			return;
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
 		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
@@ -6678,6 +6709,13 @@ remote_input(
 	/* A press: pointerdown and mousedown; it remembers its button and place, and the main button's moves the focus unless it was canceled. */
 	order = strcmp(entry->type, "mousedown");
 	if (order == 0) {
+		/* A press an open picker takes is not the page's. */
+		(void)page_picker_button(page, &pointer, 1, &taken);
+		if (taken) {
+			remote->press_button = -1;
+			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
+			return;
+		}
 		(void)page_pointer_mouse(page, PAGE_POINTER_PRESS, &pointer, &canceled);
 		remote->press_button = pointer.button;
 		remote->press_x = pointer.client_x;
@@ -6692,6 +6730,7 @@ remote_input(
 			(void)page_layout_current(page);
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
+			(void)page_picker_press_default(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);
 		}
@@ -6701,6 +6740,13 @@ remote_input(
 	order = strcmp(entry->type, "mouseup");
 	if (order != 0)
 		return;
+
+	/* The release of a press an open picker took, or one on a row of it, is the picker's. */
+	(void)page_picker_button(page, &pointer, 0, &taken);
+	if (taken) {
+		remote->press_button = -1;
+		return;
+	}
 
 	/* A release is a click of its own button when a press of any button went down nearly there with no release since; any release ends the press. */
 	clicked = 0;
@@ -6838,6 +6884,8 @@ remote_key(
 	if (page_radio_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 	if (page_media_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
+		return;
+	if (page_close_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 
 	/* The view's own action of the key, which the view does. */

@@ -6,7 +6,8 @@
 # chooses without a click, Escape keeps what the keys chose; a press closes it;
 # scrolling the select out of view, a blur and taking the select out close it;
 # changing its options while open is safe; its place and looks are drawn;
-# showPicker() opens it, and throws in a frame of another origin.
+# showPicker() opens it, and throws in a frame of another origin; a frame of
+# another origin, which runs in an agent of its own, has its picker too.
 # Last line: browser-select-picker-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-select-picker-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -516,6 +517,72 @@ EOF
 frame show SecurityError: Failed to execute 'showPicker' on 'HTMLSelectElement': showPicker() called from cross-origin iframe.
 EOF
 done
+
+# A frame of another origin (served by another port), which runs in an agent of
+# its own: its picker takes the pointer, the finger and the keys that go to the
+# frame, and a press outside the frame closes it.  Its rows are 17 px from y 19.
+cat > "$work/away.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><body style="margin: 0">
+<select id="s"><option>Apricot</option><option>B</option><option>C</option></select>
+<script>
+var s = document.getElementById('s');
+['input', 'change'].forEach(function (type) {
+	s.addEventListener(type, function () { console.log('frame ' + type + ' idx=' + s.selectedIndex); });
+});
+s.addEventListener('click', function (e) { console.log('frame click b=' + e.button); });
+document.addEventListener('keydown', function (e) { console.log('frame keydown [' + e.key + ']'); });
+</script>
+HTML
+/usr/bin/python3 -I - "$browser" "$work" <<'PY' || failed=1
+import http.server, subprocess, sys, threading
+
+browser, work = sys.argv[1:3]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **named):
+        super().__init__(*args, directory=work, **named)
+
+    def log_message(self, *args):
+        pass
+
+servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) for _ in range(2)]
+for server in servers:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+page, frame = (server.server_port for server in servers)
+with open(work + '/outer.html', 'w') as out:
+    out.write('<!DOCTYPE html><body style="margin:0"><iframe src="http://127.0.0.1:%d/away.html" style="width:300px;height:200px;border:0"></iframe>' % frame)
+
+def chosen(index, click=True):
+    lines = ['frame input idx=%d' % index, 'frame change idx=%d' % index]
+    return lines + (['frame click b=-1'] if click else [])
+
+opened = ['frame click b=0']
+cases = [
+    ('away-row', 'click:30,10;click:30,61', opened + chosen(2)),
+    ('away-drag', 'down:30,10;move:30,61;up:30,61', chosen(2)),
+    ('away-keys', 'click:30,10;key:ArrowDown;key:Enter', opened + chosen(1)),
+    ('away-inside', 'click:30,10;key:ArrowDown;click:250,180;key:ArrowDown',
+        opened + chosen(1, False) + ['frame keydown [ArrowDown]'] + chosen(2, False)),
+    ('away-outside', 'click:30,10;key:ArrowDown;click:600,400', opened + chosen(1, False)),
+    ('away-wheel', 'click:30,10;key:ArrowDown;wheel:250,180,40', opened + chosen(1, False)),
+    ('away-hover', 'click:30,10;move:30,61;key:Enter', opened + chosen(2)),
+    ('away-touch', 'click:30,10;touch:1,30,61,down;touch:1,30,61,up;tap:1,30,61', opened + chosen(2)),
+]
+failed = False
+for label, steps, want in cases:
+    result = subprocess.run([browser, '--run', '--threads', '--width=800', '--height=600', '--settle-ms=800', '--steps=' + steps,
+        'http://127.0.0.1:%d/outer.html' % page], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
+    text = result.stdout.decode('utf-8', 'replace')
+    got = [line[line.index('frame '):].strip() for line in text.splitlines() if 'frame ' in line]
+    if got == want:
+        print('PASS ' + label)
+    else:
+        failed = True
+        print('FAIL ' + label)
+        print(' got ', got)
+        print(' want', want)
+sys.exit(1 if failed else 0)
+PY
 
 # The picture: the frame, the highlighted row and the thumb of an open picker.
 draw() {

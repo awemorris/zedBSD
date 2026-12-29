@@ -169,7 +169,9 @@ and fold extending loads into single instructions), `place` (on riscv64, after t
 frame is laid out, a conditional branch to the following block is inverted so
 that the block is reached by falling through), `schedule` (on riscv64, when
 `-mtune=` or `-mcpu=` names a CPU whose issue rules `cc` knows, instructions
-inside a basic block are reordered) and `loop-test` (after the other
+inside a basic block are reordered), `place-order` (after the other
+passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
+keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the
 end of the loop, at most twice, so that a round takes one conditional branch);
 `-Os` adds these but `loop-test`, which makes the code larger, and also
@@ -232,6 +234,9 @@ big endian where the CPU is (ppc32, ppc64, m68k). Their default link is
 static; m68k has no dynamic link. On i386 a caller keeps `esp` only a multiple
 of 4 at a call, as the system's clang and the program start-up do, so a local
 or an `alloca` block that wants a stronger alignment rounds its address up.
+On targets other than x86_64, `ir_align_slots` pads fixed-size local slots
+aligned above 16 bytes (up to 4096) and rounds each `IR_SLOTADDR` result in
+IR before instruction selection.
 
 **Compressed instructions on riscv64.** The compiler and the assembler emit
 none, whatever the architecture. The options can also say that the CPU does

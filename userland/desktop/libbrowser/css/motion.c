@@ -55,6 +55,7 @@
 #include "css/internal.h"
 #include "css/turn-pace.h"
 #include "base/os-time.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -76,6 +77,9 @@ enum {
 	MOTION_GRID_ROWS,
 	MOTION_LENGTH_FIRST
 };
+
+/* The count of the serials given to CSS animations and transitions (motion_serial_next). */
+static uint32_t css_motion_serial;
 
 /*
  * A length property a transition moves: its name, the shorthands that name it too (separated by a space), where the style
@@ -669,6 +673,7 @@ struct css_motions {
 	uint32_t transition_generation;
 	/* Monotonic revision bumped when animations or transitions change state (never 0). */
 	uint32_t revision;
+	/* The count of the serials of the changes the script moves (css_motions_script_change). */
 	uint32_t serial;
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
@@ -702,6 +707,7 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
+static uint32_t motion_serial_next(void);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
 static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
@@ -3406,6 +3412,22 @@ css_motions_calc_crowded(
 	return motions != NULL && css_calc_kept_crowded(&motions->calc_holder);
 }
 
+/*
+ * Gives the next serial of a CSS animation or transition. The count is one for the whole process, so an animation is
+ * never taken for one of another document's table; 0 is skipped, as it means none.
+ */
+static uint32_t
+motion_serial_next(
+	void)
+{
+	uint32_t serial;
+
+	do {
+		serial = portable_atomic_fetch_add(&css_motion_serial, 1U, PORTABLE_RELAXED) + 1U;
+	} while (serial == 0U);
+	return serial;
+}
+
 /* Advances the table's state revision while skipping zero so zero means unsynced. */
 static void
 motion_bump_revision(
@@ -3836,10 +3858,7 @@ motion_channel_apply(
 			fresh->has_held = 0;
 			fresh->ahead = 0.0;
 			fresh->cancelled = 0;
-			motions->serial++;
-			if (motions->serial == 0U)
-				motions->serial = 1U;
-			fresh->serial = motions->serial;
+			fresh->serial = motion_serial_next();
 			fresh->generation = motions->transition_generation;
 			fresh->pending = 1;
 			fresh->duration = item->duration * fresh->shorten;
@@ -3890,11 +3909,6 @@ motion_channel_apply(
 			motion_bump_revision(motions);
 			return 0;
 		}
-	} else if (run->held - run->delay >= run->duration) {
-		motion_run_free(run);
-		channel->run = NULL;
-		motion_bump_revision(motions);
-		return 0;
 	}
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
@@ -5440,6 +5454,38 @@ css_motions_channel_shorten(
 	return motion_find(motions, element)->channel[channel].run->shorten;
 }
 
+/* Gives the serial of the transition that runs on a channel of an element; 0 when none runs. */
+uint32_t
+css_motions_channel_serial(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int channel)
+{
+	if (!css_motions_channel_runs(motions, element, channel))
+		return 0U;
+	return motion_find(motions, element)->channel[channel].run->serial;
+}
+
+/* Gives the serial of the clock of an element's animation at a position of its animation-name; 0 when it has none. */
+uint32_t
+css_motions_clock_serial(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int index)
+{
+	const struct motion_record *record;
+
+	/* The element may have no record, and the position no clock. */
+	if (motions == NULL || index < 0)
+		return 0U;
+	record = motion_find(motions, element);
+	if (record == NULL ||
+	    index >= record->anim_count ||
+	    record->anim[index].name == NULL)
+		return 0U;
+	return record->anim[index].serial;
+}
+
 /*
  * Copies a style an element's running transitions changed, with the values the cascade gave in place of the transitions' (the copy
  * borrows the table's functions, so it is not to be kept past a change of the table).  Gives 0, and copies nothing, when none runs.
@@ -5680,10 +5726,7 @@ css_motions_animation_names(
 		made->name_length = names[at]->length;
 		for (index = 0; index < made->name_length; index++)
 			made->name[index] = vm_string_at(names[at], index);
-		motions->serial++;
-		if (motions->serial == 0U)
-			motions->serial = 1U;
-		made->serial = motions->serial;
+		made->serial = motion_serial_next();
 		made->start = now;
 		made->held = 0.0;
 		made->has_held = 0;
@@ -6378,8 +6421,9 @@ css_motions_list(
 				run = record->channel[kind].run;
 				if (run == NULL || run->cancelled)
 					continue;
+				/* One the script holds past its end stays, as paused. */
 				elapsed = motion_run_elapsed(run, now);
-				if (elapsed >= run->delay + run->duration)
+				if (!run->has_held && elapsed >= run->delay + run->duration)
 					continue;
 				motion_fill_run_listed(record, kind, run, elapsed, &item);
 				error = wb_vector_push(out, &item);
@@ -6475,7 +6519,7 @@ css_motions_query(
 			if (run == NULL || run->cancelled || run->serial != serial)
 				continue;
 			elapsed = motion_run_elapsed(run, now);
-			if (elapsed >= run->delay + run->duration)
+			if (!run->has_held && elapsed >= run->delay + run->duration)
 				return 0;
 			motion_fill_run_listed(record, kind, run, elapsed, out);
 

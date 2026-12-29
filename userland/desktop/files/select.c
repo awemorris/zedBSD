@@ -6,7 +6,7 @@
  */
 
 /*
- * The selection of a tab's items (spec §13).
+ * The selection of a tab's items.
  *
  * Each entry carries its own selected mark, so the selection lives and
  * dies with the listing; the tab keeps the anchor a Shift+click or a

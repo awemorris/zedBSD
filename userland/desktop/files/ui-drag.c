@@ -6,7 +6,7 @@
  */
 
 /*
- * Dragging the selected items within the window (spec §14, design §10.4):
+ * Dragging the selected items within the window:
  * a press on an item that moves more than a few units drags the whole
  * selection.  Under the pointer a folder among the items, a place of the
  * sidebar or a tab is the target; the release moves the items there (on the
@@ -16,7 +16,7 @@
  * dragged onto another one moves to its place in the list.  Esc gives up.
  *
  * Items dragged out of the window go on as a drag and drop of the compositor
- * (ws035-p084, dnd.c): their file names travel to another window (of this
+ * (dnd.c): their file names travel to another window (of this
  * program or another) or back to this one, where the drop comes in as the
  * drop events.  A drop coming in has a folder as its target: a folder among
  * the items, a folder of the sidebar, another tab's folder, a part of the
@@ -41,7 +41,7 @@
 #define DRAG_OFFSET_Y		14
 
 /*
- * Spring-loaded folders (ws127-p002, F-039): how long a drag rests on a
+ * Spring-loaded folders: how long a drag rests on a
  * folder before it opens, in milliseconds.
  */
 #define DRAG_SPRING_MS		750U
@@ -413,9 +413,9 @@ fm_drop_perform(
 
 
 /*
- * Moves a drag on with time, at the time now of fm_ui_tick (ws127-p002,
- * F-039): a folder the drag rested on for DRAG_SPRING_MS opens
- * (spring-loaded), another tab it rested on comes to the front (ws127-p006),
+ * Moves a drag on with time, at the time now of fm_ui_tick:
+ * a folder the drag rested on for DRAG_SPRING_MS opens
+ * (spring-loaded), another tab it rested on comes to the front,
  * and the pointer near the content's top or bottom edge
  * scrolls it, faster nearer the edge.  Works for the window's own drag and
  * for a drop coming in.  Returns how many milliseconds to the next step
@@ -684,7 +684,7 @@ drag_target(
 	if (target == FM_DRAG_FOLDER && (kind == FM_HIT_ITEM || kind == FM_HIT_PLACE))
 		app->spring_ms = app->now;
 
-	/* Another tab, whatever it shows, comes to the front if the drag rests on it (ws127-p006). */
+	/* Another tab, whatever it shows, comes to the front if the drag rests on it. */
 	spring_tab = drag_spring_tab(app);
 	if (spring_tab >= 0)
 		app->spring_ms = app->now;
@@ -1153,7 +1153,7 @@ drag_spring_tick(
 	if (app->spring_ms == 0U)
 		return -1;
 
-	/* Another tab springs whatever it shows; anything else only as a folder (ws127-p006). */
+	/* Another tab springs whatever it shows; anything else only as a folder. */
 	spring_tab = drag_spring_tab(app);
 	if (spring_tab < 0) {
 		if (app->drag_target != FM_DRAG_FOLDER || app->drag_folder[0] == '\0')
@@ -1191,7 +1191,7 @@ drag_spring_tick(
 	return 16;
 }
 
-/* Reports the tab other than the one shown that the drag's target lies on, or -1 (ws127-p006). */
+/* Reports the tab other than the one shown that the drag's target lies on, or -1. */
 static int
 drag_spring_tab(
 	const struct fm_app *app)

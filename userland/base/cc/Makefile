@@ -57,6 +57,7 @@ cc_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -64,6 +65,7 @@ cc_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -200,6 +202,7 @@ c89_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -207,6 +210,7 @@ c89_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -343,6 +347,7 @@ c99_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -350,6 +355,7 @@ c99_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -486,6 +492,7 @@ c17_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -493,6 +500,7 @@ c17_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -629,6 +637,7 @@ c11_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -636,6 +645,7 @@ c11_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -772,6 +782,7 @@ c23_SRCS := \
 	fe/fe_tok.c \
 	fe/fe_type.c \
 	ir/ir_asm.c \
+	ir/ir_align.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
 	ir/ir_lower.c \
@@ -779,6 +790,7 @@ c23_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \

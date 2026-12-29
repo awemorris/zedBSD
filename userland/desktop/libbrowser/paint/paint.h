@@ -898,6 +898,32 @@ struct paint_calendar_cell {
 	unsigned flags;
 };
 
+/*
+ * The bubble of an invalid control's message, as the page placed it: its card,
+ * a line's height, the room around the text, the icon and the gap after it,
+ * the arrow and where it points from, whether the card is above the control,
+ * and the lines of the message.
+ */
+struct paint_bubble {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit pad;
+	layout_unit icon;
+	layout_unit gap;
+	layout_unit arrow;
+	layout_unit arrow_x;
+	int above;
+	float zoom;
+	struct text_font font;
+	const uint16_t *units;
+	size_t length;
+	const struct layout_text_line *lines;
+	long count;
+};
+
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
@@ -985,6 +1011,7 @@ int paint_add_unclip(struct paint_list *list, uint32_t pin);
 int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
 int paint_add_calendar_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker,
     const struct paint_calendar_cell *cells, size_t count);
+int paint_add_validation_bubble(struct paint_list *list, struct text_system *text, const struct paint_bubble *bubble);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);

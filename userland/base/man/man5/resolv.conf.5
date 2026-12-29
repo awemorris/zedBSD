@@ -15,14 +15,20 @@ when it is given no server.
 The file is not part of the installed system.
 It is made when a network address is configured:
 .BR dhcpc (8)
-writes it from the name servers of a DHCP lease, and
+merges the name servers and search domains of a DHCPv4 lease (option 119,
+or option 15) before those from other sources, or those of DHCPv6 after
+them, and
 .BR networkd (8)
-writes it from the servers it was told of, including those that a router
-announces for IPv6.
+updates the preferred interface's entries and Router Advertisement servers
+while keeping other lines.
+At most three name servers, six search domains, and a 256-byte
+.B search
+line are written; releasing a DHCPv4 lease removes only its own entries.
 Each of them writes a new file beside it and renames the file over
 .IR /etc/resolv.conf ,
 so a reader sees either the old file or the new one whole.
-A file written by hand stays until one of them writes it again.
+A file written by hand keeps its unrelated lines until a static DNS
+configuration replaces the file.
 .PP
 A name is asked of the servers only when it is not an address in numbers
 and is not found in

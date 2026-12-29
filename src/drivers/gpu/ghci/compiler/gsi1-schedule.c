@@ -13,10 +13,13 @@
  * A value lives from its definition to its last read, so a value made
  * long before it is read holds a register all that time.  An instruction
  * that only computes from its sources (the arithmetic, the comparisons,
- * the selections, a push-constant word and a fragment input) can move
- * down to just before the first instruction that reads it.  The
- * instructions are visited from the last one up, so a chain that only
- * feeds one reader moves down with it.
+ * the selections, a push-constant word, a uniform block's word and a
+ * fragment input) can move down to just before the first instruction
+ * that reads it.  The instructions are visited from the last one up, so
+ * a chain that only feeds one reader moves down with it.  A program that
+ * reads many uniform words at its start holds them all at once where the
+ * parser put them, and holds each only from its read to its use once
+ * sunk.
  *
  * The rules of the move:
  * - It never crosses the start or the end of a loop or of a skippable
@@ -28,6 +31,10 @@
  * - It never crosses a definition of one of its sources (the MOVE into a
  *   loop variable): the sources read the same values where it lands.
  * - Only a value defined once (not a loop variable) moves.
+ * - A uniform word never crosses a write to memory (a storage store, an
+ *   atomic, an image store, a raw store or a raw atomic), a barrier or a
+ *   fence: a shader cannot write a uniform block, but the same memory
+ *   may be bound as a storage buffer too.
  */
 
 #include "gsi1-private.h"
@@ -48,6 +55,8 @@ static int reads_value(const struct drv_gpu_shader_ir_inst *instruction, uint32_
 static int defines_value(const struct drv_gpu_shader_ir_inst *instruction, uint32_t value);
 static int opens_block(const struct drv_gpu_shader_ir_inst *instruction);
 static int closes_block(const struct drv_gpu_shader_ir_inst *instruction);
+static int reads_memory(const struct drv_gpu_shader_ir_inst *instruction);
+static int orders_memory(const struct drv_gpu_shader_ir_inst *instruction);
 
 /*
  * Makes a copy of the instructions with each pure one moved down to its
@@ -302,6 +311,7 @@ find_place(
 	int defines;
 	int opens;
 	int closes;
+	int loads;
 
 	/* The sources whose definitions the instruction must not cross. */
 	instruction = &list[at];
@@ -309,6 +319,7 @@ find_place(
 	source_count = 0U;
 	if (listed > 0)
 		source_count = (uint32_t)listed;
+	loads = reads_memory(instruction);
 
 	/* Walks down, following the blocks that start below the instruction. */
 	depth = 0U;
@@ -327,6 +338,13 @@ find_place(
 			defines = defines_value(&list[index], sources[source]);
 			if (defines == 0)
 				continue;
+			if (depth == 0U)
+				return index;
+			return block_start;
+		}
+
+		/* A read of memory stops at a write to memory or a barrier the same way. */
+		if (loads != 0 && orders_memory(&list[index]) != 0) {
 			if (depth == 0U)
 				return index;
 			return block_start;
@@ -424,4 +442,40 @@ closes_block(
 
 	/* Anything else is inside a block. */
 	return 0;
+}
+
+/* Reports whether a movable instruction reads memory (a uniform block's word). */
+static int
+reads_memory(
+	const struct drv_gpu_shader_ir_inst *instruction)
+{
+	/* The two reads of a uniform block. */
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO)
+		return 1;
+	if (instruction->op == DRV_GPU_IR_LOAD_UBO_INDIRECT)
+		return 1;
+
+	/* The others compute from their sources. */
+	return 0;
+}
+
+/* Reports whether an instruction writes memory or orders its accesses. */
+static int
+orders_memory(
+	const struct drv_gpu_shader_ir_inst *instruction)
+{
+	/* The writes, barriers and fences a read of memory must not pass. */
+	switch (instruction->op) {
+	case DRV_GPU_IR_STORE_STORAGE:
+	case DRV_GPU_IR_ATOMIC:
+	case DRV_GPU_IR_IMAGE_WRITE:
+	case DRV_GPU_IR_STORE_RAW:
+	case DRV_GPU_IR_ATOMIC_RAW:
+	case DRV_GPU_IR_BARRIER:
+	case DRV_GPU_IR_FENCE:
+		return 1;
+	default:
+		/* Anything else leaves memory as it was. */
+		return 0;
+	}
 }

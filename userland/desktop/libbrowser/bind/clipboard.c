@@ -72,6 +72,8 @@ static int clipboard_refuse(struct vm_realm *realm, vm_value this_value, const v
 static int clipboard_leave(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_command(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_selected(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int clipboard_latin1(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int clipboard_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* A native of the prelude's: its name, its length and its function. */
 struct clipboard_native {
@@ -89,7 +91,9 @@ static const struct clipboard_native clipboard_natives[] = {
 	{ "clipboardCommand", 1, clipboard_command },
 	{ "clipboardSelected", 1, clipboard_selected },
 	{ "clipboardRead", 2, clipboard_read },
-	{ "clipboardReadState", 0, clipboard_read_state }
+	{ "clipboardReadState", 0, clipboard_read_state },
+	{ "clipboardLatin1", 1, clipboard_latin1 },
+	{ "clipboardBytes", 1, clipboard_bytes }
 };
 
 /* The MIME types of the clipboard's numbers (bind.h), constant for the life of the program. */
@@ -1714,5 +1718,92 @@ clipboard_read_state(
 		return ENOMEM;
 
 	/* Succeeded: the script knows. */
+	return 0;
+}
+
+/*
+ * clipboardLatin1(bytes): a string of one unit for each byte of a typed
+ * array, which is how web data holds a web custom format; null when the bytes
+ * are not there or are longer than a form of the clipboard may be.
+ */
+static int
+clipboard_latin1(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	unsigned char *bytes;
+	size_t length;
+	int typed;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+
+	/* The bytes, within the clipboard's limit. */
+	typed = js_typed_bytes(js_argument(args, count, 0), &bytes, &length);
+	if (!typed || length > BIND_CLIPBOARD_LIMIT)
+		return 0;
+
+	/* The string has a copy of them, a unit for each. */
+	string = vm_string_from_latin1(realm->heap, bytes, length);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+
+	/* Succeeded: the text of the bytes. */
+	return 0;
+}
+
+/* clipboardBytes(string): the low byte of each unit of a string as a Uint8Array, the bytes of a web custom format of web data. */
+static int
+clipboard_bytes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct vm_string *string;
+	unsigned char *bytes;
+	vm_value value;
+	size_t index;
+	int text;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	text = vm_value_is_string(value);
+	if (!text)
+		return vm_throw_type_error(realm, "clipboardBytes: the parameter is not a string.");
+
+	/* The string's units. */
+	string = (struct vm_string *)vm_value_as_cell(value);
+	wb_units_init(&units);
+	error = vm_string_append_units(string, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* A byte of each. */
+	bytes = malloc(units.length != 0U ? units.length : 1U);
+	if (bytes == NULL) {
+		wb_units_release(&units);
+		return ENOMEM;
+	}
+	for (index = 0; index < units.length; index++)
+		bytes[index] = (unsigned char)(units.data[index] & 0xffU);
+	error = js_typed_uint8_from(realm, bytes, units.length, result);
+	free(bytes);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes. */
 	return 0;
 }

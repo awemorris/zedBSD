@@ -291,7 +291,7 @@ test_move(void)
 	CHECK(test_find("Of home") >= 0);
 }
 
-/* Reads a file under the case's root without its DTSTAMP lines (the time it was written). */
+/* Reads a file under the case's root without its DTSTAMP and LAST-MODIFIED lines (the time it was written). */
 static const char *
 test_read(
 	const char *name)
@@ -311,6 +311,8 @@ test_read(
 	read_back[length] = '\0';
 	for (;;) {
 		stamp = strstr(read_back, "DTSTAMP:");
+		if (stamp == NULL)
+			stamp = strstr(read_back, "LAST-MODIFIED:");
 		if (stamp == NULL)
 			break;
 		after = strchr(stamp, '\n');
@@ -345,8 +347,12 @@ test_became(
 	"TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
 
 /* The lines of an event the store does not hold, before its alarm, and the alarm. */
-#define OTHERS "DESCRIPTION:A long line that another program folded in two so that it\r\n  stays short\r\n" \
-	"LOCATION:Room 1\r\nATTENDEE;CN=\"A: B\":mailto:a@example.org\r\nX-EXTRA:1\r\nSEQUENCE:3\r\n"
+#define OTHERS_BEFORE "DESCRIPTION:A long line that another program folded in two so that it\r\n  stays short\r\n" \
+	"LOCATION:Room 1\r\nATTENDEE;CN=\"A: B\":mailto:a@example.org\r\nX-EXTRA:1\r\n"
+#define OTHERS OTHERS_BEFORE "SEQUENCE:3\r\n"
+
+/* A changed time raises the revision number. */
+#define OTHERS_MOVED OTHERS_BEFORE "SEQUENCE:4\r\n"
 #define ALARM "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nSUMMARY:Alarm\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"
 
 /* A change keeps every line the store does not hold, and the lines of values not changed. */
@@ -359,25 +365,25 @@ test_kept_lines(void)
 		"DTEND;TZID=Asia/Tokyo:20270108T150000\r\nSUMMARY;LANGUAGE=ja:Old\r\nCATEGORIES:Work,Project\r\n" OTHERS ALARM "END:VEVENT\r\n"));
 	CHECK(test_open() == 1U);
 
-	/* The title changed: only the SUMMARY is written anew, ahead of the alarm. */
+	/* The title changed: only the SUMMARY's value is written anew, where it stands. */
 	CHECK(test_save(0, "New", CAL_WORK) == 0);
 	CHECK(test_became("Work/invite.ics", CALENDAR(ZONE
 		"BEGIN:VEVENT\r\nUID:kept\r\nDTSTART;TZID=Asia/Tokyo:20270108T140000\r\n"
-		"DTEND;TZID=Asia/Tokyo:20270108T150000\r\nCATEGORIES:Work,Project\r\n" OTHERS "SUMMARY:New\r\n" ALARM "END:VEVENT\r\n")));
+		"DTEND;TZID=Asia/Tokyo:20270108T150000\r\nSUMMARY;LANGUAGE=ja:New\r\nCATEGORIES:Work,Project\r\n" OTHERS ALARM "END:VEVENT\r\n")));
 	CHECK(strstr(test_read("Work/invite.ics"), "20000101") == NULL);
 
 	/* The times changed: the zone's name stays with them, the rest stays. */
 	CHECK(test_change(0, "New", CAL_WORK, 16 * 60, 17 * 60 + 30) == 0);
 	CHECK(test_became("Work/invite.ics", CALENDAR(ZONE
-		"BEGIN:VEVENT\r\nUID:kept\r\nCATEGORIES:Work,Project\r\n" OTHERS "SUMMARY:New\r\n"
-		"DTSTART;TZID=Asia/Tokyo:20270108T160000\r\nDTEND;TZID=Asia/Tokyo:20270108T173000\r\n" ALARM "END:VEVENT\r\n")));
+		"BEGIN:VEVENT\r\nUID:kept\r\nDTSTART;TZID=Asia/Tokyo:20270108T160000\r\n"
+		"DTEND;TZID=Asia/Tokyo:20270108T173000\r\nSUMMARY;LANGUAGE=ja:New\r\nCATEGORIES:Work,Project\r\n" OTHERS_MOVED ALARM "END:VEVENT\r\n")));
 
 	/* Moved: the category is the new calendar, the file goes with everything in it. */
 	CHECK(test_save(0, "New", CAL_FAMILY) == 0);
 	CHECK(!test_there("Work/invite.ics"));
 	CHECK(test_became("Family/invite.ics", CALENDAR(ZONE
-		"BEGIN:VEVENT\r\nUID:kept\r\n" OTHERS "SUMMARY:New\r\n"
-		"DTSTART;TZID=Asia/Tokyo:20270108T160000\r\nDTEND;TZID=Asia/Tokyo:20270108T173000\r\nCATEGORIES:Family\r\n" ALARM "END:VEVENT\r\n")));
+		"BEGIN:VEVENT\r\nUID:kept\r\nDTSTART;TZID=Asia/Tokyo:20270108T160000\r\n"
+		"DTEND;TZID=Asia/Tokyo:20270108T173000\r\nSUMMARY;LANGUAGE=ja:New\r\nCATEGORIES:Family\r\n" OTHERS_MOVED ALARM "END:VEVENT\r\n")));
 	CHECK(test_open() == 1U);
 }
 
@@ -394,7 +400,7 @@ test_utc(void)
 	items = cal_items(&count);
 	CHECK(count == 1U && items[0].start == 14 * 60);
 	CHECK(test_change(0, "U", CAL_WORK, 16 * 60, 17 * 60) == 0);
-	CHECK(test_became("Work/utc.ics", "BEGIN:VEVENT\r\nUID:utc\r\nSUMMARY:U\r\nDTSTART:20270108T070000Z\r\nDTEND:20270108T080000Z\r\nEND:VEVENT\r\n"));
+	CHECK(test_became("Work/utc.ics", "BEGIN:VEVENT\r\nUID:utc\r\nDTSTART:20270108T070000Z\r\nDTEND:20270108T080000Z\r\nSUMMARY:U\r\nEND:VEVENT\r\n"));
 	CHECK(test_open() == 1U);
 	items = cal_items(&count);
 	CHECK(count == 1U && items[0].start == 16 * 60 && items[0].end == 17 * 60);
@@ -473,7 +479,7 @@ test_delete(void)
 #define APART "BEGIN:VEVENT\r\nUID:apart\r\nDTSTART:20270120\r\nSUMMARY:Apart\r\nEND:VEVENT\r\n"
 	test_begin("delete-series");
 	test_put("Work/s.ics", CALENDAR(ZONE SERIES APART CHANGED));
-	CHECK(test_open() == 1U);
+	CHECK(test_open() == 2U);
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(test_became("Work/s.ics", CALENDAR(ZONE APART)));
 	CHECK(test_open() == 1U);
@@ -488,7 +494,7 @@ test_delete(void)
 	test_begin("delete-no-uid");
 	test_put("Work/n.ics", CALENDAR("BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n"
 		"BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:Two\r\nEND:VEVENT\r\n"));
-	CHECK(test_open() == 1U);
+	CHECK(test_open() == 2U);
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(test_became("Work/n.ics", CALENDAR("BEGIN:VEVENT\r\nDTSTART:20270108\r\nSUMMARY:Two\r\nEND:VEVENT\r\n")));
 
@@ -500,7 +506,7 @@ test_delete(void)
 		"BEGIN:VEVENT\r\nUID:%s-2\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nEND:VEVENT\r\n", prefix, prefix);
 	(void)snprintf(expected, sizeof(expected), "BEGIN:VEVENT\r\nUID:%s-2\r\nDTSTART:20270109\r\nSUMMARY:Two\r\nEND:VEVENT\r\n", prefix);
 	test_put("Work/l.ics", text);
-	CHECK(test_open() == 1U);
+	CHECK(test_open() == 2U);
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(test_became("Work/l.ics", expected));
 }
@@ -517,7 +523,7 @@ test_line_ends(void)
 	test_put("Work/lf.ics", "BEGIN:VEVENT\nUID:lf\nDTSTART:20270108T140000\nDTEND:20270108T150000\nSUMMARY:L\nLOCATION:a\n b\nEND:VEVENT\n");
 	CHECK(test_open() == 1U);
 	CHECK(test_change(0, "Changed", CAL_WORK, 16 * 60, 17 * 60) == 0);
-	CHECK(test_became("Work/lf.ics", "BEGIN:VEVENT\nUID:lf\nLOCATION:a\n b\nDTSTART:20270108T160000\nDTEND:20270108T170000\nSUMMARY:Changed\nEND:VEVENT\n"));
+	CHECK(test_became("Work/lf.ics", "BEGIN:VEVENT\nUID:lf\nDTSTART:20270108T160000\nDTEND:20270108T170000\nSUMMARY:Changed\nLOCATION:a\n b\nEND:VEVENT\n"));
 
 	/* A title longer than a line is folded with the file's line ends too. */
 	memset(title, 't', sizeof(title) - 1U);
@@ -534,8 +540,9 @@ test_line_ends(void)
 	(void)snprintf(long_text + at, sizeof(long_text) - at, "END:VEVENT\r\n");
 	test_put("Work/big.ics", long_text);
 	CHECK(test_open() == 1U);
-	CHECK(test_save(0, title, CAL_WORK) > 0);
-	CHECK(test_holds("Work/big.ics", long_text));
+	CHECK(test_save(0, title, CAL_WORK) == 0);
+	CHECK(test_open() == 1U);
+	CHECK(test_find(title) == 0);
 }
 
 /* A rewrite that fails leaves a file of several events as it was. */
@@ -549,7 +556,7 @@ test_failed_rewrite(void)
 
 	test_begin("failed-rewrite");
 	test_put("Work/two.ics", text);
-	CHECK(test_open() == 1U);
+	CHECK(test_open() == 2U);
 	CHECK(getrlimit(RLIMIT_FSIZE, &limit) == 0);
 	small = limit;
 	small.rlim_cur = 20;
@@ -593,7 +600,7 @@ test_several(void)
 #define TO_DO "BEGIN:VTODO\r\nUID:todo\r\nSUMMARY:Buy\r\nEND:VTODO\r\n"
 	test_begin("two-events");
 	test_put("Work/calendar.ics", CALENDAR(TO_DO FIRST_EVENT SECOND_EVENT));
-	CHECK(test_open() == 1U);
+	CHECK(test_open() == 2U);
 
 	/* Moving the file would move the others too: refused. */
 	CHECK(test_save(0, "One", CAL_PERSONAL) > 0);
@@ -623,7 +630,15 @@ test_several(void)
 	while (at < 70000U)
 		at += (size_t)snprintf(long_text + at, sizeof(long_text) - at, "ATTACH:0123456789012345678901234567890123456789\r\n");
 	(void)snprintf(long_text + at, sizeof(long_text) - at, "END:VEVENT\r\n");
-	test_left("long", "Work/long.ics", long_text);
+	test_begin("long");
+	test_put("Work/long.ics", long_text);
+	CHECK(test_open() == 1U);
+	CHECK(test_save(0, "Changed", CAL_WORK) == 0);
+	CHECK(test_open() == 1U);
+	CHECK(test_find("Changed") == 0);
+	CHECK(strstr(test_read("Work/long.ics"), "END:VEVENT\r\n") != NULL);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/long.ics"));
 }
 
 /* A write that fails leaves the file that was there. */
@@ -711,7 +726,7 @@ test_memo(void)
 	CHECK(test_open() == 1U);
 	CHECK(test_save(0, "Renamed", CAL_WORK) == 0);
 	CHECK(test_became("Memos/other.ics", "BEGIN:VJOURNAL\r\nUID:m\r\nDTSTART;VALUE=DATE:20270108\r\n"
-		"DESCRIPTION:Words\r\nCATEGORIES:x\r\nSUMMARY:Renamed\r\nEND:VJOURNAL\r\n"));
+		"SUMMARY:Renamed\r\nDESCRIPTION:Words\r\nCATEGORIES:x\r\nEND:VJOURNAL\r\n"));
 }
 
 /* Short, non-digit and out-of-range dates and times are rejected without losing user data. */
@@ -880,6 +895,37 @@ test_time_validation(void)
 	CHECK(weekday >= 0 && weekday <= 6);
 }
 
+/*
+ * A file the old store wrote is read, changed and removed, and the file as it
+ * was before the first change is kept.
+ */
+static void
+test_original(void)
+{
+	static const char old[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Keiland//Calendar//EN\r\nBEGIN:VEVENT\r\nUID:1700000000-1-42@keiland\r\n"
+		"DTSTAMP:20261001T000000Z\r\nDTSTART:20270108T090000\r\nDTEND:20270108T100000\r\nSUMMARY:Old one\r\n"
+		"DESCRIPTION:Bring the map\r\nCATEGORIES:Work\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct cal_item *items;
+	size_t count;
+
+	test_begin("original");
+	test_put("Work/old.ics", old);
+	CHECK(test_open() == 1U);
+	items = cal_items(&count);
+	CHECK(count == 1U && strcmp(items[0].title, "Old one") == 0 && items[0].start == 9 * 60 && items[0].end == 10 * 60);
+	CHECK(count == 1U && items[0].text != NULL && strcmp(items[0].text, "Bring the map") == 0);
+	CHECK(test_holds("Work/old.ics", old));
+	CHECK(!test_there(".original/Work/old.ics"));
+	CHECK(test_save(0, "First change", CAL_WORK) == 0);
+	CHECK(test_holds(".original/Work/old.ics", old));
+	CHECK(test_save(0, "Second change", CAL_WORK) == 0);
+	CHECK(test_holds(".original/Work/old.ics", old));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/old.ics"));
+	CHECK(test_holds(".original/Work/old.ics", old));
+}
+
 /* Runs the cases in the folder given. */
 int
 main(
@@ -909,6 +955,7 @@ main(
 	test_line_ends();
 	test_failed_rewrite();
 	test_time_validation();
+	test_original();
 	cal_store_close();
 
 	if (test_failures != 0U) {
