@@ -121,6 +121,12 @@ struct socket_ops {
 	ssize_t (*recvfrom)(struct socket *, void *, size_t, int,
 			    struct sockaddr *, socklen_t *);
 	/*
+	 * recvfrom without an address, straight into a user buffer of the
+	 * current vmspace: the protocol waits first, then pins the pages of
+	 * only what it gives.  NULL where the protocol fills kernel buffers only.
+	 */
+	ssize_t (*recv_user)(struct socket *, uintptr_t, size_t, int);
+	/*
 	 * recvfrom that also gives what the datagram came with (its hop
 	 * limit, traffic class, the time it was queued), for recvmsg; NULL
 	 * where the protocol keeps none of it.
