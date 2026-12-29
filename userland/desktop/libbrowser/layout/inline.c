@@ -1959,6 +1959,7 @@ inline_add_atomic(
 	layout_unit baseline;
 	layout_unit width;
 	int found;
+	int box_clips;
 	int clips;
 	int error;
 	int wrap;
@@ -1977,8 +1978,9 @@ inline_add_atomic(
 	/* Its baseline is its last line's, unless it is a scroll container (overflow hidden, scroll, or auto). */
 	box->has_baseline = 0;
 	box->control_baseline = 0;
+	box_clips = layout_clips(box);
 	clips = 0;
-	if (layout_clips(box) &&
+	if (box_clips != 0 &&
 	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
 	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		clips = 1;

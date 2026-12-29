@@ -5866,6 +5866,9 @@ page_image_host(
 	int responsive;
 	int known;
 	int found;
+	int connected;
+	int on_way;
+	int shows;
 	int error;
 
 	/* Nothing is known of an element of a document the page does not show (its own, or that of one of its frames). */
@@ -5984,14 +5987,26 @@ page_image_host(
 	 * picture or broken box, lays its box out again.  In a frame's document, the document's own
 	 * layout is marked so the frame rebuilds.
 	 */
-	if (!svg_image && restart && dom_is_connected(&element->node)) {
+	connected = dom_is_connected(&element->node);
+	if (!svg_image && restart && connected != 0) {
+		on_way = images_on_way(image);
 		if (image->failed) {
+			/* Settled failures rebuild the box to show the broken placeholder or alt text. */
 			images_box_changed(page, element);
-		} else if (images_on_way(image)) {
-			if (element->node.document != page->document || !page_node_shows(page, &element->node, NULL, 1.0f))
+		} else if (on_way != 0) {
+			/* Pending reloads over a previous picture or broken box drop the old box while fetching. */
+			shows = 0;
+			if (element->node.document == page->document)
+				shows = page_node_shows(page, &element->node, NULL, 1.0f);
+			if (shows == 0)
 				images_box_changed(page, element);
-		} else if (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))) {
-			images_box_changed(page, element);
+		} else {
+			/* Already-decoded sources rebuild the box unless it already displays the same bitmap and density. */
+			shows = 0;
+			if (known != 0 && element->node.document == page->document)
+				shows = page_node_shows(page, &element->node, &image->bitmap, density);
+			if (shows == 0)
+				images_box_changed(page, element);
 		}
 	}
 

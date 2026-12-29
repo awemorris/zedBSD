@@ -128,6 +128,7 @@ layout_control_measure(
 	struct layout_box *box)
 {
 	struct dom_element *element;
+	const struct vm_string *alt;
 	struct text_font font;
 	struct text_font zero_font;
 	struct wb_units label;
@@ -140,12 +141,17 @@ layout_control_measure(
 	layout_unit average;
 	layout_unit extra;
 	layout_unit width;
+	layout_unit height;
+	layout_unit baseline;
+	layout_unit icon;
 	layout_unit start;
 	layout_unit end;
 	long count;
 	long rows;
 	int average_pixels;
 	int maximum_pixels;
+	int input_type;
+	int image_button;
 	int error;
 
 	/* Only an element's box can be a control. */
@@ -215,6 +221,25 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_BUTTON ||
 	    box->control == DOM_CONTROL_SUBMIT ||
 	    box->control == DOM_CONTROL_RESET) {
+		/* A broken image button with an explicit empty alt attribute collapses to 0x0 with no baseline. */
+		image_button = 0;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+			input_type = dom_input_type(element);
+			if (input_type == DOM_INPUT_IMAGE)
+				image_button = 1;
+		}
+		if (image_button != 0) {
+			alt = dom_attribute_ascii(element, "alt");
+			if (alt != NULL && alt->length == 0) {
+				box->natural_width = 0;
+				box->natural_height = 0;
+				box->control_baseline = 0;
+				box->has_baseline = 0;
+				return 0;
+			}
+		}
+
+		/* Measures the button's transformed label width. */
 		wb_units_init(&label);
 		layout_shown_init(&shown);
 		error = dom_control_label(element, &label);
@@ -231,10 +256,22 @@ layout_control_measure(
 		if (width < 0)
 			width = 0;
 
+		/* A broken image button reserves 16px for its fallback icon beside the label. */
+		height = line;
+		baseline = ascent;
+		if (image_button != 0) {
+			icon = layout_from_px(16.0f * box->style->zoom_eff);
+			width += icon;
+			if (icon > height) {
+				baseline = ascent + (icon - line) / 2;
+				height = icon;
+			}
+		}
+
 		/* Publishes the button's measured box size and text baseline. */
 		box->natural_width = width;
-		box->natural_height = line;
-		box->control_baseline = ascent;
+		box->natural_height = height;
+		box->control_baseline = baseline;
 		box->has_baseline = 1;
 		return 0;
 	}

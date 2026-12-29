@@ -5141,19 +5141,30 @@ box_img_has_source(
 	const struct css_style *style)
 {
 	const struct dom_node *child;
+	const struct vm_string *value;
+	int in_picture;
+	int is_source;
 
 	/* Direct src, srcset, or content: url() supplies a source. */
-	if (dom_attribute_ascii(element, "src") != NULL)
+	value = dom_attribute_ascii(element, "src");
+	if (value != NULL)
 		return 1;
-	if (dom_attribute_ascii(element, "srcset") != NULL)
+	value = dom_attribute_ascii(element, "srcset");
+	if (value != NULL)
 		return 1;
-	if (layout_content_url(element, style) != NULL)
+	value = layout_content_url(element, style);
+	if (value != NULL)
 		return 1;
 
 	/* Inside a <picture>, any preceding <source> element supplies candidate sources. */
-	if (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)) {
+	in_picture = 0;
+	if (element->node.parent != NULL)
+		in_picture = dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE);
+	if (in_picture != 0) {
+		/* Scans preceding siblings inside <picture> for a <source> candidate. */
 		for (child = element->node.parent->first_child; child != NULL && child != &element->node; child = child->next) {
-			if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE))
+			is_source = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE);
+			if (is_source != 0)
 				return 1;
 		}
 	}
