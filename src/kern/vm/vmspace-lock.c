@@ -20,6 +20,12 @@
  * meanwhile are wired at once, and then faults the pages in without holding
  * the locks between batches.  Only one mlock of a space runs at a time
  * (lock_busy), so a failure can take back exactly the pending records.
+ *
+ * A page of a file or shared object is not wired: it belongs to the object's
+ * cache.  The record of a range that shows an object goes into the object's
+ * tree of locked ranges, which marks the pages it covers, those cached and
+ * those that enter later.  mlock goes in this order: record the range, mark
+ * the cached pages, then bring the rest in.
  */
 
 #include "kern/vmspace.h"
@@ -34,6 +40,7 @@
 #include <hal/hal.h>
 #include <uapi/errno.h>
 #include <kern/kcrt.h>
+#include "object-internal.h"
 #include "vmspace-internal.h"
 #include "vm-lock-table.h"
 
@@ -67,6 +74,7 @@ static int lock_record_locked(struct vmspace *vm, uintptr_t start, uintptr_t end
 static int lock_region_allows(const struct vm_region *region, uintptr_t address);
 static int lock_gather(struct vm_lock_table *table, const struct vm_region *region, uintptr_t start, uintptr_t end, struct lock_gathered *gathered);
 static void lock_region_charge(const struct vm_region *region, unsigned *charge, unsigned *anon);
+static int lock_count_objects(struct vmspace *vm, uintptr_t start, uintptr_t end);
 static int lock_populate(struct vmspace *vm, uintptr_t start, uintptr_t end);
 static enum lock_step lock_page_step(struct vmspace *vm, uintptr_t address, uint32_t *access);
 static uint32_t lock_fault_access(uint32_t prot);
@@ -120,8 +128,16 @@ vmspace_lock(
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
 
-	/* Brings the pages in, then settles the records or takes them back. */
-	error = lock_populate(vm, first, past);
+	/*
+	 * Marks the cached pages of the objects before reading in the rest, so
+	 * that a page entering an object afterwards is marked as it enters and
+	 * none is left to be taken before mlock returns.
+	 */
+	error = lock_count_objects(vm, first, past);
+	if (error == 0)
+		error = lock_populate(vm, first, past);
+
+	/* Settles the records or takes them back. */
 	lock_finish(vm, first, past, error);
 	if (error != 0)
 		return error;
@@ -586,6 +602,18 @@ lock_gather(
 		record->flags = VM_LOCK_RANGE_PENDING;
 		record->charge = per_page;
 		record->anon = anon;
+
+		/*
+		 * The offset is where a fault takes the page from.  A private
+		 * mapping shows the file's page until it stores to it, so it
+		 * keeps the file's page like a shared one.
+		 */
+		if (region->object != NULL) {
+			record->object = region->object;
+			record->offset = (uint64_t)region->file_offset +
+			    (position - region->start);
+		}
+
 		record->next = gathered->records;
 		gathered->records = record;
 		gathered->made++;
@@ -614,6 +642,63 @@ lock_region_charge(
 	*anon = 0;
 	if ((region->flags & VM_REGION_SHARED) == 0 && region->commit_size != 0)
 		*anon = 1;
+}
+
+/*
+ * Marks the cached pages that the records of [start, end) show of an object,
+ * one batch of records or pages per hold of the locks.  The records are
+ * looked up by address again after every hold, as munlock and unmap may
+ * change them in between.
+ */
+static int
+lock_count_objects(
+	struct vmspace *vm,
+	uintptr_t start,
+	uintptr_t end)
+{
+	struct vm_lock_range *range;
+	struct thread *thread;
+	enum signal_fatal fatal;
+	uintptr_t cursor;
+	unsigned looked;
+	int finished;
+
+	cursor = start;
+	for (;;) {
+		/* A thread that is ending stops between batches. */
+		thread = thread_current();
+		fatal = signal_fatal_pending(thread);
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		vm_metadata_enter();
+		rwlock_wlock(&vm->lock);
+
+		/* Steps over records until one has pages left to mark. */
+		finished = 0;
+		for (looked = 0; looked < LOCK_BATCH; looked++) {
+			range = vm_lock_table_from(&vm->lock_table, cursor);
+			if (range == NULL || range->start >= end) {
+				finished = 1;
+				break;
+			}
+
+			/* One batch of pages per hold of the locks. */
+			if (range->object != NULL && range->counted < range->size) {
+				vm_object_lock_extend(range);
+				break;
+			}
+
+			cursor = range->start + range->size;
+		}
+
+		rwlock_wunlock(&vm->lock);
+		vm_metadata_leave();
+
+		/* Succeeded: every record of the range has its pages marked. */
+		if (finished)
+			return 0;
+	}
 }
 
 /*
@@ -735,7 +820,7 @@ lock_page_step(
 		return LOCK_STEP_FAULT;
 	}
 
-	/* A page of an object stays in the object's cache. */
+	/* An object page is kept by the mark the range put on it. */
 	if (page->object_page != NULL)
 		return LOCK_STEP_NEXT;
 	backing = page->private_page;

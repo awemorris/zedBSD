@@ -17,7 +17,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 CC=${CC:-clang}
-CASES=${CASES:-queue_skips_wired two_mappings cow_moves_wire cow_unwired fork_child swapped_then_locked wire_swapped wire_backing_busy busy_not_read pinned_no_wait track_after_unlock fault_fails_untracked lock_twice rollback race_unlock race_unmap race_fixed race_protect race_unmap_then_fail busy_serializes kill_waiting kill_populating fork_during_lock rlimit system_limit ranges_max unmap_locked fixed_locked spare_nomem_unmap spare_nomem_fixed spare_nomem_unlock brk_shrink brk_shrink_middle brk_shrink_large destroy prot_none shared_file stack_deep ranges_args drain lock_order lock_limit refused_destroy over_room random short_user_waits short_nothing_held short_user_eintr short_copy_enomem map_other_error fault_flag_nested short_file_read short_no_object_reclaim short_fork_owned write_fails_moves_on short_ending_floor short_frame_no_sleep short_frame_metadata_owned no_swap_file_page no_swap_scan_bound no_swap_pinned_clean}
+CASES=${CASES:-queue_skips_wired two_mappings cow_moves_wire cow_unwired fork_child swapped_then_locked wire_swapped wire_backing_busy busy_not_read pinned_no_wait track_after_unlock fault_fails_untracked lock_twice rollback race_unlock race_unmap race_fixed race_protect race_unmap_then_fail busy_serializes kill_waiting kill_populating fork_during_lock rlimit system_limit ranges_max unmap_locked fixed_locked spare_nomem_unmap spare_nomem_fixed spare_nomem_unlock brk_shrink brk_shrink_middle brk_shrink_large destroy prot_none shared_file stack_deep ranges_args drain lock_order lock_limit refused_destroy over_room random short_user_waits short_nothing_held short_user_eintr short_copy_enomem map_other_error fault_flag_nested short_file_read short_no_object_reclaim short_fork_owned write_fails_moves_on short_ending_floor short_frame_no_sleep short_frame_metadata_owned no_swap_file_page no_swap_scan_bound no_swap_pinned_clean file_marks file_offset file_leave file_two_spaces file_large file_race file_kill file_rollback}
 VARIANTS=${VARIANTS:-plain verify}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-lock.XXXXXX")}
@@ -43,6 +43,7 @@ for variant in $VARIANTS; do
 	    "$VM/vmspace-metadata.c" "$VM/page-track.c" "$VM/private-page.c" \
 	    "$VM/reclaim.c" "$VM/vm-data-limit.c" "$VM/vmspace-copy.c" \
 	    "$VM/vmspace-lock.c" "$VM/vm-lock-table.c" \
+	    "$VM/vm-lock-tree.c" "$VM/object-page.c" \
 	    "$TREE/src/kern/exec/exec-stack.c" \
 	    "$TREE/src/kern/proc/resource.c" \
 	    -o "$WORK/test-$variant" >"$WORK/build-$variant.log" 2>&1; then
