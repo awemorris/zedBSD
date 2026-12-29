@@ -11,13 +11,17 @@
  *
  * When a table of words is open, splitting runs both the dictionary
  * segmenter (without the user dictionary) and the table's lattice, then
- * chooses per aligned range between them so that everyday words and single
- * short words stay with the dictionary while longer or unfamiliar text uses
- * the table.  Candidate listing merges the lattice's candidates, the
- * dictionary's candidates, the existing user dictionary's choices, and the
- * hiragana, katakana, and half-width fallback forms, describing every
- * non-lattice candidate through the lattice.  Without an open table, every
- * split and candidate list goes through the dictionaries alone.
+ * chooses per aligned range between them so that everyday words stay with
+ * the dictionary while other text uses the table.  Any other clause typed on
+ * its own uses the table when the table also reads it as one clause that
+ * begins with a word it knows, because the dictionary does not order its
+ * words by how often they are used; otherwise it stays with the dictionary.
+ *
+ * Candidate listing merges the lattice's candidates, the dictionary's
+ * candidates, the existing user dictionary's choices, and the hiragana,
+ * katakana, and half-width fallback forms, describing every non-lattice
+ * candidate through the lattice.  Without an open table, every split and
+ * candidate list goes through the dictionaries alone.
  *
  * For an everyday word the dictionary's first candidate goes before the
  * table's, unless the word before a particle decided the table's candidate.
@@ -262,11 +266,12 @@ ja_convert_split(
  *
  * A table range containing a user_choice span whose exact boundary is absent
  * from the dictionary split stays with the table; otherwise a range whose
- * dictionary spans are all everyday, or a single dictionary span spanning an
- * entire piece between sentence-ending marks or edges, stays with the
- * dictionary; every other range stays with the table.  Spans made solely of
- * sentence-ending marks always receive JA_SPAN_DICTIONARY.  Returns the
- * number of spans written, up to max.
+ * dictionary spans are all everyday stays with the dictionary.  A single
+ * dictionary span spanning an entire piece between sentence-ending marks or
+ * edges also stays with the dictionary, unless the table reads the piece as
+ * one span that begins with a word it knows.  Every other range stays with
+ * the table.  Spans made solely of sentence-ending marks always receive
+ * JA_SPAN_DICTIONARY.  Returns the number of spans written, up to max.
  */
 size_t
 ja_convert_choose_spans(
@@ -403,6 +408,10 @@ ja_convert_choose_spans(
 					whole_piece = true;
 			}
 		}
+
+		/* A piece the table reads as one clause that begins with a word it knows takes the table's order of words. */
+		if (n_to - n_from == 1U && table_spans[n_from].first_lexeme != JA_MODEL_WORD_UNKNOWN)
+			whole_piece = false;
 
 		/* Keeps the dictionary split for everyday ranges and standalone pieces unless a user boundary overrides it. */
 		use_dict = false;

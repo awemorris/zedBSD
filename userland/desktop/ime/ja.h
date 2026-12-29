@@ -335,8 +335,9 @@ struct ja_segment {
 
 /*
  * How a span of a split was made: from the dictionaries alone, from the
- * table of words, or from everyday words of the dictionaries kept ahead of
- * the table.
+ * table of words, or from words of the dictionaries kept ahead of the table:
+ * everyday words, and a piece typed on its own that the table does not read
+ * as one clause that begins with a word it knows.
  */
 enum ja_span_source {
 	JA_SPAN_DICTIONARY,
