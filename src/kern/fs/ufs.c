@@ -33192,9 +33192,9 @@ j3_gate_close(
  * From the first try on, the volume's metadata reads and data maps are
  * refused (read_poisoned): the cache may hold some of the discarded lines
  * and not others.  A line that still waits to write a block of the
- * neighbouring partition stays, and only the transactions' blocks in it are
- * given up (buf_discard_range).  No lock of the volume is held, and no
- * operation is in flight.
+ * neighbouring partition, or of an earlier commit, stays unpinned, and only
+ * the transactions' blocks in it are given up (buf_discard_range).  No lock
+ * of the volume is held, and no operation is in flight.
  */
 static int
 j3_discard(
@@ -33272,6 +33272,15 @@ j3_discard(
 			  busy);
 		return EBUSY;
 	}
+
+	/*
+	 * Lets go of the lines that stay for other blocks, as a commit would.  A
+	 * pin left behind holds back what an earlier commit left in the line,
+	 * and the next mount's replay of it: no sync writes a pinned line, and
+	 * the replay would be recorded as applied without being on the disk.
+	 */
+	j3_unpin_ranges(mountp, j3->ranges, j3->range_count, j3->sequence);
+	j3_unpin_ranges(mountp, j3->closed_ranges, j3->closed_count, j3->closed_sequence);
 
 	/* Empties both transactions. */
 	mutex_lock(&j3->lock);

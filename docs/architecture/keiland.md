@@ -862,6 +862,8 @@ it, canceling `mousemove` does not.
   told of a copy, whatever the page answers. Files dropped are given to the page
   as `File` objects once the engine has read them (`browser_drop.files`,
   `page/file.c`); the page never sees their paths. A picture alone is refused.
+  Files and web URLs dropped where the page takes nothing open in new tabs, ten
+  at most; a file: URL a page dragged is not opened.
   The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
@@ -1693,6 +1695,16 @@ messages back. A graph that does not load (a type that is not JavaScript, a
 syntax error, an import that fails) runs nothing and ends the worker with the
 failed note, which its owner hears as an `error` event; the reason is written
 to the console only.
+
+An object URL is kept by the window that made it, in its script side. Once a
+window makes a worker, or is one, its prelude also gives each of its object
+URLs' Blobs to the view (`objectUrlPut`, `objectUrlDrop`), which keeps a copy
+of the bytes and the type in one table under the frames' lock
+(`view/worker.c`); a window that does not find a URL of its own origin asks
+there (`url_get`), and a URL goes when it is revoked or its window goes. The
+table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
+that a URL works only in the window that made it, and the console says so. A
+page without workers (or without `BROWSER_WORKER=1`) copies nothing.
 
 ## Terminal: the grid of characters
 

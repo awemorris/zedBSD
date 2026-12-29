@@ -12,6 +12,14 @@
     var at = STRING_INDEX_OF(url, '#');
     return at < 0 ? url : STRING_SLICE(url, 0, at);
   }
+  // Whether other threads (the window's workers, or a worker's owner) may name this window's object URLs: each is then given to the host too.
+  var objectUrlsShared = false;
+  function shareObjectUrls() {
+    var url;
+    if (objectUrlsShared) return;
+    objectUrlsShared = true;
+    for (url in objectUrlBlobs) native.objectUrlPut(url, objectUrlBlobs[url][0], objectUrlBlobs[url][1]);
+  }
   // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type', its [bytes, type] record when what is 'record'), or null (a MediaSource, a URL revoked or never made).
   native.setObjectUrlReader(function (url, what) {
     var record = objectUrlBlobs[objectUrlName(url)];
@@ -148,7 +156,10 @@
         record = ArrayBuffer.isView(bytes) ? [bytes, SAFE_STRING(object._type)] : null;
       }
       objectUrls.set(url, object);
-      if (record !== null) objectUrlBlobs[url] = record;
+      if (record !== null) {
+        objectUrlBlobs[url] = record;
+        if (objectUrlsShared) native.objectUrlPut(url, record[0], record[1]);
+      }
       return url;
     }
     static revokeObjectURL(url) {
@@ -158,6 +169,8 @@
       if (objectUrlBlobs[key] !== undefined) native.objectUrlLeaves(key);
       objectUrls.delete(key);
       delete objectUrlBlobs[key];
+      // A URL another thread made of the same origin is let go of as well.
+      if (objectUrlsShared) native.objectUrlDrop(key);
     }
     _setSearch(s) {
       var h = this._r[0], i = h.indexOf('#'), hash = i < 0 ? '' : h.slice(i), rest = i < 0 ? h : h.slice(0, i), q = rest.indexOf('?');

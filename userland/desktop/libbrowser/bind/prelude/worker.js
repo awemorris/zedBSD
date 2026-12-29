@@ -133,6 +133,8 @@
       state = { number: 0, stay: 0, port: null, request: 0, name: '', ended: made === null };
       this.#state = state;
       if (made === null) { workerFailed(this); return; }
+      // The worker may name the object URLs this window has made and makes.
+      shareObjectUrls();
       state.number = made[0];
       state.stay = made[1];
       state.port = portAdopt(made[1]);
@@ -181,6 +183,8 @@
   // exception the global did not cancel.
   native.workerHooks({
     scope: function (id, name, module) {
+      // The worker's owner and the owner's workers may name the object URLs made here.
+      shareObjectUrls();
       workerScopeId = id;
       workerScopePort = portAdopt(id);
       // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.

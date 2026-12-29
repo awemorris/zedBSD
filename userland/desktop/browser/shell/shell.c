@@ -3293,6 +3293,8 @@ shell_input(
 {
 	struct shell_event page;
 	struct browser_view *under;
+	char *urls;
+	const char *url;
 	uint32_t modifiers;
 	int distance_x;
 	int distance_y;
@@ -3400,6 +3402,12 @@ shell_input(
 		if (covered || state->prompt.shown)
 			under = NULL;
 		shell_drag_input(&state->drag, state->window.kui, under, event, (float)page.y, modifiers);
+
+		/* What was dropped where the page takes nothing opens in new tabs, once the drag is done with. */
+		urls = shell_drag_take_urls(&state->drag);
+		for (url = urls; url != NULL && *url != '\0'; url += strlen(url) + 1U)
+			shell_open_handed(state, url);
+		free(urls);
 		break;
 	case SHELL_EVENT_FOCUS:
 		/* The releases of the keys held do not come to a window without the keyboard. */
