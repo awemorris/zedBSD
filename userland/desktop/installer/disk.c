@@ -57,6 +57,7 @@ static const char *const disk_type_names[][2] = {
 };
 
 static unsigned disk_split(char *line, char **field, unsigned most);
+static int disk_decimal(const char *text, long *value);
 static void disk_copy(char *target, size_t size, const char *source);
 static enum inst_answer disk_answer(const char *text);
 static int disk_esp_enough(const struct inst_app *app, const struct inst_disk *disk, const struct inst_part *part);
@@ -74,11 +75,15 @@ inst_probe_line(
 {
 	struct inst_disk *disk;
 	struct inst_part *part;
+	struct inst_account *account;
 	char *field[DISK_FIELDS_MAX];
 	unsigned count;
 	unsigned i;
 	uint32_t registration;
 	unsigned slot;
+	long uid;
+	size_t length;
+	int valid;
 	int same;
 
 	/* Splits the line into its fields. */
@@ -103,6 +108,32 @@ inst_probe_line(
 	same = strcmp(field[0], "memory");
 	if (same == 0 && count >= 2U) {
 		probe->memory = strtoull(field[1], NULL, 10);
+		return 0;
+	}
+
+	/* The running system's name. */
+	same = strcmp(field[0], "system");
+	if (same == 0 && count >= 2U) {
+		disk_copy(probe->system_name, sizeof(probe->system_name), field[1]);
+		return 0;
+	}
+
+	/* One account of the running system. */
+	same = strcmp(field[0], "account");
+	if (same == 0 && count >= 3U) {
+		length = strlen(field[1]);
+		if (length == 0U || length >= sizeof(probe->account[0].name))
+			return -1;
+		valid = disk_decimal(field[2], &uid);
+		if (!valid)
+			return -1;
+		if (probe->account_count >= INST_ACCOUNTS_MAX)
+			return 0;
+		account = &probe->account[probe->account_count];
+		memset(account, 0, sizeof(*account));
+		disk_copy(account->name, sizeof(account->name), field[1]);
+		account->uid = uid;
+		probe->account_count++;
 		return 0;
 	}
 
@@ -691,6 +722,30 @@ disk_split(
 
 	/* The fields found. */
 	return count;
+}
+
+/* Parses a non-negative decimal integer; returns 1 when valid, 0 otherwise. */
+static int
+disk_decimal(
+	const char *text,
+	long *value)
+{
+	char *end;
+	long parsed;
+
+	/* Requires a leading decimal digit so signs, blanks and empty fields fail. */
+	if (text[0] < '0' || text[0] > '9')
+		return 0;
+
+	/* Converts the full field without trailing characters or overflow. */
+	errno = 0;
+	parsed = strtol(text, &end, 10);
+	if (errno != 0 || *end != '\0' || parsed < 0L)
+		return 0;
+
+	/* Succeeded: stores the parsed decimal value. */
+	*value = parsed;
+	return 1;
 }
 
 /* Copies a text into a buffer, cut to fit with its NUL. */

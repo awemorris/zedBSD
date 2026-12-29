@@ -349,6 +349,61 @@ socket_file_write_pinned(
 	return result;
 }
 
+/*
+ * Tells whether read(2) on the file goes straight into the caller's user
+ * buffer: a stream socket whose protocol implements recv_user.
+ */
+int
+socket_file_takes_user_reads(
+	struct file *file)
+{
+	struct socket *socket;
+
+	/* A socket file of a protocol that writes directly into user pages. */
+	socket = socket_from_file(file);
+	if (socket == NULL || socket->type != SOCK_STREAM || socket->ops == NULL ||
+	    socket->ops->recv_user == NULL)
+		return 0;
+
+	/* Succeeded: it does. */
+	return 1;
+}
+
+/*
+ * Reads from a socket file straight into a user buffer of the current
+ * vmspace, without an address: the protocol waits first and pins only what
+ * it gives.
+ */
+ssize_t
+socket_file_read_user(
+	struct file *file,
+	uintptr_t address,
+	size_t length)
+{
+	struct socket *socket;
+	ssize_t result;
+	int status_flags;
+	int flags;
+
+	/* Rejects a file that does not support direct user reads. */
+	socket = socket_from_file(file);
+	if (socket == NULL || socket->ops == NULL || socket->ops->recv_user == NULL)
+		return -EOPNOTSUPP;
+
+	/* A non-blocking file receives without waiting. */
+	status_flags = file_status_flags_get(file);
+	if ((status_flags & O_NONBLOCK) != 0)
+		flags = MSG_DONTWAIT;
+	else
+		flags = 0;
+
+	/* Receives through the socket. */
+	result = socket->ops->recv_user(socket, address, length, flags);
+
+	/* Reports the receive result. */
+	return result;
+}
+
 /* Forwards an ioctl to the socket. */
 static int
 socket_file_ioctl(

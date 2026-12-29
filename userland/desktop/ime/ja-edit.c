@@ -569,6 +569,9 @@ edit_replace_units(
 	struct ja_segment *segment;
 	size_t i;
 
+	/* A spelling cut by the run no longer stands for the characters left of it. */
+	ja_engine_forget_letters(core, start, count);
+
 	/* The characters after the run move to their new place. */
 	memmove(core->units + start + new_count, core->units + start + count,
 		(core->unit_count - start - count) * sizeof(core->units[0]));

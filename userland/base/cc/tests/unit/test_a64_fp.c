@@ -101,7 +101,10 @@ opcode_name(
 	case A64_STP: return "STP";
 	case A64_B: return "B";
 	case A64_BCOND: return "BCOND";
+	case A64_CBZ: return "CBZ";
 	case A64_CBNZ: return "CBNZ";
+	case A64_TBZ: return "TBZ";
+	case A64_TBNZ: return "TBNZ";
 	case A64_BL: return "BL";
 	case A64_RET: return "RET";
 	case A64_JMP_TABLE: return "JMP_TABLE";

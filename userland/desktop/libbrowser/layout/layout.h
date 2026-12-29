@@ -2324,6 +2324,8 @@ void layout_font_of(const struct layout_tree *tree, const struct css_style *styl
 void layout_font_language(const struct css_style *style, struct text_font *font);
 /* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
 float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
+/* The x-height, cap height or ideograph advance (font's measure) in pixels; negative when the font does not tell it. */
+float layout_font_measure(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);

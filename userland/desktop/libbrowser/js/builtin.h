@@ -116,6 +116,7 @@ enum js_primordial {
 	JS_PRIMORDIAL_REFLECT_OWN_KEYS,		/* Reflect.ownKeys */
 	JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY,	/* Reflect.deleteProperty */
 	JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY,	/* Reflect.defineProperty */
+	JS_PRIMORDIAL_NUMBER_TO_PRECISION,	/* Number.prototype.toPrecision */
 	JS_PRIMORDIALS
 };
 

@@ -272,6 +272,8 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6680,6 +6682,90 @@ prelude_open_picker(
 		return 0;
 	status = window->host.open_picker(window->host.context, (struct dom_element *)node);
 	return status;
+}
+
+/* inputFiles(element): the FileList a file input keeps, or null when none was made for it. */
+static int
+prelude_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "inputFiles: parameter 1 is not an element.");
+
+	/* An element without a list gives null. */
+	element = (struct dom_element *)node;
+	*result = VM_VALUE_NULL;
+	if (element->control != NULL && element->control->files != NULL)
+		*result = vm_value_cell(element->control->files);
+
+	/* Succeeded: the list or null. */
+	return 0;
+}
+
+/* setInputFiles(element, list, count, name): keeps a file input's FileList (or null), the number of its files and the first one's name. */
+static int
+prelude_set_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *files;
+	struct dom_node *node;
+	struct wb_units name;
+	double number;
+	vm_value list;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "setInputFiles: parameter 1 is not an element.");
+
+	/* How many files the list holds. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &number);
+	if (status != 0)
+		return status;
+	if (!(number >= 0.0))
+		return vm_throw_type_error(realm, "setInputFiles: parameter 3 is not a count.");
+
+	/* The first file's name. */
+	wb_units_init(&name);
+	status = prelude_form_units(realm, js_argument(args, count, 3), &name);
+	if (status != 0) {
+		wb_units_release(&name);
+		return status;
+	}
+
+	/* The list, taken after the conversions, which may move objects. */
+	files = NULL;
+	list = js_argument(args, count, 1);
+	if (vm_value_is_object(list))
+		files = vm_object_of(list);
+
+	/* The input keeps it. */
+	status = dom_input_set_files((struct dom_element *)node, files, (size_t)number, name.data, name.length);
+	wb_units_release(&name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input holds the files. */
+	return 0;
 }
 
 /* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */
@@ -15272,6 +15358,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "inputFiles", 1, prelude_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "inputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setInputFiles", 4, prelude_set_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setInputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "showValidation", 2, prelude_show_validation, NULL, &function);
 	if (status == 0)

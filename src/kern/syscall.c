@@ -2045,6 +2045,27 @@ sys_recvfrom_call(
 		return result;
 	}
 
+	/* Stream receives without an address or special flags copy directly to user pages. */
+	if (socket->type == SOCK_STREAM &&
+	    socket->ops->recv_user != NULL &&
+	    args[4] == 0 &&
+	    ((int)args[3] & ~MSG_DONTWAIT) == 0) {
+		if (args[2] > SYSCALL_SOCKET_BUFFER_MAX)
+			capacity = SYSCALL_SOCKET_BUFFER_MAX;
+		else
+			capacity = (size_t)args[2];
+		error = user_range_check(args[1], capacity, HAL_SPACE_WRITE);
+		if (error != 0) {
+			result = socket_result(&reference, -error);
+			return result;
+		}
+
+		result = socket->ops->recv_user(socket, args[1], capacity,
+		    (int)socket_file_effective_flags(&reference, (int)args[3]));
+		result = socket_result(&reference, result);
+		return result;
+	}
+
 	/* Pins the outputs and allocates a bounded buffer. */
 	if (socket->type == SOCK_STREAM) {
 		if (args[2] > SYSCALL_SOCKET_BUFFER_MAX)
@@ -3414,11 +3435,39 @@ syscall_read_once(
 	intptr_t result;
 	int error;
 	int direct;
+	int from_socket;
 	size_t chunk;
 	ssize_t count;
 
 	done = 0;
 	*stop_out = 0;
+
+	/* Stream sockets pin only the queued pages after checking the bounded range. */
+	from_socket = socket_file_takes_user_reads(file);
+	if (length != 0 && from_socket) {
+		if (length > SYSCALL_SOCKET_BUFFER_MAX)
+			chunk = SYSCALL_SOCKET_BUFFER_MAX;
+		else
+			chunk = length;
+		error = user_range_check(address, chunk, HAL_SPACE_WRITE);
+		if (error != 0)
+			return -error;
+
+		error = file_io_begin(file, FILE_IO_READ, 0, 0, &io);
+		if (error != 0)
+			return -error;
+
+		io_stats_record(IO_SYSCALL_READ, chunk);
+		result = socket_file_read_user(file, address, chunk);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
+		result = file_io_complete(&io, result);
+		if (result < 0)
+			return result;
+
+		/* Succeeded: reports the bytes transferred. */
+		return result;
+	}
 
 	/* Pins the user buffer before taking any file lock. */
 	error = uaccess_pin(address, length, HAL_SPACE_WRITE, &pin);

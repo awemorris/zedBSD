@@ -206,6 +206,8 @@ extern "C" {
  *      kl_online_accounts_* / kl_online_answer_free (<keiland/keiland_online_account.h>)
  * 134: the pointer's cursor shape, kl_window_set_cursor and KL_CURSOR_*
  *      (<keiland/keiland_window.h>)
+ * 135: the computer's time zone and install tag and medium flag, kl_system_machine_time_zone,
+ *      kl_system_machine_install, KL_MACHINE_TIME_ZONE and KL_MACHINE_INSTALL (<keiland/keiland_system.h>)
  * 136: a window hears a drag of any type, KL_DROP_ANY (<keiland/keiland_window.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:

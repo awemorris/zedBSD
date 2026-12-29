@@ -69,6 +69,9 @@ struct packet_buf;
 #define ICMP6_PARAMETER_OPTION		2U
 #define ICMP6_PARAMETER_FIRST_FRAGMENT	3U
 
+/* The Destination Unreachable's codes (RFC 4443 section 3.1). */
+#define ICMP6_UNREACHABLE_PORT		4U
+
 /* The neighbor discovery options (RFC 4861 section 4.6). */
 #define ND6_OPTION_SOURCE_LINK		1U
 #define ND6_OPTION_TARGET_LINK		2U
@@ -304,6 +307,22 @@ icmp6_send(
 	packet_buf_free(packet);
 	return EAFNOSUPPORT;
 }
+
+/* Drops an invoking packet there is no IPv6 layer to answer. */
+static inline void
+icmp6_error(
+	struct packet_buf *packet,
+	uint8_t type,
+	uint8_t code,
+	uint32_t data)
+{
+	(void)type;
+	(void)code;
+	(void)data;
+
+	/* The packet is consumed, as by the real error handler. */
+	packet_buf_free(packet);
+}
 #else
 /* ipv6.c */
 int ipv6_init(void);
@@ -346,7 +365,9 @@ int ipv6_fragment_input(struct packet_buf **packet, uint8_t *next_header, size_t
 /* icmp6.c (icmp6_error consumes the packet; its l3_offset is the invoking packet's header) */
 void icmp6_init(void);
 int icmp6_input(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
+#if !defined(CONFIG_KERN_NET) || defined(CONFIG_KERN_NET_IPV6)
 void icmp6_error(struct packet_buf *packet, uint8_t type, uint8_t code, uint32_t data);
+#endif
 unsigned icmp6_path_mtu(const struct in6_addr *destination, unsigned link_mtu, uint8_t next_header);
 void icmp6_path_mtu_purge(void);
 

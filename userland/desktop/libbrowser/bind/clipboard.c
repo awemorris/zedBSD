@@ -458,10 +458,10 @@ bind_drag_fire(
 	related = VM_VALUE_UNDEFINED;
 	returned = VM_VALUE_UNDEFINED;
 	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &target_value);
 	vm_pin_local(window->realm->heap, &event_value);
 	vm_pin_local(window->realm->heap, &named);
-	vm_pin_local(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &related);
 	vm_pin_local(window->realm->heap, &returned);
 
@@ -549,7 +549,7 @@ bind_drag_forms(
 	mark = vm_pin_enter(window->realm->heap);
 	returned = VM_VALUE_UNDEFINED;
 	store_value = vm_value_cell(store);
-	vm_pin_local(window->realm->heap, &store_value);
+	vm_pin_argument(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The hook leaves the forms through clipboardLeave, as at the end of a copy's event. */
@@ -1650,7 +1650,13 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_INSERT_TEXT &&
 	    command != BIND_CLIPBOARD_INSERT_HTML &&
 	    command != BIND_CLIPBOARD_UNDO &&
-	    command != BIND_CLIPBOARD_REDO)
+	    command != BIND_CLIPBOARD_REDO &&
+	    command != BIND_CLIPBOARD_BOLD &&
+	    command != BIND_CLIPBOARD_ITALIC &&
+	    command != BIND_CLIPBOARD_UNDERLINE &&
+	    command != BIND_CLIPBOARD_STRIKE &&
+	    command != BIND_CLIPBOARD_PARAGRAPH &&
+	    command != BIND_CLIPBOARD_LINE_BREAK)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -1733,7 +1739,13 @@ clipboard_selected(
 		   command != BIND_CLIPBOARD_INSERT_TEXT &&
 		   command != BIND_CLIPBOARD_INSERT_HTML &&
 		   command != BIND_CLIPBOARD_UNDO &&
-		   command != BIND_CLIPBOARD_REDO) {
+		   command != BIND_CLIPBOARD_REDO &&
+		   command != BIND_CLIPBOARD_BOLD &&
+		   command != BIND_CLIPBOARD_ITALIC &&
+		   command != BIND_CLIPBOARD_UNDERLINE &&
+		   command != BIND_CLIPBOARD_STRIKE &&
+		   command != BIND_CLIPBOARD_PARAGRAPH &&
+		   command != BIND_CLIPBOARD_LINE_BREAK) {
 		return 0;
 	}
 

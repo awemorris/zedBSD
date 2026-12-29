@@ -188,6 +188,11 @@ int
 ipv4_fragment_input(
 	struct packet_buf **packet);
 
+/* Destination unreachable and its codes used across ICMP and UDP (RFC 792). */
+#define ICMP_UNREACHABLE		3U
+#define ICMP_UNREACHABLE_PROTOCOL	2U
+#define ICMP_UNREACHABLE_PORT		3U
+
 int
 icmp_init(void);
 
@@ -227,6 +232,18 @@ int
 udp_socket_create(
 	int protocol,
 	struct socket **result);
+
+/*
+ * Delivers an ICMP unreachable error (ECONNREFUSED or ENOPROTOOPT) to the
+ * connected IPv4 or IPv4-mapped IPv6 UDP socket matching the 4-tuple.
+ */
+void
+udp4_error(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	int error);
 
 int
 tcp_init(void);

@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -555,10 +559,9 @@ which would say that the person had refused or closed the question.
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
-  the user's edits of the document's text controls, whatever has the focus,
-  and fire `input` but no `beforeinput`. An editing host's edits are not in
-  that history, so they do nothing while the newest edit of the document was
-  in a host (the keys, while a host has the focus).
+  the user's edits of the document's text controls and editing hosts, whatever
+  has the focus, and fire `input` but no `beforeinput`. The edits of both go
+  into one list, so the newest is taken back first.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -639,8 +642,14 @@ which would say that the person had refused or closed the question.
 - **One edit, one step.** The DOM is changed only by the three recorded
   functions (`put`, `pull`, `write`); an element whose attributes would change
   is replaced by a changed copy, so that one undo takes one formatting back.
-- **Where.** `bind/prelude/editing-format.js` holds the edit and the held
-  format; `page/editing.c` turns the keys into it.
+- **For scripts.** `execCommand` of `bold`, `italic`, `underline`,
+  `strikeThrough`, `insertParagraph` and `insertLineBreak` fires no
+  `beforeinput`, only `input`, and that only when the DOM changed.
+  `queryCommandState` answers for all of the selected text (`queryCommandIndeterm`
+  says that only a part has the format); at a caret it answers with the held
+  format, or with the one around the caret.
+- **Where.** `bind/prelude/editing-format.js` holds the edit, the held format
+  and what the queries ask; `page/editing.c` turns the keys into it.
 
 #### The clipboard in the title bar's field
 
@@ -754,8 +763,8 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback; the system
   is told of a copy either way. The window accepts dropped text for this
   only: another program's drag, a dragged picture and another tab's page are
-  refused. The page gets no drag events (no `dragstart`, `dragover` or
-  `drop`).
+  refused. The page hears `dragstart` (canceled, a new selection begins) and
+  `dragend`, but no event of the drag's way yet.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
@@ -1178,6 +1187,15 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: transform lists of SVG elements
+
+The text of the `transform` (`patternTransform`, `gradientTransform`)
+attribute is the truth. The lists and their `SVGTransform` objects are kept by
+the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
+the attribute again only when its text changed. A change of a list, of a
+transform in it or of its matrix writes the whole attribute, so it goes the
+ordinary way of a DOM change. An `animVal` list is read-only.
+
 ## libbrowser: documents inside an object or an embed
 
 - An `<object>` or `<embed>` shows a document by the same load as an
@@ -1515,6 +1533,11 @@ does not know it. libkeiland's widgets tell the field's text, Text Editor the
 cursor's line, the browser the page's field and the compositor its own fields.
 The terminal tells the commits made in a row, and only while nothing was typed
 or pasted after them, because it does not know the shell's line.
+
+When part of a spelling is deleted (the small ya of *kya*), F9 and F10 write
+the characters left of it as their kana, not with letters that stood for the
+deleted part too. A note a learned SKK candidate carries (`word;note`) stays
+in the file; the candidate shows and commits the word alone.
 
 A commit or a deletion from the input method is answered: after its field has
 taken it, the application tells the text once more, even when it did not change
