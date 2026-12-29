@@ -528,7 +528,9 @@ cases_refused(
 	expect_value(view, "types the page is not given: no event", "s()", "");
 	expect_answer("and nothing takes it", BROWSER_DRAG_NONE);
 
-	over(view, 20, ZONE_Y);
+	/* A view of its own threads tells an answer only when it changes, so the one told stays. */
+	(void)browser_view_drag_over(view, 20, ZONE_Y, 0, 0);
+	turn(view);
 	expect_answer("an over with no offer takes nothing", BROWSER_DRAG_NONE);
 	expect_value(view, "and fires nothing", "s()", "");
 
@@ -594,6 +596,12 @@ cases_states(
 	expect_answer("which takes a copy", BROWSER_DRAG_COPY);
 	(void)browser_view_drag_leave(view);
 	turn(view);
+
+	prepare(view, "0");
+	offer_types(view, text_types, 2U);
+	offer_items(view, text_items, 2U);
+	drop(view, 20, TA_Y);
+	expect_value(view, "a drop with no move over the page puts nothing in", "T.value+','+count('drop')", ",0");
 
 	prepare(view, "0");
 	offer_types(view, text_types, 2U);

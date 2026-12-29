@@ -844,7 +844,9 @@ struct page_selecting {
  * struct page_pointer's units; whether the selection dragged is kept by the
  * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
  * pointer is over (NULL: none); and the operation the last move over the page
- * answered.  source, node, store and target are roots of the heap.
+ * answered.  A drag from outside (outside) has no source node, and moved says
+ * it has moved over the page.  source, node, store and target are roots of the
+ * heap.
  */
 struct page_drag {
 	int active;
@@ -861,6 +863,8 @@ struct page_drag {
 	int kept;
 	struct dom_node *target;
 	unsigned action;
+	int outside;
+	int moved;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -2689,11 +2693,22 @@ void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struc
  * Dragging over the page and dropping into it (drag.c).  forms are those of
  * the view's own drag, and *action is the BROWSER_DRAG_* a drop at the
  * pointer would carry out.  The page hears the events of the drag over it;
- * page_drag_leave fires dragleave at what the drag was over.
+ * page_drag_leave fires dragleave at what the drag was over.  own is that of
+ * the view's own drag, and not that of one from outside.
  */
 int page_drag_over(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
 int page_drag_leave(struct page *page);
 int page_drag_drop(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, int own, unsigned *action);
+
+/*
+ * A drag from outside (drag.c): its types when it comes over the page (a new
+ * drag; *taken says the page can be given one of them), and what was dropped
+ * (the same drag, its data now readable).  page_drag_type gives the page's type
+ * of a program's name of one, or NULL for a type it is not given.
+ */
+int page_drag_offer_types(struct page *page, const char *const *types, size_t count, int *taken);
+int page_drag_offer_items(struct page *page, const struct browser_clipboard_item *items, size_t count);
+const char *page_drag_type(const char *name);
 
 /*
  * Sets where a drag of the page's goes when the pointer begins it (NULL: the
