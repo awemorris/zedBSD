@@ -1,9 +1,8 @@
 #!/bin/sh
 # Checks on the Linux host that document.execCommand("undo") and ("redo"), and queryCommandEnabled of them, work with
-# the history of the user's edits of the document's text controls: the newest edit first, whatever has the focus, with
-# input told and beforeinput not.  What is expected is what Chromium 156 does, but for the edits of editing hosts,
-# which have no history here: while the newest edit of the document was in one, the commands do nothing (Chromium
-# undoes the host's edit).
+# the history of the user's edits of the document's text controls and editing hosts: the newest edit first, whatever has
+# the focus, with input told and beforeinput not.  What is expected is what Chromium 156 does, but that an undo of a
+# host's edit asked while a button has the focus moves the focus to the host, where Chromium leaves it.
 # Last line: browser-editing-execcommand-undo-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-editing-execcommand-undo-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -128,11 +127,11 @@ EDITS = '<input id=i><div id=ce contenteditable>z</div><button id=u>u</button>'
 check("field-then-host", EDITS,
     'E("i").focus();STEPS=[function(){E("ce").focus()},function(){E("u").focus();console.log(q());x("undo");console.log(E("ce").textContent)}];',
     "a b Escape q Escape".split(),
-    '= "a"/ @i 1,0 | = "ab"/ @i 1,0 | = "ab"/ @ce 0,0 | 0,0 | undo false "ab"/ @u 0,0 | qz')
+    '= "a"/ @i 1,0 | = "ab"/ @i 1,0 | = "ab"/ @ce 1,0 | 1,0 | input ce historyUndo null true false true | undo true "ab"/ @ce 1,1 | z')
 check("host-then-field", EDITS,
     'E("ce").focus();STEPS=[function(){E("i").focus()},function(){E("u").focus();console.log(q());x("undo");console.log(E("ce").textContent)}];',
     "q Escape a Escape".split(),
-    '= ""/ @ce 0,0 | = "a"/ @i 1,0 | 1,0 | input i historyUndo null true false true | undo true ""/ @u 0,1 | qz')
+    '= ""/ @ce 1,0 | = "a"/ @i 1,0 | 1,0 | input i historyUndo null true false true | undo true ""/ @u 1,1 | qz')
 
 # Each document has a history of its own.
 check("other-document", "<input id=i>",

@@ -839,8 +839,6 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
-	/* Whether the last edit the user or a command made was in an editing host, whose edits have no history (bind_undo_host_edit). */
-	int host_edit_newest;
 	/* The live Range of the text an input method composes in an editing host of the window (NULL for none), which a paint underlines. */
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
