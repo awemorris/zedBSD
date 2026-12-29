@@ -17,6 +17,9 @@
         return DATA[language];
       }
 
+      // The parts of each Intl.Locale.
+      var LOCALE_STATE = new SAFE_WEAK_MAP();
+
       // ---- Language tags
       var RE_SUBTAG = /^[a-z0-9]{1,8}$/, RE_LANGUAGE = /^[a-z]{2,3}$|^[a-z]{5,8}$/, RE_SCRIPT = /^[a-z]{4}$/;
       var RE_REGION = /^[a-z]{2}$|^[0-9]{3}$/, RE_VARIANT = /^[a-z0-9]{5,8}$|^[0-9][a-z0-9]{3}$/;
@@ -93,6 +96,7 @@
         var out = [], object, length, k, value, tag;
         if (locales === undefined) return out;
         if (typeof locales === 'string') return [canonicalizeTag(locales)];
+        if (WEAK_MAP_GET(LOCALE_STATE, locales) !== undefined) return [canonicalizeTag(joinLocale(WEAK_MAP_GET(LOCALE_STATE, locales)))];
         if (locales === null) throw new TypeError('Cannot convert undefined or null to object');
         object = Object(locales);
         length = object.length;
@@ -100,6 +104,7 @@
         for (k = 0; k < length; k++) {
           if (!(k in object)) continue;
           value = object[k];
+          if (WEAK_MAP_GET(LOCALE_STATE, value) !== undefined) value = joinLocale(WEAK_MAP_GET(LOCALE_STATE, value));
           if (typeof value !== 'string' && (typeof value !== 'object' || value === null)) throw new TypeError('A locale is given as a string or an object, and another value was given.');
           tag = canonicalizeTag(value);
           if (out.indexOf(tag) < 0) out.push(tag);
@@ -537,7 +542,7 @@
         return s;
       }
       function gmtOffset(data, offset, long) {
-        var sign = offset < 0 ? '-' : '+', a = MATH_ABS(offset), hours = MATH_FLOOR(a / 60), minutes = a % 60, text;
+        var sign = offset < 0 ? data.zones.minus || '-' : '+', a = MATH_ABS(offset), hours = MATH_FLOOR(a / 60), minutes = a % 60, text;
         text = long ? sign + pad2(hours) + ':' + pad2(minutes) : sign + hours + (minutes !== 0 ? ':' + pad2(minutes) : '');
         return data.zones.gmt.replace('{0}', text);
       }
@@ -571,7 +576,7 @@
           case 'y':
             year = f.year > 0 ? f.year : 1 - f.year;
             return n === 2 ? pad(year % 100, 2) : pad(year, n);
-          case 'M': case 'L': return n <= 2 ? pad(f.month, n) : (n === 3 ? d.months.short : n === 4 ? d.months.long : d.months.narrow)[f.month - 1];
+          case 'M': case 'L': return n <= 2 ? pad(f.month, n) : (n === 3 ? (c === 'L' && d.months.alone) || d.months.short : n === 4 ? d.months.long : d.months.narrow)[f.month - 1];
           case 'E': case 'e': case 'c': return (n === 4 ? d.weekdays.long : n === 5 ? d.weekdays.narrow : d.weekdays.short)[f.weekday];
           case 'd': return pad(f.day, n);
           case 'a': return hour < 12 ? d.dayPeriods.am : d.dayPeriods.pm;
@@ -973,6 +978,39 @@
         state.trailingZeroDisplay = trailing;
       }
       // The options a number format and the plural rules share: the locale, the notation and the digits.  `plural` is for the plural rules, which have neither a style nor a sign nor a grouping.
+      // The units of the standard's list; a compound is one of them per another.
+      var UNITS = ('acre bit byte celsius centimeter day degree fahrenheit fluid-ounce foot gallon gigabit gigabyte gram hectare hour inch kilobit ' +
+        'kilobyte kilogram kilometer liter megabit megabyte meter microsecond mile mile-scandinavian milliliter millimeter millisecond minute month ' +
+        'nanosecond ounce percent petabyte pound second stone terabit terabyte week yard year').split(' ');
+      function isUnit(unit) {
+        var parts = unit.split('-per-');
+        return parts.length <= 2 && UNITS.indexOf(parts[0]) >= 0 && (parts.length === 1 || UNITS.indexOf(parts[1]) >= 0);
+      }
+      // The pattern of a unit ({0} stands for the number) for a plural category: an entry of the data is [long, short, narrow], each a pattern or [one, other].
+      function unitForm(entry, display, category) {
+        var form = entry[display === 'long' ? 0 : display === 'short' ? 1 : 2];
+        return typeof form === 'string' ? form : form[category === 'one' ? 0 : 1];
+      }
+      function unitPattern(state, category) {
+        var units = state.data.units, unit = state.unit, parts, denominator, display, own;
+        if (units.names[unit] !== undefined) return unitForm(units.names[unit], state.unitDisplay, category);
+        // A compound with no name of its own is the numerator per the denominator: its own way to stand under one, or its name of one.
+        parts = unit.split('-per-');
+        display = state.unitDisplay === 'long' ? 0 : state.unitDisplay === 'short' ? 1 : 2;
+        own = units.perUnit === undefined ? undefined : units.perUnit[parts[1]];
+        if (own !== undefined) return own[display].replace('{0}', function () { return unitForm(units.names[parts[0]], state.unitDisplay, category); });
+        denominator = unitForm(units.names[parts[1]], state.unitDisplay, 'one').replace('{0}', '').replace(/^\s+|\s+$/g, '');
+        return units.per[display]
+          .replace('{0}', function () { return unitForm(units.names[parts[0]], state.unitDisplay, category); })
+          .replace('{1}', function () { return denominator; });
+      }
+      // The text before or after the number in a unit's pattern as parts: the spaces are literal, the rest is the unit.
+      function pushUnit(parts, text) {
+        var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+        pushText(parts, 'literal', m[1]);
+        pushText(parts, 'unit', m[2]);
+        pushText(parts, 'literal', m[3]);
+      }
       function createNumberState(locales, options, who, plural) {
         var requested = canonicalizeLocaleList(locales), resolved, numberingSystem, style = 'decimal', currency, currencyDisplay, currencySign, unit, unitDisplay, notation, compactDisplay;
         var useGrouping, signDisplay, state = {}, digits, grouping, keys, type, pattern, data;
@@ -995,7 +1033,7 @@
           currencyDisplay = getOption(options, 'currencyDisplay', 'string', ['code', 'symbol', 'narrowSymbol', 'name'], 'symbol', who);
           currencySign = getOption(options, 'currencySign', 'string', ['standard', 'accounting'], 'standard', who);
           unit = getOption(options, 'unit', 'string', undefined, undefined, who);
-          if (unit !== undefined && !/^[a-z]+(-per-[a-z]+)?$/.test(unit)) throw new RangeError('\'' + unit + '\' is not a unit Intl.NumberFormat knows');
+          if (unit !== undefined && !isUnit(unit)) throw new RangeError('\'' + unit + '\' is not a unit Intl.NumberFormat knows');
           if (style === 'unit' && unit === undefined) throw new TypeError('The unit style needs the unit option.');
           unitDisplay = getOption(options, 'unitDisplay', 'string', ['short', 'narrow', 'long'], 'short', who);
         }
@@ -1198,7 +1236,7 @@
       }
       // The parts of a number: the sign, the affixes of the pattern, the digits and the compact word.
       function numberParts(state, x, info) {
-        var nm = state.data.numbers, numeric = formatNumeric(state, x), parts = [], sign = '', affixes, i, token, text, tokens, pieces, compact, name, names, digitsNext, k;
+        var nm = state.data.numbers, numeric = formatNumeric(state, x), parts = [], sign = '', affixes, i, token, text, tokens, pieces, compact, name, names, digitsNext, k, unit;
         var negative = x.neg && x.k !== 2;
         if (info !== undefined) info.category = numeric.valueCategory;
         switch (state.signDisplay) {
@@ -1239,6 +1277,9 @@
           }
           return parts;
         }
+        // A unit's text goes around the sign and the number.
+        unit = state.style === 'unit' ? unitPattern(state, numeric.valueCategory).split('{0}') : null;
+        if (unit !== null) pushUnit(parts, unit[0]);
         // A compact word makes a negative number plain (the accounting form has no parentheses around it).
         affixes = sign === '-' && state.pattern.neg !== null && numeric.compact === null ? state.pattern.neg : state.pattern.pos;
         if (sign !== '' && affixes === state.pattern.pos) affixes = { prefix: [{ t: sign === '-' ? 'minus' : 'plus', v: '' }].concat(affixes.prefix), suffix: affixes.suffix };
@@ -1254,11 +1295,7 @@
           if (token.t === 'currency' && i === 0 && digitsNext && !RE_SYMBOL_EDGE.test(currencyText(state).charAt(0))) pushText(parts, 'literal', '\u00a0');
           affixToken(state, token, parts);
         }
-        // A unit is written as its name after the number.
-        if (state.style === 'unit') {
-          if (state.unit !== 'percent') pushText(parts, 'literal', ' ');
-          pushText(parts, 'unit', state.unit === 'percent' ? nm.percent : state.unit);
-        }
+        if (unit !== null) pushUnit(parts, unit.slice(1).join('{0}'));
         return parts;
       }
       // One token of the affixes of a pattern put in the parts; its text.
@@ -1430,7 +1467,8 @@
         b = +end;
         if (a !== a) throw new RangeError('Invalid startRange : NaN');
         if (b !== b) throw new RangeError('Invalid endRange : NaN');
-        return 'other';
+        // A language says how the categories of a range's ends make one; without that a range is 'other'.
+        return state.data.plurals.range === undefined ? 'other' : state.data.plurals.range(pluralCategory(state, a), pluralCategory(state, b));
       });
 
       // ---- RelativeTimeFormat
@@ -1502,6 +1540,200 @@
         return relativeParts(rtfState(this, 'formatToParts'), value, unit, RTF_WHO + '.prototype.formatToParts');
       });
 
+      // ---- ListFormat
+      var LF_STATE = new SAFE_WEAK_MAP();
+      var LIST_WHO = 'Intl.ListFormat';
+      function lfState(object, method) {
+        var state = WEAK_MAP_GET(LF_STATE, object);
+        if (state === undefined) throw new TypeError('Method ' + LIST_WHO + '.prototype.' + method + ' called on incompatible receiver ' + String(object));
+        return state;
+      }
+      function ListFormat() {
+        var requested, options, resolved, type, style;
+        if (!new.target) throw new TypeError("Constructor Intl.ListFormat requires 'new'");
+        requested = canonicalizeLocaleList(arguments[0]);
+        options = arguments[1] === undefined ? OBJECT_CREATE(null) : toObject(arguments[1]);
+        getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', LIST_WHO);
+        resolved = resolveLocale(requested, []);
+        type = getOption(options, 'type', 'string', ['conjunction', 'disjunction', 'unit'], 'conjunction', LIST_WHO);
+        style = getOption(options, 'style', 'string', ['long', 'short', 'narrow'], 'long', LIST_WHO);
+        WEAK_MAP_SET(LF_STATE, this, { data: resolved.data, locale: resolved.base, type: type, style: style });
+        BRAND_PLATFORM(this, 'Intl.ListFormat');
+        return this;
+      }
+      tag(ListFormat, 'Intl.ListFormat');
+      hidden(ListFormat, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(ListFormat.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = lfState(this, 'resolvedOptions');
+        return { locale: state.locale, type: state.type, style: state.style };
+      });
+      // The parts of a pattern of two places filled with the parts that stand before and after.
+      function joinParts(pattern, before, after) {
+        var out = [], i = pattern.indexOf('{0}'), j = pattern.indexOf('{1}');
+        pushText(out, 'literal', pattern.slice(0, i));
+        before.forEach(function (p) { out.push(p); });
+        pushText(out, 'literal', pattern.slice(i + 3, j));
+        after.forEach(function (p) { out.push(p); });
+        pushText(out, 'literal', pattern.slice(j + 3));
+        return out;
+      }
+      function listParts(state, list) {
+        var items = [], lists = state.data.list, patterns, i, parts, next, pattern;
+        if (list !== undefined) {
+          if (list === null || typeof list[Symbol.iterator] !== 'function') throw new TypeError(LIST_WHO + ' takes a list that can be iterated');
+          for (var item of list) {
+            if (typeof item !== 'string') throw new TypeError('Iterable yielded ' + String(item) + ' which is not a string');
+            items.push(item);
+          }
+        }
+        if (items.length === 0) return [];
+        patterns = lists[state.type][state.style];
+        parts = [{ type: 'element', value: items[items.length - 1] }];
+        for (i = items.length - 2; i >= 0; i--) {
+          pattern = patterns[items.length === 2 ? 0 : i === items.length - 2 ? 2 : 1];
+          // Some languages change the word of the last join by how the item after it begins.
+          next = items[i + 1];
+          if (lists.adjust !== undefined && i === items.length - 2) pattern = lists.adjust(state.type, pattern, next);
+          parts = joinParts(pattern, [{ type: 'element', value: items[i] }], parts);
+        }
+        return parts;
+      }
+      hidden(ListFormat.prototype, 'format', function format(list) {
+        var parts = listParts(lfState(this, 'format'), list), out = '', i;
+        for (i = 0; i < parts.length; i++) out += parts[i].value;
+        return out;
+      });
+      hidden(ListFormat.prototype, 'formatToParts', function formatToParts(list) {
+        return listParts(lfState(this, 'formatToParts'), list);
+      });
+
+      // ---- Locale
+      // The likely script and region of a language: what maximize adds and minimize takes away.
+      var LIKELY = {
+        __proto__: null,
+        ar: 'Arab-EG', bn: 'Beng-BD', cs: 'Latn-CZ', da: 'Latn-DK', de: 'Latn-DE', el: 'Grek-GR', en: 'Latn-US', es: 'Latn-ES', fa: 'Arab-IR',
+        fi: 'Latn-FI', fr: 'Latn-FR', he: 'Hebr-IL', hi: 'Deva-IN', hu: 'Latn-HU', id: 'Latn-ID', it: 'Latn-IT', ja: 'Jpan-JP', ko: 'Kore-KR',
+        nl: 'Latn-NL', no: 'Latn-NO', pl: 'Latn-PL', pt: 'Latn-BR', ro: 'Latn-RO', ru: 'Cyrl-RU', sr: 'Cyrl-RS', sv: 'Latn-SE', th: 'Thai-TH', tr: 'Latn-TR',
+        uk: 'Cyrl-UA', vi: 'Latn-VN', zh: 'Hans-CN'
+      };
+      var KEY_OF = { calendar: 'ca', collation: 'co', hourCycle: 'hc', caseFirst: 'kf', numeric: 'kn', numberingSystem: 'nu' };
+      function localeState(object, method) {
+        var state = WEAK_MAP_GET(LOCALE_STATE, object);
+        if (state === undefined) throw new TypeError('Method Intl.Locale.prototype.' + method + ' called on incompatible receiver ' + String(object));
+        return state;
+      }
+      // The parts of a canonical tag: the language, the script, the region, the variants, the keywords of -u- and the rest of the extensions.
+      function localeParts(tag) {
+        var parts = tag.split('-'), i = 1, out = { language: parts[0], script: '', region: '', variants: [], keys: {}, rest: [] }, key, j;
+        if (i < parts.length && parts[i].length === 4 && !isDigit(parts[i].charAt(0))) out.script = parts[i++];
+        if (i < parts.length && (parts[i].length === 2 || (parts[i].length === 3 && isDigit(parts[i].charAt(0))))) out.region = parts[i++];
+        while (i < parts.length && parts[i].length > 1) out.variants.push(parts[i++]);
+        while (i < parts.length) {
+          if (parts[i] === 'u') {
+            key = null;
+            for (i++; i < parts.length && parts[i].length > 1; i++) {
+              if (parts[i].length === 2) { key = parts[i]; out.keys[key] = ''; }
+              else if (key !== null) out.keys[key] += (out.keys[key] === '' ? '' : '-') + parts[i];
+            }
+          } else {
+            j = i++;
+            while (i < parts.length && (parts[j] === 'x' || parts[i].length > 1)) i++;
+            out.rest = out.rest.concat(parts.slice(j, i));
+          }
+        }
+        return out;
+      }
+      function joinLocale(p) {
+        var out = [p.language], keys = OBJECT_KEYS(p.keys).sort();
+        if (p.script) out.push(p.script);
+        if (p.region) out.push(p.region);
+        out = out.concat(p.variants);
+        if (keys.length > 0) {
+          out.push('u');
+          keys.forEach(function (k) {
+            out.push(k);
+            if (p.keys[k] !== '' && p.keys[k] !== 'true') out.push(p.keys[k]);
+          });
+        }
+        return out.concat(p.rest).join('-');
+      }
+      function Locale(tagValue) {
+        var options, tag, p, value;
+        if (!new.target) throw new TypeError("Constructor Intl.Locale requires 'new'");
+        if (typeof tagValue !== 'string' && (typeof tagValue !== 'object' || tagValue === null)) throw new TypeError('First argument to Intl.Locale constructor can\'t be empty or missing');
+        value = WEAK_MAP_GET(LOCALE_STATE, tagValue);
+        tag = canonicalizeTag(value !== undefined ? joinLocale(value) : String(tagValue));
+        p = localeParts(tag);
+        options = arguments[1] === undefined ? OBJECT_CREATE(null) : toObject(arguments[1]);
+        value = getOption(options, 'language', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_LANGUAGE.test(value.toLowerCase())) throw new RangeError('Invalid language: ' + value);
+          p.language = value.toLowerCase();
+        }
+        value = getOption(options, 'script', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_SCRIPT.test(value.toLowerCase())) throw new RangeError('Invalid script: ' + value);
+          p.script = value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
+        }
+        value = getOption(options, 'region', 'string', undefined, undefined, 'Intl.Locale');
+        if (value !== undefined) {
+          if (!RE_REGION.test(value.toLowerCase())) throw new RangeError('Invalid region: ' + value);
+          p.region = value.toUpperCase();
+        }
+        ['calendar', 'collation', 'hourCycle', 'caseFirst', 'numeric', 'numberingSystem'].forEach(function (name) {
+          var option = getOption(options, name, name === 'numeric' ? 'boolean' : 'string',
+            name === 'hourCycle' ? ['h11', 'h12', 'h23', 'h24'] : name === 'caseFirst' ? ['upper', 'lower', 'false'] : undefined, undefined, 'Intl.Locale');
+          if (option === undefined) return;
+          option = String(option);
+          if (!/^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$|^h(11|12|23|24)$/i.test(option)) throw new RangeError('Invalid ' + name + ': ' + option);
+          p.keys[KEY_OF[name]] = option.toLowerCase();
+        });
+        WEAK_MAP_SET(LOCALE_STATE, this, p);
+        BRAND_PLATFORM(this, 'Intl.Locale');
+        return this;
+      }
+      tag(Locale, 'Intl.Locale');
+      function localeGetter(name, value) {
+        var getter = function () { return value(localeState(this, name)); };
+        OBJECT_DEFINE_PROPERTY(getter, 'name', { __proto__: null, value: 'get ' + name });
+        OBJECT_DEFINE_PROPERTY(Locale.prototype, name, { __proto__: null, get: getter, configurable: true, enumerable: false });
+      }
+      localeGetter('language', function (p) { return p.language; });
+      localeGetter('script', function (p) { return p.script || undefined; });
+      localeGetter('region', function (p) { return p.region || undefined; });
+      localeGetter('variants', function (p) { return p.variants.length > 0 ? p.variants.join('-') : undefined; });
+      localeGetter('baseName', function (p) { return joinLocale({ language: p.language, script: p.script, region: p.region, variants: p.variants, keys: {}, rest: [] }); });
+      localeGetter('calendar', function (p) { return p.keys.ca; });
+      localeGetter('collation', function (p) { return p.keys.co; });
+      localeGetter('hourCycle', function (p) { return p.keys.hc; });
+      localeGetter('caseFirst', function (p) { return p.keys.kf; });
+      localeGetter('numeric', function (p) { return p.keys.kn === '' || p.keys.kn === 'true'; });
+      localeGetter('numberingSystem', function (p) { return p.keys.nu; });
+      hidden(Locale.prototype, 'toString', function toString() { return joinLocale(localeState(this, 'toString')); });
+      // The likely script and region of the parts, filled in where they are missing.
+      function maximized(p) {
+        var likely = LIKELY[p.language], script, region;
+        if (likely === undefined) return p;
+        script = likely.split('-')[0];
+        region = likely.split('-')[1];
+        // Chinese is written in the traditional script where it is so written.
+        if (p.language === 'zh' && (p.region === 'TW' || p.region === 'HK' || p.region === 'MO')) script = 'Hant';
+        if (p.language === 'zh' && p.script === 'Hant') region = 'TW';
+        return { language: p.language, script: p.script || script, region: p.region || region, variants: p.variants, keys: p.keys, rest: p.rest };
+      }
+      hidden(Locale.prototype, 'maximize', function maximize() { return new Locale(joinLocale(maximized(localeState(this, 'maximize')))); });
+      hidden(Locale.prototype, 'minimize', function minimize() {
+        var p = localeState(this, 'minimize'), full = maximized(p), bare, tries, i, t;
+        bare = { language: p.language, script: '', region: '', variants: p.variants, keys: p.keys, rest: p.rest };
+        tries = [bare, { language: p.language, script: '', region: full.region, variants: p.variants, keys: p.keys, rest: p.rest },
+          { language: p.language, script: full.script, region: '', variants: p.variants, keys: p.keys, rest: p.rest }];
+        for (i = 0; i < tries.length; i++) {
+          t = maximized(tries[i]);
+          if (t.script === full.script && t.region === full.region) return new Locale(joinLocale(tries[i]));
+        }
+        return new Locale(joinLocale(full));
+      });
+
       // ---- The other formats, which do not follow the locale yet
       function intlType(name, methods) {
         var C = function () {
@@ -1520,12 +1752,11 @@
         compare: function (a, b) { return String(a).localeCompare(String(b)); },
         resolvedOptions: function () { return { locale: this._l, usage: 'sort', sensitivity: 'variant' }; }
       });
-      var ListFormat = intlType('ListFormat', { format: function (list) { return Array.from(list).join(', '); } });
       var Segmenter = intlType('Segmenter', {
         segment: function (s) { s = String(s); return Array.from(s).map(function (c, i) { return { segment: c, index: i, input: s }; }); }
       });
       [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
-        ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Segmenter', Segmenter]].forEach(function (p) {
+        ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Locale', Locale], ['Segmenter', Segmenter]].forEach(function (p) {
         hidden(Intl_, p[0], p[1]);
       });
       hidden(Intl_, 'getCanonicalLocales', function getCanonicalLocales(locales) { return canonicalizeLocaleList(locales); });
@@ -1550,7 +1781,7 @@
             zones.push('UTC');
             if (zones.indexOf(localZone()) < 0) zones.push(localZone());
             return zones.sort();
-          case 'unit': return [];
+          case 'unit': return UNITS.slice();
         }
         throw new RangeError('\'' + key + '\' is not a key Intl.supportedValuesOf knows');
       });
