@@ -125,6 +125,7 @@ static void flex_grow(struct flex_item *items, size_t count, layout_unit availab
 static void flex_shrink(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static void flex_resolve(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static int flex_lay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
+static int flex_lays_for_sizes(const struct layout_tree *tree, const struct layout_box *box, const struct layout_box *child, int row);
 static int flex_lay_sized(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
 static int flex_relay_cross(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, int row, layout_unit line_cross, layout_unit percentage_basis);
 static int flex_relay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit line_cross, layout_unit percentage_basis);
@@ -1812,6 +1813,7 @@ flex_layout(
 	int flex;
 	int row;
 	int wrap;
+	int sized;
 	int error;
 
 	/* The children out of the flow have their static place at the content box's corner. */
@@ -1994,7 +1996,16 @@ flex_layout(
 		column_after[0] = column_after[1] = 0;
 		for (index = start; index < end; index++) {
 			began = layout_profile_start(profile);
+
+			/*
+			 * As in a grid (grid_relays), an item sure to be laid out again at
+			 * its line's height is asked only for its sizes, so that a nest is
+			 * not laid out twice at each level.
+			 */
+			sized = flex_lays_for_sizes(tree, box, items[index].box, row);
+			tree->sizing += sized;
 			error = flex_lay_item(tree, box, &items[index], row);
+			tree->sizing -= sized;
 			layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 			if (error != 0) {
 				free(lines);
@@ -4879,6 +4890,50 @@ flex_lay_item(
 }
 
 /*
+ * Tells whether a row item's first layout is asked only for its sizes: the
+ * item is sure to be laid out again at its line's height (flex_relay_item),
+ * as it is stretched to it.  An item that is not told apart so is laid out in
+ * full.
+ */
+static int
+flex_lays_for_sizes(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int row)
+{
+	const struct css_style *style;
+	int usable;
+	int align;
+
+	/* Only in a row laid out for its content: nothing asking only for sizes or a width, no columns, no replay off. */
+	if (!row)
+		return 0;
+	if (tree->sizing != 0 || tree->measuring != 0 || tree->in_columns != 0 || tree->replay_off != 0)
+		return 0;
+
+	/* Only an item the record holds, which is not a picture. */
+	if (child->replaced)
+		return 0;
+	usable = flex_memo_usable(tree, child);
+	if (!usable)
+		return 0;
+
+	/* Stretched to the line's height: an auto height, stretched across, and no auto margin that takes the room instead. */
+	style = child->style;
+	if (style->height.unit != CSS_UNIT_AUTO)
+		return 0;
+	align = flex_align_of(box, child);
+	if (align != CSS_ALIGN_STRETCH)
+		return 0;
+	if (style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		return 0;
+
+	/* Succeeded: it is laid out again at the line's height. */
+	return 1;
+}
+
+/*
  * Lays an item out as a block at its final main size: its width (a row's
  * item) or height (a column's) set to that size, its main-axis margins to
  * the shared ones; a column's item that does not stretch shrinks to fit.
@@ -5203,10 +5258,11 @@ flex_relay_cross(
 
 /*
  * Lays one row item out again for the line's cross size, and then the item
- * a layout before the stretch put back.  It writes the item's box, what is
- * below it, the tree's count of stretches left out and its replay depth
- * (left as it was), and of the container only what flex_auto_minimum()
- * names.
+ * a layout before the stretch put back.  Once it returns no box of the item
+ * holds only sizes (flex_lays_for_sizes): the content is that of a full
+ * layout, whichever layout made it.  It writes the item's box, what is below
+ * it, the tree's count of stretches left out and its replay depth (left as it
+ * was), and of the container only what flex_auto_minimum() names.
  */
 static int
 flex_relay_item(
@@ -5223,6 +5279,17 @@ flex_relay_item(
 	error = flex_relay_cross_item(tree, box, item, row, line_cross, percentage_basis);
 	if (error != 0)
 		return error;
+
+	/* An item first laid out for its sizes, which the stretch did not lay out, is laid out in full now. */
+	if (row &&
+	    tree->sizing == 0 &&
+	    tree->measuring == 0 &&
+	    !item->box->replaced &&
+	    (item->box->sized || item->box->hollow)) {
+		error = flex_lay_item(tree, box, item, row);
+		if (error != 0)
+			return error;
+	}
 
 	/* The check of the item put back comes after, whether or not the first did anything. */
 	error = flex_relay_stale_item(tree, box, item, row);
