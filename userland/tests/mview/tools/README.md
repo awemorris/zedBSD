@@ -56,3 +56,30 @@ What the converter does:
 The summary printed on standard output lists per mesh the FBX polygon count,
 the expected fan triangle count (sum of polygon size - 2), the written triangle
 and vertex counts, and per texture and material the chosen classes.
+
+## fbx2rig.py
+
+Extracts FBX skin deformers and cluster weights using the exact vertex-welding
+table of `fbx2mview.py`, generates a periodic walking clip (upper-body FK and
+two-bone leg IK, two steps per second by default), verifies foot contact and
+cloth/bag clearances, and writes `rig.txt` (`mview-rig 1`, see
+`../models/README.md`). It uses only the Python 3 standard library and
+`fbx2mview.py`.
+
+```
+python3 userland/tests/mview/tools/fbx2rig.py <file.fbx> <model directory> \
+    [--clip walk] [--period 1.0] [--keys 60]
+```
+
+Regenerating the committed `qs40` rig:
+
+```
+python3 userland/tests/mview/tools/fbx2rig.py \
+    userland/tests/mview/models/qs40/source/qs40-r4.fbx \
+    userland/tests/mview/models/qs40
+```
+
+When `model.txt` already exists in the output directory, `fbx2rig.py` checks
+that every welded vertex line matches `model.txt` line for line before writing
+`rig.txt` atomically. Only bones referenced with nonzero weight are exported,
+and repeated runs produce byte-identical output.

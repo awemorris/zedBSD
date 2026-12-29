@@ -614,6 +614,18 @@ def triangulate(geometry, material_ids, matrix):
     Returns (triangles, statistics).  A triangle is (global material index,
     [three (position, line) corners]).
     """
+    triangles_with_cp, statistics = triangulate_with_control_points(geometry, material_ids, matrix)
+    triangles = [(material, [(position, line) for position, line, _ in corners])
+                 for material, corners in triangles_with_cp]
+    return triangles, statistics
+
+
+def triangulate_with_control_points(geometry, material_ids, matrix):
+    """Split every polygon of one mesh into a triangle fan, keeping control points.
+
+    Returns (triangles, statistics).  A triangle is (global material index,
+    [three (position, line, control_point) corners]).
+    """
     polygon_indices = geometry.child('PolygonVertexIndex').properties[0]
     formatter = VertexFormatter(geometry, matrix)
     material_element = layer_element(geometry, 'LayerElementMaterial')
@@ -650,7 +662,7 @@ def triangulate(geometry, material_ids, matrix):
             slot = materials.lookup(polygon)
         if slot < 0 or slot >= len(material_ids):
             raise ValueError(f'polygon {polygon} uses material slot {slot} of {len(material_ids)}')
-        written = [formatter.corner(polygon, c, p) for c, p in corners]
+        written = [(*formatter.corner(polygon, c, p), p) for c, p in corners]
 
         # Fan around the first corner; a mirrored mesh swaps two corners back.
         for index in range(1, len(corners) - 1):
@@ -698,6 +710,36 @@ def weld(triangles):
             degenerate += 1
         faces.append((material, indices))
     return lines, positions, faces, degenerate
+
+
+def weld_with_control_points(triangles):
+    """Weld identical vertex lines and keep the source control point of each vertex.
+
+    Matches weld() in ordering and numbering; returns (lines, positions, faces,
+    degenerate, control_points) where control_points[i] is the FBX control-point
+    index that produced welded vertex i.
+    """
+    ordered = sorted(range(len(triangles)), key=lambda number: (triangles[number][0], number))
+    index_of = {}
+    lines = []
+    positions = []
+    control_points = []
+    faces = []
+    degenerate = 0
+    for number in ordered:
+        material, corners = triangles[number]
+        indices = []
+        for position, line, control_point in corners:
+            if line not in index_of:
+                index_of[line] = len(lines)
+                lines.append(line)
+                positions.append(position)
+                control_points.append(control_point)
+            indices.append(index_of[line])
+        if len(set(indices)) < 3:
+            degenerate += 1
+        faces.append((material, indices))
+    return lines, positions, faces, degenerate, control_points
 
 
 # ---------------------------------------------------------------------------
