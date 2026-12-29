@@ -88,7 +88,10 @@ struct ed_editor {
 	char *filename;
 	regex_t pattern;
 	int pattern_valid;
+	char *last_replacement;
+	int have_replacement;
 	unsigned long marks[26];
+	unsigned long undo_marks[26];
 	char last_error[256];
 };
 
@@ -99,6 +102,8 @@ void ed_buffer_move(struct ed_buffer *destination, struct ed_buffer *source);
 int ed_buffer_insert(struct ed_buffer *buffer, size_t after_line, const char *text, size_t length);
 int ed_buffer_delete(struct ed_buffer *buffer, size_t first, size_t last);
 int ed_buffer_replace(struct ed_buffer *buffer, size_t line_no, const char *text, size_t length);
+int ed_buffer_move_lines(struct ed_buffer *buffer, size_t first, size_t last, size_t dest);
+int ed_buffer_copy_lines(struct ed_buffer *buffer, size_t first, size_t last, size_t dest);
 size_t ed_buffer_find_id(const struct ed_buffer *buffer, unsigned long id);
 
 int ed_builder_append(struct ed_text_builder *builder, const char *text, size_t length);
@@ -106,6 +111,10 @@ char *ed_delimited_copy(const char **cursor, char delimiter, int is_pattern, int
 int ed_compile_pattern(struct ed_editor *editor, const char *text);
 int ed_parse_address(struct ed_editor *editor, const char **cursor, size_t *address);
 int ed_parse_range(struct ed_editor *editor, const char **cursor, struct ed_range *range);
+
+int ed_substitute_range(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int snapshot);
+int ed_editor_snapshot(struct ed_editor *editor);
+int ed_print_lines(struct ed_editor *editor, size_t first, size_t last, char mode);
 
 long ed_input_line(struct ed_input *input, char **line, size_t *capacity);
 int ed_editor_fail(struct ed_editor *editor, const char *message);

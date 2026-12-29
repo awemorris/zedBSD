@@ -224,6 +224,139 @@ ed_buffer_move(
 }
 
 /*
+ * Moves the inclusive 1-based range [first, last] after 1-based line dest,
+ * preserving each line's bytes, length, id, and selected flag.
+ */
+int
+ed_buffer_move_lines(
+	struct ed_buffer *buffer,
+	size_t first,
+	size_t last,
+	size_t dest)
+{
+	struct ed_line *saved;
+	size_t count;
+
+	/* Validates the source range and destination line. */
+	if (first == 0 || first > last || last > buffer->count ||
+	    dest > buffer->count) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Destination strictly inside the moved range is an error. */
+	if (dest >= first && dest < last) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Moving after last or immediately before first leaves the order unchanged. */
+	if (dest == last || dest == first - 1) {
+		buffer->current = last;
+		return 0;
+	}
+
+	/* Guards the temporary array allocation against size_t overflow. */
+	count = last - first + 1;
+	if (count > SIZE_MAX / sizeof(*saved)) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	saved = malloc(count * sizeof(*saved));
+	if (saved == NULL)
+		return -1;
+
+	/* Relocates the moved descriptors to their new position. */
+	memcpy(saved, buffer->lines + (first - 1), count * sizeof(*saved));
+	if (dest < first - 1) {
+		memmove(buffer->lines + dest + count,
+			buffer->lines + dest,
+			(first - 1 - dest) * sizeof(*saved));
+		memcpy(buffer->lines + dest, saved, count * sizeof(*saved));
+		buffer->current = dest + count;
+	} else {
+		memmove(buffer->lines + (first - 1),
+			buffer->lines + last,
+			(dest - last) * sizeof(*saved));
+		memcpy(buffer->lines + (dest - count), saved, count * sizeof(*saved));
+		buffer->current = dest;
+	}
+
+	free(saved);
+
+	/* Succeeded: the moved lines keep their lengths, ids, and flags. */
+	return 0;
+}
+
+/*
+ * Copies the inclusive 1-based range [first, last] after 1-based line dest,
+ * preserving embedded NULs and assigning fresh ids with selected cleared.
+ */
+int
+ed_buffer_copy_lines(
+	struct ed_buffer *buffer,
+	size_t first,
+	size_t last,
+	size_t dest)
+{
+	struct ed_line *copies;
+	size_t count;
+	size_t i;
+
+	/* Validates the source range and destination line. */
+	if (first == 0 || first > last || last > buffer->count ||
+	    dest > buffer->count) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Guards against line count overflow and reserves room before mutating. */
+	count = last - first + 1;
+	if (count > SIZE_MAX - buffer->count) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	if (buffer_reserve(buffer, buffer->count + count) != 0)
+		return -1;
+
+	/* Duplicates all payload bytes up front so OOM leaves buffer untouched. */
+	copies = calloc(count, sizeof(*copies));
+	if (copies == NULL)
+		return -1;
+
+	for (i = 0; i < count; i++) {
+		copies[i].text = copy_bytes(buffer->lines[first - 1 + i].text,
+					    buffer->lines[first - 1 + i].length);
+		if (copies[i].text == NULL) {
+			while (i > 0)
+				free(copies[--i].text);
+			free(copies);
+			return -1;
+		}
+		copies[i].length = buffer->lines[first - 1 + i].length;
+	}
+
+	/* Opens the gap at dest and installs the copied lines with fresh ids. */
+	memmove(buffer->lines + dest + count,
+		buffer->lines + dest,
+		(buffer->count - dest) * sizeof(*buffer->lines));
+
+	for (i = 0; i < count; i++) {
+		buffer->lines[dest + i].text = copies[i].text;
+		buffer->lines[dest + i].length = copies[i].length;
+		buffer->lines[dest + i].id = ++buffer->next_id;
+		buffer->lines[dest + i].selected = 0;
+	}
+
+	buffer->count += count;
+	buffer->current = dest + count;
+	free(copies);
+
+	/* Succeeded: copied lines are stored after dest. */
+	return 0;
+}
+
+/*
  * Finds the 1-based line number carrying id, or 0 if no line carries it.
  */
 size_t
