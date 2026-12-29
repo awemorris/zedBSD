@@ -255,3 +255,13 @@ language. A name of another codeset or form fails.
   checked there.
 - `mk/tools/release/license-inventory.py` finds what is missing altogether
   (a component in the image whose text is not).
+
+## System inspection interfaces
+
+Base system inspection utilities read live kernel tables through `/dev/system`
+(`include/uapi/system.h`).  These requests exist for the base utilities and are
+not promised as a stable ABI across releases.
+
+| Request | Number | Consumer | Authority |
+| --- | --- | --- | --- |
+| `KERN_SYSTEM_GET_INTERRUPT` | 26 | `lsirq` | Any user |

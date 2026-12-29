@@ -53,6 +53,7 @@
 #include <uapi/system.h>
 #include <uapi/process.h>
 #include <kern/clock.h>
+#include <kern/irq.h>
 #include <uapi/mountinfo.h>
 #include <uapi/errno.h>
 #include <kern/system-swap-device.h>
@@ -81,6 +82,7 @@ static int system_get_pci_device(uintptr_t argument);
 static int system_get_usb_device(uintptr_t argument);
 static int system_get_vmstat(uintptr_t argument);
 static int system_get_commit(uintptr_t argument);
+static int system_get_interrupt(uintptr_t argument);
 static void system_drop_caches(void);
 static int system_show_console(void);
 static int system_stop(unsigned long request);
@@ -765,6 +767,9 @@ system_ioctl(
 	case KERN_SYSTEM_GET_COMMIT:
 		error = system_get_commit(argument);
 		break;
+	case KERN_SYSTEM_GET_INTERRUPT:
+		error = system_get_interrupt(argument);
+		break;
 	case KERN_SYSTEM_GET_RESOURCES:
 		error = system_get_resources(argument);
 		break;
@@ -969,6 +974,37 @@ system_get_pci_device(
 		return error;
 
 	/* Reports why the copy failed. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the interrupt entry at the caller's index. */
+static int
+system_get_interrupt(
+	uintptr_t argument)
+{
+	struct system_interrupt_info request;
+	struct system_interrupt_info output;
+	int error;
+
+	/* Reads and validates the request header. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+	if (request.version != KERN_SYSTEM_INTERRUPT_VERSION ||
+	    request.struct_size != sizeof(request))
+		return EINVAL;
+
+	/* Samples one row of the interrupt table. */
+	error = kern_irq_get_interrupt(request.index, &output);
+	if (error != 0)
+		return error;
+
+	/* Copies the answer back outside the table lock. */
 	error = copyout(&output, argument, sizeof(output));
 	if (error != 0)
 		return error;

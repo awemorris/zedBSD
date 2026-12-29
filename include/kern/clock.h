@@ -207,6 +207,15 @@ kern_clock_timer_due(
 void
 kern_clock_timer_armed(
 	uint64_t deadline);
+
+/*
+ * Returns the sum of timer tick interrupts and cross-CPU notifications
+ * handled across all CPUs.
+ */
+void
+kern_clock_local_irq_counts(
+	uint64_t *tick_total,
+	uint64_t *notify_total);
 #endif
 
 #endif
