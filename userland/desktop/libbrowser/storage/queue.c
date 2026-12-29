@@ -81,6 +81,7 @@ enum request_kind {
 	REQUEST_CLEAR,
 	REQUEST_READ,
 	REQUEST_LIST,
+	REQUEST_SPACE,
 	REQUEST_FLUSH
 };
 
@@ -113,6 +114,7 @@ struct wb_storage_request {
 	int found;
 	struct wb_buffer *buffer;
 	size_t count;
+	uint64_t free_bytes;
 	void (*then)(void *context, int error);
 	void *then_context;
 };
@@ -568,6 +570,51 @@ wb_storage_queue_flush(
 }
 
 /*
+ * Asks the backend how many bytes its records may still grow by.
+ */
+int
+wb_storage_queue_space(
+	struct wb_storage_queue *queue,
+	uint64_t *free_bytes)
+{
+	struct wb_storage_request request;
+
+	/* Refuses arguments that cannot receive the answer. */
+	if (queue == NULL)
+		return EINVAL;
+	if (free_bytes == NULL)
+		return EINVAL;
+
+	/* Nothing is free until the backend says so. */
+	*free_bytes = 0;
+
+	/* A queue without a backend, or a backend that cannot say, has no answer. */
+	if (queue->calls == NULL)
+		return ENOTSUP;
+	if (queue->calls->version < 2)
+		return ENOTSUP;
+	if (queue->calls->space == NULL)
+		return ENOTSUP;
+
+	/* Describes the question on this thread's stack; it goes in the lane of the other spaces. */
+	memset(&request, 0, sizeof(request));
+	request.kind = REQUEST_SPACE;
+	request.key = "";
+	request.waiting = 1;
+
+	/* Waits for the storage thread to ask. */
+	queue_wait(queue, &request);
+
+	/* Reports the backend's error. */
+	if (request.error != 0)
+		return request.error;
+
+	/* Succeeded: the backend's answer. */
+	*free_bytes = request.free_bytes;
+	return 0;
+}
+
+/*
  * Reports the first error a queued write, remove or clear met, and forgets it.
  */
 int
@@ -747,8 +794,8 @@ static int
 queue_table_complete(
 	const struct browser_storage_calls *calls)
 {
-	/* Refuses another version of the table. */
-	if (calls->version != BROWSER_STORAGE_VERSION)
+	/* Refuses a version of the table that is neither this one nor the one before, which ends before space. */
+	if (calls->version != BROWSER_STORAGE_VERSION && calls->version != 1)
 		return 0;
 
 	/* Refuses a table with a call missing. */
@@ -1239,6 +1286,8 @@ queue_find_merge(
 		case REQUEST_LIST:
 		case REQUEST_FLUSH:
 			return NULL;
+		case REQUEST_SPACE:
+			break;
 		}
 	}
 
@@ -1926,6 +1975,9 @@ queue_execute(
 		break;
 	case REQUEST_LIST:
 		queue_execute_list(queue, request, NULL);
+		break;
+	case REQUEST_SPACE:
+		request->error = calls->space(queue->context, &request->free_bytes);
 		break;
 	case REQUEST_FLUSH:
 		request->error = 0;

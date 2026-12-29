@@ -520,6 +520,43 @@ wb_os_file_replace(
 }
 
 /*
+ * Reports the bytes this user may still write on a path's volume.
+ */
+int
+wb_os_file_space(
+	const char *path,
+	uint64_t *free_bytes)
+{
+	wchar_t *wide;
+	ULARGE_INTEGER available;
+	BOOL found;
+	int error;
+
+	/* Refuses a call with no place for the answer. */
+	if (free_bytes == NULL)
+		return EINVAL;
+	*free_bytes = 0;
+
+	/* Converts the path for the W function; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Asks for the bytes free to the caller, who may have a quota. */
+	found = GetDiskFreeSpaceExW(wide, &available, NULL, NULL);
+	error = 0;
+	if (found == 0)
+		error = os_file_error_here();
+	free(wide);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
+	*free_bytes = available.QuadPart;
+	return 0;
+}
+
+/*
  * Flushes a directory: nothing to do on Windows, where the move that puts a
  * replaced file in place is written through (MOVEFILE_WRITE_THROUGH).
  */

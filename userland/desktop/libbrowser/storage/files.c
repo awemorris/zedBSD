@@ -91,6 +91,7 @@ static int files_remove(void *context, unsigned space, const char *key);
 static int files_list(void *context, unsigned space, int (*each)(void *each_context, const char *key), void *each_context);
 static int files_clear(void *context, unsigned space);
 static void files_close(void *context);
+static int files_free_space(void *context, uint64_t *free_bytes);
 
 /*
  * The table the backend hands out.  It is constant and shared by every open
@@ -103,7 +104,8 @@ static const struct browser_storage_calls files_calls = {
 	files_remove,
 	files_list,
 	files_clear,
-	files_close
+	files_close,
+	files_free_space
 };
 
 static int files_build_directory(const char *directory, char **absolute);
@@ -593,6 +595,32 @@ files_clear(
 		return first_error;
 
 	/* Succeeded: every record of the space is gone. */
+	return 0;
+}
+
+/*
+ * Reports the bytes the records may still grow by on the directory's file
+ * system.
+ */
+static int
+files_free_space(
+	void *context,
+	uint64_t *free_bytes)
+{
+	const struct files_context *files;
+	int error;
+
+	/* Refuses a context that is missing. */
+	if (context == NULL)
+		return EINVAL;
+
+	/* Asks the operating system about the directory. */
+	files = (const struct files_context *)context;
+	error = wb_os_file_space(files->directory, free_bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the free bytes. */
 	return 0;
 }
 

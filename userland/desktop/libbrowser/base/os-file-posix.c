@@ -24,6 +24,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -402,6 +403,56 @@ wb_os_file_replace(
 
 	/* Succeeded: the path now holds the new contents in full. */
 	free(temporary);
+	return 0;
+}
+
+/*
+ * Reports the bytes this user may still write on a path's file system.
+ */
+int
+wb_os_file_space(
+	const char *path,
+	uint64_t *free_bytes)
+{
+	struct statvfs status;
+	uint64_t blocks;
+	uint64_t unit;
+	int found;
+	int error;
+
+	/* Refuses a call with no place for the answer. */
+	if (free_bytes == NULL)
+		return EINVAL;
+	*free_bytes = 0;
+
+	/* Refuses a path that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(path, NULL);
+	if (error != 0)
+		return error;
+
+	/* Asks the file system, again while signals cut the call short. */
+	do {
+		found = statvfs(path, &status);
+	} while (found != 0 && errno == EINTR);
+	if (found != 0) {
+		error = os_file_error_from_errno(errno);
+		return error;
+	}
+
+	/* The blocks free to users who are not privileged, in units of the fragment size. */
+	blocks = (uint64_t)status.f_bavail;
+	unit = (uint64_t)status.f_frsize;
+	if (unit == 0)
+		unit = (uint64_t)status.f_bsize;
+
+	/* Keeps the product within its type. */
+	if (unit != 0 && blocks > UINT64_MAX / unit) {
+		*free_bytes = UINT64_MAX;
+		return 0;
+	}
+
+	/* Succeeded: the free bytes. */
+	*free_bytes = blocks * unit;
 	return 0;
 }
 

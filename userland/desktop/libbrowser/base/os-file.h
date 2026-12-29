@@ -26,6 +26,7 @@
 #include "base/os.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 /*
@@ -134,6 +135,18 @@ int wb_os_directory_sync(const char *path);
  * systems.
  */
 unsigned long wb_os_directory_sync_ignored(void);
+
+/*
+ * Reports how many bytes this user may still write on the file system of a
+ * path.
+ *
+ * path:       an existing file or directory; not NULL, not empty.
+ * free_bytes: receives them (0 on failure), at most UINT64_MAX.
+ * Returns 0, EINVAL, ENOENT, EACCES, EILSEQ, ENAMETOOLONG, ENOMEM, EIO.
+ * POSIX: statvfs, f_bavail times f_frsize.  Windows: GetDiskFreeSpaceExW's
+ * bytes free to the caller.
+ */
+int wb_os_file_space(const char *path, uint64_t *free_bytes);
 
 /*
  * Removes a file (not a directory).
