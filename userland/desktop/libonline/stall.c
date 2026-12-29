@@ -140,6 +140,8 @@ ol_stall_begin(
 			if (stall->restarts < UINT_MAX)
 				stall->restarts++;
 		}
+
+		/* Records where this restarted attempt begins. */
 		stall->now_at = at;
 	} else {
 		stall->now_at = at;

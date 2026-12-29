@@ -99,6 +99,8 @@ ol_detail_code(
 			break;
 		code[i] = said[i];
 	}
+
+	/* Terminates the sanitized identifier string. */
 	code[i] = '\0';
 }
 
@@ -329,6 +331,8 @@ ol_detail_read(
 			mj_free(root);
 			return ERANGE;
 		}
+
+		/* Stores the validated integer status code. */
 		parsed.status = (int)sval;
 	} else if (error != ENOENT) {
 		mj_free(root);
@@ -342,6 +346,8 @@ ol_detail_read(
 			mj_free(root);
 			return EINVAL;
 		}
+
+		/* Applies the 64-byte identifier filter to the parsed code. */
 		ol_detail_code(child->text, parsed.code, sizeof(parsed.code));
 	}
 
@@ -352,6 +358,8 @@ ol_detail_read(
 			mj_free(root);
 			return EINVAL;
 		}
+
+		/* Applies UTF-8, URL and token sanitization to the parsed text. */
 		ol_detail_clean(child->text, NULL, 0U, parsed.text, sizeof(parsed.text));
 	}
 
@@ -362,6 +370,8 @@ ol_detail_read(
 			mj_free(root);
 			return EINVAL;
 		}
+
+		/* Applies the 64-byte identifier filter to the parsed request ID. */
 		ol_detail_code(child->text, parsed.request, sizeof(parsed.request));
 	}
 
@@ -390,6 +400,8 @@ ol_detail_read(
 			mj_free(root);
 			return ERANGE;
 		}
+
+		/* Stores the validated unsigned attempt count. */
 		parsed.attempts = (unsigned)uval;
 	} else if (error != ENOENT) {
 		mj_free(root);
@@ -499,12 +511,16 @@ ol_detail_lines(
 			(void)detail_append_text(line, sizeof(line), &line_len, part);
 			(void)detail_append_text(line, sizeof(line), &line_len, " received");
 		}
+
+		/* Appends attempt count after a bullet separator when bytes were shown. */
 		if (detail->attempts > 0U) {
 			if (line_len > 0U)
 				(void)detail_append_text(line, sizeof(line), &line_len, " \xc2\xb7 ");
 			(void)snprintf(part, sizeof(part), "Attempts: %u", detail->attempts);
 			(void)detail_append_text(line, sizeof(line), &line_len, part);
 		}
+
+		/* Emits the completed progress and attempts line. */
 		(void)detail_append_line(full, sizeof(full), &full_len, line);
 	}
 
@@ -538,6 +554,8 @@ ol_detail_lines(
 		out_len += seq_len;
 		pos += seq_len;
 	}
+
+	/* Terminates the truncated UTF-8 prefix. */
 	text[out_len] = '\0';
 
 	/* Reports truncation while leaving text valid and NUL-terminated. */
@@ -831,12 +849,16 @@ detail_percent_decode(
 				continue;
 			}
 		}
+
+		/* Optionally translates '+' to space in form-encoded query strings. */
 		if (plus_as_space != 0 && src[i] == '+') {
 			dst[out] = ' ';
 			out++;
 			i++;
 			continue;
 		}
+
+		/* Copies all other bytes verbatim. */
 		dst[out] = src[i];
 		out++;
 		i++;
@@ -1005,6 +1027,8 @@ detail_has_token_pattern(
 					break;
 				j++;
 			}
+
+			/* Excludes trailing sentence periods before measuring the token length. */
 			while (j > i && buf[j - 1U] == '.')
 				j--;
 			run_len = j - i;
@@ -1025,6 +1049,8 @@ detail_has_token_pattern(
 							break;
 						j++;
 					}
+
+					/* Any non-whitespace byte after "Bearer " triggers a full wipe. */
 					if (j < len)
 						return 1;
 				}
@@ -1173,6 +1199,8 @@ detail_buf_has_secret(
 				break;
 			rlen++;
 		}
+
+		/* Requires at least two base64 characters to decode one byte. */
 		if (rlen < 2U)
 			continue;
 
@@ -1206,9 +1234,9 @@ detail_buf_has_secret(
 				break;
 			j++;
 		}
-		rlen = j - i;
 
 		/* Tries all four 6-bit alignment phases to catch embedded base64 or Basic strings. */
+		rlen = j - i;
 		if (rlen >= 6U) {
 			for (phase = 0U; phase < 4U; phase++) {
 				if (rlen <= phase || rlen - phase < 6U)
@@ -1258,11 +1286,15 @@ detail_contains_secret(
 	dec1 = malloc(slen + 1U);
 	if (dec1 == NULL)
 		return -1;
+
+	/* Allocates a second decode buffer for double percent-encoded inputs. */
 	dec2 = malloc(slen + 1U);
 	if (dec2 == NULL) {
 		free(dec1);
 		return -1;
 	}
+
+	/* Allocates a reusable scratch buffer for base64/base64url decoding. */
 	scratch = malloc(slen + 1U);
 	if (scratch == NULL) {
 		free(dec2);
@@ -1392,6 +1424,8 @@ detail_strip_urls(
 			memcpy(dst + out, src + host_start, cut_pos - host_start);
 			out += cut_pos - host_start;
 		}
+
+		/* Advances past the stripped URL span. */
 		i = url_end;
 	}
 
@@ -1515,6 +1549,8 @@ detail_normalize_utf8(
 				pos += seq_len;
 				continue;
 			}
+
+			/* Keeps the valid non-space UTF-8 character bytes verbatim. */
 			emit_bytes = src + pos;
 			emit_len = seq_len;
 			pos += seq_len;
@@ -1532,11 +1568,14 @@ detail_normalize_utf8(
 		if (out_len + need > limit)
 			break;
 
+		/* Emits any deferred space separator before the next visible character. */
 		if (pending_space != 0) {
 			out[out_len] = ' ';
 			out_len++;
 			pending_space = 0;
 		}
+
+		/* Appends the character bytes into out. */
 		memcpy(out + out_len, emit_bytes, emit_len);
 		out_len += emit_len;
 	}

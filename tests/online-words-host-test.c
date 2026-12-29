@@ -151,6 +151,8 @@ is_valid_utf8(
 			pos++;
 			continue;
 		}
+
+		/* Classifies multi-byte lead byte. */
 		if (ch >= 0xc2U && ch <= 0xdfU) {
 			need = 1U;
 			code = (uint32_t)(ch & 0x1fU);
@@ -166,6 +168,8 @@ is_valid_utf8(
 		} else {
 			return 0;
 		}
+
+		/* Verifies enough continuation bytes remain. */
 		if (need > len - pos - 1U)
 			return 0;
 		for (k = 1U; k <= need; k++) {
@@ -174,6 +178,8 @@ is_valid_utf8(
 				return 0;
 			code = (code << 6U) | (uint32_t)(ch & 0x3fU);
 		}
+
+		/* Rejects overlong forms, surrogates and values past U+10FFFF. */
 		if (code < smallest || code > 0x10ffffU)
 			return 0;
 		if (code >= 0xd800U && code <= 0xdfffU)
@@ -298,6 +304,8 @@ encode_b64_helper(
 			out += 2U;
 		}
 	}
+
+	/* Terminates the encoded string. */
 	dst[out] = '\0';
 
 	/* Reports encoded character count. */
@@ -337,6 +345,8 @@ percent_encode_helper(
 			out += 3U;
 		}
 	}
+
+	/* Terminates the percent-encoded string. */
 	dst[out] = '\0';
 
 	/* Reports encoded byte length. */
@@ -406,6 +416,8 @@ test_words_table(void)
 			fail_case("words", expected[i].word, "ol_word_find returned NULL");
 			continue;
 		}
+
+		/* Checks returned word name, flags and non-empty UTF-8 message keys. */
 		cmp = strcmp(entry->word, expected[i].word);
 		if (cmp != 0)
 			fail_case("words", expected[i].word, "returned wrong word");
@@ -420,6 +432,8 @@ test_words_table(void)
 			if (valid_utf8 == 0)
 				fail_case("words", expected[i].word, "reason is not valid UTF-8");
 		}
+
+		/* Verifies next key is valid UTF-8. */
 		if (entry->next != NULL) {
 			valid_utf8 = is_valid_utf8(entry->next);
 			if (valid_utf8 == 0)
@@ -534,6 +548,8 @@ test_stall_cutoff_restarts(void)
 		now += 10000LL;
 		ol_stall_at(&stall, now, (uint64_t)step * 10000000ULL);
 	}
+
+	/* Ends the initial upload with a failure. */
 	ol_stall_failed(&stall, now);
 
 	/* First restart from 0 takes 10 minutes to reach 90 MB without stalling. */
@@ -548,6 +564,8 @@ test_stall_cutoff_restarts(void)
 		if (state != NULL)
 			fail_case("stall", "first_restart_grace", "stalled during first restart");
 	}
+
+	/* Ends the first restart with a failure before reaching 100 MB. */
 	ol_stall_failed(&stall, now);
 
 	/* Second restart from 0 cannot reset still below most; must stall at 5 minutes. */
@@ -608,6 +626,8 @@ test_stall_slow_transfer_one_hour(void)
 		} else {
 			ol_stall_run(&stall, now, 1);
 		}
+
+		/* Ensures the slow transfer never triggers a stall. */
 		state = ol_stall_state(&stall, now);
 		if (state != NULL) {
 			fail_case("stall", "slow_one_hour", "slow transfer was stopped");
@@ -640,6 +660,8 @@ test_stall_ten_gb_single_restart(void)
 		if (state != NULL)
 			fail_case("stall", "ten_gb_part1", "stalled during initial upload");
 	}
+
+	/* Drops the upload session halfway through the 10 GB file. */
 	ol_stall_failed(&stall, now);
 
 	/* Restarts once from 0, taking 10 minutes to catch up to 5 GB and 10 more to finish. */
@@ -700,6 +722,8 @@ test_stall_five_failures(void)
 		if (state != NULL)
 			fail_case("stall", "five_failures_early", "reported failing at < 5");
 	}
+
+	/* Fifth consecutive failure must report "failing". */
 	ol_stall_begin(&stall, now, 4096U);
 	now += 1000LL;
 	ol_stall_failed(&stall, now);
@@ -731,6 +755,8 @@ test_stall_uncounted_and_sleep(void)
 		now += 30000LL;
 		ol_stall_run(&stall, now, 1);
 	}
+
+	/* Confirms active baseline before testing uncounted pauses. */
 	if (stall.still != 120000LL)
 		fail_case("stall", "pre_pause_still", "expected 120,000 ms before pauses");
 
@@ -782,6 +808,8 @@ test_stall_uncounted_and_sleep(void)
 		now += 30000LL;
 		ol_stall_run(&stall, now, 1);
 	}
+
+	/* Confirms stall at 300,000 ms total counted time. */
 	state = ol_stall_state(&stall, now);
 	if (state == NULL) {
 		fail_case("stall", "post_sleep_stall", "did not stall after 240s following 60s cap");
@@ -858,6 +886,8 @@ test_stall_retry_and_persist(void)
 		fail_case("stall", "persist_alloc", "mj_new returned NULL");
 		return;
 	}
+
+	/* Encodes most and failures as JSON integer fields. */
 	error = ol_json_set_integer(obj, "most", (int64_t)stall.most);
 	if (error != 0)
 		fail_case("stall", "persist_set_most", "ol_json_set_integer failed");
@@ -880,6 +910,8 @@ test_stall_retry_and_persist(void)
 		fail_case("stall", "persist_parse", "ol_json_parse failed");
 		return;
 	}
+
+	/* Extracts persisted most and failures from the parsed JSON object. */
 	saved_most = 0;
 	saved_failures = 0;
 	error = ol_json_integer(parsed, "most", &saved_most);
@@ -930,6 +962,8 @@ test_stall_retry_and_persist(void)
 		now += 30000LL;
 		ol_stall_at(&restored, now, (uint64_t)(step + 1) * 2000000ULL);
 	}
+
+	/* Confirms the second restart stalled because most remained at 50 MB. */
 	state = ol_stall_state(&restored, now);
 	if (state == NULL) {
 		fail_case("stall", "retry_keeps_most_behavior", "second restart after retry did not stall");
@@ -967,6 +1001,8 @@ test_stall_ten_gb_auto_retry(void)
 		now += 15000LL;
 		ol_stall_at(&stall, now, pos);
 	}
+
+	/* Drops the initial upload at 6 GB. */
 	ol_stall_failed(&stall, now);
 
 	/* First restart gets cut at 3 GB. */
@@ -983,11 +1019,15 @@ test_stall_ten_gb_auto_retry(void)
 		now += 30000LL;
 		ol_stall_at(&stall, now, (uint64_t)(step + 1) * 100000000ULL);
 	}
+
+	/* Confirms the transfer entered the stalled state before waiting 30 minutes. */
 	state = ol_stall_state(&stall, now);
 	if (state == NULL) {
 		fail_case("stall", "ten_gb_auto_pre", "expected stalled before 30-min retry");
 		return;
 	}
+
+	/* Confirms the exact reason word is "stalled". */
 	cmp = strcmp(state, "stalled");
 	if (cmp != 0)
 		fail_case("stall", "ten_gb_auto_pre", "expected stalled word before 30-min retry");
@@ -1227,10 +1267,14 @@ test_detail_clean_table(void)
 			secrets[nsec] = cases[i].secret0;
 			nsec++;
 		}
+
+		/* Appends optional second secret for multi-secret table cases. */
 		if (cases[i].secret1 != NULL) {
 			secrets[nsec] = cases[i].secret1;
 			nsec++;
 		}
+
+		/* Sanitizes the input and checks UTF-8 validity and exact output. */
 		ol_detail_clean(cases[i].said,
 				nsec > 0U ? secrets : NULL,
 				nsec,
@@ -1416,12 +1460,16 @@ test_detail_clean_random_secrets(void)
 			msg[pos] = noise_alpha[next_rand(&rng) % noise_len];
 			pos++;
 		}
+
+		/* Inserts the encoded secret payload between prefix and suffix noise. */
 		memcpy(msg + pos, combined, elen);
 		pos += elen;
 		for (k = 0U; k < post_len; k++) {
 			msg[pos] = noise_alpha[next_rand(&rng) % noise_len];
 			pos++;
 		}
+
+		/* Terminates the randomized message buffer. */
 		msg[pos] = '\0';
 
 		/* Cleans the message and verifies the entire output is empty and leak-free. */
@@ -1433,14 +1481,20 @@ test_detail_clean_random_secrets(void)
 			fail_case("detail_random", "utf8", "random trial produced invalid UTF-8");
 			break;
 		}
+
+		/* Checks 500-byte length cap on sanitized output. */
 		if (out_len > OL_DETAIL_TEXT_MAX) {
 			fail_case("detail_random", "length", "random trial exceeded 500 bytes");
 			break;
 		}
+
+		/* Checks that the injected secret caused the entire text to be cleared. */
 		if (out[0] != '\0') {
 			fail_case("detail_random", "not_empty", "injected secret did not clear output");
 			break;
 		}
+
+		/* Verifies no 12-character contiguous slice of the secret survived. */
 		for (k = 0U; k + LEAK_SUBSTRING_LEN <= slen; k++) {
 			leaked = mem_has_subseq(out, out_len, secret + k, LEAK_SUBSTRING_LEN);
 			if (leaked != 0) {
@@ -1519,6 +1573,8 @@ test_detail_store_read_lines(void)
 		fail_case("detail_lines", "localtime_r", "localtime_r returned NULL");
 		return;
 	}
+
+	/* Builds expected 4-line output using the local HH:MM time. */
 	(void)snprintf(hhmm, sizeof(hhmm), "%02d:%02d", local_tm.tm_hour, local_tm.tm_min);
 	(void)snprintf(expected, sizeof(expected),
 		       "%s HTTP 503 serviceNotAvailable\n"
@@ -1548,6 +1604,8 @@ test_detail_store_read_lines(void)
 		fail_case("detail_json", "store_empty", "ol_detail_store failed on empty struct");
 		return;
 	}
+
+	/* Reads back the empty JSON record and verifies ol_detail_lines emits "". */
 	error = ol_detail_read(json, &out);
 	free(json);
 	if (error != 0)
