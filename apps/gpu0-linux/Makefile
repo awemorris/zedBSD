@@ -3,12 +3,13 @@
 #
 # SPDX-License-Identifier: Zlib
 
-# Static Linux build of libvulkan, libwayland-client, mview, vkquad and
-# vkcompute talking directly to /dev/gpuN without shared libraries.
+# Static (all, install) and shared (shared, install-shared) Linux builds of
+# zedBSD's graphics libraries and test programs talking directly to /dev/gpuN.
 #
 # Invoke from the repository root:
-#   make -f apps/gpu0-linux/Makefile [GPU0_LINUX_CC=...] [GPU0_LINUX_AR=...] \
-#        [GPU0_LINUX_BUILD=...] [PREFIX=/usr] [DESTDIR=...]
+#   make -f apps/gpu0-linux/Makefile [all|install|shared|install-shared] \
+#        [GPU0_LINUX_CC=...] [GPU0_LINUX_AR=...] [GPU0_LINUX_BUILD=...] \
+#        [GPU0_LINUX_INSTALL_MVIEW_DATA=n|y] [PREFIX=/usr] [DESTDIR=...]
 
 .DEFAULT_GOAL := all
 
@@ -134,3 +135,5 @@ install: all
 	done
 
 -include $(GPU0_LINUX_ALL_OBJS:.o=.d)
+
+include $(dir $(lastword $(MAKEFILE_LIST)))shared.mk
