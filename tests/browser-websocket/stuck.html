@@ -1,0 +1,6 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+// A server that stops reading: a close queued behind a long message cannot be written, and the socket must still end.
+steps([
+  n => { var s = new WebSocket(W + 'deaf'), at, errors = 0; s.onopen = () => { s.send('x'.repeat(40000000)); s.close(3000, 'r'); at = performance.now(); }; s.onerror = () => errors++; s.onclose = e => { out('stuck', [e.code, e.wasClean, errors, performance.now() - at > 9000]); n(); }; }
+]);
+</script>

@@ -43,8 +43,11 @@
 /* What every reason of a refused handshake begins with. */
 #define LOADER_WS_REFUSED	"Error during WebSocket handshake: "
 
-/* How long a close frame's answer is waited for, in milliseconds. */
+/* How long a close frame may wait to be written with nothing going, and then its answer, in milliseconds. */
 #define LOADER_WS_CLOSE_WAIT	10000U
+
+/* The most bytes of messages a client may leave untaken before nothing more is read. */
+#define LOADER_WS_NEWS_MAX	(8U * 1024U * 1024U)
 
 /* The close code a failure on an over-long message sends. */
 #define LOADER_WS_TOO_BIG	1009
@@ -67,6 +70,7 @@ static int loader_ws_fail(struct net_request *request, int code, const unsigned 
 static struct loader_socket_chunk *loader_ws_chunk(int op, const unsigned char *bytes, size_t length, size_t payload, int closes, int *error);
 static void loader_ws_append(struct loader_socket_chunk **first, struct loader_socket_chunk *chunk);
 static void loader_ws_drop_chunks(struct loader_socket_chunk *chunk);
+static void loader_ws_closing(struct net_request *request);
 static int loader_ws_queue(struct net_request *request, int op, const unsigned char *bytes, size_t length, size_t payload, int closes);
 
 /*
@@ -108,21 +112,37 @@ net_request_take_socket(
 	struct net_request *request)
 {
 	struct net_loader *loader;
+	struct loader_socket *channel;
 	struct net_socket_event *event;
+	int wake;
 
 	/* The news are queued under the loader's lock. */
 	loader = request->loader;
 	wb_mutex_lock(&loader->lock);
 
-	event = request->channel->news;
+	channel = request->channel;
+	event = channel->news;
 	if (event != NULL) {
-		request->channel->news = event->next;
-		if (request->channel->news == NULL)
-			request->channel->news_last = NULL;
+		channel->news = event->next;
+		if (channel->news == NULL)
+			channel->news_last = NULL;
 		event->next = NULL;
+		channel->news_bytes -= event->bytes.length;
+	}
+
+	/* Enough was taken: the network thread reads on. */
+	wake = 0;
+	if (channel->paused && channel->news_bytes <= LOADER_WS_NEWS_MAX / 2U) {
+		channel->paused = 0;
+		channel->asked = 1;
+		loader->socket_asked = 1;
+		wake = 1;
 	}
 
 	wb_mutex_unlock(&loader->lock);
+
+	if (wake)
+		loader_poke(loader);
 
 	/* The event, or none. */
 	return event;
@@ -356,13 +376,17 @@ net_request_socket_send(
 	size_t length)
 {
 	int error;
+	int op;
 
-	/* Only the text messages of a WebSocket go this way. */
-	if (request->channel == NULL || kind != NET_SOCKET_TEXT)
+	/* Only the messages of a WebSocket go this way. */
+	if (request->channel == NULL || (kind != NET_SOCKET_TEXT && kind != NET_SOCKET_BINARY))
 		return EINVAL;
+	op = WS_TEXT;
+	if (kind == NET_SOCKET_BINARY)
+		op = WS_BINARY;
 
 	/* One frame, counted as so much of the message's payload. */
-	error = loader_ws_queue(request, WS_TEXT, bytes, length, length, 0);
+	error = loader_ws_queue(request, op, bytes, length, length, 0);
 	if (error != 0)
 		return error;
 
@@ -401,6 +425,33 @@ net_request_socket_close(
 
 	/* Succeeded: the network thread writes it. */
 	return 0;
+}
+
+/* Has the client's thread told again of the news a WebSocket's request still holds. */
+void
+net_request_socket_again(
+	struct net_request *request)
+{
+	struct net_loader *loader;
+	struct net_loader_client *client;
+	int wake;
+
+	/* A request that ended gets the rest with its end. */
+	loader = request->loader;
+	wake = 0;
+	wb_mutex_lock(&loader->lock);
+
+	client = request->client;
+	if (!request->finished && !client->closing && request->channel != NULL && request->channel->news != NULL) {
+		loader_progress_queue(request, client);
+		loader->news_asked = 1;
+		wake = 1;
+	}
+
+	wb_mutex_unlock(&loader->lock);
+
+	if (wake)
+		loader_poke(loader);
 }
 
 /* The close the server sent (clean), or 1006 and no reason, for the callback of the request's end. */
@@ -448,10 +499,23 @@ loader_ws_step(
 	struct loader_socket *channel;
 	unsigned write_wants;
 	unsigned read_wants;
+	int asked;
+	int paused;
 	int error;
 
-	/* Writing and reading take turns, so that a pong or a close answered goes at once. */
+	/* A close the client queued gets a time to go by, so that a server that reads no more cannot keep the connection. */
 	channel = request->channel;
+	wb_mutex_lock(&request->loader->lock);
+
+	asked = channel->close_asked;
+	channel->close_asked = 0;
+
+	wb_mutex_unlock(&request->loader->lock);
+
+	if (asked)
+		loader_ws_closing(request);
+
+	/* Writing and reading take turns, so that a pong or a close answered goes at once. */
 	read_wants = 0;
 	for (;;) {
 		write_wants = 0;
@@ -467,6 +531,20 @@ loader_ws_step(
 
 		/* Nothing is read after the server's close. */
 		if (channel->close_got) {
+			read_wants = 0;
+			break;
+		}
+
+		/* Nor while the client has too much to take: TCP then holds the server back. */
+		wb_mutex_lock(&request->loader->lock);
+
+		if (channel->news_bytes > LOADER_WS_NEWS_MAX)
+			channel->paused = 1;
+		paused = channel->paused;
+
+		wb_mutex_unlock(&request->loader->lock);
+
+		if (paused) {
 			read_wants = 0;
 			break;
 		}
@@ -502,6 +580,7 @@ loader_ws_write(
 	struct loader_socket_chunk *chunk;
 	size_t length;
 	size_t sent;
+	size_t payload;
 	unsigned waits;
 	int error;
 
@@ -558,15 +637,27 @@ loader_ws_write(
 		channel->wire_sent += sent;
 		request->step_bytes += sent;
 
+		/* While a close waits behind other frames, each byte that goes gives it time again. */
+		if (channel->closing && sent != 0)
+			request->deadline = loader_clock() + LOADER_WS_CLOSE_WAIT;
+
 		/* A frame that went whole; after a close frame the server's answer has a time to come by. */
 		if (channel->wire_sent == chunk->bytes.length) {
 			if (chunk->closes) {
 				channel->close_sent = 1;
 				request->deadline = loader_clock() + LOADER_WS_CLOSE_WAIT;
 			}
+			payload = chunk->payload;
 			wb_buffer_release(&chunk->bytes);
 			free(chunk);
 			channel->wire = NULL;
+
+			/* The client counts the message's bytes as no longer waiting. */
+			if (payload != 0) {
+				error = loader_ws_tell(request, NET_SOCKET_SENT, NULL, 0, payload);
+				if (error != 0)
+					return error;
+			}
 		}
 		if (request->step_bytes >= LOADER_STEP_BYTES)
 			return LOADER_YIELD;
@@ -682,6 +773,8 @@ loader_ws_item(
 	error = 0;
 	if (item->op == WS_TEXT) {
 		error = loader_ws_tell(request, NET_SOCKET_TEXT, item->bytes, item->length, 0);
+	} else if (item->op == WS_BINARY) {
+		error = loader_ws_tell(request, NET_SOCKET_BINARY, item->bytes, item->length, 0);
 	} else if (item->op == WS_PING) {
 		/* The same bytes back, at once, whatever the client is doing (RFC 6455 5.5.3). */
 		chunk = loader_ws_chunk(WS_PONG, item->bytes, item->length, 0, 0, &error);
@@ -691,7 +784,7 @@ loader_ws_item(
 		error = loader_ws_close_came(request, item);
 	}
 
-	/* A binary message and a pong have nothing to do. */
+	/* A pong has nothing to do. */
 	return error;
 }
 
@@ -736,6 +829,7 @@ loader_ws_close_came(
 	if (chunk == NULL)
 		return error;
 	loader_ws_append(&channel->urgent, chunk);
+	loader_ws_closing(request);
 
 	/* Succeeded: the close is answered. */
 	return 0;
@@ -854,6 +948,16 @@ loader_ws_drop_chunks(
 	}
 }
 
+/* Starts the time a close frame has to be written by. */
+static void
+loader_ws_closing(
+	struct net_request *request)
+{
+	/* From now, moved on by each byte written. */
+	request->channel->closing = 1;
+	request->deadline = loader_clock() + LOADER_WS_CLOSE_WAIT;
+}
+
 /* Queues a frame of the client's and wakes the network thread to write it. */
 static int
 loader_ws_queue(
@@ -886,6 +990,8 @@ loader_ws_queue(
 		channel->out = chunk;
 	channel->out_last = chunk;
 	channel->asked = 1;
+	if (closes)
+		channel->close_asked = 1;
 	loader->socket_asked = 1;
 
 	wb_mutex_unlock(&loader->lock);
@@ -1237,8 +1343,9 @@ loader_ws_asked(
 
 /*
  * Queues one news of a request's WebSocket for its client, whose thread is
- * told when the network thread next hands requests over.  A closing client
- * hears nothing.  Returns 0 or ENOMEM.
+ * told when the network thread next hands requests over.  Bytes written
+ * (NET_SOCKET_SENT) are added to the last news when it is of them too.  A
+ * closing client hears nothing.  Returns 0 or ENOMEM.
  */
 static int
 loader_ws_tell(
@@ -1277,12 +1384,17 @@ loader_ws_tell(
 	client = request->client;
 	if (client->closing) {
 		net_socket_event_free(event);
+	} else if (kind == NET_SOCKET_SENT && channel->news_last != NULL && channel->news_last->kind == NET_SOCKET_SENT) {
+		channel->news_last->amount += amount;
+		net_socket_event_free(event);
+		loader_progress_queue(request, client);
 	} else {
 		if (channel->news_last != NULL)
 			channel->news_last->next = event;
 		else
 			channel->news = event;
 		channel->news_last = event;
+		channel->news_bytes += length;
 		loader_progress_queue(request, client);
 	}
 

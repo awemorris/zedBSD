@@ -505,12 +505,15 @@ struct bind_request {
 /*
  * The news of a WebSocket, as bind_socket_told takes it: it opened (bytes:
  * the subprotocol the server chose), a text message came (bytes: its UTF-8),
- * the server asked to close, it failed (bytes: why; BIND_SOCKET_CLOSED
+ * a binary message came (bytes), bytes of queued messages were written
+ * (length: how many; bytes is NULL), the server asked to close, it failed (bytes: why; BIND_SOCKET_CLOSED
  * follows at once) and it closed (bytes: the close's reason, with its code and
  * whether it was clean; the socket's handle is over once it returns).
  */
 #define BIND_SOCKET_OPEN	0
 #define BIND_SOCKET_TEXT	1
+#define BIND_SOCKET_BINARY	2
+#define BIND_SOCKET_SENT	3
 #define BIND_SOCKET_CLOSING	4
 #define BIND_SOCKET_FAILED	5
 #define BIND_SOCKET_CLOSED	6
@@ -1181,7 +1184,7 @@ struct bind_host {
 	int (*socket_open)(void *context, struct bind_window *window, const char *url, const char *protocols, bind_socket_told told, void *told_context, void **handle);
 	/* Drops a socket, whose told is not called any more. */
 	void (*socket_drop)(void *context, void *handle);
-	/* Queues a text message of an open socket (kind is BIND_SOCKET_TEXT), and the close frame (code 0: none); 0 or why not. */
+	/* Queues a message of an open socket (kind is BIND_SOCKET_TEXT or BIND_SOCKET_BINARY), and the close frame (code 0: none); 0 or why not. */
 	int (*socket_send)(void *context, void *handle, int kind, const unsigned char *bytes, size_t length);
 	int (*socket_close)(void *context, void *handle, int code, const unsigned char *reason, size_t length);
 	int (*fetch_sync)(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);

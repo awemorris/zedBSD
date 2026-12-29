@@ -16,11 +16,16 @@
 
 #include "page/page.h"
 #include "net/net.h"
+#include "base/os-time.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The news of one socket told at a turn, at most: so many of them, or for so long. */
+#define PAGE_SOCKET_SHARE	32U
+#define PAGE_SOCKET_SHARE_NS	8000000U
 
 /*
  * One WebSocket of a page: its request (NULL once it ended), its URL, the
@@ -41,7 +46,7 @@ struct page_socket {
 static void page_socket_news(void *context, struct net_request *request);
 static void page_socket_ended(void *context, struct net_request *request);
 static void page_socket_tell(struct page_socket *entry, int kind, const unsigned char *bytes, size_t length, int code, int clean);
-static void page_socket_drain(struct page_socket *entry, struct net_request *request);
+static void page_socket_drain(struct page_socket *entry, struct net_request *request, int limited);
 static void page_socket_failed(struct page_socket *entry, struct net_request *request);
 static struct page_socket *page_socket_find(struct page *page, const void *handle);
 static void page_socket_unlist(struct page_socket *entry);
@@ -161,7 +166,7 @@ page_socket_drop(
 	page_socket_free(entry);
 }
 
-/* Queues a text message of a socket still in the list (bind_host.socket_send). */
+/* Queues a text or binary message of a socket still in the list (bind_host.socket_send). */
 int
 page_socket_send(
 	void *context,
@@ -171,13 +176,17 @@ page_socket_send(
 	size_t length)
 {
 	struct page_socket *entry;
+	int message;
 	int error;
 
 	/* A socket that is over takes nothing. */
 	entry = page_socket_find(context, handle);
-	if (entry == NULL || entry->request == NULL || kind != BIND_SOCKET_TEXT)
+	if (entry == NULL || entry->request == NULL)
 		return ENOENT;
-	error = net_request_socket_send(entry->request, NET_SOCKET_TEXT, bytes, length);
+	message = NET_SOCKET_TEXT;
+	if (kind == BIND_SOCKET_BINARY)
+		message = NET_SOCKET_BINARY;
+	error = net_request_socket_send(entry->request, message, bytes, length);
 	if (error != 0)
 		return error;
 
@@ -234,10 +243,10 @@ page_socket_news(
 {
 	struct page_socket *entry;
 
-	/* Each news, in order. */
+	/* A share of the news, in order, so that input and drawing have their turns. */
 	entry = context;
 	entry->busy = 1;
-	page_socket_drain(entry, request);
+	page_socket_drain(entry, request, 1);
 	entry->busy = 0;
 
 	/* One dropped while it was told goes now. */
@@ -270,7 +279,7 @@ page_socket_ended(
 
 	/* The news that came before the end. */
 	entry->busy = 1;
-	page_socket_drain(entry, request);
+	page_socket_drain(entry, request, 0);
 
 	/* How it ended. */
 	net_request_socket_end(request, &code, &reason, &length, &clean);
@@ -309,15 +318,25 @@ page_socket_tell(
 	vm_cover_task_end(page->heap, cover);
 }
 
-/* Tells the binding every news waiting on a socket's request, until it is dropped. */
+/*
+ * Tells the binding the news waiting on a socket's request, until it is
+ * dropped.  Limited, it tells a share of them and has the rest told at the
+ * client's next turn.
+ */
 static void
 page_socket_drain(
 	struct page_socket *entry,
-	struct net_request *request)
+	struct net_request *request,
+	int limited)
 {
 	struct net_socket_event *event;
+	uint64_t start;
+	uint64_t now;
+	unsigned told;
 
 	/* Each in the order they came. */
+	start = wb_os_monotonic_ns();
+	told = 0;
 	while (!entry->gone) {
 		event = net_request_take_socket(request);
 		if (event == NULL)
@@ -326,9 +345,21 @@ page_socket_drain(
 			page_socket_tell(entry, BIND_SOCKET_OPEN, event->bytes.data, event->bytes.length, 0, 0);
 		if (event->kind == NET_SOCKET_TEXT)
 			page_socket_tell(entry, BIND_SOCKET_TEXT, event->bytes.data, event->bytes.length, 0, 0);
+		if (event->kind == NET_SOCKET_BINARY)
+			page_socket_tell(entry, BIND_SOCKET_BINARY, event->bytes.data, event->bytes.length, 0, 0);
+		if (event->kind == NET_SOCKET_SENT)
+			page_socket_tell(entry, BIND_SOCKET_SENT, NULL, event->amount, 0, 0);
 		if (event->kind == NET_SOCKET_CLOSING)
 			page_socket_tell(entry, BIND_SOCKET_CLOSING, NULL, 0, 0, 0);
 		net_socket_event_free(event);
+
+		/* The share is told: the rest waits for the next turn. */
+		told++;
+		now = wb_os_monotonic_ns();
+		if (limited && !entry->gone && (told >= PAGE_SOCKET_SHARE || now - start >= PAGE_SOCKET_SHARE_NS)) {
+			net_request_socket_again(request);
+			break;
+		}
 	}
 }
 

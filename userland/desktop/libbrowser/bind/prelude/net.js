@@ -12,7 +12,7 @@
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
 // for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
 // cancel(id) drops it, eventSources(delta) counts the window's EventSource and WebSocket objects that are not closed,
-// socketOpen(url, protocols, callback), socketSend(id, text), socketClose(id, code, reason), socketSize(text) and
+// socketOpen(url, protocols, callback), socketSend(id, value), socketClose(id, code, reason), socketSize(value) and
 // socketDrop(id) are WebSocket's connections (bind/websocket.c),
 // refusedError is the callback's error of a request a policy refused, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
@@ -1659,7 +1659,7 @@
     var WHERE = "Failed to construct 'WebSocket': ", ON_CLOSE = "Failed to execute 'close' on 'WebSocket': ";
     var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
     // The news of native.socketOpen's callback.
-    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;
+    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;
     var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, SAFE_MESSAGE_EVENT = g.MessageEvent,
         URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,
         MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,
@@ -1779,9 +1779,13 @@
         s.state = OPEN;
         s.protocol = data;
         native.fire(s.socket, new SAFE_EVENT('open'), 'open');
-      } else if (kind === NEWS_TEXT) {
-        // One that came after close() is dropped.
-        if (s.state === OPEN) native.fire(s.socket, new SAFE_MESSAGE_EVENT('message', { __proto__: null, data: data, origin: s.origin, lastEventId: '' }), 'message');
+      } else if (kind === NEWS_TEXT || kind === NEWS_BINARY) {
+        // One that came after close() is dropped.  A binary message is given as binaryType says now.
+        if (s.state !== OPEN) return;
+        if (kind === NEWS_BINARY && s.binaryType === 'blob') data = native.shared.makeBlob(data, '');
+        native.fire(s.socket, new SAFE_MESSAGE_EVENT('message', { __proto__: null, data: data, origin: s.origin, lastEventId: '' }), 'message');
+      } else if (kind === NEWS_SENT) {
+        s.buffered -= data;
       } else if (kind === NEWS_CLOSING) {
         if (s.state === OPEN) s.state = CLOSING;
       } else if (kind === NEWS_FAILED) {
@@ -1860,16 +1864,23 @@
       }
     } }.close);
     def(proto, 'send', { send(data) {
-      var s = stateOf(this);
+      var s = stateOf(this), bytes, size;
       if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
       if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
-      data = SAFE_STRING(data);
+      // A Blob's bytes, or an ArrayBuffer or view as it is, go as a binary message; anything else is text.
+      bytes = native.shared.blobBytes(data);
+      if (bytes !== null) data = bytes;
+      size = native.socketSize(data);
+      if (size < 0) {
+        data = SAFE_STRING(data);
+        size = native.socketSize(data);
+      }
       if (s.state === OPEN) {
         s.buffered += native.socketSend(s.id, data);
         return;
       }
       // Nothing more goes on a socket that is closing; its bytes are counted all the same.
-      s.buffered += native.socketSize(data);
+      s.buffered += size;
       if (CONSOLE_ERROR !== null) CONSOLE_ERROR(SAFE_CONSOLE, 'WebSocket is already in CLOSING or CLOSED state.');
     } }.send);
     OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: WebSocket, writable: true, configurable: true });
