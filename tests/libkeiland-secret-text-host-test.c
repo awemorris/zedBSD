@@ -178,26 +178,47 @@ sent(
 
 /* Draws a frame with a widget of a kind focused (its caret at ten times its id), and lets the window follow it. */
 static void
-frame(
+frame_text(
 	uint32_t id,
-	int kind)
+	int kind,
+	const char *text,
+	size_t cursor,
+	size_t anchor)
 {
 	struct kl_rect caret;
 
 	test_ui.focus.valid = kind != FRAME_NOTHING;
 	test_ui.focus.id = id;
 	test_ui.text_drawing = UI_TEXT_NONE;
+	test_ui.surrounding_drawing = 0;
 	caret.x = (int)id * 10;
 	caret.y = 1;
 	caret.width = 2;
 	caret.height = 3;
 	if (kind == FRAME_ORDINARY)
-		keiui_ui_text_caret(&test_ui, &caret, 0);
+		keiui_ui_text_caret(&test_ui, &caret, 0, text, cursor, anchor);
 	if (kind == FRAME_SECRET)
-		keiui_ui_text_caret(&test_ui, &caret, 1);
+		keiui_ui_text_caret(&test_ui, &caret, 1, text, cursor, anchor);
 	test_ui.text_shown = test_ui.text_drawing;
 	test_ui.text_shown_caret = test_ui.text_drawing_caret;
+	test_ui.surrounding_shown = 0;
+	if (test_ui.text_drawing == UI_TEXT_ORDINARY)
+		test_ui.surrounding_shown = test_ui.surrounding_drawing;
+	if (test_ui.surrounding_shown) {
+		memcpy(test_ui.surrounding_shown_text, test_ui.surrounding_drawing_text, sizeof(test_ui.surrounding_shown_text));
+		test_ui.surrounding_shown_cursor = test_ui.surrounding_drawing_cursor;
+		test_ui.surrounding_shown_anchor = test_ui.surrounding_drawing_anchor;
+	}
 	kl_ui_window_text(&test_ui, &test_window);
+}
+
+/* Draws a frame without surrounding text from the widget. */
+static void
+frame(
+	uint32_t id,
+	int kind)
+{
+	frame_text(id, kind, NULL, 0U, 0U);
 }
 
 /* The widgets tell an ordinary field from a secret one. */
@@ -205,13 +226,20 @@ static void
 case_widgets(void)
 {
 	struct kl_rect caret;
+	const char *surrounding;
+	size_t cursor;
+	size_t anchor;
 
-	frame(1U, FRAME_SECRET);
+	frame_text(1U, FRAME_SECRET, "hunter2", 7U, 7U);
 	check(!kl_ui_text_wanted(&test_ui, &caret), "a secret field wants no ordinary text");
 	check(kl_ui_text_secret(&test_ui, &caret) && caret.x == 10, "a secret field is told, with its caret");
-	frame(2U, FRAME_ORDINARY);
+	surrounding = keiui_ui_surrounding(&test_ui, &cursor, &anchor);
+	check(surrounding == NULL && test_ui.surrounding_drawing == 0, "a secret field keeps no surrounding text");
+	frame_text(2U, FRAME_ORDINARY, "hello", 5U, 2U);
 	check(kl_ui_text_wanted(&test_ui, &caret) && caret.x == 20, "an ordinary field wants text");
 	check(!kl_ui_text_secret(&test_ui, &caret), "an ordinary field is no secret");
+	surrounding = keiui_ui_surrounding(&test_ui, &cursor, &anchor);
+	check(surrounding != NULL && strcmp(surrounding, "hello") == 0 && cursor == 5U && anchor == 2U, "an ordinary field keeps its surrounding text");
 	frame(3U, FRAME_NOTHING);
 	check(!kl_ui_text_secret(&test_ui, NULL), "nothing focused is no secret");
 	test_log[0] = '\0';
@@ -281,6 +309,13 @@ case_text(void)
 	sent("enable type(64,0) caret(100) commit", "a hidden field: no text either");
 	kl_window_text_context(&test_window, "9999", 4U, 4U, KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PIN);
 	sent("enable type(128,9) caret(100) commit", "a sensitive PIN: no text either");
+
+	/* A widget's surrounding text goes for an ordinary field and never for a secret one. */
+	frame_text(11U, FRAME_ORDINARY, "hello", 5U, 5U);
+	sent("disable commit enable text(hello) type(0,0) caret(100) commit caret(110) commit", "an ordinary widget sends its surrounding text");
+	frame_text(12U, FRAME_SECRET, "hunter2", 7U, 7U);
+	sent("enable type(192,8) caret(110) commit caret(120) commit", "moving to a secret widget drops surrounding text");
+	check(test_window.text_surrounding[0] == '\0', "a secret widget leaves no surrounding text in the window");
 }
 
 int

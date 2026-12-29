@@ -228,6 +228,12 @@ se_dialog_field(
 	dialog->kinds[index] = kind;
 	dialog->digits[index] = 0U;
 	se_field_clear(&dialog->fields[index]);
+	dialog->fields[index].secret = 0;
+	if (kind == SE_FIELD_SECRET)
+		dialog->fields[index].secret = 1;
+	dialog->fields[index].plain = 0;
+	if (kind == SE_FIELD_PLAIN)
+		dialog->fields[index].plain = 1;
 	if (limit != 0U)
 		kl_field_set_limit(&dialog->fields[index], limit);
 	dialog->field_count++;
