@@ -110,7 +110,8 @@ static const struct mail_remote mg_table = {
 	graph_folders,
 	"90d50;v1",
 	mg_page,
-	mg_body
+	mg_body,
+	mg_search
 };
 
 /*

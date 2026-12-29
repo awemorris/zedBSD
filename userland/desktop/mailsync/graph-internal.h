@@ -41,4 +41,7 @@ void mg_page(struct mail_line *line, const struct mb_folder *folder, const char 
 /* struct mail_remote's body (graph-fetch.c). */
 void mg_body(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
 
+/* struct mail_remote's search (graph-fetch.c). */
+void mg_search(struct mail_line *line, const char *text, int64_t serial, struct ol_batch *batch, int *more, struct ol_outcome *outcome);
+
 #endif

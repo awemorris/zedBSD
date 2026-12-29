@@ -170,7 +170,10 @@ static void test_old_look_fails(void);
 static unsigned body_call(struct mail_env *env, const char *id, int output);
 static void check_body(int output, size_t size);
 static int scratch_file(const struct mail_env *env, const char *name);
+static unsigned search_call(struct mail_env *env, const char *text, int64_t serial, struct ol_batch **batch, int *more);
+static size_t found_count(struct ol_db *db, const char *serial);
 static void test_bodies(void);
+static void test_search(void);
 
 /* Runs the cases against the fake service. */
 int
@@ -233,6 +236,7 @@ main(
 	test_bad_links();
 	test_old_look_fails();
 	test_bodies();
+	test_search();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph: all tests passed\n");
@@ -2141,6 +2145,41 @@ scratch_file(
 	return fd;
 }
 
+/* Searches into a batch the caller keeps. */
+static unsigned
+search_call(
+	struct mail_env *env,
+	const char *text,
+	int64_t serial,
+	struct ol_batch **batch,
+	int *more)
+{
+	struct ol_outcome outcome;
+	unsigned kind;
+	int error;
+
+	error = ol_batch_new(batch);
+	CHECK(error == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	*more = -1;
+	env->remote->search(&env->line, text, serial, *batch, more, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* Counts the results of one serial. */
+static size_t
+found_count(
+	struct ol_db *db,
+	const char *serial)
+{
+	char prefix[64];
+
+	(void)snprintf(prefix, sizeof(prefix), "k/found/%s/", serial);
+	return ol_db_count(db, prefix);
+}
+
 /* A body goes to the file as it is, and a shorter one leaves no tail. */
 static void
 test_bodies(void)
@@ -2214,5 +2253,135 @@ test_bodies(void)
 	CHECK(closed == 0);
 	closed = close(output);
 	CHECK(closed == 0);
+	env_close(&env);
+}
+
+/* A search puts what the service finds under its serial. */
+static void
+test_search(void)
+{
+	static char element[1024];
+	struct mail_env env;
+	struct ol_batch *batch;
+	struct mb_item item;
+	char key[OL_DB_KEY_MAX + 1U];
+	char stream[MB_STREAM_ROOM];
+	char id[32];
+	char expected[OL_DB_KEY_MAX + 32U];
+	void *value;
+	size_t length;
+	size_t count;
+	int64_t asked;
+	unsigned kind;
+	int compare;
+	int more;
+	int error;
+	int i;
+
+	data_begin("");
+	add_message("S1", "F-IN", g_now - 100, 0);
+	add_message("S2", "F-IN", g_now - 200, 0);
+	add_message("S3", "F-IN", g_now - 300, 0);
+	append_element(g_data, sizeof(g_data), "{\"id\":\"HIT1\",\"folder\":\"F-IN\",\"subject\":\"invoice may\","
+		       "\"from\":[\"Shop\",\"shop@example.com\"],\"date\":1700000000}");
+	append_element(g_data, sizeof(g_data), "{\"id\":\"HIT2\",\"folder\":\"F-AR\",\"subject\":\"May INVOICE\","
+		       "\"from\":[\"Shop\",\"shop@example.com\"],\"date\":1700000100}");
+	for (i = 0; i < 60; i++) {
+		(void)snprintf(element, sizeof(element),
+			       "{\"id\":\"MANY%02d\",\"folder\":\"F-IN\",\"subject\":\"many\",\"date\":%d}", i, 1700000000 + i);
+		append_element(g_data, sizeof(g_data), element);
+	}
+	append_element(g_data, sizeof(g_data), "{\"id\":\"QUOTE\",\"folder\":\"F-IN\","
+		       "\"subject\":\"say \\\"hi\\\" \\\\ \u6771\u4eac\",\"date\":1700000000}");
+	append_element(g_data, sizeof(g_data), "{\"id\":\"PLAIN\",\"folder\":\"F-IN\",\"subject\":\"say hi \u6771\u4eac\",\"date\":1700000000}");
+	append_element(g_data, sizeof(g_data), "{\"id\":\"NOPAR\",\"folder\":\"\",\"subject\":\"elsewhere\",\"date\":1700000000}");
+	append_element(g_data, sizeof(g_data), "{\"id\":\"OTHER\",\"folder\":\"F-UNKNOWN\",\"subject\":\"elsewhere\",\"date\":1700000000}");
+	data_end();
+	serve(g_data);
+	env_open(&env, "search");
+
+	kind = search_call(&env, "invoice may", 7, &batch, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(more == 0);
+	error = ol_db_commit(env.db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+	count = found_count(env.db, "7");
+	CHECK(count == 2U);
+	for (i = 1; i <= 2; i++) {
+		(void)snprintf(id, sizeof(id), "HIT%d", i);
+		error = mb_stream(i == 1 ? "F-IN" : "F-AR", stream);
+		CHECK(error == 0);
+		error = mb_key(stream, id, key);
+		CHECK(error == 0);
+		(void)snprintf(expected, sizeof(expected), "k/found/7/%s", key);
+		value = NULL;
+		length = 0U;
+		error = ol_db_get(env.db, expected, &value, &length);
+		CHECK(error == 0);
+		mb_item_init(&item);
+		error = mb_item_read(value, length, &item);
+		CHECK(error == 0);
+		free(value);
+		CHECK(item.subject != NULL && item.from.address != NULL);
+		compare = strcmp(item.subject, i == 1 ? "invoice may" : "May INVOICE");
+		CHECK(compare == 0);
+		compare = strcmp(item.from.address, "shop@example.com");
+		CHECK(compare == 0);
+		CHECK(item.date == 1700000000 + 100 * (i - 1));
+		mb_item_clear(&item);
+	}
+
+	/* More than fifty: the first fifty, and word that there are others. */
+	control_call("POST", "/reset", "{}", NULL);
+	kind = search_call(&env, "many", 8, &batch, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(more == 1);
+	error = ol_db_commit(env.db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+	count = found_count(env.db, "8");
+	CHECK(count == 50U);
+	asked = requests("GET /v1.0/me/messages");
+	CHECK(asked == 1);
+
+	/* Quotes, backslashes and other letters reach the service as they are. */
+	kind = search_call(&env, "say \"hi\" \\ \xe6\x9d\xb1\xe4\xba\xac", 9, &batch, &more);
+	CHECK(kind == OL_DONE);
+	error = ol_db_commit(env.db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+	count = found_count(env.db, "9");
+	CHECK(count == 1U);
+
+	/* Nothing to look for sends no request. */
+	control_call("POST", "/reset", "{}", NULL);
+	kind = search_call(&env, "", 10, &batch, &more);
+	CHECK(kind == OL_REFUSED);
+	ol_batch_free(batch);
+	kind = search_call(&env, "   ", 10, &batch, &more);
+	CHECK(kind == OL_REFUSED);
+	ol_batch_free(batch);
+	asked = requests("GET /v1.0/me/messages");
+	CHECK(asked == 0);
+
+	/* A result without a folder is passed over; one in an unknown folder is kept. */
+	kind = search_call(&env, "elsewhere", 11, &batch, &more);
+	CHECK(kind == OL_DONE);
+	error = ol_db_commit(env.db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+	count = found_count(env.db, "11");
+	CHECK(count == 1U);
+	error = mb_stream("F-UNKNOWN", stream);
+	CHECK(error == 0);
+	error = mb_key(stream, "OTHER", key);
+	CHECK(error == 0);
+	(void)snprintf(expected, sizeof(expected), "k/found/11/%s", key);
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(env.db, expected, &value, &length);
+	CHECK(error == 0);
+	free(value);
 	env_close(&env);
 }

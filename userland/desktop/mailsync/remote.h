@@ -57,6 +57,13 @@ struct mail_remote {
 	 * service has it no more.
 	 */
 	void (*body)(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
+
+	/*
+	 * Looks for text in the whole mailbox: puts at most 50 records under
+	 * k/found/<serial>/ into the batch, which the caller commits.  more: the
+	 * service has others.  NULL: the service cannot search.
+	 */
+	void (*search)(struct mail_line *line, const char *text, int64_t serial, struct ol_batch *batch, int *more, struct ol_outcome *outcome);
 };
 
 int64_t mail_line_now(const struct mail_line *line);
