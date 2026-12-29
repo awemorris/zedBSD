@@ -772,7 +772,7 @@ list_accounts(
 	}
 	CHECK(frame.header.op == ACP_OP_ACCOUNTS && frame.header.request == request);
 	CHECK(number_of(frame.body, frame.length, ACP_TAG_RESULT) == 0);
-	CHECK(number_of(frame.body, frame.length, ACP_TAG_SERVICES) == 0);
+	CHECK(number_of(frame.body, frame.length, ACP_TAG_SERVICES) == (1U << KL_ONLINE_SERVICE_APPLE));
 	count = 0;
 	acp_read(&reader, frame.body, frame.length);
 	while (acp_next(&reader, &item) == 1) {
@@ -927,7 +927,7 @@ accounts(
 	token_call(watcher, ay.id, KL_ONLINE_USE_CALENDAR, 0, &frame, NULL);
 	CHECK(ended(&frame, 1));
 
-	/* Signing in, changing the uses and removing are not done yet. */
+	/* OAuth sign-in is not done yet; SET_USES and REMOVE on an absent account answer GONE. */
 	for (op = ACP_OP_SIGN_IN; op <= ACP_OP_REMOVE; op++) {
 		struct acp_writer writer;
 
@@ -937,12 +937,12 @@ accounts(
 		if (op == ACP_OP_SIGN_IN)
 			acp_put_u32(&writer, ACP_TAG_SERVICE, 3U);
 		else
-			acp_put_text(&writer, ACP_TAG_ID, gee.id);
+			acp_put_text(&writer, ACP_TAG_ID, "00000000000000000000000000000000");
 		if (op != ACP_OP_REMOVE)
 			acp_put_u32(&writer, ACP_TAG_USES, 1U);
 		length = acp_end(&writer);
 		CHECK(send_bytes(watcher, bytes, length) == 0);
-		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, 6));
+		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, op == ACP_OP_SIGN_IN ? 6 : 5));
 	}
 	CHECK(list_accounts(watcher, -1, list, 17U, NULL) == 3);
 
