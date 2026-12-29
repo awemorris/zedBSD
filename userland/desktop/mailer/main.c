@@ -1194,10 +1194,7 @@ ml_results(
 			/* What failed, in the status and as a notice; a certificate the user may trust is asked about. */
 			ml_log("FAILED account=%d error=%d", result.account, result.error);
 
-			/*
-			 * The mail of an account without its password cannot be got: the
-			 * status line names it itself, so the other accounts' words stay.
-			 */
+			/* A lacking account's mail cannot be got: the line names it itself, and only a failed send is told there. */
 			ml_password_sets(&unread, &missing);
 			lacking = 0U;
 			if (result.account >= 0 && (unsigned)result.account < ML_ACCOUNTS_MAX)
@@ -2216,6 +2213,7 @@ ml_status_set(
 		return;
 	}
 
+	/* Else the line follows the rules. */
 	ml_status_show(mailer);
 }
 
