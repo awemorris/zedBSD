@@ -2374,13 +2374,8 @@ inline_cut_text(
 	layout_font_of(cutter->tree, box->style, &font);
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
-	preserve = 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
-		preserve = 1;
-	wrap_lines = 1;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
-		wrap_lines = 0;
+	preserve = css_white_space_preserves(box->style->white_space);
+	wrap_lines = css_white_space_wraps(box->style->white_space);
 	break_flags = layout_break_flags(box->style, box->style->language);
 
 	/* A new box or font ends the word before it (pieces have one font). */
@@ -2408,7 +2403,7 @@ inline_cut_text(
 		space = text_is_space(code_point);
 
 		/* A line feed is a forced break where line breaks are kept. */
-		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
+		if (code_point == 0x0aU && css_white_space_breaks(box->style->white_space)) {
 			inline_flush_word(cutter);
 
 			/* A ruby's base or annotation is of one line: the line feed is a space there. */
@@ -3542,8 +3537,8 @@ static int
 inline_wraps(
 	const struct layout_box *box)
 {
-	/* pre and nowrap keep a line whole. */
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
+	/* text-wrap-mode: nowrap (pre and nowrap among them) keeps a line whole. */
+	if (!css_white_space_wraps(box->style->white_space))
 		return 0;
 
 	/* The others wrap. */

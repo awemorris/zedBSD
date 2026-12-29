@@ -1062,7 +1062,9 @@ static const char *const computed_decoration_styles[] = { "solid", "double", "do
 static const char *const computed_decoration_skip_inks[] = { "auto", "none", "all" };
 
 /* The names of white-space, by enum css_white_space. */
-static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces" };
+static const char *const computed_white_spaces[] = {
+	"normal", "pre-wrap", "pre-line", "break-spaces", "nowrap", "pre", "preserve-breaks nowrap", "break-spaces nowrap"
+};
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -5611,7 +5613,7 @@ computed_write_keyword(
 			error = computed_ascii(" left", out);
 		break;
 	case COMPUTED_WHITE_SPACE:
-		error = computed_name(computed_white_spaces, 6, style->white_space, out);
+		error = computed_name(computed_white_spaces, 8, style->white_space, out);
 		break;
 	case COMPUTED_VERTICAL_ALIGN:
 		/* A length, or a keyword. */
