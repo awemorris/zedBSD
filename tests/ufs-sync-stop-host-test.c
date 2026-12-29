@@ -102,6 +102,7 @@
  *                    a removal of extended attributes short of memory changes
  *                    nothing and stops nothing
  *   pinned-whole     a pinned write of several lines changes all of them or none
+ *   drop-busy        a journal dropped without a commit waits for a line in use
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -284,6 +285,8 @@ static void scenario_clean_mark_fails(void);
 static void scenario_clean_mark_back(void);
 static void scenario_xattr_remove_short(void);
 static void scenario_pinned_whole(void);
+static void scenario_drop_busy(void);
+static void release_held_later(void);
 static int pinned_write_refused(int reads, int allowed);
 static void clean_mark_fails(uint64_t flags, const char *name);
 static void clean_mark_back(uint64_t flags, int busy, const char *name);
@@ -385,6 +388,9 @@ static char late_name[16];
 
 /* The cache line held across a failed last commit in close-fail-busy. */
 static struct buf *held_line;
+
+/* When the line in use is let go. */
+static uint64_t release_at;
 
 /*
  * What runs once before the next write-back or unpin of a range (NULL:
@@ -506,7 +512,8 @@ static const struct scenario scenarios[] = {
 	{ "clean-mark-fails", scenario_clean_mark_fails },
 	{ "clean-mark-back", scenario_clean_mark_back },
 	{ "xattr-remove-short", scenario_xattr_remove_short },
-	{ "pinned-whole", scenario_pinned_whole }
+	{ "pinned-whole", scenario_pinned_whole },
+	{ "drop-busy", scenario_drop_busy }
 };
 
 /*
@@ -4525,4 +4532,54 @@ pinned_write_refused(
 	/* The pin is let go; the bytes are thrown away with the lines. */
 	(void)buf_unpin(volume_disk, 40004, 16, 7, &kept);
 	return error;
+}
+
+/*
+ * A mount goes without a commit while a line of the running transaction is
+ * in use for five seconds: no line of the transaction stays behind, and none
+ * of it reaches the disk.
+ */
+static void
+scenario_drop_busy(void)
+{
+	uint64_t start;
+	size_t place;
+	int found;
+
+	volume_mount(0);
+	make_directory("kept");
+	ANSWER(mount_sync_all(), 0);
+	make_directory("dropped");
+	CHECK(buf_dirty_lines(volume_disk) != 0);
+
+	/* The mount goes, as one that failed late does. */
+	hold_root_line();
+	CHECK(held_line != NULL);
+	start = ticks;
+	release_at = start + kern_ms_to_ticks(5000);
+	during_sleep = release_held_later;
+	volume->m_type->unmount(volume);
+	during_sleep = NULL;
+	printf("the mount went after %llu ticks\n", (unsigned long long)(ticks - start));
+
+	/* Nothing uncommitted waits in the cache. */
+	CHECK(held_line == NULL);
+	CHECK(buf_dirty_lines(volume_disk) == 0);
+	ANSWER(buf_sync(volume_disk), 0);
+	found = 0;
+	for (place = 0; place + 7U <= image_bytes; place++) {
+		if (kern_memcmp(image + place, "dropped", 7) == 0)
+			found = 1;
+	}
+	CHECK(!found);
+}
+
+/* Lets the line in use go once its time has come. */
+static void
+release_held_later(void)
+{
+	if (held_line == NULL || ticks < release_at)
+		return;
+	buf_release(held_line);
+	held_line = NULL;
 }

@@ -344,6 +344,7 @@ enum ufs_stage {
 /* How many times, and how far apart, a discard after a stop tries again to drop busy lines. */
 #define J3_DISCARD_RETRY	100U
 #define J3_DISCARD_WAIT_MS	10U
+#define J3_DISCARD_LAST_RETRY	3000U
 /*
  * How long a wait of the operation gate or the reclaim worker sleeps at
  * most before it looks again at the stop, which wakes nothing.
@@ -1860,7 +1861,7 @@ static int j3_reclaim_backpressure(struct ufs_mount_state *ms);
 static int j3_reclaim_wait_empty(struct ufs_mount_state *ms);
 static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
-static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms);
+static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms, int last);
 static int j3_gate_shape(struct ufs_mount_state *ms, uint64_t sectors, unsigned freed_slots, struct ufs_j3_geometry *geometry, uint32_t *ranges, uint32_t *desc_sectors);
 static void j3_disk_shape(struct mount *mountp, struct ufs_j3 *j3);
 static int j3_reserve_memory(struct mount *mountp, struct ufs_mount_state *ms);
@@ -33271,7 +33272,9 @@ j3_gate_close(
  * their cache lines unwritten, pinned or not, so that no later mount in
  * this boot reads what was never sealed.  The volume's long references to
  * cache lines are let go first.  A line in use is tried again for a while;
- * one that stays in use reports EBUSY, the tables kept for a later try.
+ * one that stays in use reports EBUSY, the tables kept for a later try.  A
+ * mount that is going whatever this answers (last) waits longer, for a disk
+ * that is slow to end a transfer.
  * From the first try on, the volume's metadata reads and data maps are
  * refused (read_poisoned): the cache may hold some of the discarded lines
  * and not others.  A line that still waits to write a block of the
@@ -33282,13 +33285,15 @@ j3_gate_close(
 static int
 j3_discard(
 	struct mount *mountp,
-	struct ufs_mount_state *ms)
+	struct ufs_mount_state *ms,
+	int last)
 {
 	struct ufs_j3 *j3;
 	const struct ufs_j3_range *range;
 	struct buf_left left;
 	uint64_t block;
 	uint32_t blocks;
+	unsigned attempts;
 	unsigned attempt;
 	unsigned busy;
 	unsigned n;
@@ -33318,7 +33323,10 @@ j3_discard(
 	 */
 	kern_memset(&left, 0, sizeof(left));
 	busy = 0;
-	for (attempt = 0; attempt < J3_DISCARD_RETRY; attempt++) {
+	attempts = J3_DISCARD_RETRY;
+	if (last)
+		attempts = J3_DISCARD_LAST_RETRY;
+	for (attempt = 0; attempt < attempts; attempt++) {
 		busy = 0;
 
 		/* The running transaction's ranges. */
@@ -33345,6 +33353,14 @@ j3_discard(
 
 		/* Gives the lines' users a moment. */
 		sched_sleep(clock_ticks() + kern_ms_to_ticks(J3_DISCARD_WAIT_MS));
+	}
+
+	/* A mount that goes whatever this answers leaves such lines pinned: nothing uncommitted reaches the disk. */
+	if (busy != 0 && last) {
+		kern_logf("ufs: %s: %u journaled ranges could not be discarded; the disk's cache holds them until it is made again\n",
+			  mountp->m_disk->d_name,
+			  busy);
+		return EBUSY;
 	}
 
 	/* Lines that stayed in use keep the volume mounted, stopped. */
@@ -33553,9 +33569,9 @@ j3_close(
 		mutex_lock(&j3->lock);
 		j3_commit_wait(j3);
 		mutex_unlock(&j3->lock);
-		error = j3_discard(mountp, ms);
+		error = j3_discard(mountp, ms, !commit);
 
-		/* Without a commit nothing tries again: a line still in use stays as it is. */
+		/* Without a commit nothing tries again, and the discard has waited longer. */
 		if (error != 0 && commit) {
 			buf_reserve_leave(&use);
 			return error;
@@ -33608,7 +33624,7 @@ j3_close(
 				  mountp->m_disk->d_name);
 			stop_writing(mountp, "the journal's last commit failed", error);
 			mutex_unlock(&j3->lock);
-			if (j3_discard(mountp, ms) != 0) {
+			if (j3_discard(mountp, ms, 0) != 0) {
 				buf_reserve_leave(&use);
 				return error;
 			}

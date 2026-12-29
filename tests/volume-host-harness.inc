@@ -199,6 +199,9 @@ static unsigned screen_reveals;
 /* What happens while the journal waits for its worker to end the next time (NULL: nothing). */
 static void (*during_join)(void);
 
+/* Runs at each sleep of a thread for a time. */
+static void (*during_sleep)(void);
+
 /* Where a pass of the journal's worker is left from, and whether one is under way. */
 static void *worker_leave[5];
 static int worker_passing;
@@ -1621,6 +1624,8 @@ sched_sleep(
 	return;
 #endif
 	ticks = deadline;
+	if (during_sleep != NULL)
+		during_sleep();
 	if (flusher_sleeps != 0 && --flusher_sleeps == 0)
 		__builtin_longjmp(flusher_leave, 1);
 }
