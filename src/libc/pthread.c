@@ -596,7 +596,7 @@ fenv_t *
 __libc_fenv_location(
 	void)
 {
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
+#ifdef KERN_DYNAMIC_LIBC
 	static _Thread_local fenv_t environment;
 
 	/* Returns the thread-local environment cell. */
@@ -646,7 +646,7 @@ int *
 __libc_errno_location(
 	void)
 {
-#if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
+#ifdef KERN_DYNAMIC_LIBC
 	static _Thread_local int dynamic_errno;
 
 	/* Returns the computed result. */
