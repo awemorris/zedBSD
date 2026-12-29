@@ -790,6 +790,7 @@ native_create(
 		return 0;
 	}
 	object->as.pipeline = pipeline;
+	object->charged = charged;
 
 	/* Succeeded: replies with the new pipeline's identity. */
 	ghci_vk_reply_created(reply, requested, (uint32_t)VK_SUCCESS, identity);
