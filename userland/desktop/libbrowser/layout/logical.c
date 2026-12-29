@@ -49,6 +49,7 @@ static layout_unit logical_containing_extent(const struct layout_tree *tree, con
 static int logical_fits_content(const struct layout_box *box, int room_definite);
 static int logical_grid_orthogonal(const struct layout_box *box);
 static int logical_subgrid_kept(const struct layout_box *box);
+static void logical_keep_widths(struct layout_box *box, const struct layout_kept_width *most, const struct layout_kept_narrow *least, int asked);
 static int logical_lay(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room, int outer);
 static int logical_keep_style(struct layout_tree *tree, struct layout_box *box);
 static int logical_turn(struct layout_tree *tree, struct layout_box *box, int mode);
@@ -250,15 +251,28 @@ layout_logical(
 	layout_unit containing_width,
 	layout_unit room)
 {
+	struct layout_kept_width most[LAYOUT_KEPT_WIDTHS];
+	struct layout_kept_narrow least[LAYOUT_KEPT_NARROW];
 	struct css_style *kept;
 	struct css_style *style;
+	int asked;
 	int mode;
 	int error;
+
+	/* The widths its container measured of it, in the container's coordinates, hold after a layout: the content is the same. */
+	memcpy(most, box->max_content, sizeof(most));
+	memcpy(least, box->min_content, sizeof(least));
+	asked = box->min_content_asked;
 
 	/* A box of its own writing mode, in the system being laid out. */
 	if (!box->turned) {
 		error = logical_lay(tree, box, containing_width, room, tree->logical_mode);
-		return error;
+		if (error != 0)
+			return error;
+		logical_keep_widths(box, most, least, asked);
+
+		/* Succeeded: the box is laid out. */
+		return 0;
 	}
 
 	/* A turned item goes back to its physical style, as the root of a domain in the container's coordinates. */
@@ -285,9 +299,28 @@ layout_logical(
 	layout_forget_widths(box);
 	if (error != 0)
 		return error;
+	logical_keep_widths(box, most, least, asked);
 
 	/* Succeeded: the item is laid out. */
 	return 0;
+}
+
+/*
+ * Puts back the widths measured of a box in its parent's coordinates, which
+ * the styles changed for its layout made it forget (the widths the layout
+ * itself measured are in other coordinates and go).
+ */
+static void
+logical_keep_widths(
+	struct layout_box *box,
+	const struct layout_kept_width *most,
+	const struct layout_kept_narrow *least,
+	int asked)
+{
+	/* The max-content and min-content widths, and whether the narrowest one was asked for. */
+	memcpy(box->max_content, most, sizeof(box->max_content));
+	memcpy(box->min_content, least, sizeof(box->min_content));
+	box->min_content_asked = (unsigned char)asked;
 }
 
 /*
