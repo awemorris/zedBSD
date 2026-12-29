@@ -2560,6 +2560,7 @@ window_report_exception(
 	int promise;
 	int known;
 	int canceled;
+	int told;
 	int error;
 	size_t mark;
 	int dispatched;
@@ -2651,6 +2652,19 @@ window_report_exception(
 		dispatched = window_report_event(window, exception, report_source, &text, site_line, site_column, &canceled);
 		if (dispatched != 0)
 			canceled = 0;
+	}
+
+	/* A worker tells its owner what its global did not cancel; the outermost owner that does not cancel writes it. */
+	if (error == 0 &&
+	    window->worker &&
+	    !window->detached &&
+	    !promise &&
+	    !canceled &&
+	    !saved_reporting &&
+	    window->exception_reports == 1U) {
+		bind_worker_error(window, &text, report_source, site_line, site_column, &told);
+		if (told)
+			canceled = 1;
 	}
 
 	/*
