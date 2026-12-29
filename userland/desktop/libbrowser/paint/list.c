@@ -86,6 +86,9 @@
 /* The visibility value that hides a box's own painting. */
 #define LIST_VISIBILITY_HIDDEN	1
 
+/* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
+#define LIST_TEXT_PIXELS_MAX	1024.0f
+
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
@@ -761,6 +764,9 @@ static int list_frame_canvas(const struct paint_frame *frame, layout_unit width,
 static void list_frame_item(const struct paint_frame *frame, layout_unit x, layout_unit y, layout_unit width, layout_unit height, int layers_ok,
     size_t index, struct paint_item *item);
 static void list_frame_slots_check(struct paint_list *list);
+static int list_text_large(const struct paint_item *item);
+static int list_large_text(struct list_walk *walk, size_t *made);
+static int list_large_text_push(struct list_walk *walk, const struct paint_item *text);
 static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
@@ -825,6 +831,7 @@ paint_build_items(
 	const struct layout_stack_entry *order;
 	struct paint_cuts *cuts;
 	size_t order_count;
+	size_t large;
 	struct wb_vector order_vt;
 	const struct layout_stack_entry *turn;
 	const struct layout_box *layer;
@@ -1000,8 +1007,15 @@ paint_build_items(
 	list_frame_slots_check(list);
 	list->url_clips = walk.url_clips;
 
-	/* The cuts are kept unless a background is cut to text (its runs are not painted alone). */
-	if (cuts != NULL && walk.fills == NULL) {
+	/* Text larger than the rasterizer draws is drawn as smaller text in a group that enlarges it. */
+	error = list_large_text(&walk, &large);
+	if (error != 0) {
+		paint_release(list);
+		return error;
+	}
+
+	/* The cuts are kept unless a background is cut to text (its runs are not painted alone) or the items have moved. */
+	if (cuts != NULL && walk.fills == NULL && large == 0) {
 		cuts->built = list->items.count;
 		cuts->layers = list_holds_layers(list);
 		list->cuts = cuts;
@@ -8758,6 +8772,163 @@ list_frame_item(
 	item->turned_by = NULL;
 	if (!layers_ok)
 		item->layer_ok = 0;
+}
+
+/* Whether an item is text too large for the rasterizer (a mask's text cannot be in a group, and is left as it is). */
+static int
+list_text_large(
+	const struct paint_item *item)
+{
+	/* Only text, outside a mask. */
+	return item->kind == PAINT_TEXT && item->masking == 0 && item->font.size > LIST_TEXT_PIXELS_MAX;
+}
+
+/*
+ * Puts each text of a finished list that is too large for the rasterizer in a
+ * group of its own that enlarges it (list_large_text_push), and moves the
+ * frames' places in the list with the items put in.  Reports in made how many
+ * texts were so put.  Returns 0 or ENOMEM.
+ */
+static int
+list_large_text(
+	struct list_walk *walk,
+	size_t *made)
+{
+	struct paint_list *list;
+	struct wb_vector old;
+	struct paint_frame_slot *slot;
+	const struct paint_item *have;
+	size_t index;
+	size_t at;
+	size_t number;
+	int large;
+	int error;
+
+	/* From the back, each large text moves the frames after it by the two items put in, and grows the frame that holds it. */
+	list = walk->list;
+	*made = 0;
+	for (index = list->items.count; index > 0; index--) {
+		at = index - 1U;
+		have = wb_vector_at(&list->items, at);
+		large = list_text_large(have);
+		if (!large)
+			continue;
+		(*made)++;
+		for (number = 0; number < list->slots.count; number++) {
+			slot = wb_vector_at(&list->slots, number);
+			if (slot->first > at) {
+				slot->first += 2U;
+			} else if (at < slot->first + slot->count) {
+				slot->count += 2U;
+				slot->plain = 0;
+			}
+		}
+	}
+
+	/* Most pages have none. */
+	if (*made == 0)
+		return 0;
+
+	/* The items are put into a new list, each large text in its group. */
+	old = list->items;
+	wb_vector_init(&list->items, sizeof(struct paint_item));
+	error = wb_vector_reserve(&list->items, old.count + 2U * *made);
+	for (index = 0; error == 0 && index < old.count; index++) {
+		have = wb_vector_at(&old, index);
+		large = list_text_large(have);
+		if (large)
+			error = list_large_text_push(walk, have);
+		else
+			error = wb_vector_push(&list->items, have);
+	}
+
+	/* The old items go either way; after a failure the caller releases the new ones. */
+	wb_vector_release(&old);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every large text is drawn enlarged. */
+	return 0;
+}
+
+/*
+ * Pushes a text too large for the rasterizer as a group that enlarges, about
+ * the text's place, the same text at the largest size the rasterizer draws.
+ * Returns 0 or ENOMEM.
+ */
+static int
+list_large_text_push(
+	struct list_walk *walk,
+	const struct paint_item *text)
+{
+	struct paint_item group;
+	struct paint_item smaller;
+	struct paint_item end;
+	struct paint_glyph *glyphs;
+	size_t start;
+	size_t index;
+	float times;
+	float stroke;
+	int error;
+
+	/* The group, about the text's place; it is fitted to what it holds below. */
+	times = text->font.size / LIST_TEXT_PIXELS_MAX;
+	memset(&group, 0, sizeof(group));
+	group.kind = PAINT_GROUP;
+	group.pin = text->pin;
+	group.x = text->x;
+	group.y = text->y;
+	group.transformed = 1;
+	group.map[0] = times;
+	group.map[3] = times;
+	group.map_x = text->x;
+	group.map_y = text->y;
+	group.magnify = 1.0f;
+
+	/* The text at the largest size, its lengths smaller alike. */
+	smaller = *text;
+	smaller.font.size = LIST_TEXT_PIXELS_MAX;
+	smaller.font.pixels = (unsigned)LIST_TEXT_PIXELS_MAX;
+	smaller.reach /= times;
+	smaller.width = (layout_unit)((float)smaller.width / times);
+	smaller.middle = (layout_unit)((float)smaller.middle / times);
+	smaller.fill_x = (layout_unit)((float)smaller.fill_x / times);
+	smaller.fill_y = (layout_unit)((float)smaller.fill_y / times);
+	smaller.fill_width = (layout_unit)((float)smaller.fill_width / times);
+	smaller.fill_height = (layout_unit)((float)smaller.fill_height / times);
+	if (smaller.font.stroke != 0U) {
+		stroke = (float)smaller.font.stroke / times + 0.5f;
+		if (stroke < 1.0f)
+			stroke = 1.0f;
+		smaller.font.stroke = (unsigned)stroke;
+	}
+	glyphs = wb_arena_alloc(&walk->list->arena, text->glyph_count * sizeof(*glyphs));
+	if (glyphs == NULL)
+		return ENOMEM;
+	for (index = 0; index < text->glyph_count; index++) {
+		glyphs[index].code_point = text->glyphs[index].code_point;
+		glyphs[index].x = (layout_unit)((float)text->glyphs[index].x / times);
+	}
+	smaller.glyphs = glyphs;
+
+	/* The group, its text, and, once it is fitted to the text, its end. */
+	start = walk->list->items.count;
+	error = wb_vector_push(&walk->list->items, &group);
+	if (error != 0)
+		return error;
+	error = wb_vector_push(&walk->list->items, &smaller);
+	if (error != 0)
+		return error;
+	list_group_fit(walk, start, walk->list->items.count);
+	memset(&end, 0, sizeof(end));
+	end.kind = PAINT_GROUP_END;
+	end.pin = text->pin;
+	error = wb_vector_push(&walk->list->items, &end);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is in its group. */
+	return 0;
 }
 
 /*
@@ -17750,13 +17921,17 @@ list_region_check(
 	const struct paint_frame_slot *slot;
 	const struct paint_item *item;
 	size_t index;
+	int large;
 
-	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it). */
+	/* What the region paints (a clip taken from another element is only painted whole, so that the list knows of it, and so is text a list draws enlarged). */
 	if (painted->url_clips || painted->slots.count != 0)
 		return EAGAIN;
 	for (index = 0; index < painted->items.count; index++) {
 		item = wb_vector_at(&painted->items, index);
 		if (item->kind == PAINT_FRAME || item->kind == PAINT_VIDEO || item->live)
+			return EAGAIN;
+		large = list_text_large(item);
+		if (large)
 			return EAGAIN;
 		if (item->image != NULL && (item->image->layer != 0 || item->image->waiting))
 			return EAGAIN;
