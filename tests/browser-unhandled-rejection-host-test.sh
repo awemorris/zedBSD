@@ -47,7 +47,7 @@ def run(server, name, lines):
     url = 'http://127.0.0.1:%d/%s.html' % (server.server_port, name)
     environment = dict(os.environ, BROWSER_WORKER='1')
     try:
-        result = subprocess.run([browser, '--run', '--async', '--threads', '--follow=1', url],
+        result = subprocess.run([browser, '--run', '--async', '--threads', '--follow=1', '--settle-ms=10000', url],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment, timeout=120)
         output = result.stdout.decode('utf-8', 'replace')
         status = result.returncode

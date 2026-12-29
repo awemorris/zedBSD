@@ -411,9 +411,8 @@ bind_surface_event_attach(
 /*
  * Makes a trusted PromiseRejectionEvent of a window, unhandledrejection or
  * rejectionhandled by its type, with its promise and reason.  The caller
- * keeps the promise and the reason, and the slot of *value the event is
- * put in, alive (pinned); *event is the event's state, good while the value
- * is.  Nothing is dispatched.
+ * keeps the slot of *value the event is put in alive (pinned); *event is
+ * the event's state, good while the value is.  Nothing is dispatched.
  */
 int
 bind_surface_rejection_event(
@@ -426,36 +425,44 @@ bind_surface_rejection_event(
 	struct bind_event **event)
 {
 	struct vm_string *atom;
+	struct vm_heap *heap;
 	uint32_t number;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &promise);
+	vm_pin_argument(heap, &reason);
 
 	/* The interface the event is of, and its type. */
 	status = bind_surface_number("PromiseRejectionEvent", &number);
 	if (status != 0)
-		return status;
-	atom = vm_atom_from_ascii(window->realm->heap, type);
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, type);
 	if (atom == NULL)
-		return ENOMEM;
+		return vm_pin_return(heap, mark, ENOMEM);
 
 	/* The Event the binding makes, then of the table's interface. */
 	status = bind_event_create(window, BIND_EVENT, atom, value, event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(heap, mark, status);
 	(*event)->trusted = 1;
 	(*event)->cancelable = cancelable;
 	status = bind_surface_event_attach(window, number, *value, *event);
 	if (status != 0)
-		return status;
+		return vm_pin_return(heap, mark, status);
 
 	/* What was rejected, and why. */
 	status = surface_event_put(window, *event, "promise", promise);
 	if (status == 0)
 		status = surface_event_put(window, *event, "reason", reason);
 	if (status != 0)
-		return status;
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is made. */
-	return 0;
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
