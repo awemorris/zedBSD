@@ -718,8 +718,8 @@ te_edit_reveal(
 	if (!app->wrap) {
 		if (left < app->scroll_x)
 			app->scroll_x = left;
-		if (left + (double)app->cell > app->scroll_x + (double)text.width)
-			app->scroll_x = left + (double)app->cell - (double)text.width;
+		if (left + 2.0 * (double)app->cell > app->scroll_x + (double)text.width)
+			app->scroll_x = left + 2.0 * (double)app->cell - (double)text.width;
 	}
 
 	/* The scroll stops where the view is now (a glide or a flight ends there). */
