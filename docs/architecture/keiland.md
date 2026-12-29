@@ -1346,9 +1346,20 @@ nothing when a listener cancels the move. A move whose document has changed its
 address in the meantime (a script of another frame may) is not dropped: the
 source is loaded whole instead.
 
-A document of another thread is loaded again, as is one whose base is inherited
-(an `about:blank` document), and every source that differs in more than the
-fragment.
+A document of a thread of its own (an iframe of another origin) goes there the
+same way, on its own thread. The embedding page compares the address with the
+one the frame's history keeps for the document it shows, which the document's
+own changes of its URL keep current and which no script of the embedding page
+reads. It drops a load on its way and asks the frame, which compares again: a
+document whose address differs by then answers that it was not moved, and the
+source is loaded whole. The frame answers once it has moved, and the element
+hears `load` if the answer is to the latest request; a move a listener cancels,
+or one before the document's `load` (which the element hears anyway), is not
+answered. A load of another document that was on its way does not replace the
+document afterwards.
+
+A document whose base is inherited (an `about:blank` document) is loaded again,
+as is every source that differs in more than the fragment.
 
 ## libbrowser: documents inside an object or an embed
 
