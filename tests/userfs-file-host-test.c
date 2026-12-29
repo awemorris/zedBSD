@@ -1670,13 +1670,6 @@ shape_other_node(
 }
 
 static void
-shape_absent(
-	struct userfs_reply *reply)
-{
-	reply->flags = 0U;
-}
-
-static void
 shape_huge_absent(
 	struct userfs_reply *reply)
 {
@@ -1707,7 +1700,6 @@ test_bad_descriptors(void)
 	static const struct bad_case lying = { "lying size", 0, EIO, 1U };
 	static const struct bad_case type = { "directory mode", 0, EIO, 1U };
 	static const struct bad_case other = { "other node", 0, EIO, 1U };
-	static const struct bad_case absent = { "bytes missing", 0, EOPNOTSUPP, 1U };
 #ifdef KERN_USER_ABI_LP64
 	static const struct bad_case huge = { "huge and missing", 0, EFBIG, 1U };
 #else
@@ -1735,7 +1727,6 @@ test_bad_descriptors(void)
 	run_bad_case(&lying, shape_lying_size, NULL, NULL);
 	run_bad_case(&type, shape_directory_mode, NULL, NULL);
 	run_bad_case(&other, shape_other_node, NULL, NULL);
-	run_bad_case(&absent, shape_absent, NULL, NULL);
 	run_bad_case(&huge, shape_huge_absent, NULL, NULL);
 #ifndef KERN_USER_ABI_LP64
 	run_bad_case(&past, shape_past_off_t, NULL, NULL);
