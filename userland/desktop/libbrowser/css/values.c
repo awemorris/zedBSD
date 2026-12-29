@@ -457,6 +457,7 @@ static const struct values_name values_names[] = {
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "line-break", CSS_PROP_LINE_BREAK },
 	{ "-webkit-line-break", CSS_PROP_WEBKIT_LINE_BREAK },
+	{ "hyphens", CSS_PROP_HYPHENS },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
@@ -868,8 +869,8 @@ static const struct values_keyword values_display[] = {
 	{ "table-row", CSS_DISPLAY_TABLE_ROW },
 	{ "table-cell", CSS_DISPLAY_TABLE_CELL },
 	{ "table-row-group", CSS_DISPLAY_TABLE_ROW_GROUP },
-	{ "table-header-group", CSS_DISPLAY_TABLE_ROW_GROUP },
-	{ "table-footer-group", CSS_DISPLAY_TABLE_ROW_GROUP },
+	{ "table-header-group", CSS_DISPLAY_TABLE_ROW_GROUP | CSS_DISPLAY_HEADER_GROUP },
+	{ "table-footer-group", CSS_DISPLAY_TABLE_ROW_GROUP | CSS_DISPLAY_FOOTER_GROUP },
 	{ "table-caption", CSS_DISPLAY_TABLE_CAPTION },
 	{ "table-column", CSS_DISPLAY_TABLE_COLUMN },
 	{ "table-column-group", CSS_DISPLAY_TABLE_COLUMN },
@@ -1458,6 +1459,14 @@ static const struct values_keyword values_webkit_line_break[] = {
 	{ "normal", CSS_LINE_BREAK_NORMAL },
 	{ "strict", CSS_LINE_BREAK_STRICT },
 	{ "after-white-space", CSS_LINE_BREAK_AUTO },
+	{ NULL, 0 }
+};
+
+/* The keywords of hyphens. */
+static const struct values_keyword values_hyphens[] = {
+	{ "none", CSS_HYPHENS_NONE },
+	{ "manual", CSS_HYPHENS_MANUAL },
+	{ "auto", CSS_HYPHENS_AUTO },
 	{ NULL, 0 }
 };
 
@@ -10706,6 +10715,9 @@ values_single(
 	case CSS_PROP_WEBKIT_LINE_BREAK:
 		table = values_webkit_line_break;
 		break;
+	case CSS_PROP_HYPHENS:
+		table = values_hyphens;
+		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
 		break;
@@ -12358,7 +12370,11 @@ values_hex_digit(
 	return -1;
 }
 
-/* Parses the arguments of rgb() or rgba(): three numbers or percentages and an optional alpha. */
+/*
+ * Parses the arguments of rgb() or rgba(): legacy comma-separated numbers or
+ * percentages with optional alpha, or modern space-separated components with
+ * optional slash-separated alpha.
+ */
 static int
 values_rgb_function(
 	const struct css_token *tokens,
@@ -12372,17 +12388,40 @@ values_rgb_function(
 	size_t commas;
 	size_t slashes;
 	int made;
+	int awaiting;
+	int percents;
 	int type;
 	int has_none;
 	double value;
 
-	/* Reads up to four numeric arguments, separated by commas, spaces or a slash. */
+	/* Reads up to four numeric arguments, tracking legacy commas, modern slash, and RGB percentages. */
 	made = 0;
-	commas = 0;
-	slashes = 0;
+	commas = 0U;
+	slashes = 0U;
+	awaiting = 0;
+	percents = 0;
 	has_none = 0;
 	channels[3] = 1.0;
 	for (index = 0; index < count && tokens[index].type != CSS_TOKEN_CLOSE_PAREN; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+
+		/* Enforces separator rules: no leading, consecutive, mixed, or misplaced separators. */
+		if (tokens[index].type == CSS_TOKEN_COMMA ||
+		    (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')) {
+			if (made == 0 || awaiting)
+				return EINVAL;
+			if (tokens[index].type == CSS_TOKEN_COMMA) {
+				commas++;
+			} else {
+				if (slashes != 0U || made != 3)
+					return EINVAL;
+				slashes++;
+			}
+			awaiting = 1;
+			continue;
+		}
+
 		/* Modern syntax allows the missing-component keyword none, which resolves to zero. */
 		if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "none")) {
 			if (made >= 4)
@@ -12390,6 +12429,7 @@ values_rgb_function(
 			channels[made] = 0.0;
 			made++;
 			has_none = 1;
+			awaiting = 0;
 			continue;
 		}
 
@@ -12412,6 +12452,8 @@ values_rgb_function(
 		if (type == CSS_TOKEN_NUMBER || type == CSS_TOKEN_PERCENTAGE) {
 			if (made >= 4)
 				return EINVAL;
+			if (type == CSS_TOKEN_PERCENTAGE && made < 3)
+				percents++;
 			if (type == CSS_TOKEN_PERCENTAGE && made == 3) {
 				/* An alpha percentage is a fraction of one. */
 				value = value / 100.0;
@@ -12423,28 +12465,23 @@ values_rgb_function(
 			/* The channel is kept. */
 			channels[made] = value;
 			made++;
-			continue;
-		}
-
-		/* Separators are skipped. */
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (tokens[index].type == CSS_TOKEN_COMMA) {
-			commas++;
-			continue;
-		}
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
-			slashes++;
+			awaiting = 0;
 			continue;
 		}
 		return EINVAL;
 	}
 
-	/* Three channels are needed; none is valid only in modern space-separated syntax. */
-	if (made < 3)
+	/* Validates argument count, trailing separators, none usage, and legacy/modern separator consistency. */
+	if (made < 3 || awaiting)
 		return EINVAL;
-	if (has_none && (commas != 0U || slashes != (made == 4 ? 1U : 0U)))
+	if (has_none && commas != 0U)
 		return EINVAL;
+	if (commas != 0U) {
+		if (slashes != 0U || commas != (size_t)(made - 1) || (percents != 0 && percents != 3))
+			return EINVAL;
+	} else if (made == 4 && slashes == 0U) {
+		return EINVAL;
+	}
 
 	/* Clamps and packs the channels. */
 	for (index = 0; index < 3; index++) {

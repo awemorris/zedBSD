@@ -811,6 +811,21 @@ it, canceling `mousemove` does not.
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
+- **A press that asks for a menu** (the secondary button's, or a finger's long
+  press told as a tap with it) moves the focus and places the caret as a press
+  of the main button does, unless `mousedown` was canceled; inside the
+  selection (the document's or a field's) it keeps it, a finger elsewhere takes
+  the word, and nothing is dragged after it. Then `contextmenu` fires, and
+  unless the page canceled it the program hears the `context_menu` callback of
+  [browser.h](../../include/libc/browser/browser.h) with the view's point of the
+  press and what can be done now (copy, cut, paste, select all). A frame of
+  another agent tells the view, which calls it. The program gives what the
+  person chooses to the page as Control with C, X, V or A, so the page's events
+  and the clipboard's permissions are those of the keys.
+  The Browser App's menu is Cut, Copy, Paste and, below a separator, Select
+  All, over the tab in front, with what cannot be done now greyed. A menu takes
+  the pointer, so the release of a right button still held never comes; the
+  program gives that press up without a click.
 - **Shadow trees**: a document has one selection, whose two ends are always in
   one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
   copy and painting work in a shadow tree as in the document. What a script
@@ -1279,6 +1294,20 @@ the attribute again only when its text changed. A change of a list, of a
 transform in it or of its matrix writes the whole attribute, so it goes the
 ordinary way of a DOM change. An `animVal` list is read-only.
 
+## libbrowser: a fragment put into a frame's source
+
+A source of an `<iframe>`, an `<object>` or an `<embed>` that names the address
+of the document it shows but for what follows `#` keeps that document and goes
+to the fragment in place, with the events and the history of a navigation of
+the document's own. The address compared is the one the document has now, not
+the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
+An iframe's `src` set by a script goes at once; another change goes from the
+page's next scan of its frames.
+
+A document of another thread is loaded again, as is one whose base is inherited
+(an `about:blank` document), and every source that differs in more than the
+fragment.
+
 ## libbrowser: documents inside an object or an embed
 
 - An `<object>` or `<embed>` shows a document by the same load as an
@@ -1294,6 +1323,12 @@ ordinary way of a DOM change. An `animVal` list is read-only.
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
   `src` keeps an empty box of 300 by 150.
+- A document an `<object>` or `<embed>` has loaded takes the pointer, the wheel,
+  touches, the keys and the focus, and is painted again as it changes, as an
+  iframe's does. `page_frame_holds` tells where the user's input goes (an element
+  that shows a picture, its fallback or nothing takes it itself), and
+  `page_frame_embeds` where the page's own walks go down into documents. Even one
+  of another origin runs on the page's thread.
 
 ## libbrowser: canvas 2D
 

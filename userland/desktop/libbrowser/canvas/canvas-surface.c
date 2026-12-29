@@ -103,6 +103,7 @@ canvas_state_reset(
 	state->align = CANVAS_ALIGN_START;
 	state->baseline = CANVAS_BASELINE_ALPHABETIC;
 	state->direction = CANVAS_DIRECTION_INHERIT;
+	state->text_rendering = CANVAS_TEXT_RENDERING_AUTO;
 }
 
 /*

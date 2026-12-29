@@ -44,7 +44,10 @@ static const char page_text[] =
 	"#l1{left:0;top:0;width:100px;height:20px}#wrap{left:300px;top:0;width:100px;height:20px}"
 	"#l2{left:0;top:40px;width:200px;height:20px}#s2{left:0;top:0;width:60px;height:20px}#cb2{left:100px;top:0}"
 	"#la{left:0;top:80px;width:200px;height:20px}#lb{left:0;top:0;width:100px;height:20px}"
-	"#ca{left:300px;top:80px}#cbb{left:300px;top:110px}</style>"
+	"#ca{left:300px;top:80px}#cbb{left:300px;top:110px}"
+	"#no,#gone{left:500px;width:60px;height:20px}#no{top:0}#gone{top:40px}</style>"
+	"<label id=no for=cb onclick='event.preventDefault()'>no</label>"
+	"<div id=gone onclick='if(event.detail==2)this.remove()'>gone</div>"
 	"<label id=l1 for=cb>outside</label><div id=wrap><input type=checkbox id=cb></div>"
 	"<label id=l2><span id=s2>in</span><input type=checkbox id=cb2></label>"
 	"<label id=la for=ca><label id=lb for=cbb>nest</label></label><input type=checkbox id=ca><input type=checkbox id=cbb>"
@@ -53,7 +56,7 @@ static const char page_text[] =
 	"return document.getElementById(k).matches(':hover')}).join(' ')}"
 	"var doubles=[];"
 	"document.addEventListener('click',function(e){console.log('click '+e.target.id+' '+e.detail+' '+e.isTrusted)},true);"
-	"document.addEventListener('dblclick',function(e){doubles.push(e.target.id+' '+e.detail)},true);"
+	"document.addEventListener('dblclick',function(e){doubles.push(e.target.id+' '+e.detail);console.log('double '+e.target.id)},true);"
 	"addEventListener('keyup',function(e){if(e.key==='h')console.log('hover '+hovered());"
 	"if(e.key==='d')console.log('dblclick '+doubles.join(' '));"
 	"if(e.key==='s')document.getElementById('l1').click()});"
@@ -161,7 +164,7 @@ main(
 	usleep(700000);
 	click(10, 10);
 	click(10, 10);
-	expect("a double click on a label", "click l1 1 true|click cb 1 true|click l1 2 true|click cb 2 true");
+	expect("a double click on a label", "click l1 1 true|click cb 1 true|click l1 2 true|click cb 2 true|double l1");
 	key("d");
 	expect("the double click is the label's alone", "dblclick l1 2");
 	usleep(700000);
@@ -169,6 +172,20 @@ main(
 	expect("a click on a label in a label", "click lb 1 true|click cbb 1 true");
 	key("s");
 	expect("a script's click() of a label", "click l1 0 false|click cb 0 false");
+
+	/* The dblclick of a control's own click, of a canceled one, and of an element its click took out of the document. */
+	usleep(700000);
+	click(306, 88);
+	click(306, 88);
+	expect("a double click on a checkbox", "click ca 1 true|click ca 2 true|double ca");
+	usleep(700000);
+	click(510, 10);
+	click(510, 10);
+	expect("a canceled double click on a label", "click no 1 true|click no 2 true|double no");
+	usleep(700000);
+	click(510, 50);
+	click(510, 50);
+	expect("a double click on an element that goes", "click gone 1 true|click gone 2 true");
 
 	/* Reports the summary. */
 	browser_view_destroy(view);

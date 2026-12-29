@@ -5633,6 +5633,12 @@ css_style_display(
 	if (style->legacy_box != CSS_LEGACY_BOX_NONE)
 		display |= CSS_DISPLAY_LEGACY_BOX;
 
+	/* A table's header or footer group. */
+	if (style->table_group == CSS_TABLE_GROUP_HEADER)
+		display |= CSS_DISPLAY_HEADER_GROUP;
+	else if (style->table_group == CSS_TABLE_GROUP_FOOTER)
+		display |= CSS_DISPLAY_FOOTER_GROUP;
+
 	/* A ruby container, or an annotation. */
 	if (style->ruby == CSS_RUBY_CONTAINER)
 		display |= CSS_DISPLAY_RUBY;
@@ -5652,7 +5658,15 @@ css_style_display_set(
 	int display)
 {
 	/* The display without the flags. */
-	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_ITEM | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_ITEM | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX |
+	    CSS_DISPLAY_HEADER_GROUP | CSS_DISPLAY_FOOTER_GROUP);
+
+	/* Which group of a table's rows it is. */
+	style->table_group = CSS_TABLE_GROUP_BODY;
+	if ((display & CSS_DISPLAY_HEADER_GROUP) != 0)
+		style->table_group = CSS_TABLE_GROUP_HEADER;
+	else if ((display & CSS_DISPLAY_FOOTER_GROUP) != 0)
+		style->table_group = CSS_TABLE_GROUP_FOOTER;
 
 	/* Whether its inner type is flow-root. */
 	style->display_root = 0;
@@ -8169,6 +8183,7 @@ cascade_compute(
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
 		style->line_break = parent->line_break;
+		style->hyphens = parent->hyphens;
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->cursor_images = parent->cursor_images;
@@ -9548,6 +9563,7 @@ css_initial_style(
 	style->appearance = CSS_APPEARANCE_AUTO;
 	style->word_break = CSS_WORD_BREAK_NORMAL;
 	style->line_break = CSS_LINE_BREAK_AUTO;
+	style->hyphens = CSS_HYPHENS_MANUAL;
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
@@ -25173,6 +25189,7 @@ cascade_apply(
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
 		    property == CSS_PROP_WEBKIT_LINE_BREAK ||
+		    property == CSS_PROP_HYPHENS ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
@@ -25975,6 +25992,9 @@ cascade_apply(
 	case CSS_PROP_WEBKIT_LINE_BREAK:
 		style->line_break = value->keyword;
 		break;
+	case CSS_PROP_HYPHENS:
+		style->hyphens = value->keyword;
+		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
 		break;
@@ -26558,6 +26578,7 @@ cascade_inherit(
 		style->display = parent->display;
 		style->display_root = parent->display_root;
 		style->display_item = parent->display_item;
+		style->table_group = parent->table_group;
 		style->ruby = parent->ruby;
 		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
 		style->legacy_box = CSS_LEGACY_BOX_NONE;
@@ -27345,6 +27366,9 @@ cascade_inherit(
 	case CSS_PROP_LINE_BREAK:
 	case CSS_PROP_WEBKIT_LINE_BREAK:
 		style->line_break = parent->line_break;
+		break;
+	case CSS_PROP_HYPHENS:
+		style->hyphens = parent->hyphens;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;

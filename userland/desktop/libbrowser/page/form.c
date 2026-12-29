@@ -1462,6 +1462,8 @@ page_text_press(
 	enum page_text_unit unit;
 	size_t start;
 	size_t end;
+	size_t low;
+	size_t high;
 	int holds;
 	int disabled;
 	int found;
@@ -1516,6 +1518,20 @@ page_text_press(
 		return error;
 	}
 	dom_control_clamp(control, value.length);
+
+	/* A press of the secondary button inside the field's selection keeps it, for the menu to act on. */
+	if (pointer->button == BROWSER_BUTTON_SECONDARY && control->caret != control->anchor) {
+		low = control->anchor;
+		high = control->caret;
+		if (control->caret < control->anchor) {
+			low = control->caret;
+			high = control->anchor;
+		}
+		if (place.offset >= low && place.offset <= high) {
+			wb_units_release(&value);
+			return 0;
+		}
+	}
 
 	/* What the press takes: with Shift what is between the anchor and the point, else the caret, a word or a line. */
 	unit = PAGE_TEXT_CHARACTER;

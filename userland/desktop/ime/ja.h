@@ -281,11 +281,17 @@ struct ja_candidate_words {
 	/* The last word's number; 0 when the candidate ends a sentence. */
 	uint32_t last_lexeme;
 
+	/* The number of the word before the last one (left of the candidate when it has one word); 0 when there is none or it has no number. */
+	uint32_t before_lexeme;
+
 	/* Where the last word's writing starts in the candidate, in bytes. */
 	uint8_t last_start;
 
 	/* The candidate without the attached words at its end, in bytes. */
 	uint8_t content_bytes;
+
+	/* From the candidate's start to the end of the last word that is not attached and was priced after the word before a particle, in bytes; 0 when none. */
+	uint8_t across_bytes;
 
 	/* The characters of the reading which that part has. */
 	uint8_t content_units;
@@ -360,6 +366,7 @@ struct ja_span {
  */
 struct ja_left {
 	uint32_t lexeme;
+	uint32_t before;
 	const char *surface;
 	const char *clause;
 };
@@ -371,6 +378,7 @@ struct ja_left {
 struct ja_core_left {
 	bool present;
 	uint32_t lexeme;
+	uint32_t before;
 	char surface[IME_CANDIDATE_MAX];
 	char clause[IME_CANDIDATE_MAX];
 };

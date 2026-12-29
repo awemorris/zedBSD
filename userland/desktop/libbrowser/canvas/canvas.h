@@ -102,6 +102,13 @@ enum canvas_direction {
 	CANVAS_DIRECTION_INHERIT
 };
 
+enum canvas_text_rendering {
+	CANVAS_TEXT_RENDERING_AUTO,
+	CANVAS_TEXT_RENDERING_OPTIMIZE_SPEED,
+	CANVAS_TEXT_RENDERING_OPTIMIZE_LEGIBILITY,
+	CANVAS_TEXT_RENDERING_GEOMETRIC_PRECISION
+};
+
 /*
  * How a drawing is put on the canvas: the values of
  * globalCompositeOperation.  Source-over is where a state starts.
@@ -276,6 +283,7 @@ struct canvas_state {
 	int align;
 	int baseline;
 	int direction;
+	int text_rendering;
 	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
 	int smoothing;
 	int smoothing_quality;

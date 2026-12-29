@@ -144,6 +144,7 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_TEXT,
 	FRONT_NOTE_DRAG_ANSWER,
 	FRONT_NOTE_FILES,
+	FRONT_NOTE_CONTEXT_MENU,
 	FRONT_NOTE_DRAG_START
 };
 
@@ -218,7 +219,8 @@ struct front_item {
  * committed, a load, a title): it waits, with every notification after
  * it, until the next publish, so that the program's getters read that
  * state when its callback runs.  browser_view_process marks a note it put
- * back into the queue FRONT_NOTE_MOVED in its own copy.
+ * back into the queue FRONT_NOTE_MOVED in its own copy.  caret is the
+ * focused field's caret, or for a menu the place of the press (x, y).
  */
 #define FRONT_NOTE_MOVED	2
 
@@ -434,6 +436,7 @@ static void front_focus_left(void *context, struct browser_view *view, int backw
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
+static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -503,6 +506,8 @@ view_front_create(
 		front->inner.drag_answer = front_drag_answer;
 	if (front->program.choose_file != NULL)
 		front->inner.choose_file = front_choose_file;
+	if (front->program.context_menu != NULL)
+		front->inner.context_menu = front_context_menu;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -3071,8 +3076,10 @@ front_execute(
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
 		break;
 	case FRONT_FILES:
-		/* The answer to a request for files (one over by now takes nothing). */
-		(void)browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
+		/* The answer to a request for files (one over by now takes nothing); one that cannot be kept ends as nothing chosen. */
+		error = browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
+		if (error == ENOMEM)
+			(void)browser_view_files_answer(view, item->sequence, NULL, 0);
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
@@ -4631,16 +4638,19 @@ front_choose_file(
 	const struct browser_file_request *request)
 {
 	struct front_note note;
+	int error;
 
-	UNUSED_PARAMETER(view);
-
-	/* The request, copied. */
+	/* The request, copied, and queued for the program's thread. */
 	memset(&note, 0, sizeof(note));
 	note.kind = FRONT_NOTE_FILES;
 	note.files = view_file_request_copy(request);
-	if (note.files == NULL)
-		return;
-	(void)front_note(context, &note);
+	error = ENOMEM;
+	if (note.files != NULL)
+		error = front_note(context, &note);
+
+	/* One the program never hears of is answered with nothing, so the page does not wait for it. */
+	if (error != 0 && request->operation != BROWSER_FILE_CANCEL)
+		(void)browser_view_files_answer(view, request->id, NULL, 0);
 }
 
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
@@ -4854,6 +4864,30 @@ front_drag_answer(
 	note.state = (int)action;
 	if (front_note(front, &note) == 0)
 		front->drag_answered = action;
+}
+
+/* A menu asked for (on the script thread): the program is told on its thread. */
+static void
+front_context_menu(
+	void *context,
+	struct browser_view *view,
+	float x,
+	float y,
+	unsigned edits)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification, with the place of the press. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_CONTEXT_MENU;
+	note.state = (int)edits;
+	note.caret[0] = x;
+	note.caret[1] = y;
+
+	/* A lack of memory shows no menu. */
+	(void)front_note(context, &note);
 }
 
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
@@ -5088,6 +5122,10 @@ front_tell(
 	case FRONT_NOTE_DRAG_ANSWER:
 		if (calls->drag_answer != NULL)
 			calls->drag_answer(calls->context, view, (unsigned)note->state);
+		break;
+	case FRONT_NOTE_CONTEXT_MENU:
+		if (calls->context_menu != NULL)
+			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

@@ -87,6 +87,7 @@ enum x64_op {
 	X64_UD2,
 	/* One-operand 64-bit mul/imul (rax * op[2] -> rdx:rax). */
 	X64_MUL1, X64_IMUL1,
+	X64_ROL,
 	X64_OP_LIMIT
 };
 

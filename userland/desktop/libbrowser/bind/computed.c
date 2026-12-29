@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
 	COMPUTED_OVERFLOW_WRAP,
+	COMPUTED_HYPHENS,
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
@@ -546,7 +547,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-align-last", "auto" },
 	{ "white-space-collapse", "collapse" },
 	{ "text-size-adjust", "auto" },
-	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
@@ -773,6 +773,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
+	{ "hyphens", COMPUTED_HYPHENS },
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
@@ -1044,11 +1045,12 @@ static const char *const computed_cursors[] = {
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
 static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
 
-/* The names of text-overflow, -webkit-box-orient, word-break and overflow-wrap, by their enums in css.h. */
+/* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
 static const char *const computed_box_orients[] = { "horizontal", "vertical" };
 static const char *const computed_word_breaks[] = { "normal", "break-all", "keep-all", "break-word", "auto-phrase" };
 static const char *const computed_overflow_wraps[] = { "normal", "break-word", "anywhere" };
+static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 
 /* The names of ruby-position, ruby-align and ruby-overhang, by their enums in css.h. */
 static const char *const computed_ruby_positions[] = { "over", "under" };
@@ -4923,6 +4925,10 @@ computed_write_keyword(
 			error = computed_ascii("flow-root", out);
 		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
 			error = computed_ascii("flow-root list-item", out);
+		else if (style->table_group == CSS_TABLE_GROUP_HEADER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-header-group", out);
+		else if (style->table_group == CSS_TABLE_GROUP_FOOTER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-footer-group", out);
 		else
 			error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
 		break;
@@ -5553,6 +5559,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OVERFLOW_WRAP:
 		error = computed_name(computed_overflow_wraps, 3, style->overflow_wrap, out);
+		break;
+	case COMPUTED_HYPHENS:
+		error = computed_name(computed_hyphens, 3, style->hyphens, out);
 		break;
 	case COMPUTED_RUBY_POSITION:
 		error = computed_name(computed_ruby_positions, 2, style->ruby_position, out);

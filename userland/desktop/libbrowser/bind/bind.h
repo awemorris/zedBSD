@@ -155,6 +155,33 @@ struct bind_paint_candidate {
 	const struct vm_string *url;
 };
 
+/*
+ * One UTF-16 unit of an SVG text as it is laid out, in the text element's own space: where its baseline starts, how far
+ * the pen moves over it, its font's ascent and descent, how far below y the baseline is put (dominant-baseline) and the
+ * angle it is turned by about (x, y), in degrees.  lead is 1 for the first unit of a character and 0 for the units after
+ * it, which have the same values.
+ */
+struct bind_svg_char {
+	float x;
+	float y;
+	float advance;
+	float ascent;
+	float descent;
+	float drop;
+	float turn;
+	int lead;
+};
+
+/* The units of a text; [first, last) are the ones inside the element that was asked for.  The caller frees items. */
+struct bind_svg_chars {
+	struct bind_svg_char *items;
+	size_t count;
+	size_t capacity;
+	size_t first;
+	size_t last;
+	const struct dom_element *reader;
+};
+
 /* The axes bind_host.node_size is asked for. */
 #define BIND_SIZE_WIDTH		0x1U
 #define BIND_SIZE_HEIGHT	0x2U
@@ -1011,6 +1038,12 @@ struct bind_host {
 	 */
 	int (*node_svg_matrix)(void *context, struct dom_node *node, double near[6], double screen[6], double box[4]);
 	/*
+	 * The characters of the text an SVG text, tspan or textPath is in, the page laid out as it is now.  Returns 1
+	 * when they are given, and 0 (no characters) for an element in no shown svg or without memory.  NULL: no text has
+	 * characters.
+	 */
+	int (*node_svg_text)(void *context, struct dom_node *node, struct bind_svg_chars *chars);
+	/*
 	 * Finds how the targets (elements of document) meet a root (NULL: the document's viewport; an element of the
 	 * document, or the document) grown by margins, the scroll containers on the way grown by scroll_margins; gives
 	 * the root's rectangle in the document's viewport.  The viewport of a document in a frame is the top-level
@@ -1464,6 +1497,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
+/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
+int bind_frame_fragment(struct bind_window *window, const char *url);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
@@ -2027,6 +2062,22 @@ struct bind_drag_event {
 int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+struct bind_file {
+	const char *name;
+	const char *type;
+	int64_t modified_ms;
+	const void *data;
+	size_t length;
+};
+
+/*
+ * Puts the files the person chose (at least one) into a file input, in place
+ * of those it had (clipboard.c); *changed is 0 when they are the ones it had
+ * already.  Returns 0 or an error number.
+ */
+int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).

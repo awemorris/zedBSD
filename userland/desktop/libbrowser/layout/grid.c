@@ -714,6 +714,7 @@ grid_layout(
 	struct css_length subgrid_min;
 	struct css_length subgrid_max;
 	layout_unit free_height;
+	layout_unit free_width;
 	layout_unit saved_height;
 	layout_unit known_height;
 	size_t index;
@@ -725,6 +726,9 @@ grid_layout(
 	int auto_top;
 	int auto_bottom;
 	int auto_block_margin;
+	int auto_left;
+	int auto_right;
+	int auto_inline_margin;
 	int ratio_fit;
 	int saved_definite;
 	int handled;
@@ -1180,7 +1184,24 @@ grid_layout(
 
 		/* Its place, moved down by the room it leaves when it is at the end or the center. */
 		child->x = grid_clamp_unit((int64_t)x + child->margin[CSS_LEFT]);
-		if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+
+		/* An orthogonal item's auto left and right margins take the room its area leaves (the item's layout did not). */
+		auto_left = child->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		auto_right = child->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO;
+		auto_inline_margin = 0;
+		if ((auto_left || auto_right) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && child->grid_orthogonal)
+			auto_inline_margin = 1;
+		if (auto_inline_margin) {
+			/* Auto margins absorb only positive space left in the area. */
+			outer_width = grid_clamp_unit((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] +
+			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
+			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
+			free_width = grid_clamp_unit((int64_t)area_width - outer_width);
+			if (auto_right)
+				free_width /= 2;
+			if (free_width > 0 && auto_left)
+				child->x = grid_clamp_unit((int64_t)child->x + free_width);
+		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
 		    child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO &&
@@ -4547,9 +4568,9 @@ grid_ratio_width_floored(
 	const struct css_style *style;
 	int relative;
 
-	/* Only an item of a vertical writing mode; a horizontal one takes the transferred maximum as it is. */
+	/* Only an item of a vertical writing mode (or one turned to be seen as such); a horizontal one takes the transferred maximum as it is. */
 	style = item->style;
-	if (item->physical_style != NULL || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+	if ((item->physical_style != NULL && !item->turned) || style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 
 	/* Only the automatic minimum of a box that shows its overflow. */
@@ -4851,6 +4872,8 @@ grid_lay_item(
 	if (item->replaced && justify == CSS_ALIGN_STRETCH && own->height.unit == CSS_UNIT_AUTO) {
 		layout_unit ratio_width;
 		layout_unit ratio_height;
+		layout_unit swap;
+		int sideways;
 
 		ratio_width = item->control == DOM_CONTROL_NONE ? item->natural_width : 0;
 		ratio_height = item->control == DOM_CONTROL_NONE ? item->natural_height : 0;
@@ -4858,6 +4881,14 @@ grid_lay_item(
 		if (picture != NULL) {
 			ratio_width = picture->no_ratio ? 0 : (layout_unit)picture->width;
 			ratio_height = picture->no_ratio ? 0 : (layout_unit)picture->height;
+		}
+
+		/* A turned item's picture has its width along the block axis. */
+		sideways = layout_replaced_sideways(item);
+		if (sideways) {
+			swap = ratio_width;
+			ratio_width = ratio_height;
+			ratio_height = swap;
 		}
 		if (ratio_width > 0 && ratio_height > 0) {
 			own->height.unit = CSS_UNIT_PX;
@@ -5356,6 +5387,7 @@ grid_relay_item(
 	int justify;
 	int fit;
 	int has_intrinsic_ratio;
+	int sideways;
 	int error;
 	const struct img_bitmap *picture;
 
@@ -5468,7 +5500,8 @@ grid_relay_item(
 	}
 
 	/* The columns and rows of a vertical grid are turned, and so are the two sides of the item's own size. */
-	if (item->physical_style != NULL && item->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+	sideways = layout_replaced_sideways(item);
+	if (sideways) {
 		swap = ratio_width;
 		ratio_width = ratio_height;
 		ratio_height = swap;

@@ -74,6 +74,13 @@ struct drv_usb_uas_transport {
 	uint8_t failed_lun;
 	int recovery_attempted;
 	int super_speed;
+	/*
+	 * Stale CHECK CONDITION sense seen before the ABORT TASK response in
+	 * the last recovery attempt, truncated to 252 bytes; kept even when
+	 * recovery later fails so the caller can observe a deferred write loss.
+	 */
+	size_t recovered_sense_length;
+	uint8_t recovered_sense[252];
 };
 
 /*

@@ -177,7 +177,9 @@ non-volatile single-use loads folded into their consumer instructions and
 comparisons against zero lowered with `test`; on arm64, shifted and extended ALU
 second operands and small constant multiplications), `test-branch` (on arm64,
 zero comparisons, sign-bit tests and single-bit tests lowered with `cbz`/`cbnz`
-and `tbz`/`tbnz`), `place-order` (after the other
+and `tbz`/`tbnz`), `rotate` (shift-and-combine bit rotation idioms lowered to
+`IR_ROTL` on x86_64 and arm64), `wide-mul` (128-bit multiplication lowered with
+`IR_MULHU` and `IR_MULHS` on 64-bit targets with `__int128`), `place-order` (after the other
 passes on the IR, basic blocks are reordered to turn branches into fallthroughs,
 keep loop bodies contiguous, and put loop tests at the bottom of loops) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the

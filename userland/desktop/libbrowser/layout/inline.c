@@ -418,6 +418,7 @@ static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *b
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth, int placed);
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
+static const struct layout_box *inline_table_edge(const struct layout_box *table, int last, int placed);
 static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -2529,7 +2530,7 @@ inline_cut_text(
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
 		if (!inside && (!joins || cutter->word_length == used))
-			cutter->word_width = layout_pen_advance(cutter->word_width, letter);
+			cutter->word_width = layout_pen_advance(cutter->word_width, layout_letter_after(letter, code_point));
 
 		/* The word-spacing follows a word separator (a preserved space or a no-break space). */
 		if (!inside && layout_word_separator(code_point))
@@ -2605,6 +2606,8 @@ inline_add_atomic(
 	int found;
 	int box_clips;
 	int clips;
+	int scrolls;
+	int first;
 	int error;
 	int wrap;
 
@@ -2623,21 +2626,30 @@ inline_add_atomic(
 	box->has_baseline = 0;
 	box->control_baseline = 0;
 	box_clips = layout_clips(box);
-	clips = 0;
+	scrolls = 0;
 	if (box_clips != 0 &&
 	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
 	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
-		clips = 1;
+		scrolls = 1;
+
+	/* An inline flex, grid, or table container stands on its first baseline, even when it is a scroll container. */
+	first = box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
+	    box->style->display == CSS_DISPLAY_INLINE_TABLE;
+	clips = scrolls && !first;
 	/* An orthogonal inline block has no baseline along the line: its bottom margin edge stands on it. */
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
 	if (!clips) {
-		/* An inline flex, grid, or table container stands on its first baseline instead. */
-		if (box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
-		    box->style->display == CSS_DISPLAY_INLINE_TABLE)
+		if (first && scrolls) {
+			/* One that scrolls stands no lower than its border box reaches. */
+			found = inline_border_baseline(box, &baseline, 0, 0);
+			if (found)
+				baseline -= box->border[CSS_TOP] + box->padding[CSS_TOP];
+		} else if (first) {
 			found = inline_first_baseline(box, &baseline, 0, 0);
-		else
+		} else {
 			found = inline_last_baseline(box, &baseline, 0, 0, 1);
+		}
 		if (found) {
 			box->has_baseline = 1;
 			box->control_baseline = baseline;
@@ -2807,6 +2819,18 @@ inline_last_baseline(
 		return 1;
 	}
 
+	/* A table's last baseline is its lowest row's, as the rows are seen. */
+	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
+		child = inline_table_edge(box, 1, placed);
+		if (child != NULL) {
+			found = inline_last_baseline(child, &inner, depth + 1, placed, atomic);
+			if (!found)
+				return 0;
+			*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			return 1;
+		}
+	}
+
 	/* A block of blocks: the last child in the flow that has a baseline, below where that child's content starts. */
 	any = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -2931,7 +2955,7 @@ inline_flush_word(
 		piece->tab = cutter->word_tab;
 
 		/* A soft hyphen at the word's end is where the word may be cut, with a hyphen shown. */
-		if (cutter->word[cutter->word_length - 1U] == 0x00adU)
+		if (cutter->word[cutter->word_length - 1U] == 0x00adU && cutter->box->style->hyphens != CSS_HYPHENS_NONE)
 			piece->hyphen = inline_advance(cutter, '-');
 	}
 	inline_mark_wrap(cutter, cutter->word_wrap);
@@ -3523,7 +3547,7 @@ inline_wraps(
 	return 1;
 }
 
-/* Maps style language and line-break strictness to TEXT_BREAK_* flags. */
+/* Maps style language, line-break strictness and hyphens to TEXT_BREAK_* flags. */
 int
 layout_break_flags(
 	const struct css_style *style,
@@ -3544,6 +3568,8 @@ layout_break_flags(
 		flags |= TEXT_BREAK_STRICT;
 	else if (style->line_break == CSS_LINE_BREAK_ANYWHERE)
 		flags |= TEXT_BREAK_ANYWHERE;
+	if (style->hyphens == CSS_HYPHENS_NONE)
+		flags |= TEXT_BREAK_NO_SOFT_HYPHEN;
 	return flags;
 }
 
@@ -3652,7 +3678,7 @@ inline_split_point(
 	while (offset < piece->length) {
 		/* The cluster: this character and the ones that continue it (and those a ligature from them covers), and the letter-spacing after it. */
 		end = offset;
-		cluster = inline_pen_clamp(letter);
+		cluster = inline_pen_clamp(layout_letter_after(letter, code_point));
 		ligature_end = 0;
 		for (;;) {
 			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
@@ -8188,6 +8214,29 @@ layout_letter_spacing(
 }
 
 /*
+ * Gives the letter-spacing that follows a cluster starting with a code point:
+ * none after one drawn as nothing with no width, such as a soft hyphen or a
+ * zero width space.
+ */
+layout_unit
+layout_letter_after(
+	layout_unit letter,
+	uint32_t code_point)
+{
+	int ignorable;
+
+	/* Without letter-spacing there is nothing to ask the table about. */
+	if (letter == 0)
+		return 0;
+	ignorable = text_ignorable(code_point);
+	if (ignorable)
+		return 0;
+
+	/* Succeeded: the spacing follows the cluster. */
+	return letter;
+}
+
+/*
  * Gives the joins text_shape_begin takes for text set with a letter-spacing or
  * standing upright in a vertical line: either takes the face's optional
  * ligatures apart.  Every walk that measures or draws CSS text asks here, so
@@ -8693,6 +8742,7 @@ inline_items_baseline(
 	int wanted_row;
 	int flex;
 	int row;
+	int column;
 	int reversed;
 	int reversed_lines;
 	int last_line;
@@ -8711,8 +8761,10 @@ inline_items_baseline(
 	flex = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX;
 	reversed = 0;
 	reversed_lines = 0;
+	column = 0;
 	if (flex) {
 		row = box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE;
+		column = !row;
 		reversed = box->style->flex_direction == CSS_FLEX_ROW_REVERSE || box->style->flex_direction == CSS_FLEX_COLUMN_REVERSE;
 		reversed_lines = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
 		if (row && box->style->direction == CSS_DIRECTION_RTL)
@@ -8753,6 +8805,10 @@ inline_items_baseline(
 			aligned = item_last == (last != 0) ? 2 : (child->item_row_span > 1 ? 0 : 1);
 		if (flex && last && item_last && align != CSS_ALIGN_BASELINE)
 			aligned = 2;
+
+		/* A column has no item aligned across it by a baseline: its end item is the one. */
+		if (column)
+			aligned = 0;
 		better = best == NULL || (last_item ? child->item_column > best->item_column : child->item_column < best->item_column);
 		if (best == NULL || aligned > best_aligned || (aligned == best_aligned && better)) {
 			best = child;
@@ -8816,7 +8872,7 @@ inline_cell_unaligned(
 	    cell->style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
-/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box. */
+/* A row without baseline-aligned cells that have lines: the baseline is the bottom of its first cell's content box, or the row's top edge without a cell. */
 static int
 inline_row_synthesized(
 	const struct layout_box *row,
@@ -8831,7 +8887,58 @@ inline_row_synthesized(
 		*baseline = inline_child_top(cell, placed) + cell->border[CSS_TOP] + cell->padding[CSS_TOP] + cell->height;
 		return 1;
 	}
-	return 0;
+	*baseline = 0;
+	return 1;
+}
+
+/*
+ * The row, or the group of rows, a table's first (or last) baseline comes
+ * from: the one seen highest (or lowest), whatever the order in the
+ * document.  NULL when the table has no row.
+ */
+static const struct layout_box *
+inline_table_edge(
+	const struct layout_box *table,
+	int last,
+	int placed)
+{
+	const struct layout_box *child;
+	const struct layout_box *row;
+	const struct layout_box *found;
+	layout_unit top;
+	layout_unit found_top;
+	int rows;
+	int better;
+
+	found = NULL;
+	found_top = 0;
+	for (child = table->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+
+		/* A row, or a group of rows with a row in it: a caption or an empty group has no baseline to give. */
+		rows = child->style->display == CSS_DISPLAY_TABLE_ROW;
+		if (child->style->display == CSS_DISPLAY_TABLE_ROW_GROUP) {
+			for (row = child->first_child; row != NULL; row = row->next) {
+				if (row->style->display == CSS_DISPLAY_TABLE_ROW)
+					rows = 1;
+			}
+		}
+		if (!rows)
+			continue;
+
+		/* The highest (or lowest) one; of two at one height, the first (or the last). */
+		top = inline_child_top(child, placed);
+		if (last)
+			better = found == NULL || top >= found_top;
+		else
+			better = found == NULL || top < found_top;
+		if (better) {
+			found = child;
+			found_top = top;
+		}
+	}
+	return found;
 }
 
 /* Finds a laid out box's first and last baselines below its content box's top: the result has bit 1 for the first, bit 2 for the last, and bit 4 (it was looked for, for a record of the answer). */
@@ -8924,6 +9031,18 @@ inline_first_baseline(
 			return 0;
 		*baseline = box->lines[0].y + box->lines[0].baseline;
 		return 1;
+	}
+
+	/* A table's first baseline is its highest row's, as the rows are seen. */
+	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) {
+		child = inline_table_edge(box, 0, placed);
+		if (child != NULL) {
+			found = inline_first_baseline(child, &inner, depth + 1, placed);
+			if (!found)
+				return 0;
+			*baseline = inline_child_top(child, placed) + child->border[CSS_TOP] + child->padding[CSS_TOP] + inner;
+			return 1;
+		}
 	}
 
 	/* A block of blocks: the first child in the flow that has one (of the replaced ones, a control), below where that child's content starts. */
