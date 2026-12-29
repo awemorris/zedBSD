@@ -8,7 +8,7 @@ processor and ELF ABI documents and the instruction set manuals, and share no
 code with any other toolchain. Together they turn C programs into the ELF
 objects, executables and shared objects that the kernel and the run-time
 loader accept, for three 64-bit targets (x86_64, arm64, riscv64) and four
-more that the tables support (i386, ppc32, ppc64, m68k). The tools are
+more (i386, ppc32, ppc64, m68k). The tools are
 written in C89 and can compile themselves.
 
 This document describes the parts of the toolchain, how they fit together,
@@ -92,7 +92,7 @@ no file to name; it is written `<memory:name>`.
 | `x86_64/`, `arm64/`, `riscv64/`, `i386/`, `ppc/`, `m68k/` | One directory per CPU family. Each holds the calling convention, the instruction selection, the writer of assembly text, the instruction encoder that `as` uses, and the relocations that `ld` applies. |
 | `as/` | The assembler: lexing, statements, directives, text blocks (macros and repetitions), symbols and fixups. The syntax of instructions belongs to the CPU's encoder. |
 | `ld/` | The linker: input files, symbol resolution, layout, relocation, the dynamic sections, thread-local storage and the output file. |
-| `omp/` | The lowering of OpenMP constructs. It is built into the driver programs, but `-fopenmp` does not switch it on: the option is accepted and the program is compiled as sequential code. |
+| `omp/` | The lowering of OpenMP constructs (`parallel`, worksharing loops, reductions, `critical`, `barrier`, `atomic`, `ordered`, `copyprivate`, tasks) to the `__zomp_*` runtime ABI (`omp/om.h`, `omp/om_rt.c`). It is built into the driver programs, though `PP_OPENMP_ENABLED` (`CCD_OPENMP_ENABLED`) is `0`, so `-fopenmp` does not switch it on yet and compiles the program as sequential code. |
 | `driver/` | Option parsing, the stages applied to each operand, the default paths of the target, and the `main` of the six driver programs. |
 
 The boundaries between the stages are the ones that matter when something is
@@ -164,12 +164,15 @@ of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 and pop, at the places the moves used), `slot-share` (below), `const-arith`
 (multiplication and division by constants), `place` (on riscv64, after the
 frame is laid out, a conditional branch to the following block is inverted so
-that the block is reached by falling through) and `loop-test` (after the other
+that the block is reached by falling through), `schedule` (on riscv64, when
+`-mtune=` or `-mcpu=` names a CPU whose issue rules `cc` knows, instructions
+inside a basic block are reordered) and `loop-test` (after the other
 passes on the IR, the test of a loop of at most 8 instructions is copied to the
 end of the loop, at most twice, so that a round takes one conditional branch);
 `-Os` adds these but `loop-test`, which makes the code larger, and also
 `size-inline` (smaller inlining limits) and `no-function-align` (functions not
-padded to 16 bytes). `-O1` runs none of them.
+padded to 16 bytes). `-O1` runs none of them, and `copy-target`, `wide-copy`,
+`drop-extend`, `address` and `fold-load` are not enabled by any `-O` level yet.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
 
@@ -885,8 +888,13 @@ for the points that concern a user of the compiler.
   compiler chooses the registers of the operands that name no register, in
   the order its allocator takes them, and the assembler does not know every
   instruction a template may use.
-- `-O2`, `-O3` and `-Os` add only a few passes to `-O1`. `-fopenmp` has no
-  effect on the code, and the OpenMP directives are not translated.
+- `-O2` (`-O3`, `-Ofast`) adds `short-branch`, `push-saves`, `slot-share`,
+  `const-arith`, `place`, `schedule` and `loop-test` to `-O1`, and `-Os`
+  (`-Oz`) adds those except `loop-test` plus `size-inline` and
+  `no-function-align`; `copy-target`, `wide-copy`, `drop-extend`, `address` and
+  `fold-load` are not enabled by any `-O` level yet. `PP_OPENMP_ENABLED`
+  (`CCD_OPENMP_ENABLED`) is `0`, so `-fopenmp` has no effect on the code and
+  OpenMP directives are not translated when the compiler is built normally.
 - There is no link-time optimization. `-flto` gives a warning and ordinary
   objects, which link as they are: a program that asks for it can be built,
   while a build system that tries the option (CMake reads the text of the
@@ -894,9 +902,11 @@ for the points that concern a user of the compiler.
   `-fno-lto` is accepted silently.
 - The words that begin with `-f` or `-W` and are not options of `cc` are
   accepted without being checked, so that a misspelled one is not reported.
-- `-march=`, `-mcpu=` and `-mtune=` do not change the instructions of the
-  64-bit targets: the code is generated for the base of each architecture (on
-  riscv64 they can ask for code sections aligned to 4 bytes, see "Targets"). `-m32`
+- `-march=`, `-mcpu=` and `-mtune=` do not change the instructions emitted for
+  the 64-bit targets: the code is generated for the base of each architecture
+  (on riscv64 they can ask for code sections aligned to 4 bytes, see "Targets",
+  and `-mtune=sukuna` or `-mcpu=sukuna` selects the issue schedule used by the
+  `schedule` pass). `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
   floating-point value is an error, as under `-mgeneral-regs-only` (work on
