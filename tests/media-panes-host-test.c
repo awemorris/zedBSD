@@ -2020,8 +2020,8 @@ test_photos_scroll_and_wants(
 	test_driver_drag(&drv, 253.0, 200.0, 224.0, 4U);
 	test_expect("photos scroll: sidebar starts at 220", pn_width(&drv.view.panes, 0U) == 220);
 
-	/* Scrolls partway down the 500-photo grid and marks a visible chosen photo (reveal stays 0). */
-	kl_scroll_move_to(&drv.view.grid_scroll, 0.0, 2400.0, 0, 0);
+	/* Scrolls to the middle of a month in the 500-photo grid and marks a visible chosen photo (reveal stays 0). */
+	kl_scroll_move_to(&drv.view.grid_scroll, 0.0, 3200.0, 0, 0);
 	drv.dirty = 1;
 	test_driver_draw_frame(&drv);
 	count = ph_library_list(PH_LIST_TIMELINE, 0U, indices, MOCK_PHOTOS);
