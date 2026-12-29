@@ -548,6 +548,7 @@ flex_definite_free(
 {
 	const struct layout_box *child;
 	int passes;
+	int gap_free;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
@@ -584,6 +585,14 @@ flex_definite_free(
 		passes = 2;
 	if (passes == 0)
 		return 1;
+
+	/* A row gap in percentages is of the height the box is given, so a box that passes it to all its children reads it. */
+	if (passes == 2 && box->style->display != CSS_DISPLAY_CONTENTS) {
+		gap_free = flex_memo_length_free(&box->style->row_gap);
+		if (!gap_free)
+			return 0;
+	}
+
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
