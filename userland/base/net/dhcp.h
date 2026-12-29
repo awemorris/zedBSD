@@ -86,6 +86,14 @@ enum dhcp_request_state {
 	DHCP_REQUEST_REBINDING
 };
 
+/*
+ * The domain search list a lease keeps: the names, separated by a space,
+ * six at most and short enough that "search", a space, the list and a
+ * newline fit in a line of 256 bytes.
+ */
+#define DHCP_SEARCH_MAX 249U
+#define DHCP_SEARCH_NAMES 6U
+
 struct dhcp_lease {
 	uint32_t address;
 	uint32_t netmask;
@@ -99,6 +107,9 @@ struct dhcp_lease {
 	uint32_t renewal_time;
 	uint32_t rebinding_time;
 	uint8_t message_type;
+
+	/* Option 119 (RFC 3397), or option 15 when there is none, as above. */
+	char search[DHCP_SEARCH_MAX];
 };
 
 /*
