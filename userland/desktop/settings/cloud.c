@@ -119,6 +119,7 @@ se_cloud_close(
 
 	/* The daemons' watcher ends here, before the application it wakes. */
 	se_cloud_sync_close(app);
+	se_cloud_files_free(app);
 
 	/* The library's thread ends here. */
 	if (app->cloud.handle == NULL)
@@ -191,6 +192,9 @@ se_cloud_tick(
 	struct se_cloud_account *account;
 	unsigned index;
 
+	/* The list of files, fetched or given up when its time comes. */
+	se_cloud_files_tick(app, now);
+
 	/* Each account that says so. */
 	for (index = 0U; index < app->cloud.count; index++) {
 		account = &app->cloud.accounts[index];
@@ -215,8 +219,10 @@ se_cloud_wait(
 	int shortest;
 	int left;
 
+	/* The list of files' next fetch, or the end of the wait for one. */
+	shortest = se_cloud_files_wait(app, now);
+
 	/* The soonest of those that say so. */
-	shortest = -1;
 	for (index = 0U; index < app->cloud.count; index++) {
 		account = &app->cloud.accounts[index];
 		if (account->failed_until == 0U)

@@ -771,6 +771,129 @@ struct se_cloud_leave {
 	uint32_t accounts;
 };
 
+/*
+ * The files that could not be synced (cloud-files.c): at most so many are
+ * kept, the bytes of a row's key, the requests awaiting their answers and
+ * the controls of the last frame remembered.
+ */
+#define SE_CLOUD_FILES_MAX	10000U
+#define SE_CLOUD_FILE_KEY	32U
+#define SE_CLOUD_FILES_SENT	16U
+#define SE_CLOUD_FILES_HITS	256U
+
+/* The Cloud page's control that opens the files view, and the first control of the view itself. */
+#define SE_CLOUD_FILES_SHOW	320
+#define SE_CLOUD_FILES_FIRST	20000
+
+/* What may be done with such a file (bits). */
+#define SE_CLOUD_CAN_RETRY	1U
+#define SE_CLOUD_CAN_RENAME	2U
+#define SE_CLOUD_CAN_MOVE	4U
+#define SE_CLOUD_CAN_DISCARD	8U
+
+/* The controls of the files view, in the order a row's stand in. */
+enum se_cloud_file_part {
+	SE_CLOUD_FILE_NONE,
+	SE_CLOUD_FILE_BACK,
+	SE_CLOUD_FILE_ALL,
+	SE_CLOUD_FILE_OPEN_MOVED,
+	SE_CLOUD_FILE_HEAD,
+	SE_CLOUD_FILE_BUTTON,
+	SE_CLOUD_FILE_AGAIN,
+	SE_CLOUD_FILE_RENAME,
+	SE_CLOUD_FILE_MOVE,
+	SE_CLOUD_FILE_DISCARD,
+	SE_CLOUD_FILE_COPY
+};
+
+/*
+ * One file that could not be synced, as its daemon tells it: its account and
+ * key (by which every request names it), its name ("" when not known) and
+ * place, what it waits behind, the service's detail lines, the reason and
+ * next step (English keys for kl_tr), whether it is tried again by itself,
+ * its size and the date of the version at the service (0: none), how many
+ * items the row stands for and how many wait for it, and what may be done.
+ */
+struct se_cloud_file {
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+	char *name;
+	char *place;
+	char *behind;
+	char *detail;
+	const char *reason;
+	const char *next;
+	int64_t size;
+	int64_t old;
+	uint32_t count;
+	uint32_t holding;
+	unsigned trying;
+	unsigned can;
+	unsigned automatic;
+	unsigned renaming;
+	unsigned in_use;
+};
+
+/* A control of the files view: which one, and of which row (by account and key). */
+struct se_cloud_file_target {
+	unsigned part;
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+};
+
+/* A request about files awaiting its answer: its number, its operation, and the row ("" for all of the account). */
+struct se_cloud_files_sent {
+	uint32_t request;
+	unsigned op;
+	char account[SE_CLOUD_ID];
+	char key[SE_CLOUD_FILE_KEY];
+};
+
+/*
+ * The files that could not be synced (cloud-files.c, page-cloud-files.c):
+ * whether their view is shown, whether a list has arrived, and whether it
+ * is out of date; the row a popup asks about; the fetch under way (its request, its start, the rows
+ * collected) and the list shown (in daemon order, and the order they are
+ * drawn in, those the user must act on first); the daemons' total; the row
+ * opened, the keyboard's control, the controls of the last frame, whether
+ * the keyboard's control is to be scrolled into view; the requests
+ * awaiting answers, the last refusal and the folder files were moved to;
+ * and the layout of the last frame, by which a refresh keeps the scroll.
+ */
+struct se_cloud_files {
+	unsigned view;
+	unsigned loaded;
+	unsigned stale;
+	unsigned fetching;
+	unsigned full;
+	uint32_t request;
+	uint64_t started;
+	uint64_t page_asked;
+	struct se_cloud_file *next;
+	size_t next_count;
+	size_t next_room;
+	struct se_cloud_file *rows;
+	size_t count;
+	size_t *order;
+	size_t automatic_from;
+	size_t total;
+	size_t next_total;
+	struct se_cloud_file_target open;
+	struct se_cloud_file_target focus;
+	struct se_cloud_file_target asked;
+	struct se_cloud_file_target hits[SE_CLOUD_FILES_HITS];
+	unsigned hit_count;
+	int reveal;
+	struct se_cloud_files_sent sent[SE_CLOUD_FILES_SENT];
+	char failed_account[SE_CLOUD_ID];
+	char failed_key[SE_CLOUD_FILE_KEY];
+	const char *failed;
+	char moved[256];
+	int width;
+	int list_top;
+	int open_height;
+};
+
 /* Copies of an account that is no longer listed: its identity, its address as its directory records it, and the daemons that keep copies. */
 struct se_cloud_orphan {
 	char id[SE_CLOUD_ID];
@@ -798,6 +921,7 @@ struct se_cloud {
 	struct se_cloud_leave leave;
 	struct se_cloud_orphan orphans[SE_CLOUD_ORPHANS];
 	unsigned orphan_count;
+	struct se_cloud_files files;
 };
 
 struct se_sharing {
@@ -2009,7 +2133,7 @@ int se_cloud_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, 
 void se_cloud_press(struct se_app *app, int index);
 int se_cloud_key(struct se_app *app, const struct se_event *event);
 int se_cloud_welcome_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
-const struct se_page *se_cloud_header(void);
+const struct se_page *se_cloud_header(const struct se_app *app);
 const char *se_cloud_service_name(unsigned service);
 void se_cloud_dialog_add(struct se_app *app, unsigned service);
 void se_cloud_dialog_sign_in(struct se_app *app, unsigned index);
@@ -2030,6 +2154,24 @@ void se_cloud_leave_lost(struct se_app *app);
 void se_cloud_leave_refresh(struct se_app *app);
 void se_cloud_leave_end(struct se_app *app);
 unsigned se_cloud_leave_copies(const struct se_app *app, const struct se_cloud_account *account);
+void se_cloud_files_changed(struct se_app *app);
+void se_cloud_files_tick(struct se_app *app, uint64_t now);
+int se_cloud_files_wait(const struct se_app *app, uint64_t now);
+int se_cloud_files_reply(struct se_app *app, unsigned part, uint32_t request, const char *json);
+void se_cloud_files_send(struct se_app *app, unsigned part, const struct se_cloud_file *file, const char *name);
+void se_cloud_files_send_all(struct se_app *app);
+unsigned se_cloud_files_sent_for(const struct se_app *app, const struct se_cloud_file *file);
+struct se_cloud_file *se_cloud_files_find(struct se_app *app, const char *account, const char *key);
+void se_cloud_files_free(struct se_app *app);
+void se_cloud_files_show(struct se_app *app);
+void se_cloud_files_leave(struct se_app *app);
+int se_cloud_files_anchor(const struct se_app *app, struct se_cloud_file_target *anchor, int *offset);
+void se_cloud_files_restore(struct se_app *app, const struct se_cloud_file_target *anchor, int offset);
+int se_cloud_files_back(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_cloud_files_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+int se_cloud_files_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_cloud_files_press(struct se_app *app, int index);
+int se_cloud_files_key(struct se_app *app, const struct se_event *event);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
