@@ -173,6 +173,15 @@
     // window's has no definitions of this registry, though a built element moved into it still hears of its connection.
     function connectedTree(root) { var mine = root.ownerDocument === document; walk(root, function (e) { if (mine && !e._ce && byName.has(e.localName)) upgrade(e); if (ours(e)) { touched.push(e); if (e.isConnected) connect(e); } }); }
     function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { touched.push(e); disconnect(e); } }); }
+    // A tree that moved inside its document: each built element hears of the move, or, without a callback for it, that it left and came back.
+    function movedTree(root) {
+      walk(root, function (e) {
+        if (!ours(e) || !e.isConnected) return;
+        touched.push(e);
+        if (typeof WEAK_MAP_GET(CE_PRIVATE, e._ce).callbacks.connectedMoveCallback === 'function') callback(e, 'connectedMoveCallback', []);
+        else { disconnect(e); connect(e); }
+      });
+    }
     function handle(records) {
       var i, j, r, n, e, outer = touched;
       touched = [];
@@ -191,6 +200,7 @@
           if (ours(n)) { watchDocument(r.nextSibling); callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
           continue;
         }
+        if (r.type === 'moved') { movedTree(r.target); continue; }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
         for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);
       }
@@ -240,7 +250,7 @@
       return false;
     }
     function define(name, ctor) {
-      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback', 'connectedMoveCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');

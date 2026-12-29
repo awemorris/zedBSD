@@ -722,7 +722,7 @@ model_expand(
 		}
 
 		group = cal_data_group(data, index);
-		if (group->rule_count != 0 || group->date_count != 0 || group->turn_count != 0 || group->change_count != 0 || group->master->original[0] != '\0')
+		if (group->rule_count != 0 || group->date_count != 0 || group->spread != 0 || group->change_count != 0 || group->master->original[0] != '\0')
 			walk.marks = CAL_TURN_REPEATS;
 		if (group->partly != 0)
 			walk.marks |= CAL_TURN_PARTLY;

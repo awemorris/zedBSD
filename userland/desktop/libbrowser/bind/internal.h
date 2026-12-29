@@ -1987,6 +1987,7 @@ void bind_mutation_dropped(struct bind_window *window, int all);
 int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value names);
 int bind_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
+int bind_mutation_moved(struct dom_node *node);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
@@ -2273,11 +2274,14 @@ int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const u
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+const char *bind_move_interface(const struct dom_node *parent);
+int bind_validate_move(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, struct dom_node **created);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+int bind_move(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 
 /*
  * A rooted list of nodes that outlives their tree edges: a node's children, or the node itself (mixin.c).
@@ -2397,6 +2401,7 @@ int bind_last_element_child_get(struct vm_realm *realm, vm_value this_value, con
 int bind_child_element_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_append(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_replace_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_move_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_prepend(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

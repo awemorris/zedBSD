@@ -195,6 +195,8 @@ static void cal_drop_over(struct cal_window *calendar, const struct kl_window_ev
 static void cal_drop_leave(struct cal_window *calendar);
 static void cal_drop(struct cal_window *calendar);
 static void cal_states(struct cal_window *calendar);
+static void cal_language(struct cal_window *calendar, const char *language);
+static void cal_menu_set(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
 static int cal_button_cell(struct cal_window *calendar, const struct kl_window_event *event, struct kl_rect *rect);
@@ -294,9 +296,14 @@ main(
 		return 1;
 	}
 
+	/* The words in the desktop's language, before the window's title. */
+	error = kl_tr_open("calendar", kl_app_language(calendar.app));
+	if (error != 0)
+		cal_log("LANGUAGE error=%d", error);
+
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Calendar";
+	window_options.title = kl_tr("Calendar");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -346,7 +353,7 @@ main(
 	kl_ui_set_scale(calendar.ui, calendar.scale);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(calendar.window, cal_menu, sizeof(cal_menu) / sizeof(cal_menu[0]));
+	cal_menu_set(&calendar);
 	cal_states(&calendar);
 	calendar.style.text = &calendar.text;
 	calendar.style.theme = kl_theme_default();
@@ -572,6 +579,12 @@ cal_loop(
 			/* A later start of Calendar handed over its day. */
 			if (event.kind == KL_APP_INSTANCE) {
 				cal_handed_over(calendar);
+				continue;
+			}
+
+			/* The desktop's language changed: the words, the menu and the title follow. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				cal_language(calendar, event.language);
 				continue;
 			}
 
@@ -1553,6 +1566,40 @@ cal_states(
 	if (calendar->view.reduce_motion)
 		state = KL_ACTION_CHECKED;
 	(void)kl_window_set_action_state(calendar->window, CAL_ACTION_MOTION, state);
+}
+
+/* Gives the window its menu in the desktop's language. */
+static void
+cal_menu_set(
+	struct cal_window *calendar)
+{
+	struct kl_menu_entry entries[sizeof(cal_menu) / sizeof(cal_menu[0])];
+	size_t index;
+
+	for (index = 0; index < sizeof(cal_menu) / sizeof(cal_menu[0]); index++) {
+		entries[index] = cal_menu[index];
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(cal_menu[index].label);
+	}
+	(void)kl_window_set_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]));
+}
+
+/* Draws everything again in a new language. */
+static void
+cal_language(
+	struct cal_window *calendar,
+	const char *language)
+{
+	int error;
+
+	error = kl_tr_open("calendar", language);
+	if (error != 0)
+		cal_log("LANGUAGE error=%d", error);
+	kl_window_set_title(calendar->window, kl_tr("Calendar"));
+	cal_menu_set(calendar);
+	cal_states(calendar);
+	cal_view_language(&calendar->view);
+	cal_dirty(calendar, "language");
 }
 
 /* Opens the store under the home's Documents, reading nothing yet. */

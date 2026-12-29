@@ -1971,6 +1971,43 @@ int bind_clipboard_selection(struct bind_window *window, struct bind_clipboard_d
 /* Makes the read-only DataTransfer of the forms given, for the input events of a paste; *transfer stays NULL where the window has no hook.  The caller keeps it alive. */
 int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipboard_data *given, struct vm_cell **transfer);
 
+/* What a listener of a drag's event may do with its data: only see the types, read it, or read and write it. */
+#define BIND_DRAG_PROTECTED	4
+#define BIND_DRAG_READ		2
+#define BIND_DRAG_WRITE		1
+
+/*
+ * One event of a drag, for bind_drag_fire: its type, what its listeners may
+ * do with the data (a BIND_DRAG_*), the operation its dropEffect starts with
+ * (one bit: 1 copy, 2 move, 4 link, or 0 for none), whether it goes to what
+ * the pointer is over (an effectAllowed nobody set then reads "all"), the
+ * pointer, and the relatedTarget (NULL for none).
+ */
+struct bind_drag_event {
+	const char *type;
+	int mode;
+	unsigned effect;
+	int over;
+	const struct bind_mouse *mouse;
+	struct dom_node *related;
+};
+
+/*
+ * The data of a drag and its events (clipboard.c).  bind_drag_begin makes
+ * the data, with the forms given (NULL: none), in the window the drag starts
+ * in; *store is the caller's to keep alive, and NULL where the window has no
+ * hook.  bind_drag_fire fires one event at a node of any window of the
+ * agent: *effect is the operation its listeners left in dropEffect, *allowed
+ * the operations the source allows (the bits 1, 2 and 4 together), and
+ * *canceled whether a listener canceled it.  A window with no hook fires
+ * nothing, and leaves *effect as it was given and *allowed at 7.
+ * bind_drag_forms takes the data as the forms another program is given, into
+ * forms, which the caller releases.
+ */
+int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
+int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
+int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
@@ -1997,6 +2034,13 @@ int bind_clipboard_transfer(struct bind_window *window, const struct bind_clipbo
  */
 #define BIND_EDIT_DROP		13
 #define BIND_EDIT_DRAG		14
+
+/* The formatting of what is selected in a rich editing host, each put on or taken off. */
+#define BIND_EDIT_BOLD		15
+#define BIND_EDIT_ITALIC	16
+#define BIND_EDIT_UNDERLINE	17
+#define BIND_EDIT_STRIKE	18
+
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2

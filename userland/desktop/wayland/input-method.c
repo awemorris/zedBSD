@@ -231,6 +231,7 @@ static size_t ime_put_string(unsigned char *payload, size_t offset, const char *
 static int ime_read_string(const unsigned char *bytes, size_t size, size_t offset, char **text, size_t *next);
 static uint32_t ime_word(const unsigned char *bytes, size_t offset);
 static void ime_set_text(char **field, const char *text);
+static void ime_pending_clear(struct kwl_ime *ime);
 static void ime_app_key(struct kwl_server *server, char *key, size_t size);
 static struct kwl_ime_app *ime_app_find(struct kwl_ime *ime, const char *key);
 static struct kwl_ime_app *ime_app_add(struct kwl_ime *ime, const char *key);
@@ -437,6 +438,9 @@ kwl_ime_object_gone(
 			ime->method = NULL;
 			ime->activated = 0;
 			ime->active = NULL;
+
+			/* What it set and never committed must not reach the next method's commit. */
+			ime_pending_clear(ime);
 		}
 
 		break;
@@ -1625,8 +1629,7 @@ ime_lost(
 	ime->bypass = 0;
 	strcpy(ime->language, "direct");
 	ime_asked_forget(ime);
-	ime_set_text(&ime->pending_commit, NULL);
-	ime_set_text(&ime->pending_preedit, NULL);
+	ime_pending_clear(ime);
 	ime_set_text(&ime->preedit_shown, NULL);
 	ime->client = NULL;
 
@@ -2111,12 +2114,7 @@ ime_apply(
 	}
 
 	/* The pending state starts again from nothing. */
-	ime_set_text(&ime->pending_commit, NULL);
-	ime_set_text(&ime->pending_preedit, NULL);
-	ime->pending_begin = 0;
-	ime->pending_end = 0;
-	ime->pending_before = 0;
-	ime->pending_after = 0;
+	ime_pending_clear(ime);
 }
 
 /*
@@ -2773,6 +2771,21 @@ ime_set_text(
 
 	memcpy(copy, text, length);
 	*field = copy;
+}
+
+/*
+ * Empties what the input method set for its next commit.
+ */
+static void
+ime_pending_clear(
+	struct kwl_ime *ime)
+{
+	ime_set_text(&ime->pending_commit, NULL);
+	ime_set_text(&ime->pending_preedit, NULL);
+	ime->pending_begin = 0;
+	ime->pending_end = 0;
+	ime->pending_before = 0;
+	ime->pending_after = 0;
 }
 
 /*

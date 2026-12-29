@@ -53,8 +53,9 @@
  * month, %D day, %W week), the placeholders of an empty year, month and day,
  * whether the time has 12 hours, what stands between a date and a time,
  * whether the month of a month input shows as a number, the month and weekday
- * names, the day a week starts on (0 Sunday, 1 Monday) and the words of the
- * calendar's buttons (today, clear, and now for a time).
+ * names, the day a week starts on (0 Sunday, 1 Monday), the words of the
+ * calendar's buttons (today, clear, and now for a time), and the word of the
+ * row of a list of suggestions that opens the calendar.
  */
 struct datetime_language {
 	const char *tag;
@@ -73,28 +74,29 @@ struct datetime_language {
 	const char *today;
 	const char *clear;
 	const char *now;
+	const char *other;
 };
 
 /* The languages.  Constant for the life of the program; the first is English, which any other language takes. */
 static const struct datetime_language datetime_languages[DATETIME_LANGUAGES] = {
 	{ "en", "%M/%D/%Y", "%M %Y", "Week %W, %Y", "yyyy", "mm", "dd", 1, ", ", 0,
 	  { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" },
-	  { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }, 0, "Today", "Clear", "Now" },
+	  { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }, 0, "Today", "Clear", "Now", "Other\xe2\x80\xa6" },
 	{ "ja", "%Y/%M/%D", "%Y\xe5\xb9\xb4%M\xe6\x9c\x88", "%Y\xe5\xb9\xb4\xe7\xac\xac%W\xe9\x80\xb1", "\xe5\xb9\xb4", "\xe6\x9c\x88", "\xe6\x97\xa5", 0, " ", 1,
 	  { "1\xe6\x9c\x88", "2\xe6\x9c\x88", "3\xe6\x9c\x88", "4\xe6\x9c\x88", "5\xe6\x9c\x88", "6\xe6\x9c\x88", "7\xe6\x9c\x88", "8\xe6\x9c\x88", "9\xe6\x9c\x88", "10\xe6\x9c\x88", "11\xe6\x9c\x88", "12\xe6\x9c\x88" },
-	  { "\xe6\x97\xa5", "\xe6\x9c\x88", "\xe7\x81\xab", "\xe6\xb0\xb4", "\xe6\x9c\xa8", "\xe9\x87\x91", "\xe5\x9c\x9f" }, 0, "\xe4\xbb\x8a\xe6\x97\xa5", "\xe5\x89\x8a\xe9\x99\xa4", "\xe7\x8f\xbe\xe5\x9c\xa8" },
+	  { "\xe6\x97\xa5", "\xe6\x9c\x88", "\xe7\x81\xab", "\xe6\xb0\xb4", "\xe6\x9c\xa8", "\xe9\x87\x91", "\xe5\x9c\x9f" }, 0, "\xe4\xbb\x8a\xe6\x97\xa5", "\xe5\x89\x8a\xe9\x99\xa4", "\xe7\x8f\xbe\xe5\x9c\xa8", "\xe3\x81\x9d\xe3\x81\xae\xe4\xbb\x96\xe2\x80\xa6" },
 	{ "zh", "%Y/%M/%D", "%Y\xe5\xb9\xb4%M\xe6\x9c\x88", "%Y\xe5\xb9\xb4\xe7\xac\xac%W\xe5\x91\xa8", "\xe5\xb9\xb4", "\xe6\x9c\x88", "\xe6\x97\xa5", 0, " ", 1,
 	  { "1\xe6\x9c\x88", "2\xe6\x9c\x88", "3\xe6\x9c\x88", "4\xe6\x9c\x88", "5\xe6\x9c\x88", "6\xe6\x9c\x88", "7\xe6\x9c\x88", "8\xe6\x9c\x88", "9\xe6\x9c\x88", "10\xe6\x9c\x88", "11\xe6\x9c\x88", "12\xe6\x9c\x88" },
-	  { "\xe6\x97\xa5", "\xe4\xb8\x80", "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b", "\xe4\xba\x94", "\xe5\x85\xad" }, 1, "\xe4\xbb\x8a\xe5\xa4\xa9", "\xe6\xb8\x85\xe9\x99\xa4", "\xe7\x8e\xb0\xe5\x9c\xa8" },
+	  { "\xe6\x97\xa5", "\xe4\xb8\x80", "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b", "\xe4\xba\x94", "\xe5\x85\xad" }, 1, "\xe4\xbb\x8a\xe5\xa4\xa9", "\xe6\xb8\x85\xe9\x99\xa4", "\xe7\x8e\xb0\xe5\x9c\xa8", "\xe5\x85\xb6\xe4\xbb\x96\xe2\x80\xa6" },
 	{ "de", "%D.%M.%Y", "%M %Y", "Woche %W, %Y", "JJJJ", "MM", "TT", 0, ", ", 0,
 	  { "Januar", "Februar", "M\xc3\xa4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" },
-	  { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" }, 1, "Heute", "L\xc3\xb6schen", "Jetzt" },
+	  { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" }, 1, "Heute", "L\xc3\xb6schen", "Jetzt", "Andere\xe2\x80\xa6" },
 	{ "es", "%D/%M/%Y", "%M de %Y", "Semana %W, %Y", "aaaa", "mm", "dd", 0, ", ", 0,
 	  { "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre" },
-	  { "dom", "lun", "mar", "mi\xc3\xa9", "jue", "vie", "s\xc3\xa1" "b" }, 1, "Hoy", "Borrar", "Ahora" },
+	  { "dom", "lun", "mar", "mi\xc3\xa9", "jue", "vie", "s\xc3\xa1" "b" }, 1, "Hoy", "Borrar", "Ahora", "Otra\xe2\x80\xa6" },
 	{ "fr", "%D/%M/%Y", "%M %Y", "Semaine %W, %Y", "aaaa", "mm", "jj", 0, ", ", 0,
 	  { "janvier", "f\xc3\xa9vrier", "mars", "avril", "mai", "juin", "juillet", "ao\xc3\xbbt", "septembre", "octobre", "novembre", "d\xc3\xa9" "cembre" },
-	  { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." }, 1, "Aujourd'hui", "Effacer", "Maintenant" }
+	  { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." }, 1, "Aujourd'hui", "Effacer", "Maintenant", "Autre\xe2\x80\xa6" }
 };
 
 static int datetime_is_type(int type);
@@ -369,6 +371,7 @@ dom_datetime_words(
 	words->today = entry->today;
 	words->clear = entry->clear;
 	words->now = entry->now;
+	words->other = entry->other;
 }
 
 /*

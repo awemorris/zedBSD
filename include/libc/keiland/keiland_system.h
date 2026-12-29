@@ -1085,32 +1085,43 @@ int kl_system_displays_set_scale(struct kl_system *system, const char *key, unsi
 /*
  * What Settings reads of the computer (KL_VERSION 69): the system's names
  * (About), the file systems' sizes (Storage), the people's accounts and the
- * program's own (Users), and the login screen's language (Languages).  The
- * compositor reads them when asked, on a thread of its own, and answers the
- * parts asked.
+ * program's own (Users), the login screen's language (Languages), the
+ * mounted file systems (KL_VERSION 71), and (KL_VERSION 135) the system's
+ * time zone (Date & Time) and installed release tag and whether the system
+ * runs from install media (Updates and Welcome).  The compositor reads them
+ * when asked, on a thread of its own, and answers the parts asked.
  *
  * kl_system_machine_query asks for the KL_MACHINE_* parts; it returns 0
  * when asked (a request number, as every request), ENOTSUP without
- * KL_SYSTEM_HAS_MACHINE, or EINVAL.  The answer is a result
- * (kl_system_take_result): 0 when the parts came, EBUSY when too many
- * queries wait, ENODEV when the program's queue had no room for the whole
- * answer, EINVAL or EIO; a part that came is a KL_SYSTEM_CHANGED_MACHINE
- * before the result, and its serial (kl_system_machine_serial) grows by
- * one, so that a program copies only the parts that changed.  A part never
- * answered is not known (kl_system_machine_known): kl_system_machine_about
- * and kl_system_machine_login_language then answer ENOENT, and the lists
- * copy none.  The lists are whole: each answer replaces the last.  A user
- * is a person's account (KL_MACHINE_USER_PERSON: a user ID from 1000 and a
- * shell to log in with), the program's own (KL_MACHINE_USER_SELF, the only
- * one with its home), or both, with whether it is an administrator and may
+ * KL_SYSTEM_HAS_MACHINE (or when the compositor is older than a requested
+ * part), or EINVAL.  The answer is a result (kl_system_take_result): 0 when
+ * the parts came, EBUSY when too many queries wait, ENODEV when the
+ * program's queue had no room for the whole answer, EINVAL or EIO; a part
+ * that came is a KL_SYSTEM_CHANGED_MACHINE before the result, and its
+ * serial (kl_system_machine_serial) grows by one, so that a program copies
+ * only the parts that changed.  A part never answered is not known
+ * (kl_system_machine_known): kl_system_machine_about,
+ * kl_system_machine_login_language, kl_system_machine_time_zone and
+ * kl_system_machine_install then answer ENOENT, and the lists copy none.
+ * kl_system_machine_time_zone returns ERANGE when the name does not fit
+ * size.  The lists are whole: each answer replaces the last.  A user is a
+ * person's account (KL_MACHINE_USER_PERSON: a user ID from 1000 and a shell
+ * to log in with), the program's own (KL_MACHINE_USER_SELF, the only one
+ * with its home), or both, with whether it is an administrator and may
  * control Wi-Fi.  The login language is "en", "ja", or "" when it is not
- * set.
+ * set.  The time zone is an Olson name, or "" when none is set.  install's
+ * release is the installed release tag ("" when none is known) and flags has
+ * KL_MACHINE_INSTALL_MEDIUM when running from install media.
  */
 #define KL_MACHINE_ABOUT		0x1U
 #define KL_MACHINE_FILESYSTEMS		0x2U
 #define KL_MACHINE_USERS		0x4U
 #define KL_MACHINE_LOGIN_LANGUAGE	0x8U
 #define KL_MACHINE_MOUNTS		0x10U	/* KL_VERSION 71: ENOTSUP from a compositor without it */
+#define KL_MACHINE_TIME_ZONE		0x20U	/* KL_VERSION 135: ENOTSUP from a compositor without it */
+#define KL_MACHINE_INSTALL		0x40U	/* KL_VERSION 135: ENOTSUP from a compositor without it */
+#define KL_MACHINE_TIME_ZONE_MAX	65U	/* with the NUL */
+#define KL_MACHINE_INSTALL_MEDIUM	0x1U	/* runs from the medium a system is installed from */
 #define KL_MACHINE_USER_PERSON		0x1U
 #define KL_MACHINE_USER_SELF		0x2U
 #define KL_MACHINE_USER_ADMIN		0x4U
@@ -1151,6 +1162,12 @@ struct kl_machine_mount {
 	char type[32];
 };
 
+/* The installed release tag (empty when none is known) and KL_MACHINE_INSTALL_* flags (KL_VERSION 135). */
+struct kl_machine_install {
+	char release[128];
+	unsigned flags;
+};
+
 int kl_system_machine_query(struct kl_system *system, unsigned what, uint32_t *request);
 unsigned kl_system_machine_known(const struct kl_system *system);
 uint32_t kl_system_machine_serial(const struct kl_system *system, unsigned part);
@@ -1159,6 +1176,8 @@ size_t kl_system_machine_filesystems(const struct kl_system *system, struct kl_m
 size_t kl_system_machine_users(const struct kl_system *system, struct kl_machine_user *list, size_t capacity);
 int kl_system_machine_login_language(const struct kl_system *system, char *code, size_t size);
 size_t kl_system_machine_mounts(const struct kl_system *system, struct kl_machine_mount *list, size_t capacity);
+int kl_system_machine_time_zone(const struct kl_system *system, char *name, size_t size);
+int kl_system_machine_install(const struct kl_system *system, struct kl_machine_install *install);
 
 /*
  * KL_VERSION 72: Bluetooth, which the compositor keeps (a pairing's questions
