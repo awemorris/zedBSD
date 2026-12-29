@@ -42,25 +42,13 @@ wb_vector_push(
 	struct wb_vector *vector,
 	const void *item)
 {
-	void *items;
-	size_t capacity;
+	int error;
 
-	/* Grows the storage when it is full, doubling it. */
+	/* Grows the storage when it is full. */
 	if (vector->count == vector->capacity) {
-		capacity = vector->capacity * 2U;
-		if (capacity < VECTOR_MIN_CAPACITY)
-			capacity = VECTOR_MIN_CAPACITY;
-		if (capacity > ((size_t)-1) / vector->item_size)
-			return ENOMEM;
-
-		/* Moves the items to the larger storage. */
-		items = realloc(vector->items, capacity * vector->item_size);
-		if (items == NULL)
-			return ENOMEM;
-
-		/* Publishes the larger storage. */
-		vector->items = items;
-		vector->capacity = capacity;
+		error = wb_vector_reserve(vector, 1U);
+		if (error != 0)
+			return error;
 	}
 
 	/* Copies the item into the first free place. */
@@ -68,6 +56,45 @@ wb_vector_push(
 	vector->count++;
 
 	/* Succeeded: the item is the last one. */
+	return 0;
+}
+
+/*
+ * Makes room for extra items more, which the caller may then write after the
+ * last one itself, adding them to the count.
+ */
+int
+wb_vector_reserve(
+	struct wb_vector *vector,
+	size_t extra)
+{
+	void *items;
+	size_t capacity;
+
+	/* There is room. */
+	if (extra <= vector->capacity - vector->count)
+		return 0;
+
+	/* The storage doubles until they fit. */
+	capacity = vector->capacity;
+	if (capacity < VECTOR_MIN_CAPACITY / 2U)
+		capacity = VECTOR_MIN_CAPACITY / 2U;
+	do {
+		if (capacity > ((size_t)-1) / vector->item_size / 2U)
+			return ENOMEM;
+		capacity *= 2U;
+	} while (extra > capacity - vector->count);
+
+	/* Moves the items to the larger storage. */
+	items = realloc(vector->items, capacity * vector->item_size);
+	if (items == NULL)
+		return ENOMEM;
+
+	/* Publishes the larger storage. */
+	vector->items = items;
+	vector->capacity = capacity;
+
+	/* Succeeded: the caller has the room. */
 	return 0;
 }
 

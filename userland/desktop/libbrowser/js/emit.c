@@ -28,7 +28,7 @@
 /* The first size of a function's table of constant indices (a power of two). */
 #define EMIT_INDEX_FIRST	64U
 
-static void emit_push(struct js_function_compiler *fc, uint32_t word);
+static void emit_words_grow(struct js_function_compiler *fc, size_t count);
 static void emit_note_position(struct js_function_compiler *fc, uint32_t offset);
 static uint32_t emit_hash(vm_value value, uint32_t capacity);
 static void emit_index_grow(struct js_function_compiler *fc);
@@ -124,15 +124,24 @@ js_emit(
 	uint32_t operand_count,
 	const uint32_t *operands)
 {
+	uint32_t *words;
 	uint32_t start;
 	uint32_t index;
 
-	/* The source position the instruction comes from, then the opcode and each operand. */
-	start = js_here(fc);
+	/* The source position the instruction comes from. */
+	start = (uint32_t)fc->words.count;
 	emit_note_position(fc, start);
-	emit_push(fc, opcode);
+
+	/* Room for the whole instruction. */
+	if (fc->words.capacity - fc->words.count <= operand_count)
+		emit_words_grow(fc, (size_t)operand_count + 1U);
+
+	/* The opcode and each operand, written in place. */
+	words = (uint32_t *)fc->words.items + start;
+	words[0] = opcode;
 	for (index = 0; index < operand_count; index++)
-		emit_push(fc, operands[index]);
+		words[1U + index] = operands[index];
+	fc->words.count += (size_t)operand_count + 1U;
 
 	/* Reports the instruction's start. */
 	return start;
@@ -785,7 +794,7 @@ emit_note_position(
 
 	/* The last record covers this instruction when its position is the same. */
 	if (fc->positions.count != 0) {
-		last = wb_vector_at(&fc->positions, fc->positions.count - 1U);
+		last = (struct vm_position *)fc->positions.items + (fc->positions.count - 1U);
 		if (last->line == fc->line && last->column == fc->column)
 			return;
 
@@ -806,16 +815,16 @@ emit_note_position(
 		js_compile_out_of_memory(fc->compiler);
 }
 
-/* Appends one word to the code. */
+/* Makes room for count words more at the end of the code. */
 static void
-emit_push(
+emit_words_grow(
 	struct js_function_compiler *fc,
-	uint32_t word)
+	size_t count)
 {
 	int error;
 
-	/* The word at the end. */
-	error = wb_vector_push(&fc->words, &word);
+	/* The storage doubles until they fit. */
+	error = wb_vector_reserve(&fc->words, count);
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 }
