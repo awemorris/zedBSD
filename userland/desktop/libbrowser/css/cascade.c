@@ -19749,6 +19749,9 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_DEFINED:
 		/* An element that is not a custom element waiting for its definition (or one whose upgrade failed). */
 		return dom_element_defined(element);
+	case CSS_PSEUDO_STATE:
+		/* A custom element's state (not in the sharing key: two elements of one kind can differ in it). */
+		return dom_element_has_custom_state(element, simple->value);
 	case CSS_PSEUDO_TARGET:
 		/* The element the document's URL fragment names. */
 		return element->node.document->target == &element->node;
@@ -38066,7 +38069,7 @@ cascade_state_scope(
 
 	/* The states of any element, then those of a control and of an option. */
 	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |
-	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN) | ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN_ANCESTOR);
+	    ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN) | ((uint64_t)1 << CSS_PSEUDO_FULLSCREEN_ANCESTOR) | ((uint64_t)1 << CSS_PSEUDO_STATE);
 	if (element->ns == DOM_NS_HTML) {
 		if (element->tag == DOM_TAG_SELECT)
 			return 1;
