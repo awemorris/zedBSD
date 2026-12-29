@@ -541,6 +541,7 @@ ref_solve_world(
 		int seen[TEST_POOL_MAX];
 		int reached_root;
 		int hit_removed;
+		int under_local;
 
 		o = &w->objs[i];
 		o->visible = 0;
@@ -551,14 +552,17 @@ ref_solve_world(
 
 		memset(seen, 0, sizeof(seen));
 		reached_root = 0;
+		under_local = 0;
 		hit_removed = o->removed_locally;
 		if (strcmp(o->parent, w->root_id) == 0) {
 			reached_root = 1;
 		} else {
 			cur = ref_find_idx(w, o->parent);
 			while (cur >= 0) {
-				if (seen[cur] != 0)
+				if (seen[cur] != 0) {
+					under_local = 0;
 					break;
+				}
 				seen[cur] = 1;
 				if (w->objs[cur].removed_locally != 0) {
 					hit_removed = 1;
@@ -568,6 +572,8 @@ ref_solve_world(
 				    w->objs[cur].replaced != 0 ||
 				    w->objs[cur].in_service_ring != 0)
 					break;
+				if (w->objs[cur].has_local_content != 0)
+					under_local = 1;
 				if (strcmp(w->objs[cur].parent, w->root_id) == 0) {
 					reached_root = 1;
 					break;
@@ -576,7 +582,7 @@ ref_solve_world(
 			}
 		}
 
-		if (reached_root != 0) {
+		if (reached_root != 0 || (hit_removed == 0 && under_local != 0)) {
 			o->visible = 1;
 			memcpy(o->shown_parent, o->parent, sizeof(o->shown_parent));
 		} else if (hit_removed == 0 && o->has_local_content != 0) {
@@ -1054,6 +1060,22 @@ test_tree_named_scenarios(void)
 			fail_msg("folder_given_up", "orphan child not visible at top");
 		if (cl_order_waits(order, 10ULL) != 0ULL)
 			fail_msg("folder_given_up", "waits did not return 0 when parent MAKE is absent");
+
+		/* A folder made in the same place shows at the top with its own child in it, not beside it. */
+		ed.folder = 1;
+		ed.name = "kept";
+		ch.seq = 11ULL;
+		ch.object = "new-kept";
+		(void)cl_tree_put(tree, "new-kept", NULL, &ch, 1U, NULL);
+		ed.folder = 0;
+		ed.parent = "new-kept";
+		ed.name = "inside.txt";
+		ch.seq = 12ULL;
+		ch.object = "new-inside";
+		(void)cl_tree_put(tree, "new-inside", NULL, &ch, 1U, NULL);
+		if (cl_tree_get(tree, "new-inside", &seen) != 0 || strcmp(seen.parent, "new-kept") != 0 ||
+		    cl_tree_below(tree, "new-inside", "new-kept") != 1)
+			fail_msg("folder_given_up", "child of a folder at the top is not shown in it");
 		cl_order_free(order);
 		cl_tree_free(tree);
 	}
