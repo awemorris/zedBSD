@@ -325,12 +325,13 @@ net_cache_read(
  * entry: the response (the fields of struct wb_storage_cache_entry; its
  *        stored time is in wall-clock milliseconds).
  * Never waits, so the loader's network thread may call it.  A response
- * whose record is larger than the limit is not stored (and the URL's
- * older one goes).  When the storage queue is full (EAGAIN) the response
- * is simply not stored and older cached responses and the index stay as
- * they were.
+ * whose record is larger than the limit or the storage queue's cache cap
+ * is not stored (and the URL's older one goes).  When the storage queue
+ * is full (EAGAIN) the response is simply not stored and older cached
+ * responses and the index stay as they were.
  * Returns 0, EINVAL (the entry cannot be encoded), EFBIG (larger than
- * the limit or than a record may be), EAGAIN or ENOMEM (not stored).
+ * the limit, the queue's cache cap, or a record's maximum), EAGAIN or
+ * ENOMEM (not stored).
  */
 int
 net_cache_store(
@@ -362,8 +363,12 @@ net_cache_store(
 	/* The index and the queue change together. */
 	wb_mutex_lock(&cache->lock);
 
-	/* A record beyond the limit is not kept; the URL's older one is stale now. */
-	if (record.length > cache->limit) {
+	/*
+	 * A record beyond the cache limit or the queue's cache cap could never
+	 * be queued even when the queue is empty; drop the URL's older entry
+	 * as stale and report EFBIG.
+	 */
+	if (record.length > cache->limit || record.length > WB_STORAGE_QUEUE_CACHE_LIMIT) {
 		index = cache_find(cache, key);
 		if (index != (size_t)-1) {
 			cache_drop(cache, index, 1);

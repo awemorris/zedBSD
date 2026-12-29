@@ -19,11 +19,13 @@
  *
  * Failed writes and removes in the cookie and localStorage spaces (other
  * than permanent EINVAL and EFBIG errors) move onto a separate retry list
- * with exponential backoff (5 s doubling up to 60 s).  Retries run only
- * when no active request waits; reads and lists observe the retry list so
- * callers see their latest updates immediately, newer writes/removes/clears
- * drop superseded retry items, and closing tries each remaining retry item
- * once without sleeping.
+ * with exponential backoff (5 s doubling up to 60 s).  Due retries run
+ * ahead of waiting other-lane requests (such as HTTP cache) once no
+ * user-space request is eligible; reads and lists observe the retry list
+ * so callers see their latest updates immediately, newer
+ * writes/removes/clears drop superseded retry items, and closing tries
+ * each remaining retry item once without sleeping as soon as the user
+ * lane drains, ahead of remaining cache requests.
  */
 
 #include "storage/queue.h"
@@ -185,7 +187,7 @@ static void queue_count_retry_drops(const struct wb_storage_queue *queue, const 
 static struct wb_storage_request *queue_detach_retry_for_key(struct wb_storage_queue *queue, unsigned space, const char *key);
 static struct wb_storage_request *queue_detach_retry_for_space(struct wb_storage_queue *queue, unsigned space);
 static void queue_free_chain(struct wb_storage_request *chain);
-static struct wb_storage_request *queue_pop_active(struct wb_storage_queue *queue, int *from_user);
+static struct wb_storage_request *queue_pop_user(struct wb_storage_queue *queue);
 static struct wb_storage_request *queue_pop_due_retry(struct wb_storage_queue *queue, uint64_t now, uint64_t *earliest_ns);
 static uint32_t queue_wait_milliseconds(uint64_t now, uint64_t deadline);
 static int queue_has_superseding(const struct wb_storage_queue *queue, const struct wb_storage_request *request);
@@ -300,7 +302,9 @@ wb_storage_queue_write(
 	size_t length)
 {
 	struct wb_storage_request *request;
+	size_t record_limit;
 	int is_user;
+	int is_cache;
 	int error;
 
 	/* Refuses arguments that cannot be a record. */
@@ -312,8 +316,12 @@ wb_storage_queue_write(
 	if (bytes == NULL && length > 0)
 		return EINVAL;
 
-	/* Refuses a record that could never fit in the queue. */
-	if (length > WB_STORAGE_QUEUE_LIMIT)
+	/* Refuses a record that could never fit in the queue for its space. */
+	record_limit = WB_STORAGE_QUEUE_LIMIT;
+	is_cache = queue_is_cache_space(space);
+	if (is_cache != 0)
+		record_limit = WB_STORAGE_QUEUE_CACHE_LIMIT;
+	if (length > record_limit)
 		return EFBIG;
 
 	/* A queue without a backend drops the write. */
@@ -832,6 +840,7 @@ queue_add(
 	size_t drop_items;
 	size_t bytes_after;
 	size_t items_after;
+	size_t byte_limit;
 	size_t cache_bytes_after;
 	size_t cache_items_after;
 	size_t item_delta;
@@ -876,9 +885,22 @@ queue_add(
 	if (old != NULL)
 		item_delta = 0;
 
-	/* Checks the applicable limits without unsigned underflow. */
+	/* Selects the total byte cap for this request class and checks total limits without underflow. */
+	byte_limit = WB_STORAGE_QUEUE_LIMIT;
+	if (user_mutation != 0)
+		byte_limit = WB_STORAGE_QUEUE_USER_LIMIT;
+
 	refused = 0;
-	if (is_cache != 0) {
+	if (items_after + item_delta > QUEUE_ITEM_LIMIT) {
+		refused = 1;
+	} else if (request->length > 0 &&
+	    (bytes_after > byte_limit ||
+	     request->length > byte_limit - bytes_after)) {
+		refused = 1;
+	}
+
+	/* Enforces the separate HTTP cache item and byte caps. */
+	if (refused == 0 && is_cache != 0) {
 		cache_bytes_after = queue->cache_bytes;
 		if (old != NULL)
 			cache_bytes_after -= old->length;
@@ -888,28 +910,6 @@ queue_add(
 		} else if (request->length > 0 &&
 		    (cache_bytes_after > WB_STORAGE_QUEUE_CACHE_LIMIT ||
 		     request->length > WB_STORAGE_QUEUE_CACHE_LIMIT - cache_bytes_after)) {
-			refused = 1;
-		} else if (items_after + item_delta > QUEUE_ITEM_LIMIT) {
-			refused = 1;
-		} else if (request->length > 0 &&
-		    (bytes_after > WB_STORAGE_QUEUE_LIMIT ||
-		     request->length > WB_STORAGE_QUEUE_LIMIT - bytes_after)) {
-			refused = 1;
-		}
-	} else if (user_mutation != 0) {
-		if (items_after + item_delta > QUEUE_ITEM_LIMIT) {
-			refused = 1;
-		} else if (request->length > 0 &&
-		    (bytes_after > WB_STORAGE_QUEUE_USER_LIMIT ||
-		     request->length > WB_STORAGE_QUEUE_USER_LIMIT - bytes_after)) {
-			refused = 1;
-		}
-	} else {
-		if (items_after + item_delta > QUEUE_ITEM_LIMIT) {
-			refused = 1;
-		} else if (request->length > 0 &&
-		    (bytes_after > WB_STORAGE_QUEUE_LIMIT ||
-		     request->length > WB_STORAGE_QUEUE_LIMIT - bytes_after)) {
 			refused = 1;
 		}
 	}
@@ -1243,33 +1243,26 @@ queue_free_chain(
 }
 
 /*
- * Takes the next active request to run, prioritizing cookies and localStorage
- * over cache within the same flush epoch; the lock is held.
+ * Takes the next user-space request when its epoch is not behind the other
+ * lane's head (so it never crosses a flush barrier); the lock is held.
  */
 static struct wb_storage_request *
-queue_pop_active(
-	struct wb_storage_queue *queue,
-	int *from_user)
+queue_pop_user(
+	struct wb_storage_queue *queue)
 {
 	struct wb_storage_request *request;
 
-	/* Nothing waiting in either active lane. */
-	*from_user = 0;
-	if (queue->user_head == NULL && queue->other_head == NULL)
+	/* No user-space request waiting. */
+	if (queue->user_head == NULL)
 		return NULL;
 
-	/* Takes the user lane when it has work in an epoch at or before the other lane's head. */
-	if (queue->user_head != NULL &&
-	    (queue->other_head == NULL || queue->user_head->epoch <= queue->other_head->epoch)) {
-		request = queue->user_head;
-		queue_unlink(&queue->user_head, &queue->user_tail, request);
-		*from_user = 1;
-		return request;
-	}
+	/* Waits behind an earlier epoch in the other lane (such as a flush barrier). */
+	if (queue->other_head != NULL && queue->user_head->epoch > queue->other_head->epoch)
+		return NULL;
 
-	/* Otherwise takes the head of the other lane (cache, other spaces, or a flush barrier). */
-	request = queue->other_head;
-	queue_unlink(&queue->other_head, &queue->other_tail, request);
+	/* Succeeded: takes the head of the user lane. */
+	request = queue->user_head;
+	queue_unlink(&queue->user_head, &queue->user_tail, request);
 	return request;
 }
 
@@ -1611,9 +1604,49 @@ queue_thread_main(
 	wb_mutex_lock(&queue->lock);
 
 	for (;;) {
-		/* Picks the next active request (cookies/localStorage before cache within the epoch). */
+		/* Picks an eligible user-space request first, then closing retries or due retries ahead of other-lane work. */
+		now = 0;
+		earliest_ns = 0;
 		from_user = 0;
-		request = queue_pop_active(queue, &from_user);
+		request = queue_pop_user(queue);
+		if (request != NULL) {
+			from_user = 1;
+		} else if (queue->closing != 0 && queue->user_head == NULL && queue->retry_head != NULL) {
+			/* Once the user lane is empty during close, tries each pending retry once ahead of remaining cache work. */
+			final_retries = queue->retry_head;
+			queue->retry_head = NULL;
+			queue->retry_tail = NULL;
+
+			wb_mutex_unlock(&queue->lock);
+
+			queue_run_final_retries(queue, final_retries);
+
+			wb_mutex_lock(&queue->lock);
+			continue;
+		} else {
+			/* During normal operation, due retries run ahead of waiting HTTP cache and other-lane requests. */
+			if (queue->closing == 0 && queue->retry_head != NULL) {
+				now = wb_os_monotonic_ns();
+				retry_item = queue_pop_due_retry(queue, now, &earliest_ns);
+				if (retry_item != NULL) {
+					wb_mutex_unlock(&queue->lock);
+
+					queue_execute(queue, retry_item);
+
+					wb_mutex_lock(&queue->lock);
+
+					queue_finish_mutation(queue, retry_item, 1);
+					continue;
+				}
+			}
+
+			/* Otherwise takes the head of the other lane (cache, other spaces, or a flush barrier). */
+			if (queue->other_head != NULL) {
+				request = queue->other_head;
+				queue_unlink(&queue->other_head, &queue->other_tail, request);
+			}
+		}
+
 		if (request != NULL) {
 			/* Tracks active user-space read/list waiters. */
 			if (from_user != 0 && (request->kind == REQUEST_READ || request->kind == REQUEST_LIST))
@@ -1689,36 +1722,15 @@ queue_thread_main(
 			continue;
 		}
 
-		/* When closing with no active requests left, tries each retry item once and exits. */
+		/* When closing with both active lanes and the retry list empty, exits the storage thread. */
 		if (queue->closing != 0) {
-			final_retries = queue->retry_head;
-			queue->retry_head = NULL;
-			queue->retry_tail = NULL;
-
 			wb_mutex_unlock(&queue->lock);
-
-			queue_run_final_retries(queue, final_retries);
 			return;
 		}
 
 		/* Sleeps indefinitely when both active lanes and the retry list are empty. */
 		if (queue->retry_head == NULL) {
 			wb_cond_wait(&queue->work, &queue->lock);
-			continue;
-		}
-
-		/* Runs the first due retry item when idle, or sleeps until the earliest retry deadline. */
-		now = wb_os_monotonic_ns();
-		earliest_ns = 0;
-		retry_item = queue_pop_due_retry(queue, now, &earliest_ns);
-		if (retry_item != NULL) {
-			wb_mutex_unlock(&queue->lock);
-
-			queue_execute(queue, retry_item);
-
-			wb_mutex_lock(&queue->lock);
-
-			queue_finish_mutation(queue, retry_item, 1);
 			continue;
 		}
 

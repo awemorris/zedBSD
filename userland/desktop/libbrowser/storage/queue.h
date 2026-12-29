@@ -18,8 +18,10 @@
  * requests, without crossing a flush barrier, and keep separate room in
  * the queue so cache traffic cannot crowd them out.  Failed cookie and
  * localStorage writes and removes are retained on a retry list with
- * exponential backoff (and tried once more on close without waiting), and
- * reads and lists observe that pending state.  A queue without a backend
+ * exponential backoff; due retries run ahead of waiting cache and other
+ * requests, reads and lists observe that pending state, and closing tries
+ * each remaining retry item once without waiting as soon as the user lane
+ * is empty (ahead of remaining cache writes).  A queue without a backend
  * runs no thread: writes are dropped, reads find nothing.
  *
  * Locking: the queue's lock is the innermost lock of the engine.  Under it
@@ -89,8 +91,9 @@ int wb_storage_queue_open(const struct browser_storage_calls *calls, void *conte
  * bytes: length bytes, copied; NULL only when length is 0.
  * Returns 0 (queued, or dropped by a queue without a backend), EINVAL
  * (NULL arguments or an invalid key), EFBIG (length above
- * WB_STORAGE_QUEUE_LIMIT), EAGAIN (the queue's byte or item limit would
- * be exceeded), ENOMEM.  Never waits.  The backend's error, if the write
+ * WB_STORAGE_QUEUE_CACHE_LIMIT for HTTP cache or WB_STORAGE_QUEUE_LIMIT
+ * otherwise), EAGAIN (the queue's byte or item limit would be exceeded),
+ * ENOMEM.  Never waits.  The backend's error, if the write
  * later fails, and EAGAIN or ENOMEM on cookie and localStorage writes, are
  * kept for wb_storage_queue_take_error.
  * A later write of the same space and key may replace an earlier write
