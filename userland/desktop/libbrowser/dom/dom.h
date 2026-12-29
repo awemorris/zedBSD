@@ -103,6 +103,9 @@ struct img_bitmap;
 #define DOM_NODE_HAS_DETAILS 0x200000U
 #define DOM_NODE_SUBTREE_MASK (DOM_NODE_HAS_OPTION | DOM_NODE_IMAGE_PENDING | DOM_NODE_HAS_STYLE | DOM_NODE_HAS_DETAILS)
 
+/* The DOMTokenLists an element may have: of its class, of its part, of its rel, sandbox or for attribute, and of its blocking attribute. */
+#define DOM_TOKEN_LISTS	4U
+
 /* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
 #define DOM_USER_HOVER		0x1U
 #define DOM_USER_ACTIVE		0x2U
@@ -353,6 +356,10 @@ enum dom_control_kind {
  */
 struct dom_node {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	/* The script wrapper tied by vm_native_tie; matches struct vm_native.object. */
+	vm_value native_object;
+#endif
 	uint16_t type;
 	uint32_t flags;	/* DOM_NODE_* */
 	/* What changed under the node since the style and layout last read it (DOM_CHANGED_*, change.c). */
@@ -496,6 +503,13 @@ struct dom_control {
 	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
+	/*
+	 * What the user or a script chose in a file input: the page's FileList (NULL: none was made yet), how many files it
+	 * holds, and the first one's name.
+	 */
+	struct vm_object *files;
+	size_t file_count;
+	struct wb_units file_name;
 	/* The fields a date or time input shows and the user fills (datetime.c), made when first asked for; NULL until then. */
 	struct dom_datetime *datetime;
 };
@@ -739,8 +753,8 @@ struct dom_element {
 	size_t slot_node_count;
 	/* The elements a script set for ARIA attributes (NULL: none). */
 	struct dom_aria_reference *aria_references;
-	/* The DOMTokenList of the part attribute a script asked for (NULL until then). */
-	struct vm_object *part_list;
+	/* The DOMTokenLists a script asked for (NULL until then): of class, part, the element's rel, sandbox or for, and blocking. */
+	struct vm_object *token_lists[DOM_TOKEN_LISTS];
 	/*
 	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
 	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
@@ -801,6 +815,17 @@ struct dom_element {
 	 */
 	int paint_seen_text;
 	const void *paint_seen_picture;
+#if VM_HEAP_NEW
+	/* The <source> a media record's choice last passed, kept while this element lives, and the hook telling the record when it dies. */
+	struct dom_node *media_source;
+	void *media_record;
+	void (*media_lost)(void *record);
+	/* The layout observers watching this element, kept alive by it and told when it dies. */
+	struct vm_cell **layout_observers;
+	size_t layout_observer_count;
+	size_t layout_observer_capacity;
+	void (*layout_observer_detach)(struct vm_cell *observer, struct dom_element *element);
+#endif
 };
 
 /*
@@ -1225,6 +1250,8 @@ struct dom_document {
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
+	/* Nonzero while a node moves inside its tree (moveBefore): it goes out and comes in at once, and what it holds stays as it is. */
+	int moving;
 	/* While a change of a text's data is recorded: the text, and whether its data was empty before (which :empty asks). */
 	struct dom_node *text_changing;
 	int text_was_empty;
@@ -1326,6 +1353,7 @@ void dom_removal_release(struct dom_document *document);
 /* The lookups the tree's shape allows to remember (lookup.c). */
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
+struct vm_string *dom_embedder_source(const struct dom_element *element);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **first, unsigned *count);
 /* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
@@ -1554,6 +1582,7 @@ void dom_slots_attribute_changed(struct dom_element *element, int ns, const stru
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
+void dom_move_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
 void dom_node_propagate_flags(struct dom_node *node, uint32_t bits);
 void dom_remove(struct dom_node *child);
 uint64_t dom_detach_serial(void);
@@ -1569,6 +1598,12 @@ int dom_element_add_attribute_uri(struct dom_element *element, struct vm_string 
 struct dom_attribute *dom_element_find_attribute_uri(const struct dom_element *element, const struct vm_string *uri, const struct vm_string *name);
 int dom_element_is(const struct dom_node *node, int ns, int tag);
 int dom_is_node(const struct vm_cell *cell);
+#if VM_HEAP_NEW
+extern const struct vm_native_class dom_node_class;
+int dom_element_watch_layout(struct dom_element *element, struct vm_cell *observer,
+    void (*detach)(struct vm_cell *observer, struct dom_element *element));
+void dom_element_unwatch_layout(struct dom_element *element, const struct vm_cell *observer);
+#endif
 int dom_element_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value);
 int dom_element_set_style_attribute(struct dom_element *element, struct vm_string *source, struct vm_string *value);
 int dom_element_remove_attribute(struct dom_element *element, struct vm_string *name);
@@ -1792,6 +1827,7 @@ struct dom_datetime_words {
 	const char *today;
 	const char *clear;
 	const char *now;
+	const char *other;
 };
 
 void dom_datetime_words(unsigned long language, struct dom_datetime_words *words);
@@ -1831,6 +1867,15 @@ int dom_input_set_value(struct dom_element *element, const uint16_t *units, size
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
+
+/*
+ * The files of a file input (control.c).  dom_input_set_files keeps a list of count files, whose first is named by the
+ * units (count 0: none), and has the styles and the layout that show them made again when what they show changed; an
+ * element that is no file input is left alone.  dom_input_file_value writes the value a script reads: empty, or
+ * "C:\fakepath\" and the first file's name.  Both return 0 or ENOMEM.
+ */
+int dom_input_set_files(struct dom_element *element, struct vm_object *files, size_t count, const uint16_t *name, size_t length);
+int dom_input_file_value(const struct dom_element *element, struct wb_units *out);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);
@@ -1843,6 +1888,8 @@ int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 int dom_option_value(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_input_datalist(const struct dom_element *input);
+int dom_range_ticks(const struct dom_element *input, double *ratios, size_t max, size_t *count);
+int dom_input_suggests(const struct dom_element *input);
 struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);

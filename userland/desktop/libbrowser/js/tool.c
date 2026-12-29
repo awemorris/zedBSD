@@ -272,9 +272,11 @@ tool_run(
 {
 	struct wb_units units;
 	struct js_syntax_error error;
+	struct vm_cover cover;
 	struct vm_heap *heap;
 	struct vm_realm *realm;
 	vm_value completion;
+	size_t mark;
 	int exit_status;
 	int status;
 
@@ -324,14 +326,20 @@ tool_run(
 	}
 
 	/* The run, or the dump of the code. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &completion);
 	if (dump_code != 0)
 		status = tool_dump_code(realm, &units, how, dump_code == 2, &error);
 	else
 		status = tool_run_script(realm, path, &units, how, &completion, &error);
 
 	/* The microtasks the script queued (its promises' reactions and awaits, ws074-p086). */
-	if (dump_code == 0 && status == 0)
-		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
+	if (dump_code == 0 && status == 0) {
+		cover = vm_cover_task_begin(heap);
+		status = vm_run_jobs_covered(cover, realm, tool_report_job, NULL, NULL);
+		vm_cover_task_end(heap, cover);
+	}
+	vm_pin_leave(heap, mark);
 
 	/* The C code that pinned slots has returned. */
 	vm_pin_round_end(heap);
@@ -360,6 +368,7 @@ tool_run_script(
 	vm_value *completion,
 	struct js_syntax_error *error)
 {
+	struct vm_cover cover;
 	struct vm_script_source *source;
 	struct vm_string *url;
 	struct vm_cell *root;
@@ -378,7 +387,9 @@ tool_run_script(
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
 		return status;
-	status = js_run_script_source(realm, units->data, units->length, how, vm_value_cell(source), completion, error);
+	cover = vm_cover_task_begin(realm->heap);
+	status = js_run_script_source_covered(cover, realm, units->data, units->length, how, vm_value_cell(source), completion, error);
+	vm_cover_task_end(realm->heap, cover);
 	vm_heap_remove_root(realm->heap, &root);
 	if (status != 0)
 		return status;
@@ -609,12 +620,15 @@ tool_hook_gc(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A full collection. */
-	vm_heap_collect(realm->heap);
+	/* A full collection, freeing dead fixed cells when the callers above are covered. */
+	cover = vm_cover_native(realm, tool_hook_gc);
+	vm_heap_collect_covered(realm->heap, cover);
 	*result = VM_VALUE_UNDEFINED;
 	return 0;
 }

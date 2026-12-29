@@ -2812,6 +2812,87 @@ font_base_coord(
 }
 
 /*
+ * Reports the height of a font's capitals in pixels, unrounded: the OS/2
+ * table's sCapHeight scaled to the font's size.  Returns ENOENT when the face
+ * lacks the tables or the OS/2 table is too old to carry the value.
+ */
+int
+text_font_cap_height(
+	struct text_system *system,
+	const struct text_font *font,
+	float *cap_height)
+{
+	const unsigned char *head;
+	const unsigned char *os2;
+	struct text_face *face;
+	unsigned units_per_em;
+	unsigned version;
+	int cap_height_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	os2 = font_table(&face->bytes->data, "OS/2", 90U);
+	if (head == NULL || os2 == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head, version and sCapHeight from OS/2 (big-endian); version 2 is the first with sCapHeight. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	version = ((unsigned)os2[0] << 8) | (unsigned)os2[1];
+	cap_height_units = (int)(int16_t)(((unsigned)os2[88] << 8) | (unsigned)os2[89]);
+	if (version < 2U || units_per_em == 0 || cap_height_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*cap_height = (float)cap_height_units * text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* Succeeded: the cap height is reported. */
+	return 0;
+}
+
+/*
+ * Reports how tall a letter of a font's own face stands above the baseline,
+ * in pixels at the font's size.  The letter is measured at the largest size
+ * the rasterizer draws, for a glyph's box is in whole pixels.  Returns ENOENT
+ * when the face does not have the letter or it has no ink.
+ */
+int
+text_letter_height(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t letter,
+	float *height)
+{
+	struct text_font probe;
+	struct text_glyph glyph;
+	int error;
+
+	/* The font at the measuring size, without bold or stroke, which would widen the box. */
+	probe = *font;
+	probe.size = (float)FONT_PIXELS_MAX;
+	probe.pixels = FONT_PIXELS_MAX;
+	probe.bold = 0;
+	probe.stroke = 0U;
+
+	/* The letter's box. */
+	error = text_glyph(system, &probe, letter, 0, &glyph);
+	if (error != 0)
+		return error;
+
+	/* A letter of another face, or one with no ink above the baseline, tells nothing of this face. */
+	if (glyph.index == 0U || glyph.face != font->face || glyph.top <= 0)
+		return ENOENT;
+
+	/* Scaled back to the font's size. */
+	*height = (float)glyph.top * font->size / (float)FONT_PIXELS_MAX;
+
+	/* Succeeded: the letter's height is reported. */
+	return 0;
+}
+
+/*
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *

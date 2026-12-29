@@ -302,8 +302,14 @@ next_step(struct test_page *page, int stress)
 static void
 collect(const struct test_page *page)
 {
-	vm_heap_collect(page_of(page->view)->heap);
-	vm_heap_collect(page_of(page->view)->heap);
+	struct vm_heap *heap;
+	struct vm_cover cover;
+
+	heap = page_of(page->view)->heap;
+	cover = vm_cover_task_begin(heap);
+	vm_heap_collect_covered(heap, cover);
+	vm_heap_collect_covered(heap, cover);
+	vm_cover_task_end(heap, cover);
 }
 
 /* The page's title, which a step set. */

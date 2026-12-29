@@ -30,6 +30,7 @@
  * the starting point so the next Tab begins from that end.
  */
 
+#include "bind/internal.h"
 #include "page/page.h"
 
 #include <errno.h>
@@ -277,9 +278,14 @@ input_mouse_event_at(
 	int *canceled)
 {
 	struct bind_click_state state;
+	struct bind_window *window;
 	struct dom_element *control;
 	struct bind_pointer from;
 	struct bind_mouse mouse;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	vm_value double_realm;
+	size_t mark;
 	int ignored;
 	int error;
 	int ended;
@@ -322,8 +328,21 @@ input_mouse_event_at(
 			page->focus_generation++;
 	}
 	page_pointer_click(page, pointer->contact, &from);
-	if (error == 0)
-		error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+	if (error == 0) {
+		window = page_input_window(page, target);
+
+		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
+		mark = vm_pin_enter(page->heap);
+		vm_pin_local(page->heap, &kept_realm);
+		if (window != NULL && window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+
+		/* The event is a task of the page: the cells its scripts leave go while they run. */
+		cover = vm_cover_task_begin(page->heap);
+		error = bind_fire_pointer_event_covered(cover, window, target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+		vm_cover_task_end(page->heap, cover);
+		vm_pin_leave(page->heap, mark);
+	}
 	if (state.element != NULL) {
 		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
 		if (error == 0)
@@ -336,8 +355,21 @@ input_mouse_event_at(
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
 
 	/* The second click in a row is a double click (the third is not). */
-	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
-		error = bind_fire_mouse_event(page_input_window(page, target), target, "dblclick", &mouse, &ignored);
+	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0) {
+		window = page_input_window(page, target);
+
+		/* The realm the event runs in lives through its listeners, as no other C code holds it. */
+		mark = vm_pin_enter(page->heap);
+		vm_pin_local(page->heap, &double_realm);
+		if (window != NULL && window->realm->managed)
+			vm_keep(&double_realm, window->realm);
+
+		/* The event is a task of the page: the cells its scripts leave go while they run. */
+		cover = vm_cover_task_begin(page->heap);
+		error = bind_fire_mouse_event_covered(cover, window, target, "dblclick", &mouse, &ignored);
+		vm_cover_task_end(page->heap, cover);
+		vm_pin_leave(page->heap, mark);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
@@ -355,7 +387,11 @@ input_fire_wheel(
 	int cancelable,
 	int *canceled)
 {
+	struct bind_window *window;
 	struct bind_mouse mouse;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int error;
 
 	/* The event, with the pointer's place, the modifiers and the distances. */
@@ -369,7 +405,19 @@ input_fire_wheel(
 	mouse.delta_x = pointer->delta_x;
 	mouse.delta_y = pointer->delta_y;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
-	error = bind_fire_wheel_event(page_input_window(page, target), target, &mouse, cancelable, canceled);
+	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
+	if (window != NULL && window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_wheel_event_covered(cover, window, target, &mouse, cancelable, canceled);
+	vm_cover_task_end(page->heap, cover);
+	vm_pin_leave(page->heap, mark);
 	if (error != 0)
 		return error;
 
@@ -473,7 +521,11 @@ page_key_event(
 	struct dom_node *target;
 	struct dom_element *focused;
 	struct dom_element *editing;
+	struct bind_window *window;
 	struct bind_key told;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int chord;
 	int differs;
 	int error;
@@ -519,7 +571,19 @@ page_key_event(
 	}
 
 	/* The event, in the window of the target's document. */
-	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
+	window = page_input_window(page, target);
+
+	/* The realm the event runs in lives through its listeners, as no other C code holds it. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
+	if (window != NULL && window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+
+	/* The event is a task of the page: the cells its scripts leave go while they run. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_key_event_covered(cover, window, target, type, &told, canceled);
+	vm_cover_task_end(page->heap, cover);
+	vm_pin_leave(page->heap, mark);
 	if (error != 0)
 		return error;
 
@@ -610,7 +674,7 @@ input_focus_node(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	shown = NULL;
-	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (node != NULL && node->type == DOM_ELEMENT && page_frame_holds((const struct dom_element *)node))
 		shown = page_frame_document(page, (const struct dom_element *)node);
 	if (shown != NULL) {
 		document = shown;
@@ -1377,10 +1441,10 @@ input_scope_order(
 		/* An element that is not an iframe is a stop, and so is an iframe of another agent's document; an iframe's document of the page's agent stands for its own order, or for itself when that is empty. */
 		if ((own[index].kind & INPUT_STOP_FOCUS) != 0) {
 			child = NULL;
-			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+			if (page_frame_holds(element))
 				child = page_frame_document(page, element);
 			if (child == NULL) {
-				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) || input_shows_remote(element)) {
+				if (!page_frame_holds(element) || input_shows_remote(element)) {
 					stops[*count] = own[index];
 					(*count)++;
 				}
@@ -2193,7 +2257,7 @@ page_focus_host(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	document = NULL;
-	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (page_frame_holds(element))
 		document = page_frame_document(page, element);
 	if (document != NULL) {
 		if (input_focused(page) == NULL && input_focus_document(page) == document)
@@ -5026,8 +5090,8 @@ input_focusable_kind(
 		return present;
 	}
 
-	/* An iframe (page_focus_move goes into its document), and the summary that opens its details. */
-	if (element->tag == DOM_TAG_IFRAME)
+	/* An iframe or a PDF's viewer (page_focus_move goes into its document), and the summary that opens its details. */
+	if (page_frame_holds(element))
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)
 		return input_details_summary(element);

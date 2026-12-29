@@ -30,6 +30,7 @@ cg/cg_main.c
 cg/cg_mir.c
 cg/cg_pair.c
 cg/cg_ra.c
+cg/cg_address.c
 cg/cg_width.c
 cpp.1
 cpp/pp.h
@@ -483,6 +484,7 @@ tests/unit/test_ccd_c11.c
 tests/unit/test_ccd_c17.c
 tests/unit/test_ccd_c23.c
 tests/unit/test_ccd_c99.c
+tests/unit/test_cg_address.c
 tests/unit/test_cg_emit.c
 tests/unit/test_cg_frame.c
 tests/unit/test_cg_live.c

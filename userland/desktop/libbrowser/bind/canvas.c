@@ -109,6 +109,9 @@
  */
 struct canvas_context {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	/* The canvas element it draws for, or NULL for an OffscreenCanvas's. */
 	struct dom_element *element;
 	/* The OffscreenCanvas it draws for, or NULL for an element's. */
@@ -118,6 +121,13 @@ struct canvas_context {
 	/* The bytes of the surface's pictures the heap was told of (bind_external_tell). */
 	size_t told;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct canvas_context, cell) == offsetof(struct vm_native, cell),
+	       "canvas_context cell matches vm_native");
+_Static_assert(offsetof(struct canvas_context, native_object) == offsetof(struct vm_native, object),
+	       "canvas_context native_object matches vm_native");
+#endif
 
 /* What a picture is taken from: an <img>, <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap; one of the three is set. */
 struct canvas_picture_source {
@@ -133,10 +143,20 @@ struct canvas_picture_source {
  */
 struct canvas_path_cell {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct vec_path path;
 	/* The bytes of the path's arrays the heap was told of (bind_external_tell). */
 	size_t told;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct canvas_path_cell, cell) == offsetof(struct vm_native, cell),
+	       "canvas_path_cell cell matches vm_native");
+_Static_assert(offsetof(struct canvas_path_cell, native_object) == offsetof(struct vm_native, object),
+	       "canvas_path_cell native_object matches vm_native");
+#endif
 
 /* The native a table of this file's lists: its name, the arguments it takes and its function. */
 struct canvas_native {
@@ -208,11 +228,21 @@ enum canvas_line_member {
  */
 struct canvas_source_cell {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	struct canvas_source source;
 	struct vm_object *object;
 	/* The bytes of a pattern's picture the heap was told of (bind_external_tell). */
 	size_t told;
 };
+
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct canvas_source_cell, cell) == offsetof(struct vm_native, cell),
+	       "canvas_source_cell cell matches vm_native");
+_Static_assert(offsetof(struct canvas_source_cell, native_object) == offsetof(struct vm_native, object),
+	       "canvas_source_cell native_object matches vm_native");
+#endif
 
 /* How many numbers the canvasOp native reads after the operation. */
 #define CANVAS_OP_NUMBERS 12U
@@ -224,7 +254,12 @@ enum canvas_rect_kind {
 	CANVAS_RECT_STROKE
 };
 
+#if VM_HEAP_NEW
+static void canvas_path_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t canvas_path_external(const struct vm_native *native);
+#else
 static void canvas_path_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static void canvas_path_tell(struct vm_heap *heap, struct canvas_path_cell *cell);
 static struct canvas_path_cell *canvas_path_cell_of(vm_value value);
 static int canvas_path_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -235,10 +270,17 @@ static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, co
 static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void canvas_context_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void canvas_trace_paint(struct vm_visitor *visitor, const struct canvas_paint *paint);
+#if VM_HEAP_NEW
+static void canvas_context_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t canvas_context_external(const struct vm_native *native);
+static void canvas_source_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t canvas_source_external(const struct vm_native *native);
+#else
+static void canvas_context_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void canvas_source_finalize(struct vm_heap *heap, struct vm_cell *cell);
-static void canvas_trace_paint(struct vm_heap *heap, const struct canvas_paint *paint);
+#endif
 static int canvas_source_make(struct vm_realm *realm, enum canvas_source_kind kind, struct canvas_source_cell **made);
 static struct canvas_source_cell *canvas_source_cell_of(vm_value value);
 static int canvas_create_gradient(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_source_kind kind, const char *name, vm_value *result);
@@ -313,6 +355,44 @@ static void canvas_sync_size(struct canvas_context *context, int force, int *not
 static void canvas_notify(struct vm_realm *realm, struct canvas_context *context, int note);
 static int canvas_integer_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, int64_t *value);
 
+#if VM_HEAP_NEW
+/*
+ * The shared native body class of a context: its cell traces the canvas it
+ * belongs to and its paints, reports its external bytes, and lets go of its
+ * pixels at its end.  It never moves: the layout, the display lists and the
+ * list of the spares hold the addresses of its picture and its surface.
+ */
+static const struct vm_native_class canvas_context_class = {
+	{ "canvas-context", canvas_context_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	canvas_context_finalize_native,
+	canvas_context_external,
+	0U
+};
+
+/*
+ * The shared native body class of a gradient or a pattern: its cell traces its
+ * object, reports its external bytes, and lets go of its stops or picture at
+ * its end.  It never moves: the paints of the contexts hold the address of its
+ * source, and the source that of the cell.
+ */
+static const struct vm_native_class canvas_source_class = {
+	{ "canvas-source", canvas_source_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	canvas_source_finalize_native,
+	canvas_source_external,
+	0U
+};
+
+/* The shared native body class of a Path2D: it refers to no other cell, reports its external bytes, and lets go of its path at its end. */
+static const struct vm_native_class canvas_path_class = {
+	{ "canvas-path", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	canvas_path_finalize_native,
+	canvas_path_external,
+	0U
+};
+#else
 /*
  * The state of a context: its cell traces the element it belongs to, and lets go of its pixels at its end.  It never
  * moves: the layout, the display lists and the list of the spares hold the addresses of its picture and its surface.
@@ -326,7 +406,8 @@ static const struct vm_cell_type canvas_context_type = { "canvas-context", canva
 static const struct vm_cell_type canvas_source_type = { "canvas-source", canvas_source_trace, canvas_source_finalize, VM_CELL_PRETENURE };
 
 /* A Path2D: its cell refers to no other cell, and lets go of its path at its end. */
-static const struct vm_cell_type canvas_path_type = { "canvas-path", NULL, canvas_path_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type canvas_path_type = { "canvas-path", NULL, canvas_path_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
+#endif
 
 /* The matrix a Path2D is built with: its points stay in the user's space until it is used.  Constant. */
 static const struct vec_matrix canvas_path_identity = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
@@ -767,6 +848,33 @@ bind_canvas_picture(
 	return 0;
 }
 
+#if VM_HEAP_NEW
+/* Lets go of a Path2D native body's path. */
+static void
+canvas_path_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct canvas_path_cell *owner;
+
+	/* The arrays of the path's commands and points go, and the heap no longer counts them. */
+	owner = (struct canvas_path_cell *)(void *)native;
+	bind_external_tell(heap, &owner->told, 0);
+	vec_path_release(&owner->path);
+}
+
+/* Reports the external path bytes currently accounted for by a Path2D body. */
+static size_t
+canvas_path_external(
+	const struct vm_native *native)
+{
+	const struct canvas_path_cell *owner;
+
+	/* Reads the byte count told to the heap without modifying heap state. */
+	owner = (const struct canvas_path_cell *)(const void *)native;
+	return owner->told;
+}
+#else
 /* Lets go of a Path2D's path. */
 static void
 canvas_path_finalize(
@@ -780,6 +888,7 @@ canvas_path_finalize(
 	bind_external_tell(heap, &owner->told, 0);
 	vec_path_release(&owner->path);
 }
+#endif
 
 /* Tells the heap the bytes a Path2D's arrays take now, after anything that may have changed them; it does not collect. */
 static void
@@ -818,8 +927,13 @@ canvas_path_cell_of(
 
 	/* Refuses a cell that is not a path's. */
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &canvas_path_class.cell)
+		return NULL;
+#else
 	if (cell->type != &canvas_path_type)
 		return NULL;
+#endif
 
 	/* Succeeded: the path's cell. */
 	return (struct canvas_path_cell *)cell;
@@ -894,7 +1008,11 @@ canvas_path_construct(
 	}
 
 	/* Makes the cell and its empty path. */
+#if VM_HEAP_NEW
+	cell = (struct canvas_path_cell *)(void *)vm_native_new(realm->heap, &canvas_path_class, sizeof(*cell));
+#else
 	cell = vm_heap_alloc(realm->heap, &canvas_path_type, sizeof(*cell));
+#endif
 	if (cell == NULL) {
 		status = ENOMEM;
 		goto done;
@@ -1244,22 +1362,23 @@ canvas_context_trace(
 		vm_visit_fixed(visitor, &context->offscreen->cell);
 
 	/* The gradients and patterns the paints of the state in use, and of the states put away, refer to. */
-	canvas_trace_paint(visitor->heap, &context->surface.state.fill);
-	canvas_trace_paint(visitor->heap, &context->surface.state.stroke);
+	canvas_trace_paint(visitor, &context->surface.state.fill);
+	canvas_trace_paint(visitor, &context->surface.state.stroke);
 	for (index = 0; index < context->surface.depth; index++) {
-		canvas_trace_paint(visitor->heap, &context->surface.stack[index].fill);
-		canvas_trace_paint(visitor->heap, &context->surface.stack[index].stroke);
+		canvas_trace_paint(visitor, &context->surface.stack[index].fill);
+		canvas_trace_paint(visitor, &context->surface.stack[index].stroke);
 	}
 }
 
 /* Marks the cell of the gradient or pattern a paint refers to. */
 static void
 canvas_trace_paint(
-	struct vm_heap *heap,
+	struct vm_visitor *visitor,
 	const struct canvas_paint *paint)
 {
+	/* Visits the fixed gradient or pattern cell referenced by the paint. */
 	if (paint->source != NULL && paint->source->handle != NULL)
-		vm_heap_mark(heap, (struct vm_cell *)paint->source->handle);
+		vm_visit_fixed(visitor, (struct vm_cell *)paint->source->handle);
 }
 
 /* Marks the object of a gradient or pattern. */
@@ -1272,9 +1391,62 @@ canvas_source_trace(
 
 	source = (struct canvas_source_cell *)cell;
 	if (source->object != NULL)
-		vm_heap_mark_value(visitor->heap, vm_value_cell(source->object));
+		VM_HEAP_TRACE_FIELD(visitor->heap, source->object);
 }
 
+#if VM_HEAP_NEW
+/* Lets go of a gradient native body's stops or a pattern native body's picture. */
+static void
+canvas_source_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct canvas_source_cell *source;
+
+	/* The heap no longer counts what goes. */
+	source = (struct canvas_source_cell *)(void *)native;
+	bind_external_tell(heap, &source->told, 0);
+	canvas_source_release(&source->source);
+}
+
+/* Reports the external pattern picture bytes currently accounted for by a source body. */
+static size_t
+canvas_source_external(
+	const struct vm_native *native)
+{
+	const struct canvas_source_cell *source;
+
+	/* Reads the byte count told to the heap without modifying heap state. */
+	source = (const struct canvas_source_cell *)(const void *)native;
+	return source->told;
+}
+
+/* Lets go of a context native body's pixels. */
+static void
+canvas_context_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct canvas_context *context;
+
+	/* The picture goes (a frame still holding it keeps its own), and the heap no longer counts it. */
+	context = (struct canvas_context *)(void *)native;
+	bind_external_tell(heap, &context->told, 0);
+	canvas_surface_release(&context->surface);
+}
+
+/* Reports the external surface bytes currently accounted for by a context body. */
+static size_t
+canvas_context_external(
+	const struct vm_native *native)
+{
+	const struct canvas_context *context;
+
+	/* Reads the byte count told to the heap without modifying heap state. */
+	context = (const struct canvas_context *)(const void *)native;
+	return context->told;
+}
+#else
 /* Lets go of a gradient's stops or a pattern's picture. */
 static void
 canvas_source_finalize(
@@ -1302,6 +1474,7 @@ canvas_context_finalize(
 	bind_external_tell(heap, &context->told, 0);
 	canvas_surface_release(&context->surface);
 }
+#endif
 
 /*
  * Gives a canvas's context (getContext): the 2D context, made the first
@@ -1417,7 +1590,11 @@ canvas_context_make(
 
 	/* The context's state. */
 	window = bind_window_of(realm);
+#if VM_HEAP_NEW
+	context = (struct canvas_context *)(void *)vm_native_new(realm->heap, &canvas_context_class, sizeof(*context));
+#else
 	context = vm_heap_alloc(realm->heap, &canvas_context_type, sizeof(*context));
+#endif
 	if (context == NULL)
 		return ENOMEM;
 	context->element = element;
@@ -2269,7 +2446,11 @@ canvas_context_of(
 		return status;
 	}
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &canvas_context_class.cell) {
+#else
 	if (cell->type != &canvas_context_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -3362,7 +3543,11 @@ canvas_source_make(
 
 	/* The cell, and the object of the interface it belongs to. */
 	window = bind_window_of(realm);
+#if VM_HEAP_NEW
+	cell = (struct canvas_source_cell *)(void *)vm_native_new(realm->heap, &canvas_source_class, sizeof(*cell));
+#else
 	cell = vm_heap_alloc(realm->heap, &canvas_source_type, sizeof(*cell));
+#endif
 	if (cell == NULL)
 		return ENOMEM;
 	canvas_source_init(&cell->source, kind);
@@ -3393,8 +3578,13 @@ canvas_source_cell_of(
 	if (object->kind != VM_KIND_PLATFORM || !vm_value_is_cell(object->internal))
 		return NULL;
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &canvas_source_class.cell)
+		return NULL;
+#else
 	if (cell->type != &canvas_source_type)
 		return NULL;
+#endif
 	return (struct canvas_source_cell *)cell;
 }
 

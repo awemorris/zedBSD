@@ -102,8 +102,12 @@ for word in $link; do
 	esac
 done
 
+# The test is compiled for the heap the engine was built with.
+. "$root/tests/browser-host-heap.sh"
+heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
+
 # shellcheck disable=SC2086
-"$cc" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize_flags -DINDEXED_TEST_REAL_ENGINE \
+"$cc" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize_flags $heap_flags -DINDEXED_TEST_REAL_ENGINE \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	tests/browser-indexed-value-host-test.c userland/tests/browser-threads/threads-posix.c \
 	$objects $libraries -Wl,-rpath,"$build/lib" -o "$out/real-engine" >"$out/real-engine-build.log" 2>&1 || {

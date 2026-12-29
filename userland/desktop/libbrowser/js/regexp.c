@@ -325,6 +325,7 @@ struct js_regexp_program {
 	uint32_t *string_points;
 	uint32_t *string_back;
 	size_t string_back_count;
+	size_t bytes;
 	size_t candidate_max;
 	int first_known;
 	int first_wide;
@@ -760,6 +761,16 @@ js_regexp_compile(
 	made->string_points = parser.string_points.items;
 	made->string_back = parser.string_back.items;
 	made->string_back_count = parser.string_back.count;
+	made->bytes = sizeof(*made) +
+	    compiler.code.capacity * compiler.code.item_size +
+	    parser.classes.capacity * parser.classes.item_size +
+	    parser.ranges.capacity * parser.ranges.item_size +
+	    parser.names.capacity * parser.names.item_size +
+	    parser.name_units.capacity * sizeof(*made->name_units) +
+	    parser.string_sets.capacity * parser.string_sets.item_size +
+	    parser.strings.capacity * parser.strings.item_size +
+	    parser.string_points.capacity * parser.string_points.item_size +
+	    parser.string_back.capacity * parser.string_back.item_size;
 	wb_vector_release(&parser.cache_ranges);
 	wb_vector_release(&parser.cache_strings);
 	wb_vector_release(&parser.nodes);
@@ -822,6 +833,17 @@ js_regexp_free(
 	free(program->string_points);
 	free(program->string_back);
 	free(program);
+}
+
+/* Reports the bytes allocated outside the GC heap for a compiled program. */
+size_t
+js_regexp_bytes(
+	const struct js_regexp_program *program)
+{
+	/* None for a missing program. */
+	if (program == NULL)
+		return 0U;
+	return program->bytes;
 }
 
 /* Reports a program's flags. */

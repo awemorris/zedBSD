@@ -83,10 +83,10 @@ static int encoding_decoder_ignore_bom(struct vm_realm *realm, vm_value this_val
 static int encoding_decode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The state of a TextDecoder, which refers to nothing. */
-static const struct vm_cell_type encoding_decoder_type = { "text-decoder", NULL, NULL, VM_CELL_FIXED };
+static const struct vm_cell_type encoding_decoder_type = { "text-decoder", NULL, NULL, VM_CELL_FIXED | VM_CELL_LEAF };
 
 /* The mark of a TextEncoder's object, which has no state. */
-static const struct vm_cell_type encoding_encoder_type = { "text-encoder", NULL, NULL, VM_CELL_FIXED };
+static const struct vm_cell_type encoding_encoder_type = { "text-encoder", NULL, NULL, VM_CELL_FIXED | VM_CELL_LEAF };
 
 /*
  * The attributes of TextEncoder.  The table is constant for the life of
@@ -152,27 +152,31 @@ encoding_encoder_construct(
 {
 	struct bind_window *window;
 	struct vm_cell *mark;
-	struct vm_object *object;
+	struct vm_object *made;
+	vm_value object;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The mark that says what the object is. */
+	/* The object with TextEncoder's prototype, pinned across the mark allocation. */
 	window = bind_window_of(realm);
+	vm_pin_local(realm->heap, &object);
+	made = vm_object_create(realm->heap, window->prototypes[BIND_TEXT_ENCODER]);
+	if (made == NULL)
+		return ENOMEM;
+	object = vm_value_cell(made);
+
+	/* The mark that says what the object is. */
 	mark = vm_heap_alloc(realm->heap, &encoding_encoder_type, sizeof(*mark));
 	if (mark == NULL)
 		return ENOMEM;
-
-	/* The object with TextEncoder's prototype. */
-	object = vm_object_create(realm->heap, window->prototypes[BIND_TEXT_ENCODER]);
-	if (object == NULL)
-		return ENOMEM;
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(mark);
+	made = vm_object_of(object);
+	made->kind = VM_KIND_PLATFORM;
+	vm_write(realm->heap, made, &made->internal, vm_value_cell(mark));
 
 	/* Succeeded: the encoder. */
-	*result = vm_value_cell(object);
+	*result = object;
 	return 0;
 }
 

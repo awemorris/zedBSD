@@ -503,7 +503,8 @@ enum ir_pass {
 	IR_PASS_FOLD_LOAD = 1 << 11,		/* "fold-load": a load folded into the instruction that uses it */
 	IR_PASS_LOOP_TEST = 1 << 12,		/* "loop-test": the test of a loop copied to where the loop goes round (ir_rotate.c) */
 	IR_PASS_SCHEDULE = 1 << 13,		/* "schedule": the order of the instructions inside a block, for the CPU of ir_module.tune */
-	IR_PASS_PLACE_ORDER = 1 << 14		/* "place-order": the order of the blocks of a function, placing loop tests at the bottom */
+	IR_PASS_PLACE_ORDER = 1 << 14,		/* "place-order": the order of the blocks of a function, placing loop tests at the bottom */
+	IR_PASS_TEST_BRANCH = 1 << 15		/* "test-branch": compare-and-branch and bit-test-and-branch */
 };
 
 /*

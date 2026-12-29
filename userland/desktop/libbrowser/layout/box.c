@@ -64,6 +64,7 @@ struct box_static_walk {
 	size_t line;
 };
 
+static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
 static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
@@ -87,7 +88,7 @@ static int box_build_contents(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
-static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url, float density);
 static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
 static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
@@ -132,7 +133,11 @@ static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struc
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
-static void box_marker(struct layout_box *box, int number);
+static void box_marker(struct layout_tree *tree, struct layout_box *box, int number);
+static int box_marker_picture(struct layout_tree *tree, const struct layout_box *item, const struct img_bitmap **image, const struct css_gradient **gradient, layout_unit *width, layout_unit *height);
+static int box_inline_marker_picture(struct layout_tree *tree, struct layout_box *box);
+static size_t box_marker_text(const struct layout_box *item, int number, uint16_t *marker);
+static int box_inline_marker(struct layout_tree *tree, struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
@@ -2190,33 +2195,30 @@ layout_round_holds(
 }
 
 /*
- * Measures the width in pixels of the digit 0 of the font a ch is measured
- * with, picked as layout_font_of picks the font text is drawn with (the
- * first family's face, the faces it falls back on, and the face a character
- * is found in).  Negative when the text cannot tell.
+ * Picks the font a key of the ch, ex, cap and ic units names, as
+ * layout_font_of picks the font text is drawn with (the first family's face,
+ * the faces it falls back on, and the face a character is found in).
  */
-float
-layout_zero_width(
+static void
+layout_measure_font(
 	struct text_system *text,
 	uint32_t scope,
-	const struct css_zero_font *font)
+	const struct css_zero_font *font,
+	struct text_font *picked)
 {
 	const void *families[CSS_FAMILIES_MAX];
-	struct text_font picked;
-	struct text_glyph glyph;
 	int monospace;
 	int index;
-	int error;
 
 	/* The monospace family uses the monospace face. */
 	monospace = 0;
 	if (font->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
-	text_select_font(text, monospace, font->size, font->weight, &picked);
+	text_select_font(text, monospace, font->size, font->weight, picked);
 
 	/* A language that chooses the forms of the kanji chooses them here too. */
 	if (font->language != CSS_LANGUAGE_DEFAULT)
-		picked.japanese = font->language == CSS_LANGUAGE_JAPANESE;
+		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
@@ -2225,8 +2227,26 @@ layout_zero_width(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, &picked, NULL);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, picked, NULL);
 	}
+}
+
+/*
+ * Measures the width in pixels of the digit 0 of the font a ch is measured
+ * with.  Negative when the text cannot tell.
+ */
+float
+layout_zero_width(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	struct text_font picked;
+	struct text_glyph glyph;
+	int error;
+
+	/* The font text of the key would be drawn with. */
+	layout_measure_font(text, scope, font, &picked);
 
 	/* The advance of the 0, in the units layout places it with. */
 	error = text_glyph(text, &picked, 0x30U, 0, &glyph);
@@ -2235,6 +2255,64 @@ layout_zero_width(
 
 	/* Succeeded: the width in pixels. */
 	return (float)glyph.advance_units / 64.0f;
+}
+
+/*
+ * Measures what a font-relative length is measured by besides ch (font's
+ * measure): the height of the letter x, the height of the capitals or the
+ * advance of an ideograph (U+6C34), in pixels.  Negative when the font does
+ * not tell it.
+ */
+float
+layout_font_measure(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	struct text_font picked;
+	struct text_metrics metrics;
+	struct text_glyph glyph;
+	float height;
+	int error;
+
+	/* The font text of the key would be drawn with. */
+	layout_measure_font(text, scope, font, &picked);
+
+	/* Each measure is taken as CSS Values 4 gives it. */
+	switch (font->measure) {
+	case CSS_FONT_MEASURE_X:
+		/* The face's x-height, else the height of its letter x. */
+		error = text_font_x_height(text, &picked, &height);
+		if (error == 0)
+			return height;
+		error = text_letter_height(text, &picked, 0x78U, &height);
+		if (error == 0)
+			return height;
+		break;
+	case CSS_FONT_MEASURE_CAP:
+		/* The face's cap height, else the height of its letter H, else its ascent. */
+		error = text_font_cap_height(text, &picked, &height);
+		if (error == 0)
+			return height;
+		error = text_letter_height(text, &picked, 0x48U, &height);
+		if (error == 0)
+			return height;
+		error = text_font_metrics(text, &picked, &metrics);
+		if (error == 0)
+			return (float)metrics.ascent;
+		break;
+	case CSS_FONT_MEASURE_IDEOGRAPH:
+		/* The advance of the ideograph, from the face that has it. */
+		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
+		if (error == 0 && glyph.index != 0U)
+			return (float)glyph.advance_units / 64.0f;
+		break;
+	default:
+		break;
+	}
+
+	/* The font does not tell it. */
+	return -1.0f;
 }
 
 /*
@@ -2551,6 +2629,26 @@ layout_element_loaded_object(
 }
 
 /*
+ * Tells whether an element is an <embed> with something to embed, which is a
+ * box of 300 by 150 whatever comes of it, so that a PDF and a load that
+ * failed leave the page as it was.  Only where PDFs are shown.
+ */
+int
+layout_element_sized_embed(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	if (WB_PDF_ENTRY == 0 || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
+		return 0;
+	source = dom_attribute_ascii(element, "src");
+	if (source == NULL || source->length == 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Tells whether the box of an element has no boxes of its children's: an
  * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
  * and a loaded <object> (box_build_element makes them replaced; a replaced
@@ -2718,7 +2816,7 @@ layout_kind_of(
 
 	/* An <iframe> or loaded <object>/<embed> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	kind->is_loaded_object = layout_element_loaded_object(element);
+	kind->is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 	if ((kind->is_iframe || kind->is_loaded_object) && !kind->replaced) {
 		kind->replaced = 1;
 		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -2954,7 +3052,7 @@ box_build_element(
 
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	is_loaded_object = layout_element_loaded_object(element);
+	is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
@@ -3413,6 +3511,11 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
+	/* An inline list item's marker starts its content. */
+	error = box_inline_marker(tree, box, list_value);
+	if (error != 0)
+		goto done;
+
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
@@ -3442,7 +3545,7 @@ done:
 		tree->ordered_content = 1;
 
 	/* A list item's number is its own again. */
-	if (style->display == CSS_DISPLAY_LIST_ITEM)
+	if (css_style_list_item(style))
 		tree->list_value = list_value;
 
 	/* The computed styles are not needed once the children are built. */
@@ -3555,7 +3658,7 @@ box_marker_pseudo(
 	struct css_style *kept;
 	int error;
 
-	if (element == NULL || box->style->display != CSS_DISPLAY_LIST_ITEM ||
+	if (element == NULL || !css_style_list_item(box->style) ||
 	    (box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_MARKER)) == 0)
 		return 0;
 	style = malloc(sizeof(*style));
@@ -4002,7 +4105,7 @@ box_details_summary(
 	error = box_fix_children(tree, summary);
 	if (error != 0)
 		return error;
-	box_marker(summary, 0);
+	box_marker(tree, summary, 0);
 	summary->made_summary = 1;
 
 	/* It goes first, after the ::before box. */
@@ -4486,7 +4589,7 @@ box_counters_apply(
 	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
 	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
 	 */
-	if (style->display == CSS_DISPLAY_LIST_ITEM) {
+	if (css_style_list_item(style)) {
 		counter = box_counter_scoped(tree, NULL);
 		counts = !box_counter_listed(style->counter_increment, NULL) && (element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SUMMARY));
 		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && style->counter_set == NULL &&
@@ -4508,7 +4611,7 @@ box_counters_apply(
 		box_counter_set(tree, box_counter_key(list->ops[index].name), list->ops[index].value, depth);
 
 	/* A list item's number is its count as it is now. */
-	if (element != NULL && style->display == CSS_DISPLAY_LIST_ITEM) {
+	if (element != NULL && css_style_list_item(style)) {
 		counter = box_counter_innermost(tree, NULL);
 		tree->list_value = counter != NULL ? counter->value : 0;
 	}
@@ -4909,7 +5012,7 @@ box_build_pseudo(
 
 	/* Captures the pseudo-element's own list-item count without disturbing the host element's count. */
 	list_value = 0;
-	if (style->display == CSS_DISPLAY_LIST_ITEM) {
+	if (css_style_list_item(style)) {
 		counter = box_counter_innermost(tree, NULL);
 		if (counter != NULL)
 			list_value = counter->value;
@@ -5020,7 +5123,7 @@ box_build_pseudo(
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
 			if (error == 0)
-				error = box_pseudo_image(tree, generated, style, item->text);
+				error = box_pseudo_image(tree, generated, style, item->text, item->density);
 			continue;
 		}
 
@@ -5063,6 +5166,11 @@ box_build_pseudo(
 	wb_units_release(&text);
 	free(style);
 
+	/* An inline list item's marker starts its content. */
+	error = box_inline_marker(tree, generated, list_value);
+	if (error != 0)
+		return error;
+
 	/* A block around text needs the fix-ups of any block. */
 	error = box_fix_children(tree, generated);
 	if (error != 0)
@@ -5070,7 +5178,7 @@ box_build_pseudo(
 
 	/* Gives a list-item pseudo-element its bullet or number marker. */
 	if (generated->style->display == CSS_DISPLAY_LIST_ITEM)
-		box_marker(generated, list_value);
+		box_marker(tree, generated, list_value);
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
@@ -5124,7 +5232,8 @@ box_pseudo_image(
 	struct layout_tree *tree,
 	struct layout_box *generated,
 	const struct css_style *style,
-	const struct vm_string *url)
+	const struct vm_string *url,
+	float density)
 {
 	struct css_style made;
 	struct layout_box *picture;
@@ -5139,10 +5248,10 @@ box_pseudo_image(
 	if (picture == NULL)
 		return ENOMEM;
 
-	/* It shows the image, one of its pixels to a CSS pixel. */
+	/* It shows the image at its selected resolution (1x when not from image-set). */
 	picture->replaced = 1;
-	picture->image_density = 1.0f;
-	if (tree->url_lookup != NULL)
+	picture->image_density = density > 0.0f ? density : 1.0f;
+	if (tree->url_lookup != NULL && url != NULL)
 		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
 	box_append(generated, picture);
 
@@ -5489,6 +5598,8 @@ box_build_child(
 	struct layout_box *target;
 	uint16_t saved[8];
 	uint16_t *units;
+	const struct img_bitmap *saved_picture;
+	layout_unit saved_width;
 	size_t saved_length;
 	int64_t started;
 	int error;
@@ -5501,8 +5612,10 @@ box_build_child(
 		if (box->last_child != NULL && box->last_child->node == child && box->last_child->style->display == CSS_DISPLAY_LIST_ITEM) {
 			target = box_marker_target(box->last_child);
 			saved_length = target->marker_length;
+			saved_picture = target->marker_image;
+			saved_width = target->marker_picture_width;
 			memcpy(saved, target->marker, sizeof(saved));
-			box_marker(box->last_child, tree->list_value);
+			box_marker(tree, box->last_child, tree->list_value);
 
 			/*
 			 * A box taken from the previous tree (with the list item, or alone) whose marker is another one is laid out
@@ -5510,7 +5623,8 @@ box_build_child(
 			 * reaches the children of an item the build made, and further down only when told.
 			 */
 			if (target->born != tree->serial &&
-			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0 ||
+			    saved_picture != target->marker_image || saved_width != target->marker_picture_width)) {
 				if (box->last_child->born != tree->serial || target->parent != box->last_child)
 					tree->marker_taken = 1;
 				box_marker_changed(target, box->last_child);
@@ -8035,44 +8149,140 @@ box_marker_changed(
 	}
 }
 
-/* Gives a list item its marker: a bullet, or its number (with its sign) and a period. */
+/* Gives a list item its marker: a bullet, or its number (with its sign) and a period, or its picture. */
 static void
 box_marker(
+	struct layout_tree *tree,
 	struct layout_box *item,
 	int number)
 {
 	struct layout_box *box;
+	int picture;
+
+	/* The box whose first line carries the marker. */
+	box = box_marker_target(item);
+
+	/* Its characters, by the item's list style. */
+	box->marker_length = box_marker_text(item, number, box->marker);
+
+	/* A picture that can be had stands for them; an item of no type shows it too, held in one character's place. */
+	box->marker_image = NULL;
+	box->marker_gradient = NULL;
+	box->marker_picture_width = 0;
+	box->marker_picture_height = 0;
+	picture = box_marker_picture(tree, item, &box->marker_image, &box->marker_gradient, &box->marker_picture_width, &box->marker_picture_height);
+	if (picture && box->marker_length == 0) {
+		box->marker[0] = 0x2022U;
+		box->marker_length = 1;
+	}
+}
+
+/*
+ * Finds the picture a list item's marker shows: its list-style-image, when it
+ * is a gradient or an image that has been had (the type shows while it loads
+ * and when it fails).  A picture with no size of its own is 1em square.
+ * Returns 1 and fills the picture and its size, or 0.
+ */
+static int
+box_marker_picture(
+	struct layout_tree *tree,
+	const struct layout_box *item,
+	const struct img_bitmap **image,
+	const struct css_gradient **gradient,
+	layout_unit *width,
+	layout_unit *height)
+{
+	const struct css_style *style;
+	const struct img_bitmap *bitmap;
+	struct text_font font;
+	layout_unit em;
+	float scale;
+	float density;
+	int own_width;
+	int own_height;
+
+	/* The item's list style; no picture is the usual case. */
+	style = item->style;
+	if (style->list_style_image == NULL && style->list_style_gradient == NULL)
+		return 0;
+	layout_font_of(tree, item->marker_style != NULL ? item->marker_style : style, &font);
+	em = layout_from_px(font.size);
+
+	/* A gradient is drawn at 1em square. */
+	if (style->list_style_gradient != NULL) {
+		*gradient = style->list_style_gradient;
+		*width = em;
+		*height = em;
+		return 1;
+	}
+
+	/* The image, once its pixels are there. */
+	if (tree->url_lookup == NULL)
+		return 0;
+	bitmap = tree->url_lookup(tree->image_context, tree->document, style->list_style_image);
+	if (bitmap == NULL || bitmap->waiting || bitmap->width <= 0 || bitmap->height <= 0)
+		return 0;
+	*image = bitmap;
+
+	/* A vector picture with no size of its own (only a ratio, or nothing, or one side) takes 1em, as one of no size does. */
+	if (bitmap->no_ratio || bitmap->view_ratio > 0.0f) {
+		*width = em;
+		*height = em;
+		return 1;
+	}
+
+	/* Its own size in CSS pixels: image-set()'s resolution and the zoom apply. */
+	own_width = bitmap->has_natural ? bitmap->natural_width : bitmap->width;
+	own_height = bitmap->has_natural ? bitmap->natural_height : bitmap->height;
+	if (own_width <= 0 || own_height <= 0)
+		return 0;
+	density = style->list_style_density > 0.0f ? style->list_style_density : 1.0f;
+	scale = style->zoom_eff / density;
+	*width = layout_from_px((float)own_width * scale);
+	*height = layout_from_px((float)own_height * scale);
+	return 1;
+}
+
+/*
+ * Writes the characters of a list item's marker into marker (room for a
+ * box's marker): a bullet, or its number (with its sign) and a period.
+ * Returns how many, 0 for no marker.
+ */
+static size_t
+box_marker_text(
+	const struct layout_box *item,
+	int number,
+	uint16_t *marker)
+{
 	char digits[16];
 	uint32_t magnitude;
 	size_t length;
 	size_t index;
 	size_t sign;
-
-	/* The box whose first line carries the marker. */
-	box = box_marker_target(item);
+	size_t length_given;
 
 	/* The bullets are one character. */
-	box->marker_length = 0;
+	length_given = 0;
 	switch (item->style->list_style) {
 	case CSS_LIST_DISC:
-		box->marker[0] = BOX_BULLET_DISC;
-		box->marker_length = 1;
+		marker[0] = BOX_BULLET_DISC;
+		length_given = 1;
 		break;
 	case CSS_LIST_CIRCLE:
-		box->marker[0] = BOX_BULLET_CIRCLE;
-		box->marker_length = 1;
+		marker[0] = BOX_BULLET_CIRCLE;
+		length_given = 1;
 		break;
 	case CSS_LIST_SQUARE:
-		box->marker[0] = BOX_BULLET_SQUARE;
-		box->marker_length = 1;
+		marker[0] = BOX_BULLET_SQUARE;
+		length_given = 1;
 		break;
 	case CSS_LIST_DISCLOSURE_CLOSED:
-		box->marker[0] = BOX_DISCLOSURE_CLOSED;
-		box->marker_length = 1;
+		marker[0] = BOX_DISCLOSURE_CLOSED;
+		length_given = 1;
 		break;
 	case CSS_LIST_DISCLOSURE_OPEN:
-		box->marker[0] = BOX_DISCLOSURE_OPEN;
-		box->marker_length = 1;
+		marker[0] = BOX_DISCLOSURE_OPEN;
+		length_given = 1;
 		break;
 	case CSS_LIST_DECIMAL:
 		/* The sign, the digits (as many as the marker holds) and a period. */
@@ -8089,26 +8299,147 @@ box_marker(
 		if (item->style->direction == CSS_DIRECTION_RTL &&
 		    item->physical_style == NULL &&
 		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-			box->marker[0] = '.';
+			marker[0] = '.';
 			for (index = 0; index < length; index++)
-				box->marker[1U + index] = (uint16_t)digits[length - 1U - index];
+				marker[1U + index] = (uint16_t)digits[length - 1U - index];
 			if (sign != 0)
-				box->marker[1U + length] = '-';
-			box->marker_length = 1U + length + sign;
+				marker[1U + length] = '-';
+			length_given = 1U + length + sign;
 		} else {
 			if (sign != 0)
-				box->marker[0] = '-';
+				marker[0] = '-';
 
 			/* The digits were gathered from the lowest; the marker reads from the highest. */
 			for (index = 0; index < length; index++)
-				box->marker[sign + index] = (uint16_t)digits[length - 1U - index];
-			box->marker[sign + length] = '.';
-			box->marker_length = sign + length + 1U;
+				marker[sign + index] = (uint16_t)digits[length - 1U - index];
+			marker[sign + length] = '.';
+			length_given = sign + length + 1U;
 		}
 		break;
 	default:
 		break;
 	}
+
+	/* The characters written. */
+	return length_given;
+}
+
+/*
+ * Gives an inline list item its marker: a text box of the marker and a space
+ * that starts the box's content, where an inline box's marker stands whatever
+ * list-style-position says (CSS Lists 3).
+ */
+static int
+box_inline_marker(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int number)
+{
+	const struct css_style *style;
+	struct layout_box *text_box;
+	uint16_t marker[8];
+	uint16_t *units;
+	size_t length;
+	int pictured;
+
+	/* Only an inline-level list item that shows a marker, and holds content of its own. */
+	if (!box->style->display_item || box->kind == LAYOUT_REPLACED)
+		return 0;
+
+	/* A picture marker is a picture's box and a space. */
+	pictured = box_inline_marker_picture(tree, box);
+	if (pictured < 0)
+		return ENOMEM;
+	length = 0;
+	if (!pictured) {
+		length = box_marker_text(box, number, marker);
+		if (length == 0)
+			return 0;
+	}
+
+	/* The marker's characters and the space after them, in the tree's arena. */
+	units = wb_arena_alloc(&tree->arena, (length + 1U) * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	memcpy(units, marker, length * sizeof(uint16_t));
+	units[length] = 0x20U;
+
+	/* A text box in the ::marker rules' style, else the item's own. */
+	style = box->style;
+	if (box->marker_style != NULL)
+		style = box->marker_style;
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+	text_box->text = units;
+	text_box->text_length = length + 1U;
+
+	/* It goes before what the box holds, after a picture. */
+	text_box->parent = box;
+	if (pictured) {
+		text_box->next = box->first_child->next;
+		box->first_child->next = text_box;
+		if (box->last_child == box->first_child)
+			box->last_child = text_box;
+	} else {
+		text_box->next = box->first_child;
+		box->first_child = text_box;
+		if (box->last_child == NULL)
+			box->last_child = text_box;
+	}
+
+	/* A numbered one is remade with what comes before it: the box is not taken from this tree for the next one. */
+	if (box->style->list_style == CSS_LIST_DECIMAL)
+		tree->ordered_content = 1;
+	return 0;
+}
+
+/*
+ * Gives an inline list item's picture marker its box, before what the item
+ * holds: an image of list-style-image at its size.  A gradient is not drawn
+ * here: the type shows.  Returns 1 when the box was made, 0 when the item
+ * shows no picture, or -1 when memory ran out.
+ */
+static int
+box_inline_marker_picture(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct img_bitmap *image;
+	const struct css_gradient *gradient;
+	struct css_style made;
+	struct layout_box *picture;
+	layout_unit width;
+	layout_unit height;
+	int found;
+
+	/* A picture that has been had. */
+	image = NULL;
+	gradient = NULL;
+	found = box_marker_picture(tree, box, &image, &gradient, &width, &height);
+	if (!found || image == NULL)
+		return 0;
+
+	/* An anonymous inline box of the picture's size. */
+	box_anonymous_style(box->style, &made);
+	made.display = CSS_DISPLAY_INLINE;
+	made.zoom_eff = box->style->zoom_eff;
+	box_transition_px(&made.width, width);
+	box_transition_px(&made.height, height);
+	picture = box_new(tree, LAYOUT_REPLACED, NULL, &made, box_writable(&made, NULL, box, 1, 0, CSS_FLOAT_NONE, 0));
+	if (picture == NULL)
+		return -1;
+	picture->replaced = 1;
+	picture->image = image;
+	picture->image_density = 1.0f;
+
+	/* It starts the item's content. */
+	picture->parent = box;
+	picture->next = box->first_child;
+	box->first_child = picture;
+	if (box->last_child == NULL)
+		box->last_child = picture;
+	return 1;
 }
 
 /*
