@@ -46,6 +46,7 @@ static volatile unsigned log_lock;
 static unsigned long dropped_messages;
 
 static int send_message(const char *message, size_t length);
+static size_t truncate_ellipsis(char *text, size_t limit);
 
 static void
 lock_log(void)
@@ -122,13 +123,13 @@ setlogmask(int new_mask)
 void
 vsyslog(int priority, const char *format, va_list arguments)
 {
-	char body[768], message[1024], timestamp[32];
+	char body[1792], message[2048], timestamp[32];
 	char expanded_buffer[256];
 	char error_text[128];
 	char *expanded;
 	struct tm broken;
 	time_t now;
-	int length, saved_errno = errno, console;
+	int body_length, length, saved_errno = errno, console;
 	lock_log();
 	if (!(mask & LOG_MASK(priority & LOG_PRIMASK))) {
 		unlock_log();
@@ -148,13 +149,19 @@ vsyslog(int priority, const char *format, va_list arguments)
 
 	/* Formats the body from the expanded format, or the caller's own. */
 	if (expanded != NULL)
-		(void)vsnprintf(body, sizeof(body), expanded, arguments);
+		body_length = vsnprintf(body, sizeof(body), expanded, arguments);
 	else
-		(void)vsnprintf(body, sizeof(body), format, arguments);
+		body_length = vsnprintf(body, sizeof(body), format, arguments);
 
 	/* Releases an expansion that did not fit the local buffer. */
 	if (expanded != NULL && expanded != expanded_buffer)
 		free(expanded);
+
+	/* Marks a truncated body with an ellipsis without splitting a UTF-8 character. */
+	if (body_length < 0)
+		body[0] = '\0';
+	else if ((size_t)body_length >= sizeof(body))
+		(void)truncate_ellipsis(body, sizeof(body) - 1U);
 
 	now = time(NULL);
 	if (__libc_timezone_log_localtime(&now, &broken) != NULL)
@@ -173,8 +180,10 @@ vsyslog(int priority, const char *format, va_list arguments)
 				  identity[0] ? identity : "zedbsd", body);
 	if (length < 0)
 		length = 0;
+
+	/* Keeps the whole datagram within the kernel limit, with an ellipsis if cut. */
 	if ((size_t)length >= sizeof(message))
-		length = (int)sizeof(message) - 1;
+		length = (int)truncate_ellipsis(message, sizeof(message) - 1U);
 	if (connect_logger() != 0 ||
 	    send_message(message, (size_t)length) != 0) {
 		if (options & LOG_CONS) {
@@ -263,6 +272,39 @@ send_message(
 
 	/* Succeeded: the message is in the daemon's queue. */
 	return 0;
+}
+
+/*
+ * Replaces the end of a truncated UTF-8 string with an ellipsis.
+ *
+ * Continuation bytes at the cut point are dropped so the cut never leaves a
+ * partial multi-byte character.  Returns the resulting length in bytes.
+ */
+static size_t
+truncate_ellipsis(
+	char *text,
+	size_t limit)
+{
+	size_t cut;
+
+	/* Leaves a tiny buffer untouched when even the ellipsis cannot fit. */
+	if (limit < 3U) {
+		text[limit] = '\0';
+
+		/* Reports the unchanged length. */
+		return limit;
+	}
+
+	/* Drops trailing UTF-8 continuation bytes so no character is split. */
+	cut = limit - 3U;
+	while (cut > 0U && ((unsigned char)text[cut] & 0xc0U) == 0x80U)
+		cut--;
+
+	/* Appends the ellipsis and terminator at the character boundary. */
+	memcpy(text + cut, "...", 4U);
+
+	/* Succeeded: reports the resulting byte length without the terminator. */
+	return cut + 3U;
 }
 
 void __syslog_fork_lock(void);
