@@ -43,6 +43,7 @@
 #include "../compiler/compiler.h"
 #include "../compiler/eu.h"
 #include "../i915.h"
+#include "../perf.h"
 #include "../intel/eu-encoding-gen12.h"
 #include "../session.h"
 #include "../worker.h"
@@ -90,6 +91,9 @@ extern void drv_i915_worker_render_mark_clean(struct i915_device *device) __attr
 
 /* How long one request may run before the worker takes it for a hang. */
 #define I915_NATIVE_WATCHDOG_MS			2000U
+
+/* Cumulative native dispatch time ceiling across one submission (2000 ms). */
+#define I915_NATIVE_SUBMIT_BUDGET_NS		((uint64_t)I915_NATIVE_WATCHDOG_MS * 1000000ULL)
 
 /* The extended message length shift in Gen12 SEND ex_desc. */
 #define I915_NATIVE_EX_MLEN_SHIFT		6U
@@ -314,6 +318,12 @@ drv_i915_native_execute(
 	error = i915_native_check_dispatch(pipeline, op);
 	if (error != 0)
 		return error;
+
+	/* Refuses starting another native dispatch once this submission's native budget is spent. */
+	if (session->native_submit_ns >= I915_NATIVE_SUBMIT_BUDGET_NS) {
+		kern_logf("i915: vk: native dispatch refused: submission native time budget exceeded\n");
+		return ETIMEDOUT;
+	}
 
 	/* A dispatch of no group runs nothing. */
 	groups = op->u.native.record.groups;
@@ -1068,6 +1078,9 @@ i915_native_run(
 	uint32_t right_mask;
 	uint32_t mocs;
 	uint32_t dss_count;
+	uint64_t dispatch_start;
+	uint64_t dispatch_end;
+	uint64_t elapsed;
 	int error;
 
 	/* The program the dispatch runs. */
@@ -1084,6 +1097,9 @@ i915_native_run(
 	error = drv_i915_gfx_flush(session, work);
 	if (error != 0)
 		return error;
+
+	/* Times this native dispatch against the submission's cumulative native budget. */
+	dispatch_start = drv_i915_perf_now();
 
 	/* Clears residual SLM and EU registers before a native dispatch when prior RCS0 state exists. */
 	if (drv_i915_worker_render_dirty != NULL &&
@@ -1181,6 +1197,16 @@ i915_native_run(
 	 * dispatch's own writes are already done.
 	 */
 	work->transfer_pending = 1;
+
+	/* Adds this dispatch's elapsed time to the submission's native budget. */
+	dispatch_end = drv_i915_perf_now();
+	if (dispatch_end >= dispatch_start) {
+		elapsed = dispatch_end - dispatch_start;
+		if (elapsed > UINT64_MAX - session->native_submit_ns)
+			session->native_submit_ns = UINT64_MAX;
+		else
+			session->native_submit_ns += elapsed;
+	}
 
 	/* Succeeded: the dispatch has run. */
 	return 0;
