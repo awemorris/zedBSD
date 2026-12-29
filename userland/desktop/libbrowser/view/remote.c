@@ -6604,6 +6604,7 @@ remote_input(
 	/* A key goes to an open picker, else to the focused element. */
 	if (entry->kind == REMOTE_ENTRY_KEY) {
 		taken = 0;
+		(void)page_suggest_sync(page);
 		if (page_picker_shown(page))
 			(void)page_picker_key(page, entry->key, entry->text, entry->modifiers, strcmp(entry->type, "keydown") == 0, &taken);
 		if (!taken)

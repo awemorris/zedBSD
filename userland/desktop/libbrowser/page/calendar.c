@@ -135,6 +135,21 @@ page_calendar_open(
 	struct page *page,
 	struct dom_element *element)
 {
+	/* A date input with suggestions shows those first; their last row opens the calendar. */
+	if (element != NULL && page_suggest_date(page, element))
+		return 0;
+	return page_calendar_show(page, element);
+}
+
+/*
+ * Opens the calendar of a date or time input, whatever suggestions it has.
+ * Returns 0 or an error number.
+ */
+int
+page_calendar_show(
+	struct page *page,
+	struct dom_element *element)
+{
 	struct page_calendar *calendar;
 	struct dom_datetime *datetime;
 	struct dom_datetime_words words;

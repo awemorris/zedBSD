@@ -4119,6 +4119,10 @@ browser_view_key(
 		}
 	}
 
+	/* Suggestions a script changed since the last painting are open or closed as they are now. */
+	if (view->page != NULL)
+		(void)page_suggest_sync(view->page);
+
 	/* An open select picker takes every key (it is drawn over the frames too), and the page hears nothing of them. */
 	if (view->page != NULL && page_picker_shown(view->page)) {
 		error = page_picker_key(view->page, key != NULL ? key : "", text, view_bind_modifiers(modifiers), pressed, &handled);

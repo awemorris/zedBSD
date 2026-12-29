@@ -57,6 +57,7 @@ static const struct control_type control_types[] = {
 static int control_equal_folded(const struct vm_string *string, const char *ascii);
 static int control_range_constraint_name(const struct vm_string *name);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
+static int control_collapse(const struct wb_units *text, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
 static int control_selected_by(struct dom_element *element);
 static int control_validity(struct dom_element *element);
@@ -666,14 +667,10 @@ dom_option_text(
 	const struct dom_element *option,
 	struct wb_units *out)
 {
-	/* Each collapsed internal whitespace run contributes this single ordinary space. */
-	static const uint16_t space = 0x20U;
 	struct vm_string *attribute;
 	struct wb_units text;
 	size_t index;
 	uint16_t unit;
-	int pending;
-	int is_space;
 	int error;
 
 	/* The option's label attribute, unless it is absent or empty; then the option's text. */
@@ -694,55 +691,87 @@ dom_option_text(
 		return error;
 	}
 
-	/* Each character, a run of spaces kept as one space between words. */
-	pending = 0;
-	for (index = 0; index < text.length && error == 0; index++) {
-		/* Classifies each actual text unit before extending the normalized label. */
-		unit = text.data[index];
-		is_space = 0;
-
-		/* The HTML Standard's ASCII whitespace. */
-		switch (unit) {
-		case ' ':
-		case '\t':
-		case '\n':
-		case '\r':
-		case '\f':
-			is_space = 1;
-			break;
-		default:
-			break;
-		}
-
-		/* Whitespace waits to become one space before the next word. */
-		if (is_space) {
-			pending = 1;
-			continue;
-		}
-
-		/* A space goes before a word that follows another. */
-		if (pending && out->length != 0) {
-			error = wb_units_append(out, &space, 1);
-			if (error != 0) {
-				wb_units_release(&text);
-				return error;
-			}
-		}
-
-		/* Appends the current word unit only after any internal separator succeeded. */
-		pending = 0;
-		error = wb_units_append(out, &unit, 1);
-		if (error != 0) {
-			wb_units_release(&text);
-			return error;
-		}
-	}
-
-	/* The text is no longer needed. */
+	/* Its words, a run of spaces between them as one. */
+	error = control_collapse(&text, out);
 	wb_units_release(&text);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the label is written. */
 	return 0;
+}
+
+/*
+ * Writes an option's value into cleared output storage: its value attribute,
+ * or its text (never its label attribute) with the whitespace collapsed.
+ */
+int
+dom_option_value(
+	const struct dom_element *option,
+	struct wb_units *out)
+{
+	struct vm_string *attribute;
+	struct wb_units text;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* The attribute, as it is. */
+	wb_units_clear(out);
+	attribute = dom_attribute_ascii(option, "value");
+	if (attribute != NULL) {
+		error = 0;
+		for (index = 0; index < attribute->length && error == 0; index++) {
+			unit = vm_string_at(attribute, index);
+			error = wb_units_append(out, &unit, 1);
+		}
+		return error;
+	}
+
+	/* Else the text of the option. */
+	wb_units_init(&text);
+	error = control_text_of(&option->node, &text);
+	if (error == 0)
+		error = control_collapse(&text, out);
+	wb_units_release(&text);
+	return error;
+}
+
+/*
+ * Gives the datalist an input's list attribute names, or NULL: the first
+ * element of the input's tree with that id, if it is a datalist, for the
+ * types that offer suggestions.
+ */
+struct dom_element *
+dom_input_datalist(
+	const struct dom_element *input)
+{
+	struct dom_element *candidate;
+	struct dom_node *root;
+	struct dom_element *target;
+	struct vm_string *reference;
+	int type;
+
+	/* Only an input of a type that offers suggestions has a list. */
+	if (input->ns != DOM_NS_HTML || input->tag != DOM_TAG_INPUT)
+		return NULL;
+	type = dom_input_type(input);
+	if (type == DOM_INPUT_PASSWORD || type > DOM_INPUT_COLOR)
+		return NULL;
+	reference = dom_attribute_ascii(input, "list");
+	if (reference == NULL || reference->length == 0)
+		return NULL;
+
+	/* The first element in tree order with the id decides, whether it is a datalist or not. */
+	target = (struct dom_element *)input;
+	for (root = &target->node; root->parent != NULL; root = root->parent)
+		;
+	candidate = dom_tree_element_by_id(root, reference, 0, reference->length);
+	if (candidate == NULL || candidate->ns != DOM_NS_HTML || candidate->tag != DOM_TAG_DATALIST)
+		return NULL;
+
+	/* Succeeded: the datalist. */
+	return candidate;
 }
 
 /*
@@ -1182,6 +1211,63 @@ control_equal_folded(
 
 	/* Succeeded: every folded unit matches the complete ordinary type name. */
 	return 1;
+}
+
+/*
+ * Appends a text with its leading and trailing whitespace dropped and each run
+ * of it inside as one space (the HTML Standard's ASCII whitespace).
+ */
+static int
+control_collapse(
+	const struct wb_units *text,
+	struct wb_units *out)
+{
+	static const uint16_t space = 0x20U;
+	size_t index;
+	uint16_t unit;
+	int pending;
+	int is_space;
+	int error;
+
+	/* Each character, a run of spaces kept as one space between words. */
+	pending = 0;
+	for (index = 0; index < text->length; index++) {
+		unit = text->data[index];
+		is_space = 0;
+
+		/* The HTML Standard's ASCII whitespace. */
+		switch (unit) {
+		case ' ':
+		case '\t':
+		case '\n':
+		case '\r':
+		case '\f':
+			is_space = 1;
+			break;
+		default:
+			break;
+		}
+
+		/* Whitespace waits to become one space before the next word. */
+		if (is_space) {
+			pending = 1;
+			continue;
+		}
+
+		/* A space goes before a word that follows another. */
+		if (pending && out->length != 0) {
+			error = wb_units_append(out, &space, 1);
+			if (error != 0)
+				return error;
+		}
+		pending = 0;
+		error = wb_units_append(out, &unit, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the words are written. */
+	return 0;
 }
 
 /* Appends the text of a node's text children (a textarea's default value). */

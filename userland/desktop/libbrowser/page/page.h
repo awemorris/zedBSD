@@ -840,6 +840,12 @@ struct page_text_drag {
 /* What a picker is open for. */
 #define PAGE_PICKER_SELECT	1
 #define PAGE_PICKER_CALENDAR	2
+#define PAGE_PICKER_SUGGEST	3
+
+/* The most rows a list of suggestions keeps and shows, and the most units of a value or a label it draws. */
+#define PAGE_SUGGEST_ROWS_MAX	512
+#define PAGE_SUGGEST_SHOWN_MAX	10
+#define PAGE_SUGGEST_TEXT_MAX	1024
 
 /* What a calendar shows: the days of a month, the months of a year, some years, or a time alone. */
 #define PAGE_CALENDAR_DAYS	0
@@ -869,6 +875,30 @@ struct page_calendar_hit {
 	int part;
 	int index;
 	int direction;
+};
+
+/*
+ * One row of a list of suggestions: copies of an option's value and label (the
+ * label is empty when it says nothing more than the value), the colour its
+ * swatch shows (a color input's), and whether it is the row that opens a date
+ * input's calendar instead.
+ */
+struct page_suggest_row {
+	struct wb_units value;
+	struct wb_units label;
+	uint32_t swatch;
+	int has_swatch;
+	int other;
+	layout_unit value_width;	/* measured when the list is placed */
+	layout_unit label_width;
+};
+
+/* The list of suggestions of an input's datalist (page/suggest.c), which an open picker of that kind points to. */
+struct page_suggest {
+	struct page_suggest_row *rows;
+	size_t count;
+	size_t room;
+	long active;		/* the highlighted row; -1: none */
 };
 
 /*
@@ -937,8 +967,9 @@ struct page_picker_row {
  */
 struct page_picker {
 	struct dom_element *owner;		/* traced; NULL: closed */
-	int kind;				/* PAGE_PICKER_SELECT or PAGE_PICKER_CALENDAR */
+	int kind;				/* PAGE_PICKER_SELECT, PAGE_PICKER_CALENDAR or PAGE_PICKER_SUGGEST */
 	struct page_calendar *calendar;		/* a calendar picker's state */
+	struct page_suggest *suggest;		/* a list of suggestions */
 	struct dom_element *highlight;		/* traced; NULL: no row can be */
 	struct dom_element *pending;		/* traced; the keys' choice (the hover does not change it) */
 
@@ -1570,6 +1601,16 @@ struct page {
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
 	struct page_picker picker;
+	/*
+	 * The input whose suggestions are wanted (NULL: none; a root of the
+	 * heap), which a picker of them is open for while there is a row to show,
+	 * and what its rows were made from: the value, and the document at a
+	 * generation.
+	 */
+	struct dom_element *suggest_for;
+	struct wb_units suggest_filter;
+	uint32_t suggest_generation;
+	int suggest_built;
 	/* Which calendar is open: one more for each that opens, so that one a listener replaced is told apart. */
 	unsigned long calendar_serial;
 	/* The bubble of an invalid control's message (page/bubble.c). */
@@ -2305,6 +2346,7 @@ void page_picker_place(struct page *page);
 int page_picker_paint(struct page *page);
 int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
 void page_picker_release(struct page *page);
+void page_picker_clear(struct page *page);
 int page_picker_busy(const struct page *page);
 int page_picker_hit(const struct page *page, int x, int y);
 int page_picker_button(struct page *page, const struct page_pointer *pointer, int pressed, int *taken);
@@ -2312,6 +2354,30 @@ int page_picker_move(struct page *page, const struct page_pointer *pointer, int 
 int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
 int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
 int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
+
+/* The suggestions of an input's datalist (suggest.c), shown by the picker. */
+void page_suggest_edited(struct page *page, struct dom_element *element);
+int page_suggest_click(struct page *page, struct dom_element *element);
+int page_suggest_arrow(struct page *page, struct dom_element *element, int *handled);
+int page_suggest_date(struct page *page, struct dom_element *element);
+int page_suggest_sync(struct page *page);
+void page_suggest_forget(struct page *page, const struct dom_element *element);
+void page_suggest_dismiss(struct page *page);
+void page_suggest_free(struct page_suggest *suggest);
+void page_suggest_release(struct page *page);
+int page_suggest_key(struct page *page, const char *key, unsigned modifiers, int pressed, int *taken);
+long page_suggest_row_at(const struct page *page, int x, int y);
+void page_suggest_highlight(struct page *page, long row);
+int page_suggest_accept(struct page *page, long row);
+int page_suggest_layout(struct page *page, struct layout_tree *tree, const struct css_style *style, float zoom, layout_unit view_width,
+    layout_unit below, layout_unit above, layout_unit field, layout_unit *width, layout_unit *height, int *upward);
+void page_suggest_view(struct page *page);
+
+/* The text control's value replaced whole by a choice of the person's, as one edit undo takes back (form.c). */
+int page_control_replace_value(struct page *page, struct dom_element *element, const uint16_t *units, size_t length);
+
+/* The calendar of a date or time input, which suggestions do not come before (calendar.c). */
+int page_calendar_show(struct page *page, struct dom_element *element);
 
 /* The calendar of a date or time input (calendar.c), drawn and placed by the picker. */
 int page_calendar_open(struct page *page, struct dom_element *element);
